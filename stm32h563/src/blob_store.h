@@ -25,6 +25,9 @@
  *   0x240000  slot XIP_PROG, the second code image (the pin programmers of prog_flash, the sensor definition
  *             compiler), 256 KB,
  *             listed with the XIP slot.
+ *   0x280000  the EMI test build's run log (emi_log.h), 440 KB up to 0x2EE000, in the free space
+ *             before slot FW_B. Not a blob slot: only `make EMI_TEST=1` builds write it, and
+ *             test_blob_store.c checks that no slot overlaps it.
  *   0x300000  slot FW_B: the second firmware slot, 1 MB, inside the retired esp slot.
  *   0x600000  slot FW: firmware slot, 1 MB. An update goes into the slot that does not hold the
  *             confirmed firmware, with its signed manifest in the header sector; the loader
