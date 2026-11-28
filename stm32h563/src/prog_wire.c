@@ -38,6 +38,7 @@ typedef struct {
     la_pull_token_t data_pull;
     uart_pins_t uart_pins;
     uint32_t baud;
+    uint16_t tx_tail;            /* bytes of the last uart_write no reply has followed yet */
     uint8_t  reset_ch;           /* 0 = the pod's reset pin, else an LA pin (open drain) */
     uint8_t  flags;              /* PROG_WIRE_* (op_mode) */
     uint8_t  clk_lvl;            /* clock level after the last queued set() */
@@ -143,15 +144,16 @@ static int op_uart_config(void *io, uint32_t baud, bool parity_even, bool stop2)
 
 static int op_uart_write(void *io, const uint8_t *buf, size_t n)
 {
-    (void)io;
+    wire_t *w = io;
     if (fpga_uart_write(buf, n) != 0) return -1;
     fpga_uart_tx_pump();
+    w->tx_tail = (uint16_t)(n > 0xFFFFu ? 0xFFFFu : n);
     return 0;
 }
 
 static size_t op_uart_read(void *io, uint8_t *buf, size_t n, uint32_t timeout_ms)
 {
-    (void)io;
+    wire_t *w = io;
     size_t   k = 0;
     uint32_t t0 = HAL_GetTick();
     while (k < n) {
@@ -159,6 +161,7 @@ static size_t op_uart_read(void *io, uint8_t *buf, size_t n, uint32_t timeout_ms
         k += fpga_uart_read(buf + k, n - k);
         if (k >= n || HAL_GetTick() - t0 >= timeout_ms) break;
     }
+    if (k) w->tx_tail = 0;                     /* a reply came: what was sent before it is out */
     return k;
 }
 
@@ -230,6 +233,14 @@ void prog_wire_close(prog_wire_ops_t *ops)
         la_pull_release(&w->data_pull);
     }
     if (w->uart) {
+        /* The last write may still be in the TX FIFO (a frame no reply follows, as UPDI's closing
+           UPDIDIS): let it go out first, or disabling the UART cuts it off mid-byte. 12 bits per
+           byte (8E2) plus two bit times of margin. */
+        if (w->tx_tail && w->baud) {
+            uint32_t us = (uint32_t)(((uint64_t)w->tx_tail * 12u + 2u) * 1000000u / w->baud) + 100u;
+            uint32_t start = DWT->CYCCNT, cycles = us * (SystemCoreClock / 1000000u);
+            while ((uint32_t)(DWT->CYCCNT - start) < cycles) fpga_uart_tx_pump();
+        }
         fpga_uart_disable();
         uart_pins_release(&w->uart_pins);
     }

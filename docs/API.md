@@ -3453,7 +3453,8 @@ ignored.
 `done`/`total` count pages. `id` is the chip's ID bytes in hex, in the order the chip sends them.
 `result` is `null` while running, then `ok` or: `no answer (wiring, power or I/O voltage)`,
 `wrong chip (the ID is not expect_id)`, `locked (erase the chip to unlock it)`, `verify failed`
-(with `at_addr`), `timeout (the chip stayed busy)`, `protocol error (an answer the protocol does not
+(with `at_addr`, the first differing address, and `at_read`/`at_expected`, the value read there and
+the image's, in hex: a byte, or a word for PIC flash and user ID), `timeout (the chip stayed busy)`, `protocol error (an answer the protocol does not
 allow)`, `memory, address, length or page size not valid here`, `could not read the staged image`,
 `not supported (this chip, memory or protocol)`, `aborted`.
 

@@ -430,7 +430,7 @@ static int block_stream_read(prog_ctx_t *ctx, uint32_t off, uint32_t n, bool ver
         }
         if (verify) {
             for (uint32_t j = 0; j < k; j++)
-                if (buf[j] != ref[j]) { ctx->at_addr = ctx->addr + off + i + j; return PROG_E_VERIFY; }
+                if (buf[j] != ref[j]) { ctx->at_addr = ctx->addr + off + i + j; ctx->at_read = buf[j]; ctx->at_expected = ref[j]; ctx->at_vals = true; return PROG_E_VERIFY; }
         } else if (ctx->dst(ctx->job, off + i, buf, k) != 0) return PROG_E_SRC;
     }
     return PROG_OK;

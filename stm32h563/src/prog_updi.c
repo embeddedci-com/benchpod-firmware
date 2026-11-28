@@ -359,7 +359,7 @@ static int blk(prog_ctx_t *c, uint32_t daddr, uint32_t off, uint32_t n, bool ver
         if (verify) {
             if (c->src(c->job, off + p, s->cmp, k)) return PROG_E_SRC;
             for (uint32_t i = 0; i < k; i++)
-                if (s->buf[i] != s->cmp[i]) { c->at_addr = c->addr + off + p + i; return PROG_E_VERIFY; }
+                if (s->buf[i] != s->cmp[i]) { c->at_addr = c->addr + off + p + i; c->at_read = s->buf[i]; c->at_expected = s->cmp[i]; c->at_vals = true; return PROG_E_VERIFY; }
         } else if (c->dst(c->job, off + p, s->buf, k)) return PROG_E_SRC;
         p += k;
     }

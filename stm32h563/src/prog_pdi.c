@@ -278,7 +278,7 @@ static int verify(prog_ctx_t *c, uint32_t off, uint32_t base, uint32_t n) {
         rc = ld(w, base + done, got, k);
         if (rc) return rc;
         for (uint32_t i = 0; i < k; i++)
-            if (got[i] != want[i]) { c->at_addr = c->addr + off + done + i; return PROG_E_VERIFY; }
+            if (got[i] != want[i]) { c->at_addr = c->addr + off + done + i; c->at_read = got[i]; c->at_expected = want[i]; c->at_vals = true; return PROG_E_VERIFY; }
         done += k;
     }
     return 0;
