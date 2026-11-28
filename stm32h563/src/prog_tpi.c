@@ -199,7 +199,7 @@ static int tpi_write(prog_ctx_t *c) {
     rc = ld(w, base, chk, n);
     if (rc) return rc;
     for (uint32_t i = 0; i < n; i++)
-        if (chk[i] != buf[lead + i]) { c->at_addr = c->addr + st->pos + i; return PROG_E_VERIFY; }
+        if (chk[i] != buf[lead + i]) { c->at_addr = c->addr + st->pos + i; c->at_read = chk[i]; c->at_expected = buf[lead + i]; c->at_vals = true; return PROG_E_VERIFY; }
     st->pos += n;
     c->done = (st->pos + c->page - 1u) / c->page;
     return st->pos >= c->len ? (st->active = 0, PROG_OK) : PROG_RUNNING;

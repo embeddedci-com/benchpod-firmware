@@ -69,6 +69,8 @@ typedef struct {
     uint8_t   id_len;
     uint32_t  done, total;    /* progress in pages (or blocks) */
     uint32_t  at_addr;        /* PROG_E_VERIFY: first differing address */
+    uint32_t  at_read, at_expected;  /* PROG_E_VERIFY: what was read there and what the image holds */
+    bool      at_vals;        /* at_read / at_expected are set */
     const char *phase;        /* "enter", "id", "erase", "write", "verify", "read", "leave" */
     /* protocol state: each protocol casts this to its own struct; keep it <= PROG_STATE_BYTES */
     uint8_t   state[192] __attribute__((aligned(4)));
@@ -202,6 +204,8 @@ typedef struct {
     bool        running, have_result;
     const char *op, *proto, *phase, *result;   /* result NULL while running */
     uint32_t    done, total, at_addr, ms;
+    uint32_t    at_read, at_expected;
+    bool        at_vals;
     uint8_t     id[8], id_len;
     int         rc;
 } prog_status_t;

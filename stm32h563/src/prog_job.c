@@ -54,6 +54,8 @@ static struct {
     const prog_proto_info_t *proto;
     const char *phase;
     uint32_t    done, total, at_addr, ms;
+    uint32_t    at_read, at_expected;
+    bool        at_vals;
     int         rc;
     uint8_t     op, id[8], id_len;
     bool        have_result;
@@ -213,6 +215,7 @@ static void finish(int rc)
     r.ms = HAL_GetTick() - j.t0;
     r.phase = s_ctx.phase;
     r.done = s_ctx.done; r.total = s_ctx.total; r.at_addr = s_ctx.at_addr;
+    r.at_read = s_ctx.at_read; r.at_expected = s_ctx.at_expected; r.at_vals = s_ctx.at_vals;
     r.id_len = s_ctx.id_len > sizeof(r.id) ? (uint8_t)sizeof(r.id) : s_ctx.id_len;
     memcpy(r.id, s_ctx.id, r.id_len);
     log_printf("[prog] %s: %s (%lu ms)\n", j.p.proto->name, prog_rc_str(rc), (unsigned long)r.ms);
@@ -318,6 +321,7 @@ void prog_flash_status(prog_status_t *st)
     }
     st->phase = r.phase;
     st->done = r.done; st->total = r.total; st->at_addr = r.at_addr;
+    st->at_read = r.at_read; st->at_expected = r.at_expected; st->at_vals = r.at_vals;
     st->id_len = r.id_len;
     memcpy(st->id, r.id, r.id_len);
     st->rc = r.rc;

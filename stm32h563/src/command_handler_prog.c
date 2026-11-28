@@ -90,7 +90,11 @@ static void reply_status(int conn_id) {
     for (size_t i = 0; i < prog_proto_count() && n > 0 && (size_t)n < sizeof(p); i++)
         n += snprintf(p + n, sizeof(p) - (size_t)n, "%s\"%s\"", i ? "," : "", prog_proto_at(i)->name);
     if (n > 0 && (size_t)n < sizeof(p)) {
-        if (st.rc == PROG_E_VERIFY)
+        if (st.rc == PROG_E_VERIFY && st.at_vals)
+            n += snprintf(p + n, sizeof(p) - (size_t)n,
+                          "],\"at_addr\":%lu,\"at_read\":\"0x%lx\",\"at_expected\":\"0x%lx\",\"result\":",
+                          (unsigned long)st.at_addr, (unsigned long)st.at_read, (unsigned long)st.at_expected);
+        else if (st.rc == PROG_E_VERIFY)
             n += snprintf(p + n, sizeof(p) - (size_t)n, "],\"at_addr\":%lu,\"result\":", (unsigned long)st.at_addr);
         else
             n += snprintf(p + n, sizeof(p) - (size_t)n, "],\"result\":");

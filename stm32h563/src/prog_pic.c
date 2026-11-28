@@ -300,7 +300,7 @@ static int wr(prog_ctx_t *c) {
         uint32_t o = off + i * es, nb = c->len - o < es ? c->len - o : es;
         TRY(rdel(c, start + i * st, &x));
         TRY(getel(c, o, &v));
-        if ((x ^ v) & (nb == 1 ? 0xFFu : emask(c))) { c->at_addr = c->addr + o; return PROG_E_VERIFY; }
+        if ((x ^ v) & (nb == 1 ? 0xFFu : emask(c))) { c->at_addr = c->addr + o; c->at_read = x; c->at_expected = v; c->at_vals = true; return PROG_E_VERIFY; }
     }
     c->done = ++s->idx;
     return s->idx == units ? PROG_OK : PROG_RUNNING;
