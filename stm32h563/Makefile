@@ -401,6 +401,17 @@ endif
 DEFS      += -DBENCHPOD_XIP_BODGE_PB6=1
 endif
 
+# TLS13=1: TLS 1.3 next to 1.2 on the cloud link and the LAN API (mbedtls_bench_config.h), the
+# first step to a post-quantum key exchange (docs/design/post-quantum.md). Costs about 38 KB of
+# flash and 2 KB of static RAM. Development only until it is hardware-tested.
+TLS13 ?= 0
+ifeq ($(TLS13),1)
+ifeq ($(RELEASE),1)
+$(error TLS13=1 is a development build and cannot be combined with RELEASE=1)
+endif
+DEFS      += -DBENCHPOD_TLS13=1
+endif
+
 # USB host mode (usb_host.h, the usb_host and usb_flash commands: the pod hosts the DUT on its
 # USB-A host port, or its own USB-C connector on pods without one). On by default, releases too
 # (hardware-tested 2026-11-22); USB_HOST=0 leaves it out (the commands then answer as unknown).

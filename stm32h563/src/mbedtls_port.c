@@ -18,6 +18,11 @@
 
 #include <string.h>
 
+#if defined(MBEDTLS_PSA_CRYPTO_C)
+#include "psa/crypto.h"
+#include "bp_log.h"
+#endif
+
 /* mbedtls_calloc/free replacement: FreeRTOS heap_4 + zero-fill (pvPortMalloc does
    not clear).  Bound to mbedTLS via MBEDTLS_PLATFORM_CALLOC_MACRO/FREE_MACRO in
    mbedtls_bench_config.h (compile-time), so EVERY mbedTLS allocation lands on the
@@ -43,6 +48,12 @@ void mbedtls_port_init(void)
 {
     /* Allocator is bound at compile time via the *_MACRO config (see above); nothing
        to wire at runtime. Kept as the one-time TLS init hook. */
+#if defined(MBEDTLS_PSA_CRYPTO_C)
+    /* TLS 1.3 (TLS13=1) runs its key exchange and key schedule through PSA, which refuses
+       every call until this has run. It seeds PSA's own DRBG from the TRNG. */
+    psa_status_t st = psa_crypto_init();
+    if (st != PSA_SUCCESS) LOG_W("[tls] psa_crypto_init failed: %d\n", (int)st);
+#endif
 }
 
 /* MBEDTLS_PLATFORM_TIME_MACRO target: monotonic uptime seconds (no RTC).  Used

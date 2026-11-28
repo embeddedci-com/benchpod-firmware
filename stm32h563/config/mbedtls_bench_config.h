@@ -2,9 +2,9 @@
  * mbedtls_bench_config.h — mbedTLS 3.6 config for the bench-pod's outbound
  * TLS 1.2 WebSocket client (cloud_client.c, via LwIP altcp_tls).
  *
- * Scope: TLS 1.2 only: the client, and since the LAN TLS listener (8443, lan_tls.c) also the
- * server side; TLS 1.2 only (TLS 1.3 deliberately off so we don't pull
- * in the mandatory PSA-crypto subsystem).  No filesystem, no POSIX sockets (the
+ * Scope: TLS 1.2: the client, and since the LAN TLS listener (8443, lan_tls.c) also the
+ * server side. TLS 1.3 is off by default because it pulls in the PSA crypto core; TLS13=1
+ * turns it on (see the TLS 1.3 block below).  No filesystem, no POSIX sockets (the
  * BIO is LwIP's altcp), no threading.  Heap is routed to FreeRTOS via
  * mbedtls_platform_set_calloc_free() (see mbedtls_port.c) and entropy comes from
  * the STM32H5 TRNG (MBEDTLS_ENTROPY_HARDWARE_ALT -> mbedtls_hardware_poll()).
@@ -136,6 +136,20 @@ long bench_mbedtls_time(long *timer);
 #define MBEDTLS_SSL_SESSION_TICKETS          /* and tickets, server side only (lwipopts.h) */
 #define MBEDTLS_SSL_TICKET_C
 #define MBEDTLS_SSL_PROTO_TLS1_2
+/* TLS 1.3 next to 1.2 (TLS13=1 in the Makefile, development only for now): the first step to a
+   hybrid post-quantum key exchange, which exists only in TLS 1.3 (docs/design/post-quantum.md).
+   It needs the PSA crypto core (about 35 KB of flash, 2 KB of static RAM; psa_crypto_init() runs
+   in mbedtls_port_init()), HKDF, RSA-PSS for RSA certificates (2.6 KB) and X25519, the group every
+   TLS 1.3 peer offers first. */
+#if defined(BENCHPOD_TLS13)
+#define MBEDTLS_SSL_PROTO_TLS1_3
+#define MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED
+#define MBEDTLS_SSL_TLS1_3_COMPATIBILITY_MODE
+#define MBEDTLS_PSA_CRYPTO_C
+#define MBEDTLS_HKDF_C
+#define MBEDTLS_PKCS1_V21
+#define MBEDTLS_ECP_DP_CURVE25519_ENABLED
+#endif
 #define MBEDTLS_SSL_SERVER_NAME_INDICATION   /* set SNI host on the ClientHello */
 #define MBEDTLS_SSL_KEEP_PEER_CERTIFICATE
 
