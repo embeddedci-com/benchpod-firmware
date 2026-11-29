@@ -234,3 +234,60 @@ class Signer:
         if not verify(self.pub, msg, sig):
             raise SystemExit("LMS self-check failed")
         return sig
+
+
+# ---- counter recovery ----
+
+def public_of(path):
+    """The public key of the private key at `path`: from its state file, or (the state lost)
+    recomputed from the key (a few seconds: the whole tree)."""
+    I, seed = load_private(path)
+    try:
+        pub = bytes.fromhex(read_state(path)["pub"])
+        if pub[8:24] == I:
+            return pub
+    except (FileNotFoundError, KeyError, ValueError):
+        pass
+    return public_key(I, _tree(I, seed)[1])
+
+
+def published_qs(pub, items, context):
+    """The q of every format 2 manifest in `items` ((name, bytes) pairs) whose LMS part verifies
+    against `pub`: (sorted q list, names skipped). A manifest of another key, or one that does not
+    verify, is skipped: it says nothing about this key's counter."""
+    kid = key_id(pub)
+    qs, skipped = [], []
+    for name, m in items:
+        if len(m) != 128 + 8 + SIG_LEN or m[4:6] != b"\x02\x00" or m[128:136] != kid:
+            skipped.append(name)
+            continue
+        sig = m[136:]
+        if not verify(pub, context + m[:64] + kid, sig):
+            skipped.append(name)
+            continue
+        qs.append(int.from_bytes(sig[:4], "big"))
+    return sorted(qs), skipped
+
+
+def recover_state(path, qs, margin=50, write=True):
+    """next_q from the published signatures: max(q) + 1 + margin (margin alone when none were
+    published), never below the local counter. Returns (old next_q or None, new next_q). With
+    write, the state file is (re)written atomically."""
+    pub = public_of(path)
+    try:
+        st = read_state(path)
+        old = int(st["next_q"])
+    except FileNotFoundError:
+        st, old = {}, None
+    new = (max(qs) + 1 if qs else 0) + margin
+    if old is not None and old > new:
+        new = old
+    if new >= LEAVES:
+        raise SystemExit(f"{path}: the counter would be {new}, past the last of {LEAVES} one-time keys: "
+                         "make a new LMS key")
+    if write and new != old:
+        st["next_q"] = new
+        st["pub"] = pub.hex()
+        _write_atomic(path + ".state", json.dumps(st) + "\n")
+    return old, new
+

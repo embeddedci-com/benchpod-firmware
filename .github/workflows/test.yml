@@ -132,7 +132,7 @@ jobs:
           stm32=$(match '^(stm32h563/|errors/|features/|tools/gen_(errors|features)\.py$|esp32-hosted-slave/|wifi-bridge/components/|\.gitmodules$|\.github/workflows/test\.yml$)')
           motor=$(match '^(motor-emulator/|\.github/workflows/test\.yml$)')
           motor_gl=$(match '^motor-emulator/')
-          bridge=$(match '^(wifi-bridge/|stm32h563/test/vectors/fwsign|stm32h563/keys/|tools/fwsign\.py$|tools/fwlms\.py$|\.github/workflows/test\.yml$)')
+          bridge=$(match '^(wifi-bridge/|stm32h563/test/vectors/fwsign|stm32h563/keys/|tools/fwsign\.py$|tools/fwlms\.py$|tools/test_fwlms_recover\.py$|\.github/workflows/test\.yml$)')
           echo "ice40=$ice40 stm32=$stm32 motor=$motor motor_gl=$motor_gl bridge=$bridge"
           echo "ice40=$ice40" >> "$GITHUB_OUTPUT"
           echo "stm32=$stm32" >> "$GITHUB_OUTPUT"
@@ -209,13 +209,18 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.bridge != 'false' }}
     # Pinned to ubuntu-24.04: ubuntu-latest moves to Ubuntu 26 from 2026-10-19. Unpin once 26.04 is verified.
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Wi-Fi bridge core (protocol codec, forwarding rules)
         run: make -C wifi-bridge/test
       - name: Wi-Fi bridge reference client codec
         run: python3 wifi-bridge/tools/test_bridgectl.py
+      - name: LMS counter recovery (fwsign.py lms-recover-state)
+        # the signing tools also run when tools/fwsign.py or fwlms.py change (the `bridge` filter)
+        run: |
+          python3 -c "import cryptography" 2>/dev/null || pip install --user --break-system-packages cryptography
+          python3 -m unittest tools/test_fwlms_recover.py
 
   wifi-bridge-build:
     needs: changes
