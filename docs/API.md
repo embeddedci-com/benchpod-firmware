@@ -5786,7 +5786,8 @@ the release file (which erases the flash) clears them.
 - **`require_pq`**: from now on only format 2 manifests (`.sig2`, Ed25519 and LMS,
   [firmware-signing.md](design/firmware-signing.md)) are accepted: an OTA with a format 1
   manifest gets `signature: format (this pod requires format 2: send the .sig2)`, and the loader
-  no longer installs or rolls back to a format 1 image. The Wi-Fi bridge's images and
+  no longer installs or rolls back to a format 1 image (the copy of the running firmware the pod
+  saved itself before an update stays a rollback source). The Wi-Fi bridge's images and
   identity certificates have no format 2 and stay format 1. To keep a pod from locking itself out
   of updates, it is refused unless the running firmware was installed from a format 2 manifest
   that still verifies (an OTA with the `.sig2`); `"force":true` sets it anyway and the reply

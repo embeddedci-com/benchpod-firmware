@@ -124,7 +124,9 @@ wrong can be recovered on the bench.
 
 - **Format 2 required** (record `POLICY`, bit `BL_POLICY_PQ`): `fw_sign` refuses format 1
   manifests for the pod's own targets, so OTA takes only `.sig2` and the loader installs or
-  restores only images whose slot holds a format 2 manifest. The bridge's targets (6, 8) have no
+  restores only images whose slot holds a format 2 manifest (and the unsigned copy of the running
+  firmware the app saved itself before an update, whose sha256 the boot log pins:
+  [ota-fallback.md](ota-fallback.md)). The bridge's targets (6, 8) have no
   format 2 and stay format 1. Set only when the running firmware came from a format 2 manifest
   that still verifies (else `force`), so a pod does not lock itself out before `.sig2` releases
   exist.

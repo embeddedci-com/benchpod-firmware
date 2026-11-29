@@ -828,7 +828,7 @@ LOADER_CFLAGS := -mcpu=cortex-m33 -mthumb -mfloat-abi=soft -Os -g -std=gnu11 -Wa
                  -Ilib/monocypher/src -Ilib/monocypher/src/optional
 $(LOADER_DIR)/loader.elf: $(LOADER_SRCS) loader/loader.ld loader/mbedtls_loader_config.h \
                           src/boot_log.h src/fw_image.h src/fw_info.h src/blob_store.h src/fw_sign.h \
-                          src/fw_sign_lms.h $(GEN_SIGN_KEYS) Makefile
+                          src/fw_sign_lms.h src/sig_lock_apply.h $(GEN_SIGN_KEYS) Makefile
 	@mkdir -p $(LOADER_DIR)
 	$(CC) $(LOADER_CFLAGS) $(LOADER_SRCS) -nostartfiles -specs=nano.specs -specs=nosys.specs \
 	  -Wl,--gc-sections -Wl,--print-memory-usage -Wl,-Map=$(LOADER_DIR)/loader.map -Tloader/loader.ld -o $@
