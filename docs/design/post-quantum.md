@@ -117,8 +117,8 @@ Clients: Go's `crypto/tls` keeps TLS 1.3 tickets in its `ClientSessionCache`. Py
 - SDK `test_e2e_pod.py` over TLS 1.3 (with the SDK change above): 75 pass, 20 skip, 0 fail.
 - Heap after the suite: 159 KB free, lowest 120 KB (4.0.7: 163 KB, 124 KB).
 
-**Open: per-connection time.** One connection plus a `status` round trip, with the client
-certificate, medians of 8:
+**Per-connection time, and how clients now connect.** One connection plus a `status` round trip,
+with the client certificate, medians of 8:
 
 | Firmware | Group | Full handshake | Resumed |
 |---|---|---|---|
@@ -126,23 +126,32 @@ certificate, medians of 8:
 | this branch (TLS 1.3) | X25519 | 328 ms | 173 ms |
 | this branch (TLS 1.3) | P-256 (client offers only P-256) | 283 ms | 128 ms |
 
-A TLS 1.2 resumption skips the key exchange. A TLS 1.3 one does not: Go and Python offer only
-`psk_dhe_ke` (resumption with a fresh key exchange), and the pod's software X25519 or P-256 costs
-over 100 ms. The SDK and hwe2e open a connection per command, so each command takes about 150 ms
-longer. Options:
+A TLS 1.3 resumption repeats the key exchange (Go and Python offer only `psk_dhe_ke`), so opening a
+connection per command, which TLS 1.2's cheap resumption had hidden, cost about 150 ms a command.
+Embedded and instrument clients normally keep one session open (MQTT, SCPI raw socket, HiSLIP), and
+so do ours now:
 
-1. Clients keep one connection open per pod (SDK, hwe2e): no handshake after the first, faster than
-   any resumption. The right fix; a larger change on the host side.
-2. PSK-only resumption (`psk_ke`): about as fast as TLS 1.2's. Python can offer it
-   (`OP_ALLOW_NO_DHE_KEX`), Go cannot, and mbedTLS prefers `psk_dhe_ke` when both are offered, so the
-   pod would have to drop `psk_dhe_ke` and Go clients would no longer resume at all. A resumed key
-   then rests on the full handshake's key exchange (hybrid post-quantum later) and the per-boot
-   ticket key, without forward secrecy of its own.
-3. A faster X25519 (Monocypher, already in the firmware, as a PSA driver): roughly halves it.
+- **SDK** (`TcpTransport`): one kept command connection. Commands from every thread are pipelined on
+  it: each is sent as soon as the send lock is free and waits for its own reply; the pod answers a
+  connection's requests in order. A connection the pod closed is dialed again before the next
+  command; a lone request on a reused connection lost before any reply byte is sent again once.
+  Captures, uploads, UART and DAP keep their own connections. `test_e2e_pod.py` over TLS 1.3: 211 s
+  with a connection per command, 38 s kept. 4 threads x 25 commands: 100 commands in 0.42 s.
+- **Why not more connections for more parallel commands:** one hw worker task runs every command on
+  the pod, whatever connection it came in on, so a second command connection runs nothing sooner; it
+  costs a handshake and one of the 3 TLS sessions. Pipelining gives the same throughput on one. A
+  request id in the protocol (replies out of order) is only worth adding once the pod runs long
+  commands without holding the worker; until then replies are in order and need no id.
+- **Pod** (`net_evict.c`): a command connection idle for 120 s is closed, and a TLS client that finds
+  all 3 TLS sessions taken closes the one idle the longest (2 s or more; JSON mode, nothing to send,
+  last request answered). A refusal is counted in `status` `lan_tls.refused`; the SDK retries a
+  refused handshake 3 times with jitter, then names the reason. Bench-checked on benchpod-30a9f1.
+
+The other clients and the rest of the 2026-11-28 connection audit (cloud transport, CLI, server, web
+app, cloud backoff, SCPI worker blocking) are fixed in their own PRs.
 
 Still to do before this can be released:
 
-- Decide the per-connection time (above).
 - With the Ethernet plugged in: pairing over resumed connections on the LAN (the USB link does not
   require pairing), and the cloud link through Cloudflare.
 - The boot path (a pod with no certificate record makes one on the hw worker) on hardware.
