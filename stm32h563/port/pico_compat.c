@@ -8,6 +8,9 @@
 #include "stm32h5xx_hal.h"
 #include "FreeRTOS.h"
 #include "task.h"
+#include "time_math.h"
+
+void hal_tick_use_us_clock(void);   /* stm32h5xx_hal_timebase_tim.c */
 
 static TIM_HandleTypeDef htim2;
 static volatile uint32_t s_us_hi;          /* high 32 bits of the µs counter */
@@ -34,6 +37,9 @@ void pico_compat_init(void)
     HAL_NVIC_SetPriority(TIM2_IRQn, 1, 0);
     HAL_NVIC_EnableIRQ(TIM2_IRQn);
     HAL_TIM_Base_Start_IT(&htim2);
+
+    /* From here HAL_GetTick follows this clock, not the 17 s cycle counter. */
+    hal_tick_use_us_clock();
 }
 
 uint64_t time_us_64(void)

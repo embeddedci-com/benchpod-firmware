@@ -32,9 +32,9 @@ static uint32_t           s_last_change_ms[WD_TASK_COUNT];
 static int                s_started;
 /* HAL_GetTick() of each task's last heartbeat and of the last IWDG refresh, read by the
    early-warning interrupt to name the task that stalled (the net task that services the IWDG
-   may be the one that hung).  The interrupt does not read the clock itself: HAL_GetTick counts
-   CPU cycles and loses ~17 s when nothing calls it for that long, which is exactly what a hung
-   net task causes.  The early warning fires a fixed time after the last refresh instead. */
+   may be the one that hung).  The interrupt does not read the clock itself (HAL_GetTick is
+   safe to call from an interrupt, but it is not needed): the early warning fires a fixed time
+   after the last refresh instead. */
 static volatile uint32_t  s_hb_ms[WD_TASK_COUNT];
 static volatile uint32_t  s_refresh_ms;
 #define IWDG_EWI_AFTER_MS   ((IWDG_RELOAD_VAL - IWDG_EWI_VAL) * 1000u / 125u)
