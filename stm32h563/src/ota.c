@@ -15,6 +15,7 @@
 
 #include "mbedtls/sha256.h"
 #include <stdbool.h>
+#include <stdlib.h>
 
 #include <string.h>
 #include <stdio.h>
@@ -115,6 +116,11 @@ static blob_id_t target_blob(ota_target_t t) {
 /* The manifest of the bridge or firmware image being received: kept with it in its W25Q slot,
    where the bridge, or the loader (docs/design/ota-fallback.md), checks it again. */
 static uint8_t s_sig_copy[FW_SIGN_MANIFEST_LEN];
+/* A format 2 head came with the begin: the client sends the LMS part (FW_SIGN_PQ_TAIL_LEN bytes)
+   right after the image, staged at OTA_PSRAM_BASE + s_size, and ota_end checks it. */
+static bool s_pq;
+
+static uint32_t staged_len(void) { return s_size + (s_pq ? FW_SIGN_PQ_TAIL_LEN : 0u); }
 
 /* A configuration blob must make sense before it is installed (the company CA must parse);
    cloud_extras.c provides the check on the pod, the host tests take this default. 0 = fine. */
@@ -226,23 +232,26 @@ static const char *signature_refusal(bool external_lan, char *e, size_t cap) {
 static int check_signature(const uint8_t *sig, size_t sig_len, const uint8_t expect[32], bool external_lan) {
     fw_sig_manifest_t m;
     memset(&m, 0, sizeof(m));
-    s_sig = fw_sign_check(sig, sig_len, (uint8_t)s_target, s_size, expect, &m);
+    s_sig = fw_sign_check_head(sig, sig_len, (uint8_t)s_target, s_size, expect, &m);
+    s_pq = s_sig == FW_SIG_OK && m.format == 2u;
     s_sig_release = m.release;
     s_sig_flags = m.flags;
     s_sig_key[0] = '\0';
     if (s_sig != FW_SIG_NONE && s_sig != FW_SIG_FORMAT)
         for (unsigned i = 0; i < FW_SIGN_KEY_ID_LEN; i++)
             snprintf(s_sig_key + 2 * i, 3, "%02x", m.key_id[i]);
-    LOG_I("[ota] signature: %s%s%s (policy %s%s)\n", fw_sign_result_name(s_sig),
-          s_sig_key[0] ? ", key " : "", s_sig_key, fw_sign_policy_name(fw_sign_policy()),
-          external_lan ? ", from the LAN" : "");
+    LOG_I("[ota] signature: %s%s%s%s (policy %s%s)\n", fw_sign_result_name(s_sig),
+          s_sig_key[0] ? ", key " : "", s_sig_key, s_pq ? ", format 2: LMS part after the image" : "",
+          fw_sign_policy_name(fw_sign_policy()), external_lan ? ", from the LAN" : "");
     char e[64];
     const char *why = signature_refusal(external_lan, e, sizeof(e));
+    if (!why && s_pq && s_target == OTA_TARGET_BRIDGE)   /* the bridge checks format 1 itself */
+        why = "signature: format (the bridge takes format 1 manifests)";
     if (!why) {
-        if (s_sig == FW_SIG_OK && (s_target == OTA_TARGET_BRIDGE || s_target == OTA_TARGET_FIRMWARE))
-            memcpy(s_sig_copy, sig, FW_SIGN_MANIFEST_LEN);
+        if (s_sig == FW_SIG_OK) memcpy(s_sig_copy, sig, FW_SIGN_MANIFEST_LEN);
         return 0;
     }
+    s_pq = false;
     set_err(why);
     return -1;
 }
@@ -258,6 +267,7 @@ static int begin_signed(uint32_t size, const char *sha256_hex, ota_target_t targ
     if (s_state == OTA_APPLYING) { set_err("begin"); return -1; }   /* touches nothing */
     s_sig = FW_SIG_NONE;
     s_sig_key[0] = '\0';
+    s_pq = false;
     if (!target_known(target)) { set_err("bad target"); return -1; }
     if (target == OTA_TARGET_ESP && !blob_listed(BLOB_ESP)) {
         set_err("this BenchPod has no ESP32-C3: it takes no esp image");
@@ -302,7 +312,8 @@ int ota_data(uint32_t offset, const uint8_t *buf, uint32_t len) {
     if (s_state != OTA_RECEIVING) { set_err("not receiving"); return -1; }
     s_activity_ms = s_clock_ms;
     if (len == 0) return 0;
-    if (offset > s_size || len > s_size - offset) { set_err("chunk out of range"); return -1; }
+    uint32_t total = staged_len();   /* a format 2 manifest's LMS part follows the image */
+    if (offset > total || len > total - offset) { set_err("chunk out of range"); return -1; }
 
     psram_regions_dirty(OTA_PSRAM_BASE + offset, len, "a firmware update staged into PSRAM");
     psram_bus_acquire();
@@ -420,12 +431,44 @@ int ota_read_staged(uint32_t off, uint8_t *buf, uint32_t n) {
     return rc;
 }
 
+/* The whole format 2 manifest: the head from the begin, the LMS part staged after the image. A
+   malloc'd FW_SIGN_MANIFEST2_LEN buffer the caller frees, or NULL (error set). */
+static uint8_t *staged_manifest2(bool held) {
+    uint8_t *m = malloc(FW_SIGN_MANIFEST2_LEN);
+    if (!m) { set_err("out of memory"); return NULL; }
+    memcpy(m, s_sig_copy, FW_SIGN_MANIFEST_LEN);
+    if (!held) psram_bus_acquire();
+    int rc = psram_read(OTA_PSRAM_BASE + s_size, m + FW_SIGN_MANIFEST_LEN, FW_SIGN_PQ_TAIL_LEN);
+    if (!held) psram_bus_release();
+    if (rc != 0) { free(m); set_err("psram read failed"); return NULL; }
+    return m;
+}
+
+/* Format 2: both signatures over the whole manifest (fw_sign_check). 0 = good. */
+static int pq_check(bool held) {
+    uint8_t *m = staged_manifest2(held);
+    if (!m) return -1;
+    fw_sig_result_t r = fw_sign_check(m, FW_SIGN_MANIFEST2_LEN, (uint8_t)s_target, s_size, s_expect, NULL);
+    free(m);
+    s_sig = r;
+    if (r == FW_SIG_OK) return 0;
+    char e[64];
+    snprintf(e, sizeof(e), "signature: %s (the post-quantum part)", fw_sign_result_name(r));
+    set_err(e);
+    return -1;
+}
+
 int ota_end(void) {
     if (s_state != OTA_RECEIVING) { set_err("not receiving"); return -1; }
-    if (s_received < s_size) { set_err("incomplete image"); return -1; }
+    if (s_received < staged_len()) {
+        set_err(s_received >= s_size ? "incomplete image: format 2 LMS part missing"
+                                     : "incomplete image");
+        return -1;
+    }
     int rc = staged_hash_check(false);
     if (rc < 0) return -1;
     if (rc > 0) { set_err("sha256 mismatch"); return -1; }
+    if (s_pq && pq_check(false) != 0) return -1;
     if (s_target == OTA_TARGET_FIRMWARE && staged_fits_this_flash() != 0) return -1;
     if (s_target == OTA_TARGET_FIRMWARE && staged_keeps_enforcement() != 0) return -1;
     if (s_target == OTA_TARGET_FIRMWARE && ota_loader_present() && staged_has_loader_app() != 0) return -1;
@@ -453,6 +496,7 @@ void ota_abort(void) {
     s_target   = OTA_TARGET_FIRMWARE;
     s_size     = 0;
     s_received = 0;
+    s_pq       = false;
     s_err[0]   = '\0';
     LOG_I("[ota] aborted\n");
 }
@@ -787,10 +831,18 @@ int ota_store_fw_slot(int blob) {
     if (s_state != OTA_VERIFIED || s_target != OTA_TARGET_FIRMWARE) return -1;
     if (staged_has_loader_app() != 0) return -1;
     if (s_sig != FW_SIG_OK) { set_err("the boot loader installs signed firmware only"); return -1; }
+    /* The loader checks the manifest again: format 2 goes whole (head + LMS part), and is checked
+       once more here in case the staging area changed since ota_end. */
+    uint8_t *m2 = NULL;
+    if (s_pq) {
+        if (pq_check(false) != 0) return -1;
+        if (!(m2 = staged_manifest2(false))) return -1;
+    }
     w25q_session_open();
     int rc = blob_store_write_ext((blob_id_t)blob, s_size, 0u, s_expect, staged_src, NULL,
-                                  s_sig_copy, sizeof(s_sig_copy));
+                                  m2 ? m2 : s_sig_copy, m2 ? FW_SIGN_MANIFEST2_LEN : sizeof(s_sig_copy));
     w25q_session_close();
+    free(m2);
     if (rc != 0) set_err("could not write the firmware slot in the W25Q");
     LOG_I("[ota] firmware in the W25Q %s slot: %s\n", blob_name((blob_id_t)blob), rc == 0 ? "stored" : "FAILED");
     return rc;

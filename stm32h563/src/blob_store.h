@@ -89,7 +89,7 @@ typedef enum {
 #define BLOB_COMMIT_OFF    0x80u         /* commit word, inside the header sector */
 #define BLOB_COMMIT_MAGIC  0x544D4F43u   /* "COMT" */
 #define BLOB_EXTRA_OFF     0x100u        /* optional extra bytes in the header sector (a manifest) */
-#define BLOB_EXTRA_MAX     0x100u
+#define BLOB_EXTRA_MAX     0x700u        /* a format 2 manifest is 1,588 bytes (fw_sign.h) */
 
 typedef struct {
     uint32_t magic;          /* BLOB_HDR_MAGIC */
