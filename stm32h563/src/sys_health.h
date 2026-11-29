@@ -28,6 +28,7 @@ unsigned    sys_health_stack_min_free(void);
 
 unsigned    sys_health_heap_free(void);        /* current free heap, bytes     */
 unsigned    sys_health_heap_min_free(void);    /* lowest-ever free heap, bytes  */
+unsigned    sys_health_heap_largest(void);     /* largest free block now, bytes (fragmentation) */
 /* The main stack (MSP: main() before the scheduler, then every interrupt) has the top
    _Min_Stack_Size (4 KB) of RAM below _estack; newlib's heap may not grow into it (libc_heap.c).
    main() paints it once at boot (sys_health_msp_paint); sys_health_msp_free() is the least it has

@@ -168,6 +168,7 @@ const char *psram_selftest_str(void) { return "inoperable (iCE40 pad open)"; }
 bool signal_engine_psram_operable(void) { return false; }
 unsigned sys_health_heap_free(void) { return 999999; }   /* 640 KB of RAM: six digits */
 unsigned sys_health_heap_min_free(void) { return 999999; }
+unsigned sys_health_heap_largest(void) { return 999999; }
 unsigned sys_health_stack_min_free(void) { return 99999; }
 int sys_health_tasks(sys_health_task_t *out, int max) {
     static const char *real[] = { "hw", "net", "usb", "console", "IDLE", "Tmr Svc" };

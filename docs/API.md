@@ -1956,7 +1956,7 @@ Older firmware answers `BP0002` (unknown command): read them from its `status` t
 ```
 
 ```json
-{"status":"ok","data":{"heap_free":128120,"heap_min":126280,"stack_min":400,
+{"status":"ok","data":{"heap_free":128120,"heap_min":126280,"heap_largest":98304,"stack_min":400,
  "lwip_mem_max":12288,"lwip_mem_size":65536,"pbuf_pool_max":1,"pbuf_pool_size":16,
  "malloc_failures":0,"rx_dropped":0,"tx_dropped":0,"board_rev_mv":2728,
  "stacks":{"usb":2792,"console":3680,"net":12048,"hw":6992,"IDLE":400}}}
@@ -1965,6 +1965,7 @@ Older firmware answers `BP0002` (unknown command): read them from its `status` t
 | Field | Type | Description |
 |---|---|---|
 | `heap_free`, `heap_min` | integer | Free heap bytes now, and the lowest since boot. |
+| `heap_largest` | integer | The largest free heap block now, in bytes. A big gap to `heap_free` means a fragmented heap; a new LAN TLS client is refused when it is under 18 KB, because the cloud link needs one 16 KB block to reconnect. |
 | `stack_min` | integer | The lowest free stack bytes of any task since boot; `stacks` says which. |
 | `stacks` | object | Per task (every task, `IDLE` and the timer task included): the lowest free stack bytes since boot. |
 | `lwip_mem_max`, `lwip_mem_size` | integer | The network stack's heap: the most used since boot, and its size. |

@@ -676,8 +676,8 @@ static void con_status(int argc, char **argv, console_out_t out, void *ctx)
     op(out, ctx, "  lwip   : mem max %lu of %lu B, pbuf pool max %u of %u\r\n",
        (unsigned long)lwip_stats.mem.max, (unsigned long)lwip_stats.mem.avail,
        (unsigned)lwip_stats.memp[MEMP_PBUF_POOL]->max, (unsigned)lwip_stats.memp[MEMP_PBUF_POOL]->avail);
-    op(out, ctx, "  heap   : %u B free, %u B min\r\n",
-       sys_health_heap_free(), sys_health_heap_min_free());
+    op(out, ctx, "  heap   : %u B free, %u B min, largest block %u B\r\n",
+       sys_health_heap_free(), sys_health_heap_min_free(), sys_health_heap_largest());
 }
 
 #if !defined(BENCHPOD_RELEASE)   /* development builds only: bench diagnostics */
