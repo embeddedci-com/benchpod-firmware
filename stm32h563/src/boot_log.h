@@ -22,6 +22,15 @@
  * BACKUP_X (its sha256 prefix, BL_HASH_BYTES) and CONFIRM. That copy carries no signature; the
  * loader restores it only while its sha256 matches the prefix pinned in internal flash.
  *
+ * Signature policy (docs/design/firmware-signing.md, "Locking the signature policy"): POLICY
+ * (arg BL_POLICY_PQ) latches "format 2 required", REVOKE + REVOKE_X name a key nobody may sign
+ * with any more. Both only ever add a restriction: no record undoes them, compaction writes the
+ * policy bits into the new header (its arg; a POLICY record follows as a second copy) and the
+ * revocations right after that, and only erasing
+ * the sector by DFU clears them. The loader and
+ * the app read them at every boot and hand them to fw_sign. Replay also collects them from a
+ * sector it cannot otherwise use (a header lost to a power cut during compaction).
+ *
  * Everything here is pure: flash, the W25Q and the app check come in through bl_io_t, so the host
  * tests can cut the power at every step (test/test_boot_log.c).
  */
@@ -43,7 +52,7 @@
 #define BL_SPARE_RECS    16u           /* the app compacts the log when fewer are free */
 
 enum {
-    BL_K_HEADER   = 1,   /* record 0: tag BL_MAGIC */
+    BL_K_HEADER   = 1,   /* record 0: tag BL_MAGIC, arg the BL_POLICY_* bits carried over */
     BL_K_PENDING  = 2,   /* app: slot holds an update to install (tag: its sha256 prefix) */
     BL_K_TRIAL    = 3,   /* loader: installed slot, now on trial */
     BL_K_ATTEMPT  = 4,   /* loader: one boot of the trial image */
@@ -55,7 +64,16 @@ enum {
     BL_K_UNTRACKED = 10, /* app: the running app is not the image of the slot the log names */
     BL_K_BACKUP   = 11,  /* app: slot holds a copy of the running image; sha256 bytes 0..5 */
     BL_K_BACKUP_X = 12,  /* app: the same copy, sha256 bytes 6..11 (completes the pin) */
+    BL_K_POLICY   = 13,  /* app: arg BL_POLICY_* bits latched on for good */
+    BL_K_REVOKE   = 14,  /* app: slot = key kind (BL_KEY_*), tag = key id bytes 0..3, arg = 4..5 */
+    BL_K_REVOKE_X = 15,  /* app: the same key, tag = bytes 0..3 again, arg = 6..7 (completes it) */
 };
+
+#define BL_POLICY_PQ     0x0001u       /* format 1 (Ed25519-only) manifests are refused */
+#define BL_KEY_ED25519   0u            /* fw_sign key kinds */
+#define BL_KEY_LMS       1u
+#define BL_KEY_ID_LEN    8u            /* FW_SIGN_KEY_ID_LEN, FW_SIGN_LMS_KEY_ID_LEN */
+#define BL_MAX_REVOKED   8u
 
 #define BL_HASH_BYTES    12u           /* sha256 prefix pinned for an unsigned backup (96 bits) */
 
@@ -94,6 +112,11 @@ typedef struct {
     uint8_t  pin_lo_slot;    /* BACKUP seen, BACKUP_X not yet */
     bool     board_set;
     uint16_t board_pins;
+    uint16_t policy;         /* BL_POLICY_* bits latched on */
+    uint8_t  n_revoked;
+    struct { uint8_t kind; uint8_t id[BL_KEY_ID_LEN]; } revoked[BL_MAX_REVOKED];
+    uint8_t  rv_lo_kind;     /* REVOKE seen, REVOKE_X not yet (BL_NONE: none) */
+    uint8_t  rv_lo[6];
 } bl_state_t;
 
 /* Chip-select pins of the W25Q and the PSRAM, for the loader (digital v4 moved them). A pin is
@@ -166,6 +189,15 @@ int bl_app_confirm(const bl_io_t *io, bl_state_t *st);
 int bl_app_fail(const bl_io_t *io, bl_state_t *st);
 /* Record the chip-select pins when the log does not hold these yet. */
 int bl_app_set_board(const bl_io_t *io, bl_state_t *st, uint16_t pins);
+/* Latch BL_POLICY_PQ: from now on the loader and the app refuse format 1 manifests. 0 = ok (also
+   when it already was). */
+int bl_app_require_pq(const bl_io_t *io, bl_state_t *st);
+/* Revoke the key `id` of `kind` (BL_KEY_*). 0 = ok (also when it already was), -1 = flash error,
+   -2 = BL_MAX_REVOKED keys are revoked already. Whether it may be revoked (a built-in key, not
+   the last one of its kind) is fw_sign_revoke_check's call, before this. */
+int bl_app_revoke(const bl_io_t *io, bl_state_t *st, uint8_t kind, const uint8_t id[BL_KEY_ID_LEN]);
+bool bl_revoked(const bl_state_t *st, uint8_t kind, const uint8_t id[BL_KEY_ID_LEN]);
+
 /* "confirmed", "trial", "pending", "rolled-back" or "none" (also after UNTRACKED), for status. */
 const char *bl_state_name(const bl_state_t *st);
 
