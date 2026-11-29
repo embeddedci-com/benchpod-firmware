@@ -287,6 +287,31 @@ signature check. That is unavoidable and happens once per pod.
 - Rotation: a release adds the next key and can drop a revoked one; the pod persists a minimum
   key generation once it boots a release that raises it.
 
+### Rotating an HSS root (4.0.9 on)
+
+The loader checks every install and every rollback with the keys built into it, so a root the
+loader does not have signs nothing a pod can install, however many firmware builds carry it. From
+4.0.9 a new loader reaches pods without DFU ([`loader_update`](../API.md#loader_update--replace-the-boot-loader),
+[ota-fallback.md](ota-fallback.md#loader-update)). Adding root 3 and retiring root 1:
+
+1. Generate root 3 offline (`fwsign.py keygen-lms`, kept like the other roots) and commit
+   `keys/lms-release-3.pub`. Bump `LOADER_VERSION` in `loader/loader.c`. The release built from
+   that has roots 1, 2 and 3 in the loader and in the app.
+2. Sign that release with a release key certified by a root every pod still has (1 or 2), and
+   install it over the air as usual. The app now trusts root 3; the loader on the pods does not
+   yet (`sig_lock` shows `"in_loader":false` for it).
+3. On each pod, once it is confirmed: `loader_update` with `"confirm":"update-loader"`. The
+   loader from step 1 replaces the old one (it has every key the app trusts, its version is
+   higher, and it came from the signed release). `sig_lock` then shows `"in_loader":true`.
+4. Sign later releases with release keys under root 3. When every pod has the new loader,
+   revoke root 1 (`sig_lock` `"revoke":"<root 1 id>","kind":"lms"`): the boot log keeps it, and
+   the loader and the app refuse anything under root 1 from then on. A later release may drop
+   `lms-release-1.pub`; `loader_update` accepts a loader without a revoked key.
+
+Order matters: never revoke a root before the pod's loader trusts the next one (the last
+unrevoked root of a kind cannot be revoked anyway), and never ship a release whose loader lacks a
+root the app still trusts (`loader_update` refuses such a loader: `missing-key`).
+
 ## Server and CLI
 
 - Server: `FirmwareReleaseWatcher` downloads the `.sig` files and verifies them itself before it

@@ -335,6 +335,7 @@ Commands that send several packets or switch the connection to raw bytes need a 
 | `speedtest` | T1 | Cloud throughput probe over a tunnel | none (raw bytes) | no |
 | `sig_policy` | T0/T2 | Read or set which signed updates the pod accepts; clear the rollback floor over the USB link | object | no |
 | `sig_lock` | T3 | Read, or lock for good, the signature policy: require format 2 (post-quantum) manifests, revoke a signing key | object | no |
+| `loader_update` | T3 | Check, or write, the boot loader of the running release over the running loader (new keys, fixes) | object | no |
 | `lan_policy` | T0/T2 | Read or set what the LAN API may do | object | no |
 | `usb_network` | T0/T2 | Read, or over the USB link set, the USB network adapter setting | object | no |
 | `log_level` | T0 | Read or set the console log level | object | no |
@@ -4897,7 +4898,7 @@ only.
 | `ota_begin` | `size`, `sha256` (64 hex), optional `target` (`gw0`, `gw1`, `gw2`, `esp`, `bridge`, `xip`, `xip_prog`, `ca`, `tls`; none = firmware), `version`, `sig` (base64url signed manifest) | Starts a session. The signature is checked here against the [signature policy](#sig_policy--which-firmware-and-blob-updates-the-pod-accepts) (the `ca` and `tls` targets are configuration and are not signed; `bridge`, the Wi-Fi bridge's firmware, always needs a good signature because the bridge checks it again, and so does `esp` from firmware 3.10.7). From firmware 4.0.0 every code image (firmware, gateware, `esp`) needs a good signature on every transport, and a signed firmware below the rollback floor is refused (same section). `xip` is code the pod runs straight from its W25Q (blob `blob-xip.bin`, made by the same build as the firmware): it is listed by `blob_status` and accepted only on boards that can run it, and only the image the running firmware was built with (another one is refused with `ota_begin`'s `error` "this xip image was not built with this firmware"). `xip_prog` is the second such image (the `prog_flash` protocols, `blob-xip_prog.bin`) under the same rules (signing target 10). |
 | `ota_data` | `offset`, `data` (base64url) | Writes one chunk at a byte offset. |
 | `ota_end` | none | Checks the SHA-256, both signatures of a format 2 manifest (and, for the firmware, that the image fits this MCU's flash and can enforce the policy); `state` becomes `verified` or `error`. |
-| `ota_status` | none | The session, from any transport (T0). `fw_boot` is the state of the running firmware in the loader's boot log: `confirmed`, `trial` (new, not yet healthy for 15 s), `pending`, `rolled-back` (the last update did not come up and the previous firmware was put back), `none` (installed by DFU or by an older firmware, no update since: the next update first saves the running firmware in the W25Q as its rollback source) or `no-loader`. `blobs_stale` is true when the W25Q code images (xip, xip_prog) do not match this firmware and could not be restored from the copy kept with its firmware slot: run `install-blobs`. `sig_policy` (feature `sig_lock`) is `pq-required` once [`sig_lock`](#sig_lock--lock-the-signature-policy-for-good) latched format 2, else `format1-allowed`. |
+| `ota_status` | none | The session, from any transport (T0). `fw_boot` is the state of the running firmware in the loader's boot log: `confirmed`, `trial` (new, not yet healthy for 15 s), `pending`, `rolled-back` (the last update did not come up and the previous firmware was put back), `none` (installed by DFU or by an older firmware, no update since: the next update first saves the running firmware in the W25Q as its rollback source) or `no-loader`. `blobs_stale` is true when the W25Q code images (xip, xip_prog) do not match this firmware and could not be restored from the copy kept with its firmware slot: run `install-blobs`. `sig_policy` (feature `sig_lock`) is `pq-required` once [`sig_lock`](#sig_lock--lock-the-signature-policy-for-good) latched format 2, else `format1-allowed`. `loader_version` (feature `loader_update`) is the running loader's version (0: a loader from before 4.0.9), and `loader_update` the last [`loader_update`](#loader_update--replace-the-boot-loader) since boot: `idle`, `done` or `failed`. |
 | `ota_abort` | none | Drops the staged image. |
 | `ota_selftest` | none | Checks the firmware install path without installing anything: the loader is below the firmware, its boot log reads, and the W25Q can hold both firmware slots. Replies `{"selftest":"pass"}`; the console log says what was found. |
 | `ota_commit` | none | Firmware: replies `{"committing":true}`, stores the image in a W25Q firmware slot and resets; the loader installs it and puts the previous firmware back if the new one does not boot healthy three times. A power cut at any point ends with the old or the new firmware running. A blob: writes the slot and replies with the session. `esp`: replies with `state` `applying` and writes the image into the ESP32-C3 in the background (about 2 minutes, Wi-Fi down meanwhile; a commit sent over Wi-Fi may lose its reply), then `state` becomes `installed`, or `error` with the reason (the C3 is then left without a usable image). Poll `ota_status` until then: nothing may begin, abort or overwrite the session meanwhile, and captures and uploads answer busy. |
@@ -5791,9 +5792,16 @@ hole: someone at the pod can already install an unsigned app by DFU, which could
 
 ```json
 {"status":"ok","data":{"sig_policy":"pq-required","keys":[
- {"kind":"ed25519","key_id":"<key id>","revoked":false},
- {"kind":"lms","key_id":"b8941b336ef346a2","revoked":false}],"revoked_release_keys":[]}}
+ {"kind":"ed25519","key_id":"<key id>","revoked":false,"in_loader":true},
+ {"kind":"lms","key_id":"b8941b336ef346a2","revoked":false,"in_loader":true}],"revoked_release_keys":[],
+ "loader_version":1}}
 ```
+
+`in_loader` (feature `loader_update`) says whether the running boot loader trusts that key too
+(`null`: no loader below the firmware); the loader checks every install and rollback with its own
+keys, so a key with `false` signs nothing the pod can install until
+[`loader_update`](#loader_update--replace-the-boot-loader) brings a loader that has it.
+`loader_version` is the running loader's version.
 
 - **`require_pq`**: from now on only format 2 manifests (`.sig2`, Ed25519 and LMS,
   [firmware-signing.md](design/firmware-signing.md)) are accepted: an OTA with a format 1
@@ -5822,6 +5830,54 @@ A power cut in the middle of the boot log's compaction (every few hundred update
 sector is erased and rewritten) is the one moment the locks can be lost: the latch only during
 the erase and its first write, a revocation during the next five writes too (well under a
 millisecond after the erase). `sig_lock` shows what the pod enforces; set it again if it is gone.
+
+### `loader_update` — replace the boot loader
+
+Feature `loader_update`. The release file is the boot loader plus the firmware, and its signed
+manifest covers both, but an update over the air installs only the firmware: the loader stays
+as it was. `loader_update` writes the loader part of the **running** release over the running
+loader, so a loader with new keys (a new HSS root) or fixes gets onto a pod without USB DFU.
+
+```json
+{"cmd":"loader_update"}
+{"cmd":"loader_update","confirm":"update-loader"}
+```
+
+```json
+{"status":"ok","data":{"result":"would-update","loader_version":1,"release_loader_version":2}}
+{"status":"ok","data":{"result":"done","loader_version":2,"release_loader_version":2,"sectors":3,"us":91000}}
+{"status":"ok","data":{"result":"same","loader_version":2,"release_loader_version":2,
+ "reason":"the running loader is the one in this firmware's release file already"}}
+```
+
+Without `confirm` it only checks: `result` is `would-update`, or why not (`same`, `not-confirmed`,
+`unsigned`, `need-format2`, `bad-image`, `no-policy`, `downgrade`, `missing-key`, `low-supply`,
+`busy`, `no-loader`) with a `reason`. With `"confirm":"update-loader"` it writes, and a refusal
+is an error `loader_update: <why>`. The loader runs from the next reset (`reboot`).
+
+The pod writes a loader only when all of these hold:
+
+- the running firmware is **confirmed** (not on trial or pending) and is the image in its W25Q
+  slot: a firmware installed by USB DFU has no signed copy on the pod and is refused;
+- the slot is hashed again and its manifest verifies **now** (revoked keys refused); with the
+  format 2 latch ([`sig_lock`](#sig_lock--lock-the-signature-policy-for-good)) the manifest must
+  be format 2. The loader comes from that slot, so these are the bytes the release signed;
+- the new loader is a loader (fw_info, vectors), enforces signatures, reads the boot log's
+  signature locks, and its version is not below the running loader's;
+- it trusts every signing key this firmware trusts and has not revoked (a loader that lacks one
+  could not install the next release);
+- the supply is good (the MCU's voltage detector) and nothing holds the W25Q/PSRAM bus or the
+  flash (an update being staged, a capture, a flash job: `busy`).
+
+The write takes the three loader sectors in one pass with interrupts off: erase, program and read
+back each, then a CRC of the whole loader against the one taken before. `us` is how long that was.
+**A power cut during it leaves no working loader**: the pod then needs USB DFU
+(`benchpod flash-self`, or BOOT0 and DFU). The window is that `us` (about 0.1 s; see
+[ota-fallback.md](design/ota-fallback.md#loader-update)). A write that fails without a cut
+reports `loader_update: the loader write failed ...`: do not reset, run it again.
+
+Tier T3 (an organization owner or admin from the cloud), the USB link, or a paired LAN computer
+(an unpaired one gets `BP0081`, `lan_not_paired`). The USB console has `loader-update [confirm]`.
 
 ### `lan_policy` — what the external LAN may do
 

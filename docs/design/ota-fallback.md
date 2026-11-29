@@ -29,7 +29,7 @@ bank is 512 KB), so the fix is option 2: a small loader that never changes throu
 | Firmware installed outside the loader | USB DFU and the in-place updater of a firmware from before the loader rewrite the app but leave the boot log (bank 2) alone, so the log still names an older slot image as the rollback source. At every boot the app compares the running app with the slot the log names (length, fw_info block and CRC trailer, which covers every app byte); when they differ it appends *untracked*: no rollback source, `fw_boot` `none`. |
 | First update after that | Before an update is written, the app makes sure a slot holds the running firmware. When none does, it copies the running image from internal flash into the rollback slot (and its xip/xip_prog pair next to it), then appends *backup* with the first 12 bytes of its SHA-256 and *confirm*. If the copy fails, the update is refused. The update then goes into the other slot as usual, so a bad first update rolls back to the firmware that ran before it, not to an older slot image. The copy costs about 1 MB of W25Q writes, once per firmware installed outside the loader. |
 | Signatures | Anything the loader copies from the W25Q needs a good manifest from the keys built into the loader, with one exception: the backup of a firmware that already ran, which has no manifest on the pod (DFU carries none). The loader copies an unsigned slot only when it is the backup slot and its SHA-256 matches the 96-bit prefix pinned in internal flash, which the W25Q cannot change. Changing the pin needs code running in the app, which can already write the app area itself, so this opens nothing new. The app in internal flash is checked by CRC only: it got there through the loader (signed) or through DFU (physical access), as today. A release signed with a key the loader does not know cannot install: a key rotation needs a loader update by DFU first. |
-| Loader update | Only by DFU (`benchpod flash-self` writes the whole file). Keeping the loader immutable is the point; an OTA path for it can come later. |
+| Loader update | Never by an install: the loader never writes itself, and an OTA install writes only the app part. From 4.0.9 the app can write it on request, from the running release's own verified slot ([Loader update](#loader-update) below); DFU (`benchpod flash-self`) still works. |
 | Getting there | A 4.0.x pod installs the new file with its own in-place install, once (the same risk as any update before this). The loader then finds no boot log (the sector holds the old self-test pattern or nothing), erases it and starts one. The `fw` copy 4.0.x wrote has no manifest and is never restored. The new firmware records itself as untracked, and its first update saves it as the rollback source first (above). |
 | Hardware | The loader runs on the reset clock with no HAL. It touches the W25Q only to install or restore: holds the iCE40 in reset, takes the bus (PG0), single-SPI reads over OCTOSPI1, then resets the chip so the app starts from a clean state. Chip selects: PE3/PE4, or what the app recorded in the boot log (digital v4). |
 | W25Q code images | The xip and xip_prog blobs belong to one firmware build. A copy of the pair that matches the running firmware is kept next to its firmware slot (W25Q 0x400000/0x440000 for `fw`, 0x480000/0x4C0000 for `fw-b`), saved at boot and after an xip blob install, and copied back into the live slots at boot when a rollback left them mismatched (`src/xip_keep.c`, host test `test/test_xip_keep.c`). What cannot be restored (a firmware installed by DFU, or blobs never installed for that build) shows as `blobs_stale` in `ota_status`: run `benchpod install-blobs`. |
@@ -38,6 +38,31 @@ bank is 512 KB), so the fix is option 2: a small loader that never changes throu
 
 The pure parts (boot log replay, the loader's decision, the app's install and confirm steps) are in
 `stm32h563/src/boot_log.c` and host-tested with power cuts at every step (`test/test_boot_log.c`).
+
+## Loader update
+
+Added 2026-11-29 for 4.0.9 (`loader_update`, [API.md](../API.md#loader_update--replace-the-boot-loader);
+code in `stm32h563/src/loader_update.c`, `loader_update_hw.c` and `fw_boot.c`). The loader carries
+the signing keys it checks installs with, so a new HSS root (or a revoked one) needs a new loader on
+every pod. Before this that meant USB DFU at each pod.
+
+| Item | Decision |
+|---|---|
+| Trigger | Explicit only: the `loader_update` command (`"confirm":"update-loader"`, tier T3: USB link, paired LAN computer, cloud owner or admin) or the console's `loader-update confirm`. Without the confirm word it only reports what it would do. Never automatic after an OTA. |
+| Source | The loader part (the first 24 KB) of the running firmware's own W25Q slot. That slot holds the whole release file and its manifest; the manifest's size and SHA-256 cover the whole file, loader included (the loader's `slot_check` hashes from offset 0). The app has no embedded copy of the loader (it would cost 24 KB of a nearly full app area). |
+| Trust | The slot is hashed again with the loader part read into RAM, and its manifest is checked again now (revocations apply). So the bytes in RAM are the signed ones, and only a release built by the release workflow can bring a loader. Under the PQ latch the manifest must be format 2. A firmware installed by DFU has no signed slot and cannot update the loader. |
+| Confirmed only | The running firmware must be confirmed (not trial, pending, rolled back or untracked), boot normally (not safe mode), and match the slot the boot log names. |
+| Anti-downgrade | The loader's version is `reserved[1]` of its fw_info block (`LOADER_VERSION` in `loader/loader.c`, 1 from 4.0.9; older loaders read 0). A lower version is refused; equal with other bytes is allowed (a rebuild). The new loader must carry `FW_INFO_FLAG_ENFORCES_SIG` and `FW_INFO_FLAG_LOADER_POLICY`, and every key the app trusts and has not revoked: the keys are raw tables in the loader, so "trusts" means the key's bytes appear in the image. A loader without a revoked key is fine; one that still has it is too, because it reads the revocations from the boot log. |
+| Preconditions | VDD above the PVD threshold (2.85 V); nothing holds the W25Q/PSRAM bus (`bus_busy_reason`), no OTA session is staging or applying, the flash is not busy; a 24 KB heap buffer. Identical bytes: nothing to do (`same`). |
+| Write | Interrupts off, ICACHE off, the flash unlocked by register. Each of sectors 0..2 is compared first and skipped if equal (so a retry after a failure writes only what is missing), else erased, programmed and read back (ECC-checked reads), up to 3 tries. Then a CRC-32 over the 24 KB in flash must equal the CRC taken from the RAM copy right after it was verified (and checked again before the first erase). No logging, allocation or RTOS call in between; the watchdog is fed in every wait. The ICACHE is invalidated before it comes back. The app runs from bank 1 too: it simply stalls during each erase and program. |
+| Window | From the first erase to the end of the last program a power cut leaves no working loader, and the pod needs USB DFU (`benchpod flash-self`, or BOOT0). Estimate: 3 sector erases (a few ms each) plus 1,536 quad-word programs (tens of microseconds each), about 0.1 s; not measured yet. The pod measures it (DWT cycles) and reports it as `us` in the reply. Every cut point of the sequence is simulated in `test/test_loader_update.c`: a cut before the first erase leaves the old loader, any later one a damaged one. |
+| Failure without a cut | `loader_update: the loader write failed ...`, `ota_status` `loader_update` `failed`. The app keeps running from RAM-independent flash (its own sectors are untouched): run the command again, which rewrites the sectors that differ. Do not reset first. |
+| Result | `ota_status`: `loader_version`, `loader_update` (`idle`, `done`, `failed`). `sig_lock`: `in_loader` per built-in key and `loader_version`. The new loader runs from the next reset. |
+| Bench | `make LOADER_VERSION=2` (with the usual `RELEASE=1` or dev options) builds a release file whose loader differs only in its version. Install it over the air (a signed manifest), let it confirm, then `loader_update` with the confirm word. |
+
+**WRP.** Write protection of sectors 0..2 (the "Protecting it" note in option 2 below) must not be
+turned on before this updater knows how to drop and set it again: with WRP on, `loader_update`
+would fail on its first erase. Nothing sets WRP today.
 
 ## Summary
 
@@ -173,7 +198,7 @@ at image+0x400 and moves to `FW_INFO_LAYOUT 3`. Every installer must refuse a la
 `benchpod flash-self`, and factory programming. A layout-2 image flashed at 0x08000000 on a
 bootloader pod would overwrite the bootloader; WRP turns that into a DFU write error.
 
-**Protecting it.** Set WRP on sectors 0..3 (`OB_WRP_SECTOR_0TO3`, bank 1) from the app on the
+**Protecting it.** (Not done; see "Loader update" above: WRP waits until `loader_update` handles it.) Set WRP on sectors 0..3 (`OB_WRP_SECTOR_0TO3`, bank 1) from the app on the
 first boot that sees a valid bootloader. WRP only guards against our own bugs and stray DFU
 writes; the app can clear it again, which is what we want for a future bootloader update. Skip
 HDP and `NSBOOT_LOCK`: they add lock-out risk and protect against nothing in our threat model.
