@@ -115,6 +115,47 @@ and `.h` (a fixed test LMS key), kept apart from the format 1 vectors that other
 `test_fw_sign2` runs them through mbedTLS, a separate RFC 8554 implementation from the Python
 signer; `test_ota_pq` runs format 2 through the OTA state machine.
 
+## Locking the signature policy (`sig_lock`)
+
+Two locks for a pod whose owner wants it, both kept in the loader's boot log
+(`stm32h563/src/boot_log.h`) and enforced by the loader and the app alike; nothing in software
+undoes them, only a USB DFU install (which erases the flash) clears them. Not OTP: a pod that went
+wrong can be recovered on the bench.
+
+- **Format 2 required** (record `POLICY`, bit `BL_POLICY_PQ`): `fw_sign` refuses format 1
+  manifests for the pod's own targets, so OTA takes only `.sig2` and the loader installs or
+  restores only images whose slot holds a format 2 manifest. The bridge's targets (6, 8) have no
+  format 2 and stay format 1. Set only when the running firmware came from a format 2 manifest
+  that still verifies (else `force`), so a pod does not lock itself out before `.sig2` releases
+  exist.
+- **Revoked keys** (records `REVOKE` + `REVOKE_X`, the kind and the 8-byte key id): a manifest
+  signed by a revoked Ed25519 or LMS key is `revoked-key`, for every target but the bridge
+  identity certificates (made once in the factory). Only a built-in key, never the last one of
+  its kind, at most 8. A firmware still signed by a revoked key no longer installs or restores,
+  including the confirmed rollback image: revoke a key after a release signed by another one is
+  installed.
+
+The records only ever add a restriction. At boot the loader and the app replay the log and hand
+the policy to `fw_sign` (`sig_lock_apply.h`). The app sets them only above a loader that reads
+them (`FW_INFO_FLAG_LOADER_POLICY` in the loader's `fw_info`). Commands: JSON `sig_lock` (tier T3,
+a `confirm` word; the USB link, a paired LAN computer or the cloud) and the console's `sig-lock`;
+`ota_status` reports `sig_policy`.
+
+**Power cuts.** Every record is one flash quad-word with a check word. The log is compacted (erase,
+rewrite) every few hundred updates; compaction writes the latch into the new header itself, a
+`POLICY` record right after it, then the revocations, before anything else. Replay also collects
+intact policy records from a sector whose header is gone. What remains: a cut during the sector
+erase or the header write can lose the latch, and one in the next five writes a revocation (well
+under a millisecond after the erase). The boot log has one sector and the persistence area has no
+free one for a second copy. `sig_lock` shows what the pod enforces. Host-tested with a cut at every
+step (`test_boot_log`), and the policy end to end (`test_sig_lock`, `test_ota_pq`).
+
+**Recovering the LMS counter.** `fwsign.py lms-recover-state <key> --from-releases` reads `q` from
+every published `.sig2` of `embeddedci-com/benchpod-firmware` that verifies against the key, and
+writes `max + 1 + 50` into `<key>.state`, never lower than what is there.
+`tools/sign_published_release.sh` refuses to sign when the local counter is behind what is
+published.
+
 ## Pod side
 
 - `sig_verify.c`: key table, `crypto_ed25519_check`, manifest parse. Host-tested with vectors
