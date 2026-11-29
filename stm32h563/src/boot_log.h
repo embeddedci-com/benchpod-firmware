@@ -15,6 +15,13 @@
  * BL_MAX_ATTEMPTS boots without CONFIRM, or an APP_FAIL from the app, the loader copies the
  * confirmed slot back (REJECT + RESTORED).
  *
+ * A firmware installed outside the loader (USB DFU, or the in-place updater of a firmware from
+ * before the loader) leaves the log naming an older image. At boot the app compares the running
+ * app with the slot the log names and appends UNTRACKED when they differ: no rollback source. Before
+ * the next update the app copies the running image into the rollback slot and appends BACKUP,
+ * BACKUP_X (its sha256 prefix, BL_HASH_BYTES) and CONFIRM. That copy carries no signature; the
+ * loader restores it only while its sha256 matches the prefix pinned in internal flash.
+ *
  * Everything here is pure: flash, the W25Q and the app check come in through bl_io_t, so the host
  * tests can cut the power at every step (test/test_boot_log.c).
  */
@@ -45,6 +52,18 @@ enum {
     BL_K_RESTORED = 7,   /* loader: slot copied back into the app area; it is the confirmed one */
     BL_K_APP_FAIL = 8,   /* app: the trial image cannot run (safe mode): roll back now */
     BL_K_BOARD    = 9,   /* app: the W25Q and PSRAM chip-select pins (bl_pins_*) */
+    BL_K_UNTRACKED = 10, /* app: the running app is not the image of the slot the log names */
+    BL_K_BACKUP   = 11,  /* app: slot holds a copy of the running image; sha256 bytes 0..5 */
+    BL_K_BACKUP_X = 12,  /* app: the same copy, sha256 bytes 6..11 (completes the pin) */
+};
+
+#define BL_HASH_BYTES    12u           /* sha256 prefix pinned for an unsigned backup (96 bits) */
+
+/* What the loader finds in a slot (bl_io_t.slot_check). */
+enum {
+    BL_SLOT_BAD      = 0,   /* empty, torn, sha256 mismatch, or not a loader-era app */
+    BL_SLOT_SIGNED   = 1,   /* intact and signed (fw_sign) */
+    BL_SLOT_UNSIGNED = 2,   /* intact, no valid signature: usable only as the pinned backup */
 };
 
 typedef struct {
@@ -69,6 +88,10 @@ typedef struct {
     uint8_t  attempts;       /* boots of the trial image so far */
     bool     app_failed;     /* the trial image asked to be rolled back */
     uint8_t  rolled_back;    /* slot of the last image given up, BL_NONE: for status */
+    bool     untracked;      /* the running app is in no slot (status only) */
+    uint8_t  pin_slot;       /* slot of the unsigned backup the loader may restore, or BL_NONE */
+    uint8_t  pin[BL_HASH_BYTES];
+    uint8_t  pin_lo_slot;    /* BACKUP seen, BACKUP_X not yet */
     bool     board_set;
     uint16_t board_pins;
 } bl_state_t;
@@ -97,7 +120,8 @@ typedef struct {
     int  (*erase)(void *ctx);                                     /* the whole sector; 0 = ok */
     /* Loader only (NULL in the app): */
     bool (*app_ok)(void *ctx);                                 /* app CRC and fw_info */
-    bool (*slot_ok)(void *ctx, uint8_t slot, uint32_t *tag);   /* manifest, sha256, app layout */
+    /* BL_SLOT_*: the slot's sha256, app layout and signed manifest; sha: its first bytes. */
+    int  (*slot_check)(void *ctx, uint8_t slot, uint8_t sha[BL_HASH_BYTES]);
     int  (*copy)(void *ctx, uint8_t slot);                     /* slot's app part into the app area */
 } bl_io_t;
 
@@ -120,6 +144,18 @@ typedef struct {
 bl_result_t bl_loader_run(const bl_io_t *io);
 
 /* ---- app ---- */
+/* The slot the running image came from (the trial or the confirmed one), or BL_NONE. */
+uint8_t bl_running_slot(const bl_state_t *st);
+/* Boot: `matches` = the running app is the image in bl_running_slot(). When it is not, append
+   UNTRACKED (installed by DFU or by an older firmware: no rollback source). 1 = appended. */
+int bl_app_check_running(const bl_io_t *io, bl_state_t *st, bool matches);
+/* Before an update: no slot holds the running image, so it must be copied into
+   bl_app_backup_slot() first (then bl_app_mark_backup), or the update has nothing to roll back to. */
+bool bl_app_needs_backup(const bl_state_t *st);
+uint8_t bl_app_backup_slot(const bl_state_t *st);
+/* The copy of the running image (sha256 `sha`) is in `slot`: pin it and make it the rollback
+   source (BACKUP, BACKUP_X, CONFIRM). 0 = ok. */
+int bl_app_mark_backup(const bl_io_t *io, bl_state_t *st, uint8_t slot, const uint8_t sha[32]);
 /* The slot an update may be written into, or BL_NONE while an image is on trial or pending. */
 uint8_t bl_app_target_slot(const bl_state_t *st);
 /* After the update is in `slot` (committed): append PENDING, compacting first if room is short. */
@@ -130,7 +166,7 @@ int bl_app_confirm(const bl_io_t *io, bl_state_t *st);
 int bl_app_fail(const bl_io_t *io, bl_state_t *st);
 /* Record the chip-select pins when the log does not hold these yet. */
 int bl_app_set_board(const bl_io_t *io, bl_state_t *st, uint16_t pins);
-/* "confirmed", "trial", "pending", "rolled-back" or "none", for status. */
+/* "confirmed", "trial", "pending", "rolled-back" or "none" (also after UNTRACKED), for status. */
 const char *bl_state_name(const bl_state_t *st);
 
 #endif /* BOOT_LOG_H */

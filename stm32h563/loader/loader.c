@@ -11,7 +11,8 @@
  * so the app starts from the state it would after a reset.
  *
  * Anything the loader copies from the W25Q must carry a good signed manifest (src/fw_sign.c, the
- * keys built in). It never writes its own sectors.
+ * keys built in), or be the copy of a firmware that already ran here whose sha256 the boot log
+ * pins (an image installed by DFU has no manifest on the pod). It never writes its own sectors.
  */
 #include "stm32h5xx.h"
 #include "boot_log.h"
@@ -373,15 +374,18 @@ static uint32_t slot_len(uint8_t slot, blob_hdr_t *h)
     return h->len;
 }
 
-static bool slot_ok(void *ctx, uint8_t slot, uint32_t *tag)
+/* The slot's data against its header sha256 and the app layout, then its signed manifest. An
+   intact slot without a good signature is BL_SLOT_UNSIGNED: boot_log.c restores it only when it
+   is the backup whose sha256 the log pins. */
+static int slot_check(void *ctx, uint8_t slot, uint8_t out[BL_HASH_BYTES])
 {
     (void)ctx;
-    if (slot >= BL_SLOTS) return false;
+    if (slot >= BL_SLOTS) return BL_SLOT_BAD;
     bus_up();
-    if (!s_bus_ok) return false;
+    if (!s_bus_ok) return BL_SLOT_BAD;
     blob_hdr_t h;
     uint32_t len = slot_len(slot, &h);
-    if (len == 0) return false;
+    if (len == 0) return BL_SLOT_BAD;
     uint32_t data = slot_base(slot) + BLOB_HDR_SIZE;
 
     uint8_t sha[32];
@@ -391,22 +395,23 @@ static bool slot_ok(void *ctx, uint8_t slot, uint32_t *tag)
     uint8_t *b = (uint8_t *)s_buf;
     for (uint32_t off = 0; off < len; off += SECTOR) {
         uint32_t n = len - off > SECTOR ? SECTOR : len - off;
-        if (w25q_read(data + off, b, n) != 0) return false;
+        if (w25q_read(data + off, b, n) != 0) return BL_SLOT_BAD;
         if (off == FW_IMAGE_APP_OFF) {   /* the app part must be a loader-era app */
             const fw_info_t *fi = (const fw_info_t *)(b + FW_INFO_OFFSET);
-            if (fi->magic != FW_INFO_MAGIC || fi->layout != FW_IMAGE_LAYOUT) return false;
+            if (fi->magic != FW_INFO_MAGIC || fi->layout != FW_IMAGE_LAYOUT) return BL_SLOT_BAD;
         }
         mbedtls_sha256_update(&c, b, n);
         kick();
     }
     mbedtls_sha256_finish(&c, sha);
-    for (int i = 0; i < 32; i++) if (sha[i] != h.sha256[i]) return false;
+    for (int i = 0; i < 32; i++) if (sha[i] != h.sha256[i]) return BL_SLOT_BAD;
+    for (unsigned i = 0; i < BL_HASH_BYTES; i++) out[i] = sha[i];
 
     uint8_t man[FW_SIGN_MANIFEST_LEN];
-    if (w25q_read(slot_base(slot) + BLOB_EXTRA_OFF, man, sizeof(man)) != 0) return false;
-    if (fw_sign_check(man, sizeof(man), 0u /* firmware */, len, sha, NULL) != FW_SIG_OK) return false;
-    *tag = bl_tag(sha);
-    return true;
+    if (w25q_read(slot_base(slot) + BLOB_EXTRA_OFF, man, sizeof(man)) != 0) return BL_SLOT_BAD;
+    if (fw_sign_check(man, sizeof(man), 0u /* firmware */, len, sha, NULL) != FW_SIG_OK)
+        return BL_SLOT_UNSIGNED;
+    return BL_SLOT_SIGNED;
 }
 
 /* The slot's app part into the app area, sector by sector: a sector that already holds the bytes
@@ -459,7 +464,7 @@ static void rom_dfu(void)
     jump(SYSMEM_BOOT_ADDR);
 }
 
-static bl_io_t s_io = { NULL, log_read, log_program, log_erase, app_ok, slot_ok, copy };
+static bl_io_t s_io = { NULL, log_read, log_program, log_erase, app_ok, slot_check, copy };
 
 int main(void)
 {

@@ -50,6 +50,10 @@ static void state_empty(bl_state_t *st)
     st->attempts = 0;
     st->app_failed = false;
     st->rolled_back = BL_NONE;
+    st->untracked = false;
+    st->pin_slot = BL_NONE;
+    st->pin_lo_slot = BL_NONE;
+    for (unsigned i = 0; i < BL_HASH_BYTES; i++) st->pin[i] = 0;
     st->board_set = false;
     st->board_pins = 0;
 }
@@ -66,11 +70,12 @@ static void end_trial(bl_state_t *st)
 static void apply(bl_state_t *st, const bl_rec_t *r)
 {
     uint8_t s = r->slot;
-    if (r->kind != BL_K_BOARD && s >= BL_SLOTS) return;
+    if (r->kind != BL_K_BOARD && r->kind != BL_K_UNTRACKED && s >= BL_SLOTS) return;
     switch (r->kind) {
     case BL_K_PENDING:
         st->pending = s;
         st->pending_tag = r->tag;
+        if (st->pin_slot == s) st->pin_slot = BL_NONE;   /* the backup is being overwritten */
         break;
     case BL_K_TRIAL:
         st->trial = s;
@@ -88,6 +93,7 @@ static void apply(bl_state_t *st, const bl_rec_t *r)
         st->confirmed_tag = r->tag;
         if (st->trial == s) end_trial(st);
         st->rolled_back = BL_NONE;
+        st->untracked = false;
         break;
     case BL_K_REJECT:
         if (st->trial == s) end_trial(st);
@@ -106,6 +112,30 @@ static void apply(bl_state_t *st, const bl_rec_t *r)
     case BL_K_BOARD:
         st->board_set = true;
         st->board_pins = r->arg;
+        break;
+    case BL_K_UNTRACKED:
+        st->confirmed = BL_NONE;
+        st->confirmed_tag = 0;
+        end_trial(st);
+        st->rolled_back = BL_NONE;
+        st->pin_slot = BL_NONE;
+        st->pin_lo_slot = BL_NONE;
+        st->untracked = true;
+        break;
+    case BL_K_BACKUP:
+        st->pin_slot = BL_NONE;
+        st->pin_lo_slot = s;
+        for (unsigned i = 0; i < 4u; i++) st->pin[i] = (uint8_t)(r->tag >> (8u * i));
+        st->pin[4] = (uint8_t)r->arg;
+        st->pin[5] = (uint8_t)(r->arg >> 8);
+        break;
+    case BL_K_BACKUP_X:
+        if (st->pin_lo_slot != s) break;   /* its BACKUP was torn: no pin */
+        for (unsigned i = 0; i < 4u; i++) st->pin[6u + i] = (uint8_t)(r->tag >> (8u * i));
+        st->pin[10] = (uint8_t)r->arg;
+        st->pin[11] = (uint8_t)(r->arg >> 8);
+        st->pin_slot = s;
+        st->pin_lo_slot = BL_NONE;
         break;
     default:
         break;
@@ -150,6 +180,19 @@ static int put(const bl_io_t *io, bl_state_t *st, uint8_t kind, uint8_t slot, ui
     return rc;
 }
 
+static uint32_t le32(const uint8_t *b)
+{
+    return (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
+}
+
+/* BACKUP + BACKUP_X: the first BL_HASH_BYTES of the backup's sha256. */
+static int put_pin(const bl_io_t *io, bl_state_t *st, uint8_t slot, const uint8_t *h)
+{
+    int rc = put(io, st, BL_K_BACKUP, slot, (uint16_t)(h[4] | (h[5] << 8)), le32(h));
+    if (rc == 0) rc = put(io, st, BL_K_BACKUP_X, slot, (uint16_t)(h[10] | (h[11] << 8)), le32(h + 6));
+    return rc;
+}
+
 int bl_compact(const bl_io_t *io, bl_state_t *st)
 {
     bl_state_t old = *st;
@@ -165,6 +208,8 @@ int bl_compact(const bl_io_t *io, bl_state_t *st)
     if (rc != 0) { st->used = BL_MAX_RECS; return -1; }
     st->formatted = true;
     if (old.board_set) rc |= put(io, st, BL_K_BOARD, BL_NONE, old.board_pins, 0);
+    if (old.untracked) rc |= put(io, st, BL_K_UNTRACKED, BL_NONE, 0, 0);
+    if (old.pin_slot != BL_NONE) rc |= put_pin(io, st, old.pin_slot, old.pin);
     if (old.confirmed != BL_NONE) rc |= put(io, st, BL_K_CONFIRM, old.confirmed, 0, old.confirmed_tag);
     if (old.rolled_back != BL_NONE && old.rolled_back != old.confirmed && old.trial == BL_NONE &&
         old.pending == BL_NONE)
@@ -189,6 +234,25 @@ int bl_append(const bl_io_t *io, bl_state_t *st, uint8_t kind, uint8_t slot, uin
 
 /* ---- loader ---- */
 
+/* A slot the loader may copy: signed, or (unless signed_only) the backup whose sha256 prefix is
+   pinned in the log. */
+static bool slot_usable(const bl_io_t *io, const bl_state_t *st, uint8_t slot, bool signed_only,
+                        uint32_t *tag)
+{
+    uint8_t h[BL_HASH_BYTES];
+    if (slot >= BL_SLOTS) return false;
+    int k = io->slot_check(io->ctx, slot, h);
+    if (k == BL_SLOT_UNSIGNED) {
+        if (signed_only || st->pin_slot != slot) return false;
+        for (unsigned i = 0; i < BL_HASH_BYTES; i++)
+            if (h[i] != st->pin[i]) return false;
+    } else if (k != BL_SLOT_SIGNED) {
+        return false;
+    }
+    *tag = le32(h);
+    return true;
+}
+
 /* Copy `slot` back into the app area. need_tag: it must still hold the image with that tag (a
    rollback to the confirmed image). On success the trial, if any, is rejected and the slot is
    the confirmed one. */
@@ -196,7 +260,7 @@ static bool restore(const bl_io_t *io, bl_state_t *st, uint8_t slot, bool need_t
                     bl_result_t *res)
 {
     uint32_t tag = 0;
-    if (slot >= BL_SLOTS || !io->slot_ok(io->ctx, slot, &tag)) return false;
+    if (!slot_usable(io, st, slot, false, &tag)) return false;
     if (need_tag && tag != want) return false;
     res->wrote_app = true;
     if (io->copy(io->ctx, slot) != 0 || !io->app_ok(io->ctx)) return false;
@@ -210,14 +274,13 @@ bl_result_t bl_loader_run(const bl_io_t *io)
     bl_result_t res = { BL_BOOT_APP, false };
     bl_state_t st;
     bl_replay(io->read, io->ctx, &st);
-    /* A first boot after DFU or a 4.0.x install: sector 3 holds image bytes (0xFF quad-words that
-       cannot be programmed again). Start a log. */
+    /* No log yet (a new pod, or one whose persistence sector was erased): start one. */
     if (!st.formatted) (void)bl_compact(io, &st);
 
     if (st.pending != BL_NONE) {
         uint8_t p = st.pending;
         uint32_t tag = 0;
-        if (io->slot_ok(io->ctx, p, &tag) && tag == st.pending_tag) {
+        if (slot_usable(io, &st, p, true, &tag) && tag == st.pending_tag) {
             res.wrote_app = true;
             if (io->copy(io->ctx, p) == 0 && io->app_ok(io->ctx)) {
                 (void)bl_append(io, &st, BL_K_TRIAL, p, 0, tag);
@@ -253,6 +316,38 @@ bl_result_t bl_loader_run(const bl_io_t *io)
 }
 
 /* ---- app ---- */
+
+uint8_t bl_running_slot(const bl_state_t *st)
+{
+    return st->trial != BL_NONE ? st->trial : st->confirmed;
+}
+
+int bl_app_check_running(const bl_io_t *io, bl_state_t *st, bool matches)
+{
+    if (matches || bl_running_slot(st) == BL_NONE) return 0;
+    return bl_append(io, st, BL_K_UNTRACKED, BL_NONE, 0, 0) == 0 ? 1 : -1;
+}
+
+bool bl_app_needs_backup(const bl_state_t *st)
+{
+    return st->trial == BL_NONE && st->confirmed == BL_NONE;
+}
+
+uint8_t bl_app_backup_slot(const bl_state_t *st)
+{
+    return bl_app_target_slot(st) == 0u ? 1u : 0u;
+}
+
+int bl_app_mark_backup(const bl_io_t *io, bl_state_t *st, uint8_t slot, const uint8_t sha[32])
+{
+    if (slot >= BL_SLOTS || st->trial != BL_NONE) return -1;
+    if (!st->formatted || BL_MAX_RECS - st->used < BL_SPARE_RECS) {
+        if (bl_compact(io, st) != 0) return -1;
+    }
+    if (put_pin(io, st, slot, sha) != 0) return -1;
+    if (bl_append(io, st, BL_K_CONFIRM, slot, 0, bl_tag(sha)) != 0) return -1;
+    return st->confirmed == slot && st->pin_slot == slot ? 0 : -1;
+}
 
 uint8_t bl_app_target_slot(const bl_state_t *st)
 {

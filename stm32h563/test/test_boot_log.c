@@ -6,6 +6,11 @@
  * good (reaches boot_guard_healthy) or bad (crashes first). The power is cut at every single
  * step of an update, and the pod is then booted until it settles: it must always end up running
  * a good image, the old or the new one, without USB DFU.
+ *
+ * A firmware can also arrive outside the loader: USB DFU, or the in-place updater of a firmware
+ * from before the loader (which leaves an unsigned copy in the fw slot). Both keep the boot log,
+ * which then names an older image; the app must notice, and the next update must roll back to
+ * the firmware that ran, not to the older one.
  */
 #include "boot_log.h"
 
@@ -25,6 +30,9 @@ typedef struct {
     int      rstate[BL_MAX_RECS];
     bl_rec_t rec[BL_MAX_RECS];
     int      slot_img[BL_SLOTS];   /* 0 = empty or does not verify */
+    bool     slot_unsigned[BL_SLOTS]; /* intact but without a signed manifest (a backup, a copy) */
+    bool     backup_fails;         /* the W25Q refuses the backup write */
+    bool     slot_forged[BL_SLOTS]; /* other bytes whose sha256 shares the 4-byte tag */
     int      app_img;              /* 0 = no valid app (CRC fails) */
     bool     slot_flaky[BL_SLOTS]; /* a failing W25Q: the slot never verifies */
     bool     bad[512];              /* image n crashes before it is healthy */
@@ -36,7 +44,15 @@ typedef struct {
 
 static pod_t P;
 
-static uint32_t tag_of(int img) { return 0xA5000000u | (uint32_t)img; }
+static void sha_of(int img, uint8_t sha[32])
+{
+    for (int i = 0; i < 32; i++) sha[i] = (uint8_t)(img * 7 + i * 13);
+    sha[0] = (uint8_t)img;
+    sha[1] = (uint8_t)(img >> 8);
+    sha[2] = 0;
+    sha[3] = 0xA5;
+}
+static uint32_t tag_of(int img) { uint8_t h[32]; sha_of(img, h); return bl_tag(h); }
 
 /* Count a side effect; at cut_at, apply `partial` and lose power. */
 static void step(void (*partial)(void *), void *arg)
@@ -79,12 +95,15 @@ static int erase(void *ctx)
 }
 
 static bool app_ok(void *ctx) { (void)ctx; return P.app_img != 0; }
-static bool slot_ok(void *ctx, uint8_t s, uint32_t *tag)
+static int slot_check(void *ctx, uint8_t s, uint8_t h[BL_HASH_BYTES])
 {
     (void)ctx;
-    if (s >= BL_SLOTS || P.slot_img[s] == 0 || P.slot_flaky[s]) return false;
-    *tag = tag_of(P.slot_img[s]);
-    return true;
+    if (s >= BL_SLOTS || P.slot_img[s] == 0 || P.slot_flaky[s]) return BL_SLOT_BAD;
+    uint8_t sha[32];
+    sha_of(P.slot_img[s], sha);
+    if (P.slot_forged[s]) sha[BL_HASH_BYTES - 1] ^= 0x5A;
+    memcpy(h, sha, BL_HASH_BYTES);
+    return P.slot_unsigned[s] ? BL_SLOT_UNSIGNED : BL_SLOT_SIGNED;
 }
 static void app_gone(void *arg) { (void)arg; P.app_img = 0; }
 static int copy(void *ctx, uint8_t s)
@@ -97,14 +116,29 @@ static int copy(void *ctx, uint8_t s)
     return 0;
 }
 
-static const bl_io_t IO = { NULL, rd, prog, erase, app_ok, slot_ok, copy };
+static const bl_io_t IO = { NULL, rd, prog, erase, app_ok, slot_check, copy };
 static const bl_io_t APP_IO = { NULL, rd, prog, erase, NULL, NULL, NULL };
 
-/* A DFU write of image `img`: the log sector holds 0xFF quad-words, the slots stay. */
+/* A DFU write of image `img`: it reaches neither the boot log (bank 2) nor the W25Q. */
 static void dfu(int img)
+{
+    P.app_img = img;
+}
+
+/* A DFU write onto a pod whose log sector was erased (or never written). */
+static void dfu_no_log(int img)
 {
     for (unsigned i = 0; i < BL_MAX_RECS; i++) P.rstate[i] = R_FF;
     P.app_img = img;
+}
+
+/* The in-place updater of a firmware from before the loader installs `img`: it rewrites the app
+   (loader included) and leaves an unsigned copy in the fw slot; the boot log stays. */
+static void old_in_place(int img)
+{
+    P.app_img = img;
+    P.slot_img[0] = img;
+    P.slot_unsigned[0] = true;
 }
 
 static void reset_pod(void)
@@ -113,6 +147,13 @@ static void reset_pod(void)
 }
 
 typedef enum { B_HEALTHY, B_CRASHED, B_DFU, B_CUT } boot_t;
+
+/* fw_boot.c slot_holds_running(): the slot the log names holds the running app. */
+static bool running_matches(const bl_state_t *st)
+{
+    uint8_t s = bl_running_slot(st);
+    return s != BL_NONE && P.slot_img[s] == P.app_img && P.app_img != 0;
+}
 
 /* One power-on: the loader, then the app until it is healthy (confirm) or crashes. safe_mode:
    the app reports a failed trial instead of crashing again (boot_guard's safe mode). */
@@ -124,6 +165,7 @@ static boot_t boot(bool safe_mode)
     CHECK(P.app_img != 0);
     bl_state_t st;
     bl_replay(rd, NULL, &st);
+    (void)bl_app_check_running(&APP_IO, &st, running_matches(&st));   /* fw_boot_xip_sync(false) */
     if (P.bad[P.app_img]) {
         if (safe_mode) (void)bl_app_fail(&APP_IO, &st);
         return B_CRASHED;
@@ -138,11 +180,27 @@ static boot_t update(int img)
     if (setjmp(P.cut)) return B_CUT;
     bl_state_t st;
     bl_replay(rd, NULL, &st);
+    if (st.trial != BL_NONE) return B_CRASHED;
+    /* fw_boot_prepare_rollback(): the running image into the rollback slot when none holds it */
+    (void)bl_app_check_running(&APP_IO, &st, running_matches(&st));
+    if (bl_app_needs_backup(&st)) {
+        uint8_t b = bl_app_backup_slot(&st);
+        P.slot_img[b] = 0;
+        step(NULL, NULL);
+        if (P.backup_fails) return B_CRASHED;   /* commit refused, nothing changed */
+        P.slot_img[b] = P.app_img;
+        P.slot_unsigned[b] = true;
+        step(NULL, NULL);
+        uint8_t sha[32];
+        sha_of(P.app_img, sha);
+        if (bl_app_mark_backup(&APP_IO, &st, b, sha) != 0) return B_CRASHED;
+    }
     uint8_t s = bl_app_target_slot(&st);
     if (s == BL_NONE) return B_CRASHED;
     P.slot_img[s] = 0;               /* blob_store: empty from the first erase */
     step(NULL, NULL);
     P.slot_img[s] = img;
+    P.slot_unsigned[s] = false;      /* updates are signed */
     step(NULL, NULL);
     return bl_app_mark_pending(&APP_IO, &st, s, tag_of(img)) == 0 ? B_HEALTHY : B_CRASHED;
 }
@@ -194,6 +252,8 @@ static void test_first_boot_and_update(void)
 
     CHECK(update(2) == B_HEALTHY);
     st = state();
+    CHECK(P.slot_img[1] == 1 && P.slot_unsigned[1]);   /* the DFU image saved as the rollback source */
+    CHECK(st.confirmed == 1 && st.pin_slot == 1);
     CHECK(st.pending == 0);
     CHECK(strcmp(bl_state_name(&st), "pending") == 0);
     CHECK(boot(false) == B_HEALTHY);
@@ -239,7 +299,34 @@ static void test_rollback(void)
     }
 }
 
-/* A bad first update has nothing to roll back to: the pod keeps running it (safe mode). */
+/* A bad first update rolls back to the DFU image, saved before the update; when that save
+   fails the update is refused. */
+static void test_first_update_rolls_back(void)
+{
+    for (int log = 0; log < 2; log++) {
+        reset_pod();
+        if (log) dfu(1); else dfu_no_log(1);
+        P.bad[2] = true;
+        CHECK(boot(false) == B_HEALTHY);
+        CHECK(update(2) == B_HEALTHY);
+        CHECK(settle(6, false) == B_HEALTHY);
+        CHECK(P.app_img == 1);
+        bl_state_t st = state();
+        CHECK(st.trial == BL_NONE && st.confirmed == 1);
+        CHECK(strcmp(bl_state_name(&st), "rolled-back") == 0);
+    }
+    reset_pod();
+    dfu(1);
+    CHECK(boot(false) == B_HEALTHY);
+    P.backup_fails = true;
+    CHECK(update(2) == B_CRASHED);
+    bl_state_t st = state();
+    CHECK(st.pending == BL_NONE && st.confirmed == BL_NONE);
+    CHECK(boot(false) == B_HEALTHY && P.app_img == 1);
+}
+
+/* With no rollback source at all (the backup was changed in the W25Q), a bad update keeps
+   running (safe mode) instead of ending in DFU; a changed backup is never copied. */
 static void test_no_rollback_source(void)
 {
     reset_pod();
@@ -247,9 +334,128 @@ static void test_no_rollback_source(void)
     P.bad[2] = true;
     CHECK(boot(false) == B_HEALTHY);
     CHECK(update(2) == B_HEALTHY);
+    P.slot_img[1] = 66;                /* someone rewrote the unsigned backup */
     for (int i = 0; i < 6; i++) CHECK(boot(false) != B_DFU);
     CHECK(P.app_img == 2);
     CHECK(state().trial == BL_NONE);   /* stopped counting */
+
+    /* a rewrite that keeps the 4-byte tag still fails the 12-byte pin */
+    reset_pod();
+    dfu(1);
+    P.bad[2] = true;
+    CHECK(boot(false) == B_HEALTHY);
+    CHECK(update(2) == B_HEALTHY);
+    P.slot_forged[1] = true;
+    for (int i = 0; i < 6; i++) CHECK(boot(false) != B_DFU);
+    CHECK(P.app_img == 2);
+}
+
+/* The normal chain, then a firmware installed by DFU while the log names slot images: the app
+   records it, and the next bad update rolls back to the DFU image, not the older slot image. */
+static void test_dfu_then_update(void)
+{
+    for (int bad = 0; bad < 2; bad++) {
+        reset_pod();
+        dfu(1);
+        CHECK(boot(false) == B_HEALTHY);
+        CHECK(update(2) == B_HEALTHY && boot(false) == B_HEALTHY);
+        CHECK(update(3) == B_HEALTHY && boot(false) == B_HEALTHY);
+        CHECK(state().confirmed == 1 && P.app_img == 3);
+        dfu(9);
+        CHECK(boot(false) == B_HEALTHY);
+        bl_state_t st = state();
+        CHECK(st.confirmed == BL_NONE && st.untracked);
+        CHECK(strcmp(bl_state_name(&st), "none") == 0);
+        P.bad[10] = bad != 0;
+        CHECK(update(10) == B_HEALTHY);
+        CHECK(settle(6, false) == B_HEALTHY);
+        CHECK(P.app_img == (bad ? 9 : 10));
+        /* and the chain goes on from there */
+        P.bad[11] = true;
+        CHECK(update(11) == B_HEALTHY);
+        CHECK(settle(6, true) == B_HEALTHY);
+        CHECK(P.app_img == (bad ? 9 : 10));
+    }
+}
+
+/* A firmware from before the loader installs a loader-era image in place: its unsigned copy in
+   the fw slot is no rollback source, the image that ran is saved and pinned instead. */
+static void test_old_in_place_then_update(void)
+{
+    reset_pod();
+    dfu(1);
+    CHECK(boot(false) == B_HEALTHY);
+    CHECK(update(2) == B_HEALTHY && boot(false) == B_HEALTHY);    /* slot 0 */
+    CHECK(update(3) == B_HEALTHY && boot(false) == B_HEALTHY);    /* slot 1 */
+    old_in_place(9);
+    CHECK(boot(false) == B_HEALTHY);
+    CHECK(state().untracked);
+    P.bad[10] = true;
+    CHECK(update(10) == B_HEALTHY);
+    CHECK(settle(6, false) == B_HEALTHY);
+    CHECK(P.app_img == 9);
+
+    /* an unsigned copy that is not the pinned backup is never copied: a broken app with only
+       that copy left ends in DFU */
+    reset_pod();
+    dfu(1);
+    CHECK(boot(false) == B_HEALTHY);
+    old_in_place(9);
+    CHECK(boot(false) == B_HEALTHY);
+    P.app_img = 0;
+    CHECK(boot(false) == B_DFU);
+}
+
+/* The bench run that found it: A and B through the loader, C crashes and rolls back to B; then
+   USB DFU of a firmware without the loader, whose in-place updater installs A2; then a crashing
+   C2 must roll back to A2. */
+static void test_bench_sequence(void)
+{
+    for (int cut = 0; cut < 40; cut++) {
+        reset_pod();
+        dfu(1);
+        CHECK(boot(false) == B_HEALTHY);
+        CHECK(update(2) == B_HEALTHY && boot(false) == B_HEALTHY);    /* A */
+        CHECK(update(3) == B_HEALTHY && boot(false) == B_HEALTHY);    /* B */
+        P.bad[4] = true;
+        CHECK(update(4) == B_HEALTHY);                                /* C */
+        CHECK(settle(6, false) == B_HEALTHY && P.app_img == 3);
+        dfu(20);                                                      /* main, no loader */
+        old_in_place(21);                                             /* A2 by its updater */
+        CHECK(boot(false) == B_HEALTHY);
+        P.bad[22] = true;
+        P.steps = 0;
+        P.cut_at = cut;                                               /* 0: no cut */
+        boot_t u = update(22);                                        /* C2 */
+        if (u != B_CUT) (void)settle(1, false);
+        P.cut_at = 0;
+        CHECK(settle(8, false) == B_HEALTHY);
+        CHECK(P.app_img == 21);
+    }
+}
+
+/* Compaction keeps the pinned backup and the untracked mark. */
+static void test_compaction_keeps_pin(void)
+{
+    reset_pod();
+    dfu(1);
+    CHECK(boot(false) == B_HEALTHY);
+    CHECK(update(2) == B_HEALTHY && boot(false) == B_HEALTHY);
+    dfu(5);
+    CHECK(boot(false) == B_HEALTHY);
+    bl_state_t st = state();
+    CHECK(st.untracked);
+    CHECK(bl_compact(&APP_IO, &st) == 0);
+    CHECK(state().untracked && state().confirmed == BL_NONE);
+    P.bad[6] = true;
+    CHECK(update(6) == B_HEALTHY);
+    st = state();
+    bl_state_t before = st;
+    CHECK(bl_compact(&APP_IO, &st) == 0);
+    st = state();
+    CHECK(st.pin_slot == before.pin_slot && memcmp(st.pin, before.pin, BL_HASH_BYTES) == 0);
+    CHECK(st.confirmed == before.confirmed && st.pending == before.pending);
+    CHECK(settle(6, false) == B_HEALTHY && P.app_img == 5);
 }
 
 /* A broken app (CRC) with a good slot is restored; with nothing to restore: DFU. */
@@ -267,7 +473,8 @@ static void test_restore_and_dfu(void)
     /* the confirmed slot fails (W25Q): the other slot is used when it verifies */
     P.app_img = 0;
     P.slot_flaky[0] = true;
-    P.slot_img[1] = 5;
+    P.slot_img[1] = 5;                 /* a signed image (the backup of 1 was there) */
+    P.slot_unsigned[1] = false;
     CHECK(boot(false) == B_HEALTHY);
     CHECK(P.app_img == 5);
 
@@ -361,11 +568,7 @@ static void test_power_cut_everywhere(void)
                     runs++;
                     b = settle(10, safe != 0);
                     if (b == B_DFU) { dfus++; continue; }
-                    /* a bad image without a rollback source keeps running (crashed), else healthy */
-                    if (bad && !have_source) {
-                        if (P.app_img != 7 && P.app_img != old) wrong++;
-                        continue;
-                    }
+                    /* the DFU image is saved first, so even the first update rolls back */
                     if (b != B_HEALTHY) wrong++;
                     if (bad && P.app_img != old) wrong++;
                     if (!bad && P.app_img != old && P.app_img != 7) wrong++;
@@ -411,7 +614,12 @@ int main(void)
     test_record_check();
     test_first_boot_and_update();
     test_rollback();
+    test_first_update_rolls_back();
     test_no_rollback_source();
+    test_dfu_then_update();
+    test_old_in_place_then_update();
+    test_bench_sequence();
+    test_compaction_keeps_pin();
     test_restore_and_dfu();
     test_bad_pending_slot();
     test_no_update_during_trial();
