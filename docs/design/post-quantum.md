@@ -1,7 +1,7 @@
 # Post-quantum cryptography
 
-Status: plan, first step started (TLS 1.3 only by default on branch `pqc-tls13`, not
-hardware-tested; LAN resumption under TLS 1.3 is open, see step 2). Written against
+Status: plan, first step started (TLS 1.3 only by default on branch `pqc-tls13`, LAN resumption
+with pairing fixed for TLS 1.3, not hardware-tested yet). Written against
 main `7968bc49` (firmware 4.0.7).
 
 ## Why, and what is urgent
@@ -75,24 +75,35 @@ X25519, less the TLS 1.2 code it drops. TLS 1.2 next to 1.3 costs 14.8 KB more (
 more room than the dev build. mbedTLS 4.x is PSA-only, so the PSA cost comes with any later
 mbedTLS upgrade too.
 
-**Open: LAN resumption with pairing.** The SDK and the CLI open a connection per command and rely on
-resumption (`lan_tls_resume.c`). Under TLS 1.3 nothing resumes, every command does a full
-handshake: `test_lan_tls_resume` fails 9 checks. The cause:
+**LAN resumption with pairing.** The SDK and the CLI open a connection per command and rely on
+resumption (`lan_tls_resume.c`). TLS 1.3 broke it twice: it has no session-id resumption, and a
+resumption carries no client certificate while mbedTLS 3.6 keeps none in a TLS 1.3 server ticket
+(and its TLS 1.3 server copies only the ticket's own fields from a parsed ticket,
+`ssl_tls13_session_copy_ticket`). Pairing is the SHA-256 of the client's public key, so a resumed
+connection without the certificate would be unpaired.
 
-- TLS 1.3 has no session-ID resumption, so the session cache path is gone.
-- A TLS 1.3 resumption carries no client certificate, and mbedTLS 3.6 does not keep the peer
-  certificate in a server ticket (`ssl_tls13_session_save`). `lan_tls_ticket_parse` refuses a
-  ticket without one, as it must: pairing is the SHA-256 of the client's public key.
+Fix (no change to mbedTLS):
 
-Fix: put the client key's fingerprint (32 bytes) into the ticket ourselves. The ticket callbacks
-are ours (`mbedtls_ssl_conf_session_tickets_cb`): seal `fingerprint || mbedTLS ticket` with the
-ticket key, or keep a small table from ticket to fingerprint, and have `net_conn_lan_paired()` use
-it for a resumed session. Python clients also need a change: a TLS 1.3 ticket arrives after the
-handshake, so the SDK must take `tls.session` after its first read, not right after connecting.
+- The ticket callbacks are ours. `lan_tls_ticket_write` writes `0x02 || inner length || mbedTLS
+  ticket || IV || client certificate sealed with AES-256-GCM || tag` for a TLS 1.3 session with a
+  certificate (`0x01 || mbedTLS ticket` otherwise: TLS 1.2 keeps the certificate inside). The key is
+  made at the first ticket of a boot; the header and the inner ticket are the additional data, so a
+  client cannot swap in another computer's certificate, and the certificate is not readable from
+  the ClientHello (TLS 1.3 sends the ticket in the clear).
+- `lan_tls_ticket_parse` opens it and parks the certificate under the ticket's resumption key (secret,
+  per ticket, copied into the handshake's session). `lan_tls_resume_attach()`, called by the altcp
+  glue after every `mbedtls_ssl_handshake()`, hangs it on the resumed handshake's session before the
+  handshake ends. `net_conn_lan_paired()` and the ticket re-issued after a resumption then see it as
+  before.
+- `test_lan_tls_resume` (TLS 1.3) and `test_lan_tls_resume_tls12` (`TLS12=1`, a TLS 1.2 client) pass:
+  resumption without a certificate, pairing kept and re-checked, a certificate-less session not
+  resumed, a changed ticket refused. Cost: 960 B of flash.
+
+Clients: Go's `crypto/tls` keeps TLS 1.3 tickets in its `ClientSessionCache`. Python's ssl gets a TLS
+1.3 ticket only after the handshake, so the SDK must take `tls.session` after its first read.
 
 Still to do before this can be released:
 
-- The resumption fix above, with the test passing under TLS 1.3.
 - Hardware test: the cloud link through Cloudflare, the LAN API with Python and Go clients, heap per
   session (22 KB under TLS 1.2, see `LAN_TLS_MAX_SESSIONS`), handshake time (cold boot about 2 s
   today), and a full handshake per command until resumption works.
