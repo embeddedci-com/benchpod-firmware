@@ -124,7 +124,8 @@
     "ota_commit": "T3",
     "ota_abort": "T3",
     "ota_selftest": "T3",
-    "sig_lock": "T3"
+    "sig_lock": "T3",
+    "loader_update": "T3"
   },
   "cases": [
     {

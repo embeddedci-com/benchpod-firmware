@@ -401,6 +401,7 @@ bool command_handler_lease_gate(int conn_id, const cmd_desc_t *d, const char *js
 /* Policy commands (command_handler_policy.c). */
 void handle_sig_policy(int conn_id, const char *json);
 void handle_sig_lock(int conn_id, const char *json);
+void handle_loader_update(int conn_id, const char *json);
 /* "pq-required" or "format1-allowed" (ota_status, status). */
 const char *sig_lock_policy_name(void);
 /* POLICY_SRC_USB / _CLOUD / _LAN for a connection id (pod_policy.h). */

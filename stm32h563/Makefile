@@ -186,6 +186,8 @@ C_SOURCES := \
   src/ota.c \
   src/ota_commit.c \
   src/fw_boot.c \
+  src/loader_update.c \
+  src/loader_update_hw.c \
   src/xip_keep.c \
   src/boot_log.c \
   src/fault.c \
@@ -516,6 +518,12 @@ endif
 #   for sig_lock and HSS: command parsing and replies, device tables, the per-command table and
 #   lease lookups; the DAC loop, wave16, the sensor VM and
 #   the capture read-back and the SPI stream stay -O2)
+#   loader_update.c, loader_update_hw.c, HAL tim, tim_ex, uart, uart_ex, dma_ex, adc, adc_ex,
+#   i2c, i2c_ex, la_pins.c, the SCPI parser, sensor_stim.c, tinyusb usbh + cdc/hid host (2026-11-29,
+#   for loader_update: peripheral setup and polled I2C transfers that wait on the bus (none of these
+#   HAL files has an interrupt handler in use; HAL_DMA_IRQHandler is in hal_dma.c, still -O2), LA
+#   pin bookkeeping per command, SCPI command parsing, the stimulus player (100 ms ticks), USB host
+#   enumeration and class logic at full speed (the host controller driver stays -O2))
 # Not here on purpose: scpi_server.c (paced reply send) and cloud_client.c (tunnel/WebSocket data).
 COLD_OS_OBJS := console adc_cal dac_limits ota wifi_bridge wifi_bridge_net wifi_bridge_ota \
                 esp_wifi_ctrl lan_tls lan_tls_pem usb_check usb_check_core \
@@ -530,7 +538,10 @@ COLD_OS_OBJS := console adc_cal dac_limits ota wifi_bridge wifi_bridge_net wifi_
                 command_handler_usb stm32h5xx_hal_rcc_ex fw_sign_lms \
                 command_handler_dac command_handler_analog command_handler_status command_handler_lease \
                 command_handler_module sensor_cmd prog_desc command_handler_spi command_handler_i2c \
-                command_handler_can cmd_tier lease_local
+                command_handler_can cmd_tier lease_local loader_update loader_update_hw \
+                stm32h5xx_hal_tim stm32h5xx_hal_tim_ex la_pins parser stm32h5xx_hal_uart \
+                stm32h5xx_hal_uart_ex stm32h5xx_hal_dma_ex stm32h5xx_hal_adc stm32h5xx_hal_adc_ex \
+                stm32h5xx_hal_i2c stm32h5xx_hal_i2c_ex sensor_stim usbh cdc_host hid_host
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS))): CFLAGS += -Os
 $(BUILD_DIR)/mbedtls/lms.o $(BUILD_DIR)/mbedtls/lmots.o: CFLAGS += -Os
 # -O2: measured on a v3r2 pod (2026-11-05, with the ICACHE on) AES-GCM 1.75x and SHA-256 1.2x
@@ -834,12 +845,20 @@ LOADER_SRCS   := loader/loader.c src/boot_log.c src/fw_sign.c lib/monocypher/src
                  $(MBEDTLS)/library/sha256.c $(MBEDTLS)/library/platform_util.c \
                  src/fw_sign_lms.c src/psa_hash_lite.c $(MBEDTLS)/library/lms.c $(MBEDTLS)/library/lmots.c \
                  $(MBEDTLS)/library/psa_util.c
+# The loader's version (loader/loader.c LOADER_VERSION): loader_update refuses a lower one.
+# `make LOADER_VERSION=2` builds a test loader that differs, to try loader_update on the bench.
+LOADER_VERSION ?=
 LOADER_CFLAGS := -mcpu=cortex-m33 -mthumb -mfloat-abi=soft -Os -g -std=gnu11 -Wall \
+                 $(if $(LOADER_VERSION),-DLOADER_VERSION=$(LOADER_VERSION)u) \
                  -ffunction-sections -fdata-sections -fno-common -DSTM32H563xx \
                  -DMBEDTLS_CONFIG_FILE='"mbedtls_loader_config.h"' -Iloader -Isrc -I$(BUILD_DIR) \
                  -I$(CMSIS_CORE) -I$(CMSIS_DEV)/Include -I$(MBEDTLS)/include -I$(MBEDTLS)/library \
                  -Ilib/monocypher/src -Ilib/monocypher/src/optional
-$(LOADER_DIR)/loader.elf: $(LOADER_SRCS) loader/loader.ld loader/mbedtls_loader_config.h \
+LOADER_VER_STAMP := $(LOADER_DIR)/version
+$(LOADER_VER_STAMP): FORCE
+	@mkdir -p $(LOADER_DIR)
+	@echo '$(LOADER_VERSION)' | cmp -s - $@ || echo '$(LOADER_VERSION)' > $@
+$(LOADER_DIR)/loader.elf: $(LOADER_SRCS) loader/loader.ld loader/mbedtls_loader_config.h $(LOADER_VER_STAMP) \
                           src/boot_log.h src/fw_image.h src/fw_info.h src/blob_store.h src/fw_sign.h \
                           src/fw_sign_lms.h src/sig_lock_apply.h $(GEN_SIGN_KEYS) Makefile
 	@mkdir -p $(LOADER_DIR)

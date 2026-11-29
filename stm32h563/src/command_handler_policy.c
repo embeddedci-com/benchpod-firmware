@@ -93,6 +93,8 @@ const char *sig_lock_policy_name(void) { return fw_sign_require_pq() ? "pq-requi
 /* {"cmd":"sig_lock"} -> {"sig_policy":"pq-required|format1-allowed","keys":[{"kind","key_id","revoked"}]}
    {"cmd":"sig_lock","require_pq":true,"confirm":"require-pq"[,"force":true]}
    {"cmd":"sig_lock","revoke":"<16 hex>","kind":"ed25519|lms|lms-release","confirm":"revoke-key"}
+   Each built-in key says "in_loader": whether the running loader trusts it too (null: no loader);
+   "loader_version" is the running loader's (loader_update brings a newer one).
    The boot log keeps both writes and the loader enforces them too; no JSON command undoes them,
    only the USB console's sig-lock clear (a DFU install does not reach bank 2). They come from the USB link or the cloud (tier T3: an organization owner or
    admin), or a paired LAN computer; the console has sig-lock. */
@@ -151,8 +153,10 @@ void handle_sig_lock(int conn_id, const char *json) {
             char h[2 * FW_SIGN_KEY_ID_LEN + 1];
             if (fw_sign_key_id_at(kind, i, id) != 0) continue;
             hex8(id, h);
-            bp_emit(&e, "%s{\"kind\":\"%s\",\"key_id\":\"%s\",\"revoked\":%s}", first ? "" : ",",
-                    kind == FW_SIGN_KEY_LMS ? "lms" : "ed25519", h, fw_sign_is_revoked(kind, id) ? "true" : "false");
+            int in_loader = fw_boot_loader_has_key(kind, i);
+            bp_emit(&e, "%s{\"kind\":\"%s\",\"key_id\":\"%s\",\"revoked\":%s,\"in_loader\":%s}", first ? "" : ",",
+                    kind == FW_SIGN_KEY_LMS ? "lms" : "ed25519", h, fw_sign_is_revoked(kind, id) ? "true" : "false",
+                    in_loader < 0 ? "null" : in_loader ? "true" : "false");
             first = false;
         }
     }
@@ -167,8 +171,49 @@ void handle_sig_lock(int conn_id, const char *json) {
         bp_emit(&e, "%s\"%s\"", first ? "" : ",", h);
         first = false;
     }
-    bp_emit_raw(&e, "]");
+    bp_emit(&e, "],\"loader_version\":%lu", (unsigned long)fw_boot_loader_version());
     if (why[0]) { bp_emit_raw(&e, ",\"warning\":"); bp_emit_jstr(&e, why); }
+    bp_emit_raw(&e, "}}\n");
+    if (!bp_emit_ok(&e)) { bp_err_reply_too_large(conn_id); return; }
+    if (at_send_data(conn_id, (const uint8_t *)resp, bp_emit_len(&e)) != 0) at_close_connection(conn_id);
+}
+
+/* ---- loader_update: replace the loader (fw_boot.h, docs/design/ota-fallback.md) ---------- */
+
+/* {"cmd":"loader_update"} checks; {"cmd":"loader_update","confirm":"update-loader"} writes the loader
+   part of the running release (its W25Q slot, hashed and its manifest checked again) over the
+   loader. -> {"result":"would-update|done|<verdict>","loader_version":n,"release_loader_version":m
+   [,"sectors":k,"us":t][,"reason":..]}. A refusal or failure of the write is an error
+   "loader_update: <why>"; a check that would not update is ok with "reason". Tier T3; from the LAN
+   only a paired computer (like sig_lock). */
+void handle_loader_update(int conn_id, const char *json) {
+    char why[240], confirm[16] = {0};
+    const bool commit = bp_json_get(json, "confirm", confirm, sizeof(confirm));
+    if (commit && strcmp(confirm, "update-loader") != 0) {
+        send_error(conn_id, "loader_update: confirm must be \"update-loader\"");
+        return;
+    }
+    if (commit && command_handler_policy_src(conn_id) == POLICY_SRC_LAN && !net_conn_on_usb(conn_id) &&
+        !net_conn_lan_paired(conn_id)) {
+        send_error(conn_id, bp_note_lan_not_paired(why, sizeof(why), "loader_update"));
+        return;
+    }
+    fw_boot_lu_t r;
+    int rc = fw_boot_loader_update(commit, bus_busy_reason(), &r, why, sizeof(why));
+    if (commit && rc < 0) {
+        char msg[264];
+        snprintf(msg, sizeof(msg), "loader_update: %s", why);
+        send_error(conn_id, msg);
+        return;
+    }
+    char resp[480];
+    bp_emit_t e;
+    bp_emit_init(&e, resp, sizeof(resp));
+    bp_emit(&e, "{\"status\":\"ok\",\"data\":{\"result\":\"%s\",\"loader_version\":%lu,\"release_loader_version\":%lu",
+            rc == 0 && !commit ? "would-update" : r.verdict, (unsigned long)r.running_version,
+            (unsigned long)r.cand_version);
+    if (r.wrote) bp_emit(&e, ",\"sectors\":%u,\"us\":%lu", r.sectors, (unsigned long)r.us);
+    if (why[0]) { bp_emit_raw(&e, ",\"reason\":"); bp_emit_jstr(&e, why); }
     bp_emit_raw(&e, "}}\n");
     if (!bp_emit_ok(&e)) { bp_err_reply_too_large(conn_id); return; }
     if (at_send_data(conn_id, (const uint8_t *)resp, bp_emit_len(&e)) != 0) at_close_connection(conn_id);
