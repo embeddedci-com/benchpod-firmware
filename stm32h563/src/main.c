@@ -48,6 +48,7 @@
 #include "hw_worker.h"
 #include "ice40_flash.h"
 #include "version.h"
+#include "mpu_layout.h"
 #include "dac_limits.h"
 #include "dac_quad.h"
 #include "pod_policy.h"
@@ -303,6 +304,71 @@ _Static_assert(BENCHPOD_SYSCLK_MHZ > 200 && BENCHPOD_SYSCLK_MHZ <= 250,
 
 bool clock_on_hsi(void) { return s_clock_on_hsi; }
 
+/* The MPU regions (mpu_layout.h says which and why). Runs once, with the MPU off. */
+extern uint8_t _edata[], _estack[];
+uint8_t *libc_heap_limit(void);   /* libc_heap.c: the stack guard sits at the heap's end */
+
+static void mpu_init(void)
+{
+    MPU_Attributes_InitTypeDef attr = {0};
+    MPU_Region_InitTypeDef region = {0};
+
+    HAL_MPU_Disable();
+    attr.Number = MPU_ATTRIBUTES_NUMBER0;
+    attr.Attributes = INNER_OUTER(MPU_NOT_CACHEABLE);
+    HAL_MPU_ConfigMemoryAttributes(&attr);
+    attr.Number = MPU_ATTRIBUTES_NUMBER1;
+    attr.Attributes = MPU_DEVICE_nGnRE;
+    HAL_MPU_ConfigMemoryAttributes(&attr);
+
+    /* 0: flash that is written at run time, never cached by the ICACHE. */
+    region.Enable = MPU_REGION_ENABLE;
+    region.Number = MPU_REGION_NUMBER0;
+    region.AttributesIndex = MPU_ATTRIBUTES_NUMBER0;
+    region.BaseAddress = 0x080E0000UL;
+    region.LimitAddress = 0x08FFFFFFUL;
+    region.AccessPermission = MPU_REGION_ALL_RW;
+    region.DisableExec = MPU_INSTRUCTION_ACCESS_ENABLE;
+    region.IsShareable = MPU_ACCESS_NOT_SHAREABLE;
+    HAL_MPU_ConfigRegion(&region);
+
+    /* 1 and 4: SRAM that holds no code, execute-never. .data (with .RamFunc) is below it, and the
+       adc_pool (where the W25Q images run) is above _estack. The guard (region 3) cuts a 32-byte
+       hole in it: ARMv8-M regions must not overlap, so it is two regions around the guard. */
+    uintptr_t guard = (uintptr_t)libc_heap_limit();   /* 32-byte aligned: see mpu_layout.h */
+    region.Number = MPU_REGION_NUMBER1;
+    region.BaseAddress = ((uintptr_t)_edata + 31u) & ~(uintptr_t)31u;
+    region.LimitAddress = guard - 1u;
+    region.DisableExec = MPU_INSTRUCTION_ACCESS_DISABLE;
+    HAL_MPU_ConfigRegion(&region);
+    region.Number = MPU_REGION_NUMBER4;
+    region.BaseAddress = guard + MPU_STACK_GUARD_BYTES;
+    region.LimitAddress = (uintptr_t)_estack - 1u;
+    HAL_MPU_ConfigRegion(&region);
+
+    /* 2: peripherals, execute-never (the default map says so too). */
+    region.Number = MPU_REGION_NUMBER2;
+    region.AttributesIndex = MPU_ATTRIBUTES_NUMBER1;
+    region.BaseAddress = 0x40000000UL;
+    region.LimitAddress = 0x5FFFFFFFUL;
+    region.DisableExec = MPU_INSTRUCTION_ACCESS_DISABLE;
+    HAL_MPU_ConfigRegion(&region);
+
+    /* 3: the stack guard, read-only: the first push past the main stack's 4 KB faults. newlib's
+       heap stops below it (libc_heap.c), so only a stack overflow ever writes here. */
+    region.Number = MPU_REGION_NUMBER3;
+    region.AttributesIndex = MPU_ATTRIBUTES_NUMBER0;
+    region.BaseAddress = guard;
+    region.LimitAddress = guard + MPU_STACK_GUARD_BYTES - 1u;
+    region.AccessPermission = MPU_REGION_PRIV_RO;
+    HAL_MPU_ConfigRegion(&region);
+
+    /* A fault in these regions is a MemManage fault with its address (fault.c reports it), not
+       an escalated HardFault. */
+    SCB->SHCSR |= SCB_SHCSR_MEMFAULTENA_Msk;
+    HAL_MPU_Enable(MPU_PRIVILEGED_DEFAULT);
+}
+
 /* Instruction cache, code region only.
  *
  * The H5 ICACHE caches every C-bus read of the flash, data included, not just instruction
@@ -319,24 +385,7 @@ bool clock_on_hsi(void) { return s_clock_on_hsi; }
  * LAN ADC read-back 5.6 s -> 3.8 s. */
 static void icache_init(void)
 {
-    MPU_Attributes_InitTypeDef attr = {0};
-    MPU_Region_InitTypeDef region = {0};
-
-    HAL_MPU_Disable();
-    attr.Number = MPU_ATTRIBUTES_NUMBER0;
-    attr.Attributes = INNER_OUTER(MPU_NOT_CACHEABLE);
-    HAL_MPU_ConfigMemoryAttributes(&attr);
-
-    region.Enable = MPU_REGION_ENABLE;
-    region.Number = MPU_REGION_NUMBER0;
-    region.AttributesIndex = MPU_ATTRIBUTES_NUMBER0;
-    region.BaseAddress = 0x080E0000UL;
-    region.LimitAddress = 0x08FFFFFFUL;
-    region.AccessPermission = MPU_REGION_ALL_RW;
-    region.DisableExec = MPU_INSTRUCTION_ACCESS_ENABLE;
-    region.IsShareable = MPU_ACCESS_NOT_SHAREABLE;
-    HAL_MPU_ConfigRegion(&region);
-    HAL_MPU_Enable(MPU_PRIVILEGED_DEFAULT);
+    mpu_init();
 
     /* The reset-time invalidation runs on its own; the cache bypasses itself until it ends. Wait
        for it anyway, so the cache is in a known state before it is configured. */

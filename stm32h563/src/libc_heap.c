@@ -4,9 +4,10 @@
  * newlib grows its heap up from the end of static data with _sbrk, and libnosys's _sbrk has no
  * limit, while the main stack (main() before the scheduler, then every interrupt) grows down to
  * meet it from _estack. Before this file the two could collide unseen. Here _sbrk stops where the
- * linker script's _Min_Stack_Size begins (malloc then returns NULL, which newlib handles), and the
+ * linker script's _Min_Stack_Size begins (less the 32-byte MPU guard, mpu_layout.h) (malloc then returns NULL, which newlib handles), and the
  * lock hooks make newlib's malloc safe from several tasks (it is not by itself). */
 #include "sys_health.h"
+#include "mpu_layout.h"      /* the stack guard sits between the heap and the main stack */
 
 #include "FreeRTOS.h"
 #include "task.h"
@@ -22,7 +23,9 @@ extern uint8_t _Min_Stack_Size[];   /* linker: an absolute symbol, its address i
 
 static uint8_t *s_brk;
 
-uint8_t *libc_heap_limit(void) { return _estack - (uintptr_t)_Min_Stack_Size; }
+/* The heap stops one MPU guard (32 B, mpu_layout.h) below the main stack's guaranteed 4 KB, so the
+   read-only guard region has nothing of newlib's in it. */
+uint8_t *libc_heap_limit(void) { return _estack - (uintptr_t)_Min_Stack_Size - MPU_STACK_GUARD_BYTES; }
 
 void *_sbrk(ptrdiff_t incr)
 {

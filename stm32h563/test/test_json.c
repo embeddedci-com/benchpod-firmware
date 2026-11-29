@@ -107,9 +107,11 @@ static void test_top_level_not_shadowed_by_payload(void) {
         "\"type\":\"command.request\"}";
     char v[32];
 
-    /* the flat getter is shadowed — this is the behaviour that caused the outage */
+    /* the plain getter reads the outermost object only, so it is not shadowed either: the
+       lookup that caused the outage (a strstr scan) is gone */
     CHECK(bp_json_get(frame, "type", v, sizeof(v)));
-    CHECK(!strcmp(v, "bmp280"));
+    CHECK(!strcmp(v, "command.request"));
+    CHECK(!bp_json_get(frame, "cmd", v, sizeof(v)));   /* nested only: not visible */
 
     /* the top-level getter reads the envelope, whatever the payload carries */
     CHECK(bp_json_get_top(frame, "type", v, sizeof(v)));
@@ -155,6 +157,118 @@ static void test_get_fit(void) {
     CHECK(bp_json_get_fit("{\"port\":123456}", "port", v, sizeof(v)) == -1);
 }
 
+/* ---- strict top-level lookup (shadowing, duplicates, tokenizer edges) ------------------ */
+
+static void test_strict_shadowing(void) {
+    char v[32];
+    int dn = 0;
+    /* a nested key never answers for the outer one, in either order */
+    const char *a = "{\"cfg\":{\"baud\":9600,\"cmd\":\"evil\"},\"baud\":115200,\"cmd\":\"uart\"}";
+    CHECK(bp_json_get(a, "baud", v, sizeof(v)) && !strcmp(v, "115200"));
+    CHECK(bp_json_get(a, "cmd", v, sizeof(v)) && !strcmp(v, "uart"));
+    /* key only inside a nested object: absent at the top */
+    CHECK(!bp_json_get("{\"cfg\":{\"baud\":9600}}", "baud", v, sizeof(v)));
+    /* key text inside a string value, an array of objects, or an escaped string */
+    CHECK(!bp_json_get("{\"msg\":\"\\\"baud\\\":1\"}", "baud", v, sizeof(v)));
+    CHECK(!bp_json_get("{\"list\":[{\"baud\":1},{\"baud\":2}]}", "baud", v, sizeof(v)));
+    CHECK(bp_json_get("{\"list\":[{\"baud\":1}],\"baud\":3}", "baud", v, sizeof(v)) && !strcmp(v, "3"));
+    /* braces and quotes inside strings do not end a value early */
+    CHECK(bp_json_get("{\"s\":\"}{\\\"\",\"n\":7}", "n", v, sizeof(v)) && !strcmp(v, "7"));
+    /* byte arrays and objects follow the same rule */
+    uint8_t b[4]; int n;
+    CHECK(bp_json_byte_array("{\"x\":{\"data\":[9,9]},\"data\":[1,2]}", "data", b, 4, &n) && n == 2 && b[0] == 1);
+    CHECK(!bp_json_byte_array("{\"x\":{\"data\":[9,9]}}", "data", b, 4, &n));
+    char o[48];
+    CHECK(bp_json_object("{\"x\":{\"p\":{\"k\":1}},\"p\":{\"k\":2}}", "p", o, sizeof(o)) && !strcmp(o, "{\"k\":2}"));
+    (void)dn;
+}
+
+static void test_strict_duplicates(void) {
+    char v[32], k[16];
+    const char *d = "{\"cmd\":\"status\",\"a\":1,\"a\":2}";
+    /* the getters refuse a repeated key: absent, never "first wins" or "last wins" */
+    CHECK(!bp_json_get(d, "a", v, sizeof(v)));
+    CHECK(bp_json_get(d, "cmd", v, sizeof(v)) && !strcmp(v, "status"));
+    CHECK(bp_json_check(d, k, sizeof(k)) == BP_JSON_DUP_KEY && !strcmp(k, "a"));
+    /* the same name at two depths is fine */
+    CHECK(bp_json_check("{\"a\":1,\"n\":{\"a\":2}}", k, sizeof(k)) == BP_JSON_OK);
+    /* escaped and plain spellings are different keys (no unescaping), documented */
+    CHECK(bp_json_check("{\"a\":1,\"\\u0061\":2}", k, sizeof(k)) == BP_JSON_OK);
+    /* a key cut to a short buffer still ends in NUL */
+    char tiny[3];
+    CHECK(bp_json_check("{\"longkey\":1,\"longkey\":2}", tiny, sizeof(tiny)) == BP_JSON_DUP_KEY && !strcmp(tiny, "lo"));
+    CHECK(bp_json_check("{\"a\":1,\"a\":2}", NULL, 0) == BP_JSON_DUP_KEY);
+}
+
+static void test_strict_malformed(void) {
+    CHECK(bp_json_check("{}", NULL, 0) == BP_JSON_OK);
+    CHECK(bp_json_check("  {\"a\" : [1, {\"b\":2}] , \"c\":\"x\"}  tail", NULL, 0) == BP_JSON_OK);
+    CHECK(bp_json_check("", NULL, 0) == BP_JSON_MALFORMED);
+    CHECK(bp_json_check("[1]", NULL, 0) == BP_JSON_MALFORMED);
+    CHECK(bp_json_check("{\"a\" 1}", NULL, 0) == BP_JSON_MALFORMED);
+    CHECK(bp_json_check("{a:1}", NULL, 0) == BP_JSON_MALFORMED);
+    CHECK(bp_json_check("{\"a\":{\"b\":1}", NULL, 0) == BP_JSON_MALFORMED);   /* never closed */
+    CHECK(bp_json_check("{\"a\":\"open", NULL, 0) == BP_JSON_MALFORMED);
+    /* more distinct keys than the check remembers: still reads, never overruns */
+    char big[1024] = "{";
+    for (int i = 0; i < 80; i++) {
+        char t[16]; snprintf(t, sizeof(t), "%s\"k%d\":%d", i ? "," : "", i, i);
+        strcat(big, t);
+    }
+    strcat(big, "}");
+    CHECK(bp_json_check(big, NULL, 0) == BP_JSON_OK);
+    char v[8];
+    CHECK(bp_json_get(big, "k79", v, sizeof(v)) && !strcmp(v, "79"));
+}
+
+/* Deterministic mutation fuzz: random edits of valid commands must never crash, never read past
+   the NUL, and never let a getter return text from outside the outermost object's own keys. The
+   reference is a plain list of the keys the generator wrote at the top level. */
+static unsigned rng_state = 12345u;
+static unsigned rnd(void) { rng_state = rng_state * 1664525u + 1013904223u; return rng_state >> 8; }
+
+static void test_strict_fuzz(void) {
+    static const char *names[] = {"cmd", "type", "pin", "baud", "data", "profile", "opts"};
+    for (int iter = 0; iter < 4000; iter++) {
+        char js[256] = "{";
+        int top[8]; int tops = 0;     /* which names were written at the top level */
+        int nkeys = 1 + (int)(rnd() % 5);
+        for (int i = 0; i < nkeys; i++) {
+            int nm = (int)(rnd() % 7);
+            char t[96];
+            if (i) strcat(js, ",");
+            if (rnd() % 3 == 0)
+                snprintf(t, sizeof(t), "\"%s\":{\"%s\":%u,\"in\":[{\"%s\":1}]}", names[nm], names[(nm + 1) % 7], rnd() % 100, names[(nm + 2) % 7]);
+            else
+                snprintf(t, sizeof(t), "\"%s\":%u", names[nm], rnd() % 100);
+            strcat(js, t);
+            top[tops++] = nm;
+        }
+        strcat(js, "}");
+        char v[32];
+        for (int nm = 0; nm < 7; nm++) {
+            int count = 0;
+            for (int i = 0; i < tops; i++) count += (top[i] == nm);
+            bool got = bp_json_get(js, names[nm], v, sizeof(v));
+            if (count != 1) CHECK(!got);                    /* absent or duplicated */
+            else if (!got) { /* an object value reads as "{": found */ CHECK(0); }
+        }
+        CHECK(bp_json_check(js, NULL, 0) == ((tops > 0) ? (0) : 0) || bp_json_check(js, NULL, 0) == BP_JSON_DUP_KEY);
+        /* corrupt it: truncate at a random point or flip a byte; nothing may crash or overrun */
+        size_t len = strlen(js);
+        char m[256];
+        memcpy(m, js, len + 1);
+        if (rnd() & 1) m[rnd() % (len ? len : 1)] = "{}[],:\"\\x"[rnd() % 9];
+        else m[rnd() % (len + 1)] = '\0';
+        (void)bp_json_check(m, NULL, 0);
+        for (int nm = 0; nm < 7; nm++) {
+            (void)bp_json_get(m, names[nm], v, sizeof(v));
+            uint8_t b[4]; int n; (void)bp_json_byte_array(m, names[nm], b, 4, &n);
+            char o[64]; (void)bp_json_object(m, names[nm], o, sizeof(o));
+        }
+    }
+}
+
 int main(void) {
     test_get_fit();
     test_get_basic();
@@ -165,6 +279,10 @@ int main(void) {
     test_object();
     test_byte_array();
     test_emit();
+    test_strict_shadowing();
+    test_strict_duplicates();
+    test_strict_malformed();
+    test_strict_fuzz();
     if (failures) { printf("FAILED — %d json checks\n", failures); return 1; }
     printf("PASS — all json tests\n");
     return 0;

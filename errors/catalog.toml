@@ -1219,3 +1219,16 @@ sdk = "call reboot(mode=\"soft\"), or unplug the pod's power to power-cycle it"
 cli = "run benchpod reboot without --hard, or unplug the pod's power to power-cycle it"
 mcp = "tell the user this pod cannot power-cycle itself; use mode soft, or ask the user to unplug the pod's power; status lists power_cycle in hw when the pod can"
 web = "This pod can only do a soft reboot. Unplug its power to power-cycle it."
+
+[BP0094]
+name = "duplicate_json_key"
+area = "protocol"
+since = "next"
+args = { key = "str" }
+message = "The command repeats the key {key}"
+cause = "A command is one JSON object, and a key may appear once in it. A repeated key is ambiguous (parsers disagree about which copy counts), so the pod refuses the whole command instead of picking one. Here {key}."
+[BP0094.fix]
+sdk = "send each key once per command; a client that builds the JSON by hand should build it from a dict instead"
+cli = "send each key once per command"
+mcp = "send each argument once; build the command from one set of fields"
+web = "The command was malformed. Reload the page and try again."
