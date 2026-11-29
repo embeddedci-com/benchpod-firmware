@@ -1198,7 +1198,7 @@ web = "Use the supply setting only."
 [BP0092]
 name = "power_supply_not_on_pod"
 area = "power"
-since = "next"
+since = "4.0.8"
 args = { supply = "str" }
 message = "This pod has no {supply} supply"
 cause = "The switched 3.3 V and 1.8 V supplies (J1 pins 17 and 18) are on BenchPod v4 only. This pod does not have them, so \"{supply}\" cannot be switched."
@@ -1211,7 +1211,7 @@ web = "This pod has no 3.3 V or 1.8 V supply. Use the 5 V or external supply."
 [BP0093]
 name = "reboot_hard_not_on_pod"
 area = "board"
-since = "next"
+since = "4.0.8"
 message = "This pod cannot power-cycle itself"
 cause = "A hard reboot switches the pod's own power off and on. This pod does not have that circuit, so only a soft reboot (the processor restarts) is possible."
 [BP0093.fix]
@@ -1223,7 +1223,7 @@ web = "This pod can only do a soft reboot. Unplug its power to power-cycle it."
 [BP0094]
 name = "duplicate_json_key"
 area = "protocol"
-since = "next"
+since = "4.0.8"
 args = { key = "str" }
 message = "The command repeats the key {key}"
 cause = "A command is one JSON object, and a key may appear once in it. A repeated key is ambiguous (parsers disagree about which copy counts), so the pod refuses the whole command instead of picking one. Here {key}."
