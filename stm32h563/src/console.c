@@ -668,7 +668,8 @@ static void con_status(int argc, char **argv, console_out_t out, void *ctx)
         int n = sys_health_tasks(t, SYS_HEALTH_MAX_TASKS);
         for (int i = 0; i < n; i++)
             op(out, ctx, "  stack  : %-7s %u B free (min)\r\n", t[i].name, t[i].stack_free);
-        op(out, ctx, "  stack  : %-7s %u B free (min)\r\n", "MSP", sys_health_msp_free());
+        op(out, ctx, "  stack  : %-7s %u B free (min), libc heap %u B\r\n", "MSP", sys_health_msp_free(),
+           sys_health_libc_heap_used());
     }
     op(out, ctx, "  flash  : %lu KB%s\r\n", (unsigned long)(flash_layout_size() / 1024u),
        flash_compat_refused() ? ", RECORD WRITES REFUSED (outside the record area: a firmware bug)" : "");

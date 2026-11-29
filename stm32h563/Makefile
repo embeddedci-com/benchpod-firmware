@@ -125,6 +125,7 @@ C_SOURCES := \
   src/ethernetif.c \
   src/net_server.c \
   src/net_evict.c \
+  src/libc_heap.c \
   src/net_dhcp.c \
   src/net_route.c \
   src/mdns_nsec.c \

@@ -38,15 +38,13 @@ unsigned sys_health_heap_min_free(void) { return (unsigned)xPortGetMinimumEverFr
 
 /* ---- main stack watermark ---------------------------------------------------------------- */
 #include "stm32h5xx.h"   /* __get_MSP */
-extern uint8_t end[];      /* linker: end of .bss (then _Min_Heap_Size of newlib heap) */
 extern uint8_t _estack[];  /* linker: top of the main stack */
+uint8_t *libc_heap_limit(void);   /* libc_heap.c: newlib's heap stops here, the main stack's 4 KB start */
 #define MSP_PAINT      0xA5C35A3Cu
-#define MSP_HEAP_SKIP  0x200u     /* _Min_Heap_Size: newlib's heap grows up from end */
 
 static uint32_t *msp_floor(void)
 {
-    uintptr_t a = ((uintptr_t)end + MSP_HEAP_SKIP + 7u) & ~(uintptr_t)7u;
-    return (uint32_t *)a;
+    return (uint32_t *)(((uintptr_t)libc_heap_limit() + 3u) & ~(uintptr_t)3u);
 }
 
 void sys_health_msp_paint(void)
