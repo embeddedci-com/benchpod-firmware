@@ -1,8 +1,10 @@
 /*
- * boot_log.h — the firmware install state shared by the loader and the app
+ * boot_log.h: the firmware install state shared by the loader and the app
  * (docs/design/ota-fallback.md, "Decisions").
  *
- * The log is one 8 KB internal flash sector (BL_FLASH_ADDR) of 16-byte records, appended in order
+ * The log is one 8 KB internal flash sector of 16-byte records, in the persistence area (BL_REF_OFF, a
+ * 2 MB-reference offset as in flash_layout.h: 0x081F0000 on a 2 MB part, 0x080F0000 on a 1 MB part;
+ * bank 2 on both, not cached). appended in order
  * and never rewritten: each record is one flash quad-word, programmed once. A record carries a
  * check word, so a record torn by a power cut (or one that reads back with an ECC error) is skipped.
  * The state is a replay of the log. Erased (all 0xFF) ends the log.
@@ -22,7 +24,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define BL_FLASH_ADDR    0x08006000u   /* internal flash sector 3, right below the app */
+#define BL_REF_OFF       0x1F0000u     /* the sector the OTA self-test used before the loader */
 #define BL_SECTOR_BYTES  0x2000u
 #define BL_REC_SIZE      16u
 #define BL_MAX_RECS      (BL_SECTOR_BYTES / BL_REC_SIZE)

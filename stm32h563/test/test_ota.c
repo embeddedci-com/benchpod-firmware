@@ -16,6 +16,7 @@
  */
 #include "ota.h"
 #include "fw_info.h"
+#include "fw_image.h"
 #include "blob_store.h"
 #include "mocks/mock_w25q.h"
 #include "mocks/mock_ota_psram.h"
@@ -428,6 +429,39 @@ static int stage_and_end(const uint8_t *img, uint32_t n) {
         if (ota_data(off, img + off, c) != 0) return -3;
     }
     return ota_end();
+}
+
+/* Above the loader (fw_boot.c), a firmware image must carry a layout-3 app at FW_IMAGE_APP_OFF: an
+   older image would be installed as garbage. Without the loader (the default here) nothing changes. */
+static bool mock_loader;
+bool ota_loader_present(void) { return mock_loader; }
+
+static int stage_and_end(const uint8_t *img, uint32_t n);
+static void test_loader_layout(void) {
+    enum { N = FW_IMAGE_APP_OFF + 0x1000 };
+    static uint8_t img[N];
+    fw_info_t app = { .magic = FW_INFO_MAGIC, .layout = FW_IMAGE_LAYOUT, .min_flash_kb = 1024 };
+    fw_info_t old = { .magic = FW_INFO_MAGIC, .layout = 2, .min_flash_kb = 1024 };
+
+    mock_ota_psram_reset();
+    fill_image(img, N, 7);
+    mock_loader = true;
+    CHECK(stage_and_end(img, N) != 0, "an image without an app above the loader was accepted");
+    CHECK(strstr(ota_error(), "boot loader layout") != NULL, "error: %s", ota_error());
+    memcpy(img + FW_IMAGE_APP_OFF + FW_INFO_OFFSET, &old, sizeof(old));
+    CHECK(stage_and_end(img, N) != 0, "a layout-2 app was accepted above the loader");
+    memcpy(img + FW_IMAGE_APP_OFF + FW_INFO_OFFSET, &app, sizeof(app));
+    CHECK(stage_and_end(img, N) == 0, "a layout-3 image was refused: %s", ota_error());
+    /* verified, but unsigned: the loader would never install it, so the slot is not written */
+    CHECK(ota_store_fw_slot(BLOB_FW) != 0, "an unsigned image went into the firmware slot");
+    CHECK(strstr(ota_error(), "signed") != NULL, "error: %s", ota_error());
+    CHECK(stage_and_end(img, FW_IMAGE_APP_OFF + FW_INFO_OFFSET + 8) != 0, "a cut-short image was accepted");
+
+    mock_loader = false;   /* no loader: the layout is not checked at verify time */
+    fill_image(img, N, 8);
+    CHECK(stage_and_end(img, N) == 0, "without a loader the layout was checked: %s", ota_error());
+    CHECK(ota_store_fw_slot(BLOB_FW) != 0, "a layout-2 image went into the firmware slot");
+    ota_abort();
 }
 
 /* A 1 MB pod takes only images whose fw_info block says they fit 1 MB. Images without the block
@@ -1082,6 +1116,7 @@ int main(void) {
     test_size_limit_protects_the_high_sectors();
     test_size_limit_on_a_1mb_part();
     test_image_must_fit_this_flash();
+    test_loader_layout();
     test_blob_targets();
     test_staging_makes_a_kept_capture_stale();
     test_session_owner();

@@ -180,6 +180,8 @@ C_SOURCES := \
   src/hw_worker.c \
   src/ota.c \
   src/ota_commit.c \
+  src/fw_boot.c \
+  src/boot_log.c \
   src/fault.c \
   src/watchdog.c \
   src/boot_guard.c \
@@ -560,8 +562,8 @@ $(XIP_RAM_LD): $(LDSCRIPT) $(XIP_POOL_LD) Makefile | $(BUILD_DIR)
 $(BUILD_DIR)/$(TARGET).elf: $(XIP_RAM_LD)
 LDSCRIPT := $(XIP_RAM_LD)
 endif
-# --no-warn-rwx-segments: .data is RWX on purpose. It carries .RamFunc (ota_commit.c's
-# RAM-resident flash copy code), so the RAM LOAD segment must be executable.
+# --no-warn-rwx-segments: .data is RWX on purpose. It carries .RamFunc (code that must run from
+# RAM), so the RAM LOAD segment must be executable.
 LDFLAGS := $(MCU) -specs=nano.specs -specs=nosys.specs -T$(LDSCRIPT) \
            -Wl,-Map=$(BUILD_DIR)/$(TARGET).map,--cref \
            -Wl,--gc-sections -Wl,--print-memory-usage -Wl,--no-warn-rwx-segments \
@@ -768,14 +770,37 @@ $(BUILD_DIR)/$(TARGET).elf: $(OBJECTS)
 	@NM=$(PREFIX)nm OBJDUMP=$(PREFIX)objdump OBJCOPY=$(CP) SIZE=$(SZ) python3 tools/check_xip_refs.py $@ $(BUILD_DIR) || { rm -f $@; exit 1; }
 	@OBJCOPY=$(CP) python3 tools/xip_finish.py $@ $(BLOB_DIR) || { rm -f $@; exit 1; }
 	$(SZ) $@
-	@OBJDUMP=$(PREFIX)objdump sh tools/check_ramfunc_calls.sh $@ || { rm -f $@; exit 1; }
 	@READELF=$(PREFIX)readelf sh tools/flash_left.sh $@ $(LDSCRIPT) $(FLASH_FLOOR_KB) || { rm -f $@; exit 1; }
 
-$(BUILD_DIR)/%.hex: $(BUILD_DIR)/%.elf
-	$(HEX) $< $@
+# The first-stage loader (loader/, src/fw_image.h, docs/design/ota-fallback.md): its own small
+# link at 0x08000000, with the same signing keys as the app (it checks every image it installs).
+LOADER_DIR    := $(BUILD_DIR)/loader
+LOADER_SRCS   := loader/loader.c src/boot_log.c src/fw_sign.c lib/monocypher/src/monocypher.c \
+                 lib/monocypher/src/optional/monocypher-ed25519.c \
+                 $(MBEDTLS)/library/sha256.c $(MBEDTLS)/library/platform_util.c
+LOADER_CFLAGS := -mcpu=cortex-m33 -mthumb -mfloat-abi=soft -Os -g -std=gnu11 -Wall \
+                 -ffunction-sections -fdata-sections -fno-common -DSTM32H563xx \
+                 -DMBEDTLS_CONFIG_FILE='"mbedtls_loader_config.h"' -Iloader -Isrc -I$(BUILD_DIR) \
+                 -I$(CMSIS_CORE) -I$(CMSIS_DEV)/Include -I$(MBEDTLS)/include -I$(MBEDTLS)/library \
+                 -Ilib/monocypher/src -Ilib/monocypher/src/optional
+$(LOADER_DIR)/loader.elf: $(LOADER_SRCS) loader/loader.ld loader/mbedtls_loader_config.h \
+                          src/boot_log.h src/fw_image.h src/fw_info.h src/blob_store.h $(GEN_SIGN_KEYS) Makefile
+	@mkdir -p $(LOADER_DIR)
+	$(CC) $(LOADER_CFLAGS) $(LOADER_SRCS) -nostartfiles -specs=nano.specs -specs=nosys.specs \
+	  -Wl,--gc-sections -Wl,--print-memory-usage -Wl,-Map=$(LOADER_DIR)/loader.map -Tloader/loader.ld -o $@
+	$(SZ) $@
+$(LOADER_DIR)/loader.bin: $(LOADER_DIR)/loader.elf
+	$(CP) -O binary -S $< $@
 
-$(BUILD_DIR)/%.bin: $(BUILD_DIR)/%.elf
+# The app alone (linked at 0x08008000), and the release file: loader + app + CRC trailer, written
+# at 0x08000000 by DFU, `make flash`, `benchpod flash-self` and the factory.
+$(BUILD_DIR)/$(TARGET)-app.bin: $(BUILD_DIR)/$(TARGET).elf
 	$(BIN) $< $@
+$(BUILD_DIR)/$(TARGET).bin: $(LOADER_DIR)/loader.bin $(BUILD_DIR)/$(TARGET)-app.bin tools/fw_combine.py
+	@python3 tools/fw_combine.py --self-test >/dev/null
+	python3 tools/fw_combine.py $(LOADER_DIR)/loader.bin $(BUILD_DIR)/$(TARGET)-app.bin $@
+$(BUILD_DIR)/$(TARGET).hex: $(BUILD_DIR)/$(TARGET).bin
+	$(CP) -I binary -O ihex --change-addresses 0x08000000 $< $@
 
 # Function symbol map ("address size type name", sorted), published with each release so the
 # server can name the function a crash report's pc and lr point into.
@@ -785,10 +810,10 @@ $(BUILD_DIR)/%.syms: $(BUILD_DIR)/%.elf
 $(BUILD_DIR):
 	mkdir -p $@
 
-# Flash via OpenOCD/ST-Link SWD (PA13/PA14).
+# Flash via OpenOCD/ST-Link SWD (PA13/PA14): the release file (loader + app) at 0x08000000.
 flash: all
 	openocd -f interface/$(OPENOCD_INTERFACE).cfg -f target/stm32h5x.cfg \
-		-c "program $(BUILD_DIR)/$(TARGET).elf verify reset exit"
+		-c "program $(BUILD_DIR)/$(TARGET).bin 0x08000000 verify reset exit"
 
 # Flash over USB DFU — no SWD probe. The device must already be in the ROM
 # bootloader: hold BOOT0 high at reset on a blank board, or run `benchpod dfu`

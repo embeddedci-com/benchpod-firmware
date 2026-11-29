@@ -13,6 +13,7 @@
 #include "bp_errors.h"
 #include "at_driver.h"
 #include "ota.h"
+#include "fw_boot.h"
 #include "blob_store.h"
 #include "c3_image.h"
 #include "cloud_client.h"   /* frames_seen: wire-level vs staged, for stall triage */
@@ -59,16 +60,16 @@ const char *ota_begin_gate(ota_owner_t who) {
 
 /* Build+send an ota status reply: {state,received,size,owner,error}. */
 static void ota_reply(int conn_id) {
-    char resp[288];
+    char resp[320];
     char owner[16];
     bp_emit_t e;
     bp_emit_init(&e, resp, sizeof(resp));
     bp_emit(&e, "{\"status\":\"ok\",\"data\":{\"state\":\"%s\",\"target\":\"%s\",\"received\":%lu,"
-                "\"size\":%lu,\"frames_seen\":%lu,\"sig\":\"%s\",\"sig_key\":\"%s\",\"owner\":\"%s\",\"error\":",
+                "\"size\":%lu,\"frames_seen\":%lu,\"sig\":\"%s\",\"sig_key\":\"%s\",\"owner\":\"%s\",\"fw_boot\":\"%s\",\"error\":",
             ota_state_str(), ota_target_name(ota_target()),
             (unsigned long)ota_received(), (unsigned long)ota_size(),
             (unsigned long)cloud_client_ota_frames_seen(), ota_sig_result(), ota_sig_key_id(),
-            ota_owner_tag(ota_owner(), owner, sizeof(owner)));
+            ota_owner_tag(ota_owner(), owner, sizeof(owner)), fw_boot_state());
     bp_emit_jstr(&e, ota_error());
     bp_emit_raw(&e, "}}\n");
     if (!bp_emit_ok(&e)) { bp_err_reply_too_large(conn_id); return; }

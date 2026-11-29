@@ -25,8 +25,10 @@
  *   0x240000  slot XIP_PROG, the second code image (the pin programmers of prog_flash, the sensor definition
  *             compiler), 256 KB,
  *             listed with the XIP slot.
- *   0x600000  slot FW: the STM32 firmware of the last update, 1 MB (written at OTA commit, for
- *             the bootloader planned next; see docs/design/ota-fallback.md). Not a release blob:
+ *   0x300000  slot FW_B: the second firmware slot, 1 MB, inside the retired esp slot.
+ *   0x600000  slot FW: firmware slot, 1 MB. An update goes into the slot that does not hold the
+ *             confirmed firmware, with its signed manifest in the header sector; the loader
+ *             installs it from there (docs/design/ota-fallback.md). Not release blobs:
  *             listings (blob_status, the console, the manifest) stop at BLOB_COUNT. Only on a
  *             W25Q of at least 7 MB.
  *   0x700000  slot BRIDGE: the Wi-Fi bridge's firmware, 1 MB, with the pod's signed manifest kept
@@ -71,6 +73,9 @@ typedef enum {
                                slot */
     BLOB_XIP_PROG,          /* the second W25Q image: the prog_flash pin programmers and the sensor_define compiler. Listed like
                                BLOB_XIP, at W25Q 0x240000, the next 256 KB of the old ESP slot */
+    BLOB_FW_B,              /* internal: the second firmware slot (W25Q 0x300000, 1 MB), see BLOB_FW and
+                               docs/design/ota-fallback.md: an update goes into whichever of the two
+                               does not hold the confirmed firmware */
     BLOB_SLOT_COUNT
 } blob_id_t;
 

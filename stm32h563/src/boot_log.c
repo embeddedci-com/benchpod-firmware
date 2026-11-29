@@ -1,5 +1,5 @@
 /*
- * boot_log.c — install, trial, confirm and rollback state (see boot_log.h).
+ * boot_log.c: install, trial, confirm and rollback state (see boot_log.h).
  *
  * Pure C with no library calls: the loader links it with no C library setup.
  */

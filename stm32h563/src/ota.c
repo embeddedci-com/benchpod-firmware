@@ -4,6 +4,7 @@
 #include "signal_engine.h"   /* quiesce the gateware PSRAM masters for the whole OTA session */
 #include "flash_layout.h"
 #include "fw_info.h"
+#include "fw_image.h"          /* the loader-era layout an update must have */
 #include "bp_json.h"          /* bp_hex_nibble */
 #include "blob_store.h"
 #include "w25q.h"
@@ -111,7 +112,8 @@ static blob_id_t target_blob(ota_target_t t) {
     return t == OTA_TARGET_CA ? BLOB_CA : (blob_id_t)(t - OTA_TARGET_GW0);
 }
 
-/* The manifest of the bridge image being received: kept with the blob, the bridge checks it. */
+/* The manifest of the bridge or firmware image being received: kept with it in its W25Q slot,
+   where the bridge, or the loader (docs/design/ota-fallback.md), checks it again. */
 static uint8_t s_sig_copy[FW_SIGN_MANIFEST_LEN];
 
 /* A configuration blob must make sense before it is installed (the company CA must parse);
@@ -237,7 +239,8 @@ static int check_signature(const uint8_t *sig, size_t sig_len, const uint8_t exp
     char e[64];
     const char *why = signature_refusal(external_lan, e, sizeof(e));
     if (!why) {
-        if (s_target == OTA_TARGET_BRIDGE) memcpy(s_sig_copy, sig, FW_SIGN_MANIFEST_LEN);
+        if (s_sig == FW_SIG_OK && (s_target == OTA_TARGET_BRIDGE || s_target == OTA_TARGET_FIRMWARE))
+            memcpy(s_sig_copy, sig, FW_SIGN_MANIFEST_LEN);
         return 0;
     }
     set_err(why);
@@ -381,6 +384,35 @@ static int staged_keeps_enforcement(void) {
     return -1;
 }
 
+/* Whether this firmware runs above the loader (fw_boot.c). The host tests set it themselves. */
+__attribute__((weak)) bool ota_loader_present(void) { return false; }
+
+/* The loader installs only the app part of a release file, at FW_IMAGE_APP_OFF (fw_image.h): an
+   image from before the loader (layout 2, linked at 0x08000000) would land there as garbage. Going
+   back below the loader is a DFU job. 0 = fine, -1 = refused. */
+static int staged_has_loader_app(void) {
+    uint8_t info[sizeof(fw_info_t)];
+    if (s_size > FW_IMAGE_APP_OFF + FW_IMAGE_APP_MAX) {
+        set_err("image is larger than the app area");
+        return -1;
+    }
+    if (s_size < FW_IMAGE_APP_OFF + FW_INFO_OFFSET + sizeof(info)) {
+        set_err("image has no boot loader layout (older than this firmware: install it by DFU)");
+        return -1;
+    }
+    psram_bus_acquire();
+    int rc = psram_read(OTA_PSRAM_BASE + FW_IMAGE_APP_OFF + FW_INFO_OFFSET, info, sizeof(info));
+    psram_bus_release();
+    if (rc != 0) { set_err("psram read failed"); return -1; }
+    fw_info_t fi;
+    memcpy(&fi, info, sizeof(fi));
+    if (fi.magic != FW_INFO_MAGIC || fi.layout != FW_IMAGE_LAYOUT) {
+        set_err("image has no boot loader layout (older than this firmware: install it by DFU)");
+        return -1;
+    }
+    return 0;
+}
+
 int ota_read_staged(uint32_t off, uint8_t *buf, uint32_t n) {
     psram_bus_acquire();
     int rc = psram_read(OTA_PSRAM_BASE + off, buf, n);
@@ -396,6 +428,7 @@ int ota_end(void) {
     if (rc > 0) { set_err("sha256 mismatch"); return -1; }
     if (s_target == OTA_TARGET_FIRMWARE && staged_fits_this_flash() != 0) return -1;
     if (s_target == OTA_TARGET_FIRMWARE && staged_keeps_enforcement() != 0) return -1;
+    if (s_target == OTA_TARGET_FIRMWARE && ota_loader_present() && staged_has_loader_app() != 0) return -1;
     if (target_is_config(s_target)) {
         char why[80] = "";
         if (ota_validate_staged(s_target, s_size, why, sizeof(why)) != 0) { set_err(why[0] ? why : "invalid"); return -1; }
@@ -470,6 +503,7 @@ void ota_watchdog(uint32_t now_ms) {
 
 uint32_t    ota_received(void)  { return s_received; }
 uint32_t    ota_size(void)      { return s_size; }
+void ota_set_error(const char *e) { set_err(e); }
 const char *ota_error(void)     { return s_state == OTA_APPLYING && s_apply_refusal ? s_apply_refusal : s_err; }
 
 const char *ota_state_str(void) { return ota_state_name(s_state); }
@@ -744,19 +778,24 @@ int ota_install_blob(void) {
     return 0;
 }
 
-/* Copy a verified firmware image into the W25Q FW slot, at install time only (a dry run never
-   writes it). The slot survives a power cut, unlike the PSRAM staging, so the bootloader planned
-   next can restore the app from it (docs/design/ota-fallback.md). blob_store_write erases the
-   header first and commits last, so a cut leaves an empty slot, never a valid-looking partial
-   one, and it hashes what it wrote back against the verified digest. Best effort: a failure is
-   logged and the install goes on, since the copy is only groundwork today. */
-int ota_store_fw_copy(void) {
+/* Write the verified firmware image, with its signed manifest, into W25Q slot `blob` (BLOB_FW or
+   BLOB_FW_B), where the loader installs it from (docs/design/ota-fallback.md). blob_store_write_ext
+   erases the header first and commits last, so a power cut leaves an empty slot, never a
+   valid-looking partial one, and it hashes what it wrote back against the verified digest. The
+   loader takes signed images only. 0 = stored. */
+int ota_store_fw_slot(int blob) {
     if (s_state != OTA_VERIFIED || s_target != OTA_TARGET_FIRMWARE) return -1;
+    if (staged_has_loader_app() != 0) return -1;
+    if (s_sig != FW_SIG_OK) { set_err("the boot loader installs signed firmware only"); return -1; }
     w25q_session_open();
-    int rc = blob_store_write(BLOB_FW, s_size, 0u, s_expect, staged_src, NULL);
+    int rc = blob_store_write_ext((blob_id_t)blob, s_size, 0u, s_expect, staged_src, NULL,
+                                  s_sig_copy, sizeof(s_sig_copy));
     w25q_session_close();
-    LOG_I("[ota] firmware copy in the W25Q fw slot: %s\n", rc == 0 ? "stored" : "FAILED (install continues)");
+    if (rc != 0) set_err("could not write the firmware slot in the W25Q");
+    LOG_I("[ota] firmware in the W25Q %s slot: %s\n", blob_name((blob_id_t)blob), rc == 0 ? "stored" : "FAILED");
     return rc;
 }
 
-/* ota_commit() is defined in ota_commit.c (RAM-resident flash writer). */
+const uint8_t *ota_expected_sha256(void) { return s_expect; }
+
+/* ota_commit() is defined in ota_commit.c. */
