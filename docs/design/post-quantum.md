@@ -240,8 +240,10 @@ Status (2026-11-29, with the loader branch `ota-rollback`): steps 1 and 3 are bu
 hardware-tested. Format 2 and its transport are in [firmware-signing.md](firmware-signing.md)
 ("Format 2"). One signature per asset rather than one per release manifest: the pod checks each
 asset on its own (a blob update comes without the firmware), and about seven signatures a release
-still gives a key more than 140 releases. The release LMS key in the repo is the owner's real key (made
-offline, private half and counter kept offline). Cost: the loader grew by 2.4 KB (20,456 of its 24,576 B); the app
+still gives a release key more than 140 releases. Two-level HSS (RFC 8554 section 6): the
+built-in root key signs release keys (1,024 of them), so one root lasts for good and a release key
+is replaced, or revoked, without a firmware change; a `.sig2` is 3,100 bytes. The root key in the
+repo is the owner's real key (made offline, private half and counter kept offline). Cost: the loader grew by 2.4 KB (20,456 of its 24,576 B); the app
 by about 2.8 KB, paid back by moving cold command and setup code to -Os (release build 25,548 B
 left, static RAM unchanged). Host side still to do: the SDK, CLI and server send `.sig2` when the
 pod lists format 2 support (head in `sig`, the LMS part after the image) and check it; a feature

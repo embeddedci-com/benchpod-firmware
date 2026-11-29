@@ -4,7 +4,7 @@
   "revision": 25,
   "api": 2,
   "min_client_api": 2,
-  "table_sha256": "2b0526c59f4cf87c6425375468711b5b3031553ea1d63a4d16e62bf1b0b3b028",
+  "table_sha256": "2ddb99c29e0892f669c90d5f4e9fd13405b7ffd60e204351b40ca5b9b07fcd55",
   "floor": "3.9.2",
   "docs_base": "https://github.com/embeddedci-com/benchpod-firmware/blob/main/docs/",
   "facts": {

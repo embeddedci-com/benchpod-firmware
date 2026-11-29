@@ -1079,7 +1079,7 @@ rev = 24
 firmware = "next"
 dated = "code"
 docs = "API.md#firmware-and-blob-updates-ota"
-note = "OTA takes format 2 manifests (.sig2: Ed25519 + LMS, both must verify): the first 128 bytes go in ota_begin's sig, the 1,460-byte LMS part follows the image in the data stream. Format 1 is still accepted. Not for bridge images."
+note = "OTA takes format 2 manifests (.sig2, 3,100 bytes: Ed25519 + two-level HSS/LMS, both must verify): the first 128 bytes go in ota_begin's sig, the 2,972-byte post-quantum part follows the image in the data stream. Format 1 is still accepted. Not for bridge images."
 
 [features.sig_lock]
 rev = 25

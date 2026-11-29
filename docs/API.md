@@ -4880,8 +4880,8 @@ the last begin: `none`, `ok`, `format`, `unknown-key`, `signature`, `target`, `i
 `cloud`, `usb`, `lan:N` or `""`.
 
 **Format 2 manifests** (feature `ota_sig_format2`; [firmware-signing.md](design/firmware-signing.md),
-"Format 2"): a `.sig2` is 1,588 bytes, Ed25519 and a post-quantum LMS signature, and passes only
-when both verify. Send its first 128 bytes as `sig` in `ota_begin`, and the other 1,460 bytes as
+"Format 2"): a `.sig2` is 3,100 bytes, Ed25519 and a post-quantum HSS/LMS signature, and passes
+only when both verify. Send its first 128 bytes as `sig` in `ota_begin`, and the other 2,972 bytes as
 data right after the image (offset = `size`); `size` and `sha256` stay the image's. The begin
 checks the Ed25519 signature, `ota_end` the image and both signatures. `received` then counts the
 LMS part too. Format 1 (`.sig`, 128 bytes) is still accepted. The `bridge` target takes format 1
@@ -5774,13 +5774,13 @@ the release file (which erases the flash) clears them.
 {"cmd":"sig_lock"}
 {"cmd":"sig_lock","require_pq":true,"confirm":"require-pq"}
 {"cmd":"sig_lock","require_pq":true,"confirm":"require-pq","force":true}
-{"cmd":"sig_lock","revoke":"<key id, 16 hex>","kind":"ed25519","confirm":"revoke-key"}
+{"cmd":"sig_lock","revoke":"<key id, 16 hex>","kind":"ed25519|lms|lms-release","confirm":"revoke-key"}
 ```
 
 ```json
 {"status":"ok","data":{"sig_policy":"pq-required","keys":[
  {"kind":"ed25519","key_id":"<key id>","revoked":false},
- {"kind":"lms","key_id":"b8941b336ef346a2","revoked":false}]}}
+ {"kind":"lms","key_id":"b8941b336ef346a2","revoked":false}],"revoked_release_keys":[]}}
 ```
 
 - **`require_pq`**: from now on only format 2 manifests (`.sig2`, Ed25519 and LMS,
@@ -5792,11 +5792,13 @@ the release file (which erases the flash) clears them.
   of updates, it is refused unless the running firmware was installed from a format 2 manifest
   that still verifies (an OTA with the `.sig2`); `"force":true` sets it anyway and the reply
   carries a `warning`.
-- **`revoke`**: a manifest whose Ed25519 key (`kind` `ed25519`, the manifest's `key_id`) or LMS
-  key (`kind` `lms`, the first 8 bytes of the SHA-256 of the LMS public key) is revoked gets
-  `signature: revoked-key`, at `ota_begin` (Ed25519) or `ota_end` (LMS), and the loader does not
-  install or restore it. Only a key built into this firmware (listed in `keys`) may be revoked,
-  never the last one of its kind that is not revoked, and at most 8.
+- **`revoke`**: a manifest whose Ed25519 key (`kind` `ed25519`, the manifest's `key_id`), HSS
+  root key (`kind` `lms`) or HSS release key (`kind` `lms-release`; an LMS key id is the first 8
+  bytes of the SHA-256 of its public key) is revoked gets `signature: revoked-key`, at
+  `ota_begin` (Ed25519) or `ota_end` (LMS), and the loader does not install or restore it. An
+  `ed25519` or `lms` key must be built into this firmware (listed in `keys`) and never the last
+  one of its kind that is not revoked; an `lms-release` key is not built in (the root signs it), so
+  any id goes, listed in `revoked_release_keys`. At most 8 in all.
 - Both need the `confirm` word, and a loader that reads the policy (the one from the same
   release; an older loader: `the boot loader is too old to enforce it`). They come from the
   USB link, a paired LAN computer or the cloud (tier T3: an organization owner or admin);
