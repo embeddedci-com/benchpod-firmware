@@ -140,6 +140,7 @@ static void test_revoke(void)
     CHECK(strcmp(fw_sign_result_name(FW_SIG_REVOKED), "revoked-key") == 0, "word");
     /* a bridge identity certificate signed in the factory still verifies its key */
     CHECK(check_as(f1, 8) == FW_SIG_TARGET, "identity certificates are not revoked");
+    fw_sign_revoked_clear();
     /* and through compactions */
     st = boot();
     for (int i = 0; i < 3; i++) CHECK(bl_compact(&IO, &st) == 0, "compact");
@@ -147,10 +148,35 @@ static void test_revoke(void)
     CHECK(check(f1) == FW_SIG_REVOKED && check(f2) == FW_SIG_REVOKED, "after compactions");
 }
 
+/* An HSS release (level-1) key: revoked by its id, though it is not built in; the root stays. */
+static void test_revoke_release_key(void)
+{
+    int f1 = find("format 1 still accepted"), f2 = find("format 2 good firmware");
+    uint8_t l1[8], other[8] = { 9, 9, 9, 9, 9, 9, 9, 9 };
+    CHECK(fw_sign_lms_key_id(vec_cases[f2].sig + FW_SIGN_MANIFEST_LEN + FW_SIGN_LMS_KEY_ID_LEN +
+                             FW_SIGN_HSS_L1_PUB_OFF, l1) == 0, "release key id");
+    erase(NULL);
+    bl_state_t st = boot();
+    CHECK(fw_sign_revoke_check(FW_SIGN_KEY_LMS_RELEASE, other) == FW_REVOKE_OK, "any release key id");
+    CHECK(bl_app_revoke(&IO, &st, FW_SIGN_KEY_LMS_RELEASE, l1) == 0, "revoke the release key");
+    boot();
+    CHECK(check(f2) == FW_SIG_REVOKED, "format 2 by a revoked release key: %s", fw_sign_result_name(check(f2)));
+    CHECK(check(find("format 2 good gateware blob")) == FW_SIG_REVOKED, "the blob too");
+    CHECK(check(f1) == FW_SIG_OK, "format 1 has no release key");
+    CHECK(fw_sign_revoke_check(FW_SIGN_KEY_LMS_RELEASE, l1) == FW_REVOKE_ALREADY, "already");
+    uint8_t root[8];
+    CHECK(fw_sign_key_id_at(FW_SIGN_KEY_LMS, 0, root) == 0 && !fw_sign_is_revoked(FW_SIGN_KEY_LMS, root),
+          "the root stays");
+    CHECK(bl_compact(&IO, &st) == 0, "compact");
+    boot();
+    CHECK(check(f2) == FW_SIG_REVOKED, "after a compaction");
+}
+
 int main(void)
 {
     test_latch();
     test_revoke();
+    test_revoke_release_key();
     if (failures) { printf("test_sig_lock: %d FAILED\n", failures); return 1; }
     printf("test_sig_lock: all passed\n");
     return 0;

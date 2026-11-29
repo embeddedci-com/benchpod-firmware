@@ -65,13 +65,14 @@ enum {
     BL_K_BACKUP   = 11,  /* app: slot holds a copy of the running image; sha256 bytes 0..5 */
     BL_K_BACKUP_X = 12,  /* app: the same copy, sha256 bytes 6..11 (completes the pin) */
     BL_K_POLICY   = 13,  /* app: arg BL_POLICY_* bits latched on for good */
-    BL_K_REVOKE   = 14,  /* app: slot = key kind (BL_KEY_*), tag = key id bytes 0..3, arg = 4..5 */
+    BL_K_REVOKE   = 14,  /* app: slot = key kind (BL_KEY_*, 0..2), tag = key id bytes 0..3, arg = 4..5 */
     BL_K_REVOKE_X = 15,  /* app: the same key, tag = bytes 0..3 again, arg = 6..7 (completes it) */
 };
 
 #define BL_POLICY_PQ     0x0001u       /* format 1 (Ed25519-only) manifests are refused */
 #define BL_KEY_ED25519   0u            /* fw_sign key kinds */
-#define BL_KEY_LMS       1u
+#define BL_KEY_LMS       1u            /* an HSS root key */
+#define BL_KEY_LMS_L1    2u            /* an HSS release (level-1) key */
 #define BL_KEY_ID_LEN    8u            /* FW_SIGN_KEY_ID_LEN, FW_SIGN_LMS_KEY_ID_LEN */
 #define BL_MAX_REVOKED   8u
 

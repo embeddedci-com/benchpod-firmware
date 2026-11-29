@@ -112,7 +112,7 @@ static void test_require_pq(void)
     fw_sign_set_require_pq(false);
 }
 
-/* The LMS module on its own: key lookup and length. */
+/* The HSS module on its own: key lookup, length, both levels. */
 static void test_lms_module(void)
 {
     int g = find("format 2 good firmware");
@@ -121,14 +121,19 @@ static void test_lms_module(void)
     memcpy(msg, FW_SIGN_CONTEXT_LMS, sizeof(FW_SIGN_CONTEXT_LMS));
     memcpy(msg + sizeof(FW_SIGN_CONTEXT_LMS), sig, 64);
     memcpy(msg + sizeof(FW_SIGN_CONTEXT_LMS) + 64, sig + 128, 8);
-    CHECK(fw_sign_lms_check(&vec_lms_pub, 1, sig + 128, msg, sizeof(msg), sig + 136, 1452) == FW_LMS_OK,
+    const size_t L = FW_SIGN_HSS_SIG_LEN;
+    CHECK(L == 2964u, "HSS signature %zu bytes", L);
+    CHECK(fw_sign_lms_check(&vec_lms_pub, 1, sig + 128, msg, sizeof(msg), sig + 136, L) == FW_LMS_OK,
           "module ok");
-    CHECK(fw_sign_lms_check(&vec_lms_pub, 1, sig + 128, msg, sizeof(msg), sig + 136, 1451) == FW_LMS_BAD,
+    CHECK(fw_sign_lms_check(&vec_lms_pub, 1, sig + 128, msg, sizeof(msg), sig + 136, L - 1) == FW_LMS_BAD,
           "short");
-    CHECK(fw_sign_lms_check(&vec_lms_pub, 0, sig + 128, msg, sizeof(msg), sig + 136, 1452) ==
+    CHECK(fw_sign_lms_check(&vec_lms_pub, 0, sig + 128, msg, sizeof(msg), sig + 136, L) ==
           FW_LMS_UNKNOWN_KEY, "no keys");
+    /* the release key's own LMS signature is not an HSS signature under the root */
+    CHECK(fw_sign_lms_check(&vec_lms_pub, 1, sig + 128, msg, sizeof(msg), sig + 136 + FW_SIGN_HSS_L1_SIG_OFF,
+                            FW_SIGN_LMS_SIG_LEN) == FW_LMS_BAD, "one level only");
     msg[0] ^= 1;
-    CHECK(fw_sign_lms_check(&vec_lms_pub, 1, sig + 128, msg, sizeof(msg), sig + 136, 1452) == FW_LMS_BAD,
+    CHECK(fw_sign_lms_check(&vec_lms_pub, 1, sig + 128, msg, sizeof(msg), sig + 136, L) == FW_LMS_BAD,
           "other message");
     CHECK(fw_sign_lms_key_count() == 1, "test key table");
 }

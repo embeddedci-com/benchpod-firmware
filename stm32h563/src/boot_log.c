@@ -92,8 +92,12 @@ static void end_trial(bl_state_t *st)
 static void apply(bl_state_t *st, const bl_rec_t *r)
 {
     uint8_t s = r->slot;
-    if (r->kind != BL_K_BOARD && r->kind != BL_K_UNTRACKED && r->kind != BL_K_POLICY && s >= BL_SLOTS)
-        return;   /* (REVOKE's slot is the key kind, 0 or 1) */
+    if (r->kind == BL_K_REVOKE || r->kind == BL_K_REVOKE_X) {
+        if (s > BL_KEY_LMS_L1) return;   /* REVOKE's slot is the key kind */
+    } else if (r->kind != BL_K_BOARD && r->kind != BL_K_UNTRACKED && r->kind != BL_K_POLICY &&
+               s >= BL_SLOTS) {
+        return;
+    }
     switch (r->kind) {
     case BL_K_PENDING:
         st->pending = s;
@@ -485,7 +489,7 @@ int bl_app_require_pq(const bl_io_t *io, bl_state_t *st)
 
 int bl_app_revoke(const bl_io_t *io, bl_state_t *st, uint8_t kind, const uint8_t id[BL_KEY_ID_LEN])
 {
-    if (kind > BL_KEY_LMS) return -1;
+    if (kind > BL_KEY_LMS_L1) return -1;
     if (bl_revoked(st, kind, id)) return 0;
     if (st->n_revoked >= BL_MAX_REVOKED) return -2;
     if (room_for(io, st) != 0) return -1;

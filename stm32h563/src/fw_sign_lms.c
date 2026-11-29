@@ -30,12 +30,22 @@ fw_lms_result_t fw_sign_lms_check(const uint8_t (*keys)[FW_SIGN_LMS_PUB_LEN], si
         if (memcmp(h, key_id, FW_SIGN_LMS_KEY_ID_LEN) == 0) pub = keys[i];
     }
     if (!pub) return FW_LMS_UNKNOWN_KEY;
-    if (sig_len != FW_SIGN_LMS_SIG_LEN) return FW_LMS_BAD;
+    /* HSS with L = 2: exactly one signed public key */
+    if (sig_len != FW_SIGN_HSS_SIG_LEN || sig[0] != 0u || sig[1] != 0u || sig[2] != 0u || sig[3] != 1u)
+        return FW_LMS_BAD;
+    const uint8_t *l1_pub = sig + FW_SIGN_HSS_L1_PUB_OFF;
 
     mbedtls_lms_public_t p;
     mbedtls_lms_public_init(&p);
+    /* the release key under the root (the message is its 56-byte public key, RFC 8554 6.3) */
     int rc = mbedtls_lms_import_public_key(&p, pub, FW_SIGN_LMS_PUB_LEN);
-    if (rc == 0) rc = mbedtls_lms_verify(&p, msg, msg_len, sig, sig_len);
+    if (rc == 0) rc = mbedtls_lms_verify(&p, l1_pub, FW_SIGN_LMS_PUB_LEN, sig + 4, FW_SIGN_LMS_SIG_LEN);
+    mbedtls_lms_public_free(&p);
+    if (rc != 0) return FW_LMS_BAD;
+    /* the message under the release key */
+    mbedtls_lms_public_init(&p);
+    rc = mbedtls_lms_import_public_key(&p, l1_pub, FW_SIGN_LMS_PUB_LEN);
+    if (rc == 0) rc = mbedtls_lms_verify(&p, msg, msg_len, sig + FW_SIGN_HSS_L1_SIG_OFF, FW_SIGN_LMS_SIG_LEN);
     mbedtls_lms_public_free(&p);
     return rc == 0 ? FW_LMS_OK : FW_LMS_BAD;
 }

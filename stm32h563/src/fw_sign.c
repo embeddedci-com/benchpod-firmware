@@ -33,6 +33,14 @@ void fw_sign_revoke(uint8_t kind, const uint8_t id[FW_SIGN_KEY_ID_LEN]) {
 }
 
 void fw_sign_revoked_clear(void) { s_n_revoked = 0; }
+size_t fw_sign_revoked_count(void) { return s_n_revoked; }
+void fw_sign_revoked_at(size_t i, uint8_t *kind, uint8_t id[FW_SIGN_KEY_ID_LEN]) {
+    if (i >= s_n_revoked) return;
+    *kind = s_revoked[i][0];
+    memcpy(id, s_revoked[i] + 1, FW_SIGN_KEY_ID_LEN);
+}
+
+_Static_assert(FW_SIGN_PQ_TAIL_LEN == FW_SIGN_LMS_KEY_ID_LEN + FW_SIGN_HSS_SIG_LEN, "format 2 tail");
 
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 static uint32_t rd32(const uint8_t *p) {
@@ -101,12 +109,16 @@ static fw_sig_result_t check(const uint8_t *sig, size_t sig_len, uint8_t target,
         /* LMS over its own context, the same 64 signed bytes and the LMS key id */
         const uint8_t *kid = sig + FW_SIGN_MANIFEST_LEN;
         if (fw_sign_is_revoked(FW_SIGN_KEY_LMS, kid)) return FW_SIG_REVOKED;
+        uint8_t l1[FW_SIGN_LMS_KEY_ID_LEN];   /* the release key the root signed */
+        if (fw_sign_lms_key_id(kid + FW_SIGN_LMS_KEY_ID_LEN + FW_SIGN_HSS_L1_PUB_OFF, l1) != 0 ||
+            fw_sign_is_revoked(FW_SIGN_KEY_LMS_RELEASE, l1))
+            return FW_SIG_REVOKED;
         uint8_t lmsg[CTX_LMS_LEN + SIGNED_LEN + FW_SIGN_LMS_KEY_ID_LEN];
         memcpy(lmsg, FW_SIGN_CONTEXT_LMS, CTX_LMS_LEN);
         memcpy(lmsg + CTX_LMS_LEN, sig, SIGNED_LEN);
         memcpy(lmsg + CTX_LMS_LEN + SIGNED_LEN, kid, FW_SIGN_LMS_KEY_ID_LEN);
         fw_lms_result_t l = fw_sign_lms_check(lms_keys, nlms, kid, lmsg, sizeof(lmsg),
-                                              kid + FW_SIGN_LMS_KEY_ID_LEN, FW_SIGN_LMS_SIG_LEN);
+                                              kid + FW_SIGN_LMS_KEY_ID_LEN, FW_SIGN_HSS_SIG_LEN);
         if (l == FW_LMS_UNKNOWN_KEY) return FW_SIG_UNKNOWN_KEY;
         if (l != FW_LMS_OK) return FW_SIG_SIGNATURE;
     }
@@ -155,6 +167,7 @@ int fw_sign_key_id_at(uint8_t kind, size_t i, uint8_t id[FW_SIGN_KEY_ID_LEN]) {
 
 fw_revoke_check_t fw_sign_revoke_check(uint8_t kind, const uint8_t id[FW_SIGN_KEY_ID_LEN]) {
     if (fw_sign_is_revoked(kind, id)) return FW_REVOKE_ALREADY;
+    if (kind == FW_SIGN_KEY_LMS_RELEASE) return FW_REVOKE_OK;
     size_t n = kind == FW_SIGN_KEY_ED25519 ? FW_SIGN_KEY_COUNT : kind == FW_SIGN_KEY_LMS ? FW_SIGN_LMS_KEY_COUNT : 0;
     bool known = false;
     size_t live = 0;   /* keys of this kind not revoked */

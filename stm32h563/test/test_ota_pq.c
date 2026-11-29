@@ -2,7 +2,7 @@
  * test_ota_pq.c: OTA with a format 2 manifest (src/ota.c, fw_sign.h).
  *
  * The begin carries the 128-byte head (checked on its Ed25519 signature); the client sends the
- * 1,460-byte LMS part right after the image in the same data stream, and ota_end verifies the
+ * 2,972-byte post-quantum part (HSS) right after the image in the same data stream, and ota_end verifies the
  * image hash and then both signatures over the whole manifest. Vectors: vectors/fwsign2_vectors.h
  * (tools/fwsign.py vectors --format 2).
  */

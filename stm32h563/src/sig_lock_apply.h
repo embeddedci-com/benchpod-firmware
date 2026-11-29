@@ -9,7 +9,8 @@
 #include "boot_log.h"
 #include "fw_sign.h"
 
-_Static_assert(BL_KEY_ED25519 == FW_SIGN_KEY_ED25519 && BL_KEY_LMS == FW_SIGN_KEY_LMS, "key kinds");
+_Static_assert(BL_KEY_ED25519 == FW_SIGN_KEY_ED25519 && BL_KEY_LMS == FW_SIGN_KEY_LMS &&
+               BL_KEY_LMS_L1 == FW_SIGN_KEY_LMS_RELEASE, "key kinds");
 _Static_assert(BL_KEY_ID_LEN == FW_SIGN_KEY_ID_LEN, "key id length");
 
 /* Only ever adds: a policy already set in fw_sign stays. */
