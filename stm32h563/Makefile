@@ -505,7 +505,12 @@ endif
 COLD_OS_OBJS := console adc_cal dac_limits ota wifi_bridge wifi_bridge_net wifi_bridge_ota \
                 esp_wifi_ctrl lan_tls lan_tls_pem usb_check usb_check_core \
                 sensor_def_compile sensor_def_expr sensor_def_json \
-                dhcp mdns mdns_out mdns_domain mdns_nsec mdns_nsec_lwip net_dhcp usb_dhcpd
+                dhcp mdns mdns_out mdns_domain mdns_nsec mdns_nsec_lwip net_dhcp usb_dhcpd \
+                cloud_cert_time cloud_ca fw_boot fault command_handler_ota blob_store c3_update \
+                boot_guard boot_policy fw_sign device_identity config_store wiring_store wiring_doc \
+                command_handler_policy pod_policy lan_clients esp_rom_flash c3_image command_handler_esp \
+                command_handler_device command_handler_recovery command_handler_xip module_eeprom cal_data \
+                board_caps board_variant status_led dfu_boot
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS))): CFLAGS += -Os
 # -O2: measured on a v3r2 pod (2026-11-05, with the ICACHE on) AES-GCM 1.75x and SHA-256 1.2x
 # faster than -Og, a 1M-sample LAN ADC read-back 3.8 s -> 2.3 s, for 8 KB more flash.
