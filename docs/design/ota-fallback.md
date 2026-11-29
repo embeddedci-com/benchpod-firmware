@@ -1,11 +1,39 @@
 # OTA fallback for the STM32H563 BenchPod
 
-Status (firmware 3.7.0): step 1 of the recommended path is built (released in 3.5.1, see the
-summary). Step 2, the bootloader with the W25Q copy (options 2 + 4) and pending/confirm/rollback
-(option 5), is not built: a power cut during an install still needs USB DFU. 3.7.0 added one
-owner per update (a second transport cannot restart or abort a running install). The design
-note itself is from 2026-10-04 and covers the firmware in `stm32h563/` as of the then
-`build/bench_pod_stm32.bin` (523,984 bytes).
+Status (2026-11-28): step 2 is being built (options 2 + 4 + 5, as decided below): a first-stage
+loader in the first 32 KB, two signed firmware slots in the W25Q, and a boot log with
+pending/trial/confirm/rollback. Step 1 (option 1) shipped in 3.5.1. The sections after "Decisions"
+are the design note from 2026-10-04 and describe the firmware as it was then
+(`build/bench_pod_stm32.bin`, 523,984 bytes).
+
+## Decisions (2026-11-28)
+
+Goal: a power cut at any point of an install, or a new image that fails its boot checks, ends with
+the pod running a good image again without USB DFU.
+
+**Loader, not dual-bank.** Option 3 still does not fit the 1 MB part (the app area is 896 KB and a
+bank is 512 KB), so the fix is option 2: a small loader that never changes through OTA.
+
+| Item | Decision |
+|---|---|
+| Internal flash | Loader in sectors 0..2 (0x08000000, 24 KB). Boot log in sector 3 (0x08006000, 8 KB). App from 0x08008000 to 0x080E0000 (864 KB), so the persistence sectors and the MPU region do not move. |
+| Release image | One file, as today: `bench_pod_stm32.bin` is loader + padding + app, written at 0x08000000. The signed manifest covers the whole file. DFU, `make flash-dfu`, `benchpod flash-self`, the server and the release workflow use it unchanged. |
+| fw_info | The loader's block at 0x400 (layout 3, `min_flash_kb` 1024, the enforces-signatures flag), so a 4.0.x pod accepts the file. The app's block at 0x8400 (layout 3) adds `image_len`; a CRC32 (the STM32 CRC unit's) of the app follows the app as a 16-byte trailer. |
+| W25Q slots | `fw` (0x600000, 1 MB, as today) and `fw-b` (0x300000, 1 MB, free space in the retired esp slot). Each holds a whole release file with its signed manifest in the header sector (`BLOB_EXTRA_OFF`). |
+| Boot log | Append-only 16-byte records in sector 3: pending, trial, attempt, confirm, reject, restored, and the board's chip-select pins. Each record is programmed once (one ECC quad-word) and carries a check word; a torn record is skipped. The state is a replay of the log. When the sector is full, it is erased and rewritten with the current state (a cut then loses only the rollback source, never the app). |
+| Install | The app stages the update in PSRAM and checks it (SHA-256, signature, layout 3) as today, writes it into the slot that is not the confirmed one (commit word last), appends *pending*, resets. The app never rewrites internal flash any more. |
+| Loader install | Verifies the slot (Ed25519 manifest with the release keys, target firmware, SHA-256 of the data, app layout 3), copies the app part into 0x08008000 sector by sector with read-back, checks the app CRC, appends *trial*. A cut at any point: the slot and the *pending* record are still there, so the next boot copies again. The loader part of the file is never written: the loader changes only through DFU. |
+| Confirm | The app appends *confirm* when `boot_guard_healthy()` runs (hardware ready and 15 s up, not in safe mode). The anti-rollback floor is raised at confirm, not at install, so a rollback never goes below the floor. |
+| Rollback | Every boot of a trial image appends *attempt*. After 3 attempts without *confirm*, or when the app reports *reject* (it entered safe mode while on trial), the loader restores the confirmed slot and appends *restored*. |
+| Boot check | Every boot: app CRC (CRC unit, about 30 ms). App bad: restore from the confirmed slot, else from the other slot, else jump to ROM DFU (so `benchpod flash-self` works without BOOT0). An app image is never replaced only because it differs from a slot. |
+| Signatures | Anything the loader copies from the W25Q needs a good manifest from the keys built into the loader. The app in internal flash is checked by CRC only: it got there through the loader (signed) or through DFU (physical access), as today. A release signed with a key the loader does not know cannot install: a key rotation needs a loader update by DFU first. |
+| Loader update | Only by DFU (`benchpod flash-self` writes the whole file). Keeping the loader immutable is the point; an OTA path for it can come later. |
+| Getting there | A 4.0.x pod installs the new file with its own in-place install, once (the same risk as any update before this). The loader then finds no boot log (sector 3 holds 0xFF quad-words that cannot be programmed again), erases it and starts one. The `fw` copy 4.0.x wrote has no manifest, so the first rollback source exists after the first update made through the loader. |
+| Hardware | The loader runs on the reset clock with no HAL. It touches the W25Q only to install or restore: holds the iCE40 in reset, takes the bus (PG0), single-SPI reads over OCTOSPI1, then resets the chip so the app starts from a clean state. Chip selects: PE3/PE4, or what the app recorded in the boot log (digital v4). |
+| Downgrades | OTA refuses a firmware image whose app part is not layout 3 (a 4.0.x file would be written over the loader's place in the copy). Going back below this release is a DFU job. |
+
+The pure parts (boot log replay, the loader's decision, the app's install and confirm steps) are in
+`stm32h563/src/boot_log.c` and host-tested with power cuts at every step (`test/test_boot_log.c`).
 
 ## Summary
 
