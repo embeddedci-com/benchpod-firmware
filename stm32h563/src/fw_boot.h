@@ -53,6 +53,31 @@ int  fw_boot_clear_policy(char *why, size_t cap);
    LMS release (level-1) key by its id.
    0 = revoked (or already), -1 = refused (why). */
 int  fw_boot_revoke(uint8_t kind, const uint8_t id[8], char *why, size_t cap);
+/* loader_update (loader_update.h, docs/design/ota-fallback.md "Loader update"): replace the
+   loader with the loader part of the running firmware's own release file, from its W25Q slot
+   (hashed and its manifest checked again now). Only on a confirmed firmware; never a lower
+   loader version, one without the signature-policy flag, or one missing a key this firmware
+   trusts; format 2 only under the PQ latch. `commit` false only checks. `busy`: what holds the
+   W25Q/PSRAM bus (bus_busy_reason), or NULL. Touches the W25Q (hw worker).
+   0 = written (commit) or would write, 1 = the same loader runs already, -1 = refused or failed
+   (why; rep->verdict says which). */
+typedef struct {
+    const char *verdict;          /* lu_verdict_name, or "done" / "failed" after a write */
+    uint32_t    running_version;  /* after a write: the new one */
+    uint32_t    cand_version;     /* the release file's loader */
+    bool        wrote;
+    unsigned    sectors;          /* sectors rewritten */
+    uint32_t    us;               /* the rewrite, interrupts off */
+} fw_boot_lu_t;
+int  fw_boot_loader_update(bool commit, const char *busy, fw_boot_lu_t *rep, char *why, size_t cap);
+/* "idle", "done" or "failed": the last loader_update since boot. */
+const char *fw_boot_loader_update_state(void);
+uint32_t fw_boot_loader_update_us(void);
+/* The running loader's version (0: before 4.0.9, or no loader). */
+uint32_t fw_boot_loader_version(void);
+/* Is built-in key `i` of `kind` (FW_SIGN_KEY_ED25519 / _LMS) in the running loader? 1 yes, 0 no,
+   -1 unknown (no loader, unreadable). */
+int  fw_boot_loader_has_key(uint8_t kind, size_t i);
 /* "confirmed", "trial", "pending", "rolled-back", "none", or "no-loader". */
 const char *fw_boot_state(void);
 

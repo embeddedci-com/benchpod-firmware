@@ -12,7 +12,8 @@
  *
  * Anything the loader copies from the W25Q must carry a good signed manifest (src/fw_sign.c, the
  * keys built in; a format 2 manifest needs its Ed25519 and its LMS signature), or be the copy of a firmware that already ran here whose sha256 the boot log
- * pins (an image installed by DFU has no manifest on the pod). It never writes its own sectors.
+ * pins (an image installed by DFU has no manifest on the pod). It never writes its own sectors:
+ * the app's loader_update does, from the running firmware's verified slot (src/loader_update.h).
  */
 #include "stm32h5xx.h"
 #include "boot_log.h"
@@ -75,10 +76,18 @@ const void *const g_loader_vectors[16] = {
     (void *)HardFault_Handler,
 };
 
+/* The loader's version (reserved[1] of its fw_info; loaders before it carry 0). loader_update
+   never writes a lower one (src/loader_update.h). Bump it with every change to the loader;
+   `make LOADER_VERSION=n` builds a test loader that differs. */
+#ifndef LOADER_VERSION
+#define LOADER_VERSION 1u
+#endif
+
 /* The release file's fw_info: what a 4.0.x pod and the server read before installing it. */
 __attribute__((section(".fw_info"), used))
 const fw_info_t g_loader_fw_info = {
-    FW_INFO_MAGIC, FW_IMAGE_LAYOUT, FW_INFO_MIN_FLASH_KB, { FW_INFO_FLAG_ENFORCES_SIG | FW_INFO_FLAG_LOADER_POLICY, 0u },
+    FW_INFO_MAGIC, FW_IMAGE_LAYOUT, FW_INFO_MIN_FLASH_KB,
+    { FW_INFO_FLAG_ENFORCES_SIG | FW_INFO_FLAG_LOADER_POLICY, LOADER_VERSION },
 };
 
 static void kick(void) { IWDG->KR = 0x0000AAAAu; }

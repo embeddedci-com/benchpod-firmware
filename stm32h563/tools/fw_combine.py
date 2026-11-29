@@ -83,8 +83,8 @@ def main():
     app = open(sys.argv[2], "rb").read()
     out = combine(loader, app)
     open(sys.argv[3], "wb").write(out)
-    print("fw_combine: %s = loader %d B + app %d B + trailer (%d B)" %
-          (sys.argv[3], len(loader), len(app), len(out)))
+    print("fw_combine: %s = loader %d B (version %d) + app %d B + trailer (%d B)" %
+          (sys.argv[3], len(loader), struct.unpack_from("<I", loader, INFO_OFF + 12)[0], len(app), len(out)))
 
 
 if __name__ == "__main__":

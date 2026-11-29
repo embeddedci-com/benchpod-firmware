@@ -122,6 +122,9 @@ void fw_sign_revoked_at(size_t i, uint8_t *kind, uint8_t id[FW_SIGN_KEY_ID_LEN])
 /* The id of key `i` of `kind` built into this firmware (i < fw_sign_key_count() or
    fw_sign_lms_key_count()). 0 = ok. */
 int fw_sign_key_id_at(uint8_t kind, size_t i, uint8_t id[FW_SIGN_KEY_ID_LEN]);
+/* The public key itself (32 bytes Ed25519, 56 an HSS root), NULL past the end: loader_update looks
+   for these bytes in a loader image. */
+const uint8_t *fw_sign_key_bytes(uint8_t kind, size_t i, size_t *len);
 
 /* Does `policy` let an image with this result in? */
 bool fw_sign_accept(fw_sig_result_t r, fw_sig_policy_t policy);

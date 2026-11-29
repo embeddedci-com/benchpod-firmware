@@ -246,7 +246,8 @@ static void cmd_help(console_out_t out, void *ctx)
         "  net-reset                                  forget Wi-Fi, Ethernet back to autonegotiation\r\n"
         "  wifi-set \"<ssid>\" \"<password>\" | wifi-show   set up Wi-Fi, its state\r\n"
         "  log [error|warn|info|debug]                console log level\r\n"
-        "  sig-lock [require-pq confirm [force] | revoke ed25519|lms|lms-release <id> confirm | clear confirm]\r\n");
+        "  sig-lock [require-pq confirm [force] | revoke ed25519|lms|lms-release <id> confirm | clear confirm]\r\n"
+        "  loader-update [confirm]                    check, or write, the loader of the running release\r\n");
 #if !defined(BENCHPOD_RELEASE)
     out(ctx,
         "development build only:\r\n"
@@ -1318,6 +1319,42 @@ static void con_sig_lock(int argc, char **argv, console_out_t out, void *ctx)
             op(out, ctx, "  lms-release %02x%02x%02x%02x%02x%02x%02x%02x revoked\r\n",
                id[0], id[1], id[2], id[3], id[4], id[5], id[6], id[7]);
     }
+    /* the running loader against this firmware's keys (loader-update brings a newer one) */
+    unsigned lacks = 0;
+    for (uint8_t kind = FW_SIGN_KEY_ED25519; kind <= FW_SIGN_KEY_LMS; kind++) {
+        size_t n = kind == FW_SIGN_KEY_LMS ? fw_sign_lms_key_count() : fw_sign_key_count();
+        for (size_t i = 0; i < n; i++) {
+            uint8_t id[FW_SIGN_KEY_ID_LEN];
+            if (fw_sign_key_id_at(kind, i, id) != 0 || fw_boot_loader_has_key(kind, i) != 0) continue;
+            op(out, ctx, "  loader lacks %s %02x%02x%02x%02x%02x%02x%02x%02x\r\n", kind == FW_SIGN_KEY_LMS ? "lms" : "ed25519",
+               id[0], id[1], id[2], id[3], id[4], id[5], id[6], id[7]);
+            lacks++;
+        }
+    }
+    op(out, ctx, "  loader version %lu%s\r\n", (unsigned long)fw_boot_loader_version(),
+       lacks ? "" : ", every built-in key");
+}
+
+/* loader-update [confirm]: replace the loader with the running release's own (fw_boot.h
+   fw_boot_loader_update; the JSON loader_update). Without confirm it only checks. Lines:
+   "loader-update <verdict> running <n> release <m>", then "  <why>" when refused; after a write
+   "loader-update done running <m> sectors <k> us <t>". A failure is "loader-update error <why>". */
+static void con_loader_update(int argc, char **argv, console_out_t out, void *ctx)
+{
+    static char why[240];   /* console task only */
+    const bool commit = argc >= 2 && !strcmp(argv[1], "confirm");
+    if (argc >= 2 && !commit) { op(out, ctx, "loader-update error use: loader-update [confirm]\r\n"); return; }
+    fw_boot_lu_t r;
+    int rc = fw_boot_loader_update(commit, bus_busy_reason(), &r, why, sizeof(why));
+    if (commit && r.wrote && rc == 0) {
+        op(out, ctx, "loader-update done running %lu sectors %u us %lu\r\n", (unsigned long)r.running_version,
+           r.sectors, (unsigned long)r.us);
+        return;
+    }
+    if (commit && rc < 0 && !strcmp(r.verdict, "failed")) { op(out, ctx, "loader-update error %s\r\n", why); return; }
+    op(out, ctx, "loader-update %s running %lu release %lu\r\n", rc == 0 ? "would-update" : r.verdict,
+       (unsigned long)r.running_version, (unsigned long)r.cand_version);
+    if (why[0]) op(out, ctx, "  %s\r\n", why);
 }
 
 static void con_log(int argc, char **argv, console_out_t out, void *ctx)
@@ -1566,6 +1603,7 @@ static const console_cmd_t k_console_cmds[] = {
     { "wifi-show", con_wifi_show },
     { "log", con_log },
     { "sig-lock", con_sig_lock },
+    { "loader-update", con_loader_update },
 #if !defined(BENCHPOD_RELEASE)
     /* development builds only: bench diagnostics */
     { "uid", con_uid },

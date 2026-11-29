@@ -214,6 +214,8 @@ static const cmd_desc_t k_tiers[] = {
     { { "ota_selftest", CMD_TIER_T3 }, CMD_F_ANY_CLIENT, CMD_FN(handle_ota_selftest), NULL },
     /* latches the signature policy (only the USB console clears it): T3, like an update */
     { { "sig_lock", CMD_TIER_T3 }, 0, CMD_FN(handle_sig_lock), NULL },
+    /* rewrites the loader from the running release's verified slot: T3, like an update */
+    { { "loader_update", CMD_TIER_T3 }, 0, CMD_FN(handle_loader_update), NULL },
 };
 
 const cmd_desc_t *cmd_find(const char *cmd) {

@@ -165,6 +165,13 @@ int fw_sign_key_id_at(uint8_t kind, size_t i, uint8_t id[FW_SIGN_KEY_ID_LEN]) {
     return -1;
 }
 
+const uint8_t *fw_sign_key_bytes(uint8_t kind, size_t i, size_t *len) {
+    if (kind == FW_SIGN_KEY_ED25519 && i < FW_SIGN_KEY_COUNT) { *len = 32u; return k_keys[i]; }
+    if (kind == FW_SIGN_KEY_LMS && i < FW_SIGN_LMS_KEY_COUNT) { *len = FW_SIGN_LMS_PUB_LEN; return k_lms_keys[i]; }
+    *len = 0;
+    return NULL;
+}
+
 fw_revoke_check_t fw_sign_revoke_check(uint8_t kind, const uint8_t id[FW_SIGN_KEY_ID_LEN]) {
     if (fw_sign_is_revoked(kind, id)) return FW_REVOKE_ALREADY;
     if (kind == FW_SIGN_KEY_LMS_RELEASE) return FW_REVOKE_OK;

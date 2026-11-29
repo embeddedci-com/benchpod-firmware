@@ -120,8 +120,13 @@ before writing it.
 - Dev builds: `make dev-key` also makes the dev root `~/.config/benchpod/fw-signing-dev.lms` (which
   non-release builds trust) and its release key `fw-signing-dev-release.lms` (+ `.cert`). Builds sign
   format 2 only with `SIGN_LMS=1`, so everyday builds do not use up one-time keys.
-- Release: `keys/lms-release-1.pub` is the release HSS root (lms_key_id `b8941b336ef346a2`). The
-  owner keeps the root offline: its seed is kept in a password manager, and its `.state` counter
+- Release: two HSS roots, both built into the loader and the app from 4.0.9.
+  `keys/lms-release-1.pub` (lms_key_id `b8941b336ef346a2`) certifies the release keys.
+  `keys/lms-release-2.pub` (lms_key_id `9b902e4dd4421157`) is the backup: it signs nothing until
+  root 1 is lost or must be retired, and it is kept apart from root 1 (another place, another
+  secret), so one loss or leak never takes both. If root 1 goes, certify a release key with root 2
+  and sign with it: every 4.0.9+ pod installs that, then revoke root 1 (`sig_lock`). A new root 3
+  reaches pods through `loader_update` (below). The owner keeps each root offline: its seed is kept in a password manager, and its `.state` counter
   lives only with the private key and is never restored from a backup (a restored older counter
   would reuse one-time keys; rebuild a lost one with `lms-recover-state`). Never commit a private
   key or a `.state` file.
@@ -286,6 +291,35 @@ signature check. That is unavoidable and happens once per pod.
   `release` field is their own version (`tools/sign_published_release.sh`).
 - Rotation: a release adds the next key and can drop a revoked one; the pod persists a minimum
   key generation once it boots a release that raises it.
+
+### Rotating an HSS root (4.0.9 on)
+
+The loader checks every install and every rollback with the keys built into it, so a root the
+loader does not have signs nothing a pod can install, however many firmware builds carry it. From
+4.0.9 a new loader reaches pods without DFU ([`loader_update`](../API.md#loader_update--replace-the-boot-loader),
+[ota-fallback.md](ota-fallback.md#loader-update)). Adding root 3 and retiring root 1:
+
+Roots 1 and 2 are both in every 4.0.9+ loader, so losing root 1 needs no loader change: switch to
+root 2 and revoke root 1. A loader change is needed only to add a root, for example a new backup
+once root 2 is in use:
+
+1. Generate root 3 offline (`fwsign.py keygen-lms`, kept like the other roots) and commit
+   `keys/lms-release-3.pub`. Bump `LOADER_VERSION` in `loader/loader.c`. The release built from
+   that has roots 1, 2 and 3 in the loader and in the app.
+2. Sign that release with a release key certified by a root every pod still has (1 or 2), and
+   install it over the air as usual. The app now trusts root 3; the loader on the pods does not
+   yet (`sig_lock` shows `"in_loader":false` for it).
+3. On each pod, once it is confirmed: `loader_update` with `"confirm":"update-loader"`. The
+   loader from step 1 replaces the old one (it has every key the app trusts, its version is
+   higher, and it came from the signed release). `sig_lock` then shows `"in_loader":true`.
+4. Sign later releases with release keys under root 3. When every pod has the new loader,
+   revoke root 1 (`sig_lock` `"revoke":"<root 1 id>","kind":"lms"`): the boot log keeps it, and
+   the loader and the app refuse anything under root 1 from then on. A later release may drop
+   `lms-release-1.pub`; `loader_update` accepts a loader without a revoked key.
+
+Order matters: never revoke a root before the pod's loader trusts the next one (the last
+unrevoked root of a kind cannot be revoked anyway), and never ship a release whose loader lacks a
+root the app still trusts (`loader_update` refuses such a loader: `missing-key`).
 
 ## Server and CLI
 

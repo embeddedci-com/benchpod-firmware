@@ -36,7 +36,8 @@ typedef struct {
     uint16_t layout;         /* FW_INFO_LAYOUT */
     uint16_t min_flash_kb;   /* smallest internal flash the image fits, in KB */
     uint32_t reserved[2];    /* [0]: FW_INFO_FLAG_* bits. [1]: layout 3 app: its length in bytes
-                                (fw_image.h), 0 in the loader's block */
+                                (fw_image.h); in the loader's block: the loader's version
+                                (loader_update.h; 0 before 4.0.9) */
 } fw_info_t;
 
 /* The flash in KB an image needs, from the `n` bytes of the image found at FW_INFO_OFFSET:
