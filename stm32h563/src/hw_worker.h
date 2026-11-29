@@ -68,10 +68,17 @@ void hw_worker_submit_tunnel_reset(int conn_id);
    queue was full).  The net task must not reuse the slot, and drops its leftover output. */
 bool hw_worker_conn_busy(int conn_id);
 
-/* A cloud command.request (net task).  The reply is delivered back via
-   hw_worker_take_cloud_reply().  Returns false if a cloud command is already in
-   flight or the queue is full (the server will retry). */
+/* Cloud command.requests the pod takes at once (one running, the rest waiting); the next one is
+   answered "device busy". */
+#define HW_CLOUD_QUEUE_MAX 3
+
+/* A cloud command.request (net task).  Cloud commands run in order; each reply is
+   delivered back via hw_worker_take_cloud_reply().  Returns false if
+   HW_CLOUD_QUEUE_MAX are already in flight or the queue is full (the server will retry). */
 bool hw_worker_submit_cloud(const char *req_id, const char *command_json);
+/* The cloud link dropped (net task): cloud commands that have not started yet are skipped
+   (the server sends them again after the reconnect). */
+void hw_worker_cloud_drop_queued(void);
 
 /* A console command line (console task).  Blocks briefly if the queue is momentarily
    full; returns false only if it still could not be queued. */
@@ -83,7 +90,7 @@ bool hw_worker_submit_console(const char *line);
 bool hw_worker_take_cloud_reply(char *req_id, size_t req_id_cap,
                                 char *reply, size_t reply_cap, size_t *reply_len);
 
-/* A cloud command is in flight: submitted and its reply not yet taken by the net task. */
+/* A cloud command is in flight: submitted and its reply not yet taken (or skipped). */
 bool hw_worker_cloud_pending(void);
 
 /* ---- OTA (firmware update) — driven from the WS ota.* frames (or LAN) -------

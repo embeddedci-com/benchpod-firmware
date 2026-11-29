@@ -34,7 +34,21 @@ static void logf_(const char *kind, int conn, const char *s) {
 static void reset_log(void) { g_nlog = 0; }
 
 void dispatch_line(int conn_id, const char *buf) { logf_("json", conn_id, buf); }
-void scpi_dispatch_line(int conn_id, const char *line) { logf_("scpi", conn_id, line); }
+/* A SCPI reply that cannot go out at once (scpi_server.c): "READ?" leaves one waiting on its
+   conn, and the bytes that conn sends meanwhile are kept in g_held. */
+static int    g_wait_conn = -1;
+static char   g_held[256];
+static size_t g_held_len;
+void scpi_dispatch_line(int conn_id, const char *line) {
+    logf_("scpi", conn_id, line);
+    if (strcmp(line, "READ?") == 0) g_wait_conn = conn_id;
+}
+bool scpi_out_hold(int conn_id, const uint8_t *buf, size_t len) {
+    if (conn_id != g_wait_conn) return false;
+    memcpy(g_held + g_held_len, buf, len);
+    g_held_len += len;
+    return true;
+}
 void scpi_push_execution_error(void) { logf_("scpierr", 0, ""); }
 void send_error(int conn_id, const char *message) { logf_("err", conn_id, message); }
 
@@ -119,6 +133,32 @@ static void test_detection(void) {
     CHECK(conn_proto(1) == PROTO_UNKNOWN, "teardown did not reset the protocol");
     feed(1, "{\"cmd\":\"ping\"}\n");
     CHECK(conn_proto(1) == PROTO_JSON && strncmp(g_log[0], "json1:", 6) == 0, "next client not re-detected");
+}
+
+/* Lines after a SCPI query whose reply still waits are kept, in order, until it is out; other
+   connections keep going meanwhile. */
+static void test_scpi_reply_holds_input(void) {
+    reset_conn(1);
+    reset_conn(2);
+    g_held_len = 0;
+    feed(1, "READ?\n*IDN?\nSYST:ERR");
+    CHECK(g_nlog == 1 && strcmp(g_log[0], "scpi1:READ?") == 0, "first line: %s", g_log[0]);
+    CHECK(g_held_len == 14 && memcmp(g_held, "*IDN?\nSYST:ERR", 14) == 0, "rest not held whole");
+    feed(1, "?\n");
+    CHECK(g_nlog == 1 && g_held_len == 16, "a later segment ran ahead of the reply");
+    feed(2, "*IDN?\n");
+    CHECK(g_nlog == 2 && strcmp(g_log[1], "scpi2:*IDN?") == 0, "another conn was held up");
+    /* The reply is out: the held bytes run (scpi_server does this from scpi_poll). */
+    g_wait_conn = -1;
+    char again[sizeof(g_held)];
+    memcpy(again, g_held, g_held_len);
+    size_t n = g_held_len;
+    g_held_len = 0;
+    command_handler_process(1, (const uint8_t *)again, n);
+    CHECK(g_nlog == 4 && strcmp(g_log[2], "scpi1:*IDN?") == 0 && strcmp(g_log[3], "scpi1:SYST:ERR?") == 0,
+          "held lines out of order");
+    reset_conn(1);
+    reset_conn(2);
 }
 
 static void test_too_long(void) {
@@ -297,6 +337,7 @@ static void test_scpi_pairing(void) {
 int main(void) {
     test_lines();
     test_detection();
+    test_scpi_reply_holds_input();
     test_too_long();
     test_raw_handoff();
     test_raw_leave_unknown();

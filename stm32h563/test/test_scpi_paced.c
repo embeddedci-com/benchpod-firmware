@@ -9,7 +9,10 @@
  * conn_tx: a 2 KB ring, a write that does not fit fails and queues nothing
  * (all or nothing), and sleep_ms() is where the "net task" drains it.  Checks:
  *   - a 4096-point READ? arrives whole and in order, with no overrun and no close;
- *   - the same at a slow drain rate, feeding the worker watchdog meanwhile;
+ *   - a slow peer does not hold up the worker: the line returns at once, another
+ *     connection is answered meanwhile, scpi_poll() sends the rest;
+ *   - lines a client sends while its reply waits run after it, in order;
+ *   - with the pool busy the send blocks as before, feeding the worker watchdog;
  *   - a peer that stops reading gets its reply aborted once (log + close) after
  *     the stall deadline, not after one deadline per 1 KB chunk;
  *   - the next line on a live connection works again (the abort is per reply);
@@ -66,9 +69,21 @@ void sleep_ms(uint32_t ms) {
     K.used = d >= K.used ? 0 : K.used - d;
 }
 
-size_t at_send_avail(int conn_id) { (void)conn_id; return K.dead ? 0 : RING - K.used; }
+/* Connection 1: another client that reads at once. */
+static char   K1_out[4096];
+static size_t K1_len;
+
+size_t at_send_avail(int conn_id) {
+    if (conn_id == 1) return RING;
+    return K.dead ? 0 : RING - K.used;
+}
 int at_send_data(int conn_id, const uint8_t *buf, size_t len) {
-    (void)conn_id;
+    if (conn_id == 1) {
+        memcpy(K1_out + K1_len, buf, len);
+        K1_len += len;
+        K1_out[K1_len] = '\0';
+        return 0;
+    }
     if (K.dead || len > RING - K.used) { K.overruns++; return -1; }
     memcpy(K.out + K.out_len, buf, len);
     K.out_len += len;
@@ -90,7 +105,13 @@ const char *command_handler_device_gate(const char *verb, const char *json) {
 static int g_captures, g_dual_calls, g_dig_calls;
 static bool g_dual_ok;
 static bool g_gate_busy;     /* another client holds the heavy gate */
-bool command_handler_acquire_adc(int conn_id) { (void)conn_id; return !g_gate_busy; }
+static int g_gate_free_for = -1;   /* >= 0: this many more claims succeed, then the gate is busy */
+bool command_handler_acquire_adc(int conn_id) {
+    (void)conn_id;
+    if (g_gate_free_for == 0) return false;
+    if (g_gate_free_for > 0) { g_gate_free_for--; return true; }
+    return !g_gate_busy;
+}
 void command_handler_release_adc(int conn_id) { (void)conn_id; }
 int  adc_capture_psram(uint16_t *out16, size_t samples, float rate) {
     (void)rate;
@@ -140,7 +161,36 @@ const char *wifi_get_ip(void) { return "0.0.0.0"; }
 int  wifi_get_rssi(int *dbm) { (void)dbm; return -1; }
 wifi_state_t wifi_get_state(void) { return WIFI_DISCONNECTED; }
 
+/* The transport (command_handler_transport.c), reduced to SCPI lines: a conn whose reply still
+   waits keeps its bytes (scpi_out_hold) and scpi_server runs them once the reply is out. */
+static char   s_line[256];
+static size_t s_line_len;
+void command_handler_process(int conn_id, const uint8_t *buf, size_t len) {
+    if (scpi_out_hold(conn_id, buf, len)) return;
+    for (size_t i = 0; i < len; i++) {
+        char c = (char)buf[i];
+        if (c != '\n') { s_line[s_line_len++] = c; continue; }
+        s_line[s_line_len] = '\0';
+        s_line_len = 0;
+        scpi_dispatch_line(conn_id, s_line);
+        if (scpi_out_hold(conn_id, buf + i + 1, len - i - 1)) return;
+    }
+}
+
 /* ---- helpers ------------------------------------------------------------------- */
+/* The worker loop: poll until the waiting reply is out (or abandoned). */
+static void drain(void) {
+    for (int ms = 0; ms < 60000 && scpi_out_busy(); ms++) {
+        scpi_poll();
+        if (scpi_out_busy()) sleep_ms(1);
+    }
+}
+/* One line, then the worker loop until its reply is out. */
+static void run_line(int conn, const char *line) {
+    scpi_dispatch_line(conn, line);
+    drain();
+}
+
 static void reset_conn(size_t drain) {
     memset(&K, 0, sizeof(K));
     K.drain_per_ms = drain;
@@ -165,38 +215,80 @@ static bool reply_is_samples(size_t n) {
 
 static void test_big_read_arrives_whole(void) {
     reset_conn(1024);                          /* ~1 MB/s: a normal LAN peer */
-    scpi_dispatch_line(0, "READ? 4096");
+    run_line(0, "READ? 4096");
     CHECK(K.out_len > 20000);                  /* 4096 x "6xxxx," */
     CHECK(reply_is_samples(4096));
     CHECK(K.overruns == 0);
     CHECK(K.closes == 0);
+    CHECK(!scpi_out_busy());
 }
 
-static void test_slow_peer_feeds_watchdog(void) {
+static void test_slow_peer_does_not_block(void) {
     reset_conn(8);                             /* 8 KB/s: ~3 s for the reply */
     uint64_t t0 = s_now_us;
     scpi_dispatch_line(0, "READ? 4096");
+    CHECK(s_now_us == t0);                     /* the worker did not wait on the ring */
+    CHECK(K.sleeps == 0 && K.heartbeats == 0);
+    CHECK(scpi_out_busy());
+    CHECK(K.out_len > 0 && K.out_len <= RING); /* what fit went out at once */
+
+    /* Another connection is served while the reply waits. */
+    K1_len = 0;
+    scpi_dispatch_line(1, "SYST:PING?");
+    CHECK(strncmp(K1_out, "PONG", 4) == 0);
+
+    drain();
     CHECK(reply_is_samples(4096));
     CHECK(K.overruns == 0);
     CHECK(K.closes == 0);
-    CHECK(s_now_us - t0 > 2000000);            /* it really waited on the drain */
-    CHECK(K.heartbeats > 1000);                /* and proved liveness while it did */
+    CHECK(s_now_us - t0 > 2000000);            /* it really went at the drain rate */
+    CHECK(!scpi_out_busy());
+}
+
+static void test_pipelined_lines_wait_for_the_reply(void) {
+    reset_conn(16);
+    const char *two = "READ? 4096\n*IDN?\n";
+    command_handler_process(0, (const uint8_t *)two, strlen(two));
+    CHECK(scpi_out_busy());
+    const char *more = "SYST:PING?\n";        /* a later segment waits too */
+    command_handler_process(0, (const uint8_t *)more, strlen(more));
+    drain();
+    CHECK(reply_is_samples(4096));
+    K.out[K.out_len] = '\0';
+    const char *tail = strstr(K.out, "\r\n");
+    CHECK(tail && strcmp(tail, "\r\nEmbeddedCI,BenchPod,0," FIRMWARE_VERSION "\r\nPONG\r\n") == 0);
+    CHECK(K.closes == 0);
+    CHECK(!scpi_out_busy());
+}
+
+static void test_pool_busy_blocks_as_before(void) {
+    reset_conn(8);
+    g_gate_free_for = 1;                       /* the pattern runs, then another client takes the pool */
+    uint64_t t0 = s_now_us;
+    scpi_dispatch_line(0, "DIAG:PATT? COUN,0,4096");
+    g_gate_free_for = -1;
+    CHECK(!scpi_out_busy());
+    CHECK(s_now_us - t0 > 1000000);            /* sent inline, waiting on the drain */
+    CHECK(K.heartbeats > 500);                 /* and proved liveness while it did */
+    CHECK(K.overruns == 0 && K.closes == 0);
+    K.out[K.out_len] = '\0';
+    CHECK(strncmp(K.out, "0,1,2,3,", 8) == 0);
 }
 
 static void test_stalled_peer_aborts_once(void) {
     reset_conn(0);                             /* peer stopped reading */
     uint64_t t0 = s_now_us;
-    scpi_dispatch_line(0, "READ? 4096");
+    run_line(0, "READ? 4096");
     uint64_t waited_ms = (s_now_us - t0) / 1000u;
     CHECK(K.closes == 1);
     CHECK(K.overruns == 0);
     CHECK(K.out_len <= RING);                  /* only what fit before the stall */
     CHECK(waited_ms >= 4900 && waited_ms <= 6000);   /* one stall deadline, not one per chunk */
-    CHECK(K.heartbeats > 0);
+    CHECK(!scpi_out_busy());
 
     /* The abort is per reply: the next line on a live connection is answered. */
     reset_conn(1024);
-    scpi_dispatch_line(0, "SYST:PING?");
+    run_line(0, "SYST:PING?");
     K.out[K.out_len] = '\0';
     CHECK(strncmp(K.out, "PONG", 4) == 0);
     CHECK(K.closes == 0);
@@ -205,14 +297,24 @@ static void test_stalled_peer_aborts_once(void) {
 static void test_dead_conn_aborts(void) {
     reset_conn(1024);
     K.dead = true;                             /* conn gone: avail 0 from the start */
-    scpi_dispatch_line(0, "READ? 4096");
+    run_line(0, "READ? 4096");
     CHECK(K.closes == 1);
     CHECK(K.out_len == 0);
+    CHECK(!scpi_out_busy());
+}
+
+static void test_closed_conn_drops_the_reply(void) {
+    reset_conn(0);
+    scpi_dispatch_line(0, "READ? 4096");
+    CHECK(scpi_out_busy());
+    scpi_conn_closed(0);
+    CHECK(!scpi_out_busy());
+    CHECK(K.closes == 0);
 }
 
 static void test_short_reply_unchanged(void) {
     reset_conn(1024);
-    scpi_dispatch_line(0, "*IDN?");
+    run_line(0, "*IDN?");
     K.out[K.out_len] = '\0';
     CHECK(strcmp(K.out, "EmbeddedCI,BenchPod,0," FIRMWARE_VERSION "\r\n") == 0);   /* the firmware's version */
     CHECK(K.sleeps == 0);                      /* room available: no waiting at all */
@@ -225,19 +327,19 @@ static void test_dac_limits_refuse_raw_output(void) {
     g_limits_on = true;
     g_generates = 0;
     reset_conn(4096);
-    scpi_dispatch_line(0, "OUTP ON");
-    scpi_dispatch_line(0, "MEAS?");
+    run_line(0, "OUTP ON");
+    run_line(0, "MEAS?");
     CHECK(g_generates == 0);
     reset_conn(4096);
-    scpi_dispatch_line(0, "SYST:ERR?");
+    run_line(0, "SYST:ERR?");
     K.out[K.out_len] = '\0';
     CHECK(strstr(K.out, "-221") != NULL);
 
     g_limits_on = false;
-    scpi_dispatch_line(0, "*CLS");
-    scpi_dispatch_line(0, "OUTP ON");
+    run_line(0, "*CLS");
+    run_line(0, "OUTP ON");
     CHECK(g_generates == 1);
-    scpi_dispatch_line(0, "OUTP OFF");
+    run_line(0, "OUTP OFF");
 }
 
 /* SOURce:FUNCtion USER replays what READ? captured (16-bit samples as LE byte pairs, like the
@@ -245,12 +347,12 @@ static void test_dac_limits_refuse_raw_output(void) {
    not touch it.  USER used to replay the 8-bit pattern/upload buffer instead of the capture. */
 static void test_user_replays_the_capture(void) {
     reset_conn(4096);
-    scpi_dispatch_line(0, "READ? 16");
+    run_line(0, "READ? 16");
     reset_conn(4096);
-    scpi_dispatch_line(0, "DIAG:PATT? CONS,7,64");
-    scpi_dispatch_line(0, "FUNC USER");
+    run_line(0, "DIAG:PATT? CONS,7,64");
+    run_line(0, "FUNC USER");
     g_replay_len = 0;
-    scpi_dispatch_line(0, "OUTP ON");
+    run_line(0, "OUTP ON");
     CHECK(g_replay_len == 32);
     bool same = true;
     for (size_t i = 0; i < 16; i++) {
@@ -258,16 +360,16 @@ static void test_user_replays_the_capture(void) {
         if (v != sample(i)) same = false;
     }
     CHECK(same);
-    scpi_dispatch_line(0, "OUTP OFF");
+    run_line(0, "OUTP OFF");
 
     /* a capture longer than the BRAM replays its first SIGNAL_MAX_SAMPLES samples */
     reset_conn(1024);
-    scpi_dispatch_line(0, "READ? 4096");
-    scpi_dispatch_line(0, "OUTP ON");
+    run_line(0, "READ? 4096");
+    run_line(0, "OUTP ON");
     CHECK(g_replay_len == SIGNAL_MAX_SAMPLES * 2u);
-    scpi_dispatch_line(0, "OUTP OFF");
+    run_line(0, "OUTP OFF");
     reset_conn(4096);
-    scpi_dispatch_line(0, "TRAC:POIN?");
+    run_line(0, "TRAC:POIN?");
     K.out[K.out_len] = '\0';
     CHECK(atoi(K.out) == (int)SIGNAL_MAX_SAMPLES);
 
@@ -276,25 +378,25 @@ static void test_user_replays_the_capture(void) {
     char b64[16], line[64];
     b64url_encode(up, sizeof(up), b64, sizeof(b64));
     snprintf(line, sizeof(line), "TRAC:DATA 0,\"%s\"", b64);
-    scpi_dispatch_line(0, line);
+    run_line(0, line);
     reset_conn(4096);
-    scpi_dispatch_line(0, "TRAC:POIN?");
+    run_line(0, "TRAC:POIN?");
     K.out[K.out_len] = '\0';
     CHECK(atoi(K.out) == 3);
-    scpi_dispatch_line(0, "OUTP ON");
+    run_line(0, "OUTP ON");
     CHECK(g_replay_len == 6 && memcmp(g_replay, up, 6) == 0);
-    scpi_dispatch_line(0, "OUTP OFF");
-    scpi_dispatch_line(0, "FUNC SIN");
+    run_line(0, "OUTP OFF");
+    run_line(0, "FUNC SIN");
 }
 
 /* The last queued SCPI error, as SYST:ERR? reports it (the error queue is drained). */
 static int next_error(char *msg, size_t cap) {
     reset_conn(4096);
-    scpi_dispatch_line(0, "SYST:ERR?");
+    run_line(0, "SYST:ERR?");
     K.out[K.out_len] = '\0';
     if (msg) snprintf(msg, cap, "%s", K.out);
     int code = atoi(K.out);
-    scpi_dispatch_line(0, "*CLS");
+    run_line(0, "*CLS");
     return code;
 }
 
@@ -302,7 +404,7 @@ static int next_error(char *msg, size_t cap) {
    commands are refused before they reach the instrument, the rest keep working. */
 static void test_safe_mode_and_digital_board(void) {
     char msg[256];
-    scpi_dispatch_line(0, "*CLS");
+    run_line(0, "*CLS");
     g_skip_hw = true;
     g_captures = g_generates = g_dual_calls = g_dig_calls = 0;
     static const char *const refused[] = {
@@ -311,7 +413,7 @@ static void test_safe_mode_and_digital_board(void) {
     };
     for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
         reset_conn(4096);
-        scpi_dispatch_line(0, refused[i]);
+        run_line(0, refused[i]);
         int code = next_error(msg, sizeof(msg));
         if (code != -240) printf("  %s: %s\n", refused[i], msg);
         CHECK(code == -240);
@@ -319,33 +421,33 @@ static void test_safe_mode_and_digital_board(void) {
     }
     CHECK(g_captures == 0 && g_generates == 0 && g_dual_calls == 0 && g_dig_calls == 0);
     reset_conn(4096);
-    scpi_dispatch_line(0, "SYST:PING?");
+    run_line(0, "SYST:PING?");
     K.out[K.out_len] = '\0';
     CHECK(strncmp(K.out, "PONG", 4) == 0);
-    scpi_dispatch_line(0, "OUTP:POW1 ON");    /* target power runs in safe mode */
-    scpi_dispatch_line(0, "FREQ 500");        /* a setting touches no hardware */
+    run_line(0, "OUTP:POW1 ON");    /* target power runs in safe mode */
+    run_line(0, "FREQ 500");        /* a setting touches no hardware */
     CHECK(next_error(NULL, 0) == 0);
     g_skip_hw = false;
 
     g_digital = true;
     g_captures = g_generates = g_dual_calls = g_dig_calls = 0;
     reset_conn(4096);
-    scpi_dispatch_line(0, "READ? 16");
+    run_line(0, "READ? 16");
     CHECK(next_error(msg, sizeof(msg)) == -241);
     CHECK(strstr(msg, "no analog front end") != NULL);
-    scpi_dispatch_line(0, "OUTP ON");
+    run_line(0, "OUTP ON");
     CHECK(next_error(NULL, 0) == -241);
-    scpi_dispatch_line(0, "DIAG:CAP? 16,16");
+    run_line(0, "DIAG:CAP? 16,16");
     CHECK(next_error(NULL, 0) == -241);
     CHECK(g_captures == 0 && g_generates == 0 && g_dual_calls == 0);
     /* LA-only and digital commands still reach the instrument */
     reset_conn(4096);
-    scpi_dispatch_line(0, "DIAG:CAP? 0,16");
+    run_line(0, "DIAG:CAP? 0,16");
     CHECK(g_dual_calls == 1);                 /* (the fake capture then fails: -200) */
-    scpi_dispatch_line(0, "DIG:OUTP 3,1");
+    run_line(0, "DIG:OUTP 3,1");
     CHECK(g_dig_calls == 1);
-    scpi_dispatch_line(0, "OUTP OFF");        /* dac_stop: harmless cleanup is allowed */
-    scpi_dispatch_line(0, "*CLS");
+    run_line(0, "OUTP OFF");        /* dac_stop: harmless cleanup is allowed */
+    run_line(0, "*CLS");
     g_digital = false;
 }
 
@@ -353,22 +455,22 @@ static void test_safe_mode_and_digital_board(void) {
    generation), USER replay refuses and TRACe:POINts? says 0 instead of playing the other client's
    data. TRACe:DATA takes the heavy gate, and takes the pool back for a new trace. */
 static void test_trace_in_the_shared_pool(void) {
-    scpi_dispatch_line(0, "*CLS");
+    run_line(0, "*CLS");
     reset_conn(4096);
-    scpi_dispatch_line(0, "READ? 16");
-    scpi_dispatch_line(0, "FUNC USER");
+    run_line(0, "READ? 16");
+    run_line(0, "FUNC USER");
     g_generates = 0;
-    scpi_dispatch_line(0, "OUTP ON");
+    run_line(0, "OUTP ON");
     CHECK(g_generates == 1);
-    scpi_dispatch_line(0, "OUTP OFF");
+    run_line(0, "OUTP OFF");
 
     (void)adc_pool_take();                     /* a JSON capture fills the pool */
     g_generates = 0;
-    scpi_dispatch_line(0, "OUTP ON");
+    run_line(0, "OUTP ON");
     CHECK(g_generates == 0);
     CHECK(next_error(NULL, 0) == -200);
     reset_conn(4096);
-    scpi_dispatch_line(0, "TRAC:POIN?");
+    run_line(0, "TRAC:POIN?");
     K.out[K.out_len] = '\0';
     CHECK(atoi(K.out) == 0);
 
@@ -378,41 +480,41 @@ static void test_trace_in_the_shared_pool(void) {
     b64url_encode(up, sizeof(up), b64, sizeof(b64));
     snprintf(line, sizeof(line), "TRAC:DATA 0,\"%s\"", b64);
     g_gate_busy = true;
-    scpi_dispatch_line(0, line);
+    run_line(0, line);
     g_gate_busy = false;
     CHECK(next_error(NULL, 0) == -200);
     reset_conn(4096);
-    scpi_dispatch_line(0, "TRAC:POIN?");
+    run_line(0, "TRAC:POIN?");
     K.out[K.out_len] = '\0';
     CHECK(atoi(K.out) == 0);
     /* free gate: the upload takes the pool back and replays */
-    scpi_dispatch_line(0, line);
+    run_line(0, line);
     CHECK(next_error(NULL, 0) == 0);
     g_replay_len = 0;
-    scpi_dispatch_line(0, "OUTP ON");
+    run_line(0, "OUTP ON");
     CHECK(g_replay_len == 4 && memcmp(g_replay, up, 4) == 0);
-    scpi_dispatch_line(0, "OUTP OFF");
-    scpi_dispatch_line(0, "FUNC SIN");
+    run_line(0, "OUTP OFF");
+    run_line(0, "FUNC SIN");
 }
 
 /* DIAGnostic:CAPture? in the pool's scratch: the ADC samples, then the LA words cut to 14 bits, as
    one CSV list; it does not disturb the trace. */
 static void test_dual_capture_csv(void) {
     reset_conn(4096);
-    scpi_dispatch_line(0, "READ? 4");
+    run_line(0, "READ? 4");
     g_dual_ok = true;
     reset_conn(4096);
-    scpi_dispatch_line(0, "DIAG:CAP? 3,2");
+    run_line(0, "DIAG:CAP? 3,2");
     K.out[K.out_len] = '\0';
     CHECK(strcmp(K.out, "1000,1001,1002,12288,12289\r\n") == 0);   /* 0x3000 | i: LA13 and LA14 kept */
     if (strcmp(K.out, "1000,1001,1002,12288,12289\r\n") != 0) printf("  got \"%s\"\n", K.out);
     reset_conn(4096);
-    scpi_dispatch_line(0, "DIAG:CAP? 0,2");
+    run_line(0, "DIAG:CAP? 0,2");
     K.out[K.out_len] = '\0';
     CHECK(strcmp(K.out, "12288,12289\r\n") == 0);
     g_dual_ok = false;
     reset_conn(4096);
-    scpi_dispatch_line(0, "TRAC:POIN?");
+    run_line(0, "TRAC:POIN?");
     K.out[K.out_len] = '\0';
     CHECK(atoi(K.out) == 4);
 }
@@ -425,9 +527,12 @@ int main(void) {
     test_trace_in_the_shared_pool();
     test_dual_capture_csv();
     test_big_read_arrives_whole();
-    test_slow_peer_feeds_watchdog();
+    test_slow_peer_does_not_block();
+    test_pipelined_lines_wait_for_the_reply();
+    test_pool_busy_blocks_as_before();
     test_stalled_peer_aborts_once();
     test_dead_conn_aborts();
+    test_closed_conn_drops_the_reply();
     if (failures) { printf("FAIL test_scpi_paced: %d failure(s)\n", failures); return 1; }
     printf("PASS test_scpi_paced\n");
     return 0;

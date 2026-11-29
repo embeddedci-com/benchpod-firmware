@@ -41,6 +41,12 @@ BaseType_t xQueueReceive(QueueHandle_t q, void *item, TickType_t wait) {
     q->n--;
     return pdTRUE;
 }
+BaseType_t xQueuePeek(QueueHandle_t q, void *item, TickType_t wait) {
+    (void)wait;
+    if (q->n == 0) return pdFALSE;
+    memcpy(item, q->buf + q->head * q->item, q->item);
+    return pdTRUE;
+}
 UBaseType_t uxQueueMessagesWaiting(QueueHandle_t q) { return q->n; }
 UBaseType_t uxQueueSpacesAvailable(QueueHandle_t q) { return q->depth - q->n; }
 
@@ -113,7 +119,7 @@ volatile uint32_t g_malloc_failures;
 static void worker_step(void) {
     static cmd_work_t w;
     for (int i = 0; i < HW_WORK_QUEUE_DEPTH; i++) {
-        if (xQueueReceive(s_q, &w, 0) != pdTRUE) break;
+        if (!next_work(&w)) break;
         handle_work(&w);
     }
     apply_parked_teardowns();
@@ -209,17 +215,25 @@ static void test_out_of_range_id(void) {
     drain();
 }
 
+static bool take_is(const char *want_id) {
+    char id[BP_TUNNEL_ID_MAX], reply[256];
+    size_t n = 0;
+    if (!hw_worker_take_cloud_reply(id, sizeof(id), reply, sizeof(reply), &n)) return false;
+    return strcmp(id, want_id) == 0;
+}
+
 static void test_cloud_slot(void) {
     char id[BP_TUNNEL_ID_MAX], reply[256];
     size_t n = 0;
     CHECK(!hw_worker_take_cloud_reply(id, sizeof(id), reply, sizeof(reply), &n), "reply before any command");
+    CHECK(!hw_worker_cloud_pending(), "pending before any command");
     CHECK(hw_worker_submit_cloud("r1", "{\"cmd\":\"ping\"}"), "first cloud command refused");
-    CHECK(!hw_worker_submit_cloud("r2", "{\"cmd\":\"status\"}"), "second accepted while one is in flight");
+    CHECK(hw_worker_cloud_pending(), "not pending after a submit");
     worker_step();
-    CHECK(!hw_worker_submit_cloud("r2", "{\"cmd\":\"status\"}"), "accepted while the reply waits");
     CHECK(hw_worker_take_cloud_reply(id, sizeof(id), reply, sizeof(reply), &n), "no reply");
     CHECK(strcmp(id, "r1") == 0 && strcmp(reply, "{\"echo\":{\"cmd\":\"ping\"}}") == 0 && n == strlen(reply),
           "reply %s '%s'", id, reply);
+    CHECK(!hw_worker_cloud_pending(), "pending after the take");
     CHECK(hw_worker_submit_cloud("r2", "{\"cmd\":\"status\"}"), "slot not freed by the take");
     worker_step();
     /* a reply cut to the caller's buffer stays terminated */
@@ -229,10 +243,58 @@ static void test_cloud_slot(void) {
     /* a full queue frees the slot again instead of wedging it */
     fill(4, HW_WORK_QUEUE_DEPTH);
     CHECK(!hw_worker_submit_cloud("r3", "{}"), "accepted into a full queue");
+    CHECK(!hw_worker_cloud_pending(), "a refused command counted as in flight");
     drain();
     CHECK(hw_worker_submit_cloud("r3", "{}"), "slot wedged after a full-queue refusal");
     drain();
     CHECK(hw_worker_take_cloud_reply(id, sizeof(id), reply, sizeof(reply), &n), "r3 reply");
+}
+
+/* Cloud commands queue (HW_CLOUD_QUEUE_MAX) and run in order through the one reply slot; the
+   next one is busy. Other work is not reordered around them. */
+static void test_cloud_queue(void) {
+    drain();
+    ev_reset();
+    CHECK(hw_worker_submit_cloud("q1", "{}"), "q1 refused");
+    CHECK(hw_worker_submit_cloud("q2", "{}"), "q2 refused");
+    CHECK(hw_worker_submit_cloud("q3", "{}"), "q3 refused");
+    CHECK(!hw_worker_submit_cloud("q4", "{}"), "accepted past HW_CLOUD_QUEUE_MAX");
+    uint8_t b = 'x';
+    CHECK(hw_worker_submit_bytes(2, &b, 1), "bytes refused");
+    worker_step();
+    CHECK(s_ev_n == 0, "work behind a waiting cloud command ran first");
+    CHECK(uxQueueMessagesWaiting(s_q) == 3, "q2 left its place: %u", (unsigned)uxQueueMessagesWaiting(s_q));
+    CHECK(take_is("q1"), "q1 reply");
+    CHECK(hw_worker_submit_cloud("q4", "{}"), "q4 refused after a take");
+    worker_step();
+    CHECK(take_is("q2"), "q2 reply");
+    worker_step();
+    CHECK(take_is("q3"), "q3 reply");
+    CHECK(ev_find("bytes2:x") >= 0, "bytes behind the cloud commands never ran");
+    worker_step();
+    CHECK(take_is("q4"), "q4 reply");
+    CHECK(!hw_worker_cloud_pending(), "pending after the last take");
+    worker_step();
+    CHECK(!take_is("q4"), "a reply twice");
+}
+
+/* After a link drop the commands that have not started are skipped (the server sends them again);
+   the one that ran still hands its reply over, and the queue takes new commands. */
+static void test_cloud_drop_queued(void) {
+    drain();
+    CHECK(hw_worker_submit_cloud("d1", "{}"), "d1 refused");
+    CHECK(hw_worker_submit_cloud("d2", "{}"), "d2 refused");
+    CHECK(hw_worker_submit_cloud("d3", "{}"), "d3 refused");
+    worker_step();                     /* d1 runs, d2 waits for the slot */
+    hw_worker_cloud_drop_queued();
+    worker_step();                     /* d2 and d3 are skipped */
+    CHECK(uxQueueMessagesWaiting(s_q) == 0, "stale commands left in the queue");
+    CHECK(hw_worker_cloud_pending(), "d1's reply not counted");
+    CHECK(take_is("d1"), "d1 reply");
+    CHECK(!hw_worker_cloud_pending(), "skipped commands still counted");
+    CHECK(hw_worker_submit_cloud("d4", "{}"), "new command refused after a drop");
+    worker_step();
+    CHECK(take_is("d4"), "d4 reply");
 }
 
 static void test_can_accept(void) {
@@ -275,6 +337,8 @@ int main(void) {
     test_parked_waits_for_older_work();
     test_out_of_range_id();
     test_cloud_slot();
+    test_cloud_queue();
+    test_cloud_drop_queued();
     test_can_accept();
     test_reserve();
     if (failures) { printf("test_hw_worker: %d FAILED\n", failures); return 1; }
