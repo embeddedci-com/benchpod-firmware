@@ -185,6 +185,7 @@ C_SOURCES := \
   src/ota.c \
   src/ota_commit.c \
   src/fw_boot.c \
+  src/xip_keep.c \
   src/boot_log.c \
   src/fault.c \
   src/watchdog.c \

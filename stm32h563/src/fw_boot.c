@@ -17,6 +17,8 @@
 #include "fw_info.h"
 #include "qspi_cs.h"
 #include "w25q.h"
+#include "xip_image.h"
+#include "xip_keep.h"
 #include "bp_log.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -163,6 +165,30 @@ int fw_boot_selftest(char *why, size_t cap)
 }
 
 bool ota_loader_present(void) { return s_loader; }
+
+static bool s_blobs_stale;
+
+int fw_boot_running_slot(void)
+{
+    if (!s_loader) return -1;
+    uint8_t s = s_st.trial != BL_NONE ? s_st.trial : s_st.confirmed;
+    return s == BL_NONE ? -1 : (int)s;
+}
+
+void fw_boot_xip_sync(bool session)
+{
+    if (!xip_supported()) return;
+    const blob_manifest_t *const want[XIP_KEEP_IMAGES] = {
+        &xip_image_expected_of(XIP_IMG_USB)->m, &xip_image_expected_of(XIP_IMG_PROG)->m };
+    if (session) w25q_session_open(); else w25q_open();
+    xip_keep_result_t r = xip_keep_sync(fw_boot_running_slot(), want);
+    if (session) w25q_session_close(); else w25q_close();
+    s_blobs_stale = r.stale != 0;
+    if (r.stale)
+        LOG_W("[boot] %u W25Q code image(s) do not match this firmware: run install-blobs\n", (unsigned)r.stale);
+}
+
+bool fw_boot_blobs_stale(void) { return s_blobs_stale; }
 
 const char *fw_boot_state(void)
 {

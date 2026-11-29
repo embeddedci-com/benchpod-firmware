@@ -26,6 +26,14 @@ int  fw_boot_mark_pending(int blob, const uint8_t sha256[32]);
 /* ota_selftest: the loader is there, the boot log reads, the W25Q can hold both firmware slots.
    Touches the W25Q (hw worker). 0 = all fine; `why` says what was found either way. */
 int  fw_boot_selftest(char *why, size_t cap);
+/* The firmware slot the running firmware was installed from (0 fw, 1 fw-b), -1 when unknown (DFU). */
+int  fw_boot_running_slot(void);
+/* Keep the xip/xip_prog W25Q images with the running firmware's slot (xip_keep.h): save them when
+   they match, copy them back after a rollback. Boot (session false: the bus is free) and after an
+   xip blob is installed (session true). */
+void fw_boot_xip_sync(bool session);
+/* Live W25Q code images that do not match this firmware and could not be restored. */
+bool fw_boot_blobs_stale(void);
 /* "confirmed", "trial", "pending", "rolled-back", "none", or "no-loader". */
 const char *fw_boot_state(void);
 

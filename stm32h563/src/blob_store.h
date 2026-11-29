@@ -76,6 +76,10 @@ typedef enum {
     BLOB_FW_B,              /* internal: the second firmware slot (W25Q 0x300000, 1 MB), see BLOB_FW and
                                docs/design/ota-fallback.md: an update goes into whichever of the two
                                does not hold the confirmed firmware */
+    BLOB_XIP_K0,            /* internal: the xip and xip_prog images that go with firmware slot fw */
+    BLOB_XIP_PROG_K0,       /*   (W25Q 0x400000 / 0x440000), and with fw-b (0x480000 / 0x4C0000), */
+    BLOB_XIP_K1,            /*   so a rollback gets its own W25Q code back (xip_keep.h). Inside the */
+    BLOB_XIP_PROG_K1,       /*   retired esp slot. */
     BLOB_SLOT_COUNT
 } blob_id_t;
 
