@@ -436,6 +436,10 @@ endif
 # USB_HOST=1 6 KB (the host stack and its classes, a 1 KB descriptor buffer, the HID class). XIP_RAM=1
 # takes none: its images run from the adc_pool's RAM (XIP_RAM_KB below).
 HEAP_KB := 259
+# TLS 1.3's PSA state is static RAM, and the main stack (main() before the scheduler, then every
+# interrupt) is what static RAM leaves: 1 KB of heap goes to it so it keeps the 4 KB the linker
+# script asks for (_Min_Stack_Size; 3,120 B left USB dead).
+HEAP_KB := $(shell expr $(HEAP_KB) - 1)
 ifeq ($(USB_HOST),1)
 HEAP_KB := $(shell expr $(HEAP_KB) - 6)
 endif

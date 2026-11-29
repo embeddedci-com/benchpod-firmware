@@ -39,7 +39,9 @@ ENTRY(Reset_Handler)
 _estack = ORIGIN(RAM) + LENGTH(RAM); /* end of "RAM" Ram type memory */
 
 _Min_Heap_Size = 0x200; /* required amount of heap */
-_Min_Stack_Size = 0x400; /* required amount of stack */
+_Min_Stack_Size = 0x1000; /* the main stack (main() before the scheduler, then every interrupt):
+                             the link fails when static RAM leaves less. 3,120 B was too few with
+                             TLS 1.3 (USB stopped answering); diag msp_min shows the real use. */
 
 /* Memories definition */
 /* One image for the 2 MB H563 (ZIT6) and the 1 MB one (ZGT6): the code may use the 1 MB part's

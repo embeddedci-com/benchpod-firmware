@@ -319,8 +319,9 @@ void handle_diag(int conn_id, const char *json) {
     bp_emit_t e;
     bp_emit_init(&e, resp, sizeof(resp));
     extern volatile uint32_t g_malloc_failures;   /* main.c: allocations that failed after boot */
-    bp_emit(&e, "{\"status\":\"ok\",\"data\":{\"heap_free\":%u,\"heap_min\":%u,\"stack_min\":%u,",
-            sys_health_heap_free(), sys_health_heap_min_free(), sys_health_stack_min_free());
+    bp_emit(&e, "{\"status\":\"ok\",\"data\":{\"heap_free\":%u,\"heap_min\":%u,\"stack_min\":%u,\"msp_min\":%u,",
+            sys_health_heap_free(), sys_health_heap_min_free(), sys_health_stack_min_free(),
+            sys_health_msp_free());
     bp_emit(&e, "\"lwip_mem_max\":%lu,\"lwip_mem_size\":%lu,\"pbuf_pool_max\":%u,\"pbuf_pool_size\":%u,",
             (unsigned long)lwip_stats.mem.max, (unsigned long)lwip_stats.mem.avail,
             (unsigned)lwip_stats.memp[MEMP_PBUF_POOL]->max, (unsigned)lwip_stats.memp[MEMP_PBUF_POOL]->avail);

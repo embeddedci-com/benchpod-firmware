@@ -147,6 +147,10 @@ long bench_mbedtls_time(long *timer);
 #define MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_EPHEMERAL_ENABLED
 #define MBEDTLS_SSL_TLS1_3_COMPATIBILITY_MODE
 #define MBEDTLS_PSA_CRYPTO_C
+/* PSA key slots are static RAM (about 40 B each, 32 by default) and the main stack is what static
+   RAM leaves: TLS 1.3 holds a few keys per handshake (the ephemeral key exchange), at most 3
+   handshakes at once. 8 is plenty and gives the main stack about 1 KB back. */
+#define MBEDTLS_PSA_KEY_SLOT_COUNT 8
 #define MBEDTLS_HKDF_C
 #define MBEDTLS_PKCS1_V21
 #define MBEDTLS_ECP_DP_CURVE25519_ENABLED

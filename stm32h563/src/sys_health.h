@@ -28,5 +28,10 @@ unsigned    sys_health_stack_min_free(void);
 
 unsigned    sys_health_heap_free(void);        /* current free heap, bytes     */
 unsigned    sys_health_heap_min_free(void);    /* lowest-ever free heap, bytes  */
+/* The main stack (MSP: main() before the scheduler, then every interrupt) is the RAM between the end
+   of static data plus the newlib heap reserve and _estack. main() paints it once at boot
+   (sys_health_msp_paint); sys_health_msp_free() is the least it has had free since, bytes. */
+void        sys_health_msp_paint(void);
+unsigned    sys_health_msp_free(void);
 
 #endif /* SYS_HEALTH_H */

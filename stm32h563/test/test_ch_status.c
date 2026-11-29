@@ -137,6 +137,7 @@ bool pod_policy_lan_pairing(void) { return true; }
 policy_src_t command_handler_policy_src(int c) { (void)c; return POLICY_SRC_LAN; }
 bool net_conn_on_usb(int c) { (void)c; return false; }
 uint32_t net_lan_tls_refused(void) { return 0; }
+unsigned sys_health_msp_free(void) { return 0; }
 bool net_conn_lan_paired(int c) { (void)c; return false; }
 static char g_holder[LEASE_GATE_HOLDER_MAX];
 static bool g_cloud_lease = true;
