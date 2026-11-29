@@ -130,8 +130,10 @@ void iwdg_ewi_capture(uint32_t *frame) {
     if (s_started) {
         uint32_t now = s_refresh_ms + IWDG_EWI_AFTER_MS;
         for (int t = 0; t < WD_TASK_COUNT; t++) {
-            uint32_t since = now - s_hb_ms[t];
-            if (since > s_grace_ms[t]) stall[t] = since;
+            /* now is an estimate (the last refresh plus the early-warning delay): a healthy task can
+               have beaten after it, which is not a stall (it read as 4294967 s before). */
+            int32_t since = (int32_t)(now - s_hb_ms[t]);
+            if (since > 0 && (uint32_t)since > s_grace_ms[t]) stall[t] = (uint32_t)since;
         }
     }
     fault_note_watchdog(frame, stall, s_names, WD_TASK_COUNT);
