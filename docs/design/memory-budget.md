@@ -208,7 +208,9 @@ Task stacks (free bytes at worst, 2026-11-20 run): `IDLE` 400, `usb` 2,672, `con
 
 - **Cloud reconnect room: 48 KB of FreeRTOS heap** (`LAN_TLS_HEAP_FLOOR`, `net_server.c`). A new LAN
   TLS session is admitted only while the free heap is above the floor plus 2 KB for the handshake
-  (the session's own 22,000 B are already taken when the check runs). Lowest seen: 49.9 KB with the
+  (the session's own 22,000 B are already taken when the check runs) and the largest free block is at
+  least 18 KB (`tls_admit.h`: the cloud link's reconnect needs one 16 KB record buffer in one piece;
+  `diag` shows it as `heap_largest`). Lowest seen: 49.9 KB with the
   259 KB heap, just above the floor. With the old 243 KB heap the same load went down to 33.5 KB,
   under the floor, and new LAN TLS clients were refused until it recovered.
 - **LAN TLS sessions: at most 3** (`LAN_TLS_MAX_SESSIONS`). A 4th costs 22 KB the heap does not have

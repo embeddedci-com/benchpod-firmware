@@ -7,6 +7,7 @@
 #include "b64url.h"
 #include "ws_frame.h"
 #include "cloud_ca.h"
+#include "cloud_cert_time.h"   /* certificate validity dates (no RTC on the pod) */
 #include "board_info.h"
 #include "fault.h"        /* fault_unclean_resets_ack once the capabilities went out */
 #include "target_power.h"
@@ -48,6 +49,7 @@
 #include "lwip/tcp.h"        /* TCP_WRITE_FLAG_COPY */
 
 #include "mbedtls/ssl.h"     /* mbedtls_ssl_set_hostname (SNI) */
+#include "mbedtls/x509_crt.h" /* peer chain validity dates, verify flags */
 
 #include <string.h>
 #include <stdio.h>
@@ -134,6 +136,12 @@ static char             s_sig[B64URL_ENCODED_LEN(DEVICE_ID_SIG_LEN) + 1];
 /* ---- LwIP transport ---- */
 static struct altcp_pcb        *s_pcb = NULL;        /* the link we currently own, or NULL */
 static struct altcp_tls_config *s_tls_conf = NULL;   /* created once, reused */
+/* Set when the primary roots refused the server chain (not trusted): the next config also holds
+   the fallback roots (cloud_ca.h). Stays set until reboot, so a CA switch costs one extra attempt
+   once, and the fallback roots' RAM is only spent on a pod that needs them. */
+static bool s_ca_fallback = false;
+static bool s_conf_stale  = false;   /* free s_tls_conf before the next connect (see cl_open) */
+static bool s_conf_company_ca = false; /* s_tls_conf was built from the company CA, not the built-in roots */
 /* The proxy settings of the current connect attempt (cloud_extras.h) and the CONNECT layer's
    config, which must outlive the pcb. */
 static cloud_proxy_t                 s_proxy;
@@ -535,6 +543,11 @@ static bool cl_open(bool tls, uint16_t port) {
     }
     if (!base) return false;
     if (tls) {
+        if (s_tls_conf && s_conf_stale) {   /* no pcb exists at this point: safe to free */
+            altcp_tls_free_config(s_tls_conf);
+            s_tls_conf = NULL;
+            s_conf_stale = false;
+        }
         if (!s_tls_conf) {
             /* TLS always anchors trust on the embedded ISRG roots (Let's Encrypt), plus the
                company CA when one is installed (cloud_extras.h), so the server cert chain +
@@ -554,9 +567,26 @@ static bool cl_open(bool tls, uint16_t port) {
                 altcp_abort(base);
                 return false;
             }
-            s_tls_conf = ca ? altcp_tls_create_config_client((const u8_t *)ca, ca_len)
-                            : altcp_tls_create_config_client(cloud_ca_pem, cloud_ca_pem_len);
-            if (ca) cloud_extras_free(ca);
+            s_conf_company_ca = (ca != NULL);
+            if (ca) {
+                s_tls_conf = altcp_tls_create_config_client((const u8_t *)ca, ca_len);
+                cloud_extras_free(ca);
+            } else if (s_ca_fallback) {
+                /* primary + fallback roots in one buffer: the primary's trailing NUL is dropped,
+                   the fallback's is kept (mbedTLS needs the NUL at the end of a PEM buffer) */
+                size_t plen = cloud_ca_pem_len - 1;
+                size_t all = plen + cloud_ca_fallback_pem_len;
+                uint8_t *buf = pvPortMalloc(all);
+                if (buf) {
+                    memcpy(buf, cloud_ca_pem, plen);
+                    memcpy(buf + plen, cloud_ca_fallback_pem, cloud_ca_fallback_pem_len);
+                    s_tls_conf = altcp_tls_create_config_client(buf, all);
+                    vPortFree(buf);
+                }
+                LOG_I("[cloud] trust anchors: primary + fallback roots\n");
+            } else {
+                s_tls_conf = altcp_tls_create_config_client(cloud_ca_pem, cloud_ca_pem_len);
+            }
             if (!s_tls_conf) {
                 if (ca && cloud_extras_ca_tls_refused())
                     cl_set_error("company CA unusable: using the built-in roots");
@@ -639,7 +669,40 @@ static bool cl_tls_verified(void) {
     if (flags != 0) {
         LOG_D("[cloud] TLS cert verify failed: flags=0x%08lx\n", (unsigned long)flags);
         cl_set_error("tls certificate not trusted (flags 0x%lx)", (unsigned long)flags);
+        /* A chain none of the primary roots anchors: another CA family may have taken over (see
+           cloud_ca.h). The next attempt loads the fallback roots as well. */
+        if ((flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED) && !s_ca_fallback && !s_conf_company_ca) {
+            s_ca_fallback = true;
+            s_conf_stale = true;
+        }
         return false;
+    }
+    return true;
+}
+
+/* Validity dates of the certificates the server presented (the pod has no clock, so mbedTLS does
+   not check them: see cloud_cert_time.h). hdrs is the challenge response's header block, whose
+   Date header is the time to judge by; without a believable one only the build-date floor
+   applies. Called once the challenge response arrived, on every connection. */
+static bool cl_cert_dates_ok(const uint8_t *hdrs, size_t n) {
+    if (!s_cfg.tls || !s_pcb) return true;
+    mbedtls_ssl_context *ssl = (mbedtls_ssl_context *)altcp_tls_context(s_pcb);
+    const mbedtls_x509_crt *c = ssl ? mbedtls_ssl_get_peer_cert(ssl) : NULL;
+    if (!c) return true;     /* nothing kept to judge (chain already verified): not a failure */
+    int64_t now = 0, d = 0;
+    if (cct_http_date((const char *)hdrs, n, &d)) now = cct_accept_date(d);
+    for (; c; c = c->next) {
+        int64_t nb = cct_epoch(c->valid_from.year, c->valid_from.mon, c->valid_from.day,
+                               c->valid_from.hour, c->valid_from.min, c->valid_from.sec);
+        int64_t na = cct_epoch(c->valid_to.year, c->valid_to.mon, c->valid_to.day,
+                               c->valid_to.hour, c->valid_to.min, c->valid_to.sec);
+        cct_result_t r = cct_check(nb, na, now);
+        if (r != CCT_OK) {
+            LOG_W("[cloud] server certificate %s (checked against %s)\n",
+                  r == CCT_EXPIRED ? "expired" : "not valid yet", now ? "the server's Date" : "the firmware build date");
+            cl_set_error(r == CCT_EXPIRED ? "server certificate expired" : "server certificate not valid yet");
+            return false;
+        }
     }
     return true;
 }
@@ -1588,6 +1651,7 @@ void cloud_client_poll(void) {
             cl_backoff("challenge refused");
             return;
         }
+        if (!cl_cert_dates_ok(s_rx, body)) { cl_backoff("server certificate outside its validity dates"); return; }
         long clen = cl_content_length(s_rx, body);
         if (clen < 0) { cl_backoff("challenge missing content-length"); return; }
         size_t total = body + (size_t)clen;

@@ -100,13 +100,28 @@ directions:
 | Property | How |
 |---|---|
 | Confidentiality + integrity | TLS (WSS). The pod dials **out**; it never accepts an inbound cloud connection, so it needs no port forwarded. |
-| Server authentication | The server certificate chain is verified against **two Let's Encrypt roots embedded in the firmware** (ISRG Root X1 and X2), plus an SNI/CN-SAN hostname check. Verification is enforced, not advisory — a failed verify drops the link. The old unauthenticated bring-up mode was removed, and any stored `verify=0` from older firmware is upgraded on load so it cannot downgrade a link. |
+| Server authentication | The server certificate chain is verified against **two Let's Encrypt roots embedded in the firmware** (ISRG Root X1 and X2), plus an SNI/CN-SAN hostname check. From firmware 4.0.8 four more roots are embedded as a fallback (GTS Root R1 and R4 from Google Trust Services, DigiCert Global Root G2, SSL.com TLS ECC Root CA 2022): the pod loads them only after the first two refused the server's chain, so a switch of the server's CA (Cloudflare issues from several) does not strand pods already deployed. Verification is enforced, not advisory — a failed verify drops the link. The old unauthenticated bring-up mode was removed, and any stored `verify=0` from older firmware is upgraded on load so it cannot downgrade a link. |
 | Device authentication | Ed25519 challenge–response. The pod fetches a server nonce, signs it with its device private key, and presents `device_id` + nonce + signature on the WebSocket upgrade; the server verifies against the public key registered for that device. |
 | Key custody | The private key is generated on-device from the hardware TRNG at first boot, stored in its own flash sector, and **never leaves the unit** — the pod only ever signs. |
 
-One caveat worth knowing: the pod has no RTC, so certificate **validity dates are not
-checked** (`MBEDTLS_HAVE_TIME_DATE` is off). An otherwise-valid certificate from a
-trusted root is accepted after expiry.
+**Certificate dates.** The pod has no RTC and no network time, so mbedTLS does not check a
+certificate's validity dates (`MBEDTLS_HAVE_TIME_DATE` is off). Up to firmware 4.0.7 an
+otherwise-valid certificate from a trusted root was accepted after it expired. From 4.0.8 the pod
+checks the dates of every certificate the server presents, against two sources:
+
+- the `Date` header of the server's challenge response (the server's own clock, read over the TLS
+  link that was just verified), accepted when it is not earlier than the firmware's build date or
+  more than ten years after it; and
+- a floor, the build date of the firmware (`CLOUD_TIME_FLOOR_EPOCH` in `cloud_cert_time.h`,
+  raised with each release). The real time is never earlier than the build.
+
+With a believable `Date`, a certificate past its `notAfter` or more than a day short of its
+`notBefore` is refused (`server certificate expired` or `not valid yet`, the link drops and the
+pod retries with its normal backoff). Without one, only the floor applies: a certificate that
+expired before the firmware was built is refused, and `notBefore` is not checked, so a pod
+without a usable `Date` still connects. This is a bound, not a trusted clock: the `Date` comes from the peer, so a
+peer holding a stolen certificate could also send a `Date` inside its window. The floor limits
+that to certificates that were still valid when the firmware was built.
 
 ### Domain separation between the two channels
 
@@ -128,6 +143,15 @@ Every request is a flat JSON object on a single line, terminated with `\n`.
 ```
 
 The `cmd` field is required. All other fields are command-specific and documented below. Unknown fields are silently ignored.
+
+From firmware 4.0.8 the pod reads only the **outermost** object of the line, member by member: a
+key nested inside another member's value is never a parameter, and a value that merely contains a
+key's text is never a hit. A command sends each key **once**: a line that repeats a key in its
+outermost object is refused whole with error `BP0094`
+(`duplicate_json_key`, arg `key`), because two readers could pick different copies of the same key.
+Earlier firmware found the first `"key":` anywhere in the line, nesting included; no documented
+command depends on that. Keys are compared as written (an escaped spelling of a name is a different
+key). A line that is malformed in another way is read as far as it goes, as before.
 
 Two fields go with any command: `client_api`, the [client API level](#client-compatibility) the
 client was built for, and `client`, its name and version for the refusal text. A client sends them
@@ -1956,15 +1980,17 @@ Older firmware answers `BP0002` (unknown command): read them from its `status` t
 ```
 
 ```json
-{"status":"ok","data":{"heap_free":128120,"heap_min":126280,"stack_min":400,
+{"status":"ok","data":{"heap_free":128120,"heap_min":126280,"heap_largest":98304,"stack_min":400,
  "lwip_mem_max":12288,"lwip_mem_size":65536,"pbuf_pool_max":1,"pbuf_pool_size":16,
  "malloc_failures":0,"rx_dropped":0,"tx_dropped":0,"board_rev_mv":2728,
+ "temp_c":41,"vdda_mv":3298,"pvd":false,"pvd_trips":0,
  "stacks":{"usb":2792,"console":3680,"net":12048,"hw":6992,"IDLE":400}}}
 ```
 
 | Field | Type | Description |
 |---|---|---|
 | `heap_free`, `heap_min` | integer | Free heap bytes now, and the lowest since boot. |
+| `heap_largest` | integer | The largest free heap block now, in bytes. A big gap to `heap_free` means a fragmented heap; a new LAN TLS client is refused when it is under 18 KB, because the cloud link needs one 16 KB block to reconnect. |
 | `stack_min` | integer | The lowest free stack bytes of any task since boot; `stacks` says which. |
 | `stacks` | object | Per task (every task, `IDLE` and the timer task included): the lowest free stack bytes since boot. |
 | `lwip_mem_max`, `lwip_mem_size` | integer | The network stack's heap: the most used since boot, and its size. |
@@ -1972,6 +1998,10 @@ Older firmware answers `BP0002` (unknown command): read them from its `status` t
 | `malloc_failures` | integer | Allocations that failed since boot. |
 | `rx_dropped`, `tx_dropped` | integer | Console bytes dropped because a ring was full. |
 | `board_rev_mv` | integer | Raw revision-strap voltage in millivolts (`-1` if not measured). |
+| `temp_c` | integer | The MCU die temperature in degrees Celsius, read every 2 s from the internal sensor (about 3 C accuracy). Absent until the first reading. |
+| `vdda_mv` | integer | The MCU analog supply in millivolts, measured against the internal reference every 2 s. Absent until the first reading. |
+| `pvd`, `pvd_trips` | boolean, integer | The MCU's VDD detector: `pvd` is `true` while VDD is under 2.85 V, `pvd_trips` counts the dips since boot. A dip also logs `[power] VDD under 2.85 V`. The console `status` shows temperature, `vdda_mv` and the detector on its `power` line. |
+| `crash_log` | string | Only after a crash or watchdog reset: the last log lines the pod wrote before it (up to 256 bytes, whole lines, newest last). The pod keeps about 1 KB of log text in RAM across a reset (not in flash; a power cut loses it), and only that boot's lines; a clean reboot drops it. The console `status` prints all of it under `log`. |
 | `board_rev2_mv` | integer | The second revision strap in millivolts. Only on boards whose first strap reads the digital v4 band (firmware 3.10.13+); absent on every older board. |
 
 ---
