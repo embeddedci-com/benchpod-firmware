@@ -4,8 +4,10 @@
  * Firmware: the app never rewrites its own flash. The verified image goes, with its signed
  * manifest, into the W25Q slot that does not hold the confirmed firmware; the boot log gets a
  * PENDING record and the pod resets into the loader, which installs it (fw_boot.h,
- * docs/design/ota-fallback.md). A power cut at any point leaves either the old firmware or a
- * slot the loader installs again on the next boot. Before the loader, this file was the
+ * docs/design/ota-fallback.md). When no slot holds the running firmware yet (installed by DFU or by
+ * an older firmware), it is copied into the other slot first, so a failed update rolls back to it.
+ * A power cut at any point leaves either the old firmware or a slot the loader installs again on
+ * the next boot. Before the loader, this file was the
  * RAM-resident in-place writer; ota_selftest now checks the loader's install path instead.
  */
 #include "ota.h"
@@ -29,6 +31,20 @@ int ota_commit(void) {
                           ? "no boot loader below this firmware: install the release file by DFU"
 #endif
                           : "the running firmware is not confirmed yet: try again in a minute");
+        LOG_W("[ota] commit refused: %s\n", ota_error());
+        return -1;
+    }
+    /* The slot the update does not go into must hold the running firmware, or a failed update
+       would roll back to an older image (a firmware installed by DFU is in no slot). */
+    char why[112];
+    if (fw_boot_prepare_rollback(why, sizeof(why)) != 0) {
+        ota_set_error(why);
+        LOG_W("[ota] commit refused: %s\n", ota_error());
+        return -1;
+    }
+    blob = fw_boot_target_blob();   /* the backup may have taken the slot picked above */
+    if (blob < 0) {
+        ota_set_error("could not pick a firmware slot");
         LOG_W("[ota] commit refused: %s\n", ota_error());
         return -1;
     }

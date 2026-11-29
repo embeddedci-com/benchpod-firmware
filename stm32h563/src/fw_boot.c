@@ -20,6 +20,7 @@
 #include "xip_image.h"
 #include "xip_keep.h"
 #include "bp_log.h"
+#include "mbedtls/sha256.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "stm32h5xx_hal.h"
@@ -166,6 +167,120 @@ int fw_boot_selftest(char *why, size_t cap)
 
 bool ota_loader_present(void) { return s_loader; }
 
+/* ---- the running image against the slots ---- */
+
+static blob_id_t slot_blob(uint8_t s) { return s == 0u ? BLOB_FW : BLOB_FW_B; }
+
+/* The running image's release-file length (loader area + app + trailer), 0 when the app has no
+   valid trailer (an SWD-flashed app-only build). */
+static uint32_t running_len(void)
+{
+    const fw_info_t *fi = (const fw_info_t *)(FW_IMAGE_APP_BASE + FW_INFO_OFFSET);
+    uint32_t app = fw_image_app_len(fi->reserved[1]);
+    if (fi->magic != FW_INFO_MAGIC || fi->layout != FW_IMAGE_LAYOUT || app == 0u ||
+        app > FW_IMAGE_APP_MAX - sizeof(fw_image_trailer_t))
+        return 0;
+    const fw_image_trailer_t *t = (const fw_image_trailer_t *)(FW_IMAGE_APP_BASE + app);
+    if (t->magic != FW_TRAILER_MAGIC || t->len != app || t->crc != ~t->crc_inv) return 0;
+    return FW_IMAGE_APP_OFF + app + (uint32_t)sizeof(*t);
+}
+
+/* Slot `s` holds the running app: same length, same fw_info block and same CRC trailer (the CRC
+   covers every app byte). Bus held. */
+static bool slot_holds_running(uint8_t s)
+{
+    uint32_t len = running_len();
+    const blob_info_t *in = blob_store_info(slot_blob(s));
+    if (len == 0 || !in || !in->present || in->len != len) return false;
+    uint32_t data = blob_slot_base(slot_blob(s)) + BLOB_HDR_SIZE;
+    uint8_t buf[sizeof(fw_info_t) > sizeof(fw_image_trailer_t) ? sizeof(fw_info_t) : sizeof(fw_image_trailer_t)];
+    uint32_t fi_off = FW_IMAGE_APP_OFF + FW_INFO_OFFSET;
+    if (w25q_read(data + fi_off, buf, sizeof(fw_info_t)) != 0 ||
+        memcmp(buf, (const void *)(FW_IMAGE_FLASH_BASE + fi_off), sizeof(fw_info_t)) != 0)
+        return false;
+    uint32_t t_off = len - (uint32_t)sizeof(fw_image_trailer_t);
+    if (w25q_read(data + t_off, buf, sizeof(fw_image_trailer_t)) != 0 ||
+        memcmp(buf, (const void *)(FW_IMAGE_FLASH_BASE + t_off), sizeof(fw_image_trailer_t)) != 0)
+        return false;
+    return true;
+}
+
+/* Boot, bus held: a firmware installed by DFU or by an older firmware's in-place updater is not
+   the image the log names, so that slot must not be its rollback source. */
+static void check_running(void)
+{
+    if (!s_loader) return;
+    uint8_t s = bl_running_slot(&s_st);
+    if (s == BL_NONE) return;
+    bool same = slot_holds_running(s);
+    lock();
+    bl_replay(rd, NULL, &s_st);
+    int rc = bl_running_slot(&s_st) == s ? bl_app_check_running(&s_io, &s_st, same) : 0;
+    unlock();
+    if (rc == 1)
+        LOG_W("[boot] this firmware was installed outside the loader: the %s slot holds another one, "
+              "the next update first saves this one\n", blob_name(slot_blob(s)));
+    else if (rc < 0)
+        LOG_E("[boot] could not record a firmware installed outside the loader\n");
+}
+
+/* blob_store_write source: the running image in internal flash. */
+static int flash_src(void *ctx, uint32_t off, uint8_t *buf, uint32_t n)
+{
+    (void)ctx;
+    memcpy(buf, (const void *)(FW_IMAGE_FLASH_BASE + off), n);
+    return 0;
+}
+
+int fw_boot_prepare_rollback(char *why, size_t cap)
+{
+    if (!s_loader) { snprintf(why, cap, "no boot loader below this firmware"); return -1; }
+    w25q_session_open();
+    lock();
+    bl_replay(rd, NULL, &s_st);
+    unlock();
+    check_running();
+    lock();
+    bl_replay(rd, NULL, &s_st);
+    bool need = bl_app_needs_backup(&s_st);
+    uint8_t b = bl_app_backup_slot(&s_st);
+    unlock();
+    if (!need) { w25q_session_close(); return 0; }
+
+    uint32_t len = running_len();
+    if (len == 0) {
+        w25q_session_close();
+        snprintf(why, cap, "the running firmware has no image trailer: install the release file by DFU");
+        return -1;
+    }
+    uint8_t sha[32];
+    mbedtls_sha256_context c;
+    mbedtls_sha256_init(&c);
+    mbedtls_sha256_starts(&c, 0);
+    mbedtls_sha256_update(&c, (const uint8_t *)FW_IMAGE_FLASH_BASE, len);
+    mbedtls_sha256_finish(&c, sha);
+    mbedtls_sha256_free(&c);
+    LOG_I("[ota] saving the running firmware (%lu bytes) in the W25Q %s slot as the rollback source\n",
+          (unsigned long)len, blob_name(slot_blob(b)));
+    int rc = blob_store_write(slot_blob(b), len, 0u, sha, flash_src, NULL);
+    if (rc == 0 && xip_supported()) {
+        const blob_manifest_t *const want[XIP_KEEP_IMAGES] = {
+            &xip_image_expected_of(XIP_IMG_USB)->m, &xip_image_expected_of(XIP_IMG_PROG)->m };
+        (void)xip_keep_sync((int)b, want);   /* its W25Q code images go with it */
+    }
+    w25q_session_close();
+    if (rc != 0) {
+        snprintf(why, cap, "could not save the running firmware in the W25Q as the rollback source");
+        return -1;
+    }
+    lock();
+    bl_replay(rd, NULL, &s_st);
+    rc = bl_app_mark_backup(&s_io, &s_st, b, sha);
+    unlock();
+    if (rc != 0) { snprintf(why, cap, "could not write the boot log"); return -1; }
+    return 0;
+}
+
 static bool s_blobs_stale;
 
 int fw_boot_running_slot(void)
@@ -177,6 +292,11 @@ int fw_boot_running_slot(void)
 
 void fw_boot_xip_sync(bool session)
 {
+    if (!session) {   /* boot: is the running firmware the one the log names? */
+        w25q_open();
+        check_running();
+        w25q_close();
+    }
     if (!xip_supported()) return;
     const blob_manifest_t *const want[XIP_KEEP_IMAGES] = {
         &xip_image_expected_of(XIP_IMG_USB)->m, &xip_image_expected_of(XIP_IMG_PROG)->m };

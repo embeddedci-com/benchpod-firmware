@@ -21,6 +21,11 @@ void fw_boot_healthy(void);
 /* The W25Q slot (blob_id_t BLOB_FW or BLOB_FW_B) an update may go into. -1 while the running
    image is on trial (it must be confirmed or rolled back first), or when the loader is missing. */
 int  fw_boot_target_blob(void);
+/* Before an update is staged: make sure a slot holds the running firmware to roll back to. When
+   none does (installed by DFU or by an older firmware), copy it from internal flash into the
+   rollback slot, with its W25Q code images, and pin its sha256 in the boot log. Touches the W25Q
+   (hw worker). 0 = a rollback source is there; -1 = none (`why` says why: refuse the update). */
+int  fw_boot_prepare_rollback(char *why, size_t cap);
 /* The update is committed in `blob` (with its sha256): tell the loader. 0 = ok. */
 int  fw_boot_mark_pending(int blob, const uint8_t sha256[32]);
 /* ota_selftest: the loader is there, the boot log reads, the W25Q can hold both firmware slots.
@@ -30,7 +35,8 @@ int  fw_boot_selftest(char *why, size_t cap);
 int  fw_boot_running_slot(void);
 /* Keep the xip/xip_prog W25Q images with the running firmware's slot (xip_keep.h): save them when
    they match, copy them back after a rollback. Boot (session false: the bus is free) and after an
-   xip blob is installed (session true). */
+   xip blob is installed (session true). At boot it first checks that the running firmware is the
+   image of the slot the boot log names, and records it when not (fw_boot_state() "none"). */
 void fw_boot_xip_sync(bool session);
 /* Live W25Q code images that do not match this firmware and could not be restored. */
 bool fw_boot_blobs_stale(void);

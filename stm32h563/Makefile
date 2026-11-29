@@ -505,6 +505,7 @@ endif
 #   lan_tls.c, lan_tls_pem.c -1.0 (certificate and session setup; the TLS records are mbedTLS)
 #   sensor_def_compile/expr/json.c -8.0 (compile at upload only; sensor_def_vm.c runs live: stays -O2)
 #   lwIP dhcp.c -2.1, mdns*.c, mdns_nsec*.c, net_dhcp.c, usb_dhcpd.c -2.0 (lease and name announcements)
+#   boot_log.c, xip_keep.c, ota_commit.c -0.5 (2026-11-29: the boot log, at boot and per update)
 # Not here on purpose: scpi_server.c (paced reply send) and cloud_client.c (tunnel/WebSocket data).
 COLD_OS_OBJS := console adc_cal dac_limits ota wifi_bridge wifi_bridge_net wifi_bridge_ota \
                 esp_wifi_ctrl lan_tls lan_tls_pem usb_check usb_check_core \
@@ -514,7 +515,7 @@ COLD_OS_OBJS := console adc_cal dac_limits ota wifi_bridge wifi_bridge_net wifi_
                 boot_guard boot_policy fw_sign device_identity config_store wiring_store wiring_doc \
                 command_handler_policy pod_policy lan_clients esp_rom_flash c3_image command_handler_esp \
                 command_handler_device command_handler_recovery command_handler_xip module_eeprom cal_data \
-                board_caps board_variant status_led dfu_boot
+                board_caps board_variant status_led dfu_boot boot_log xip_keep ota_commit
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS))): CFLAGS += -Os
 # -O2: measured on a v3r2 pod (2026-11-05, with the ICACHE on) AES-GCM 1.75x and SHA-256 1.2x
 # faster than -Og, a 1M-sample LAN ADC read-back 3.8 s -> 2.3 s, for 8 KB more flash.
