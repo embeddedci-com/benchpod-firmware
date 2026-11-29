@@ -55,6 +55,9 @@ static const bl_io_t s_io = { NULL, rd, prog, erase, NULL, NULL, NULL };
    SWD has none, and then nobody reads the log). */
 static bool have_loader(void)
 {
+#if defined(BENCHPOD_NO_LOADER)
+    return false;   /* the EMC test build: the app at 0x08000000, its own fw_info at 0x400 */
+#endif
     fw_info_t fi;
     if (flash_read_checked(FW_INFO_OFFSET, &fi, sizeof(fi)) != 0) return false;
     return fi.magic == FW_INFO_MAGIC && fi.layout == FW_IMAGE_LAYOUT;

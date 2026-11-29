@@ -23,7 +23,11 @@ int ota_commit(void) {
     int blob = fw_boot_target_blob();
     if (blob < 0) {
         ota_set_error(strcmp(fw_boot_state(), "no-loader") == 0
+#if defined(BENCHPOD_NO_LOADER)
+                          ? "the EMC test build takes firmware by DFU only"
+#else
                           ? "no boot loader below this firmware: install the release file by DFU"
+#endif
                           : "the running firmware is not confirmed yet: try again in a minute");
         LOG_W("[ota] commit refused: %s\n", ota_error());
         return -1;

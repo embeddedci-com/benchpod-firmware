@@ -472,6 +472,9 @@ ifeq ($(RELEASE),1)
 $(error EMI_TEST=1 is a development build and cannot be combined with RELEASE=1)
 endif
 DEFS      += -DBENCHPOD_EMI_TEST=1
+# No room for the loader (docs/design/ota-fallback.md): the EMC lab build is the app alone, linked at
+# 0x08000000 and written by DFU; it refuses firmware updates over the air (fw_boot.c).
+DEFS      += -DBENCHPOD_NO_LOADER=1
 C_SOURCES += src/emi_test.c src/emi_sched.c src/emi_log.c src/emi_http.c $(BUILD_DIR)/gen/emi_page.c
 # EMI_MODE=ci|interactive|sensor|stress: the mode the build starts in (src/emi_sched.h); ci, the
 # lab's, by default. `emi mode` switches it at run time.
@@ -544,7 +547,9 @@ LDSCRIPT := config/STM32H563ZITX_FLASH.ld
 ifeq ($(EMI_TEST),1)
 EMI_LD := $(BUILD_DIR)/emi_flash.ld
 $(EMI_LD): $(LDSCRIPT) Makefile | $(BUILD_DIR)
-	@grep -v -e XIP_PROG_SENSOR_COMPILE -e XIP_LAN_CERT $< > $@
+	@grep -v -e XIP_PROG_SENSOR_COMPILE -e XIP_LAN_CERT $< \
+	  | sed -e 's|^  FLASH       (rx)    : ORIGIN = 0x08006000,   LENGTH = 872K|  FLASH       (rx)    : ORIGIN = 0x08000000,   LENGTH = 896K|' > $@
+	@grep -q 'ORIGIN = 0x08000000,   LENGTH = 896K' $@ || { echo "emi_flash.ld: the linker script's FLASH line changed"; rm -f $@; exit 1; }
 $(BUILD_DIR)/$(TARGET).elf: $(EMI_LD)
 LDSCRIPT := $(EMI_LD)
 endif
@@ -810,9 +815,15 @@ $(LOADER_DIR)/loader.bin: $(LOADER_DIR)/loader.elf
 # at 0x08000000 by DFU, `make flash`, `benchpod flash-self` and the factory.
 $(BUILD_DIR)/$(TARGET)-app.bin: $(BUILD_DIR)/$(TARGET).elf
 	$(BIN) $< $@
+ifeq ($(EMI_TEST),1)
+# The EMC test build has no loader: its .bin is the app, written at 0x08000000 by DFU.
+$(BUILD_DIR)/$(TARGET).bin: $(BUILD_DIR)/$(TARGET)-app.bin
+	cp $< $@
+else
 $(BUILD_DIR)/$(TARGET).bin: $(LOADER_DIR)/loader.bin $(BUILD_DIR)/$(TARGET)-app.bin tools/fw_combine.py
 	@python3 tools/fw_combine.py --self-test >/dev/null
 	python3 tools/fw_combine.py $(LOADER_DIR)/loader.bin $(BUILD_DIR)/$(TARGET)-app.bin $@
+endif
 $(BUILD_DIR)/$(TARGET).hex: $(BUILD_DIR)/$(TARGET).bin
 	$(CP) -I binary -O ihex --change-addresses 0x08000000 $< $@
 
