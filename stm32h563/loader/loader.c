@@ -62,9 +62,9 @@ void NMI_Handler(void)
     NVIC_SystemReset();
 }
 
-static void rom_dfu(void);
-/* A fault in the loader itself: the ROM DFU bootloader is the one way back that needs no code. */
-void HardFault_Handler(void) { rom_dfu(); }
+/* A fault in the loader itself: start over. A transient one (a bus glitch) is gone after the
+   reset; a lasting one is a loader bug, found on the bench, and needs BOOT0 + DFU as before. */
+void HardFault_Handler(void) { NVIC_SystemReset(); }
 
 __attribute__((section(".isr_vector"), used))
 const void *const g_loader_vectors[16] = {
