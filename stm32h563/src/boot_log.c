@@ -56,6 +56,28 @@ static void state_empty(bl_state_t *st)
     for (unsigned i = 0; i < BL_HASH_BYTES; i++) st->pin[i] = 0;
     st->board_set = false;
     st->board_pins = 0;
+    st->policy = 0;
+    st->n_revoked = 0;
+    st->rv_lo_kind = BL_NONE;
+}
+
+bool bl_revoked(const bl_state_t *st, uint8_t kind, const uint8_t id[BL_KEY_ID_LEN])
+{
+    for (unsigned i = 0; i < st->n_revoked; i++) {
+        if (st->revoked[i].kind != kind) continue;
+        unsigned j = 0;
+        while (j < BL_KEY_ID_LEN && st->revoked[i].id[j] == id[j]) j++;
+        if (j == BL_KEY_ID_LEN) return true;
+    }
+    return false;
+}
+
+static void add_revoked(bl_state_t *st, uint8_t kind, const uint8_t id[BL_KEY_ID_LEN])
+{
+    if (bl_revoked(st, kind, id) || st->n_revoked >= BL_MAX_REVOKED) return;
+    st->revoked[st->n_revoked].kind = kind;
+    for (unsigned j = 0; j < BL_KEY_ID_LEN; j++) st->revoked[st->n_revoked].id[j] = id[j];
+    st->n_revoked++;
 }
 
 static void end_trial(bl_state_t *st)
@@ -70,7 +92,12 @@ static void end_trial(bl_state_t *st)
 static void apply(bl_state_t *st, const bl_rec_t *r)
 {
     uint8_t s = r->slot;
-    if (r->kind != BL_K_BOARD && r->kind != BL_K_UNTRACKED && s >= BL_SLOTS) return;
+    if (r->kind == BL_K_REVOKE || r->kind == BL_K_REVOKE_X) {
+        if (s > BL_KEY_LMS_L1) return;   /* REVOKE's slot is the key kind */
+    } else if (r->kind != BL_K_BOARD && r->kind != BL_K_UNTRACKED && r->kind != BL_K_POLICY &&
+               s >= BL_SLOTS) {
+        return;
+    }
     switch (r->kind) {
     case BL_K_PENDING:
         st->pending = s;
@@ -137,27 +164,67 @@ static void apply(bl_state_t *st, const bl_rec_t *r)
         st->pin_slot = s;
         st->pin_lo_slot = BL_NONE;
         break;
+    case BL_K_POLICY:
+        st->policy |= r->arg;
+        break;
+    case BL_K_REVOKE:
+        st->rv_lo_kind = s;
+        for (unsigned i = 0; i < 4u; i++) st->rv_lo[i] = (uint8_t)(r->tag >> (8u * i));
+        st->rv_lo[4] = (uint8_t)r->arg;
+        st->rv_lo[5] = (uint8_t)(r->arg >> 8);
+        break;
+    case BL_K_REVOKE_X: {
+        if (st->rv_lo_kind != s) break;   /* its REVOKE was torn: nothing revoked */
+        uint8_t id[BL_KEY_ID_LEN];
+        for (unsigned i = 0; i < 6u; i++) id[i] = st->rv_lo[i];
+        for (unsigned i = 0; i < 4u; i++)
+            if ((uint8_t)(r->tag >> (8u * i)) != id[i]) return;
+        id[6] = (uint8_t)r->arg;
+        id[7] = (uint8_t)(r->arg >> 8);
+        add_revoked(st, s, id);
+        st->rv_lo_kind = BL_NONE;
+        break;
+    }
     default:
         break;
     }
 }
 
+static bool policy_kind(uint8_t k)
+{
+    return k == BL_K_POLICY || k == BL_K_REVOKE || k == BL_K_REVOKE_X;
+}
+
 void bl_replay(bl_read_fn rd, void *ctx, bl_state_t *st)
 {
     state_empty(st);
+    /* foreign: no usable header. The sector is new, or a power cut hit a compaction (its erase,
+       or before the header went in): the policy records that are still intact anywhere in it are
+       collected, since they only ever add a restriction, and the next append compacts. */
+    bool foreign = false;
     for (uint16_t i = 0; i < BL_MAX_RECS; i++) {
         bl_rec_t r;
         int rc = rd(ctx, i, &r);
-        if (rc == 0 && bl_rec_erased(&r)) break;
+        bool erased = rc == 0 && bl_rec_erased(&r);
+        bool ok = rc == 0 && !erased && r.check == bl_rec_check(&r);
+        if (foreign) {
+            if (ok && policy_kind(r.kind)) apply(st, &r);
+            continue;
+        }
+        if (erased) {
+            if (i == 0) { foreign = true; continue; }
+            break;
+        }
         st->used = (uint16_t)(i + 1u);
-        bool ok = rc == 0 && r.check == bl_rec_check(&r);
         if (i == 0) {
             if (!ok || r.kind != BL_K_HEADER || r.tag != BL_MAGIC) {
                 st->used = BL_MAX_RECS;   /* not ours: nothing can be appended before an erase */
-                return;
+                foreign = true;
+                continue;
             }
             st->formatted = true;
             st->seq = r.seq;
+            st->policy |= r.arg;   /* compaction carries the policy bits in the header */
             continue;
         }
         if (!ok) continue;               /* torn by a power cut, or an ECC error: skipped */
@@ -193,20 +260,45 @@ static int put_pin(const bl_io_t *io, bl_state_t *st, uint8_t slot, const uint8_
     return rc;
 }
 
-int bl_compact(const bl_io_t *io, bl_state_t *st)
+/* REVOKE + REVOKE_X: one key id. */
+static int put_revoke(const bl_io_t *io, bl_state_t *st, uint8_t kind, const uint8_t *id)
+{
+    int rc = put(io, st, BL_K_REVOKE, kind, (uint16_t)(id[4] | (id[5] << 8)), le32(id));
+    if (rc == 0) rc = put(io, st, BL_K_REVOKE_X, kind, (uint16_t)(id[6] | (id[7] << 8)), le32(id));
+    return rc;
+}
+
+/* keep_policy false: bl_app_clear_policy, the same rewrite without the policy records. */
+static int compact(const bl_io_t *io, bl_state_t *st, bool keep_policy)
 {
     bl_state_t old = *st;
-    if (!old.formatted) state_empty(&old);   /* nothing readable to keep */
+    if (!old.formatted) {   /* nothing readable to keep but the policy records replay found */
+        state_empty(&old);
+        old.policy = st->policy;
+        old.n_revoked = st->n_revoked;
+        for (unsigned i = 0; i < st->n_revoked; i++) old.revoked[i] = st->revoked[i];
+    }
+    if (!keep_policy) {
+        old.policy = 0;
+        old.n_revoked = 0;
+    }
     state_empty(st);
     st->used = BL_MAX_RECS;                  /* unusable until the header is in */
     if (io->erase(io->ctx) != 0) return -1;
     st->used = 0;
     bl_rec_t h;
-    bl_rec_make(&h, BL_K_HEADER, BL_NONE, 0, BL_MAGIC, 0);
+    /* The policy bits go in the header itself, then the revocations right after it: the shortest
+       window in which a power cut could still lose them. */
+    bl_rec_make(&h, BL_K_HEADER, BL_NONE, old.policy, BL_MAGIC, 0);
     int rc = io->program(io->ctx, 0, &h);
     st->used = 1;
     if (rc != 0) { st->used = BL_MAX_RECS; return -1; }
     st->formatted = true;
+    st->policy = old.policy;
+    /* and once more as a record, which a replay finds even if the header goes bad later */
+    if (old.policy) rc |= put(io, st, BL_K_POLICY, BL_NONE, old.policy, 0);
+    for (unsigned i = 0; i < old.n_revoked; i++)
+        rc |= put_revoke(io, st, old.revoked[i].kind, old.revoked[i].id);
     if (old.board_set) rc |= put(io, st, BL_K_BOARD, BL_NONE, old.board_pins, 0);
     if (old.untracked) rc |= put(io, st, BL_K_UNTRACKED, BL_NONE, 0, 0);
     if (old.pin_slot != BL_NONE) rc |= put_pin(io, st, old.pin_slot, old.pin);
@@ -222,6 +314,15 @@ int bl_compact(const bl_io_t *io, bl_state_t *st)
     }
     if (old.pending != BL_NONE) rc |= put(io, st, BL_K_PENDING, old.pending, 0, old.pending_tag);
     return rc ? -1 : 0;
+}
+
+int bl_compact(const bl_io_t *io, bl_state_t *st) { return compact(io, st, true); }
+
+int bl_app_clear_policy(const bl_io_t *io, bl_state_t *st)
+{
+    if (st->formatted && !st->policy && !st->n_revoked) return 0;
+    if (compact(io, st, false) != 0) return -1;
+    return st->policy == 0 && st->n_revoked == 0 ? 0 : -1;
 }
 
 int bl_append(const bl_io_t *io, bl_state_t *st, uint8_t kind, uint8_t slot, uint16_t arg, uint32_t tag)
@@ -383,6 +484,31 @@ int bl_app_set_board(const bl_io_t *io, bl_state_t *st, uint16_t pins)
 {
     if (st->board_set ? st->board_pins == pins : pins == BL_PINS_DEFAULT) return 0;
     return bl_append(io, st, BL_K_BOARD, BL_NONE, pins, 0);
+}
+
+/* Room for `n` records without compacting in between (a pair must not straddle a compaction). */
+static int room_for(const bl_io_t *io, bl_state_t *st)
+{
+    if (!st->formatted || BL_MAX_RECS - st->used < BL_SPARE_RECS) return bl_compact(io, st);
+    return 0;
+}
+
+int bl_app_require_pq(const bl_io_t *io, bl_state_t *st)
+{
+    if (st->policy & BL_POLICY_PQ) return 0;
+    if (room_for(io, st) != 0) return -1;
+    if (put(io, st, BL_K_POLICY, BL_NONE, BL_POLICY_PQ, 0) != 0) return -1;
+    return (st->policy & BL_POLICY_PQ) ? 0 : -1;
+}
+
+int bl_app_revoke(const bl_io_t *io, bl_state_t *st, uint8_t kind, const uint8_t id[BL_KEY_ID_LEN])
+{
+    if (kind > BL_KEY_LMS_L1) return -1;
+    if (bl_revoked(st, kind, id)) return 0;
+    if (st->n_revoked >= BL_MAX_REVOKED) return -2;
+    if (room_for(io, st) != 0) return -1;
+    if (put_revoke(io, st, kind, id) != 0) return -1;
+    return bl_revoked(st, kind, id) ? 0 : -1;
 }
 
 const char *bl_state_name(const bl_state_t *st)

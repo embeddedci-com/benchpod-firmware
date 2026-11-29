@@ -2,7 +2,7 @@
  * test_ota_pq.c: OTA with a format 2 manifest (src/ota.c, fw_sign.h).
  *
  * The begin carries the 128-byte head (checked on its Ed25519 signature); the client sends the
- * 1,460-byte LMS part right after the image in the same data stream, and ota_end verifies the
+ * 2,972-byte post-quantum part (HSS) right after the image in the same data stream, and ota_end verifies the
  * image hash and then both signatures over the whole manifest. Vectors: vectors/fwsign2_vectors.h
  * (tools/fwsign.py vectors --format 2).
  */
@@ -127,16 +127,41 @@ static void test_format2(void)
     /* the policy that will require format 2 */
     fw_sign_set_require_pq(true);
     CHECK(stage(f1, OTA_TARGET_FIRMWARE, 0, false) == -2, "format 1 began with format 2 required");
+    CHECK(strstr(ota_error(), "requires format 2") != NULL, "error: %s", ota_error());
     CHECK(stage(fw, OTA_TARGET_FIRMWARE, FW_SIGN_PQ_TAIL_LEN, false) == 0, "format 2 required: %s", ota_error());
     fw_sign_set_require_pq(false);
     ota_abort();
     CHECK(mock_psram_acquired == 0, "bus left held");
 }
 
+/* Revoked keys (sig_lock, boot log BL_K_REVOKE): the Ed25519 key at the begin, the LMS key at
+   the end, both as "revoked-key". */
+static void test_revoked(void)
+{
+    int fw = find("format 2 good firmware");
+    int f1 = find("format 1 still accepted");
+    uint8_t ed[FW_SIGN_KEY_ID_LEN], lms[FW_SIGN_KEY_ID_LEN];
+    CHECK(fw_sign_key_id_at(FW_SIGN_KEY_ED25519, 0, ed) == 0 && fw_sign_key_id_at(FW_SIGN_KEY_LMS, 0, lms) == 0,
+          "key ids");
+    fw_sign_revoke(FW_SIGN_KEY_LMS, lms);
+    CHECK(stage(fw, OTA_TARGET_FIRMWARE, FW_SIGN_PQ_TAIL_LEN, false) == -1, "LMS key revoked, installed");
+    CHECK(strcmp(ota_sig_result(), "revoked-key") == 0, "result %s", ota_sig_result());
+    CHECK(strstr(ota_error(), "revoked-key") != NULL, "error: %s", ota_error());
+    CHECK(stage(f1, OTA_TARGET_FIRMWARE, 0, false) == 0, "format 1 has no LMS key: %s", ota_error());
+    fw_sign_revoke(FW_SIGN_KEY_ED25519, ed);
+    CHECK(stage(f1, OTA_TARGET_FIRMWARE, 0, false) == -2, "Ed25519 key revoked, began");
+    CHECK(strcmp(ota_sig_result(), "revoked-key") == 0, "result %s", ota_sig_result());
+    CHECK(strstr(ota_error(), "revoked-key") != NULL, "error: %s", ota_error());
+    fw_sign_revoked_clear();
+    CHECK(stage(fw, OTA_TARGET_FIRMWARE, FW_SIGN_PQ_TAIL_LEN, false) == 0, "after clearing: %s", ota_error());
+    ota_abort();
+}
+
 int main(void)
 {
     fw_sign_set_policy(FW_SIG_POLICY_REQUIRED);
     test_format2();
+    test_revoked();
     if (failures) { printf("test_ota_pq: %d FAILED\n", failures); return 1; }
     printf("test_ota_pq: all passed\n");
     return 0;

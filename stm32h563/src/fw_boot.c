@@ -15,6 +15,8 @@
 #include "hardware/flash.h"   /* flash_range_erase / flash_range_program */
 #include "fw_image.h"
 #include "fw_info.h"
+#include "fw_sign.h"
+#include "sig_lock_apply.h"
 #include "qspi_cs.h"
 #include "w25q.h"
 #include "xip_image.h"
@@ -69,6 +71,15 @@ static bool have_loader(void)
 static bl_state_t s_st;
 static bool s_loader;
 
+/* The loader reads the signature policy records (FW_INFO_FLAG_LOADER_POLICY in its block). */
+static bool loader_policy(void)
+{
+    fw_info_t fi;
+    if (!s_loader || flash_read_checked(FW_INFO_OFFSET, &fi, sizeof(fi)) != 0) return false;
+    return (fi.reserved[0] & FW_INFO_FLAG_LOADER_POLICY) != 0u;
+}
+
+
 static bool s_locked;
 static void lock(void)
 {
@@ -96,6 +107,9 @@ void fw_boot_init(void)
         return;
     }
     bl_replay(rd, NULL, &s_st);
+    sig_lock_apply(&s_st);   /* every OTA check from now on */
+    if (s_st.policy & BL_POLICY_PQ) LOG_I("[boot] signature policy: format 2 (post-quantum) required\n");
+    if (s_st.n_revoked) LOG_I("[boot] %u revoked signing key(s)\n", (unsigned)s_st.n_revoked);
     uint16_t pins = BL_PINS(pin_of(qspi_cs.flash_port, qspi_cs.flash_pin),
                             pin_of(qspi_cs.psram_port, qspi_cs.psram_pin));
     if (bl_app_set_board(&s_io, &s_st, pins) < 0) LOG_W("[boot] could not record the chip-select pins\n");
@@ -309,6 +323,113 @@ void fw_boot_xip_sync(bool session)
 }
 
 bool fw_boot_blobs_stale(void) { return s_blobs_stale; }
+
+/* ---- signature policy (sig_lock) ---- */
+
+/* How the running firmware was installed: 2 = from its slot with a format 2 manifest that verifies
+   now, 1 = format 1, 0 = unknown (DFU, a backup copy, no loader). Bus held. */
+static int running_format(void)
+{
+    uint8_t s = bl_running_slot(&s_st);
+    if (s == BL_NONE || s_st.untracked || !slot_holds_running(s)) return 0;
+    const blob_info_t *in = blob_store_info(slot_blob(s));
+    uint8_t *m = pvPortMalloc(FW_SIGN_MANIFEST2_LEN);
+    if (!in || !m) { if (m) vPortFree(m); return 0; }
+    int f = 0;
+    if (blob_store_read_extra(slot_blob(s), m, FW_SIGN_MANIFEST2_LEN) == 0) {
+        if (m[4] == 2u && m[5] == 0u &&
+            fw_sign_check(m, FW_SIGN_MANIFEST2_LEN, 0u, in->len, in->sha256, NULL) == FW_SIG_OK)
+            f = 2;
+        else if (fw_sign_check(m, FW_SIGN_MANIFEST_LEN, 0u, in->len, in->sha256, NULL) == FW_SIG_OK)
+            f = 1;
+    }
+    vPortFree(m);
+    return f;
+}
+
+static int policy_gate(char *why, size_t cap)
+{
+    if (!s_loader) { snprintf(why, cap, "no boot loader below this firmware"); return -1; }
+    if (!loader_policy()) {
+        snprintf(why, cap, "the boot loader is too old to enforce it: install the release file by DFU first");
+        return -1;
+    }
+    return 0;
+}
+
+int fw_boot_require_pq(bool force, char *why, size_t cap)
+{
+    why[0] = '\0';
+    if (policy_gate(why, cap) != 0) return -1;
+    if (fw_sign_require_pq()) return 0;
+    w25q_session_open();
+    lock();
+    bl_replay(rd, NULL, &s_st);
+    unlock();
+    int f = running_format();
+    w25q_session_close();
+    if (f != 2 && !force) {
+        snprintf(why, cap, "the running firmware was not installed from a format 2 (.sig2) manifest, so "
+                 "format 2 updates may not exist yet: update with a .sig2 first, or add \"force\":true");
+        return -1;
+    }
+    lock();
+    bl_replay(rd, NULL, &s_st);
+    int rc = bl_app_require_pq(&s_io, &s_st);
+    unlock();
+    if (rc != 0) { snprintf(why, cap, "could not write the boot log"); return -1; }
+    fw_sign_set_require_pq(true);
+    LOG_W("[policy] format 2 (post-quantum) signatures now required (only the USB console clears it)\n");
+    if (f != 2) {
+        snprintf(why, cap, "forced: the running firmware was not installed from a format 2 manifest; "
+                 "only .sig2 updates install from now on");
+        return 1;
+    }
+    return 0;
+}
+
+int fw_boot_clear_policy(char *why, size_t cap)
+{
+    why[0] = '\0';
+    if (!s_loader) { snprintf(why, cap, "no boot loader below this firmware"); return -1; }
+    lock();
+    bl_replay(rd, NULL, &s_st);
+    int rc = bl_app_clear_policy(&s_io, &s_st);
+    unlock();
+    if (rc != 0) { snprintf(why, cap, "could not rewrite the boot log"); return -1; }
+    fw_sign_set_require_pq(false);
+    fw_sign_revoked_clear();
+    LOG_W("[policy] signature locks cleared on the USB console\n");
+    return 0;
+}
+
+int fw_boot_revoke(uint8_t kind, const uint8_t id[FW_SIGN_KEY_ID_LEN], char *why, size_t cap)
+{
+    why[0] = '\0';
+    if (policy_gate(why, cap) != 0) return -1;
+    switch (fw_sign_revoke_check(kind, id)) {
+    case FW_REVOKE_ALREADY: return 0;
+    case FW_REVOKE_UNKNOWN:
+        snprintf(why, cap, "not a signing key of this firmware");
+        return -1;
+    case FW_REVOKE_LAST:
+        snprintf(why, cap, "the last %s key that is not revoked: nothing could be installed any more",
+                 kind == FW_SIGN_KEY_LMS ? "LMS" : "Ed25519");
+        return -1;
+    case FW_REVOKE_OK:
+        break;
+    }
+    lock();
+    bl_replay(rd, NULL, &s_st);
+    int rc = bl_app_revoke(&s_io, &s_st, kind, id);
+    unlock();
+    if (rc == -2) { snprintf(why, cap, "%u keys are revoked already", (unsigned)BL_MAX_REVOKED); return -1; }
+    if (rc != 0) { snprintf(why, cap, "could not write the boot log"); return -1; }
+    fw_sign_revoke(kind, id);
+    LOG_W("[policy] %s key %02x%02x%02x%02x%02x%02x%02x%02x revoked (only the USB console clears it)\n",
+          kind == FW_SIGN_KEY_LMS ? "LMS root" : kind == FW_SIGN_KEY_LMS_RELEASE ? "LMS release" : "Ed25519", id[0], id[1], id[2], id[3], id[4], id[5], id[6], id[7]);
+    return 0;
+}
 
 const char *fw_boot_state(void)
 {

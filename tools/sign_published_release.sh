@@ -9,9 +9,12 @@
 # signs each into <asset>.sig, verifies the result against keys/release-N.pub, and with
 # --upload attaches the .sig files to the release. Without --upload nothing leaves this machine.
 #
-# LMS_KEY=<LMS key file> also makes the format 2 manifests (<asset>.sig2, Ed25519 + LMS) and checks
-# them against keys/lms-release-N.pub. The LMS key is stateful: its <file>.state counter must be the
-# one kept with it (never a copy), and each asset uses one of its 1,024 one-time keys.
+# LMS_KEY=<HSS release key file> also makes the format 2 manifests (<asset>.sig2, Ed25519 + HSS) and
+# checks them against the roots in keys/lms-release-N.pub. The release key comes with <file>.cert (the
+# root's signature over it, fwsign.py hss-new-release-key) and is stateful: its <file>.state counter
+# must be the one kept with it (never a copy), and each asset uses one of its 1,024 one-time keys. Before
+# signing, the counter is checked against every .sig2 already published (fwsign.py
+# lms-recover-state --check): behind them, nothing is signed.
 set -euo pipefail
 
 TAG=${1:?usage: $0 <tag> <key file> [--upload]}
@@ -27,6 +30,12 @@ LMS_PUBS=""
 if [ -n "$LMS_KEY" ]; then
   LMS_ARG="--lms-key $LMS_KEY"
   for p in "$HERE"/../stm32h563/keys/lms-release-*.pub; do LMS_PUBS="$LMS_PUBS --lms-pub $p"; done
+fi
+if [ -n "$LMS_KEY" ]; then
+  [ -f "$LMS_KEY.cert" ] || { echo "$LMS_KEY.cert is missing: LMS_KEY must be a release key (fwsign.py hss-new-release-key)" >&2; exit 1; }
+  # The counter must be past every one-time key already published (a restored or copied state
+  # file would reuse one): refuse to sign otherwise.
+  $FWSIGN lms-recover-state "$LMS_KEY" --from-releases --repo "$REPO" --check
 fi
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT

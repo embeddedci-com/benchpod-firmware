@@ -609,6 +609,273 @@ static void test_cut_during_rollback(void)
     }
 }
 
+/* ---- signature policy records (BL_K_POLICY, BL_K_REVOKE) ---- */
+
+static const uint8_t KEY_A[BL_KEY_ID_LEN] = { 0xed, 0x42, 0x42, 0xea, 0xd4, 0xac, 0x69, 0x48 };
+static const uint8_t KEY_B[BL_KEY_ID_LEN] = { 0xb8, 0x94, 0x1b, 0x33, 0x6e, 0xf3, 0x46, 0xa2 };
+
+static bool policy_full(const bl_state_t *st)
+{
+    return (st->policy & BL_POLICY_PQ) && st->n_revoked == 2 && bl_revoked(st, BL_KEY_ED25519, KEY_A) &&
+           bl_revoked(st, BL_KEY_LMS, KEY_B);
+}
+
+/* Set the latch and two revocations on a running pod (no cuts). */
+static void set_policy(void)
+{
+    bl_state_t st = state();
+    CHECK(bl_app_require_pq(&APP_IO, &st) == 0);
+    CHECK(bl_app_revoke(&APP_IO, &st, BL_KEY_ED25519, KEY_A) == 0);
+    CHECK(bl_app_revoke(&APP_IO, &st, BL_KEY_LMS, KEY_B) == 0);
+}
+
+static void test_policy_records(void)
+{
+    reset_pod();
+    dfu(1);
+    CHECK(boot(false) == B_HEALTHY);
+    bl_state_t st = state();
+    CHECK(st.policy == 0 && st.n_revoked == 0);
+    set_policy();
+    st = state();
+    CHECK(policy_full(&st));
+    CHECK(!bl_revoked(&st, BL_KEY_LMS, KEY_A));   /* the kind is part of the key */
+    /* again: nothing new is written */
+    uint16_t used = st.used;
+    CHECK(bl_app_require_pq(&APP_IO, &st) == 0);
+    CHECK(bl_app_revoke(&APP_IO, &st, BL_KEY_ED25519, KEY_A) == 0);
+    CHECK(state().used == used);
+    /* a table of BL_MAX_REVOKED keys refuses the next one */
+    for (unsigned i = 2; i < BL_MAX_REVOKED; i++) {
+        uint8_t k[BL_KEY_ID_LEN] = { 1, 2, 3, 4, 5, 6, 7, (uint8_t)i };
+        CHECK(bl_app_revoke(&APP_IO, &st, BL_KEY_ED25519, k) == 0);
+    }
+    uint8_t k9[BL_KEY_ID_LEN] = { 9, 9, 9, 9, 9, 9, 9, 9 };
+    CHECK(bl_app_revoke(&APP_IO, &st, BL_KEY_ED25519, k9) == -2);
+    CHECK(state().n_revoked == BL_MAX_REVOKED);
+    /* nothing the loader or an update writes undoes them */
+    CHECK(update(2) == B_HEALTHY);
+    CHECK(settle(3, false) == B_HEALTHY && P.app_img == 2);
+    st = state();
+    CHECK((st.policy & BL_POLICY_PQ) && st.n_revoked == BL_MAX_REVOKED);
+    /* UNTRACKED (a DFU of the app alone) keeps them too */
+    dfu(3);
+    CHECK(boot(false) == B_HEALTHY);
+    st = state();
+    CHECK(st.untracked && (st.policy & BL_POLICY_PQ) && st.n_revoked == BL_MAX_REVOKED);
+    /* an erased sector (a chip erase; the ROM DFU cannot reach bank 2) has none */
+    dfu_no_log(3);
+    CHECK(boot(false) == B_HEALTHY);
+    st = state();
+    CHECK(st.policy == 0 && st.n_revoked == 0);
+}
+
+/* A REVOKE without its REVOKE_X (torn) revokes nothing; a REVOKE_X for another key neither. */
+static void test_revoke_pairs(void)
+{
+    reset_pod();
+    dfu(1);
+    CHECK(boot(false) == B_HEALTHY);
+    bl_state_t st = state();
+    uint16_t at = st.used;
+    CHECK(bl_app_revoke(&APP_IO, &st, BL_KEY_LMS, KEY_B) == 0);
+    P.rstate[at + 1u] = R_TORN;   /* the X record */
+    st = state();
+    CHECK(st.n_revoked == 0);
+    /* a retry appends both again */
+    CHECK(bl_app_revoke(&APP_IO, &st, BL_KEY_LMS, KEY_B) == 0);
+    CHECK(state().n_revoked == 1);
+    /* an X whose first four bytes differ from its REVOKE */
+    reset_pod();
+    dfu(1);
+    CHECK(boot(false) == B_HEALTHY);
+    st = state();
+    at = st.used;
+    CHECK(bl_app_revoke(&APP_IO, &st, BL_KEY_LMS, KEY_B) == 0);
+    P.rec[at + 1u].tag ^= 1u;
+    P.rec[at + 1u].check = bl_rec_check(&P.rec[at + 1u]);
+    CHECK(state().n_revoked == 0);
+}
+
+/* Many updates: the log compacts several times and keeps the policy every time. */
+static void test_policy_compaction(void)
+{
+    reset_pod();
+    dfu(1);
+    CHECK(boot(false) == B_HEALTHY);
+    set_policy();
+    int compactions = 0;
+    uint16_t last = state().used;
+    for (int img = 2; img < 400; img++) {
+        CHECK(update(img) == B_HEALTHY);
+        CHECK(settle(3, false) == B_HEALTHY);
+        bl_state_t st = state();
+        if (st.used < last) compactions++;
+        last = st.used;
+        if (!policy_full(&st)) { CHECK(policy_full(&st)); break; }
+    }
+    printf("  policy kept through %d compactions\n", compactions);
+    CHECK(compactions >= 3);
+    /* the policy records come right after the header */
+    bl_state_t st = state();
+    (void)st;
+    CHECK(bl_compact(&APP_IO, &st) == 0);
+    CHECK(P.rec[0].kind == BL_K_HEADER && P.rec[0].arg == BL_POLICY_PQ);   /* the latch in the header */
+    CHECK(P.rec[1].kind == BL_K_POLICY && P.rec[2].kind == BL_K_REVOKE && P.rec[3].kind == BL_K_REVOKE_X);
+}
+
+/* The power cut at every step of setting the policy: either it is there afterwards, or the
+   command reported a failure (nothing half set), and the pod still boots and updates. */
+static void test_policy_cut_while_setting(void)
+{
+    int runs = 0;
+    for (int cut = 1; cut < 20; cut++) {
+        reset_pod();
+        dfu(1);
+        CHECK(boot(false) == B_HEALTHY);
+        CHECK(update(2) == B_HEALTHY && settle(3, false) == B_HEALTHY);
+        P.steps = 0;
+        P.cut_at = cut;
+        bool done = false;
+        if (!setjmp(P.cut)) { set_policy(); done = true; }
+        bool hit = P.steps >= cut;
+        P.cut_at = 0;
+        if (!hit) break;
+        runs++;
+        CHECK(!done);
+        CHECK(settle(4, false) == B_HEALTHY && P.app_img == 2);
+        bl_state_t st = state();
+        /* what was written is complete: a revoked key is never half there */
+        for (unsigned i = 0; i < st.n_revoked; i++)
+            CHECK(bl_revoked(&st, BL_KEY_ED25519, KEY_A) || bl_revoked(&st, BL_KEY_LMS, KEY_B));
+        set_policy();                       /* the retry */
+        st = state();
+        CHECK(policy_full(&st));
+        CHECK(update(3) == B_HEALTHY && settle(3, false) == B_HEALTHY && P.app_img == 3);
+        CHECK(policy_full(&st));
+    }
+    printf("  policy set with a power cut: %d cut points\n", runs);
+    CHECK(runs >= 5);
+}
+
+/* The power cut at every step of a compaction that carries the policy. The latch is kept
+   whenever the cut misses the sector erase and the header write (it is in the header); the
+   revocations whenever it also misses the four record writes right after the header (the
+   documented window). The test counts the cuts that lose anything. */
+static void test_policy_cut_during_compaction(void)
+{
+    int runs = 0, lost = 0, lost_outside = 0, latch_lost = 0;
+    for (int cut = 1; cut < 40; cut++) {
+        reset_pod();
+        dfu(1);
+        CHECK(boot(false) == B_HEALTHY);
+        set_policy();
+        CHECK(update(2) == B_HEALTHY && settle(3, false) == B_HEALTHY);   /* more to carry over */
+        bl_state_t st = state();
+        P.steps = 0;
+        P.cut_at = cut;
+        bool done = false;
+        if (!setjmp(P.cut)) { (void)bl_compact(&APP_IO, &st); done = true; }
+        bool hit = P.steps >= cut;
+        P.cut_at = 0;
+        if (!hit || done) break;
+        runs++;
+        CHECK(settle(4, false) == B_HEALTHY);
+        st = state();
+        if (!(st.policy & BL_POLICY_PQ)) {
+            latch_lost++;
+            if (cut > 2) lost_outside++;           /* erase, header */
+        }
+        if (!policy_full(&st)) {
+            lost++;
+            if (cut > 1 + 1 + 5) lost_outside++;   /* erase, header, POLICY, 2 x (REVOKE, REVOKE_X) */
+        }
+        /* the pod stays usable either way */
+        CHECK(update(5) == B_HEALTHY && settle(3, false) == B_HEALTHY && P.app_img == 5);
+        if (P.app_img != 5) printf("  (cut %d)\n", cut);
+    }
+    printf("  compaction with a power cut: %d cut points; latch lost at %d (erase, header), a "
+           "revocation at %d (+ the next 5 writes)\n", runs, latch_lost, lost);
+    CHECK(latch_lost <= 2);
+    CHECK(runs >= 8);
+    CHECK(lost_outside == 0);
+}
+
+/* A sector whose header is unreadable (a cut in an erase, an ECC error) still gives up the
+   policy records that are intact, and the next compaction writes them back. */
+static void test_policy_from_foreign_sector(void)
+{
+    reset_pod();
+    dfu(1);
+    CHECK(boot(false) == B_HEALTHY);
+    set_policy();
+    CHECK(update(2) == B_HEALTHY && settle(3, false) == B_HEALTHY);
+    P.rstate[0] = R_TORN;
+    bl_state_t st = state();
+    CHECK(!st.formatted);
+    CHECK(policy_full(&st));
+    CHECK(settle(3, false) == B_HEALTHY);   /* the loader compacts */
+    st = state();
+    CHECK(st.formatted && policy_full(&st));
+    /* the header erased, records left (an erase cut short) */
+    P.rstate[0] = R_ERASED;
+    st = state();
+    CHECK(!st.formatted && policy_full(&st));
+    CHECK(settle(3, false) == B_HEALTHY);
+    st = state();
+    CHECK(st.formatted && policy_full(&st));
+}
+
+/* The USB console's clear: the policy goes, the install state stays; a power cut at any step
+   leaves the policy either all there or gone, and the pod booting its firmware. */
+static void test_policy_clear(void)
+{
+    reset_pod();
+    dfu(1);
+    CHECK(boot(false) == B_HEALTHY);
+    bl_state_t st = state();
+    CHECK(bl_app_clear_policy(&APP_IO, &st) == 0);   /* nothing to clear */
+    set_policy();
+    CHECK(update(2) == B_HEALTHY && settle(3, false) == B_HEALTHY);
+    bl_state_t before = state();
+    CHECK(policy_full(&before) && before.confirmed != BL_NONE);
+    st = before;
+    CHECK(bl_app_clear_policy(&APP_IO, &st) == 0);
+    st = state();
+    CHECK(st.policy == 0 && st.n_revoked == 0);
+    CHECK(st.confirmed == before.confirmed && st.confirmed_tag == before.confirmed_tag);
+    CHECK(st.pin_slot == before.pin_slot);
+    CHECK(settle(3, false) == B_HEALTHY && P.app_img == 2);
+    CHECK(update(3) == B_HEALTHY && settle(3, false) == B_HEALTHY && P.app_img == 3);   /* rolls back fine */
+
+    int runs = 0, kept = 0, cleared = 0, half = 0;
+    for (int cut = 1; cut < 40; cut++) {
+        reset_pod();
+        dfu(1);
+        CHECK(boot(false) == B_HEALTHY);
+        set_policy();
+        CHECK(update(2) == B_HEALTHY && settle(3, false) == B_HEALTHY);
+        st = state();
+        P.steps = 0;
+        P.cut_at = cut;
+        bool done = false;
+        if (!setjmp(P.cut)) { (void)bl_app_clear_policy(&APP_IO, &st); done = true; }
+        bool hit = P.steps >= cut;
+        P.cut_at = 0;
+        if (!hit || done) break;
+        runs++;
+        CHECK(settle(4, false) == B_HEALTHY && P.app_img == 2);
+        st = state();
+        if (policy_full(&st)) kept++;
+        else if (st.policy == 0 && st.n_revoked == 0) cleared++;
+        else half++;
+        CHECK(update(4) == B_HEALTHY && settle(3, false) == B_HEALTHY && P.app_img == 4);
+    }
+    printf("  clear with a power cut: %d cut points, %d kept, %d cleared, %d half\n", runs, kept, cleared, half);
+    CHECK(runs >= 3);
+    CHECK(half == 0);
+}
+
 int main(void)
 {
     test_record_check();
@@ -626,6 +893,13 @@ int main(void)
     test_compaction();
     test_power_cut_everywhere();
     test_cut_during_rollback();
+    test_policy_records();
+    test_revoke_pairs();
+    test_policy_compaction();
+    test_policy_cut_while_setting();
+    test_policy_cut_during_compaction();
+    test_policy_from_foreign_sector();
+    test_policy_clear();
     if (failures) { printf("test_boot_log: %d FAILED\n", failures); return 1; }
     printf("test_boot_log: all passed\n");
     return 0;

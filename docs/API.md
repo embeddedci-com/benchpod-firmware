@@ -334,6 +334,7 @@ Commands that send several packets or switch the connection to raw bytes need a 
 | `eth` | T0/T2 | Wired link control and diagnostics | string or object | no |
 | `speedtest` | T1 | Cloud throughput probe over a tunnel | none (raw bytes) | no |
 | `sig_policy` | T0/T2 | Read or set which signed updates the pod accepts; clear the rollback floor over the USB link | object | no |
+| `sig_lock` | T3 | Read, or lock for good, the signature policy: require format 2 (post-quantum) manifests, revoke a signing key | object | no |
 | `lan_policy` | T0/T2 | Read or set what the LAN API may do | object | no |
 | `usb_network` | T0/T2 | Read, or over the USB link set, the USB network adapter setting | object | no |
 | `log_level` | T0 | Read or set the console log level | object | no |
@@ -4879,12 +4880,13 @@ One transport holds an update session at a time. Every `ota_*` reply carries the
 
 `state` is `idle`, `receiving`, `verified`, `error`, `installed` or `applying` (an `esp` image is
 being written into the ESP32-C3). `sig` is the signature check of
-the last begin: `none`, `ok`, `format`, `unknown-key`, `signature`, `target` or `image`. `owner` is
+the last begin: `none`, `ok`, `format`, `unknown-key`, `signature`, `target`, `image` or
+`revoked-key` (a key this pod revoked with [`sig_lock`](#sig_lock--lock-the-signature-policy-for-good)). `owner` is
 `cloud`, `usb`, `lan:N` or `""`.
 
 **Format 2 manifests** (feature `ota_sig_format2`; [firmware-signing.md](design/firmware-signing.md),
-"Format 2"): a `.sig2` is 1,588 bytes, Ed25519 and a post-quantum LMS signature, and passes only
-when both verify. Send its first 128 bytes as `sig` in `ota_begin`, and the other 1,460 bytes as
+"Format 2"): a `.sig2` is 3,100 bytes, Ed25519 and a post-quantum HSS/LMS signature, and passes
+only when both verify. Send its first 128 bytes as `sig` in `ota_begin`, and the other 2,972 bytes as
 data right after the image (offset = `size`); `size` and `sha256` stay the image's. The begin
 checks the Ed25519 signature, `ota_end` the image and both signatures. `received` then counts the
 LMS part too. Format 1 (`.sig`, 128 bytes) is still accepted. The `bridge` target takes format 1
@@ -4895,7 +4897,7 @@ only.
 | `ota_begin` | `size`, `sha256` (64 hex), optional `target` (`gw0`, `gw1`, `gw2`, `esp`, `bridge`, `xip`, `xip_prog`, `ca`, `tls`; none = firmware), `version`, `sig` (base64url signed manifest) | Starts a session. The signature is checked here against the [signature policy](#sig_policy--which-firmware-and-blob-updates-the-pod-accepts) (the `ca` and `tls` targets are configuration and are not signed; `bridge`, the Wi-Fi bridge's firmware, always needs a good signature because the bridge checks it again, and so does `esp` from firmware 3.10.7). From firmware 4.0.0 every code image (firmware, gateware, `esp`) needs a good signature on every transport, and a signed firmware below the rollback floor is refused (same section). `xip` is code the pod runs straight from its W25Q (blob `blob-xip.bin`, made by the same build as the firmware): it is listed by `blob_status` and accepted only on boards that can run it, and only the image the running firmware was built with (another one is refused with `ota_begin`'s `error` "this xip image was not built with this firmware"). `xip_prog` is the second such image (the `prog_flash` protocols, `blob-xip_prog.bin`) under the same rules (signing target 10). |
 | `ota_data` | `offset`, `data` (base64url) | Writes one chunk at a byte offset. |
 | `ota_end` | none | Checks the SHA-256, both signatures of a format 2 manifest (and, for the firmware, that the image fits this MCU's flash and can enforce the policy); `state` becomes `verified` or `error`. |
-| `ota_status` | none | The session, from any transport (T0). `fw_boot` is the state of the running firmware in the loader's boot log: `confirmed`, `trial` (new, not yet healthy for 15 s), `pending`, `rolled-back` (the last update did not come up and the previous firmware was put back), `none` (installed by DFU or by an older firmware, no update since: the next update first saves the running firmware in the W25Q as its rollback source) or `no-loader`. `blobs_stale` is true when the W25Q code images (xip, xip_prog) do not match this firmware and could not be restored from the copy kept with its firmware slot: run `install-blobs`. |
+| `ota_status` | none | The session, from any transport (T0). `fw_boot` is the state of the running firmware in the loader's boot log: `confirmed`, `trial` (new, not yet healthy for 15 s), `pending`, `rolled-back` (the last update did not come up and the previous firmware was put back), `none` (installed by DFU or by an older firmware, no update since: the next update first saves the running firmware in the W25Q as its rollback source) or `no-loader`. `blobs_stale` is true when the W25Q code images (xip, xip_prog) do not match this firmware and could not be restored from the copy kept with its firmware slot: run `install-blobs`. `sig_policy` (feature `sig_lock`) is `pq-required` once [`sig_lock`](#sig_lock--lock-the-signature-policy-for-good) latched format 2, else `format1-allowed`. |
 | `ota_abort` | none | Drops the staged image. |
 | `ota_selftest` | none | Checks the firmware install path without installing anything: the loader is below the firmware, its boot log reads, and the W25Q can hold both firmware slots. Replies `{"selftest":"pass"}`; the console log says what was found. |
 | `ota_commit` | none | Firmware: replies `{"committing":true}`, stores the image in a W25Q firmware slot and resets; the loader installs it and puts the previous firmware back if the new one does not boot healthy three times. A power cut at any point ends with the old or the new firmware running. A blob: writes the slot and replies with the session. `esp`: replies with `state` `applying` and writes the image into the ESP32-C3 in the background (about 2 minutes, Wi-Fi down meanwhile; a commit sent over Wi-Fi may lose its reply), then `state` becomes `installed`, or `error` with the reason (the C3 is then left without a usable image). Poll `ota_status` until then: nothing may begin, abort or overwrite the session meanwhile, and captures and uploads answer busy. |
@@ -4914,6 +4916,8 @@ Refusals:
 | `ota_end` of a format 2 session without the whole LMS part after the image | `"incomplete image: format 2 LMS part missing"` |
 | `ota_end` of a format 2 session whose LMS signature does not verify (or names an unknown LMS key) | `"signature: signature (the post-quantum part)"` (`"signature: unknown-key (...)"`) |
 | `ota_begin` of `bridge` with a format 2 manifest | `"signature: format (the bridge takes format 1 manifests)"` |
+| `ota_begin` with a format 1 manifest after `sig_lock` latched format 2 | `"signature: format (this pod requires format 2: send the .sig2)"` |
+| A manifest signed by a revoked key (Ed25519 at the begin, LMS at the end) | `"signature: revoked-key"` (`"signature: revoked-key (the post-quantum part)"`) |
 | The policy refuses the signature | `"signature: <result>"` |
 | The image could not enforce `required` | `"image cannot enforce signatures (policy required)"` |
 | `ota_commit` before a successful `ota_end` | `"no verified image staged"` |
@@ -5766,6 +5770,58 @@ installed, so an older release with a known security problem cannot be put back 
 published release sets it yet. `{"cmd":"sig_policy","clear_floor":true}` over the USB link lowers it
 to none (Ethernet, Wi-Fi and the cloud get `BP0043`, setting `rollback_floor`); up to firmware
 3.10.13 that was the USB console's `rollback-floor clear`.
+
+### `sig_lock` — lock the signature policy for good
+
+Feature `sig_lock`. Two locks that **no command over the network can undo**: the pod keeps them
+in the loader's boot log, and the loader and the firmware both enforce them. only the USB console clears them: `sig-lock clear confirm` (the USB serial console, so someone at
+the pod; never Ethernet, Wi-Fi, the USB network API or the cloud). It rewrites the boot log like a
+compaction, keeping the install state, and a power cut leaves the locks either all there or gone.
+A USB DFU install does **not** clear them: the MCU's ROM DFU maps bank 1 only
+(`@Internal Flash /0x08000000/128*08Kg`), and the boot log is in bank 2. A chip erase would, but
+it also wipes the device identity, certificates and calibration there. The console clear adds no
+hole: someone at the pod can already install an unsigned app by DFU, which could erase the log.
+
+```json
+{"cmd":"sig_lock"}
+{"cmd":"sig_lock","require_pq":true,"confirm":"require-pq"}
+{"cmd":"sig_lock","require_pq":true,"confirm":"require-pq","force":true}
+{"cmd":"sig_lock","revoke":"<key id, 16 hex>","kind":"ed25519|lms|lms-release","confirm":"revoke-key"}
+```
+
+```json
+{"status":"ok","data":{"sig_policy":"pq-required","keys":[
+ {"kind":"ed25519","key_id":"<key id>","revoked":false},
+ {"kind":"lms","key_id":"b8941b336ef346a2","revoked":false}],"revoked_release_keys":[]}}
+```
+
+- **`require_pq`**: from now on only format 2 manifests (`.sig2`, Ed25519 and LMS,
+  [firmware-signing.md](design/firmware-signing.md)) are accepted: an OTA with a format 1
+  manifest gets `signature: format (this pod requires format 2: send the .sig2)`, and the loader
+  no longer installs or rolls back to a format 1 image (the copy of the running firmware the pod
+  saved itself before an update stays a rollback source). The Wi-Fi bridge's images and
+  identity certificates have no format 2 and stay format 1. To keep a pod from locking itself out
+  of updates, it is refused unless the running firmware was installed from a format 2 manifest
+  that still verifies (an OTA with the `.sig2`); `"force":true` sets it anyway and the reply
+  carries a `warning`.
+- **`revoke`**: a manifest whose Ed25519 key (`kind` `ed25519`, the manifest's `key_id`), HSS
+  root key (`kind` `lms`) or HSS release key (`kind` `lms-release`; an LMS key id is the first 8
+  bytes of the SHA-256 of its public key) is revoked gets `signature: revoked-key`, at
+  `ota_begin` (Ed25519) or `ota_end` (LMS), and the loader does not install or restore it. An
+  `ed25519` or `lms` key must be built into this firmware (listed in `keys`) and never the last
+  one of its kind that is not revoked; an `lms-release` key is not built in (the root signs it), so
+  any id goes, listed in `revoked_release_keys`. At most 8 in all.
+- Both need the `confirm` word, and a loader that reads the policy (the one from the same
+  release; an older loader: `the boot loader is too old to enforce it`). They come from the
+  USB link, a paired LAN computer or the cloud (tier T3: an organization owner or admin);
+  an unpaired LAN computer gets `BP0081` (`lan_not_paired`). The USB console has
+  [`sig-lock`](usb-serial-interface.md). Repeating one that is already set is a no-op.
+- A refusal is `sig_lock: <why>`.
+
+A power cut in the middle of the boot log's compaction (every few hundred updates, while the
+sector is erased and rewritten) is the one moment the locks can be lost: the latch only during
+the erase and its first write, a revocation during the next five writes too (well under a
+millisecond after the erase). `sig_lock` shows what the pod enforces; set it again if it is gone.
 
 ### `lan_policy` — what the external LAN may do
 

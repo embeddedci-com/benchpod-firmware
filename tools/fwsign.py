@@ -22,23 +22,30 @@ Every asset gets a detached 128-byte manifest, `<asset>.sig`:
 
 All integers little-endian. A key file holds the 32-byte Ed25519 seed as 64 hex characters.
 
-Format 2 (`<asset>.sig2`, 1,588 bytes) is the same 128 bytes with format = 2, followed by a
-post-quantum signature (hybrid: a pod that knows format 2 needs both to verify):
+Format 2 (`<asset>.sig2`, 3,100 bytes) is the same 128 bytes with format = 2, followed by a
+post-quantum signature (hybrid: a pod that knows format 2 needs both to verify), two-level HSS
+(RFC 8554 section 6; both levels LMS_SHA256_M32_H10, LMOTS_SHA256_N32_W8; tools/fwlms.py):
 
-  128    8 lms_key_id: first 8 bytes of SHA-256(LMS public key)
-  136 1452 LMS signature (LMS_SHA256_M32_H10, LMOTS_SHA256_N32_W8; tools/fwlms.py) over
-           CONTEXT_LMS || bytes 0..63 || lms_key_id
+  128    8 lms_key_id: first 8 bytes of SHA-256(the HSS ROOT public key, the built-in anchor)
+  136    4 Nspk = 1 (big-endian)
+  140 1452 the root's LMS signature over the release key's public key
+ 1592   56 the release (level-1) LMS public key
+ 1648 1452 the release key's LMS signature over CONTEXT_LMS || bytes 0..63 || lms_key_id
 
-LMS keys are stateful (tools/fwlms.py): `keygen-lms` writes the private key and its `.state`
-counter file; signing advances the counter first and refuses to reuse a one-time key.
+LMS keys are stateful (tools/fwlms.py): `keygen-lms` writes a ROOT key and its `.state` counter
+file; `hss-new-release-key` makes a release key signed by the root (`<file>.cert` next to it);
+signing advances a counter first and refuses to reuse a one-time key. `--lms-key` names the
+release key.
 
   fwsign.py keygen OUT                      new key (file mode 0600); prints the public key only
   fwsign.py pubkey KEY                      public key + key_id of a key file
   fwsign.py sign --key KEY [--lms-key LKEY] --target T --release X.Y.Z [--version N] [--floor] IMAGE [-o OUT]
                                             with --lms-key also IMAGE.sig2 (format 2)
   fwsign.py sign-blobs --key KEY [--lms-key LKEY] --release X.Y.Z blobs-manifest.json
-  fwsign.py keygen-lms OUT                  new LMS key + OUT.state (one-time key counter)
+  fwsign.py keygen-lms OUT                  new HSS root key + OUT.state (one-time key counter)
   fwsign.py pubkey-lms KEY                  LMS public key, key id, one-time keys left
+  fwsign.py hss-new-release-key ROOT OUT    new release key + OUT.state + OUT.cert (uses one root key)
+  fwsign.py lms-recover-state KEY --from-releases|--from-dir DIR [--check]   counter from published .sig2
   fwsign.py sign-bridge-id --key KEY --id HEX64 --release X.Y.Z -o OUT   a bridge's identity certificate
   fwsign.py verify-bridge-id --pub HEX|FILE [--pub ...] --id HEX64 CERT
   fwsign.py verify --pub HEX|FILE [--pub ...] [--lms-pub HEX|FILE ...] [--target T] IMAGE [SIG]
@@ -82,7 +89,7 @@ def _lms():
 
 
 def manifest2_len():
-    return MANIFEST_LEN + LMS_KEY_ID_LEN + _lms().SIG_LEN   # 1,588
+    return MANIFEST_LEN + LMS_KEY_ID_LEN + _lms().HSS_SIG_LEN   # 3,100
 # ota_target_t numbering in the firmware (4 ca and 5 tls are configuration, never signed).
 TARGETS = {"firmware": 0, "gw0": 1, "gw1": 2, "esp": 3, "bridge": 6, "gw2": 7, "bridge-id": 8, "xip": 9, "xip_prog": 10}
 FW_INFO_OFFSET = 0x400
@@ -159,8 +166,8 @@ def build_body(image, target, version, release, kid, flags=0, fmt=FORMAT):
 
 
 def sign(priv, image, target, version, release, flags=0, lms=None):
-    """Format 1, or format 2 when `lms` (an fwlms.Signer, or a callable (msg) -> sig plus .pub)
-    is given."""
+    """Format 1, or format 2 when `lms` (an fwlms.HssSigner: .pub the root public key, .sign(msg)
+    the HSS signature) is given."""
     fmt = FORMAT2 if lms is not None else FORMAT
     body = build_body(image, target, version, release, key_id(raw_public(priv)), flags, fmt)
     sig = body + priv.sign(CONTEXT + body)
@@ -212,7 +219,7 @@ def verify(sig, image, pubs, target=None, lms_pubs=()):
         lpub = next((p for p in lms_pubs if lms.key_id(p).hex() == m["lms_key_id"]), None)
         if lpub is None:
             return "unknown-key"
-        if not lms.verify(lpub, CONTEXT_LMS + sig[:SIGNED_LEN] + sig[128:136], sig[136:]):
+        if not lms.hss_verify(lpub, CONTEXT_LMS + sig[:SIGNED_LEN] + sig[128:136], sig[136:]):
             return "signature"
     if target is not None and m["target"] != target:
         return "target"
@@ -256,7 +263,7 @@ def cmd_sign(a):
         f.write(sig)
     print("%s: %s %s key_id=%s" % (out, a.target, a.release, sig[56:64].hex()))
     if a.lms_key:
-        signer = _lms().Signer(os.path.expanduser(a.lms_key))
+        signer = _lms().HssSigner(os.path.expanduser(a.lms_key))
         sig2 = sign(priv, image, a.target, version, release, flags, lms=signer)
         out2 = (a.out + "2") if a.out else a.image + ".sig2"
         with open(out2, "wb") as f:
@@ -269,7 +276,7 @@ def cmd_sign_blobs(a):
     m = json.load(open(a.manifest))
     base = os.path.dirname(os.path.abspath(a.manifest))
     priv = load_seed(a.key)
-    signer = _lms().Signer(os.path.expanduser(a.lms_key)) if a.lms_key else None
+    signer = _lms().HssSigner(os.path.expanduser(a.lms_key)) if a.lms_key else None
     release = pack_version(a.release)
     for b in m["blobs"]:
         # A blob that was not built has "file": null in a dev tree (the release job refuses that).
@@ -347,11 +354,83 @@ def cmd_keygen_lms(a):
     print("%s lms_key_id=%s" % (pub.hex(), lms.key_id(pub).hex()))
 
 
+def cmd_hss_new_release_key(a):
+    lms = _lms()
+    out = os.path.expanduser(a.out)
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    try:
+        root_pub, pub = lms.new_release_key(os.path.expanduser(a.root), out)
+    except FileExistsError as e:
+        sys.exit(str(e))
+    left = lms.LEAVES - lms.read_state(os.path.expanduser(a.root))["next_q"]
+    print("release key %s lms_key_id=%s, signed by root %s (%d root one-time keys left)"
+          % (pub.hex(), lms.key_id(pub).hex(), lms.key_id(root_pub).hex(), left))
+
+
 def cmd_pubkey_lms(a):
     lms = _lms()
     st = lms.read_state(os.path.expanduser(a.key))
     pub = bytes.fromhex(st["pub"])
     print("%s lms_key_id=%s left=%d" % (pub.hex(), lms.key_id(pub).hex(), lms.LEAVES - st["next_q"]))
+
+
+def _release_sig2s(repo):
+    """Every .sig2 published on `repo`'s releases, as (\"<tag>/<asset>\", bytes), through gh."""
+    import subprocess, tempfile
+    tags = json.loads(subprocess.check_output(
+        ["gh", "release", "list", "--repo", repo, "--limit", "1000", "--json", "tagName"], text=True))
+    out = []
+    with tempfile.TemporaryDirectory() as d:
+        for t in (x["tagName"] for x in tags):
+            dd = os.path.join(d, t)
+            os.makedirs(dd)
+            r = subprocess.run(["gh", "release", "download", t, "--repo", repo, "--pattern", "*.sig2",
+                                "--dir", dd], capture_output=True, text=True)
+            if r.returncode != 0 and "no assets match" not in (r.stderr + r.stdout).lower():
+                sys.exit("gh release download %s: %s" % (t, r.stderr.strip()))
+            for f in sorted(os.listdir(dd)):
+                with open(os.path.join(dd, f), "rb") as fh:
+                    out.append(("%s/%s" % (t, f), fh.read()))
+    return out
+
+
+def _dir_sig2s(path):
+    out = []
+    for root, _, files in os.walk(path):
+        for f in sorted(files):
+            if f.endswith(".sig2"):
+                with open(os.path.join(root, f), "rb") as fh:
+                    out.append((os.path.relpath(os.path.join(root, f), path), fh.read()))
+    return out
+
+
+def cmd_lms_recover_state(a):
+    """Rebuild (or check) an LMS key's counter from the signatures already published."""
+    lms = _lms()
+    key = os.path.expanduser(a.key)
+    if not (a.from_releases or a.from_dir):
+        sys.exit("give --from-releases (gh, the published releases) or --from-dir DIR")
+    items = _dir_sig2s(a.from_dir) if a.from_dir else _release_sig2s(a.repo)
+    pub = lms.public_of(key)
+    qs, skipped, reused = lms.published_qs(pub, items, CONTEXT_LMS)
+    top = qs[-1] if qs else None
+    print("%d .sig2 found, %d one-time keys of lms_key_id %s used (highest q %s), %d skipped"
+          % (len(items), len(qs), lms.key_id(pub).hex(), "none" if top is None else top, len(skipped)))
+    if reused:
+        print("warning: one-time key(s) %s signed two different messages (reused): replace this key"
+              % reused, file=sys.stderr)
+    if a.check:
+        try:
+            have = int(lms.read_state(key)["next_q"])
+        except FileNotFoundError:
+            sys.exit("%s.state is missing: run lms-recover-state without --check" % key)
+        if top is not None and have <= top:
+            sys.exit("%s.state is behind what is published: next_q %d, published q up to %d. Do not sign: "
+                     "run `fwsign.py lms-recover-state %s --from-releases`" % (key, have, top, a.key))
+        print("counter ok: next_q %d" % have)
+        return
+    old, new = lms.recover_state(key, qs, margin=a.margin)
+    print("next_q %s -> %d (%d one-time keys left)" % ("none" if old is None else old, new, lms.LEAVES - new))
 
 
 def cmd_keys_header(a):
@@ -392,8 +471,20 @@ class _FixedLms:
     def sign(self, msg):
         q = self.q
         self.q += 1
-        C = hashlib.sha256(b"vector-C" + struct.pack(">I", q)).digest()
+        C = hashlib.sha256(b"vector-C" + bytes(self.I) + struct.pack(">I", q)).digest()
         return self._lms.sign_q(self.I, self.seed, q, msg, self.tree, C)
+
+
+class _FixedHss:
+    """Two fixed LMS keys as an HSS pair (test vectors only): `pub` is the root's public key."""
+
+    def __init__(self, root, release):
+        self.root, self.l1 = root, release
+        self.pub = root.pub
+        self.cert = root.sign(release.pub)
+
+    def sign(self, msg):
+        return struct.pack(">I", 1) + self.cert + self.l1.pub + self.l1.sign(msg)
 
 
 def cmd_vectors(a):
@@ -434,12 +525,25 @@ def cmd_vectors(a):
          "firmware_enforcing", "firmware", "ok"),
     ]
     # Format 2 (hybrid Ed25519 + LMS). The LMS test key: fixed seed and I, leaves from 5 up.
-    lms = _FixedLms(bytes(range(64, 96)), bytes(range(96, 112)), 5)
-    other_lms = _FixedLms(bytes(range(112, 144)), bytes(range(144, 160)), 0)
+    root = _FixedLms(bytes(range(64, 96)), bytes(range(96, 112)), 3)
+    lms = _FixedHss(root, _FixedLms(bytes(range(160, 192)), bytes(range(192, 208)), 5))
+    other_lms = _FixedHss(_FixedLms(bytes(range(112, 144)), bytes(range(144, 160)), 0),
+                          _FixedLms(bytes(range(208, 240)), bytes(range(240, 256)), 0))
+    L = _lms()
+    T = MANIFEST_LEN + LMS_KEY_ID_LEN          # where the HSS signature starts
     good2 = sign(priv, enforcing, "firmware", pack_version("4.0.9"), pack_version("4.0.9"), lms=lms)
     good2_blob = sign(priv, blob, "gw1", 45, pack_version("4.0.9"), lms=lms)
     lms_flip = bytearray(good2)
-    lms_flip[600] ^= 1                    # inside the LMS one-time signature
+    lms_flip[T + L.HSS_L1_SIG_OFF + 600] ^= 1   # inside the release key's one-time signature
+    root_flip = bytearray(good2)
+    root_flip[T + 4 + 600] ^= 1                 # inside the root's signature over the release key
+    l1_flip = bytearray(good2)
+    l1_flip[T + L.HSS_L1_PUB_OFF + 40] ^= 1     # the release public key
+    nspk = bytearray(good2)
+    nspk[T + 3] = 2                             # Nspk 2: not a two-level HSS signature
+    # a release key the root never signed: another root's certificate and release key
+    foreign = sign(priv, enforcing, "firmware", pack_version("4.0.9"), pack_version("4.0.9"), lms=other_lms)
+    unsigned_l1 = good2[:T] + foreign[T:T + L.HSS_L1_SIG_OFF] + good2[T + L.HSS_L1_SIG_OFF:]
     path_flip = bytearray(good2)
     path_flip[-1] ^= 1                    # the last node of the authentication path
     lkid_flip = bytearray(good2)
@@ -453,6 +557,10 @@ def cmd_vectors(a):
         ("format 2 good gateware blob", good2_blob, "blob", "gw1", "ok"),
         ("format 2 LMS signature byte flipped", bytes(lms_flip), "firmware_enforcing", "firmware", "signature"),
         ("format 2 LMS path byte flipped", bytes(path_flip), "firmware_enforcing", "firmware", "signature"),
+        ("format 2 root signature byte flipped", bytes(root_flip), "firmware_enforcing", "firmware", "signature"),
+        ("format 2 release key byte flipped", bytes(l1_flip), "firmware_enforcing", "firmware", "signature"),
+        ("format 2 Nspk not 1", bytes(nspk), "firmware_enforcing", "firmware", "signature"),
+        ("format 2 release key not signed by the root", unsigned_l1, "firmware_enforcing", "firmware", "signature"),
         ("format 2 Ed25519 byte flipped", bytes(ed_flip2), "firmware_enforcing", "firmware", "signature"),
         ("format 2 LMS signature of another manifest", swapped, "firmware_enforcing", "firmware", "signature"),
         ("format 2 unknown LMS key", bytes(lkid_flip), "firmware_enforcing", "firmware", "unknown-key"),
@@ -473,7 +581,9 @@ def cmd_vectors(a):
         "key_id": key_id(pub).hex(),
         **({"context_lms": CONTEXT_LMS.decode("ascii").rstrip("\x00"),
             "lms_public_key": lms.pub.hex(),
-            "lms_key_id": _lms().key_id(lms.pub).hex()} if a.format == 2 else {}),
+            "lms_key_id": _lms().key_id(lms.pub).hex(),
+            "lms_release_public_key": lms.l1.pub.hex(),
+            "lms_release_key_id": _lms().key_id(lms.l1.pub).hex()} if a.format == 2 else {}),
         "images": {k: v.hex() for k, v in images.items()},
         "cases": [],
     }
@@ -523,6 +633,9 @@ def main():
     s = sub.add_parser("pubkey"); s.add_argument("key"); s.set_defaults(fn=cmd_pubkey)
     s = sub.add_parser("keygen-lms"); s.add_argument("out"); s.set_defaults(fn=cmd_keygen_lms)
     s = sub.add_parser("pubkey-lms"); s.add_argument("key"); s.set_defaults(fn=cmd_pubkey_lms)
+    s = sub.add_parser("hss-new-release-key",
+                       help="a new release (level-1) LMS key signed by the root key: OUT, OUT.state, OUT.cert")
+    s.add_argument("root"); s.add_argument("out"); s.set_defaults(fn=cmd_hss_new_release_key)
     s = sub.add_parser("sign")
     s.add_argument("--key", required=True)
     s.add_argument("--lms-key", help="also write IMAGE.sig2, format 2 (uses one LMS one-time key)")
@@ -558,6 +671,16 @@ def main():
     s.add_argument("image")
     s.add_argument("sig", nargs="?")
     s.set_defaults(fn=cmd_verify)
+    s = sub.add_parser("lms-recover-state",
+                       help="set an LMS key's counter past every published .sig2 it signed (+ a margin)")
+    s.add_argument("key")
+    s.add_argument("--from-releases", action="store_true", help="read the .sig2 of every release (gh)")
+    s.add_argument("--from-dir", help="read .sig2 files under this directory instead")
+    s.add_argument("--repo", default="embeddedci-com/benchpod-firmware")
+    s.add_argument("--margin", type=int, default=50, help="one-time keys skipped past the highest published")
+    s.add_argument("--check", action="store_true",
+                   help="write nothing; fail when the local counter is not past every published q")
+    s.set_defaults(fn=cmd_lms_recover_state)
     s = sub.add_parser("keys-header")
     s.add_argument("--pub", action="append", required=True)
     s.add_argument("--lms-pub", action="append", help="LMS public key file (format 2)")

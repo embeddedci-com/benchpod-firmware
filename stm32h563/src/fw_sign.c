@@ -16,6 +16,31 @@
 static const uint8_t k_keys[][32] = FW_SIGN_KEYS_INIT;
 static const uint8_t k_lms_keys[][FW_SIGN_LMS_PUB_LEN] = FW_SIGN_LMS_KEYS_INIT;
 static bool s_require_pq;
+static uint8_t s_revoked[FW_SIGN_MAX_REVOKED][1 + FW_SIGN_KEY_ID_LEN];   /* kind, id */
+static uint8_t s_n_revoked;
+
+bool fw_sign_is_revoked(uint8_t kind, const uint8_t id[FW_SIGN_KEY_ID_LEN]) {
+    for (unsigned i = 0; i < s_n_revoked; i++)
+        if (s_revoked[i][0] == kind && memcmp(s_revoked[i] + 1, id, FW_SIGN_KEY_ID_LEN) == 0) return true;
+    return false;
+}
+
+void fw_sign_revoke(uint8_t kind, const uint8_t id[FW_SIGN_KEY_ID_LEN]) {
+    if (fw_sign_is_revoked(kind, id) || s_n_revoked >= FW_SIGN_MAX_REVOKED) return;
+    s_revoked[s_n_revoked][0] = kind;
+    memcpy(s_revoked[s_n_revoked] + 1, id, FW_SIGN_KEY_ID_LEN);
+    s_n_revoked++;
+}
+
+void fw_sign_revoked_clear(void) { s_n_revoked = 0; }
+size_t fw_sign_revoked_count(void) { return s_n_revoked; }
+void fw_sign_revoked_at(size_t i, uint8_t *kind, uint8_t id[FW_SIGN_KEY_ID_LEN]) {
+    if (i >= s_n_revoked) return;
+    *kind = s_revoked[i][0];
+    memcpy(id, s_revoked[i] + 1, FW_SIGN_KEY_ID_LEN);
+}
+
+_Static_assert(FW_SIGN_PQ_TAIL_LEN == FW_SIGN_LMS_KEY_ID_LEN + FW_SIGN_HSS_SIG_LEN, "format 2 tail");
 
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 static uint32_t rd32(const uint8_t *p) {
@@ -43,8 +68,10 @@ static fw_sig_result_t check(const uint8_t *sig, size_t sig_len, uint8_t target,
         (sig[6] > 3u && sig[6] != 6u && sig[6] != 7u && sig[6] != 8u && sig[6] != 9u && sig[6] != 10u))
         return FW_SIG_FORMAT;
     uint16_t format = rd16(sig + 4);
+    /* bridge images (6) and bridge identity certificates (8) have no format 2 */
+    const bool bridge = target == 6u || target == 8u;
     if (format == 1u) {
-        if (sig_len != FW_SIGN_MANIFEST_LEN || s_require_pq) return FW_SIG_FORMAT;
+        if (sig_len != FW_SIGN_MANIFEST_LEN || (s_require_pq && !bridge)) return FW_SIG_FORMAT;
     } else if (format == 2u) {
         if (sig_len != (head_only ? FW_SIGN_MANIFEST_LEN : FW_SIGN_MANIFEST2_LEN)) return FW_SIG_FORMAT;
     } else {
@@ -63,6 +90,7 @@ static fw_sig_result_t check(const uint8_t *sig, size_t sig_len, uint8_t target,
     m.min_flash_kb = rd16(sig + 54);
     memcpy(m.key_id, sig + 56, FW_SIGN_KEY_ID_LEN);
     if (out) *out = m;
+    if (target != 8u && fw_sign_is_revoked(FW_SIGN_KEY_ED25519, m.key_id)) return FW_SIG_REVOKED;
 
     const uint8_t *pub = NULL;
     for (size_t i = 0; i < nkeys && !pub; i++) {
@@ -80,12 +108,17 @@ static fw_sig_result_t check(const uint8_t *sig, size_t sig_len, uint8_t target,
     if (format == 2u && !head_only) {
         /* LMS over its own context, the same 64 signed bytes and the LMS key id */
         const uint8_t *kid = sig + FW_SIGN_MANIFEST_LEN;
+        if (fw_sign_is_revoked(FW_SIGN_KEY_LMS, kid)) return FW_SIG_REVOKED;
+        uint8_t l1[FW_SIGN_LMS_KEY_ID_LEN];   /* the release key the root signed */
+        if (fw_sign_lms_key_id(kid + FW_SIGN_LMS_KEY_ID_LEN + FW_SIGN_HSS_L1_PUB_OFF, l1) != 0 ||
+            fw_sign_is_revoked(FW_SIGN_KEY_LMS_RELEASE, l1))
+            return FW_SIG_REVOKED;
         uint8_t lmsg[CTX_LMS_LEN + SIGNED_LEN + FW_SIGN_LMS_KEY_ID_LEN];
         memcpy(lmsg, FW_SIGN_CONTEXT_LMS, CTX_LMS_LEN);
         memcpy(lmsg + CTX_LMS_LEN, sig, SIGNED_LEN);
         memcpy(lmsg + CTX_LMS_LEN + SIGNED_LEN, kid, FW_SIGN_LMS_KEY_ID_LEN);
         fw_lms_result_t l = fw_sign_lms_check(lms_keys, nlms, kid, lmsg, sizeof(lmsg),
-                                              kid + FW_SIGN_LMS_KEY_ID_LEN, FW_SIGN_LMS_SIG_LEN);
+                                              kid + FW_SIGN_LMS_KEY_ID_LEN, FW_SIGN_HSS_SIG_LEN);
         if (l == FW_LMS_UNKNOWN_KEY) return FW_SIG_UNKNOWN_KEY;
         if (l != FW_LMS_OK) return FW_SIG_SIGNATURE;
     }
@@ -126,6 +159,28 @@ void fw_sign_set_require_pq(bool on) { s_require_pq = on; }
 bool fw_sign_require_pq(void) { return s_require_pq; }
 size_t fw_sign_lms_key_count(void) { return FW_SIGN_LMS_KEY_COUNT; }
 
+int fw_sign_key_id_at(uint8_t kind, size_t i, uint8_t id[FW_SIGN_KEY_ID_LEN]) {
+    if (kind == FW_SIGN_KEY_ED25519 && i < FW_SIGN_KEY_COUNT) { key_id_of(k_keys[i], id); return 0; }
+    if (kind == FW_SIGN_KEY_LMS && i < FW_SIGN_LMS_KEY_COUNT) return fw_sign_lms_key_id(k_lms_keys[i], id);
+    return -1;
+}
+
+fw_revoke_check_t fw_sign_revoke_check(uint8_t kind, const uint8_t id[FW_SIGN_KEY_ID_LEN]) {
+    if (fw_sign_is_revoked(kind, id)) return FW_REVOKE_ALREADY;
+    if (kind == FW_SIGN_KEY_LMS_RELEASE) return FW_REVOKE_OK;
+    size_t n = kind == FW_SIGN_KEY_ED25519 ? FW_SIGN_KEY_COUNT : kind == FW_SIGN_KEY_LMS ? FW_SIGN_LMS_KEY_COUNT : 0;
+    bool known = false;
+    size_t live = 0;   /* keys of this kind not revoked */
+    for (size_t i = 0; i < n; i++) {
+        uint8_t k[FW_SIGN_KEY_ID_LEN];
+        if (fw_sign_key_id_at(kind, i, k) != 0) continue;
+        if (memcmp(k, id, FW_SIGN_KEY_ID_LEN) == 0) known = true;
+        if (!fw_sign_is_revoked(kind, k)) live++;
+    }
+    if (!known) return FW_REVOKE_UNKNOWN;
+    return live <= 1u ? FW_REVOKE_LAST : FW_REVOKE_OK;
+}
+
 bool fw_sign_accept(fw_sig_result_t r, fw_sig_policy_t policy) {
     switch (policy) {
     case FW_SIG_POLICY_AUDIT:      return true;
@@ -144,6 +199,7 @@ const char *fw_sign_result_name(fw_sig_result_t r) {
     case FW_SIG_SIGNATURE:   return "signature";
     case FW_SIG_TARGET:      return "target";
     case FW_SIG_IMAGE:       return "image";
+    case FW_SIG_REVOKED:     return "revoked-key";
     }
     return "?";
 }

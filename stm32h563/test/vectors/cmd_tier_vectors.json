@@ -123,7 +123,8 @@
     "ota_end": "T3",
     "ota_commit": "T3",
     "ota_abort": "T3",
-    "ota_selftest": "T3"
+    "ota_selftest": "T3",
+    "sig_lock": "T3"
   },
   "cases": [
     {

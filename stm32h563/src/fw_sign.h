@@ -11,8 +11,9 @@
  * the client announces, before anything is staged; the existing SHA-256 check at ota_end then
  * ties the received bytes to the signed hash.
  *
- * Format 2 (1,588 bytes): the same 128 bytes with format = 2, then an 8-byte LMS key id and an
- * LMS signature (fw_sign_lms.h) over FW_SIGN_CONTEXT_LMS || bytes 0..63 || LMS key id. Hybrid: a
+ * Format 2 (3,100 bytes): the same 128 bytes with format = 2, then the 8-byte id of an HSS root
+ * key and a two-level HSS signature (fw_sign_lms.h: root -> release key -> message) over
+ * FW_SIGN_CONTEXT_LMS || bytes 0..63 || root key id. Hybrid: a
  * format 2 manifest passes only when both signatures verify. Format 1 stays accepted until
  * fw_sign_set_require_pq(true).
  *
@@ -27,8 +28,9 @@
 #include <stdint.h>
 
 #define FW_SIGN_MANIFEST_LEN 128u        /* format 1, and the head of format 2 */
-#define FW_SIGN_PQ_TAIL_LEN  1460u       /* format 2 after the head: LMS key id (8) + signature (1,452) */
-#define FW_SIGN_MANIFEST2_LEN (FW_SIGN_MANIFEST_LEN + FW_SIGN_PQ_TAIL_LEN)   /* 1,588 */
+#define FW_SIGN_PQ_TAIL_LEN  2972u       /* format 2 after the head: root key id (8) + HSS signature
+                                           (2,964, fw_sign_lms.h) */
+#define FW_SIGN_MANIFEST2_LEN (FW_SIGN_MANIFEST_LEN + FW_SIGN_PQ_TAIL_LEN)   /* 3,100 */
 #define FW_SIGN_KEY_ID_LEN   8u
 #define FW_SIGN_CONTEXT      "benchpod-fw-sign:v1"
 #define FW_SIGN_CONTEXT_LMS  "benchpod-fw-sign:v2-lms"
@@ -44,6 +46,7 @@ typedef enum {
     FW_SIG_SIGNATURE,      /* the Ed25519 signature does not verify */
     FW_SIG_TARGET,         /* signed for another target (a gateware blob sent as firmware...) */
     FW_SIG_IMAGE,          /* size or SHA-256 differ from the announced image */
+    FW_SIG_REVOKED,        /* signed (Ed25519 or LMS) by a key this pod revoked (fw_sign_revoke) */
 } fw_sig_result_t;
 
 typedef enum {
@@ -86,16 +89,45 @@ fw_sig_result_t fw_sign_check_keys2(const uint8_t *sig, size_t sig_len, uint8_t 
                                     const uint8_t (*lms_keys)[56], size_t nlms,
                                     fw_sig_manifest_t *out);
 
-/* Refuse format 1 (Ed25519 only) from now on: off by default. A later release turns it on
-   (docs/design/post-quantum.md step 4). */
+/* Refuse format 1 (Ed25519 only) from now on: off by default. The boot log's latch turns it on
+   (boot_log.h BL_POLICY_PQ, read by the loader and the app at boot; sig_lock sets it). It covers
+   the pod's own images; the Wi-Fi bridge's (target 6) and its identity certificates (target 8)
+   have no format 2 and stay format 1. */
 void fw_sign_set_require_pq(bool on);
 bool fw_sign_require_pq(void);
+
+/* Key revocation (boot_log.h BL_K_REVOKE, loaded at boot): a manifest signed by a revoked key is
+   FW_SIG_REVOKED, whatever its target but the bridge identity certificates (target 8, made once
+   in the factory). Kinds: FW_SIGN_KEY_ED25519, FW_SIGN_KEY_LMS (the same numbers as BL_KEY_*). */
+#define FW_SIGN_KEY_ED25519  0u
+#define FW_SIGN_KEY_LMS      1u    /* an HSS root key (built in) */
+#define FW_SIGN_KEY_LMS_RELEASE 2u /* an HSS release (level-1) key: SHA-256(its public key)[0..7] */
+#define FW_SIGN_MAX_REVOKED  8u
+void fw_sign_revoke(uint8_t kind, const uint8_t id[FW_SIGN_KEY_ID_LEN]);
+void fw_sign_revoked_clear(void);   /* host tests */
+bool fw_sign_is_revoked(uint8_t kind, const uint8_t id[FW_SIGN_KEY_ID_LEN]);
+/* May `id` of `kind` be revoked? FW_REVOKE_OK, or why not: not one of this build's keys, or the
+   last one of its kind that is not revoked yet (nothing could be installed any more). A release
+   (level-1) key is not built in: any id may be revoked, and the root signs another one. */
+typedef enum {
+    FW_REVOKE_OK = 0,
+    FW_REVOKE_ALREADY,     /* revoked already: nothing to do */
+    FW_REVOKE_UNKNOWN,     /* not a key of this build */
+    FW_REVOKE_LAST,        /* the last key of its kind */
+} fw_revoke_check_t;
+fw_revoke_check_t fw_sign_revoke_check(uint8_t kind, const uint8_t id[FW_SIGN_KEY_ID_LEN]);
+/* Revoked key `i` (i < fw_sign_revoked_count()), for listings. */
+size_t fw_sign_revoked_count(void);
+void fw_sign_revoked_at(size_t i, uint8_t *kind, uint8_t id[FW_SIGN_KEY_ID_LEN]);
+/* The id of key `i` of `kind` built into this firmware (i < fw_sign_key_count() or
+   fw_sign_lms_key_count()). 0 = ok. */
+int fw_sign_key_id_at(uint8_t kind, size_t i, uint8_t id[FW_SIGN_KEY_ID_LEN]);
 
 /* Does `policy` let an image with this result in? */
 bool fw_sign_accept(fw_sig_result_t r, fw_sig_policy_t policy);
 
-/* "none", "ok", "format", "unknown-key", "signature", "target", "image" (the Python and Go
-   checks use the same words). */
+/* "none", "ok", "format", "unknown-key", "signature", "target", "image", "revoked-key" (the
+   Python and Go checks use the same words; only the pod knows what it revoked). */
 const char *fw_sign_result_name(fw_sig_result_t r);
 
 fw_sig_policy_t fw_sign_policy(void);

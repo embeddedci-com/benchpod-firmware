@@ -26,6 +26,10 @@
    (fw_sign.h). A pod whose policy is "required" refuses firmware without it, so an update can
    never quietly turn the check off. Set by every image that has the sig_policy command. */
 #define FW_INFO_FLAG_ENFORCES_SIG  0x1u
+/* In the loader's block only: the loader reads the boot log's signature policy (format 2 required,
+   revoked keys; boot_log.h BL_K_POLICY / BL_K_REVOKE). The app sets those only above such a
+   loader: an older one would install what the policy refuses. */
+#define FW_INFO_FLAG_LOADER_POLICY 0x2u
 
 typedef struct {
     uint32_t magic;          /* FW_INFO_MAGIC */

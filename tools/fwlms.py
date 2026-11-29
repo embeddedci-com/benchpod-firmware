@@ -234,3 +234,136 @@ class Signer:
         if not verify(self.pub, msg, sig):
             raise SystemExit("LMS self-check failed")
         return sig
+
+
+# ---- HSS, two levels (RFC 8554 section 6, L = 2) ----
+#
+# The root key (offline, its public key built into the firmware) signs release keys; a release key
+# signs the manifests. A release key file comes with <file>.cert: the root's LMS signature over its
+# public key. The HSS signature: u32 Nspk (1) || root signature || release public key || release
+# signature over the message.
+
+HSS_L1_PUB_OFF = 4 + SIG_LEN
+HSS_L1_SIG_OFF = HSS_L1_PUB_OFF + PUB_LEN
+HSS_SIG_LEN = HSS_L1_SIG_OFF + SIG_LEN   # 2,964
+
+
+def hss_verify(root_pub, msg, sig):
+    if len(sig) != HSS_SIG_LEN or sig[:4] != _u32(1):
+        return False
+    l1 = sig[HSS_L1_PUB_OFF:HSS_L1_SIG_OFF]
+    return verify(root_pub, l1, sig[4:HSS_L1_PUB_OFF]) and verify(l1, msg, sig[HSS_L1_SIG_OFF:])
+
+
+def read_cert(path):
+    with open(path + ".cert") as f:
+        c = json.load(f)
+    return bytes.fromhex(c["root_pub"]), bytes.fromhex(c["pub"]), bytes.fromhex(c["sig"])
+
+
+def new_release_key(root_path, out):
+    """A new release (level-1) key at `out` (+ .state), signed by the root key at `root_path`
+    (one of the root's one-time keys): the root's signature goes in `out`.cert. Returns
+    (root public key, release public key)."""
+    if os.path.exists(out + ".cert"):
+        raise FileExistsError(f"{out}.cert already exists: never overwrite an LMS key")
+    root = Signer(root_path)
+    pub = keygen(out)
+    sig = root.sign(pub)
+    if not verify(root.pub, pub, sig):
+        raise SystemExit("root signature self-check failed")
+    _write_private(out + ".cert", json.dumps({"root_pub": root.pub.hex(), "pub": pub.hex(),
+                                              "sig": sig.hex()}) + "\n", mode=0o644)
+    return root.pub, pub
+
+
+class HssSigner:
+    """Signs with a release key and its root certificate. `pub` is the ROOT public key (the trust
+    anchor the manifest's key id names)."""
+
+    def __init__(self, release_path):
+        try:
+            self.pub, l1_pub, self.cert = read_cert(release_path)
+        except FileNotFoundError:
+            raise SystemExit(f"{release_path}.cert is missing: not a release key (make one with "
+                             "`fwsign.py hss-new-release-key <root key> <out>`)")
+        self.l1 = Signer(release_path)
+        if self.l1.pub != l1_pub:
+            raise SystemExit(f"{release_path}.cert belongs to another release key")
+        self.l1_pub = l1_pub
+
+    def remaining(self):
+        return self.l1.remaining()
+
+    def sign(self, msg):
+        sig = _u32(1) + self.cert + self.l1_pub + self.l1.sign(msg)
+        if not hss_verify(self.pub, msg, sig):
+            raise SystemExit("HSS self-check failed")
+        return sig
+
+
+# ---- counter recovery ----
+
+def public_of(path):
+    """The public key of the private key at `path`: from its state file, or (the state lost)
+    recomputed from the key (a few seconds: the whole tree)."""
+    I, seed = load_private(path)
+    try:
+        pub = bytes.fromhex(read_state(path)["pub"])
+        if pub[8:24] == I:
+            return pub
+    except (FileNotFoundError, KeyError, ValueError):
+        pass
+    return public_key(I, _tree(I, seed)[1])
+
+
+def published_qs(pub, items, context):
+    """The one-time keys `pub` used in the format 2 manifests `items` ((name, bytes) pairs): for a
+    root key the q of its signatures over release keys, for a release key the q of its signatures
+    over manifests. Only signatures that verify count. Returns (sorted distinct q list, names
+    skipped, reused q list: one q over two different messages)."""
+    kid = key_id(pub)
+    seen, skipped = {}, []
+    for name, m in items:
+        tail = m[136:]
+        if len(m) != 128 + 8 + HSS_SIG_LEN or m[4:6] != b"\x02\x00" or tail[:4] != _u32(1):
+            skipped.append(name)
+            continue
+        l1 = tail[HSS_L1_PUB_OFF:HSS_L1_SIG_OFF]
+        if m[128:136] == kid:                       # pub is the root: its signature over l1
+            msg, sig = l1, tail[4:HSS_L1_PUB_OFF]
+        elif l1 == pub:                             # pub is the release key: over the manifest
+            msg, sig = context + m[:64] + m[128:136], tail[HSS_L1_SIG_OFF:]
+        else:
+            skipped.append(name)
+            continue
+        if not verify(pub, msg, sig):
+            skipped.append(name)
+            continue
+        seen.setdefault(int.from_bytes(sig[:4], "big"), set()).add(msg)
+    reused = sorted(q for q, msgs in seen.items() if len(msgs) > 1)
+    return sorted(seen), skipped, reused
+
+
+def recover_state(path, qs, margin=50, write=True):
+    """next_q from the published signatures: max(q) + 1 + margin (margin alone when none were
+    published), never below the local counter. Returns (old next_q or None, new next_q). With
+    write, the state file is (re)written atomically."""
+    pub = public_of(path)
+    try:
+        st = read_state(path)
+        old = int(st["next_q"])
+    except FileNotFoundError:
+        st, old = {}, None
+    new = (max(qs) + 1 if qs else 0) + margin
+    if old is not None and old > new:
+        new = old
+    if new >= LEAVES:
+        raise SystemExit(f"{path}: the counter would be {new}, past the last of {LEAVES} one-time keys: "
+                         "make a new LMS key")
+    if write and new != old:
+        st["next_q"] = new
+        st["pub"] = pub.hex()
+        _write_atomic(path + ".state", json.dumps(st) + "\n")
+    return old, new
+

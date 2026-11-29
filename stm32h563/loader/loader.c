@@ -19,6 +19,7 @@
 #include "fw_image.h"
 #include "fw_info.h"
 #include "fw_sign.h"
+#include "sig_lock_apply.h"
 #include "blob_store.h"
 #include "mbedtls/sha256.h"
 
@@ -77,7 +78,7 @@ const void *const g_loader_vectors[16] = {
 /* The release file's fw_info: what a 4.0.x pod and the server read before installing it. */
 __attribute__((section(".fw_info"), used))
 const fw_info_t g_loader_fw_info = {
-    FW_INFO_MAGIC, FW_IMAGE_LAYOUT, FW_INFO_MIN_FLASH_KB, { FW_INFO_FLAG_ENFORCES_SIG, 0u },
+    FW_INFO_MAGIC, FW_IMAGE_LAYOUT, FW_INFO_MIN_FLASH_KB, { FW_INFO_FLAG_ENFORCES_SIG | FW_INFO_FLAG_LOADER_POLICY, 0u },
 };
 
 static void kick(void) { IWDG->KR = 0x0000AAAAu; }
@@ -483,6 +484,8 @@ int main(void)
     bl_state_t st;
     bl_replay(log_read, NULL, &st);
     if (st.board_set) s_pins = st.board_pins;
+    /* The signature policy the app latched (sig_lock): what an install or a restore must pass. */
+    sig_lock_apply(&st);
 
     bl_result_t r = bl_loader_run(&s_io);
 

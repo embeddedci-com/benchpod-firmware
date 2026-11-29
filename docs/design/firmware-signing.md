@@ -56,7 +56,7 @@ The context string follows the `DEVICE_ID_CTX_*` convention in `device_identity.
 target means a signed gateware blob can never be installed as firmware. Bump `:v1` and `format`
 together on any breaking change.
 
-## Format 2: hybrid Ed25519 + LMS (1,588 bytes per asset)
+## Format 2: hybrid Ed25519 + HSS/LMS (3,100 bytes per asset)
 
 Published as `<asset>.sig2` next to the format 1 `<asset>.sig`, for a few releases both (a pod
 that knows only format 1 refuses format 2: the format field is under the Ed25519 signature).
@@ -65,57 +65,129 @@ Plan and reasons: [post-quantum.md](post-quantum.md), step 4.
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 128 | the format 1 manifest above, with format = 2; its Ed25519 signature covers bytes 0..63 as before |
-| 128 | 8 | lms_key_id: first 8 bytes of SHA-256(LMS public key) |
-| 136 | 1,452 | LMS signature over `"benchpod-fw-sign:v2-lms" \|\| 0x00 \|\| bytes 0..63 \|\| lms_key_id` |
+| 128 | 8 | lms_key_id: first 8 bytes of SHA-256(the HSS **root** public key) |
+| 136 | 4 | Nspk = 1 (u32 big-endian): two levels |
+| 140 | 1,452 | the root's LMS signature over the release key's 56-byte public key |
+| 1,592 | 56 | the release (level-1) LMS public key |
+| 1,648 | 1,452 | the release key's LMS signature over `"benchpod-fw-sign:v2-lms" \|\| 0x00 \|\| bytes 0..63 \|\| lms_key_id` |
 
-- LMS parameters (RFC 8554, NIST SP 800-208): `LMS_SHA256_M32_H10` with `LMOTS_SHA256_N32_W8`.
-  The pod verifies with mbedTLS (`MBEDTLS_LMS_C`, verify only). An LMS public key is 56 bytes:
-  type, LMOTS type, the 16-byte identifier I and the 32-byte root.
-- Hybrid: a format 2 manifest passes only if both signatures verify and both keys are built in.
-  Format 1 stays accepted for now. `fw_sign_set_require_pq(true)` refuses format 1; a later release
-  turns it on (and the loader with it, in a loader update).
-- Results use the format 1 words: an unknown LMS key is `unknown-key`, a bad LMS signature is
-  `signature`, a format 2 manifest without its LMS part is `format`.
+Bytes 136..3,099 are an HSS signature (RFC 8554 section 6, L = 2) under the root's HSS public key.
+
+- Parameters (RFC 8554, NIST SP 800-208): both levels `LMS_SHA256_M32_H10` with
+  `LMOTS_SHA256_N32_W8`. The pod verifies with mbedTLS (`MBEDTLS_LMS_C`, verify only), once per
+  level: the release key under the root, then the message under the release key. No new crypto
+  code. An LMS public key is 56 bytes: type, LMOTS type, the 16-byte identifier I and the 32-byte
+  root.
+- **Two keys.** The root keys are the trust anchors: `keys/lms-release-N.pub` (and the dev root on
+  a non-release build), compiled into the loader and the app, never read from the W25Q. A root key
+  signs only release keys: 1,024 of them. A release key signs manifests: 1,024 signatures, about
+  140 releases at seven assets a release. So one root lasts for good, and a leaked release key is
+  revoked by its id (`sig_lock`, kind `lms-release`) without a firmware or loader change.
+- Hybrid: a format 2 manifest passes only if both signatures verify and both keys are built in
+  (the Ed25519 key and the HSS root). Format 1 stays accepted until `sig_lock` latches format 2.
+- Results use the format 1 words: an unknown root key is `unknown-key`, a bad signature at either
+  level (or Nspk not 1) is `signature`, a revoked root or release key is `revoked-key`, a format 2
+  manifest without its whole post-quantum part is `format`.
 
 **Transport.** `ota_begin` (LAN, USB, console) and the cloud's `ota.begin` keep their 128-byte
-`sig`: for format 2 that is the first 128 bytes. The client sends the remaining 1,460 bytes as data
+`sig`: for format 2 that is the first 128 bytes. The client sends the remaining 2,972 bytes as data
 right after the image (offset = image size), in the same `ota_data` / `ota.data` stream; `size`
 and `sha256` stay the image's own. The pod checks Ed25519 at the begin (nothing is staged after a
 bad one), then at `ota_end` the image's SHA-256 and both signatures over the whole manifest; a
-missing or bad LMS part fails the end (`incomplete image: format 2 LMS part missing`,
-`signature: signature (the post-quantum part)`). The firmware slot keeps the
-whole manifest (`BLOB_EXTRA_MAX` is 1,792 bytes), and the loader checks both signatures again
-before it installs or restores the image. Bridge images stay format 1 (the bridge checks its
-manifest itself).
+missing or bad post-quantum part fails the end (`incomplete image: format 2 LMS part missing`,
+`signature: signature (the post-quantum part)`). The firmware slot keeps the whole manifest
+(`BLOB_EXTRA_MAX` is 3,328 bytes, in the slot's 4 KB header sector), and the loader checks both
+signatures again before it installs or restores the image. Bridge images stay format 1 (the
+bridge checks its manifest itself).
 
-**Keys.** LMS is stateful: each signature uses one of the key's 1,024 one-time keys, and signing
-two messages with the same one breaks the key. `tools/fwlms.py` keeps the private key (a 32-byte
-seed and I, file mode 0600) apart from its counter (`<key>.state`). The signer advances the
-counter and syncs it to disk before it makes a signature (a crash can skip a one-time key, never
-reuse one), refuses to sign without the state file or past the last one-time key, and checks
-every signature against the public key before writing it. One signature per asset: about seven
-a release, so a key lasts more than 140 releases.
+**Keys.** LMS is stateful: each signature uses one of a key's 1,024 one-time keys, and signing two
+messages with the same one breaks the key. `tools/fwlms.py` keeps a private key (a 32-byte seed
+and I, file mode 0600) apart from its counter (`<key>.state`). The signer advances the counter and
+syncs it to disk before it makes a signature (a crash can skip a one-time key, never reuse one),
+refuses to sign without the state file or past the last one-time key, and checks every signature
+before writing it.
 
-- `python3 tools/fwsign.py keygen-lms <file>`: a new key and `<file>.state`; prints the public key.
-- `fwsign.py sign` and `sign-blobs` with `--lms-key <file>` also write the `.sig2` files.
-- `fwsign.py verify --lms-pub <file>` checks a `.sig2`.
-- Dev builds: `make dev-key` also makes `~/.config/benchpod/fw-signing-dev.lms` (and its `.state`),
-  which non-release builds trust. Builds sign format 2 only with `SIGN_LMS=1`, so everyday builds
-  do not use up the dev key's one-time keys.
-- Release: `keys/lms-release-1.pub` is a **placeholder** (its private half was deleted when it was
-  made), so no format 2 release manifest verifies yet.
+- `python3 tools/fwsign.py keygen-lms <root>`: a new root key and `<root>.state`; prints the
+  public key (what goes in `keys/lms-release-N.pub`).
+- `fwsign.py hss-new-release-key <root> <release>`: a new release key (`<release>`,
+  `<release>.state`) and `<release>.cert`, the root's signature over its public key (one of the
+  root's one-time keys).
+- `fwsign.py sign` and `sign-blobs` with `--lms-key <release>` also write the `.sig2` files (the
+  release key with its `.cert` next to it).
+- `fwsign.py verify --lms-pub <root public key>` checks a `.sig2`.
+- `fwsign.py lms-recover-state <key> --from-releases` works for both: for the root it counts the
+  root's signatures over release keys, for a release key its signatures over manifests.
+- Dev builds: `make dev-key` also makes the dev root `~/.config/benchpod/fw-signing-dev.lms` (which
+  non-release builds trust) and its release key `fw-signing-dev-release.lms` (+ `.cert`). Builds sign
+  format 2 only with `SIGN_LMS=1`, so everyday builds do not use up one-time keys.
+- Release: `keys/lms-release-1.pub` is the release HSS root (lms_key_id `b8941b336ef346a2`). The
+  owner keeps the root offline: its seed is kept in a password manager, and its `.state` counter
+  lives only with the private key and is never restored from a backup (a restored older counter
+  would reuse one-time keys; rebuild a lost one with `lms-recover-state`). Never commit a private
+  key or a `.state` file.
 
-**TODO (owner, before the first format 2 release):** make the real release LMS key pair on an
-offline machine (`fwsign.py keygen-lms`), replace `keys/lms-release-1.pub` with its public key,
-and keep the private key and its `.state` file offline together, with a backup that is never used
-while the original exists (a restored older counter would reuse one-time keys). Never commit
-either file. Sign releases with `LMS_KEY=<file> tools/sign_published_release.sh <tag> <ed25519 key>`
-(the CI release job keeps signing format 1: a counter cannot safely live in CI).
+**Workflow.** The root comes out once per release key: `hss-new-release-key` on the offline
+machine, then the release key (with its `.state` and `.cert`) signs releases with
+`LMS_KEY=<release key> tools/sign_published_release.sh <tag> <ed25519 key>`, which first checks
+its counter against what is published (the CI release job keeps signing format 1: a counter
+cannot safely live in CI). `fwsign.py pubkey-lms <release key>` shows the one-time keys left; make
+the next release key well before it runs out (about every 140 releases), or at once when one may
+have leaked, and then revoke the old one's id on pods that lock their policy.
 
 Test vectors: `tools/fwsign.py vectors --format 2` writes `stm32h563/test/vectors/fwsign2_vectors.json`
-and `.h` (a fixed test LMS key), kept apart from the format 1 vectors that other checkers read.
-`test_fw_sign2` runs them through mbedTLS, a separate RFC 8554 implementation from the Python
-signer; `test_ota_pq` runs format 2 through the OTA state machine.
+and `.h` (a fixed test root and release key), kept apart from the format 1 vectors that other
+checkers read. `test_fw_sign2` runs them through mbedTLS, a separate RFC 8554 implementation from
+the Python signer; `test_ota_pq` runs format 2 through the OTA state machine.
+
+## Locking the signature policy (`sig_lock`)
+
+Two locks for a pod whose owner wants it, both kept in the loader's boot log
+(`stm32h563/src/boot_log.h`) and enforced by the loader and the app alike. No network command
+undoes them; only the USB console clears them: `sig-lock clear confirm` (the USB serial console, so someone at
+the pod; never Ethernet, Wi-Fi, the USB network API or the cloud). It rewrites the boot log like a
+compaction, keeping the install state, and a power cut leaves the locks either all there or gone.
+A USB DFU install does **not** clear them: the MCU's ROM DFU maps bank 1 only
+(`@Internal Flash /0x08000000/128*08Kg`), and the boot log is in bank 2. A chip erase would, but
+it also wipes the device identity, certificates and calibration there. The console clear adds no
+hole: someone at the pod can already install an unsigned app by DFU, which could erase the log. Not OTP, not config_store: the
+records live in the boot log the loader reads.
+
+- **Format 2 required** (record `POLICY`, bit `BL_POLICY_PQ`): `fw_sign` refuses format 1
+  manifests for the pod's own targets, so OTA takes only `.sig2` and the loader installs or
+  restores only images whose slot holds a format 2 manifest (and the unsigned copy of the running
+  firmware the app saved itself before an update, whose sha256 the boot log pins:
+  [ota-fallback.md](ota-fallback.md)). The bridge's targets (6, 8) have no
+  format 2 and stay format 1. Set only when the running firmware came from a format 2 manifest
+  that still verifies (else `force`), so a pod does not lock itself out before `.sig2` releases
+  exist.
+- **Revoked keys** (records `REVOKE` + `REVOKE_X`, the kind and the 8-byte key id): a manifest
+  signed by a revoked Ed25519 key, HSS root or HSS release key is `revoked-key`, for every target but the bridge
+  identity certificates (made once in the factory). Only a built-in key (never the last one of
+  its kind), or any release key id (kind `lms-release`: those are not built in), at most 8. A firmware still signed by a revoked key no longer installs or restores,
+  including the confirmed rollback image: revoke a key after a release signed by another one is
+  installed.
+
+The records only ever add a restriction. At boot the loader and the app replay the log and hand
+the policy to `fw_sign` (`sig_lock_apply.h`). The app sets them only above a loader that reads
+them (`FW_INFO_FLAG_LOADER_POLICY` in the loader's `fw_info`). Commands: JSON `sig_lock` (tier T3,
+a `confirm` word; the USB link, a paired LAN computer or the cloud) and the console's `sig-lock`;
+`ota_status` reports `sig_policy`.
+
+**Power cuts.** Every record is one flash quad-word with a check word. The log is compacted (erase,
+rewrite) every few hundred updates; compaction writes the latch into the new header itself, a
+`POLICY` record right after it, then the revocations, before anything else. Replay also collects
+intact policy records from a sector whose header is gone. What remains: a cut during the sector
+erase or the header write can lose the latch, and one in the next five writes a revocation (well
+under a millisecond after the erase). The boot log has one sector and the persistence area has no
+free one for a second copy. `sig_lock` shows what the pod enforces. Host-tested with a cut at every
+step (`test_boot_log`), and the policy end to end (`test_sig_lock`, `test_ota_pq`).
+
+**Recovering an LMS counter.** `fwsign.py lms-recover-state <key> --from-releases` reads `q` from
+every published `.sig2` of `embeddedci-com/benchpod-firmware` whose signature by that key (the
+root's over a release key, or the release key's over a manifest) verifies, and writes
+`max + 1 + 50` into `<key>.state`, never lower than what is there.
+`tools/sign_published_release.sh` refuses to sign when the local counter is behind what is
+published.
 
 ## Pod side
 
