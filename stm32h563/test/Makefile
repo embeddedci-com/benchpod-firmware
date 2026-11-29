@@ -71,6 +71,7 @@ CLOUDRX_SRCS  := test_cloud_rx.c ../src/cloud_rx.c
 CLOUDCAPS_SRCS := test_cloud_caps.c ../src/cloud_caps.c ../src/bp_json.c
 CLOUDBACKOFF_SRCS := test_cloud_backoff.c ../src/cloud_backoff.c
 BOOTLOG_SRCS := test_boot_log.c ../src/boot_log.c
+CLOUDCERTTIME_SRCS := test_cloud_cert_time.c ../src/cloud_cert_time.c
 CLOUDREPLY_SRCS := test_cloud_reply_cap.c ../src/cloud_reply_cap.c ../src/bp_errors.c ../src/bp_json.c
 DEVID_SRCS     = test_device_identity.c ../src/device_identity.c ../src/b64url.c mocks/mock_flash.c $(MONOCYPHER)
 WSFRAME_SRCS  := test_ws_frame.c ../src/ws_frame.c ../src/bp_json.c
@@ -405,7 +406,11 @@ build/test_cloud_backoff: $(CLOUDBACKOFF_SRCS)
 
 build/test_boot_log: $(BOOTLOG_SRCS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) $(SANITIZE) $(BOOTLOG_SRCS) -o $@ build/test_cloud_cert_time:
+	$(CC) $(CFLAGS) $(SANITIZE) $(BOOTLOG_SRCS) -o $@
+
+build/test_cloud_cert_time: $(CLOUDCERTTIME_SRCS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(CLOUDCERTTIME_SRCS) -o $@
 
 build/test_cloud_reply_cap: $(CLOUDREPLY_SRCS)
 	@mkdir -p build
@@ -806,6 +811,7 @@ run: $(TESTS)
 	@tail -n 1 build/test_cloud_reply_cap.log
 	@./build/test_cloud_backoff
 	@./build/test_boot_log
+	@./build/test_cloud_cert_time
 	@./build/test_device_identity > build/test_device_identity.log || { cat build/test_device_identity.log; exit 1; }
 	@tail -n 1 build/test_device_identity.log
 	@./build/test_ws_frame
