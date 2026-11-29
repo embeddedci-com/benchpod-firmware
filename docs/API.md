@@ -5766,9 +5766,14 @@ to none (Ethernet, Wi-Fi and the cloud get `BP0043`, setting `rollback_floor`); 
 
 ### `sig_lock` — lock the signature policy for good
 
-Feature `sig_lock`. Two locks that **cannot be undone in software**: the pod keeps them in the
-loader's boot log, the loader and the firmware both enforce them, and only a USB DFU install of
-the release file (which erases the flash) clears them.
+Feature `sig_lock`. Two locks that **no command over the network can undo**: the pod keeps them
+in the loader's boot log, and the loader and the firmware both enforce them. only the USB console clears them: `sig-lock clear confirm` (the USB serial console, so someone at
+the pod; never Ethernet, Wi-Fi, the USB network API or the cloud). It rewrites the boot log like a
+compaction, keeping the install state, and a power cut leaves the locks either all there or gone.
+A USB DFU install does **not** clear them: the MCU's ROM DFU maps bank 1 only
+(`@Internal Flash /0x08000000/128*08Kg`), and the boot log is in bank 2. A chip erase would, but
+it also wipes the device identity, certificates and calibration there. The console clear adds no
+hole: someone at the pod can already install an unsigned app by DFU, which could erase the log.
 
 ```json
 {"cmd":"sig_lock"}

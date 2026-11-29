@@ -1086,4 +1086,4 @@ rev = 25
 firmware = "next"
 dated = "code"
 docs = "API.md#sig_lock--lock-the-signature-policy-for-good"
-note = "sig_lock latches \"format 2 required\" or revokes a built-in signing key (Ed25519 or LMS) in the boot log, for good: the loader and the app enforce it, only a DFU install clears it. ota_status reports sig_policy (\"pq-required\" or \"format1-allowed\"); a manifest signed by a revoked key is \"revoked-key\". Console: sig-lock."
+note = "sig_lock latches \"format 2 required\" or revokes a built-in signing key (Ed25519 or LMS) in the boot log: the loader and the app enforce it; only the USB console clears it (sig-lock clear confirm), a DFU install does not. ota_status reports sig_policy (\"pq-required\" or \"format1-allowed\"); a manifest signed by a revoked key is \"revoked-key\". Console: sig-lock."

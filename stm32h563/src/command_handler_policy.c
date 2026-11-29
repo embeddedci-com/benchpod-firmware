@@ -93,8 +93,8 @@ const char *sig_lock_policy_name(void) { return fw_sign_require_pq() ? "pq-requi
 /* {"cmd":"sig_lock"} -> {"sig_policy":"pq-required|format1-allowed","keys":[{"kind","key_id","revoked"}]}
    {"cmd":"sig_lock","require_pq":true,"confirm":"require-pq"[,"force":true]}
    {"cmd":"sig_lock","revoke":"<16 hex>","kind":"ed25519|lms|lms-release","confirm":"revoke-key"}
-   Both writes are for good: the boot log keeps them and the loader enforces them too; only a DFU
-   install clears them. They come from the USB link or the cloud (tier T3: an organization owner or
+   The boot log keeps both writes and the loader enforces them too; no JSON command undoes them,
+   only the USB console's sig-lock clear (a DFU install does not reach bank 2). They come from the USB link or the cloud (tier T3: an organization owner or
    admin), or a paired LAN computer; the console has sig-lock. */
 void handle_sig_lock(int conn_id, const char *json) {
     char v[24] = {0}, why[200];
@@ -109,8 +109,8 @@ void handle_sig_lock(int conn_id, const char *json) {
         char confirm[16] = {0};
         bp_json_get(json, "confirm", confirm, sizeof(confirm));
         if (strcmp(confirm, pq ? "require-pq" : "revoke-key") != 0) {
-            send_error(conn_id, pq ? "sig_lock: this is for good (only DFU clears it): add \"confirm\":\"require-pq\""
-                                   : "sig_lock: this is for good (only DFU clears it): add \"confirm\":\"revoke-key\"");
+            send_error(conn_id, pq ? "sig_lock: only the USB console can undo this: add \"confirm\":\"require-pq\""
+                                   : "sig_lock: only the USB console can undo this: add \"confirm\":\"revoke-key\"");
             return;
         }
         const char *busy = bus_busy_reason();   /* reads the running firmware's slot in the W25Q */

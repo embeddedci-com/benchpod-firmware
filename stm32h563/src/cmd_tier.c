@@ -212,7 +212,7 @@ static const cmd_desc_t k_tiers[] = {
     { { "ota_commit", CMD_TIER_T3 }, CMD_F_ANY_CLIENT, CMD_FN(handle_ota_commit), NULL },
     { { "ota_abort", CMD_TIER_T3 }, CMD_F_ANY_CLIENT, CMD_FN(handle_ota_abort), NULL },
     { { "ota_selftest", CMD_TIER_T3 }, CMD_F_ANY_CLIENT, CMD_FN(handle_ota_selftest), NULL },
-    /* latches the signature policy for good (only DFU clears it): T3, like an update */
+    /* latches the signature policy (only the USB console clears it): T3, like an update */
     { { "sig_lock", CMD_TIER_T3 }, 0, CMD_FN(handle_sig_lock), NULL },
 };
 

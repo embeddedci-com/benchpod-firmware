@@ -510,8 +510,10 @@ endif
 #   command_handler_{net,wiring,power,pins,usb}.c, HAL rcc_ex, fw_sign_lms.c + mbedTLS lms/lmots
 #   (2026-11-29, for the LMS verifier: network/profile/power/pin/USB command setup, clock setup at
 #   boot, and the LMS check once per update; its SHA-256 stays -O2)
-#   command_handler_{dac,analog,status,lease,module,spi,i2c,can}.c, sensor_cmd.c, prog_desc.c -5.4 (2026-11-29,
-#   for sig_lock and HSS: command parsing and replies, device tables; the DAC loop, wave16, the sensor VM and
+#   command_handler_{dac,analog,status,lease,module,spi,i2c,can}.c, sensor_cmd.c, prog_desc.c, cmd_tier.c,
+#   lease_local.c -6.7 (2026-11-29,
+#   for sig_lock and HSS: command parsing and replies, device tables, the per-command table and
+#   lease lookups; the DAC loop, wave16, the sensor VM and
 #   the capture read-back and the SPI stream stay -O2)
 # Not here on purpose: scpi_server.c (paced reply send) and cloud_client.c (tunnel/WebSocket data).
 COLD_OS_OBJS := console adc_cal dac_limits ota wifi_bridge wifi_bridge_net wifi_bridge_ota \
@@ -527,7 +529,7 @@ COLD_OS_OBJS := console adc_cal dac_limits ota wifi_bridge wifi_bridge_net wifi_
                 command_handler_usb stm32h5xx_hal_rcc_ex fw_sign_lms \
                 command_handler_dac command_handler_analog command_handler_status command_handler_lease \
                 command_handler_module sensor_cmd prog_desc command_handler_spi command_handler_i2c \
-                command_handler_can
+                command_handler_can cmd_tier lease_local
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS))): CFLAGS += -Os
 $(BUILD_DIR)/mbedtls/lms.o $(BUILD_DIR)/mbedtls/lmots.o: CFLAGS += -Os
 # -O2: measured on a v3r2 pod (2026-11-05, with the ICACHE on) AES-GCM 1.75x and SHA-256 1.2x

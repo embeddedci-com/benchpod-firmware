@@ -142,9 +142,15 @@ the Python signer; `test_ota_pq` runs format 2 through the OTA state machine.
 ## Locking the signature policy (`sig_lock`)
 
 Two locks for a pod whose owner wants it, both kept in the loader's boot log
-(`stm32h563/src/boot_log.h`) and enforced by the loader and the app alike; nothing in software
-undoes them, only a USB DFU install (which erases the flash) clears them. Not OTP: a pod that went
-wrong can be recovered on the bench.
+(`stm32h563/src/boot_log.h`) and enforced by the loader and the app alike. No network command
+undoes them; only the USB console clears them: `sig-lock clear confirm` (the USB serial console, so someone at
+the pod; never Ethernet, Wi-Fi, the USB network API or the cloud). It rewrites the boot log like a
+compaction, keeping the install state, and a power cut leaves the locks either all there or gone.
+A USB DFU install does **not** clear them: the MCU's ROM DFU maps bank 1 only
+(`@Internal Flash /0x08000000/128*08Kg`), and the boot log is in bank 2. A chip erase would, but
+it also wipes the device identity, certificates and calibration there. The console clear adds no
+hole: someone at the pod can already install an unsigned app by DFU, which could erase the log. Not OTP, not config_store: the
+records live in the boot log the loader reads.
 
 - **Format 2 required** (record `POLICY`, bit `BL_POLICY_PQ`): `fw_sign` refuses format 1
   manifests for the pod's own targets, so OTA takes only `.sig2` and the loader installs or
