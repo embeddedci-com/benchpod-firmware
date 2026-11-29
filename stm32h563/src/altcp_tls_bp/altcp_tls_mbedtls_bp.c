@@ -106,7 +106,7 @@
 #include "mbedtls/memory_buffer_alloc.h"
 #include "mbedtls/ssl_cache.h"
 #include "mbedtls/ssl_ticket.h"
-#include "lan_tls_resume.h"   /* BenchPod: a session without a client certificate is not resumed */
+#include "lan_tls_resume.h"   /* BenchPod: tickets carry the client certificate; none: no resume */
 
 #include "mbedtls/ssl_internal.h" /* to call mbedtls_flush_output after ERR_MEM */
 
@@ -310,6 +310,8 @@ altcp_mbedtls_lower_recv_process(struct altcp_pcb *conn, altcp_mbedtls_state_t *
   if (!(state->flags & ALTCP_MBEDTLS_FLAGS_HANDSHAKE_DONE)) {
     /* handle connection setup (handshake not done) */
     int ret = mbedtls_ssl_handshake(&state->ssl_context);
+    /* BenchPod: a resumed TLS 1.3 handshake gets its ticket's client certificate (lan_tls_resume.h) */
+    lan_tls_resume_attach(&state->ssl_context);
     /* try to send data... */
     altcp_output(conn->inner_conn);
     if (state->bio_bytes_read) {
@@ -931,7 +933,7 @@ altcp_tls_create_config(int is_server, u8_t cert_count, u8_t pkey_count, int hav
     return NULL;
   }
 
-  mbedtls_ssl_conf_session_tickets_cb(&conf->conf, mbedtls_ssl_ticket_write, lan_tls_ticket_parse,
+  mbedtls_ssl_conf_session_tickets_cb(&conf->conf, lan_tls_ticket_write, lan_tls_ticket_parse,
     &conf->ticket_ctx);
   }
 #endif

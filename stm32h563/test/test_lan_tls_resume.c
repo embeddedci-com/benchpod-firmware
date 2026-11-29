@@ -19,11 +19,16 @@
 #include "mbedtls/pk.h"
 #include "mbedtls/sha256.h"
 #include "mbedtls/ssl.h"
+#if defined(MBEDTLS_SSL_CACHE_C)
 #include "mbedtls/ssl_cache.h"
+#endif
 #include "mbedtls/ssl_ticket.h"
 #include "mbedtls/x509_crt.h"
 #include "mbedtls/x509_csr.h"
 #include "mbedtls/bignum.h"
+#if defined(MBEDTLS_PSA_CRYPTO_C)
+#include "psa/crypto.h"
+#endif
 
 static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { printf("FAIL %s:%d: ", __func__, __LINE__); \
@@ -81,7 +86,9 @@ static void key_fp(const mbedtls_x509_crt *c, uint8_t fp[32]) {   /* as net_serv
 
 /* ---- the pod's server configuration ---- */
 static mbedtls_ssl_config sconf;
+#if defined(MBEDTLS_SSL_CACHE_C)
 static mbedtls_ssl_cache_context cache;
+#endif
 static mbedtls_ssl_ticket_context tickets;
 static int verify_calls;   /* the server parsed a client certificate: a full handshake with one */
 static int vf(void *a, mbedtls_x509_crt *c, int d, uint32_t *f) { (void)a; (void)c; (void)d; (void)f; verify_calls++; return 0; }
@@ -94,16 +101,27 @@ static void server_setup(ident_t *srv, int use_cache, int use_tickets) {
     mbedtls_ssl_conf_ca_chain(&sconf, NULL, NULL);
     mbedtls_ssl_conf_authmode(&sconf, MBEDTLS_SSL_VERIFY_OPTIONAL);
     mbedtls_ssl_conf_verify(&sconf, vf, NULL);
-    mbedtls_ssl_cache_init(&cache); mbedtls_ssl_ticket_init(&tickets);
+    mbedtls_ssl_ticket_init(&tickets);
+#if defined(MBEDTLS_SSL_CACHE_C)
+    mbedtls_ssl_cache_init(&cache);
     if (use_cache) mbedtls_ssl_conf_session_cache(&sconf, &cache, lan_tls_cache_get, mbedtls_ssl_cache_set);
+#else
+    (void)use_cache;   /* TLS 1.3 only: no session-id cache (lwipopts.h) */
+#endif
     if (use_tickets) {
         mbedtls_ssl_ticket_setup(&tickets, mbedtls_ctr_drbg_random, &drbg, MBEDTLS_CIPHER_AES_256_GCM, 3600);
-        mbedtls_ssl_conf_session_tickets_cb(&sconf, mbedtls_ssl_ticket_write, lan_tls_ticket_parse, &tickets);
+        mbedtls_ssl_conf_session_tickets_cb(&sconf, lan_tls_ticket_write, lan_tls_ticket_parse, &tickets);
     }
 }
 static void server_free(void) {
-    mbedtls_ssl_config_free(&sconf); mbedtls_ssl_cache_free(&cache); mbedtls_ssl_ticket_free(&tickets);
+    mbedtls_ssl_config_free(&sconf); mbedtls_ssl_ticket_free(&tickets);
+#if defined(MBEDTLS_SSL_CACHE_C)
+    mbedtls_ssl_cache_free(&cache);
+#endif
 }
+
+/* Set: the next connect_once flips this byte (from the end) of the ticket it offers. */
+static size_t tamper_from_end;
 
 /* What the server saw on one connection. */
 typedef struct { int ok; int cert; uint8_t fp[32]; } seen_t;
@@ -117,21 +135,36 @@ static seen_t connect_once(ident_t *id, mbedtls_ssl_session *resume, mbedtls_ssl
     mbedtls_ssl_conf_rng(&cconf, mbedtls_ctr_drbg_random, &drbg);
     mbedtls_ssl_conf_authmode(&cconf, MBEDTLS_SSL_VERIFY_NONE);
     if (id) mbedtls_ssl_conf_own_cert(&cconf, &id->crt, &id->key);
+#if defined(RESUME_TEST_CLIENT_TLS12)
+    mbedtls_ssl_conf_max_tls_version(&cconf, MBEDTLS_SSL_VERSION_TLS1_2);
+#endif
+#if defined(MBEDTLS_SSL_PROTO_TLS1_3)
+    /* mbedTLS's TLS 1.3 client drops NewSessionTicket unless asked (Python and Go keep them). */
+    mbedtls_ssl_conf_tls13_enable_signal_new_session_tickets(&cconf, MBEDTLS_SSL_TLS1_3_SIGNAL_NEW_SESSION_TICKETS_ENABLED);
+#endif
     pipe_t *p = calloc(1, sizeof *p); io_t ci = { p, 1 }, si = { p, 0 };
     mbedtls_ssl_context c, s; mbedtls_ssl_init(&c); mbedtls_ssl_init(&s);
     mbedtls_ssl_setup(&c, &cconf); mbedtls_ssl_setup(&s, &sconf);
     mbedtls_ssl_set_bio(&c, &ci, io_send, io_recv, NULL); mbedtls_ssl_set_bio(&s, &si, io_send, io_recv, NULL);
+    if (resume && tamper_from_end && resume->ticket && resume->ticket_len > tamper_from_end)
+        resume->ticket[resume->ticket_len - tamper_from_end] ^= 0x01;
+    tamper_from_end = 0;
     if (resume && mbedtls_ssl_set_session(&c, resume) != 0) { printf("set_session failed\n"); failures++; }
     int rc = 0, rs = 0;
     for (int i = 0; i < 100 && (c.state != MBEDTLS_SSL_HANDSHAKE_OVER || s.state != MBEDTLS_SSL_HANDSHAKE_OVER); i++) {
         if (c.state != MBEDTLS_SSL_HANDSHAKE_OVER) rc = mbedtls_ssl_handshake(&c);
-        if (s.state != MBEDTLS_SSL_HANDSHAKE_OVER) rs = mbedtls_ssl_handshake(&s);
+        if (s.state != MBEDTLS_SSL_HANDSHAKE_OVER) { rs = mbedtls_ssl_handshake(&s); lan_tls_resume_attach(&s); }
         if ((rc && rc != MBEDTLS_ERR_SSL_WANT_READ && rc != MBEDTLS_ERR_SSL_WANT_WRITE) ||
             (rs && rs != MBEDTLS_ERR_SSL_WANT_READ && rs != MBEDTLS_ERR_SSL_WANT_WRITE)) break;
     }
     if (c.state == MBEDTLS_SSL_HANDSHAKE_OVER && s.state == MBEDTLS_SSL_HANDSHAKE_OVER) {
         unsigned char x[4];   /* application data: the client also reads the server's last flight */
-        mbedtls_ssl_write(&s, (const unsigned char *)"abc", 3); mbedtls_ssl_read(&c, x, 3);
+        mbedtls_ssl_write(&s, (const unsigned char *)"abc", 3);
+        int rd;   /* a TLS 1.3 ticket arrives first: WANT_READ, then RECEIVED_NEW_SESSION_TICKET */
+        for (int k = 0; k < 8; k++) {
+            rd = mbedtls_ssl_read(&c, x, 3);
+            if (rd != MBEDTLS_ERR_SSL_WANT_READ && rd != MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) break;
+        }
         r.ok = 1;
         const mbedtls_x509_crt *peer = mbedtls_ssl_get_peer_cert(&s);
         if (peer) { r.cert = 1; key_fp(peer, r.fp); }
@@ -199,7 +232,20 @@ static void run_mode(const char *name, int use_cache, int use_tickets) {
     CHECK(e.ok && e2.ok && !paired(&e, &list) && !paired(&e2, &list), "%s: unknown key is never paired", name);
     mbedtls_ssl_session_free(&ses);
 
-    /* 6. A client with no certificate at all: always works, always unpaired. */
+    /* 6. A ticket whose sealed part (TLS 1.3: the certificate and its tag at the end) was changed is
+          refused: a full handshake, with the certificate. */
+    if (use_tickets) {
+        mbedtls_ssl_session_init(&ses);
+        seen_t g = connect_once(&alice, NULL, &ses);
+        v0 = verify_calls;
+        tamper_from_end = 20;   /* inside the sealed certificate (TLS 1.3) or the inner tag (1.2) */
+        seen_t g2 = connect_once(&alice, &ses, &ses);
+        CHECK(g.ok && g2.ok && verify_calls == v0 + 1 && paired(&g2, &list),
+              "%s: changed ticket: full handshake, still paired", name);
+        mbedtls_ssl_session_free(&ses);
+    }
+
+    /* 7. A client with no certificate at all: always works, always unpaired. */
     mbedtls_ssl_session_init(&ses);
     seen_t f = connect_once(NULL, NULL, &ses);
     seen_t f2 = connect_once(NULL, &ses, &ses);
@@ -209,12 +255,22 @@ static void run_mode(const char *name, int use_cache, int use_tickets) {
 }
 
 int main(void) {
+#if defined(MBEDTLS_PSA_CRYPTO_C)
+    if (psa_crypto_init() != PSA_SUCCESS) { puts("psa"); return 1; }
+#endif
     mbedtls_ctr_drbg_init(&drbg); mbedtls_entropy_init(&ent);
     if (mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &ent, NULL, 0)) { puts("drbg"); return 1; }
     run_mode("tickets+cache", 1, 1);
     run_mode("tickets", 0, 1);
-    run_mode("cache", 1, 0);
-    if (failures) { printf("test_lan_tls_resume: %d FAILED\n", failures); return 1; }
-    puts("test_lan_tls_resume: PASS");
+#if defined(MBEDTLS_SSL_PROTO_TLS1_2)
+    run_mode("cache", 1, 0);   /* session-id resumption: TLS 1.2 only */
+#endif
+#if defined(RESUME_TEST_CLIENT_TLS12)
+#define RESUME_TEST_NAME "test_lan_tls_resume_tls12"
+#else
+#define RESUME_TEST_NAME "test_lan_tls_resume"
+#endif
+    if (failures) { printf(RESUME_TEST_NAME ": %d FAILED\n", failures); return 1; }
+    puts(RESUME_TEST_NAME ": PASS");
     return 0;
 }

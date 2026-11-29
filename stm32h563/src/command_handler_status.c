@@ -60,6 +60,7 @@
 #include "lwip/stats.h"    /* lwIP memory high-water marks */
 #include "lwip/memp.h"
 #include "lan_tls.h"
+uint32_t net_lan_tls_refused(void);     /* net_server.h (which pulls in lwIP for the host tests) */
 
 #include <stdio.h>
 #include <string.h>
@@ -215,9 +216,9 @@ static void status_emit(bp_emit_t *e, const status_in_t *in, bool brief) {
            the `lan_tls` command has it. */
         lan_tls_info_t tls;
         lan_tls_get_info(&tls);
-        bp_emit(e, "\"lan_tls\":{\"port\":%d,\"https_only\":%s,\"scpi\":%s,\"sha256\":\"%s\"},", LAN_TLS_PORT,
-                pod_policy_https_only() ? "true" : "false", pod_policy_scpi() ? "true" : "false",
-                tls.ready ? tls.sha256 : "");
+        bp_emit(e, "\"lan_tls\":{\"port\":%d,\"https_only\":%s,\"scpi\":%s,\"sha256\":\"%s\",\"refused\":%lu},",
+                LAN_TLS_PORT, pod_policy_https_only() ? "true" : "false", pod_policy_scpi() ? "true" : "false",
+                tls.ready ? tls.sha256 : "", (unsigned long)net_lan_tls_refused());
     }
     /* The pod's copy of the cloud lease (lease_gate.h). The server owns the lease, so a cloud
        client has it already: full form only. */
@@ -318,8 +319,9 @@ void handle_diag(int conn_id, const char *json) {
     bp_emit_t e;
     bp_emit_init(&e, resp, sizeof(resp));
     extern volatile uint32_t g_malloc_failures;   /* main.c: allocations that failed after boot */
-    bp_emit(&e, "{\"status\":\"ok\",\"data\":{\"heap_free\":%u,\"heap_min\":%u,\"stack_min\":%u,",
-            sys_health_heap_free(), sys_health_heap_min_free(), sys_health_stack_min_free());
+    bp_emit(&e, "{\"status\":\"ok\",\"data\":{\"heap_free\":%u,\"heap_min\":%u,\"stack_min\":%u,\"msp_min\":%u,\"libc_heap\":%u,",
+            sys_health_heap_free(), sys_health_heap_min_free(), sys_health_stack_min_free(),
+            sys_health_msp_free(), sys_health_libc_heap_used());
     bp_emit(&e, "\"lwip_mem_max\":%lu,\"lwip_mem_size\":%lu,\"pbuf_pool_max\":%u,\"pbuf_pool_size\":%u,",
             (unsigned long)lwip_stats.mem.max, (unsigned long)lwip_stats.mem.avail,
             (unsigned)lwip_stats.memp[MEMP_PBUF_POOL]->max, (unsigned)lwip_stats.memp[MEMP_PBUF_POOL]->avail);

@@ -61,8 +61,12 @@ uint32_t lan_tls_generation(void);
 /* Any task: a consistent copy of the current info. */
 void lan_tls_get_info(lan_tls_info_t *out);
 
-/* Any task. NULL = done (stored and in use for new connections), else why not. */
+/* hw worker only (the writer runs in an XIP session, lan_cert.h; a capture or upload on the bus makes
+   it busy). NULL = done (stored and in use for new connections), else why not. */
 const char *lan_tls_regenerate(void);
+
+/* hw worker loop: makes the certificate lan_tls_init() found missing, once the bus is up. */
+void lan_tls_poll(void);
 /* pem: the certificate (chain) and an unencrypted private key, PEM, in any order. */
 const char *lan_tls_install(const uint8_t *pem, size_t len);
 /* Only the checks lan_tls_install makes (both parse, the key matches the certificate). */

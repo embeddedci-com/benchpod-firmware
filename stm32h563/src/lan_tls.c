@@ -10,6 +10,11 @@
 #include "net_server.h"
 #include "ota.h"
 #include "bp_log.h"
+#include "hw_worker.h"
+#include "lan_cert.h"
+#include "xip_image.h"
+#include "xip_session.h"
+#include "command_handler_internal.h"   /* bus_busy_reason */
 
 #include "lwip/altcp_tls.h"
 
@@ -347,67 +352,32 @@ static void clients_copy(lan_clients_t *out)
     taskEXIT_CRITICAL();
 }
 
-/* Generate a P-256 key and a self-signed certificate into rec. Returns its length, 0 on error. */
-static size_t generate(uint8_t *rec)
+/* Generate a P-256 key and a self-signed certificate as PEM (hw worker: the writer runs in an XIP
+   session, lan_cert.h). key_pem has KEY_PEM_MAX bytes, crt_pem CRT_PEM_MAX. NULL or the reason. */
+enum { KEY_PEM_MAX = 300, CRT_PEM_MAX = 1200 };
+static const char *generate_pem(char *key_pem, char *crt_pem, char *why, size_t why_cap)
 {
     char name[24], cn[32], local[32];
     pod_name(name);
     snprintf(cn, sizeof(cn), "CN=%s", name);
     snprintf(local, sizeof(local), "%s.local", name);
-
-    enum { KEY_PEM_MAX = 300, CRT_PEM_MAX = 1200 };
-    char *key_pem = pvPortMalloc(KEY_PEM_MAX + CRT_PEM_MAX);
-    if (!key_pem) return 0;
-    char *crt_pem = key_pem + KEY_PEM_MAX;
-    size_t n = 0;
     rng_t r;
-    mbedtls_pk_context pk;
-    mbedtls_x509write_cert w;
-    mbedtls_pk_init(&pk);
-    mbedtls_x509write_crt_init(&w);
     TickType_t t0 = xTaskGetTickCount();
-    if (rng_open(&r) != 0) goto out;
-    if (mbedtls_pk_setup(&pk, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY)) != 0) goto out;
-    if (mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, mbedtls_pk_ec(pk), mbedtls_ctr_drbg_random, &r.drbg) != 0)
-        goto out;
-
+    if (rng_open(&r) != 0) { rng_close(&r); return "the random generator failed"; }
     uint8_t serial[8];
-    if (mbedtls_ctr_drbg_random(&r.drbg, serial, sizeof(serial)) != 0) goto out;
-    serial[0] = (uint8_t)((serial[0] & 0x7Fu) | 0x40u);   /* positive, full length */
-
-    mbedtls_x509_san_list san2 = { .node = { .type = MBEDTLS_X509_SAN_DNS_NAME,
-        .san.unstructured_name = { .p = (unsigned char *)local, .len = strlen(local) } }, .next = NULL };
-    mbedtls_x509_san_list san1 = { .node = { .type = MBEDTLS_X509_SAN_DNS_NAME,
-        .san.unstructured_name = { .p = (unsigned char *)name, .len = strlen(name) } }, .next = &san2 };
-    mbedtls_asn1_sequence eku = { .buf = { .tag = MBEDTLS_ASN1_OID,
-        .len = MBEDTLS_OID_SIZE(MBEDTLS_OID_SERVER_AUTH), .p = (unsigned char *)MBEDTLS_OID_SERVER_AUTH }, .next = NULL };
-
-    mbedtls_x509write_crt_set_version(&w, MBEDTLS_X509_CRT_VERSION_3);
-    mbedtls_x509write_crt_set_md_alg(&w, MBEDTLS_MD_SHA256);
-    mbedtls_x509write_crt_set_subject_key(&w, &pk);
-    mbedtls_x509write_crt_set_issuer_key(&w, &pk);
-    if (mbedtls_x509write_crt_set_subject_name(&w, cn) != 0 ||
-        mbedtls_x509write_crt_set_issuer_name(&w, cn) != 0 ||
-        mbedtls_x509write_crt_set_serial_raw(&w, serial, sizeof(serial)) != 0 ||
-        mbedtls_x509write_crt_set_validity(&w, "20250101000000", "99991231235959") != 0 ||
-        mbedtls_x509write_crt_set_basic_constraints(&w, 0, -1) != 0 ||
-        mbedtls_x509write_crt_set_key_usage(&w, MBEDTLS_X509_KU_DIGITAL_SIGNATURE) != 0 ||
-        mbedtls_x509write_crt_set_ext_key_usage(&w, &eku) != 0 ||
-        mbedtls_x509write_crt_set_subject_alternative_name(&w, &san1) != 0)
-        goto out;
-    if (mbedtls_x509write_crt_pem(&w, (unsigned char *)crt_pem, CRT_PEM_MAX, mbedtls_ctr_drbg_random, &r.drbg) != 0)
-        goto out;
-    if (mbedtls_pk_write_key_pem(&pk, (unsigned char *)key_pem, KEY_PEM_MAX) != 0) goto out;
-    n = rec_build(rec, ORIGIN_GENERATED, key_pem, strlen(key_pem) + 1, crt_pem, strlen(crt_pem) + 1, s_clients);
-    log_printf("[tls] generated an EC P-256 key and a certificate for %s in %lu ms\n", name,
-               (unsigned long)((xTaskGetTickCount() - t0) * portTICK_PERIOD_MS));
-out:
-    mbedtls_x509write_crt_free(&w);
-    mbedtls_pk_free(&pk);
+    const char *ret = NULL;
+    if (mbedtls_ctr_drbg_random(&r.drbg, serial, sizeof(serial)) != 0) ret = "the random generator failed";
+    if (!ret) {
+        serial[0] = (uint8_t)((serial[0] & 0x7Fu) | 0x40u);   /* positive, full length */
+        lan_cert_args_t a = { mbedtls_ctr_drbg_random, &r.drbg, cn, name, local, serial, sizeof(serial),
+                              key_pem, KEY_PEM_MAX, crt_pem, CRT_PEM_MAX };
+        if (lan_cert_make(&a, why, why_cap) != 0) ret = why;
+    }
     rng_close(&r);
-    memset(key_pem, 0, KEY_PEM_MAX);
-    vPortFree(key_pem);
-    return n;
+    if (!ret)
+        log_printf("[tls] generated an EC P-256 key and a certificate for %s in %lu ms\n", name,
+                   (unsigned long)((xTaskGetTickCount() - t0) * portTICK_PERIOD_MS));
+    return ret;
 }
 
 static void publish_error(const char *why)
@@ -418,18 +388,50 @@ static void publish_error(const char *why)
     info_publish(&in);
 }
 
-/* Generate, store and use a new certificate (net task). */
-static const char *regenerate_here(void)
+/* Store and use a generated key and certificate, keeping the paired computers (net task). */
+static const char *apply_generated(const char *key_pem, const char *crt_pem)
 {
     uint8_t *rec = rec_alloc();
     if (!rec) return "out of memory";
     const char *why = NULL;
-    size_t n = generate(rec);   /* keeps the paired computers (s_clients) */
-    if (!n) why = "could not generate a key and certificate";
+    size_t n = rec_build(rec, ORIGIN_GENERATED, key_pem, strlen(key_pem) + 1, crt_pem, strlen(crt_pem) + 1,
+                         s_clients);
+    if (!n) why = "could not build the certificate record";
     else if (rec_save(rec, n) != 0) why = "could not save the certificate";
     else why = apply_record(rec, n, true);
     rec_free(rec);
     return why;
+}
+
+/* None stored at boot (or a damaged one): lan_tls_poll() makes one on the hw worker. */
+static volatile bool s_gen_wanted;
+static uint32_t s_gen_retry_at;
+static bool s_gen_failed_logged;
+
+/* ---- the writer, from the W25Q (lan_cert.h) ---- */
+
+int lan_cert_make(lan_cert_args_t *a, char *why, size_t why_cap)
+{
+#if defined(BENCHPOD_EMI_TEST)
+    int rc = lan_cert_write(a);   /* the EMC test build links it into internal flash */
+#else
+    if (!hw_worker_is_current()) { snprintf(why, why_cap, "internal error: certificate off the hw worker"); return -1; }
+    const char *busy = bus_busy_reason();
+    if (busy) { snprintf(why, why_cap, "%s", busy); return -1; }
+    xip_err_t xe = xip_image_check_slot(XIP_IMG_USB);
+    if (xe == XIP_OK) xe = xip_session_begin(XIP_IMG_USB);
+    if (xe != XIP_OK) {
+        if (xe == XIP_ERR_SLOT || xe == XIP_ERR_NO_IMAGE)
+            snprintf(why, why_cap, "making a certificate needs the xip blob, which is missing or from another "
+                     "build: install the blobs (benchpod install-blobs)");
+        else snprintf(why, why_cap, "%s", xip_img_err_text(XIP_IMG_USB, xe));
+        return -1;
+    }
+    int rc = xip_session_call_ctx(XIP_FN_LAN_CERT_MAKE, a);
+    xip_session_end();
+#endif
+    if (rc != 0) snprintf(why, why_cap, "could not generate a key and certificate (-0x%04x)", (unsigned)-rc);
+    return rc;
 }
 
 /* ---- public -------------------------------------------------------------------------------- */
@@ -454,13 +456,12 @@ void lan_tls_init(void)
     }
     rec_free(rec);
     if (why) {
-        /* None stored, or a damaged one: a pod must never be left without TLS. */
-        why = regenerate_here();
-        if (why) {
-            log_printf("[tls] no certificate: %s\n", why);
-            publish_error(why);
-            return;
-        }
+        /* None stored, or a damaged one: a pod must never be left without TLS. The writer runs
+           from the W25Q, so the hw worker makes it once the bus is up (lan_tls_poll). */
+        log_printf("[tls] no certificate (%s): generating one\n", why);
+        publish_error("generating a certificate");
+        s_gen_wanted = true;
+        return;
     }
     lan_tls_info_t in;
     lan_tls_get_info(&in);
@@ -530,10 +531,10 @@ static void install_job(void *arg)
     vPortFree(mem);
 }
 
-static void regen_job(void *arg)
+static void apply_job(void *arg)
 {
     job_t *j = arg;
-    j->why = regenerate_here();
+    j->why = apply_generated((const char *)j->pem, (const char *)j->pem + KEY_PEM_MAX);
 }
 
 static const char *run(void (*fn)(void *), job_t *j)
@@ -542,10 +543,41 @@ static const char *run(void (*fn)(void *), job_t *j)
     return j->why;
 }
 
+static char s_regen_why[96];
+
 const char *lan_tls_regenerate(void)
 {
-    job_t j = { 0 };
-    return run(regen_job, &j);
+    if (!hw_worker_is_current()) return "internal error: lan_tls_regenerate off the hw worker";
+    char *pem = pvPortMalloc(KEY_PEM_MAX + CRT_PEM_MAX);
+    if (!pem) return "out of memory";
+    memset(pem, 0, KEY_PEM_MAX + CRT_PEM_MAX);
+    const char *why = generate_pem(pem, pem + KEY_PEM_MAX, s_regen_why, sizeof(s_regen_why));
+    if (!why) {
+        job_t j = { .pem = (const uint8_t *)pem };
+        why = run(apply_job, &j);
+    }
+    memset(pem, 0, KEY_PEM_MAX + CRT_PEM_MAX);
+    vPortFree(pem);
+    if (!why) s_gen_wanted = false;
+    return why;
+}
+
+void lan_tls_poll(void)
+{
+    if (!s_gen_wanted) return;
+    uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
+    if (s_gen_retry_at && (int32_t)(now - s_gen_retry_at) < 0) return;
+    const char *why = lan_tls_regenerate();
+    if (!why) {
+        lan_tls_info_t in;
+        lan_tls_get_info(&in);
+        log_printf("[tls] port %d: %s %s, %s, sha256 %.16s...\n", LAN_TLS_PORT, in.origin, in.key, in.subject, in.sha256);
+        return;
+    }
+    /* A busy bus clears soon; a missing xip blob only when the blobs are installed. */
+    s_gen_retry_at = (now + 5000u) | 1u;
+    if (!s_gen_failed_logged) { log_printf("[tls] no certificate yet: %s (retrying)\n", why); s_gen_failed_logged = true; }
+    publish_error(why);
 }
 
 const char *lan_tls_install(const uint8_t *pem, size_t len)

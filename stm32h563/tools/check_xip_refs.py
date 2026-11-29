@@ -15,7 +15,8 @@
 2. Inside .xip, function addresses appear only in the table: XIP code hands no callback to
    anything that could run it outside a session.
 3. XIP objects (xip_mod_*.o, the prog image's protocol files, sensor_def_compile.o and
-   sensor_def_expr.o) have no .data or .bss.
+   sensor_def_expr.o, the LAN certificate writer and the mbedTLS writers it alone uses) have no
+   .data or .bss.
 """
 import glob
 import os
@@ -55,7 +56,8 @@ IMAGES = (
 )
 # The XIP objects of each image, by object file pattern, for the "no static state" rule.
 OBJECTS = ("xip_mod_*.o", "xip_prog_mod.o", "prog_updi.o", "prog_pic.o", "prog_c2.o", "prog_tpi.o", "prog_pdi.o", "prog_sbw.o",
-           "sensor_def_compile.o", "sensor_def_expr.o")
+           "sensor_def_compile.o", "sensor_def_expr.o",
+           "lan_cert_writer.o", "x509write_crt.o", "x509write.o", "x509_create.o", "pkwrite.o")
 
 
 def symbols(elf):
