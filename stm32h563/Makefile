@@ -510,8 +510,8 @@ endif
 #   command_handler_{net,wiring,power,pins,usb}.c, HAL rcc_ex, fw_sign_lms.c + mbedTLS lms/lmots
 #   (2026-11-29, for the LMS verifier: network/profile/power/pin/USB command setup, clock setup at
 #   boot, and the LMS check once per update; its SHA-256 stays -O2)
-#   command_handler_{dac,analog,status,lease,module,spi,i2c}.c, sensor_cmd.c, prog_desc.c -5.0 (2026-11-29,
-#   for sig_lock: command parsing and replies, device tables; the DAC loop, wave16, the sensor VM and
+#   command_handler_{dac,analog,status,lease,module,spi,i2c,can}.c, sensor_cmd.c, prog_desc.c -5.4 (2026-11-29,
+#   for sig_lock and HSS: command parsing and replies, device tables; the DAC loop, wave16, the sensor VM and
 #   the capture read-back and the SPI stream stay -O2)
 # Not here on purpose: scpi_server.c (paced reply send) and cloud_client.c (tunnel/WebSocket data).
 COLD_OS_OBJS := console adc_cal dac_limits ota wifi_bridge wifi_bridge_net wifi_bridge_ota \
@@ -526,7 +526,8 @@ COLD_OS_OBJS := console adc_cal dac_limits ota wifi_bridge wifi_bridge_net wifi_
                 command_handler_net command_handler_wiring command_handler_power command_handler_pins \
                 command_handler_usb stm32h5xx_hal_rcc_ex fw_sign_lms \
                 command_handler_dac command_handler_analog command_handler_status command_handler_lease \
-                command_handler_module sensor_cmd prog_desc command_handler_spi command_handler_i2c
+                command_handler_module sensor_cmd prog_desc command_handler_spi command_handler_i2c \
+                command_handler_can
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS))): CFLAGS += -Os
 $(BUILD_DIR)/mbedtls/lms.o $(BUILD_DIR)/mbedtls/lmots.o: CFLAGS += -Os
 # -O2: measured on a v3r2 pod (2026-11-05, with the ICACHE on) AES-GCM 1.75x and SHA-256 1.2x
@@ -656,9 +657,11 @@ $(BUILD_DIR)/blob_manifest.o: $(GEN_BLOB_MANIFEST)
 # signs its own image and blobs with that key (build/*.sig), so OTA, install-blobs and hwe2e can
 # send a signed update to a pod running a dev build. CI signs releases itself (release-stm32.yml).
 DEV_SIGN_KEY  ?= $(HOME)/.config/benchpod/fw-signing-dev.key
-# Format 2 (post-quantum) manifests also need an LMS key: keys/lms-release-N.pub, and on a dev build
-# this machine's LMS key (`make dev-key` makes it next to the Ed25519 one, with its .state counter).
+# Format 2 (post-quantum) manifests also need an HSS root: keys/lms-release-N.pub, and on a dev build
+# this machine's root (`make dev-key` makes it next to the Ed25519 key, with its .state counter, and
+# a release key signed by it, which signs the dev .sig2 files).
 DEV_LMS_KEY   ?= $(HOME)/.config/benchpod/fw-signing-dev.lms
+DEV_LMS_RELEASE ?= $(HOME)/.config/benchpod/fw-signing-dev-release.lms
 FWSIGN        := python3 ../tools/fwsign.py
 FW_VERSION    := $(shell sed -n 's/^\#define FIRMWARE_VERSION "\(.*\)"/\1/p' src/version.h)
 SIGN_PUBS     := $(sort $(wildcard keys/release-*.pub))
@@ -685,7 +688,7 @@ FORCE:
 # also format 2 (`<file>.sig2`, Ed25519 + LMS). Not by default: every LMS signature uses up one of
 # the key's 1,024 one-time keys.
 SIGNED_OUT := $(if $(DEV_SIGN_PUB),$(BUILD_DIR)/$(TARGET).bin.sig)
-LMS_SIGN_ARG := $(if $(filter 1,$(SIGN_LMS)),--lms-key $(DEV_LMS_KEY))
+LMS_SIGN_ARG := $(if $(filter 1,$(SIGN_LMS)),--lms-key $(DEV_LMS_RELEASE))
 $(BUILD_DIR)/$(TARGET).bin.sig: $(BUILD_DIR)/$(TARGET).bin $(GEN_BLOB_MANIFEST) $(DEV_SIGN_KEY)
 	@$(FWSIGN) sign --key $(DEV_SIGN_KEY) $(LMS_SIGN_ARG) --target firmware --release $(FW_VERSION) $<
 	@$(FWSIGN) sign-blobs --key $(DEV_SIGN_KEY) $(LMS_SIGN_ARG) --release $(FW_VERSION) $(BLOB_DIR)/blobs-manifest.json
@@ -697,6 +700,8 @@ dev-key:
 	 else $(FWSIGN) keygen $(DEV_SIGN_KEY); fi
 	@if [ -f $(DEV_LMS_KEY) ]; then $(FWSIGN) pubkey-lms $(DEV_LMS_KEY); \
 	 else $(FWSIGN) keygen-lms $(DEV_LMS_KEY); fi
+	@if [ -f $(DEV_LMS_RELEASE) ]; then $(FWSIGN) pubkey-lms $(DEV_LMS_RELEASE); \
+	 else $(FWSIGN) hss-new-release-key $(DEV_LMS_KEY) $(DEV_LMS_RELEASE); fi
 
 # The embedded C3 slave image is a ~1.07 MB vendored binary, intentionally NOT in
 # git (caught by *.bin). If it's absent, fail the build loudly with the command to
