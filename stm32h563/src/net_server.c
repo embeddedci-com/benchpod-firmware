@@ -33,6 +33,8 @@
 #include "board_variant.h"   /* board_has_wifi_module */
 #include "esp_rom_flash.h"
 #include "conn_tx.h"
+#include "net_evict.h"
+#include "command_handler_internal.h"   /* conn_proto: idle JSON connections */
 #include "hw_worker.h"
 #include "bp_limits.h"
 #if defined(BENCHPOD_EMI_TEST)
@@ -54,6 +56,7 @@
 #include "mbedtls/sha256.h"
 #include "bp_features.h"   /* BP_API: the mDNS TXT api= */
 #include "lwip/timeouts.h"
+#include "lwip/sys.h"            /* sys_now: connection idle times */
 
 #include "lwip/dhcp.h"
 #include "lwip/apps/mdns.h"
@@ -122,6 +125,7 @@ static volatile uint8_t s_close_req[NET_MAX_CONN];    /* worker asked to close  
 static volatile bool    s_conn_usb[NET_MAX_CONN];     /* accepted on the USB network adapter */
 static bool             s_lan_up;                     /* the external LAN may connect (lan_access) */
 static volatile int8_t  s_nodelay_req[NET_MAX_CONN];  /* -1 none, 0/1 desired     */
+static uint32_t s_conn_rx_ms[NET_MAX_CONN], s_conn_tx_ms[NET_MAX_CONN];   /* net_evict.h (net task) */
 
 /* ---- multihoming: one LwIP, two netifs (Ethernet always + Wi-Fi via the
    ESP32-C3). Ethernet is preferred; Wi-Fi is a fallback used only when it is
@@ -423,7 +427,7 @@ static err_t srv_recv(void *arg, struct altcp_pcb *tpcb, struct pbuf *p, err_t e
         return ERR_OK;
     }
     if (err != ERR_OK) { pbuf_free(p); return err; }
-    if (id >= 0 && id < NET_MAX_CONN) conn_note_client_key(id, tpcb);
+    if (id >= 0 && id < NET_MAX_CONN) { conn_note_client_key(id, tpcb); s_conn_rx_ms[id] = sys_now(); }
 #if defined(BENCHPOD_EMI_TEST)
     if (id >= 0 && id < NET_MAX_CONN && s_http[id]) { http_recv(id, tpcb, p); return ERR_OK; }
 #endif
@@ -497,6 +501,51 @@ static void srv_err(void *arg, err_t err)
     if (id >= 0 && id < NET_MAX_CONN) { hw_worker_submit_closed(id); conn_detach(id); }
 }
 
+/* Close connection id now and tell the worker (net task). */
+static void conn_close_now(int id)
+{
+    if (conn_pcb[id]) {
+        struct altcp_pcb *pcb = conn_pcb[id];
+        conn_detach(id);
+        conn_unhook(pcb);
+        if (altcp_close(pcb) != ERR_OK) altcp_abort(pcb);
+    }
+    conn_tx_reset(id);
+    hw_worker_submit_closed(id);   /* worker releases gate/stream state */
+}
+
+static void evict_views(net_evict_view_t v[NET_MAX_CONN])
+{
+    for (int i = 0; i < NET_MAX_CONN; i++) {
+        proto_t p = conn_proto(i);
+        v[i] = (net_evict_view_t){
+            .open = conn_pcb[i] != NULL,
+            .tls = s_conn_tls[i] != NULL,
+            .json = p == PROTO_JSON || p == PROTO_UNKNOWN,
+            .busy = s_close_req[i] || hw_worker_conn_busy(i) || conn_tx_used(i) > 0,
+            .last_rx_ms = s_conn_rx_ms[i],
+            .last_tx_ms = s_conn_tx_ms[i],
+        };
+    }
+}
+
+/* Clients keep their command connection open: close those idle for NET_IDLE_CLOSE_MS (net task,
+   about once a second). They dial again when they need the pod. */
+static void net_idle_sweep(void)
+{
+    static uint32_t last;
+    uint32_t now = sys_now();
+    if (now - last < 1000u) return;
+    last = now;
+    net_evict_view_t v[NET_MAX_CONN];
+    evict_views(v);
+    for (int i = 0; i < NET_MAX_CONN; i++) {
+        if (!net_evict_idle(&v[i], now, NET_IDLE_CLOSE_MS)) continue;
+        LOG_D("[net] closing connection %d: idle for %lu s\n", i, (unsigned long)((now - v[i].last_tx_ms) / 1000u));
+        conn_close_now(i);
+    }
+}
+
 static int tls_sessions(void)
 {
     int n = 0;
@@ -528,6 +577,18 @@ static err_t srv_accept(void *arg, struct altcp_pcb *newpcb, err_t err)
     /* HTTPS-only (the default from 4.0.0): plaintext :8080 from the external LAN only for SCPI,
        when that is on (command_handler_transport refuses JSON there). */
     if (!tls && !usb && s_https_only && !s_scpi) { altcp_abort(newpcb); return ERR_ABRT; }
+    if (tls && tls_sessions() >= LAN_TLS_MAX_SESSIONS) {
+        /* All taken: the one idle the longest makes room (net_evict.h). */
+        net_evict_view_t v[NET_MAX_CONN];
+        evict_views(v);
+        uint32_t now = sys_now();
+        int old = net_evict_pick(v, NET_MAX_CONN, now, NET_EVICT_MIN_IDLE_MS);
+        if (old >= 0) {
+            LOG_I("[net] TLS: closing connection %d (idle %lu ms) for a new client\n", old,
+                  (unsigned long)(now - v[old].last_tx_ms));
+            conn_close_now(old);
+        }
+    }
     if (tls && (tls_sessions() >= LAN_TLS_MAX_SESSIONS ||
                 xPortGetFreeHeapSize() < LAN_TLS_HEAP_FLOOR + LAN_TLS_HANDSHAKE_HEAP)) {
         LOG_W("[net] TLS client refused: %d sessions, %u B heap free\n", tls_sessions(),
@@ -542,6 +603,7 @@ static err_t srv_accept(void *arg, struct altcp_pcb *newpcb, err_t err)
 #endif
     s_close_req[id]   = 0;
     s_nodelay_req[id] = -1;
+    s_conn_rx_ms[id] = s_conn_tx_ms[id] = sys_now();
     conn_pcb[id] = newpcb;
     s_conn_usb[id] = usb;
     s_conn_refused[id] = false;
@@ -585,7 +647,7 @@ static void net_tx_drain(void)
             conn_tx_advance(id, n);
             wrote = true;
         }
-        if (wrote) altcp_output(pcb);
+        if (wrote) { altcp_output(pcb); s_conn_tx_ms[id] = sys_now(); }
 #if defined(BENCHPOD_EMI_TEST)
         if (http_line_out) http_finish(id);   /* the API reply is one line */
 #endif
@@ -630,14 +692,7 @@ static void net_apply_worker_requests(void)
         }
         if (s_close_req[id]) {
             s_close_req[id] = 0;
-            if (conn_pcb[id]) {
-                struct altcp_pcb *pcb = conn_pcb[id];
-                conn_detach(id);
-                conn_unhook(pcb);
-                if (altcp_close(pcb) != ERR_OK) altcp_abort(pcb);
-            }
-            conn_tx_reset(id);
-            hw_worker_submit_closed(id);   /* worker releases gate/stream state */
+            conn_close_now(id);
         }
     }
 }
@@ -1301,6 +1356,7 @@ void net_poll(void)
     wifi_bridge_net_poll();          /* Wi-Fi bridge: pairing, retries, STATUS  */
 #endif
     net_tx_drain();                  /* worker reply rings -> lwIP              */
+    net_idle_sweep();                /* idle command connections (net_evict.h)  */
 #if defined(BENCHPOD_EMI_TEST)
     if (!s_eth_admin_down) emi_test_net_poll(&s_eth.netif);   /* the EMI build's UDP stream */
 #endif

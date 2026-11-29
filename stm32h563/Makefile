@@ -124,6 +124,7 @@ C_SOURCES := \
   src/usb_device.c \
   src/ethernetif.c \
   src/net_server.c \
+  src/net_evict.c \
   src/net_dhcp.c \
   src/net_route.c \
   src/mdns_nsec.c \
