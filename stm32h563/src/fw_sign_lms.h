@@ -28,4 +28,7 @@ fw_lms_result_t fw_sign_lms_check(const uint8_t (*keys)[FW_SIGN_LMS_PUB_LEN], si
                                   const uint8_t *msg, size_t msg_len,
                                   const uint8_t *sig, size_t sig_len);
 
+/* key_id of an LMS public key: SHA-256(pub)[0..7]. 0 = ok. */
+int fw_sign_lms_key_id(const uint8_t pub[FW_SIGN_LMS_PUB_LEN], uint8_t id[FW_SIGN_LMS_KEY_ID_LEN]);
+
 #endif /* FW_SIGN_LMS_H */

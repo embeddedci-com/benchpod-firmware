@@ -245,6 +245,9 @@ static int check_signature(const uint8_t *sig, size_t sig_len, const uint8_t exp
           fw_sign_policy_name(fw_sign_policy()), external_lan ? ", from the LAN" : "");
     char e[64];
     const char *why = signature_refusal(external_lan, e, sizeof(e));
+    if (why && s_sig == FW_SIG_FORMAT && fw_sign_require_pq() && sig && sig_len >= 6u && sig[4] == 1u &&
+        sig[5] == 0u)   /* sig_lock latched format 2 (fw_boot.h) */
+        why = "signature: format (this pod requires format 2: send the .sig2)";
     if (!why && s_pq && s_target == OTA_TARGET_BRIDGE)   /* the bridge checks format 1 itself */
         why = "signature: format (the bridge takes format 1 manifests)";
     if (!why) {

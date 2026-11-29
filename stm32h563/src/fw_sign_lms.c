@@ -10,6 +10,14 @@
 
 #include <string.h>
 
+int fw_sign_lms_key_id(const uint8_t pub[FW_SIGN_LMS_PUB_LEN], uint8_t id[FW_SIGN_LMS_KEY_ID_LEN])
+{
+    uint8_t h[32];
+    if (mbedtls_sha256(pub, FW_SIGN_LMS_PUB_LEN, h, 0) != 0) return -1;
+    memcpy(id, h, FW_SIGN_LMS_KEY_ID_LEN);
+    return 0;
+}
+
 fw_lms_result_t fw_sign_lms_check(const uint8_t (*keys)[FW_SIGN_LMS_PUB_LEN], size_t n,
                                   const uint8_t key_id[FW_SIGN_LMS_KEY_ID_LEN],
                                   const uint8_t *msg, size_t msg_len,
@@ -17,8 +25,8 @@ fw_lms_result_t fw_sign_lms_check(const uint8_t (*keys)[FW_SIGN_LMS_PUB_LEN], si
 {
     const uint8_t *pub = NULL;
     for (size_t i = 0; i < n && !pub; i++) {
-        uint8_t h[32];
-        if (mbedtls_sha256(keys[i], FW_SIGN_LMS_PUB_LEN, h, 0) != 0) return FW_LMS_BAD;
+        uint8_t h[FW_SIGN_LMS_KEY_ID_LEN];
+        if (fw_sign_lms_key_id(keys[i], h) != 0) return FW_LMS_BAD;
         if (memcmp(h, key_id, FW_SIGN_LMS_KEY_ID_LEN) == 0) pub = keys[i];
     }
     if (!pub) return FW_LMS_UNKNOWN_KEY;
