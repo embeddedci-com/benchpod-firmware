@@ -320,7 +320,7 @@ Commands that send several packets or switch the connection to raw bytes need a 
 | `ota_end` | T3 | Verify the staged image's SHA-256 (and signature) | object | no |
 | `ota_status` | T0 | The update session's state | object | no |
 | `ota_abort` | T3 | Drop the staged image | object | no |
-| `ota_selftest` | T3 | Test the flash writer on a scratch sector | object | no |
+| `ota_selftest` | T3 | Check the firmware install path (loader, boot log, W25Q slots) | object | no |
 | `ota_commit` | T3 | Write the verified image and reset (or write a blob) | object | no |
 | `blob_status` | T0 | What each W25Q blob slot holds | object | no |
 | `usb_hid` | T0 | The HID interfaces of the board on the USB host port: report descriptors, and its input reports (keyboard, mouse, gamepad) | object | no |
@@ -4852,10 +4852,10 @@ the last begin: `none`, `ok`, `format`, `unknown-key`, `signature`, `target` or 
 | `ota_begin` | `size`, `sha256` (64 hex), optional `target` (`gw0`, `gw1`, `gw2`, `esp`, `bridge`, `xip`, `xip_prog`, `ca`, `tls`; none = firmware), `version`, `sig` (base64url signed manifest) | Starts a session. The signature is checked here against the [signature policy](#sig_policy--which-firmware-and-blob-updates-the-pod-accepts) (the `ca` and `tls` targets are configuration and are not signed; `bridge`, the Wi-Fi bridge's firmware, always needs a good signature because the bridge checks it again, and so does `esp` from firmware 3.10.7). From firmware 4.0.0 every code image (firmware, gateware, `esp`) needs a good signature on every transport, and a signed firmware below the rollback floor is refused (same section). `xip` is code the pod runs straight from its W25Q (blob `blob-xip.bin`, made by the same build as the firmware): it is listed by `blob_status` and accepted only on boards that can run it, and only the image the running firmware was built with (another one is refused with `ota_begin`'s `error` "this xip image was not built with this firmware"). `xip_prog` is the second such image (the `prog_flash` protocols, `blob-xip_prog.bin`) under the same rules (signing target 10). |
 | `ota_data` | `offset`, `data` (base64url) | Writes one chunk at a byte offset. |
 | `ota_end` | none | Checks the SHA-256 (and, for the firmware, that the image fits this MCU's flash and can enforce the policy); `state` becomes `verified` or `error`. |
-| `ota_status` | none | The session, from any transport (T0). |
+| `ota_status` | none | The session, from any transport (T0). `fw_boot` is the state of the running firmware in the loader's boot log: `confirmed`, `trial` (new, not yet healthy for 15 s), `pending`, `rolled-back` (the last update did not come up and the previous firmware was put back), `none` (installed by DFU, no update since) or `no-loader`. |
 | `ota_abort` | none | Drops the staged image. |
-| `ota_selftest` | none | Tests the flash writer on a scratch sector (never the firmware); replies `{"selftest":"pass"}`. |
-| `ota_commit` | none | Firmware: replies `{"committing":true}`, writes the image and resets. A blob: writes the slot and replies with the session. `esp`: replies with `state` `applying` and writes the image into the ESP32-C3 in the background (about 2 minutes, Wi-Fi down meanwhile; a commit sent over Wi-Fi may lose its reply), then `state` becomes `installed`, or `error` with the reason (the C3 is then left without a usable image). Poll `ota_status` until then: nothing may begin, abort or overwrite the session meanwhile, and captures and uploads answer busy. |
+| `ota_selftest` | none | Checks the firmware install path without installing anything: the loader is below the firmware, its boot log reads, and the W25Q can hold both firmware slots. Replies `{"selftest":"pass"}`; the console log says what was found. |
+| `ota_commit` | none | Firmware: replies `{"committing":true}`, stores the image in a W25Q firmware slot and resets; the loader installs it and puts the previous firmware back if the new one does not boot healthy three times. A power cut at any point ends with the old or the new firmware running. A blob: writes the slot and replies with the session. `esp`: replies with `state` `applying` and writes the image into the ESP32-C3 in the background (about 2 minutes, Wi-Fi down meanwhile; a commit sent over Wi-Fi may lose its reply), then `state` becomes `installed`, or `error` with the reason (the C3 is then left without a usable image). Poll `ota_status` until then: nothing may begin, abort or overwrite the session meanwhile, and captures and uploads answer busy. |
 
 Refusals:
 
@@ -4871,6 +4871,9 @@ Refusals:
 | The policy refuses the signature | `"signature: <result>"` |
 | The image could not enforce `required` | `"image cannot enforce signatures (policy required)"` |
 | `ota_commit` before a successful `ota_end` | `"no verified image staged"` |
+| `ota_end` of firmware without the loader layout (older than the loader) | `"image has no boot loader layout (older than this firmware: install it by DFU)"` |
+| `ota_commit` of firmware while the running firmware is on trial | `"the running firmware is not confirmed yet: try again in a minute"` |
+| `ota_commit` of unsigned firmware (policy not `required`) | `"the boot loader installs signed firmware only"` |
 | Any `ota_*` that would change the session while an `esp` image is written into the C3 | `BP0048` (`storage_bus_busy`) |
 | `esp` on a board without the ESP32-C3 | `"this BenchPod has no ESP32-C3: it takes no esp image"` |
 | `ota_commit` of `esp` while the `xip` slot is empty or from another build (the ROM-loader code that writes the C3 runs from it) | `"install the xip blob first (benchpod install-blobs)"`; the C3 is not touched. Install `xip` before `esp` (`install-blobs` does) |

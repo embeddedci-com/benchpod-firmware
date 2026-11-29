@@ -28,6 +28,12 @@ The `_min` / `_max` values are since boot. Read them after the workload you care
 | Code (`.text` + `.rodata` + vectors) | 832,988 B of 896 KB (90.8%, 84,516 B left) in a release build (2026-11-25, with the small wins, the images over the adc_pool, the sensor compiler and the ESP/`usb_check` code in the images); 846,220 B (92.2%, 71,284 B left) in a dev build | Firmware only. `0x08000000`-`0x080DFFFF`, cached by the ICACHE. |
 | Persistence records | top 128 KB of the chip | Config, cloud config, identity, ADC calibration, DAC limits, pod policy, LAN TLS certificate, OTA self-test scratch. Not cached (MPU); `flash_compat` refuses writes anywhere else. |
 
+**The loader (2026-11-28, docs/design/ota-fallback.md):** the code region is now 872 KB,
+`0x08006000`-`0x080DFFFF`: the first 24 KB hold the first-stage loader (17.6 KB used, its own link,
+`loader/`). On main `f19c78c7` against the loader change: release build 58,412 to 31,460 B left,
+dev build 45,180 to 18,236 B left; static RAM 585,000 to 575,560 B (release) as the RAM-resident
+OTA writer and its 8 KB sector buffer went. The figures below are from before.
+
 Measured 2026-11-19 on main `a594c0e` (firmware 3.10.13): the release build is
 `make -C ice40 release-images && make -C stm32h563 RELEASE=1`, the dev build `make -C stm32h563`.
 Measured 2026-11-25 on main `4b3d6cd` (firmware 4.0.6), "flash left" as the build prints it:
