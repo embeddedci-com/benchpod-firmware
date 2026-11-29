@@ -92,7 +92,7 @@ const char *sig_lock_policy_name(void) { return fw_sign_require_pq() ? "pq-requi
 
 /* {"cmd":"sig_lock"} -> {"sig_policy":"pq-required|format1-allowed","keys":[{"kind","key_id","revoked"}]}
    {"cmd":"sig_lock","require_pq":true,"confirm":"require-pq"[,"force":true]}
-   {"cmd":"sig_lock","revoke":"<16 hex>","kind":"ed25519|lms","confirm":"revoke-key"}
+   {"cmd":"sig_lock","revoke":"<16 hex>","kind":"ed25519|lms|lms-release","confirm":"revoke-key"}
    Both writes are for good: the boot log keeps them and the loader enforces them too; only a DFU
    install clears them. They come from the USB link or the cloud (tier T3: an organization owner or
    admin), or a paired LAN computer; the console has sig-lock. */
@@ -122,12 +122,11 @@ void handle_sig_lock(int conn_id, const char *json) {
             char kind[12] = {0};
             uint8_t id[FW_SIGN_KEY_ID_LEN];
             bp_json_get(json, "kind", kind, sizeof(kind));
-            if (strcmp(kind, "ed25519") != 0 && strcmp(kind, "lms") != 0) {
-                send_error(conn_id, "sig_lock: kind must be ed25519 or lms");
-                return;
-            }
+            uint8_t k = !strcmp(kind, "ed25519") ? FW_SIGN_KEY_ED25519 : !strcmp(kind, "lms") ? FW_SIGN_KEY_LMS
+                      : !strcmp(kind, "lms-release") ? FW_SIGN_KEY_LMS_RELEASE : 0xFFu;
+            if (k == 0xFFu) { send_error(conn_id, "sig_lock: kind must be ed25519, lms or lms-release"); return; }
             if (!unhex8(v, id)) { send_error(conn_id, "sig_lock: revoke must be a key id, 16 hex digits"); return; }
-            rc = fw_boot_revoke(strcmp(kind, "lms") == 0 ? FW_SIGN_KEY_LMS : FW_SIGN_KEY_ED25519, id, why, sizeof(why));
+            rc = fw_boot_revoke(k, id, why, sizeof(why));
         }
         if (rc < 0) {
             char msg[224];
@@ -156,6 +155,17 @@ void handle_sig_lock(int conn_id, const char *json) {
                     kind == FW_SIGN_KEY_LMS ? "lms" : "ed25519", h, fw_sign_is_revoked(kind, id) ? "true" : "false");
             first = false;
         }
+    }
+    bp_emit_raw(&e, "],\"revoked_release_keys\":[");   /* HSS level-1 keys: not built in */
+    first = true;
+    for (size_t i = 0; i < fw_sign_revoked_count(); i++) {
+        uint8_t kind, id[FW_SIGN_KEY_ID_LEN];
+        char h[2 * FW_SIGN_KEY_ID_LEN + 1];
+        fw_sign_revoked_at(i, &kind, id);
+        if (kind != FW_SIGN_KEY_LMS_RELEASE) continue;
+        hex8(id, h);
+        bp_emit(&e, "%s\"%s\"", first ? "" : ",", h);
+        first = false;
     }
     bp_emit_raw(&e, "]");
     if (why[0]) { bp_emit_raw(&e, ",\"warning\":"); bp_emit_jstr(&e, why); }

@@ -246,7 +246,7 @@ static void cmd_help(console_out_t out, void *ctx)
         "  net-reset                                  forget Wi-Fi, Ethernet back to autonegotiation\r\n"
         "  wifi-set \"<ssid>\" \"<password>\" | wifi-show   set up Wi-Fi, its state\r\n"
         "  log [error|warn|info|debug]                console log level\r\n"
-        "  sig-lock [require-pq confirm [force] | revoke ed25519|lms <key id> confirm]   for good\r\n");
+        "  sig-lock [require-pq confirm [force] | revoke ed25519|lms|lms-release <id> confirm]   for good\r\n");
 #if !defined(BENCHPOD_RELEASE)
     out(ctx,
         "development build only:\r\n"
@@ -1255,7 +1255,7 @@ static void con_lan_tls(int argc, char **argv, console_out_t out, void *ctx)
     }
 }
 
-/* sig-lock [require-pq confirm [force] | revoke ed25519|lms <key id> confirm]: the signature
+/* sig-lock [require-pq confirm [force] | revoke ed25519|lms|lms-release <id> confirm]: the signature
    policy the boot log keeps for good (fw_boot.h; the JSON sig_lock). Lines: "sig-lock <policy>",
    then "  <kind> <key id> active|revoked" per built-in key; a refusal is "sig-lock error ...". */
 static void con_sig_lock(int argc, char **argv, console_out_t out, void *ctx)
@@ -1271,9 +1271,10 @@ static void con_sig_lock(int argc, char **argv, console_out_t out, void *ctx)
         rc = fw_boot_require_pq(argc >= 4 && !strcmp(argv[3], "force"), why, sizeof(why));
     } else if (argc >= 2 && !strcmp(argv[1], "revoke")) {
         uint8_t id[FW_SIGN_KEY_ID_LEN];
-        bool lms = argc >= 3 && !strcmp(argv[2], "lms");
-        bool ok = argc >= 5 && (lms || !strcmp(argv[2], "ed25519")) && strlen(argv[3]) == 16u &&
-                  !strcmp(argv[4], "confirm");
+        uint8_t kind = argc < 3 ? 0xFFu : !strcmp(argv[2], "ed25519") ? FW_SIGN_KEY_ED25519
+                     : !strcmp(argv[2], "lms") ? FW_SIGN_KEY_LMS
+                     : !strcmp(argv[2], "lms-release") ? FW_SIGN_KEY_LMS_RELEASE : 0xFFu;
+        bool ok = argc >= 5 && kind != 0xFFu && strlen(argv[3]) == 16u && !strcmp(argv[4], "confirm");
         for (unsigned i = 0; ok && i < FW_SIGN_KEY_ID_LEN; i++) {
             char b[3] = { argv[3][2 * i], argv[3][2 * i + 1], 0 };
             char *end;
@@ -1281,12 +1282,12 @@ static void con_sig_lock(int argc, char **argv, console_out_t out, void *ctx)
             ok = *end == '\0';
         }
         if (!ok) {
-            op(out, ctx, "sig-lock error use: sig-lock revoke ed25519|lms <16 hex digits> confirm (for good)\r\n");
+            op(out, ctx, "sig-lock error use: sig-lock revoke ed25519|lms|lms-release <16 hex digits> confirm\r\n");
             return;
         }
-        rc = fw_boot_revoke(lms ? FW_SIGN_KEY_LMS : FW_SIGN_KEY_ED25519, id, why, sizeof(why));
+        rc = fw_boot_revoke(kind, id, why, sizeof(why));
     } else if (argc >= 2) {
-        op(out, ctx, "sig-lock error use require-pq confirm [force] or revoke ed25519|lms <key id> confirm\r\n");
+        op(out, ctx, "sig-lock error use require-pq confirm [force] or revoke ed25519|lms|lms-release <id> confirm\r\n");
         return;
     }
     if (rc < 0) { op(out, ctx, "sig-lock error %s\r\n", why); return; }
@@ -1301,6 +1302,13 @@ static void con_sig_lock(int argc, char **argv, console_out_t out, void *ctx)
                id[0], id[1], id[2], id[3], id[4], id[5], id[6], id[7],
                fw_sign_is_revoked(kind, id) ? "revoked" : "active");
         }
+    }
+    for (size_t i = 0; i < fw_sign_revoked_count(); i++) {   /* release keys: not built in */
+        uint8_t kind, id[FW_SIGN_KEY_ID_LEN];
+        fw_sign_revoked_at(i, &kind, id);
+        if (kind == FW_SIGN_KEY_LMS_RELEASE)
+            op(out, ctx, "  lms-release %02x%02x%02x%02x%02x%02x%02x%02x revoked\r\n",
+               id[0], id[1], id[2], id[3], id[4], id[5], id[6], id[7]);
     }
 }
 

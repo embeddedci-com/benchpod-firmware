@@ -412,7 +412,7 @@ int fw_boot_revoke(uint8_t kind, const uint8_t id[FW_SIGN_KEY_ID_LEN], char *why
     if (rc != 0) { snprintf(why, cap, "could not write the boot log"); return -1; }
     fw_sign_revoke(kind, id);
     LOG_W("[policy] %s key %02x%02x%02x%02x%02x%02x%02x%02x revoked for good (only DFU clears it)\n",
-          kind == FW_SIGN_KEY_LMS ? "LMS" : "Ed25519", id[0], id[1], id[2], id[3], id[4], id[5], id[6], id[7]);
+          kind == FW_SIGN_KEY_LMS ? "LMS root" : kind == FW_SIGN_KEY_LMS_RELEASE ? "LMS release" : "Ed25519", id[0], id[1], id[2], id[3], id[4], id[5], id[6], id[7]);
     return 0;
 }
 

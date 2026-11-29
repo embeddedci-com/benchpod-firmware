@@ -46,7 +46,8 @@ bool fw_boot_blobs_stale(void);
    .sig2 releases exist (`force` overrides that one). Touches the W25Q (hw worker).
    0 = latched (or already), 1 = latched with `force` (why: the warning), -1 = refused (why). */
 int  fw_boot_require_pq(bool force, char *why, size_t cap);
-/* sig_lock: revoke a built-in signing key (kind FW_SIGN_KEY_*; never the last of its kind).
+/* sig_lock: revoke a built-in signing key (kind FW_SIGN_KEY_*; never the last of its kind), or an
+   LMS release (level-1) key by its id.
    0 = revoked (or already), -1 = refused (why). */
 int  fw_boot_revoke(uint8_t kind, const uint8_t id[8], char *why, size_t cap);
 /* "confirmed", "trial", "pending", "rolled-back", "none", or "no-loader". */
