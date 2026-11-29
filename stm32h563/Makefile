@@ -143,6 +143,7 @@ C_SOURCES := \
   src/wifi_scan.c \
   src/cloud_caps_hw.c \
   src/cloud_reply_cap.c \
+  src/cloud_backoff.c \
   src/ws_frame.c \
   src/mbedtls_port.c \
   src/command_handler.c \

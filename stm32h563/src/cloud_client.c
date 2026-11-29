@@ -23,6 +23,7 @@
 #include "cloud_extras.h"
 #include "cloud_caps.h"
 #include "altcp_bp_proxy.h"
+#include "cloud_backoff.h"    /* jittered reconnect wait */
 #include "usb_device.h"     /* usb_net_link_up: the cloud over `benchpod usb-bridge` */
 #include "net_server.h"      /* net_uplink_name: eth or Wi-Fi under the link */
 #include "mbedtls/base64.h"
@@ -378,9 +379,9 @@ static void cl_backoff(const char *reason) {
     s_pend_len = 0;                 /* the server times the request out and retries it */
     cl_drop_link();
     cl_set_state(CL_BACKOFF);
+    /* Jittered (cloud_backoff.h) so pods dropped together do not retry in lockstep. */
+    s_backoff_ms = cloud_backoff_next(s_backoff_ms, BACKOFF_START_MS, BACKOFF_MAX_MS, get_rand_32());
     s_deadline = make_timeout_time_ms(s_backoff_ms);
-    s_backoff_ms *= 2;
-    if (s_backoff_ms > BACKOFF_MAX_MS) s_backoff_ms = BACKOFF_MAX_MS;
 }
 
 /* Wedge diagnostics: snapshot the cloud link's flow-control state at a point of interest
