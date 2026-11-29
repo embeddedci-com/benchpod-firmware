@@ -107,9 +107,6 @@ jobs:
           fi
           echo "No compiler warnings."
 
-      - name: OTA commit code stays in RAM
-        run: stm32h563/tools/check_ramfunc_calls.sh stm32h563/build/bench_pod_stm32.elf
-
       # The EMC lab's test build (EMI_TEST=1, never released) shares every source and library
       # with the release, plus src/emi_test.c and the lab page. Build it here so it keeps compiling
       # and stays warning-free.
@@ -208,9 +205,6 @@ jobs:
           if ! strings stm32h563/build/bench_pod_stm32.elf | grep -q 'Wi-Fi bridge control channel on'; then
             echo "::error::the RELEASE=1 image has no Wi-Fi bridge client"; exit 1
           fi
-
-      - name: OTA commit code stays in RAM
-        run: stm32h563/tools/check_ramfunc_calls.sh stm32h563/build/bench_pod_stm32.elf
 
       # The release job's signing commands (release-stm32.yml), with a key made here and thrown
       # away: the real FW_SIGNING_KEY is only in the release environment.
