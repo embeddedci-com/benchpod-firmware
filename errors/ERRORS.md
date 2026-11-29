@@ -97,6 +97,6 @@ The public page is https://embeddedci.com/docs/errors (one anchor per code). Rul
 | BP0089 | `wiring_bad_supply` | wiring | 4.0.7 | The target-power supply is not valid on this pod: {supply} |
 | BP0090 | `power_no_meter` | power | 4.0.7 | The {supply} supply has no current monitor |
 | BP0091 | `power_supply_and_efuse` | power | 4.0.7 | Give either supply or efuse, not both |
-| BP0092 | `power_supply_not_on_pod` | power | next | This pod has no {supply} supply |
-| BP0093 | `reboot_hard_not_on_pod` | board | next | This pod cannot power-cycle itself |
-| BP0094 | `duplicate_json_key` | protocol | next | The command repeats the key {key} |
+| BP0092 | `power_supply_not_on_pod` | power | 4.0.8 | This pod has no {supply} supply |
+| BP0093 | `reboot_hard_not_on_pod` | board | 4.0.8 | This pod cannot power-cycle itself |
+| BP0094 | `duplicate_json_key` | protocol | 4.0.8 | The command repeats the key {key} |

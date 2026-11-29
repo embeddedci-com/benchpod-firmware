@@ -26,7 +26,7 @@
 /* Seconds since 1970-01-01 UTC of the day this firmware was built (0:00 UTC). Raise it with
  * every release (the release checklist): a stale floor only weakens the check, it never makes a
  * valid certificate fail. */
-#define CLOUD_TIME_FLOOR_EPOCH 1795824000LL   /* 2026-11-28 */
+#define CLOUD_TIME_FLOOR_EPOCH 1795910400LL   /* 2026-11-29 */
 
 /* A Date that is earlier than the floor, or this far past it, is not believed (a wrong server
    clock must not lock every pod out, and a far-future Date must not expire real certificates). */
