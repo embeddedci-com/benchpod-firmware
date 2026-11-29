@@ -34,6 +34,8 @@
 #include "signal_engine.h"
 #include "la_io.h"
 #include "sys_health.h"
+#include "die_health.h"
+#include "log_keep.h"
 #include "usb_cc.h"
 #include "usb_device.h"
 #include "usb_netif.h"
@@ -168,6 +170,14 @@ const char *psram_selftest_str(void) { return "inoperable (iCE40 pad open)"; }
 bool signal_engine_psram_operable(void) { return false; }
 unsigned sys_health_heap_free(void) { return 999999; }   /* 640 KB of RAM: six digits */
 unsigned sys_health_heap_min_free(void) { return 999999; }
+unsigned sys_health_heap_largest(void) { return 999999; }
+static log_ring_t g_prev_ring;
+static bool g_have_prev;
+const log_ring_t *log_keep_prev(void) { return g_have_prev ? &g_prev_ring : NULL; }
+int die_health_temp_c(void) { return -40; }
+int die_health_vdda_mv(void) { return 3300; }
+bool die_health_pvd_low(void) { return true; }
+uint32_t die_health_pvd_trips(void) { return 4294967295u; }
 unsigned sys_health_stack_min_free(void) { return 99999; }
 int sys_health_tasks(sys_health_task_t *out, int max) {
     static const char *real[] = { "hw", "net", "usb", "console", "IDLE", "Tmr Svc" };
@@ -204,7 +214,7 @@ static bool has(const char *key) {
 /* What `diag` has and `status` no longer does. */
 static const char *k_diag[] = { "stacks", "lwip_mem_max", "lwip_mem_size", "pbuf_pool_max",
                                 "pbuf_pool_size", "malloc_failures", "rx_dropped", "tx_dropped",
-                                "board_rev_mv" };
+                                "board_rev_mv", "temp_c", "vdda_mv", "pvd", "pvd_trips", "heap_largest" };
 /* Bytes the "typical" full form here must leave under the TX ring's 2047 (test_lan_is_complete).
    The stubs are wider than a real pod (six-digit heaps, the longest reset text, a long lease
    holder, both MACs): this pod is 1998 bytes where benchpod-30a9f1 sends about 1760 on 3.10.9.
@@ -308,6 +318,11 @@ static void test_lan_falls_back_to_short_form(void) {
 
 /* `diag` has every diagnostic, the stacks of every task, and fits its buffer at the worst case. */
 static void test_diag(void) {
+    /* A previous boot's log of quote-heavy lines: the worst case for the JSON escaping. */
+    log_ring_clear(&g_prev_ring);
+    for (int i = 0; i < 20; i++) log_ring_append(&g_prev_ring, "\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\n", 50);
+    log_ring_commit(&g_prev_ring, 1);
+    g_have_prev = true;
     g_ntx = 0; g_tx[0] = '\0'; g_err[0] = '\0'; g_sends = 0;
     handle_diag(0, "{\"cmd\":\"diag\"}");
     CHECK(g_err[0] == '\0', "diag: error %s", g_err);
@@ -315,6 +330,8 @@ static void test_diag(void) {
     for (size_t i = 0; i < sizeof(k_diag) / sizeof(k_diag[0]); i++)
         CHECK(has(k_diag[i]), "diag lacks %s", k_diag[i]);
     CHECK(has("heap_free") && has("heap_min") && has("stack_min"), "diag lacks the heap");
+    CHECK(has("crash_log"), "diag lacks the previous boot's log after a crash");
+    g_have_prev = false;
     CHECK(strstr(g_tx, "\"tasknamelong15c\":65535}}}") != NULL, "diag stacks cut: %.60s", g_tx + (g_ntx > 60 ? g_ntx - 60 : 0));
 }
 

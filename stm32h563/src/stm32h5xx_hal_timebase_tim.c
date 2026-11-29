@@ -16,11 +16,19 @@
  * It always counts (already proven on this board via pico_compat busy_wait_us),
  * needs no interrupt, and cannot be defeated by any NVIC/VTOR/priority issue, so
  * HAL_Delay()/HAL timeouts are always monotone and always terminate.
+ *
+ * Since pico_compat_init the tick follows the 64-bit TIM2 microsecond clock instead (see
+ * HAL_GetTick): the cycle counter loses time when nobody reads it for ~17 s.
  */
 #include "stm32h5xx_hal.h"
+#include "time_math.h"
+#include "pico_compat.h"
 
-static uint32_t last_cyc = 0U;
-static uint32_t cyc_rem  = 0U;   /* sub-ms cycle remainder */
+/* Until TIM2 runs (pico_compat_init) the tick counts DWT cycles; after hal_tick_use_us_clock() it
+   is time_us_64() / 1000 plus an offset, so it no longer depends on how often it is called. */
+static dwt_tick_t s_dwt;
+static volatile uint8_t  s_use_us;
+static uint32_t s_us_offset_ms;
 
 /* The DWT is in the debug domain: a system reset (watchdog, `reboot`, OTA, a recovery reset) does
    not stop or clear CYCCNT. Left as it was, the first HAL_GetTick after such a reset added the
@@ -35,8 +43,8 @@ static void dwt_cyccnt_enable(void)
     if (!zeroed) {
         zeroed = 1U;
         DWT->CYCCNT = 0U;
-        last_cyc = 0U;
-        cyc_rem = 0U;
+        s_dwt.last_cyc = 0U;
+        s_dwt.rem = 0U;
     }
     DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
 }
@@ -49,17 +57,21 @@ HAL_StatusTypeDef HAL_InitTick(uint32_t TickPriority)
 }
 
 /*
- * HAL_GetTick — milliseconds since boot, from CYCCNT.
+ * HAL_GetTick: milliseconds since boot.
  *
- * Cycles are accumulated (not divided in place) so the count stays correct
- * across the 32-bit CYCCNT rollover (~17 s at 250 MHz): the unsigned delta
- * (now - last_cyc) is exact for any elapsed span < 2^32 cycles, and HAL's own
- * timeout loops call this far more often than every 17 s.  The short critical
- * section keeps the static accumulator consistent if called from both thread
- * and ISR context.
+ * Boot, before TIM2: from CYCCNT, accumulated at each call (exact for a call at least every ~17 s
+ * at 250 MHz, and boot code calls it far more often). Afterwards: from the 64-bit microsecond
+ * clock, which TIM2's update interrupt extends and time_us_64 corrects for a pending wrap, so a
+ * long gap between calls loses nothing. The short critical section keeps the boot accumulator
+ * consistent if called from both thread and ISR context.
  */
 uint32_t HAL_GetTick(void)
 {
+    if (s_use_us) {
+        uwTick = tick_ms_from_us(time_us_64(), s_us_offset_ms);
+        return uwTick;
+    }
+
     uint32_t cyc_per_ms = SystemCoreClock / 1000U;
     if (cyc_per_ms == 0U) {
         return uwTick;               /* SystemCoreClock not established yet */
@@ -68,17 +80,27 @@ uint32_t HAL_GetTick(void)
     uint32_t primask = __get_PRIMASK();
     __disable_irq();
 
-    uint32_t now = DWT->CYCCNT;
-    cyc_rem += (now - last_cyc);      /* wrap-safe unsigned delta */
-    last_cyc = now;
-    uwTick  += cyc_rem / cyc_per_ms;
-    cyc_rem %= cyc_per_ms;
+    uwTick = dwt_tick_advance(&s_dwt, DWT->CYCCNT, cyc_per_ms);
     uint32_t tick = uwTick;
 
     if (primask == 0U) {
         __enable_irq();
     }
     return tick;
+}
+
+/* Called once by pico_compat_init after TIM2 started: continue the tick from the microsecond
+   clock, from the value the cycle counter had reached. */
+void hal_tick_use_us_clock(void)
+{
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    uint32_t tick = HAL_GetTick();            /* the cycle counter's, while s_use_us is 0 */
+    s_us_offset_ms = tick_offset_ms(tick, time_us_64());
+    s_use_us = 1U;
+    if (primask == 0U) {
+        __enable_irq();
+    }
 }
 
 /* No timer to suspend/resume; the cycle counter runs continuously. */

@@ -34,6 +34,8 @@
 #include "esp_rom_flash.h"
 #include "conn_tx.h"
 #include "net_evict.h"
+#include "tls_admit.h"
+#include "sys_health.h"
 #include "command_handler_internal.h"   /* conn_proto: idle JSON connections */
 #include "hw_worker.h"
 #include "bp_limits.h"
@@ -100,8 +102,7 @@ _Static_assert((size_t)HW_WORK_QUEUE_DEPTH * (size_t)HW_WORK_DATA_MAX >= TCP_WND
    free heap under FLOOR + HANDSHAKE, not FLOOR + a whole session again (which refused the third
    connection with 95 KB free; 3.10.11, UART console + emulated sensor + capture + one command). */
 #define LAN_TLS_MAX_SESSIONS   3
-#define LAN_TLS_HEAP_FLOOR     (48u * 1024u)
-#define LAN_TLS_HANDSHAKE_HEAP (2u * 1024u)    /* what the handshake takes beyond the open session */
+/* The floors (free total and largest free block) are in tls_admit.h. */
 
 static struct altcp_pcb *conn_pcb[NET_MAX_CONN];
 /* The TLS configuration a connection holds (lan_tls_ref), NULL for plaintext. */
@@ -599,10 +600,10 @@ static err_t srv_accept(void *arg, struct altcp_pcb *newpcb, err_t err)
         }
     }
     if (tls && (tls_sessions() >= LAN_TLS_MAX_SESSIONS ||
-                xPortGetFreeHeapSize() < LAN_TLS_HEAP_FLOOR + LAN_TLS_HANDSHAKE_HEAP)) {
+                !tls_admit_ok(sys_health_heap_free(), sys_health_heap_largest()))) {
         s_tls_refused++;
-        LOG_W("[net] TLS client refused: %d sessions, %u B heap free\n", tls_sessions(),
-              (unsigned)xPortGetFreeHeapSize());
+        LOG_W("[net] TLS client refused: %d sessions, %u B heap free, largest block %u B\n",
+              tls_sessions(), sys_health_heap_free(), sys_health_heap_largest());
         altcp_abort(newpcb);
         return ERR_ABRT;
     }

@@ -132,3 +132,18 @@ int mcu_adc_read_mv_avg(uint32_t channel, unsigned n, int *out_mv)
     *out_mv = (int)(((uint64_t)acc * (uint32_t)s_vref_mv + denom / 2) / denom);
     return 0;
 }
+
+int mcu_adc_read_raw_avg(uint32_t channel, unsigned n, uint32_t *out_raw)
+{
+    if (!s_ready || out_raw == NULL || !hw_worker_is_current()) return -1;
+    if (n < 1)  n = 1;
+    if (n > 64) n = 64;
+    uint32_t acc = 0;
+    for (unsigned i = 0; i < n; i++) {
+        uint32_t raw = 0;
+        if (convert_raw(channel, &raw) != 0) return -1;
+        acc += raw;
+    }
+    *out_raw = (acc + n / 2u) / n;
+    return 0;
+}

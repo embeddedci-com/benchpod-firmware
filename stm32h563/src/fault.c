@@ -1,6 +1,7 @@
 #include "fault.h"
 #include "rng.h"
 #include "board_uid.h"
+#include "log_keep.h"
 #include "stm32h5xx_hal.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -90,6 +91,7 @@ void fault_capture(uint32_t *frame, uint32_t exc_return, uint32_t reason) {
     s_rec.mmfar = SCB->MMFAR;
     s_rec.bfar  = SCB->BFAR;
     record_task_name();
+    log_keep_seal();   /* the log lines before the crash survive the reset (log_keep.h) */
     __DSB();
     NVIC_SystemReset();
     for (;;) { }   /* unreachable */
@@ -145,6 +147,7 @@ void fault_sw_panic(uint32_t reason, const char *name) {
     s_rec.psr = 0;
     s_rec.cfsr = 0; s_rec.hfsr = 0; s_rec.mmfar = 0; s_rec.bfar = 0;
     record_task_name();
+    log_keep_seal();
     __DSB();
     NVIC_SystemReset();
     for (;;) { }
@@ -163,6 +166,7 @@ void fault_note_watchdog(const uint32_t *frame, const uint32_t *stall_ms,
         s_rec.stall_name[i] = (i < n) ? names[i] : NULL;
     }
     record_task_name();
+    log_keep_seal_copy();   /* the reset is about a second away, and may not come: keep logging */
     __DSB();
 }
 
@@ -248,6 +252,9 @@ void fault_boot_init(void) {
        is stale: it describes no reset. */
     if (s_rec.magic == FAULT_MAGIC && s_rec.reason == FAULT_WATCHDOG && !s_was_iwdg)
         s_rec.magic = 0;
+
+    /* The log rings: keep the previous boot's lines only after a recorded crash. */
+    log_keep_boot(s_rec.magic == FAULT_MAGIC);
 
     if (s_rec.magic == FAULT_MAGIC && s_rec.reason == FAULT_WATCHDOG) {
         format_watchdog();

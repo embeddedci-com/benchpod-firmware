@@ -36,6 +36,12 @@ unsigned sys_health_stack_min_free(void) {
 unsigned sys_health_heap_free(void)     { return (unsigned)xPortGetFreeHeapSize(); }
 unsigned sys_health_heap_min_free(void) { return (unsigned)xPortGetMinimumEverFreeHeapSize(); }
 
+unsigned sys_health_heap_largest(void) {
+    HeapStats_t st;
+    vPortGetHeapStats(&st);   /* walks the free list under a suspended scheduler: a few dozen blocks */
+    return (unsigned)st.xSizeOfLargestFreeBlockInBytes;
+}
+
 /* ---- main stack watermark ---------------------------------------------------------------- */
 #include "stm32h5xx.h"   /* __get_MSP */
 extern uint8_t _estack[];  /* linker: top of the main stack */

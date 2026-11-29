@@ -8,6 +8,9 @@
 #include "stm32h5xx_hal.h"
 #include "FreeRTOS.h"
 #include "task.h"
+#include "time_math.h"
+
+void hal_tick_use_us_clock(void);   /* stm32h5xx_hal_timebase_tim.c */
 
 static TIM_HandleTypeDef htim2;
 static volatile uint32_t s_us_hi;          /* high 32 bits of the µs counter */
@@ -34,17 +37,24 @@ void pico_compat_init(void)
     HAL_NVIC_SetPriority(TIM2_IRQn, 1, 0);
     HAL_NVIC_EnableIRQ(TIM2_IRQn);
     HAL_TIM_Base_Start_IT(&htim2);
+
+    /* From here HAL_GetTick follows this clock, not the 17 s cycle counter. */
+    hal_tick_use_us_clock();
 }
 
 uint64_t time_us_64(void)
 {
     uint32_t hi, lo;
-    /* Re-read to guard against a wrap landing between the two reads. */
+    bool pending;
+    /* Re-read to guard against a wrap landing between the reads. A wrap whose interrupt has not
+       run (PRIMASK set, or still pending) leaves the old hi with a small lo: the update flag says
+       so, and time_ext_us64 counts it, so the clock never steps back 2^32 us. */
     do {
         hi = s_us_hi;
         lo = TIM2->CNT;
+        pending = (TIM2->SR & TIM_SR_UIF) != 0U;
     } while (hi != s_us_hi);
-    return ((uint64_t)hi << 32) | lo;
+    return time_ext_us64(hi, lo, pending);
 }
 
 uint32_t time_us_32(void) { return TIM2->CNT; }
