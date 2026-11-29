@@ -131,6 +131,8 @@ void command_handler_process(int conn_id, const uint8_t *json_buf, size_t len) {
     /* Accumulate into the per-connection line buffer and dispatch each
        newline-terminated command.  Handles commands split across TCP
        segments and multiple commands concatenated in one segment. */
+    /* A SCPI reply still going out on this conn: its next lines wait for it. */
+    if (scpi_out_hold(conn_id, json_buf, len)) return;
     line_asm_t *la = &line_asm[conn_id];
     size_t i = 0;
     while (i < len) {
@@ -178,8 +180,12 @@ void command_handler_process(int conn_id, const uint8_t *json_buf, size_t len) {
                 if (proto[conn_id] == PROTO_SCPI && scpi_line_blocked_by_lease(conn_id, la->buf)) {
                     /* SCPI setters wait while a cloud job holds the pod; queries still answer. */
                     scpi_push_execution_error();
-                } else if (proto[conn_id] == PROTO_SCPI) scpi_dispatch_line(conn_id, la->buf);
-                else                              dispatch_line(conn_id, la->buf);
+                } else if (proto[conn_id] == PROTO_SCPI) {
+                    scpi_dispatch_line(conn_id, la->buf);
+                    la->len = 0;
+                    if (scpi_out_hold(conn_id, json_buf + i, len - i)) return;
+                    continue;
+                } else dispatch_line(conn_id, la->buf);
                 la->len = 0;
             }
             continue;

@@ -250,7 +250,7 @@ bool capture_or_upload_busy(void) {
    A trace merely HELD (a JSON `load` waiting for its replay, a SCPI READ?) is not a use: the
    session takes the pool over and the holder's replay then says nothing is left. */
 bool adc_pool_users_busy(void) {
-    return capture_busy() || load_bin_owner() >= 0;
+    return capture_busy() || load_bin_owner() >= 0 || scpi_out_busy();
 }
 
 bool heavy_or_claimed(void) {
@@ -319,6 +319,7 @@ void command_handler_poll(void) {
 
     /* ---- captures: trigger timeouts, completions and the paced bulk read-back ---- */
     capture_poll();
+    scpi_poll();         /* a SCPI reply the connection could not take at once */
 
     /* ---- cloud speed-test upload: paced synthetic byte source ---- */
     speedtest_pump();

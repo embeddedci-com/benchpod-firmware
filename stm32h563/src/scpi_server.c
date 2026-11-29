@@ -105,31 +105,60 @@ static int cur_conn(scpi_t *ctx) { return (int)(intptr_t)ctx->user_context; }
 
 /* Paced send.  A reply is queued into the connection's TX ring (conn_tx, 2 KB),
    which the net task drains into lwIP.  READ?/MEASure? can return 4096 values
-   (~24 KB of CSV), so a reply must wait for ring room instead of writing into a
-   full ring: at_send_data() is all or nothing (it queues none of a write the ring
-   cannot take whole, and fails), and writing the whole reply at once used to close
-   the connection after the first ~2 KB.  We send only what fits (at most
-   at_send_avail() bytes, so each write is taken whole), sleep 1 ms while the ring
-   is full, and give up if it makes no progress for SCPI_SEND_STALL_MS (peer not
-   reading, or the connection is gone).
+   (~24 KB of CSV), and at_send_data() is all or nothing (it queues none of a write
+   the ring cannot take whole), so a reply is sent in pieces as the ring drains.
 
-   Runs on the hw worker task (scpi_dispatch_line <- command_handler_process <-
-   hw_worker), which blocks here, so the wait feeds the worker's watchdog
-   heartbeat: a long reply at a slow drain rate is progress, not a hang. */
+   The hw worker serves every connection, so it must not wait on one peer's ring.
+   What does not fit right away is kept in the sample pool's scratch region
+   (adc_pool.h, under the heavy gate like the JSON bulk send) and scpi_poll() sends
+   it from the worker loop.  The connection's next bytes wait in a small hold
+   buffer until the reply is out (SCPI answers in order), then run.  A peer that
+   takes nothing for SCPI_SEND_STALL_MS (not reading, or gone) has its reply
+   abandoned and the connection closed.
+
+   When the pool is busy (another client's capture), or a client sends more than
+   the hold buffer while its reply waits, the send blocks as it always did: 1 ms
+   sleeps that feed the worker's watchdog heartbeat. */
 #ifndef SCPI_SEND_STALL_MS
 #define SCPI_SEND_STALL_MS   5000u
 #endif
 #define SCPI_SEND_MIN_CHUNK  256u   /* don't dribble: wait for this much room (or the rest) */
 
+/* Scratch layout: DIAGnostic:PATTern?/CAPture? input first, then the reply, then held input. */
+#define SCPI_OUT_OFF   SIGNAL_BUF_SIZE
+#define SCPI_HOLD_MAX  1024u
+#define SCPI_OUT_MAX   (ADC_POOL_SCRATCH_BYTES - SCPI_OUT_OFF - SCPI_HOLD_MAX)
+_Static_assert(SCPI_OUT_MAX >= 6u * SIGNAL_BUF_SIZE + 64u, "a full READ? reply fits the pool");
+
+static struct {
+    bool            active;    /* a reply is waiting in the pool; this conn holds the gate */
+    int             conn;
+    size_t          len, off;  /* reply bytes kept / sent */
+    size_t          hold_len;  /* input bytes that arrived meanwhile */
+    absolute_time_t stall_deadline;
+} out;
+
+static char    *out_buf(void)  { return (char *)adc_pool_scratch() + SCPI_OUT_OFF; }
+static uint8_t *hold_buf(void) { return adc_pool_scratch() + ADC_POOL_SCRATCH_BYTES - SCPI_HOLD_MAX; }
+
 static bool resp_aborted;   /* this line's reply was abandoned; drop the rest of it */
+
+static void out_end(void) {
+    if (!out.active) return;
+    out.active   = false;
+    out.hold_len = 0;
+    command_handler_release_adc(out.conn);
+}
 
 static void resp_abort(int conn, const char *why, size_t sent, size_t len) {
     log_printf("[scpi] conn %d: reply aborted (%s) after %u of %u bytes of this chunk; closing\n",
            conn, why, (unsigned)sent, (unsigned)len);
     at_close_connection(conn);
     resp_aborted = true;
+    if (out.active && out.conn == conn) out_end();
 }
 
+/* The blocking send (the fallback, see above). */
 static int send_paced(int conn, const char *buf, size_t len) {
     if (resp_aborted) return -1;
     absolute_time_t stall_deadline = make_timeout_time_ms(SCPI_SEND_STALL_MS);
@@ -158,6 +187,84 @@ static int send_paced(int conn, const char *buf, size_t len) {
     return 0;
 }
 
+/* Send what the ring takes now: 1 all sent, 0 more to go, -1 abandoned. */
+static int out_pump(void) {
+    while (out.off < out.len) {
+        size_t want  = out.len - out.off;
+        size_t avail = at_send_avail(out.conn);
+        size_t need  = want < SCPI_SEND_MIN_CHUNK ? want : SCPI_SEND_MIN_CHUNK;
+        if (avail < need) {
+            if (!time_reached(out.stall_deadline)) return 0;
+            resp_abort(out.conn, "send buffer stalled", out.off, out.len);
+            return -1;
+        }
+        size_t n = want < avail ? want : avail;
+        if (at_send_data(out.conn, (const uint8_t *)out_buf() + out.off, n) != 0) {
+            resp_abort(out.conn, "send failed", out.off, out.len);
+            return -1;
+        }
+        out.off += n;
+        out.stall_deadline = make_timeout_time_ms(SCPI_SEND_STALL_MS);   /* progress */
+    }
+    return 1;
+}
+
+/* The reply is out: free the pool, then run the input that waited for it. */
+static void out_done(void) {
+    int    conn = out.conn;
+    size_t n    = out.hold_len;
+    out_end();
+    if (n) command_handler_process(conn, hold_buf(), n);   /* a new reply may hold the rest again */
+}
+
+/* Queue reply bytes: straight into the ring when they fit and nothing waits, else after the
+   bytes already kept. */
+static int emit(int conn, const char *buf, size_t len) {
+    if (resp_aborted) return -1;
+    if (!(out.active && out.conn == conn)) {
+        if (at_send_avail(conn) >= len) {
+            if (at_send_data(conn, (const uint8_t *)buf, len) == 0) return 0;
+            resp_abort(conn, "send failed", 0, len);
+            return -1;
+        }
+        if (out.active || !command_handler_acquire_adc(conn)) return send_paced(conn, buf, len);
+        out.active = true;
+        out.conn   = conn;
+        out.len    = out.off = out.hold_len = 0;
+        out.stall_deadline = make_timeout_time_ms(SCPI_SEND_STALL_MS);
+    }
+    if (len > SCPI_OUT_MAX - out.len) {
+        /* Several big queries on one line: send what is kept first, then keep going. */
+        if (send_paced(conn, out_buf() + out.off, out.len - out.off) != 0) return -1;
+        out.len = out.off = 0;
+    }
+    memcpy(out_buf() + out.len, buf, len);
+    out.len += len;
+    return 0;
+}
+
+void scpi_poll(void) {
+    if (out.active && out_pump() == 1) out_done();
+}
+
+bool scpi_out_busy(void) { return out.active; }
+
+bool scpi_out_hold(int conn_id, const uint8_t *buf, size_t len) {
+    while (out.active && out.conn == conn_id) {
+        if (len <= SCPI_HOLD_MAX - out.hold_len) {
+            memmove(hold_buf() + out.hold_len, buf, len);   /* buf may lie in the hold buffer */
+            out.hold_len += len;
+            return true;
+        }
+        /* More than the hold buffer: finish the reply the blocking way, run what waited. */
+        resp_aborted = false;   /* outside a line: only this reply counts */
+        if (send_paced(conn_id, out_buf() + out.off, out.len - out.off) != 0) { out_end(); return false; }
+        out.off = out.len;
+        out_done();
+    }
+    return false;
+}
+
 /* libscpi calls write in fragments; batch into resp_buf and emit on flush (or
    when full) so a short query is one send instead of many. */
 static size_t cb_write(scpi_t *ctx, const char *data, size_t len) {
@@ -166,7 +273,7 @@ static size_t cb_write(scpi_t *ctx, const char *data, size_t len) {
     size_t off = 0;
     while (off < len) {
         if (resp_len == RESP_BUF_SIZE) {
-            int rc = send_paced(conn, resp_buf, resp_len);
+            int rc = emit(conn, resp_buf, resp_len);
             resp_len = 0;
             if (rc != 0) return len;   /* aborted: drop the remainder */
         }
@@ -182,7 +289,7 @@ static size_t cb_write(scpi_t *ctx, const char *data, size_t len) {
 static scpi_result_t cb_flush(scpi_t *ctx) {
     int conn = cur_conn(ctx);
     if (resp_len > 0) {
-        (void)send_paced(conn, resp_buf, resp_len);
+        (void)emit(conn, resp_buf, resp_len);
         resp_len = 0;
     }
     return SCPI_RES_OK;
@@ -911,8 +1018,9 @@ void scpi_dispatch_line(int conn_id, const char *line) {
        feed it plus a terminator so libscpi parses and dispatches it now. */
     SCPI_Input(&scpi_ctx, line, (int)strlen(line));
     SCPI_Input(&scpi_ctx, "\r\n", 2);
+    if (out.active && out.conn == conn_id && out_pump() == 1) out_end();   /* the rest: scpi_poll */
 }
 
 void scpi_conn_closed(int conn_id) {
-    (void)conn_id;   /* SCPI state is device-wide; captures are synchronous. */
+    if (out.active && out.conn == conn_id) out_end();   /* a reply still waiting is dropped */
 }
