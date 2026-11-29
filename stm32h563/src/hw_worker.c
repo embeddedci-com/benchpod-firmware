@@ -1,4 +1,5 @@
 #include "hw_worker.h"
+#include "lan_tls.h"
 #include "boot_guard.h"
 #include "command_handler.h"
 #include "signal_engine.h"
@@ -474,6 +475,7 @@ static void worker_task(void *arg) {
             LOG_I("[hw] running the deferred ESP32-C3 flash\n");
             start_esp_flash();
         }
+        lan_tls_poll();           /* the LAN TLS certificate a first boot still needs (XIP) */
         c3_update_poll();         /* an esp update: start writing it into the C3 when due */
         esp_rom_flash_poll();     /* a C3 flash: one step, never a wait */
         prog_flash_poll();        /* a chip flash over its programming pins (prog_flash): one step */

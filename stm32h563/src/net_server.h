@@ -91,4 +91,7 @@ bool     net_eth_loopback_result(uint32_t since_seq, eth_loopback_result_t *out)
 #include "eth_diag.h"
 void net_eth_diag(eth_diag_t *out);
 
+/* TLS clients refused since boot: all sessions taken (none idle to close) or low heap. */
+uint32_t net_lan_tls_refused(void);
+
 #endif /* NET_SERVER_H */

@@ -124,6 +124,8 @@ C_SOURCES := \
   src/usb_device.c \
   src/ethernetif.c \
   src/net_server.c \
+  src/net_evict.c \
+  src/libc_heap.c \
   src/net_dhcp.c \
   src/net_route.c \
   src/mdns_nsec.c \
@@ -227,6 +229,7 @@ C_SOURCES := \
   src/blob_manifest.c \
   src/xip_image.c \
   src/xip_mod_core.c \
+  src/lan_cert_writer.c \
   src/xip_prog_mod.c \
   src/xip_mod_msc_flash.c \
   src/msc_flash_names.c \
@@ -402,6 +405,13 @@ endif
 DEFS      += -DBENCHPOD_XIP_BODGE_PB6=1
 endif
 
+# TLS 1.3 only by default (mbedtls_bench_config.h, docs/design/post-quantum.md). TLS12=1 adds
+# TLS 1.2 on the cloud link and the LAN API, for a peer without TLS 1.3: 14.8 KB of flash.
+TLS12 ?= 0
+ifeq ($(TLS12),1)
+DEFS      += -DBENCHPOD_TLS12=1
+endif
+
 # USB host mode (usb_host.h, the usb_host and usb_flash commands: the pod hosts the DUT on its
 # USB-A host port, or its own USB-C connector on pods without one). On by default, releases too
 # (hardware-tested 2026-11-22); USB_HOST=0 leaves it out (the commands then answer as unknown).
@@ -428,6 +438,10 @@ endif
 # USB_HOST=1 6 KB (the host stack and its classes, a 1 KB descriptor buffer, the HID class). XIP_RAM=1
 # takes none: its images run from the adc_pool's RAM (XIP_RAM_KB below).
 HEAP_KB := 259
+# TLS 1.3's PSA state is static RAM, and the main stack (main() before the scheduler, then every
+# interrupt) is what static RAM leaves: 1 KB of heap goes to it so it keeps the 4 KB the linker
+# script asks for (_Min_Stack_Size; 3,120 B left USB dead).
+HEAP_KB := $(shell expr $(HEAP_KB) - 1)
 ifeq ($(USB_HOST),1)
 HEAP_KB := $(shell expr $(HEAP_KB) - 6)
 endif
@@ -514,7 +528,7 @@ LDSCRIPT := config/STM32H563ZITX_FLASH.ld
 ifeq ($(EMI_TEST),1)
 EMI_LD := $(BUILD_DIR)/emi_flash.ld
 $(EMI_LD): $(LDSCRIPT) Makefile | $(BUILD_DIR)
-	@grep -v XIP_PROG_SENSOR_COMPILE $< > $@
+	@grep -v -e XIP_PROG_SENSOR_COMPILE -e XIP_LAN_CERT $< > $@
 $(BUILD_DIR)/$(TARGET).elf: $(EMI_LD)
 LDSCRIPT := $(EMI_LD)
 endif

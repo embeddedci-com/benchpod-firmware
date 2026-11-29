@@ -9,6 +9,7 @@
  * via HSI48+CRS) and RMII (50 MHz from the PHY) are brought up in later phases.
  */
 #include "stm32h5xx_hal.h"
+#include "sys_health.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "board_pins.h"
@@ -125,6 +126,7 @@ int main(void)
        the reboot flag, this jumps to the ROM USB DFU bootloader and never
        returns.  See dfu_boot.c. */
     dfu_boot_check();
+    sys_health_msp_paint();   /* the main stack's watermark (diag msp_min) */
 
     HAL_Init();
     SystemClock_Config();

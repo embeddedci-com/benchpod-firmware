@@ -35,3 +35,29 @@ unsigned sys_health_stack_min_free(void) {
 
 unsigned sys_health_heap_free(void)     { return (unsigned)xPortGetFreeHeapSize(); }
 unsigned sys_health_heap_min_free(void) { return (unsigned)xPortGetMinimumEverFreeHeapSize(); }
+
+/* ---- main stack watermark ---------------------------------------------------------------- */
+#include "stm32h5xx.h"   /* __get_MSP */
+extern uint8_t _estack[];  /* linker: top of the main stack */
+uint8_t *libc_heap_limit(void);   /* libc_heap.c: newlib's heap stops here, the main stack's 4 KB start */
+#define MSP_PAINT      0xA5C35A3Cu
+
+static uint32_t *msp_floor(void)
+{
+    return (uint32_t *)(((uintptr_t)libc_heap_limit() + 3u) & ~(uintptr_t)3u);
+}
+
+void sys_health_msp_paint(void)
+{
+    uint32_t *p = msp_floor();
+    uint32_t *top = (uint32_t *)((__get_MSP() - 128u) & ~3u);   /* leave our own frame alone */
+    while (p < top) *p++ = MSP_PAINT;
+}
+
+unsigned sys_health_msp_free(void)
+{
+    const uint32_t *p = msp_floor(), *top = (const uint32_t *)_estack;
+    unsigned n = 0;
+    while (p < top && *p == MSP_PAINT) { p++; n += 4u; }
+    return n;
+}

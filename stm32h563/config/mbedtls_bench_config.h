@@ -1,10 +1,9 @@
 /*
  * mbedtls_bench_config.h — mbedTLS 3.6 config for the bench-pod's outbound
- * TLS 1.2 WebSocket client (cloud_client.c, via LwIP altcp_tls).
+ * TLS WebSocket client (cloud_client.c, via LwIP altcp_tls).
  *
- * Scope: TLS 1.2 only: the client, and since the LAN TLS listener (8443, lan_tls.c) also the
- * server side; TLS 1.2 only (TLS 1.3 deliberately off so we don't pull
- * in the mandatory PSA-crypto subsystem).  No filesystem, no POSIX sockets (the
+ * Scope: TLS 1.3 only (TLS12=1 adds TLS 1.2): the client, and since the LAN TLS listener (8443,
+ * lan_tls.c) also the server side.  No filesystem, no POSIX sockets (the
  * BIO is LwIP's altcp), no threading.  Heap is routed to FreeRTOS via
  * mbedtls_platform_set_calloc_free() (see mbedtls_port.c) and entropy comes from
  * the STM32H5 TRNG (MBEDTLS_ENTROPY_HARDWARE_ALT -> mbedtls_hardware_poll()).
@@ -128,21 +127,45 @@ long bench_mbedtls_time(long *timer);
 #define MBEDTLS_X509_CREATE_C
 #define MBEDTLS_X509_CRT_WRITE_C
 
-/* ---- TLS 1.2 client ------------------------------------------------------ */
+/* ---- TLS client and server ----------------------------------------------- */
 #define MBEDTLS_SSL_TLS_C
 #define MBEDTLS_SSL_CLI_C
 #define MBEDTLS_SSL_SRV_C                    /* the LAN API on 8443 (lan_tls.c, net_server.c) */
-#define MBEDTLS_SSL_CACHE_C                  /* its session cache: resumed handshakes (lwipopts.h) */
-#define MBEDTLS_SSL_SESSION_TICKETS          /* and tickets, server side only (lwipopts.h) */
+#define MBEDTLS_SSL_SESSION_TICKETS          /* and tickets (lwipopts.h) */
 #define MBEDTLS_SSL_TICKET_C
-#define MBEDTLS_SSL_PROTO_TLS1_2
 #define MBEDTLS_SSL_SERVER_NAME_INDICATION   /* set SNI host on the ClientHello */
 #define MBEDTLS_SSL_KEEP_PEER_CERTIFICATE
 
-/* Key exchanges: ECDHE with an RSA or ECDSA certificate. No static-RSA key exchange (no forward
-   secrecy, and no client of ours needs it). Curves: P-256 and P-384 (the ISRG roots, our certs). */
+/* TLS 1.3: the base for a hybrid post-quantum key exchange, which exists only in TLS 1.3
+   (docs/design/post-quantum.md). Every client of the pod (the SDK, the CLI, hwe2e) and the cloud
+   (Cloudflare) speaks it. It needs the PSA crypto core (psa_crypto_init() runs in
+   mbedtls_port_init()), HKDF, RSA-PSS for RSA certificates and X25519, the group every TLS 1.3 peer
+   offers first. PSK_EPHEMERAL is resumption from a ticket (with a fresh key exchange): the SDK and
+   the CLI open a connection per command. */
+#define MBEDTLS_SSL_PROTO_TLS1_3
+#define MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED
+#define MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_EPHEMERAL_ENABLED
+#define MBEDTLS_SSL_TLS1_3_COMPATIBILITY_MODE
+#define MBEDTLS_PSA_CRYPTO_C
+/* PSA key slots are static RAM (about 40 B each, 32 by default) and the main stack is what static
+   RAM leaves: TLS 1.3 holds a few keys per handshake (the ephemeral key exchange), at most 3
+   handshakes at once. 8 is plenty and gives the main stack about 1 KB back. */
+#define MBEDTLS_PSA_KEY_SLOT_COUNT 8
+#define MBEDTLS_HKDF_C
+#define MBEDTLS_PKCS1_V21
+#define MBEDTLS_ECP_DP_CURVE25519_ENABLED
+
+/* TLS 1.2 (TLS12=1 in the Makefile, off by default: 14.8 KB of flash): for a peer that has no
+   TLS 1.3, such as an old TLS-inspecting proxy on the way to the cloud. Key exchanges: ECDHE with
+   an RSA or ECDSA certificate. No static-RSA key exchange (no forward secrecy). */
+#if defined(BENCHPOD_TLS12)
+#define MBEDTLS_SSL_PROTO_TLS1_2
+#define MBEDTLS_SSL_CACHE_C                  /* session-id resumption (TLS 1.2 only; lwipopts.h) */
 #define MBEDTLS_KEY_EXCHANGE_ECDHE_RSA_ENABLED
 #define MBEDTLS_KEY_EXCHANGE_ECDHE_ECDSA_ENABLED
+#endif
+
+/* Curves: P-256 and P-384 (the ISRG roots, our certs), X25519 above. */
 
 /* TLS record buffers (per connection, from the FreeRTOS heap).  IN is large
    enough to receive a full server certificate flight in one record; OUT is
