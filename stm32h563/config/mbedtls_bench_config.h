@@ -155,6 +155,10 @@ long bench_mbedtls_time(long *timer);
 #define MBEDTLS_PKCS1_V21
 #define MBEDTLS_ECP_DP_CURVE25519_ENABLED
 
+/* LMS verify (no signing): the post-quantum half of a format 2 firmware manifest (fw_sign_lms.c,
+   docs/design/firmware-signing.md). Hashes through the PSA core above. */
+#define MBEDTLS_LMS_C
+
 /* TLS 1.2 (TLS12=1 in the Makefile, off by default: 14.8 KB of flash): for a peer that has no
    TLS 1.3, such as an old TLS-inspecting proxy on the way to the cloud. Key exchanges: ECDHE with
    an RSA or ECDSA certificate. No static-RSA key exchange (no forward secrecy). */

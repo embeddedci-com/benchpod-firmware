@@ -11,7 +11,7 @@
  * so the app starts from the state it would after a reset.
  *
  * Anything the loader copies from the W25Q must carry a good signed manifest (src/fw_sign.c, the
- * keys built in), or be the copy of a firmware that already ran here whose sha256 the boot log
+ * keys built in; a format 2 manifest needs its Ed25519 and its LMS signature), or be the copy of a firmware that already ran here whose sha256 the boot log
  * pins (an image installed by DFU has no manifest on the pod). It never writes its own sectors.
  */
 #include "stm32h5xx.h"
@@ -407,9 +407,18 @@ static int slot_check(void *ctx, uint8_t slot, uint8_t out[BL_HASH_BYTES])
     for (int i = 0; i < 32; i++) if (sha[i] != h.sha256[i]) return BL_SLOT_BAD;
     for (unsigned i = 0; i < BL_HASH_BYTES; i++) out[i] = sha[i];
 
-    uint8_t man[FW_SIGN_MANIFEST_LEN];
-    if (w25q_read(slot_base(slot) + BLOB_EXTRA_OFF, man, sizeof(man)) != 0) return BL_SLOT_BAD;
-    if (fw_sign_check(man, sizeof(man), 0u /* firmware */, len, sha, NULL) != FW_SIG_OK)
+    /* The manifest: format 1 (Ed25519), or format 2 (Ed25519 + LMS, both must verify). s_buf is
+       free again after the hash. */
+    uint8_t *man = (uint8_t *)s_buf;
+    size_t man_len = FW_SIGN_MANIFEST_LEN;
+    if (w25q_read(slot_base(slot) + BLOB_EXTRA_OFF, man, FW_SIGN_MANIFEST_LEN) != 0) return BL_SLOT_BAD;
+    if (man[4] == 2u && man[5] == 0u) {
+        man_len = FW_SIGN_MANIFEST2_LEN;
+        if (w25q_read(slot_base(slot) + BLOB_EXTRA_OFF + FW_SIGN_MANIFEST_LEN, man + FW_SIGN_MANIFEST_LEN,
+                      FW_SIGN_PQ_TAIL_LEN) != 0)
+            return BL_SLOT_BAD;
+    }
+    if (fw_sign_check(man, man_len, 0u /* firmware */, len, sha, NULL) != FW_SIG_OK)
         return BL_SLOT_UNSIGNED;
     return BL_SLOT_SIGNED;
 }
