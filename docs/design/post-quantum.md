@@ -202,6 +202,18 @@ Costs to budget: an ML-KEM-768 public key is 1,184 B and a ciphertext 1,088 B, s
 no longer fits one TCP segment; a few KB more heap per handshake; the computation is faster than
 an elliptic-curve multiply. Decision after step 2's hardware test, depending on upstream.
 
+
+**Decision 2026-11-29: wait for upstream, revisit each mbedTLS / TF-PSA-Crypto release.** ML-KEM is not
+in a released mbedTLS or TF-PSA-Crypto: the maintainers integrate ML-DSA first (through a PSA driver,
+not yet exposed to applications in TF-PSA-Crypto 1.2.0) and plan ML-KEM after it, with no date. Adding
+X25519MLKEM768 ourselves means patching the vendored TLS 1.3 key-share code in mbedTLS 3.6 and
+keeping that patch; switching to wolfSSL means replacing the TLS stack and the altcp glue. Neither is
+worth it before the firmware-signing step below, which is the part that cannot be done late. The
+exposure meanwhile: the cloud link (pod to Cloudflare, X25519 today) and the LAN API; both peers
+already speak X25519MLKEM768, so the pod is the only side to change. Room for it is there: TLS 1.3
+plus everything since leaves about 26 KB of flash in the release build. Re-check when TF-PSA-Crypto
+publishes ML-KEM, or when mlkem-native has a stable release with a Cortex-M backend.
+
 ### 4. Firmware signing: hybrid Ed25519 + LMS
 
 The step that cannot be done late. Add `format = 2` to the manifest: the format 1 fields and the
