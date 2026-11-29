@@ -7,6 +7,7 @@
 #include "b64url.h"
 #include "ws_frame.h"
 #include "cloud_ca.h"
+#include "cloud_cert_time.h"   /* certificate validity dates (no RTC on the pod) */
 #include "board_info.h"
 #include "fault.h"        /* fault_unclean_resets_ack once the capabilities went out */
 #include "target_power.h"
@@ -675,6 +676,33 @@ static bool cl_tls_verified(void) {
             s_conf_stale = true;
         }
         return false;
+    }
+    return true;
+}
+
+/* Validity dates of the certificates the server presented (the pod has no clock, so mbedTLS does
+   not check them: see cloud_cert_time.h). hdrs is the challenge response's header block, whose
+   Date header is the time to judge by; without a believable one only the build-date floor
+   applies. Called once the challenge response arrived, on every connection. */
+static bool cl_cert_dates_ok(const uint8_t *hdrs, size_t n) {
+    if (!s_cfg.tls || !s_pcb) return true;
+    mbedtls_ssl_context *ssl = (mbedtls_ssl_context *)altcp_tls_context(s_pcb);
+    const mbedtls_x509_crt *c = ssl ? mbedtls_ssl_get_peer_cert(ssl) : NULL;
+    if (!c) return true;     /* nothing kept to judge (chain already verified): not a failure */
+    int64_t now = 0, d = 0;
+    if (cct_http_date((const char *)hdrs, n, &d)) now = cct_accept_date(d);
+    for (; c; c = c->next) {
+        int64_t nb = cct_epoch(c->valid_from.year, c->valid_from.mon, c->valid_from.day,
+                               c->valid_from.hour, c->valid_from.min, c->valid_from.sec);
+        int64_t na = cct_epoch(c->valid_to.year, c->valid_to.mon, c->valid_to.day,
+                               c->valid_to.hour, c->valid_to.min, c->valid_to.sec);
+        cct_result_t r = cct_check(nb, na, now);
+        if (r != CCT_OK) {
+            LOG_W("[cloud] server certificate %s (checked against %s)\n",
+                  r == CCT_EXPIRED ? "expired" : "not valid yet", now ? "the server's Date" : "the firmware build date");
+            cl_set_error(r == CCT_EXPIRED ? "server certificate expired" : "server certificate not valid yet");
+            return false;
+        }
     }
     return true;
 }
@@ -1623,6 +1651,7 @@ void cloud_client_poll(void) {
             cl_backoff("challenge refused");
             return;
         }
+        if (!cl_cert_dates_ok(s_rx, body)) { cl_backoff("server certificate outside its validity dates"); return; }
         long clen = cl_content_length(s_rx, body);
         if (clen < 0) { cl_backoff("challenge missing content-length"); return; }
         size_t total = body + (size_t)clen;

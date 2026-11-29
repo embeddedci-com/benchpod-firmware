@@ -104,9 +104,24 @@ directions:
 | Device authentication | Ed25519 challenge–response. The pod fetches a server nonce, signs it with its device private key, and presents `device_id` + nonce + signature on the WebSocket upgrade; the server verifies against the public key registered for that device. |
 | Key custody | The private key is generated on-device from the hardware TRNG at first boot, stored in its own flash sector, and **never leaves the unit** — the pod only ever signs. |
 
-One caveat worth knowing: the pod has no RTC, so certificate **validity dates are not
-checked** (`MBEDTLS_HAVE_TIME_DATE` is off). An otherwise-valid certificate from a
-trusted root is accepted after expiry.
+**Certificate dates.** The pod has no RTC and no network time, so mbedTLS does not check a
+certificate's validity dates (`MBEDTLS_HAVE_TIME_DATE` is off). Up to firmware 4.0.7 an
+otherwise-valid certificate from a trusted root was accepted after it expired. From 4.0.8 the pod
+checks the dates of every certificate the server presents, against two sources:
+
+- the `Date` header of the server's challenge response (the server's own clock, read over the TLS
+  link that was just verified), accepted when it is not earlier than the firmware's build date or
+  more than ten years after it; and
+- a floor, the build date of the firmware (`CLOUD_TIME_FLOOR_EPOCH` in `cloud_cert_time.h`,
+  raised with each release). The real time is never earlier than the build.
+
+With a believable `Date`, a certificate past its `notAfter` or more than a day short of its
+`notBefore` is refused (`server certificate expired` or `not valid yet`, the link drops and the
+pod retries with its normal backoff). Without one, only the floor applies: a certificate that
+expired before the firmware was built is refused, and `notBefore` is not checked, so a pod
+without a usable `Date` still connects. This is a bound, not a trusted clock: the `Date` comes from the peer, so a
+peer holding a stolen certificate could also send a `Date` inside its window. The floor limits
+that to certificates that were still valid when the firmware was built.
 
 ### Domain separation between the two channels
 
