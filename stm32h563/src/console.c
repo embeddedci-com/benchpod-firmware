@@ -246,7 +246,7 @@ static void cmd_help(console_out_t out, void *ctx)
         "  net-reset                                  forget Wi-Fi, Ethernet back to autonegotiation\r\n"
         "  wifi-set \"<ssid>\" \"<password>\" | wifi-show   set up Wi-Fi, its state\r\n"
         "  log [error|warn|info|debug]                console log level\r\n"
-        "  sig-lock [require-pq confirm [force] | revoke ed25519|lms|lms-release <id> confirm]   for good\r\n");
+        "  sig-lock [require-pq confirm [force] | revoke ed25519|lms|lms-release <id> confirm | clear confirm]\r\n");
 #if !defined(BENCHPOD_RELEASE)
     out(ctx,
         "development build only:\r\n"
@@ -1255,8 +1255,8 @@ static void con_lan_tls(int argc, char **argv, console_out_t out, void *ctx)
     }
 }
 
-/* sig-lock [require-pq confirm [force] | revoke ed25519|lms|lms-release <id> confirm]: the signature
-   policy the boot log keeps for good (fw_boot.h; the JSON sig_lock). Lines: "sig-lock <policy>",
+/* sig-lock [require-pq confirm [force] | revoke ed25519|lms|lms-release <id> confirm | clear confirm]:
+   the signature policy the boot log keeps (clear: this console only) (fw_boot.h; the JSON sig_lock). Lines: "sig-lock <policy>",
    then "  <kind> <key id> active|revoked" per built-in key; a refusal is "sig-lock error ...". */
 static void con_sig_lock(int argc, char **argv, console_out_t out, void *ctx)
 {
@@ -1265,7 +1265,7 @@ static void con_sig_lock(int argc, char **argv, console_out_t out, void *ctx)
     why[0] = '\0';
     if (argc >= 2 && !strcmp(argv[1], "require-pq")) {
         if (argc < 3 || strcmp(argv[2], "confirm") != 0) {
-            op(out, ctx, "sig-lock error this is for good (only DFU clears it): sig-lock require-pq confirm\r\n");
+            op(out, ctx, "sig-lock error only this console can undo it: sig-lock require-pq confirm\r\n");
             return;
         }
         rc = fw_boot_require_pq(argc >= 4 && !strcmp(argv[3], "force"), why, sizeof(why));
@@ -1286,8 +1286,16 @@ static void con_sig_lock(int argc, char **argv, console_out_t out, void *ctx)
             return;
         }
         rc = fw_boot_revoke(kind, id, why, sizeof(why));
+    } else if (argc >= 2 && !strcmp(argv[1], "clear")) {
+        /* the USB console only (physical access); the JSON sig_lock has no clear */
+        if (argc < 3 || strcmp(argv[2], "confirm") != 0) {
+            op(out, ctx, "sig-lock error this drops every signature lock: sig-lock clear confirm\r\n");
+            return;
+        }
+        rc = fw_boot_clear_policy(why, sizeof(why));
     } else if (argc >= 2) {
-        op(out, ctx, "sig-lock error use require-pq confirm [force] or revoke ed25519|lms|lms-release <id> confirm\r\n");
+        op(out, ctx, "sig-lock error use require-pq confirm [force], revoke ed25519|lms|lms-release <id> confirm "
+                     "or clear confirm\r\n");
         return;
     }
     if (rc < 0) { op(out, ctx, "sig-lock error %s\r\n", why); return; }

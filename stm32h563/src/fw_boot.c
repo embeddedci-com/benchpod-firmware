@@ -379,12 +379,27 @@ int fw_boot_require_pq(bool force, char *why, size_t cap)
     unlock();
     if (rc != 0) { snprintf(why, cap, "could not write the boot log"); return -1; }
     fw_sign_set_require_pq(true);
-    LOG_W("[policy] format 2 (post-quantum) signatures now required for good (only DFU clears it)\n");
+    LOG_W("[policy] format 2 (post-quantum) signatures now required (only the USB console clears it)\n");
     if (f != 2) {
         snprintf(why, cap, "forced: the running firmware was not installed from a format 2 manifest; "
                  "only .sig2 updates install from now on");
         return 1;
     }
+    return 0;
+}
+
+int fw_boot_clear_policy(char *why, size_t cap)
+{
+    why[0] = '\0';
+    if (!s_loader) { snprintf(why, cap, "no boot loader below this firmware"); return -1; }
+    lock();
+    bl_replay(rd, NULL, &s_st);
+    int rc = bl_app_clear_policy(&s_io, &s_st);
+    unlock();
+    if (rc != 0) { snprintf(why, cap, "could not rewrite the boot log"); return -1; }
+    fw_sign_set_require_pq(false);
+    fw_sign_revoked_clear();
+    LOG_W("[policy] signature locks cleared on the USB console\n");
     return 0;
 }
 
@@ -411,7 +426,7 @@ int fw_boot_revoke(uint8_t kind, const uint8_t id[FW_SIGN_KEY_ID_LEN], char *why
     if (rc == -2) { snprintf(why, cap, "%u keys are revoked already", (unsigned)BL_MAX_REVOKED); return -1; }
     if (rc != 0) { snprintf(why, cap, "could not write the boot log"); return -1; }
     fw_sign_revoke(kind, id);
-    LOG_W("[policy] %s key %02x%02x%02x%02x%02x%02x%02x%02x revoked for good (only DFU clears it)\n",
+    LOG_W("[policy] %s key %02x%02x%02x%02x%02x%02x%02x%02x revoked (only the USB console clears it)\n",
           kind == FW_SIGN_KEY_LMS ? "LMS root" : kind == FW_SIGN_KEY_LMS_RELEASE ? "LMS release" : "Ed25519", id[0], id[1], id[2], id[3], id[4], id[5], id[6], id[7]);
     return 0;
 }

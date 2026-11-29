@@ -26,8 +26,9 @@
  * (arg BL_POLICY_PQ) latches "format 2 required", REVOKE + REVOKE_X name a key nobody may sign
  * with any more. Both only ever add a restriction: no record undoes them, compaction writes the
  * policy bits into the new header (its arg; a POLICY record follows as a second copy) and the
- * revocations right after that, and only erasing
- * the sector by DFU clears them. The loader and
+ * revocations right after that. Only the USB console's `sig-lock clear confirm`
+ * (bl_app_clear_policy) or a chip erase clears them: the ROM DFU maps bank 1 only, so it cannot
+ * reach this sector. The loader and
  * the app read them at every boot and hand them to fw_sign. Replay also collects them from a
  * sector it cannot otherwise use (a header lost to a power cut during compaction).
  *
@@ -198,6 +199,10 @@ int bl_app_require_pq(const bl_io_t *io, bl_state_t *st);
    the last one of its kind) is fw_sign_revoke_check's call, before this. */
 int bl_app_revoke(const bl_io_t *io, bl_state_t *st, uint8_t kind, const uint8_t id[BL_KEY_ID_LEN]);
 bool bl_revoked(const bl_state_t *st, uint8_t kind, const uint8_t id[BL_KEY_ID_LEN]);
+/* The USB console's `sig-lock clear confirm` (physical access only): rewrite the log like a
+   compaction, keeping the install state but no policy records. A power cut leaves the policy
+   either all there (the erase had not finished) or gone. 0 = cleared (or nothing to clear). */
+int bl_app_clear_policy(const bl_io_t *io, bl_state_t *st);
 
 /* "confirmed", "trial", "pending", "rolled-back" or "none" (also after UNTRACKED), for status. */
 const char *bl_state_name(const bl_state_t *st);

@@ -268,7 +268,8 @@ static int put_revoke(const bl_io_t *io, bl_state_t *st, uint8_t kind, const uin
     return rc;
 }
 
-int bl_compact(const bl_io_t *io, bl_state_t *st)
+/* keep_policy false: bl_app_clear_policy, the same rewrite without the policy records. */
+static int compact(const bl_io_t *io, bl_state_t *st, bool keep_policy)
 {
     bl_state_t old = *st;
     if (!old.formatted) {   /* nothing readable to keep but the policy records replay found */
@@ -276,6 +277,10 @@ int bl_compact(const bl_io_t *io, bl_state_t *st)
         old.policy = st->policy;
         old.n_revoked = st->n_revoked;
         for (unsigned i = 0; i < st->n_revoked; i++) old.revoked[i] = st->revoked[i];
+    }
+    if (!keep_policy) {
+        old.policy = 0;
+        old.n_revoked = 0;
     }
     state_empty(st);
     st->used = BL_MAX_RECS;                  /* unusable until the header is in */
@@ -309,6 +314,15 @@ int bl_compact(const bl_io_t *io, bl_state_t *st)
     }
     if (old.pending != BL_NONE) rc |= put(io, st, BL_K_PENDING, old.pending, 0, old.pending_tag);
     return rc ? -1 : 0;
+}
+
+int bl_compact(const bl_io_t *io, bl_state_t *st) { return compact(io, st, true); }
+
+int bl_app_clear_policy(const bl_io_t *io, bl_state_t *st)
+{
+    if (st->formatted && !st->policy && !st->n_revoked) return 0;
+    if (compact(io, st, false) != 0) return -1;
+    return st->policy == 0 && st->n_revoked == 0 ? 0 : -1;
 }
 
 int bl_append(const bl_io_t *io, bl_state_t *st, uint8_t kind, uint8_t slot, uint16_t arg, uint32_t tag)

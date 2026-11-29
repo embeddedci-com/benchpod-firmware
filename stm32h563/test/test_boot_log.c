@@ -663,7 +663,7 @@ static void test_policy_records(void)
     CHECK(boot(false) == B_HEALTHY);
     st = state();
     CHECK(st.untracked && (st.policy & BL_POLICY_PQ) && st.n_revoked == BL_MAX_REVOKED);
-    /* only an erased sector (a DFU of the whole flash) clears them */
+    /* an erased sector (a chip erase; the ROM DFU cannot reach bank 2) has none */
     dfu_no_log(3);
     CHECK(boot(false) == B_HEALTHY);
     st = state();
@@ -826,6 +826,56 @@ static void test_policy_from_foreign_sector(void)
     CHECK(st.formatted && policy_full(&st));
 }
 
+/* The USB console's clear: the policy goes, the install state stays; a power cut at any step
+   leaves the policy either all there or gone, and the pod booting its firmware. */
+static void test_policy_clear(void)
+{
+    reset_pod();
+    dfu(1);
+    CHECK(boot(false) == B_HEALTHY);
+    bl_state_t st = state();
+    CHECK(bl_app_clear_policy(&APP_IO, &st) == 0);   /* nothing to clear */
+    set_policy();
+    CHECK(update(2) == B_HEALTHY && settle(3, false) == B_HEALTHY);
+    bl_state_t before = state();
+    CHECK(policy_full(&before) && before.confirmed != BL_NONE);
+    st = before;
+    CHECK(bl_app_clear_policy(&APP_IO, &st) == 0);
+    st = state();
+    CHECK(st.policy == 0 && st.n_revoked == 0);
+    CHECK(st.confirmed == before.confirmed && st.confirmed_tag == before.confirmed_tag);
+    CHECK(st.pin_slot == before.pin_slot);
+    CHECK(settle(3, false) == B_HEALTHY && P.app_img == 2);
+    CHECK(update(3) == B_HEALTHY && settle(3, false) == B_HEALTHY && P.app_img == 3);   /* rolls back fine */
+
+    int runs = 0, kept = 0, cleared = 0, half = 0;
+    for (int cut = 1; cut < 40; cut++) {
+        reset_pod();
+        dfu(1);
+        CHECK(boot(false) == B_HEALTHY);
+        set_policy();
+        CHECK(update(2) == B_HEALTHY && settle(3, false) == B_HEALTHY);
+        st = state();
+        P.steps = 0;
+        P.cut_at = cut;
+        bool done = false;
+        if (!setjmp(P.cut)) { (void)bl_app_clear_policy(&APP_IO, &st); done = true; }
+        bool hit = P.steps >= cut;
+        P.cut_at = 0;
+        if (!hit || done) break;
+        runs++;
+        CHECK(settle(4, false) == B_HEALTHY && P.app_img == 2);
+        st = state();
+        if (policy_full(&st)) kept++;
+        else if (st.policy == 0 && st.n_revoked == 0) cleared++;
+        else half++;
+        CHECK(update(4) == B_HEALTHY && settle(3, false) == B_HEALTHY && P.app_img == 4);
+    }
+    printf("  clear with a power cut: %d cut points, %d kept, %d cleared, %d half\n", runs, kept, cleared, half);
+    CHECK(runs >= 3);
+    CHECK(half == 0);
+}
+
 int main(void)
 {
     test_record_check();
@@ -849,6 +899,7 @@ int main(void)
     test_policy_cut_while_setting();
     test_policy_cut_during_compaction();
     test_policy_from_foreign_sector();
+    test_policy_clear();
     if (failures) { printf("test_boot_log: %d FAILED\n", failures); return 1; }
     printf("test_boot_log: all passed\n");
     return 0;
