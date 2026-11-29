@@ -1,6 +1,7 @@
 # Post-quantum cryptography
 
-Status: plan, first step started (TLS 1.3 as a `TLS13=1` development build). Written against
+Status: plan, first step started (TLS 1.3 only by default on branch `pqc-tls13`, not
+hardware-tested; LAN resumption under TLS 1.3 is open, see step 2). Written against
 main `7968bc49` (firmware 4.0.7).
 
 ## Why, and what is urgent
@@ -43,40 +44,85 @@ OpenSSL 3.5 or later. The server, SDK and CLI need a check, not new code (step 1
 - A test that reads the negotiated group (`tls.ConnectionState().CurveID` in Go,
   `openssl s_client` for the Python side) so a regression shows up.
 
-### 2. Pod: TLS 1.3 (started)
+### 2. Pod: TLS 1.3 only (started)
 
-A hybrid key exchange exists only in TLS 1.3, so this comes first. `make -C stm32h563 TLS13=1`
-turns on TLS 1.3 next to 1.2, on both the cloud client and the LAN server.
+A hybrid key exchange exists only in TLS 1.3, so this comes first. The firmware speaks TLS 1.3
+only, on both the cloud client and the LAN server; `make -C stm32h563 TLS12=1` adds TLS 1.2 back
+for a peer without 1.3 (an old TLS-inspecting proxy on the way to the cloud, say).
 
-What it takes in mbedTLS 3.6 (all in the `BENCHPOD_TLS13` block of `mbedtls_bench_config.h`):
-`MBEDTLS_SSL_PROTO_TLS1_3`, the ephemeral key exchange mode, the PSA crypto core (TLS 1.3 runs its
-key exchange and key schedule through PSA; `psa_crypto_init()` now runs in `mbedtls_port_init()`),
-HKDF, RSA-PSS (TLS 1.3 signs with PSS when the peer has an RSA certificate) and X25519.
+Every client of the pod already speaks TLS 1.3: the Python SDK (`ssl.PROTOCOL_TLS_CLIENT`, no
+maximum), the CLI and hwe2e (Go, `MinVersion: tls.VersionTLS12`, no maximum), and Cloudflare on
+the cloud side. They keep TLS 1.2 for pods on older firmware. Third-party tools on 8443 (SCPI over
+TLS) need OpenSSL 1.1.1 or later; plaintext SCPI on 8080 is unchanged.
+
+What it takes in mbedTLS 3.6 (`mbedtls_bench_config.h`): `MBEDTLS_SSL_PROTO_TLS1_3`, the ephemeral
+and PSK-ephemeral (resumption) key exchange modes, the PSA crypto core (TLS 1.3 runs its key
+exchange and key schedule through PSA; `psa_crypto_init()` runs in `mbedtls_port_init()`), HKDF,
+RSA-PSS (TLS 1.3 signs with PSS when the peer has an RSA certificate) and X25519.
 
 Measured 2026-11-28, dev build (`make -C stm32h563`), "flash left" as the build prints it:
 
 | Build | Flash left | Change | Static RAM (bss) |
 |---|---|---|---|
-| main `7968bc49` | 67,588 B | | 648,768 B |
-| `TLS13=1` | 29,748 B | -37,840 | 650,816 B (+2,048) |
-| `TLS13=1` without RSA-PSS | 32,380 B | -35,208 | |
-| `TLS13=1` without compatibility mode | 29,996 B | -37,592 | |
+| main `7968bc49` (TLS 1.2 only) | 67,588 B | | 648,768 B |
+| TLS 1.3 only (the default on this branch) | 41,180 B | -26,408 | +2,048 B |
+| TLS 1.3 + 1.2 (`TLS12=1`) | 26,340 B | -41,248 | +2,048 B |
 
-Nearly all of it is the PSA core. The release build has about 13 KB more room than the dev build,
-so a release with TLS 1.3 would have about 46 KB left, above the 24 KB floor in
-[memory-budget.md](memory-budget.md) but with little room for ML-KEM on top. mbedTLS 4.x is
-PSA-only, so this cost comes with any future mbedTLS upgrade too.
+Where the TLS 1.3-only build's flash goes, from the link map: the TLS 1.3 protocol code
+(`ssl_tls13_*.o`) 17.7 KB, the PSA core (`psa_crypto*.o`) 14.3 KB, the rest is HKDF, RSA-PSS and
+X25519, less the TLS 1.2 code it drops. TLS 1.2 next to 1.3 costs 14.8 KB more (`ssl_tls12_*.o`
+6.9 KB, shared code in `ssl_tls.o` 4.8 KB, the rest spread out). The release build has about 13 KB
+more room than the dev build. mbedTLS 4.x is PSA-only, so the PSA cost comes with any later
+mbedTLS upgrade too.
 
-Still to do before `TLS13=1` can become the default:
+**Open: LAN resumption with pairing.** The SDK and the CLI open a connection per command and rely on
+resumption (`lan_tls_resume.c`). Under TLS 1.3 nothing resumes, every command does a full
+handshake: `test_lan_tls_resume` fails 9 checks. The cause:
 
-- Hardware test: the cloud link negotiates TLS 1.3 through Cloudflare, the LAN API with Python and
-  Go clients, both versions still work, heap per session (22 KB under TLS 1.2, see
-  `LAN_TLS_MAX_SESSIONS`) and handshake time (cold boot about 2 s today).
-- Session resumption: the LAN server's cache and tickets (`lan_tls_resume.c`) are TLS 1.2 code;
-  check TLS 1.3 tickets.
-- Find flash: candidates are moving cold TLS code (certificate generation, `lan_tls.c` setup) into
-  an XIP image, and switching the TLS 1.2 code to PSA (`MBEDTLS_USE_PSA_CRYPTO`) to drop
-  duplicated legacy code.
+- TLS 1.3 has no session-ID resumption, so the session cache path is gone.
+- A TLS 1.3 resumption carries no client certificate, and mbedTLS 3.6 does not keep the peer
+  certificate in a server ticket (`ssl_tls13_session_save`). `lan_tls_ticket_parse` refuses a
+  ticket without one, as it must: pairing is the SHA-256 of the client's public key.
+
+Fix: put the client key's fingerprint (32 bytes) into the ticket ourselves. The ticket callbacks
+are ours (`mbedtls_ssl_conf_session_tickets_cb`): seal `fingerprint || mbedTLS ticket` with the
+ticket key, or keep a small table from ticket to fingerprint, and have `net_conn_lan_paired()` use
+it for a resumed session. Python clients also need a change: a TLS 1.3 ticket arrives after the
+handshake, so the SDK must take `tls.session` after its first read, not right after connecting.
+
+Still to do before this can be released:
+
+- The resumption fix above, with the test passing under TLS 1.3.
+- Hardware test: the cloud link through Cloudflare, the LAN API with Python and Go clients, heap per
+  session (22 KB under TLS 1.2, see `LAN_TLS_MAX_SESSIONS`), handshake time (cold boot about 2 s
+  today), and a full handshake per command until resumption works.
+- A release build measurement.
+
+#### What can move to XIP
+
+The XIP images (memory-budget.md) are copied over the adc_pool for one session at a time, and
+internal code reaches them only through their function table. The TLS handshake runs any time
+(every SDK command, cloud reconnects), also during captures and `prog_flash` jobs, so no handshake
+code can move. Only code that is called from one cold place can.
+
+The one such place is the LAN certificate generation (`generate()` in `lan_tls.c`, first boot and
+`lan_tls regenerate`). The link map's cross reference shows its code is used by nothing else:
+
+| Code | Size |
+|---|---|
+| `x509_create.o` | 2,028 B |
+| `x509write_crt.o` | 1,768 B |
+| `pkwrite.o` | 1,444 B |
+| `x509write.o` | 432 B |
+| `generate()` | 632 B |
+| `mbedtls_pem_write_buffer`, `mbedtls_ecp_gen_key` and 10 write-only `mbedtls_asn1_*` functions (moved by section name) | 1,408 B |
+| **Total** | **about 7.7 KB** |
+
+Shared code stays: `asn1write.o`'s length/tag/integer writers (ECDSA, RSA), the PEM reader, base64
+(the cloud proxy header), `mbedtls_ecp_gen_privkey` (PSA, ECDH). Either image has room (usb 24 KB,
+prog 46 KB of 64 KB). The catch: a pod whose `xip` blob is missing or damaged could no longer make
+its first LAN certificate, so the LAN API would be off until the blob is installed (today only
+`usb_flash` and `prog_flash` depend on it). Worth it once ML-KEM needs the room, not before.
 
 ### 3. Pod: ML-KEM (hybrid X25519MLKEM768)
 

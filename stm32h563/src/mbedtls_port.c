@@ -49,8 +49,8 @@ void mbedtls_port_init(void)
     /* Allocator is bound at compile time via the *_MACRO config (see above); nothing
        to wire at runtime. Kept as the one-time TLS init hook. */
 #if defined(MBEDTLS_PSA_CRYPTO_C)
-    /* TLS 1.3 (TLS13=1) runs its key exchange and key schedule through PSA, which refuses
-       every call until this has run. It seeds PSA's own DRBG from the TRNG. */
+    /* TLS 1.3 runs its key exchange and key schedule through PSA, which refuses every call
+       until this has run. It seeds PSA's own DRBG from the TRNG. */
     psa_status_t st = psa_crypto_init();
     if (st != PSA_SUCCESS) LOG_W("[tls] psa_crypto_init failed: %d\n", (int)st);
 #endif
