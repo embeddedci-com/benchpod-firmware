@@ -69,7 +69,7 @@ Rarely used code is linked into images that live in W25Q blob slots instead of i
 
 | Image | Section | Slot (W25Q) | Code | Size (release = dev build) | Of the 64 KB region |
 |---|---|---|---|---|---|
-| usb | `.xip` | `xip` (0x200000) | the USB flash protocols, the ESP32 ROM-loader protocol (`xip_mod_esp_rom.c`) and the `usb_check` steps (`xip_mod_usb_check.c`) (`xip_mod_*.c`) | 24,056 B | 36.7% |
+| usb | `.xip` | `xip` (0x200000) | the USB flash protocols, the ESP32 ROM-loader protocol (`xip_mod_esp_rom.c`), the `usb_check` steps (`xip_mod_usb_check.c`) (`xip_mod_*.c`) and the LAN TLS certificate writer with the mbedTLS writers only it uses (`lan_cert_writer.c`, post-quantum.md) | 32,536 B (24,056 B before the certificate writer) | 49.6% |
 | prog | `.xip_prog` | `xip_prog` (0x240000) | the six `prog_flash` pin programmers (`prog_updi.c`, `prog_pic.c`, `prog_c2.c`, `prog_tpi.c`, `prog_pdi.c`, `prog_sbw.c`), the sensor definition compiler (`sensor_def_compile.c`, `sensor_def_expr.c`) and the dispatch (`xip_prog_mod.c`) | 46,320 B (16,340 B before the compiler) | 70.7% |
 
 - **XIP_RAM=1 (the release default, every board shipped so far):** both images are linked over

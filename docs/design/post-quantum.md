@@ -67,6 +67,8 @@ Measured 2026-11-28, dev build (`make -C stm32h563`), "flash left" as the build 
 | main `7968bc49` (TLS 1.2 only) | 67,588 B | | 648,768 B |
 | TLS 1.3 only (the default on this branch) | 41,180 B | -26,408 | +2,048 B |
 | TLS 1.3 + 1.2 (`TLS12=1`) | 26,340 B | -41,248 | +2,048 B |
+| TLS 1.3 only, with resumption and the certificate writer in XIP (below) | 47,324 B | -20,264 | |
+| the same with `TLS12=1` | 32,492 B | -35,096 | |
 
 Where the TLS 1.3-only build's flash goes, from the link map: the TLS 1.3 protocol code
 (`ssl_tls13_*.o`) 17.7 KB, the PSA core (`psa_crypto*.o`) 14.3 KB, the rest is HKDF, RSA-PSS and
@@ -109,15 +111,14 @@ Still to do before this can be released:
   today), and a full handshake per command until resumption works.
 - A release build measurement.
 
-#### What can move to XIP
+#### LAN certificate generation runs from XIP
 
-The XIP images (memory-budget.md) are copied over the adc_pool for one session at a time, and
-internal code reaches them only through their function table. The TLS handshake runs any time
-(every SDK command, cloud reconnects), also during captures and `prog_flash` jobs, so no handshake
-code can move. Only code that is called from one cold place can.
-
-The one such place is the LAN certificate generation (`generate()` in `lan_tls.c`, first boot and
-`lan_tls regenerate`). The link map's cross reference shows its code is used by nothing else:
+The XIP images (memory-budget.md) are copied over the adc_pool for one session at a time, on the hw
+worker, and internal code reaches them only through their function table. The TLS handshake runs
+any time (every SDK command, cloud reconnects), also during captures and `prog_flash` jobs, so no
+handshake code can move. The one cold path is the pod's own certificate: the first boot and
+`lan_tls regenerate`. The link map's cross reference shows its code is used by nothing else, and it
+now runs from the usb image (`XIP_FN_LAN_CERT_MAKE`, `XIP_ABI` 4):
 
 | Code | Size |
 |---|---|
@@ -125,15 +126,21 @@ The one such place is the LAN certificate generation (`generate()` in `lan_tls.c
 | `x509write_crt.o` | 1,768 B |
 | `pkwrite.o` | 1,444 B |
 | `x509write.o` | 432 B |
-| `generate()` | 632 B |
-| `mbedtls_pem_write_buffer`, `mbedtls_ecp_gen_key` and 10 write-only `mbedtls_asn1_*` functions (moved by section name) | 1,408 B |
-| **Total** | **about 7.7 KB** |
+| the writer (`lan_cert_writer.c`, was `generate()` in `lan_tls.c`) | about 0.6 KB |
+| `mbedtls_pem_write_buffer`, `mbedtls_ecp_gen_key` and 10 write-only `mbedtls_asn1_*` functions (placed by section name) | 1,408 B |
 
-Shared code stays: `asn1write.o`'s length/tag/integer writers (ECDSA, RSA), the PEM reader, base64
-(the cloud proxy header), `mbedtls_ecp_gen_privkey` (PSA, ECDH). Either image has room (usb 24 KB,
-prog 46 KB of 64 KB). The catch: a pod whose `xip` blob is missing or damaged could no longer make
-its first LAN certificate, so the LAN API would be off until the blob is installed (today only
-`usb_flash` and `prog_flash` depend on it). Worth it once ML-KEM needs the room, not before.
+Internal flash: 40,220 B left before, 47,324 B after (+7.1 KB); the usb image grew from 24,056 to
+32,536 B of its 64 KB. `check_xip_refs.py` checks that nothing internal calls into it and that these
+objects keep no static state. Shared code stays: `asn1write.o`'s length/tag/integer writers (ECDSA,
+RSA), the PEM reader, base64 (the cloud proxy header), `mbedtls_ecp_gen_privkey` (PSA, ECDH).
+
+How it runs: `lan_tls_regenerate()` runs on the hw worker (every caller already does: the JSON and
+console commands), makes the PEM key and certificate in an XIP session (`lan_cert_make`), then hands
+them to the net task to store and use, as before. At boot `lan_tls_init()` (net task) finds no
+certificate, marks it wanted, and the hw worker's loop makes it once the bus is up (`lan_tls_poll`),
+retrying every 5 s while the bus is busy or the `xip` blob is missing. The LAN API has no TLS until
+then, which only happens on a pod's first boot or after its certificate record was damaged. The EMC
+test build keeps the writer in internal flash (linker script lines marked `XIP_LAN_CERT`).
 
 ### 3. Pod: ML-KEM (hybrid X25519MLKEM768)
 

@@ -94,6 +94,14 @@ SECTIONS
     __xip_start = .;
     KEEP(*(.xip.table))
     *xip_mod_*.o(.text .text* .rodata .rodata*)
+    *lan_cert_writer.o(.text .text* .rodata .rodata*)            /* XIP_LAN_CERT (the EMC test build drops these lines) */
+    *x509write_crt.o(.text .text* .rodata .rodata*)              /* XIP_LAN_CERT */
+    *x509write.o(.text .text* .rodata .rodata*)                  /* XIP_LAN_CERT */
+    *x509_create.o(.text .text* .rodata .rodata*)                /* XIP_LAN_CERT */
+    *pkwrite.o(.text .text* .rodata .rodata*)                    /* XIP_LAN_CERT */
+    *pem.o(.text.mbedtls_pem_write_buffer)                       /* XIP_LAN_CERT */
+    *ecp.o(.text.mbedtls_ecp_gen_key)                            /* XIP_LAN_CERT */
+    *asn1write.o(.text.mbedtls_asn1_store_named_data .text.mbedtls_asn1_write_algorithm_identifier .text.mbedtls_asn1_write_algorithm_identifier_ext .text.mbedtls_asn1_write_bitstring .text.mbedtls_asn1_write_bool .text.mbedtls_asn1_write_named_bitstring .text.mbedtls_asn1_write_octet_string .text.mbedtls_asn1_write_oid .text.mbedtls_asn1_write_raw_buffer .text.mbedtls_asn1_write_tagged_string)   /* XIP_LAN_CERT */
     *(.xip.text*)
     *(.xip.rodata*)
     . = ALIGN(4);

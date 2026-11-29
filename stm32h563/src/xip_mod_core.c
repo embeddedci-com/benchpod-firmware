@@ -9,6 +9,7 @@
 #include "ser_flash.h"
 #include "esp_rom_job.h"
 #include "usb_check_core.h"
+#include "lan_cert.h"
 
 #include <stdint.h>
 
@@ -35,6 +36,9 @@ const xip_table_t xip_table = {
       [XIP_FN_ESP_ROM_STEP] = (const void *)esp_rom_job_step,
 #if defined(BENCHPOD_USB_HOST)
       [XIP_FN_USB_CHECK_STEP] = (const void *)uc_job_step,
+#endif
+#if !defined(BENCHPOD_EMI_TEST)
+      [XIP_FN_LAN_CERT_MAKE] = (const void *)lan_cert_write,
 #endif
     },
 };

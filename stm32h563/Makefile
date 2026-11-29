@@ -226,6 +226,7 @@ C_SOURCES := \
   src/blob_manifest.c \
   src/xip_image.c \
   src/xip_mod_core.c \
+  src/lan_cert_writer.c \
   src/xip_prog_mod.c \
   src/xip_mod_msc_flash.c \
   src/msc_flash_names.c \
@@ -520,7 +521,7 @@ LDSCRIPT := config/STM32H563ZITX_FLASH.ld
 ifeq ($(EMI_TEST),1)
 EMI_LD := $(BUILD_DIR)/emi_flash.ld
 $(EMI_LD): $(LDSCRIPT) Makefile | $(BUILD_DIR)
-	@grep -v XIP_PROG_SENSOR_COMPILE $< > $@
+	@grep -v -e XIP_PROG_SENSOR_COMPILE -e XIP_LAN_CERT $< > $@
 $(BUILD_DIR)/$(TARGET).elf: $(EMI_LD)
 LDSCRIPT := $(EMI_LD)
 endif
