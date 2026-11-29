@@ -43,4 +43,9 @@ int mcu_adc_vref_mv(void);
    noise. */
 int mcu_adc_read_mv_avg(uint32_t channel, unsigned n, int *out_mv);
 
+/* Average `n` raw 12-bit conversions (an internal channel such as ADC_CHANNEL_TEMPSENSOR or
+   ADC_CHANNEL_VREFINT, which have no pin voltage). Same owner rule as above. 0 or -1. Used by
+   die_health.c. */
+int mcu_adc_read_raw_avg(uint32_t channel, unsigned n, uint32_t *out_raw);
+
 #endif /* MCU_ADC_H */

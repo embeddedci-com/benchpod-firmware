@@ -1980,15 +1980,17 @@ Older firmware answers `BP0002` (unknown command): read them from its `status` t
 ```
 
 ```json
-{"status":"ok","data":{"heap_free":128120,"heap_min":126280,"stack_min":400,
+{"status":"ok","data":{"heap_free":128120,"heap_min":126280,"heap_largest":98304,"stack_min":400,
  "lwip_mem_max":12288,"lwip_mem_size":65536,"pbuf_pool_max":1,"pbuf_pool_size":16,
  "malloc_failures":0,"rx_dropped":0,"tx_dropped":0,"board_rev_mv":2728,
+ "temp_c":41,"vdda_mv":3298,"pvd":false,"pvd_trips":0,
  "stacks":{"usb":2792,"console":3680,"net":12048,"hw":6992,"IDLE":400}}}
 ```
 
 | Field | Type | Description |
 |---|---|---|
 | `heap_free`, `heap_min` | integer | Free heap bytes now, and the lowest since boot. |
+| `heap_largest` | integer | The largest free heap block now, in bytes. A big gap to `heap_free` means a fragmented heap; a new LAN TLS client is refused when it is under 18 KB, because the cloud link needs one 16 KB block to reconnect. |
 | `stack_min` | integer | The lowest free stack bytes of any task since boot; `stacks` says which. |
 | `stacks` | object | Per task (every task, `IDLE` and the timer task included): the lowest free stack bytes since boot. |
 | `lwip_mem_max`, `lwip_mem_size` | integer | The network stack's heap: the most used since boot, and its size. |
@@ -1996,6 +1998,10 @@ Older firmware answers `BP0002` (unknown command): read them from its `status` t
 | `malloc_failures` | integer | Allocations that failed since boot. |
 | `rx_dropped`, `tx_dropped` | integer | Console bytes dropped because a ring was full. |
 | `board_rev_mv` | integer | Raw revision-strap voltage in millivolts (`-1` if not measured). |
+| `temp_c` | integer | The MCU die temperature in degrees Celsius, read every 2 s from the internal sensor (about 3 C accuracy). Absent until the first reading. |
+| `vdda_mv` | integer | The MCU analog supply in millivolts, measured against the internal reference every 2 s. Absent until the first reading. |
+| `pvd`, `pvd_trips` | boolean, integer | The MCU's VDD detector: `pvd` is `true` while VDD is under 2.85 V, `pvd_trips` counts the dips since boot. A dip also logs `[power] VDD under 2.85 V`. The console `status` shows temperature, `vdda_mv` and the detector on its `power` line. |
+| `crash_log` | string | Only after a crash or watchdog reset: the last log lines the pod wrote before it (up to 256 bytes, whole lines, newest last). The pod keeps about 1 KB of log text in RAM across a reset (not in flash; a power cut loses it), and only that boot's lines; a clean reboot drops it. The console `status` prints all of it under `log`. |
 | `board_rev2_mv` | integer | The second revision strap in millivolts. Only on boards whose first strap reads the digital v4 band (firmware 3.10.13+); absent on every older board. |
 
 ---

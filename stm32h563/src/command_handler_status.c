@@ -43,6 +43,8 @@
 #include "board_rev.h"
 #include "usb_cc.h"
 #include "fault.h"       /* reset cause + last-crash summary */
+#include "die_health.h"
+#include "log_keep.h"
 #include "sys_health.h"  /* heap/stack headroom */
 #include "ice40_flash.h"
 #include "ice40_switch.h"
@@ -313,14 +315,15 @@ void handle_status(int conn_id, const char *json) {
    ring (3.10.9): per-task stack headroom (minimum-ever free bytes, every task incl. IDLE, so
    stack_min says which task it is), the heap, the lwIP memory and pbuf pool high-water marks,
    failed allocations, the console's dropped-byte counters and the revision-strap voltage. */
+#define DIAG_CRASH_LOG_BYTES 256u   /* the tail of the previous boot's log in diag.crash_log */
 void handle_diag(int conn_id, const char *json) {
     (void)json;
-    char resp[768];
+    char resp[1152];
     bp_emit_t e;
     bp_emit_init(&e, resp, sizeof(resp));
     extern volatile uint32_t g_malloc_failures;   /* main.c: allocations that failed after boot */
-    bp_emit(&e, "{\"status\":\"ok\",\"data\":{\"heap_free\":%u,\"heap_min\":%u,\"stack_min\":%u,\"msp_min\":%u,\"libc_heap\":%u,",
-            sys_health_heap_free(), sys_health_heap_min_free(), sys_health_stack_min_free(),
+    bp_emit(&e, "{\"status\":\"ok\",\"data\":{\"heap_free\":%u,\"heap_min\":%u,\"heap_largest\":%u,\"stack_min\":%u,\"msp_min\":%u,\"libc_heap\":%u,",
+            sys_health_heap_free(), sys_health_heap_min_free(), sys_health_heap_largest(), sys_health_stack_min_free(),
             sys_health_msp_free(), sys_health_libc_heap_used());
     bp_emit(&e, "\"lwip_mem_max\":%lu,\"lwip_mem_size\":%lu,\"pbuf_pool_max\":%u,\"pbuf_pool_size\":%u,",
             (unsigned long)lwip_stats.mem.max, (unsigned long)lwip_stats.mem.avail,
@@ -330,6 +333,21 @@ void handle_diag(int conn_id, const char *json) {
             (unsigned long)console_tx_dropped(), board_rev_strap_mv());
     /* The second strap: digital v4 and later only, so older boards report what they did. */
     if (board_rev2_strap_mv() >= 0) bp_emit(&e, "\"board_rev2_mv\":%d,", board_rev2_strap_mv());
+    /* Die temperature and supply (die_health.h): absent until the first reading. */
+    if (die_health_temp_c() != DIE_HEALTH_UNKNOWN) bp_emit(&e, "\"temp_c\":%d,", die_health_temp_c());
+    if (die_health_vdda_mv() > 0) bp_emit(&e, "\"vdda_mv\":%d,", die_health_vdda_mv());
+    bp_emit(&e, "\"pvd\":%s,\"pvd_trips\":%lu,", die_health_pvd_low() ? "true" : "false",
+            (unsigned long)die_health_pvd_trips());
+    /* After a crash: the last log lines before it, kept across the reset (log_keep.h). The console
+       `status` has all of them. */
+    const log_ring_t *prev = log_keep_prev();
+    if (prev) {
+        char tail[DIAG_CRASH_LOG_BYTES];
+        log_ring_tail(prev, tail, sizeof(tail));
+        bp_emit_raw(&e, "\"crash_log\":");
+        bp_emit_jstr(&e, tail);
+        bp_emit_raw(&e, ",");
+    }
     sys_health_task_t t[SYS_HEALTH_MAX_TASKS];
     int n = sys_health_tasks(t, SYS_HEALTH_MAX_TASKS);
     bp_emit_raw(&e, "\"stacks\":{");
