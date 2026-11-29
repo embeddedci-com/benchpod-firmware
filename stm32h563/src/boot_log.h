@@ -1,0 +1,134 @@
+/*
+ * boot_log.h — the firmware install state shared by the loader and the app
+ * (docs/design/ota-fallback.md, "Decisions").
+ *
+ * The log is one 8 KB internal flash sector (BL_FLASH_ADDR) of 16-byte records, appended in order
+ * and never rewritten: each record is one flash quad-word, programmed once. A record carries a
+ * check word, so a record torn by a power cut (or one that reads back with an ECC error) is skipped.
+ * The state is a replay of the log. Erased (all 0xFF) ends the log.
+ *
+ * Firmware images live in two W25Q slots (BL_SLOTS): the app writes an update into the slot that
+ * does not hold the confirmed image and appends PENDING; the loader installs it and appends TRIAL;
+ * every boot of a trial image appends ATTEMPT; the app appends CONFIRM once it is healthy. After
+ * BL_MAX_ATTEMPTS boots without CONFIRM, or an APP_FAIL from the app, the loader copies the
+ * confirmed slot back (REJECT + RESTORED).
+ *
+ * Everything here is pure: flash, the W25Q and the app check come in through bl_io_t, so the host
+ * tests can cut the power at every step (test/test_boot_log.c).
+ */
+#ifndef BOOT_LOG_H
+#define BOOT_LOG_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#define BL_FLASH_ADDR    0x08006000u   /* internal flash sector 3, right below the app */
+#define BL_SECTOR_BYTES  0x2000u
+#define BL_REC_SIZE      16u
+#define BL_MAX_RECS      (BL_SECTOR_BYTES / BL_REC_SIZE)
+#define BL_MAGIC         0x4C424F42u   /* "BOBL" */
+
+#define BL_SLOTS         2u            /* 0: W25Q "fw", 1: W25Q "fw-b" */
+#define BL_NONE          0xFFu
+#define BL_MAX_ATTEMPTS  3u            /* boots of a trial image before it is rolled back */
+#define BL_SPARE_RECS    16u           /* the app compacts the log when fewer are free */
+
+enum {
+    BL_K_HEADER   = 1,   /* record 0: tag BL_MAGIC */
+    BL_K_PENDING  = 2,   /* app: slot holds an update to install (tag: its sha256 prefix) */
+    BL_K_TRIAL    = 3,   /* loader: installed slot, now on trial */
+    BL_K_ATTEMPT  = 4,   /* loader: one boot of the trial image */
+    BL_K_CONFIRM  = 5,   /* app: the trial image is healthy; slot is the rollback source now */
+    BL_K_REJECT   = 6,   /* loader: the pending or trial image in slot is given up */
+    BL_K_RESTORED = 7,   /* loader: slot copied back into the app area; it is the confirmed one */
+    BL_K_APP_FAIL = 8,   /* app: the trial image cannot run (safe mode): roll back now */
+    BL_K_BOARD    = 9,   /* app: the W25Q and PSRAM chip-select pins (bl_pins_*) */
+};
+
+typedef struct {
+    uint8_t  kind;
+    uint8_t  slot;       /* 0..BL_SLOTS-1, or BL_NONE */
+    uint16_t arg;        /* BL_K_BOARD: the pins */
+    uint32_t tag;        /* the first 4 bytes of the slot image's sha256, little-endian */
+    uint32_t seq;        /* counts up from the header */
+    uint32_t check;      /* bl_rec_check() */
+} bl_rec_t;
+
+typedef struct {
+    bool     formatted;      /* record 0 is a header */
+    uint16_t used;           /* records written, torn ones too: the next append goes here */
+    uint32_t seq;            /* the last record's seq */
+    uint8_t  confirmed;      /* slot holding the image to roll back to, BL_NONE when unknown */
+    uint32_t confirmed_tag;
+    uint8_t  pending;        /* slot waiting to be installed */
+    uint32_t pending_tag;
+    uint8_t  trial;          /* slot of the image on trial */
+    uint32_t trial_tag;
+    uint8_t  attempts;       /* boots of the trial image so far */
+    bool     app_failed;     /* the trial image asked to be rolled back */
+    uint8_t  rolled_back;    /* slot of the last image given up, BL_NONE: for status */
+    bool     board_set;
+    uint16_t board_pins;
+} bl_state_t;
+
+/* Chip-select pins of the W25Q and the PSRAM, for the loader (digital v4 moved them). A pin is
+   (port index << 4) | pin number, port index 0 = GPIOA. */
+#define BL_PIN(port, pin)          ((uint8_t)(((port) << 4) | ((pin) & 0xFu)))
+#define BL_PINS(flash_cs, psram_cs) ((uint16_t)((flash_cs) | ((uint16_t)(psram_cs) << 8)))
+#define BL_PINS_DEFAULT            BL_PINS(BL_PIN(4, 3), BL_PIN(4, 4))   /* PE3, PE4 */
+
+uint32_t bl_rec_check(const bl_rec_t *r);
+void     bl_rec_make(bl_rec_t *r, uint8_t kind, uint8_t slot, uint16_t arg, uint32_t tag, uint32_t seq);
+bool     bl_rec_erased(const bl_rec_t *r);
+/* Little-endian sha256 prefix used as a slot tag. */
+uint32_t bl_tag(const uint8_t sha256[32]);
+
+/* Read record `idx`: 0 = read (may still be invalid), -1 = unreadable (ECC error). */
+typedef int (*bl_read_fn)(void *ctx, uint16_t idx, bl_rec_t *out);
+
+void bl_replay(bl_read_fn rd, void *ctx, bl_state_t *st);
+
+typedef struct {
+    void *ctx;
+    bl_read_fn read;
+    int  (*program)(void *ctx, uint16_t idx, const bl_rec_t *r);  /* one record; 0 = ok */
+    int  (*erase)(void *ctx);                                     /* the whole sector; 0 = ok */
+    /* Loader only (NULL in the app): */
+    bool (*app_ok)(void *ctx);                                 /* app CRC and fw_info */
+    bool (*slot_ok)(void *ctx, uint8_t slot, uint32_t *tag);   /* manifest, sha256, app layout */
+    int  (*copy)(void *ctx, uint8_t slot);                     /* slot's app part into the app area */
+} bl_io_t;
+
+/* Append one record, compacting the log first when it is full. Updates `st`. 0 = ok. */
+int bl_append(const bl_io_t *io, bl_state_t *st, uint8_t kind, uint8_t slot, uint16_t arg, uint32_t tag);
+/* Erase the sector and write the header plus the records that rebuild `st`. 0 = ok. */
+int bl_compact(const bl_io_t *io, bl_state_t *st);
+
+/* ---- loader ---- */
+typedef enum {
+    BL_BOOT_APP,         /* jump to the app */
+    BL_BOOT_DFU,         /* no runnable app and nothing to restore: ROM USB DFU */
+} bl_boot_t;
+
+typedef struct {
+    bl_boot_t boot;
+    bool      wrote_app; /* the app area was rewritten (the loader resets before the jump) */
+} bl_result_t;
+
+bl_result_t bl_loader_run(const bl_io_t *io);
+
+/* ---- app ---- */
+/* The slot an update may be written into, or BL_NONE while an image is on trial or pending. */
+uint8_t bl_app_target_slot(const bl_state_t *st);
+/* After the update is in `slot` (committed): append PENDING, compacting first if room is short. */
+int bl_app_mark_pending(const bl_io_t *io, bl_state_t *st, uint8_t slot, uint32_t tag);
+/* boot_guard_healthy(): confirm the trial image. 1 = confirmed now, 0 = nothing on trial, <0 error. */
+int bl_app_confirm(const bl_io_t *io, bl_state_t *st);
+/* Safe mode on a trial image: ask the loader to roll back. 1 = asked (reset next), 0 = no trial. */
+int bl_app_fail(const bl_io_t *io, bl_state_t *st);
+/* Record the chip-select pins when the log does not hold these yet. */
+int bl_app_set_board(const bl_io_t *io, bl_state_t *st, uint16_t pins);
+/* "confirmed", "trial", "pending", "rolled-back" or "none", for status. */
+const char *bl_state_name(const bl_state_t *st);
+
+#endif /* BOOT_LOG_H */
