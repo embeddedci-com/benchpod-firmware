@@ -78,6 +78,7 @@ C_SOURCES := \
   src/dac_rearm.c \
   src/adc_scale.c \
   src/mcu_adc.c \
+  src/die_health.c \
   src/board_rev.c \
   src/board_caps.c \
   src/qspi_cs.c \

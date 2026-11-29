@@ -34,6 +34,7 @@
 #include "signal_engine.h"
 #include "la_io.h"
 #include "sys_health.h"
+#include "die_health.h"
 #include "usb_cc.h"
 #include "usb_device.h"
 #include "usb_netif.h"
@@ -169,6 +170,10 @@ bool signal_engine_psram_operable(void) { return false; }
 unsigned sys_health_heap_free(void) { return 999999; }   /* 640 KB of RAM: six digits */
 unsigned sys_health_heap_min_free(void) { return 999999; }
 unsigned sys_health_heap_largest(void) { return 999999; }
+int die_health_temp_c(void) { return -40; }
+int die_health_vdda_mv(void) { return 3300; }
+bool die_health_pvd_low(void) { return true; }
+uint32_t die_health_pvd_trips(void) { return 4294967295u; }
 unsigned sys_health_stack_min_free(void) { return 99999; }
 int sys_health_tasks(sys_health_task_t *out, int max) {
     static const char *real[] = { "hw", "net", "usb", "console", "IDLE", "Tmr Svc" };
@@ -205,7 +210,7 @@ static bool has(const char *key) {
 /* What `diag` has and `status` no longer does. */
 static const char *k_diag[] = { "stacks", "lwip_mem_max", "lwip_mem_size", "pbuf_pool_max",
                                 "pbuf_pool_size", "malloc_failures", "rx_dropped", "tx_dropped",
-                                "board_rev_mv" };
+                                "board_rev_mv", "temp_c", "vdda_mv", "pvd", "pvd_trips", "heap_largest" };
 /* Bytes the "typical" full form here must leave under the TX ring's 2047 (test_lan_is_complete).
    The stubs are wider than a real pod (six-digit heaps, the longest reset text, a long lease
    holder, both MACs): this pod is 1998 bytes where benchpod-30a9f1 sends about 1760 on 3.10.9.

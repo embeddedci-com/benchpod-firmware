@@ -1959,6 +1959,7 @@ Older firmware answers `BP0002` (unknown command): read them from its `status` t
 {"status":"ok","data":{"heap_free":128120,"heap_min":126280,"heap_largest":98304,"stack_min":400,
  "lwip_mem_max":12288,"lwip_mem_size":65536,"pbuf_pool_max":1,"pbuf_pool_size":16,
  "malloc_failures":0,"rx_dropped":0,"tx_dropped":0,"board_rev_mv":2728,
+ "temp_c":41,"vdda_mv":3298,"pvd":false,"pvd_trips":0,
  "stacks":{"usb":2792,"console":3680,"net":12048,"hw":6992,"IDLE":400}}}
 ```
 
@@ -1973,6 +1974,9 @@ Older firmware answers `BP0002` (unknown command): read them from its `status` t
 | `malloc_failures` | integer | Allocations that failed since boot. |
 | `rx_dropped`, `tx_dropped` | integer | Console bytes dropped because a ring was full. |
 | `board_rev_mv` | integer | Raw revision-strap voltage in millivolts (`-1` if not measured). |
+| `temp_c` | integer | The MCU die temperature in degrees Celsius, read every 2 s from the internal sensor (about 3 C accuracy). Absent until the first reading. |
+| `vdda_mv` | integer | The MCU analog supply in millivolts, measured against the internal reference every 2 s. Absent until the first reading. |
+| `pvd`, `pvd_trips` | boolean, integer | The MCU's VDD detector: `pvd` is `true` while VDD is under 2.85 V, `pvd_trips` counts the dips since boot. A dip also logs `[power] VDD under 2.85 V`. The console `status` shows temperature, `vdda_mv` and the detector on its `power` line. |
 | `board_rev2_mv` | integer | The second revision strap in millivolts. Only on boards whose first strap reads the digital v4 band (firmware 3.10.13+); absent on every older board. |
 
 ---

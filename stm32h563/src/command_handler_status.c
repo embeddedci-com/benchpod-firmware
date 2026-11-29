@@ -43,6 +43,7 @@
 #include "board_rev.h"
 #include "usb_cc.h"
 #include "fault.h"       /* reset cause + last-crash summary */
+#include "die_health.h"
 #include "sys_health.h"  /* heap/stack headroom */
 #include "ice40_flash.h"
 #include "ice40_switch.h"
@@ -330,6 +331,11 @@ void handle_diag(int conn_id, const char *json) {
             (unsigned long)console_tx_dropped(), board_rev_strap_mv());
     /* The second strap: digital v4 and later only, so older boards report what they did. */
     if (board_rev2_strap_mv() >= 0) bp_emit(&e, "\"board_rev2_mv\":%d,", board_rev2_strap_mv());
+    /* Die temperature and supply (die_health.h): absent until the first reading. */
+    if (die_health_temp_c() != DIE_HEALTH_UNKNOWN) bp_emit(&e, "\"temp_c\":%d,", die_health_temp_c());
+    if (die_health_vdda_mv() > 0) bp_emit(&e, "\"vdda_mv\":%d,", die_health_vdda_mv());
+    bp_emit(&e, "\"pvd\":%s,\"pvd_trips\":%lu,", die_health_pvd_low() ? "true" : "false",
+            (unsigned long)die_health_pvd_trips());
     sys_health_task_t t[SYS_HEALTH_MAX_TASKS];
     int n = sys_health_tasks(t, SYS_HEALTH_MAX_TASKS);
     bp_emit_raw(&e, "\"stacks\":{");

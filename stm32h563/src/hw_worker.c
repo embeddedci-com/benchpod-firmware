@@ -4,6 +4,7 @@
 #include "command_handler.h"
 #include "signal_engine.h"
 #include "recovery.h"
+#include "die_health.h"
 #include "ice40_flash.h"     /* ice40_reload: the idle check's recovery (no write) */
 #include "dac_quad.h"        /* dac_quad_boot: park the outputs after a reload */
 #include "dac_limits.h"
@@ -505,6 +506,7 @@ static void worker_task(void *arg) {
         target_power_poll();      /* deferred eFuse enable + fault/EN change events     */
         dut_supply_poll();         /* deferred J1 supply switches (digital v4)           */
         vref_out_poll(HAL_GetTick()); /* J1 pin 21 sense (digital v4 only)            */
+        die_health_poll(HAL_GetTick()); /* die temperature, VDD detector (die_health.h) */
         la_pull_poll();           /* pull-ups follow the pod's target power (v4 only) */
         status_led_service();     /* the RGB status LED follows the pod's state         */
 #if !defined(BENCHPOD_EMI_TEST)

@@ -44,6 +44,7 @@ bool clock_on_hsi(void);   /* main.c */
 #include "dfu_boot.h"
 #include "fault.h"
 #include "watchdog.h"
+#include "die_health.h"
 #include "sys_health.h"
 #include "board_rev.h"
 #include "usb_cc.h"
@@ -678,6 +679,9 @@ static void con_status(int argc, char **argv, console_out_t out, void *ctx)
        (unsigned)lwip_stats.memp[MEMP_PBUF_POOL]->max, (unsigned)lwip_stats.memp[MEMP_PBUF_POOL]->avail);
     op(out, ctx, "  heap   : %u B free, %u B min, largest block %u B\r\n",
        sys_health_heap_free(), sys_health_heap_min_free(), sys_health_heap_largest());
+    if (die_health_temp_c() != DIE_HEALTH_UNKNOWN)
+        op(out, ctx, "  power  : die %d C, VDDA %d mV, VDD detector %s (%lu trips)\r\n", die_health_temp_c(),
+           die_health_vdda_mv(), die_health_pvd_low() ? "LOW" : "ok", (unsigned long)die_health_pvd_trips());
 }
 
 #if !defined(BENCHPOD_RELEASE)   /* development builds only: bench diagnostics */
