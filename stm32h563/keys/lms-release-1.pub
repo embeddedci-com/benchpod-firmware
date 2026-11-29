@@ -1,4 +1,1 @@
-00000006000000048f83d9cc04764abf0bc0bcaa77c540c03c722a851e69b91f2d6f78e0ec26366f6bf58ac587f3cff28e4e294059e888e8
-# PLACEHOLDER, not a release key: its private half was deleted when it was made, so nothing
-# verifies against it. Replace this file with the public key of the real release LMS key pair
-# (docs/design/firmware-signing.md, "Format 2"). Never commit an LMS private key or its .state file.
+0000000600000004cea5786688958f50d330efa8fee81f9ccad4e3a127b546f1a3f0b40ae8b8f3a96e22e3e3d24b0d33be8539073ea2c765

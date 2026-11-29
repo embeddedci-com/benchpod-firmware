@@ -102,15 +102,13 @@ a release, so a key lasts more than 140 releases.
 - Dev builds: `make dev-key` also makes `~/.config/benchpod/fw-signing-dev.lms` (and its `.state`),
   which non-release builds trust. Builds sign format 2 only with `SIGN_LMS=1`, so everyday builds
   do not use up the dev key's one-time keys.
-- Release: `keys/lms-release-1.pub` is a **placeholder** (its private half was deleted when it was
-  made), so no format 2 release manifest verifies yet.
-
-**TODO (owner, before the first format 2 release):** make the real release LMS key pair on an
-offline machine (`fwsign.py keygen-lms`), replace `keys/lms-release-1.pub` with its public key,
-and keep the private key and its `.state` file offline together, with a backup that is never used
-while the original exists (a restored older counter would reuse one-time keys). Never commit
-either file. Sign releases with `LMS_KEY=<file> tools/sign_published_release.sh <tag> <ed25519 key>`
-(the CI release job keeps signing format 1: a counter cannot safely live in CI).
+- Release: `keys/lms-release-1.pub` is the release LMS public key (lms_key_id `b8941b336ef346a2`).
+  The owner keeps its private key offline: the seed is kept in a password manager, and the
+  `.state` counter lives only with the private key and is never restored from a backup (a restored
+  older counter would reuse one-time keys). If the counter is ever lost, rebuild it from what was
+  published with `fwsign.py lms-recover-state` (below) instead of restoring a copy. Never commit
+  either file. Sign releases with `LMS_KEY=<file> tools/sign_published_release.sh <tag> <ed25519 key>`
+  (the CI release job keeps signing format 1: a counter cannot safely live in CI).
 
 Test vectors: `tools/fwsign.py vectors --format 2` writes `stm32h563/test/vectors/fwsign2_vectors.json`
 and `.h` (a fixed test LMS key), kept apart from the format 1 vectors that other checkers read.
