@@ -104,11 +104,48 @@ Fix (no change to mbedTLS):
 Clients: Go's `crypto/tls` keeps TLS 1.3 tickets in its `ClientSessionCache`. Python's ssl gets a TLS
 1.3 ticket only after the handshake, so the SDK must take `tls.session` after its first read.
 
+**Bench results** (2026-11-28, benchpod-30a9f1, dev build of this branch, over the USB link
+10.237.x.y:8443 because the Ethernet was unplugged):
+
+- hwe2e `TestHW_LANTLS13Resume`: TLS 1.3, TLS_AES_128_GCM_SHA256, X25519; later connections
+  resume. `TestHW_LANTLS13Regenerate`: a new certificate from the XIP writer in 296 ms, served over
+  TLS 1.3, pairing kept.
+- hwe2e `TestHW` over TLS 1.3: 73 pass, 8 skip, 2 fail. `TestHW_Connectivity` fails on 4.0.7 too (no
+  network on the bench). `TestHW_LAChange_PulseWidths` passes on 4.0.7 and over plaintext 8080 on this
+  build, and fails over TLS 1.3: it starts a 160 ms pulse train, then opens a new connection to
+  capture it, and that connection now takes longer than the train (below).
+- SDK `test_e2e_pod.py` over TLS 1.3 (with the SDK change above): 75 pass, 20 skip, 0 fail.
+- Heap after the suite: 159 KB free, lowest 120 KB (4.0.7: 163 KB, 124 KB).
+
+**Open: per-connection time.** One connection plus a `status` round trip, with the client
+certificate, medians of 8:
+
+| Firmware | Group | Full handshake | Resumed |
+|---|---|---|---|
+| 4.0.7 (TLS 1.2) | P-256 | 292 ms | 23 ms |
+| this branch (TLS 1.3) | X25519 | 328 ms | 173 ms |
+| this branch (TLS 1.3) | P-256 (client offers only P-256) | 283 ms | 128 ms |
+
+A TLS 1.2 resumption skips the key exchange. A TLS 1.3 one does not: Go and Python offer only
+`psk_dhe_ke` (resumption with a fresh key exchange), and the pod's software X25519 or P-256 costs
+over 100 ms. The SDK and hwe2e open a connection per command, so each command takes about 150 ms
+longer. Options:
+
+1. Clients keep one connection open per pod (SDK, hwe2e): no handshake after the first, faster than
+   any resumption. The right fix; a larger change on the host side.
+2. PSK-only resumption (`psk_ke`): about as fast as TLS 1.2's. Python can offer it
+   (`OP_ALLOW_NO_DHE_KEX`), Go cannot, and mbedTLS prefers `psk_dhe_ke` when both are offered, so the
+   pod would have to drop `psk_dhe_ke` and Go clients would no longer resume at all. A resumed key
+   then rests on the full handshake's key exchange (hybrid post-quantum later) and the per-boot
+   ticket key, without forward secrecy of its own.
+3. A faster X25519 (Monocypher, already in the firmware, as a PSA driver): roughly halves it.
+
 Still to do before this can be released:
 
-- Hardware test: the cloud link through Cloudflare, the LAN API with Python and Go clients, heap per
-  session (22 KB under TLS 1.2, see `LAN_TLS_MAX_SESSIONS`), handshake time (cold boot about 2 s
-  today), and a full handshake per command until resumption works.
+- Decide the per-connection time (above).
+- With the Ethernet plugged in: pairing over resumed connections on the LAN (the USB link does not
+  require pairing), and the cloud link through Cloudflare.
+- The boot path (a pod with no certificate record makes one on the hw worker) on hardware.
 - A release build measurement.
 
 #### LAN certificate generation runs from XIP
