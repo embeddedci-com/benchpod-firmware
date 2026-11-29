@@ -111,9 +111,10 @@ typedef enum {
     BP_E_POWER_SUPPLY_AND_EFUSE = 91,
     BP_E_POWER_SUPPLY_NOT_ON_POD = 92,
     BP_E_REBOOT_HARD_NOT_ON_POD = 93,
+    BP_E_DUPLICATE_JSON_KEY = 94,
 } bp_errcode_t;
 
-#define BP_E_LAST 93
+#define BP_E_LAST 94
 #define BP_ERR_ARGS_MAX 4   /* the most args one code has */
 
 /* One value sent with a code: key, and either a string (is_str) or an integer. */
@@ -1262,6 +1263,19 @@ static inline const char *bp_note_reboot_hard_not_on_pod(char *buf, size_t cap) 
 }
 static inline const char *bp_tag_reboot_hard_not_on_pod(const char *text) {
     return bp_err_tag(text, BP_E_REBOOT_HARD_NOT_ON_POD, 0, 0);
+}
+/* BP0094: The command repeats the key {key} */
+static inline void bp_err_duplicate_json_key(int conn_id, const char *key) {
+    const bp_err_arg_t a[] = { {"key", key, 0, 1} };
+    bp_error_send(conn_id, BP_E_DUPLICATE_JSON_KEY, a, 1);
+}
+static inline const char *bp_note_duplicate_json_key(char *buf, size_t cap, const char *key) {
+    const bp_err_arg_t a[] = { {"key", key, 0, 1} };
+    return bp_err_note(buf, cap, BP_E_DUPLICATE_JSON_KEY, a, 1);
+}
+static inline const char *bp_tag_duplicate_json_key(const char *text, const char *key) {
+    const bp_err_arg_t a[] = { {"key", key, 0, 1} };
+    return bp_err_tag(text, BP_E_DUPLICATE_JSON_KEY, a, 1);
 }
 
 #endif /* BP_ERRORS_H */

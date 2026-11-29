@@ -2,31 +2,43 @@
 #define BP_JSON_H
 
 /*
- * bp_json — the one flat-JSON parser + bounds-tracked emitter for the firmware.
+ * bp_json: the one flat-JSON parser + bounds-tracked emitter for the firmware.
  *
- * Replaces the three hand-rolled parsers that used to live in command_handler.c
- * (json_get_value / json_get_byte_array), cloud_client.c (cl_json_str /
- * cl_json_object) and their per-file copies.  The parser matches a key only at a
- * real object-key position (a quoted name followed by ':'), so a value that
- * happens to equal the key text is never a false hit, and it honours backslash
- * escapes inside string values so an escaped quote no longer truncates the value.
+ * The parser reads the OUTERMOST object only.  It walks the object member by member and skips
+ * each value wholesale (a small tokenizer: no allocation, no recursion), so a key nested inside
+ * a member never matches, a value that merely equals the key text is never a hit, and backslash
+ * escapes inside strings are honored.  A key that appears twice in the object is refused: the
+ * getters report it as absent, and bp_json_check() names it so the command dispatcher can
+ * answer with one error (BP0094) before any handler runs.
  *
  * The emitter is a bounds-tracked string builder: on overflow it latches ok=false
  * and stops writing, so a reply that does not fit is reported as a failure instead
  * of being silently clipped into malformed JSON.  bp_emit_jstr() escapes arbitrary
  * text into a JSON string, which is what lets error messages carry quotes safely.
  *
- * The plain getters are FLAT: they scan for the first "key": anywhere, nesting
- * included.  That is fine for a command object, which is single-level, but NOT for
- * a cloud frame that wraps one — use the _top variants for envelope fields so a
- * carried command's own keys cannot shadow them.  Pure C, no platform deps, so it
- * is unit-tested on the host (test_json.c).
+ * The _top getters are the same strict lookup under their older name, kept so envelope code
+ * (the cloud frames) still reads as intent.  Pure C, no platform deps, so it is unit-tested
+ * on the host (test_json.c).
  */
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
 
 /* ---- parser --------------------------------------------------------------- */
+
+/* bp_json_check results. */
+#define BP_JSON_OK        0
+#define BP_JSON_MALFORMED 1   /* not an object, or a member that is not "key":value */
+#define BP_JSON_DUP_KEY   2   /* a key appears twice in the outermost object */
+/* bp_json_check remembers up to this many keys of one object while it looks for a repeat
+   (stack, 4 bytes each plus a pointer: no allocation).  Keys past it are still read, just not
+   compared: no command comes near it. */
+#define BP_JSON_MAX_KEYS  48
+
+/* Validate the outermost object of a command: well-formed members, no repeated key.  On
+   BP_JSON_DUP_KEY the repeated key's name is copied to dup_key (NUL-terminated, may be NULL).
+   Trailing bytes after the closing brace are ignored (the line framing owns them). */
+int bp_json_check(const char *json, char *dup_key, size_t cap);
 
 /* Copy the value of `key` (string or scalar) into out as a NUL-terminated string.
    String values are unescaped (\" \\ \/ \n \r \t \b \f, and \uXXXX -> '?').
@@ -39,12 +51,10 @@ bool bp_json_get(const char *json, const char *key, char *out, size_t out_len);
    must not be stored cut short (SSID, password, cloud host). */
 int  bp_json_get_fit(const char *json, const char *key, char *out, size_t out_len);
 
-/* Like bp_json_get, but matches ONLY a key of the OUTERMOST object, so a key
-   nested inside a member cannot shadow it.  Use this for ENVELOPE fields of a
-   frame that CARRIES another object (the cloud frames' "type" / "request_id" /
-   "command"): the flat variant is a strstr scan and would happily return a
-   nested match instead.  See find_key_top in bp_json.c for the cloud-command
-   outage this prevents. */
+/* Same lookup as bp_json_get (both match the outermost object only); the name marks an
+   ENVELOPE field of a frame that carries another object (the cloud frames' "type" /
+   "request_id" / "command"). See find_key in bp_json.c for the cloud-command outage this
+   prevents. */
 bool bp_json_get_top(const char *json, const char *key, char *out, size_t out_len);
 
 /* Truthy flag: true when `key` is present and its value begins 1/t/T/y/Y.
@@ -57,7 +67,7 @@ bool bp_json_flag(const char *json, const char *key);
    for cap. */
 bool bp_json_object(const char *json, const char *key, char *out, size_t cap);
 
-/* Top-level-only variant of bp_json_object (see bp_json_get_top). */
+/* Same lookup as bp_json_object, under the envelope name (see bp_json_get_top). */
 bool bp_json_object_top(const char *json, const char *key, char *out, size_t cap);
 
 /* Parse "key":[b0,b1,...] of up to `cap` unsigned bytes (strtoul base 0, so

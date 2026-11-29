@@ -472,7 +472,18 @@ static void dispatch_row(int conn_id, const char *cmd, const cmd_desc_t *d, cons
     else bp_err_unknown_command(conn_id, cmd);
 }
 
+/* A command that repeats a key is refused whole (BP0094): two readers could pick different
+   copies, and a shadowed parameter is how a command gets past a check that read the other one.
+   A line that is merely malformed keeps the older behavior: the handlers read what they can. */
+static bool refuse_duplicate_key(int conn_id, const char *buf) {
+    char key[24];
+    if (bp_json_check(buf, key, sizeof(key)) != BP_JSON_DUP_KEY) return false;
+    bp_err_duplicate_json_key(conn_id, key);
+    return true;
+}
+
 void dispatch_line(int conn_id, const char *buf) {
+    if (refuse_duplicate_key(conn_id, buf)) return;
     char cmd[32] = {0};
     if (!json_get_value(buf, "cmd", cmd, sizeof(cmd))) {
         send_error(conn_id, "missing cmd");
@@ -482,6 +493,14 @@ void dispatch_line(int conn_id, const char *buf) {
 }
 
 size_t command_handler_dispatch_cloud(const char *command_json, char *out, size_t out_cap) {
+    {
+        char key[24];
+        if (bp_json_check(command_json, key, sizeof(key)) == BP_JSON_DUP_KEY) {
+            cloud_reply_cap_begin();
+            bp_err_duplicate_json_key(CH_CLOUD_CONN, key);
+            return cloud_reply_cap_end(out, out_cap);
+        }
+    }
     char cmd[32] = {0};
     if (!json_get_value(command_json, "cmd", cmd, sizeof(cmd))) {
         int n = snprintf(out, out_cap, "{\"status\":\"error\",\"message\":\"missing cmd\"}");

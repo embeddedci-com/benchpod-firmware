@@ -13,26 +13,6 @@ static const char *skip_ws(const char *p) {
     return p;
 }
 
-/* Return a pointer to the first byte of `key`'s value (past the ':' and any
-   whitespace), or NULL if the key is not present at a real key position.  A
-   quoted string that merely equals the key text elsewhere (e.g. as a value) is
-   skipped because the match must be followed by ':'. */
-static const char *find_key(const char *json, const char *key) {
-    char needle[64];
-    int n = snprintf(needle, sizeof(needle), "\"%s\"", key);
-    if (n <= 0 || (size_t)n >= sizeof(needle)) return NULL;
-    size_t nlen = (size_t)n;
-
-    const char *p = json;
-    for (;;) {
-        p = strstr(p, needle);
-        if (!p) return NULL;
-        const char *q = skip_ws(p + nlen);
-        if (*q == ':') return skip_ws(q + 1);
-        p += 1;   /* not a key here — resume scanning past this match */
-    }
-}
-
 /* Skip one complete JSON value starting at p (string, object/array, or scalar).
    Returns the byte just past it, or NULL if the value is malformed/unterminated. */
 static const char *skip_value(const char *p) {
@@ -61,41 +41,87 @@ static const char *skip_value(const char *p) {
     return p;
 }
 
-/* Like find_key, but matches ONLY a key of the OUTERMOST object — it walks the
-   object one member at a time and skips each value wholesale, so a key nested
-   inside a member never matches.
+/* Walk the OUTERMOST object one member at a time, skipping each value wholesale, so a key
+   nested inside a member can never match.  Every getter below goes through here: the plain and
+   the _top variants are the same strict lookup.
 
-   This exists because find_key is a plain strstr scan: it returns the first
-   "key": ANYWHERE, nesting included.  That silently broke the cloud command
-   channel.  The server sends
+   History: the first parser was a strstr scan that returned the first "key": anywhere, nesting
+   included.  That silently broke the cloud command channel.  The server sends
        {"command":{"cmd":"sensor_start","type":"bmp280",...},...,"type":"command.request"}
-   — Go marshals map[string]any with keys SORTED, so "command" precedes "type" on
-   the wire.  Routing the frame with find_key(msg,"type") therefore read the
-   command's OWN "type" ("bmp280"), matched no frame branch, and dropped the frame
-   without a reply; the caller waited out the full 30 s timeout and got a 504.
-   Any command carrying a top-level "type" hit this — sensor_start is simply the
-   only one in the API whose schema has that key.  Envelope fields must be read
-   with the _top variants so a command's payload can never shadow them. */
-static const char *find_key_top(const char *json, const char *key) {
+   and routing the frame with the scan read the command's OWN "type", matched no branch and
+   dropped the frame (a 30 s timeout and a 504).  The same shadowing was open to any command
+   whose value held a nested object, or whose text repeated a key.
+
+   A key that appears twice in the object is refused: the function returns NULL for it (and
+   *status is set to BP_JSON_DUP_KEY), because two parsers that pick different copies of one key
+   disagree about what the command says.  No allocation, one pass, no recursion. */
+static const char *find_key(const char *json, const char *key, int *status) {
+    if (status) *status = BP_JSON_OK;
     const char *p = skip_ws(json);
     if (*p != '{') return NULL;
     p++;
     size_t klen = strlen(key);
+    const char *hit = NULL;
     for (;;) {
         p = skip_ws(p);
         if (*p == ',') { p++; continue; }
-        if (*p == '}' || *p == '\0') return NULL;
-        if (*p != '"') return NULL;                 /* not a key position */
+        if (*p == '}' || *p == '\0') break;
+        if (*p != '"') break;                       /* not a key position */
         const char *ks = ++p;                        /* first char inside the quotes */
         while (*p && *p != '"') { if (*p == '\\' && p[1]) p++; p++; }
-        if (*p != '"') return NULL;
+        if (*p != '"') break;
         size_t found = (size_t)(p - ks);
         p = skip_ws(p + 1);
-        if (*p != ':') return NULL;
+        if (*p != ':') break;
         p = skip_ws(p + 1);
-        if (found == klen && strncmp(ks, key, klen) == 0) return p;
+        if (found == klen && strncmp(ks, key, klen) == 0) {
+            if (hit) { if (status) *status = BP_JSON_DUP_KEY; return NULL; }
+            hit = p;
+        }
         p = skip_value(p);
-        if (!p) return NULL;
+        if (!p) break;
+    }
+    return hit;
+}
+
+/* Compare two raw key spans (no unescaping: a key written with an escape is a different key). */
+static bool key_eq(const char *a, size_t al, const char *b, size_t bl) {
+    return al == bl && memcmp(a, b, al) == 0;
+}
+
+int bp_json_check(const char *json, char *dup_key, size_t cap) {
+    if (dup_key && cap) dup_key[0] = '\0';
+    const char *p = skip_ws(json);
+    if (*p != '{') return BP_JSON_MALFORMED;
+    p++;
+    const char *ks[BP_JSON_MAX_KEYS];
+    size_t kl[BP_JSON_MAX_KEYS];
+    size_t n = 0;
+    for (;;) {
+        p = skip_ws(p);
+        if (*p == ',') { p++; continue; }
+        if (*p == '}') return BP_JSON_OK;
+        if (*p != '"') return BP_JSON_MALFORMED;
+        const char *k = ++p;
+        while (*p && *p != '"') { if (*p == '\\' && p[1]) p++; p++; }
+        if (*p != '"') return BP_JSON_MALFORMED;
+        size_t len = (size_t)(p - k);
+        p = skip_ws(p + 1);
+        if (*p != ':') return BP_JSON_MALFORMED;
+        p = skip_ws(p + 1);
+        for (size_t i = 0; i < n; i++) {
+            if (key_eq(ks[i], kl[i], k, len)) {
+                if (dup_key && cap) {
+                    size_t c = len < cap - 1 ? len : cap - 1;
+                    memcpy(dup_key, k, c);
+                    dup_key[c] = '\0';
+                }
+                return BP_JSON_DUP_KEY;
+            }
+        }
+        if (n < BP_JSON_MAX_KEYS) { ks[n] = k; kl[n] = len; n++; }
+        p = skip_value(p);
+        if (!p) return BP_JSON_MALFORMED;
     }
 }
 
@@ -125,19 +151,11 @@ static char unescape(const char **pp) {
 }
 
 static bool json_get_at2(const char *json, const char *key, char *out, size_t out_len,
-                        bool top_level, bool *truncated);
-
-static bool json_get_at(const char *json, const char *key, char *out, size_t out_len,
-                       bool top_level) {
-    return json_get_at2(json, key, out, out_len, top_level, NULL);
-}
-
-static bool json_get_at2(const char *json, const char *key, char *out, size_t out_len,
-                        bool top_level, bool *truncated) {
+                        bool *truncated) {
     if (truncated) *truncated = false;
     if (!out || out_len == 0) return false;
     out[0] = '\0';
-    const char *p = top_level ? find_key_top(json, key) : find_key(json, key);
+    const char *p = find_key(json, key, NULL);
     if (!p) return false;
 
     size_t i = 0;
@@ -165,16 +183,16 @@ static bool json_get_at2(const char *json, const char *key, char *out, size_t ou
 
 int bp_json_get_fit(const char *json, const char *key, char *out, size_t out_len) {
     bool trunc = false;
-    if (!json_get_at2(json, key, out, out_len, false, &trunc)) return 0;
+    if (!json_get_at2(json, key, out, out_len, &trunc)) return 0;
     return trunc ? -1 : 1;
 }
 
 bool bp_json_get(const char *json, const char *key, char *out, size_t out_len) {
-    return json_get_at(json, key, out, out_len, false);
+    return json_get_at2(json, key, out, out_len, NULL);
 }
 
 bool bp_json_get_top(const char *json, const char *key, char *out, size_t out_len) {
-    return json_get_at(json, key, out, out_len, true);
+    return json_get_at2(json, key, out, out_len, NULL);
 }
 
 int bp_hex_nibble(char c) {
@@ -190,11 +208,10 @@ bool bp_json_flag(const char *json, const char *key) {
     return s[0] == '1' || s[0] == 't' || s[0] == 'T' || s[0] == 'y' || s[0] == 'Y';
 }
 
-static bool json_object_at(const char *json, const char *key, char *out, size_t cap,
-                          bool top_level) {
+static bool json_object_at(const char *json, const char *key, char *out, size_t cap) {
     if (!out || cap == 0) return false;
     out[0] = '\0';
-    const char *p = top_level ? find_key_top(json, key) : find_key(json, key);
+    const char *p = find_key(json, key, NULL);
     if (!p || *p != '{') return false;
 
     int depth = 0;
@@ -217,17 +234,17 @@ static bool json_object_at(const char *json, const char *key, char *out, size_t 
 }
 
 bool bp_json_object(const char *json, const char *key, char *out, size_t cap) {
-    return json_object_at(json, key, out, cap, false);
+    return json_object_at(json, key, out, cap);
 }
 
 bool bp_json_object_top(const char *json, const char *key, char *out, size_t cap) {
-    return json_object_at(json, key, out, cap, true);
+    return json_object_at(json, key, out, cap);
 }
 
 int bp_json_byte_array(const char *json, const char *key,
                        uint8_t *out, int cap, int *len) {
     *len = 0;
-    const char *p = find_key(json, key);
+    const char *p = find_key(json, key, NULL);
     if (!p || *p != '[') return 0;
     p++;
     int n = 0;

@@ -129,6 +129,15 @@ Every request is a flat JSON object on a single line, terminated with `\n`.
 
 The `cmd` field is required. All other fields are command-specific and documented below. Unknown fields are silently ignored.
 
+From firmware 4.0.8 the pod reads only the **outermost** object of the line, member by member: a
+key nested inside another member's value is never a parameter, and a value that merely contains a
+key's text is never a hit. A command sends each key **once**: a line that repeats a key in its
+outermost object is refused whole with error `BP0094`
+(`duplicate_json_key`, arg `key`), because two readers could pick different copies of the same key.
+Earlier firmware found the first `"key":` anywhere in the line, nesting included; no documented
+command depends on that. Keys are compared as written (an escaped spelling of a name is a different
+key). A line that is malformed in another way is read as far as it goes, as before.
+
 Two fields go with any command: `client_api`, the [client API level](#client-compatibility) the
 client was built for, and `client`, its name and version for the refusal text. A client sends them
 on every command:
