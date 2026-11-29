@@ -10,8 +10,9 @@
  * Before rev3 the pod had no reset pin of its own: nRESET had to be borrowed
  * from a logic-analyzer channel and driven by the FPGA's SWD engine, which
  * meant giving up an LA channel and telling every client which one.  rev3 wires
- * /NRST_CONTROL to J1 pin 22 and back to PF4 through a 330 R series resistor,
- * so the reset line is always in the same place.
+ * /NRST_CONTROL to J1 pin 22 and back to PF4 through a 330 R series resistor
+ * (digital v4: through LSF0108 U66 channel 7 and a 100 R series resistor), so the
+ * reset line is always in the same place.
  *
  * The DUT side is pulled up by R7 (10 k) to LA_VCCIO — the LA bank rail, i.e.
  * 1.8 V or 3.3 V depending on what the host selected with `la_voltage`.  That
@@ -19,9 +20,10 @@
  *
  *   - PF4 is configured OPEN-DRAIN.  Released, it is genuinely Hi-Z and R7 (or
  *     the DUT's own reset circuit) sets the level.
- *   - Asserted, it pulls the net to LA_VCCIO * 330/10330 ~= 105 mV.
- *   - It NEVER drives high.  A 3.3 V push-pull high would push ~4.5 mA into a
- *     1.8 V DUT's reset net through the 330 R and lift it above its own rail.
+ *   - Asserted, it pulls the net to LA_VCCIO * 330/10330 ~= 105 mV (v4: a few
+ *     tens of mV through the LSF0108 pass FET and the 100 R).
+ *   - It NEVER drives high.  A 3.3 V push-pull high would push current into a
+ *     1.8 V DUT's reset net through the series resistor and lift it above its rail.
  *
  * Before nrst_ctrl_init() runs, PF4 is still in its reset state (analog, Hi-Z),
  * so there is no window where the pod holds a DUT in reset at power-up.

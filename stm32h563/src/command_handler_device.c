@@ -47,6 +47,7 @@
 #include "dut_supply.h"
 #include "supply.h"
 #include "psram.h"       /* psram_selftest_str */
+#include "pwr_cycle.h"   /* reboot "hard" */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,6 +64,7 @@
 /* Deferred reboot for the `reboot` command: send the reply first, then reset a beat later
    (command_handler_poll) so it flushes to the client before the pod restarts. */
 static bool             s_reboot_pending;
+static bool             s_reboot_hard;     /* power-cycle instead of a processor reset */
 static absolute_time_t  s_reboot_at;
 
 /* command_handler_poll's device pass: the deferred `reboot`.  Quiet the outputs first (the
@@ -78,6 +80,11 @@ void device_poll(void) {
         (void)dut_supply_set(DUT_SUPPLY_3V3, false);   /* no-ops without the J1 supplies */
         (void)dut_supply_set(DUT_SUPPLY_1V8, false);
         boot_guard_planned_reset(true);
+        if (s_reboot_hard) {
+            LOG_W("[reboot] switching the pod's power off (PWR_CYCLE)\n");
+            (void)pwr_cycle_now(2000);   /* does not return when the power drops */
+            LOG_W("[reboot] power did not drop (PWR_CYCLE), restarting the processor instead\n");
+        }
         NVIC_SystemReset();   /* does not return */
     }
 }
@@ -512,8 +519,10 @@ bool require_bus_masters(int conn_id, const char *feature) {
    power-cycle: it is also the remote recovery for an inoperable PSRAM datapath.
    "soft" (default): reply {"reboot":"soft"}, then stop the DAC and the DUT supplies and restart
    the processor.  The client gets the reply and then the connection drops: that is success.
-   "hard": switch the pod's own power off and on.  Only a pod with board_caps()->power_cycle can
-   (none today): every other pod refuses with BP0093 and keeps running.
+   "hard": reply {"reboot":"hard"}, quiet the outputs the same way, then switch the pod's own
+   power off and on (PC10 PWR_CYCLE, pwr_cycle.h).  Only a pod with board_caps()->power_cycle
+   can (digital v4): every other pod refuses with BP0093 and keeps running.  If the power does
+   not drop within 2 s (a fixture feeding +5V_EFUSE), it restarts the processor instead.
    Any other mode is refused. */
 void handle_reboot(int conn_id, const char *json) {
     char mode[12] = {0};
@@ -527,9 +536,8 @@ void handle_reboot(int conn_id, const char *json) {
         bp_err_reboot_hard_not_on_pod(conn_id);
         return;
     }
-    /* A hard reboot would be driven from here (PC10 PWR_CYCLE) once a board has it: a pod with
-       power_cycle set has no other way to reach this point, so it restarts like a soft one. */
-    send_ok_str(conn_id, "{\"reboot\":\"soft\"}");
+    send_ok_str(conn_id, hard ? "{\"reboot\":\"hard\"}" : "{\"reboot\":\"soft\"}");
+    s_reboot_hard = hard;
     s_reboot_at = make_timeout_time_ms(400);   /* let the reply flush, then reset in the poll loop */
     s_reboot_pending = true;
 }

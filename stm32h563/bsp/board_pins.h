@@ -81,7 +81,8 @@
 
 /* ---------------------------------------------------------------------------
  * I2C0 power/IO bus — STM32 I2C1 on PB8/PB9 (AF4)   [/I2C0_SCL, /I2C0_SDA]
- *   Devices: INA238 x2 (U29/U33), TCA9554 x4 (U54/U55/U56/U58)
+ *   Devices: INA2xx current monitors (U29/U33, U35 on the USB path), TCA9554 U56 (eFuse
+ *   control), and on digital v4 the TCA6416A pull expanders U18/U54 (pull_exp.h)
  *   PA8 = /EFUSE_INT (TCA9554 U56 INT)
  * ------------------------------------------------------------------------- */
 #define PWR_I2C                      I2C1
@@ -305,14 +306,25 @@
 #define USB_CC_CLK_EN()              __HAL_RCC_GPIOC_CLK_ENABLE()
 
 /* ---------------------------------------------------------------------------
- * Target NRST control (rev3+)   [/NRST_CONTROL, PF4 -> R174 330 R -> J1 pin 22]
- *   The DUT's reset line reaches the pod on pin-header J1 pin 22, pulled up by
- *   R7 (10 k) to LA_VCCIO — i.e. to whichever level the LA bank is switched to,
- *   1.8 V or 3.3 V.  PF4 must therefore NEVER drive high: a 3.3 V push-pull
- *   high would back-drive a 1.8 V DUT's reset net through the 330 R.  The pin is
- *   configured OPEN-DRAIN and only ever pulled low (asserted ~= LA_VCCIO *
- *   330/10330 = 105 mV); released it is Hi-Z and R7 restores the DUT's own
- *   level.  See nrst_ctrl.c.
+ * Pod power cycle (digital v4)   [/PWR_CYCLE, PC10 -> Q2 2N7002 gate, R240 100 k pull-down]
+ *   High: Q2 pulls the USB-C input eFuse U57's EN low, so +5V_EFUSE (the pod's own
+ *   supply) goes off; C297 on EN keeps it off for ~0.6 s after the STM32 loses power,
+ *   then the pod boots again.  Left alone (reset state, R240) the FET is off.
+ *   Used only by reboot "hard" when board_caps()->power_cycle (pwr_cycle.h).
+ * ------------------------------------------------------------------------- */
+#define PWR_CYCLE_PORT               GPIOC
+#define PWR_CYCLE_PIN                GPIO_PIN_10
+
+/* ---------------------------------------------------------------------------
+ * Target NRST control (rev3+)   [/NRST_CONTROL on J1 pin 22]
+ *   v3: PF4 -> R174 330 R -> J1 pin 22, pulled up by R7 (10 k) to LA_VCCIO.
+ *   v4: PF4 (/NRST_A, R7 10 k to LA_VCCIO) -> LSF0108 U66 channel 7 (A7/B7) ->
+ *       R174 100 R -> J1 pin 22, so the line also takes a 5 V DUT.
+ *   PF4 must NEVER drive high: a 3.3 V push-pull high would back-drive a lower
+ *   DUT reset net.  The pin is configured OPEN-DRAIN and only ever pulled low
+ *   (v3 asserted ~= LA_VCCIO * 330/10330 = 105 mV; v4 a few tens of mV through
+ *   the pass FET and 100 R); released it is Hi-Z and the DUT's own level returns.
+ *   See nrst_ctrl.c.
  *   On v2 this pad is NC — nrst_ctrl reports unsupported there.
  * ------------------------------------------------------------------------- */
 #define NRST_CTRL_PORT               GPIOF

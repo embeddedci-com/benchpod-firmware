@@ -1878,7 +1878,7 @@ adapter up and a lease held), so connecting to it over the cloud failed with
 | `api` | integer | Firmware 4.0.0+: the [client API level](#client-compatibility) this firmware speaks. |
 | `min_client_api` | integer | Firmware 4.0.0+: the lowest `client_api` this firmware takes; a command from a client below it gets `BP0030`. |
 | `fpga_image` | string | The running gateware image, `"loop"`, `"deep"`, `"emu"` or `"unknown"`. |
-| `hw` | array of string | The hardware facts the features table needs: `wifi` (a built-in Wi-Fi or a Wi-Fi bridge), `usb_cc`, `pod_current`, `adc_low_range`, `vref_out` (digital v4: pin 21 switched and measured, 5 V I/O; firmware 3.10.13+), `supply_3v3_1v8` (BenchPod v4: the 3.3 V and 1.8 V supplies on J1 pins 17 and 18 switched; firmware 4.0.7+), `power_cycle` (the pod can switch its own power off and on, so `reboot` accepts `mode` `hard`; no board has it yet). |
+| `hw` | array of string | The hardware facts the features table needs: `wifi` (a built-in Wi-Fi or a Wi-Fi bridge), `usb_cc`, `pod_current`, `adc_low_range`, `vref_out` (digital v4: pin 21 switched and measured, 5 V I/O; firmware 3.10.13+), `supply_3v3_1v8` (BenchPod v4: the 3.3 V and 1.8 V supplies on J1 pins 17 and 18 switched; firmware 4.0.7+), `power_cycle` (the pod can switch its own power off and on, so `reboot` accepts `mode` `hard`; digital v4, firmware 4.0.8+). |
 
 #### Removed in firmware 4.0.0
 
@@ -4314,9 +4314,14 @@ the reply may not arrive before the reboot: treat "no reply, the pod reconnects"
 check `status.psram_ok` again. `reboot` replaces `psram_recover`, which firmware before this
 release has instead.
 
-**hard.** Needs a pod that lists `power_cycle` in `status` `hw`. Every pod refuses it today with
-`BP0093` (`reboot_hard_not_on_pod`) and keeps running; unplug the pod's power instead. A pod with
-the circuit will also drop the connection after its reply.
+**hard.** Needs a pod that lists `power_cycle` in `status` `hw` (BenchPod digital v4); every other
+pod refuses it with `BP0093` (`reboot_hard_not_on_pod`) and keeps running (unplug its power
+instead). Replies `{"reboot":"hard"}`, then about 0.4 s later stops the DAC, the control loop and
+the DUT supplies like a soft reboot and switches the pod's own USB-C supply off (PC10 drives the
+input eFuse's enable low). The supply stays off for about 0.6 s and the pod boots from power-on:
+the boot counter starts fresh and the iCE40 is reloaded. A pod that is still running 2 s later (for
+example on the pogo fixture, which feeds the board behind the eFuse) restarts its processor
+instead, like a soft reboot. Either way the connection drops after the reply: that is success.
 
 The USB console command `reboot` is the soft reboot.
 
