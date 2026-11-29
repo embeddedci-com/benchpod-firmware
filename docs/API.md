@@ -1977,6 +1977,7 @@ Older firmware answers `BP0002` (unknown command): read them from its `status` t
 | `temp_c` | integer | The MCU die temperature in degrees Celsius, read every 2 s from the internal sensor (about 3 C accuracy). Absent until the first reading. |
 | `vdda_mv` | integer | The MCU analog supply in millivolts, measured against the internal reference every 2 s. Absent until the first reading. |
 | `pvd`, `pvd_trips` | boolean, integer | The MCU's VDD detector: `pvd` is `true` while VDD is under 2.85 V, `pvd_trips` counts the dips since boot. A dip also logs `[power] VDD under 2.85 V`. The console `status` shows temperature, `vdda_mv` and the detector on its `power` line. |
+| `crash_log` | string | Only after a crash or watchdog reset: the last log lines the pod wrote before it (up to 256 bytes, whole lines, newest last). The pod keeps about 1 KB of log text in RAM across a reset (not in flash; a power cut loses it), and only that boot's lines; a clean reboot drops it. The console `status` prints all of it under `log`. |
 | `board_rev2_mv` | integer | The second revision strap in millivolts. Only on boards whose first strap reads the digital v4 band (firmware 3.10.13+); absent on every older board. |
 
 ---

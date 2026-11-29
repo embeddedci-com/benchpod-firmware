@@ -79,6 +79,8 @@ C_SOURCES := \
   src/adc_scale.c \
   src/mcu_adc.c \
   src/die_health.c \
+  src/log_ring.c \
+  src/log_keep.c \
   src/board_rev.c \
   src/board_caps.c \
   src/qspi_cs.c \
@@ -441,8 +443,13 @@ endif
 HEAP_KB := 259
 # TLS 1.3's PSA state is static RAM, and the main stack (main() before the scheduler, then every
 # interrupt) is what static RAM leaves: 1 KB of heap goes to it so it keeps the 4 KB the linker
-# script asks for (_Min_Stack_Size; 3,120 B left USB dead).
+# script asks for (_Min_Stack_Size; 3,120 B left USB dead). The two 1 KB log rings that survive a
+# reset (log_keep.c, .noinit) take 2 KB more.
+HEAP_KB := $(shell expr $(HEAP_KB) - 3)
+ifeq ($(EMI_TEST),1)
+# The EMI build's own static RAM left the log rings 88 bytes over the limit.
 HEAP_KB := $(shell expr $(HEAP_KB) - 1)
+endif
 ifeq ($(USB_HOST),1)
 HEAP_KB := $(shell expr $(HEAP_KB) - 6)
 endif

@@ -45,6 +45,7 @@ bool clock_on_hsi(void);   /* main.c */
 #include "fault.h"
 #include "watchdog.h"
 #include "die_health.h"
+#include "log_keep.h"
 #include "sys_health.h"
 #include "board_rev.h"
 #include "usb_cc.h"
@@ -552,6 +553,13 @@ static void con_ping(int argc, char **argv, console_out_t out, void *ctx)
     else                         op(out, ctx, "  PING failed\r\n");
 }
 
+typedef struct { console_out_t out; void *ctx; } prev_log_ctx_t;
+static void con_prev_log_line(const char *line, void *c)
+{
+    const prev_log_ctx_t *p = c;
+    op(p->out, p->ctx, "         | %s\r\n", line);
+}
+
 static void con_status(int argc, char **argv, console_out_t out, void *ctx)
 {
     /* Stable identifier so a host can tell a real bench pod apart from other
@@ -657,6 +665,13 @@ static void con_status(int argc, char **argv, console_out_t out, void *ctx)
     }
     op(out, ctx, "  reset  : %s\r\n", fault_last_reset_str());
     op(out, ctx, "  crash  : %s\r\n", fault_last_crash_str());
+    {   /* the log lines before that crash, kept across the reset (log_keep.h) */
+        const log_ring_t *prev = log_keep_prev();
+        if (prev) {
+            op(out, ctx, "  log    : last lines before the crash\r\n");
+            log_ring_each_line(prev, con_prev_log_line, &(prev_log_ctx_t){ out, ctx });
+        }
+    }
     op(out, ctx, "  boot   : id %08lx  unclean resets not yet reported %lu\r\n",
        (unsigned long)fault_boot_id(), (unsigned long)fault_unclean_resets());
     if (esp_wifi_ctrl_module_present()) {
