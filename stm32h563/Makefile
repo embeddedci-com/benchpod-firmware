@@ -97,6 +97,7 @@ C_SOURCES := \
   src/command_handler_module.c \
   src/usb_cc.c \
   src/nrst_ctrl.c \
+  src/pwr_cycle.c \
   src/psram_alloc.c \
   src/bus_owner.c \
   src/psram_regions.c \
