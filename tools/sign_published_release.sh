@@ -8,6 +8,10 @@
 # bench_pod_stm32.bin.sha256 and blobs-manifest.json (what was published, not a rebuild),
 # signs each into <asset>.sig, verifies the result against keys/release-N.pub, and with
 # --upload attaches the .sig files to the release. Without --upload nothing leaves this machine.
+#
+# LMS_KEY=<LMS key file> also makes the format 2 manifests (<asset>.sig2, Ed25519 + LMS) and checks
+# them against keys/lms-release-N.pub. The LMS key is stateful: its <file>.state counter must be the
+# one kept with it (never a copy), and each asset uses one of its 1,024 one-time keys.
 set -euo pipefail
 
 TAG=${1:?usage: $0 <tag> <key file> [--upload]}
@@ -17,6 +21,13 @@ REPO=${REPO:-embeddedci-com/benchpod-firmware}
 HERE=$(cd "$(dirname "$0")" && pwd)
 FWSIGN="python3 $HERE/fwsign.py"
 PUBS="--pub $HERE/../stm32h563/keys/release-1.pub --pub $HERE/../stm32h563/keys/release-2.pub"
+LMS_KEY=${LMS_KEY:-}
+LMS_ARG=""
+LMS_PUBS=""
+if [ -n "$LMS_KEY" ]; then
+  LMS_ARG="--lms-key $LMS_KEY"
+  for p in "$HERE"/../stm32h563/keys/lms-release-*.pub; do LMS_PUBS="$LMS_PUBS --lms-pub $p"; done
+fi
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 cd "$WORK"
@@ -36,13 +47,19 @@ for b in m["blobs"]:
     print("%s: matches blobs-manifest.json" % b["file"])
 PY
 
-$FWSIGN sign --key "$KEY" --target firmware --release "${TAG#v}" bench_pod_stm32.bin
-$FWSIGN sign-blobs --key "$KEY" --release "${TAG#v}" blobs-manifest.json
+$FWSIGN sign --key "$KEY" $LMS_ARG --target firmware --release "${TAG#v}" bench_pod_stm32.bin
+$FWSIGN sign-blobs --key "$KEY" $LMS_ARG --release "${TAG#v}" blobs-manifest.json
 $FWSIGN verify $PUBS --target firmware bench_pod_stm32.bin >/dev/null
 for b in gw0 gw1 esp; do $FWSIGN verify $PUBS --target $b blob-$b.bin >/dev/null; done
 echo "all four signatures verify against keys/release-N.pub"
 
 SIGS="bench_pod_stm32.bin.sig blob-gw0.bin.sig blob-gw1.bin.sig blob-esp.bin.sig"
+if [ -n "$LMS_KEY" ]; then
+  $FWSIGN verify $PUBS $LMS_PUBS --target firmware bench_pod_stm32.bin bench_pod_stm32.bin.sig2 >/dev/null
+  for b in gw0 gw1 esp; do $FWSIGN verify $PUBS $LMS_PUBS --target $b blob-$b.bin blob-$b.bin.sig2 >/dev/null; done
+  echo "all four format 2 manifests verify against keys/lms-release-N.pub"
+  SIGS="$SIGS bench_pod_stm32.bin.sig2 blob-gw0.bin.sig2 blob-gw1.bin.sig2 blob-esp.bin.sig2"
+fi
 if [ "$UPLOAD" = "--upload" ]; then
   gh release upload "$TAG" --repo "$REPO" $SIGS
   echo "uploaded to $TAG: $SIGS"

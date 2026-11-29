@@ -62,3 +62,8 @@ esp32-hosted-slave/work/
 # the calibration scripts' Python environment (calibration/scripts/requirements-host.txt)
 calibration/.venv/
 __pycache__/
+
+# LMS signing keys and their one-time-key counters (tools/fwlms.py): never commit either
+*.lms
+*.lms.state
+*.state
