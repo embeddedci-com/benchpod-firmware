@@ -88,6 +88,7 @@ _Static_assert((size_t)HW_WORK_QUEUE_DEPTH * (size_t)HW_WORK_DATA_MAX >= TCP_WND
 #endif
 
 #define TCP_SERVER_PORT   8080
+#define SCPI_RAW_PORT     5025         /* the usual raw-socket SCPI port; SCPI only, while SCPI is on */
 #define NET_MAX_CONN      5            /* TCP conn ids 0..4 (= CH_MAX_CONN), plaintext and TLS */
 /* TLS sessions at once. The SDK opens a connection per command and keeps one for a UART session or
    a capture, so "UART console + capture + one command" needs three. Each session holds 22,000 B
@@ -126,6 +127,11 @@ static volatile bool    s_conn_usb[NET_MAX_CONN];     /* accepted on the USB net
 static bool             s_lan_up;                     /* the external LAN may connect (lan_access) */
 static volatile int8_t  s_nodelay_req[NET_MAX_CONN];  /* -1 none, 0/1 desired     */
 static uint32_t s_conn_rx_ms[NET_MAX_CONN], s_conn_tx_ms[NET_MAX_CONN];   /* net_evict.h (net task) */
+static volatile bool s_conn_scpi_port[NET_MAX_CONN];   /* accepted on SCPI_RAW_PORT */
+static volatile uint32_t s_tls_refused;                /* TLS clients refused since boot (status) */
+static const char k_scpi_listener;                     /* srv_accept's arg for SCPI_RAW_PORT */
+
+uint32_t net_lan_tls_refused(void) { return s_tls_refused; }
 
 /* ---- multihoming: one LwIP, two netifs (Ethernet always + Wi-Fi via the
    ESP32-C3). Ethernet is preferred; Wi-Fi is a fallback used only when it is
@@ -553,10 +559,12 @@ static int tls_sessions(void)
     return n;
 }
 
-/* arg: the listener's TLS configuration, NULL for the plaintext listener. */
+/* arg: the listener's TLS configuration, NULL for the plaintext listener, &k_scpi_listener for
+   the SCPI port. */
 static err_t srv_accept(void *arg, struct altcp_pcb *newpcb, err_t err)
 {
-    struct altcp_tls_config *tls = arg;
+    bool scpi_port = arg == &k_scpi_listener;
+    struct altcp_tls_config *tls = scpi_port ? NULL : arg;
     if (err != ERR_OK || newpcb == NULL) return ERR_VAL;
 
     int id = -1;
@@ -577,6 +585,7 @@ static err_t srv_accept(void *arg, struct altcp_pcb *newpcb, err_t err)
     /* HTTPS-only (the default from 4.0.0): plaintext :8080 from the external LAN only for SCPI,
        when that is on (command_handler_transport refuses JSON there). */
     if (!tls && !usb && s_https_only && !s_scpi) { altcp_abort(newpcb); return ERR_ABRT; }
+    if (scpi_port && !s_scpi) { altcp_abort(newpcb); return ERR_ABRT; }   /* SCPI off: no :5025 */
     if (tls && tls_sessions() >= LAN_TLS_MAX_SESSIONS) {
         /* All taken: the one idle the longest makes room (net_evict.h). */
         net_evict_view_t v[NET_MAX_CONN];
@@ -591,6 +600,7 @@ static err_t srv_accept(void *arg, struct altcp_pcb *newpcb, err_t err)
     }
     if (tls && (tls_sessions() >= LAN_TLS_MAX_SESSIONS ||
                 xPortGetFreeHeapSize() < LAN_TLS_HEAP_FLOOR + LAN_TLS_HANDSHAKE_HEAP)) {
+        s_tls_refused++;
         LOG_W("[net] TLS client refused: %d sessions, %u B heap free\n", tls_sessions(),
               (unsigned)xPortGetFreeHeapSize());
         altcp_abort(newpcb);
@@ -604,6 +614,10 @@ static err_t srv_accept(void *arg, struct altcp_pcb *newpcb, err_t err)
     s_close_req[id]   = 0;
     s_nodelay_req[id] = -1;
     s_conn_rx_ms[id] = s_conn_tx_ms[id] = sys_now();
+    s_conn_scpi_port[id] = scpi_port;
+    /* The slot's previous connection is closed on the worker too (accept skips busy slots), so its
+       protocol is back to unknown: the SCPI port starts in SCPI, whatever the first byte. */
+    if (scpi_port) conn_proto_set(id, PROTO_SCPI);
     conn_pcb[id] = newpcb;
     s_conn_usb[id] = usb;
     s_conn_refused[id] = false;
@@ -708,6 +722,7 @@ static void net_frame_cloud_reply(void)
 }
 
 static struct altcp_pcb *s_listen;       /* :8080 (srv_accept applies the LAN policy) */
+static struct altcp_pcb *s_scpi_listen;  /* :5025, SCPI only (srv_accept refuses it while SCPI is off) */
 static struct altcp_pcb *s_tls_listen;   /* :8443, with s_tls_listen_cfg */
 static struct altcp_tls_config *s_tls_listen_cfg;
 static uint32_t s_tls_listen_gen;
@@ -760,6 +775,8 @@ static void tls_listener_sync(void)
 static void server_start(void)
 {
     if (!s_listen) s_listen = listen_on(altcp_tcp_new_ip_type(IPADDR_TYPE_ANY), TCP_SERVER_PORT, NULL);
+    if (!s_scpi_listen)
+        s_scpi_listen = listen_on(altcp_tcp_new_ip_type(IPADDR_TYPE_ANY), SCPI_RAW_PORT, (void *)&k_scpi_listener);
     tls_listener_sync();
 #if defined(BENCHPOD_EMI_TEST)
     if (!s_http_listen) {
@@ -1132,11 +1149,12 @@ static void mdns_register(struct netif *netif)
     if (mdns_resp_add_netif(netif, s_mdns_host) != ERR_OK) return;
     mdns_resp_add_service(netif, s_mdns_inst, "_benchpod", DNSSD_PROTO_TCP,
                           TCP_SERVER_PORT, mdns_txt, NULL);
-    /* With SCPI on (pod_policy.h), the same :8080 socket speaks SCPI: VISA / LXI discovery finds
-       the pod as a raw socket instrument (TCPIP::<host>::8080::SOCKET). */
+    /* With SCPI on (pod_policy.h), VISA / LXI discovery finds the pod as a raw socket instrument on
+       the usual port (TCPIP::<host>::5025::SOCKET). :8080 still speaks SCPI too, for setups made
+       before 5025 existed. */
     if (s_scpi)
         mdns_resp_add_service(netif, s_mdns_inst, "_scpi-raw", DNSSD_PROTO_TCP,
-                              TCP_SERVER_PORT, NULL, NULL);
+                              SCPI_RAW_PORT, NULL, NULL);
 }
 
 /* LAN policy "off" (pod_policy.h): the external LAN (Ethernet, Wi-Fi) gets no :8080 connections
@@ -1217,9 +1235,10 @@ static void scpi_apply(bool on)
 {
     if (on == s_scpi) return;
     s_scpi = on;
-    if (!on && s_https_only)
+    if (!on)
         for (int id = 0; id < NET_MAX_CONN; id++)
-            if (conn_pcb[id] && !s_conn_usb[id] && !s_conn_tls[id]) s_close_req[id] = 1;
+            if (conn_pcb[id] && (s_conn_scpi_port[id] || (s_https_only && !s_conn_usb[id] && !s_conn_tls[id])))
+                s_close_req[id] = 1;
     mdns_resp_remove_netif(&s_usb_netif);
     mdns_register(&s_usb_netif);
     if (netif_is_link_up(&s_usb_netif)) mdns_resp_announce(&s_usb_netif);

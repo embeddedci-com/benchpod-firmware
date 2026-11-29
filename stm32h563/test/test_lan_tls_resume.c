@@ -19,7 +19,9 @@
 #include "mbedtls/pk.h"
 #include "mbedtls/sha256.h"
 #include "mbedtls/ssl.h"
+#if defined(MBEDTLS_SSL_CACHE_C)
 #include "mbedtls/ssl_cache.h"
+#endif
 #include "mbedtls/ssl_ticket.h"
 #include "mbedtls/x509_crt.h"
 #include "mbedtls/x509_csr.h"
@@ -84,7 +86,9 @@ static void key_fp(const mbedtls_x509_crt *c, uint8_t fp[32]) {   /* as net_serv
 
 /* ---- the pod's server configuration ---- */
 static mbedtls_ssl_config sconf;
+#if defined(MBEDTLS_SSL_CACHE_C)
 static mbedtls_ssl_cache_context cache;
+#endif
 static mbedtls_ssl_ticket_context tickets;
 static int verify_calls;   /* the server parsed a client certificate: a full handshake with one */
 static int vf(void *a, mbedtls_x509_crt *c, int d, uint32_t *f) { (void)a; (void)c; (void)d; (void)f; verify_calls++; return 0; }
@@ -97,15 +101,23 @@ static void server_setup(ident_t *srv, int use_cache, int use_tickets) {
     mbedtls_ssl_conf_ca_chain(&sconf, NULL, NULL);
     mbedtls_ssl_conf_authmode(&sconf, MBEDTLS_SSL_VERIFY_OPTIONAL);
     mbedtls_ssl_conf_verify(&sconf, vf, NULL);
-    mbedtls_ssl_cache_init(&cache); mbedtls_ssl_ticket_init(&tickets);
+    mbedtls_ssl_ticket_init(&tickets);
+#if defined(MBEDTLS_SSL_CACHE_C)
+    mbedtls_ssl_cache_init(&cache);
     if (use_cache) mbedtls_ssl_conf_session_cache(&sconf, &cache, lan_tls_cache_get, mbedtls_ssl_cache_set);
+#else
+    (void)use_cache;   /* TLS 1.3 only: no session-id cache (lwipopts.h) */
+#endif
     if (use_tickets) {
         mbedtls_ssl_ticket_setup(&tickets, mbedtls_ctr_drbg_random, &drbg, MBEDTLS_CIPHER_AES_256_GCM, 3600);
         mbedtls_ssl_conf_session_tickets_cb(&sconf, lan_tls_ticket_write, lan_tls_ticket_parse, &tickets);
     }
 }
 static void server_free(void) {
-    mbedtls_ssl_config_free(&sconf); mbedtls_ssl_cache_free(&cache); mbedtls_ssl_ticket_free(&tickets);
+    mbedtls_ssl_config_free(&sconf); mbedtls_ssl_ticket_free(&tickets);
+#if defined(MBEDTLS_SSL_CACHE_C)
+    mbedtls_ssl_cache_free(&cache);
+#endif
 }
 
 /* Set: the next connect_once flips this byte (from the end) of the ticket it offers. */

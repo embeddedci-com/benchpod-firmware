@@ -9,12 +9,12 @@ The firmware exposes a plain-text JSON API over a TCP socket. Commands are sent 
 | Property | Value |
 |---|---|
 | Protocol | TCP |
-| Port (Ethernet, Wi-Fi) | `8443`, TLS 1.2 (firmware 3.9.3+; from 4.0.0 the only port the JSON API answers on there by default); see [LAN TLS](#lan_tls--the-lan-api-over-tls) |
+| Port (Ethernet, Wi-Fi) | `8443`, TLS 1.3 (TLS 1.2 up to firmware 4.0.7; firmware 3.9.3+; from 4.0.0 the only port the JSON API answers on there by default); see [LAN TLS](#lan_tls--the-lan-api-over-tls) |
 | Port (USB network adapter) | `8080` (plaintext) and `8443` (TLS) |
 | Plaintext `8080` on Ethernet and Wi-Fi | Off by default from firmware 4.0.0 (`lan_tls` `"https_only":false` turns it on); the default port up to 3.10.13 |
 | Framing | Newline-delimited (`\n`) — one JSON object per line |
 | Encoding | UTF-8 |
-| Concurrency | Up to 5 LAN connections at once; the commands that use the capture hardware take turns (a second one gets `BP0047`, `pod_busy`) |
+| Concurrency | Up to 5 LAN connections at once, 3 of them TLS; the commands that use the capture hardware take turns (a second one gets `BP0047`, `pod_busy`). Keep one connection open for your commands, like a test instrument's socket: send them one after another, or several before reading the replies (they come back in order). From firmware 4.0.8 a command connection idle for 120 s is closed, and when a new TLS client finds all 3 TLS connections taken, the one idle the longest (2 s or more) is closed for it; the SDK and `benchpod` dial again by themselves. |
 
 Connect with any TCP client:
 
@@ -27,7 +27,7 @@ nc 10.237.x.y 8080                                    # the USB network adapter
 
 The IP address is printed on the USB console (and the USART2 debug pins) at boot, and is also returned by the `status` command and the console `status` command. The pod also advertises itself over mDNS (on Ethernet and Wi-Fi unless the [LAN policy](#lan_policy--what-the-external-lan-may-do) is `off`; on the USB link always). The pod is IPv4-only: it answers an AAAA (IPv6 address) lookup of its `.local` name with an NSEC record saying it has only an A record, so a resolver that asks for both (for example `getaddrinfo` on macOS) gets the IPv4 address at once instead of waiting about 5 s for an IPv6 answer.
 
-**Over TLS.** From firmware 3.9.3 the same API also listens on port `8443` with TLS 1.2. Everything below works the same way on it (JSON, SCPI when it is on, the raw modes). The pod's certificate is its own (generated on first boot, or one you install), so clients pin its SHA-256 on first use; `benchpod`, the `embeddedci` SDK and the MCP server do this for you, with no user action, and use `8443` by default when the pod has it. From firmware 4.0.0 [HTTPS-only](#lan_tls--the-lan-api-over-tls) is on by default: `8080` answers only on the USB network adapter (and, for SCPI only, on the LAN when SCPI is on). A plaintext JSON line that reaches `8080` from the LAN anyway (SCPI on) gets `BP0075` (`lan_plaintext_off`) and the connection closes.
+**Over TLS.** From firmware 3.9.3 the same API also listens on port `8443`, with TLS 1.2 up to firmware 4.0.7 and TLS 1.3 only from 4.0.8 (X25519; a TLS 1.3 resumption repeats the key exchange, so keep the connection open rather than resuming per command). Everything below works the same way on it (JSON, SCPI when it is on, the raw modes). The pod's certificate is its own (generated on first boot, or one you install), so clients pin its SHA-256 on first use; `benchpod`, the `embeddedci` SDK and the MCP server do this for you, with no user action, and use `8443` by default when the pod has it. From firmware 4.0.0 [HTTPS-only](#lan_tls--the-lan-api-over-tls) is on by default: `8080` answers only on the USB network adapter (and, for SCPI only, on the LAN when SCPI is on). A plaintext JSON line that reaches `8080` from the LAN anyway (SCPI on) gets `BP0075` (`lan_plaintext_off`) and the connection closes.
 
 **Latency.** Small replies (a JSON ack) go out as soon as they are ready. While a connection is a CMSIS-DAP probe (`dap_start`) the pod turns Nagle's algorithm off (`TCP_NODELAY`) on it, because flashing is a stream of small request and response packets. No client action is required.
 
@@ -1835,7 +1835,7 @@ adapter up and a lease held), so connecting to it over the cloud failed with
 | `sig_policy`, `sig_keys` | string, integer | The [signature policy](#sig_policy--which-firmware-and-blob-updates-the-pod-accepts) and how many release keys the firmware trusts. |
 | `lan_policy` | string | The [LAN policy](#lan_policy--what-the-external-lan-may-do), for the external LAN (Ethernet and Wi-Fi); the USB network adapter stays on under every value. |
 | `lan_pairing`, `lan_paired` | bool, bool or null | Firmware 4.0.1+: whether computers on Ethernet/Wi-Fi must be [paired](#lan_clients--paired-computers), and whether the asking connection is (`null`: it needs no pairing, as on USB, the USB link and the cloud). Both forms. |
-| `lan_tls` | object | The [LAN API over TLS](#lan_tls--the-lan-api-over-tls) (firmware 3.9.3+): `port` (8443), `https_only` (default `true` from 4.0.0), `scpi` (4.0.0, default `false`), and `sha256` of the certificate in use (`""` when there is none). Full form only. |
+| `lan_tls` | object | The [LAN API over TLS](#lan_tls--the-lan-api-over-tls) (firmware 3.9.3+): `port` (8443), `https_only` (default `true` from 4.0.0), `scpi` (4.0.0, default `false`), `sha256` of the certificate in use (`""` when there is none), and `refused` (4.0.8): TLS clients refused since boot (all 3 TLS connections busy, or low memory). Full form only. |
 | `lease` | object | Whether a cloud job holds the pod: `held`, `holder`, `left_s`. Full form only. |
 | `local_lease` | object | The [pod lease](#pod-lease): `{"held":false}`, or `held`, `holder`, `purpose`, `left_s` and `mine` (this connection owns it). Never the lease id. Full form only. |
 | `gateware`, `gateware_embedded` | integer | The gateware running in the iCE40 and the one this firmware embeds (`0` = unknown). They differ after a firmware update until the boot-time gateware update has run. `gateware` `0` with `psram_ok` `false` on a new board means a blank iCE40 config flash: from firmware 3.9.2 the pod loads image 0 from its `gw0` blob at boot or as soon as that blob is installed. |
@@ -4075,7 +4075,7 @@ ok := ed25519.Verify(pub, msg, sig)
 
 ### SCPI equivalents
 
-The same socket also speaks SCPI (a connection is routed to SCPI when its first byte is not `{`). The identity operations are available as:
+The same socket also speaks SCPI (a connection is routed to SCPI when its first byte is not `{`), and from firmware 4.0.8 port `5025`, the usual raw-socket SCPI port, speaks SCPI only (while SCPI is on; mDNS `_scpi-raw._tcp` names it). The identity operations are available as:
 
 | SCPI | Equivalent JSON | Result |
 |---|---|---|
@@ -5409,7 +5409,7 @@ USB or from the cloud) or `lan-tls scpi on` on the USB console; see
 SCPI line gets one line, `SCPI is off on this BenchPod: ...`, and is closed, and mDNS has no
 `_scpi-raw._tcp`. The cloud byte tunnels are not affected. Up to 3.10.13 it was always on.
 
-Port `8080` also speaks SCPI (IEEE 488.2, on libscpi): a connection whose first byte is not `{`
+Port `5025` (firmware 4.0.8, the usual raw-socket SCPI port: `TCPIP::<host>::5025::SOCKET`) speaks only SCPI, and is closed while SCPI is off. Port `8080` also speaks SCPI (IEEE 488.2, on libscpi): a connection whose first byte is not `{`
 is a SCPI connection for its whole life. It stays on port `8080`, plaintext: with SCPI on, `8080`
 also takes connections from Ethernet and Wi-Fi under HTTPS-only, for SCPI only (a JSON line there
 gets `BP0075`). `8443` speaks it too, wrapped in TLS. Lines end with `\n`, are at most 255 bytes, and several

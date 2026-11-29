@@ -131,7 +131,6 @@ long bench_mbedtls_time(long *timer);
 #define MBEDTLS_SSL_TLS_C
 #define MBEDTLS_SSL_CLI_C
 #define MBEDTLS_SSL_SRV_C                    /* the LAN API on 8443 (lan_tls.c, net_server.c) */
-#define MBEDTLS_SSL_CACHE_C                  /* its session cache: resumed handshakes (lwipopts.h) */
 #define MBEDTLS_SSL_SESSION_TICKETS          /* and tickets (lwipopts.h) */
 #define MBEDTLS_SSL_TICKET_C
 #define MBEDTLS_SSL_SERVER_NAME_INDICATION   /* set SNI host on the ClientHello */
@@ -157,6 +156,7 @@ long bench_mbedtls_time(long *timer);
    an RSA or ECDSA certificate. No static-RSA key exchange (no forward secrecy). */
 #if defined(BENCHPOD_TLS12)
 #define MBEDTLS_SSL_PROTO_TLS1_2
+#define MBEDTLS_SSL_CACHE_C                  /* session-id resumption (TLS 1.2 only; lwipopts.h) */
 #define MBEDTLS_KEY_EXCHANGE_ECDHE_RSA_ENABLED
 #define MBEDTLS_KEY_EXCHANGE_ECDHE_ECDSA_ENABLED
 #endif

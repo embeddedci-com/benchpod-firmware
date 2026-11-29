@@ -20,6 +20,7 @@ static int has_peer_cert(const mbedtls_ssl_session *s)
 #endif
 }
 
+#if defined(MBEDTLS_SSL_CACHE_C)
 int lan_tls_cache_get(void *data, const unsigned char *session_id, size_t session_id_len,
                       mbedtls_ssl_session *session)
 {
@@ -27,6 +28,7 @@ int lan_tls_cache_get(void *data, const unsigned char *session_id, size_t sessio
     if (ret == 0 && !has_peer_cert(session)) return 1;   /* 1: not found */
     return ret;
 }
+#endif
 
 /* ---- Tickets: our wrapper around mbedTLS's ticket ----------------------------------------------
  *
