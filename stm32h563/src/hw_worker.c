@@ -70,9 +70,16 @@ static uint8_t  s_esp_flash_tries;
 /* Scratch work item for producers (each producer runs on its own task; the queue
    copies by value, but the staging buffer must not be shared — use a local). */
 
-/* ---- cloud command reply handoff (worker -> net), single slot ------------- */
-static volatile bool s_cloud_pending;    /* a cloud command is in flight       */
-static volatile bool s_cloud_ready;      /* its reply is ready to be taken      */
+/* ---- cloud command reply handoff (worker -> net), single slot -------------
+   Up to HW_CLOUD_QUEUE_MAX cloud commands wait in the work queue and run in order. Their
+   replies share one slot, which the net task empties on every poll: a cloud command at the
+   head of the queue waits there while the slot is full (next_work). Each item carries the
+   link generation it arrived on; one from before a link drop is skipped. */
+static volatile bool     s_cloud_ready;     /* a reply is ready to be taken             */
+static volatile uint32_t s_cloud_sub;       /* net task: commands submitted             */
+static volatile uint32_t s_cloud_taken;     /* net task: replies taken                  */
+static volatile uint32_t s_cloud_skipped;   /* worker: commands skipped after a drop    */
+static volatile uint32_t s_cloud_gen;       /* net task: bumped when the link drops     */
 static char          s_cloud_req_id[BP_TUNNEL_ID_MAX];
 static char          s_cloud_reply[BP_CLOUD_REPLY_MAX];
 static size_t        s_cloud_reply_len;
@@ -221,16 +228,20 @@ static void apply_parked_teardowns(void) {
     }
 }
 
+static uint32_t cloud_inflight(void) { return s_cloud_sub - s_cloud_taken - s_cloud_skipped; }
+
 bool hw_worker_submit_cloud(const char *req_id, const char *command_json) {
-    if (s_cloud_pending || s_cloud_ready) return false;   /* one at a time */
-    s_cloud_pending = true;
-    if (!submit(WK_CLOUD, -1, (const uint8_t *)command_json,
-                strlen(command_json), req_id, 0)) {
-        s_cloud_pending = false;
+    if (cloud_inflight() >= HW_CLOUD_QUEUE_MAX) return false;
+    s_cloud_sub++;   /* before the send: the worker may finish it at once */
+    if (!submit_u(WK_CLOUD, -1, (const uint8_t *)command_json,
+                  strlen(command_json), req_id, s_cloud_gen, 0)) {
+        s_cloud_sub--;
         return false;
     }
     return true;
 }
+
+void hw_worker_cloud_drop_queued(void) { s_cloud_gen++; }
 
 bool hw_worker_submit_console(const char *line) {
     return submit(WK_CONSOLE, -1, (const uint8_t *)line, strlen(line), NULL,
@@ -271,12 +282,12 @@ bool hw_worker_take_cloud_reply(char *req_id, size_t req_id_cap,
     reply[n] = '\0';
     *reply_len = n;
     __atomic_thread_fence(__ATOMIC_RELEASE);       /* done reading before freeing the slot */
-    s_cloud_ready   = false;   /* free the slot for the next cloud command */
-    s_cloud_pending = false;
+    s_cloud_ready = false;   /* free the slot for the next cloud command */
+    s_cloud_taken++;
     return true;
 }
 
-bool hw_worker_cloud_pending(void) { return s_cloud_pending; }
+bool hw_worker_cloud_pending(void) { return cloud_inflight() != 0; }
 
 /* ---- worker task ---------------------------------------------------------- */
 
@@ -315,6 +326,7 @@ static void handle_work(cmd_work_t *w) {
         console_run_line((char *)w->data);
         break;
     case WK_CLOUD: {
+        if (w->u32 != s_cloud_gen) { s_cloud_skipped++; break; }   /* queued before a link drop */
         w->data[w->len] = '\0';
         s_cloud_reply_len = command_handler_dispatch_cloud(
             (const char *)w->data, s_cloud_reply, sizeof(s_cloud_reply));
@@ -376,6 +388,14 @@ static void handle_work(cmd_work_t *w) {
     default:
         break;
     }
+}
+
+/* The next work item, or false when there is none or the head is a cloud command whose
+   reply slot is still full (the net task empties it within a poll; it keeps its place). */
+static bool next_work(cmd_work_t *w) {
+    if (xQueuePeek(s_q, w, 0) != pdTRUE) return false;
+    if (w->kind == WK_CLOUD && w->u32 == s_cloud_gen && s_cloud_ready) return false;
+    return xQueueReceive(s_q, w, 0) == pdTRUE;
 }
 
 #if !defined(BENCHPOD_EMI_TEST)
@@ -442,7 +462,7 @@ static void worker_task(void *arg) {
         /* Drain a bounded batch so the periodic polls still run promptly even
            under a burst of inbound commands. */
         for (int i = 0; i < HW_WORK_QUEUE_DEPTH; i++) {
-            if (xQueueReceive(s_q, &w, 0) != pdTRUE) break;
+            if (!next_work(&w)) break;
             handle_work(&w);
             /* A link reload this item asked for may go once its reply is queued (net_reload.h). */
             net_reload_commit(HAL_GetTick());

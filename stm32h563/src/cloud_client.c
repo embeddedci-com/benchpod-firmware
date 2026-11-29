@@ -377,6 +377,7 @@ static void cl_backoff(const char *reason) {
         s_drops++;
     }
     s_pend_len = 0;                 /* the server times the request out and retries it */
+    hw_worker_cloud_drop_queued();  /* and re-sends the ones still waiting: do not run them twice */
     cl_drop_link();
     cl_set_state(CL_BACKOFF);
     /* Jittered (cloud_backoff.h) so pods dropped together do not retry in lockstep. */
@@ -868,7 +869,7 @@ static void cl_handle_command_request(const char *json) {
     char request_id[BP_TUNNEL_ID_MAX] = {0};
     cl_json_str(json, "request_id", request_id, sizeof(request_id));
 
-    /* Static (a single cloud command is in flight at a time, guarded by s_cloud_pending):
+    /* Static (net task only; hw_worker_submit_cloud copies it into the work queue):
        big enough for a compact closed-loop curve LUT carried inline. */
     static char command[BP_CLOUD_CMD_IN_MAX];
     if (!cl_json_object(json, "command", command, sizeof(command))) {
@@ -888,7 +889,7 @@ static void cl_handle_command_request(const char *json) {
         return;
     }
     if (!hw_worker_submit_cloud(request_id, command)) {
-        /* A previous cloud command is still in flight, or the queue is full. The
+        /* HW_CLOUD_QUEUE_MAX cloud commands are already waiting, or the queue is full. The
            server will retry; report busy so it doesn't wait the full timeout. */
         char code[8];
         snprintf(code, sizeof(code), "BP%04u", (unsigned)BP_E_CLOUD_COMMAND_BUSY);

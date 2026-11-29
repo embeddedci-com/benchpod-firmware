@@ -6,6 +6,7 @@ typedef struct shim_queue *QueueHandle_t;
 QueueHandle_t xQueueCreate(UBaseType_t depth, UBaseType_t item_size);
 BaseType_t    xQueueSend(QueueHandle_t q, const void *item, TickType_t wait);
 BaseType_t    xQueueReceive(QueueHandle_t q, void *item, TickType_t wait);
+BaseType_t    xQueuePeek(QueueHandle_t q, void *item, TickType_t wait);
 UBaseType_t   uxQueueMessagesWaiting(QueueHandle_t q);
 UBaseType_t   uxQueueSpacesAvailable(QueueHandle_t q);
 #endif
