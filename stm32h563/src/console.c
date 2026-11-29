@@ -79,6 +79,7 @@ bool clock_on_hsi(void);   /* main.c */
 #include "pod_policy.h"
 #include "cloud_extras.h"
 #include "fw_sign.h"
+#include "fw_boot.h"
 #include "lan_tls.h"
 #include "lwip/stats.h"    /* lwIP memory high-water marks in status */
 #include "lwip/memp.h"
@@ -244,7 +245,8 @@ static void cmd_help(console_out_t out, void *ctx)
         "  lan-tls [https-only on|off | scpi on|off | regenerate]   TLS, plaintext :8080, SCPI\r\n"
         "  net-reset                                  forget Wi-Fi, Ethernet back to autonegotiation\r\n"
         "  wifi-set \"<ssid>\" \"<password>\" | wifi-show   set up Wi-Fi, its state\r\n"
-        "  log [error|warn|info|debug]                console log level\r\n");
+        "  log [error|warn|info|debug]                console log level\r\n"
+        "  sig-lock [require-pq confirm [force] | revoke ed25519|lms <key id> confirm]   for good\r\n");
 #if !defined(BENCHPOD_RELEASE)
     out(ctx,
         "development build only:\r\n"
@@ -1253,6 +1255,55 @@ static void con_lan_tls(int argc, char **argv, console_out_t out, void *ctx)
     }
 }
 
+/* sig-lock [require-pq confirm [force] | revoke ed25519|lms <key id> confirm]: the signature
+   policy the boot log keeps for good (fw_boot.h; the JSON sig_lock). Lines: "sig-lock <policy>",
+   then "  <kind> <key id> active|revoked" per built-in key; a refusal is "sig-lock error ...". */
+static void con_sig_lock(int argc, char **argv, console_out_t out, void *ctx)
+{
+    static char why[200];   /* console task only */
+    int rc = 0;
+    why[0] = '\0';
+    if (argc >= 2 && !strcmp(argv[1], "require-pq")) {
+        if (argc < 3 || strcmp(argv[2], "confirm") != 0) {
+            op(out, ctx, "sig-lock error this is for good (only DFU clears it): sig-lock require-pq confirm\r\n");
+            return;
+        }
+        rc = fw_boot_require_pq(argc >= 4 && !strcmp(argv[3], "force"), why, sizeof(why));
+    } else if (argc >= 2 && !strcmp(argv[1], "revoke")) {
+        uint8_t id[FW_SIGN_KEY_ID_LEN];
+        bool lms = argc >= 3 && !strcmp(argv[2], "lms");
+        bool ok = argc >= 5 && (lms || !strcmp(argv[2], "ed25519")) && strlen(argv[3]) == 16u &&
+                  !strcmp(argv[4], "confirm");
+        for (unsigned i = 0; ok && i < FW_SIGN_KEY_ID_LEN; i++) {
+            char b[3] = { argv[3][2 * i], argv[3][2 * i + 1], 0 };
+            char *end;
+            id[i] = (uint8_t)strtoul(b, &end, 16);
+            ok = *end == '\0';
+        }
+        if (!ok) {
+            op(out, ctx, "sig-lock error use: sig-lock revoke ed25519|lms <16 hex digits> confirm (for good)\r\n");
+            return;
+        }
+        rc = fw_boot_revoke(lms ? FW_SIGN_KEY_LMS : FW_SIGN_KEY_ED25519, id, why, sizeof(why));
+    } else if (argc >= 2) {
+        op(out, ctx, "sig-lock error use require-pq confirm [force] or revoke ed25519|lms <key id> confirm\r\n");
+        return;
+    }
+    if (rc < 0) { op(out, ctx, "sig-lock error %s\r\n", why); return; }
+    op(out, ctx, "sig-lock %s\r\n", fw_sign_require_pq() ? "pq-required" : "format1-allowed");
+    if (rc == 1) op(out, ctx, "  warning: %s\r\n", why);
+    for (uint8_t kind = FW_SIGN_KEY_ED25519; kind <= FW_SIGN_KEY_LMS; kind++) {
+        size_t n = kind == FW_SIGN_KEY_LMS ? fw_sign_lms_key_count() : fw_sign_key_count();
+        for (size_t i = 0; i < n; i++) {
+            uint8_t id[FW_SIGN_KEY_ID_LEN];
+            if (fw_sign_key_id_at(kind, i, id) != 0) continue;
+            op(out, ctx, "  %s %02x%02x%02x%02x%02x%02x%02x%02x %s\r\n", kind == FW_SIGN_KEY_LMS ? "lms" : "ed25519",
+               id[0], id[1], id[2], id[3], id[4], id[5], id[6], id[7],
+               fw_sign_is_revoked(kind, id) ? "revoked" : "active");
+        }
+    }
+}
+
 static void con_log(int argc, char **argv, console_out_t out, void *ctx)
 {
     const char *why = NULL;
@@ -1498,6 +1549,7 @@ static const console_cmd_t k_console_cmds[] = {
     { "wifi-set", con_wifi_set },
     { "wifi-show", con_wifi_show },
     { "log", con_log },
+    { "sig-lock", con_sig_lock },
 #if !defined(BENCHPOD_RELEASE)
     /* development builds only: bench diagnostics */
     { "uid", con_uid },

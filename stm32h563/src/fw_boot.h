@@ -40,6 +40,15 @@ int  fw_boot_running_slot(void);
 void fw_boot_xip_sync(bool session);
 /* Live W25Q code images that do not match this firmware and could not be restored. */
 bool fw_boot_blobs_stale(void);
+/* sig_lock: latch "format 2 required" in the boot log (the loader and the app enforce it from now
+   on; only DFU clears it). Refused without a loader that reads the policy, and unless the running
+   firmware came from a format 2 manifest, so a pod cannot lock itself out of updates before
+   .sig2 releases exist (`force` overrides that one). Touches the W25Q (hw worker).
+   0 = latched (or already), 1 = latched with `force` (why: the warning), -1 = refused (why). */
+int  fw_boot_require_pq(bool force, char *why, size_t cap);
+/* sig_lock: revoke a built-in signing key (kind FW_SIGN_KEY_*; never the last of its kind).
+   0 = revoked (or already), -1 = refused (why). */
+int  fw_boot_revoke(uint8_t kind, const uint8_t id[8], char *why, size_t cap);
 /* "confirmed", "trial", "pending", "rolled-back", "none", or "no-loader". */
 const char *fw_boot_state(void);
 

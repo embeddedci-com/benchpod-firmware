@@ -400,6 +400,9 @@ bool command_handler_lease_gate(int conn_id, const cmd_desc_t *d, const char *js
 /* OTA subsystem handlers (command_handler_ota.c). */
 /* Policy commands (command_handler_policy.c). */
 void handle_sig_policy(int conn_id, const char *json);
+void handle_sig_lock(int conn_id, const char *json);
+/* "pq-required" or "format1-allowed" (ota_status, status). */
+const char *sig_lock_policy_name(void);
 /* POLICY_SRC_USB / _CLOUD / _LAN for a connection id (pod_policy.h). */
 #include "pod_policy.h"
 policy_src_t command_handler_policy_src(int conn_id);

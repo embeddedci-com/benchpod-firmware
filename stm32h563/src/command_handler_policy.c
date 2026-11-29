@@ -9,6 +9,7 @@
 #include "at_driver.h"
 #include "pod_policy.h"
 #include "fw_sign.h"
+#include "fw_boot.h"
 #include "bp_json.h"
 #include "cloud_extras.h"
 #include "lan_tls.h"
@@ -62,6 +63,105 @@ void handle_sig_policy(int conn_id, const char *json) {
         if (why) { send_error(conn_id, why); return; }
     }
     sig_policy_reply(conn_id);
+}
+
+/* ---- sig_lock: latch format 2, revoke keys (docs/design/firmware-signing.md) ---------- */
+
+static void hex8(const uint8_t id[FW_SIGN_KEY_ID_LEN], char out[2 * FW_SIGN_KEY_ID_LEN + 1]) {
+    for (unsigned i = 0; i < FW_SIGN_KEY_ID_LEN; i++) snprintf(out + 2 * i, 3, "%02x", id[i]);
+}
+
+static bool unhex8(const char *h, uint8_t id[FW_SIGN_KEY_ID_LEN]) {
+    if (strlen(h) != 2 * FW_SIGN_KEY_ID_LEN) return false;
+    for (unsigned i = 0; i < FW_SIGN_KEY_ID_LEN; i++) {
+        unsigned v = 0;
+        for (unsigned j = 0; j < 2; j++) {
+            char c = h[2 * i + j];
+            v <<= 4;
+            if (c >= '0' && c <= '9') v |= (unsigned)(c - '0');
+            else if (c >= 'a' && c <= 'f') v |= (unsigned)(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') v |= (unsigned)(c - 'A' + 10);
+            else return false;
+        }
+        id[i] = (uint8_t)v;
+    }
+    return true;
+}
+
+const char *sig_lock_policy_name(void) { return fw_sign_require_pq() ? "pq-required" : "format1-allowed"; }
+
+/* {"cmd":"sig_lock"} -> {"sig_policy":"pq-required|format1-allowed","keys":[{"kind","key_id","revoked"}]}
+   {"cmd":"sig_lock","require_pq":true,"confirm":"require-pq"[,"force":true]}
+   {"cmd":"sig_lock","revoke":"<16 hex>","kind":"ed25519|lms","confirm":"revoke-key"}
+   Both writes are for good: the boot log keeps them and the loader enforces them too; only a DFU
+   install clears them. They come from the USB link or the cloud (tier T3: an organization owner or
+   admin), or a paired LAN computer; the console has sig-lock. */
+void handle_sig_lock(int conn_id, const char *json) {
+    char v[24] = {0}, why[200];
+    const bool pq = bp_json_flag(json, "require_pq");
+    const bool rv = bp_json_get(json, "revoke", v, sizeof(v));
+    if (pq || rv) {
+        if (command_handler_policy_src(conn_id) == POLICY_SRC_LAN && !net_conn_on_usb(conn_id) &&
+            !net_conn_lan_paired(conn_id)) {
+            send_error(conn_id, bp_note_lan_not_paired(why, sizeof(why), "sig_lock"));
+            return;
+        }
+        char confirm[16] = {0};
+        bp_json_get(json, "confirm", confirm, sizeof(confirm));
+        if (strcmp(confirm, pq ? "require-pq" : "revoke-key") != 0) {
+            send_error(conn_id, pq ? "sig_lock: this is for good (only DFU clears it): add \"confirm\":\"require-pq\""
+                                   : "sig_lock: this is for good (only DFU clears it): add \"confirm\":\"revoke-key\"");
+            return;
+        }
+        const char *busy = bus_busy_reason();   /* reads the running firmware's slot in the W25Q */
+        if (busy) { send_error(conn_id, busy); return; }
+        int rc;
+        if (pq) {
+            rc = fw_boot_require_pq(bp_json_flag(json, "force"), why, sizeof(why));
+        } else {
+            char kind[12] = {0};
+            uint8_t id[FW_SIGN_KEY_ID_LEN];
+            bp_json_get(json, "kind", kind, sizeof(kind));
+            if (strcmp(kind, "ed25519") != 0 && strcmp(kind, "lms") != 0) {
+                send_error(conn_id, "sig_lock: kind must be ed25519 or lms");
+                return;
+            }
+            if (!unhex8(v, id)) { send_error(conn_id, "sig_lock: revoke must be a key id, 16 hex digits"); return; }
+            rc = fw_boot_revoke(strcmp(kind, "lms") == 0 ? FW_SIGN_KEY_LMS : FW_SIGN_KEY_ED25519, id, why, sizeof(why));
+        }
+        if (rc < 0) {
+            char msg[224];
+            snprintf(msg, sizeof(msg), "sig_lock: %s", why);
+            send_error(conn_id, msg);
+            return;
+        }
+        if (rc == 0) why[0] = '\0';
+    } else {
+        why[0] = '\0';
+    }
+
+    char resp[640];
+    bp_emit_t e;
+    bp_emit_init(&e, resp, sizeof(resp));
+    bp_emit(&e, "{\"status\":\"ok\",\"data\":{\"sig_policy\":\"%s\",\"keys\":[", sig_lock_policy_name());
+    bool first = true;
+    for (uint8_t kind = FW_SIGN_KEY_ED25519; kind <= FW_SIGN_KEY_LMS; kind++) {
+        size_t n = kind == FW_SIGN_KEY_LMS ? fw_sign_lms_key_count() : fw_sign_key_count();
+        for (size_t i = 0; i < n; i++) {
+            uint8_t id[FW_SIGN_KEY_ID_LEN];
+            char h[2 * FW_SIGN_KEY_ID_LEN + 1];
+            if (fw_sign_key_id_at(kind, i, id) != 0) continue;
+            hex8(id, h);
+            bp_emit(&e, "%s{\"kind\":\"%s\",\"key_id\":\"%s\",\"revoked\":%s}", first ? "" : ",",
+                    kind == FW_SIGN_KEY_LMS ? "lms" : "ed25519", h, fw_sign_is_revoked(kind, id) ? "true" : "false");
+            first = false;
+        }
+    }
+    bp_emit_raw(&e, "]");
+    if (why[0]) { bp_emit_raw(&e, ",\"warning\":"); bp_emit_jstr(&e, why); }
+    bp_emit_raw(&e, "}}\n");
+    if (!bp_emit_ok(&e)) { bp_err_reply_too_large(conn_id); return; }
+    if (at_send_data(conn_id, (const uint8_t *)resp, bp_emit_len(&e)) != 0) at_close_connection(conn_id);
 }
 
 /* {"cmd":"lan_policy"[,"set":"open|locked|off"][,"pairing":true|false]} */
