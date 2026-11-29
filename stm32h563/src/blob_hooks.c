@@ -1,6 +1,7 @@
 /*
  * blob_hooks.c — what the pod does when OTA installs a blob into its W25Q slot (blob_store.h).
  */
+#include "fw_boot.h"
 #include "blob_store.h"
 #include "signal_engine.h"
 #include "esp_wifi_ctrl.h"
@@ -36,7 +37,11 @@ void blob_store_on_installed(blob_id_t id)
     case BLOB_ESP:
         esp_wifi_ctrl_image_installed();
         break;
+    case BLOB_XIP_PROG:
+        fw_boot_xip_sync(true);   /* keep a copy with this firmware's slot (xip_keep.h) */
+        break;
     case BLOB_XIP:
+        fw_boot_xip_sync(true);
         /* The ESP32-C3's ROM-loader code is in the xip image: an automatic C3 flash that was
            refused for lack of it earns another try now (esp_wifi_ctrl.c). */
         esp_wifi_ctrl_image_installed();

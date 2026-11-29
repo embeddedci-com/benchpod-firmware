@@ -56,6 +56,67 @@ The context string follows the `DEVICE_ID_CTX_*` convention in `device_identity.
 target means a signed gateware blob can never be installed as firmware. Bump `:v1` and `format`
 together on any breaking change.
 
+## Format 2: hybrid Ed25519 + LMS (1,588 bytes per asset)
+
+Published as `<asset>.sig2` next to the format 1 `<asset>.sig`, for a few releases both (a pod
+that knows only format 1 refuses format 2: the format field is under the Ed25519 signature).
+Plan and reasons: [post-quantum.md](post-quantum.md), step 4.
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 128 | the format 1 manifest above, with format = 2; its Ed25519 signature covers bytes 0..63 as before |
+| 128 | 8 | lms_key_id: first 8 bytes of SHA-256(LMS public key) |
+| 136 | 1,452 | LMS signature over `"benchpod-fw-sign:v2-lms" \|\| 0x00 \|\| bytes 0..63 \|\| lms_key_id` |
+
+- LMS parameters (RFC 8554, NIST SP 800-208): `LMS_SHA256_M32_H10` with `LMOTS_SHA256_N32_W8`.
+  The pod verifies with mbedTLS (`MBEDTLS_LMS_C`, verify only). An LMS public key is 56 bytes:
+  type, LMOTS type, the 16-byte identifier I and the 32-byte root.
+- Hybrid: a format 2 manifest passes only if both signatures verify and both keys are built in.
+  Format 1 stays accepted for now. `fw_sign_set_require_pq(true)` refuses format 1; a later release
+  turns it on (and the loader with it, in a loader update).
+- Results use the format 1 words: an unknown LMS key is `unknown-key`, a bad LMS signature is
+  `signature`, a format 2 manifest without its LMS part is `format`.
+
+**Transport.** `ota_begin` (LAN, USB, console) and the cloud's `ota.begin` keep their 128-byte
+`sig`: for format 2 that is the first 128 bytes. The client sends the remaining 1,460 bytes as data
+right after the image (offset = image size), in the same `ota_data` / `ota.data` stream; `size`
+and `sha256` stay the image's own. The pod checks Ed25519 at the begin (nothing is staged after a
+bad one), then at `ota_end` the image's SHA-256 and both signatures over the whole manifest; a
+missing or bad LMS part fails the end (`incomplete image: format 2 LMS part missing`,
+`signature: signature (the post-quantum part)`). The firmware slot keeps the
+whole manifest (`BLOB_EXTRA_MAX` is 1,792 bytes), and the loader checks both signatures again
+before it installs or restores the image. Bridge images stay format 1 (the bridge checks its
+manifest itself).
+
+**Keys.** LMS is stateful: each signature uses one of the key's 1,024 one-time keys, and signing
+two messages with the same one breaks the key. `tools/fwlms.py` keeps the private key (a 32-byte
+seed and I, file mode 0600) apart from its counter (`<key>.state`). The signer advances the
+counter and syncs it to disk before it makes a signature (a crash can skip a one-time key, never
+reuse one), refuses to sign without the state file or past the last one-time key, and checks
+every signature against the public key before writing it. One signature per asset: about seven
+a release, so a key lasts more than 140 releases.
+
+- `python3 tools/fwsign.py keygen-lms <file>`: a new key and `<file>.state`; prints the public key.
+- `fwsign.py sign` and `sign-blobs` with `--lms-key <file>` also write the `.sig2` files.
+- `fwsign.py verify --lms-pub <file>` checks a `.sig2`.
+- Dev builds: `make dev-key` also makes `~/.config/benchpod/fw-signing-dev.lms` (and its `.state`),
+  which non-release builds trust. Builds sign format 2 only with `SIGN_LMS=1`, so everyday builds
+  do not use up the dev key's one-time keys.
+- Release: `keys/lms-release-1.pub` is a **placeholder** (its private half was deleted when it was
+  made), so no format 2 release manifest verifies yet.
+
+**TODO (owner, before the first format 2 release):** make the real release LMS key pair on an
+offline machine (`fwsign.py keygen-lms`), replace `keys/lms-release-1.pub` with its public key,
+and keep the private key and its `.state` file offline together, with a backup that is never used
+while the original exists (a restored older counter would reuse one-time keys). Never commit
+either file. Sign releases with `LMS_KEY=<file> tools/sign_published_release.sh <tag> <ed25519 key>`
+(the CI release job keeps signing format 1: a counter cannot safely live in CI).
+
+Test vectors: `tools/fwsign.py vectors --format 2` writes `stm32h563/test/vectors/fwsign2_vectors.json`
+and `.h` (a fixed test LMS key), kept apart from the format 1 vectors that other checkers read.
+`test_fw_sign2` runs them through mbedTLS, a separate RFC 8554 implementation from the Python
+signer; `test_ota_pq` runs format 2 through the OTA state machine.
+
 ## Pod side
 
 - `sig_verify.c`: key table, `crypto_ed25519_check`, manifest parse. Host-tested with vectors

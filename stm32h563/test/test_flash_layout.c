@@ -24,7 +24,7 @@ static const struct { const char *name; uint32_t off; } k_stores[] = {
     { "adc-cal A",      ADC_CAL_SLOT_A_OFFSET },
     { "dac-limits B",   DAC_LIMITS_SLOT_B_OFFSET },
     { "dac-limits A",   DAC_LIMITS_SLOT_A_OFFSET },
-    { "ota scratch",    0x1F0000u },
+    { "boot log",       0x1F0000u },
     { "cloud B",        CLOUD_CONFIG_SLOT_B_OFFSET },
     { "cloud A",        CLOUD_CONFIG_SLOT_A_OFFSET },
     { "wifi B",         CONFIG_SLOT_B_OFFSET },

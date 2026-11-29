@@ -70,6 +70,7 @@ CONNTX_SRCS   := test_conn_tx.c ../src/conn_tx.c
 CLOUDRX_SRCS  := test_cloud_rx.c ../src/cloud_rx.c
 CLOUDCAPS_SRCS := test_cloud_caps.c ../src/cloud_caps.c ../src/bp_json.c
 CLOUDBACKOFF_SRCS := test_cloud_backoff.c ../src/cloud_backoff.c
+BOOTLOG_SRCS := test_boot_log.c ../src/boot_log.c
 CLOUDCERTTIME_SRCS := test_cloud_cert_time.c ../src/cloud_cert_time.c
 CLOUDREPLY_SRCS := test_cloud_reply_cap.c ../src/cloud_reply_cap.c ../src/bp_errors.c ../src/bp_json.c
 DEVID_SRCS     = test_device_identity.c ../src/device_identity.c ../src/b64url.c mocks/mock_flash.c $(MONOCYPHER)
@@ -86,9 +87,9 @@ LAPINS_SRCS   := test_la_pins.c ../src/la_pins.c ../src/la_pull.c fake_pull.c ..
 ETHDIAG_SRCS  := test_eth_diag.c ../src/eth_diag.c
 # Wi-Fi bridge client, tested against the bridge firmware's own codec and pairing logic.
 BRIDGE_CORE := ../../wifi-bridge/components/bridge_core
-WIFIBRIDGE_SRCS := test_wifi_bridge.c ../src/wifi_bridge.c ../src/wifi_bridge_ota.c $(BRIDGE_CORE)/bwp.c $(BRIDGE_CORE)/hmac_sha256.c $(BRIDGE_CORE)/pairing.c \
+WIFIBRIDGE_SRCS = test_wifi_bridge.c ../src/wifi_bridge.c ../src/wifi_bridge_ota.c $(BRIDGE_CORE)/bwp.c $(BRIDGE_CORE)/hmac_sha256.c $(BRIDGE_CORE)/pairing.c \
                    $(BRIDGE_CORE)/bwp_crypto.c $(BRIDGE_CORE)/bwp_id.c ../src/fw_sign.c ../lib/monocypher/src/monocypher.c \
-                   ../lib/monocypher/src/optional/monocypher-ed25519.c
+                   ../lib/monocypher/src/optional/monocypher-ed25519.c $(LMS_SRCS) $(MBEDTLS_SHA256)
 PWRPROF_SRCS  := test_power_profile.c ../src/power_profile.c ../src/ina238.c ../src/bp_json.c
 BOOTPOL_SRCS  := test_boot_policy.c ../src/boot_policy.c
 ICE40SW_SRCS  := test_ice40_switch.c ../src/ice40_switch.c ../src/bp_json.c
@@ -144,7 +145,12 @@ MBEDTLS_SHA256 := $(MBEDTLS)/library/sha256.c $(MBEDTLS)/library/platform_util.c
 # test vectors' key (vectors/, made by tools/fwsign.py vectors).
 MONOCYPHER := ../lib/monocypher/src/monocypher.c ../lib/monocypher/src/optional/monocypher-ed25519.c
 MONO_INC   := -I../lib/monocypher/src -I../lib/monocypher/src/optional
-PODPOL_SRCS := test_pod_policy.c ../src/pod_policy.c ../src/log_level.c ../src/fw_sign.c ../src/config_store.c mocks/mock_flash.c $(MONOCYPHER) ../src/bp_errors.c ../src/bp_json.c
+# Format 2 manifests (src/fw_sign_lms.c): mbedTLS's LMS verifier with the loader's mbedTLS config,
+# its PSA hash calls on src/psa_hash_lite.c. Every suite that links fw_sign.c links these too.
+LMS_SRCS   := ../src/fw_sign_lms.c ../src/psa_hash_lite.c $(MBEDTLS)/library/lms.c \
+              $(MBEDTLS)/library/lmots.c $(MBEDTLS)/library/psa_util.c
+LMS_FLAGS  := -DMBEDTLS_CONFIG_FILE='"mbedtls_loader_config.h"' -I../loader -I$(MBEDTLS)/include -I$(MBEDTLS)/library
+PODPOL_SRCS := test_pod_policy.c ../src/pod_policy.c ../src/log_level.c ../src/fw_sign.c ../src/config_store.c mocks/mock_flash.c $(MONOCYPHER) ../src/bp_errors.c ../src/bp_json.c $(LMS_SRCS) $(MBEDTLS_SHA256)
 NETRELOAD_SRCS := test_net_reload.c ../src/net_reload.c
 LEASE_SRCS := test_lease_gate.c ../src/lease_gate.c ../src/cmd_tier.c ../src/bp_json.c
 LEASELOCAL_SRCS := test_lease_local.c ../src/lease_local.c ../src/cmd_tier.c ../src/bp_json.c
@@ -175,10 +181,12 @@ CHSTATUS_DEFS := -DBENCHPOD_WIFI_BRIDGE=1 -I../../wifi-bridge/components/bridge_
                  -DLWIP_STATS=1 -DMEM_STATS=1 -DMEMP_STATS=1
 CHNET_SRCS := test_ch_net.c ../src/command_handler_net.c ../src/c3_restarts.c ../src/wifi_scan.c ../src/bp_json.c ../src/config_store.c \
               ../src/cloud_config.c ../src/eth_diag.c mocks/mock_flash.c ../src/bp_errors.c
-FWSIGN_SRCS := test_fw_sign.c ../src/fw_sign.c $(MONOCYPHER)
-OTA_SRCS := test_ota.c ../src/ota.c ../src/bp_json.c ../src/bp_errors.c ../src/fw_info.c ../src/fw_sign.c ../src/b64url.c ../src/blob_store.c ../src/psram_regions.c mocks/mock_ota_psram.c mocks/mock_w25q.c $(MBEDTLS_SHA256) $(MONOCYPHER)
+FWSIGN_SRCS := test_fw_sign.c ../src/fw_sign.c $(MONOCYPHER) $(LMS_SRCS) $(MBEDTLS_SHA256)
+FWSIGN2_SRCS := test_fw_sign2.c ../src/fw_sign.c $(MONOCYPHER) $(LMS_SRCS) $(MBEDTLS_SHA256)
+OTA_SRCS := test_ota.c ../src/ota.c ../src/bp_json.c ../src/bp_errors.c ../src/fw_info.c ../src/fw_sign.c ../src/b64url.c ../src/blob_store.c ../src/psram_regions.c mocks/mock_ota_psram.c mocks/mock_w25q.c $(MBEDTLS_SHA256) $(MONOCYPHER) $(LMS_SRCS)
 HAVE_MBEDTLS := $(wildcard $(MBEDTLS)/library/sha256.c)
 BLOB_SRCS := test_blob_store.c ../src/blob_store.c mocks/mock_w25q.c $(MBEDTLS_SHA256)
+XIPKEEP_SRCS := test_xip_keep.c ../src/xip_keep.c ../src/blob_store.c mocks/mock_w25q.c $(MBEDTLS_SHA256)
 # Which image the ESP32-C3 runs (src/c3_image.c), over the same W25Q model.
 C3IMG_SRCS := test_c3_image.c ../src/c3_image.c ../src/blob_store.c mocks/mock_w25q.c $(MBEDTLS_SHA256)
 # The company CA load (src/cloud_extras.c) parses X.509, so it links the whole mbedTLS library
@@ -194,7 +202,7 @@ MBEDTLS_ALL := $(wildcard $(MBEDTLS)/library/*.c)
 # The ESP32-C3 ROM-loader write job (src/xip_mod_esp_rom.c) checks its write with the C3's MD5.
 ESPROMJOB_SRCS := test_esp_rom_job.c ../src/xip_mod_esp_rom.c ../src/esp_rom_names.c $(MBEDTLS)/library/md5.c $(MBEDTLS)/library/platform_util.c
 ifneq ($(HAVE_MBEDTLS),)
-OTA_TARGET := build/test_ota build/test_blob_store build/test_c3_image build/test_cloud_extras build/test_esp_rom_job
+OTA_TARGET := build/test_ota build/test_ota_pq build/test_blob_store build/test_xip_keep build/test_c3_image build/test_cloud_extras build/test_esp_rom_job
 endif
 
 .PHONY: all clean run docs-check
@@ -403,6 +411,10 @@ build/test_cloud_backoff: $(CLOUDBACKOFF_SRCS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(CLOUDBACKOFF_SRCS) -o $@
 
+build/test_boot_log: $(BOOTLOG_SRCS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SANITIZE) $(BOOTLOG_SRCS) -o $@
+
 build/test_cloud_cert_time: $(CLOUDCERTTIME_SRCS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(CLOUDCERTTIME_SRCS) -o $@
@@ -473,7 +485,7 @@ build/test_eth_diag: $(ETHDIAG_SRCS)
 
 build/test_wifi_bridge: $(WIFIBRIDGE_SRCS) ../src/wifi_bridge.h ../src/wifi_bridge_ota.h $(wildcard $(BRIDGE_CORE)/include/*.h)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -I$(BRIDGE_CORE)/include -I../lib/monocypher/src -I../lib/monocypher/src/optional -I. $(WIFIBRIDGE_SRCS) -o $@
+	$(CC) $(CFLAGS) $(LMS_FLAGS) -I$(BRIDGE_CORE)/include -I../lib/monocypher/src -I../lib/monocypher/src/optional -I. $(WIFIBRIDGE_SRCS) -o $@
 
 build/test_power_profile: $(PWRPROF_SRCS)
 	@mkdir -p build
@@ -619,6 +631,10 @@ build/test_blob_store: $(BLOB_SRCS) mocks/mock_w25q.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -I$(MBEDTLS)/include $(BLOB_SRCS) -lm -o $@
 
+build/test_xip_keep: $(XIPKEEP_SRCS) mocks/mock_w25q.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -I$(MBEDTLS)/include $(XIPKEEP_SRCS) -lm -o $@
+
 build/test_c3_image: $(C3IMG_SRCS) mocks/mock_w25q.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -I$(MBEDTLS)/include $(C3IMG_SRCS) -lm -o $@
@@ -658,11 +674,16 @@ build/test_esp_rom_job: $(ESPROMJOB_SRCS)
 
 build/test_ota: $(OTA_SRCS) mocks/mock_ota_psram.h mocks/mock_w25q.h
 	@mkdir -p build
-	$(CC) $(CFLAGS) $(MONO_INC) -I$(MBEDTLS)/include $(OTA_SRCS) -lm -o $@
+	$(CC) $(CFLAGS) $(MONO_INC) $(LMS_FLAGS) $(OTA_SRCS) -lm -o $@
+
+# Format 2 manifests over OTA: the same sources with test_ota_pq.c in place of test_ota.c.
+build/test_ota_pq: $(subst test_ota.c,test_ota_pq.c,$(OTA_SRCS)) vectors/fwsign2_vectors.h mocks/mock_ota_psram.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(MONO_INC) $(LMS_FLAGS) $(subst test_ota.c,test_ota_pq.c,$(OTA_SRCS)) -lm -o $@
 
 build/test_pod_policy: $(PODPOL_SRCS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) $(MONO_INC) $(PODPOL_SRCS) -lm -o $@
+	$(CC) $(CFLAGS) $(MONO_INC) $(LMS_FLAGS) $(PODPOL_SRCS) -lm -o $@
 
 build/test_lease_gate: $(LEASE_SRCS)
 	@mkdir -p build
@@ -747,9 +768,13 @@ build/test_ch_net: $(CHNET_SRCS)
 
 build/test_fw_sign: $(FWSIGN_SRCS) vectors/fwsign_vectors.h fw_sign_keys_gen.h
 	@mkdir -p build
-	$(CC) $(CFLAGS) $(MONO_INC) $(FWSIGN_SRCS) -lm -o $@
+	$(CC) $(CFLAGS) $(MONO_INC) $(LMS_FLAGS) $(FWSIGN_SRCS) -lm -o $@
 
-TESTS := build/test_supply build/test_portable build/test_sensor_def build/test_sensor_mgr build/test_sensor_def_fuzz build/test_gps build/test_dap build/test_dap_jtag build/test_dap_id build/test_swd_ll build/test_net_dhcp build/test_net_route build/test_usb_dhcpd build/test_xfer build/test_target_power build/test_status_led build/test_la_rate build/test_psram_alloc build/test_bus_owner build/test_xspi_guard build/test_msc_flash build/test_usb_flash_wait build/test_ctrl_flash build/test_ser_flash build/test_prog_updi build/test_prog_pic build/test_prog_c2 build/test_prog_tpi build/test_prog_desc build/test_prog_pdi build/test_prog_sbw build/test_psram_regions build/test_json build/test_bp_errors build/test_wiring_doc build/test_conn_tx build/test_cloud_rx build/test_cloud_caps build/test_cloud_reply_cap build/test_cloud_backoff build/test_cloud_cert_time build/test_device_identity build/test_ws_frame build/test_uart_status build/test_dac_loop_params build/test_dac_rearm build/test_adc_scale build/test_esp_pump build/test_la_pins build/test_spi_flash build/test_spi_stream build/test_i2c_txn build/test_eth_diag build/test_wifi_bridge build/test_power_profile build/test_boot_policy build/test_ice40_switch build/test_boot_guard build/test_hw_worker build/test_esp_wifi_ctrl build/test_c3_restarts build/test_wifi_scan build/test_esp_part_table build/test_scpi_paced build/test_bus_recovery build/test_can_timing build/test_config_store build/test_lan_tls_pem build/test_dac_limits build/test_dac_quad build/test_analog_path build/test_adc_cal build/test_current_out build/test_dac_code16 build/test_wave16 build/test_flash_layout build/test_board_variant build/test_board_caps build/test_usb_host_desc build/test_usb_check build/test_picoboot build/test_usb_hid build/test_usb_serial_con build/test_gw_caps build/test_la_io build/test_vref build/test_dut_supply build/test_pull_exp build/test_pull_exp_state build/test_module_eeprom build/test_dac_link build/test_fw_sign build/test_adc_pool build/test_cmd_tier build/test_lan_clients build/test_cmd_gate build/test_pod_policy build/test_lease_gate build/test_lease_local build/test_net_reload build/test_altcp_bp_proxy build/test_mdns_nsec build/test_ch_transport build/test_ch_dap build/test_ch_uart build/test_ch_pins build/test_ch_dac build/test_ch_calibrate build/test_ch_capture build/test_ch_net build/test_ch_status build/test_lan_tls_resume build/test_lan_tls_resume_tls12 build/test_net_evict build/test_tls_admit build/test_time_math build/test_log_ring $(OTA_TARGET)
+build/test_fw_sign2: $(FWSIGN2_SRCS) vectors/fwsign2_vectors.h fw_sign_keys_gen.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(MONO_INC) $(LMS_FLAGS) $(FWSIGN2_SRCS) -lm -o $@
+
+TESTS := build/test_supply build/test_portable build/test_sensor_def build/test_sensor_mgr build/test_sensor_def_fuzz build/test_gps build/test_dap build/test_dap_jtag build/test_dap_id build/test_swd_ll build/test_net_dhcp build/test_net_route build/test_usb_dhcpd build/test_xfer build/test_target_power build/test_status_led build/test_la_rate build/test_psram_alloc build/test_bus_owner build/test_xspi_guard build/test_msc_flash build/test_usb_flash_wait build/test_ctrl_flash build/test_ser_flash build/test_prog_updi build/test_prog_pic build/test_prog_c2 build/test_prog_tpi build/test_prog_desc build/test_prog_pdi build/test_prog_sbw build/test_psram_regions build/test_json build/test_bp_errors build/test_wiring_doc build/test_conn_tx build/test_cloud_rx build/test_cloud_caps build/test_cloud_reply_cap build/test_cloud_backoff build/test_boot_log build/test_device_identity build/test_ws_frame build/test_uart_status build/test_dac_loop_params build/test_dac_rearm build/test_adc_scale build/test_esp_pump build/test_la_pins build/test_spi_flash build/test_spi_stream build/test_i2c_txn build/test_eth_diag build/test_wifi_bridge build/test_power_profile build/test_boot_policy build/test_ice40_switch build/test_boot_guard build/test_hw_worker build/test_esp_wifi_ctrl build/test_c3_restarts build/test_wifi_scan build/test_esp_part_table build/test_scpi_paced build/test_bus_recovery build/test_can_timing build/test_config_store build/test_lan_tls_pem build/test_dac_limits build/test_dac_quad build/test_analog_path build/test_adc_cal build/test_current_out build/test_dac_code16 build/test_wave16 build/test_flash_layout build/test_board_variant build/test_board_caps build/test_usb_host_desc build/test_usb_check build/test_picoboot build/test_usb_hid build/test_usb_serial_con build/test_gw_caps build/test_la_io build/test_vref build/test_dut_supply build/test_pull_exp build/test_pull_exp_state build/test_module_eeprom build/test_dac_link build/test_fw_sign build/test_fw_sign2 build/test_adc_pool build/test_cmd_tier build/test_lan_clients build/test_cmd_gate build/test_pod_policy build/test_lease_gate build/test_lease_local build/test_net_reload build/test_altcp_bp_proxy build/test_mdns_nsec build/test_ch_transport build/test_ch_dap build/test_ch_uart build/test_ch_pins build/test_ch_dac build/test_ch_calibrate build/test_ch_capture build/test_ch_net build/test_ch_status build/test_lan_tls_resume build/test_lan_tls_resume_tls12 build/test_net_evict build/test_cloud_cert_time build/test_tls_admit build/test_time_math build/test_log_ring $(OTA_TARGET)
 
 TESTS += build/test_bp_log build/test_log_level build/test_console_prompt build/test_emi_log build/test_emi_http build/test_emi_sched build/test_recovery
 
@@ -805,6 +830,7 @@ run: $(TESTS)
 	@./build/test_cloud_reply_cap > build/test_cloud_reply_cap.log || { cat build/test_cloud_reply_cap.log; exit 1; }
 	@tail -n 1 build/test_cloud_reply_cap.log
 	@./build/test_cloud_backoff
+	@./build/test_boot_log
 	@./build/test_cloud_cert_time
 	@./build/test_device_identity > build/test_device_identity.log || { cat build/test_device_identity.log; exit 1; }
 	@tail -n 1 build/test_device_identity.log
@@ -846,6 +872,7 @@ run: $(TESTS)
 	@./build/test_module_eeprom
 	@./build/test_dac_link
 	@./build/test_fw_sign
+	@./build/test_fw_sign2
 	@./build/test_adc_pool
 	@./build/test_cmd_tier
 	@./build/test_lan_clients
@@ -903,7 +930,9 @@ run: $(TESTS)
 	@./build/test_scpi_paced
 ifneq ($(HAVE_MBEDTLS),)
 	@./build/test_ota
+	@./build/test_ota_pq
 	@./build/test_blob_store
+	@./build/test_xip_keep
 	@./build/test_c3_image
 	@./build/test_cloud_extras > build/test_cloud_extras.log || { cat build/test_cloud_extras.log; exit 1; }
 	@tail -n 1 build/test_cloud_extras.log

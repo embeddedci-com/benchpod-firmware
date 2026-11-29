@@ -184,6 +184,9 @@ C_SOURCES := \
   src/hw_worker.c \
   src/ota.c \
   src/ota_commit.c \
+  src/fw_boot.c \
+  src/xip_keep.c \
+  src/boot_log.c \
   src/fault.c \
   src/watchdog.c \
   src/boot_guard.c \
@@ -209,6 +212,7 @@ C_SOURCES := \
   src/fw_info.c \
   src/fw_info_block.c \
   src/fw_sign.c \
+  src/fw_sign_lms.c \
   src/adc_pool.c \
   src/cmd_tier.c \
   src/cmd_gate.c \
@@ -470,6 +474,9 @@ ifeq ($(RELEASE),1)
 $(error EMI_TEST=1 is a development build and cannot be combined with RELEASE=1)
 endif
 DEFS      += -DBENCHPOD_EMI_TEST=1
+# No room for the loader (docs/design/ota-fallback.md): the EMC lab build is the app alone, linked at
+# 0x08000000 and written by DFU; it refuses firmware updates over the air (fw_boot.c).
+DEFS      += -DBENCHPOD_NO_LOADER=1
 C_SOURCES += src/emi_test.c src/emi_sched.c src/emi_log.c src/emi_http.c $(BUILD_DIR)/gen/emi_page.c
 # EMI_MODE=ci|interactive|sensor|stress: the mode the build starts in (src/emi_sched.h); ci, the
 # lab's, by default. `emi mode` switches it at run time.
@@ -499,12 +506,24 @@ endif
 #   lan_tls.c, lan_tls_pem.c -1.0 (certificate and session setup; the TLS records are mbedTLS)
 #   sensor_def_compile/expr/json.c -8.0 (compile at upload only; sensor_def_vm.c runs live: stays -O2)
 #   lwIP dhcp.c -2.1, mdns*.c, mdns_nsec*.c, net_dhcp.c, usb_dhcpd.c -2.0 (lease and name announcements)
+#   boot_log.c, xip_keep.c, ota_commit.c -0.5 (2026-11-29: the boot log, at boot and per update)
+#   command_handler_{net,wiring,power,pins,usb}.c, HAL rcc_ex, fw_sign_lms.c + mbedTLS lms/lmots
+#   (2026-11-29, for the LMS verifier: network/profile/power/pin/USB command setup, clock setup at
+#   boot, and the LMS check once per update; its SHA-256 stays -O2)
 # Not here on purpose: scpi_server.c (paced reply send) and cloud_client.c (tunnel/WebSocket data).
 COLD_OS_OBJS := console adc_cal dac_limits ota wifi_bridge wifi_bridge_net wifi_bridge_ota \
                 esp_wifi_ctrl lan_tls lan_tls_pem usb_check usb_check_core \
                 sensor_def_compile sensor_def_expr sensor_def_json \
-                dhcp mdns mdns_out mdns_domain mdns_nsec mdns_nsec_lwip net_dhcp usb_dhcpd
+                dhcp mdns mdns_out mdns_domain mdns_nsec mdns_nsec_lwip net_dhcp usb_dhcpd \
+                cloud_cert_time cloud_ca fw_boot fault command_handler_ota blob_store c3_update \
+                boot_guard boot_policy fw_sign device_identity config_store wiring_store wiring_doc \
+                command_handler_policy pod_policy lan_clients esp_rom_flash c3_image command_handler_esp \
+                command_handler_device command_handler_recovery command_handler_xip module_eeprom cal_data \
+                board_caps board_variant status_led dfu_boot boot_log xip_keep ota_commit \
+                command_handler_net command_handler_wiring command_handler_power command_handler_pins \
+                command_handler_usb stm32h5xx_hal_rcc_ex fw_sign_lms
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS))): CFLAGS += -Os
+$(BUILD_DIR)/mbedtls/lms.o $(BUILD_DIR)/mbedtls/lmots.o: CFLAGS += -Os
 # -O2: measured on a v3r2 pod (2026-11-05, with the ICACHE on) AES-GCM 1.75x and SHA-256 1.2x
 # faster than -Og, a 1M-sample LAN ADC read-back 3.8 s -> 2.3 s, for 8 KB more flash.
 # ota_commit.c's RAM-resident code is guarded against -O2 turning loops into libcalls.
@@ -537,7 +556,9 @@ LDSCRIPT := config/STM32H563ZITX_FLASH.ld
 ifeq ($(EMI_TEST),1)
 EMI_LD := $(BUILD_DIR)/emi_flash.ld
 $(EMI_LD): $(LDSCRIPT) Makefile | $(BUILD_DIR)
-	@grep -v -e XIP_PROG_SENSOR_COMPILE -e XIP_LAN_CERT $< > $@
+	@grep -v -e XIP_PROG_SENSOR_COMPILE -e XIP_LAN_CERT $< \
+	  | sed -e 's|^  FLASH       (rx)    : ORIGIN = 0x08006000,   LENGTH = 872K|  FLASH       (rx)    : ORIGIN = 0x08000000,   LENGTH = 896K|' > $@
+	@grep -q 'ORIGIN = 0x08000000,   LENGTH = 896K' $@ || { echo "emi_flash.ld: the linker script's FLASH line changed"; rm -f $@; exit 1; }
 $(BUILD_DIR)/$(TARGET).elf: $(EMI_LD)
 LDSCRIPT := $(EMI_LD)
 endif
@@ -569,8 +590,8 @@ $(XIP_RAM_LD): $(LDSCRIPT) $(XIP_POOL_LD) Makefile | $(BUILD_DIR)
 $(BUILD_DIR)/$(TARGET).elf: $(XIP_RAM_LD)
 LDSCRIPT := $(XIP_RAM_LD)
 endif
-# --no-warn-rwx-segments: .data is RWX on purpose. It carries .RamFunc (ota_commit.c's
-# RAM-resident flash copy code), so the RAM LOAD segment must be executable.
+# --no-warn-rwx-segments: .data is RWX on purpose. It carries .RamFunc (code that must run from
+# RAM), so the RAM LOAD segment must be executable.
 LDFLAGS := $(MCU) -specs=nano.specs -specs=nosys.specs -T$(LDSCRIPT) \
            -Wl,-Map=$(BUILD_DIR)/$(TARGET).map,--cref \
            -Wl,--gc-sections -Wl,--print-memory-usage -Wl,--no-warn-rwx-segments \
@@ -630,34 +651,47 @@ $(BUILD_DIR)/blob_manifest.o: $(GEN_BLOB_MANIFEST)
 # signs its own image and blobs with that key (build/*.sig), so OTA, install-blobs and hwe2e can
 # send a signed update to a pod running a dev build. CI signs releases itself (release-stm32.yml).
 DEV_SIGN_KEY  ?= $(HOME)/.config/benchpod/fw-signing-dev.key
+# Format 2 (post-quantum) manifests also need an LMS key: keys/lms-release-N.pub, and on a dev build
+# this machine's LMS key (`make dev-key` makes it next to the Ed25519 one, with its .state counter).
+DEV_LMS_KEY   ?= $(HOME)/.config/benchpod/fw-signing-dev.lms
 FWSIGN        := python3 ../tools/fwsign.py
 FW_VERSION    := $(shell sed -n 's/^\#define FIRMWARE_VERSION "\(.*\)"/\1/p' src/version.h)
 SIGN_PUBS     := $(sort $(wildcard keys/release-*.pub))
+SIGN_LMS_PUBS := $(sort $(wildcard keys/lms-release-*.pub))
 ifneq ($(RELEASE),1)
 DEV_SIGN_PUB  := $(if $(wildcard $(DEV_SIGN_KEY)),$(BUILD_DIR)/dev-signing.pub)
+DEV_LMS_PUB   := $(if $(wildcard $(DEV_LMS_KEY).state),$(BUILD_DIR)/dev-signing-lms.pub)
 endif
 GEN_SIGN_KEYS := $(BUILD_DIR)/fw_sign_keys_gen.h
 # Rewritten only when its content changes (keys-header compares), so the FORCE does not rebuild
 # anything unless RELEASE or the dev key changed.
-$(GEN_SIGN_KEYS): FORCE $(SIGN_PUBS) $(DEV_SIGN_PUB) | $(BUILD_DIR)
-	@$(FWSIGN) keys-header $(foreach k,$(SIGN_PUBS) $(DEV_SIGN_PUB),--pub $(k)) -o $@
+$(GEN_SIGN_KEYS): FORCE $(SIGN_PUBS) $(SIGN_LMS_PUBS) $(DEV_SIGN_PUB) $(DEV_LMS_PUB) | $(BUILD_DIR)
+	@$(FWSIGN) keys-header $(foreach k,$(SIGN_PUBS) $(DEV_SIGN_PUB),--pub $(k)) \
+	  $(foreach k,$(SIGN_LMS_PUBS) $(DEV_LMS_PUB),--lms-pub $(k)) -o $@
 $(BUILD_DIR)/dev-signing.pub: $(DEV_SIGN_KEY) | $(BUILD_DIR)
 	@$(FWSIGN) pubkey $< | cut -d' ' -f1 > $@
+$(BUILD_DIR)/dev-signing-lms.pub: $(DEV_LMS_KEY).state | $(BUILD_DIR)
+	@$(FWSIGN) pubkey-lms $(DEV_LMS_KEY) | cut -d' ' -f1 > $@
 $(BUILD_DIR)/fw_sign.o: $(GEN_SIGN_KEYS)
 .PHONY: FORCE
 FORCE:
 
-# A dev build signs what it built: the image and the three blobs, as `<file>.sig`.
+# A dev build signs what it built: the image and the three blobs, as `<file>.sig`. With SIGN_LMS=1
+# also format 2 (`<file>.sig2`, Ed25519 + LMS). Not by default: every LMS signature uses up one of
+# the key's 1,024 one-time keys.
 SIGNED_OUT := $(if $(DEV_SIGN_PUB),$(BUILD_DIR)/$(TARGET).bin.sig)
+LMS_SIGN_ARG := $(if $(filter 1,$(SIGN_LMS)),--lms-key $(DEV_LMS_KEY))
 $(BUILD_DIR)/$(TARGET).bin.sig: $(BUILD_DIR)/$(TARGET).bin $(GEN_BLOB_MANIFEST) $(DEV_SIGN_KEY)
-	@$(FWSIGN) sign --key $(DEV_SIGN_KEY) --target firmware --release $(FW_VERSION) $<
-	@$(FWSIGN) sign-blobs --key $(DEV_SIGN_KEY) --release $(FW_VERSION) $(BLOB_DIR)/blobs-manifest.json
+	@$(FWSIGN) sign --key $(DEV_SIGN_KEY) $(LMS_SIGN_ARG) --target firmware --release $(FW_VERSION) $<
+	@$(FWSIGN) sign-blobs --key $(DEV_SIGN_KEY) $(LMS_SIGN_ARG) --release $(FW_VERSION) $(BLOB_DIR)/blobs-manifest.json
 
 # One developer signing key per machine (the private seed never leaves ~/.config/benchpod/).
 .PHONY: dev-key
 dev-key:
 	@if [ -f $(DEV_SIGN_KEY) ]; then $(FWSIGN) pubkey $(DEV_SIGN_KEY); \
 	 else $(FWSIGN) keygen $(DEV_SIGN_KEY); fi
+	@if [ -f $(DEV_LMS_KEY) ]; then $(FWSIGN) pubkey-lms $(DEV_LMS_KEY); \
+	 else $(FWSIGN) keygen-lms $(DEV_LMS_KEY); fi
 
 # The embedded C3 slave image is a ~1.07 MB vendored binary, intentionally NOT in
 # git (caught by *.bin). If it's absent, fail the build loudly with the command to
@@ -777,14 +811,46 @@ $(BUILD_DIR)/$(TARGET).elf: $(OBJECTS)
 	@NM=$(PREFIX)nm OBJDUMP=$(PREFIX)objdump OBJCOPY=$(CP) SIZE=$(SZ) python3 tools/check_xip_refs.py $@ $(BUILD_DIR) || { rm -f $@; exit 1; }
 	@OBJCOPY=$(CP) python3 tools/xip_finish.py $@ $(BLOB_DIR) || { rm -f $@; exit 1; }
 	$(SZ) $@
-	@OBJDUMP=$(PREFIX)objdump sh tools/check_ramfunc_calls.sh $@ || { rm -f $@; exit 1; }
 	@READELF=$(PREFIX)readelf sh tools/flash_left.sh $@ $(LDSCRIPT) $(FLASH_FLOOR_KB) || { rm -f $@; exit 1; }
 
-$(BUILD_DIR)/%.hex: $(BUILD_DIR)/%.elf
-	$(HEX) $< $@
+# The first-stage loader (loader/, src/fw_image.h, docs/design/ota-fallback.md): its own small
+# link at 0x08000000, with the same signing keys as the app (it checks every image it installs).
+LOADER_DIR    := $(BUILD_DIR)/loader
+LOADER_SRCS   := loader/loader.c src/boot_log.c src/fw_sign.c lib/monocypher/src/monocypher.c \
+                 lib/monocypher/src/optional/monocypher-ed25519.c \
+                 $(MBEDTLS)/library/sha256.c $(MBEDTLS)/library/platform_util.c \
+                 src/fw_sign_lms.c src/psa_hash_lite.c $(MBEDTLS)/library/lms.c $(MBEDTLS)/library/lmots.c \
+                 $(MBEDTLS)/library/psa_util.c
+LOADER_CFLAGS := -mcpu=cortex-m33 -mthumb -mfloat-abi=soft -Os -g -std=gnu11 -Wall \
+                 -ffunction-sections -fdata-sections -fno-common -DSTM32H563xx \
+                 -DMBEDTLS_CONFIG_FILE='"mbedtls_loader_config.h"' -Iloader -Isrc -I$(BUILD_DIR) \
+                 -I$(CMSIS_CORE) -I$(CMSIS_DEV)/Include -I$(MBEDTLS)/include -I$(MBEDTLS)/library \
+                 -Ilib/monocypher/src -Ilib/monocypher/src/optional
+$(LOADER_DIR)/loader.elf: $(LOADER_SRCS) loader/loader.ld loader/mbedtls_loader_config.h \
+                          src/boot_log.h src/fw_image.h src/fw_info.h src/blob_store.h src/fw_sign.h \
+                          src/fw_sign_lms.h $(GEN_SIGN_KEYS) Makefile
+	@mkdir -p $(LOADER_DIR)
+	$(CC) $(LOADER_CFLAGS) $(LOADER_SRCS) -nostartfiles -specs=nano.specs -specs=nosys.specs \
+	  -Wl,--gc-sections -Wl,--print-memory-usage -Wl,-Map=$(LOADER_DIR)/loader.map -Tloader/loader.ld -o $@
+	$(SZ) $@
+$(LOADER_DIR)/loader.bin: $(LOADER_DIR)/loader.elf
+	$(CP) -O binary -S $< $@
 
-$(BUILD_DIR)/%.bin: $(BUILD_DIR)/%.elf
+# The app alone (linked at 0x08008000), and the release file: loader + app + CRC trailer, written
+# at 0x08000000 by DFU, `make flash`, `benchpod flash-self` and the factory.
+$(BUILD_DIR)/$(TARGET)-app.bin: $(BUILD_DIR)/$(TARGET).elf
 	$(BIN) $< $@
+ifeq ($(EMI_TEST),1)
+# The EMC test build has no loader: its .bin is the app, written at 0x08000000 by DFU.
+$(BUILD_DIR)/$(TARGET).bin: $(BUILD_DIR)/$(TARGET)-app.bin
+	cp $< $@
+else
+$(BUILD_DIR)/$(TARGET).bin: $(LOADER_DIR)/loader.bin $(BUILD_DIR)/$(TARGET)-app.bin tools/fw_combine.py
+	@python3 tools/fw_combine.py --self-test >/dev/null
+	python3 tools/fw_combine.py $(LOADER_DIR)/loader.bin $(BUILD_DIR)/$(TARGET)-app.bin $@
+endif
+$(BUILD_DIR)/$(TARGET).hex: $(BUILD_DIR)/$(TARGET).bin
+	$(CP) -I binary -O ihex --change-addresses 0x08000000 $< $@
 
 # Function symbol map ("address size type name", sorted), published with each release so the
 # server can name the function a crash report's pc and lr point into.
@@ -794,10 +860,10 @@ $(BUILD_DIR)/%.syms: $(BUILD_DIR)/%.elf
 $(BUILD_DIR):
 	mkdir -p $@
 
-# Flash via OpenOCD/ST-Link SWD (PA13/PA14).
+# Flash via OpenOCD/ST-Link SWD (PA13/PA14): the release file (loader + app) at 0x08000000.
 flash: all
 	openocd -f interface/$(OPENOCD_INTERFACE).cfg -f target/stm32h5x.cfg \
-		-c "program $(BUILD_DIR)/$(TARGET).elf verify reset exit"
+		-c "program $(BUILD_DIR)/$(TARGET).bin 0x08000000 verify reset exit"
 
 # Flash over USB DFU — no SWD probe. The device must already be in the ROM
 # bootloader: hold BOOT0 high at reset on a blank board, or run `benchpod dfu`
@@ -842,6 +908,7 @@ help:
 	@echo "  build/blobs/   : blob-{gw0,gw1,gw2,esp,xip,xip_prog}.bin + blobs-manifest.json for the W25Q blob slots"
 	@echo "  dev-key        : make (or show) this machine's firmware signing key; dev builds then sign"
 	@echo "                   build/*.bin.sig and trust it (RELEASE=1 builds trust only keys/release-N.pub)"
+	@echo "                   (also an LMS key for format 2: SIGN_LMS=1 adds build/*.bin.sig2)"
 	@echo "  EMI_TEST=1     : the EMC test build into build-emi/ (activity loop from boot; never released)"
 	@echo "Vars:    STM32CUBE=$(STM32CUBE)  OPENOCD_INTERFACE=$(OPENOCD_INTERFACE)"
 	@echo "         DFU_UTIL=$(DFU_UTIL)  DFU_FLASH_ADDR=$(DFU_FLASH_ADDR)"

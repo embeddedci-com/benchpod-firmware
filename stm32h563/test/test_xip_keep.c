@@ -1,0 +1,129 @@
+/*
+ * test_xip_keep.c: each firmware slot keeps its own W25Q code images (src/xip_keep.c), on the RAM
+ * model of the W25Q. Covers an update (new images arrive later), a rollback (the old images come
+ * back), a DFU-installed firmware (no copy), and a power cut during the copy back.
+ */
+#include "xip_keep.h"
+#include "blob_store.h"
+#include "w25q.h"
+#include "mocks/mock_w25q.h"
+#include "mbedtls/sha256.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static int fails;
+#define CHECK(cond) do { if (!(cond)) { printf("FAIL %s:%d: %s\n", __func__, __LINE__, #cond); fails++; } } while (0)
+
+enum { LEN_XIP = 30000, LEN_PROG = 45000 };
+static uint8_t img[4][LEN_PROG];
+static blob_manifest_t man[4];
+
+static void make(int n, uint32_t len, uint32_t seed)
+{
+    uint32_t x = seed;
+    for (uint32_t i = 0; i < len; i++) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; img[n][i] = (uint8_t)x; }
+    man[n].len = len;
+    man[n].version = 0;
+    mbedtls_sha256_context c;
+    mbedtls_sha256_init(&c); mbedtls_sha256_starts(&c, 0);
+    mbedtls_sha256_update(&c, img[n], len); mbedtls_sha256_finish(&c, man[n].sha256); mbedtls_sha256_free(&c);
+}
+
+static int mem_src(void *ctx, uint32_t off, uint8_t *buf, uint32_t n)
+{
+    memcpy(buf, (const uint8_t *)ctx + off, n);
+    return 0;
+}
+
+/* install-blobs: the live slots get build `b`'s images (0: build A, 1: build B). */
+static void install(int b)
+{
+    CHECK(blob_store_write(BLOB_XIP, man[2 * b].len, 0, man[2 * b].sha256, mem_src, img[2 * b]) == 0);
+    CHECK(blob_store_write(BLOB_XIP_PROG, man[2 * b + 1].len, 0, man[2 * b + 1].sha256, mem_src, img[2 * b + 1]) == 0);
+}
+
+static bool live_is(int b)
+{
+    const blob_info_t *x = blob_store_info(BLOB_XIP), *p = blob_store_info(BLOB_XIP_PROG);
+    return x->present && p->present && memcmp(x->sha256, man[2 * b].sha256, 32) == 0 &&
+           memcmp(p->sha256, man[2 * b + 1].sha256, 32) == 0;
+}
+
+static xip_keep_result_t sync(int slot, int b)
+{
+    const blob_manifest_t *const want[XIP_KEEP_IMAGES] = { &man[2 * b], &man[2 * b + 1] };
+    return xip_keep_sync(slot, want);
+}
+
+static void test_update_and_rollback(void)
+{
+    mock_w25q_reset();
+    CHECK(blob_store_load() >= 0);
+    install(0);
+    xip_keep_result_t r = sync(0, 0);            /* build A runs from slot fw */
+    CHECK(r.saved == 2 && r.restored == 0 && r.stale == 0);
+    r = sync(0, 0);
+    CHECK(r.saved == 0 && r.restored == 0 && r.stale == 0);   /* nothing to do twice */
+
+    r = sync(1, 1);                              /* build B installed in fw-b, blobs not yet */
+    CHECK(r.stale == 2 && r.restored == 0);
+    CHECK(live_is(0));                           /* left alone */
+    install(1);
+    r = sync(1, 1);
+    CHECK(r.saved == 2 && r.stale == 0);
+
+    r = sync(0, 0);                              /* rollback to build A */
+    CHECK(r.restored == 2 && r.stale == 0);
+    CHECK(live_is(0));
+    r = sync(1, 1);                              /* and forward again */
+    CHECK(r.restored == 2 && live_is(1));
+
+    /* reload from the chip: the copies survive a reboot */
+    CHECK(blob_store_load() >= 0);
+    r = sync(0, 0);
+    CHECK(r.restored == 2 && live_is(0));
+}
+
+static void test_no_slot(void)
+{
+    mock_w25q_reset();
+    CHECK(blob_store_load() >= 0);
+    install(0);
+    xip_keep_result_t r = sync(-1, 0);
+    CHECK(r.saved == 0 && r.stale == 0);
+    r = sync(-1, 1);
+    CHECK(r.stale == 2 && r.restored == 0);
+}
+
+static void test_cut_during_restore(void)
+{
+    for (int cut = 1; cut < 40; cut++) {
+        mock_w25q_reset();
+        CHECK(blob_store_load() >= 0);
+        install(0); sync(0, 0);
+        install(1); sync(1, 1);
+        mock_w25q_cut_after = cut;
+        if (setjmp(mock_w25q_power_jmp) == 0) (void)sync(0, 0);
+        mock_w25q_cut_after = 0;
+        CHECK(blob_store_load() >= 0);           /* the reboot */
+        xip_keep_result_t r = sync(0, 0);
+        CHECK(r.stale == 0);
+        CHECK(live_is(0));
+    }
+}
+
+/* blob_store's per-build manifest: not used here. */
+const blob_manifest_t *blob_manifest(blob_id_t id) { (void)id; return NULL; }
+
+int main(void)
+{
+    make(0, LEN_XIP, 11); make(1, LEN_PROG, 12);
+    make(2, LEN_XIP, 21); make(3, LEN_PROG, 22);
+    test_update_and_rollback();
+    test_no_slot();
+    test_cut_during_restore();
+    if (fails) { printf("test_xip_keep: %d FAILED\n", fails); return 1; }
+    printf("test_xip_keep: all passed\n");
+    return 0;
+}

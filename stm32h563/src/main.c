@@ -44,6 +44,7 @@
 #include "efuse_flt.h"
 #include "watchdog.h"
 #include "boot_guard.h"
+#include "fw_boot.h"
 #include "cloud_client.h"
 #include "hw_worker.h"
 #include "ice40_flash.h"
@@ -115,6 +116,7 @@ static void net_task(void *arg)
            not count toward safe mode. */
         if (!healthy && boot_hw_ready() && HAL_GetTick() > 15000u) {
             boot_guard_healthy();
+            fw_boot_healthy();   /* a new firmware on trial is confirmed (fw_boot.h) */
             healthy = true;
         }
         vTaskDelay(pdMS_TO_TICKS(1));
@@ -176,6 +178,7 @@ int main(void)
     (void)mcu_adc_init();   /* MCU ADC1: revision strap + USB-C CC sense */
     board_rev_init();       /* latches the revision and its board_caps() from the straps */
     qspi_cs_init();         /* quad bus chip-selects: PE3/PE4, or PB6/PC11 on digital v4 */
+    fw_boot_init();         /* the loader's boot log: a trial image in safe mode rolls back */
     cal_data_use(board_caps()->cal_set);   /* DAC/ADC fits for this revision (cal_data.h) */
     nrst_ctrl_init();       /* PF4 open-drain, released (no-op on v2)       */
     usb_cc_init();          /* CC1/CC2 analog pins   (no-op on v2)          */
@@ -276,6 +279,7 @@ void boot_deferred_hw_init(void)
     psram_bus_handover();
     /* What the W25Q blob slots hold (blob_store.h): read once, while nothing else uses the bus. */
     (void)blob_store_init();
+    fw_boot_xip_sync(false); /* a rollback gets its own W25Q code images back (xip_keep.h) */
     w25q_open(); c3_image_load(); w25q_close();   /* which image the ESP32-C3 runs (c3_image.h) */
     ice40_ident_load();     /* which image the iCE40's config flash holds (boot_policy.h) */
     cloud_extras_load();    /* company CA + proxy for the cloud link (cloud_extras.h) */

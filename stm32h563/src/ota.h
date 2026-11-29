@@ -22,8 +22,9 @@
  * (fw_sign.h), checked at begin; in this release that result is only reported
  * (policy "audit"), nothing is refused because of it.
  *
- * ⚠ ota_commit() overwrites the running firmware in place.  A power loss during
- * the write leaves the device needing a USB-DFU reflash — it is NOT power-atomic.
+ * A firmware update is not written over the running firmware: ota_commit() stores it in a W25Q
+ * slot and the loader installs it, with a rollback if it does not come up (fw_boot.h,
+ * docs/design/ota-fallback.md). A power loss at any point is recovered on the next boot.
  */
 
 /* Max image we will accept: everything below the persistence sectors at the top of flash
@@ -155,8 +156,14 @@ typedef struct {
 } ota_view_t;
 void ota_view_for(ota_owner_t who, ota_view_t *out);
 const char *ota_state_name(ota_state_t st);
-/* Store the verified firmware image in the W25Q FW slot (install time; best effort). */
-int ota_store_fw_copy(void);
+/* Store the verified, signed firmware image with its manifest in W25Q slot `blob` (BLOB_FW or
+   BLOB_FW_B) for the loader. 0 = stored; otherwise the error is set. */
+int ota_store_fw_slot(int blob);
+/* True when the firmware runs above the loader (fw_boot.c; a weak false otherwise): ota_end then
+   refuses a firmware image whose app part is not layout 3 (fw_image.h). */
+bool ota_loader_present(void);
+/* The sha256 the staged image was verified against. */
+const uint8_t *ota_expected_sha256(void);
 
 /* Stage `len` bytes at image `offset` into PSRAM.  Offsets may arrive in order or
    with gaps re-sent; the received-byte high-water is tracked.  Returns 0, <0 on
@@ -168,8 +175,9 @@ int ota_data(uint32_t offset, const uint8_t *buf, uint32_t len);
    becomes OTA_VERIFIED and returns 0; on mismatch -> OTA_ERROR, returns <0. */
 int ota_end(void);
 
-/* Commit a VERIFIED image.  Firmware: erase + rewrite internal flash from PSRAM, then reset;
-   does NOT return on success.  A blob: write it to its W25Q slot (ota_install_blob), return 0.
+/* Commit a VERIFIED image.  Firmware: store it in the free W25Q firmware slot, mark it pending
+   for the loader and reset; does NOT return on success (refused while the running firmware is
+   still on trial, or without a loader).  A blob: write it to its W25Q slot (ota_install_blob), return 0.
    Returns <0 if no verified image is staged or the write failed. */
 int ota_commit(void);
 /* The blob half of ota_commit: copy the verified staged blob into its slot, state -> installed.
@@ -202,12 +210,9 @@ int ota_reverify_held(void);
    that owns OTA; cheap and a no-op unless a stalled session is actually present. */
 void ota_watchdog(uint32_t now_ms);
 
-/* SAFE validation of the RAM-resident commit primitives (PSRAM read + flash
-   erase/program) against a SCRATCH flash sector in the free region — never the
-   running app, so it cannot brick.  Writes a known pattern to PSRAM, RAM-resident
-   reads it back + programs the scratch sector, then verifies via a direct flash
-   read.  Returns 0 on pass, <0 on failure (with a reason logged).  RUN THIS AND
-   CONFIRM IT PASSES before ever calling ota_commit() on real hardware. */
+/* {"cmd":"ota_selftest"}: check the loader's install path without installing anything: the loader
+   is below the app, the boot log reads, the W25Q can hold both firmware slots (fw_boot_selftest).
+   0 = pass. */
 int ota_commit_selftest(void);
 
 /* Read staged bytes (takes the PSRAM bus). 0 = ok. For checks of a configuration blob. */
@@ -226,5 +231,7 @@ uint32_t    ota_size(void);
 const char *ota_state_str(void);
 /* Last error string (empty if none). */
 const char *ota_error(void);
+/* Set the session's error text (ota_commit.c: a refused firmware install). */
+void ota_set_error(const char *e);
 
 #endif /* OTA_H */

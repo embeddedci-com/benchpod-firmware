@@ -22,14 +22,27 @@ Every asset gets a detached 128-byte manifest, `<asset>.sig`:
 
 All integers little-endian. A key file holds the 32-byte Ed25519 seed as 64 hex characters.
 
+Format 2 (`<asset>.sig2`, 1,588 bytes) is the same 128 bytes with format = 2, followed by a
+post-quantum signature (hybrid: a pod that knows format 2 needs both to verify):
+
+  128    8 lms_key_id: first 8 bytes of SHA-256(LMS public key)
+  136 1452 LMS signature (LMS_SHA256_M32_H10, LMOTS_SHA256_N32_W8; tools/fwlms.py) over
+           CONTEXT_LMS || bytes 0..63 || lms_key_id
+
+LMS keys are stateful (tools/fwlms.py): `keygen-lms` writes the private key and its `.state`
+counter file; signing advances the counter first and refuses to reuse a one-time key.
+
   fwsign.py keygen OUT                      new key (file mode 0600); prints the public key only
   fwsign.py pubkey KEY                      public key + key_id of a key file
-  fwsign.py sign --key KEY --target T --release X.Y.Z [--version N] [--floor] IMAGE [-o OUT]
-  fwsign.py sign-blobs --key KEY --release X.Y.Z blobs-manifest.json
+  fwsign.py sign --key KEY [--lms-key LKEY] --target T --release X.Y.Z [--version N] [--floor] IMAGE [-o OUT]
+                                            with --lms-key also IMAGE.sig2 (format 2)
+  fwsign.py sign-blobs --key KEY [--lms-key LKEY] --release X.Y.Z blobs-manifest.json
+  fwsign.py keygen-lms OUT                  new LMS key + OUT.state (one-time key counter)
+  fwsign.py pubkey-lms KEY                  LMS public key, key id, one-time keys left
   fwsign.py sign-bridge-id --key KEY --id HEX64 --release X.Y.Z -o OUT   a bridge's identity certificate
   fwsign.py verify-bridge-id --pub HEX|FILE [--pub ...] --id HEX64 CERT
-  fwsign.py verify --pub HEX|FILE [--pub ...] [--target T] IMAGE [SIG]
-  fwsign.py keys-header --pub FILE [--pub FILE ...] -o OUT.h
+  fwsign.py verify --pub HEX|FILE [--pub ...] [--lms-pub HEX|FILE ...] [--target T] IMAGE [SIG]
+  fwsign.py keys-header --pub FILE [--pub FILE ...] [--lms-pub FILE ...] -o OUT.h
   fwsign.py vectors -o OUT.json [--c-header OUT.h]   deterministic test vectors for the C and Go checks
 
 KEY may be `env:NAME` to read the seed from an environment variable (CI).
@@ -54,9 +67,22 @@ def _ed25519():
 
 MAGIC = b"BPSG"
 FORMAT = 1
+FORMAT2 = 2
 CONTEXT = b"benchpod-fw-sign:v1\x00"
+CONTEXT_LMS = b"benchpod-fw-sign:v2-lms\x00"
 MANIFEST_LEN = 128
 SIGNED_LEN = 64
+LMS_KEY_ID_LEN = 8
+
+
+def _lms():
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import fwlms
+    return fwlms
+
+
+def manifest2_len():
+    return MANIFEST_LEN + LMS_KEY_ID_LEN + _lms().SIG_LEN   # 1,588
 # ota_target_t numbering in the firmware (4 ca and 5 tls are configuration, never signed).
 TARGETS = {"firmware": 0, "gw0": 1, "gw1": 2, "esp": 3, "bridge": 6, "gw2": 7, "bridge-id": 8, "xip": 9, "xip_prog": 10}
 FW_INFO_OFFSET = 0x400
@@ -123,29 +149,37 @@ def fw_info_of(image):
 FLAG_FLOOR = 0x01
 
 
-def build_body(image, target, version, release, kid, flags=0):
+def build_body(image, target, version, release, kid, flags=0, fmt=FORMAT):
     t = TARGETS[target]
     layout, min_kb = fw_info_of(image) if t == 0 else (0, 0)
-    body = MAGIC + struct.pack("<HBBI", FORMAT, t, flags, len(image)) + hashlib.sha256(image).digest()
+    body = MAGIC + struct.pack("<HBBI", fmt, t, flags, len(image)) + hashlib.sha256(image).digest()
     body += struct.pack("<IIHH", version, release, layout, min_kb) + kid
     assert len(body) == SIGNED_LEN
     return body
 
 
-def sign(priv, image, target, version, release, flags=0):
-    body = build_body(image, target, version, release, key_id(raw_public(priv)), flags)
-    return body + priv.sign(CONTEXT + body)
+def sign(priv, image, target, version, release, flags=0, lms=None):
+    """Format 1, or format 2 when `lms` (an fwlms.Signer, or a callable (msg) -> sig plus .pub)
+    is given."""
+    fmt = FORMAT2 if lms is not None else FORMAT
+    body = build_body(image, target, version, release, key_id(raw_public(priv)), flags, fmt)
+    sig = body + priv.sign(CONTEXT + body)
+    if lms is None:
+        return sig
+    lkid = _lms().key_id(lms.pub)
+    return sig + lkid + lms.sign(CONTEXT_LMS + body + lkid)
 
 
 def parse(sig):
     """The manifest's fields as a dict, or raise ValueError."""
-    if len(sig) != MANIFEST_LEN:
-        raise ValueError("manifest is %d bytes, want %d" % (len(sig), MANIFEST_LEN))
-    if sig[:4] != MAGIC:
-        raise ValueError("bad magic")
+    if len(sig) < MANIFEST_LEN or sig[:4] != MAGIC:
+        raise ValueError("bad length or magic")
     fmt, target, flags, size = struct.unpack_from("<HBBI", sig, 4)
-    if fmt != FORMAT:
+    want = {FORMAT: MANIFEST_LEN, FORMAT2: manifest2_len()}.get(fmt)
+    if want is None:
         raise ValueError("unknown format %d" % fmt)
+    if len(sig) != want:
+        raise ValueError("format %d manifest is %d bytes, want %d" % (fmt, len(sig), want))
     version, release, layout, min_kb = struct.unpack_from("<IIHH", sig, 44)
     names = {v: k for k, v in TARGETS.items()}
     if target not in names:
@@ -153,12 +187,14 @@ def parse(sig):
     return {
         "target": names[target], "flags": flags, "size": size, "sha256": sig[12:44].hex(),
         "version": version, "release": unpack_version(release), "layout": layout,
-        "min_flash_kb": min_kb, "key_id": sig[56:64].hex(),
+        "min_flash_kb": min_kb, "key_id": sig[56:64].hex(), "format": fmt,
+        **({"lms_key_id": sig[128:136].hex()} if fmt == FORMAT2 else {}),
     }
 
 
-def verify(sig, image, pubs, target=None):
-    """'ok', or the reason it fails (same words as the firmware and the Go check)."""
+def verify(sig, image, pubs, target=None, lms_pubs=()):
+    """'ok', or the reason it fails (same words as the firmware and the Go check). Format 2 needs
+    both signatures: an unknown LMS key is 'unknown-key', a bad LMS signature 'signature'."""
     try:
         m = parse(sig)
     except ValueError:
@@ -168,9 +204,16 @@ def verify(sig, image, pubs, target=None):
         return "unknown-key"
     _, ed25519, InvalidSignature = _ed25519()
     try:
-        ed25519.Ed25519PublicKey.from_public_bytes(pub).verify(sig[64:], CONTEXT + sig[:64])
+        ed25519.Ed25519PublicKey.from_public_bytes(pub).verify(sig[64:128], CONTEXT + sig[:64])
     except InvalidSignature:
         return "signature"
+    if m["format"] == FORMAT2:
+        lms = _lms()
+        lpub = next((p for p in lms_pubs if lms.key_id(p).hex() == m["lms_key_id"]), None)
+        if lpub is None:
+            return "unknown-key"
+        if not lms.verify(lpub, CONTEXT_LMS + sig[:SIGNED_LEN] + sig[128:136], sig[136:]):
+            return "signature"
     if target is not None and m["target"] != target:
         return "target"
     if m["size"] != len(image) or m["sha256"] != hashlib.sha256(image).hexdigest():
@@ -205,11 +248,20 @@ def cmd_sign(a):
     version = int(a.version, 0) if a.version is not None else (release if a.target in ("firmware", "bridge") else 0)
     if a.floor and a.target != "firmware":
         sys.exit("--floor is for the firmware target only")
-    sig = sign(load_seed(a.key), image, a.target, version, release, FLAG_FLOOR if a.floor else 0)
+    priv = load_seed(a.key)
+    flags = FLAG_FLOOR if a.floor else 0
+    sig = sign(priv, image, a.target, version, release, flags)
     out = a.out or a.image + ".sig"
     with open(out, "wb") as f:
         f.write(sig)
     print("%s: %s %s key_id=%s" % (out, a.target, a.release, sig[56:64].hex()))
+    if a.lms_key:
+        signer = _lms().Signer(os.path.expanduser(a.lms_key))
+        sig2 = sign(priv, image, a.target, version, release, flags, lms=signer)
+        out2 = (a.out + "2") if a.out else a.image + ".sig2"
+        with open(out2, "wb") as f:
+            f.write(sig2)
+        print("%s: format 2, lms_key_id=%s, %d one-time keys left" % (out2, sig2[128:136].hex(), signer.remaining()))
 
 
 def cmd_sign_blobs(a):
@@ -217,6 +269,7 @@ def cmd_sign_blobs(a):
     m = json.load(open(a.manifest))
     base = os.path.dirname(os.path.abspath(a.manifest))
     priv = load_seed(a.key)
+    signer = _lms().Signer(os.path.expanduser(a.lms_key)) if a.lms_key else None
     release = pack_version(a.release)
     for b in m["blobs"]:
         # A blob that was not built has "file": null in a dev tree (the release job refuses that).
@@ -228,12 +281,17 @@ def cmd_sign_blobs(a):
         with open(path + ".sig", "wb") as f:
             f.write(sign(priv, image, b["name"], int(b.get("version") or 0), release))
         print("%s.sig: %s %s" % (b["file"], b["name"], a.release))
+        if signer:
+            with open(path + ".sig2", "wb") as f:
+                f.write(sign(priv, image, b["name"], int(b.get("version") or 0), release, lms=signer))
+            print("%s.sig2: format 2" % b["file"])
 
 
 def cmd_verify(a):
     image = open(a.image, "rb").read()
     sig = open(a.sig or a.image + ".sig", "rb").read()
-    result = verify(sig, image, [load_pub(p) for p in a.pub], a.target)
+    result = verify(sig, image, [load_pub(p) for p in a.pub], a.target,
+                    [load_lms_pub(p) for p in a.lms_pub or ()])
     if result == "ok":
         print("ok:", json.dumps(parse(sig)))
     else:
@@ -268,6 +326,34 @@ def cmd_verify_bridge_id(a):
     print("ok:", json.dumps(parse(sig)))
 
 
+def load_lms_pub(spec):
+    """An LMS public key: 112 hex digits, or a file holding them (first word)."""
+    if os.path.exists(os.path.expanduser(spec)):
+        with open(os.path.expanduser(spec)) as f:
+            spec = f.read().split()[0]
+    pub = bytes.fromhex(spec.strip())
+    if len(pub) != _lms().PUB_LEN:
+        sys.exit("an LMS public key is 56 bytes in hex")
+    return pub
+
+
+def cmd_keygen_lms(a):
+    lms = _lms()
+    os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
+    try:
+        pub = lms.keygen(a.out)
+    except FileExistsError as e:
+        sys.exit(str(e))
+    print("%s lms_key_id=%s" % (pub.hex(), lms.key_id(pub).hex()))
+
+
+def cmd_pubkey_lms(a):
+    lms = _lms()
+    st = lms.read_state(os.path.expanduser(a.key))
+    pub = bytes.fromhex(st["pub"])
+    print("%s lms_key_id=%s left=%d" % (pub.hex(), lms.key_id(pub).hex(), lms.LEAVES - st["next_q"]))
+
+
 def cmd_keys_header(a):
     lines = ["/* Generated by tools/fwsign.py keys-header. Do not edit. */",
              "#ifndef FW_SIGN_KEYS_GEN_H", "#define FW_SIGN_KEYS_GEN_H",
@@ -277,11 +363,37 @@ def cmd_keys_header(a):
         name = os.path.basename(spec)
         lines.append("    /* %s, key_id %s */ \\" % (name, key_id(pub).hex()))
         lines.append("    { %s }, \\" % ", ".join("0x%02x" % b for b in pub))
+    lines += ["}"]
+    lms_pubs = a.lms_pub or []
+    lines += ["#define FW_SIGN_LMS_KEY_COUNT %d" % len(lms_pubs), "#define FW_SIGN_LMS_KEYS_INIT { \\"]
+    for spec in lms_pubs:
+        pub = load_lms_pub(spec)
+        lines.append("    /* %s */ \\" % os.path.basename(spec))
+        lines.append("    { %s }, \\" % ", ".join("0x%02x" % b for b in pub))
+    if not lms_pubs:
+        lines.append("    { 0 } \\")
     lines += ["}", "#endif", ""]
     text = "\n".join(lines)
     if not os.path.exists(a.out) or open(a.out).read() != text:
         with open(a.out, "w") as f:
             f.write(text)
+
+
+class _FixedLms:
+    """A deterministic LMS signer for test vectors only: fixed seed, I, C and leaf order.
+    Never use this pattern with a real key."""
+
+    def __init__(self, seed, I, first_q):
+        lms = _lms()
+        self._lms, self.seed, self.I, self.q = lms, seed, I, first_q
+        self.tree = lms._tree(I, seed)
+        self.pub = lms.public_key(I, self.tree[1])
+
+    def sign(self, msg):
+        q = self.q
+        self.q += 1
+        C = hashlib.sha256(b"vector-C" + struct.pack(">I", q)).digest()
+        return self._lms.sign_q(self.I, self.seed, q, msg, self.tree, C)
 
 
 def cmd_vectors(a):
@@ -321,44 +433,84 @@ def cmd_vectors(a):
          sign(priv, enforcing, "firmware", pack_version("3.7.0"), pack_version("3.7.0")),
          "firmware_enforcing", "firmware", "ok"),
     ]
+    # Format 2 (hybrid Ed25519 + LMS). The LMS test key: fixed seed and I, leaves from 5 up.
+    lms = _FixedLms(bytes(range(64, 96)), bytes(range(96, 112)), 5)
+    other_lms = _FixedLms(bytes(range(112, 144)), bytes(range(144, 160)), 0)
+    good2 = sign(priv, enforcing, "firmware", pack_version("4.0.9"), pack_version("4.0.9"), lms=lms)
+    good2_blob = sign(priv, blob, "gw1", 45, pack_version("4.0.9"), lms=lms)
+    lms_flip = bytearray(good2)
+    lms_flip[600] ^= 1                    # inside the LMS one-time signature
+    path_flip = bytearray(good2)
+    path_flip[-1] ^= 1                    # the last node of the authentication path
+    lkid_flip = bytearray(good2)
+    lkid_flip[128] ^= 1                   # LMS key id: no such key
+    ed_flip2 = bytearray(good2)
+    ed_flip2[70] ^= 1                     # the Ed25519 signature of a format 2 manifest
+    swapped = good2[:136] + good2_blob[136:]   # (same LMS key and key id)   # the blob's LMS signature under the firmware's head
+    as_format1 = bytearray(good2[:128])        # format 2 head without its LMS part
+    cases2 = [
+        ("format 2 good firmware", good2, "firmware_enforcing", "firmware", "ok"),
+        ("format 2 good gateware blob", good2_blob, "blob", "gw1", "ok"),
+        ("format 2 LMS signature byte flipped", bytes(lms_flip), "firmware_enforcing", "firmware", "signature"),
+        ("format 2 LMS path byte flipped", bytes(path_flip), "firmware_enforcing", "firmware", "signature"),
+        ("format 2 Ed25519 byte flipped", bytes(ed_flip2), "firmware_enforcing", "firmware", "signature"),
+        ("format 2 LMS signature of another manifest", swapped, "firmware_enforcing", "firmware", "signature"),
+        ("format 2 unknown LMS key", bytes(lkid_flip), "firmware_enforcing", "firmware", "unknown-key"),
+        ("format 2 other LMS key",
+         sign(priv, fw, "firmware", 0, 0, lms=other_lms), "firmware", "firmware", "unknown-key"),
+        ("format 2 without its LMS part", bytes(as_format1), "firmware_enforcing", "firmware", "format"),
+        ("format 2 LMS part cut short", good2[:-1], "firmware_enforcing", "firmware", "format"),
+        ("format 2 image changed", good2, "firmware_changed", "firmware", "image"),
+        ("format 1 still accepted",
+         sign(priv, enforcing, "firmware", pack_version("3.7.0"), pack_version("3.7.0")),
+         "firmware_enforcing", "firmware", "ok"),
+    ]
+    if a.format == 2:
+        cases = cases2
     out = {
         "context": CONTEXT.decode("ascii").rstrip("\x00"),
         "public_key": pub.hex(),
         "key_id": key_id(pub).hex(),
+        **({"context_lms": CONTEXT_LMS.decode("ascii").rstrip("\x00"),
+            "lms_public_key": lms.pub.hex(),
+            "lms_key_id": _lms().key_id(lms.pub).hex()} if a.format == 2 else {}),
         "images": {k: v.hex() for k, v in images.items()},
         "cases": [],
     }
     for name, sig, image, target, want in cases:
-        assert verify(sig, images[image], [pub], target) == want, name
+        assert verify(sig, images[image], [pub], target, [lms.pub]) == want, name
         out["cases"].append({"name": name, "sig": sig.hex(), "image": image,
                              "target": target, "want": want})
     with open(a.out, "w") as f:
         json.dump(out, f, indent=1)
         f.write("\n")
     if a.c_header:
-        write_c_vectors(a.c_header, pub, images, out["cases"])
+        write_c_vectors(a.c_header, pub, images, out["cases"], lms.pub if a.format == 2 else None)
 
 
 def c_bytes(b):
     return ", ".join("0x%02x" % x for x in b)
 
 
-def write_c_vectors(path, pub, images, cases):
+def write_c_vectors(path, pub, images, cases, lms_pub):
     names = list(images)
     lines = ["/* Generated by tools/fwsign.py vectors. Do not edit. */",
              "static const uint8_t vec_pub[32] = { %s };" % c_bytes(pub)]
+    if lms_pub:
+        lines.append("static const uint8_t vec_lms_pub[56] = { %s };" % c_bytes(lms_pub))
     for n in names:
         lines.append("static const uint8_t vec_img_%s[] = { %s };" % (n, c_bytes(images[n])))
     lines.append("static const struct { const uint8_t *data; size_t len; uint8_t sha256[32]; } vec_images[] = {")
     lines += ["    { vec_img_%s, sizeof(vec_img_%s), { %s } }," % (n, n, c_bytes(hashlib.sha256(images[n]).digest()))
               for n in names]
     lines.append("};")
-    lines.append("static const struct { const char *name; uint8_t sig[128]; size_t sig_len; "
+    for i, c in enumerate(cases):
+        lines.append("static const uint8_t vec_sig_%d[] = { %s };" % (i, c_bytes(bytes.fromhex(c["sig"]))))
+    lines.append("static const struct { const char *name; const uint8_t *sig; size_t sig_len; "
                  "int image; uint8_t target; const char *want; } vec_cases[] = {")
-    for c in cases:
-        sig = bytes.fromhex(c["sig"])
-        lines.append('    { "%s", { %s }, %d, %d, %d, "%s" },' % (
-            c["name"], c_bytes(sig), len(sig), names.index(c["image"]), TARGETS[c["target"]], c["want"]))
+    for i, c in enumerate(cases):
+        lines.append('    { "%s", vec_sig_%d, sizeof(vec_sig_%d), %d, %d, "%s" },' % (
+            c["name"], i, i, names.index(c["image"]), TARGETS[c["target"]], c["want"]))
     lines += ["};", ""]
     with open(path, "w") as f:
         f.write("\n".join(lines))
@@ -369,8 +521,11 @@ def main():
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("keygen"); s.add_argument("out"); s.set_defaults(fn=cmd_keygen)
     s = sub.add_parser("pubkey"); s.add_argument("key"); s.set_defaults(fn=cmd_pubkey)
+    s = sub.add_parser("keygen-lms"); s.add_argument("out"); s.set_defaults(fn=cmd_keygen_lms)
+    s = sub.add_parser("pubkey-lms"); s.add_argument("key"); s.set_defaults(fn=cmd_pubkey_lms)
     s = sub.add_parser("sign")
     s.add_argument("--key", required=True)
+    s.add_argument("--lms-key", help="also write IMAGE.sig2, format 2 (uses one LMS one-time key)")
     s.add_argument("--target", required=True, choices=TARGETS)
     s.add_argument("--release", required=True, help="firmware release, X.Y.Z")
     s.add_argument("--version", help="asset version (default: the release for firmware and bridge, 0 else)")
@@ -381,6 +536,7 @@ def main():
     s.set_defaults(fn=cmd_sign)
     s = sub.add_parser("sign-blobs")
     s.add_argument("--key", required=True)
+    s.add_argument("--lms-key", help="also write <blob>.sig2, format 2 (one LMS one-time key per blob)")
     s.add_argument("--release", required=True)
     s.add_argument("manifest")
     s.set_defaults(fn=cmd_sign_blobs)
@@ -397,17 +553,21 @@ def main():
     s.set_defaults(fn=cmd_verify_bridge_id)
     s = sub.add_parser("verify")
     s.add_argument("--pub", action="append", required=True)
+    s.add_argument("--lms-pub", action="append", help="LMS public key (format 2)")
     s.add_argument("--target", choices=TARGETS)
     s.add_argument("image")
     s.add_argument("sig", nargs="?")
     s.set_defaults(fn=cmd_verify)
     s = sub.add_parser("keys-header")
     s.add_argument("--pub", action="append", required=True)
+    s.add_argument("--lms-pub", action="append", help="LMS public key file (format 2)")
     s.add_argument("-o", "--out", required=True)
     s.set_defaults(fn=cmd_keys_header)
     s = sub.add_parser("vectors")
     s.add_argument("-o", "--out", required=True)
     s.add_argument("--c-header", help="also write the vectors as a C header (host tests)")
+    s.add_argument("--format", type=int, choices=(1, 2), default=1,
+                   help="2: the format 2 (Ed25519 + LMS) cases, kept in their own files")
     s.set_defaults(fn=cmd_vectors)
     a = p.parse_args()
     a.fn(a)

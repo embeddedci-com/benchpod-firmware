@@ -28,6 +28,11 @@ static const struct {
     [BLOB_WIRING_B] = { "wiring-b", 0x1E8000u, 0x008000u },
     [BLOB_XIP] = { "xip", 0x200000u, 0x040000u },
     [BLOB_XIP_PROG] = { "xip_prog", 0x240000u, 0x040000u },
+    [BLOB_FW_B] = { "fw-b", 0x300000u, 0x100000u },
+    [BLOB_XIP_K0] = { "xip-k0", 0x400000u, 0x040000u },
+    [BLOB_XIP_PROG_K0] = { "xip_prog-k0", 0x440000u, 0x040000u },
+    [BLOB_XIP_K1] = { "xip-k1", 0x480000u, 0x040000u },
+    [BLOB_XIP_PROG_K1] = { "xip_prog-k1", 0x4C0000u, 0x040000u },
 };
 
 static blob_info_t s_info[BLOB_SLOT_COUNT];

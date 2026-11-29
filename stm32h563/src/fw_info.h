@@ -15,7 +15,8 @@
 
 #define FW_INFO_OFFSET   0x400u
 #define FW_INFO_MAGIC    0x57465042u   /* "BPFW" little-endian */
-#define FW_INFO_LAYOUT   2u            /* bumped when the flash layout changes (2: blobs in the W25Q) */
+#define FW_INFO_LAYOUT   3u            /* bumped when the flash layout changes (2: blobs in the W25Q,
+                                          3: the loader at 0, the app at 0x8000, src/fw_image.h) */
 
 /* The smallest flash this build fits: the linker keeps the code below the 1 MB part's
    persistence sectors (config/STM32H563ZITX_FLASH.ld). */
@@ -30,7 +31,8 @@ typedef struct {
     uint32_t magic;          /* FW_INFO_MAGIC */
     uint16_t layout;         /* FW_INFO_LAYOUT */
     uint16_t min_flash_kb;   /* smallest internal flash the image fits, in KB */
-    uint32_t reserved[2];    /* 0 */
+    uint32_t reserved[2];    /* [0]: FW_INFO_FLAG_* bits. [1]: layout 3 app: its length in bytes
+                                (fw_image.h), 0 in the loader's block */
 } fw_info_t;
 
 /* The flash in KB an image needs, from the `n` bytes of the image found at FW_INFO_OFFSET:

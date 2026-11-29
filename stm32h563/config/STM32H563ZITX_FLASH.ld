@@ -44,6 +44,9 @@ _Min_Stack_Size = 0x1000; /* the main stack (main() before the scheduler, then e
                              TLS 1.3 (USB stopped answering); diag msp_min shows the real use. */
 
 /* Memories definition */
+/* The app starts at 0x08006000: below it is the first-stage loader (24 KB), see src/fw_image.h
+ * and docs/design/ota-fallback.md. The release file
+ * (build/bench_pod_stm32.bin) puts the loader in front of this image (tools/fw_combine.py). */
 /* One image for the 2 MB H563 (ZIT6) and the 1 MB one (ZGT6): the code may use the 1 MB part's
  * flash up to its persistence sectors, 0x080E0000 (896 KB; 928 KB before the pod policy record
  * took two sectors below the others, 912 KB before the LAN TLS certificate took two more), so the same binary fits both and the link
@@ -55,7 +58,7 @@ _Min_Stack_Size = 0x1000; /* the main stack (main() before the scheduler, then e
 MEMORY
 {
   RAM         (xrw)   : ORIGIN = 0x20000000,   LENGTH = 640K
-  FLASH       (rx)    : ORIGIN = 0x08000000,   LENGTH = 896K
+  FLASH       (rx)    : ORIGIN = 0x08006000,   LENGTH = 872K
   /* Code that runs straight from the W25Q (src/xip_image.h): the "xip" blob slot's data, W25Q
      0x201000 to 0x240000, memory-mapped through OCTOSPI1 at 0x90000000. Not in the firmware .bin:
      tools/xip_finish.py writes it to build/blobs/blob-xip.bin. */
@@ -239,6 +242,8 @@ SECTIONS
     _edata = .;        /* define a global symbol at data end */
 
   } >RAM AT> FLASH
+  /* The app's length: .data's initial values are the last bytes in FLASH (fw_info_block.c). */
+  __fw_image_len = LOADADDR(.data) + SIZEOF(.data) - ORIGIN(FLASH);
 
   /* Uninitialized data section into "RAM" Ram type memory */
   . = ALIGN(4);
@@ -268,6 +273,8 @@ SECTIONS
     . = ALIGN(4);
     _enoinit = .;
   } >RAM
+  /* The loader's RAM (loader/loader.ld) is the bottom 24 KB: the records here must survive it. */
+  ASSERT(_snoinit >= 0x20006000, ".noinit moved into the loader's RAM")
 
   /* User_heap_stack section, used to check that there is enough "RAM" Ram  type memory left */
   ._user_heap_stack :

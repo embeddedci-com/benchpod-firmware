@@ -1,0 +1,33 @@
+/*
+ * fw_sign_lms.c: LMS check for format 2 manifests (see fw_sign_lms.h).
+ *
+ * mbedTLS hashes through PSA: the app has the PSA core, the loader and the host tests link
+ * psa_hash_lite.c, which runs the same calls on mbedtls_sha256.
+ */
+#include "fw_sign_lms.h"
+#include "mbedtls/lms.h"
+#include "mbedtls/sha256.h"
+
+#include <string.h>
+
+fw_lms_result_t fw_sign_lms_check(const uint8_t (*keys)[FW_SIGN_LMS_PUB_LEN], size_t n,
+                                  const uint8_t key_id[FW_SIGN_LMS_KEY_ID_LEN],
+                                  const uint8_t *msg, size_t msg_len,
+                                  const uint8_t *sig, size_t sig_len)
+{
+    const uint8_t *pub = NULL;
+    for (size_t i = 0; i < n && !pub; i++) {
+        uint8_t h[32];
+        if (mbedtls_sha256(keys[i], FW_SIGN_LMS_PUB_LEN, h, 0) != 0) return FW_LMS_BAD;
+        if (memcmp(h, key_id, FW_SIGN_LMS_KEY_ID_LEN) == 0) pub = keys[i];
+    }
+    if (!pub) return FW_LMS_UNKNOWN_KEY;
+    if (sig_len != FW_SIGN_LMS_SIG_LEN) return FW_LMS_BAD;
+
+    mbedtls_lms_public_t p;
+    mbedtls_lms_public_init(&p);
+    int rc = mbedtls_lms_import_public_key(&p, pub, FW_SIGN_LMS_PUB_LEN);
+    if (rc == 0) rc = mbedtls_lms_verify(&p, msg, msg_len, sig, sig_len);
+    mbedtls_lms_public_free(&p);
+    return rc == 0 ? FW_LMS_OK : FW_LMS_BAD;
+}

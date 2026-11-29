@@ -63,7 +63,7 @@
 # features/features.json (hosts) and stm32h563/src/bp_features.h (firmware).
 
 schema = 1
-revision = 23
+revision = 24
 api = 2
 min_client_api = 2
 floor = "3.9.2"
@@ -1073,3 +1073,10 @@ requires = ["power_cycle"]
 dated = "code"
 docs = "API.md#reboot--restart-the-pod"
 note = "reboot mode \"hard\" switches the pod's own power off and on. Only a pod that lists power_cycle in hw has the circuit."
+
+[features.ota_sig_format2]
+rev = 24
+firmware = "next"
+dated = "code"
+docs = "API.md#firmware-and-blob-updates-ota"
+note = "OTA takes format 2 manifests (.sig2: Ed25519 + LMS, both must verify): the first 128 bytes go in ota_begin's sig, the 1,460-byte LMS part follows the image in the data stream. Format 1 is still accepted. Not for bridge images."

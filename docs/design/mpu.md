@@ -27,8 +27,7 @@ Two things run from SRAM, so region 1 starts after them and region 4 stops befor
   there and run on a build with `XIP_RAM=1`.
 
 A new feature that copies code into SRAM has to go in one of those two places, or the MPU map
-has to change with it. The host build cannot see this, so `tools/check_ramfunc_calls.sh` and a
-hardware boot are the checks.
+has to change with it. The host build cannot see this, so a hardware boot is the check.
 
 ### The stack guard, and what a hit looks like
 

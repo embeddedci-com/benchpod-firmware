@@ -110,6 +110,7 @@
   */
 
 #include "stm32h5xx.h"
+#include "fw_image.h"   /* VECT_TAB_OFFSET: the app above the loader */
 
 /**
   * @}
@@ -144,8 +145,12 @@
      Internal SRAM. */
 /* #define VECT_TAB_SRAM */
 #if !defined(VECT_TAB_OFFSET)
-#define VECT_TAB_OFFSET  0x00U /*!< Vector Table base offset field.
+#if defined(BENCHPOD_NO_LOADER)
+#define VECT_TAB_OFFSET  0x00U            /*!< The EMC test build: no loader, the app at 0x08000000. */
+#else
+#define VECT_TAB_OFFSET  FW_IMAGE_APP_OFF /*!< The app sits above the loader (fw_image.h).
                                    This value must be a multiple of 0x200. */
+#endif
 #endif /* VECT_TAB_OFFSET */
 /******************************************************************************/
 

@@ -55,7 +55,7 @@
  *   0x1EA000  s117  per-pod ADC calibration slot A
  *   0x1EC000  s118  DAC output limits slot B (dac_limits.h)
  *   0x1EE000  s119  DAC output limits slot A
- *   0x1F0000  s120  OTA self-test scratch (ota_commit.c)
+ *   0x1F0000  s120  the loader's boot log (boot_log.h); the OTA self-test scratch before it
  *   0x1F2000  s121  cloud config slot B
  *   0x1F4000  s122  cloud config slot A
  *   0x1F6000  s123  Wi-Fi config slot B
