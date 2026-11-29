@@ -132,7 +132,7 @@ jobs:
           stm32=$(match '^(stm32h563/|errors/|features/|tools/gen_(errors|features)\.py$|esp32-hosted-slave/|wifi-bridge/components/|\.gitmodules$|\.github/workflows/test\.yml$)')
           motor=$(match '^(motor-emulator/|\.github/workflows/test\.yml$)')
           motor_gl=$(match '^motor-emulator/')
-          bridge=$(match '^(wifi-bridge/|stm32h563/test/vectors/fwsign|stm32h563/keys/|tools/fwsign\.py$|\.github/workflows/test\.yml$)')
+          bridge=$(match '^(wifi-bridge/|stm32h563/test/vectors/fwsign|stm32h563/keys/|tools/fwsign\.py$|tools/fwlms\.py$|\.github/workflows/test\.yml$)')
           echo "ice40=$ice40 stm32=$stm32 motor=$motor motor_gl=$motor_gl bridge=$bridge"
           echo "ice40=$ice40" >> "$GITHUB_OUTPUT"
           echo "stm32=$stm32" >> "$GITHUB_OUTPUT"

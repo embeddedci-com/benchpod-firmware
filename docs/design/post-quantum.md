@@ -224,6 +224,17 @@ Rollout, in the same pattern as format 1:
 3. The bootloader (ota-fallback.md) verifies both.
 4. A later release requires the LMS signature.
 
+Status (2026-11-29, with the loader branch `ota-rollback`): steps 1 and 3 are built, not
+hardware-tested. Format 2 and its transport are in [firmware-signing.md](firmware-signing.md)
+("Format 2"). One signature per asset rather than one per release manifest: the pod checks each
+asset on its own (a blob update comes without the firmware), and about seven signatures a release
+still gives a key more than 140 releases. The release LMS key in the repo is a placeholder until the
+owner makes the real one offline. Cost: the loader grew by 2.4 KB (20,456 of its 24,576 B); the app
+by about 2.8 KB, paid back by moving cold command and setup code to -Os (release build 25,548 B
+left, static RAM unchanged). Host side still to do: the SDK, CLI and server send `.sig2` when the
+pod lists format 2 support (head in `sig`, the LMS part after the image) and check it; a feature
+flag for that is part of the same follow-up.
+
 ### 5. Certificates, device identity, bridge pairing
 
 - Certificates and the device identity can move to ML-DSA (or hybrid) once the certificate

@@ -68,7 +68,7 @@ jobs:
           if ! git fetch -q --depth=1 --filter=blob:none origin "$base"; then all "base $base not fetchable"; fi
           changed=$(git diff --name-only --no-renames "$base" HEAD)
           echo "changed files:"; sed 's/^/  /' <<< "$changed"
-          if grep -Eq '^(stm32h563/|esp32-hosted-slave/|wifi-bridge/components/|tools/fwsign\.py$|\.gitmodules$|\.github/workflows/stm32-build\.yml$)' <<< "$changed"; then
+          if grep -Eq '^(stm32h563/|esp32-hosted-slave/|wifi-bridge/components/|tools/fwsign\.py$|tools/fwlms\.py$|\.gitmodules$|\.github/workflows/stm32-build\.yml$)' <<< "$changed"; then
             stm32=true
           else
             stm32=false
