@@ -312,7 +312,9 @@ int main(void) {
     release_server_hs = 1;
     h0 = heap_live;
     run_mode("tickets, hs released", 0, 1);
-    CHECK(heap_live - h0 <= leak_plain, "the release leaks: %ld B vs %ld B without it", heap_live - h0, leak_plain);
+    /* The leftovers are the test's own fresh identities, whose ECDSA signatures (DER) vary by a few
+       bytes from run to run; a real leak would be kilobytes (a handshake state per connection). */
+    CHECK(heap_live - h0 <= leak_plain + 64, "the release leaks: %ld B vs %ld B without it", heap_live - h0, leak_plain);
     CHECK(server_saved > 1000, "the release freed %ld B on the server", server_saved);
     printf("TLS 1.3 handshake state released: %ld B per server connection (host build)\n", server_saved);
     /* Freeing the client certificate once the pairing hash is read (net_server.c): resumed
