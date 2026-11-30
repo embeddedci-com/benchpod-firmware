@@ -108,6 +108,7 @@
 #include "mbedtls/ssl_ticket.h"
 #include "altcp_tls_bp.h"
 #include "tls13_hs_free.h"
+#include "tls_rec_stats.h"
 #include "lan_tls_resume.h"   /* BenchPod: tickets carry the client certificate; none: no resume */
 
 #include "mbedtls/ssl_internal.h" /* to call mbedtls_flush_output after ERR_MEM */
@@ -127,6 +128,12 @@
 /* Variable prototype, the actual declaration is at the end of this file
    since it contains pointers to static functions declared here */
 extern const struct altcp_functions altcp_mbedtls_functions;
+
+/* BenchPod: size of the records the LAN server received (tls_rec_stats.h, status lan_tls). */
+static tls_rec_stats_t s_rx_rec_stats;
+uint32_t lan_tls_rx_record_max(void) { return MBEDTLS_SSL_IN_CONTENT_LEN; }
+uint32_t lan_tls_rx_record_peak(void) { return s_rx_rec_stats.peak; }
+uint32_t lan_tls_rx_records_over_4k(void) { return s_rx_rec_stats.over_small; }
 
 /** Our global mbedTLS configuration (server-specific, not connection-specific) */
 struct altcp_tls_config {
@@ -502,6 +509,10 @@ altcp_mbedtls_handle_rx_appldata(struct altcp_pcb *conn, altcp_mbedtls_state_t *
              (Upstream adjusted the overhead at the record's END, after the app had already
              'recved' the earlier pieces; with loans that timing let debt outlive its record.) */
           int record_appl = ret + (int)mbedtls_ssl_get_bytes_avail(&state->ssl_context);
+          if (mbedtls_ssl_conf_get_endpoint(&((struct altcp_tls_config *)state->conf)->conf) ==
+              MBEDTLS_SSL_IS_SERVER) {
+            tls_rec_note(&s_rx_rec_stats, (size_t)record_appl);
+          }
           int overhead_bytes = state->bio_bytes_read - record_appl;
           LWIP_ASSERT("bogus byte counts", overhead_bytes >= 0);
           if (overhead_bytes < 0) {

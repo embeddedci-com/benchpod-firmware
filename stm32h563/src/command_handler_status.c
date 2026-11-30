@@ -62,6 +62,7 @@
 #include "lwip/stats.h"    /* lwIP memory high-water marks */
 #include "lwip/memp.h"
 #include "lan_tls.h"
+#include "tls_rec_stats.h"
 uint32_t net_lan_tls_refused(void);     /* net_server.h (which pulls in lwIP for the host tests) */
 
 #include <stdio.h>
@@ -218,9 +219,12 @@ static void status_emit(bp_emit_t *e, const status_in_t *in, bool brief) {
            the `lan_tls` command has it. */
         lan_tls_info_t tls;
         lan_tls_get_info(&tls);
-        bp_emit(e, "\"lan_tls\":{\"port\":%d,\"https_only\":%s,\"scpi\":%s,\"sha256\":\"%s\",\"refused\":%lu},",
+        bp_emit(e, "\"lan_tls\":{\"port\":%d,\"https_only\":%s,\"scpi\":%s,\"sha256\":\"%s\",\"refused\":%lu,"
+                "\"rx_record_max\":%lu,\"rx_record_peak\":%lu,\"rx_records_over_4k\":%lu},",
                 LAN_TLS_PORT, pod_policy_https_only() ? "true" : "false", pod_policy_scpi() ? "true" : "false",
-                tls.ready ? tls.sha256 : "", (unsigned long)net_lan_tls_refused());
+                tls.ready ? tls.sha256 : "", (unsigned long)net_lan_tls_refused(),
+                (unsigned long)lan_tls_rx_record_max(), (unsigned long)lan_tls_rx_record_peak(),
+                (unsigned long)lan_tls_rx_records_over_4k());
     }
     /* The pod's copy of the cloud lease (lease_gate.h). The server owns the lease, so a cloud
        client has it already: full form only. */
