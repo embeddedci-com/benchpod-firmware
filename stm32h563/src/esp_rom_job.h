@@ -94,7 +94,7 @@ typedef struct {
     const uint8_t *payload;
     int      plen;
     int      pending_result;                            /* what DONE reports after FLASH_END     */
-    uint32_t md5[32];                                   /* a mbedtls_md5_context (checked in the .c) */
+    uint32_t md5[32];                                   /* an md5_ctx_t (checked in the .c) */
 } esp_rom_work_t;
 
 typedef struct {

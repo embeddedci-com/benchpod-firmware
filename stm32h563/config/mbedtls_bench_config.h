@@ -59,7 +59,8 @@ long bench_mbedtls_time(long *timer);
 #define MBEDTLS_SHA256_C
 #define MBEDTLS_SHA384_C
 #define MBEDTLS_SHA512_C
-#define MBEDTLS_MD5_C                        /* ESP32-C3 ROM flash verify (esp_rom_flash.c) */
+/* MBEDTLS_MD5_C is off: the ESP ROM flash verify has its own MD5 in xip_mod_esp_rom.c (mbedTLS md.c and
+   the PSA hash code pull the library's in, 2.3 KB of internal flash, whenever it is built). */
 
 /* ---- symmetric ciphers + AEAD modes -------------------------------------- */
 #define MBEDTLS_CIPHER_C
