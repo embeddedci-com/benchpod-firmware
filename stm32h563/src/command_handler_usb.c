@@ -242,7 +242,7 @@ void handle_usb_serial(int conn_id, const char *json)
     usb_serial_con_state(&st);
     char data[256];
     if (usb_serial_state_json(&st, data, sizeof(data)) == 0) { bp_err_reply_too_large(conn_id); return; }
-    send_ok_str(conn_id, data);
+    send_ok_large(conn_id, data);   /* 256 B buffer: more than send_ok_str carries (231) */
 }
 
 /* ---- usb_check: checks of the board's own USB firmware (usb_check.h) -------------------------

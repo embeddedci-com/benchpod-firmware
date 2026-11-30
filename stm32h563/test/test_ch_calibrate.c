@@ -37,7 +37,8 @@ int at_send_data(int c, const uint8_t *b, size_t n) {
     return 0;
 }
 int at_close_connection(int c) { (void)c; return 0; }
-void send_ok_str(int c, const char *p) { (void)c; snprintf(g_reply, sizeof(g_reply), "ok:%s", p); }
+void (send_ok_str)(int c, const char *p) { (void)c; snprintf(g_reply, sizeof(g_reply), "ok:%s", p); }
+void send_ok_large(int c, const char *p) { (void)c; snprintf(g_reply, sizeof(g_reply), "ok:%s", p); }
 void send_error(int c, const char *m) { (void)c; snprintf(g_reply, sizeof(g_reply), "err:%s", m); }
 bool heavy_begin(int c) { (void)c; return true; }
 void heavy_release(int c) { (void)c; }

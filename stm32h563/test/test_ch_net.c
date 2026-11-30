@@ -47,7 +47,7 @@ void cloud_send_json_line(int c, const char *json) {
     at_send_data(c, (const uint8_t *)line, (size_t)n);
 }
 static char g_reply[512];
-void send_ok_str(int c, const char *p) { (void)c; snprintf(g_reply, sizeof(g_reply), "ok:%s", p); }
+void (send_ok_str)(int c, const char *p) { (void)c; snprintf(g_reply, sizeof(g_reply), "ok:%s", p); }
 static int g_ecode;   /* the code of the last coded refusal, 0 = a plain one */
 void send_error(int c, const char *m) { (void)c; g_ecode = 0; snprintf(g_reply, sizeof(g_reply), "err:%s", m); }
 void bp_error_send(int c, bp_errcode_t code, const bp_err_arg_t *args, size_t n) {

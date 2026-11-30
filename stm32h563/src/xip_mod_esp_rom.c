@@ -8,7 +8,6 @@
  */
 #include "esp_rom_job.h"
 #include "bp_log.h"
-#include "mbedtls/md5.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -36,9 +35,84 @@
 
 #define W(j) ((j)->w)
 
-_Static_assert(sizeof(mbedtls_md5_context) <= sizeof(((esp_rom_work_t *)0)->md5),
-               "esp_rom_work_t.md5 is too small for a mbedtls_md5_context");
-#define MD5(j) ((mbedtls_md5_context *)(void *)W(j)->md5)
+/* The running MD5 of the data written (RFC 1321), checked against the ROM's own MD5 of the region.
+   Here and not mbedTLS md5.c: mbedTLS's md.c and PSA hash code reference its MD5 whenever it is
+   built, so the library's copy (about 2.3 KB with its dispatch) could not move into this image;
+   with MBEDTLS_MD5_C off it is gone from internal flash and this one lives in the W25Q image.
+   No mutable statics (the context is in esp_rom_work_t.md5); a flash-integrity check, not a
+   security function. */
+typedef struct {
+    uint32_t st[4];
+    uint64_t bytes;
+    uint8_t  buf[64];
+} md5_ctx_t;
+_Static_assert(sizeof(md5_ctx_t) <= sizeof(((esp_rom_work_t *)0)->md5),
+               "esp_rom_work_t.md5 is too small for an md5_ctx_t");
+#define MD5(j) ((md5_ctx_t *)(void *)W(j)->md5)
+
+static const uint8_t md5_shift[16] = { 7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21 };
+/* K[i] = floor(2^32 * |sin(i + 1)|) */
+static const uint32_t md5_k[64] = {
+    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+    0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+    0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+    0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+    0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+    0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+    0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+    0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+};
+
+static void md5_block(uint32_t st[4], const uint8_t *p)
+{
+    uint32_t m[16], a = st[0], b = st[1], c = st[2], d = st[3];
+    for (int i = 0; i < 16; i++)
+        m[i] = (uint32_t)p[4 * i] | (uint32_t)p[4 * i + 1] << 8 | (uint32_t)p[4 * i + 2] << 16 | (uint32_t)p[4 * i + 3] << 24;
+    for (int i = 0; i < 64; i++) {
+        uint32_t f; int g;
+        switch (i >> 4) {
+        case 0:  f = (b & c) | (~b & d); g = i; break;
+        case 1:  f = (d & b) | (~d & c); g = (5 * i + 1) & 15; break;
+        case 2:  f = b ^ c ^ d;          g = (3 * i + 5) & 15; break;
+        default: f = c ^ (b | ~d);       g = (7 * i) & 15; break;
+        }
+        uint32_t t = a + f + md5_k[i] + m[g];
+        uint32_t r = md5_shift[(i >> 4) * 4 + (i & 3)];
+        a = d; d = c; c = b;
+        b += (t << r) | (t >> (32u - r));
+    }
+    st[0] += a; st[1] += b; st[2] += c; st[3] += d;
+}
+
+static void md5_starts(md5_ctx_t *x)
+{
+    x->st[0] = 0x67452301u; x->st[1] = 0xefcdab89u; x->st[2] = 0x98badcfeu; x->st[3] = 0x10325476u;
+    x->bytes = 0;
+}
+
+static void md5_update(md5_ctx_t *x, const uint8_t *d, size_t n)
+{
+    size_t have = (size_t)(x->bytes & 63u);
+    x->bytes += n;
+    while (n) {
+        size_t take = 64u - have < n ? 64u - have : n;
+        memcpy(x->buf + have, d, take);
+        have += take; d += take; n -= take;
+        if (have == 64u) { md5_block(x->st, x->buf); have = 0; }
+    }
+}
+
+static void md5_finish(md5_ctx_t *x, uint8_t out[16])
+{
+    uint64_t bits = x->bytes * 8u;
+    static const uint8_t pad[64] = { 0x80 };
+    size_t have = (size_t)(x->bytes & 63u);
+    md5_update(x, pad, have < 56u ? 56u - have : 120u - have);
+    uint8_t len[8];
+    for (int i = 0; i < 8; i++) len[i] = (uint8_t)(bits >> (8 * i));
+    md5_update(x, len, 8);
+    for (int i = 0; i < 16; i++) out[i] = (uint8_t)(x->st[i >> 2] >> (8 * (i & 3)));
+}
 
 static void put_le32(uint8_t *p, uint32_t v)
 { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
@@ -132,7 +206,7 @@ static void finish(esp_rom_job_t *j, int result)
     if (result < 0) j->failed_phase = j->phase;
     j->result = result;
     j->phase  = ESP_ROM_DONE;
-    if (W(j)) mbedtls_md5_free(MD5(j));
+    if (W(j)) memset(MD5(j), 0, sizeof(*MD5(j)));
 }
 
 static void send_sync(esp_rom_job_t *j)
@@ -163,7 +237,7 @@ static bool send_block(esp_rom_job_t *j)
         LOG_E("[espflash] reading the image at %lu failed\n", (unsigned long)off);
         return false;
     }
-    mbedtls_md5_update(MD5(j), W(j)->pkt + 16, n);
+    md5_update(MD5(j), W(j)->pkt + 16, n);
     if (n < ESP_ROM_BLOCK) memset(W(j)->pkt + 16 + n, 0xFF, ESP_ROM_BLOCK - n);
     uint32_t chk = CHECKSUM_MAGIC;        /* covers only the block bytes (esptool convention) */
     for (uint32_t i = 0; i < ESP_ROM_BLOCK; i++) chk ^= W(j)->pkt[16 + i];
@@ -224,10 +298,10 @@ int esp_rom_job_begin(esp_rom_job_t *j)
         finish(j, ESP_ROM_ERR_ARGS);
         return 0;
     }
-    mbedtls_md5_init(MD5(j));
+    memset(MD5(j), 0, sizeof(*MD5(j)));
     if (!j->sync_only) {
         j->blocks = (j->len + ESP_ROM_BLOCK - 1) / ESP_ROM_BLOCK;
-        mbedtls_md5_starts(MD5(j));
+        md5_starts(MD5(j));
         log_printf("[espflash] %s %lu bytes at 0x%06lx\n", io->read ? "programming" : "erasing",
                    (unsigned long)j->len, (unsigned long)j->offset);
     }
@@ -351,7 +425,7 @@ int esp_rom_job_step(esp_rom_job_t *j)
         }
         {
             uint8_t want[16];
-            mbedtls_md5_finish(MD5(j), want);
+            md5_finish(MD5(j), want);
             for (int i = 0; i < 16; i++) snprintf(j->want_md5 + i * 2, 3, "%02x", want[i]);
         }
         j->phase = ESP_ROM_MD5;

@@ -70,5 +70,5 @@ void handle_xip(int conn_id, const char *json)
              (mode != XIP_MODE_NONE && blob_listed(BLOB_XIP)) ? "true" : "false", xip_mode_name(mode),
              (unsigned long)len, blob_state_str(blob_state(BLOB_XIP)),
              (unsigned long)len_p, blob_state_str(blob_state(BLOB_XIP_PROG)), st);
-    send_ok_str(conn_id, data);
+    send_ok_large(conn_id, data);   /* 480 B buffer: more than send_ok_str carries (231) */
 }

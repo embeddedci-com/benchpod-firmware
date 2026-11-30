@@ -117,7 +117,7 @@ static int de_claimed(void) {
     return -1;
 }
 bool require_la_voltage(int c) { (void)c; return true; }
-void send_ok_str(int c, const char *p) { (void)c; snprintf(g_reply, sizeof(g_reply), "ok:%s", p); }
+void (send_ok_str)(int c, const char *p) { (void)c; snprintf(g_reply, sizeof(g_reply), "ok:%s", p); }
 void send_error(int c, const char *m) {
     bp_errcode_t code; size_t n;   /* like command_handler.c: a noted message goes with its code */
     const bp_err_arg_t *a = bp_err_noted(m, &code, &n);

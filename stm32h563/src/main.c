@@ -377,6 +377,10 @@ static void mpu_init(void)
     /* A fault in these regions is a MemManage fault with its address (fault.c reports it), not
        an escalated HardFault. */
     SCB->SHCSR |= SCB_SHCSR_MEMFAULTENA_Msk;
+    /* MSPLIM (startup_stm32h563zitx.s) turns a main stack overflow into a UsageFault with
+       CFSR.STKOF (bit 20): enabled here so fault.c records it as "UsageFault ... cfsr=0x00100000"
+       and not as an escalated HardFault. */
+    SCB->SHCSR |= SCB_SHCSR_USGFAULTENA_Msk;
     HAL_MPU_Enable(MPU_PRIVILEGED_DEFAULT);
 }
 

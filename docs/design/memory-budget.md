@@ -4,7 +4,8 @@ Where the RAM and flash go, what each pool really uses, and where to find room w
 needs more. Update the tables when a change moves a number.
 
 - **Link-time sizes** (flash, static RAM, the FreeRTOS heap size) are from the build of firmware
-  3.10.13 (main `a594c0e`, 2026-11-19).
+  3.10.13 (main `a594c0e`, 2026-11-19), except where a section says otherwise; the flash and
+  main-stack figures in "Headroom, 2026-11-30" are from main `41370ca8` plus the headroom changes.
 - **Run-time peaks** (heap and pool high-water marks, task stack low-water marks) are from
   2026-11-20 on benchpod-c2f662 (v3 board with an analog module), firmware 4.0.0 and then 4.0.0
   with this page's heap split: the SDK LAN e2e suite over TLS with two more LAN TLS sessions held
@@ -29,6 +30,30 @@ The `_min` / `_max` values are since boot. Read them after the workload you care
 | Code (`.text` + `.rodata` + vectors) | 832,988 B of 896 KB (90.8%, 84,516 B left) in a release build (2026-11-25, with the small wins, the images over the adc_pool, the sensor compiler and the ESP/`usb_check` code in the images); 846,220 B (92.2%, 71,284 B left) in a dev build | Firmware only. `0x08000000`-`0x080DFFFF`, cached by the ICACHE. |
 | Persistence records | top 128 KB of the chip | Config, cloud config, identity, ADC calibration, DAC limits, pod policy, LAN TLS certificate, OTA self-test scratch. Not cached (MPU); `flash_compat` refuses writes anywhere else. |
 
+**Headroom, 2026-11-30 (main `41370ca8`, the headroom quick wins).** The CI floor is 24 KB:
+`FLASH_FLOOR_KB=24` in `.github/workflows/stm32-build.yml` fails a release build with less than
+that left of the 872 KB app region (`tools/flash_left.sh`). Flash left, "flash left" as the build
+prints it:
+
+| Step | Release | Dev |
+|---|---|---|
+| main `41370ca8` | 29,084 B | 10,748 B |
+| `send_ok_large` for the ESP status and `fpga_image` replies, compile-time `send_ok_str` guard | 29,092 B | 10,756 B |
+| mbedTLS at `-Os` except AES, GCM, SHA-256 and `constant_time` (+16.8 KB), monocypher (+2.8 KB), more cold files (+4.7 KB) | 53,348 B | 35,348 B |
+| MD5 in the usb XIP image (`xip_mod_esp_rom.c`), `MBEDTLS_MD5_C` off | 55,820 B | 37,820 B |
+| `pka-selftest` off by default in dev builds (`PKA_SELFTEST=1` turns it on) | 55,820 B | 42,788 B |
+| scratch buffers shared, main stack 8 KB, FreeRTOS heap +7 KB, `MSPLIM` (about 8 B of code) | 55,828 B | 42,796 B |
+
+The `-Os` set is `COLD_OS_OBJS` and `COLD_OS_OBJS2` plus the mbedTLS and monocypher lines in the
+Makefile. What stays `-O2` on purpose: AES, GCM and SHA-256 (record throughput), the sensor engine
+(`sensor_def_vm.c` 10.3 KB, `sensor_mgr.c` 3.4 KB at stake: it answers a bus in real time), the
+capture, DAP and UART proxy handlers, `signal_engine.c`, and lwIP's tcp, ip and pbuf. The TLS
+handshake may take longer with bignum, ecp, PSA and the SSL state machine at `-Os` (the PKA
+does the P-256/P-384 curve work on a `PKA=1` build, the rest is software): bench a TLS 1.3 handshake on
+the LAN and the cloud link before trusting a release (figure to be added here). The `TLS12=1` dev build, which overflowed the region by 4.9 KB before,
+fits again. The usb XIP image is 32,496 B of 64 KB (31,488 B before MD5 moved in; 32,536 B before
+the `-Os` mbedTLS writers).
+
 **The loader (2026-11-28, docs/design/ota-fallback.md):** the code region is now 872 KB,
 `0x08006000`-`0x080DFFFF`: the first 24 KB hold the first-stage loader (17.6 KB used, its own link,
 `loader/`). On main `f19c78c7` against the loader change: release build 58,412 to 31,460 B left,
@@ -38,8 +63,8 @@ OTA writer and its 8 KB sector buffer went. The figures below are from before.
 **PKA for TLS (2026-11-29, `PKA=1`, the default):** the release build takes 2,312 B more flash (28,412
 to 26,100 B left against the 24 KB floor; the HAL PKA driver, `pka_ecc.c`, and the mbedTLS software
 ECDSA verify it replaces) and 40 B more static RAM (the PKA handle and lock). `PKA_SELFTEST=1` (the
-`pka-selftest` command, always in development builds) adds 4.9 KB in a release build, so it is not
-in releases. `PKA=0` builds the same image as before.
+`pka-selftest` command) adds 5 KB (about 3 KB linked) to either build; since 2026-11-30 it is off
+by default in development builds too. `PKA=0` builds the same image as before.
 
 Measured 2026-11-19 on main `a594c0e` (firmware 3.10.13): the release build is
 `make -C ice40 release-images && make -C stm32h563 RELEASE=1`, the dev build `make -C stm32h563`.
@@ -201,12 +226,22 @@ top of this page).
 
 | Pool | Size | Peak used | Notes |
 |---|---|---|---|
-| FreeRTOS heap (`ucHeap`, `configTOTAL_HEAP_SIZE`) | 275 KB before the build's deductions, 272 KB in a release, 266 KB in a dev build with USB host mode (4.0.10: +16 KB from the lwIP heap; 259 / 256 / 250 KB before; 243 KB up to 4.0.0) | 209 KB of 259 KB (49.9 KB free at worst; 33.5 KB of 243 KB on 4.0.0); 4.0.9 with three LAN sessions: `heap_min` about 36 KB | mbedTLS (cloud link, LAN TLS: 26,680 B per open LAN session on 4.0.9), task stacks, cloud buffers. 164.8 KB free when idle and connected (148.4 KB on 4.0.0). |
+| FreeRTOS heap (`ucHeap`, `configTOTAL_HEAP_SIZE`) | 282 KB before the build's deductions, 279 KB in a release, 273 KB in a dev build with USB host mode (2026-11-30: +7 KB from the shared scratch buffers; 4.0.10: +16 KB from the lwIP heap; 259 / 256 / 250 KB before; 243 KB up to 4.0.0) | 209 KB of 259 KB (49.9 KB free at worst; 33.5 KB of 243 KB on 4.0.0); 4.0.9 with three LAN sessions: `heap_min` about 36 KB | mbedTLS (cloud link, LAN TLS: 26,680 B per open LAN session on 4.0.9), task stacks, cloud buffers. 164.8 KB free when idle and connected (148.4 KB on 4.0.0). |
 | lwIP heap (`ram_heap`, `MEM_SIZE`) | 32 KB (48 KB up to 4.0.9, 64 KB up to 4.0.0) | 19.4 KB | TCP send data (`PBUF_RAM`), altcp/TLS state, the TLS configuration objects. |
 | Ethernet RX pool (`RX_POOL`) | 25 KB | | 16 x 1.5 KB zero-copy receive buffers (`ETH_RX_BUFFER_CNT`). |
-| lwIP PBUF pool (`PBUF_POOL`) | 18.6 KB (25 KB up to 4.0.9) | 2 of 16 | 12 x 1.5 KB. Only the Wi-Fi (ESP32-C3) and USB network receive paths use it; Ethernet has the pool above. |
+| lwIP PBUF pool (`PBUF_POOL`) | 24.8 KB (`PBUF_POOL_SIZE` 16, back at lwIP's default: the TLS layer takes the decrypted plaintext of every connection, Ethernet included, from this pool, see `lwipopts.h`) | 2 of 16 | 16 x 1.5 KB. |
 | `adc_pool` | 64 KB | full by design | The one sample/trace buffer shared by JSON, SCPI and the console. In XIP_RAM=1 builds also where the W25Q images run (above): its own `POOL` region at 0x20090000, 64 KB. |
-| Other fixed buffers | about 110 KB | | Largest: per-connection TX rings (`conn_tx.c s_rings`, 16 KB), cloud receive buffer (`cloud_client.c s_rx`, 16 KB), JSON line assembly per connection (`command_handler_transport.c line_asm`, 12.6 KB), ESP32-C3 SPI TX (`esp_hosted_spi.c`, 9.4 KB), USB NCM endpoints (9.4 KB), USB CDC RX + TX (8.9 KB), signal engine sample buffers (16 KB), OTA commit sector copy (`ota_commit.c s_sector`, 8 KB). |
+| Other fixed buffers | about 100 KB | | Largest: per-connection TX rings (`conn_tx.c s_rings`, 16 KB), cloud receive buffer (`cloud_client.c s_rx`, 16 KB), JSON line assembly per connection (`command_handler_transport.c line_asm`, 12.6 KB), ESP32-C3 SPI TX (`esp_hosted_spi.c`, 9.4 KB), USB NCM endpoints (9.4 KB), USB CDC RX + TX (8.9 KB), signal engine sample buffers (16 KB), the shared scratch of the cloud client (3.6 KB) and the SPI handlers (4.4 KB). There is no OTA sector copy any more (the loader does the commit). |
+
+**The main stack and newlib's heap (2026-11-30).** What static RAM leaves above `end` is shared:
+the main stack takes the top `_Min_Stack_Size` (now 8 KB, 4 KB before) with the MPU's 32-byte guard
+below it, newlib's heap (`snprintf` with floats, stdio) grows up from `end` and stops under the
+guard. `MSPLIM` (`startup_stm32h563zitx.s`) sits at the stack's bottom, so a stack overflow is a
+UsageFault (CFSR.STKOF, `fault.c` records `UsageFault ... cfsr=0x00100000`), also for a frame that
+would jump over the guard; see `mpu.md`. What is left for newlib's heap at link time
+(`_estack - end - _Min_Stack_Size - 32`): release 14.1 KB (13.8 KB before), dev 9.8 KB (9.5 KB
+before); `diag libc_heap` is what it really uses, `diag msp_min` the main stack's free bytes. The
+link fails when static RAM leaves less than `_Min_Stack_Size` plus 0x200.
 
 Task stacks (free bytes at worst, 2026-11-20 run): `IDLE` 400, `usb` 2,672, `console` 2,208,
 `hw` 4,924, `net` 11,936 (of a 16 KB stack; the net task has 10 KB from 4.0.10, see below).
@@ -265,16 +300,29 @@ sessions and a deep capture at once.
 1. **lwIP heap: done (32 KB to the FreeRTOS heap: 16 KB in 4.0.1, 16 KB in 4.0.10).** Peak 19.4 KB
    of 32 KB with LAN TLS, SDK and cloud tunnel captures. Do not go lower: `lwip_mem_err` must stay 0
    after a run with three busy LAN connections and the cloud link.
-2. **lwIP PBUF pool: 16 to 12 in 4.0.10 (6 KB).** Peak 2 of 16 buffers on Ethernet pods, which do not
-   use the pool at all; the Wi-Fi (ESP32-C3) receive path and the USB network adapter do, and a
-   buffer stays in it while TCP waits for the rest of a record. Measure `pbuf_pool_max` and
-   `pbuf_pool_err` on a Wi-Fi pod during an upload; if the peak stays at 4 or less, 8 saves another 6 KB.
+2. **lwIP PBUF pool: 12 was tried in 4.0.10 and is back to 16.** The pool is also what TLS allocates
+   the decrypted plaintext from, on Ethernet too; if it runs dry while encrypted segments wait,
+   no connection can drain them (`lwipopts.h`). Do not shrink it without a run with three busy
+   LAN TLS sessions and the cloud link and `pbuf_pool_err` staying 0.
 3. **LAN TLS input buffer.** 16 KB per session (`MBEDTLS_SSL_IN_CONTENT_LEN`), because Python's
    `ssl` and Go's `crypto/tls` do not negotiate a smaller maximum fragment length. Only an option
    if the clients change.
-4. **OTA commit sector copy (8 KB).** Only used during the in-place OTA commit. It could share a
-   buffer that is idle then (check that the commit's RAM-resident code can reach it).
-5. **Other fixed buffers.** Sized for the worst concurrent case; review each before shrinking.
+4. **OTA commit sector copy: gone.** The loader does the copy now (2026-11-28); the 8 KB buffer
+   no longer exists in the app.
+5. **Scratch buffers (done for two files, 2026-11-30).** `cloud_client.c` (the tunnel.data and
+   ota.data base64 and bytes, a command object, the capabilities frame: 10.5 KB in six statics, now one
+   3.6 KB union `s_scratch`) and `command_handler_spi.c` (spi_xfer, spi_flash read and write: 9.0 KB
+   in eight statics, now 4.4 KB). Net-task and hw-worker functions that run whole, one at a time, and
+   keep no pointer after they return. Not shared: the cloud client's WS frame, the two reply frames
+   (a reply that met a full buffer is resent from the poll) and `msg`. More of the same: the
+   1.8 KB reply buffers of `command_handler_net.c` and `command_handler_ota.c` (hw worker) could
+   join the SPI union; `command_handler_transport.c line_asm` (12.6 KB) is per connection, not shareable.
+6. **The `.noinit` log rings (2.3 KB) in the backup SRAM: not done.** Open questions that need the
+   reference manual and a bench: whether the backup SRAM is readable after a reset without VBAT
+   (VBAT may be unconnected), how `RCC_AHB1ENR.BKPRAMEN` and `PWR_DBPCR.DBP` are set before
+   `log_keep_boot()` runs, and what a read of never-written backup SRAM does if its ECC is on. It
+   frees 2.3 KB and risks a fault in the first instructions of every boot.
+7. **Other fixed buffers.** Sized for the worst concurrent case; review each before shrinking.
 
 The FreeRTOS heap is what features normally grow into. Room taken from a static pool can be
 given to it through `configTOTAL_HEAP_SIZE`.

@@ -140,7 +140,7 @@ Measured: on this STM32H563 the PKA reports limited mode (SR bit 1) after `HAL_P
 running. In that mode ECC scalar multiplication and ECDSA signing never start, so those stay in
 software (a boot log line says so) and only ECDSA verification runs on the PKA. The RNG must be
 running before `HAL_PKA_Init`, or the PKA does not initialize.
-`pka-selftest` (development builds) cross-checks it against software on the pod.
+`pka-selftest` (a build made with `PKA_SELFTEST=1`) cross-checks it against software on the pod.
 
 A TLS 1.3 resumption repeats the key exchange (Go and Python offer only `psk_dhe_ke`), so opening a
 connection per command, which TLS 1.2's cheap resumption had hidden, cost about 150 ms a command.
@@ -227,7 +227,9 @@ keeping that patch; switching to wolfSSL means replacing the TLS stack and the a
 worth it before the firmware-signing step below, which is the part that cannot be done late. The
 exposure meanwhile: the cloud link (pod to Cloudflare, X25519 today) and the LAN API; both peers
 already speak X25519MLKEM768, so the pod is the only side to change. Room for it is there: TLS 1.3
-plus everything since leaves about 26 KB of flash in the release build. Re-check when TF-PSA-Crypto
+plus everything since leaves about 54 KB of flash in the release build (55.8 KB on 2026-11-30, main
+`41370ca8` plus the headroom changes: cold code at `-Os`; CI fails a release under 24 KB, `FLASH_FLOOR_KB`).
+Re-check when TF-PSA-Crypto
 publishes ML-KEM, or when mlkem-native has a stable release with a Cortex-M backend.
 
 ### 4. Firmware signing: hybrid Ed25519 + LMS

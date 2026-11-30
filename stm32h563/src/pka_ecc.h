@@ -31,7 +31,7 @@ int pka_ecc_limited(void);
 uint32_t pka_ecc_ops(void);
 uint32_t pka_ecc_faults(void);
 
-#if !defined(BENCHPOD_RELEASE) || defined(BENCHPOD_PKA_SELFTEST)
+#if defined(BENCHPOD_PKA_SELFTEST)
 #include "console.h"
 /* Console "pka-selftest [n]": cross-check the PKA against mbedTLS software on random keys and
    print the timings. */

@@ -58,9 +58,29 @@ static void test_counters(void) {
     ice40_switch_reset_stats();
 }
 
+/* The fpga_image payload with every counter at its maximum is longer than send_ok_str's 231 B
+   (the handler sends it with send_ok_large) and fits the buffer the handler gives it. */
+static void test_reply(void) {
+    ice40_switch_reset_stats();
+    memset((void *)ice40_switch_stats(), 0xff, sizeof(ice40_switch_stats_t));
+    char buf[ICE40_SWITCH_REPLY_MAX];
+    bp_emit_t e;
+    bp_emit_init(&e, buf, sizeof(buf));
+    ice40_switch_reply(&e, 2, "emulation", 255, 255, 1);
+    CHECK(bp_emit_ok(&e), "worst-case reply overflowed %u B", ICE40_SWITCH_REPLY_MAX);
+    CHECK(strlen(buf) > 231, "worst case %u B fits send_ok_str again: the large path is not needed", (unsigned)strlen(buf));
+    CHECK(strlen(buf) + 64 <= 1792, "worst case %u B is past the cloud reply cap", (unsigned)strlen(buf));
+    CHECK(strstr(buf, "\"switched\":true,\"fpga_switch\":{") && buf[strlen(buf) - 1] == '}', "shape: %s", buf);
+    ice40_switch_reset_stats();
+    bp_emit_init(&e, buf, sizeof(buf));
+    ice40_switch_reply(&e, 0, "loop", 60, 7, -1);
+    CHECK(bp_emit_ok(&e) && !strstr(buf, "switched") && !strncmp(buf, "{\"image\":0,\"name\":\"loop\",", 24), "report: %s", buf);
+}
+
 int main(void) {
     test_plan();
     test_counters();
+    test_reply();
     if (fails) { printf("test_ice40_switch: %d FAILED\n", fails); return 1; }
     printf("test_ice40_switch: OK\n");
     return 0;

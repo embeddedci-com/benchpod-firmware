@@ -213,6 +213,22 @@ static int cl_tunnel_free_slot(void) {
    just one frame — cl_recv_cb eager-acks, so without this a chunked DAC replay burst
    overflows and resets the link. */
 static uint8_t          s_rx[BP_CLOUD_RX_ACCUM];
+
+/* One scratch for the net task's four big temporary buffers (they were separate 1.3-3.5 KB statics,
+   10.5 KB; this is 3.6 KB). Each is live inside one function that calls none of the others and
+   keeps no pointer to it afterwards: tunnel.data and ota.data (cl_handle_tunnel_data,
+   cl_handle_ota_data: the base64 text and its decoded bytes, handed to the worker by copy), a
+   command.request's command object (cl_handle_command_request: hw_worker_submit_cloud copies it)
+   and the capabilities frame (cl_send_capabilities: cl_ws_send copies it into its own frame).
+   All run on the net task from cloud_client_poll, one at a time (a frame is handled whole before
+   the next). Not shared: the WS frame and the two reply frames (a reply that met a full buffer is
+   resent from the poll, s_pend_buf) and msg (the frame text the handlers read from). */
+static union {
+    struct { char b64[BP_CLOUD_RX_MAX]; uint8_t raw[B64URL_DECODED_MAX(BP_CLOUD_RX_MAX)]; } data;
+    char command[BP_CLOUD_CMD_IN_MAX];
+    char caps[CLOUD_CAPS_MAX + 1];
+} s_scratch;
+
 static size_t           s_rx_len = 0;
 static size_t           s_rx_len_peak = 0;   /* high-water mark of the RX accumulator (diag) */
 /* Cross-task wedge-snapshot request: any task latches (tag, req); cloud_client_poll (net task)
@@ -848,8 +864,8 @@ static bool cl_send_capabilities(void) {
     /* cloud_caps_build keeps the frame inside one WS frame (it shortens the free-form boot
        health when it has to), so a long crash line can no longer make the connect fail and
        loop. Static: net-task only. */
-    static char f[CLOUD_CAPS_MAX + 1];
-    size_t n = cloud_caps_build(&c, f, sizeof(f));
+    char *f = s_scratch.caps;
+    size_t n = cloud_caps_build(&c, f, sizeof(s_scratch.caps));
     if (n == 0) {
         /* Cannot happen (test_cloud_caps.c builds the worst case); keep the link rather than
            reconnect over it. */
@@ -956,8 +972,8 @@ static void cl_handle_command_request(const char *json) {
 
     /* Static (net task only; hw_worker_submit_cloud copies it into the work queue):
        big enough for a compact closed-loop curve LUT carried inline. */
-    static char command[BP_CLOUD_CMD_IN_MAX];
-    if (!cl_json_object(json, "command", command, sizeof(command))) {
+    char *command = s_scratch.command;
+    if (!cl_json_object(json, "command", command, sizeof(s_scratch.command))) {
         /* bp_json_object fails the same way for "no such key" and "the object does not fit",
            and an over-budget command (e.g. a full 2048-point closed-loop curve inline) is by
            far the likelier of the two — say so, with the actual budget, instead of the
@@ -1151,14 +1167,14 @@ static bool cl_handle_tunnel_data(const char *json) {
     cl_json_str(json, "tunnel_id", id, sizeof(id));
     int slot = cl_tunnel_slot_by_id(id);
     if (slot < 0) return true;                  /* unknown/closed tunnel — drop, don't retry */
-    static char    b64[BP_CLOUD_RX_MAX];
-    static uint8_t raw[B64URL_DECODED_MAX(sizeof(b64))];
-    if (!cl_json_str(json, "data_b64", b64, sizeof(b64))) {
+    char    *b64 = s_scratch.data.b64;
+    uint8_t *raw = s_scratch.data.raw;
+    if (!cl_json_str(json, "data_b64", b64, sizeof(s_scratch.data.b64))) {
         cl_tunnel_fail(slot, "tunnel.data without data_b64");
         return true;
     }
     size_t rawlen = 0;
-    if (b64url_decode(b64, raw, sizeof(raw), &rawlen) != 0) {
+    if (b64url_decode(b64, raw, sizeof(s_scratch.data.raw), &rawlen) != 0) {
         cl_tunnel_fail(slot, "tunnel.data with bad base64");
         return true;
     }
@@ -1259,14 +1275,14 @@ static bool cl_handle_ota_begin(const char *json) {
    have worked for any image larger than the queue, which is every real image. */
 static bool cl_handle_ota_data(const char *json) {
     char off_s[16] = {0};
-    static char    b64[BP_CLOUD_RX_MAX];
-    static uint8_t raw[B64URL_DECODED_MAX(sizeof(b64))];
+    char    *b64 = s_scratch.data.b64;
+    uint8_t *raw = s_scratch.data.raw;
     cl_json_str(json, "offset", off_s, sizeof(off_s));
     /* A malformed frame is CONSUMED (true): retrying it would just spin — only a full
        queue is worth replaying. */
-    if (!cl_json_str(json, "data_b64", b64, sizeof(b64))) return true;
+    if (!cl_json_str(json, "data_b64", b64, sizeof(s_scratch.data.b64))) return true;
     size_t rawlen = 0;
-    if (b64url_decode(b64, raw, sizeof(raw), &rawlen) != 0 || rawlen == 0) return true;
+    if (b64url_decode(b64, raw, sizeof(s_scratch.data.raw), &rawlen) != 0 || rawlen == 0) return true;
     s_ota_frames_seen++;
     if (!hw_worker_submit_ota_data((uint32_t)strtoul(off_s, NULL, 0), raw, rawlen)) {
         s_ota_frames_requeued++;

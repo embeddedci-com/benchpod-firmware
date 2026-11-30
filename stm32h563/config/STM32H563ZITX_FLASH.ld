@@ -39,9 +39,12 @@ ENTRY(Reset_Handler)
 _estack = ORIGIN(RAM) + LENGTH(RAM); /* end of "RAM" Ram type memory */
 
 _Min_Heap_Size = 0x200; /* required amount of heap */
-_Min_Stack_Size = 0x1000; /* the main stack (main() before the scheduler, then every interrupt):
-                             the link fails when static RAM leaves less. 3,120 B was too few with
-                             TLS 1.3 (USB stopped answering); diag msp_min shows the real use. */
+_Min_Stack_Size = 0x2000; /* the main stack (main() before the scheduler, then every interrupt): 8 KB
+                             since 2026-11-30 (4 KB before; 3,120 B was too few with TLS 1.3, USB
+                             stopped answering). The link fails when static RAM leaves less. It is
+                             also the stack's size: MSPLIM (startup) and the MPU guard (main.c)
+                             sit at its bottom, and newlib's heap stops below it (libc_heap.c).
+                             diag msp_min shows the real use. */
 
 /* Memories definition */
 /* The app starts at 0x08006000: below it is the first-stage loader (24 KB), see src/fw_image.h

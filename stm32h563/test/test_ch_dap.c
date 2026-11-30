@@ -117,7 +117,7 @@ bool la_claim_or_error(int c, la_fn_t fn, const uint8_t *las, size_t n, uint32_t
 }
 bool require_la_voltage(int c) { (void)c; return true; }
 static char g_reply[256];
-void send_ok_str(int c, const char *p) { (void)c; snprintf(g_reply, sizeof(g_reply), "ok:%s", p); }
+void (send_ok_str)(int c, const char *p) { (void)c; snprintf(g_reply, sizeof(g_reply), "ok:%s", p); }
 static char g_large[640];
 void send_ok_large(int c, const char *p) { (void)c; snprintf(g_large, sizeof(g_large), "%s", p); snprintf(g_reply, sizeof(g_reply), "ok:large"); }
 static int g_ecode;   /* the code of the last coded refusal, 0 = a plain one */
