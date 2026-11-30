@@ -80,7 +80,9 @@ static void reply_status(int conn_id) {
     prog_flash_status(&st);
     char id[20] = {0};
     for (uint8_t i = 0; i < st.id_len; i++) snprintf(id + 2 * i, 3, "%02x", st.id[i]);
-    char p[400];
+    /* Worst case: the protocol list, the id, the verify fields and the longest prog_rc_str() text
+       (about 60 bytes) fit with margin; the checks below send BP0053 if they ever do not. */
+    char p[512];
     int n = snprintf(p, sizeof(p),
         "{\"running\":%s,\"op\":\"%s\",\"proto\":\"%s\",\"phase\":\"%s\",\"done\":%lu,\"total\":%lu,"
         "\"id\":\"%s\",\"ms\":%lu,\"protos\":[",
@@ -101,8 +103,9 @@ static void reply_status(int conn_id) {
     }
     if (n < 0 || (size_t)n >= sizeof(p)) { bp_err_reply_too_large(conn_id); return; }
     bool res = st.have_result && !st.running && st.result;
-    snprintf(p + n, sizeof(p) - (size_t)n, res ? "\"%s\"}" : "null}", res ? st.result : "");
-    /* Up to 400 bytes: past send_ok_str's 256-byte reply buffer once the protocol list and a long
+    n += snprintf(p + n, sizeof(p) - (size_t)n, res ? "\"%s\"}" : "null}", res ? st.result : "");
+    if (n < 0 || (size_t)n >= sizeof(p)) { bp_err_reply_too_large(conn_id); return; }
+    /* Up to 512 bytes: past send_ok_str's 256-byte reply buffer once the protocol list and a long
        result (a locked chip) are in, which turned a finished job's status into BP0053. */
     send_ok_large(conn_id, p);
 }
