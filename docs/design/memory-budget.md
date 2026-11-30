@@ -201,7 +201,7 @@ top of this page).
 
 | Pool | Size | Peak used | Notes |
 |---|---|---|---|
-| FreeRTOS heap (`ucHeap`, `configTOTAL_HEAP_SIZE`) | 281 KB before the build's deductions, 278 KB in a release, 272 KB in a dev build with USB host mode (4.0.10: +22 KB from lwIP; 259 / 256 / 250 KB before; 243 KB up to 4.0.0) | 209 KB of 259 KB (49.9 KB free at worst; 33.5 KB of 243 KB on 4.0.0); 4.0.9 with three LAN sessions: `heap_min` about 36 KB | mbedTLS (cloud link, LAN TLS: 26,680 B per open LAN session on 4.0.9), task stacks, cloud buffers. 164.8 KB free when idle and connected (148.4 KB on 4.0.0). |
+| FreeRTOS heap (`ucHeap`, `configTOTAL_HEAP_SIZE`) | 275 KB before the build's deductions, 272 KB in a release, 266 KB in a dev build with USB host mode (4.0.10: +16 KB from the lwIP heap; 259 / 256 / 250 KB before; 243 KB up to 4.0.0) | 209 KB of 259 KB (49.9 KB free at worst; 33.5 KB of 243 KB on 4.0.0); 4.0.9 with three LAN sessions: `heap_min` about 36 KB | mbedTLS (cloud link, LAN TLS: 26,680 B per open LAN session on 4.0.9), task stacks, cloud buffers. 164.8 KB free when idle and connected (148.4 KB on 4.0.0). |
 | lwIP heap (`ram_heap`, `MEM_SIZE`) | 32 KB (48 KB up to 4.0.9, 64 KB up to 4.0.0) | 19.4 KB | TCP send data (`PBUF_RAM`), altcp/TLS state, the TLS configuration objects. |
 | Ethernet RX pool (`RX_POOL`) | 25 KB | | 16 x 1.5 KB zero-copy receive buffers (`ETH_RX_BUFFER_CNT`). |
 | lwIP PBUF pool (`PBUF_POOL`) | 18.6 KB (25 KB up to 4.0.9) | 2 of 16 | 12 x 1.5 KB. Only the Wi-Fi (ESP32-C3) and USB network receive paths use it; Ethernet has the pool above. |

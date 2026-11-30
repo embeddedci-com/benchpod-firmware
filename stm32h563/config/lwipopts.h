@@ -44,15 +44,14 @@
 
 /* ---------- Pbuf ---------- */
 #define PBUF_POOL_BUFSIZE       1536
-/* The pool is used only by the receive paths that copy a frame: the Wi-Fi (ESP32-C3) netif and the
-   USB network adapter. Ethernet receives into its own zero-copy pool (ethernetif.c RX_POOL). A
-   pbuf stays in it while TCP waits for the rest of a record or the application is busy: up to a
-   receive window (8 segments) per connection, plus TCP_OOSEQ_MAX_PBUFS and IP_REASS_MAX_PBUFS. It
-   was 16 (lwIP's default; peak 1 to 2 on Ethernet pods, never measured under Wi-Fi load); 12 in
-   4.0.10, 6 KB less static RAM. A frame that finds the pool empty is dropped and TCP resends it.
-   `diag` reports pbuf_pool_max and pbuf_pool_err; lower it to 8 only once a Wi-Fi pod under an
-   upload stays at 4 or less. */
-#define PBUF_POOL_SIZE          12
+/* Every receive path takes pool pbufs: the Wi-Fi (ESP32-C3) netif and the USB network adapter copy
+   each frame into one (Ethernet receives into its own RX_POOL), and the TLS layer allocates the
+   decrypted plaintext of every connection from this pool, Ethernet included. A pbuf stays here while
+   TCP waits for the rest of a record or the application is busy: up to a receive window (8 segments)
+   per connection, plus TCP_OOSEQ_MAX_PBUFS and IP_REASS_MAX_PBUFS. If the pool runs dry while the
+   encrypted segments wait to be decrypted, no connection can allocate the pbuf that would drain them,
+   so it stays at lwIP's default of 16. `diag` reports pbuf_pool_max and pbuf_pool_err. */
+#define PBUF_POOL_SIZE          16
 #define LWIP_SUPPORT_CUSTOM_PBUF 1
 
 /* ---------- Network interface ---------- */
