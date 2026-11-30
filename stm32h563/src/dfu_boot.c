@@ -66,6 +66,10 @@ void dfu_boot_check(void)
 
     /* Point the vector table at system memory and load its initial stack. */
     SCB->VTOR = SYSMEM_BOOT_ADDR;
+    /* The startup set MSPLIM to the bottom of our main stack; the ROM's stack lies below it, so its
+       first push would be a stack-overflow UsageFault and the pod would reset instead of entering
+       DFU. Clear the limit before switching stacks. */
+    __set_MSPLIM(0);
     __set_MSP(*(volatile uint32_t *)SYSMEM_BOOT_ADDR);
 
     __DSB();
