@@ -120,6 +120,20 @@ static void test_u58_mask(void) {
     CHECK(analog_u58_mask(false, false) == 0x0Fu, "v2/v3: P0..P3");
     CHECK(analog_u58_mask(true, false) == 0x1Fu, "v3r2 / module: P4 too");
     CHECK(analog_u58_mask(true, true) == 0x3Fu, "module v3r4: P5 too");
+    /* P6 (ANA_5V5_PG on module v4, unconnected before) is an input on every board. */
+    for (int q = 0; q < 2; q++)
+        for (int l = 0; l < 2; l++)
+            CHECK(!(analog_u58_mask(q, l) & U58_ANA_5V5_PG_BIT), "P6 never an output (%d,%d)", q, l);
+    /* The +5V5_ANA rail state. */
+    CHECK(analog_5v5_state_for(false, true, 0, 0x40u) == ANA_5V5_UNKNOWN, "no PG: unknown, even with P6 high");
+    CHECK(analog_5v5_state_for(false, true, 0, 0x00u) == ANA_5V5_UNKNOWN, "no PG: never low (old module, P6 floating)");
+    CHECK(analog_5v5_state_for(true, false, 0, 0x00u) == ANA_5V5_OFF, "module power off");
+    CHECK(analog_5v5_state_for(true, true, -1, 0x00u) == ANA_5V5_UNKNOWN, "read failed: unknown");
+    CHECK(analog_5v5_state_for(true, true, 0, 0xFFu) == ANA_5V5_GOOD, "P6 high: good");
+    CHECK(analog_5v5_state_for(true, true, 0, 0xBFu) == ANA_5V5_LOW, "P6 low: low");
+    CHECK(strcmp(analog_5v5_str(ANA_5V5_GOOD), "good") == 0 && strcmp(analog_5v5_str(ANA_5V5_LOW), "low") == 0
+          && strcmp(analog_5v5_str(ANA_5V5_OFF), "off") == 0 && strcmp(analog_5v5_str(ANA_5V5_UNKNOWN), "unknown") == 0,
+          "names");
     CHECK((uint8_t)~analog_u58_mask(true, false) & U58_LOW_RANGE_BIT, "module v3r3: P5 stays an input");
 }
 

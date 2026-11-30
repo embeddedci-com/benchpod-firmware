@@ -16,6 +16,7 @@
 #include "pico_compat.h"
 #include "signal_engine.h"
 #include "i2c_bus.h"
+#include "input_alert.h"
 #include "ina238.h"
 #include "board_variant.h"
 #include "module_link.h"
@@ -197,6 +198,7 @@ int main(void)
     la_pull_init();         /* the LA pull backend; digital v4: expanders out of reset once pin 21 is up */
     efuse_flt_init();       /* FLT: a real fault, or reverse-current blocking */
     (void)ina_pod_present(); /* pod current monitor fitted? (cached for status/caps) */
+    input_alert_init();     /* digital v4: U35's input undervoltage alert on PE10 (input_alert.h) */
     module_link_init();     /* digital v3r3: the analog module's link, I2C2 and its EEPROM */
     board_variant_init();   /* analog board, analog module or digital-only (board_variant.h) */
     /* Analog v3r2 and the analog module: a DAC8554 channel per output instead of the U55 muxes
@@ -204,8 +206,10 @@ int main(void)
     dac_quad_set_present(dac_quad_for_board(board_caps()->dac_quad, board_caps()->analog.present,
                                             board_caps()->analog.module));
     if (board_caps()->analog.module) cal_data_use(BOARD_CAL_V3R2);
-    if (board_caps()->analog.present)
+    if (board_caps()->analog.present) {
         analog_switch_init(); /* U55 DAC mux + U58 cal switching, all off */
+        ana_5v5_report("boot");   /* analog module v4: the +5V5_ANA power-good (U58 P6) */
+    }
     dac_limits_load();      /* DAC output limits: enforced from the first command (dac_limits.h) */
     if (board_caps()->analog.module)
         adc_cal_hw_use_module();   /* the calibration also lives in the module's EEPROM */

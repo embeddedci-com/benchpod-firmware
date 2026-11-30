@@ -214,6 +214,27 @@ uint8_t analog_calsw_reg(bool cal1, bool cal2, bool current_in, bool cal_path, b
    outside the mask stays an input, held low by its pull-down.  Pure (analog_path.c). */
 uint8_t analog_u58_mask(bool quad, bool low_range);
 
+/* Analog module v4: U50's open-drain power-good for the +5V5_ANA LDO on U58 P6 (ANA_5V5_PG; the
+   expander's internal pull-up holds it, high = good).  P6 is never in analog_u58_mask, so it
+   stays an input on every board. */
+#define U58_ANA_5V5_PG_BIT 0x40u
+typedef enum {
+    ANA_5V5_UNKNOWN = 0,   /* the module has no PG (before rev 4.0), or U58 did not answer */
+    ANA_5V5_GOOD,
+    ANA_5V5_LOW,           /* the LDO is out of regulation: the analog stages are not powered right */
+    ANA_5V5_OFF,           /* the module's power is off (U58 is unpowered too) */
+} ana_5v5_t;
+/* The rail state from what is known: has_pg (board_caps()->analog.ana_5v5_pg), the module power,
+   and U58's INPUT register (read_rc != 0: the read failed).  Pure (analog_path.c). */
+ana_5v5_t   analog_5v5_state_for(bool has_pg, bool power_on, int read_rc, uint8_t input_reg);
+/* "good" / "low" / "off" / "unknown". */
+const char *analog_5v5_str(ana_5v5_t s);
+/* Read U58 P6 now (hw worker: I2C).  ANA_5V5_UNKNOWN without the PG, without reading anything. */
+ana_5v5_t   ana_5v5_read(void);
+/* Read it and log the result (`when`: "boot", "module power on").  A low PG is a warning; a module
+   without the PG logs nothing. */
+void        ana_5v5_report(const char *when);
+
 /* Analog v3r2 only: switch the +-14 V supply of the analog stages (U58 P4; off at power-up, 100k
    pull-down).  -1 on other boards, which never drive P4.  The relays keep their state. */
 int  ana14_set(bool on);

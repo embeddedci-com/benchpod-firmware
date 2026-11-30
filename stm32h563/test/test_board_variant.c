@@ -51,7 +51,7 @@ static bool fake_probe_module(uint8_t addr)
 static void modbus(bool u58, int miss) { g_mod_u58 = u58; g_mod_miss = miss; g_mod_calls = 0; }
 
 /* Used only by board_variant_init, board_variant_module_reread and board_has_wifi_module. */
-static bool g_link, g_present, g_main_ana, g_mod_ana, g_ee_low, g_ee_100r;
+static bool g_link, g_present, g_main_ana, g_mod_ana, g_ee_low, g_ee_100r, g_ee_pg;
 static i2c_bus_id_t g_ana_bus;
 bool i2c_bus_probe(uint8_t addr) { (void)addr; return g_main_ana; }
 bool i2c_bus_probe_on(i2c_bus_id_t bus, uint8_t addr) { (void)bus; (void)addr; return g_mod_ana; }
@@ -62,6 +62,7 @@ bool module_power_on(void) { return true; }
 /* The EEPROM getters as module_link.c has them: only with the link board and a module. */
 bool module_adc_low_range(void) { return g_link && g_present && g_ee_low; }
 bool module_current_in_100r(void) { return g_link && g_present && g_ee_100r; }
+bool module_ana_5v5_pg(void) { return g_link && g_present && g_ee_pg; }
 
 static void test_module(void)
 {
@@ -130,11 +131,12 @@ static void test_analog_caps(void)
 {
     /* The pure map. */
     for (int k = BOARD_ANALOG_NONE; k <= BOARD_ANALOG_MODULE; k++)
-        for (int e = 0; e < 4; e++) {
-            const board_analog_caps_t a = board_analog_caps_for((board_analog_t)k, e & 1, e & 2);
+        for (int e = 0; e < 8; e++) {
+            const board_analog_caps_t a = board_analog_caps_for((board_analog_t)k, e & 1, e & 2, e & 4);
             const bool mod = k == BOARD_ANALOG_MODULE;
             CHECK(a.present == (k != BOARD_ANALOG_NONE) && a.module == mod
-                  && a.adc_low_range == (mod && (e & 1)) && a.current_in_100r == (mod && (e & 2)),
+                  && a.adc_low_range == (mod && (e & 1)) && a.current_in_100r == (mod && (e & 2))
+                  && a.ana_5v5_pg == (mod && (e & 4)),
                   "caps_for kind %d ee %d", k, e);
         }
 
@@ -162,6 +164,15 @@ static void test_analog_caps(void)
     CHECK(analog_is(true, true, true, false), "a header change alone latches nothing");
     board_variant_module_reread();
     CHECK(analog_is(true, true, true, true), "module_reread latches the new header");
+    CHECK(!board_caps()->analog.ana_5v5_pg, "module v3r4 header: no 5V5 PG on U58 P6");
+    g_ee_pg = true;
+    board_variant_module_reread();
+    CHECK(board_caps()->analog.ana_5v5_pg, "module v4 header: 5V5 PG on U58 P6");
+    g_link = false; g_present = false; g_main_ana = true;
+    board_variant_init();
+    CHECK(!board_caps()->analog.ana_5v5_pg, "one-piece analog board: P6 never read");
+    g_link = true; g_present = true; g_main_ana = false; g_ee_pg = false;
+    board_variant_init();
 
     /* A module that is present but whose U58 does not answer: no analog, no module facts. */
     g_mod_ana = false;

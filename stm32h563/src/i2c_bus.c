@@ -15,6 +15,7 @@
 #include "signal_engine.h"   /* dac_quad_c_level, dac_quad_route */
 #include "dac_quad.h"        /* analog v3r2: no U55, a DAC8554 channel per output */
 #include "board_caps.h"     /* board_caps()->analog: K5, the R81 shunt (module EEPROM) */
+#include "module_link.h"     /* module_power_on: U58 is unpowered with the module off */
 #include "cloud_client.h"    /* cloud_client_request_caps_resend: the ADC fit follows the range */
 
 #include "FreeRTOS.h"
@@ -345,6 +346,7 @@ bool i2c_bus_probe(uint8_t addr) { return i2c_bus_probe_on(I2C_BUS_MAIN, addr); 
    Register map (TCA9554): 0x01 output, 0x03 config (1=input, 0=output).
    Shadows track the output registers so a single-bit change is a read-modify-
    write in RAM + one bus write. */
+#define TCA_REG_INPUT   0x00u
 #define TCA_REG_OUTPUT  0x01u
 #define TCA_REG_CONFIG  0x03u
 #define U55_OUTPUT_MASK 0x3Fu   /* P0..P5 used */
@@ -466,6 +468,28 @@ int calsw_set(bool cal1, bool cal2, bool current_in, bool cal_path)
        relays never energise. */
     (void)ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_CONFIG, (uint8_t)~u58_mask());
     return ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_OUTPUT, s_u58_out);
+}
+
+ana_5v5_t ana_5v5_read(void)
+{
+    const bool has_pg = board_caps()->analog.ana_5v5_pg;
+    if (!has_pg) return ANA_5V5_UNKNOWN;
+    if (!module_power_on()) return ANA_5V5_OFF;   /* U58 is on the module's switched rail */
+    uint8_t in = 0;
+    int rc = ana_read(I2C_ADDR_TCA9554_ANASW, TCA_REG_INPUT, &in);
+    return analog_5v5_state_for(has_pg, true, rc, in);
+}
+
+void ana_5v5_report(const char *when)
+{
+    if (!board_caps()->analog.ana_5v5_pg) return;
+    ana_5v5_t s = ana_5v5_read();
+    if (s == ANA_5V5_LOW)
+        LOG_W("[module] WARNING: +5V5_ANA power-good is low at %s (U50 out of regulation)\n", when);
+    else if (s == ANA_5V5_UNKNOWN)
+        LOG_W("[module] WARNING: +5V5_ANA power-good unreadable at %s (U58)\n", when);
+    else
+        log_printf("[module] +5V5_ANA %s at %s\n", analog_5v5_str(s), when);
 }
 
 int calsw_read(uint8_t *out_reg)

@@ -46,6 +46,9 @@ typedef struct {
     bool adc_low_range;
     /* The 4-20 mA input's sense resistor (R81) is 100 ohm; false is 249 ohm. */
     bool current_in_100r;
+    /* The +5V5_ANA LDO's power-good (U50 PG) is on U58 P6, an input (analog module v4, EEPROM
+       rev 4.0 and later).  False: P6 is not connected, nothing reads it. */
+    bool ana_5v5_pg;
 } board_analog_caps_t;
 
 /* What board_caps()->analog holds before board_variant_init(): analog, on the board. */
@@ -103,6 +106,10 @@ typedef struct {
        own power off and on (reboot mode "hard", pwr_cycle.h).  Digital v4 only.  Not yet tried on
        hardware: if the power does not drop, the reboot falls back to a processor reset. */
     bool power_cycle;
+    /* The input power monitor (U35 INA226 at 0x41, on +5V_IN after the USB-C eFuse) has its
+       ALERT pin on PE10 (INA3_ALERT, 10k pull-up to +3V3, active low).  Digital v4 only: on every
+       other board PE10 is not connected to it and is never touched.  input_alert.h. */
+    bool input_alert;
 
     /* ---- the analog front end (not from the revision: board_caps_set_analog) ---- */
     board_analog_caps_t analog;

@@ -36,6 +36,11 @@ bool        ina_pod_present(void);
    0x2260.  Returns 0 on success. */
 int ina238_read_id(uint8_t addr, uint16_t *id);
 
+/* One 16-bit register, big endian as the chips send it (input_alert.c: the INA226's Mask/Enable
+   and Alert Limit).  0 on success. */
+int ina238_read_reg(uint8_t addr, uint8_t reg, uint16_t *out);
+int ina238_write_reg(uint8_t addr, uint8_t reg, uint16_t val);
+
 /* ---- single-register access, for the profile sampler (power_profile.c) ----
  * ina238_read() writes CONFIG and reads both channels on every call, which is one
  * transaction too many for a ~1 kHz sampler that must not block the hw worker.  These

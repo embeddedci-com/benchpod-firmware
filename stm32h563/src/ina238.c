@@ -67,6 +67,9 @@ static int write_reg16(uint8_t addr, uint8_t reg, uint16_t val)
     return i2c_bus_write(addr, tx, 3);
 }
 
+int ina238_read_reg(uint8_t addr, uint8_t reg, uint16_t *out) { return read_reg16(addr, reg, out); }
+int ina238_write_reg(uint8_t addr, uint8_t reg, uint16_t val) { return write_reg16(addr, reg, val); }
+
 /* ---- chip detection ---- */
 
 #define INA_CHIP_SLOTS 3u   /* internal, external, pod */

@@ -144,6 +144,28 @@ int main(void)
         CHECK(!module_ee_has_100r_shunt(MOD_EE_OK, &m), "not an analog module");
     }
 
+    /* The +5V5_ANA power-good on U58 P6 from analog module v4 (revision 4.0) on; older modules
+       and an unreadable header leave P6 alone. */
+    {
+        static const struct { uint8_t major, minor; bool pg; } revs[] = {
+            { 3, 3, false }, { 3, 4, false }, { 3, 5, false }, { 3, 9, false }, { 4, 0, true },
+            { 4, 1, true }, { 5, 0, true }, { 0, 0, false },
+        };
+        module_id_t m = { 0 };
+        m.type = MOD_TYPE_ANALOG;
+        for (unsigned i = 0; i < sizeof(revs) / sizeof(revs[0]); i++) {
+            m.rev_major = revs[i].major; m.rev_minor = revs[i].minor;
+            CHECK(module_ee_has_5v5_pg(MOD_EE_OK, &m) == revs[i].pg, "5V5 PG at rev %u.%u",
+                  revs[i].major, revs[i].minor);
+        }
+        m.rev_major = 4; m.rev_minor = 0;
+        CHECK(!module_ee_has_5v5_pg(MOD_EE_BLANK, &m), "blank EEPROM: no 5V5 PG");
+        CHECK(!module_ee_has_5v5_pg(MOD_EE_BAD_CRC, &m), "bad CRC: no 5V5 PG");
+        CHECK(!module_ee_has_5v5_pg(MOD_EE_OK, NULL), "no header: no 5V5 PG");
+        m.type = 7;
+        CHECK(!module_ee_has_5v5_pg(MOD_EE_OK, &m), "not an analog module: no 5V5 PG");
+    }
+
     if (fails) { printf("test_module_eeprom: %d failure(s)\n", fails); return 1; }
     printf("test_module_eeprom: all passed\n");
     return 0;

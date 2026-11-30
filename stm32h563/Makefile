@@ -142,6 +142,8 @@ C_SOURCES := \
   src/esp_wifi_ctrl.c \
   src/c3_restarts.c \
   src/efuse_flt.c \
+  src/input_alert.c \
+  src/input_alert_hw.c \
   src/cloud_config.c \
   src/cloud_client.c \
   src/cloud_rx.c \

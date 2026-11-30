@@ -195,7 +195,13 @@ const char *fault_last_reset_str(void) { return "watchdog+lockup+brownou"; }
 const char *fault_last_crash_str(void) { return g_crash; }
 static bool g_module_board;
 bool module_link_board(void) { return g_module_board; }
-void module_emit_state(bp_emit_t *e, bool id) { (void)id; bp_emit_raw(e, "{\"module\":\"v4\"}"); }
+/* The longest short form module_emit_state writes (command_handler_module.c), so the full form's
+   budget counts it. */
+void module_emit_state(bp_emit_t *e, bool id) {
+    (void)id;
+    bp_emit_raw(e, "{\"present\":false,\"analog\":false,\"power\":false,\"bridge_power\":false,"
+                   "\"dac_pinout_ok\":false,\"ana_5v5\":\"unknown\",\"eeprom\":\"bad length\"}");
+}
 
 /* ---- helpers ----------------------------------------------------------------------------- */
 static size_t run_req(int conn, const char *req) {

@@ -316,6 +316,16 @@
 #define PWR_CYCLE_PIN                GPIO_PIN_10
 
 /* ---------------------------------------------------------------------------
+ * Input power alert (digital v4)   [INA3_ALERT, PE10 <- U35 INA226 ALERT, R245 10 k to +3V3]
+ *   Open drain, active low: U35 (0x41) watches +5V_IN behind the USB-C input eFuse U57.
+ *   An input with no pull (R245 holds it).  Read only when board_caps()->input_alert
+ *   (input_alert.h); on older boards PE10 is not connected to it and stays as reset left it.
+ * ------------------------------------------------------------------------- */
+#define INPUT_ALERT_PORT             GPIOE
+#define INPUT_ALERT_PIN              GPIO_PIN_10
+#define INPUT_ALERT_CLK_EN()         __HAL_RCC_GPIOE_CLK_ENABLE()
+
+/* ---------------------------------------------------------------------------
  * Target NRST control (rev3+)   [/NRST_CONTROL on J1 pin 22]
  *   v3: PF4 -> R174 330 R -> J1 pin 22, pulled up by R7 (10 k) to LA_VCCIO.
  *   v4: PF4 (/NRST_A, R7 10 k to LA_VCCIO) -> LSF0108 U66 channel 7 (A7/B7) ->
