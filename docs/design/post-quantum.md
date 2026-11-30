@@ -219,6 +219,12 @@ no longer fits one TCP segment; a few KB more heap per handshake; the computatio
 an elliptic-curve multiply. Decision after step 2's hardware test, depending on upstream.
 
 
+**Rule (2026-11-30): ML-KEM only as the hybrid X25519MLKEM768, never alone.** A hybrid shared secret is
+as strong as the stronger half, so it holds even if lattices fall: a claimed quantum attack on module
+lattices over power-of-two cyclotomic rings (the structure behind ML-KEM and ML-DSA) was announced in
+late 2026, unreviewed at the time of writing. The same reason keeps firmware signing on hash-based
+schemes (LMS/HSS today, SLH-DSA-SHA2 as the fallback) and off ML-DSA.
+
 **Decision 2026-11-29: wait for upstream, revisit each mbedTLS / TF-PSA-Crypto release.** ML-KEM is not
 in a released mbedTLS or TF-PSA-Crypto: the maintainers integrate ML-DSA first (through a PSA driver,
 not yet exposed to applications in TF-PSA-Crypto 1.2.0) and plan ML-KEM after it, with no date. Adding

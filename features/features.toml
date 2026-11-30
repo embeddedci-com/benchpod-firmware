@@ -251,6 +251,11 @@ firmware = "4.0.9"
 gateware = 68
 date = "2026-11-29"
 
+[[releases]]
+firmware = "4.0.10"
+gateware = 68
+date = "2026-11-30"
+
 [features.gpio]
 rev = 1
 firmware = "3.9.2"
@@ -1102,7 +1107,7 @@ note = "loader_update writes the boot loader of the running release (from its W2
 
 [features.prog_pull_warning]
 rev = 27
-firmware = "next"
+firmware = "4.0.10"
 dated = "code"
 docs = "API.md#prog_flash--flash-a-chip-over-its-programming-pins"
 note = "prog_flash warns when its data line cannot be pulled up (LA9-LA14 have no pull-up resistor, LA7-LA8 only pull down): the info/start reply and every status reply of the job carry warning and warning_code (BP0095), and a no answer or protocol error result ends with the same hint. The job still runs."
