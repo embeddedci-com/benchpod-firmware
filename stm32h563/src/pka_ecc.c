@@ -33,6 +33,7 @@
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS   /* the point and group coordinates */
 #include "pka_ecc.h"
 #include "rng.h"
+#include "bp_log.h"
 
 #include "stm32h5xx_hal.h"
 
@@ -87,9 +88,10 @@ int pka_ecc_init(void)
         s_state = (st == HAL_OK) ? 1 : -1;
         /* SR bit 1 (LMF, limited mode; not named in the H5 header): the PKA refuses the
            operations that take a secret (ECC scalar multiplication, ECDSA signature) and they
-           time out. Measured on STM32H563 with the RNG in NIST configuration A: always set. Those
+           time out. Measured: set on this STM32H563 after HAL_PKA_Init with the RNG running. Those
            stay in software then; ECDSA verification works in limited mode. */
         s_limited = (PKA->SR & (1u << 1)) != 0;
+        if (s_limited) LOG_W("[pka] limited mode: ECC scalar multiplication and signing run in software\n");
         s_init_diag[0] = (uint32_t)st;
         s_init_diag[1] = PKA->SR;
         s_init_diag[2] = PKA->CR;

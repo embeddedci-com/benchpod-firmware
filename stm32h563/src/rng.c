@@ -51,18 +51,8 @@ static void rng_init(void)
 
     __HAL_RCC_RNG_CLK_ENABLE();
     hrng.Instance = RNG;
-    if (HAL_RNG_Init(&hrng) == HAL_OK) {
-        /* NIST configuration A (AN4230): the HAL sets RNG_CR only, the noise-source and
-           health-test registers stay at their reset values. The PKA runs in limited mode (no
-           ECC scalar multiplication, no ECDSA signature) unless the RNG is in this configuration. */
-        RNG->CR |= RNG_CR_CONDRST;
-        RNG->NSCR = 0x0003AF66u;
-        RNG->HTCR = 0x00006A91u;
-        RNG->CR &= ~RNG_CR_CONDRST;
-        uint32_t t0 = HAL_GetTick();
-        while ((RNG->CR & RNG_CR_CONDRST) && (HAL_GetTick() - t0) < 10u) { }
-        s_ready = 1;
-    }
+    /* HAL_RNG_Init writes the NIST configuration (RNG_CR/NSCR/HTCR_NIST_VALUE). */
+    if (HAL_RNG_Init(&hrng) == HAL_OK) s_ready = 1;
 }
 
 /* Recovery after a failed read.  The HAL's own seed-error recovery (clear SEIS,

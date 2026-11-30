@@ -136,6 +136,10 @@ the ClientHello it supports, whatever its own order, so a client that sent only 
 a HelloRetryRequest and answers with P-256), and the cloud client sends its P-256 key share first.
 Peer points are checked on the curve before the PKA sees them, the PKA RAM is cleared after every
 operation, one operation runs at a time (a mutex), and a PKA error is a TLS error: no software retry.
+Measured: on this STM32H563 the PKA reports limited mode (SR bit 1) after `HAL_PKA_Init` with the RNG
+running. In that mode ECC scalar multiplication and ECDSA signing never start, so those stay in
+software (a boot log line says so) and only ECDSA verification runs on the PKA. The RNG must be
+running before `HAL_PKA_Init`, or the PKA does not initialize.
 `pka-selftest` (development builds) cross-checks it against software on the pod.
 
 A TLS 1.3 resumption repeats the key exchange (Go and Python offer only `psk_dhe_ke`), so opening a
