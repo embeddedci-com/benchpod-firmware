@@ -56,6 +56,7 @@
 #include "lan_tls.h"
 #include "mbedtls/ssl.h"
 #include "mbedtls/sha256.h"
+#include "tls13_hs_free.h"
 #include "bp_features.h"   /* BP_API: the mDNS TXT api= */
 #include "lwip/timeouts.h"
 #include "lwip/sys.h"            /* sys_now: connection idle times */
@@ -413,6 +414,10 @@ static void conn_note_client_key(int id, struct altcp_pcb *pcb)
         mbedtls_sha256(peer->pk_raw.p, peer->pk_raw.len, s_conn_fp[id], 0);
         __asm volatile("" ::: "memory");
         s_conn_fp_state[id] = 2;
+        /* The hash is all the pairing check reads, on every command. The certificate itself
+           (about 1 KB of heap) can go: the session ticket that carries it for resumption was
+           written during the handshake, and a resumed connection gets it back from that ticket. */
+        tls_peer_cert_release(ssl);
     } else {
         s_conn_fp_state[id] = 1;
     }

@@ -20,4 +20,11 @@
 /* No-op unless the handshake is over, the version is TLS 1.3 and the state is still there. */
 void tls13_handshake_release(mbedtls_ssl_context *ssl);
 
+/* Free the peer certificate (chain) the session keeps (MBEDTLS_SSL_KEEP_PEER_CERTIFICATE), once the
+   caller has taken what it needs from it. Only after the handshake: a TLS 1.3 server writes its
+   NewSessionTicket during the handshake and seals the client certificate into it
+   (lan_tls_resume.c), so call this after the first application data, not before. mbedtls_ssl_get_peer_cert()
+   returns NULL afterwards. No-op without a certificate. */
+void tls_peer_cert_release(mbedtls_ssl_context *ssl);
+
 #endif

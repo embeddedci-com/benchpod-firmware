@@ -8,6 +8,7 @@
 #include "ws_frame.h"
 #include "cloud_ca.h"
 #include "cloud_cert_time.h"   /* certificate validity dates (no RTC on the pod) */
+#include "tls13_hs_free.h"   /* tls_peer_cert_release */
 #include "board_info.h"
 #include "fault.h"        /* fault_unclean_resets_ack once the capabilities went out */
 #include "target_power.h"
@@ -688,8 +689,9 @@ static bool cl_cert_dates_ok(const uint8_t *hdrs, size_t n) {
     if (!s_cfg.tls || !s_pcb) return true;
     mbedtls_ssl_context *ssl = (mbedtls_ssl_context *)altcp_tls_context(s_pcb);
     const mbedtls_x509_crt *c = ssl ? mbedtls_ssl_get_peer_cert(ssl) : NULL;
-    if (!c) return true;     /* nothing kept to judge (chain already verified): not a failure */
+    if (!c) return true;     /* nothing kept to judge (chain already verified or released): not a failure */
     int64_t now = 0, d = 0;
+    bool ok = true;
     if (cct_http_date((const char *)hdrs, n, &d)) now = cct_accept_date(d);
     for (; c; c = c->next) {
         int64_t nb = cct_epoch(c->valid_from.year, c->valid_from.mon, c->valid_from.day,
@@ -701,10 +703,14 @@ static bool cl_cert_dates_ok(const uint8_t *hdrs, size_t n) {
             LOG_W("[cloud] server certificate %s (checked against %s)\n",
                   r == CCT_EXPIRED ? "expired" : "not valid yet", now ? "the server's Date" : "the firmware build date");
             cl_set_error(r == CCT_EXPIRED ? "server certificate expired" : "server certificate not valid yet");
-            return false;
+            ok = false;
+            break;
         }
     }
-    return true;
+    /* The chain (a few KB of heap, kept until the link closes) is not needed any more: the
+       chain was verified after the handshake and the dates are judged now. */
+    tls_peer_cert_release(ssl);
+    return ok;
 }
 
 /* JSON parsing is shared (see bp_json.h).  Aliased to the cl_* names the frame

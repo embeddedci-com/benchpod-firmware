@@ -135,8 +135,8 @@ static size_t tamper_from_end;
 /* Set: connect_once releases the TLS 1.3 handshake state (tls13_hs_free.h) of the server after its
    handshake, and of the client too when it does not signal new session tickets (then its
    NewSessionTicket is ignored). server_saved: heap bytes that release freed on the last server. */
-static int release_server_hs, release_client_hs;
-static long server_saved;
+static int release_server_hs, release_client_hs, release_peer_cert;
+static long server_saved, peer_saved;
 
 /* What the server saw on one connection. */
 typedef struct { int ok; int cert; uint8_t fp[32]; } seen_t;
@@ -199,6 +199,16 @@ static seen_t connect_once(ident_t *id, mbedtls_ssl_session *resume, mbedtls_ssl
         r.ok = 1;
         const mbedtls_x509_crt *peer = mbedtls_ssl_get_peer_cert(&s);
         if (peer) { r.cert = 1; key_fp(peer, r.fp); }
+        if (release_peer_cert && peer) {
+            long before = heap_live;
+            tls_peer_cert_release(&s);
+            peer_saved = before - heap_live;
+            if (mbedtls_ssl_get_peer_cert(&s) != NULL) { printf("peer cert still there\n"); failures++; }
+            /* the connection still carries data after it */
+            unsigned char y[4];
+            mbedtls_ssl_write(&c, (const unsigned char *)"pqr", 3);
+            if (mbedtls_ssl_read(&s, y, 3) != 3) { printf("no data after the certificate release\n"); failures++; }
+        }
         if (keep) { mbedtls_ssl_session_free(keep); mbedtls_ssl_session_init(keep); mbedtls_ssl_get_session(&c, keep); }
     }
     mbedtls_ssl_free(&c); mbedtls_ssl_free(&s); mbedtls_ssl_config_free(&cconf); free(p);
@@ -305,7 +315,13 @@ int main(void) {
     CHECK(heap_live - h0 <= leak_plain, "the release leaks: %ld B vs %ld B without it", heap_live - h0, leak_plain);
     CHECK(server_saved > 1000, "the release freed %ld B on the server", server_saved);
     printf("TLS 1.3 handshake state released: %ld B per server connection (host build)\n", server_saved);
-    release_server_hs = 0;
+    /* Freeing the client certificate once the pairing hash is read (net_server.c): resumed
+       connections still get the certificate back from the ticket and stay paired. */
+    release_peer_cert = 1;
+    run_mode("tickets, peer cert released", 0, 1);
+    CHECK(peer_saved > 300, "the certificate release freed %ld B", peer_saved);
+    printf("peer certificate released: %ld B per connection (host build)\n", peer_saved);
+    release_server_hs = release_peer_cert = 0;
     /* A client that releases its state does not ask for tickets (the cloud client): the server's
        NewSessionTicket arrives after the release and is ignored; data still flows both ways. */
     {
