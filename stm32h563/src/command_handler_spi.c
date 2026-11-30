@@ -187,13 +187,32 @@ void spi_on_gateware_reconfigured(void) {
 
 /* ---- spi_xfer ---- */
 
+/* The three commands' buffers share one scratch (they were eight separate statics, 9.0 KB; this is
+   4.4 KB): a command handler runs whole on the hw worker, one at a time, never inside another,
+   and none keeps a pointer past its reply (send_built hands a whole line to at_send_data). */
+static union {
+    struct {
+        char     b64[B64URL_ENCODED_LEN(SPI_XFER_CMD_MAX) + 8];
+        uint8_t  tx[SPI_XFER_CMD_MAX + 4], rx[SPI_XFER_CMD_MAX];
+        char     resp[BP_CLOUD_REPLY_MAX];
+    } xfer;
+    struct {
+        uint8_t  buf[SPI_READ_CMD_MAX];
+        char     resp[BP_CLOUD_REPLY_MAX];
+    } read;
+    struct {
+        char     b64[B64URL_ENCODED_LEN(SPI_XFER_CMD_MAX) + 8];
+        uint8_t  data[SPI_XFER_CMD_MAX + 4];
+    } write;
+} s_scratch;
+
 void handle_spi_xfer(int conn_id, const char *json) {
     if (!session_or_error(conn_id)) return;
-    static char    b64[B64URL_ENCODED_LEN(SPI_XFER_CMD_MAX) + 8];
-    static uint8_t tx[SPI_XFER_CMD_MAX + 4], rx[SPI_XFER_CMD_MAX];
+    char *const b64 = s_scratch.xfer.b64;
+    uint8_t *const tx = s_scratch.xfer.tx, *const rx = s_scratch.xfer.rx;
     size_t n = 0;
-    if (bp_json_get_fit(json, "tx", b64, sizeof(b64)) != 1 ||
-        b64url_decode(b64, tx, sizeof(tx), &n) != 0 || n == 0 || n > SPI_XFER_CMD_MAX) {
+    if (bp_json_get_fit(json, "tx", b64, sizeof(s_scratch.xfer.b64)) != 1 ||
+        b64url_decode(b64, tx, sizeof(s_scratch.xfer.tx), &n) != 0 || n == 0 || n > SPI_XFER_CMD_MAX) {
         send_error(conn_id, "tx must be 1..768 bytes of base64url"); return;
     }
     char csm[12];
@@ -212,9 +231,8 @@ void handle_spi_xfer(int conn_id, const char *json) {
     if (rc == -3) { spi_session_end(); send_error(conn_id, "the SPI engine was reset: spi_start again"); return; }
     if (rc != 0)  { send_error(conn_id, "spi transfer failed"); return; }
 
-    static char resp[BP_CLOUD_REPLY_MAX];
     bp_emit_t e;
-    bp_emit_init(&e, resp, sizeof(resp));
+    bp_emit_init(&e, s_scratch.xfer.resp, sizeof(s_scratch.xfer.resp));
     bp_emit_raw(&e, "{\"status\":\"ok\",\"data\":{\"rx\":\"");
     size_t room = e.cap - e.len;
     size_t w = b64url_encode(rx, n, e.buf + e.len, room);
@@ -256,12 +274,11 @@ void handle_spi_flash(int conn_id, const char *json) {
             len == 0 || len > SPI_READ_CMD_MAX) {
             send_error(conn_id, "read needs addr and len 1..1024"); return;
         }
-        static uint8_t buf[SPI_READ_CMD_MAX];
+        uint8_t *const buf = s_scratch.read.buf;
         int rc = spi_flash_read(&k_io, addr, buf, len);
         if (rc) { flash_error(conn_id, rc); return; }
-        static char resp[BP_CLOUD_REPLY_MAX];
         bp_emit_t e;
-        bp_emit_init(&e, resp, sizeof(resp));
+        bp_emit_init(&e, s_scratch.read.resp, sizeof(s_scratch.read.resp));
         bp_emit(&e, "{\"status\":\"ok\",\"data\":{\"addr\":%lu,\"len\":%lu,\"data\":\"",
                 (unsigned long)addr, (unsigned long)len);
         size_t w = b64url_encode(buf, len, e.buf + e.len, e.cap - e.len);
@@ -295,12 +312,12 @@ void handle_spi_flash(int conn_id, const char *json) {
     }
 
     if (strcmp(op, "write") == 0) {
-        static char    b64[B64URL_ENCODED_LEN(SPI_XFER_CMD_MAX) + 8];
-        static uint8_t data[SPI_XFER_CMD_MAX + 4];
+        char *const b64 = s_scratch.write.b64;
+        uint8_t *const data = s_scratch.write.data;
         size_t n = 0;
         if (!get_u32(json, "addr", &addr)) { send_error(conn_id, "write needs addr"); return; }
-        if (bp_json_get_fit(json, "data", b64, sizeof(b64)) != 1 ||
-            b64url_decode(b64, data, sizeof(data), &n) != 0 || n == 0 || n > SPI_XFER_CMD_MAX) {
+        if (bp_json_get_fit(json, "data", b64, sizeof(s_scratch.write.b64)) != 1 ||
+            b64url_decode(b64, data, sizeof(s_scratch.write.data), &n) != 0 || n == 0 || n > SPI_XFER_CMD_MAX) {
             send_error(conn_id, "data must be 1..768 bytes of base64url"); return;
         }
         bool verify = !has_key(json, "verify") || bp_json_flag(json, "verify");

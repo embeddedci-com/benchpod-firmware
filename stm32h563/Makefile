@@ -467,11 +467,13 @@ C_SOURCES += src/usb_host.c src/usb_host_desc.c src/usb_host_reply.c \
              $(TUSB)/class/hid/hid_host.c src/usb_hid.c src/usb_hid_core.c
 endif
 
-# Dev builds that need static RAM take it from the FreeRTOS heap (275 KB before the deductions
-# below; 16 KB of it came from lwIP in 4.0.10: MEM_SIZE 48 to 32 KB):
+# Dev builds that need static RAM take it from the FreeRTOS heap (282 KB before the deductions
+# below; 16 KB of it came from lwIP in 4.0.10: MEM_SIZE 48 to 32 KB, 7 KB in 4.0.10 from sharing
+# the cloud client's and the SPI handlers' scratch buffers, which paid for the main stack's
+# doubling to 8 KB):
 # USB_HOST=1 6 KB (the host stack and its classes, a 1 KB descriptor buffer, the HID class). XIP_RAM=1
 # takes none: its images run from the adc_pool's RAM (XIP_RAM_KB below).
-HEAP_KB := 275
+HEAP_KB := 282
 # TLS 1.3's PSA state is static RAM, and the main stack (main() before the scheduler, then every
 # interrupt) is what static RAM leaves: 1 KB of heap goes to it so it keeps the 4 KB the linker
 # script asks for (_Min_Stack_Size; 3,120 B left USB dead). The two 1 KB log rings that survive a
@@ -487,7 +489,7 @@ endif
 ifeq ($(USB_HOST_LOG),1)
 HEAP_KB := $(shell expr $(HEAP_KB) - 3)
 endif
-ifneq ($(HEAP_KB),275)
+ifneq ($(HEAP_KB),282)
 DEFS      += -DBENCHPOD_HEAP_KB=$(HEAP_KB)U
 endif
 
