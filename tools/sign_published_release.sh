@@ -59,18 +59,25 @@ PY
 $FWSIGN sign --key "$KEY" $LMS_ARG --target firmware --release "${TAG#v}" bench_pod_stm32.bin
 $FWSIGN sign-blobs --key "$KEY" $LMS_ARG --release "${TAG#v}" blobs-manifest.json
 $FWSIGN verify $PUBS --target firmware bench_pod_stm32.bin >/dev/null
-for b in gw0 gw1 esp; do $FWSIGN verify $PUBS --target $b blob-$b.bin >/dev/null; done
-echo "all four signatures verify against keys/release-N.pub"
+# Every blob in the manifest (gw0, gw1, esp, gw2, bridge, xip, xip_prog, ...), not a fixed list.
+BLOBS=$(python3 -c 'import json; print(" ".join(b["file"][5:-4] for b in json.load(open("blobs-manifest.json"))["blobs"]))')
+for b in $BLOBS; do $FWSIGN verify $PUBS --target $b blob-$b.bin >/dev/null; done
+echo "the firmware and every blob ($BLOBS) verify against keys/release-N.pub"
 
-SIGS="bench_pod_stm32.bin.sig blob-gw0.bin.sig blob-gw1.bin.sig blob-esp.bin.sig"
+SIGS="bench_pod_stm32.bin.sig"
+for b in $BLOBS; do SIGS="$SIGS blob-$b.bin.sig"; done
 if [ -n "$LMS_KEY" ]; then
   $FWSIGN verify $PUBS $LMS_PUBS --target firmware bench_pod_stm32.bin bench_pod_stm32.bin.sig2 >/dev/null
-  for b in gw0 gw1 esp; do $FWSIGN verify $PUBS $LMS_PUBS --target $b blob-$b.bin blob-$b.bin.sig2 >/dev/null; done
-  echo "all four format 2 manifests verify against keys/lms-release-N.pub"
-  SIGS="$SIGS bench_pod_stm32.bin.sig2 blob-gw0.bin.sig2 blob-gw1.bin.sig2 blob-esp.bin.sig2"
+  SIGS="$SIGS bench_pod_stm32.bin.sig2"
+  for b in $BLOBS; do
+    [ "$b" = bridge ] && continue   # the bridge checks format 1 manifests itself: no .sig2
+    $FWSIGN verify $PUBS $LMS_PUBS --target $b blob-$b.bin blob-$b.bin.sig2 >/dev/null
+    SIGS="$SIGS blob-$b.bin.sig2"
+  done
+  echo "the format 2 manifests (all but the bridge) verify against keys/lms-release-N.pub"
 fi
 if [ "$UPLOAD" = "--upload" ]; then
-  gh release upload "$TAG" --repo "$REPO" $SIGS
+  gh release upload "$TAG" --repo "$REPO" --clobber $SIGS
   echo "uploaded to $TAG: $SIGS"
 else
   OUT=${OUT:-$HERE/../stm32h563/build/signed-$TAG}
