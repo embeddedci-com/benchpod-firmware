@@ -100,7 +100,7 @@ directions:
 | Property | How |
 |---|---|
 | Confidentiality + integrity | TLS (WSS). The pod dials **out**; it never accepts an inbound cloud connection, so it needs no port forwarded. |
-| Server authentication | The server certificate chain is verified against **two Let's Encrypt roots embedded in the firmware** (ISRG Root X1 and X2), plus an SNI/CN-SAN hostname check. From firmware 4.0.8 four more roots are embedded as a fallback (GTS Root R1 and R4 from Google Trust Services, DigiCert Global Root G2, SSL.com TLS ECC Root CA 2022): the pod loads them only after the first two refused the server's chain, so a switch of the server's CA (Cloudflare issues from several) does not strand pods already deployed. Verification is enforced, not advisory — a failed verify drops the link. The old unauthenticated bring-up mode was removed, and any stored `verify=0` from older firmware is upgraded on load so it cannot downgrade a link. |
+| Server authentication | The server certificate chain is verified against **elliptic-curve roots embedded in the firmware**: ISRG Root X2 (Let's Encrypt, ECDSA P-384) first, plus an SNI/CN-SAN hostname check. From firmware 4.0.8 two more ECDSA roots are embedded as a fallback (GTS Root R4 from Google Trust Services and SSL.com TLS ECC Root CA 2022): the pod loads them only after the first one refused the server's chain, so a switch of the server's CA (Cloudflare issues from several) does not strand pods already deployed. From firmware 4.0.10 the built-in trust is **ECDSA only**: the pod offers only ECDSA signature algorithms and accepts only EC certificates (P-256 or P-384, SHA-256 or SHA-384 signatures) anywhere in the chain, and no RSA root is embedded, so an RSA certificate or an RSA CA key cannot impersonate the server. A [company CA](#cloud_ca--cloud_proxy-company-ca-and-http-proxy-for-the-cloud-link) you install yourself may be RSA (a TLS-inspecting proxy re-signs with it): with one installed the pod accepts RSA again. Verification is enforced, not advisory: a failed verify drops the link. The old unauthenticated bring-up mode was removed, and any stored `verify=0` from older firmware is upgraded on load so it cannot downgrade a link. |
 | Device authentication | Ed25519 challenge–response. The pod fetches a server nonce, signs it with its device private key, and presents `device_id` + nonce + signature on the WebSocket upgrade; the server verifies against the public key registered for that device. |
 | Key custody | The private key is generated on-device from the hardware TRNG at first boot, stored in its own flash sector, and **never leaves the unit** — the pod only ever signs. |
 
@@ -6082,7 +6082,13 @@ See `docs/design/cloud-hardening.md` section 3.
 installed with the upload path as target `ca` (`ota_begin` with `"target":"ca"` from the cloud, WS
 `ota.begin`, `ota_begin` over the USB network adapter, or the USB console's `upload-begin ca` on
 firmware before 3.9.0; `benchpod cloud ca set corp.pem` picks the way); it
-must parse as X.509 and is trusted in addition to the built-in roots.
+must parse as X.509 and is trusted in addition to the built-in roots. From firmware 4.0.10 the
+built-in roots alone are ECDSA only (EC P-256/P-384 certificates, no RSA); a config with a company CA
+installed also accepts RSA certificates and RSA signatures, so a proxy that re-signs with an RSA
+company CA keeps working. Without a company CA, a server (or proxy) that presents an RSA certificate
+is refused, and `status` shows `last_error` `server sent an RSA certificate: pod trusts ECDSA only`;
+install the proxy's CA to allow it. A self-hosted cloud server (`cloud_set` with its own `host`) must
+present an ECDSA chain that ends at a built-in root, or at a company CA you installed.
 `cloud_proxy` replies `{"host":"...","port":3128,"auth":true}` or `{}`; the password is never shown.
 The pod sends `CONNECT <server>:443` with the server's host name and, when set, Basic proxy auth.
 Setting or clearing either reconnects the cloud. Reading is T0; setting and clearing are T2.

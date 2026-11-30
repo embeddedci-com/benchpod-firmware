@@ -224,6 +224,7 @@ C_SOURCES := \
   src/lease_local.c \
   src/net_reload.c \
   src/cloud_ca.c \
+  src/cloud_tls_policy.c \
   src/cloud_extras.c \
   src/lan_tls.c \
   src/lan_tls_pem.c src/lan_clients.c src/lan_tls_resume.c src/tls13_hs_free.c \
@@ -547,7 +548,7 @@ COLD_OS_OBJS := console adc_cal dac_limits ota wifi_bridge wifi_bridge_net wifi_
                 esp_wifi_ctrl lan_tls lan_tls_pem usb_check usb_check_core \
                 sensor_def_compile sensor_def_expr sensor_def_json \
                 dhcp mdns mdns_out mdns_domain mdns_nsec mdns_nsec_lwip net_dhcp usb_dhcpd \
-                cloud_cert_time cloud_ca fw_boot fault command_handler_ota blob_store c3_update \
+                cloud_cert_time cloud_ca cloud_tls_policy fw_boot fault command_handler_ota blob_store c3_update \
                 boot_guard boot_policy fw_sign device_identity config_store wiring_store wiring_doc \
                 command_handler_policy pod_policy lan_clients esp_rom_flash c3_image command_handler_esp \
                 command_handler_device command_handler_recovery command_handler_xip module_eeprom cal_data \
