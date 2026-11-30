@@ -301,11 +301,14 @@ static int nvm_status(prog_ctx_t *c, bool *busy) {
 static int nvm_wait(prog_ctx_t *c, uint32_t tmo_ms) {
     uint32_t t0 = now(c);
     for (;;) {
+        /* Deadline before the status read: a preemption longer than the timeout (during the pause)
+           must not end the wait without one more look at the chip. */
+        bool late = now(c) - t0 >= tmo_ms;
         bool busy;
         TRY(nvm_status(c, &busy));
         if (!busy) return PROG_OK;
+        if (late) return PROG_E_TIMEOUT;
         pause_us(c, 500);
-        if (now(c) - t0 >= tmo_ms) return PROG_E_TIMEOUT;
     }
 }
 

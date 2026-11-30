@@ -157,9 +157,13 @@ static size_t op_uart_read(void *io, uint8_t *buf, size_t n, uint32_t timeout_ms
     size_t   k = 0;
     uint32_t t0 = HAL_GetTick();
     while (k < n) {
+        /* The deadline is taken before the read, so the last read always comes after it: this task
+           can be preempted for longer than the timeout (a TLS handshake on the net task), and the
+           reply is then already in the FPGA FIFO. Checking the clock after the read gave up on it. */
+        bool late = HAL_GetTick() - t0 >= timeout_ms;
         fpga_uart_tx_pump();
         k += fpga_uart_read(buf + k, n - k);
-        if (k >= n || HAL_GetTick() - t0 >= timeout_ms) break;
+        if (late) break;
     }
     if (k) w->tx_tail = 0;                     /* a reply came: what was sent before it is out */
     return k;
