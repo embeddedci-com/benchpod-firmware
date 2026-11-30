@@ -23,6 +23,9 @@
    it. Returns 0 or a negative value (every later P-256/P-384 operation then fails with
    PKA_ERR_HW: no silent fallback to software). */
 int pka_ecc_init(void);
+const uint32_t *pka_ecc_init_diag(void);
+/* 1 when the PKA runs in limited mode (verification only; multiplication and signing in software) */
+int pka_ecc_limited(void);
 
 /* Counters, for diagnostics: operations done on the PKA and PKA faults since boot. */
 uint32_t pka_ecc_ops(void);

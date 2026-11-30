@@ -32,6 +32,7 @@
 
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS   /* the point and group coordinates */
 #include "pka_ecc.h"
+#include "rng.h"
 
 #include "stm32h5xx_hal.h"
 
@@ -53,7 +54,11 @@
 
 static PKA_HandleTypeDef s_hpka;
 static SemaphoreHandle_t s_lock;
-static int s_state;                  /* 0 not initialized, 1 ready, -1 failed */
+static uint32_t s_init_diag[5];    /* HAL status, PKA SR/CR, RNG CR/SR after init */
+const uint32_t *pka_ecc_init_diag(void) { return s_init_diag; }
+static int s_state;
+static int s_limited;                /* PKA in limited mode: verification only */
+int pka_ecc_limited(void) { return s_limited; }                  /* 0 not initialized, 1 ready, -1 failed */
 static volatile uint32_t s_ops, s_faults;
 
 /* |a| = 3, negative: a = -3 on both NIST curves. */
@@ -72,9 +77,24 @@ int pka_ecc_init(void)
 
     (void)xSemaphoreTake(s_lock, portMAX_DELAY);
     if (s_state == 0) {
+        /* The PKA erases its RAM and sets INITOK only with the RNG clocked and enabled
+           (it draws on the RNG for its countermeasures), and our RNG starts lazily. */
+        uint32_t w;
+        (void)rng_get32(&w);
         __HAL_RCC_PKA_CLK_ENABLE();
         s_hpka.Instance = PKA;
-        s_state = (HAL_PKA_Init(&s_hpka) == HAL_OK) ? 1 : -1;
+        HAL_StatusTypeDef st = HAL_PKA_Init(&s_hpka);
+        s_state = (st == HAL_OK) ? 1 : -1;
+        /* SR bit 1 (LMF, limited mode; not named in the H5 header): the PKA refuses the
+           operations that take a secret (ECC scalar multiplication, ECDSA signature) and they
+           time out. Measured on STM32H563 with the RNG in NIST configuration A: always set. Those
+           stay in software then; ECDSA verification works in limited mode. */
+        s_limited = (PKA->SR & (1u << 1)) != 0;
+        s_init_diag[0] = (uint32_t)st;
+        s_init_diag[1] = PKA->SR;
+        s_init_diag[2] = PKA->CR;
+        s_init_diag[3] = RNG->CR;
+        s_init_diag[4] = RNG->SR;
         if (s_state > 0) HAL_PKA_RAMReset(&s_hpka);
     }
     (void)xSemaphoreGive(s_lock);
@@ -152,6 +172,11 @@ static int pka_mul(mbedtls_ecp_group *grp, mbedtls_ecp_point *R, const mbedtls_m
     PKA_ECCMulOutTypeDef outp = { .ptX = rx, .ptY = ry };
 
     if (HAL_PKA_ECCMul(&s_hpka, &in, PKA_TIMEOUT_MS) != HAL_OK) {
+        s_init_diag[0] = 0x100u | (uint32_t)s_hpka.ErrorCode;
+        s_init_diag[1] = PKA->SR;
+        s_init_diag[2] = PKA->CR;
+        s_init_diag[3] = RNG->CR;
+        s_init_diag[4] = RNG->SR;
         s_faults++;
         ret = PKA_ERR_HW;
         goto cleanup;
@@ -192,7 +217,7 @@ int __wrap_mbedtls_ecp_mul(mbedtls_ecp_group *grp, mbedtls_ecp_point *R, const m
                            void *p_rng)
 {
     size_t nb = curve_bytes(grp);
-    if (nb == 0) return __real_mbedtls_ecp_mul(grp, R, m, P, f_rng, p_rng);
+    if (nb == 0 || pka_ecc_init() != 0 || s_limited) return __real_mbedtls_ecp_mul(grp, R, m, P, f_rng, p_rng);
     return pka_mul(grp, R, m, P, nb);
 }
 
@@ -202,7 +227,7 @@ int __wrap_mbedtls_ecp_mul_restartable(mbedtls_ecp_group *grp, mbedtls_ecp_point
                                        mbedtls_ecp_restart_ctx *rs_ctx)
 {
     size_t nb = curve_bytes(grp);
-    if (nb == 0 || rs_ctx != NULL) {
+    if (nb == 0 || rs_ctx != NULL || pka_ecc_init() != 0 || s_limited) {
         return __real_mbedtls_ecp_mul_restartable(grp, R, m, P, f_rng, p_rng, rs_ctx);
     }
     return pka_mul(grp, R, m, P, nb);

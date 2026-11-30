@@ -251,6 +251,10 @@ static void test_curve(st_t *t, mbedtls_ecp_group_id id, const char *name, int n
         check(t, name, "off-curve public key refused (verify)", ret == MBEDTLS_ERR_ECP_INVALID_KEY);
     }
     say(t, "%s: %s\r\n", name, t->fails != fails0 ? "FAILED" : "ok");
+    { const uint32_t *d = pka_ecc_init_diag();
+      say(t, "  last PKA diag: %08lx SR %08lx CR %08lx RNG CR %08lx SR %08lx NSCR %08lx HTCR %08lx PKA SR now %08lx\r\n", (unsigned long)d[0],
+          (unsigned long)d[1], (unsigned long)d[2], (unsigned long)d[3], (unsigned long)d[4],
+          (unsigned long)RNG->NSCR, (unsigned long)RNG->HTCR, (unsigned long)PKA->SR); }
 out:
     mbedtls_ecp_group_free(&grp);
     mbedtls_mpi_free(&da); mbedtls_mpi_free(&db); mbedtls_mpi_free(&r); mbedtls_mpi_free(&s);
@@ -286,10 +290,15 @@ void pka_selftest(int n, console_out_t out, void *ctx)
     DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
 
     if (pka_ecc_init() != 0) {
-        say(&t, "pka-selftest: PKA init failed\r\n");
+        { const uint32_t *d = pka_ecc_init_diag(); char m[128];
+          snprintf(m, sizeof m, "pka-selftest: PKA init failed (hal %lu PKA SR %08lx CR %08lx RNG CR %08lx SR %08lx)\r\n",
+                   (unsigned long)d[0], (unsigned long)d[1], (unsigned long)d[2], (unsigned long)d[3], (unsigned long)d[4]);
+          say(&t, m); }
         return;
     }
     uint32_t ops0 = pka_ecc_ops(), faults0 = pka_ecc_faults();
+    if (pka_ecc_limited())
+        say(&t, "PKA limited mode: scalar multiplication and signing run in software, verification on the PKA\r\n");
 
     test_curve(&t, MBEDTLS_ECP_DP_SECP256R1, "P-256", n);
     print_times(&t, "P-256");
