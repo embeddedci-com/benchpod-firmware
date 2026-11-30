@@ -106,6 +106,7 @@
 #include "mbedtls/memory_buffer_alloc.h"
 #include "mbedtls/ssl_cache.h"
 #include "mbedtls/ssl_ticket.h"
+#include "altcp_tls_bp.h"
 #include "lan_tls_resume.h"   /* BenchPod: tickets carry the client certificate; none: no resume */
 
 #include "mbedtls/ssl_internal.h" /* to call mbedtls_flush_output after ERR_MEM */
@@ -169,6 +170,15 @@ altcp_mbedtls_flush_output(altcp_mbedtls_state_t* state)
   }
 }
 
+/* BenchPod: see altcp_tls_bp.h. */
+static altcp_tls_bp_admit_fn s_admit;
+
+void
+altcp_tls_bp_set_admit(altcp_tls_bp_admit_fn fn)
+{
+  s_admit = fn;
+}
+
 /* callback functions from inner/lower connection: */
 
 /** Accept callback from lower connection (i.e. TCP)
@@ -182,6 +192,12 @@ altcp_mbedtls_lower_accept(void *arg, struct altcp_pcb *accepted_conn, err_t err
   struct altcp_pcb *listen_conn = (struct altcp_pcb *)arg;
   if (listen_conn && listen_conn->state && listen_conn->accept) {
     err_t setup_err;
+    /* BenchPod: ask before allocating anything. mbedtls_ssl_setup takes the ~21 KB record buffers
+       from the heap, so a client that is going to be refused must not get that far. A refusal
+       is an error return: lwIP's TCP layer aborts the inner connection. */
+    if (s_admit != NULL && !s_admit(accepted_conn)) {
+      return ERR_MEM;
+    }
     altcp_mbedtls_state_t *listen_state = (altcp_mbedtls_state_t *)listen_conn->state;
     /* create a new altcp_conn to pass to the next 'accept' callback */
     struct altcp_pcb *new_conn = altcp_alloc();

@@ -19,4 +19,16 @@ static inline bool tls_admit_ok(size_t free_total, size_t largest_block)
     return free_total >= TLS_ADMIT_FREE_FLOOR && largest_block >= TLS_ADMIT_BLOCK_FLOOR;
 }
 
+/* Heap one LAN TLS session takes while open (measured on 4.0.9: 26,680 B, freed on close). */
+#define TLS_ADMIT_SESSION_BYTES  26700u
+
+/* The same check before the session is allocated: the free total must cover the session as well
+   as the floor. The block floor stays as it is (the allocator may split a bigger block, so it can
+   only be checked exactly after); srv_accept runs tls_admit_ok once the session exists. */
+static inline bool tls_admit_pre_ok(size_t free_total, size_t largest_block)
+{
+    return free_total >= TLS_ADMIT_FREE_FLOOR + TLS_ADMIT_SESSION_BYTES &&
+           largest_block >= TLS_ADMIT_BLOCK_FLOOR;
+}
+
 #endif /* TLS_ADMIT_H */
