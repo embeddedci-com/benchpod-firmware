@@ -31,12 +31,19 @@ has to change with it. The host build cannot see this, so a hardware boot is the
 
 ### The stack guard, and what a hit looks like
 
-The linker script reserves `_Min_Stack_Size` (4 KB) for the main stack (`main()` before the
+The linker script reserves `_Min_Stack_Size` (8 KB since 2026-11-30, 4 KB before) for the main stack (`main()` before the
 scheduler, then every interrupt), and newlib's heap stops `MPU_STACK_GUARD_BYTES` (32) below it
 (`libc_heap.c`). The guard is those 32 bytes. A real overflow pushes the exception frame onto the
 same stack, which then also faults: the core can lock up instead of reporting the fault, and the
 watchdog resets the pod. That is still better than silent corruption, but the crash record may
 be missing. `diag msp_min` (the main stack watermark) counts the 32 guard bytes as free.
+
+`MSPLIM` (set in `Reset_Handler` to `_estack - _Min_Stack_Size`, the stack's bottom) catches what
+the guard cannot: a frame that moves SP past the 32 bytes without writing to them. A push below it
+raises a UsageFault with `CFSR.STKOF` (bit 20; `USGFAULTENA` is set in `mpu_init`, so `fault.c`
+records `UsageFault ... cfsr=0x00100000`). The exception frame is then stacked at the limit as
+well, so the lock-up case above still applies; it is not bench-tested yet (next step 1). The
+first-stage loader has neither the guard nor `MSPLIM`.
 
 ## Left open, on purpose
 
