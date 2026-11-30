@@ -139,6 +139,9 @@ bool pod_policy_lan_pairing(void) { return true; }
 policy_src_t command_handler_policy_src(int c) { (void)c; return POLICY_SRC_LAN; }
 bool net_conn_on_usb(int c) { (void)c; return false; }
 uint32_t net_lan_tls_refused(void) { return 0; }
+uint32_t lan_tls_rx_record_max(void) { return 16384; }
+uint32_t lan_tls_rx_record_peak(void) { return 16384; }
+uint32_t lan_tls_rx_records_over_4k(void) { return 4294967295u; }
 unsigned sys_health_msp_free(void) { return 0; }
 unsigned sys_health_libc_heap_used(void) { return 0; }
 bool net_conn_lan_paired(int c) { (void)c; return false; }
@@ -276,6 +279,9 @@ static void test_lan_is_complete(void) {
                            "local_lease", "heap_min", "stack_min", "fpga_switch" };
     for (size_t i = 0; i < sizeof(keep) / sizeof(keep[0]); i++)
         CHECK(has(keep[i]), "LAN status lacks %s", keep[i]);
+    /* lan_tls reports the receive record sizes (tls_rec_stats.h). */
+    CHECK(has("rx_record_max") && has("rx_record_peak") && has("rx_records_over_4k"),
+          "lan_tls lacks the rx record fields");
     /* The diagnostics are in `diag` (3.10.9), in neither form. */
     for (size_t i = 0; i < sizeof(k_diag) / sizeof(k_diag[0]); i++)
         CHECK(!has(k_diag[i]), "LAN status still has %s (it belongs in diag)", k_diag[i]);
