@@ -565,7 +565,22 @@ COLD_OS_OBJS := console adc_cal dac_limits ota wifi_bridge wifi_bridge_net wifi_
                 stm32h5xx_hal_uart_ex stm32h5xx_hal_dma_ex stm32h5xx_hal_adc stm32h5xx_hal_adc_ex \
                 stm32h5xx_hal_i2c stm32h5xx_hal_i2c_ex sensor_stim usbh cdc_host hid_host
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS))): CFLAGS += -Os
+# More cold code at -Os (2026-11-30): per command, per connection or at boot, none on a data path.
+#   cloud_extras/caps/caps_hw.c (cloud setup and capability reports), lan_tls_resume.c, tls13_hs_free.c,
+#   usb_host.c, usb_host_desc.c, usb_host_reply.c (USB host command setup and the device report),
+#   wifi_scan.c, esp_part_table.c, module_link.c, sys_health.c, die_health.c, net_evict.c,
+#   bp_json.c (command parsing), bp_errors.c (error replies), command_handler.c (the dispatcher and
+#   reply wrappers), lwIP dns.c, igmp.c, ip4_frag.c, icmp.c, altcp_alloc.c.
+# Not here on purpose (data paths or timing): command_handler_{capture,dap,uart,transport,bus_send}.c,
+# sensor_mgr.c and sensor_def_{vm,regs,inst}.c (the sensor engine answers a bus in real time),
+# usb_flash.c, msc_host.c, usb_msc.c, power_profile.c, hw_worker.c, lwIP tcp/ip/pbuf.
+COLD_OS_OBJS2 := cloud_extras cloud_caps cloud_caps_hw lan_tls_resume tls13_hs_free usb_host usb_host_desc \
+                 usb_host_reply wifi_scan esp_part_table module_link sys_health die_health net_evict \
+                 bp_json bp_errors command_handler dns igmp ip4_frag icmp altcp_alloc
+$(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS2))): CFLAGS += -Os
 $(BUILD_DIR)/mbedtls/lms.o $(BUILD_DIR)/mbedtls/lmots.o: CFLAGS += -Os
+# monocypher (Ed25519 verify of a firmware image, X25519 for the pairing): once per update or session.
+$(BUILD_DIR)/monocypher.o $(BUILD_DIR)/monocypher-ed25519.o: CFLAGS += -Os
 # -O2: measured on a v3r2 pod (2026-11-05, with the ICACHE on) AES-GCM 1.75x and SHA-256 1.2x
 # faster than -Og, a 1M-sample LAN ADC read-back 3.8 s -> 2.3 s, for 8 KB more flash.
 # ota_commit.c's RAM-resident code is guarded against -O2 turning loops into libcalls.
@@ -665,6 +680,13 @@ $(BUILD_DIR)/mbedtls:
 
 $(BUILD_DIR)/mbedtls/%.o: $(MBEDTLS)/library/%.c | $(BUILD_DIR)/mbedtls
 	$(CC) -c $(CFLAGS) $< -o $@
+
+# mbedTLS at -Os except the bulk record path: AES, GCM (the GHASH loop) and SHA-256 stay -O2, and
+# constant_time (the tag compare). Everything else here runs once per handshake or per update
+# (bignum, ecp, PSA, X.509, ASN.1, the SSL state machine, SHA-512/384). It costs handshake time:
+# bench it (docs/design/memory-budget.md has the figure).
+MBEDTLS_HOT := aes aesce aesni gcm sha256 constant_time
+$(filter-out $(addprefix $(BUILD_DIR)/mbedtls/,$(addsuffix .o,$(MBEDTLS_HOT))),$(MBEDTLS_OBJS)): CFLAGS += -Os
 
 .DEFAULT_GOAL := all
 
