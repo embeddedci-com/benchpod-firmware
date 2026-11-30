@@ -197,6 +197,7 @@ int prog_wire_open_2w(prog_wire_ops_t *ops, void *mem, unsigned clk_ch, unsigned
     int rc = fpga_swd_arm(clk_ch, data_ch);
     if (rc != 0) return rc;
     w->two_wire = true;
+    /* Not held on a channel without a pull-up resistor: prog_job.c warns (prog_reply.h). */
     (void)la_pull_hold(data_ch, LA_PULL_UP, PULL_STR_10K, &w->data_pull);
     ops_fill(ops, w);
     /* Clock high, data released: the idle state every protocol starts from. */
@@ -220,6 +221,13 @@ int prog_wire_open_uart(prog_wire_ops_t *ops, void *mem, unsigned data_ch, char 
     }
     uart_pins_hold_rx(&w->uart_pins);
     return 0;
+}
+
+bool prog_wire_pull_held(const prog_wire_ops_t *ops)
+{
+    const wire_t *w = ops ? ops->io : NULL;
+    if (!w) return false;
+    return w->uart ? la_pull_token_held(&w->uart_pins.rx_hold) : la_pull_token_held(&w->data_pull);
 }
 
 void prog_wire_close(prog_wire_ops_t *ops)

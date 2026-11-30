@@ -3435,7 +3435,7 @@ Meanwhile captures, uploads, updates and DAP, SPI or I2C sessions answer busy.
 |---|---|
 | `op` | `info` (enter programming mode and read the chip's ID, nothing written), `start`, `status`, `abort` |
 | `proto` | `updi`, `pic`, `c2`, `tpi`, `pdi`, `sbw` |
-| `clk`, `data` | LA pins (1..14); `updi` takes `data` only; `sbw`: TEST and RST/NMI |
+| `clk`, `data` | LA pins (1..14); `updi` takes `data` only; `sbw`: TEST and RST/NMI. Use a `data` channel with a pull-up (below) |
 | `reset` | `pic` and `tpi`: `"nrst"` (default, the pod's reset pin) or an LA pin, driven open-drain |
 | `mem` | `flash` (default), `eeprom`, `config` (PIC configuration words, AVR fuses, C2 lock byte), `user` (AVR user row, PIC user ID) |
 | `addr` | start address in that memory, in bytes (PIC: 2 bytes per word) |
@@ -3490,6 +3490,27 @@ ignored.
 the image's, in hex: a byte, or a word for PIC flash and user ID), `timeout (the chip stayed busy)`, `protocol error (an answer the protocol does not
 allow)`, `memory, address, length or page size not valid here`, `could not read the staged image`,
 `not supported (this chip, memory or protocol)`, `aborted`.
+
+Data-line pull-up (firmware after 4.0.9, feature `prog_pull_warning`): every protocol reads its data
+line while the pod has released it, so the pod holds a pull-up on the `data` channel for the job
+(10k; 2.2k for `updi`). Only a channel with a pull-up resistor can: on the digital v3 boards LA1 to LA6
+pull up, LA7 and LA8 only pull down and LA9 to LA14 have no resistor ([`la_pins`](#la_pins--report-every-la-pin)
+lists each channel's `pull_dirs`); a board whose channels all pull up both ways has no such channel.
+On a channel that cannot, the job is not refused (the target may pull the line up itself), but the
+`info`/`start` reply and every `status` reply of that job carry two more fields:
+
+```json
+{"started":true,"op":"start","proto":"pic","warning":"LA14 has no pull-up resistor on this board: the data line floats when released. Use a channel with a pull-up for data (la_pins shows them) or add a 10k pull-up on the target.","warning_code":"BP0095"}
+```
+
+`warning_code` is `BP0095` (`prog_data_no_pull`, informational: it is not an error reply). A channel
+that can only pull down says `can only pull down` instead of `has no pull-up resistor`, and a channel
+that can pull up but whose pull-up is off (no I/O voltage yet) says `pull-up is not on`. The fields are absent
+when the pod holds the pull-up. A floating line makes reads random, so a job that ends with `no answer`
+or `protocol error` gets the same text appended to `result` after a semicolon, for example
+`no answer (wiring, power or I/O voltage); LA14 has no pull-up resistor on this board: ...`; the start of
+`result` is unchanged. Wire `data` to LA1 to LA6, or add a 10k pull-up to the target's supply on the
+data line. The pod also logs the warning once per job.
 
 Errors at `info`/`start`: `missing or unknown proto`, `nothing staged: load_bin with "psram":true
 first`, `len is more than the staged upload`, `BP0047` (`pod_busy`, also while a job runs), `BP0005`

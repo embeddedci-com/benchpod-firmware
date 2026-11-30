@@ -5,6 +5,8 @@
 #include "command_handler_internal.h"   /* command_handler_psram_stage */
 #include "signal_engine.h"              /* signal_engine_quiesce_psram_masters */
 #include "la_pins.h"
+#include "la_pull.h"
+#include "prog_reply.h"
 #include "nrst_ctrl.h"
 #include "psram.h"
 #include "bp_log.h"
@@ -28,7 +30,6 @@ void prog_flash_poll(void) {}
 void prog_flash_abort(void) {}
 bool prog_flash_busy(void) { return false; }
 void prog_flash_status(prog_status_t *st) { memset(st, 0, sizeof(*st)); }
-const char *prog_rc_str(int rc) { (void)rc; return "error"; }
 #else
 
 /* The protocol code runs from the W25Q (the "prog" image, xip_prog_mod.c): the job holds one XIP
@@ -58,6 +59,7 @@ static struct {
     bool        at_vals;
     int         rc;
     uint8_t     op, id[8], id_len;
+    uint8_t     pull_kind, pull_la;   /* prog_pull_t, the data channel */
     bool        have_result;
 } r;
 
@@ -201,6 +203,16 @@ int prog_flash_start(const prog_params_t *p, char *err, size_t cap)
     j.t0 = HAL_GetTick();
     memset(&r, 0, sizeof(r));
     r.proto = pr; r.op = p->op;
+    /* A data line the pod cannot pull up floats while released: say so, and run anyway (the
+       target may pull it up itself). */
+    r.pull_la = p->data;
+    r.pull_kind = (uint8_t)prog_pull_decide(prog_wire_pull_held(&j.ops), la_pull_supports(p->data, LA_PULL_UP),
+                                            la_pull_supports(p->data, LA_PULL_DOWN));
+    if (r.pull_kind != PROG_PULL_OK) {
+        char w[PROG_PULL_WARN_MAX];
+        prog_pull_warning(w, sizeof(w), (prog_pull_t)r.pull_kind, r.pull_la);
+        LOG_W("[prog] %s\n", w);
+    }
     s_st = J_ENTER;
     log_printf("[prog] %s %s: clk LA%u data LA%u, %lu bytes at 0x%06lx\n", pr->name,
                p->op == PROG_OP_START ? "start" : "info", p->clk, p->data,
@@ -285,24 +297,6 @@ void prog_flash_abort(void)
     fail(PROG_E_ABORTED);
 }
 
-const char *prog_rc_str(int rc)
-{
-    switch (rc) {
-    case PROG_OK:            return "ok";
-    case PROG_E_NO_ANSWER:   return "no answer (wiring, power or I/O voltage)";
-    case PROG_E_WRONG_CHIP:  return "wrong chip (the ID is not expect_id)";
-    case PROG_E_LOCKED:      return "locked (erase the chip to unlock it)";
-    case PROG_E_VERIFY:      return "verify failed";
-    case PROG_E_TIMEOUT:     return "timeout (the chip stayed busy)";
-    case PROG_E_PROTOCOL:    return "protocol error (an answer the protocol does not allow)";
-    case PROG_E_ARGS:        return "memory, address, length or page size not valid here";
-    case PROG_E_SRC:         return "could not read the staged image";
-    case PROG_E_ABORTED:     return "aborted";
-    case PROG_E_UNSUPPORTED: return "not supported (this chip, memory or protocol)";
-    default:                 return "error";
-    }
-}
-
 void prog_flash_status(prog_status_t *st)
 {
     memset(st, 0, sizeof(*st));
@@ -311,6 +305,7 @@ void prog_flash_status(prog_status_t *st)
     if (!r.proto) return;
     st->op = r.op == PROG_OP_START ? "start" : "info";
     st->proto = r.proto->name;
+    st->pull_kind = r.pull_kind; st->pull_la = r.pull_la;
     if (st->running) {
         st->phase = s_ctx.phase;
         st->done = s_ctx.done; st->total = s_ctx.total;

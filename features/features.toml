@@ -63,7 +63,7 @@
 # features/features.json (hosts) and stm32h563/src/bp_features.h (firmware).
 
 schema = 1
-revision = 26
+revision = 27
 api = 2
 min_client_api = 2
 floor = "3.9.2"
@@ -1099,3 +1099,10 @@ firmware = "4.0.9"
 dated = "code"
 docs = "API.md#loader_update--replace-the-boot-loader"
 note = "loader_update writes the boot loader of the running release (from its W25Q slot, hashed and its manifest checked again) over the running loader: confirmed firmware only, never a lower loader version, one without the signature-lock flag, or one that lacks a key the firmware trusts; format 2 only under the PQ latch. confirm \"update-loader\". ota_status reports loader_version and loader_update (idle|done|failed); sig_lock keys carry in_loader and the reply loader_version. Console: loader-update."
+
+[features.prog_pull_warning]
+rev = 27
+firmware = "next"
+dated = "code"
+docs = "API.md#prog_flash--flash-a-chip-over-its-programming-pins"
+note = "prog_flash warns when its data line cannot be pulled up (LA9-LA14 have no pull-up resistor, LA7-LA8 only pull down): the info/start reply and every status reply of the job carry warning and warning_code (BP0095), and a no answer or protocol error result ends with the same hint. The job still runs."

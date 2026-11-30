@@ -22,6 +22,7 @@
 #include "bp_errors.h"
 #include "prog_flash.h"
 #include "prog_desc.h"
+#include "prog_reply.h"
 #include "gw_caps.h"
 #include "signal_engine.h"   /* SPI_FAST_LINK_MIN_GW */
 #include "sensor_mgr.h"   /* sensor_mgr_digital_names: the bus-master gate */
@@ -78,35 +79,11 @@ static bool parse_id(const char *s, uint8_t *out, uint8_t *n) {
 static void reply_status(int conn_id) {
     prog_status_t st;
     prog_flash_status(&st);
-    char id[20] = {0};
-    for (uint8_t i = 0; i < st.id_len; i++) snprintf(id + 2 * i, 3, "%02x", st.id[i]);
-    /* Worst case: the protocol list, the id, the verify fields and the longest prog_rc_str() text
-       (about 60 bytes) fit with margin; the checks below send BP0053 if they ever do not. */
-    char p[512];
-    int n = snprintf(p, sizeof(p),
-        "{\"running\":%s,\"op\":\"%s\",\"proto\":\"%s\",\"phase\":\"%s\",\"done\":%lu,\"total\":%lu,"
-        "\"id\":\"%s\",\"ms\":%lu,\"protos\":[",
-        st.running ? "true" : "false", st.op ? st.op : "", st.proto ? st.proto : "",
-        st.phase ? st.phase : "", (unsigned long)st.done, (unsigned long)st.total, id,
-        (unsigned long)st.ms);
-    for (size_t i = 0; i < prog_proto_count() && n > 0 && (size_t)n < sizeof(p); i++)
-        n += snprintf(p + n, sizeof(p) - (size_t)n, "%s\"%s\"", i ? "," : "", prog_proto_at(i)->name);
-    if (n > 0 && (size_t)n < sizeof(p)) {
-        if (st.rc == PROG_E_VERIFY && st.at_vals)
-            n += snprintf(p + n, sizeof(p) - (size_t)n,
-                          "],\"at_addr\":%lu,\"at_read\":\"0x%lx\",\"at_expected\":\"0x%lx\",\"result\":",
-                          (unsigned long)st.at_addr, (unsigned long)st.at_read, (unsigned long)st.at_expected);
-        else if (st.rc == PROG_E_VERIFY)
-            n += snprintf(p + n, sizeof(p) - (size_t)n, "],\"at_addr\":%lu,\"result\":", (unsigned long)st.at_addr);
-        else
-            n += snprintf(p + n, sizeof(p) - (size_t)n, "],\"result\":");
-    }
-    if (n < 0 || (size_t)n >= sizeof(p)) { bp_err_reply_too_large(conn_id); return; }
-    bool res = st.have_result && !st.running && st.result;
-    n += snprintf(p + n, sizeof(p) - (size_t)n, res ? "\"%s\"}" : "null}", res ? st.result : "");
-    if (n < 0 || (size_t)n >= sizeof(p)) { bp_err_reply_too_large(conn_id); return; }
-    /* Up to 512 bytes: past send_ok_str's 256-byte reply buffer once the protocol list and a long
-       result (a locked chip) are in, which turned a finished job's status into BP0053. */
+    /* Worst case (prog_reply.h, test_prog_reply.c): the protocol list, the id, the verify fields or
+       the longest result with the pull-up hint, and the warning. Past send_ok_str's 256-byte reply
+       buffer, so it goes out through send_ok_large. */
+    char p[PROG_REPLY_MAX];
+    if (!prog_reply_status(p, sizeof(p), &st)) { bp_err_reply_too_large(conn_id); return; }
     send_ok_large(conn_id, p);
 }
 
@@ -206,7 +183,10 @@ void handle_prog_flash(int conn_id, const char *json) {
     }
     char err[160] = {0};
     if (prog_flash_start(&p, err, sizeof(err)) != 0) { send_error(conn_id, err); return; }
-    char r[64];
-    snprintf(r, sizeof(r), "{\"started\":true,\"op\":\"%s\",\"proto\":\"%s\"}", op, p.proto->name);
-    send_ok_str(conn_id, r);
+    /* The job holds its state now: the reply carries the data-line pull-up warning, if any. */
+    prog_status_t st;
+    prog_flash_status(&st);
+    char r[PROG_REPLY_MAX];
+    if (!prog_reply_started(r, sizeof(r), &st)) { bp_err_reply_too_large(conn_id); return; }
+    send_ok_large(conn_id, r);
 }
