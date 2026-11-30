@@ -39,7 +39,7 @@ typedef struct {
     uint8_t  tls;                         /* 1 = wss/https, 0 = ws/http */
     uint8_t  enabled;                     /* 1 = auto-connect on boot */
     uint8_t  verify;                      /* Always 1 when tls=1: verify server cert chain +
-                                             hostname against the embedded ISRG roots (cloud_ca.h).
+                                             hostname against the embedded EC roots (cloud_ca.h, cloud_tls_policy.h).
                                              The verify=0 bring-up mode was removed; cloud_config_load
                                              upgrades any stored verify=0 to 1 when tls is set. */
     uint8_t  rsvd8[3];                    /* keep reserved[] 4-byte aligned */

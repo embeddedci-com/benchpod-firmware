@@ -176,7 +176,9 @@ long bench_mbedtls_time(long *timer);
 #define MBEDTLS_KEY_EXCHANGE_ECDHE_ECDSA_ENABLED
 #endif
 
-/* Curves: P-256 and P-384 (the ISRG roots, our certs), X25519 above. */
+/* Curves: P-256 and P-384 (the embedded EC roots, our certs), X25519 above. The cloud client takes
+   only EC certificates from the built-in trust (cloud_tls_policy.h); RSA stays for a user-installed
+   company CA and for the LAN TLS server's own RSA key. */
 
 /* TLS record buffers (per connection, from the FreeRTOS heap).  IN is large
    enough to receive a full server certificate flight in one record; OUT is

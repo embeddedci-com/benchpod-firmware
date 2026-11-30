@@ -268,8 +268,8 @@ void handle_cloud_set(int conn_id, const char *json) {
     cfg.port    = (uint16_t)port;
     cfg.tls     = tls ? 1 : 0;
     cfg.enabled = (!have_en || cloud_truthy(en_s)) ? 1 : 0;   /* default enabled */
-    /* TLS ALWAYS verifies the server cert chain + hostname against the embedded ISRG
-       roots (cloud_ca.h). The old "verify":false bring-up override has been removed:
+    /* TLS ALWAYS verifies the server cert chain + hostname against the embedded EC
+       roots (cloud_ca.h, ECDSA only unless a company CA is installed). The old "verify":false bring-up override has been removed:
        an encrypted-but-unauthenticated link is MITM-able, and leaving the knob in the
        provisioning path was one typo away from shipping an unauthenticated pod. A
        "verify" field in the request is now ignored. */

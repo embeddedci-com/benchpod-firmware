@@ -7,6 +7,7 @@
 #include "b64url.h"
 #include "ws_frame.h"
 #include "cloud_ca.h"
+#include "cloud_tls_policy.h"
 #include "cloud_cert_time.h"   /* certificate validity dates (no RTC on the pod) */
 #include "tls13_hs_free.h"   /* tls_peer_cert_release */
 #include "board_info.h"
@@ -499,13 +500,18 @@ static err_t cl_recv_cb(void *arg, struct altcp_pcb *conn, struct pbuf *p, err_t
     return ERR_OK;
 }
 
+/* The built-in trust accepts ECDSA certificates only: when the server (or something in between) sent
+   an RSA one, say so. A company CA config accepts RSA, so it never reports this. */
+#define CL_ERR_RSA "server sent an RSA certificate: pod trusts ECDSA only"
+static bool cl_rsa_refused(void) { return !s_conf_company_ca && cloud_tls_peer_rsa(); }
+
 static void cl_err_cb(void *arg, err_t err) {
     (void)arg;
     LOG_D("[cloud] err-cb err=%d\n", (int)err);   /* diag: -13 ERR_ABRT, -14 ERR_RST, -3 ERR_TIMEOUT ... */
     /* altcp_tls reports a failed handshake as ERR_CLSD; its pcb is still valid here. */
     if (err == ERR_CLSD) s_tcp_up = true;
     if (s_link == LINK_CONNECTING) {
-        if (s_tcp_up)            cl_set_error("tls handshake failed");
+        if (s_tcp_up)            cl_set_error(cl_rsa_refused() ? CL_ERR_RSA : "tls handshake failed");
         else if (err == ERR_RST) cl_set_error("tcp connect refused");
         else                     cl_set_error("tcp connect failed (err %d)", (int)err);
     }
@@ -550,7 +556,7 @@ static bool cl_open(bool tls, uint16_t port) {
             s_conf_stale = false;
         }
         if (!s_tls_conf) {
-            /* TLS always anchors trust on the embedded ISRG roots (Let's Encrypt), plus the
+            /* TLS always anchors trust on the embedded ECDSA roots (ISRG Root X2), plus the
                company CA when one is installed (cloud_extras.h), so the server cert chain +
                hostname are validated in cl_tls_verified() after the handshake. authmode is
                VERIFY_OPTIONAL (the handshake completes; we check the result ourselves and
@@ -588,6 +594,11 @@ static bool cl_open(bool tls, uint16_t port) {
             } else {
                 s_tls_conf = altcp_tls_create_config_client(cloud_ca_pem, cloud_ca_pem_len);
             }
+            /* The built-in trust alone is ECDSA-only (cloud_tls_policy.h); with a company CA the
+               user chose the CA, which may be RSA, so that config keeps mbedTLS's defaults. */
+            if (s_tls_conf && cloud_tls_ecdsa_only(s_conf_company_ca))
+                altcp_tls_bp_client_restrict(s_tls_conf, cloud_tls_profile(), cloud_tls_sig_algs(),
+                                             cloud_tls_verify_cb);
             if (!s_tls_conf) {
                 if (ca && cloud_extras_ca_tls_refused())
                     cl_set_error("company CA unusable: using the built-in roots");
@@ -599,6 +610,7 @@ static bool cl_open(bool tls, uint16_t port) {
                 return false;
             }
         }
+        cloud_tls_peer_reset();
         pcb = altcp_tls_wrap(s_tls_conf, base);
         if (!pcb) { LOG_E("[cloud] altcp_tls_wrap failed (out of mem?)\n"); altcp_abort(base); return false; }
         mbedtls_ssl_context *ssl = (mbedtls_ssl_context *)altcp_tls_context(pcb);
@@ -669,6 +681,10 @@ static bool cl_tls_verified(void) {
     uint32_t flags = mbedtls_ssl_get_verify_result(ssl);
     if (flags != 0) {
         LOG_D("[cloud] TLS cert verify failed: flags=0x%08lx\n", (unsigned long)flags);
+        if (cl_rsa_refused()) {
+            cl_set_error(CL_ERR_RSA);   /* no built-in root is RSA: the fallback roots cannot help */
+            return false;
+        }
         cl_set_error("tls certificate not trusted (flags 0x%lx)", (unsigned long)flags);
         /* A chain none of the primary roots anchors: another CA family may have taken over (see
            cloud_ca.h). The next attempt loads the fallback roots as well. */

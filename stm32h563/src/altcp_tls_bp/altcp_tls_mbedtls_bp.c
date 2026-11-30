@@ -1113,6 +1113,22 @@ altcp_tls_create_config_client(const u8_t *ca, size_t ca_len)
   return altcp_tls_create_config_client_common(ca, ca_len, 0);
 }
 
+/* BenchPod: narrow a client config's certificate policy (see altcp_tls_bp.h). Only the config's
+   own mbedtls_ssl_config is touched; the profile and list are static data of the caller. */
+void altcp_tls_bp_client_restrict(struct altcp_tls_config *conf, const mbedtls_x509_crt_profile *profile,
+                                  const uint16_t *sig_algs,
+                                  int (*vrfy)(void *, mbedtls_x509_crt *, int, uint32_t *))
+{
+  if (conf == NULL) {
+    return;
+  }
+  mbedtls_ssl_conf_cert_profile(&conf->conf, profile);
+  mbedtls_ssl_conf_sig_algs(&conf->conf, sig_algs);
+  if (vrfy != NULL) {
+    mbedtls_ssl_conf_verify(&conf->conf, vrfy, NULL);
+  }
+}
+
 struct altcp_tls_config *
 altcp_tls_create_config_client_2wayauth(const u8_t *ca, size_t ca_len, const u8_t *privkey, size_t privkey_len,
                                         const u8_t *privkey_pass, size_t privkey_pass_len,
