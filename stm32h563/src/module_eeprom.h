@@ -95,6 +95,14 @@ bool module_ee_has_100r_shunt(int rc, const module_id_t *id);
    older module, with the clock on pin 8. */
 bool module_ee_has_cn1_dac_swap(int rc, const module_id_t *id);
 
+/* The first analog module revision with the +5V5_ANA power-good on U58 P6 (U50 PG). */
+#define MOD_5V5_PG_REV_MAJOR 4u
+#define MOD_5V5_PG_REV_MINOR 0u
+
+/* The module reports its +5V5_ANA rail on U58 P6: an analog module of revision 4.0 or later.  A
+   blank, unreadable or missing header is an older module, where P6 is not connected. */
+bool module_ee_has_5v5_pg(int rc, const module_id_t *id);
+
 /* Bytes of a write at `addr` that fit before the next page boundary (a 24C32 page write wraps
    inside its page), capped at `len`. */
 size_t module_ee_chunk(uint16_t addr, size_t len);

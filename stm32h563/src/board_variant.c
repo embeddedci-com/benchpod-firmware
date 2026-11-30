@@ -10,7 +10,8 @@
 
 static board_analog_t s_analog = BOARD_ANALOG_ONBOARD;
 
-board_analog_caps_t board_analog_caps_for(board_analog_t kind, bool ee_low_range, bool ee_100r)
+board_analog_caps_t board_analog_caps_for(board_analog_t kind, bool ee_low_range, bool ee_100r,
+                                          bool ee_5v5_pg)
 {
     const bool module = kind == BOARD_ANALOG_MODULE;
     board_analog_caps_t a = {
@@ -18,6 +19,7 @@ board_analog_caps_t board_analog_caps_for(board_analog_t kind, bool ee_low_range
         .module          = module,
         .adc_low_range   = module && ee_low_range,
         .current_in_100r = module && ee_100r,
+        .ana_5v5_pg      = module && ee_5v5_pg,
     };
     return a;
 }
@@ -25,7 +27,7 @@ board_analog_caps_t board_analog_caps_for(board_analog_t kind, bool ee_low_range
 static void latch_caps(void)
 {
     board_caps_set_analog(board_analog_caps_for(s_analog, module_adc_low_range(),
-                                                module_current_in_100r()));
+                                                module_current_in_100r(), module_ana_5v5_pg()));
 }
 
 void board_variant_module_reread(void) { latch_caps(); }

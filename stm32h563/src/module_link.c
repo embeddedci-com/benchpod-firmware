@@ -154,6 +154,7 @@ int module_power_set(bool on)
     }
     analog_switch_init();
     dac_quad_boot();
+    ana_5v5_report("module power on");   /* analog module v4: U58 P6 */
     return 0;
 }
 
@@ -199,6 +200,11 @@ bool module_adc_low_range(void)
 bool module_current_in_100r(void)
 {
     return s_link && s_present && module_ee_has_100r_shunt(s_id_rc, &s_id);
+}
+
+bool module_ana_5v5_pg(void)
+{
+    return s_link && s_present && module_ee_has_5v5_pg(s_id_rc, &s_id);
 }
 
 bool module_dac_io_5v(void)

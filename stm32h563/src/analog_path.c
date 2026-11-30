@@ -45,6 +45,24 @@ uint8_t analog_u58_mask(bool quad, bool low_range)
     return (uint8_t)(0x0Fu | (quad ? 0x10u : 0u) | (low_range ? U58_LOW_RANGE_BIT : 0u));
 }
 
+ana_5v5_t analog_5v5_state_for(bool has_pg, bool power_on, int read_rc, uint8_t input_reg)
+{
+    if (!has_pg) return ANA_5V5_UNKNOWN;   /* P6 is not connected before module rev 4.0 */
+    if (!power_on) return ANA_5V5_OFF;
+    if (read_rc != 0) return ANA_5V5_UNKNOWN;
+    return (input_reg & U58_ANA_5V5_PG_BIT) ? ANA_5V5_GOOD : ANA_5V5_LOW;
+}
+
+const char *analog_5v5_str(ana_5v5_t s)
+{
+    switch (s) {
+        case ANA_5V5_GOOD: return "good";
+        case ANA_5V5_LOW:  return "low";
+        case ANA_5V5_OFF:  return "off";
+        default:           return "unknown";
+    }
+}
+
 bool analog_path_keeps_low_range(analog_path_t path)
 {
     /* off parks everything; cal2's +-12 V would sit far past the low range's +-5.46 V. */

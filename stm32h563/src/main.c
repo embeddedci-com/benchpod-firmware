@@ -204,8 +204,10 @@ int main(void)
     dac_quad_set_present(dac_quad_for_board(board_caps()->dac_quad, board_caps()->analog.present,
                                             board_caps()->analog.module));
     if (board_caps()->analog.module) cal_data_use(BOARD_CAL_V3R2);
-    if (board_caps()->analog.present)
+    if (board_caps()->analog.present) {
         analog_switch_init(); /* U55 DAC mux + U58 cal switching, all off */
+        ana_5v5_report("boot");   /* analog module v4: the +5V5_ANA power-good (U58 P6) */
+    }
     dac_limits_load();      /* DAC output limits: enforced from the first command (dac_limits.h) */
     if (board_caps()->analog.module)
         adc_cal_hw_use_module();   /* the calibration also lives in the module's EEPROM */

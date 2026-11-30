@@ -30,7 +30,7 @@ RULES = (
      }),
     ("analog front end gates",
      re.compile(r"\b(board_has_analog|board_analog_is_module|BOARD_ANALOG_(?!CAPS_)\w+"
-                r"|module_adc_low_range|module_current_in_100r)\b"),
+                r"|module_adc_low_range|module_current_in_100r|module_ana_5v5_pg)\b"),
      {
          "src/board_variant.c", "src/board_variant.h",   # decides it, latches board_caps()->analog
          "src/module_link.c", "src/module_link.h",       # reads the module EEPROM

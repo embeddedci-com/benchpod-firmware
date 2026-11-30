@@ -46,6 +46,9 @@ typedef struct {
     bool adc_low_range;
     /* The 4-20 mA input's sense resistor (R81) is 100 ohm; false is 249 ohm. */
     bool current_in_100r;
+    /* The +5V5_ANA LDO's power-good (U50 PG) is on U58 P6, an input (analog module v4, EEPROM
+       rev 4.0 and later).  False: P6 is not connected, nothing reads it. */
+    bool ana_5v5_pg;
 } board_analog_caps_t;
 
 /* What board_caps()->analog holds before board_variant_init(): analog, on the board. */

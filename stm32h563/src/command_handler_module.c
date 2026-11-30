@@ -9,6 +9,7 @@
 #include "bp_json.h"
 #include "board_variant.h"
 #include "module_link.h"
+#include "i2c_bus.h"         /* ana_5v5_read: the module's +5V5_ANA power-good */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,12 +31,14 @@ void module_emit_state(bp_emit_t *e, bool full)
     module_id_t id;
     int rc = module_id(&id);
     bp_emit(e, "{\"present\":%s,\"analog\":%s,\"power\":%s,\"bridge_power\":%s,"
-               "\"dac_pinout_ok\":%s,\"eeprom\":",
+               "\"dac_pinout_ok\":%s,\"ana_5v5\":\"%s\",\"eeprom\":",
             module_present_now() ? "true" : "false",
             board_caps()->analog.module ? "true" : "false",
             module_power_on() ? "true" : "false",
             bridge_power_on() ? "true" : "false",
-            module_dac_pinout_mismatch() ? "false" : "true");   /* BP0080, dac_link.h */
+            module_dac_pinout_mismatch() ? "false" : "true",    /* BP0080, dac_link.h */
+            /* The +5V5_ANA LDO's power-good (U58 P6): "unknown" on modules before rev 4.0. */
+            analog_5v5_str(ana_5v5_read()));
     if (rc == MOD_EE_NO_CHIP) {
         bp_emit_raw(e, "\"none\"}");
         return;

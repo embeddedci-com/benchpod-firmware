@@ -96,6 +96,12 @@ bool module_ee_has_cn1_dac_swap(int rc, const module_id_t *id)
     return rev_at_least(id, DAC_LINK_SWAP_REV_MAJOR, DAC_LINK_SWAP_REV_MINOR);
 }
 
+bool module_ee_has_5v5_pg(int rc, const module_id_t *id)
+{
+    if (rc != MOD_EE_OK || !id || id->type != MOD_TYPE_ANALOG) return false;
+    return rev_at_least(id, MOD_5V5_PG_REV_MAJOR, MOD_5V5_PG_REV_MINOR);
+}
+
 size_t module_ee_chunk(uint16_t addr, size_t len)
 {
     size_t room = MOD_EE_PAGE - (addr % MOD_EE_PAGE);

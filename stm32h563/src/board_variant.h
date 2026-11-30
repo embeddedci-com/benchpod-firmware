@@ -57,10 +57,11 @@ board_analog_t board_variant_decide(bool link_board, bool present,
                                     bool (*probe_module)(uint8_t addr),
                                     board_variant_seen_t *seen);
 
-/* The analog part of board_caps() for a decision and the module EEPROM's low-range and
-   100 ohm shunt facts (module_ee_has_low_range / module_ee_has_100r_shunt).  The EEPROM facts
-   count only with the module.  Pure (host tests). */
-board_analog_caps_t board_analog_caps_for(board_analog_t kind, bool ee_low_range, bool ee_100r);
+/* The analog part of board_caps() for a decision and the module EEPROM's low-range, 100 ohm
+   shunt and +5V5_ANA power-good facts (module_ee_has_low_range / module_ee_has_100r_shunt /
+   module_ee_has_5v5_pg).  The EEPROM facts count only with the module.  Pure (host tests). */
+board_analog_caps_t board_analog_caps_for(board_analog_t kind, bool ee_low_range, bool ee_100r,
+                                          bool ee_5v5_pg);
 
 /* Probe and latch the result in board_caps()->analog, and point the analog expander driver at the
    right bus.  Call once after board_rev_init(), i2c_bus_init() and module_link_init() (which

@@ -73,6 +73,10 @@ bool module_adc_low_range(void);
    header read at boot).  False (249 ohm) off digital v3r3 and without a module.  Read only by
    board_variant.c (board_caps()->analog.current_in_100r). */
 bool module_current_in_100r(void);
+/* The module has the +5V5_ANA power-good on U58 P6 (module_ee_has_5v5_pg on the header read at
+   boot).  False off the module boards and without a module.  Read only by board_variant.c
+   (board_caps()->analog.ana_5v5_pg). */
+bool module_ana_5v5_pg(void);
 /* The module's DAC logic runs on its 5 V AVDD behind a 3.3 -> 5 V buffer, so the DAC8554 takes
    SCLK high/low of 10 ns and the firmware always uses the 24 MHz DAC SCLK (la_rate.h
    dac_sclk24_for_rate fast_io).  No module revision does this yet: false until one does. */
