@@ -1236,7 +1236,7 @@ web = "The command was malformed. Reload the page and try again."
 [BP0095]
 name = "prog_data_no_pull"
 area = "io"
-since = "next"
+since = "4.0.10"
 args = { la = "int" }
 message = "LA{la} cannot pull up on this board: the data line floats when released"
 cause = "Informational: this code is not a refusal but the \"warning_code\" of a prog_flash job that runs anyway. The pin programmers (PIC, C2, TPI, PDI, SBW and UPDI) read their data line while the pod has released it, and the pod holds it up with its own pull-up resistor so that a released line reads 1. LA{la} has no pull-up resistor on this board (a channel that can only pull down gets \"can only pull down\" in the text), or its pull-up could not be turned on, so the line floats and a read can return noise: occasional \"no answer\" or \"protocol error\" results, which then carry the same hint. The job is not refused, because the target may have its own pull-up."

@@ -1873,7 +1873,7 @@ adapter up and a lease held), so connecting to it over the cloud failed with
 | `heap_free`, `heap_min`, `stack_min` | integer | Heap and the lowest task's stack headroom in bytes. Per-task stacks and the other diagnostics are in [`diag`](#diag--heap-stack-and-network-diagnostics) (firmware 3.10.9+; up to 3.10.8 the full form had `stacks`, `lwip_mem_max`, `lwip_mem_size`, `pbuf_pool_max`, `pbuf_pool_size`, `malloc_failures`, `rx_dropped`, `tx_dropped` and `board_rev_mv`). |
 | `reset`, `last_crash` | string | Why the pod last reset, and the last crash report (`""` when none). The short form cuts `last_crash` to 48 characters. |
 | `analog` | boolean | `false` on the digital-only board (no DAC or ADC). `true` on digital v3r3 when the analog module was found at boot. |
-| `module` | object | Digital v3r3 only (firmware 3.9.5+; left out on every other board): the [analog module](#analog-module-digital-v3r3) in short form, `present`, `analog`, `power`, `bridge_power`, `dac_pinout_ok`, `ana_5v5` (firmware after 4.0.9) and `eeprom`. Full form only; on the cloud send [`module`](#module--the-analog-module-and-its-eeprom). |
+| `module` | object | Digital v3r3 only (firmware 3.9.5+; left out on every other board): the [analog module](#analog-module-digital-v3r3) in short form, `present`, `analog`, `power`, `bridge_power`, `dac_pinout_ok`, `ana_5v5` (firmware 4.0.10+) and `eeprom`. Full form only; on the cloud send [`module`](#module--the-analog-module-and-its-eeprom). |
 | `safe_mode`, `safe_reason` | boolean, string | Safe mode after repeated crashes at boot, and what it turned off. See [Gates](#gates-that-apply-to-every-command). The short form cuts `safe_reason` to 48 characters. |
 | `boot_health_cut` | boolean | Present (`true`) only when the short form cut `last_crash` or `safe_reason`. |
 | `features_rev` | integer | The revision of the [features table](#features-table) this firmware is built from. |
@@ -2983,7 +2983,7 @@ No parameters. (Treated as a high-frequency poll: it is not traced on the consol
 | `<supply>.bus_mv` | integer | Bus (DUT-side) voltage in mV. |
 | `<supply>.current_ua` | integer | Current in µA, computed from the measured shunt voltage and the known shunt resistance — signed, so a back-feeding DUT reads negative. |
 | `pod` | object | Only on boards with the pod's own monitor (`0x41`): `ok`, `bus_mv` and `current_ua` of the pod's own 5 V draw (the DUT's 5v supply bypasses that shunt), and `total_ua` = pod + 5v supply, which is what the USB-C input delivers (compare it with `status.usb.source_ma`). `total_ua` is left out when either read failed. The console `ina` line `pod(0x41)` (development builds) shows the same reading. |
-| `pod.input_alert` | object | Digital v4 only (firmware after 4.0.9): the input undervoltage alert. The pod's own monitor raises it when the USB-C input (`+5V_IN`, behind the input eFuse) drops below `limit_mv` (4500); an overload of the input shows up the same way, since the eFuse limits the current and the voltage drops. `active`: the input is low now. `events`: dips since boot (one event per dip, however long). `before_boot`: the input was low before this boot and the pod restarted without losing its power entirely (with a full power loss, `status.reset` says `"power-on"`). `min_mv`: the lowest input voltage read during the dips (`null` when none was read). `last_s_ago`: seconds since the last dip started (`null` without one). Left out on other boards. |
+| `pod.input_alert` | object | Digital v4 only (firmware 4.0.10+): the input undervoltage alert. The pod's own monitor raises it when the USB-C input (`+5V_IN`, behind the input eFuse) drops below `limit_mv` (4500); an overload of the input shows up the same way, since the eFuse limits the current and the voltage drops. `active`: the input is low now. `events`: dips since boot (one event per dip, however long). `before_boot`: the input was low before this boot and the pod restarted without losing its power entirely (with a full power loss, `status.reset` says `"power-on"`). `min_mv`: the lowest input voltage read during the dips (`null` when none was read). `last_s_ago`: seconds since the last dip started (`null` without one). Left out on other boards. |
 
 Both reads are taken under the hardware lock that serialises this I2C bus against the console
 `ina` command, the eFuse expander and the profile sampler.
@@ -3491,7 +3491,7 @@ the image's, in hex: a byte, or a word for PIC flash and user ID), `timeout (the
 allow)`, `memory, address, length or page size not valid here`, `could not read the staged image`,
 `not supported (this chip, memory or protocol)`, `aborted`.
 
-Data-line pull-up (firmware after 4.0.9, feature `prog_pull_warning`): every protocol reads its data
+Data-line pull-up (firmware 4.0.10+, feature `prog_pull_warning`): every protocol reads its data
 line while the pod has released it, so the pod holds a pull-up on the `data` channel for the job
 (10k; 2.2k for `updi`). Only a channel with a pull-up resistor can: on the digital v3 boards LA1 to LA6
 pull up, LA7 and LA8 only pull down and LA9 to LA14 have no resistor ([`la_pins`](#la_pins--report-every-la-pin)
@@ -4528,7 +4528,7 @@ because the firmware blocks the DAC frames themselves.
 | `analog` | boolean | The module was found at boot and is the pod's analog front end. |
 | `power`, `bridge_power` | boolean | The module's 5 V rail and the USB-A bridge port rail are on. See [`module_power`](#module_power--module-and-bridge-port-power). |
 | `dac_pinout_ok` | boolean | `false` when the digital board and the module use different [DAC pinouts on the flat cable](#dac-pinout-on-the-flat-cable): the DAC is off (`BP0080`). Firmware 4.0.0 and later. |
-| `ana_5v5` | string | The module's +5.5 V analog rail, from its regulator's power-good: `"good"`, `"low"` (out of regulation: analog readings and outputs are not trustworthy), `"off"` (module power is off), or `"unknown"` (a module before revision 4.0 has no power-good signal, or it could not be read). Firmware after 4.0.9. |
+| `ana_5v5` | string | The module's +5.5 V analog rail, from its regulator's power-good: `"good"`, `"low"` (out of regulation: analog readings and outputs are not trustworthy), `"off"` (module power is off), or `"unknown"` (a module before revision 4.0 has no power-good signal, or it could not be read). Firmware 4.0.10+. |
 | `eeprom` | string | The EEPROM header: `"ok"`, `"blank"` (never written), `"bad magic"`, `"bad crc"`, `"bad length"`, or `"none"` (no EEPROM answered, or no module at boot). |
 | `type`, `rev`, `serial` | string | With `eeprom` `"ok"`: the module type (`"analog"`), its hardware revision and serial number. |
 | `layout` | integer | The header's layout version (1). |
