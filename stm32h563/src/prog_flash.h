@@ -208,8 +208,9 @@ typedef struct {
     bool        at_vals;
     uint8_t     id[8], id_len;
     int         rc;
+    uint8_t     pull_kind, pull_la;   /* prog_pull_t of the data line's pull-up (prog_reply.h), and its channel */
 } prog_status_t;
-void prog_flash_status(prog_status_t *st);
+void prog_flash_status(prog_status_t *st);   /* also of the last job once it ended; pull_kind 0 = fine */
 const char *prog_rc_str(int rc);
 
 #endif /* PROG_FLASH_H */

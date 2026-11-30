@@ -100,3 +100,4 @@ The public page is https://embeddedci.com/docs/errors (one anchor per code). Rul
 | BP0092 | `power_supply_not_on_pod` | power | 4.0.8 | This pod has no {supply} supply |
 | BP0093 | `reboot_hard_not_on_pod` | board | 4.0.8 | This pod cannot power-cycle itself |
 | BP0094 | `duplicate_json_key` | protocol | 4.0.8 | The command repeats the key {key} |
+| BP0095 | `prog_data_no_pull` | io | next | LA{la} cannot pull up on this board: the data line floats when released |

@@ -112,9 +112,10 @@ typedef enum {
     BP_E_POWER_SUPPLY_NOT_ON_POD = 92,
     BP_E_REBOOT_HARD_NOT_ON_POD = 93,
     BP_E_DUPLICATE_JSON_KEY = 94,
+    BP_E_PROG_DATA_NO_PULL = 95,
 } bp_errcode_t;
 
-#define BP_E_LAST 94
+#define BP_E_LAST 95
 #define BP_ERR_ARGS_MAX 4   /* the most args one code has */
 
 /* One value sent with a code: key, and either a string (is_str) or an integer. */
@@ -1276,6 +1277,19 @@ static inline const char *bp_note_duplicate_json_key(char *buf, size_t cap, cons
 static inline const char *bp_tag_duplicate_json_key(const char *text, const char *key) {
     const bp_err_arg_t a[] = { {"key", key, 0, 1} };
     return bp_err_tag(text, BP_E_DUPLICATE_JSON_KEY, a, 1);
+}
+/* BP0095: LA{la} cannot pull up on this board: the data line floats when released */
+static inline void bp_err_prog_data_no_pull(int conn_id, int32_t la) {
+    const bp_err_arg_t a[] = { {"la", 0, la, 0} };
+    bp_error_send(conn_id, BP_E_PROG_DATA_NO_PULL, a, 1);
+}
+static inline const char *bp_note_prog_data_no_pull(char *buf, size_t cap, int32_t la) {
+    const bp_err_arg_t a[] = { {"la", 0, la, 0} };
+    return bp_err_note(buf, cap, BP_E_PROG_DATA_NO_PULL, a, 1);
+}
+static inline const char *bp_tag_prog_data_no_pull(const char *text, int32_t la) {
+    const bp_err_arg_t a[] = { {"la", 0, la, 0} };
+    return bp_err_tag(text, BP_E_PROG_DATA_NO_PULL, a, 1);
 }
 
 #endif /* BP_ERRORS_H */

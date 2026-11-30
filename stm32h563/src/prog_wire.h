@@ -63,6 +63,9 @@ int  prog_wire_open_2w(prog_wire_ops_t *ops, void *mem, unsigned clk_ch, unsigne
 int  prog_wire_open_uart(prog_wire_ops_t *ops, void *mem, unsigned data_ch, char *err, size_t cap);
 /* The chip's reset on an LA pin (claimed open drain by the caller) instead of the pod's reset pin. */
 void prog_wire_reset_pin(prog_wire_ops_t *ops, unsigned la);
+/* The pod's pull-up holds the data line (2-wire: 10k, UPDI: 2.2k); false when the channel cannot
+   pull up or the pull could not be engaged. Call after a successful open. */
+bool prog_wire_pull_held(const prog_wire_ops_t *ops);
 void prog_wire_close(prog_wire_ops_t *ops);
 
 #endif /* PROG_WIRE_H */
