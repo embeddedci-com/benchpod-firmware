@@ -102,7 +102,9 @@ static void reply_status(int conn_id) {
     if (n < 0 || (size_t)n >= sizeof(p)) { bp_err_reply_too_large(conn_id); return; }
     bool res = st.have_result && !st.running && st.result;
     snprintf(p + n, sizeof(p) - (size_t)n, res ? "\"%s\"}" : "null}", res ? st.result : "");
-    send_ok_str(conn_id, p);
+    /* Up to 400 bytes: past send_ok_str's 256-byte reply buffer once the protocol list and a long
+       result (a locked chip) are in, which turned a finished job's status into BP0053. */
+    send_ok_large(conn_id, p);
 }
 
 static const char *const k_mems[PROG_MEM_COUNT] = { "flash", "eeprom", "config", "user" };
