@@ -45,6 +45,7 @@
 #include "module_link.h"   /* digital v3r3: the module object */
 #include "la_pins.h"
 #include "dut_supply.h"
+#include "input_alert.h"
 #include "supply.h"
 #include "psram.h"       /* psram_selftest_str */
 #include "pwr_cycle.h"   /* reboot "hard" */
@@ -267,7 +268,7 @@ void handle_power_status(int conn_id, const char *json) {
         pod_ok = (ina238_read(I2C_ADDR_INA_POD, &pbus, &psh, &pcur) == 0);
     }
 
-    char resp[640];
+    char resp[768];
     bp_emit_t e;
     bp_emit_init(&e, resp, sizeof(resp));
     /* "internal"/"external" are the released keys; "supplies" is the same by supply name. */
@@ -284,6 +285,21 @@ void handle_power_status(int conn_id, const char *json) {
         bp_emit(&e, ",\"pod\":{\"ok\":%s,\"bus_mv\":%d,\"current_ua\":%d",
                 pod_ok ? "true" : "false", pbus, pcur);
         if (pod_ok && int_ok) bp_emit(&e, ",\"total_ua\":%ld", (long)pcur + (long)icur);
+        /* Digital v4: the input undervoltage alert (input_alert.h).  events: dips of +5V_IN
+           below limit_mv since boot; before_boot: one happened before this boot (the latch
+           survived an MCU reset); min_mv: the lowest voltage read during them. */
+        const input_alert_t *ia = input_alert_get();
+        if (ia) {
+            bp_emit(&e, ",\"input_alert\":{\"limit_mv\":%u,\"active\":%s,\"events\":%lu,"
+                        "\"before_boot\":%s,\"min_mv\":",
+                    (unsigned)INPUT_ALERT_LIMIT_MV, TF(ia->active), (unsigned long)ia->events,
+                    TF(ia->before_boot));
+            if (ia->min_mv >= 0) bp_emit(&e, "%d", ia->min_mv); else bp_emit_raw(&e, "null");
+            bp_emit_raw(&e, ",\"last_s_ago\":");
+            if (ia->events) bp_emit(&e, "%lu", (unsigned long)((HAL_GetTick() - ia->last_ms) / 1000u));
+            else            bp_emit_raw(&e, "null");
+            bp_emit_raw(&e, "}");
+        }
         bp_emit_raw(&e, "}");
     }
     bp_emit_raw(&e, "}}\n");

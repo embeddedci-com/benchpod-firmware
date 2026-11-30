@@ -29,6 +29,7 @@ board_caps_t board_caps_for_rev(int rev)
         c.cn1_dac_swap   = true;
         c.qspi_cs_ncs_pins = true;
         c.power_cycle    = true;   /* PC10 PWR_CYCLE (pwr_cycle.h); falls back to a processor reset */
+        c.input_alert    = true;   /* PE10 INA3_ALERT, the input monitor's ALERT (input_alert.h) */
     }
     return c;
 }

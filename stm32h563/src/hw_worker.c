@@ -10,6 +10,7 @@
 #include "dac_limits.h"
 #include "target_power.h"
 #include "dut_supply.h"
+#include "input_alert.h"
 #include "console.h"
 #include "watchdog.h"
 #include "bp_limits.h"
@@ -505,6 +506,7 @@ static void worker_task(void *arg) {
         signal_engine_poll();     /* stop timed waveforms when their duration expires  */
         target_power_poll();      /* deferred eFuse enable + fault/EN change events     */
         dut_supply_poll();         /* deferred J1 supply switches (digital v4)           */
+        input_alert_poll();        /* input undervoltage alert, PE10 (digital v4)        */
         vref_out_poll(HAL_GetTick()); /* J1 pin 21 sense (digital v4 only)            */
         die_health_poll(HAL_GetTick()); /* die temperature, VDD detector (die_health.h) */
         la_pull_poll();           /* pull-ups follow the pod's target power (v4 only) */

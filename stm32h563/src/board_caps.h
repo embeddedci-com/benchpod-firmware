@@ -106,6 +106,10 @@ typedef struct {
        own power off and on (reboot mode "hard", pwr_cycle.h).  Digital v4 only.  Not yet tried on
        hardware: if the power does not drop, the reboot falls back to a processor reset. */
     bool power_cycle;
+    /* The input power monitor (U35 INA226 at 0x41, on +5V_IN after the USB-C eFuse) has its
+       ALERT pin on PE10 (INA3_ALERT, 10k pull-up to +3V3, active low).  Digital v4 only: on every
+       other board PE10 is not connected to it and is never touched.  input_alert.h. */
+    bool input_alert;
 
     /* ---- the analog front end (not from the revision: board_caps_set_analog) ---- */
     board_analog_caps_t analog;
