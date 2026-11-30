@@ -435,17 +435,14 @@ void handle_nrst(int conn_id, const char *json) {
    (ice40_switch.h, also in status). */
 void handle_fpga_image(int conn_id, const char *json) {
     char s[16] = {0};
-    char payload[384];   /* worst case ~270: every counter at 2^32-1 */
+    char payload[ICE40_SWITCH_REPLY_MAX];   /* worst case ~270: every counter at 2^32-1 */
     bp_emit_t e;
     if (!json_get_value(json, "image", s, sizeof(s)) || !s[0]) {
         int kind = signal_engine_image_kind();
         bp_emit_init(&e, payload, sizeof(payload));
-        bp_emit(&e, "{\"image\":%d,\"name\":\"%s\",\"version\":%u,\"features\":%u,",
-                kind, signal_engine_image_name(kind), signal_engine_fpga_version(),
-                signal_engine_fpga_features());
-        ice40_switch_emit(&e);
-        bp_emit_raw(&e, "}");
-        send_ok_str(conn_id, payload);
+        ice40_switch_reply(&e, kind, signal_engine_image_name(kind), signal_engine_fpga_version(),
+                           signal_engine_fpga_features(), -1);
+        send_ok_large(conn_id, payload);   /* ~270 B worst case: past send_ok_str (231) */
         return;
     }
     int img = -1;
@@ -465,11 +462,8 @@ void handle_fpga_image(int conn_id, const char *json) {
     bool skipped = false;
     if (!fpga_image_swap_ex(conn_id, img, json_flag(json, "force"), &skipped, &ver, &feats)) return;
     bp_emit_init(&e, payload, sizeof(payload));
-    bp_emit(&e, "{\"image\":%d,\"name\":\"%s\",\"version\":%u,\"features\":%u,\"switched\":%s,",
-            img, signal_engine_image_name(img), ver, feats, skipped ? "false" : "true");
-    ice40_switch_emit(&e);
-    bp_emit_raw(&e, "}");
-    send_ok_str(conn_id, payload);
+    ice40_switch_reply(&e, img, signal_engine_image_name(img), ver, feats, skipped ? 0 : 1);
+    send_ok_large(conn_id, payload);   /* ~270 B worst case: past send_ok_str (231) */
 }
 
 bool fpga_image_swap(int conn_id, int img, uint8_t *ver_out, uint8_t *feats_out) {

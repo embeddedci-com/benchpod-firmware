@@ -33,7 +33,7 @@ static int checks, fails;
 static char g_reply[2048];
 static int  g_code;          /* the BP error code of the last coded refusal, 0 = none */
 static char g_arg0[32];
-void send_ok_str(int c, const char *p) { (void)c; g_code = 0; snprintf(g_reply, sizeof(g_reply), "ok:%s", p); }
+void (send_ok_str)(int c, const char *p) { (void)c; g_code = 0; snprintf(g_reply, sizeof(g_reply), "ok:%s", p); }
 void bp_error_send(int c, bp_errcode_t code, const bp_err_arg_t *args, size_t n);
 void send_error(int c, const char *m) {
     bp_errcode_t code; size_t n;   /* like command_handler.c: a noted message goes with its code */

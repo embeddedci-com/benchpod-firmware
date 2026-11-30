@@ -35,3 +35,12 @@ void ice40_switch_emit(bp_emit_t *e)
             (unsigned long)t->slave_loads, (unsigned long)t->slave_fails,
             (unsigned long)t->reflashes, (unsigned long)t->erases, (unsigned long)t->last_ms);
 }
+
+void ice40_switch_reply(bp_emit_t *e, int image, const char *name, unsigned version,
+                        unsigned features, int switched)
+{
+    bp_emit(e, "{\"image\":%d,\"name\":\"%s\",\"version\":%u,\"features\":%u,", image, name, version, features);
+    if (switched >= 0) bp_emit(e, "\"switched\":%s,", switched ? "true" : "false");
+    ice40_switch_emit(e);
+    bp_emit_raw(e, "}");
+}

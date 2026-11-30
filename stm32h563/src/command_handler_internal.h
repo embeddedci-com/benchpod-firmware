@@ -82,6 +82,18 @@ static inline bool conn_has_socket(int conn_id) {
 /* Reply helpers (defined in command_handler.c). */
 void send_error(int conn_id, const char *message);            /* {"status":"error","message":...} */
 void send_ok_str(int conn_id, const char *payload_json);      /* {"status":"ok","data":<payload>}  */
+/* send_ok_str wraps the payload in a 256-byte buffer: {"status":"ok","data":  is 22 bytes, "}\n" 2
+   and the NUL 1, so a payload of up to 231 bytes fits and a longer one comes back as BP0053
+   (reply too large) on a command that worked. A handler whose payload buffer is an array bigger
+   than that cannot hold what send_ok_str can carry: the macro below refuses it at compile time
+   (sizeof of an array of negative size). Use send_ok_large for those. A pointer argument is not
+   checked (its size is unknown here); size its buffer by the same rule. */
+#define SEND_OK_STR_PAYLOAD_MAX 231u
+#define BP_OK_STR_FITS(p) ((void)sizeof(char[ \
+    (!__builtin_types_compatible_p(__typeof__(p), __typeof__(&(p)[0])) \
+     && sizeof(p) > SEND_OK_STR_PAYLOAD_MAX) ? -1 : 1]))
+#define send_ok_str(conn_id, payload) \
+    (BP_OK_STR_FITS(payload), send_ok_str((conn_id), (payload)))
 /* The same for a payload that may not fit send_ok_str's 256-byte reply buffer (up to
    BP_CLOUD_REPLY_MAX - 64): the reply is built on the heap. */
 void send_ok_large(int conn_id, const char *payload_json);

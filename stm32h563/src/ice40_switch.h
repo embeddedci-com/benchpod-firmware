@@ -54,4 +54,12 @@ void ice40_switch_reset_stats(void);   /* tests */
    "reflashes":N,"erases":N,"last_ms":N} (no comma). */
 void ice40_switch_emit(bp_emit_t *e);
 
+/* The whole fpga_image payload: {"image":N,"name":"..","version":N,"features":N,["switched":B,]
+   "fpga_switch":{...}}. switched < 0 leaves "switched" out (the report of the running image).
+   With every counter at 2^32-1 it is about 270 B: past send_ok_str's 231, so the handler sends it
+   with send_ok_large from an ICE40_SWITCH_REPLY_MAX buffer. */
+#define ICE40_SWITCH_REPLY_MAX 384u
+void ice40_switch_reply(bp_emit_t *e, int image, const char *name, unsigned version,
+                        unsigned features, int switched);
+
 #endif /* ICE40_SWITCH_H */

@@ -45,7 +45,7 @@ bool heavy_try_claim(int c) { if (g_owner != -1 && g_owner != c) return false; g
 void heavy_release(int c) { if (g_owner == c) g_owner = -1; }
 int  heavy_owner_conn(void) { return g_owner; }
 static char g_reply[512];
-void send_ok_str(int c, const char *p) { (void)c; snprintf(g_reply, sizeof(g_reply), "ok:%s", p); }
+void (send_ok_str)(int c, const char *p) { (void)c; snprintf(g_reply, sizeof(g_reply), "ok:%s", p); }
 static int g_ecode;   /* the code of the last coded refusal, 0 = a plain one */
 void send_error(int c, const char *m) { (void)c; g_ecode = 0; snprintf(g_reply, sizeof(g_reply), "err:%s", m); }
 void bp_error_send(int c, bp_errcode_t code, const bp_err_arg_t *args, size_t n) {

@@ -73,7 +73,9 @@ static void reply_status(int conn_id) {
         (unsigned long)st.resends, (unsigned long)st.ms, st.md5);
     if (n < 0 || (size_t)n >= sizeof(p)) { bp_err_reply_too_large(conn_id); return; }
     snprintf(p + n, sizeof(p) - (size_t)n, res ? "\"%s\"}" : "null}", res ? res : "");
-    send_ok_str(conn_id, p);
+    /* A finished flash (md5, result "ok") is ~236 B: send_ok_str carries 231 (BP0053 on a status
+       that worked). */
+    send_ok_large(conn_id, p);
 }
 
 void handle_esp_flash(int conn_id, const char *json) {

@@ -65,7 +65,7 @@
 /* send_error / send_ok_str have external linkage (command_handler_internal.h): every module
    replies through them. */
 
-void send_ok_str(int conn_id, const char *payload_json) {
+void (send_ok_str)(int conn_id, const char *payload_json) {
     /* 256, and it has now grown TWICE — 128 -> 192 when the control-loop arm reply started
        echoing the input source, 192 -> 256 when v30 added the derived input map.  Worst case
        MEASURED, not estimated: the full arm payload is 192 bytes and the

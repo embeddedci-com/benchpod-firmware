@@ -298,7 +298,7 @@ void handle_adc_read(int conn_id, const char *json) {
                           (unsigned long)mohm);
         }
     if (n > 0 && n < (int)sizeof(payload)) snprintf(payload + n, sizeof(payload) - (size_t)n, "}");
-    send_ok_str(conn_id, payload);
+    send_ok_large(conn_id, payload);   /* 240 B buffer: more than send_ok_str carries (231) */
 }
 
 /* A DMM line against the compiled one, for the reply: the offset at the code that gives 0 V (12v)
@@ -536,7 +536,7 @@ void handle_adc_range(int conn_id, const char *json) {
         }
         if (rc != 0) { send_error(conn_id, rc == -1 ? "route failed" : "adc read failed"); return; }
         bool pass = true;
-        char payload[256];
+        char payload[224];   /* worst case ~180 (two points, every field at its widest) */
         int n = snprintf(payload, sizeof(payload), "{\"points\":[");
         for (int i = 0; i < ADC_RANGE_TEST_POINTS && n < (int)sizeof(payload); i++) {
             pass = pass && pts[i].ok;
