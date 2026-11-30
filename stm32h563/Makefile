@@ -432,11 +432,12 @@ endif
 # The PKA cannot do X25519, so the pod then prefers P-256 on the LAN and the cloud link
 # (altcp_tls_mbedtls_bp.c). PKA=0 is the all-software build of before (X25519 first).
 # PKA_SELFTEST: the console command pka-selftest (cross-checks the PKA with software and prints
-# timings): in every development build, and in a release build only with PKA_SELFTEST=1.
+# timings, about 3 KB of flash): only with PKA_SELFTEST=1, in a development build or a release.
+# Off by default (it was on in every development build until 2026-11-30).
 PKA ?= 1
 ifeq ($(PKA),1)
 DEFS      += -DBENCHPOD_PKA=1
-PKA_SELFTEST ?= $(if $(filter 1,$(RELEASE)),0,1)
+PKA_SELFTEST ?= 0
 ifeq ($(PKA_SELFTEST),1)
 DEFS      += -DBENCHPOD_PKA_SELFTEST=1
 endif

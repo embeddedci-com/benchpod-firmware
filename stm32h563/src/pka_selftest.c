@@ -1,13 +1,14 @@
 /*
  * pka_selftest.c - console "pka-selftest [n]": the PKA against mbedTLS software on random keys,
- * P-256 and P-384, with the time of each operation. Development builds (and PKA_SELFTEST=1).
+ * P-256 and P-384, with the time of each operation. Only in a build made with PKA_SELFTEST=1 (off by default,
+ * dev builds too: it is 3 KB of flash).
  *
  * Software side: __real_mbedtls_ecp_mul (the unwrapped scalar multiplication), mbedtls_ecp_muladd
  * (never wrapped) and the ECDSA sign/verify written out below. PKA side: the public mbedTLS calls,
  * which the link wraps (mbedtls_ecp_mul, mbedtls_ecdsa_sign, mbedtls_ecdsa_verify).
  * Times include any task that preempts the test.
  */
-#if defined(BENCHPOD_PKA) && (!defined(BENCHPOD_RELEASE) || defined(BENCHPOD_PKA_SELFTEST))
+#if defined(BENCHPOD_PKA) && defined(BENCHPOD_PKA_SELFTEST)
 
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS   /* the point and group coordinates */
 #include "pka_ecc.h"

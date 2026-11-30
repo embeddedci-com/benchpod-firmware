@@ -140,7 +140,7 @@ Measured: on this STM32H563 the PKA reports limited mode (SR bit 1) after `HAL_P
 running. In that mode ECC scalar multiplication and ECDSA signing never start, so those stay in
 software (a boot log line says so) and only ECDSA verification runs on the PKA. The RNG must be
 running before `HAL_PKA_Init`, or the PKA does not initialize.
-`pka-selftest` (development builds) cross-checks it against software on the pod.
+`pka-selftest` (a build made with `PKA_SELFTEST=1`) cross-checks it against software on the pod.
 
 A TLS 1.3 resumption repeats the key exchange (Go and Python offer only `psk_dhe_ke`), so opening a
 connection per command, which TLS 1.2's cheap resumption had hidden, cost about 150 ms a command.

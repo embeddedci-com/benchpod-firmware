@@ -263,7 +263,7 @@ static void cmd_help(console_out_t out, void *ctx)
         "  ice40-slave-fail <n>  make the next n image-switch slave loads fail (tests the fallback)\r\n"
         "  wifi-static <ip> <mask> <gw> | esp-reset-pulse | esp-mon [ms] | flash-esp32-sync   Wi-Fi module\r\n");
 #endif
-#if defined(BENCHPOD_PKA) && (!defined(BENCHPOD_RELEASE) || defined(BENCHPOD_PKA_SELFTEST))
+#if defined(BENCHPOD_PKA) && defined(BENCHPOD_PKA_SELFTEST)
     out(ctx,
         "  pka-selftest [rounds]   the PKA against software (P-256, P-384): ECDH, ECDSA, off-curve points, timings\r\n");
 #endif
@@ -1218,7 +1218,7 @@ static void con_ca_damage(int argc, char **argv, console_out_t out, void *ctx)
 }
 #endif
 
-#if defined(BENCHPOD_PKA) && (!defined(BENCHPOD_RELEASE) || defined(BENCHPOD_PKA_SELFTEST))
+#if defined(BENCHPOD_PKA) && defined(BENCHPOD_PKA_SELFTEST)
 static void con_pka_selftest(int argc, char **argv, console_out_t out, void *ctx)
 {
     /* The PKA against mbedTLS software on random keys (P-256, P-384), with the time of each
@@ -1655,7 +1655,7 @@ static const console_cmd_t k_console_cmds[] = {
     { "esp-mon", con_esp_mon },
     { "flash-esp32-sync", con_flash_esp32_sync },
 #endif
-#if defined(BENCHPOD_PKA) && (!defined(BENCHPOD_RELEASE) || defined(BENCHPOD_PKA_SELFTEST))
+#if defined(BENCHPOD_PKA) && defined(BENCHPOD_PKA_SELFTEST)
     { "pka-selftest", con_pka_selftest },
 #endif
 #if defined(BENCHPOD_EMI_TEST)
