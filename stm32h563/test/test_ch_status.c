@@ -212,8 +212,8 @@ static bool has(const char *key) {
 }
 
 /* What `diag` has and `status` no longer does. */
-static const char *k_diag[] = { "stacks", "lwip_mem_max", "lwip_mem_size", "pbuf_pool_max",
-                                "pbuf_pool_size", "malloc_failures", "rx_dropped", "tx_dropped",
+static const char *k_diag[] = { "stacks", "lwip_mem_max", "lwip_mem_size", "lwip_mem_err", "pbuf_pool_max",
+                                "pbuf_pool_size", "pbuf_pool_err", "malloc_failures", "rx_dropped", "tx_dropped",
                                 "board_rev_mv", "temp_c", "vdda_mv", "pvd", "pvd_trips", "heap_largest" };
 /* Bytes the "typical" full form here must leave under the TX ring's 2047 (test_lan_is_complete).
    The stubs are wider than a real pod (six-digit heaps, the longest reset text, a long lease

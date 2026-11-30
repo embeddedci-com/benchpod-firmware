@@ -14,7 +14,8 @@ needs more. Update the tables when a change moves a number.
 ## Read the numbers on a pod
 
 - JSON `diag` (firmware 3.10.9+; `status` up to 3.10.8): `heap_free`, `heap_min` (lowest since boot), `stack_min`, `stacks` (free bytes per
-  task, lowest since boot), `lwip_mem_max` / `lwip_mem_size`, `pbuf_pool_max` / `pbuf_pool_size`.
+  task, lowest since boot), `lwip_mem_max` / `lwip_mem_size` / `lwip_mem_err`, `pbuf_pool_max` / `pbuf_pool_size` /
+  `pbuf_pool_err` (the `_err` counters, firmware 4.0.10+, count allocations that found the pool empty).
 - Console `status`: the same as `stack`, `lwip` and `heap` lines.
 - Build: `arm-none-eabi-size -A build/bench_pod_stm32.elf`, and the largest symbols with
   `arm-none-eabi-nm -S --size-sort -t d build/bench_pod_stm32.elf | tail -30`.
@@ -200,29 +201,60 @@ top of this page).
 
 | Pool | Size | Peak used | Notes |
 |---|---|---|---|
-| FreeRTOS heap (`ucHeap`, `configTOTAL_HEAP_SIZE`) | 259 KB (243 KB up to 4.0.0); 2026-11-25 builds with USB host mode: 253 KB (233 KB before the XIP images moved onto the adc_pool) | 209 KB of 259 KB (49.9 KB free at worst; 33.5 KB of 243 KB on 4.0.0) | mbedTLS (cloud link, LAN TLS: 22,000 B per open LAN session), task stacks, cloud buffers. 164.8 KB free when idle and connected (148.4 KB on 4.0.0). |
-| lwIP heap (`ram_heap`, `MEM_SIZE`) | 48 KB (64 KB up to 4.0.0) | 19.4 KB | TCP send data (`PBUF_RAM`). |
+| FreeRTOS heap (`ucHeap`, `configTOTAL_HEAP_SIZE`) | 275 KB before the build's deductions, 272 KB in a release, 266 KB in a dev build with USB host mode (4.0.10: +16 KB from the lwIP heap; 259 / 256 / 250 KB before; 243 KB up to 4.0.0) | 209 KB of 259 KB (49.9 KB free at worst; 33.5 KB of 243 KB on 4.0.0); 4.0.9 with three LAN sessions: `heap_min` about 36 KB | mbedTLS (cloud link, LAN TLS: 26,680 B per open LAN session on 4.0.9), task stacks, cloud buffers. 164.8 KB free when idle and connected (148.4 KB on 4.0.0). |
+| lwIP heap (`ram_heap`, `MEM_SIZE`) | 32 KB (48 KB up to 4.0.9, 64 KB up to 4.0.0) | 19.4 KB | TCP send data (`PBUF_RAM`), altcp/TLS state, the TLS configuration objects. |
 | Ethernet RX pool (`RX_POOL`) | 25 KB | | 16 x 1.5 KB zero-copy receive buffers (`ETH_RX_BUFFER_CNT`). |
-| lwIP PBUF pool (`PBUF_POOL`) | 25 KB | 2 of 16 | 16 x 1.5 KB (lwIP default). |
+| lwIP PBUF pool (`PBUF_POOL`) | 18.6 KB (25 KB up to 4.0.9) | 2 of 16 | 12 x 1.5 KB. Only the Wi-Fi (ESP32-C3) and USB network receive paths use it; Ethernet has the pool above. |
 | `adc_pool` | 64 KB | full by design | The one sample/trace buffer shared by JSON, SCPI and the console. In XIP_RAM=1 builds also where the W25Q images run (above): its own `POOL` region at 0x20090000, 64 KB. |
 | Other fixed buffers | about 110 KB | | Largest: per-connection TX rings (`conn_tx.c s_rings`, 16 KB), cloud receive buffer (`cloud_client.c s_rx`, 16 KB), JSON line assembly per connection (`command_handler_transport.c line_asm`, 12.6 KB), ESP32-C3 SPI TX (`esp_hosted_spi.c`, 9.4 KB), USB NCM endpoints (9.4 KB), USB CDC RX + TX (8.9 KB), signal engine sample buffers (16 KB), OTA commit sector copy (`ota_commit.c s_sector`, 8 KB). |
 
 Task stacks (free bytes at worst, 2026-11-20 run): `IDLE` 400, `usb` 2,672, `console` 2,208,
-`hw` 4,924, `net` 11,936.
+`hw` 4,924, `net` 11,936 (of a 16 KB stack; the net task has 10 KB from 4.0.10, see below).
 
 ## Floors that must hold
 
-- **Cloud reconnect room: 48 KB of FreeRTOS heap** (`LAN_TLS_HEAP_FLOOR`, `net_server.c`). A new LAN
-  TLS session is admitted only while the free heap is above the floor plus 2 KB for the handshake
-  (the session's own 22,000 B are already taken when the check runs) and the largest free block is at
-  least 18 KB (`tls_admit.h`: the cloud link's reconnect needs one 16 KB record buffer in one piece;
-  `diag` shows it as `heap_largest`). Lowest seen: 49.9 KB with the
+- **Cloud reconnect room: 48 KB of FreeRTOS heap** (`TLS_ADMIT_FREE_FLOOR`, `tls_admit.h`). A new
+  LAN TLS session is admitted only while the free heap, after the session is set up, stays above the
+  floor plus 2 KB for the handshake, and the largest free block is at least 18 KB (the cloud
+  link's reconnect needs one 16 KB record buffer in one piece; `diag` shows it as `heap_largest`).
+  The decision is made before anything is allocated (4.0.10: `tls_pre_accept` in `net_server.c`, asked
+  by `altcp_mbedtls_lower_accept`): free heap must cover the floor plus `TLS_ADMIT_SESSION_BYTES`
+  (26,700 B), and when all three slots are taken the longest-idle connection (idle 2 s or more) is
+  closed first, which frees its TLS state before the new one is allocated. A refused client costs no
+  heap (before 4.0.10 the refusal came after `mbedtls_ssl_setup` and still cost the heap low-water
+  mark 18.9 KB per refusal). `lan_tls.refused` counts the refusals. Lowest seen: 49.9 KB with the
   259 KB heap, just above the floor. With the old 243 KB heap the same load went down to 33.5 KB,
   under the floor, and new LAN TLS clients were refused until it recovered.
-- **LAN TLS sessions: at most 3** (`LAN_TLS_MAX_SESSIONS`). A 4th costs 22 KB the heap does not have
-  at worst, so it stays at 3. The SDK opens one connection per command and keeps one per UART
+- **LAN TLS sessions: at most 3** (`LAN_TLS_MAX_SESSIONS`). A 4th costs 26.7 KB the heap does not
+  have at worst, so it stays at 3. The SDK opens one connection per command and keeps one per UART
   session or capture, so a test that holds two sessions needs both free slots.
-- **Stacks:** keep every task at 256 B free or more at worst. `IDLE` (400 B) is the closest.
+- **Stacks:** keep every task at 256 B free or more at worst. `IDLE` (400 B) is the closest. The net
+  task has 10 KB from 4.0.10 (16 KB before): it read 4.4 KB used at worst with TLS 1.3, the PKA and
+  the cloud tunnel, and the largest `-fstack-usage` frames on its paths add up to 5 to 6 KB.
+
+## What one LAN TLS connection costs (4.0.9 measured, 4.0.10 expected)
+
+An open LAN TLS 1.3 connection took 26,680 B of FreeRTOS heap on 4.0.9 and gave all of it back on
+close. Where it goes:
+
+| Part | Bytes | 4.0.10 |
+|---|---|---|
+| Input record buffer (`MBEDTLS_SSL_IN_CONTENT_LEN` 16,384 + header) | 16,429 | same: Python's `ssl` and Go's `crypto/tls` do not negotiate a smaller maximum fragment length |
+| Output record buffer | 4,141 | same |
+| TLS 1.3 handshake state (`ssl->handshake`, the handshake transform) | about 3 KB (3,260 B in the host test build) | freed when the handshake is over (`tls13_hs_free.c`). mbedTLS 3.6 frees it for TLS 1.2 only |
+| Client certificate kept in the session (`MBEDTLS_SSL_KEEP_PEER_CERTIFICATE`) | about 1.3 KB for a P-256 certificate (host build) | freed after the pairing hash is read; a resumed connection gets it back from its ticket |
+| Session, altcp state, rest | the remainder | same |
+
+A settled connection is therefore about 4.5 KB lighter, 22 KB; the handshake itself still peaks at
+the old figure. The cloud client's TLS state loses the same handshake state, and the server
+certificate chain (a few KB) once its validity dates were checked.
+
+Nothing reads the handshake state after the handshake: the server's NewSessionTickets are written
+and flushed before the state machine reaches `MBEDTLS_SSL_HANDSHAKE_OVER`; mbedTLS 3.6 answers a
+KeyUpdate with an `unexpected_message` alert whether or not the state is there; and a client only
+needs it for a NewSessionTicket if it asked for them (`mbedtls_ssl_conf_tls13_enable_signal_new_session_tickets`),
+which the cloud client does not. `test_lan_tls_resume` runs its resume and pairing scenarios with
+both releases on.
 
 ## Where to find room later (not done; measure first)
 
@@ -230,11 +262,13 @@ In order of how cheap they are. Each needs the worst case measured before shrink
 bulk capture (the second cloud TLS session), Wi-Fi traffic through the ESP32-C3, three LAN TLS
 sessions and a deep capture at once.
 
-1. **lwIP heap: done (16 KB to the FreeRTOS heap).** Peak 19.4 KB of 48 KB with LAN TLS, SDK and
-   cloud tunnel captures. Another 16 KB is possible after `lwip_mem_max` is measured with Wi-Fi
-   traffic; keep at least 50% headroom above the peak.
-2. **lwIP PBUF pool, up to about 15 KB.** Peak 2 of 16 buffers here, but the Wi-Fi (ESP32-C3) receive
-   path and the USB network adapter may use it; measure `pbuf_pool_max` on a Wi-Fi pod.
+1. **lwIP heap: done (32 KB to the FreeRTOS heap: 16 KB in 4.0.1, 16 KB in 4.0.10).** Peak 19.4 KB
+   of 32 KB with LAN TLS, SDK and cloud tunnel captures. Do not go lower: `lwip_mem_err` must stay 0
+   after a run with three busy LAN connections and the cloud link.
+2. **lwIP PBUF pool: 16 to 12 in 4.0.10 (6 KB).** Peak 2 of 16 buffers on Ethernet pods, which do not
+   use the pool at all; the Wi-Fi (ESP32-C3) receive path and the USB network adapter do, and a
+   buffer stays in it while TCP waits for the rest of a record. Measure `pbuf_pool_max` and
+   `pbuf_pool_err` on a Wi-Fi pod during an upload; if the peak stays at 4 or less, 8 saves another 6 KB.
 3. **LAN TLS input buffer.** 16 KB per session (`MBEDTLS_SSL_IN_CONTENT_LEN`), because Python's
    `ssl` and Go's `crypto/tls` do not negotiate a smaller maximum fragment length. Only an option
    if the clients change.

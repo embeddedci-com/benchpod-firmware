@@ -8,6 +8,7 @@
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS
 #include "lan_clients.h"
 #include "lan_tls_resume.h"
+#include "tls13_hs_free.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,8 +36,16 @@ static int failures;
         printf(__VA_ARGS__); printf("\n"); failures++; } } while (0)
 
 /* ---- platform hooks of mbedtls_bench_config.h ---- */
-void *bench_mbedtls_calloc(size_t n, size_t s) { return calloc(n, s); }
-void bench_mbedtls_free(void *p) { free(p); }
+/* Counting allocator: a 16-byte header keeps the size, so a test can read the live heap bytes. */
+static long heap_live;
+void *bench_mbedtls_calloc(size_t n, size_t s) {
+    unsigned char *p = calloc(1, 16 + n * s); if (!p) return NULL;
+    memcpy(p, &(size_t){ n * s }, sizeof(size_t)); heap_live += (long)(n * s); return p + 16;
+}
+void bench_mbedtls_free(void *q) {
+    if (!q) return;
+    unsigned char *p = (unsigned char *)q - 16; size_t n; memcpy(&n, p, sizeof n); heap_live -= (long)n; free(p);
+}
 long bench_mbedtls_time(long *t) { long v = (long)time(NULL); if (t) *t = v; return v; }
 int mbedtls_hardware_poll(void *d, unsigned char *o, size_t l, size_t *ol) {
     (void)d; for (size_t i = 0; i < l; i++) o[i] = (unsigned char)rand(); *ol = l; return 0;
@@ -123,6 +132,12 @@ static void server_free(void) {
 /* Set: the next connect_once flips this byte (from the end) of the ticket it offers. */
 static size_t tamper_from_end;
 
+/* Set: connect_once releases the TLS 1.3 handshake state (tls13_hs_free.h) of the server after its
+   handshake, and of the client too when it does not signal new session tickets (then its
+   NewSessionTicket is ignored). server_saved: heap bytes that release freed on the last server. */
+static int release_server_hs, release_client_hs, release_peer_cert;
+static long server_saved, peer_saved;
+
 /* What the server saw on one connection. */
 typedef struct { int ok; int cert; uint8_t fp[32]; } seen_t;
 
@@ -140,7 +155,8 @@ static seen_t connect_once(ident_t *id, mbedtls_ssl_session *resume, mbedtls_ssl
 #endif
 #if defined(MBEDTLS_SSL_PROTO_TLS1_3)
     /* mbedTLS's TLS 1.3 client drops NewSessionTicket unless asked (Python and Go keep them). */
-    mbedtls_ssl_conf_tls13_enable_signal_new_session_tickets(&cconf, MBEDTLS_SSL_TLS1_3_SIGNAL_NEW_SESSION_TICKETS_ENABLED);
+    if (!release_client_hs)
+        mbedtls_ssl_conf_tls13_enable_signal_new_session_tickets(&cconf, MBEDTLS_SSL_TLS1_3_SIGNAL_NEW_SESSION_TICKETS_ENABLED);
 #endif
     pipe_t *p = calloc(1, sizeof *p); io_t ci = { p, 1 }, si = { p, 0 };
     mbedtls_ssl_context c, s; mbedtls_ssl_init(&c); mbedtls_ssl_init(&s);
@@ -159,15 +175,40 @@ static seen_t connect_once(ident_t *id, mbedtls_ssl_session *resume, mbedtls_ssl
     }
     if (c.state == MBEDTLS_SSL_HANDSHAKE_OVER && s.state == MBEDTLS_SSL_HANDSHAKE_OVER) {
         unsigned char x[4];   /* application data: the client also reads the server's last flight */
+        if (release_server_hs) {
+            long before = heap_live;
+            tls13_handshake_release(&s);
+            server_saved = before - heap_live;
+        }
+        if (release_client_hs) tls13_handshake_release(&c);
         mbedtls_ssl_write(&s, (const unsigned char *)"abc", 3);
         int rd;   /* a TLS 1.3 ticket arrives first: WANT_READ, then RECEIVED_NEW_SESSION_TICKET */
         for (int k = 0; k < 8; k++) {
             rd = mbedtls_ssl_read(&c, x, 3);
             if (rd != MBEDTLS_ERR_SSL_WANT_READ && rd != MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) break;
         }
+        /* the client's last flight carries the data whether or not it kept its handshake state */
+        if (release_client_hs && rd != 3) { printf("client read after release: %d\n", rd); failures++; }
+        /* and the data flows the other way, after the release */
+        if (release_server_hs) {
+            unsigned char y[4];
+            mbedtls_ssl_write(&c, (const unsigned char *)"xyz", 3);
+            int n = mbedtls_ssl_read(&s, y, 3);
+            if (n != 3 || memcmp(y, "xyz", 3)) { printf("server read after release: %d\n", n); failures++; }
+        }
         r.ok = 1;
         const mbedtls_x509_crt *peer = mbedtls_ssl_get_peer_cert(&s);
         if (peer) { r.cert = 1; key_fp(peer, r.fp); }
+        if (release_peer_cert && peer) {
+            long before = heap_live;
+            tls_peer_cert_release(&s);
+            peer_saved = before - heap_live;
+            if (mbedtls_ssl_get_peer_cert(&s) != NULL) { printf("peer cert still there\n"); failures++; }
+            /* the connection still carries data after it */
+            unsigned char y[4];
+            mbedtls_ssl_write(&c, (const unsigned char *)"pqr", 3);
+            if (mbedtls_ssl_read(&s, y, 3) != 3) { printf("no data after the certificate release\n"); failures++; }
+        }
         if (keep) { mbedtls_ssl_session_free(keep); mbedtls_ssl_session_init(keep); mbedtls_ssl_get_session(&c, keep); }
     }
     mbedtls_ssl_free(&c); mbedtls_ssl_free(&s); mbedtls_ssl_config_free(&cconf); free(p);
@@ -261,7 +302,40 @@ int main(void) {
     mbedtls_ctr_drbg_init(&drbg); mbedtls_entropy_init(&ent);
     if (mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &ent, NULL, 0)) { puts("drbg"); return 1; }
     run_mode("tickets+cache", 1, 1);
+    long h0 = heap_live;
     run_mode("tickets", 0, 1);
+    long leak_plain = heap_live - h0;   /* the test leaves its own identities allocated */
+    (void)leak_plain;
+#if defined(MBEDTLS_SSL_PROTO_TLS1_3) && !defined(RESUME_TEST_CLIENT_TLS12)
+    /* The same scenarios with the handshake state released after every handshake (TLS 1.3): the
+       connection, resumption and pairing must not notice. */
+    release_server_hs = 1;
+    h0 = heap_live;
+    run_mode("tickets, hs released", 0, 1);
+    /* The leftovers are the test's own fresh identities, whose ECDSA signatures (DER) vary by a few
+       bytes from run to run; a real leak would be kilobytes (a handshake state per connection). */
+    CHECK(heap_live - h0 <= leak_plain + 64, "the release leaks: %ld B vs %ld B without it", heap_live - h0, leak_plain);
+    CHECK(server_saved > 1000, "the release freed %ld B on the server", server_saved);
+    printf("TLS 1.3 handshake state released: %ld B per server connection (host build)\n", server_saved);
+    /* Freeing the client certificate once the pairing hash is read (net_server.c): resumed
+       connections still get the certificate back from the ticket and stay paired. */
+    release_peer_cert = 1;
+    run_mode("tickets, peer cert released", 0, 1);
+    CHECK(peer_saved > 300, "the certificate release freed %ld B", peer_saved);
+    printf("peer certificate released: %ld B per connection (host build)\n", peer_saved);
+    release_server_hs = release_peer_cert = 0;
+    /* A client that releases its state does not ask for tickets (the cloud client): the server's
+       NewSessionTicket arrives after the release and is ignored; data still flows both ways. */
+    {
+        ident_t srv, alice; make_ident(&srv, "pod"); make_ident(&alice, "alice");
+        server_setup(&srv, 0, 1);
+        release_server_hs = release_client_hs = 1;
+        seen_t r = connect_once(&alice, NULL, NULL);
+        CHECK(r.ok && r.cert, "client released its handshake state: connected");
+        release_server_hs = release_client_hs = 0;
+        server_free();
+    }
+#endif
 #if defined(MBEDTLS_SSL_PROTO_TLS1_2)
     run_mode("cache", 1, 0);   /* session-id resumption: TLS 1.2 only */
 #endif

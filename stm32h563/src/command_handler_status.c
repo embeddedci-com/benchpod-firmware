@@ -325,9 +325,11 @@ void handle_diag(int conn_id, const char *json) {
     bp_emit(&e, "{\"status\":\"ok\",\"data\":{\"heap_free\":%u,\"heap_min\":%u,\"heap_largest\":%u,\"stack_min\":%u,\"msp_min\":%u,\"libc_heap\":%u,",
             sys_health_heap_free(), sys_health_heap_min_free(), sys_health_heap_largest(), sys_health_stack_min_free(),
             sys_health_msp_free(), sys_health_libc_heap_used());
-    bp_emit(&e, "\"lwip_mem_max\":%lu,\"lwip_mem_size\":%lu,\"pbuf_pool_max\":%u,\"pbuf_pool_size\":%u,",
+    bp_emit(&e, "\"lwip_mem_max\":%lu,\"lwip_mem_size\":%lu,\"lwip_mem_err\":%lu,\"pbuf_pool_max\":%u,\"pbuf_pool_size\":%u,\"pbuf_pool_err\":%lu,",
             (unsigned long)lwip_stats.mem.max, (unsigned long)lwip_stats.mem.avail,
-            (unsigned)lwip_stats.memp[MEMP_PBUF_POOL]->max, (unsigned)lwip_stats.memp[MEMP_PBUF_POOL]->avail);
+            (unsigned long)lwip_stats.mem.err,
+            (unsigned)lwip_stats.memp[MEMP_PBUF_POOL]->max, (unsigned)lwip_stats.memp[MEMP_PBUF_POOL]->avail,
+            (unsigned long)lwip_stats.memp[MEMP_PBUF_POOL]->err);
     bp_emit(&e, "\"malloc_failures\":%lu,\"rx_dropped\":%lu,\"tx_dropped\":%lu,\"board_rev_mv\":%d,",
             (unsigned long)g_malloc_failures, (unsigned long)console_rx_dropped(),
             (unsigned long)console_tx_dropped(), board_rev_strap_mv());

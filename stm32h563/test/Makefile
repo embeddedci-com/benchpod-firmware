@@ -196,7 +196,7 @@ C3IMG_SRCS := test_c3_image.c ../src/c3_image.c ../src/blob_store.c mocks/mock_w
 LANTLSPEM_SRCS := test_lan_tls_pem.c ../src/lan_tls_pem.c
 # The LAN TLS resumption policy against a real mbedTLS server/client built with the pod's own
 # configuration (config/mbedtls_bench_config.h), once into an archive.
-LANTLSRESUME_SRCS := test_lan_tls_resume.c ../src/lan_tls_resume.c ../src/lan_clients.c ../src/bp_json.c
+LANTLSRESUME_SRCS := test_lan_tls_resume.c ../src/lan_tls_resume.c ../src/tls13_hs_free.c ../src/lan_clients.c ../src/bp_json.c
 BENCHTLS_CFLAGS_ABS := -DMBEDTLS_CONFIG_FILE='"mbedtls_bench_config.h"' -I$(abspath ../config) -I$(abspath $(MBEDTLS))/include -I$(abspath $(MBEDTLS))/library
 BENCHTLS_CFLAGS := -DMBEDTLS_CONFIG_FILE='"mbedtls_bench_config.h"' -I../config -I$(MBEDTLS)/include -I$(MBEDTLS)/library
 CLOUDEXTRAS_SRCS := test_cloud_extras.c ../src/cloud_ca.c ../src/blob_store.c mocks/mock_w25q.c

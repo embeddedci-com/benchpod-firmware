@@ -217,14 +217,17 @@ int main(void)
     boot_guard_stage(BOOT_STAGE_USB);
     MX_USB_DEVICE_Init();   /* USB-CDC virtual COM port */
 
-    /* The net task runs the lwIP poll loop AND the mbedTLS handshake for the
-       outbound WSS cloud client; TLS (ASN.1/bignum) is stack-heavy, so give it
-       a generous 16 KB stack.  The console task gets 4 KB: every USB-console command puts a
+    /* The net task runs the lwIP poll loop AND the mbedTLS handshakes (the outbound WSS cloud
+       client and the LAN TLS server). It has 10 KB (16 KB up to 4.0.9): `status` stacks.net has
+       read about 12 KB free of 16 KB at worst with TLS 1.3, the PKA and the cloud tunnel, 4.4 KB
+       used. Adding up the largest -fstack-usage frames on its paths (cloud_client_tunnel_out 2.4 KB
+       over a TLS write, a TLS 1.3 PSK ticket parse, mDNS probe tie-breaking) gives 5 to 6 KB, so
+       10 KB leaves about 4 KB over that. The console task gets 4 KB: every USB-console command puts a
        1.6 KB cmd_work_t on its stack (hw_worker.c submit_u), and with 3 KB it was measured down
        to 1296 B free (status "stacks", 2026-10-04). */
     if (xTaskCreate(console_task, "console", 1024, NULL,
                     tskIDLE_PRIORITY + 1, NULL) != pdPASS ||
-        xTaskCreate(net_task, "net", 4096, NULL,
+        xTaskCreate(net_task, "net", 2560, NULL,
                     tskIDLE_PRIORITY + 2, NULL) != pdPASS) {
         LOG_E("[fatal] task create failed\n");
         fault_sw_panic(FAULT_SW_TASKCREATE, "main");

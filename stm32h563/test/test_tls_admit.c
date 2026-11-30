@@ -17,6 +17,11 @@ int main(void)
     CHECK(!tls_admit_ok(TLS_ADMIT_FREE_FLOOR - 1u, 40u * 1024u));
     /* Exactly at both floors: admitted. */
     CHECK(tls_admit_ok(TLS_ADMIT_FREE_FLOOR, TLS_ADMIT_BLOCK_FLOOR));
+    /* Before the session exists the free total must also cover the session itself. */
+    CHECK(tls_admit_pre_ok(TLS_ADMIT_FREE_FLOOR + TLS_ADMIT_SESSION_BYTES, TLS_ADMIT_BLOCK_FLOOR));
+    CHECK(!tls_admit_pre_ok(TLS_ADMIT_FREE_FLOOR + TLS_ADMIT_SESSION_BYTES - 1u, 60u * 1024u));
+    CHECK(!tls_admit_pre_ok(200u * 1024u, TLS_ADMIT_BLOCK_FLOOR - 1u));
+    CHECK(!tls_admit_pre_ok(TLS_ADMIT_FREE_FLOOR, 60u * 1024u));
     printf(fails ? "test_tls_admit: %d FAILED\n" : "test_tls_admit: all passed\n", fails);
     return fails ? 1 : 0;
 }

@@ -106,6 +106,8 @@
 #include "mbedtls/memory_buffer_alloc.h"
 #include "mbedtls/ssl_cache.h"
 #include "mbedtls/ssl_ticket.h"
+#include "altcp_tls_bp.h"
+#include "tls13_hs_free.h"
 #include "lan_tls_resume.h"   /* BenchPod: tickets carry the client certificate; none: no resume */
 
 #include "mbedtls/ssl_internal.h" /* to call mbedtls_flush_output after ERR_MEM */
@@ -169,6 +171,15 @@ altcp_mbedtls_flush_output(altcp_mbedtls_state_t* state)
   }
 }
 
+/* BenchPod: see altcp_tls_bp.h. */
+static altcp_tls_bp_admit_fn s_admit;
+
+void
+altcp_tls_bp_set_admit(altcp_tls_bp_admit_fn fn)
+{
+  s_admit = fn;
+}
+
 /* callback functions from inner/lower connection: */
 
 /** Accept callback from lower connection (i.e. TCP)
@@ -182,6 +193,12 @@ altcp_mbedtls_lower_accept(void *arg, struct altcp_pcb *accepted_conn, err_t err
   struct altcp_pcb *listen_conn = (struct altcp_pcb *)arg;
   if (listen_conn && listen_conn->state && listen_conn->accept) {
     err_t setup_err;
+    /* BenchPod: ask before allocating anything. mbedtls_ssl_setup takes the ~21 KB record buffers
+       from the heap, so a client that is going to be refused must not get that far. A refusal
+       is an error return: lwIP's TCP layer aborts the inner connection. */
+    if (s_admit != NULL && !s_admit(accepted_conn)) {
+      return ERR_MEM;
+    }
     altcp_mbedtls_state_t *listen_state = (altcp_mbedtls_state_t *)listen_conn->state;
     /* create a new altcp_conn to pass to the next 'accept' callback */
     struct altcp_pcb *new_conn = altcp_alloc();
@@ -341,6 +358,10 @@ altcp_mbedtls_lower_recv_process(struct altcp_pcb *conn, altcp_mbedtls_state_t *
     LWIP_ASSERT("state", state->bio_bytes_read == 0);
     LWIP_ASSERT("state", state->bio_bytes_appl == 0);
     state->flags |= ALTCP_MBEDTLS_FLAGS_HANDSHAKE_DONE;
+    /* BenchPod: mbedTLS keeps a TLS 1.3 connection's handshake state (~2 KB) until the connection
+       ends. Neither side needs it now: the server's tickets are out, and the cloud client does not
+       ask for NewSessionTickets (tls13_hs_free.h). */
+    tls13_handshake_release(&state->ssl_context);
     /* issue "connect" callback" to upper connection (this can only happen for active open) */
     if (conn->connected) {
       err_t err;

@@ -56,6 +56,7 @@
 #include "lan_tls.h"
 #include "mbedtls/ssl.h"
 #include "mbedtls/sha256.h"
+#include "tls13_hs_free.h"
 #include "bp_features.h"   /* BP_API: the mDNS TXT api= */
 #include "lwip/timeouts.h"
 #include "lwip/sys.h"            /* sys_now: connection idle times */
@@ -93,14 +94,16 @@ _Static_assert((size_t)HW_WORK_QUEUE_DEPTH * (size_t)HW_WORK_DATA_MAX >= TCP_WND
 #define SCPI_RAW_PORT     5025         /* the usual raw-socket SCPI port; SCPI only, while SCPI is on */
 #define NET_MAX_CONN      5            /* TCP conn ids 0..4 (= CH_MAX_CONN), plaintext and TLS */
 /* TLS sessions at once. The SDK opens a connection per command and keeps one for a UART session or
-   a capture, so "UART console + capture + one command" needs three. Each session holds 22,000 B
-   of FreeRTOS heap once open (measured on 3.9.7: 155 KB free idle, 133 KB with one, 111 KB with
-   two; 16 KB IN record buffer, 4 KB OUT, context). A client is refused when it takes the heap
-   below the floor (room the cloud link needs to reconnect). srv_accept runs after the TLS layer
-   has set the new connection up (altcp_mbedtls_lower_accept -> altcp_mbedtls_setup ->
-   mbedtls_ssl_setup), so its 22,000 B are already gone from the free heap there: the check is
-   free heap under FLOOR + HANDSHAKE, not FLOOR + a whole session again (which refused the third
-   connection with 95 KB free; 3.10.11, UART console + emulated sensor + capture + one command). */
+   a capture, so "UART console + capture + one command" needs three. An open session holds
+   26,680 B of FreeRTOS heap in 4.0.9 (measured: 16 KB IN record buffer, 4 KB OUT, about 3 KB of
+   TLS 1.3 handshake state, the session and the client certificate), freed again on close. From
+   4.0.10 the handshake state and the certificate go once the session is up (tls13_hs_free.h), so
+   a settled session is about 22 KB; the handshake still peaks at the old figure
+   (TLS_ADMIT_SESSION_BYTES). A client is refused when the session would take the heap below the
+   floor (room the cloud link needs to reconnect). The TLS layer asks tls_pre_accept before it sets
+   the session up (altcp_tls_bp_set_admit), so a client that is refused, or that makes the
+   longest-idle connection leave first, never has its buffers allocated; srv_accept then checks
+   the floors once more on what the setup really took. */
 #define LAN_TLS_MAX_SESSIONS   3
 /* The floors (free total and largest free block) are in tls_admit.h. */
 
@@ -413,6 +416,10 @@ static void conn_note_client_key(int id, struct altcp_pcb *pcb)
         mbedtls_sha256(peer->pk_raw.p, peer->pk_raw.len, s_conn_fp[id], 0);
         __asm volatile("" ::: "memory");
         s_conn_fp_state[id] = 2;
+        /* The hash is all the pairing check reads, on every command. The certificate itself
+           (about 1 KB of heap) can go: the session ticket that carries it for resumption was
+           written during the handshake, and a resumed connection gets it back from that ticket. */
+        tls_peer_cert_release(ssl);
     } else {
         s_conn_fp_state[id] = 1;
     }
@@ -560,6 +567,43 @@ static int tls_sessions(void)
     return n;
 }
 
+/* May a new connection on the TLS listener get a TLS session? Called by the TLS layer before it
+   allocates the session (altcp_tls_bp_set_admit), with the new inner TCP connection. A refused
+   client costs no heap. When all sessions are taken, the one idle the longest makes room (the
+   close frees its TLS state before the new session is allocated). Net task. */
+static bool tls_pre_accept(struct altcp_pcb *inner)
+{
+    /* The refusals srv_accept makes anyway: LAN closed, no free slot. Not counted as TLS refusals. */
+    bool usb = ip4_addr_eq(ip_2_ip4(altcp_get_ip(inner, 1)), netif_ip4_addr(&s_usb_netif));
+    if (!usb && !s_lan_up) return false;
+
+    if (tls_sessions() >= LAN_TLS_MAX_SESSIONS) {
+        /* All taken: the one idle the longest makes room (net_evict.h). */
+        net_evict_view_t v[NET_MAX_CONN];
+        evict_views(v);
+        uint32_t now = sys_now();
+        int old = net_evict_pick(v, NET_MAX_CONN, now, NET_EVICT_MIN_IDLE_MS);
+        if (old >= 0) {
+            LOG_I("[net] TLS: closing connection %d (idle %lu ms) for a new client\n", old,
+                  (unsigned long)(now - v[old].last_tx_ms));
+            conn_close_now(old);
+        }
+    }
+    bool free_slot = false;
+    for (int i = 0; i < NET_MAX_CONN; i++) {
+        if (conn_pcb[i] == NULL && !hw_worker_conn_busy(i)) { free_slot = true; break; }
+    }
+    if (!free_slot) return false;
+    if (tls_sessions() >= LAN_TLS_MAX_SESSIONS ||
+        !tls_admit_pre_ok(sys_health_heap_free(), sys_health_heap_largest())) {
+        s_tls_refused++;
+        LOG_W("[net] TLS client refused: %d sessions, %u B heap free, largest block %u B\n",
+              tls_sessions(), sys_health_heap_free(), sys_health_heap_largest());
+        return false;
+    }
+    return true;
+}
+
 /* arg: the listener's TLS configuration, NULL for the plaintext listener, &k_scpi_listener for
    the SCPI port. */
 static err_t srv_accept(void *arg, struct altcp_pcb *newpcb, err_t err)
@@ -587,18 +631,8 @@ static err_t srv_accept(void *arg, struct altcp_pcb *newpcb, err_t err)
        when that is on (command_handler_transport refuses JSON there). */
     if (!tls && !usb && s_https_only && !s_scpi) { altcp_abort(newpcb); return ERR_ABRT; }
     if (scpi_port && !s_scpi) { altcp_abort(newpcb); return ERR_ABRT; }   /* SCPI off: no :5025 */
-    if (tls && tls_sessions() >= LAN_TLS_MAX_SESSIONS) {
-        /* All taken: the one idle the longest makes room (net_evict.h). */
-        net_evict_view_t v[NET_MAX_CONN];
-        evict_views(v);
-        uint32_t now = sys_now();
-        int old = net_evict_pick(v, NET_MAX_CONN, now, NET_EVICT_MIN_IDLE_MS);
-        if (old >= 0) {
-            LOG_I("[net] TLS: closing connection %d (idle %lu ms) for a new client\n", old,
-                  (unsigned long)(now - v[old].last_tx_ms));
-            conn_close_now(old);
-        }
-    }
+    /* The TLS layer asked tls_pre_accept before it set the session up, which made room (evicted
+       the longest-idle connection) or refused. This is the check on what is there now. */
     if (tls && (tls_sessions() >= LAN_TLS_MAX_SESSIONS ||
                 !tls_admit_ok(sys_health_heap_free(), sys_health_heap_largest()))) {
         s_tls_refused++;
@@ -765,6 +799,7 @@ static void tls_listener_sync(void)
     if (s_tls_listen_cfg) { lan_tls_unref(s_tls_listen_cfg); s_tls_listen_cfg = NULL; }
     if (!cfg) return;
     s_tls_listen = listen_on(altcp_tls_new(cfg, IPADDR_TYPE_ANY), LAN_TLS_PORT, cfg);
+    altcp_tls_bp_set_admit(tls_pre_accept);
     if (s_tls_listen) {
         s_tls_listen_cfg = cfg;
         lan_tls_ref(cfg);
