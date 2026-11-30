@@ -231,8 +231,13 @@ int main(void)
        to 1296 B free (status "stacks", 2026-10-04). */
     if (xTaskCreate(console_task, "console", 1024, NULL,
                     tskIDLE_PRIORITY + 1, NULL) != pdPASS ||
+        /* The same priority as the hw worker (hw_worker.c), time-sliced on the 1 ms tick: a TLS
+           handshake costs the net task about 150 ms of CPU (software ECDHE and ECDSA sign; the PKA
+           only verifies), and one priority higher it stalled the hw worker for all of it: a sensor's
+           data-ready pulses stretched to 128 ms, a UPDI reply was given up as late. Shared, the
+           hw worker keeps running every other tick and the network waits at most one tick. */
         xTaskCreate(net_task, "net", 2560, NULL,
-                    tskIDLE_PRIORITY + 2, NULL) != pdPASS) {
+                    tskIDLE_PRIORITY + 1, NULL) != pdPASS) {
         LOG_E("[fatal] task create failed\n");
         fault_sw_panic(FAULT_SW_TASKCREATE, "main");
     }
