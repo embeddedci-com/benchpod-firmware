@@ -899,6 +899,24 @@ altcp_tls_create_config(int is_server, u8_t cert_count, u8_t pkey_count, int hav
     altcp_mbedtls_free_config(conf);
     return NULL;
   }
+#if defined(BENCHPOD_PKA)
+  /* The PKA does P-256 and P-384 (src/pka_ecc.c), not X25519 (mbedTLS's default first group,
+     ~2x the software time of a PKA handshake). A TLS 1.3 server takes the first key share of the
+     ClientHello it supports, whatever its own order: so the server does not offer X25519 at all
+     (a client that sent only an X25519 share gets a HelloRetryRequest and answers with P-256, one
+     LAN round trip). The client sends a key share for the first group of its list: P-256 first,
+     X25519 last for a server that has nothing else. */
+  {
+    static const uint16_t bp_groups_server[] = { MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1,
+                                                 MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1,
+                                                 MBEDTLS_SSL_IANA_TLS_GROUP_NONE };
+    static const uint16_t bp_groups_client[] = { MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1,
+                                                 MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1,
+                                                 MBEDTLS_SSL_IANA_TLS_GROUP_X25519,
+                                                 MBEDTLS_SSL_IANA_TLS_GROUP_NONE };
+    mbedtls_ssl_conf_groups(&conf->conf, is_server ? bp_groups_server : bp_groups_client);
+  }
+#endif
   mbedtls_ssl_conf_authmode(&conf->conf, ALTCP_MBEDTLS_AUTHMODE);
 
   mbedtls_ssl_conf_rng(&conf->conf, mbedtls_ctr_drbg_random, &altcp_tls_entropy_rng->ctr_drbg);

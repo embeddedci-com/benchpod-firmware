@@ -155,6 +155,13 @@ long bench_mbedtls_time(long *timer);
 #define MBEDTLS_PKCS1_V21
 #define MBEDTLS_ECP_DP_CURVE25519_ENABLED
 
+/* PKA=1 (Makefile): the P-256/P-384 scalar multiplications run on the STM32H563 PKA through a
+   linker wrap of mbedtls_ecp_mul and mbedtls_ecp_mul_restartable, and ECDSA verification is
+   replaced outright (src/pka_ecc.c). X25519 and everything else stay in software. */
+#if defined(BENCHPOD_PKA)
+#define MBEDTLS_ECDSA_VERIFY_ALT
+#endif
+
 /* LMS verify (no signing): the post-quantum half of a format 2 firmware manifest (fw_sign_lms.c,
    docs/design/firmware-signing.md). Hashes through the PSA core above. */
 #define MBEDTLS_LMS_C

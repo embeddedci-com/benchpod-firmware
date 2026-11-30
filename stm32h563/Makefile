@@ -423,6 +423,23 @@ ifeq ($(TLS12),1)
 DEFS      += -DBENCHPOD_TLS12=1
 endif
 
+# PKA=1 (default): the P-256 and P-384 math of TLS (ECDHE, ECDSA sign and verify) runs on the
+# STM32H563 public key accelerator, src/pka_ecc.c: a TLS 1.3 handshake is several times faster.
+# The PKA cannot do X25519, so the pod then prefers P-256 on the LAN and the cloud link
+# (altcp_tls_mbedtls_bp.c). PKA=0 is the all-software build of before (X25519 first).
+# PKA_SELFTEST: the console command pka-selftest (cross-checks the PKA with software and prints
+# timings): in every development build, and in a release build only with PKA_SELFTEST=1.
+PKA ?= 1
+ifeq ($(PKA),1)
+DEFS      += -DBENCHPOD_PKA=1
+PKA_SELFTEST ?= $(if $(filter 1,$(RELEASE)),0,1)
+ifeq ($(PKA_SELFTEST),1)
+DEFS      += -DBENCHPOD_PKA_SELFTEST=1
+endif
+C_SOURCES += $(HAL)/Src/stm32h5xx_hal_pka.c
+C_SOURCES += src/pka_ecc.c src/pka_selftest.c
+endif
+
 # USB host mode (usb_host.h, the usb_host and usb_flash commands: the pod hosts the DUT on its
 # USB-A host port, or its own USB-C connector on pods without one). On by default, releases too
 # (hardware-tested 2026-11-22); USB_HOST=0 leaves it out (the commands then answer as unknown).
@@ -616,6 +633,10 @@ LDFLAGS := $(MCU) -specs=nano.specs -specs=nosys.specs -T$(LDSCRIPT) \
            -Wl,-Map=$(BUILD_DIR)/$(TARGET).map,--cref \
            -Wl,--gc-sections -Wl,--print-memory-usage -Wl,--no-warn-rwx-segments \
            -Wl,--wrap=HAL_RCCEx_GetPeriphCLKFreq -lc -lm
+# PKA=1: mbedTLS's P-256/P-384 scalar multiplication goes to the PKA (src/pka_ecc.c header)
+ifeq ($(PKA),1)
+LDFLAGS += -Wl,--wrap=mbedtls_ecp_mul -Wl,--wrap=mbedtls_ecp_mul_restartable
+endif
 
 #######################################
 # Build rules

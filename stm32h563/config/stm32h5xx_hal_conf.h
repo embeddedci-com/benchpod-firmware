@@ -63,6 +63,7 @@ extern "C" {
 #define HAL_NAND_MODULE_ENABLED
 #define HAL_NOR_MODULE_ENABLED
 /* #define HAL_PCD_MODULE_ENABLED  (USB is TinyUSB, not the HAL PCD driver) */
+#define HAL_PKA_MODULE_ENABLED    /* the public key accelerator behind TLS (src/pka_ecc.c) */
 #define HAL_PSSI_MODULE_ENABLED
 #define HAL_PWR_MODULE_ENABLED
 #define HAL_RAMCFG_MODULE_ENABLED
@@ -225,6 +226,7 @@ in voltage and temperature.*/
 #define  USE_HAL_MMC_REGISTER_CALLBACKS       0U /* MMC register callback disabled     */
 #define  USE_HAL_NAND_REGISTER_CALLBACKS      0U /* NAND register callback disabled    */
 #define  USE_HAL_PCD_REGISTER_CALLBACKS       0U /* PCD register callback disabled     */
+#define  USE_HAL_PKA_REGISTER_CALLBACKS       0U /* PKA register callback disabled     */
 #define  USE_HAL_RAMCFG_REGISTER_CALLBACKS    0U /* RAMCFG register callback disabled  */
 #define  USE_HAL_RNG_REGISTER_CALLBACKS       0U /* RNG register callback disabled     */
 #define  USE_HAL_RTC_REGISTER_CALLBACKS       0U /* RTC register callback disabled     */
@@ -364,6 +366,10 @@ in voltage and temperature.*/
 #ifdef HAL_RNG_MODULE_ENABLED
 #include "stm32h5xx_hal_rng.h"
 #endif /* HAL_RNG_MODULE_ENABLED */
+
+#ifdef HAL_PKA_MODULE_ENABLED
+#include "stm32h5xx_hal_pka.h"
+#endif /* HAL_PKA_MODULE_ENABLED */
 
 #ifdef HAL_RTC_MODULE_ENABLED
 #include "stm32h5xx_hal_rtc.h"

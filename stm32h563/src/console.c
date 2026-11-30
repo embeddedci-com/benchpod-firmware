@@ -48,6 +48,8 @@ bool clock_on_hsi(void);   /* main.c */
 #include "log_keep.h"
 #include "sys_health.h"
 #include "board_rev.h"
+#include "pka_ecc.h"      /* pka-selftest */
+#include <stdlib.h>
 #include "usb_cc.h"
 #include "nrst_ctrl.h"
 #include "hw_worker.h"
@@ -260,6 +262,10 @@ static void cmd_help(console_out_t out, void *ctx)
         "  flash-ice40 | ice40-erase [gw0] yes   rewrite / blank the iCE40 config flash\r\n"
         "  ice40-slave-fail <n>  make the next n image-switch slave loads fail (tests the fallback)\r\n"
         "  wifi-static <ip> <mask> <gw> | esp-reset-pulse | esp-mon [ms] | flash-esp32-sync   Wi-Fi module\r\n");
+#endif
+#if defined(BENCHPOD_PKA) && (!defined(BENCHPOD_RELEASE) || defined(BENCHPOD_PKA_SELFTEST))
+    out(ctx,
+        "  pka-selftest [rounds]   the PKA against software (P-256, P-384): ECDH, ECDSA, off-curve points, timings\r\n");
 #endif
 #if defined(BENCHPOD_EMI_TEST)
     out(ctx,
@@ -1212,6 +1218,15 @@ static void con_ca_damage(int argc, char **argv, console_out_t out, void *ctx)
 }
 #endif
 
+#if defined(BENCHPOD_PKA) && (!defined(BENCHPOD_RELEASE) || defined(BENCHPOD_PKA_SELFTEST))
+static void con_pka_selftest(int argc, char **argv, console_out_t out, void *ctx)
+{
+    /* The PKA against mbedTLS software on random keys (P-256, P-384), with the time of each
+       operation: pka-selftest [rounds, default 3]. */
+    pka_selftest(argc > 1 ? atoi(argv[1]) : 3, out, ctx);
+}
+#endif
+
 static void con_usb_network(int argc, char **argv, console_out_t out, void *ctx)
 {
     /* The USB network adapter on or off (pod_policy.h): off, the pod re-enumerates as its
@@ -1639,6 +1654,9 @@ static const console_cmd_t k_console_cmds[] = {
     { "esp-reset-pulse", con_esp_reset_pulse },
     { "esp-mon", con_esp_mon },
     { "flash-esp32-sync", con_flash_esp32_sync },
+#endif
+#if defined(BENCHPOD_PKA) && (!defined(BENCHPOD_RELEASE) || defined(BENCHPOD_PKA_SELFTEST))
+    { "pka-selftest", con_pka_selftest },
 #endif
 #if defined(BENCHPOD_EMI_TEST)
     { "emi", con_emi },
