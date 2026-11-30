@@ -8,6 +8,8 @@
  */
 #include "net_reload.h"
 
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -148,6 +150,44 @@ static void test_reply_leaves_before_reload(void) {
     CHECK(pos(EV_RELOAD) > 0, "slow handler: never reloaded");
 }
 
+/* The worker and the net task share a priority, so the worker can request between the net
+   task's load and store. Two real threads: the worker hammers CLOUD requests, then asks for WIFI
+   once and waits for the taker to deliver it; a take that wiped the bit (a plain load, then
+   s_bits &= ~bits) loses the WIFI reload and the wait times out. */
+#define STRESS_ROUNDS 20000
+static atomic_int  s_stress_stop;
+static atomic_uint s_stress_seen_wifi;
+
+static void *stress_taker(void *arg) {
+    (void)arg;
+    while (!atomic_load(&s_stress_stop)) {
+        uint32_t b = net_reload_take(100000u, false);
+        if (b & NET_RELOAD_WIFI) atomic_fetch_add(&s_stress_seen_wifi, 1u);
+    }
+    return NULL;
+}
+
+static void test_concurrent_no_lost_bit(void) {
+    drain(60000);
+    atomic_store(&s_stress_stop, 0);
+    atomic_store(&s_stress_seen_wifi, 0u);
+    pthread_t th;
+    CHECK(pthread_create(&th, NULL, stress_taker, NULL) == 0, "thread");
+    for (unsigned r = 1; r <= STRESS_ROUNDS; r++) {
+        for (int i = 0; i < 20; i++) net_reload_request(NET_RELOAD_CLOUD, 0);
+        net_reload_request(NET_RELOAD_WIFI, 0);
+        unsigned long spins = 0;
+        while (atomic_load(&s_stress_seen_wifi) < r && ++spins < 200000000ul) {}
+        if (atomic_load(&s_stress_seen_wifi) < r) {
+            CHECK(0, "round %u: the WIFI reload was lost", r);
+            break;
+        }
+    }
+    atomic_store(&s_stress_stop, 1);
+    pthread_join(th, NULL);
+    drain(70000);
+}
+
 int main(void) {
     test_nothing_pending();
     test_settle_then_once();
@@ -157,6 +197,7 @@ int main(void) {
     test_bits_merge();
     test_clock_wrap();
     test_reply_leaves_before_reload();
+    test_concurrent_no_lost_bit();
     if (failures) { printf("test_net_reload: %d FAILED\n", failures); return 1; }
     printf("test_net_reload: all passed\n");
     return 0;

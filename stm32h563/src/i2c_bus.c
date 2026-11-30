@@ -59,8 +59,8 @@ static i2c_ctx_t *bus_ctx(i2c_bus_id_t bus)
 }
 
 /* ---- transaction atomicity (fix for the I2C-on-the-worker-task regression) ---
- * All I2C now runs on the hw worker task, which the higher-priority net task can
- * preempt.  A cloud TLS handshake (mbedTLS bignum) hogs the net task for tens of
+ * All I2C now runs on the hw worker task, which the net task (same priority, time-sliced)
+ * can preempt.  A cloud TLS handshake (mbedTLS bignum) hogs the net task for tens of
  * ms; if that lands mid-I2C-transaction on the worker, the blocking HAL_I2C poll
  * (20 ms wall-clock timeout) trips and leaves the peripheral half-done/BUSY-stuck
  * — which cascaded into "all I2C dead" until a lucky recovery.  Suspending the

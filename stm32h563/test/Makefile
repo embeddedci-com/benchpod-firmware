@@ -724,7 +724,7 @@ build/test_lease_local: $(LEASELOCAL_SRCS) ../src/lease_local.h
 
 build/test_net_reload: $(NETRELOAD_SRCS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) $(NETRELOAD_SRCS) -lm -o $@
+	$(CC) $(CFLAGS) $(NETRELOAD_SRCS) -lm -lpthread -o $@
 
 build/test_adc_pool: $(ADCPOOL_SRCS)
 	@mkdir -p build

@@ -732,12 +732,14 @@ static void net_tx_drain(void)
 static void net_apply_worker_requests(void)
 {
     for (int id = 0; id < NET_MAX_CONN; id++) {
-        if (s_nodelay_req[id] >= 0) {
+        /* Exchange, not read-then-clear: the worker shares this task's priority, so a request
+           written between the read and the clear would be lost. */
+        int8_t nd = __atomic_exchange_n(&s_nodelay_req[id], (int8_t)-1, __ATOMIC_ACQ_REL);
+        if (nd >= 0) {
             if (conn_pcb[id]) {
-                if (s_nodelay_req[id]) altcp_nagle_disable(conn_pcb[id]);
+                if (nd) altcp_nagle_disable(conn_pcb[id]);
                 else                   altcp_nagle_enable(conn_pcb[id]);
             }
-            s_nodelay_req[id] = -1;
         }
         if (s_close_req[id]) {
             s_close_req[id] = 0;
@@ -1024,9 +1026,9 @@ static void eth_reset_addr_state(void)
    (net_poll), so it can touch HAL_ETH + lwIP directly. */
 static void net_eth_apply_request(void)
 {
-    eth_req_t req = s_eth_req;
+    /* Atomic read-and-clear: a request from the worker between a read and a clear was lost. */
+    eth_req_t req = __atomic_exchange_n(&s_eth_req, ETH_REQ_NONE, __ATOMIC_ACQ_REL);
     if (req == ETH_REQ_NONE) return;
-    s_eth_req = ETH_REQ_NONE;
 
     switch (req) {
     case ETH_REQ_DOWN:
@@ -1081,7 +1083,7 @@ static void net_eth_apply_request(void)
                    (unsigned long)r.intact, (unsigned long)r.corrupt,
                    (unsigned long)r.crc, (unsigned long)r.align, (unsigned long)r.tx_fail);
         s_eth_lb_result = r;
-        s_eth_lb_seq++;
+        __atomic_store_n(&s_eth_lb_seq, s_eth_lb_seq + 1u, __ATOMIC_RELEASE);   /* publish the result first */
         break;
     }
     case ETH_REQ_UP:
@@ -1122,7 +1124,7 @@ void net_eth_loopback(int mbit, uint32_t n)
 uint32_t net_eth_loopback_seq(void) { return s_eth_lb_seq; }
 bool net_eth_loopback_result(uint32_t since_seq, eth_loopback_result_t *out)
 {
-    if (s_eth_lb_seq == since_seq) return false;
+    if (__atomic_load_n(&s_eth_lb_seq, __ATOMIC_ACQUIRE) == since_seq) return false;
     if (out) *out = s_eth_lb_result;
     return true;
 }
@@ -1415,9 +1417,10 @@ void net_poll(void)
 #if defined(BENCHPOD_EMI_TEST)
     if (!s_eth_admin_down) emi_test_net_poll(&s_eth.netif);   /* the EMI build's UDP stream */
 #endif
-    if (s_lan_req >= 0) { int8_t r = s_lan_req; s_lan_req = -1; lan_access(r == 1); }
-    if (s_https_req >= 0) { int8_t r = s_https_req; s_https_req = -1; https_only_apply(r == 1); }
-    if (s_scpi_req >= 0)  { int8_t r = s_scpi_req;  s_scpi_req = -1;  scpi_apply(r == 1); }
+    /* Atomic read-and-clear (the worker can write a new request between a read and a clear). */
+    { int8_t r = __atomic_exchange_n(&s_lan_req, (int8_t)-1, __ATOMIC_ACQ_REL);   if (r >= 0) lan_access(r == 1); }
+    { int8_t r = __atomic_exchange_n(&s_https_req, (int8_t)-1, __ATOMIC_ACQ_REL); if (r >= 0) https_only_apply(r == 1); }
+    { int8_t r = __atomic_exchange_n(&s_scpi_req, (int8_t)-1, __ATOMIC_ACQ_REL);  if (r >= 0) scpi_apply(r == 1); }
     if (s_tls_listen_gen != lan_tls_generation()) tls_listener_sync();   /* new certificate */
     lan_tls_collect();
     net_apply_worker_requests();     /* worker-requested close / Nagle toggles  */
@@ -1447,8 +1450,8 @@ void net_poll(void)
    lwIP runs NO_SYS on this task only (SYS_LIGHTWEIGHT_PROT 0), and the Wi-Fi control and SPI
    transport are driven from it too.  The worker used to call cloud_client_reload (altcp close,
    TLS config free), esp_wifi_ctrl_reload / esp_hosted_spi_stop (netif link down, TX ring reset)
-   and the wifi-static netif calls directly, and the net task (higher priority, every tick) could
-   preempt it mid-update: lwIP list or heap corruption.  net_call_sync hands the call over and
+   and the wifi-static netif calls directly, and the net task (the same priority, time-sliced every
+   tick) could preempt it mid-update: lwIP list or heap corruption.  net_call_sync hands the call over and
    waits for it.  Single caller at a time (the worker runs every command and console line). */
 static volatile net_call_fn_t    s_net_call;       /* the pending call, NULL once taken */
 static void *volatile            s_net_call_arg;

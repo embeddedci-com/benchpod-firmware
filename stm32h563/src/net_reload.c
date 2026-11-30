@@ -4,8 +4,10 @@
  * Lock-free between the two tasks: the worker writes the tick and the bits, then bumps the
  * sequence; the net task snapshots the sequence and only reads what the worker wrote before it.
  * Bits requested while a reload is being taken are OR-ed in and taken on the next poll. The
- * net task outranks the worker, so the worst a preemption inside the worker's s_bits |= can do
- * is leave a bit set that was just taken: one extra reload, never a lost one.
+ * two tasks share a priority (time-sliced), so either can be preempted between a load and the
+ * store that follows it: s_bits is only ever changed by one atomic read-modify-write (OR in the
+ * worker, exchange-with-zero in the net task), so a bit set during a take is neither lost nor
+ * taken twice.
  */
 #include "net_reload.h"
 
@@ -19,7 +21,7 @@ static volatile uint32_t s_taken_seq;     /* the request sequence the net task l
 void net_reload_request(uint32_t what, uint32_t now_ms) {
     if (!what) return;
     if (s_req_seq == s_taken_seq) s_req_ms = now_ms;   /* the first one starts the clock */
-    s_bits |= what;
+    __atomic_fetch_or(&s_bits, what, __ATOMIC_ACQ_REL);
     s_req_seq = s_req_seq + 1u;
 }
 
@@ -37,8 +39,9 @@ uint32_t net_reload_take(uint32_t now_ms, bool tx_busy) {
     if (!due && s_commit_seq == seq)
         due = (uint32_t)(now_ms - s_commit_ms) >= NET_RELOAD_SETTLE_MS && !tx_busy;
     if (!due) return 0;
-    uint32_t bits = s_bits;
-    s_bits &= ~bits;
+    /* Atomic take-all: a plain load then s_bits &= ~bits could wipe a bit the worker ORed in
+       between (a lost reload). A bit that lands after this exchange waits for the next take. */
+    uint32_t bits = __atomic_exchange_n(&s_bits, 0u, __ATOMIC_ACQ_REL);
     s_taken_seq = seq;
     return bits;
 }
