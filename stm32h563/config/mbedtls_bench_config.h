@@ -153,6 +153,11 @@ long bench_mbedtls_time(long *timer);
 #define MBEDTLS_PSA_KEY_SLOT_COUNT 8
 #define MBEDTLS_HKDF_C
 #define MBEDTLS_PKCS1_V21
+/* TLS 1.3 signs a CertificateVerify with RSA only as RSA-PSS, and mbedTLS offers the rsa_pss_rsae
+   algorithms in its signature_algorithms only with this set. Without it an RSA server (a company
+   TLS-inspecting proxy with an RSA CA) cannot finish a TLS 1.3 handshake with the pod. The built-in
+   cloud trust stays ECDSA-only (cloud_tls_policy.c); this matters for a company CA. */
+#define MBEDTLS_X509_RSASSA_PSS_SUPPORT
 #define MBEDTLS_ECP_DP_CURVE25519_ENABLED
 
 /* PKA=1 (Makefile): the P-256/P-384 scalar multiplications run on the STM32H563 PKA through a
