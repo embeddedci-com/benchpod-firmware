@@ -94,14 +94,16 @@ _Static_assert((size_t)HW_WORK_QUEUE_DEPTH * (size_t)HW_WORK_DATA_MAX >= TCP_WND
 #define SCPI_RAW_PORT     5025         /* the usual raw-socket SCPI port; SCPI only, while SCPI is on */
 #define NET_MAX_CONN      5            /* TCP conn ids 0..4 (= CH_MAX_CONN), plaintext and TLS */
 /* TLS sessions at once. The SDK opens a connection per command and keeps one for a UART session or
-   a capture, so "UART console + capture + one command" needs three. Each session holds 22,000 B
-   of FreeRTOS heap once open (measured on 3.9.7: 155 KB free idle, 133 KB with one, 111 KB with
-   two; 16 KB IN record buffer, 4 KB OUT, context). A client is refused when it takes the heap
-   below the floor (room the cloud link needs to reconnect). srv_accept runs after the TLS layer
-   has set the new connection up (altcp_mbedtls_lower_accept -> altcp_mbedtls_setup ->
-   mbedtls_ssl_setup), so its 22,000 B are already gone from the free heap there: the check is
-   free heap under FLOOR + HANDSHAKE, not FLOOR + a whole session again (which refused the third
-   connection with 95 KB free; 3.10.11, UART console + emulated sensor + capture + one command). */
+   a capture, so "UART console + capture + one command" needs three. An open session holds
+   26,680 B of FreeRTOS heap in 4.0.9 (measured: 16 KB IN record buffer, 4 KB OUT, about 3 KB of
+   TLS 1.3 handshake state, the session and the client certificate), freed again on close. From
+   4.0.10 the handshake state and the certificate go once the session is up (tls13_hs_free.h), so
+   a settled session is about 22 KB; the handshake still peaks at the old figure
+   (TLS_ADMIT_SESSION_BYTES). A client is refused when the session would take the heap below the
+   floor (room the cloud link needs to reconnect). The TLS layer asks tls_pre_accept before it sets
+   the session up (altcp_tls_bp_set_admit), so a client that is refused, or that makes the
+   longest-idle connection leave first, never has its buffers allocated; srv_accept then checks
+   the floors once more on what the setup really took. */
 #define LAN_TLS_MAX_SESSIONS   3
 /* The floors (free total and largest free block) are in tls_admit.h. */
 
