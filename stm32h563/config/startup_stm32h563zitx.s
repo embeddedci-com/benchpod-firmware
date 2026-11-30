@@ -58,6 +58,11 @@ defined in linker script */
 Reset_Handler:
   ldr   r0, =_estack
   mov   sp, r0          /* set stack pointer */
+  /* MSPLIM = the bottom of the main stack (_Min_Stack_Size, the linker script): a push below it
+     is a UsageFault (STKOF), also a big frame that would jump over the MPU's guard (main.c). */
+  ldr   r1, =_Min_Stack_Size
+  subs  r1, r0, r1
+  msr   msplim, r1
 /* Call the clock system initialization function.*/
   bl  SystemInit
 
