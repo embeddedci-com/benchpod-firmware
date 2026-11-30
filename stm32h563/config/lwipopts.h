@@ -19,10 +19,14 @@
    queues. It no longer backs mbedTLS: mbedtls_bench_config.h routes mbedTLS to the FreeRTOS
    heap (ALTCP_MBEDTLS_PLATFORM_ALLOC=0), so the old reason for 64 KB (a whole TLS session had to
    fit here) is gone. Peak use is 19.4 KB (firmware 4.0.0 on benchpod-c2f662, 2026-11-20: SDK
-   LAN e2e with two more LAN TLS sessions open, then the cloud tier with three), so 48 KB keeps
-   2.5x headroom and the 16 KB taken from it went to the FreeRTOS heap (configTOTAL_HEAP_SIZE),
-   which ran down to 33.5 KB free under the same load. See docs/design/memory-budget.md. */
-#define MEM_SIZE                (48 * 1024)
+   LAN e2e with two more LAN TLS sessions open, then the cloud tier with three). What is in it is
+   TCP send data (tcp_write copies, at most TCP_SND_BUF per connection; a failed tcp_write only
+   holds that connection's send back), altcp/TLS state and small control frames. Ethernet, the
+   Wi-Fi (ESP32-C3) path and the USB adapter all use it the same way, none holds more. 64 KB to
+   48 KB in 4.0.1 and to 32 KB in 4.0.10 (1.6x the measured peak); the room went to the FreeRTOS
+   heap (configTOTAL_HEAP_SIZE). `diag` reports lwip_mem_max and lwip_mem_err (failed
+   allocations, which must stay 0). See docs/design/memory-budget.md. */
+#define MEM_SIZE                (32 * 1024)
 
 #define MEMP_NUM_TCP_PCB        10
 #define MEMP_NUM_TCP_SEG        TCP_SND_QUEUELEN
@@ -40,6 +44,15 @@
 
 /* ---------- Pbuf ---------- */
 #define PBUF_POOL_BUFSIZE       1536
+/* The pool is used only by the receive paths that copy a frame: the Wi-Fi (ESP32-C3) netif and the
+   USB network adapter. Ethernet receives into its own zero-copy pool (ethernetif.c RX_POOL). A
+   pbuf stays in it while TCP waits for the rest of a record or the application is busy: up to a
+   receive window (8 segments) per connection, plus TCP_OOSEQ_MAX_PBUFS and IP_REASS_MAX_PBUFS. It
+   was 16 (lwIP's default; peak 1 to 2 on Ethernet pods, never measured under Wi-Fi load); 12 in
+   4.0.10, 6 KB less static RAM. A frame that finds the pool empty is dropped and TCP resends it.
+   `diag` reports pbuf_pool_max and pbuf_pool_err; lower it to 8 only once a Wi-Fi pod under an
+   upload stays at 4 or less. */
+#define PBUF_POOL_SIZE          12
 #define LWIP_SUPPORT_CUSTOM_PBUF 1
 
 /* ---------- Network interface ---------- */
