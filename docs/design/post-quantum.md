@@ -126,6 +126,18 @@ with the client certificate, medians of 8:
 | this branch (TLS 1.3) | X25519 | 328 ms | 173 ms |
 | this branch (TLS 1.3) | P-256 (client offers only P-256) | 283 ms | 128 ms |
 
+**Elliptic-curve math on the PKA.** The STM32H563 has a public key accelerator. With `PKA=1` (the
+default; `PKA=0` is the all-software build of before) the P-256 and P-384 math of mbedTLS runs on it
+(`src/pka_ecc.c`): every `mbedtls_ecp_mul` and `mbedtls_ecp_mul_restartable` on those curves (ECDHE
+key generation and shared secret, the k*G of an ECDSA signature) through a linker wrap, and ECDSA
+verification as a whole (`MBEDTLS_ECDSA_VERIFY_ALT`). X25519 stays in software, so the pod now
+prefers P-256: the LAN server does not offer X25519 (a TLS 1.3 server takes the first key share of
+the ClientHello it supports, whatever its own order, so a client that sent only an X25519 share gets
+a HelloRetryRequest and answers with P-256), and the cloud client sends its P-256 key share first.
+Peer points are checked on the curve before the PKA sees them, the PKA RAM is cleared after every
+operation, one operation runs at a time (a mutex), and a PKA error is a TLS error: no software retry.
+`pka-selftest` (development builds) cross-checks it against software on the pod.
+
 A TLS 1.3 resumption repeats the key exchange (Go and Python offer only `psk_dhe_ke`), so opening a
 connection per command, which TLS 1.2's cheap resumption had hidden, cost about 150 ms a command.
 Embedded and instrument clients normally keep one session open (MQTT, SCPI raw socket, HiSLIP), and

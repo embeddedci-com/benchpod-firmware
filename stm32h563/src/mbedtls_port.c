@@ -18,6 +18,10 @@
 
 #include <string.h>
 
+#if defined(BENCHPOD_PKA)
+#include "pka_ecc.h"
+#endif
+
 #if defined(MBEDTLS_PSA_CRYPTO_C)
 #include "psa/crypto.h"
 #include "bp_log.h"
@@ -48,6 +52,11 @@ void mbedtls_port_init(void)
 {
     /* Allocator is bound at compile time via the *_MACRO config (see above); nothing
        to wire at runtime. Kept as the one-time TLS init hook. */
+#if defined(BENCHPOD_PKA)
+    /* The P-256/P-384 math of every TLS handshake runs on the PKA (pka_ecc.c); a failure here makes
+       those operations fail loudly, there is no software fallback. */
+    if (pka_ecc_init() != 0) LOG_W("[tls] PKA init failed: TLS elliptic-curve operations will fail\n");
+#endif
 #if defined(MBEDTLS_PSA_CRYPTO_C)
     /* TLS 1.3 runs its key exchange and key schedule through PSA, which refuses every call
        until this has run. It seeds PSA's own DRBG from the TRNG. */

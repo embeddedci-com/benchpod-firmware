@@ -34,6 +34,12 @@ The `_min` / `_max` values are since boot. Read them after the workload you care
 dev build 45,180 to 18,236 B left; static RAM 585,000 to 575,560 B (release) as the RAM-resident
 OTA writer and its 8 KB sector buffer went. The figures below are from before.
 
+**PKA for TLS (2026-11-29, `PKA=1`, the default):** the release build takes 2,312 B more flash (28,412
+to 26,100 B left against the 24 KB floor; the HAL PKA driver, `pka_ecc.c`, and the mbedTLS software
+ECDSA verify it replaces) and 40 B more static RAM (the PKA handle and lock). `PKA_SELFTEST=1` (the
+`pka-selftest` command, always in development builds) adds 4.9 KB in a release build, so it is not
+in releases. `PKA=0` builds the same image as before.
+
 Measured 2026-11-19 on main `a594c0e` (firmware 3.10.13): the release build is
 `make -C ice40 release-images && make -C stm32h563 RELEASE=1`, the dev build `make -C stm32h563`.
 Measured 2026-11-25 on main `4b3d6cd` (firmware 4.0.6), "flash left" as the build prints it:
