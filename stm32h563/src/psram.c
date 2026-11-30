@@ -256,7 +256,7 @@ static int xspi_xfer(uint8_t instr, uint32_t inst_mode, uint32_t addr_mode,
     c.DummyCycles = dummy;
 
     /* tCEM: the APS6404L must see CS high within ~8 us. A task switch while CS is low (the
-       worker is a low-priority task) used to stretch that to a whole time slice or more, so the
+       worker is time-sliced with the net task) used to stretch that to a whole time slice or more, so the
        scheduler is held off from CS-low until the data phase is either done (blocking) or
        running on DMA, whose completion ISR raises CS itself (psram_dma_done). Interrupts still
        run; they are microseconds. */

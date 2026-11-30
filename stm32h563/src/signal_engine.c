@@ -161,6 +161,7 @@ static inline bool busy_read(void)
 #include "dac_link.h"      /* the flat cable's DAC pinout: no DAC frames on a mismatched pair */
 #include "module_link.h"
 #include "cloud_client.h"   /* caps resend after restoring an image */
+#include "hw_worker.h"      /* hw_worker_is_current: SPI1 is the worker's */
 #include "ice40_switch.h"   /* skip a switch to the running image; switch counters */
 
 /* spi_cmd_write refused a DAC command: the boards disagree on the DAC pinout (dac_link.h). */
@@ -1790,10 +1791,17 @@ const char *signal_engine_image_name(int kind) {
     }
 }
 
-/* Which optional block the running warmboot image carries (FPGA_FEATURES 0x18). */
+/* Which optional block the running warmboot image carries (FPGA_FEATURES 0x18). The _cached
+   form never touches SPI1 and is safe on any task; signal_engine_fpga_features() below reads
+   live on the hw worker and returns this cache elsewhere. */
 uint8_t signal_engine_fpga_features_cached(void) { return s_fpga_features; }
 
 uint8_t signal_engine_fpga_features(void) {
+    /* SPI1 belongs to the hw worker (it toggles the iCE40 chip select mid-transfer, no lock).
+       Any other task (the net task builds the cloud capabilities frame) gets the cache, which
+       the worker refreshes at boot, in signal_engine_refresh_version() and after every image
+       swap or recovery. */
+    if (!hw_worker_is_current()) return s_fpga_features;
     if (gw_caps()->capture_bases) {   /* >=v22 has the opcode */
         uint8_t f = 0;
         if (spi_cmd_read(CMD_FPGA_FEATURES, NULL, 0, &f, 1) == 0) { s_fpga_features = f; return f; }
@@ -2066,6 +2074,7 @@ bool signal_engine_refresh_version(void) {
         spi_cmd_read(CMD_VERSION, NULL, 0, &v, 1);
         s_fpga_version = v;
         spi_link_for_version(v);
+        s_fpga_features = signal_engine_fpga_features();   /* a reloaded gateware may carry another image */
     }
     return ok;
 }

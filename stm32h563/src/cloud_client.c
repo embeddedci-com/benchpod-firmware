@@ -1839,7 +1839,12 @@ void cloud_client_poll(void) {
            (dac_control_loop / dac_deep_replay / dac_replay_max_samples) reflect the now-running
            image. Clear only on success; a transient full send buffer just retries next poll (no
            reconnect — the reconnect path already re-sends caps anyway). */
-        if (s_resend_caps && cl_send_capabilities()) s_resend_caps = false;
+        /* Read-and-clear first: a request the worker makes while the send runs (another image
+           swap) stays latched instead of being wiped by a clear after the send. Set it again if
+           this send fails. */
+        if (s_resend_caps && __atomic_exchange_n(&s_resend_caps, false, __ATOMIC_ACQ_REL)) {
+            if (!cl_send_capabilities()) __atomic_store_n(&s_resend_caps, true, __ATOMIC_RELEASE);
+        }
         /* Report OTA staging progress/state transitions to the server. */
         cl_ota_status_poll();
         cl_lease_local_poll();
