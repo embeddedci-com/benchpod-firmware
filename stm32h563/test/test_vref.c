@@ -59,6 +59,19 @@ static void test_rail_up(void)
     CHECK(vref_rail_up(false, 1800 - VREF_LOW_MARGIN_MV), "1.8 V low edge is up");
 }
 
+static void test_hold_over(void)
+{
+    const uint32_t ok = VREF_SENSE_SETTLE_MS;
+    CHECK(!vref_hold_over(VREF_SRC_BANK, 3300, 3300, ok - 1), "before the sense settled");
+    CHECK(vref_hold_over(VREF_SRC_BANK, 3300, 3300, ok), "at the bank");
+    CHECK(vref_hold_over(VREF_SRC_BANK, 3300, 3300 + VREF_HIGH_MARGIN_MV, ok), "the top of the band");
+    CHECK(!vref_hold_over(VREF_SRC_BANK, 3300, 3301 + VREF_HIGH_MARGIN_MV, 100000), "above its setting");
+    CHECK(!vref_hold_over(VREF_SRC_BANK, 1800, 3300, 100000), "3.3 V with 1.8 V asked for");
+    CHECK(!vref_hold_over(VREF_SRC_BANK, 3300, -1, 100000), "no reading");
+    CHECK(vref_hold_over(VREF_SRC_BANK, 3300, 0, ok), "down: vref_rail_up keeps it off");
+    CHECK(vref_hold_over(VREF_SRC_5V, 5000, 5000, ok), "on 5 V again");
+}
+
 static void test_emit(void)
 {
     char buf[160];
@@ -74,6 +87,7 @@ int main(void)
     test_setpoint();
     test_classify();
     test_rail_up();
+    test_hold_over();
     test_emit();
     printf("test_vref: %d checks, %s\n", checks, fails ? "FAILED" : "all passed");
     return fails ? 1 : 0;

@@ -21,6 +21,12 @@ vref_state_t vref_classify(vref_src_t src, int set_mv, int mv)
     return VREF_OK;
 }
 
+bool vref_hold_over(vref_src_t src, int set_mv, int mv, uint32_t elapsed_ms)
+{
+    if (elapsed_ms < VREF_SENSE_SETTLE_MS || mv < 0) return false;
+    return vref_classify(src, set_mv, mv) != VREF_HIGH;
+}
+
 bool vref_rail_up(bool was_up, int mv)
 {
     if (mv < 0) return was_up;

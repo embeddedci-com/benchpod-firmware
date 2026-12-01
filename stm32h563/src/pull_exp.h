@@ -24,6 +24,10 @@
  *     pin 21, so with pin 21 down it answers at 0x20 together with U18, and the expanders' own
  *     power-on reset follows pin 21 too.  When pin 21 comes back both are rewritten from the
  *     state the host asked for.
+ *   - Going back from 5 V to the bank, pin 21 also counts as down: from before U67 is switched
+ *     until it is read, settled, at most VREF_HIGH_MARGIN_MV above its setting
+ *     (vref_out_set_source).  No pull-up may point above the new voltage, and the sense is slower
+ *     than pin 21.
  *   - Pull-ups are suspended while the pod has switched the DUT's power off (a rail went from on
  *     to off), so pin 21 does not feed an unpowered DUT through them; they come back when a rail
  *     turns on, or when the host sets a pull.  A DUT the pod never powers is not affected.
