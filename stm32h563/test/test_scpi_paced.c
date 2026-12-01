@@ -100,7 +100,7 @@ static uint16_t sample(size_t i) { return (uint16_t)(60000u + (i * 7u) % 5000u);
    command asks with is checked against the real command table. */
 static bool g_skip_hw, g_digital;
 const char *command_handler_device_gate(const char *verb, const char *json) {
-    return cmd_gate_device(verb, json, g_skip_hw, !g_digital);
+    return cmd_gate_device(verb, json, g_skip_hw, !g_digital, false);
 }
 static int g_captures, g_dual_calls, g_dig_calls;
 static bool g_dual_ok;

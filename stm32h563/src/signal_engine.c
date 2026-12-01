@@ -166,6 +166,7 @@ static inline bool busy_read(void)
 
 /* spi_cmd_write refused a DAC command: the boards disagree on the DAC pinout (dac_link.h). */
 #define SE_ERR_DAC_PINOUT (-20)
+#define SE_ERR_MODULE_OFF (-21)   /* the analog module is off (module_is_off) */
 
 #define PING_REPLY_MAGIC   0xA5
 
@@ -202,11 +203,20 @@ static inline void cs_deselect(void) { HAL_GPIO_WritePin(ICE_SPI_CS_PORT, ICE_SP
 
 /* Write CMD + optional args in a single CS-asserted burst.  Returns 0 on
    success, <0 if a transfer failed (CS is always released). */
+static int spi_cmd_write_raw(uint8_t cmd, const void *args, size_t args_len);
 static int spi_cmd_write(uint8_t cmd, const void *args, size_t args_len) {
     /* The last line of defense for a digital board and module that disagree on the flat cable's
        DAC pins (dac_link.h): no frame reaches the DAC, whichever path asked.  The commands are
        refused with BP0080 before they get here. */
-    if (dac_link_opcode_drives_dac(cmd) && module_dac_pinout_mismatch()) return SE_ERR_DAC_PINOUT;
+    if (dac_link_opcode_drives_dac(cmd)) {
+        if (module_dac_pinout_mismatch()) return SE_ERR_DAC_PINOUT;
+        if (module_is_off()) return SE_ERR_MODULE_OFF;
+    }
+    return spi_cmd_write_raw(cmd, args, args_len);
+}
+
+/* Without that check: only for spi_cmd_write and fpga_module_lines_low. */
+static int spi_cmd_write_raw(uint8_t cmd, const void *args, size_t args_len) {
     cs_select();
     int rc = spi_write_blocking(SPI_PORT, &cmd, 1);
     if (rc == 0 && args && args_len) {
@@ -791,8 +801,14 @@ void signal_engine_adc_spi_diag(int n) {
    into the 0x5555 family) is healthy; if it returns broken, it is an iCE40
    capture/timing fault — NOT the analog ADC.  This is the oracle that answers
    "is a bad capture the ADC or the path?" without guesswork. */
+/* An ADC capture never ends while the module is off (its engine is in reset), except the ramp
+   self-test, which needs no module. */
+static bool s_cap_test_on;
+static bool adc_module_off(void) { return module_is_off() && !s_cap_test_on; }
+
 int signal_engine_capture_test_mode(int mode) {
     uint8_t b = (uint8_t)(mode & 0x03);   /* 0=ADC 1=ramp@24MHz(CDC) 2=ramp@48MHz(writer) */
+    s_cap_test_on = b != 0;
     return spi_cmd_write(CMD_CAPTURE_TEST, &b, 1);
 }
 
@@ -1178,6 +1194,7 @@ static int dac_start_prep(void) {
 }
 
 int dac_quad_write(int ch, uint16_t code) {
+    if (module_is_off()) return SE_ERR_MODULE_OFF;
     if (!dac_quad_present() || ch < DAC_QUAD_A || ch > DAC_QUAD_D) return -1;
     const char *why = dac_quad_low_check_hold(adc_low(), ch, code);   /* the ADC low range */
     if (why) { LOG_I("[sig] %s\n", why); return -4; }
@@ -1237,6 +1254,9 @@ int dac_quad_channel(void) { return s_quad_ch; }
 
 void dac_quad_boot(void) {
     if (!dac_quad_present()) return;
+    /* No DAC to park and no +-14 V to switch on: module_power_on does both (a gateware install or
+       a recovery can get here while the module is off). */
+    if (module_is_off()) return;
     if (!gw_caps()->dac_ctrl) {
         LOG_W("[sig] WARNING: analog v3r2 needs gateware v%u+ (DAC_CTRL); v%u cannot drive the DAC8554\n",
               (unsigned)DAC_CTRL_MIN_GW, s_fpga_version);
@@ -1424,6 +1444,10 @@ void signal_engine_init(void) {
    table, engine flags, heavy gate) says everything is idle.  Put the fabric in that state.
    Each is an idempotent opcode; nothing here touches PSRAM. */
 void signal_engine_fabric_to_idle(void) {
+    /* An MCU reset switches the module on again (its enable has a pull-up) but leaves the FPGA as
+       it was, possibly with the module lines low.  Only a two-board pod ever sets that. */
+    if (module_link_board() && gw_caps()->module_lines_low && fpga_module_lines_low(false) != 0)
+        LOG_W("[sig] WARNING: the FPGA did not make the analog module's lines active\n");
     spi_cmd_write(CMD_STOP_DAC, NULL, 0);          /* also leaves loop + PSRAM-replay mode */
     if (gw_caps()->capture_opcode_only) {
         uint8_t zero[10] = {0};                    /* CAPTURE with both counts 0 = abort */
@@ -1667,6 +1691,9 @@ void signal_engine_on_gateware_reconfigured(void) {
      * stale — leaving it claimed would shrink the next capture's budget for no reason. */
     s_dac_ps_active = false;
     s_dac_ps_base   = FPGA_PSRAM_DAC_TOP;
+    /* The new fabric drives the module's lines.  With the module off they go low again here, before
+       anything else (the self-test after an image load, the DAC park) runs. */
+    module_on_gateware_reconfigured();
 }
 
 /* Bytes a resident deep-DAC replay currently occupies (top-anchored), else 0 — the
@@ -2197,6 +2224,7 @@ int adc_capture_psram_start(size_t samples, float sample_rate_hz) {
     /* ADC capture streams to PSRAM, so it can be much deeper than SIGNAL_BUF_SIZE
        (the FPGA-waveform/DAC bound). The MCU read-back buffer (adc_buf16) caps it. */
     if (samples == 0 || samples > ADC_CAP_MAX_SAMPLES) return -1;
+    if (adc_module_off()) return SE_ERR_MODULE_OFF;
     uint32_t divider = adc_divider_from_rate_hz(sample_rate_hz); /* FPGA_CAPTURE/divider (>=v7) */
     uint16_t wire    = cap_divider_wire(divider, s_fpga_version);
     /* Standard START_CAPTURE (count16, divider16); the v2 gateware streams the
@@ -2256,6 +2284,7 @@ int measure_psram_start(const char *waveform, float freq, uint8_t amplitude,
     uint32_t dac_div = (two_cap >= dac_k + DAC_MIN_DIVIDER)
                            ? (two_cap - dac_k) : DAC_MIN_DIVIDER;
 
+    if (adc_module_off()) return SE_ERR_MODULE_OFF;
     if (fill_wave16(waveform, period, amplitude, offset) != 0) {
         LOG_W("[sig] ERROR: measure unknown waveform \"%s\"\n", waveform);
         return -1;
@@ -2645,6 +2674,7 @@ void fpga_capture_psram_release(void) {
 int fpga_dual_capture_start(uint32_t adc_count, uint16_t adc_div,
                             uint32_t la_count, uint16_t la_div) {
     if (adc_count == 0 && la_count == 0) return -1;
+    if (adc_count && adc_module_off()) return SE_ERR_MODULE_OFF;
     if (adc_count > ADC_CAP_MAX_SAMPLES || la_count > LA_PSRAM_MAX_SAMPLES) return -1;
     /* v16 CMD_CAPTURE payload: adc_cnt(3) + adc_div(2) + la_cnt(3) + la_div(2) — both
        counts 24-bit so a single unified capture spans the multi-MB ADC AND LA regions. */
@@ -2674,6 +2704,7 @@ int fpga_dual_change_start(uint32_t adc_count, float adc_req_hz, size_t la_sampl
                            float *adc_rate_hz) {
     if (!gw_caps()->la_change || k == 0 || la_samples == 0) return -1;
     if (adc_count > ADC_CAP_MAX_SAMPLES) return -1;
+    if (adc_count && adc_module_off()) return SE_ERR_MODULE_OFF;
     uint32_t ad = adc_count ? adc_divider_from_rate_hz(adc_req_hz) : 2u;
     if (ad < 2u) ad = 2u;
     if (ad > 65535u) ad = 65535u;
@@ -2849,6 +2880,27 @@ int fpga_trigger_status(uint8_t *status) {
     if (spi_cmd_read(CMD_TRIGGER_STATUS, NULL, 0, &b, 1) != 0) return -1;
     if (status) *status = b;
     return 0;
+}
+
+int fpga_module_lines_supported(void) {
+    if (!signal_engine_refresh_version()) return -1;
+    return gw_caps()->module_lines_low ? 0 : -2;
+}
+
+int fpga_module_lines_low(bool low) {
+    /* A live version: after a load the cached one may be another image's. */
+    const int can = fpga_module_lines_supported();
+    if (can != 0) return can == -2 && !low ? 0 : can;
+    const uint8_t args[4] = { low ? 0x30u : 0x10u, 0, 0, 0 };   /* DAC_CTRL: bit4 = set it from bit5 */
+    const uint8_t want = low ? TRIGGER_STATUS_LINES_LOW : 0u;
+    for (int i = 0; i < 3; i++) {
+        uint8_t st = 0xFFu;
+        /* The raw write: spi_cmd_write refuses DAC_CTRL while the module is off, and always on a
+           pair of boards whose DAC pinouts differ. */
+        if (spi_cmd_write_raw(CMD_DAC_CTRL, args, sizeof(args)) == 0 && fpga_trigger_status(&st) == 0 &&
+            (st & (uint8_t)~(TRIGGER_STATUS_WAITING | TRIGGER_STATUS_FIRED)) == want) return 0;
+    }
+    return -1;
 }
 
 void fpga_capture_extend_deadline_ms(uint32_t ms) {

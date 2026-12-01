@@ -71,24 +71,28 @@ const char *cmd_gate_check(const cmd_desc_t *d, const char *cmd, const char *jso
         return bp_note_role_required(why, why_cap, cmd);
     }
 
-    return cmd_gate_device_row(d, json, ctx->skip_hw, ctx->has_analog);
+    return cmd_gate_device_row(d, json, ctx->skip_hw, ctx->has_analog, ctx->module_off);
 }
 
-const char *cmd_gate_device(const char *cmd, const char *json, bool skip_hw, bool has_analog) {
-    return cmd_gate_device_row(cmd_find(cmd), json, skip_hw, has_analog);
+const char *cmd_gate_device(const char *cmd, const char *json, bool skip_hw, bool has_analog,
+                            bool module_off) {
+    return cmd_gate_device_row(cmd_find(cmd), json, skip_hw, has_analog, module_off);
 }
 
-const char *cmd_gate_device_row(const cmd_desc_t *d, const char *json, bool skip_hw, bool has_analog) {
+const char *cmd_gate_device_row(const cmd_desc_t *d, const char *json, bool skip_hw, bool has_analog,
+                                bool module_off) {
     if (skip_hw && !cmd_has(d, CMD_F_NO_HW))
         return "safe mode: iCE40/PSRAM are off. Unplug and replug the pod";
 
-    if (!has_analog) {
+    if (!has_analog || module_off) {
         bool adc_capture = false;
         if (cmd_has(d, CMD_F_ADC_SAMPLES)) {
             char n[16] = {0};
             adc_capture = json && bp_json_get(json, "adc_samples", n, sizeof(n)) && atoi(n) > 0;
         }
         if (adc_capture || cmd_has(d, CMD_F_ANALOG)) {
+            if (has_analog)
+                return "the analog module's power is off: turn it on with module_power first";
             /* SCPI shows this text to a person, so it keeps its words; JSON sends BP0046. */
             static const char k_no_analog[] = "this BenchPod has no analog front end (digital board): "
                 "no DAC, ADC or analog outputs. Restart the pod after fitting an analog add-on";

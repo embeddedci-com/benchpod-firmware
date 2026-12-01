@@ -16,7 +16,8 @@
  *      administration (CMD_F_ADMIN) only
  *   3. tunnel: a cloud tunnel never goes above the tier the server allowed its user
  *   4. safe mode: with the iCE40/PSRAM off, only the commands that need neither
- *   5. board: the digital-only board refuses analog commands (an ADC capture_dual included)
+ *   5. board: the digital-only board refuses analog commands (an ADC capture_dual included), and
+ *      so does a pod whose analog module is switched off
  *
  * The DAC output limits (dac_limits_check_command) run after these, in dispatch_line.
  */
@@ -44,6 +45,7 @@ typedef struct {
     int              tunnel_max_tier;  /* a cloud tunnel's max tier, -1 = not a tunnel */
     bool             skip_hw;          /* boot_guard_skip_hw(): safe mode */
     bool             has_analog;       /* board_caps()->analog.present */
+    bool             module_off;       /* module_is_off(): the analog module is switched off */
 } cmd_gate_ctx_t;
 
 /* A cloud job holding the pod is refused as lease_busy (BP0025) with this holder and the cloud
@@ -68,9 +70,11 @@ bool cmd_gate_client_api(const cmd_desc_t *d, const char *json, uint32_t min_api
 /* Checks 4 and 5 alone (safe mode, the digital-only board), for the transports that have no
    tier, lease or tunnel of their own: SCPI asks with the JSON verb its command stands for
    (command_handler_device_gate). NULL = may run, else the refusal (a constant). */
-const char *cmd_gate_device(const char *cmd, const char *json, bool skip_hw, bool has_analog);
+const char *cmd_gate_device(const char *cmd, const char *json, bool skip_hw, bool has_analog,
+                            bool module_off);
 /* The same for a row already looked up (NULL = unknown verb). */
-const char *cmd_gate_device_row(const cmd_desc_t *d, const char *json, bool skip_hw, bool has_analog);
+const char *cmd_gate_device_row(const cmd_desc_t *d, const char *json, bool skip_hw, bool has_analog,
+                                bool module_off);
 
 /* Commands that run with the iCE40/PSRAM off (safe mode). */
 bool cmd_gate_ok_without_hw(const char *cmd);

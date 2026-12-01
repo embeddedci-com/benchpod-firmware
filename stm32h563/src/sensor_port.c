@@ -17,6 +17,7 @@
 #include "cloud_client.h"
 #include "sys_health.h"
 #include "command_handler_internal.h"
+#include "module_link.h"     /* module_is_off */
 #include "bp_errors.h"
 #include "la_pull.h"                    /* la_pull_mask_now */
 #include "xip_session.h"
@@ -123,6 +124,10 @@ bool sensor_port_current_shares_dac(void) { return !dac_quad_present(); }
 static int s_routed = -1;
 
 int sensor_port_analog_set(sm_out_t out, double value, double max_v, char *err, size_t cap) {
+    if (module_is_off()) {
+        snprintf(err, cap, "the analog module's power is off: turn it on with module_power first");
+        return -1;
+    }
     if (out == SM_OUT_CURRENT) {
         uint16_t code = 0;
         const char *why = current_out_code(lround(value * 1000.0), &code);

@@ -96,6 +96,8 @@ void sm_poll(void);
 void sm_on_gateware_reconfigured(void);
 /* dac_stop: the analog instances on the DAC stop driving it (they stay defined). */
 void sm_on_dac_stop(void);
+/* An analog sensor runs (on the DAC or the 4-20 mA output). */
+bool sm_analog_active(void);
 /* The names of the running I2C/SPI/UART instances ("env, imu"), false when none. */
 bool sensor_mgr_digital_names(char *out, size_t cap);
 /* A command that would fight a running analog sensor for its output: the error to send, or NULL. */

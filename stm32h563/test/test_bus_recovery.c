@@ -282,9 +282,26 @@ static void test_can_busoff(void)
     CHECK(cccr == 0);
 }
 
+/* Holding the module bus low while the module has no power, and letting go of it. */
+static void test_i2c_buslow(void)
+{
+    bus_t b;
+    bus_init(&b);
+    i2c_busclear_io_t io = { io_set_scl, io_set_sda, io_get_scl, io_get_sda, io_delay, &b };
+    for (int i = 0; i < 3; i++) {
+        i2c_buslow_hold(&io);
+        CHECK(!b.m_scl && !b.m_sda && !b.scl && !b.sda);
+        CHECK(b.starts == 0 && b.stops == i);      /* no START on the way down */
+        i2c_buslow_release(&io);
+        CHECK(b.scl && b.sda);
+        CHECK(b.starts == 0 && b.stops == i + 1);  /* a STOP on the way up */
+    }
+}
+
 int main(void)
 {
     test_i2c_busclear();
+    test_i2c_buslow();
     test_rng_policy();
     test_can_busoff();
     if (failures) { printf("test_bus_recovery: %d FAILURE(S)\n", failures); return 1; }

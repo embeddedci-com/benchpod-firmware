@@ -6,6 +6,7 @@
 #include "i2c_bus.h"         /* analog_path_set, analog_path_from_name */
 #include "signal_engine.h"   /* dac_set_constant16 */
 #include "dac_quad.h"
+#include "module_link.h"     /* module_is_off */
 #include "bp_log.h"
 
 #include <stdio.h>
@@ -13,6 +14,7 @@
 int dac_limits_park_now(void) {
     const dac_limits_t *l = dac_limits_get();
     if (!l->enabled) return 1;
+    if (module_is_off()) return 0;   /* no output to park; a park follows when it comes back on */
     analog_path_t p;
     if (analog_path_from_name(dac_limits_path_name(l->path), &p) != 0) return -1;
     uint16_t code = dac_limits_park_code16();

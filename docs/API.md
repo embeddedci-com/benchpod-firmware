@@ -4602,11 +4602,35 @@ USB-A bridge port (about 1 A limit). Both are on from power-up.
 {"cmd":"module_power"}
 ```
 
-Reply `{"module":true,"bridge":true}`, the state after the change. Turning the module off stops
-the DAC and the +-14 V supply first. Turning it back on sets up U58 again (relays off), parks the
-DAC outputs and switches the +-14 V supply on, as at boot; if U58 does not answer, the reply is
-`module_power: module power is on, but U58 does not answer`. While the module is off, the analog
-commands fail. Refused on other boards with `BP0056` (`no_module_link`).
+Reply `{"module":true,"bridge":true,"lines_ok":true}`, the state after the change. Refused on other
+boards with `BP0056` (`no_module_link`).
+
+**Off** (gateware 69 or later). A line that is high into an unpowered module feeds it through its
+input protection, so the pod stops the DAC and the +-14 V supply, sets every FPGA line into the module
+low, checks that the FPGA did it, and holds the module's I2C lines low. Only then does it switch
+the 5 V off. The module stays on, and the reply says why, when:
+
+- a capture or another long command is running (`BP0047`, `pod_busy`), or an emulated analog sensor
+  is: stop it first. Nothing has changed.
+- the gateware is older than 69, or the FPGA does not answer. Nothing has changed.
+- the FPGA does not confirm that the lines are low. The DAC has been stopped: its outputs are
+  parked.
+
+**While it is off**, the analog commands (SCPI too, and a `capture_dual` with ADC samples) are
+refused with `the analog module's power is off: turn it on with module_power first`, and so is
+starting an emulated analog sensor. The logic analyzer, UART and the other digital functions keep
+working. An FPGA image load resets the lines to active for a moment; the pod sets them low
+again right after every load, and checks them once a second while nothing else uses the FPGA.
+`lines_ok` is `false` while the FPGA does not confirm it: the lines may be feeding the module, and
+switching it on is safe. With the module on, it is always `true`.
+
+**On**: the pod switches the 5 V on, lets the module's rails settle, frees the I2C and
+FPGA lines, sets up U58 again (relays off), parks the DAC outputs and switches the +-14 V supply
+on, as at boot. If U58 does not answer, the reply is
+`module_power: module power is on, but U58 does not answer`. If the FPGA does not make its lines
+active, the module has power but the analog commands stay refused: send `"module":true` again.
+
+The setting is not stored: the module is on again after a restart of the pod.
 
 ---
 

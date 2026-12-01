@@ -306,6 +306,46 @@ static void test_digital_board(void) {
     CHECK(gate("{\"cmd\":\"dac_limits\"}", &c) != NULL, "dac_limits on a digital board");
 }
 
+/* The analog module is switched off (module_power): the same commands are refused, with a text that
+   says what to do; everything else works. */
+static void test_module_off(void) {
+    static const char want[] = "the analog module's power is off: turn it on with module_power first";
+    static const policy_src_t srcs[] = { POLICY_SRC_USB, POLICY_SRC_LAN, POLICY_SRC_CLOUD };
+    for (size_t s = 0; s < sizeof(srcs) / sizeof(srcs[0]); s++) {
+        cmd_gate_ctx_t c = open_ctx(srcs[s]);
+        c.module_off = true;
+        static const char *const analog[] = { "generate", "capture", "replay", "dac_out", "dac_set",
+                                              "current_out", "adc_read", "calibrate", "analog_path",
+                                              "cal_switch", "measure", "dac_control_loop", "dac_limits" };
+        for (size_t i = 0; i < sizeof(analog) / sizeof(analog[0]); i++) {
+            char line[64];
+            snprintf(line, sizeof(line), "{\"cmd\":\"%s\"}", analog[i]);
+            const char *r = gate(line, &c);
+            CHECK(r && strcmp(r, want) == 0, "%s: %s", analog[i], r ? r : "allowed");
+        }
+        static const char *const ok[] = { "module_power", "module", "dac_stop", "la_capture", "status",
+                                          "target_power", "psram_ping", "fpga_image" };
+        for (size_t i = 0; i < sizeof(ok) / sizeof(ok[0]); i++) {
+            char line[64];
+            snprintf(line, sizeof(line), "{\"cmd\":\"%s\"}", ok[i]);
+            CHECK(gate(line, &c) == NULL, "%s refused: %s", ok[i], s_why);
+        }
+        CHECK(gate("{\"cmd\":\"capture_dual\",\"la_samples\":1000}", &c) == NULL, "LA-only capture_dual");
+        const char *r = gate("{\"cmd\":\"capture_dual\",\"adc_samples\":5}", &c);
+        CHECK(r && strcmp(r, want) == 0, "ADC capture_dual");
+        c.skip_hw = true;
+        CHECK(starts(gate("{\"cmd\":\"generate\"}", &c), "safe mode:"), "order: safe mode first");
+        /* a board without an analog part says that, not that a module is off */
+        c.skip_hw = false;
+        c.has_analog = false;
+        CHECK(coded(gate("{\"cmd\":\"generate\"}", &c), BP_E_NO_ANALOG_FRONT_END, "generate"), "BP0046");
+    }
+    /* SCPI */
+    const char *r = cmd_gate_device("measure", NULL, false, true, true);
+    CHECK(r && strcmp(r, want) == 0, "SCPI measure");
+    CHECK(cmd_gate_device("la_pull", NULL, false, true, true) == NULL, "SCPI la_pull");
+}
+
 static void test_lists_name_real_verbs(void) {
     /* A typo in either list would silently fail open (analog) or closed (safe mode). Every verb
        there must be one dispatch_line handles, which test_cmd_tier pins to cmd_tier's table. */
@@ -333,21 +373,21 @@ static void test_lists_name_real_verbs(void) {
 /* cmd_gate_device: the safe-mode and digital-board checks alone, as SCPI asks them with the JSON
    verb its command stands for. Same refusal texts as through cmd_gate_check, no tier or lease. */
 static void test_device_gate(void) {
-    CHECK(cmd_gate_device("capture", NULL, false, true) == NULL, "full board, no safe mode");
-    const char *r = cmd_gate_device("capture", NULL, true, true);
+    CHECK(cmd_gate_device("capture", NULL, false, true, false) == NULL, "full board, no safe mode");
+    const char *r = cmd_gate_device("capture", NULL, true, true, false);
     CHECK(r && strcmp(r, "safe mode: iCE40/PSRAM are off. Unplug and replug the pod") == 0, "safe: %s", r);
-    CHECK(cmd_gate_device("target_power", NULL, true, true) == NULL, "power in safe mode");
-    CHECK(starts(cmd_gate_device("measure", NULL, false, false), "this BenchPod has no analog front end"),
+    CHECK(cmd_gate_device("target_power", NULL, true, true, false) == NULL, "power in safe mode");
+    CHECK(starts(cmd_gate_device("measure", NULL, false, false, false), "this BenchPod has no analog front end"),
           "digital measure");
-    CHECK(cmd_gate_device("la_pull", NULL, false, false) == NULL, "digital la_pull");
-    CHECK(cmd_gate_device("capture_dual", "{\"adc_samples\":0}", false, false) == NULL, "LA-only dual");
-    CHECK(cmd_gate_device("capture_dual", "{\"adc_samples\":16}", false, false) != NULL, "ADC dual");
-    CHECK(cmd_gate_device("capture_dual", NULL, false, false) == NULL, "dual without json");
-    CHECK(starts(cmd_gate_device("generate", NULL, true, false), "safe mode:"), "order");
+    CHECK(cmd_gate_device("la_pull", NULL, false, false, false) == NULL, "digital la_pull");
+    CHECK(cmd_gate_device("capture_dual", "{\"adc_samples\":0}", false, false, false) == NULL, "LA-only dual");
+    CHECK(cmd_gate_device("capture_dual", "{\"adc_samples\":16}", false, false, false) != NULL, "ADC dual");
+    CHECK(cmd_gate_device("capture_dual", NULL, false, false, false) == NULL, "dual without json");
+    CHECK(starts(cmd_gate_device("generate", NULL, true, false, false), "safe mode:"), "order");
     /* the same answer cmd_gate_check gives once the policy gates pass */
     cmd_gate_ctx_t c = open_ctx(POLICY_SRC_LAN);
     c.skip_hw = true;
-    CHECK(gate("{\"cmd\":\"capture\"}", &c) == cmd_gate_device("capture", "{\"cmd\":\"capture\"}", true, true),
+    CHECK(gate("{\"cmd\":\"capture\"}", &c) == cmd_gate_device("capture", "{\"cmd\":\"capture\"}", true, true, false),
           "check vs device");
 }
 
@@ -434,6 +474,7 @@ int main(void) {
     test_device_gate();
     test_safe_mode();
     test_digital_board();
+    test_module_off();
     test_lists_name_real_verbs();
     test_scpi_line_writes();
     test_client_api();

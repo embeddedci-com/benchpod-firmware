@@ -305,7 +305,19 @@ int  fpga_set_trigger(unsigned la, uint8_t mode);
 int  fpga_set_trigger_pre(unsigned la, uint8_t mode, bool pre);   /* flags bit0: pre-trigger window (gw >= v50) */
 #define TRIGGER_STATUS_WAITING 0x01u   /* armed, condition not seen yet */
 #define TRIGGER_STATUS_FIRED   0x02u   /* a triggered capture fired since the last arm */
+#define TRIGGER_STATUS_LINES_LOW 0x04u /* v69: the module lines are low (fpga_module_lines_low) */
 int  fpga_trigger_status(uint8_t *status);   /* 0 ok, -1 SPI, -2 too old */
+
+/* MODULE LINES LOW (gateware >= MODULE_LINES_LOW_MIN_GW): DAC SCLK / DIN / SYNC and ADC SCLK / SDI /
+   CNVST held low, both engines in reset (the CAPTURE_TEST ramp still runs).  For a module with
+   no power (module_power.h): an FPGA load or reset makes them active again.
+   fpga_module_lines_supported: pings and re-reads the version first: 0, -1 (the FPGA does not
+   answer) or -2 (older gateware).
+   fpga_module_lines_low: pings, sets it and reads it back: 0 = confirmed, -1 not, -2 low on older
+   gateware (active there: 0, its lines always are). */
+#define MODULE_LINES_LOW_MIN_GW 69u
+int  fpga_module_lines_supported(void);
+int  fpga_module_lines_low(bool low);
 /* Push the in-flight capture's completion deadline out by `ms`: the trigger wait comes on top of
    the capture window.  Call right after the *_start() that set the deadline. */
 void fpga_capture_extend_deadline_ms(uint32_t ms);

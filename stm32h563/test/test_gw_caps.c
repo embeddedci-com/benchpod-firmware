@@ -33,6 +33,7 @@ static void test_versions(void)
         GATE(exact_cap_divider, EXACT_CAP_DIVIDER_MIN_GW);
         GATE(gpio_get, GPIO_GET_MIN_GW);
         GATE(capture_trigger, CAPTURE_TRIGGER_MIN_GW);
+        GATE(module_lines_low, MODULE_LINES_LOW_MIN_GW);
         GATE(capture_opcode_only, CAPTURE_OPCODE_ONLY_MIN_GW);
         GATE(reload_wire, RELOAD_WIRE_MIN_GW);
         GATE(spi_master, SPI_MASTER_MIN_GW);
