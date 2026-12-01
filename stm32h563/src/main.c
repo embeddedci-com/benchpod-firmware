@@ -41,6 +41,7 @@
 #include "psram.h"
 #include "dfu_boot.h"
 #include "fault.h"
+#include "die_health.h"
 #include "esp_wifi_ctrl.h"
 #include "efuse_flt.h"
 #include "watchdog.h"
@@ -160,11 +161,19 @@ int main(void)
        the failed-boot count over. */
     {
         const char *why = fault_last_reset_str();
-        const bool fresh = strcmp(why, "power-on") == 0 || strcmp(why, "pin") == 0;
+        const bool fresh = fault_power_lost() || strcmp(why, "pin") == 0;
         boot_guard_begin(fresh);
         esp_wifi_ctrl_restarts_boot(fresh);   /* C3 restart counts: kept through soft resets */
     }
     boot_guard_stage(BOOT_STAGE_EARLY_HW);
+    {   /* What the 3.3 V rail did before this reset (vdd_sag.h), then watch it from here on. */
+        const vdd_sag_t *p = die_health_sag_prev();
+        if (die_health_brownout() || p->sags)
+            LOG_W("[power] before this reset (%s): %lu 3.3 V sag(s), lowest reading %u mV (0: none)%s\n",
+                  fault_last_reset_str(), (unsigned long)p->sags, p->min_mv,
+                  p->low ? ", the rail was low at the end" : "");
+        die_health_start();
+    }
 
     /* Bring up the hardware subsystems.  Only what must happen at once runs here: the power
        bus and the target rails (a stray DUT rail is dangerous).  The iCE40, PSRAM and their

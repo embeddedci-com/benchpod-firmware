@@ -66,6 +66,12 @@ ECDSA verify it replaces) and 40 B more static RAM (the PKA handle and lock). `P
 `pka-selftest` command) adds 5 KB (about 3 KB linked) to either build; since 2026-11-30 it is off
 by default in development builds too. `PKA=0` builds the same image as before.
 
+**The 3.3 V sag record (2026-12-01, `vdd_sag.c`, `die_health.c`):** on main `f4fccc82`, 1,912 B of
+flash in a release build (46,300 to 44,388 B left against the 24 KB floor; 1,920 B in a dev build,
+33,268 to 31,348 B) and 80 B of static RAM: 48 B of `.bss` and 32 B of `.noinit` (2,336 to 2,368 B).
+No heap and no new task. `diag`'s reply buffer, on the hw worker's stack, grew from 1,152 to 1,536 B:
+its worst case with a full crash log is 1,343 B in the host test.
+
 Measured 2026-11-19 on main `a594c0e` (firmware 3.10.13): the release build is
 `make -C ice40 release-images && make -C stm32h563 RELEASE=1`, the dev build `make -C stm32h563`.
 Measured 2026-11-25 on main `4b3d6cd` (firmware 4.0.6), "flash left" as the build prints it:

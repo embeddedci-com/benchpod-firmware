@@ -1871,7 +1871,7 @@ adapter up and a lease held), so connecting to it over the cloud failed with
 | `fpga_switch` | object | Gateware image switches since the pod started (firmware 4.0.6+), full form only; [`fpga_image`](#fpga_image--switch-the-running-gateware-image) replies carry it too. `switches`: images loaded, `skipped`: requests for the image already running (nothing done), `failed`: loads that did not end on the requested image, `slave_loads` / `slave_fails`: loads straight from a slot that worked / did not (each failure retries, then falls back to a flash write), `reflashes`: writes of the image the iCE40 boots from (gateware updates and fallbacks), `erases`: 4 KB sector erases of the config flash those writes cost, `last_ms`: how long the last load took in the pod. |
 | `psram`, `psram_ok` | string, boolean | The boot PSRAM self-test: `"ok"`, `"inoperable (...)"` or `"not run"`. When `psram_ok` is `false`, run [`reboot`](#reboot--restart-the-pod). |
 | `heap_free`, `heap_min`, `stack_min` | integer | Heap and the lowest task's stack headroom in bytes. Per-task stacks and the other diagnostics are in [`diag`](#diag--heap-stack-and-network-diagnostics) (firmware 3.10.9+; up to 3.10.8 the full form had `stacks`, `lwip_mem_max`, `lwip_mem_size`, `pbuf_pool_max`, `pbuf_pool_size`, `malloc_failures`, `rx_dropped`, `tx_dropped` and `board_rev_mv`). |
-| `reset`, `last_crash` | string | Why the pod last reset, and the last crash report (`""` when none). The short form cuts `last_crash` to 48 characters. |
+| `reset`, `last_crash` | string | Why the pod last reset (`"power-on"`, `"brown-out"`, `"pin"`, `"software"`, `"iwdg"`, `"wwdg"`, `"low-power"` or `"unknown"`; the cloud gets it as `reset_cause`), and the last crash report (`""` when none). The short form cuts `last_crash` to 48 characters. `"brown-out"` is new in firmware 4.0.11 (`"power-on"` before): what it can and cannot tell is under [Supply sags](#supply-sags-vdd). |
 | `analog` | boolean | `false` on the digital-only board (no DAC or ADC). `true` on digital v3r3 when the analog module was found at boot. |
 | `module` | object | Digital v3r3 only (firmware 3.9.5+; left out on every other board): the [analog module](#analog-module-digital-v3r3) in short form, `present`, `analog`, `power`, `bridge_power`, `dac_pinout_ok`, `ana_5v5` (firmware 4.0.10+) and `eeprom`. Full form only; on the cloud send [`module`](#module--the-analog-module-and-its-eeprom). |
 | `safe_mode`, `safe_reason` | boolean, string | Safe mode after repeated crashes at boot, and what it turned off. See [Gates](#gates-that-apply-to-every-command). The short form cuts `safe_reason` to 48 characters. |
@@ -1986,6 +1986,8 @@ Older firmware answers `BP0002` (unknown command): read them from its `status` t
  "lwip_mem_max":12288,"lwip_mem_size":32768,"lwip_mem_err":0,"pbuf_pool_max":1,"pbuf_pool_size":12,"pbuf_pool_err":0,
  "malloc_failures":0,"rx_dropped":0,"tx_dropped":0,"board_rev_mv":2728,
  "temp_c":41,"vdda_mv":3298,"pvd":false,"pvd_trips":0,
+ "vdd":{"min_mv":3287,"low":false,"sags":0,"brownout":true,"brownouts":1,
+  "prev":{"min_mv":2912,"low":true,"sags":1,"sag_mv":2912,"sag_vin_mv":4385,"sag_pvd":true,"sag_uptime_s":5120}},
  "stacks":{"usb":2792,"console":3680,"net":12048,"hw":6992,"IDLE":400}}}
 ```
 
@@ -2002,9 +2004,45 @@ Older firmware answers `BP0002` (unknown command): read them from its `status` t
 | `board_rev_mv` | integer | Raw revision-strap voltage in millivolts (`-1` if not measured). |
 | `temp_c` | integer | The MCU die temperature in degrees Celsius, read every 2 s from the internal sensor (about 3 C accuracy). Absent until the first reading. |
 | `vdda_mv` | integer | The MCU analog supply in millivolts, measured against the internal reference every 2 s. Absent until the first reading. |
-| `pvd`, `pvd_trips` | boolean, integer | The MCU's VDD detector: `pvd` is `true` while VDD is under 2.85 V, `pvd_trips` counts the dips since boot. A dip also logs `[power] VDD under 2.85 V`. The console `status` shows temperature, `vdda_mv` and the detector on its `power` line. |
+| `pvd`, `pvd_trips` | boolean, integer | The MCU's VDD detector (PVD level 6): `pvd` is `true` while VDD is under its threshold, `pvd_trips` counts the trips since boot. It trips when VDD falls under 2.76 V (2.69 to 2.83 V) and clears at 2.86 V (2.78 to 2.94 V); firmware up to 4.0.10 called this 2.85 V. From firmware 4.0.11 an interrupt counts the trips, so short dips count too; before, only a dip that lasted until the next poll did. The console `status` shows temperature, `vdda_mv` and the detector on its `power` line. |
+| `vdd` | object | Sags of the pod's 3.3 V supply (firmware 4.0.11+), see [Supply sags](#supply-sags-vdd). |
 | `crash_log` | string | Only after a crash or watchdog reset: the last log lines the pod wrote before it (up to 256 bytes, whole lines, newest last). The pod keeps about 1 KB of log text in RAM across a reset (not in flash; a power cut loses it), and only that boot's lines; a clean reboot drops it. The console `status` prints all of it under `log`. |
 | `board_rev2_mv` | integer | The second revision strap in millivolts. Only on boards whose first strap reads the digital v4 band (firmware 3.10.13+); absent on every older board. |
+
+#### Supply sags (`vdd`)
+
+Firmware 4.0.11+, on every board revision: it uses only the MCU. The current supply is `vdda_mv`.
+A sag starts when the VDD detector trips (an interrupt) or a reading is under 3000 mV, and ends
+once the detector is clear and a reading is at least 3050 mV. One sag counts once, however often
+the detector trips during it. The pod reads the supply every 2 s, and every 10 ms (at most) during
+a sag; a long command can delay a reading. The readings come from the MCU's internal reference and its factory calibration.
+
+| Field | Type | Description |
+|---|---|---|
+| `min_mv` | integer or `null` | The lowest reading since boot (`null`: none yet). A short dip between readings is not in it. |
+| `low` | boolean | A sag is going on. |
+| `sags` | integer | Sags since boot. |
+| `sag_mv` | integer or `null` | Only with a sag: the lowest reading during the last one. `null`: it was over before a reading was taken. |
+| `sag_vin_mv` | integer or `null` | Only with a sag: the 5 V input (`+5V_IN`) at the last one, on boards with the pod's own current monitor. `null`: no monitor, or not read within about 20 ms of the start. The monitor averages over a few milliseconds, so a shorter input dip can be missing. After frequent sags (more than one a second) only some have it. |
+| `sag_pvd` | boolean | Only with a sag: the detector tripped during the last one, so VDD was under 2.83 V, whatever `sag_mv` says. |
+| `sag_s_ago` | integer | Only with a sag: seconds since the last one started. |
+| `brownout` | boolean | The last reset was a brown-out (`status` `reset` is `"brown-out"`). |
+| `brownouts` | integer | Brown-outs since the last power-on, this one included. Other resets keep the count. |
+| `prev` | object or `null` | The same record from before the last reset, whatever its cause: `min_mv`, `low` (a sag was going on at the end), `sags` and the `sag_` fields, with `sag_uptime_s` (that boot's uptime when its last sag started) instead of `sag_s_ago`. `null` when it did not survive the reset. |
+
+**What `brown-out` means.** The MCU sets the same flag for a power-on and a brown-out. The pod says
+`"brown-out"` when that flag is set and the record in its RAM is intact: the supply fell under the
+reset threshold and came back before the RAM lost its contents. The RAM is not guaranteed to keep
+them, so:
+
+- A longer or deeper dip reads as `"power-on"`, with `prev` `null`.
+- A quick unplug and replug can read as `"brown-out"`.
+
+`"brown-out"` points at a short power interruption; `"power-on"` does not rule one out. `prev.min_mv`
+and `prev.sag_mv` are the lowest readings, not the lowest voltage the supply reached.
+
+A sag logs a line starting with `[power] 3.3 V sag` (at most one a second; the number in it is the
+count), and the next boot logs `[power] before this reset`. The console `status` has a `3.3 V` line.
 
 ---
 
