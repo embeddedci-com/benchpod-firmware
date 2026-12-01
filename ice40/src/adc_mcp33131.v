@@ -40,6 +40,8 @@ module adc_mcp33131 (
     input  wire        rst,
     input  wire        en,            // capture active (level; synchronised in top_v2)
     input  wire [15:0] divider,       // sample period in clk cycles
+    input  wire        quiet,         // v69: module lines low: SDI, SCLK and CNVST low (below)
+    input  wire        quiet_run,     // v69: run the (pinless) conversion timing while quiet
     input  wire        restart,       // v52: 1-cycle: drop any conversion, first new one `divider` clk later
     // ADC pins
     output reg         adc_cnvst,
@@ -52,7 +54,22 @@ module adc_mcp33131 (
 );
     // SDI must be held HIGH (tied to DVIO) for normal 3-wire operation
     // (datasheet DS20005947B Fig 7-2 Note 1).
-    assign adc_sdi = 1'b1;
+    //
+    // v69, `quiet` (the analog module has no power, cmd_dispatch lines_low): SDI, SCLK and CNVST
+    // are low and the engine is in reset.  SCLK and CNVST are cleared in their own flops, so no
+    // logic was added between them and their pads (the SDO round trip is unchanged).  SDI is the
+    // inverse of a flop: iCE40 flops configure as 0, so SDI is high from configuration on, like
+    // the constant 1 it was up to v68 (a one-input gate, so it cannot glitch).  The one exception is the CAPTURE_TEST ramp (`quiet_run`): its capture is
+    // paced by sample_stb, and the firmware runs it after every image load, so the engine runs
+    // its timing then, with the pins still low.
+    // Leaving quiet: SDI goes high on the first clk edge (quiet_q falls), and CNVST can rise two
+    // edges later at the earliest: SDI is high at least 2 clk (83 ns) before CNVST rises.
+    // quiet_q is that flop.  With quiet_q2 it also keeps the engine in reset for two clk after
+    // quiet ends.
+    reg quiet_q = 1'b0, quiet_q2 = 1'b0;
+    always @(posedge clk) begin quiet_q <= quiet; quiet_q2 <= quiet_q; end
+    assign adc_sdi = ~quiet_q;
+    wire hold = (quiet | quiet_q | quiet_q2) & ~quiet_run;
 
     // v63: the SDO pad, a registered input with the pull-up.  D_IN_1 is the pad as the IO
     // register saw it on the last FALLING edge of clk (the mid-SCLK-high sample, see the
@@ -85,7 +102,7 @@ module adc_mcp33131 (
 
     always @(posedge clk) begin
         sample_stb <= 1'b0;
-        if (rst) begin
+        if (rst | hold) begin
             st <= S_IDLE; adc_cnvst <= 1'b0; adc_sclk <= 1'b0;
             period_cnt <= 16'd0; period_zero <= 1'b1; cnt <= 5'd0; sclk_ph <= 1'b0; first_p <= 1'b0;
         end else begin
@@ -128,7 +145,7 @@ module adc_mcp33131 (
             S_IDLE: begin
                 adc_sclk <= 1'b0;
                 if (en && period_zero) begin
-                    adc_cnvst   <= 1'b1;              // start conversion
+                    adc_cnvst   <= ~quiet;            // start conversion
                     cnt         <= 5'd0;
                     conv_done   <= 1'b0;
                     // Floor the sample period at the engine's own min duration
@@ -167,7 +184,7 @@ module adc_mcp33131 (
             S_READ: begin
                 sclk_ph <= ~sclk_ph;
                 if (!sclk_ph) begin
-                    adc_sclk  <= 1'b1;               // SCLK high next cycle
+                    adc_sclk  <= ~quiet;             // SCLK high next cycle
                     cnt       <= cnt + 5'd1;
                     bits_done <= (cnt == 5'd15);
                 end else begin
@@ -182,5 +199,8 @@ module adc_mcp33131 (
             end
             endcase
         end
+        // v69: the two places above that raise a pin already write 0 while quiet.  This also
+        // drops one that is high when quiet starts while the ramp self-test runs (no reset then).
+        if (quiet) begin adc_cnvst <= 1'b0; adc_sclk <= 1'b0; end
     end
 endmodule
