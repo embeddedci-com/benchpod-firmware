@@ -99,7 +99,8 @@ int la_vccio_set_mv(int mv) {
        v2 (MODE tied to GND): PR1 low passes the higher input (+3V3) and PR1
        high is shutdown, so the only reachable level is +3V3 with PR1 LOW — the
        polarity is genuinely inverted between the two boards. */
-    /* Leaving 5 V (digital v4): pin 21 back on the bank before the bank moves. */
+    /* Leaving 5 V (digital v4): pin 21 drained and back on the bank before the bank moves.
+       The pulls stay off until vref_out_end_hold below.  At most about 60 ms (vref_out.h). */
     if (vref_out_source() == VREF_SRC_5V) (void)vref_out_set_source(VREF_SRC_BANK);
 
     GPIO_PinState sel;
@@ -123,6 +124,9 @@ int la_vccio_set_mv(int mv) {
        boards keep the 2 ms busy wait they always had. */
     if (board_caps()->la_clamps) la_settle_clamps();
     else HAL_Delay(2);
+    /* Back from 5 V: only now, with the bank moved and settled, may the pulls come back.  To
+       1.8 V, LA_VCCIO takes about 8 ms (R175 1k, about 13 uF with pin 21). */
+    vref_out_end_hold();
     return 0;
 }
 

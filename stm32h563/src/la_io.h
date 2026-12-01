@@ -55,6 +55,8 @@
 void la_vccio_init(void);
 /* Select the LA bank voltage; mv must be LA_VCCIO_1V8 or LA_VCCIO_3V3.
    Drives PG3 with the revision's polarity and settles the rail.
+   Blocks for the settle (about 31 ms on digital v4, 2 ms before it), and when it leaves 5 V
+   also for draining pin 21 (3 to 6 ms, at most about 60 ms: vref_out_set_source).
    Returns 0 on success, -1 on an invalid millivolt value, -2 for 1800 on a v2
    board (the mux cannot produce 1.8 V there — see above).  Digital v4 also takes
    LA_VCCIO_5V0 (-3: 5 V did not come up on pin 21; the previous setting is restored);

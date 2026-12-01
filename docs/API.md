@@ -2193,6 +2193,11 @@ The pod picks the strength from the pin's function unless the host names one:
 - When pin 21 goes down (shorted, overloaded, or held down) the pod holds both expanders in
   reset (every pull off) and refuses `up`/`down` with `BP0029`. When pin 21 is back it
   writes every pull back as the host left it.
+- Going back from 5 V to 3.3 or 1.8 V, the pod also holds both expanders in reset, first while
+  it drains pin 21 and then until pin 21 is no longer above its new setting. Replies then say
+  `"held": "pin21_down"` and `up` / `down` are refused with `BP0029`, even when pin 21
+  reads high because the DUT feeds it. Remove what feeds pin 21 and the pod puts the pulls back.
+  With nothing feeding pin 21, they are back when the `la_voltage` reply arrives.
 - When the pod switches the DUT's power off (`target_power`), the pull-ups stay off until a
   rail is switched on again or the host sets a pull, so pin 21 does not feed an unpowered DUT.
   Pull-downs stay. A DUT that the pod never powers keeps its pulls.
@@ -2204,7 +2209,7 @@ The pod picks the strength from the pin's function unless the host names one:
   `la_dir` entries, `on` is what is on the wire. Other boards never hold a pull, and their
   replies have no `held`.
 - As on the other v3 boards, the pulls stay on when the bank switches; on v4 that includes
-  switching to and from 5 V (pin 21 moves with it).
+  switching to 5 V (pin 21 moves with it). Going back from 5 V they are off for a moment (above).
 
 #### Read all pulls as a bitmask
 
@@ -2557,7 +2562,8 @@ refuses `5000` as before (`"la voltage must be 1800 or 3300 (mv)"`).
   `status.la_vccio_mv` reports the same `mv`.
 - `vref_out` (digital v4 only): pin 21. `source` `bank` (follows the bank, 1.8 or 3.3 V, also
   at power-up) or `5v`; `set_mv` what it should be; `mv` what the pod measures (`-1` without a
-  reading); `up` pin 21 is high enough for the pull resistors to work. `state`:
+  reading); `up` pin 21 is ready for the pull resistors (high enough, and after 5 V no longer
+  above its new setting). `state`:
   - `ok`: within the band of its setting (5 V mode: 4.3 to 5.3 V).
   - `high`: more than 0.2 V above its setting. A DUT signal above the I/O voltage lifts pin 21
     through the pull resistors (5 V signals with the pod set to 1.8 or 3.3 V). Select 5 V, or

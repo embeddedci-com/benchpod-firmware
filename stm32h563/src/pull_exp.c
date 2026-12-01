@@ -67,7 +67,7 @@ static int go_live(void)
     HAL_Delay(1);                                /* tRESET is 600 ns (datasheet) */
     s_live = true;
     int rc = apply();
-    if (rc == 0) log_printf("[pull] expanders out of reset (pin 21 %d mV)\n", vref_out_last_mv());
+    if (rc == 0) log_printf("[pull] pin 21 up: expanders out of reset\n");
     return rc;
 }
 
@@ -78,7 +78,7 @@ static void on_rail(bool up)
     if (up) (void)go_live();
     else {
         hold();
-        log_printf("[pull] pin 21 down (%d mV): pull resistors off, expanders held in reset\n",
+        log_printf("[pull] pin 21 down or leaving 5 V (last read %d mV): pull resistors off, expanders held in reset\n",
                    vref_out_last_mv());
     }
 }

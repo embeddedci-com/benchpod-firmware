@@ -5,6 +5,7 @@
 #include "mcu_adc.h"
 #include "la_io.h"   /* la_vccio_get_mv */
 #include "stm32h5xx_hal.h"
+#include "pico_compat.h"   /* sleep_ms */
 #include "bp_log.h"
 
 static bool         s_present;
@@ -12,6 +13,8 @@ static vref_src_t   s_src = VREF_SRC_BANK;
 static int          s_mv = -1;
 static vref_state_t s_state = VREF_UNKNOWN;
 static bool         s_up;
+static bool         s_hold;         /* leaving 5 V: pin 21 counts as down (vref_hold_over ends it) */
+static uint32_t     s_switched_ms;  /* the last source change */
 static uint32_t     s_next_ms;
 static void       (*s_hook)(bool up);
 
@@ -38,6 +41,55 @@ static void sel_5v(void)
 static void sw_5v(bool on)
 {
     HAL_GPIO_WritePin(VREF_5V_EN_PORT, VREF_5V_EN_PIN, on ? GPIO_PIN_SET : GPIO_PIN_RESET);
+}
+
+/* Pin 21 from the sense, or -1.  Changes no state. */
+static int read_mv(void)
+{
+    int pin = -1;
+    return mcu_adc_read_mv_avg(VREF_SENSE_ADC_CH, 8, &pin) == 0 ? pin * VREF_SENSE_MUL : -1;
+}
+
+static int setpoint(void) { return vref_setpoint_mv(s_src, la_vccio_get_mv()); }
+
+static void set_up(bool up)
+{
+    if (up == s_up) return;
+    s_up = up;
+    if (s_hook) s_hook(up);
+}
+
+/* A new reading: the rail-up decision, or nothing while the hold is on. */
+static void update_up(int mv)
+{
+    if (s_hold) {
+        if (!vref_hold_over(s_src, setpoint(), mv, HAL_GetTick() - s_switched_ms)) return;
+        s_hold = false;
+    }
+    set_up(vref_rail_up(s_up, mv));
+}
+
+/* 5 V off and pin 21 drained through it, then the bank (vref_out.h has the why). */
+static void leave_5v(void)
+{
+    s_hold = true;
+    set_up(false);               /* the expanders go in reset before pin 21 moves */
+    sw_5v(false);                /* U67 still selects VIN2: U68's discharge drains pin 21 */
+    const int set = vref_setpoint_mv(VREF_SRC_BANK, la_vccio_get_mv());
+    const uint32_t t0 = HAL_GetTick();
+    int mv;
+    vref_drain_t d;
+    while ((d = vref_drain_step(set, mv = read_mv(), HAL_GetTick() - t0)) == VREF_DRAIN_WAIT)
+        sleep_ms(1);
+    sel_bank();
+    if (d == VREF_DRAIN_TIMEOUT && mv < 0)
+        LOG_W("[vref] no pin 21 reading for %u ms after 5 V off; on the %d mV bank anyway. "
+              "The pull resistors stay off until there is one\n",
+              (unsigned)VREF_DRAIN_TIMEOUT_MS, set);
+    else if (d == VREF_DRAIN_TIMEOUT)
+        LOG_W("[vref] pin 21 still at %d mV, %u ms after 5 V off; on the %d mV bank anyway. "
+              "The pull resistors stay off while it is above that (a DUT may be feeding it)\n",
+              mv, (unsigned)VREF_DRAIN_TIMEOUT_MS, set);
 }
 
 void vref_out_init(void)
@@ -67,12 +119,16 @@ int vref_out_set_source(vref_src_t src)
         HAL_Delay(3);        /* the switch's soft start (datasheet, not measured), before U67 is pointed at it */
         sel_5v();
     } else {
-        sel_bank();
-        HAL_Delay(1);        /* U67 back on VIN1 before VIN2 goes away */
-        sw_5v(false);
+        leave_5v();
     }
     s_src = src;
+    s_switched_ms = HAL_GetTick();
     return 0;
+}
+
+void vref_out_end_hold(void)
+{
+    if (s_present && s_hold) update_up(read_mv());
 }
 
 vref_src_t vref_out_source(void) { return s_src; }
@@ -80,19 +136,9 @@ vref_src_t vref_out_source(void) { return s_src; }
 int vref_out_measure_mv(void)
 {
     if (!s_present) return -1;
-    int pin = -1;
-    if (mcu_adc_read_mv_avg(VREF_SENSE_ADC_CH, 8, &pin) != 0) {
-        s_mv = -1;
-        s_state = VREF_UNKNOWN;
-        return -1;
-    }
-    s_mv = pin * VREF_SENSE_MUL;
-    s_state = vref_classify(s_src, vref_setpoint_mv(s_src, la_vccio_get_mv()), s_mv);
-    bool up = vref_rail_up(s_up, s_mv);
-    if (up != s_up) {
-        s_up = up;
-        if (s_hook) s_hook(up);
-    }
+    s_mv = read_mv();
+    s_state = vref_classify(s_src, setpoint(), s_mv);   /* VREF_UNKNOWN without a reading */
+    update_up(s_mv);
     return s_mv;
 }
 
@@ -103,7 +149,7 @@ void vref_out_poll(uint32_t now_ms)
     vref_state_t was = s_state;
     (void)vref_out_measure_mv();
     if (s_state != was) {
-        int set = vref_setpoint_mv(s_src, la_vccio_get_mv());
+        int set = setpoint();
         if (s_state == VREF_HIGH)
             LOG_W("[vref] pin 21 at %d mV, above its %d mV setting: a DUT signal above "
                   "the I/O voltage lifts it through the pulls; select 5 V or remove the signal\n",
@@ -121,6 +167,6 @@ void         vref_out_set_rail_hook(void (*hook)(bool up)) { s_hook = hook; }
 
 void vref_out_emit(bp_emit_t *e)
 {
-    vref_emit_fields(e, s_src, vref_setpoint_mv(s_src, la_vccio_get_mv()), s_mv,
+    vref_emit_fields(e, s_src, setpoint(), s_mv,
                      vref_out_state(), vref_out_rail_up());
 }
