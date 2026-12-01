@@ -43,7 +43,9 @@ module_power_rc_t module_power_seq_on(module_power_t *m, const module_power_ops_
     m->lines_ok = false;
     if (ops->lines_low(false) != 0) return MODULE_POWER_ERR_NOT_UP;
     m->blocked = false;
-    return ops->analog_on();
+    const module_power_rc_t rc = ops->analog_on();
+    if (rc == MODULE_POWER_OK) ops->adc_ready();
+    return rc;
 }
 
 void module_power_reloaded(module_power_t *m, const module_power_ops_t *ops)

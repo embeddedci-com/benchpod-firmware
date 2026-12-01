@@ -70,11 +70,16 @@ static void op_settle(void)
     if (!retry) CHECK(fpga_low && i2c_held, "the rails settle with every line still low");
     step("settle");
 }
+static void op_ready(void)
+{
+    CHECK(rail_on && !fpga_low && !i2c_held && !m.blocked, "the ADC calibrates on a working module");
+    step("ready");
+}
 static void op_lost(bool lost) { lost_calls++; lost_last = lost; }
 
 static const module_power_ops_t ops = {
     op_rail_is_on, op_rail, op_supported, op_lines, op_i2c, op_analog_off, op_parked, op_analog_on,
-    op_settle, op_lost,
+    op_settle, op_ready, op_lost,
 };
 
 static void fresh(void)
@@ -114,7 +119,7 @@ static void test_order(void)
         CHECK(m.blocked && m.lines_ok && !rail_on, "off and blocked %d", i);
         CHECK(module_power_seq_off(&m, &ops) == MODULE_POWER_OK && log_is(""), "off again: nothing %d", i);
         CHECK(module_power_seq_on(&m, &ops) == MODULE_POWER_OK, "on %d", i);
-        CHECK(log_is("rail+ settle i2c+ up ana+"), "the on order %d", i);
+        CHECK(log_is("rail+ settle i2c+ up ana+ ready"), "the on order %d", i);
         CHECK(!m.blocked && rail_on, "on and free %d", i);
         CHECK(module_power_seq_on(&m, &ops) == MODULE_POWER_OK && log_is(""), "on again: nothing %d", i);
     }
@@ -159,7 +164,7 @@ static void test_on_problems(void)
     module_power_reloaded(&m, &ops);
     CHECK(log_is(""), "with the power on, nothing sets the lines low");
     retry = true;
-    CHECK(module_power_seq_on(&m, &ops) == MODULE_POWER_OK && log_is("rail+ settle i2c+ up ana+"), "the retry");
+    CHECK(module_power_seq_on(&m, &ops) == MODULE_POWER_OK && log_is("rail+ settle i2c+ up ana+ ready"), "the retry");
     CHECK(!m.blocked, "free again");
 
     /* off again while it is still blocked: the same checks and order as any other off */
@@ -186,7 +191,7 @@ static void test_on_problems(void)
     g_log[0] = 0;
     CHECK(!m.lines_ok && m.blocked, "off, reported, still blocked");
     CHECK(module_power_seq_on(&m, &ops) == MODULE_POWER_OK, "on with older gateware");
-    CHECK(log_is("rail+ settle i2c+ up ana+") && !m.blocked, "the same order, free");
+    CHECK(log_is("rail+ settle i2c+ up ana+ ready") && !m.blocked, "the same order, free");
 }
 
 static void test_reload(void)

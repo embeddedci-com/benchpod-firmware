@@ -4636,7 +4636,8 @@ switching it on is safe. With the module on, it is always `true`.
 
 **On**: the pod switches the 5 V on, lets the module's rails settle, frees the I2C and
 FPGA lines, sets up U58 again (relays off), parks the DAC outputs and switches the +-14 V supply
-on, as at boot. If U58 does not answer, the reply is
+on, as at boot. It then waits for the ADC, which calibrates itself after power-up, so the reply comes
+about 0.7 s after the 5 V comes on and analog readings are valid as soon as it arrives. If U58 does not answer, the reply is
 `module_power: module power is on, but U58 does not answer`. If the FPGA does not make its lines
 active, the module has power but the analog commands stay refused: send `"module":true` again.
 

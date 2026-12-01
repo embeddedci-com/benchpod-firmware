@@ -19,6 +19,10 @@
 #define EE_READ_CHUNK   32u    /* one transfer: ~3 ms at 100 kHz, inside the 20 ms HAL timeout */
 #define EE_WRITE_POLLS  10u    /* 1 ms apart; the 24C32 write cycle is 5 ms max */
 #define MOD_POWER_SETTLE_MS 20u
+/* The MCP33131D calibrates itself after power-up: 500 ms typical, 650 ms at most (tCAL, DS20005947B).
+   Until then it drives nothing on SDO and, with the FPGA's pull-up, every sample reads 65535
+   (measured: 490 ms after the 5 V).  650 ms plus 50 ms for the rails, from the 5 V on. */
+#define MOD_ADC_READY_MS    700u
 
 static bool s_link;            /* digital v3r3 */
 static bool s_present;         /* MOD_PRESENT# low at boot */
@@ -127,10 +131,14 @@ int bridge_power_set(bool on)
 
 static module_power_t s_power;
 
+static uint32_t s_rail_on_ms;   /* when op_rail switched the 5 V on */
+
 static bool op_rail_is_on(void) { return module_power_on(); }
 
 static void op_rail(bool on)
 {
+    /* Switching on again after ERR_NOT_UP finds it on already: the ADC's time keeps running. */
+    if (on && !module_power_on()) s_rail_on_ms = HAL_GetTick();
     rail_drive(MOD_PWR_EN_PIN, on);
     log_printf("[module] module power %s\n", on ? "on" : "off");
 }
@@ -182,6 +190,12 @@ static module_power_rc_t op_analog_on(void)
 
 static void op_settle(void) { sleep_ms(MOD_POWER_SETTLE_MS); }
 
+static void op_adc_ready(void)
+{
+    const uint32_t since = HAL_GetTick() - s_rail_on_ms;
+    if (since < MOD_ADC_READY_MS) sleep_ms(MOD_ADC_READY_MS - since);
+}
+
 static void op_lines_lost(bool lost)
 {
     if (lost) LOG_E("[module] module power is off, but the FPGA does not hold its lines low: they may "
@@ -193,7 +207,7 @@ static const module_power_ops_t k_power_ops = {
     .rail_is_on = op_rail_is_on, .rail = op_rail, .lines_supported = op_lines_supported,
     .lines_low = fpga_module_lines_low, .i2c_low = op_i2c_low, .analog_off = op_analog_off,
     .analog_parked = op_analog_parked, .analog_on = op_analog_on, .settle = op_settle,
-    .lines_lost = op_lines_lost,
+    .adc_ready = op_adc_ready, .lines_lost = op_lines_lost,
 };
 
 module_power_rc_t module_power_set(bool on)

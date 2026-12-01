@@ -17,6 +17,8 @@
  *        -> FPGA lines low, read back -> SCL and SDA held low -> 5 V off
  *   on:  5 V on -> settle -> SCL, then SDA released (an I2C stop), I2C set up again
  *        -> FPGA lines active, read back -> unblock -> set the module up as at boot
+ *        -> wait until the ADC has calibrated itself (the hw worker is busy until then, so
+ *           nothing reads it earlier)
  *
  * An FPGA that does not confirm "low" leaves the module on, and the DAC outputs parked.
  * The iCE40 loses the setting with every load, so it is set again after each one
@@ -51,6 +53,7 @@ typedef struct {
     void (*analog_parked)(void);      /* after a refused off: DAC parked, +-14 V on, as at boot */
     module_power_rc_t (*analog_on)(void);   /* the module set up as at boot: OK or ERR_U58 */
     void (*settle)(void);             /* the module's rails after its 5 V comes on */
+    void (*adc_ready)(void);          /* wait out the ADC's power-up self-calibration */
     void (*lines_lost)(bool lost);    /* log: the FPGA does not hold the lines low / does again */
 } module_power_ops_t;
 
