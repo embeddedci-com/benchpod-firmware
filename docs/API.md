@@ -4618,7 +4618,8 @@ boards with `BP0056` (`no_module_link`).
 **Off** (gateware 69 or later). A line that is high into an unpowered module feeds it through its
 input protection, so the pod stops the DAC and the +-14 V supply, sets every FPGA line into the module
 low, checks that the FPGA did it, and holds the module's I2C lines low. Only then does it switch
-the 5 V off. The module stays on, and the reply says why, when:
+the 5 V off. The FPGA's fixed pull-up on ADC_SDO (11 to 128 uA) still feeds the module a little: its
+3.3 V rail stays at about 0.4 V (0.398 V measured on a v3r3 pair), not 0 V. The module stays on, and the reply says why, when:
 
 - a capture or another long command is running (`BP0047`, `pod_busy`), or an emulated analog sensor
   is: stop it first. Nothing has changed.

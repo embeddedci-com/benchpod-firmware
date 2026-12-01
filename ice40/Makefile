@@ -296,7 +296,7 @@ $(OUT).bin: $(OUT).asc
 # v69 seeds (module lines low): local sweep 1-64 (Yosys 0.65, nextpnr 0.10) and CI sweep 1-64 (run
 # 46684406019).  Each pin is the seed with the best worst relative margin over the four gates
 # (clk48 >= 50 MHz, clk >= 25.5 MHz, clk -> clk48 <= 15 ns, clk48 -> clk <= 15 ns) in BOTH
-# toolchains.  NOT tested on hardware yet: release/ still has v68.
+# toolchains.  Tested on hardware and promoted 2026-12-01 (release/MANIFEST).
 # Per-version notes: ../docs/design/ice40-seed-history.md.
 # Still run SDK e2e test_la_sample_rate_matches_the_host_clock on hardware before pinning a new seed.
 # Loop image: seed 47 (local 54 ok, CI 44 ok, 39 in both).  Local: clk48 57.37 MHz, clk 27.89 MHz,
