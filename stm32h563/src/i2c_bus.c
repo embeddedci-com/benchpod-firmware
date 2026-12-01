@@ -39,6 +39,7 @@ typedef struct {
     uint8_t           af;
     const char       *name;           /* "I2C1", "I2C2" for the log */
     bool              ready;
+    bool              held_low;       /* both lines driven low, no transfers (i2c_bus_hold_low) */
     volatile uint32_t clear_count;
     int               clear_last_rc;
     bool              clear_log_pending;
@@ -203,6 +204,7 @@ int i2c_bus_init_on(i2c_bus_id_t bus)
     i2c_ctx_t *b = bus_ctx(bus);
     RCC_PeriphCLKInitTypeDef pclk = {0};
 
+    if (b->held_low) return -1;            /* i2c_bus_release_low sets it up again */
     b->ready = false;
 
     /* Kernel clock = HSI (64 MHz), so the TIMINGR value does not depend on the PLL. */
@@ -237,6 +239,35 @@ int i2c_bus_init_on(i2c_bus_id_t bus)
     if (bus == I2C_BUS_MODULE) log_printf("[i2c] I2C2 ~100 kHz  SCL=PF1 SDA=PF0 (module bus)\n");
     else                       log_printf("[i2c] I2C1 ~100 kHz  SCL=PB8 SDA=PB9\n");
     return 0;
+}
+
+void i2c_bus_hold_low(i2c_bus_id_t bus)
+{
+    i2c_ctx_t *b = bus_ctx(bus);
+    if (b->h.Instance == NULL || b->held_low) return;
+    i2c_enter();
+    (void)HAL_I2C_DeInit(&b->h);
+    b->ready = false;
+    b->held_low = true;
+    /* Released levels first, so the switch to GPIO changes nothing. */
+    const i2c_busclear_io_t io = { bc_set_scl, bc_set_sda, bc_get_scl, bc_get_sda, bc_delay, b };
+    bc_set_scl(b, true);
+    bc_set_sda(b, true);
+    i2c_pins_mode(b, GPIO_MODE_OUTPUT_OD);
+    i2c_buslow_hold(&io);
+    i2c_leave();
+}
+
+int i2c_bus_release_low(i2c_bus_id_t bus)
+{
+    i2c_ctx_t *b = bus_ctx(bus);
+    if (!b->held_low) return 0;
+    const i2c_busclear_io_t io = { bc_set_scl, bc_set_sda, bc_get_scl, bc_get_sda, bc_delay, b };
+    i2c_enter();
+    i2c_buslow_release(&io);
+    b->held_low = false;
+    i2c_leave();
+    return i2c_bus_init_on(bus);
 }
 
 int i2c_bus_init(void) { return i2c_bus_init_on(I2C_BUS_MAIN); }
@@ -274,7 +305,7 @@ static int i2c_finish(i2c_ctx_t *b, HAL_StatusTypeDef st) { return i2c_finish_ex
 int i2c_bus_write_on(i2c_bus_id_t bus, uint8_t addr, const uint8_t *buf, size_t len)
 {
     i2c_ctx_t *b = bus_ctx(bus);
-    if (b->h.Instance == NULL) return -1;   /* never brought up (the module bus, off digital v3r3) */
+    if (b->h.Instance == NULL || b->held_low) return -1;   /* never brought up (the module bus, off digital v3r3) */
     i2c_enter();
     HAL_StatusTypeDef st = HAL_I2C_Master_Transmit(&b->h, (uint16_t)(addr << 1),
                                                    (uint8_t *)buf, (uint16_t)len,
@@ -285,7 +316,7 @@ int i2c_bus_write_on(i2c_bus_id_t bus, uint8_t addr, const uint8_t *buf, size_t 
 int i2c_bus_read_on(i2c_bus_id_t bus, uint8_t addr, uint8_t *buf, size_t len)
 {
     i2c_ctx_t *b = bus_ctx(bus);
-    if (b->h.Instance == NULL) return -1;
+    if (b->h.Instance == NULL || b->held_low) return -1;
     i2c_enter();
     HAL_StatusTypeDef st = HAL_I2C_Master_Receive(&b->h, (uint16_t)(addr << 1),
                                                   buf, (uint16_t)len, I2C_TIMEOUT_MS);
@@ -298,7 +329,7 @@ int i2c_bus_write_read_on(i2c_bus_id_t bus, uint8_t addr, const uint8_t *wbuf, s
     /* A one-byte register pointer (TCA9554, INA) or a two-byte memory address (the module's
        24C32) is a repeated-start Mem_Read; anything else is two discrete transfers. */
     i2c_ctx_t *b = bus_ctx(bus);
-    if (b->h.Instance == NULL) return -1;
+    if (b->h.Instance == NULL || b->held_low) return -1;
     if (wlen == 1 || wlen == 2) {
         uint16_t mem = (wlen == 1) ? wbuf[0] : (uint16_t)((wbuf[0] << 8) | wbuf[1]);
         i2c_enter();
@@ -315,7 +346,7 @@ int i2c_bus_write_read_on(i2c_bus_id_t bus, uint8_t addr, const uint8_t *wbuf, s
 bool i2c_bus_probe_on(i2c_bus_id_t bus, uint8_t addr)
 {
     i2c_ctx_t *b = bus_ctx(bus);
-    if (b->h.Instance == NULL) return false;
+    if (b->h.Instance == NULL || b->held_low) return false;
     i2c_enter();
     HAL_StatusTypeDef st = HAL_I2C_IsDeviceReady(&b->h, (uint16_t)(addr << 1), 2, I2C_TIMEOUT_MS);
     return i2c_finish_ex(b, st, false) == 0;
@@ -417,10 +448,15 @@ void analog_switch_init(void)
 int ana14_set(bool on)
 {
     if (!dac_quad_present()) return -1;   /* P4 is not connected on v2/v3: never touch it */
+    /* The state follows U58: a write that failed leaves it as it was. */
+    const bool was = s_ana14;
+    const uint8_t was_out = s_u58_out;
     s_ana14 = on;
     s_u58_out = u58_reg(u58_bit(0x01u), u58_bit(0x02u), u58_bit(0x04u), u58_bit(0x08u));
     (void)ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_CONFIG, (uint8_t)~u58_mask());
-    return ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_OUTPUT, s_u58_out);
+    const int rc = ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_OUTPUT, s_u58_out);
+    if (rc != 0) { s_ana14 = was; s_u58_out = was_out; }
+    return rc;
 }
 
 bool ana14_is_on(void) { return s_ana14; }

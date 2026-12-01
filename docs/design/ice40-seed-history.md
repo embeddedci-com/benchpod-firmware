@@ -508,6 +508,33 @@ Local results on the pins (CI in brackets):
 | deep  | 9    | 57.06 (55.60) | 27.65 (27.35) | 13.99 (13.27) | 5.47 (5.03) |
 | emu   | 15   | 68.21 (68.72) | 28.40 (28.88) | 10.73 (10.62) | 6.12 (4.93) |
 
+## v69
+
+Module lines low (DAC_CTRL flags bits 4 and 5). Swept 1..64 in the local toolchain (Homebrew yosys
+0.65, nextpnr 0.10) and in CI's (run 46684406019). Seeds passing every gate (v68 in brackets):
+
+| image | local | CI | both |
+|-------|-------|----|------|
+| loop  | 54/64 (53) | 44/64 (50) | 39 (40) |
+| deep  | 33/64 (48) | 45/64 (41) | 24 (30) |
+| emu   | 63/64 (63) | 64/64 (64) | 63 (62) |
+
+Local results on the pins (CI in brackets). Not tested on hardware when they were pinned:
+
+| image | seed | clk48 MHz | clk MHz | clk -> clk48 ns | clk48 -> clk ns |
+|-------|------|-----------|---------|-----------------|-----------------|
+| loop  | 47   | 57.37 (54.57) | 27.89 (27.43) | 12.58 (10.38) | 7.41 (6.12) |
+| deep  | 36   | 59.54 (55.84) | 27.96 (29.48) | 13.24 (12.80) | 5.58 (5.58) |
+| emu   | 24   | 62.52 (62.94) | 29.44 (29.04) | 10.52 (11.61) | 6.98 (8.08) |
+
+The deep image's local pass count fell from 48 to 33, while CI's rose from 41 to 45 on the same
+sources. Of the 31 local failures, 19 were over the clk -> clk48 gate (median over all seeds
+14.53 ns), and v69 adds one clk -> clk48 crossing, so six of the failing seeds were looked at (31, 34,
+44, 45, 58, 60). Its path was the longest in none of them. All six are existing paths of the PSRAM
+reader: `dac_psram_mode` to `run48_s` (31, 45, 58), and `cell_tgl` to the enable of `cs_l` (34) or
+the reset of `cap_pend` (44, 60). So the v69 crossing is not what limits those seeds. The deep
+image's clk -> clk48 margin is thin: the next change there may need a reader path shortened.
+
 ## nextpnr `--opt-timing` trial (2026-11-25, on gateware v68, not adopted)
 
 Question: does `--opt-timing` raise the seed pass rate enough to adopt it? Seeds 1..32 per image,

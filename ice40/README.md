@@ -101,6 +101,18 @@ STM32 ─ SPI ─► cmd_dispatch ─ engine_block ─┤ ADC producer ───
 single-master alternative to the writer + reader + arbiter split; it was shelved in v40 because
 it came out bigger.
 
+## Module lines low
+
+From v69, OP_DAC_CTRL flags bit4 sets "module lines low" from bit5, and TRIGGER_STATUS bit2 reads
+it back. The firmware uses it on two-board pods while the analog module's power is off: a line the
+FPGA holds high would feed the module through its input protection. While it is set, DAC_SCLK,
+DAC_DIN, DAC_SYNC, ADC_SCLK, ADC_SDI and ADC_CNVST are low, and the DAC and ADC engines are in
+reset. The ADC engine's timing still runs, with its pins low, for a CAPTURE_TEST ramp, because the
+firmware runs that self-test after every image load. It is off after every configuration, so one-piece
+boards and older firmware see no change, and the firmware sets it again after each load. ADC_SDO's
+pull-up stays on: it is part of the configuration. `sim/tb_top_lineslow.v` checks it in all three
+images (`make topmodlowtest`).
+
 ## DAC
 
 `dac8551_engine` shifts 24-bit frames to the DAC on `clk48`. From v66 SCLK and DIN leave

@@ -1430,6 +1430,12 @@ void sm_on_gateware_reconfigured(void) {
     for (unsigned i = 0; i < SM_MAX_INST; i++) if (s_slot[i] && s_slot[i]->running) s_rearm = true;
 }
 
+bool sm_analog_active(void) {
+    for (unsigned i = 0; i < SM_MAX_INST; i++)
+        if (s_slot[i] && s_slot[i]->running && s_slot[i]->kind == SD_KIND_ANALOG) return true;
+    return false;
+}
+
 void sm_on_dac_stop(void) {
     for (unsigned i = 0; i < SM_MAX_INST; i++) {
         sm_inst_t *s = s_slot[i];

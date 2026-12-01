@@ -148,6 +148,19 @@ module top (
     // only at a start and is constant while the engine streams.
     wire [7:0]  dac_ctrl;                    // stream control byte (cmd_dispatch, clk)
     wire        dac_sclk24;                  // v68: SCLK mode (cmd_dispatch, clk), rides the start
+    // v69: MODULE LINES LOW (OP_DAC_CTRL flags bits 4 and 5, read back in TRIGGER_STATUS bit2): with
+    // the analog module's power off, every line this FPGA drives into it is held low, because a
+    // high one would feed the module through its input clamps.  The ADC side is in adc_mcp33131.
+    // Here: the DAC engine is held in reset, which puts SCLK and DIN low and drops any stream or
+    // pending frame.  Its SYNC resets high, so SYNC alone is gated, between the engine's flop and
+    // its pad register (dac_pads).  SYNC drops one clk48 before the reset and, on release, rises
+    // with SCLK still low: no clock edge can follow.  A level, so a 2-flop sync is enough.
+    wire        lines_low;                   // cmd_dispatch, clk
+    reg  [1:0]  lines_low_s = 2'b00;
+    always @(posedge clk48) lines_low_s <= {lines_low_s[0], lines_low};
+    wire        lines_low_48 = lines_low_s[1];
+    reg         dac_rst48 = 1'b1;
+    always @(posedge clk48) dac_rst48 <= rst48 | lines_low_48;
     wire        dac_wr_stb;                  // OP_DAC_CTRL: one static frame...
     wire [23:0] dac_wr_cfg;                  // ...{ctrl, code_hi, code_lo}
     wire [37:0] dac_ctl_48;
@@ -320,7 +333,7 @@ module top (
     wire [11:0] dac_wave_addr;               // dac8551's own BRAM read addr (replay path)
     wire        dac_sync_e, dac_sclk_a, dac_sclk_b, dac_din_a, dac_din_b;   // engine -> dac_pads
     dac8551_engine dac_i (
-        .clk(clk48), .rst(rst48), .start(dac_start_48), .stop(dac_stop_48),
+        .clk(clk48), .rst(dac_rst48), .start(dac_start_48), .stop(dac_stop_48),
         .period_samples(dac_period_48), .divider(dac_divider_48),
         .ctrl(dac_fctl_48), .sclk24(dac_sclk24_48), .wr_req(dac_wr_48), .wr_frame(dac_wr_frame_48),
         .wave_addr(dac_wave_addr), .wave_data(wave_rdata),
@@ -335,7 +348,7 @@ module top (
     // v66: SCLK / DIN through DDR pads (19.2 MHz SCLK, 2 halves high / 3 low), SYNC through its
     // pad's register, all one clk48 after the engine (dac_pads.v, dac8551_engine SERIAL TIMING).
     dac_pads dac_pads_i (
-        .clk48(clk48), .sync(dac_sync_e), .sclk_a(dac_sclk_a), .sclk_b(dac_sclk_b),
+        .clk48(clk48), .sync(dac_sync_e & ~lines_low_48), .sclk_a(dac_sclk_a), .sclk_b(dac_sclk_b),
         .din_a(dac_din_a), .din_b(dac_din_b),
         .dac_sync(dac_sync), .dac_sclk(dac_sclk), .dac_din(dac_din));
     // curve/BRAM read addr: loop when armed, else the DAC replay sequencer.
@@ -487,6 +500,7 @@ module top (
     wire adc_restart = t0 & (arm ? adc_cnt_nz : run_adc);
     adc_mcp33131 adc_i (
         .clk(clk), .rst(rst), .en(1'b1), .divider(cap_divider), .restart(adc_restart),
+        .quiet(lines_low), .quiet_run(cap_test_ramp),   // v69
         .adc_cnvst(adc_cnvst), .adc_sclk(adc_sclk),
         .adc_sdi(adc_sdi), .adc_sdo(adc_sdo),
         .sample(adc_sample), .sample_stb(adc_sample_stb_raw)
@@ -810,6 +824,13 @@ module top (
         .psram_io0(psram_io0), .psram_io1(psram_io1), .psram_io2(psram_io2), .psram_io3(psram_io3));
 
     // ---- shared signal-engine control plane (v2: 14 LA channels; GATEWARE_VERSION below) ----
+    // GATEWARE_VERSION 69 = v68 + MODULE LINES LOW: OP_DAC_CTRL flags bit4 sets it from bit5, and
+    // TRIGGER_STATUS bit2 reads it back.  While set, DAC SCLK / DIN / SYNC and ADC SCLK / SDI / CNVST
+    // are low and both engines are in reset, so a pod can switch its analog module off without
+    // feeding it through its inputs.  The ADC engine's timing still runs, pins low, for a
+    // CAPTURE_TEST ramp (the self-test after every image load).  Reset: off, as v68.  ADC_SDO's
+    // pull-up is part of the configuration and stays on: only two pads of this part can switch
+    // theirs (the I3C ones), and ADC_SDO (pin 18) is not one.
     // GATEWARE_VERSION 68 = v67 + A SWITCHABLE DAC SCLK: OP_DAC_CTRL flags bit2 sets the mode from bit3
     // (0 = 16 MHz, 3 halves high / 3 low, the v67 timing; 1 = 24 MHz, 2 / 2, the v65 widths), taken
     // at the next DAC start through the start CDC.  Reset: 16 MHz.  The firmware uses 24 MHz only for
@@ -1327,7 +1348,7 @@ module top (
 `else
     localparam [7:0] IMG_FEATURES = 8'h29;   // closed-loop DAC control + JTAG master (v61) + bus masters (v65)
 `endif
-    engine_block #(.N(14), .GATEWARE_VERSION(8'd68), .FEATURES(IMG_FEATURES)) engines_i (
+    engine_block #(.N(14), .GATEWARE_VERSION(8'd69), .FEATURES(IMG_FEATURES)) engines_i (
         .clk(clk), .rst(rst),
         .sck(sck), .mosi(mosi), .miso(miso), .csn(csn),
         .la(la),
@@ -1339,7 +1360,8 @@ module top (
         .dac_period(dac_period), .dac_divider(dac_divider), .dac_running(dac_running),
         .dac_psram_mode(dac_psram_mode), .dac_psram_base(dac_psram_base), .dac_psram_len(dac_psram_len),
         .stop_after_stb(stop_after_stb), .stop_after_cfg(stop_after_cfg),
-        .dac_ctrl(dac_ctrl), .dac_sclk24(dac_sclk24), .dac_wr_stb(dac_wr_stb), .dac_wr_cfg(dac_wr_cfg),
+        .dac_ctrl(dac_ctrl), .dac_sclk24(dac_sclk24), .lines_low(lines_low),
+        .dac_wr_stb(dac_wr_stb), .dac_wr_cfg(dac_wr_cfg),
         .dac_loop_mode(dac_loop_mode),
         .loop_arm_stb(loop_arm_stb),     .loop_arm_cfg(loop_arm_cfg),
         .loop_src_stb(loop_src_stb),     .loop_src_cfg(loop_src_cfg),

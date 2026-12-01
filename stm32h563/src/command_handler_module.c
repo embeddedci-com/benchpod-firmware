@@ -9,6 +9,7 @@
 #include "bp_json.h"
 #include "board_variant.h"
 #include "module_link.h"
+#include "sensor_mgr.h"      /* sm_analog_active */
 #include "i2c_bus.h"         /* ana_5v5_read: the module's +5V5_ANA power-good */
 
 #include <stdio.h>
@@ -214,13 +215,45 @@ void handle_module_power(int conn_id, const char *json)
             send_error(conn_id, "module_power: module must be true or false");
             return;
         }
-        if (module_power_set(strcmp(v, "true") == 0) == -2) {
-            send_error(conn_id, "module_power: module power is on, but U58 does not answer");
-            return;
+        const bool on = strcmp(v, "true") == 0;
+        /* Off under a running capture or analog sensor would cut it: refuse instead. */
+        if (!on && !module_is_off()) {
+            if (heavy_or_claimed() || capture_busy()) { bp_err_pod_busy(conn_id); return; }
+            if (sm_analog_active()) {
+                send_error(conn_id, "module_power: an emulated analog sensor uses the module; stop it first");
+                return;
+            }
         }
+        const char *why = NULL;
+        switch (module_power_set(on)) {
+        case MODULE_POWER_ERR_U58:
+            why = "module_power: module power is on, but U58 does not answer";
+            break;
+        case MODULE_POWER_ERR_GATEWARE:
+            why = "module_power: not switched off: the gateware is too old to hold the module's lines low "
+                  "(they would feed it); update the gateware";
+            break;
+        case MODULE_POWER_ERR_FPGA:
+            why = "module_power: not switched off: the FPGA does not answer, so it cannot hold the "
+                  "module's lines low";
+            break;
+        case MODULE_POWER_ERR_NOT_LOW:
+            why = "module_power: not switched off: the FPGA did not confirm that the module's lines are "
+                  "low; the module is still on and its DAC outputs are parked";
+            break;
+        case MODULE_POWER_ERR_NOT_UP:
+            why = "module_power: module power is on, but the FPGA did not make its lines active, so analog "
+                  "commands stay off; switch it on again to retry";
+            break;
+        default:
+            break;
+        }
+        if (why) { send_error(conn_id, why); return; }
     }
-    char data[64];
-    snprintf(data, sizeof(data), "{\"module\":%s,\"bridge\":%s}",
-             module_power_on() ? "true" : "false", bridge_power_on() ? "true" : "false");
+    /* lines_ok: while the module is off, the FPGA confirmed that its lines are low. */
+    char data[80];
+    snprintf(data, sizeof(data), "{\"module\":%s,\"bridge\":%s,\"lines_ok\":%s}",
+             module_power_on() ? "true" : "false", bridge_power_on() ? "true" : "false",
+             module_lines_ok() ? "true" : "false");
     send_ok_str(conn_id, data);
 }

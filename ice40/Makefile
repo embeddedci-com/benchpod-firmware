@@ -239,7 +239,7 @@ define topbench
 	done
 endef
 
-.PHONY: i2cemutest all images seed-sweep promote check-release release-images flash flash-ram prog sim uarttest cdctest dactest daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest jtagtest swimtest i2cmastertest check-protocol releasetooltest test clean help
+.PHONY: i2cemutest all images seed-sweep promote check-release release-images flash flash-ram prog sim uarttest cdctest dactest daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topmodlowtest topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest jtagtest swimtest i2cmastertest check-protocol releasetooltest test clean help
 
 all: $(OUT).bin
 
@@ -293,23 +293,24 @@ $(OUT).bin: $(OUT).asc
 # different netlist (USE_DEEP_REPLAY), so each needs its OWN placing+clk48 seed.
 # NOTE: keep these assignments free of trailing comments — the value is compared against the
 # seed actually used, and make would keep the trailing whitespace in it.
-# v68 seeds (the switchable 16 / 24 MHz DAC SCLK): local sweep 1-64 (Yosys 0.65, nextpnr 0.10) and
-# CI sweep 1-64 (run 45548329211, Yosys 0.65+7).  Each pin is the seed with the best worst relative
-# margin over the four gates (clk48 >= 50 MHz, clk >= 25.5 MHz, clk -> clk48 <= 15 ns, clk48 -> clk
-# <= 15 ns) in BOTH toolchains.  Per-version notes: ../docs/design/ice40-seed-history.md.
+# v69 seeds (module lines low): local sweep 1-64 (Yosys 0.65, nextpnr 0.10) and CI sweep 1-64 (run
+# 46684406019).  Each pin is the seed with the best worst relative margin over the four gates
+# (clk48 >= 50 MHz, clk >= 25.5 MHz, clk -> clk48 <= 15 ns, clk48 -> clk <= 15 ns) in BOTH
+# toolchains.  Tested on hardware and promoted 2026-12-01 (release/MANIFEST).
+# Per-version notes: ../docs/design/ice40-seed-history.md.
 # Still run SDK e2e test_la_sample_rate_matches_the_host_clock on hardware before pinning a new seed.
-# Loop image: seed 60 (local 53 ok, CI 50 ok, 40 in both).  Local: clk48 54.57 MHz, clk 28.81 MHz,
-# clk -> clk48 10.84 ns, clk48 -> clk 8.71 ns.  CI: 55.31 / 29.14 / 10.08 / 8.27.  (v65: 12.)
-SEED_LOOP ?= 60
-SEED_LOOP_FALLBACK ?= 6 3 61 49
-# Deep image: seed 9 (local 48 ok, CI 41 ok, 30 in both).  Local: 57.06 / 27.65 / 13.99 / 5.47.
-# CI: 55.60 / 27.35 / 13.27 / 5.03.  (v65: 1.)
-SEED_DEEP ?= 9
-SEED_DEEP_FALLBACK ?= 38 61 44 19
-# Emulation image (USE_EMULATION): seed 15 (local 63 ok, CI 64 ok, 62 in both).  Local: 68.21 /
-# 28.40 / 10.73 / 6.12.  CI: 68.72 / 28.88 / 10.62 / 4.93.  (v65: 26.)
-SEED_EMU ?= 15
-SEED_EMU_FALLBACK ?= 29 64 28 16
+# Loop image: seed 47 (local 54 ok, CI 44 ok, 39 in both).  Local: clk48 57.37 MHz, clk 27.89 MHz,
+# clk -> clk48 12.58 ns, clk48 -> clk 7.41 ns.  CI: 54.57 / 27.43 / 10.38 / 6.12.  (v68: 60.)
+SEED_LOOP ?= 47
+SEED_LOOP_FALLBACK ?= 32 38 40 49
+# Deep image: seed 36 (local 33 ok, CI 45 ok, 24 in both).  Local: 59.54 / 27.96 / 13.24 / 5.58.
+# CI: 55.84 / 29.48 / 12.80 / 5.58.  (v68: 9.)
+SEED_DEEP ?= 36
+SEED_DEEP_FALLBACK ?= 13 25 62 23
+# Emulation image (USE_EMULATION): seed 24 (local 63 ok, CI 64 ok, 63 in both).  Local: 62.52 /
+# 29.44 / 10.52 / 6.98.  CI: 62.94 / 29.04 / 11.61 / 8.08.  (v68: 15.)
+SEED_EMU ?= 24
+SEED_EMU_FALLBACK ?= 25 18 61 34
 MULTI = $(OUT)_multi.bin
 # The GATEWARE_VERSION the images are built with, read from the source they are built from and
 # written next to each .bin (<image>.bin.gwversion). The firmware embeds it so a pod can tell
@@ -599,6 +600,12 @@ topcapturetest:
 topadct0test:
 	$(call topbench,tb_top_adc_t0,loop deep)
 
+# v69: module lines low: the six lines the FPGA drives into the analog module stay low, the
+# self-test ramp still runs, and the ADC and DAC come back whole, in all three images.
+topmodlowtest: SRC += sim/mcp33131_model.v
+topmodlowtest:
+	$(call topbench,tb_top_lineslow,loop deep emu)
+
 # v52: the PSRAM pads idle (CS high, SCLK low, IO released) from configuration on, both images.
 topboottest:
 	$(call topbench,tb_top_boot,loop deep)
@@ -682,7 +689,7 @@ releasetooltest:
 	python3 ../tools/test_ice40_release.py
 
 # Run every self-checking testbench, then smoke-build the v1 gateware.
-test: i2cemutest uarttest cdctest dactest dac8554test daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest jtagtest swimtest i2cmastertest check-protocol releasetooltest
+test: i2cemutest uarttest cdctest dactest dac8554test daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topmodlowtest topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest jtagtest swimtest i2cmastertest check-protocol releasetooltest
 	@echo "All gateware testbenches passed."
 
 clean:

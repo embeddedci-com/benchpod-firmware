@@ -70,6 +70,9 @@ module cmd_dispatch #(
     // v68: DAC SCLK mode, flags bit2 = set it from flags bit3 (0 = 16 MHz, 1 = 24 MHz); persistent,
     // taken at the next DAC start like dac_ctrl.  Reset: 16 MHz.
     output reg               dac_sclk24,
+    // v69: module lines low (the analog module has no power), flags bit4 = set it from flags bit5
+    // (1 = low).  Persistent, at once; reset: 0 (active).  Read back in TRIGGER_STATUS bit2.
+    output reg               lines_low,
     output reg               dac_wr_stb,
     output wire [23:0]       dac_wr_cfg,      // {ctrl, code_hi, code_lo}
 
@@ -658,6 +661,7 @@ module cmd_dispatch #(
             stop_after_stb <= 1'b0;
             dac_ctrl       <= 8'h00;   // DAC8551 frame until DAC_CTRL says otherwise
             dac_sclk24     <= 1'b0;    // v68: 16 MHz SCLK until DAC_CTRL asks for 24 MHz
+            lines_low      <= 1'b0;    // v69: the DAC and ADC pins are driven as before until asked
             dac_wr_stb     <= 1'b0;
             dac_loop_mode <= 1'b0;
             cap_start     <= 1'b0;
@@ -825,9 +829,11 @@ module cmd_dispatch #(
                                 state         <= S_ADC_PROBE_HI;
                             end
                             // TRIGGER_STATUS (v35): bit0 waiting for the trigger, bit1 fired since
-                            // the arm.  One reply byte, like STATUS.
+                            // the arm.  v69: bit2 = module lines low (DAC_CTRL bits 4 and 5).
+                            // Not in STATUS: the firmware takes its bit 7, the only free one, as a
+                            // stuck-high MISO.  One reply byte, like STATUS.
                             OP_TRIGGER_STATUS: begin
-                                tx_byte <= {6'b0, trig_fired, trig_wait};
+                                tx_byte <= {5'b0, lines_low, trig_fired, trig_wait};
                                 state   <= S_DONE;
                             end
                             // Capture trigger (v35): [channel][mode][flags(reserved)].
@@ -1110,9 +1116,11 @@ module cmd_dispatch #(
                                 // flags bit0 = ctrl becomes the stream control byte (taken at the
                                 // next DAC start), bit1 = send {ctrl, code} once (dac_wr_cfg),
                                 // v68: bit2 = the SCLK mode becomes bit3 (taken at the next start).
+                                // v69: bit4 = module lines low becomes bit5 (at once).
                                 `CD_DAC_CTRL: begin
                                     if (arg_buf[6][0]) dac_ctrl <= arg_buf[7];
                                     if (arg_buf[6][2]) dac_sclk24 <= arg_buf[6][3];
+                                    if (arg_buf[6][4]) lines_low  <= arg_buf[6][5];
                                     dac_wr_stb <= arg_buf[6][1];
                                 end
                                 // Capture trigger (persistent; the top applies it at every later

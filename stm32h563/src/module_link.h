@@ -13,9 +13,10 @@
  * stay on during the test. Nothing on PD8..PD15 or PF0/PF1 is ever driven on another board.
  *
  * The enables are left as inputs at boot (their pull-ups keep the rails on); module_power_set()
- * and bridge_power_set() drive them from then on. Turning the module off stops the DAC and drops
- * the +-14 V supply first; turning it back on re-initialises U58 and parks the DAC again
- * (dac_quad_boot), as at boot.
+ * and bridge_power_set() drive them from then on. Turning the module off stops the DAC, drops the
+ * +-14 V supply and puts every line into the module low first, and nothing uses the module while
+ * it is off; turning it back on re-initialises U58 and parks the DAC again (dac_quad_boot), as at
+ * boot. The order and its refusals: module_power.h.
  *
  * The module's 24C32 (module_eeprom.h) is read at boot when a module is present.
  */
@@ -27,6 +28,7 @@
 #include <stdint.h>
 
 #include "module_eeprom.h"
+#include "module_power.h"
 
 /* Recognise digital v3r3, latch MOD_PRESENT#, and bring up I2C2 there. Call once after
    i2c_bus_init(), before board_variant_init(). */
@@ -44,10 +46,19 @@ bool module_present_now(void);
 bool module_power_on(void);
 bool bridge_power_on(void);
 
-/* Switch a rail. 0, or -1 off digital v3r3; module_power_set returns -2 when the module came
-   back on but U58 did not answer. */
-int  module_power_set(bool on);
+/* Switch a rail.  bridge_power_set: 0, or -1 off digital v3r3.  module_power_set: module_power.h. */
+module_power_rc_t module_power_set(bool on);
 int  bridge_power_set(bool on);
+
+/* The module was switched off (from just before its lines go low until they are active again):
+   nothing may use its DAC, ADC or I2C.  False on every board without the link. */
+bool module_is_off(void);
+/* False only while the module is off and the FPGA did not confirm that its lines are low. */
+bool module_lines_ok(void);
+/* After every iCE40 configuration (signal_engine_on_gateware_reconfigured). */
+void module_on_gateware_reconfigured(void);
+/* hw worker loop.  fpga_free: nothing else uses the FPGA now. */
+void module_link_poll(uint32_t now_ms, bool fpga_free);
 
 /* Raw EEPROM access on the module bus. 0 / -1 (no module bus, NACK, or out of range).
    module_eeprom_write splits at page boundaries and waits for each write cycle (<= 5 ms). */

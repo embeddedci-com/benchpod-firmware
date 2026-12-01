@@ -92,6 +92,7 @@ C_SOURCES := \
   src/pull_exp.c \
   src/board_variant.c \
   src/module_link.c \
+  src/module_power.c \
   src/module_eeprom.c \
   src/dac_link.c \
   src/command_handler_module.c \

@@ -50,6 +50,12 @@ typedef enum {
 int  i2c_bus_init(void);
 bool i2c_bus_ready(void);
 
+/* Drive SCL and SDA of a bus low (open drain) and refuse every transfer on it, for a device with
+   no power: the bus pull-ups would feed it through its input clamps.  Nothing on a bus that was
+   never brought up.  i2c_bus_release_low: SCL, then SDA released (a STOP), then i2c_bus_init_on. */
+void i2c_bus_hold_low(i2c_bus_id_t bus);
+int  i2c_bus_release_low(i2c_bus_id_t bus);
+
 /* Bus clear + peripheral re-init, from the task that owns the bus (the hw
    worker).  Bounded: well under 1 ms.  Returns the i2c_busclear_run() result
    (>=0 = SCL pulses it took, <0 = the bus is still stuck).  Transactions call
@@ -138,6 +144,24 @@ static inline int i2c_busclear_run(const i2c_busclear_io_t *io)
         /* A slave in a read drove its next data bit (a 0) on that falling
            edge, so SDA did not rise and there was no STOP.  Keep clocking. */
     }
+}
+
+/* Hold both lines low (i2c_bus_hold_low): SCL first, so SDA falling is no START. */
+static inline void i2c_buslow_hold(const i2c_busclear_io_t *io)
+{
+    io->set_scl(io->ctx, false);
+    io->delay(io->ctx);
+    io->set_sda(io->ctx, false);
+    io->delay(io->ctx);
+}
+
+/* Release them: SCL first, so SDA rising is a STOP. */
+static inline void i2c_buslow_release(const i2c_busclear_io_t *io)
+{
+    io->set_scl(io->ctx, true);
+    io->delay(io->ctx);
+    io->set_sda(io->ctx, true);
+    io->delay(io->ctx);
 }
 
 /* Print bus state + a 0x08..0x77 scan, naming the known devices (the module bus too, when up). */

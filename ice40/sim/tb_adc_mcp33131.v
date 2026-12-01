@@ -29,7 +29,7 @@ module tb_adc_mcp33131;
 
     reg restart = 1'b0;
     adc_mcp33131 dut (
-        .clk(clk), .rst(rst), .en(en), .divider(divider), .restart(restart),
+        .clk(clk), .rst(rst), .en(en), .divider(divider), .quiet(1'b0), .quiet_run(1'b0), .restart(restart),
         .adc_cnvst(cnvst), .adc_sclk(sclk), .adc_sdi(sdi), .adc_sdo(sdo_r),
         .sample(sample), .sample_stb(sample_stb)
     );

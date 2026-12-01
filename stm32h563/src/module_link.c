@@ -19,6 +19,10 @@
 #define EE_READ_CHUNK   32u    /* one transfer: ~3 ms at 100 kHz, inside the 20 ms HAL timeout */
 #define EE_WRITE_POLLS  10u    /* 1 ms apart; the 24C32 write cycle is 5 ms max */
 #define MOD_POWER_SETTLE_MS 20u
+/* The MCP33131D calibrates itself after power-up: 500 ms typical, 650 ms at most (tCAL, DS20005947B).
+   Until then it drives nothing on SDO and, with the FPGA's pull-up, every sample reads 65535
+   (measured: 490 ms after the 5 V).  650 ms plus 50 ms for the rails, from the 5 V on. */
+#define MOD_ADC_READY_MS    700u
 
 static bool s_link;            /* digital v3r3 */
 static bool s_present;         /* MOD_PRESENT# low at boot */
@@ -123,26 +127,52 @@ int bridge_power_set(bool on)
     return 0;
 }
 
-int module_power_set(bool on)
+/* ---- module power: the operations module_power.c orders ---- */
+
+static module_power_t s_power;
+
+static uint32_t s_rail_on_ms;   /* when op_rail switched the 5 V on */
+
+static bool op_rail_is_on(void) { return module_power_on(); }
+
+static void op_rail(bool on)
 {
-    if (!s_link) return -1;
-    if (on == module_power_on()) return 0;
-    bool analog = board_caps()->analog.module;
-    if (!on) {
-        if (analog) {
-            dac_stop();               /* nothing streams into an unpowered DAC */
-            (void)ana14_set(false);   /* +-14 V off before its input goes */
-        }
-        rail_drive(MOD_PWR_EN_PIN, false);
-        log_printf("[module] module power off\n");
-        return 0;
-    }
-    rail_drive(MOD_PWR_EN_PIN, true);
-    sleep_ms(MOD_POWER_SETTLE_MS);
-    log_printf("[module] module power on\n");
+    /* Switching on again after ERR_NOT_UP finds it on already: the ADC's time keeps running. */
+    if (on && !module_power_on()) s_rail_on_ms = HAL_GetTick();
+    rail_drive(MOD_PWR_EN_PIN, on);
+    log_printf("[module] module power %s\n", on ? "on" : "off");
+}
+
+static module_power_rc_t op_lines_supported(void)
+{
+    const int rc = fpga_module_lines_supported();
+    return rc == 0 ? MODULE_POWER_OK : rc == -2 ? MODULE_POWER_ERR_GATEWARE : MODULE_POWER_ERR_FPGA;
+}
+
+static void op_i2c_low(bool low)
+{
+    if (low) i2c_bus_hold_low(I2C_BUS_MODULE);
+    else     (void)i2c_bus_release_low(I2C_BUS_MODULE);
+}
+
+static void op_analog_off(void)
+{
+    if (!board_caps()->analog.module) return;
+    dac_stop();               /* nothing streams into an unpowered DAC */
+    if (ana14_set(false) != 0)   /* +-14 V off before its input goes */
+        LOG_W("[module] WARNING: switching the +-14 V supply off failed\n");
+}
+
+static void op_analog_parked(void)
+{
+    if (board_caps()->analog.module) dac_quad_boot();
+}
+
+static module_power_rc_t op_analog_on(void)
+{
     (void)ee_read_hdr();
     board_variant_module_reread();   /* the module's facts for analog_switch_init */
-    if (!analog) return 0;
+    if (!board_caps()->analog.module) return MODULE_POWER_OK;
     /* U58 powered up with its outputs as inputs (relays off, +-14 V off): set it up as at boot,
        then park the DAC and switch the +-14 V supply on again. */
     bool u58 = false;
@@ -150,12 +180,53 @@ int module_power_set(bool on)
         u58 = i2c_bus_probe_on(I2C_BUS_MODULE, I2C_ADDR_TCA9554_ANASW);
     if (!u58) {
         LOG_W("[module] WARNING: U58 does not answer after power-on\n");
-        return -2;
+        return MODULE_POWER_ERR_U58;
     }
     analog_switch_init();
     dac_quad_boot();
     ana_5v5_report("module power on");   /* analog module v4: U58 P6 */
-    return 0;
+    return MODULE_POWER_OK;
+}
+
+static void op_settle(void) { sleep_ms(MOD_POWER_SETTLE_MS); }
+
+static void op_adc_ready(void)
+{
+    const uint32_t since = HAL_GetTick() - s_rail_on_ms;
+    if (since < MOD_ADC_READY_MS) sleep_ms(MOD_ADC_READY_MS - since);
+}
+
+static void op_lines_lost(bool lost)
+{
+    if (lost) LOG_E("[module] module power is off, but the FPGA does not hold its lines low: they may "
+                    "feed the module. Trying again every second; switching the module on is safe\n");
+    else      LOG_W("[module] the FPGA holds the module's lines low again\n");
+}
+
+static const module_power_ops_t k_power_ops = {
+    .rail_is_on = op_rail_is_on, .rail = op_rail, .lines_supported = op_lines_supported,
+    .lines_low = fpga_module_lines_low, .i2c_low = op_i2c_low, .analog_off = op_analog_off,
+    .analog_parked = op_analog_parked, .analog_on = op_analog_on, .settle = op_settle,
+    .adc_ready = op_adc_ready, .lines_lost = op_lines_lost,
+};
+
+module_power_rc_t module_power_set(bool on)
+{
+    if (!s_link) return MODULE_POWER_ERR_LINK;
+    return on ? module_power_seq_on(&s_power, &k_power_ops) : module_power_seq_off(&s_power, &k_power_ops);
+}
+
+bool module_is_off(void)   { return s_power.blocked; }
+bool module_lines_ok(void) { return !s_power.blocked || s_power.lines_ok; }
+
+void module_on_gateware_reconfigured(void)
+{
+    if (s_link) module_power_reloaded(&s_power, &k_power_ops);
+}
+
+void module_link_poll(uint32_t now_ms, bool fpga_free)
+{
+    if (s_link) module_power_poll(&s_power, &k_power_ops, now_ms, fpga_free);
 }
 
 int module_eeprom_read(uint16_t addr, uint8_t *buf, size_t len)
