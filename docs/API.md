@@ -4632,7 +4632,8 @@ starting an emulated analog sensor. The logic analyzer, UART and the other digit
 working. An FPGA image load resets the lines to active for a moment; the pod sets them low
 again right after every load, and checks them once a second while nothing else uses the FPGA.
 `lines_ok` is `false` while the FPGA does not confirm it: the lines may be feeding the module, and
-switching it on is safe. With the module on, it is always `true`.
+switching it on is safe. With the module on, it is `true`, except after a switch-on whose FPGA lines
+did not come back (below): then it is `false` until a retry works.
 
 **On**: the pod switches the 5 V on, lets the module's rails settle, frees the I2C and
 FPGA lines, sets up U58 again (relays off), parks the DAC outputs and switches the +-14 V supply
