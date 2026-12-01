@@ -21,12 +21,6 @@ vref_state_t vref_classify(vref_src_t src, int set_mv, int mv)
     return VREF_OK;
 }
 
-vref_drain_t vref_drain_step(int set_mv, int mv, uint32_t elapsed_ms)
-{
-    if (mv >= 0 && mv <= set_mv - VREF_DRAIN_MARGIN_MV) return VREF_DRAIN_DONE;
-    return elapsed_ms >= VREF_DRAIN_TIMEOUT_MS ? VREF_DRAIN_TIMEOUT : VREF_DRAIN_WAIT;
-}
-
 bool vref_hold_over(vref_src_t src, int set_mv, int mv, uint32_t elapsed_ms)
 {
     if (elapsed_ms < VREF_SENSE_SETTLE_MS || mv < 0) return false;

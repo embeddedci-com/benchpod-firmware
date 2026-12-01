@@ -59,24 +59,6 @@ static void test_rail_up(void)
     CHECK(vref_rail_up(false, 1800 - VREF_LOW_MARGIN_MV), "1.8 V low edge is up");
 }
 
-static void test_drain(void)
-{
-    const int in = 3300 - VREF_DRAIN_MARGIN_MV;
-    CHECK(vref_drain_step(3300, 5000, 0) == VREF_DRAIN_WAIT, "5 V: wait");
-    CHECK(vref_drain_step(3300, in + 1, 10) == VREF_DRAIN_WAIT, "just above: wait");
-    CHECK(vref_drain_step(3300, in, 0) == VREF_DRAIN_DONE, "at the threshold: done");
-    CHECK(vref_drain_step(1800, in, 0) == VREF_DRAIN_WAIT, "3.2 V is not drained for 1.8 V");
-    CHECK(vref_drain_step(1800, 1700, 0) == VREF_DRAIN_DONE, "1.7 V is");
-    CHECK(vref_drain_step(3300, 0, 0) == VREF_DRAIN_DONE, "0 V is a reading");
-    CHECK(vref_drain_step(3300, -1, 0) == VREF_DRAIN_WAIT, "no reading is not drained");
-    CHECK(vref_drain_step(3300, 5000, VREF_DRAIN_TIMEOUT_MS - 1) == VREF_DRAIN_WAIT, "before the timeout");
-    CHECK(vref_drain_step(3300, 5000, VREF_DRAIN_TIMEOUT_MS) == VREF_DRAIN_TIMEOUT, "the timeout");
-    CHECK(vref_drain_step(3300, -1, VREF_DRAIN_TIMEOUT_MS) == VREF_DRAIN_TIMEOUT, "the timeout, no reading");
-    CHECK(vref_drain_step(3300, in, VREF_DRAIN_TIMEOUT_MS) == VREF_DRAIN_DONE, "drained at the timeout");
-    /* U67's VIN2 channel may be off below 1.6 V: the lowest threshold is above that. */
-    CHECK(1800 - VREF_DRAIN_MARGIN_MV > 1600, "the threshold is reachable at 1.8 V");
-}
-
 static void test_hold_over(void)
 {
     const uint32_t ok = VREF_SENSE_SETTLE_MS;
@@ -105,7 +87,6 @@ int main(void)
     test_setpoint();
     test_classify();
     test_rail_up();
-    test_drain();
     test_hold_over();
     test_emit();
     printf("test_vref: %d checks, %s\n", checks, fails ? "FAILED" : "all passed");

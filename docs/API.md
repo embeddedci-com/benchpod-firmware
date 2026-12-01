@@ -2193,11 +2193,15 @@ The pod picks the strength from the pin's function unless the host names one:
 - When pin 21 goes down (shorted, overloaded, or held down) the pod holds both expanders in
   reset (every pull off) and refuses `up`/`down` with `BP0029`. When pin 21 is back it
   writes every pull back as the host left it.
-- Going back from 5 V to 3.3 or 1.8 V, the pod also holds both expanders in reset, first while
-  it drains pin 21 and then until pin 21 is no longer above its new setting. Replies then say
-  `"held": "pin21_down"` and `up` / `down` are refused with `BP0029`, even when pin 21
-  reads high because the DUT feeds it. Remove what feeds pin 21 and the pod puts the pulls back.
-  With nothing feeding pin 21, they are back when the `la_voltage` reply arrives.
+- Going back from 5 V to 3.3 or 1.8 V, the pod also holds both expanders in reset until pin 21
+  has fallen to at most 0.2 V above its new setting. A 1 kΩ resistor to GND on the board brings
+  it down. The `la_voltage` reply waits for this, up to 120 ms after the switch: by calculation
+  (no v4 board is built yet), enough for 100 µF of DUT capacitance on pin 21 going to 1.8 V, or
+  250 µF going to 3.3 V. After that, or while the DUT feeds pin 21, the reply comes with the pulls
+  still off: `vref_out` has `"up": false` (and `"state": "high"` while pin 21 is above its
+  setting), pull replies for a pull that was on say `"held": "pin21_down"`, and `up` / `down` are
+  refused with `BP0029`, even though pin 21 reads high. The pod keeps checking and puts the pulls
+  back once pin 21 is low enough.
 - When the pod switches the DUT's power off (`target_power`), the pull-ups stay off until a
   rail is switched on again or the host sets a pull, so pin 21 does not feed an unpowered DUT.
   Pull-downs stay. A DUT that the pod never powers keeps its pulls.

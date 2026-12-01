@@ -41,10 +41,10 @@ void sleep_ms(uint32_t ms) { g_sleep_ms += ms; g_sleeps++; }
 
 int vref_out_set_source(vref_src_t src) { g_src = src; g_src_writes++; return 0; }
 vref_src_t vref_out_source(void) { return g_src; }
-static unsigned g_end_holds, g_sleep_at_end_hold;
-static int g_bank_at_end_hold;
-void vref_out_end_hold(void) {
-    g_end_holds++; g_sleep_at_end_hold = g_sleep_ms; g_bank_at_end_hold = la_vccio_get_mv();
+static unsigned g_wait_holds, g_sleep_at_wait;
+static int g_bank_at_wait;
+void vref_out_wait_hold(void) {
+    g_wait_holds++; g_sleep_at_wait = g_sleep_ms; g_bank_at_wait = la_vccio_get_mv();
 }
 int vref_out_measure_mv(void) { return g_src == VREF_SRC_5V ? g_vref_mv : 3300; }
 
@@ -123,9 +123,9 @@ static void test_v4(void) {
 
     /* 5 V -> 1.8 V: the pulls may come back only after the bank moved and settled */
     CHECK(la_vccio_set_mv(LA_VCCIO_5V0) == 0, "v4: 5 V");
-    g_sleep_ms = 0; g_end_holds = 0;
-    CHECK(la_vccio_set_mv(LA_VCCIO_1V8) == 0 && g_end_holds == 1, "v4: 5 V to 1.8 V ends the hold once");
-    CHECK(g_sleep_at_end_hold == settle && g_bank_at_end_hold == LA_VCCIO_1V8, "v4: after the settle, at 1.8 V");
+    g_sleep_ms = 0; g_wait_holds = 0;
+    CHECK(la_vccio_set_mv(LA_VCCIO_1V8) == 0 && g_wait_holds == 1, "v4: 5 V to 1.8 V waits for the hold once");
+    CHECK(g_sleep_at_wait == settle && g_bank_at_wait == LA_VCCIO_1V8, "v4: after the settle, at 1.8 V");
     CHECK(settle >= VREF_SENSE_SETTLE_MS, "v4: the settle covers the sense filter");
 
     /* 5 V that does not come up: the previous setting comes back */

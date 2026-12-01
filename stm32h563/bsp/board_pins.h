@@ -236,8 +236,12 @@
 /* ---------------------------------------------------------------------------
  * J1 pin 21 VREF_OUT (digital v4 only: board_caps()->vref_out)
  *   U67 (TPS2116, manual mode) feeds pin 21 and the pull expanders' VCCP from VIN1 = LA_VCCIO
- *   (the bank, 1.8 or 3.3 V) or VIN2 = VREF_5V (U68 SY6280 switch from +5V, C287 1 uF; about
- *   150 ohm to GND when off).
+ *   (the bank, 1.8 or 3.3 V) or VIN2 = VREF_5V (U68 SY6280 switch from +5V).
+ *   A 1k bleeder from pin 21 to GND brings it down to the bank after 5 V (1.2 ms time constant,
+ *   plus 1 ms per uF of DUT capacitance): U67 keeps VIN1 off while pin 21 is above it.
+ *   The bank's own mux (U8) gets its 3.3 V input (+3V3_LA) from +3V3 through a current-limited
+ *   SY6280 (about 0.68 A, always on, no MCU pin): a short on pin 21 at 3.3 V takes the LA bank
+ *   down with it, not the MCU's +3V3.
  *   PG5 VREF_SEL  -> U67 PR1, R208 100 k to +3V3: high or released = VIN1 (follow the bank),
  *                    low = VIN2 (5 V).  [MCU pin 90]
  *   PG6 VREF_5V_EN -> U68 EN, R209 100 k to GND: high = 5 V switch on.  [MCU pin 91]
@@ -245,10 +249,8 @@
  *                    pin 21, a 6.7 ms filter.  ADC1_INP2 (datasheet pin table, pin 49).  PF11 was
  *                    ESP32_EN on boards with the C3 (v3r2 and older); v3r3+ has no C3, and every
  *                    C3 user of the pin is gated on esp_wifi_ctrl_module_present().
- *   VIN2 with the 5 V switch off drains pin 21 (and every pull-up) towards 0 V.  Never leave it
- *   that way: it is only how pin 21 gets from 5 V down to the bank, with PULL_RST low first and
- *   for a limited time (vref_out_set_source).  Selecting the bank first would not work: U67 keeps
- *   VIN1 off while pin 21 is above it, and nothing but the divider would drain pin 21.
+ *   Never select VIN2 while the 5 V switch is off: pin 21 (and every pull-up) would drop to 0 V.
+ *   Back from 5 V: PULL_RST low, select the bank, then the 5 V switch off (vref_out_set_source).
  *   On every older board these three pins are something else and are never touched.
  * ------------------------------------------------------------------------- */
 #define VREF_SEL_PORT                GPIOG

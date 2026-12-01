@@ -14,6 +14,7 @@ static int          s_mv = -1;
 static vref_state_t s_state = VREF_UNKNOWN;
 static bool         s_up;
 static bool         s_hold;         /* leaving 5 V: pin 21 counts as down (vref_hold_over ends it) */
+static bool         s_late_said;    /* this hold outlasted vref_out_wait_hold, logged */
 static uint32_t     s_switched_ms;  /* the last source change */
 static uint32_t     s_next_ms;
 static void       (*s_hook)(bool up);
@@ -69,27 +70,14 @@ static void update_up(int mv)
     set_up(vref_rail_up(s_up, mv));
 }
 
-/* 5 V off and pin 21 drained through it, then the bank (vref_out.h has the why). */
+/* Back to the bank (vref_out.h has the why). */
 static void leave_5v(void)
 {
     s_hold = true;
     set_up(false);               /* the expanders go in reset before pin 21 moves */
-    sw_5v(false);                /* U67 still selects VIN2: U68's discharge drains pin 21 */
-    const int set = vref_setpoint_mv(VREF_SRC_BANK, la_vccio_get_mv());
-    const uint32_t t0 = HAL_GetTick();
-    int mv;
-    vref_drain_t d;
-    while ((d = vref_drain_step(set, mv = read_mv(), HAL_GetTick() - t0)) == VREF_DRAIN_WAIT)
-        sleep_ms(1);
-    sel_bank();
-    if (d == VREF_DRAIN_TIMEOUT && mv < 0)
-        LOG_W("[vref] no pin 21 reading for %u ms after 5 V off; on the %d mV bank anyway. "
-              "The pull resistors stay off until there is one\n",
-              (unsigned)VREF_DRAIN_TIMEOUT_MS, set);
-    else if (d == VREF_DRAIN_TIMEOUT)
-        LOG_W("[vref] pin 21 still at %d mV, %u ms after 5 V off; on the %d mV bank anyway. "
-              "The pull resistors stay off while it is above that (a DUT may be feeding it)\n",
-              mv, (unsigned)VREF_DRAIN_TIMEOUT_MS, set);
+    sel_bank();                  /* U67 connects the bank once the bleeder has pin 21 down to it */
+    HAL_Delay(1);                /* U67 off VIN2 before VREF_5V goes away */
+    sw_5v(false);
 }
 
 void vref_out_init(void)
@@ -123,12 +111,34 @@ int vref_out_set_source(vref_src_t src)
     }
     s_src = src;
     s_switched_ms = HAL_GetTick();
+    s_late_said = false;
     return 0;
 }
 
-void vref_out_end_hold(void)
+void vref_out_wait_hold(void)
 {
-    if (s_present && s_hold) update_up(read_mv());
+    if (!s_present) return;
+    while (s_hold) {
+        /* The read (up to 10 ms when it fails) before the clock, each in its own statement: in one
+           call's arguments the order is up to the compiler, and the limit could be passed. */
+        const int mv = read_mv();
+        const uint32_t elapsed = HAL_GetTick() - s_switched_ms;
+        update_up(mv);
+        if (!s_hold) return;
+        if (elapsed >= VREF_HOLD_WAIT_MS) {
+            if (s_late_said) return;
+            s_late_said = true;
+            if (mv < 0)
+                LOG_W("[vref] no pin 21 reading after leaving 5 V: the pull resistors stay off "
+                      "until there is one\n");
+            else
+                LOG_W("[vref] pin 21 still at %d mV after leaving 5 V (setting %d mV): the pull "
+                      "resistors stay off until it is down (a DUT feeds it, or a lot of "
+                      "capacitance)\n", mv, setpoint());
+            return;
+        }
+        sleep_ms(1);
+    }
 }
 
 vref_src_t vref_out_source(void) { return s_src; }
