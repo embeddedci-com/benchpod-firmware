@@ -46,7 +46,8 @@ uint8_t status_led_color(const status_led_in_t *in, uint32_t now_ms) {
     if (since_boot < STATUS_LED_BOOT_BLINKS * 2u * STATUS_LED_BOOT_BLINK_MS)
         return ((since_boot / STATUS_LED_BOOT_BLINK_MS) & 1u) ? STATUS_LED_OFF : STATUS_LED_GREEN;
 
-    if (in->updating) return STATUS_LED_MAGENTA;
+    if (in->updating)   /* one die only: magenta showed as two dots (status_led.h) */
+        return ((now_ms / STATUS_LED_UPDATE_BLINK_MS) & 1u) ? STATUS_LED_OFF : STATUS_LED_BLUE;
     /* The EMI build's loop keeps the pod busy all the time: its own pattern says it runs. */
     const bool emi_phase = ((now_ms / STATUS_LED_EMI_BLINK_MS) & 1u) != 0;
     switch (in->emi) {

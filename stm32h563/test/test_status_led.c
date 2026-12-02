@@ -79,8 +79,17 @@ static void test_activity_colours_and_order(void)
     status_led_command(t + 1000);
     in.busy = true;
     CHECK(status_led_color(&in, t + 1000) == STATUS_LED_BLUE);
-    in.updating = true;
-    CHECK(status_led_color(&in, t + 1000) == STATUS_LED_MAGENTA);
+    in.updating = true;   /* update: blue, slow blink; wins over busy */
+    {
+        const uint32_t u = (t + 1000) - ((t + 1000) % (2u * STATUS_LED_UPDATE_BLINK_MS));
+        CHECK(status_led_color(&in, u) == STATUS_LED_BLUE);
+        CHECK(status_led_color(&in, u + STATUS_LED_UPDATE_BLINK_MS - 1) == STATUS_LED_BLUE);
+        CHECK(status_led_color(&in, u + STATUS_LED_UPDATE_BLINK_MS) == STATUS_LED_OFF);
+        CHECK(status_led_color(&in, u + 2u * STATUS_LED_UPDATE_BLINK_MS) == STATUS_LED_BLUE);
+        in.busy = false;
+        CHECK(status_led_color(&in, u + STATUS_LED_UPDATE_BLINK_MS) == STATUS_LED_OFF);
+        in.busy = true;
+    }
     in.updating = in.busy = false;
     CHECK(status_led_color(&in, t + 1001) == STATUS_LED_CYAN);
 
@@ -131,8 +140,12 @@ static void test_emi_pattern(void)
     in.emi = STATUS_LED_EMI_RECOVERED;
     CHECK(status_led_color(&in, t) == STATUS_LED_BLUE);
     CHECK(status_led_color(&in, t + STATUS_LED_EMI_BLINK_MS) == STATUS_LED_OFF);
-    in.updating = true;
-    CHECK(status_led_color(&in, t) == STATUS_LED_MAGENTA);
+    in.updating = true;   /* the update pattern wins over the EMI pattern too */
+    {
+        const uint32_t u = t - (t % (2u * STATUS_LED_UPDATE_BLINK_MS));
+        CHECK(status_led_color(&in, u) == STATUS_LED_BLUE);
+        CHECK(status_led_color(&in, u + STATUS_LED_UPDATE_BLINK_MS) == STATUS_LED_OFF);
+    }
     in.updating = false;
     /* An eFuse trip or an iCE40 that dropped out: the loop judges them (recovering, then red),
        no red at once. */
