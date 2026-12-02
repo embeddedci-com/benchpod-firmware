@@ -509,9 +509,10 @@ size_t command_handler_dispatch_cloud(const char *command_json, char *out, size_
         return (n > 0 && (size_t)n < out_cap) ? (size_t)n : 0;
     }
     /* Commands that stream chunks or switch the connection into a raw protocol (SWD/UART)
-       cannot be carried over the single-reply cloud channel. */
+       cannot be carried over the single-reply cloud channel; their one-reply forms
+       (dap_start "op":"id") can (cmd_cloud_ok_of). */
     const cmd_desc_t *d = cmd_find(cmd);
-    if (cmd_has(d, CMD_F_STREAM)) {
+    if (!cmd_cloud_ok_of(d, command_json)) {
         int n = snprintf(out, out_cap,
                          "{\"status\":\"error\",\"message\":\"command not supported over cloud channel\"}");
         return (n > 0 && (size_t)n < out_cap) ? (size_t)n : 0;
