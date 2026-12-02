@@ -18,7 +18,7 @@
  *   target power fault    red, blinking  an eFuse reports FLT
  *   booting               off            until the iCE40/PSRAM bring-up ends
  *   boot OK               3 green blinks once bring-up ends with a working iCE40 and PSRAM
- *   update                magenta        firmware or gateware staging / verify (OTA)
+ *   update                blue, slow blink  firmware or gateware staging / verify (OTA); 0.5 s on, 0.5 s off
  *   busy                  blue           a capture, upload or other PSRAM-bus job in flight
  *   command               cyan flash     a command that drives the pod (not polled reads)
  *   EMI test build        green / red / blue, one die at a time (the LED's dies sit side by side
@@ -45,7 +45,11 @@
 /* SET_LED mask bit per colour. The bits are the iCE40 pads (bit0 = RGB0 pad 39, bit1 = RGB1 pad
    40, bit2 = RGB2 pad 41), which colour sits on which pad is the LED's pinout (LED1,
    S4-3528RGBTA-A), checked on a rev3 pod with `led 1|2|4`. The gateware's names for the bits
-   (green/yellow/red) are from the v1 board. */
+   (green/yellow/red) are from the v1 board.
+   Mixes: the LED has no diffuser and its red die sits apart from green and blue. Only cyan
+   (green + blue) blends; anything with red shows a separate red dot at any brightness (tested
+   2026-12-02, server private-docs/status-led). So the states use red, green, blue and cyan only;
+   MAGENTA, YELLOW and WHITE stay for the dev `led` console command. */
 #define STATUS_LED_BLUE     0x01u
 #define STATUS_LED_GREEN    0x02u
 #define STATUS_LED_RED      0x04u
@@ -58,6 +62,7 @@
 #define STATUS_LED_BOOT_BLINK_MS   200u    /* on, then off, per blink */
 #define STATUS_LED_FAULT_BLINK_MS  250u
 #define STATUS_LED_CMD_FLASH_MS    150u
+#define STATUS_LED_UPDATE_BLINK_MS 500u   /* update: blue, 0.5 s on, 0.5 s off */
 #define STATUS_LED_REFRESH_MS      1000u   /* resend an unchanged mask this often */
 #define STATUS_LED_EMI_BLINK_MS    1000u
 

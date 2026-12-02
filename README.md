@@ -89,11 +89,14 @@ The RGB LED next to the iCE40 shows what the pod is doing (`src/status_led.h`):
 | off while booting, then 3 green blinks | booted: the iCE40 and the PSRAM passed the boot self-test |
 | solid red | the iCE40 or PSRAM self-test failed, or the pod is in safe mode |
 | blinking red | a target-power eFuse reports a fault |
-| magenta | a firmware or gateware update is staging or verifying |
+| blue, slow blink (0.5 s on, 0.5 s off) | a firmware or gateware update is staging or verifying |
 | blue | a capture, upload or other job on the PSRAM bus is running |
 | short cyan flash | a command that drives the pod ran (polled reads such as `status` do not flash) |
 | green | target power is on, nothing else running |
 | off | idle |
+
+The LED has no diffuser and its red die sits apart from green and blue, so mixed colors other
+than cyan show as separate dots: the states use red, green, blue and cyan only.
 
 The STM32 drives the LED through the iCE40, so a pod whose iCE40 never configured stays dark.
 `led <colour>` on the console lights one colour for 5 s to check the LED.
