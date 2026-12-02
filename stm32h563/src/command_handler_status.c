@@ -322,7 +322,7 @@ void handle_status(int conn_id, const char *json) {
 #define DIAG_CRASH_LOG_BYTES 256u   /* the tail of the previous boot's log in diag.crash_log */
 void handle_diag(int conn_id, const char *json) {
     (void)json;
-    char resp[1152];
+    char resp[DIAG_REPLY_MAX];
     bp_emit_t e;
     bp_emit_init(&e, resp, sizeof(resp));
     extern volatile uint32_t g_malloc_failures;   /* main.c: allocations that failed after boot */
@@ -344,6 +344,11 @@ void handle_diag(int conn_id, const char *json) {
     if (die_health_vdda_mv() > 0) bp_emit(&e, "\"vdda_mv\":%d,", die_health_vdda_mv());
     bp_emit(&e, "\"pvd\":%s,\"pvd_trips\":%lu,", die_health_pvd_low() ? "true" : "false",
             (unsigned long)die_health_pvd_trips());
+    /* Sags of the 3.3 V supply, this boot and the one before (vdd_sag.h). */
+    vdd_sag_t sag;
+    die_health_sag(&sag);
+    vdd_sag_emit(&e, &sag, die_health_sag_prev(), die_health_brownout(), HAL_GetTick());
+    bp_emit_raw(&e, ",");
     /* After a crash: the last log lines before it, kept across the reset (log_keep.h). The console
        `status` has all of them. */
     const log_ring_t *prev = log_keep_prev();

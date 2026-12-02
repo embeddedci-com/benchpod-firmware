@@ -13,4 +13,8 @@
    next field added to status cannot silently break `status` over the cloud. */
 #define STATUS_SHORT_MARGIN    200u
 
+/* diag's reply buffer. test_ch_status.c builds its worst case and checks it against this and the
+   cloud channel's limit. */
+#define DIAG_REPLY_MAX         1536u
+
 #endif /* COMMAND_HANDLER_STATUS_H */

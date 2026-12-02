@@ -79,6 +79,7 @@ C_SOURCES := \
   src/adc_scale.c \
   src/mcu_adc.c \
   src/die_health.c \
+  src/vdd_sag.c \
   src/log_ring.c \
   src/log_keep.c \
   src/board_rev.c \
@@ -572,14 +573,14 @@ $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS))): CFLAGS += -Os
 # More cold code at -Os (2026-11-30): per command, per connection or at boot, none on a data path.
 #   cloud_extras/caps/caps_hw.c (cloud setup and capability reports), lan_tls_resume.c, tls13_hs_free.c,
 #   usb_host.c, usb_host_desc.c, usb_host_reply.c (USB host command setup and the device report),
-#   wifi_scan.c, esp_part_table.c, module_link.c, sys_health.c, die_health.c, net_evict.c,
+#   wifi_scan.c, esp_part_table.c, module_link.c, sys_health.c, die_health.c, vdd_sag.c, net_evict.c,
 #   bp_json.c (command parsing), bp_errors.c (error replies), command_handler.c (the dispatcher and
 #   reply wrappers), lwIP dns.c, igmp.c, ip4_frag.c, icmp.c, altcp_alloc.c.
 # Not here on purpose (data paths or timing): command_handler_{capture,dap,uart,transport,bus_send}.c,
 # sensor_mgr.c and sensor_def_{vm,regs,inst}.c (the sensor engine answers a bus in real time),
 # usb_flash.c, msc_host.c, usb_msc.c, power_profile.c, hw_worker.c, lwIP tcp/ip/pbuf.
 COLD_OS_OBJS2 := cloud_extras cloud_caps cloud_caps_hw lan_tls_resume tls13_hs_free usb_host usb_host_desc \
-                 usb_host_reply wifi_scan esp_part_table module_link sys_health die_health net_evict \
+                 usb_host_reply wifi_scan esp_part_table module_link sys_health die_health vdd_sag net_evict \
                  bp_json bp_errors command_handler dns igmp ip4_frag icmp altcp_alloc
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS2))): CFLAGS += -Os
 $(BUILD_DIR)/mbedtls/lms.o $(BUILD_DIR)/mbedtls/lmots.o: CFLAGS += -Os

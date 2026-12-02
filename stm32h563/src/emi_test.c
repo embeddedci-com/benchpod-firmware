@@ -1265,11 +1265,11 @@ void emi_test_reply(const uint8_t *buf, size_t len) {
 size_t emi_test_avail(void) { return s.budget; }
 
 /* A reset other than power-on (watchdog, reset pin, software, low-power) is a restart the lab
-   should see. A brown-out sets the same flag as power-on, so a supply dip that resets the pod
-   comes back green; the LED going dark and the uptime show that one. */
+   should see. A brown-out counts as a power-on here, because a quick power cycle can read as one
+   (vdd_sag.h): the pod comes back green; `reset_cause`, the LED going dark and the uptime show it. */
 static bool restarted(void) {
     const char *c = fault_last_reset_str();
-    return c && strcmp(c, "power-on") != 0 && strcmp(c, "unknown") != 0;
+    return !fault_power_lost() && c && strcmp(c, "unknown") != 0;
 }
 
 static bool failing_now(uint32_t now) {

@@ -950,7 +950,7 @@ void psram_boot_selftest_with_recovery(void) {
        first capture wrote where the firmware did not look and the self-test failed (measured: 2/2
        after a capture_dual, 2/2 mid-capture). Reload the iCE40 from its flash first (no write):
        both sides then start from power-on values. */
-    if (configured && strcmp(fault_last_reset_str(), "power-on") != 0) {
+    if (configured && !fault_power_lost()) {
         const int rl = ice40_reload();
         if (rl == 0) {
             sleep_ms(5);

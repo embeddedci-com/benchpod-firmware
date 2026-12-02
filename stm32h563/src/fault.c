@@ -2,6 +2,7 @@
 #include "rng.h"
 #include "board_uid.h"
 #include "log_keep.h"
+#include "die_health.h"
 #include "stm32h5xx_hal.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -45,6 +46,7 @@ static char s_reset_str[24] = "unknown";
 static char s_crash_str[160] = "none";
 static char s_crash_task[16];
 static int  s_was_iwdg;
+static bool s_power_lost;   /* "power-on" or "brown-out" */
 
 void fault_set_task_hint(const char *name) { s_task_hint = name; }
 
@@ -242,9 +244,12 @@ void fault_boot_init(void) {
     if      (__HAL_RCC_GET_FLAG(RCC_FLAG_IWDGRST)) { cause = "iwdg";      s_was_iwdg = 1; }
     else if (__HAL_RCC_GET_FLAG(RCC_FLAG_WWDGRST))   cause = "wwdg";
     else if (__HAL_RCC_GET_FLAG(RCC_FLAG_SFTRST))    cause = "software";
-    else if (__HAL_RCC_GET_FLAG(RCC_FLAG_BORRST))    cause = "power-on";
+    else if (__HAL_RCC_GET_FLAG(RCC_FLAG_BORRST))  { cause = "power-on";  s_power_lost = true; }
     else if (__HAL_RCC_GET_FLAG(RCC_FLAG_PINRST))    cause = "pin";
     else if (__HAL_RCC_GET_FLAG(RCC_FLAG_LPWRRST))   cause = "low-power";
+    /* The BOR flag is the same for a power-on and a brown-out: the sag record tells them apart
+       (vdd_sag.h). */
+    if (die_health_boot(s_power_lost)) cause = "brown-out";
     strncpy(s_reset_str, cause, sizeof(s_reset_str) - 1);
     __HAL_RCC_CLEAR_RESET_FLAGS();
 
@@ -286,7 +291,7 @@ void fault_boot_init(void) {
 
     /* Count unclean resets until the server has heard of them. A power cut starts over. */
     int unclean = strcmp(s_crash_str, "none") != 0 || strcmp(cause, "wwdg") == 0;
-    if (strcmp(cause, "power-on") == 0 || s_unclean.magic != UNCLEAN_MAGIC) {
+    if (s_power_lost || s_unclean.magic != UNCLEAN_MAGIC) {
         s_unclean.magic = UNCLEAN_MAGIC;
         s_unclean.count = 0;
     }
@@ -297,3 +302,4 @@ const char *fault_last_reset_str(void) { return s_reset_str; }
 const char *fault_last_crash_str(void) { return s_crash_str; }
 const char *fault_last_crash_task(void) { return s_crash_task; }
 int         fault_was_watchdog(void)   { return s_was_iwdg; }
+bool        fault_power_lost(void)     { return s_power_lost; }

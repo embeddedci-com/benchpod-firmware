@@ -1,6 +1,7 @@
 #ifndef FAULT_H
 #define FAULT_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 /*
@@ -43,7 +44,7 @@ enum {
    (before the record could be overwritten).  Safe to call before the scheduler. */
 void fault_boot_init(void);
 
-/* One-line reset cause, e.g. "iwdg" / "software" / "pin" / "power-on". */
+/* One-line reset cause, e.g. "iwdg" / "software" / "pin" / "power-on" / "brown-out". */
 const char *fault_last_reset_str(void);
 
 /* One-line summary of the last crash record, or "none" if the last reset was not
@@ -56,6 +57,10 @@ const char *fault_last_crash_task(void);
 
 /* True if the last reset was caused by the independent watchdog. */
 int fault_was_watchdog(void);
+
+/* True if the last reset was a loss of power: "power-on", or the "brown-out" that firmware up to
+   4.0.10 also called "power-on". Use this, not the text, to ask whether the pod starts fresh. */
+bool fault_power_lost(void);
 
 /* Record a software-detected fatal condition (`reason` is a FAULT_SW_*) with an
    optional task/context name, then reset.  Does not return.  Used by the FreeRTOS

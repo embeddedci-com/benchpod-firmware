@@ -181,6 +181,25 @@ int die_health_temp_c(void) { return -40; }
 int die_health_vdda_mv(void) { return 3300; }
 bool die_health_pvd_low(void) { return true; }
 uint32_t die_health_pvd_trips(void) { return 4294967295u; }
+/* Sags in both boots, every number at its longest; the previous record made by the real boot step. */
+static vdd_sag_t sag_worst(void) {
+    vdd_sag_t r = { 0 };
+    r.sags = r.brownouts = 4294967295u;
+    r.last_ms = 4294967295u;
+    r.min_mv = r.sag_mv = r.vin_mv = 65535u;
+    return r;
+}
+void die_health_sag(vdd_sag_t *out) { *out = sag_worst(); }
+const vdd_sag_t *die_health_sag_prev(void) {
+    static vdd_sag_t p;
+    vdd_sag_t r, none;
+    memset(&r, 0, sizeof(r));
+    (void)vdd_sag_boot(&r, true, &none);   /* a record with the real magic */
+    p = sag_worst();
+    p.magic = r.magic;
+    return &p;
+}
+bool die_health_brownout(void) { return false; }
 unsigned sys_health_stack_min_free(void) { return 99999; }
 int sys_health_tasks(sys_health_task_t *out, int max) {
     static const char *real[] = { "hw", "net", "usb", "console", "IDLE", "Tmr Svc" };
@@ -223,7 +242,7 @@ static bool has(const char *key) {
 /* What `diag` has and `status` no longer does. */
 static const char *k_diag[] = { "stacks", "lwip_mem_max", "lwip_mem_size", "lwip_mem_err", "pbuf_pool_max",
                                 "pbuf_pool_size", "pbuf_pool_err", "malloc_failures", "rx_dropped", "tx_dropped",
-                                "board_rev_mv", "temp_c", "vdda_mv", "pvd", "pvd_trips", "heap_largest" };
+                                "board_rev_mv", "temp_c", "vdda_mv", "pvd", "pvd_trips", "vdd", "heap_largest" };
 /* Bytes the "typical" full form here must leave under the TX ring's 2047 (test_lan_is_complete).
    The stubs are wider than a real pod (six-digit heaps, the longest reset text, a long lease
    holder, both MACs): this pod is 1998 bytes where benchpod-30a9f1 sends about 1760 on 3.10.9.
@@ -332,17 +351,22 @@ static void test_lan_falls_back_to_short_form(void) {
 static void test_diag(void) {
     /* A previous boot's log of quote-heavy lines: the worst case for the JSON escaping. */
     log_ring_clear(&g_prev_ring);
-    for (int i = 0; i < 20; i++) log_ring_append(&g_prev_ring, "\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\n", 50);
+    char quotes[52];
+    memset(quotes, '"', 50);
+    quotes[50] = '\n';   /* with its newline: log_ring_tail keeps whole lines only */
+    for (int i = 0; i < 20; i++) log_ring_append(&g_prev_ring, quotes, 51);
     log_ring_commit(&g_prev_ring, 1);
     g_have_prev = true;
     g_ntx = 0; g_tx[0] = '\0'; g_err[0] = '\0'; g_sends = 0;
     handle_diag(0, "{\"cmd\":\"diag\"}");
     CHECK(g_err[0] == '\0', "diag: error %s", g_err);
-    printf("  diag, worst case: %zu bytes\n", g_ntx);
+    CHECK(reply_budget_ok("diag, worst case", g_ntx, DIAG_REPLY_MAX - 1u, REPLY_BUDGET_MARGIN), "diag %zu bytes", g_ntx);
+    CHECK(DIAG_REPLY_MAX - 1u <= REPLY_LIMIT_CLOUD, "diag's buffer is over the cloud channel's limit");
+    CHECK(strstr(g_tx, "\"brownouts\":4294967295,\"prev\":{\"min_mv\":65535") != NULL, "diag lacks the sag record");
     for (size_t i = 0; i < sizeof(k_diag) / sizeof(k_diag[0]); i++)
         CHECK(has(k_diag[i]), "diag lacks %s", k_diag[i]);
     CHECK(has("heap_free") && has("heap_min") && has("stack_min"), "diag lacks the heap");
-    CHECK(has("crash_log"), "diag lacks the previous boot's log after a crash");
+    CHECK(strstr(g_tx, "\"crash_log\":\"\\\"") != NULL, "diag lacks the previous boot's log after a crash");
     g_have_prev = false;
     CHECK(strstr(g_tx, "\"tasknamelong15c\":65535}}}") != NULL, "diag stacks cut: %.60s", g_tx + (g_ntx > 60 ? g_ntx - 60 : 0));
 }

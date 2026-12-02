@@ -706,6 +706,13 @@ static void con_status(int argc, char **argv, console_out_t out, void *ctx)
     if (die_health_temp_c() != DIE_HEALTH_UNKNOWN)
         op(out, ctx, "  power  : die %d C, VDDA %d mV, VDD detector %s (%lu trips)\r\n", die_health_temp_c(),
            die_health_vdda_mv(), die_health_pvd_low() ? "LOW" : "ok", (unsigned long)die_health_pvd_trips());
+    {
+        vdd_sag_t r;
+        die_health_sag(&r);
+        const vdd_sag_t *p = die_health_sag_prev();
+        op(out, ctx, "  3.3 V  : lowest %u mV, %lu sag(s) since boot; before: lowest %u mV, %lu sag(s); %lu brown-out(s)\r\n",
+           r.min_mv, (unsigned long)r.sags, p->min_mv, (unsigned long)p->sags, (unsigned long)r.brownouts);
+    }
 }
 
 #if !defined(BENCHPOD_RELEASE)   /* development builds only: bench diagnostics */
