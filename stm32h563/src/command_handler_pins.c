@@ -150,6 +150,15 @@ void la_pins_on_gateware_reconfigured(void) {
     la_pins_drive_mask(la_pins_mask_fn(LA_FN_GPIO));
 }
 
+/* Why the profile's voltage could not be taken: "vref":"dut" with nothing on pin 21 is BP0096 (the
+   reading in mV), anything else BP0001.  Set by la_voltage_from_profile, read by the refusal. */
+static int s_vref_missing_mv = -1;
+void la_voltage_note_vref_missing(int mv) { s_vref_missing_mv = mv; }
+void la_voltage_refuse(int conn_id) {
+    if (s_vref_missing_mv >= 0) bp_err_vref_dut_missing(conn_id, (int32_t)s_vref_missing_mv);
+    else bp_err_la_voltage_not_set(conn_id);
+}
+
 /* ---- SCPI entry points ------------------------------------------------------ */
 
 int command_handler_dig_output(unsigned la, int level) {
@@ -444,7 +453,7 @@ static bool handle_la_pull_set(int conn_id, const char *json, unsigned la, const
         bp_err_pull_rail_down(conn_id, (int32_t)vref_out_last_mv());
         return false;
     case LA_PULL_ERR_VOLTAGE:
-        bp_err_la_voltage_not_set(conn_id);
+        la_voltage_refuse(conn_id);
         return false;
     case LA_PULL_ERR_BANK:
         /* Not a failure to talk to the expander: a v2 board's pull-ups go to +3V3 and the bank

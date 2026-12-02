@@ -176,6 +176,7 @@ void handle_target_power(int conn_id, const char *json) {
    this never touches the bus. Hw worker (with every LA operation and every profile save). */
 bool la_voltage_from_profile(void) {
     if (la_vccio_get_mv() != LA_VCCIO_UNSET) return true;
+    la_voltage_note_vref_missing(-1);   /* the refusal below says why, when it is the DUT's rail */
     const wiring_index_t *idx = wiring_store_index();
     const uint8_t *doc = wiring_store_doc();
     if (!idx || !doc || idx->count == 0) return false;
@@ -210,6 +211,7 @@ bool la_voltage_from_profile(void) {
     if (dut && la_io_set_vref_dut() != 0) {
         LOG_W("[la] profile %s: the DUT does not supply pin 21 (%d mV); no I/O voltage taken\n",
               e->name, vref_out_last_mv());
+        la_voltage_note_vref_missing(vref_out_last_mv());
         la_vccio_init();
         return false;
     }

@@ -411,6 +411,15 @@ static void test_la_voltage_vref(void) {
     la_voltage("{\"cmd\":\"la_voltage\",\"vref\":\"dut\"}");
     CHECK(g_code == BP_E_VREF_DUT_MISSING && g_restored == -1, "BP0096 without a voltage change");
 
+    /* the first LA use applying a profile's "vref":"dut" with nothing on pin 21 (la_voltage_from_profile
+       noted it): the LA operation is refused with BP0096, not the misleading BP0001 */
+    la_voltage_note_vref_missing(480);
+    la_voltage_refuse(0);
+    CHECK(g_code == BP_E_VREF_DUT_MISSING && strcmp(g_arg0, "480") == 0, "profile vref dut: BP0096 (%d %s)", g_code, g_arg0);
+    la_voltage_note_vref_missing(-1);
+    la_voltage_refuse(0);
+    CHECK(g_code == BP_E_LA_VOLTAGE_NOT_SET, "no voltage, no DUT rail issue: BP0001 (%d)", g_code);
+
     /* a change of the source with a pin in use is refused, the same as a voltage change */
     g_dut_rc = 0; g_vref_mv = 3300; g_src = VREF_SRC_BANK;
     uint8_t p = 4;

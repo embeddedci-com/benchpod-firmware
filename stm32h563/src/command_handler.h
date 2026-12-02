@@ -109,3 +109,7 @@ bool command_handler_step_busy(void);
    rail was switched on with, else the pod's default). False when neither: the caller refuses with
    "la voltage not set". Hw worker. */
 bool la_voltage_from_profile(void);
+/* The refusal when no I/O voltage is set: BP0096 when the profile's "vref":"dut" found no DUT rail
+   on pin 21 (la_voltage_from_profile noted it), else BP0001. */
+void la_voltage_note_vref_missing(int mv);   /* mv < 0 clears */
+void la_voltage_refuse(int conn_id);
