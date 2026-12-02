@@ -55,6 +55,7 @@ static void la_settle_clamps(void) { sleep_ms(LA_VCCIO_SETTLE_CLAMPS_MS + 1u); }
    21 to 5 V; back: pin 21 to the bank first, then the bank.  5 V is checked on the pin 21 sense:
    if it did not come up the previous setting is restored and -3 returned. */
 int la_io_set_5v(void) {
+    if (vref_out_source() == VREF_SRC_DUT) return -4;   /* the DUT supplies pin 21: not the pod too */
     const int prev = s_la.io_mv;
     if (prev == LA_VCCIO_5V0 && vref_out_measure_mv() >= VREF_5V_MIN_MV) return 0;   /* as it is */
     int rc = la_vccio_set_mv(LA_VCCIO_3V3);   /* also waits for the clamps */
@@ -71,6 +72,45 @@ int la_io_set_5v(void) {
     }
     s_la.io_mv = LA_VCCIO_5V0;
     return 0;
+}
+
+/* Pin 21 from the DUT (digital v4).  The user states that the DUT's rail is on pin 21; the pod
+   checks it.  Both pod sources go off, the sense settles, and pin 21 must read 1.65 to 5.5 V:
+   otherwise the pod goes back to the bank (the pulls are held off until pin 21 is down to it) and
+   returns -3 with the reading in vref_out_last_mv().  The bank voltage (the pod's own I/O side)
+   stays as it is. */
+int la_io_set_vref_dut(void) {
+    if (!board_caps()->vref_out) return -1;
+    if (s_la.io_mv == LA_VCCIO_5V0) return -2;   /* 5 V I/O is the pod's own source */
+    if (vref_out_source() == VREF_SRC_DUT) {     /* as it is: only check */
+        int mv = vref_out_measure_mv();
+        if (vref_dut_ok(mv)) return 0;
+        return -3;
+    }
+    (void)vref_out_set_source(VREF_SRC_DUT);
+    la_settle_clamps();                           /* the sense filter, as for 5 V */
+    int mv = vref_out_measure_mv();
+    if (vref_dut_ok(mv)) return 0;
+    LOG_W("[la] the DUT does not supply pin 21 (%d mV); back to the pod's %d mV\n", mv, s_la.bank_mv);
+    (void)vref_out_set_source(VREF_SRC_BANK);
+    la_settle_clamps();
+    vref_out_wait_hold();
+    return -3;
+}
+
+int la_io_set_vref_pod(void) {
+    if (!board_caps()->vref_out) return 0;      /* the pod always supplies pin 21 */
+    if (vref_out_source() != VREF_SRC_DUT) return 0;
+    (void)vref_out_set_source(VREF_SRC_BANK);
+    la_settle_clamps();
+    vref_out_wait_hold();
+    return 0;
+}
+
+void la_io_restore(int io_mv) {
+    if (io_mv == LA_VCCIO_1V8 || io_mv == LA_VCCIO_3V3) (void)la_vccio_set_mv(io_mv);
+    else if (io_mv == LA_VCCIO_5V0) (void)la_io_set_5v();
+    else la_vccio_init();
 }
 
 int la_vccio_set_mv(int mv) {

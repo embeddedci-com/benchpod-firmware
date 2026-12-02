@@ -20,6 +20,7 @@ static int checks, fails;
 GPIO_TypeDef shim_gpiog;
 static vref_src_t g_src = VREF_SRC_BANK;
 static int g_vref_mv = 5000;     /* what pin 21 measures once it is on 5 V */
+static int g_dut_mv = 3300;      /* what pin 21 measures on the dut source (the DUT's rail) */
 static int g_src_writes;
 static vref_src_t g_src_at_bank_write = VREF_SRC_BANK;   /* pin 21's source when PG3 was last written */
 static int g_sel = -1;           /* PG3's written level */
@@ -46,7 +47,8 @@ static int g_bank_at_wait;
 void vref_out_wait_hold(void) {
     g_wait_holds++; g_sleep_at_wait = g_sleep_ms; g_bank_at_wait = la_vccio_get_mv();
 }
-int vref_out_measure_mv(void) { return g_src == VREF_SRC_5V ? g_vref_mv : 3300; }
+int vref_out_measure_mv(void) { return g_src == VREF_SRC_5V ? g_vref_mv : g_src == VREF_SRC_DUT ? g_dut_mv : 3300; }
+int vref_out_last_mv(void) { return vref_out_measure_mv(); }
 
 static int g_pulls_off;
 void la_pull_all_off(void) { g_pulls_off++; }
@@ -54,7 +56,7 @@ void la_pull_all_off(void) { g_pulls_off++; }
 static void board(int rev) {
     board_caps_init(rev);
     la_vccio_init();
-    g_src = VREF_SRC_BANK; g_vref_mv = 5000; g_src_writes = 0;
+    g_src = VREF_SRC_BANK; g_vref_mv = 5000; g_dut_mv = 3300; g_src_writes = 0;
     g_delay_ms = g_sleep_ms = g_sleeps = 0; g_pulls_off = 0; g_sel = -1;
 }
 
@@ -146,6 +148,60 @@ static void test_v4(void) {
     CHECK(g_pulls_off == 0, "v4: the pulls stay");
 }
 
+/* Pin 21 from the DUT (digital v4): both pod sources off, checked, back on the bank when it is not
+   a DUT rail; never together with 5 V. */
+static void test_vref_dut(void) {
+    board(BOARD_REV_V4);
+    CHECK(la_vccio_set_mv(LA_VCCIO_3V3) == 0, "dut: 3.3 V");
+    const unsigned settle = LA_VCCIO_SETTLE_CLAMPS_MS + 1u;
+    g_sleep_ms = 0;
+    CHECK(la_io_set_vref_dut() == 0 && g_src == VREF_SRC_DUT, "dut: accepted at 3.3 V");
+    CHECK(g_sleep_ms == settle, "dut: the sense settles before it is read");
+    CHECK(la_io_get_mv() == LA_VCCIO_3V3 && la_vccio_get_mv() == LA_VCCIO_3V3, "dut: the pod's I/O voltage stays");
+    g_src_writes = 0;
+    CHECK(la_io_set_vref_dut() == 0 && g_src_writes == 0, "dut: again is a no-op");
+    /* the bank can move while the DUT supplies pin 21 */
+    CHECK(la_vccio_set_mv(LA_VCCIO_1V8) == 0 && g_src == VREF_SRC_DUT, "dut: 1.8 V bank, still the DUT");
+    /* 5 V is the pod's own source */
+    CHECK(la_vccio_set_mv(LA_VCCIO_5V0) == -4 && g_src == VREF_SRC_DUT && la_io_get_mv() == LA_VCCIO_1V8,
+          "dut: 5 V refused");
+    /* back to the pod */
+    g_wait_holds = 0;
+    CHECK(la_io_set_vref_pod() == 0 && g_src == VREF_SRC_BANK && g_wait_holds == 1, "pod: back on the bank");
+    CHECK(la_vccio_set_mv(LA_VCCIO_5V0) == 0 && g_src == VREF_SRC_5V, "pod: 5 V works again");
+    CHECK(la_io_set_vref_dut() == -2 && g_src == VREF_SRC_5V, "dut: refused while the I/O voltage is 5 V");
+
+    /* the band: 1.65 to 5.5 V */
+    static const struct { int mv; int rc; } t[] = {
+        { 1649, -3 }, { 1650, 0 }, { 5000, 0 }, { 5500, 0 }, { 5501, -3 }, { 0, -3 }, { -1, -3 } };
+    for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+        board(BOARD_REV_V4);
+        CHECK(la_vccio_set_mv(LA_VCCIO_3V3) == 0, "dut: 3.3 V");
+        g_dut_mv = t[i].mv;
+        g_wait_holds = 0;
+        CHECK(la_io_set_vref_dut() == t[i].rc, "dut: %d mV gives %d", t[i].mv, t[i].rc);
+        if (t[i].rc == 0) {
+            CHECK(g_src == VREF_SRC_DUT, "dut: %d mV accepted", t[i].mv);
+        } else {
+            CHECK(g_src == VREF_SRC_BANK && g_wait_holds == 1 && la_io_get_mv() == LA_VCCIO_3V3,
+                  "dut: %d mV: back on the bank, I/O voltage kept", t[i].mv);
+        }
+    }
+
+    /* la_io_restore */
+    board(BOARD_REV_V4);
+    CHECK(la_vccio_set_mv(LA_VCCIO_3V3) == 0, "restore: 3.3 V");
+    CHECK(la_vccio_set_mv(LA_VCCIO_1V8) == 0, "restore: 1.8 V");
+    la_io_restore(LA_VCCIO_3V3);
+    CHECK(la_io_get_mv() == LA_VCCIO_3V3, "restore: 3.3 V");
+    la_io_restore(LA_VCCIO_UNSET);
+    CHECK(la_io_get_mv() == LA_VCCIO_UNSET, "restore: unset");
+
+    /* every other board: nothing to switch, nothing touched */
+    board(BOARD_REV_V3);
+    CHECK(la_io_set_vref_dut() == -1 && la_io_set_vref_pod() == 0 && g_src_writes == 0, "v3: no pin 21");
+}
+
 int main(void)
 {
     test_init();
@@ -153,6 +209,7 @@ int main(void)
     test_v3(BOARD_REV_V3, "v3");
     test_v3(BOARD_REV_V3R2, "v3r2");
     test_v4();
+    test_vref_dut();
     printf("test_la_io: %d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

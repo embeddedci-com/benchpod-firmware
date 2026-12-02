@@ -109,6 +109,14 @@ bool vref_out_present(void) { return board_caps()->vref_out; }
 bool vref_out_rail_up(void) { return g_rail_up; }
 int  vref_out_last_mv(void) { return g_vref_mv; }
 int  vref_out_measure_mv(void) { return g_vref_mv; }
+/* pin 21's source: the dut source is what la_io_set_vref_dut / _pod last said (g_dut_rc: its result) */
+static vref_src_t g_src = VREF_SRC_BANK;
+static int  g_dut_rc, g_vref_calls;
+static int  g_restored = -1;
+vref_src_t vref_out_source(void) { return g_src; }
+int  la_io_set_vref_dut(void) { g_vref_calls++; if (g_dut_rc == 0) g_src = VREF_SRC_DUT; return g_dut_rc; }
+int  la_io_set_vref_pod(void) { g_vref_calls++; g_src = VREF_SRC_BANK; return 0; }
+void la_io_restore(int io_mv) { g_restored = io_mv; g_vccio = g_io = io_mv; }
 void vref_out_set_rail_hook(void (*hook)(bool up)) { g_rail_hook = hook; }
 void vref_out_emit(bp_emit_t *e) { bp_emit(e, "\"vref_out\":{\"mv\":%d}", g_vref_mv); }
 int  target_power_get_cached(int efuse, bool *en, bool *flt) {
@@ -361,6 +369,61 @@ static void test_la_voltage(void) {
     g_vccio = g_io = LA_VCCIO_3V3;
 }
 
+/* la_voltage "vref": pin 21 from the DUT (digital v4) or from the pod. */
+static void test_la_voltage_vref(void) {
+    printf("  la_voltage vref\n");
+    /* a board without pin 21: dut is refused, pod is a no-op */
+    board(BOARD_REV_V3);
+    la_voltage("{\"cmd\":\"la_voltage\",\"mv\":3300,\"vref\":\"dut\"}");
+    REPLY("err:pin 21 from the DUT needs a digital v4 pod");
+    la_voltage("{\"cmd\":\"la_voltage\",\"mv\":3300,\"vref\":\"pod\"}");
+    REPLY("ok:{\"mv\":3300,\"st\":1,\"readback_mv\":3290}");
+
+    board(BOARD_REV_V4);
+    g_src = VREF_SRC_BANK; g_dut_rc = 0; g_vref_calls = 0; g_restored = -1;
+    la_voltage("{\"cmd\":\"la_voltage\",\"mv\":3300,\"vref\":\"x\"}");
+    REPLY("err:vref must be pod or dut");
+    /* accepted: the voltage, then the source */
+    la_voltage("{\"cmd\":\"la_voltage\",\"mv\":1800,\"vref\":\"dut\"}");
+    REPLY("ok:{\"mv\":1800,\"st\":1,\"readback_mv\":3290,\"vref_out\":{\"mv\":3300}}");
+    CHECK(g_src == VREF_SRC_DUT && g_io == LA_VCCIO_1V8, "dut taken with 1.8 V");
+    /* the source alone, with the voltage that is set */
+    la_voltage("{\"cmd\":\"la_voltage\",\"vref\":\"dut\"}");
+    CHECK(strncmp(g_reply, "ok:", 3) == 0, "dut alone: %s", g_reply);
+    /* 5 V is the pod's source */
+    la_voltage("{\"cmd\":\"la_voltage\",\"mv\":5000}");
+    CHECK(strncmp(g_reply, "err:5 V I/O is supplied by the pod", 34) == 0 && g_io == LA_VCCIO_1V8, "5 V while dut: %s", g_reply);
+    la_voltage("{\"cmd\":\"la_voltage\",\"mv\":5000,\"vref\":\"dut\"}");
+    CHECK(strncmp(g_reply, "err:5 V I/O is supplied by the pod", 34) == 0, "5 V with dut: %s", g_reply);
+    /* back to the pod, with 5 V in the same command */
+    la_voltage("{\"cmd\":\"la_voltage\",\"mv\":5000,\"vref\":\"pod\"}");
+    CHECK(strncmp(g_reply, "ok:{\"mv\":5000", 13) == 0 && g_src == VREF_SRC_BANK, "pod with 5 V: %s", g_reply);
+    la_voltage("{\"cmd\":\"la_voltage\",\"vref\":\"dut\"}");
+    CHECK(strncmp(g_reply, "err:5 V I/O is supplied by the pod", 34) == 0, "dut alone at 5 V: %s", g_reply);
+    g_vccio = g_io = LA_VCCIO_3V3;
+
+    /* the DUT does not supply it: BP0096 with the reading, the previous voltage back */
+    g_src = VREF_SRC_BANK; g_dut_rc = -3; g_vref_mv = 480; g_io = g_vccio = LA_VCCIO_3V3; g_restored = -1;
+    la_voltage("{\"cmd\":\"la_voltage\",\"mv\":1800,\"vref\":\"dut\"}");
+    CHECK(g_code == BP_E_VREF_DUT_MISSING && strcmp(g_arg0, "480") == 0, "BP0096 (%d %s)", g_code, g_arg0);
+    CHECK(g_restored == LA_VCCIO_3V3 && g_io == LA_VCCIO_3V3 && g_src == VREF_SRC_BANK, "previous voltage restored");
+    g_restored = -1;
+    la_voltage("{\"cmd\":\"la_voltage\",\"vref\":\"dut\"}");
+    CHECK(g_code == BP_E_VREF_DUT_MISSING && g_restored == -1, "BP0096 without a voltage change");
+
+    /* a change of the source with a pin in use is refused, the same as a voltage change */
+    g_dut_rc = 0; g_vref_mv = 3300; g_src = VREF_SRC_BANK;
+    uint8_t p = 4;
+    la_pins_claim(LA_FN_GPIO, LA_GPIO_OUTPUT, 0, &p, 1);
+    la_voltage("{\"cmd\":\"la_voltage\",\"vref\":\"dut\"}");
+    CHECK(strncmp(g_reply, "err:", 4) == 0 && strstr(g_reply, "LA4") != NULL && g_src == VREF_SRC_BANK,
+          "pin in use: %s", g_reply);
+    la_voltage("{\"cmd\":\"la_voltage\",\"vref\":\"pod\"}");
+    CHECK(strncmp(g_reply, "ok:", 3) == 0, "pod again is a no-op: %s", g_reply);
+    la_pins_release(4);
+    g_vccio = g_io = LA_VCCIO_3V3; g_vref_mv = 3300; g_src = VREF_SRC_BANK;
+}
+
 /* la_pins through the handler: "from" continues a listing, a bad one is refused. */
 static void test_la_pins_from(void) {
     board(BOARD_REV_V3);
@@ -387,6 +450,7 @@ int main(void) {
     test_tca9554_board(BOARD_REV_V3R2, "v3r2");
     test_step();
     test_la_voltage();
+    test_la_voltage_vref();
     test_v4();   /* last: pull_exp_init latches the expanders for the rest of the run */
     printf("test_ch_pins: %d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

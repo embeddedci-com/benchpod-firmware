@@ -106,7 +106,7 @@ USBHOST_SRCS  := test_usb_host_desc.c ../src/usb_host_desc.c ../src/usb_host_rep
 USBSERCON_SRCS := test_usb_serial_con.c ../src/usb_serial_con.c ../src/bp_json.c ../src/b64url.c
 USBCHECK_SRCS := test_usb_check.c ../src/usb_check_core.c ../src/xip_mod_usb_check.c ../src/bp_json.c
 GWCAPS_SRCS := test_gw_caps.c ../src/gw_caps.c
-LAIO_SRCS := test_la_io.c ../src/la_io.c ../src/board_caps.c
+LAIO_SRCS := test_la_io.c ../src/la_io.c ../src/board_caps.c ../src/vref_logic.c ../src/bp_json.c
 VREF_SRCS     := test_vref.c ../src/vref_logic.c ../src/bp_json.c
 # Pin 21 back from 5 V: vref_out.c, pull_exp.c and la_io.c on a simulated circuit (shim_vref/).
 VREFSW_SRCS   := test_vref_switch.c ../src/vref_out.c ../src/vref_logic.c ../src/pull_exp.c \

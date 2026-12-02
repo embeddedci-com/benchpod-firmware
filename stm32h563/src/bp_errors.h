@@ -113,9 +113,10 @@ typedef enum {
     BP_E_REBOOT_HARD_NOT_ON_POD = 93,
     BP_E_DUPLICATE_JSON_KEY = 94,
     BP_E_PROG_DATA_NO_PULL = 95,
+    BP_E_VREF_DUT_MISSING = 96,
 } bp_errcode_t;
 
-#define BP_E_LAST 95
+#define BP_E_LAST 96
 #define BP_ERR_ARGS_MAX 4   /* the most args one code has */
 
 /* One value sent with a code: key, and either a string (is_str) or an integer. */
@@ -1290,6 +1291,19 @@ static inline const char *bp_note_prog_data_no_pull(char *buf, size_t cap, int32
 static inline const char *bp_tag_prog_data_no_pull(const char *text, int32_t la) {
     const bp_err_arg_t a[] = { {"la", 0, la, 0} };
     return bp_err_tag(text, BP_E_PROG_DATA_NO_PULL, a, 1);
+}
+/* BP0096: The DUT does not supply the I/O reference (VREF OUT, {mv} mV) */
+static inline void bp_err_vref_dut_missing(int conn_id, int32_t mv) {
+    const bp_err_arg_t a[] = { {"mv", 0, mv, 0} };
+    bp_error_send(conn_id, BP_E_VREF_DUT_MISSING, a, 1);
+}
+static inline const char *bp_note_vref_dut_missing(char *buf, size_t cap, int32_t mv) {
+    const bp_err_arg_t a[] = { {"mv", 0, mv, 0} };
+    return bp_err_note(buf, cap, BP_E_VREF_DUT_MISSING, a, 1);
+}
+static inline const char *bp_tag_vref_dut_missing(const char *text, int32_t mv) {
+    const bp_err_arg_t a[] = { {"mv", 0, mv, 0} };
+    return bp_err_tag(text, BP_E_VREF_DUT_MISSING, a, 1);
 }
 
 #endif /* BP_ERRORS_H */

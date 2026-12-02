@@ -277,6 +277,11 @@ static int json_top_text(const uint8_t *json, size_t len, const char *key, char 
     return 0;
 }
 
+bool wiring_doc_json_vref_dut(const uint8_t *json, size_t len) {
+    char v[8] = {0};
+    return json_top_text(json, len, "vref", v, sizeof(v)) == 1 && strcmp(v, "dut") == 0;
+}
+
 wiring_supply_result_t wiring_doc_json_supply(const uint8_t *json, size_t len, supply_t *out,
                                               char *bad, size_t cap) {
     char sv[24] = {0}, ef[24] = {0};

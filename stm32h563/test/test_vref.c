@@ -16,6 +16,7 @@ static void test_setpoint(void)
     /* Unset: the bank mux comes up on 3.3 V (its pull-up), so pin 21 does too. */
     CHECK(vref_setpoint_mv(VREF_SRC_BANK, 0) == 3300, "unset bank");
     CHECK(vref_setpoint_mv(VREF_SRC_5V, 3300) == 5000, "5 V");
+    CHECK(vref_setpoint_mv(VREF_SRC_DUT, 1800) == 0 && vref_setpoint_mv(VREF_SRC_DUT, 0) == 0, "dut: no setting");
 }
 
 static void test_classify(void)
@@ -39,6 +40,13 @@ static void test_classify(void)
         { VREF_SRC_5V,   5000, 5301, VREF_HIGH },
         { VREF_SRC_5V,   5000, 2499, VREF_SHORT },
         { VREF_SRC_BANK, 3300, -1,   VREF_UNKNOWN }, /* no reading */
+        { VREF_SRC_DUT,  0,    3300, VREF_OK },      /* the DUT's rail: 1.65 to 5.5 V, whatever the bank is */
+        { VREF_SRC_DUT,  0,    1650, VREF_OK },
+        { VREF_SRC_DUT,  0,    1649, VREF_DUT_MISSING },
+        { VREF_SRC_DUT,  0,    0,    VREF_DUT_MISSING },
+        { VREF_SRC_DUT,  0,    5500, VREF_OK },
+        { VREF_SRC_DUT,  0,    5501, VREF_HIGH },
+        { VREF_SRC_DUT,  0,    -1,   VREF_UNKNOWN },
     };
     for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
         vref_state_t got = vref_classify(t[i].src, t[i].set, t[i].mv);
@@ -72,6 +80,17 @@ static void test_hold_over(void)
     CHECK(vref_hold_over(VREF_SRC_5V, 5000, 5000, ok), "on 5 V again");
 }
 
+static void test_dut_ok(void)
+{
+    CHECK(!vref_dut_ok(-1) && !vref_dut_ok(0) && !vref_dut_ok(1649), "below the band");
+    CHECK(vref_dut_ok(1650) && vref_dut_ok(3300) && vref_dut_ok(5500), "in the band");
+    CHECK(!vref_dut_ok(5501), "above the band");
+    CHECK(!strcmp(vref_src_name(VREF_SRC_DUT), "dut") && !strcmp(vref_state_name(VREF_DUT_MISSING), "dut_missing"),
+          "names");
+    /* the rail-up decision still follows the reading: 1.65 V is above the up level */
+    CHECK(vref_rail_up(false, VREF_DUT_MIN_MV), "the lowest accepted rail is up");
+}
+
 static void test_emit(void)
 {
     char buf[160];
@@ -80,6 +99,10 @@ static void test_emit(void)
     vref_emit_fields(&e, VREF_SRC_5V, 5000, 4870, VREF_OK, true);
     CHECK(bp_emit_ok(&e) && !strcmp(buf, "\"vref_out\":{\"source\":\"5v\",\"set_mv\":5000,\"mv\":4870,"
                                           "\"state\":\"ok\",\"up\":true}"), "emit: %s", buf);
+    bp_emit_init(&e, buf, sizeof(buf));
+    vref_emit_fields(&e, VREF_SRC_DUT, 0, 120, VREF_DUT_MISSING, false);
+    CHECK(bp_emit_ok(&e) && !strcmp(buf, "\"vref_out\":{\"source\":\"dut\",\"set_mv\":0,\"mv\":120,"
+                                          "\"state\":\"dut_missing\",\"up\":false}"), "emit dut: %s", buf);
 }
 
 int main(void)
@@ -88,6 +111,7 @@ int main(void)
     test_classify();
     test_rail_up();
     test_hold_over();
+    test_dut_ok();
     test_emit();
     printf("test_vref: %d checks, %s\n", checks, fails ? "FAILED" : "all passed");
     return fails ? 1 : 0;

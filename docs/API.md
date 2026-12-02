@@ -1881,7 +1881,7 @@ adapter up and a lease held), so connecting to it over the cloud failed with
 | `api` | integer | Firmware 4.0.0+: the [client API level](#client-compatibility) this firmware speaks. |
 | `min_client_api` | integer | Firmware 4.0.0+: the lowest `client_api` this firmware takes; a command from a client below it gets `BP0030`. |
 | `fpga_image` | string | The running gateware image, `"loop"`, `"deep"`, `"emu"` or `"unknown"`. |
-| `hw` | array of string | The hardware facts the features table needs: `wifi` (a built-in Wi-Fi or a Wi-Fi bridge), `usb_cc`, `pod_current`, `adc_low_range`, `vref_out` (digital v4: pin 21 switched and measured, 5 V I/O; firmware 3.10.13+), `supply_3v3_1v8` (BenchPod v4: the 3.3 V and 1.8 V supplies on J1 pins 17 and 18 switched; firmware 4.0.7+), `power_cycle` (the pod can switch its own power off and on, so `reboot` accepts `mode` `hard`; digital v4, firmware 4.0.8+). |
+| `hw` | array of string | The hardware facts the features table needs: `wifi` (a built-in Wi-Fi or a Wi-Fi bridge), `usb_cc`, `pod_current`, `adc_low_range`, `vref_out` (digital v4: pin 21 switched and measured, 5 V I/O; firmware 3.10.13+; the DUT can supply pin 21 with the `vref_dut` feature), `supply_3v3_1v8` (BenchPod v4: the 3.3 V and 1.8 V supplies on J1 pins 17 and 18 switched; firmware 4.0.7+), `power_cycle` (the pod can switch its own power off and on, so `reboot` accepts `mode` `hard`; digital v4, firmware 4.0.8+). |
 
 #### Removed in firmware 4.0.0
 
@@ -2604,7 +2604,7 @@ refuses `5000` as before (`"la voltage must be 1800 or 3300 (mv)"`).
 - `mv`: the DUT's I/O voltage (`5000` in 5 V mode); `readback_mv` stays the bank (3300).
   `status.la_vccio_mv` reports the same `mv`.
 - `vref_out` (digital v4 only): pin 21. `source` `bank` (follows the bank, 1.8 or 3.3 V, also
-  at power-up) or `5v`; `set_mv` what it should be; `mv` what the pod measures (`-1` without a
+  at power-up), `5v` or `dut` (see [pin 21 from the DUT](#pin-21-from-the-dut-external-reference)); `set_mv` what it should be; `mv` what the pod measures (`-1` without a
   reading); `up` pin 21 is ready for the pull resistors (high enough, and after 5 V no longer
   above its new setting). `state`:
   - `ok`: within the band of its setting (5 V mode: 4.3 to 5.3 V).
@@ -2617,6 +2617,41 @@ refuses `5000` as before (`"la voltage must be 1800 or 3300 (mv)"`).
   - `unknown`: no reading yet.
 - After any bank change the pod waits 30 ms before it drives: the LA clamps' reference follows
   the bank through a filter. The 30 ms is calculated from that filter, to be checked on a board.
+
+#### Pin 21 from the DUT (external reference)
+
+Digital v4 (feature `vref_dut`, hardware fact `vref_out`; firmware after 4.0.11). When the DUT has its own I/O rail and that
+rail is wired to J1 pin 21, the pod can stop supplying pin 21 and use the DUT's rail as the reference
+for its level shifters and pull resistors. Only you know that the DUT's rail is on pin 21, so it is a
+setting, `vref`, and the pod only checks it. No v4 board is built yet: this is tested on the host with a
+simulated circuit, not on a pod.
+
+```json
+{"cmd": "la_voltage", "mv": 3300, "vref": "dut"}
+{"status": "ok", "data": {"mv": 3300, "st": 1, "readback_mv": 3300,
+  "vref_out": {"source": "dut", "set_mv": 0, "mv": 3280, "state": "ok", "up": true}}}
+```
+
+- `vref` (optional): `"dut"` or `"pod"`. `"pod"` is the default: the pod supplies pin 21 from the bank
+  (1.8 or 3.3 V) or, in 5 V mode, from its USB supply. `"dut"` turns both of the pod's sources off.
+  `mv` is still the pod's own bank voltage (the I/O side of the pod); it can be sent with `vref`
+  or on its own, and changes while the DUT supplies pin 21. A bare `{"cmd":"la_voltage","vref":"dut"}` needs an I/O voltage already set.
+- The pod waits for the sense to settle, then reads pin 21. It accepts **1.65 to 5.5 V**. Anything
+  else (the DUT is off, not wired to pin 21, or out of range) refuses with `BP0096`
+  (`vref_dut_missing`, arg `mv`); the pod goes back to supplying pin 21 itself and the voltage in the same
+  command goes back to what it was.
+- `vref_out` in the reply: `source` `"dut"`, `set_mv` `0` (there is no setting), `mv` what the pod
+  measures, `up` and `state` as above, plus `dut_missing` (below 1.65 V: the DUT's rail is off or not wired)
+  and `high` (above 5.5 V).
+- When the DUT's rail goes away (the DUT is powered off, the pod's `target_power` off) pin 21 collapses: the pod holds
+  both pull expanders in reset, `state` is `dut_missing` and `up` is `false`, and `up`/`down` pulls are refused with `BP0029`. When the rail
+  is back the pulls come back as they were. The pod does not drive pin 21 meanwhile.
+- Not together with 5 V I/O (`mv` 5000): 5 V is the pod's own source, so `mv: 5000` with the DUT
+  supplying pin 21 is refused (send `vref: "pod"` with it), and so is `vref: "dut"` at 5 V.
+- Like a voltage change, a change of the source is refused while any LA pin is in use (`BP0037`).
+- Other boards refuse `vref: "dut"` (`"pin 21 from the DUT needs a digital v4 pod"`); `vref: "pod"` is accepted everywhere.
+- A wiring profile's `"vref": "dut"` is applied with its `la_mv`: the pod's own first-use of the profile voltage does it,
+  and the hosts do it when they apply a profile. A profile with `"vref": "dut"` and `la_mv` 5000 is not valid.
 
 > **1.8 V requires a v3 pod.** On v2 boards the TPS2116's `MODE` pin is tied to
 > GND, which puts the part in a mode with no manual 1.8 V selection at all: with
@@ -2642,6 +2677,7 @@ refuses `5000` as before (`"la voltage must be 1800 or 3300 (mv)"`).
 | Condition | Message |
 |---|---|
 | `mv` not 1800 or 3300 | `"la voltage must be 1800 or 3300 (mv)"` (digital v4: `"la voltage must be 1800, 3300 or 5000 (mv)"`) |
+| `vref: "dut"` and pin 21 is not 1.65 to 5.5 V (digital v4) | `BP0096` (`vref_dut_missing`, arg `mv`) |
 | `mv: 5000` and pin 21 stayed below 4.3 V (digital v4) | `BP0028`: `"5 V did not come up on pin 21 (4120 mV); check the USB supply"` |
 | `mv: 1800` on a v2 pod | `"1.8 V needs a v3 pod; this board is v2 (its TPS2116 has no 1.8 V setting)"` |
 | any LA op before a voltage is set | `BP0001` (`la_voltage_not_set`) |

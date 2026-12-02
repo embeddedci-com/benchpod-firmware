@@ -328,6 +328,10 @@ bool la_pins_check_voltage_change(int cur_mv, int new_mv, char *err, size_t cap)
        own validation refuses it, as before. */
     bool valid = new_mv == 1800 || new_mv == 3300 || (new_mv == 5000 && board_caps()->la_5v);
     if (!valid) return true;   /* the caller's own validation says why */
+    return la_pins_check_vref_change(err, cap);
+}
+
+bool la_pins_check_vref_change(char *err, size_t cap) {
     uint16_t owned = la_pins_owned_mask();
     if (!owned) return true;
     char pins[LA_PINS_COUNT * 20u];   /* "LA14 (sensor_miso), " at most per pin */
