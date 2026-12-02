@@ -460,12 +460,25 @@ static void test_pull_v4(void) {
     CHECK(la_pull_strength_for(2, 1800) == PULL_STR_2K2);    /* I2C master */
     CHECK(la_pull_strength_for(3, 5000) == PULL_STR_10K);    /* UART RX hold, also at 5 V */
     CHECK(la_pull_strength_for(4, 3300) == PULL_STR_10K);    /* an output at 3.3 V */
-    CHECK(la_pull_strength_for(4, 5000) == PULL_STR_2K2);    /* an output at 5 V: the lift */
+    CHECK(la_pull_strength_for(4, 5000) == PULL_STR_10K);    /* an output at 5 V: 10k too (5v-support 12.10) */
     CHECK(la_pull_strength_for(5, 3300) == PULL_STR_2K2);    /* open drain */
-    CHECK(la_pull_strength_for(6, 5000) == PULL_STR_2K2);    /* gpio output at 5 V */
+    CHECK(la_pull_strength_for(6, 5000) == PULL_STR_10K);    /* gpio output at 5 V */
     CHECK(la_pull_strength_for(6, 3300) == PULL_STR_10K);
     CHECK(la_pull_strength_for(8, 3300) == PULL_STR_2K2);    /* one-wire UART */
     CHECK(la_pull_strength_for(0, 3300) == PULL_STR_10K && la_pull_strength_for(15, 3300) == PULL_STR_10K);
+    /* the SPI clock and data go to 2.2k above 1 MHz, and only while the session runs */
+    la_pins_claim(LA_FN_SPI_MOSI, LA_GPIO_NONE, 0, (uint8_t[]){ 9 }, 1);
+    la_pins_claim(LA_FN_SPI_MISO, LA_GPIO_NONE, 0, (uint8_t[]){ 10 }, 1);
+    la_pins_claim(LA_FN_SPI_CS, LA_GPIO_NONE, 0, (uint8_t[]){ 11 }, 1);
+    CHECK(LA_PULL_FAST_SPI_HZ == 1000000u);
+    la_pins_set_spi_hz(1000000u);
+    CHECK(la_pull_strength_for(4, 5000) == PULL_STR_10K && la_pull_strength_for(9, 5000) == PULL_STR_10K);   /* 1 MHz: not above */
+    la_pins_set_spi_hz(1000001u);
+    CHECK(la_pull_strength_for(4, 5000) == PULL_STR_2K2 && la_pull_strength_for(9, 5000) == PULL_STR_2K2);
+    CHECK(la_pull_strength_for(10, 5000) == PULL_STR_10K && la_pull_strength_for(11, 5000) == PULL_STR_10K);   /* MISO, CS */
+    CHECK(la_pull_strength_for(6, 5000) == PULL_STR_10K);    /* not SPI */
+    la_pins_set_spi_hz(0);
+    CHECK(la_pull_strength_for(4, 5000) == PULL_STR_10K);
     board(BOARD_REV_V3);
     la_pins_reset();
 }

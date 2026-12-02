@@ -10,6 +10,7 @@
 #include "command_handler_internal.h"
 #include "gw_caps.h"
 #include "la_pins.h"
+#include "la_pull_auto.h"
 #include "signal_engine.h"
 #include "la_io.h"
 #include "bp_errors.h"
@@ -404,10 +405,23 @@ static void handle_la_pull_query(int conn_id, unsigned la) {
     send_ok_str(conn_id, payload);
 }
 
-/* {"cmd":"la_pull","la":N,"pull":"up"|"down"|"off"[,"strength":"10k"|"2.2k"|"both"]}
+/* {"cmd":"la_pull","la":N,"pull":"up"|"down"|"off"|"auto"[,"strength":"10k"|"2.2k"|"both"]}
+   "auto" (firmware after 4.0.11) hands the channel back to the pod's own pull-up rule (la_pull_auto.h).
    Switch LA N's pull resistor; a direction the channel's resistor can't pull is refused (BP0024),
    a channel without one too (BP0023).  false = refused (the error was sent). */
 static bool handle_la_pull_set(int conn_id, const char *json, unsigned la, const char *pull_s) {
+    if (!strcmp(pull_s, "auto")) {
+        /* Give the channel back to the pod: its own pull-up rule (5 V mode, a line it drives)
+           decides from now on.  Nothing to do on a board without strengths, but the answer is
+           the same as for any pull. */
+        int arc = la_pull_auto_give_back(la);
+        la_pull_auto_sync(la);
+        if (arc != 0 && arc != LA_PULL_ERR_RAIL && arc != LA_PULL_ERR_VOLTAGE) {
+            send_error(conn_id, "pull expander write failed");
+            return false;
+        }
+        return true;
+    }
     la_pull_dir_t want = LA_PULL_NONE;
     switch (la_pull_request(la, pull_s, &want)) {
     case LA_PULL_REQ_OK: break;

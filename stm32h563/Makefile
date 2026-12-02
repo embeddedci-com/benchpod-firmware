@@ -112,6 +112,7 @@ C_SOURCES := \
   src/swd_ll.c \
   src/i2c_bus.c \
   src/la_pull.c \
+  src/la_pull_auto.c \
   src/pull_tca9554.c \
   src/ina238.c \
   src/tca9554.c \

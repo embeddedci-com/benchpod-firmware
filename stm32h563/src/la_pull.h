@@ -104,6 +104,22 @@ const char    *la_pull_held(void);
 uint16_t       la_pull_mask_now(void);
 uint16_t       la_pull_mask_live(void);
 
+/* ---- the automatic pull-up (digital v4, 5 V mode; la_pull_auto.c decides when) ----
+   A pull the pod engaged by itself on a line it drives.  Any pull the host sets (la_pull_set,
+   "off" too) is explicit and always wins: the pod never changes it, until the host gives the
+   channel back (la_pull_auto_give_back, `"pull":"auto"`) or the pod resets. */
+bool           la_pull_is_auto(unsigned la);       /* the pod engaged the pull on `la` itself */
+bool           la_pull_is_explicit(unsigned la);   /* the host set the pull on `la` (any state) */
+/* Engage `la` pulled up with `str`, or (PULL_STR_NONE) release the pull the pod engaged.  Does
+   nothing on a channel the host set, on one without strengths (every board before digital v4) or,
+   for a release, on a pull that is not the pod's.  0, or la_pull_set's errors. */
+int            la_pull_auto_set(unsigned la, pull_str_t str);
+/* The host gives `la` back to the pod: no longer explicit, the pull off; the caller then lets the
+   rule decide (la_pull_auto_sync).  0, or la_pull_set's errors. */
+int            la_pull_auto_give_back(unsigned la);
+/* la_pull_poll also calls this hook (la_pull_auto.c: a pull-up that could not go on yet). */
+void           la_pull_set_poll_hook(void (*hook)(void));
+
 /* ---- a temporary pull (a UART's RX held high for a session) ----
    la_pull_hold remembers what the channel did before and engages dir/str; la_pull_release puts
    the earlier state back.  A token that holds nothing (la 0) releases to nothing. */

@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define AUTO_BIT(la) ((uint16_t)(1u << ((la) - 1u)))
+
 /* ---- the channel tables: one per backend ----
    A board revision with other resistors gets a table (and a backend) of its own in la_pull_init. */
 
@@ -47,6 +49,11 @@ static const la_pull_backend_t s_none = {
 static const la_pull_backend_t *s_be   = &s_none;
 static const la_pull_caps_t    *s_caps = s_caps_tca9554;
 static bool                     s_both_ways;
+/* The automatic pull-up (la_pull_auto.c decides, this keeps the books): channels whose pull the
+   pod engaged by itself, and channels the host set (any state, "off" too), which the pod never
+   changes by itself.  bit la-1. */
+static uint16_t                 s_auto, s_explicit;
+static void                   (*s_poll_hook)(void);
 
 static bool la_ok(unsigned la) { return la >= 1u && la <= LA_PULL_CHANNELS; }
 
@@ -56,12 +63,19 @@ void la_pull_init(void)
     s_be   = exp ? &la_pull_backend_exp : &la_pull_backend_tca9554;
     s_caps = exp ? s_caps_exp : s_caps_tca9554;
     s_both_ways = true;
+    s_auto = s_explicit = 0;
     for (unsigned la = 1; la <= LA_PULL_CHANNELS; la++)
         if (s_caps[la].dirs != (LA_PULL_BIT(LA_PULL_UP) | LA_PULL_BIT(LA_PULL_DOWN))) s_both_ways = false;
     if (s_be->init) s_be->init();
 }
 
-void la_pull_poll(void) { if (s_be->poll) s_be->poll(); }
+void la_pull_poll(void)
+{
+    if (s_be->poll) s_be->poll();
+    if (s_poll_hook) s_poll_hook();
+}
+
+void la_pull_set_poll_hook(void (*hook)(void)) { s_poll_hook = hook; }
 
 /* ---- what a channel can do ---- */
 
@@ -101,7 +115,44 @@ const char *la_pull_ohms(unsigned la)
 int la_pull_set(unsigned la, la_pull_dir_t dir, pull_str_t str)
 {
     if (!la_ok(la)) return LA_PULL_ERR_IO;
-    return s_be->set(la, dir, str);
+    int rc = s_be->set(la, dir, str);
+    if (rc == 0) {   /* the host's word from now on, "off" included: the pod no longer touches it */
+        s_explicit = (uint16_t)(s_explicit | AUTO_BIT(la));
+        s_auto     = (uint16_t)(s_auto & ~AUTO_BIT(la));
+    }
+    return rc;
+}
+
+/* ---- the automatic pull-up ---- */
+
+bool la_pull_is_auto(unsigned la)     { return la_ok(la) && (s_auto & AUTO_BIT(la)); }
+bool la_pull_is_explicit(unsigned la) { return la_ok(la) && (s_explicit & AUTO_BIT(la)); }
+
+int la_pull_auto_set(unsigned la, pull_str_t str)
+{
+    if (!la_ok(la) || !s_caps[la].strengths || (s_explicit & AUTO_BIT(la))) return 0;
+    uint16_t bit = AUTO_BIT(la);
+    pull_str_t cur = PULL_STR_NONE;
+    la_pull_dir_t d = s_be->asked(la, &cur);
+    int rc;
+    if (str == PULL_STR_NONE) {
+        if (!(s_auto & bit)) return 0;   /* not ours: leave it */
+        rc = s_be->set(la, LA_PULL_NONE, PULL_STR_NONE);
+        if (rc == 0) s_auto = (uint16_t)(s_auto & ~bit);
+        return rc;
+    }
+    if ((s_auto & bit) && d == LA_PULL_UP && cur == str) return 0;
+    rc = s_be->set(la, LA_PULL_UP, str);
+    if (rc == 0) s_auto = (uint16_t)(s_auto | bit);
+    return rc;
+}
+
+int la_pull_auto_give_back(unsigned la)
+{
+    if (!la_ok(la)) return LA_PULL_ERR_IO;
+    s_explicit = (uint16_t)(s_explicit & ~AUTO_BIT(la));
+    s_auto     = (uint16_t)(s_auto & ~AUTO_BIT(la));
+    return s_caps[la].dirs ? s_be->set(la, LA_PULL_NONE, PULL_STR_NONE) : 0;   /* the rule decides next */
 }
 
 la_pull_dir_t la_pull_asked(unsigned la)
@@ -119,7 +170,7 @@ pull_str_t la_pull_asked_str(unsigned la)
 
 bool        la_pull_live(unsigned la) { return la_ok(la) && s_be->live(la); }
 bool        la_pull_available(void)   { return s_be->available(); }
-void        la_pull_all_off(void)     { s_be->all_off(); }
+void        la_pull_all_off(void)     { s_be->all_off(); s_auto = 0; s_explicit = 0; }
 const char *la_pull_held(void)        { return s_be->held ? s_be->held() : NULL; }
 
 uint16_t la_pull_mask_now(void)
@@ -159,7 +210,7 @@ int la_pull_release(la_pull_token_t *tok)
     if (!la_pull_token_held(tok)) return 0;
     la_pull_token_t t = *tok;
     *tok = LA_PULL_TOKEN_NONE;
-    return la_pull_set(t.la, (la_pull_dir_t)t.dir, (pull_str_t)t.str);
+    return s_be->set(t.la, (la_pull_dir_t)t.dir, (pull_str_t)t.str);   /* not the host's word: la_pull_set would mark it */
 }
 
 /* ---- names and requests ---- */

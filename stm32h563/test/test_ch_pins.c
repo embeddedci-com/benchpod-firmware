@@ -18,6 +18,7 @@
 #include "board_rev.h"
 #include "i2c_bus.h"   /* I2C_ADDR_TCA9554_LA */
 #include "la_pull.h"
+#include "la_pull_auto.h"
 #include "signal_engine.h"
 #include "la_io.h"
 #include "pull_exp.h"
@@ -137,6 +138,7 @@ static void board(int rev) {
     g_rev = rev;
     board_caps_init(rev);
     la_pull_init();
+    la_pull_auto_init();
     la_pins_reset();
     g_vccio = g_io = LA_VCCIO_3V3;
 }
@@ -250,10 +252,11 @@ static void test_v4(void) {
     CHECK(la_pull_set(5, LA_PULL_UP, PULL_STR_NONE) == 0 && la_pull_asked_str(5) == PULL_STR_2K2, "v4: open drain gets 2.2k");
     CHECK(la_pull_set(5, LA_PULL_NONE, PULL_STR_NONE) == 0 && !(la_pull_asked(5) != LA_PULL_NONE), "v4: LA5 off");
     la_pins_release(5);
-    /* 5 V mode: a pod output gets 2.2k (it lifts a 3.3 V high to 5 V) */
+    /* 5 V mode: a pod output asked to pull up without a strength gets 10k (5v-support 12.10) */
     g_io = LA_VCCIO_5V0;
     la_pins_claim(LA_FN_GPIO, LA_GPIO_OUTPUT, 1, &p, 1);
-    CHECK(la_pull_set(5, LA_PULL_UP, PULL_STR_NONE) == 0 && la_pull_asked_str(5) == PULL_STR_2K2, "v4 5 V: output gets 2.2k");
+    la_pull_set(5, LA_PULL_NONE, PULL_STR_NONE);   /* the claim engaged the automatic pull; this one is the host's */
+    CHECK(la_pull_set(5, LA_PULL_UP, PULL_STR_NONE) == 0 && la_pull_asked_str(5) == PULL_STR_10K, "v4 5 V: output gets 10k");
     CHECK(la_pull_set(5, LA_PULL_NONE, PULL_STR_NONE) == 0, "v4: LA5 off");
     la_pins_release(5);
     g_io = LA_VCCIO_3V3;
@@ -314,6 +317,131 @@ static void test_v4(void) {
     la("{\"cmd\":\"la_pull\",\"la\":12}");
     REPLY("ok:{\"la\":12,\"state\":\"off\",\"dirs\":[\"up\",\"down\"],"
           "\"strength\":\"none\",\"strengths\":[\"10k\",\"2.2k\",\"both\"],\"pullups_available\":true}");
+}
+
+/* ---- the automatic pull-up (digital v4, 5 V mode) ---------------------------------------- */
+static bool listed_on(unsigned lan) {
+    char buf[400];
+    bp_emit_t e;
+    bp_emit_init(&e, buf, sizeof(buf));
+    la_pins_emit_entry(&e, lan, la_pull_mask_live());
+    return strstr(buf, "\"on\":true") != NULL;
+}
+static bool warned_pull_vs_drive(unsigned lan) { return (la_pins_warnings(lan, la_pull_mask_live()) & LA_WARN_PULL_VS_DRIVE) != 0; }
+static void claim1(la_fn_t fn, la_gpio_mode_t mode, unsigned lan) { uint8_t p = (uint8_t)lan; la_pins_claim(fn, mode, 1, &p, 1); }
+static void release_all(void) { for (unsigned i = 1; i <= 14; i++) la_pins_release(i); }
+
+static void test_v4_auto(void) {
+    printf("  v4 automatic pull-up\n");
+    g_rail_up = true; g_vref_mv = 3300; g_power_on = true;
+    board(BOARD_REV_V4);
+    la_pull_init();
+    la_pull_auto_init();
+    la_pull_all_off();
+    la_pull_poll();
+    for (unsigned i = 1; i <= 14; i++) la_pins_set_dir(i, LA_DIR_UNKNOWN);
+
+    /* 3.3 V: nothing, whatever the pod drives */
+    claim1(LA_FN_UART_TX, LA_GPIO_NONE, 3);
+    CHECK(!la_pull_is_auto(3) && la_pull_asked(3) == LA_PULL_NONE, "3.3 V: no automatic pull");
+    release_all();
+
+    /* 5 V: a line the pod drives is pulled up 10k, a real pull everyone sees */
+    g_vccio = LA_VCCIO_3V3; g_io = LA_VCCIO_5V0;
+    claim1(LA_FN_UART_TX, LA_GPIO_NONE, 3);
+    CHECK(la_pull_is_auto(3) && la_pull_asked(3) == LA_PULL_UP && la_pull_asked_str(3) == PULL_STR_10K, "5 V: TX pulled up 10k");
+    CHECK(la_pull_live(3) && listed_on(3), "5 V: the pull is live and shows in la_pins");
+    CHECK(!warned_pull_vs_drive(3), "5 V: no pull-vs-drive warning for the pod's own pull-up");
+    la("{\"cmd\":\"la_pull\"}");
+    REPLY("ok:{\"la_pullup_mask\":4,\"pullups_available\":true}");
+    la_pins_release(3);
+    CHECK(!la_pull_is_auto(3) && !la_pull_live(3) && la_pull_asked(3) == LA_PULL_NONE, "release: the pull goes off");
+
+    /* every kind of line the pod drives; the others stay high-Z */
+    claim1(LA_FN_GPIO, LA_GPIO_OUTPUT, 1);   claim1(LA_FN_SPI_CS, LA_GPIO_NONE, 2);
+    claim1(LA_FN_STEP, LA_GPIO_NONE, 3);     claim1(LA_FN_JTAG_TCK, LA_GPIO_NONE, 5);
+    claim1(LA_FN_SWD_CLK, LA_GPIO_NONE, 6);  claim1(LA_FN_SENSOR_TX, LA_GPIO_NONE, 7);
+    claim1(LA_FN_UART_TX, LA_GPIO_NONE, 4);
+    for (unsigned i = 1; i <= 7; i++) CHECK(la_pull_is_auto(i) && la_pull_asked_str(i) == PULL_STR_10K, "driven LA%u pulled up 10k", i);
+    release_all();
+    claim1(LA_FN_UART_RX, LA_GPIO_NONE, 1);  claim1(LA_FN_SPI_MISO, LA_GPIO_NONE, 2);
+    claim1(LA_FN_GPIO, LA_GPIO_INPUT, 3);    claim1(LA_FN_SWD_DIO, LA_GPIO_NONE, 4);
+    claim1(LA_FN_JTAG_TDO, LA_GPIO_NONE, 5); claim1(LA_FN_I2C_SDA, LA_GPIO_NONE, 6);
+    claim1(LA_FN_I2CM_SCL, LA_GPIO_NONE, 7); claim1(LA_FN_GPIO, LA_GPIO_OPEN_DRAIN, 8);
+    claim1(LA_FN_UART_HD, LA_GPIO_NONE, 9);  claim1(LA_FN_SENSOR_RX, LA_GPIO_NONE, 10);
+    for (unsigned i = 1; i <= 14; i++) CHECK(!la_pull_is_auto(i) && la_pull_asked(i) == LA_PULL_NONE, "LA%u (not pod-driven push-pull) stays high-Z", i);
+    CHECK(la_pull_mask_now() == 0, "no pull asked at all");
+    release_all();
+
+    /* the wiring: bidir or a DUT output never gets it; dut_input and unknown do */
+    claim1(LA_FN_UART_TX, LA_GPIO_NONE, 3);
+    la_pins_set_dir(3, LA_DIR_BIDIR);
+    CHECK(!la_pull_is_auto(3) && !la_pull_live(3), "bidir: the pull goes off");
+    la_pins_set_dir(3, LA_DIR_DUT_INPUT);
+    CHECK(la_pull_is_auto(3) && la_pull_live(3), "dut_input: pulled up");
+    la_pins_set_dir(3, LA_DIR_UNKNOWN);
+    CHECK(la_pull_is_auto(3), "unknown direction with a driving function: pulled up");
+    release_all();
+    la_pins_set_dir(3, LA_DIR_BIDIR);
+    claim1(LA_FN_GPIO, LA_GPIO_OUTPUT, 3);
+    CHECK(!la_pull_is_auto(3), "claimed on a bidir pin: none");
+    release_all();
+    la_pins_set_dir(3, LA_DIR_UNKNOWN);
+
+    /* SPI: 2.2k on clock and data above 1 MHz only; CS 10k, MISO none */
+    la_pins_set_spi_hz(1000000);
+    claim1(LA_FN_SPI_SCK, LA_GPIO_NONE, 1); claim1(LA_FN_SPI_MOSI, LA_GPIO_NONE, 2);
+    claim1(LA_FN_SPI_MISO, LA_GPIO_NONE, 3); claim1(LA_FN_SPI_CS, LA_GPIO_NONE, 4);
+    CHECK(la_pull_asked_str(1) == PULL_STR_10K && la_pull_asked_str(2) == PULL_STR_10K, "SPI at 1 MHz: 10k");
+    release_all();
+    la_pins_set_spi_hz(4000000);
+    claim1(LA_FN_SPI_SCK, LA_GPIO_NONE, 1); claim1(LA_FN_SPI_MOSI, LA_GPIO_NONE, 2);
+    claim1(LA_FN_SPI_MISO, LA_GPIO_NONE, 3); claim1(LA_FN_SPI_CS, LA_GPIO_NONE, 4);
+    CHECK(la_pull_asked_str(1) == PULL_STR_2K2 && la_pull_asked_str(2) == PULL_STR_2K2, "SPI at 4 MHz: SCK and MOSI 2.2k");
+    CHECK(la_pull_asked(3) == LA_PULL_NONE, "SPI: MISO high-Z");
+    CHECK(la_pull_asked(4) == LA_PULL_UP && la_pull_asked_str(4) == PULL_STR_10K, "SPI: CS 10k");
+    la_pins_set_spi_hz(0);
+    release_all();
+    CHECK(la_pull_mask_now() == 0, "SPI session over: all pulls off");
+
+    /* an explicit pull always wins, "off" included, until the host gives the channel back */
+    la("{\"cmd\":\"la_pull\",\"la\":3,\"pull\":\"off\"}");
+    claim1(LA_FN_UART_TX, LA_GPIO_NONE, 3);
+    CHECK(la_pull_is_explicit(3) && la_pull_asked(3) == LA_PULL_NONE, "explicit off: no automatic pull");
+    release_all();
+    la("{\"cmd\":\"la_pull\",\"la\":4,\"pull\":\"up\",\"strength\":\"2.2k\"}");
+    claim1(LA_FN_UART_TX, LA_GPIO_NONE, 4);
+    CHECK(!la_pull_is_auto(4) && la_pull_asked_str(4) == PULL_STR_2K2, "explicit 2.2k kept while claimed");
+    release_all();
+    CHECK(la_pull_asked(4) == LA_PULL_UP && la_pull_asked_str(4) == PULL_STR_2K2, "explicit pull stays after release");
+    la("{\"cmd\":\"la_pull\",\"la\":4,\"pull\":\"auto\"}");
+    CHECK(!la_pull_is_explicit(4) && la_pull_asked(4) == LA_PULL_NONE, "auto: back to the pod, nothing driven, off");
+    claim1(LA_FN_UART_TX, LA_GPIO_NONE, 3);
+    la("{\"cmd\":\"la_pull\",\"la\":3,\"pull\":\"auto\"}");
+    CHECK(la_pull_is_auto(3) && la_pull_asked(3) == LA_PULL_UP, "auto on a driven line: the pod pulls it up");
+    release_all();
+    la_pull_all_off();
+
+    /* DUT power off: pull-ups are held and come back with the rail (the automatic one too) */
+    claim1(LA_FN_UART_TX, LA_GPIO_NONE, 3);
+    power(false);
+    CHECK(la_pull_asked(3) == LA_PULL_UP && !la_pull_live(3), "dut_off: asked, not live");
+    la("{\"cmd\":\"la_pull\"}");
+    CHECK(strstr(g_reply, "\"held\":\"dut_off\"") != NULL, "dut_off is said: %s", g_reply);
+    power(true);
+    CHECK(la_pull_live(3), "back with the rail");
+    release_all();
+
+    /* pin 21 down while a line is claimed: the pull comes once it is back */
+    rail(false);
+    claim1(LA_FN_UART_TX, LA_GPIO_NONE, 3);
+    CHECK(la_pull_asked(3) == LA_PULL_NONE, "pin 21 down: nothing could be engaged");
+    rail(true);
+    la_pull_poll();
+    CHECK(la_pull_is_auto(3) && la_pull_live(3), "pin 21 back: the pending pull-up is engaged");
+    release_all();
+    CHECK(la_pull_mask_now() == 0, "all off at the end");
+    g_io = LA_VCCIO_3V3;
 }
 
 /* ---- the step train (la_step) ---------------------------------------------- */
@@ -460,7 +588,8 @@ int main(void) {
     test_step();
     test_la_voltage();
     test_la_voltage_vref();
-    test_v4();   /* last: pull_exp_init latches the expanders for the rest of the run */
+    test_v4();
+    test_v4_auto();   /* last: pull_exp_init latches the expanders for the rest of the run */
     printf("test_ch_pins: %d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

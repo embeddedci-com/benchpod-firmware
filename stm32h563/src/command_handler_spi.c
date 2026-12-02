@@ -66,6 +66,7 @@ static uint8_t s_mode;
 static const la_fn_t k_fns[4] = { LA_FN_SPI_SCK, LA_FN_SPI_MOSI, LA_FN_SPI_MISO, LA_FN_SPI_CS };
 
 static void spi_release_pins(void) {
+    la_pins_set_spi_hz(0);
     for (unsigned i = 0; i < 4; i++) la_pins_release_fn(k_fns[i]);
 }
 
@@ -154,9 +155,10 @@ void handle_spi_start(int conn_id, const char *json) {
     int rc = fpga_spi_arm(v[0], v[1], v[2], v[3], half, mode);
     if (rc == -2) { bp_err_bus_engine_busy(conn_id, "spi"); return; }
     if (rc != 0)  { send_error(conn_id, "invalid spi arguments"); return; }
+    s_hz = fpga_spi_hz_for_half(half);
+    la_pins_set_spi_hz(s_hz);   /* before the claims: a fast clock gets the 2.2k pull-up in 5 V mode */
     for (unsigned i = 0; i < 4; i++) la_pins_claim(k_fns[i], LA_GPIO_NONE, 0, &pins[i], 1);
     memcpy(s_pins, pins, sizeof(s_pins));
-    s_hz      = fpga_spi_hz_for_half(half);
     s_mode    = (uint8_t)mode;
     s_cs_held = false;
 
