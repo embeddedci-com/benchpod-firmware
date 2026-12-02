@@ -63,7 +63,7 @@
 # features/features.json (hosts) and stm32h563/src/bp_features.h (firmware).
 
 schema = 1
-revision = 28
+revision = 29
 api = 2
 min_client_api = 2
 floor = "3.9.2"
@@ -1124,3 +1124,11 @@ requires = ["vref_out"]
 docs = "API.md#pin-21-from-the-dut-external-reference"
 dated = "code"
 note = "la_voltage takes vref \"dut\" (and \"pod\"): both of the pod's sources for pin 21 go off and the DUT's own rail supplies it, checked at 1.65 to 5.5 V; refused with BP0096 (the pod supplies pin 21 again) when it is not. Not together with 5 V I/O. The vref_out reply has source \"dut\" (set_mv 0) and the state dut_missing while the DUT's rail is down. A wiring profile's \"vref\": \"dut\" is applied with its I/O voltage."
+
+[features.la_pull_auto]
+rev = 29
+firmware = "next"
+requires = ["vref_out"]
+docs = "API.md#pull-resistors-on-digital-v4"
+dated = "code"
+note = "In 5 V mode the pod pulls up, by itself, the lines it drives push-pull (UART TX, SPI clock, data and chip select, GPIO output, step, SWD and JTAG clocks, an emulated sensor's TX): 10k, 2.2k for SPI clock and data above 1 MHz. The pull shows in la_pins. A pull you set (la pull, set_pull, a profile's pulls), off included, always wins; la pull takes auto to give a channel back. I2C, one-wire and open-drain lines are not touched."

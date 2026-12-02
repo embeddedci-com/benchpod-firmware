@@ -180,7 +180,7 @@ CHCAL_SRCS := test_ch_calibrate.c ../src/command_handler_analog.c ../src/adc_cal
 CHCAPTURE_SRCS := test_ch_capture.c ../src/gw_caps.c ../src/command_handler_capture.c ../src/bp_json.c ../src/b64url.c \
                   ../src/adc_pool.c ../src/psram_regions.c ../src/la_pins.c ../src/la_pull.c fake_pull.c ../src/pull_exp_logic.c ../src/board_caps.c ../src/psram_alloc.c ../src/la_rate.c ../src/bp_errors.c
 # The LA pull commands and the pull driver on every board revision (shim_pull: pull_exp.c's HAL).
-CHPINS_SRCS := test_ch_pins.c ../src/gw_caps.c ../src/command_handler_pins.c ../src/la_pull.c ../src/pull_tca9554.c ../src/la_pins.c ../src/board_caps.c \
+CHPINS_SRCS := test_ch_pins.c ../src/gw_caps.c ../src/command_handler_pins.c ../src/la_pull.c ../src/la_pull_auto.c ../src/pull_tca9554.c ../src/la_pins.c ../src/board_caps.c \
                ../src/bp_json.c ../src/pull_exp.c ../src/pull_exp_logic.c ../src/bp_errors.c
 # status: the real handler with its inputs faked at their longest, the caps[] list from cloud_caps.c.
 CHSTATUS_SRCS := test_ch_status.c ../src/log_ring.c ../src/command_handler_status.c ../src/vdd_sag.c ../src/ice40_switch.c ../src/cloud_caps.c ../src/bp_json.c

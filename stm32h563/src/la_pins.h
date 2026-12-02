@@ -101,11 +101,27 @@ uint16_t       la_pins_owned_mask(void);       /* pins whose function is not non
    What each channel's resistor can do, what is engaged and the requests are in la_pull.h; the pin
    table only adds which strength a pin's function wants. */
 
-/* The strength the pod picks for a channel from its function (5v-support 12.4): 2.2k for I2C,
-   one-wire UART and open-drain gpio, and for pod outputs in 5 V mode (the pull-up lifts them from
-   3.3 V); 10k otherwise (UART RX hold, straps, idle levels, DE bias).  io_mv is the I/O voltage
-   (la_io_get_mv). */
-pull_str_t    la_pull_strength_for(unsigned la, int io_mv);
+/* The strength the pod picks for a channel from its function (5v-support 12.4, 12.10): 2.2k for
+   I2C, one-wire UART and open-drain gpio, and for the SPI clock and data while the SPI master
+   runs above LA_PULL_FAST_SPI_HZ (la_pins_set_spi_hz); 10k otherwise (pod outputs in 5 V mode, UART
+   RX hold, straps, idle levels, DE bias). */
+pull_str_t    la_pull_strength_for(unsigned la, int io_mv);   /* io_mv: unused since the 5 V rule moved */
+/* The one threshold: an SPI clock above this gets the 2.2k pull-up in 5 V mode. */
+#define LA_PULL_FAST_SPI_HZ 1000000u
+/* The SPI master's clock while a session runs (0 = none).  Set before the session claims its pins
+   and cleared before it releases them. */
+void          la_pins_set_spi_hz(uint32_t hz);
+
+/* The automatic pull-up (digital v4, 5 V mode): does the pod pull `la` up by itself, and with
+   which strength?  Only a line the pod drives push-pull: its function drives (la_fn_drives: UART
+   TX, SPI SCK/MOSI/CS, GPIO output, step, JTAG/SWD clock, an emulated sensor's TX/MISO/DRDY, ...)
+   and is not shared with the DUT (SWDIO), and the wiring says nothing against it (not bidir, not
+   dut_output).  Never a line the DUT drives, an unclaimed line, or an open-drain one (I2C,
+   one-wire, open-drain gpio keep their own rules).  io_mv is la_io_get_mv(): false unless 5000. */
+bool          la_pins_pull_auto(unsigned la, int io_mv, pull_str_t *str);
+/* Called after a pin's function or direction changed (claim, release, la_dir), with the pin.  One
+   hook (la_pull_auto.c); none = nothing happens (host tests of the table alone). */
+void          la_pins_set_changed_hook(void (*hook)(unsigned la));
 
 /* What GPIO_SET should hold on the pin's static latch: 0 low, 1 high, 2 high-Z.  Only a gpio
    output / open_drain-low pin drives; everything else (none, gpio input, engine functions) is

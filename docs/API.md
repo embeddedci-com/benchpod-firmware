@@ -2213,8 +2213,25 @@ The pod picks the strength from the pin's function unless the host names one:
 | Pin function | Strength |
 |---|---|
 | I2C (emulated sensor or I2C master), one-wire UART, gpio `open_drain` | 2.2k |
-| Pod outputs (gpio output, UART TX, SPI, SWD) in 5 V mode: the pull-up lifts the line from 3.3 V to 5 V | 2.2k |
-| Everything else (UART RX hold, straps, idle levels, RS-485 DE bias) | 10k |
+| SPI clock and data (MOSI) while the SPI clock is above 1 MHz | 2.2k |
+| Everything else (pod outputs in 5 V mode, UART RX hold, straps, idle levels, RS-485 DE bias) | 10k |
+
+**The automatic pull-up (feature `la_pull_auto`, firmware after 4.0.11).** The level shifters
+only pull low, so in 5 V mode a pod output has no way to reach 5 V without a pull-up to pin 21.
+When the I/O voltage is 5 V, the pod pulls up by itself every line it drives push-pull: UART TX,
+SPI clock, data and chip select, a gpio `output`, step and direction, the SWD and JTAG clocks,
+the other JTAG outputs, an emulated sensor's TX, MISO and data-ready, and the RS-485 DE line.
+The strength is 10k (about 170 ns to 3.5 V, fine to about 1 MHz, and the least current if
+something else drives the line); the SPI clock and data get 2.2k (about 40 ns) while the SPI clock
+is above 1 MHz. It goes on when the pin is claimed and off when it is released, and it is a real
+pull: `la_pins` shows it (`"on": true`) and `la_pull` reports it, and it follows the rules
+below (held with pin 21, suspended with the DUT's power). The pod never pulls up a line the DUT
+drives (captured inputs, UART RX, MISO, `gpio` `input`), a line nothing uses, a line the wiring marks `bidir` or `dut_output`,
+or SWDIO. I2C, one-wire UART and `open_drain` gpio lines keep their own rules (they are pulled up
+by the host, 2.2k). **A pull you set always wins**, `"off"` too: after any `la_pull` with `up`,
+`down` or `off` on a channel, the pod leaves that channel alone until you give it back with
+`"pull":"auto"` (or the pod restarts). The setting persists after the pin is released, as
+pulls always did.
 
 ```json
 {"cmd": "la_pull", "la": 9, "pull": "down", "strength": "both"}
@@ -2222,6 +2239,8 @@ The pod picks the strength from the pin's function unless the host names one:
   "dirs": ["up","down"], "strength": "both", "strengths": ["10k","2.2k","both"], "pullups_available": true}}
 ```
 
+- `pull` also takes `"auto"` (firmware after 4.0.11): the channel goes back to the pod's own rule
+  above, its pull off until a pod-driven line is claimed on it. Other boards accept it and do nothing.
 - `strength` (optional, digital v4): `"10k"`, `"2.2k"` or `"both"`. Without it the pod picks
   from the table above. Other boards ignore it, as older firmware does.
 - The reply adds `strength` (`"none"` when off) and `strengths`.

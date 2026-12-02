@@ -29,6 +29,7 @@
 #include "vref_out.h"
 #include "dut_supply.h"
 #include "la_pull.h"
+#include "la_pull_auto.h"
 #include "cal_data.h"
 #include "usb_cc.h"
 #include "nrst_ctrl.h"
@@ -205,6 +206,7 @@ int main(void)
     i2c_bus_init();         /* I2C1 power/IO bus  */
     target_power_init();    /* eFuse EN driven OFF ASAP (glitch-sensitive) */
     la_pull_init();         /* the LA pull backend; digital v4: expanders out of reset once pin 21 is up */
+    la_pull_auto_init();    /* digital v4, 5 V mode: pull up the lines the pod drives */
     efuse_flt_init();       /* FLT: a real fault, or reverse-current blocking */
     (void)ina_pod_present(); /* pod current monitor fitted? (cached for status/caps) */
     input_alert_init();     /* digital v4: U35's input undervoltage alert on PE10 (input_alert.h) */

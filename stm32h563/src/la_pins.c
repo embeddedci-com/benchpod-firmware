@@ -20,7 +20,12 @@ typedef struct {
 static la_pin_t s_pin[LA_PINS_COUNT + 1];   /* index 1..14 */
 static uint8_t  s_dir[LA_PINS_COUNT + 1];   /* la_dir_t; survives la_pins_reset (it is the wiring) */
 static bool     s_powered = true;
+static uint32_t s_spi_hz;   /* the SPI master's clock while a session runs, else 0 (la_pull_strength_for) */
+static void   (*s_changed)(unsigned la);   /* la_pins_set_changed_hook */
 static la_owner_namer_t s_namer;
+
+void la_pins_set_changed_hook(void (*hook)(unsigned la)) { s_changed = hook; }
+static void changed(unsigned la) { if (s_changed) s_changed(la); }
 
 void la_pins_set_owner_namer(la_owner_namer_t namer) { s_namer = namer; }
 
@@ -52,7 +57,7 @@ void la_pins_reset(void) {
 
 /* ---- what each function does to its line ----
    One row per function: its name, whether it drives the line push-pull (la_fn_drives), whether the
-   pod gives it the 2.2k pull (la_pull_strength_for), and why it can't share the line with an
+   pod gives it the 2.2k pull (la_pull_strength_for), why it can't share the line with an
    engaged pull-DOWN (NULL = it can; pull-ups never conflict: every function here either drives
    the line or wants it idling high).  gpio depends on its mode and is handled where it matters. */
 #define PD_IDLE_HIGH  "the line idles high"
@@ -149,14 +154,29 @@ uint16_t la_pins_owned_mask(void) {
 
 /* ---- pull strength by function (the pull tables are in la_pull.c) ---- */
 
+void la_pins_set_spi_hz(uint32_t hz) { s_spi_hz = hz; }
+
 pull_str_t la_pull_strength_for(unsigned la, int io_mv) {
+    (void)io_mv;   /* the I/O voltage no longer changes the strength; the argument stays for the callers */
     if (la < 1u || la > LA_PINS_COUNT) return PULL_STR_10K;
     la_fn_t fn = (la_fn_t)s_pin[la].fn;
     la_gpio_mode_t mode = la_pins_gpio(la);
     if (fn_attr(fn)->pull_2k2) return PULL_STR_2K2;   /* I2C, the I2C master, one-wire UART */
     if (fn == LA_FN_GPIO && mode == LA_GPIO_OPEN_DRAIN) return PULL_STR_2K2;
-    if (io_mv == 5000 && la_fn_drives(fn, mode)) return PULL_STR_2K2;   /* lift a 3.3 V high to 5 V */
+    /* A fast SPI clock and its data need the faster edge (the pull-up is the only thing that
+       lifts the line to 5 V); every other line is fine with 10k. */
+    if ((fn == LA_FN_SPI_SCK || fn == LA_FN_SPI_MOSI) && s_spi_hz > LA_PULL_FAST_SPI_HZ) return PULL_STR_2K2;
     return PULL_STR_10K;
+}
+
+bool la_pins_pull_auto(unsigned la, int io_mv, pull_str_t *str) {
+    if (!la_ok(la) || io_mv != 5000) return false;
+    la_fn_t fn = (la_fn_t)s_pin[la].fn;
+    if (!la_fn_drives(fn, la_pins_gpio(la)) || fn == LA_FN_SWD_DIO) return false;   /* SWDIO: the DUT drives it too */
+    la_dir_t d = (la_dir_t)s_dir[la];
+    if (d == LA_DIR_BIDIR || d == LA_DIR_DUT_OUTPUT) return false;
+    *str = la_pull_strength_for(la, io_mv);
+    return true;
 }
 
 int la_pins_drive(unsigned la) {
@@ -256,7 +276,11 @@ bool la_dir_parse(const char *s, la_dir_t *out) {
 }
 
 la_dir_t la_pins_dir(unsigned la) { return la_ok(la) ? (la_dir_t)s_dir[la] : LA_DIR_UNKNOWN; }
-void     la_pins_set_dir(unsigned la, la_dir_t d) { if (la_ok(la)) s_dir[la] = (uint8_t)d; }
+void     la_pins_set_dir(unsigned la, la_dir_t d) {
+    if (!la_ok(la)) return;
+    s_dir[la] = (uint8_t)d;
+    changed(la);
+}
 
 bool la_fn_drives(la_fn_t fn, la_gpio_mode_t mode) {
     if (fn == LA_FN_GPIO) return mode == LA_GPIO_OUTPUT;
@@ -285,7 +309,7 @@ uint8_t la_pins_warnings(unsigned la, uint16_t pull_mask) {
     bool pull_on = (pull_mask & (1u << (la - 1u))) != 0 && la_pull_dir(la) != LA_PULL_NONE;
     bool drives  = la_fn_drives(fn, mode);
     uint8_t w = 0;
-    if (pull_on && drives) w |= LA_WARN_PULL_VS_DRIVE;
+    if (pull_on && drives && !la_pull_is_auto(la)) w |= LA_WARN_PULL_VS_DRIVE;   /* the pod's own pull-up is no warning */
     /* Driven high: a gpio output at 1, or an engine pin that idles high (UART TX, SPI CS, SWD). */
     bool high = (fn == LA_FN_GPIO) ? (mode == LA_GPIO_OUTPUT && s_pin[la].level) : drives;
     if (!s_powered && (high || (pull_on && la_pull_dir(la) == LA_PULL_UP))) w |= LA_WARN_UNPOWERED;
@@ -357,6 +381,7 @@ void la_pins_claim(la_fn_t fn, la_gpio_mode_t mode, uint8_t level, const uint8_t
         s_pin[la].gpio  = (fn == LA_FN_GPIO) ? (uint8_t)mode : (uint8_t)LA_GPIO_NONE;
         s_pin[la].level = level ? 1u : 0u;
         s_pin[la].owner = 0u;   /* a sensor sets its owner bits after the claim */
+        changed(la);
     }
 }
 
@@ -365,7 +390,9 @@ void la_pins_set_level(unsigned la, uint8_t level) {
 }
 
 void la_pins_release(unsigned la) {
-    if (la_ok(la)) memset(&s_pin[la], 0, sizeof(s_pin[la]));
+    if (!la_ok(la)) return;
+    memset(&s_pin[la], 0, sizeof(s_pin[la]));
+    changed(la);
 }
 
 uint16_t la_pins_release_fn(la_fn_t fn) {
