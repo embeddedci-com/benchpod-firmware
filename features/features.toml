@@ -261,6 +261,11 @@ firmware = "4.0.11"
 gateware = 69
 date = "2026-12-01"
 
+[[releases]]
+firmware = "4.0.12"
+gateware = 69
+date = "2026-12-02"
+
 [features.gpio]
 rev = 1
 firmware = "3.9.2"
@@ -1119,7 +1124,7 @@ note = "prog_flash warns when its data line cannot be pulled up (LA9-LA14 have n
 
 [features.vref_dut]
 rev = 28
-firmware = "next"
+firmware = "4.0.12"
 requires = ["vref_out"]
 docs = "API.md#pin-21-from-the-dut-external-reference"
 dated = "code"
@@ -1127,7 +1132,7 @@ note = "la_voltage takes vref \"dut\" (and \"pod\"): both of the pod's sources f
 
 [features.la_pull_auto]
 rev = 29
-firmware = "next"
+firmware = "4.0.12"
 requires = ["vref_out"]
 docs = "API.md#pull-resistors-on-digital-v4"
 dated = "code"

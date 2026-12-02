@@ -101,4 +101,4 @@ The public page is https://embeddedci.com/docs/errors (one anchor per code). Rul
 | BP0093 | `reboot_hard_not_on_pod` | board | 4.0.8 | This pod cannot power-cycle itself |
 | BP0094 | `duplicate_json_key` | protocol | 4.0.8 | The command repeats the key {key} |
 | BP0095 | `prog_data_no_pull` | io | 4.0.10 | LA{la} cannot pull up on this board: the data line floats when released |
-| BP0096 | `vref_dut_missing` | io | next | The DUT does not supply the I/O reference (VREF OUT, {mv} mV) |
+| BP0096 | `vref_dut_missing` | io | 4.0.12 | The DUT does not supply the I/O reference (VREF OUT, {mv} mV) |
