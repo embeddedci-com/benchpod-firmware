@@ -11,14 +11,14 @@ own. A submodule bump needs a firmware build, the host tests and a bench run bef
 
 | Library | Path | Pinned at | Notes |
 |---|---|---|---|
-| STM32H5 HAL | `stm32h563/lib/stm32cube/stm32h5xx_hal_driver` | v1.7.0+1 (`56e28db`) | The commit STM32CubeH5 v1.7.0 pins (v1.7.0 plus an Ethernet PTP fix). |
+| STM32H5 HAL | `stm32h563/lib/stm32cube/stm32h5xx_hal_driver` | v1.7.0+16 (`71eb094`) | 15 untagged commits past the one STM32CubeH5 v1.7.0 pins (`56e28db`), for the Ethernet fixes (receive descriptor race, RMII at 10 Mbit/s). Go back to a commit a STM32CubeH5 release pins when one includes them. |
 | CMSIS device (STM32H5) | `stm32h563/lib/stm32cube/cmsis_device_h5` | v1.7.0 (`884b8dc`) | The commit STM32CubeH5 v1.7.0 pins. |
 | CMSIS core | `stm32h563/lib/stm32cube/cmsis_core` | v5.9.0_20250520 | `Include/` is byte-identical to STM32CubeH5 v1.6.0's and v1.7.0's `Drivers/CMSIS/Include` (Core 5.6). Dependabot ignores it: bump it by hand with the HAL. |
 | LAN8742 PHY driver | `stm32h563/lib/stm32cube/stm32-lan8742` | v1.0.4 (`9f365d0`) | The commit STM32CubeH5 v1.6.0 and v1.7.0 pin. |
 | mbedTLS (ST package) | `stm32h563/lib/stm32cube/stm32-mw-mbedtls` | v3.6.6_20260511 | TLS for the cloud link and the LAN TLS server, SHA-256 for OTA and blobs. The version STM32CubeH5 v1.7.0 pins (v1.6.0 had 3.6.4). |
-| FreeRTOS kernel | `stm32h563/lib/FreeRTOS-Kernel` | `ca75944` (main) | Port `GCC/ARM_CM33_NTZ`. |
-| lwIP (ST package) | `stm32h563/lib/stm32_mw_lwip` | v2.2.1_20250804 | Patched altcp TLS glue lives in `src/altcp_tls_bp/`. |
-| TinyUSB | `stm32h563/lib/tinyusb` | `91cdc7b` (master) | CDC + NCM device. |
+| FreeRTOS kernel | `stm32h563/lib/FreeRTOS-Kernel` | `54c60e7` (main) | Port `GCC/ARM_CM33_NTZ`. |
+| lwIP (ST package) | `stm32h563/lib/stm32_mw_lwip` | v2.2.1_20250804 | Patched altcp TLS glue lives in `src/altcp_tls_bp/`. Dependabot ignores it: ST publishes 2.1.x and 2.2.x releases on the same branch, so the newest commit can be a downgrade (`a2e5da4` is 2.1.2). Bump it by hand. v2.2.1_20260817 changes only `system/OS/sys_arch.c`, which we do not build. |
+| TinyUSB | `stm32h563/lib/tinyusb` | `0d97137` (master) | CDC + NCM device. |
 | scpi-parser | `stm32h563/lib/scpi-parser` | `8866159` | |
 | Monocypher | `stm32h563/lib/monocypher` | 4.0.3+ (`ab2b16d`) | Ed25519 firmware and blob signatures. |
 
@@ -38,8 +38,8 @@ another copy laid out like `lib/stm32cube/`.
 
 ## Open
 
-Nothing pending: firmware 3.10.0 builds from STM32CubeH5 v1.7.0's components (HAL, CMSIS device,
-mbedTLS 3.6.6). Its HAL changes for the H563 are new flash lock functions, RCC, UART and RNG
+Nothing pending. Firmware 3.10.0 moved to STM32CubeH5 v1.7.0's components (HAL, CMSIS device,
+mbedTLS 3.6.6); the HAL has since moved past it (see the table). The v1.7.0 HAL changes for the H563 are new flash lock functions, RCC, UART and RNG
 additions, and Ethernet fixes for PTP and L3 filters (neither used); the Ethernet init, start and
 transmit paths are the same as v1.6.0.
 
