@@ -2216,7 +2216,7 @@ The pod picks the strength from the pin's function unless the host names one:
 | SPI clock and data (MOSI) while the SPI clock is above 1 MHz | 2.2k |
 | Everything else (pod outputs in 5 V mode, UART RX hold, straps, idle levels, RS-485 DE bias) | 10k |
 
-**The automatic pull-up (feature `la_pull_auto`, firmware after 4.0.11).** The level shifters
+**The automatic pull-up (feature `la_pull_auto`, firmware 4.0.12+).** The level shifters
 only pull low, so in 5 V mode a pod output has no way to reach 5 V without a pull-up to pin 21.
 When the I/O voltage is 5 V, the pod pulls up by itself every line it drives push-pull: UART TX,
 SPI clock, data and chip select, a gpio `output`, step and direction, the SWD and JTAG clocks,
@@ -2239,7 +2239,7 @@ pulls always did.
   "dirs": ["up","down"], "strength": "both", "strengths": ["10k","2.2k","both"], "pullups_available": true}}
 ```
 
-- `pull` also takes `"auto"` (firmware after 4.0.11): the channel goes back to the pod's own rule
+- `pull` also takes `"auto"` (firmware 4.0.12+): the channel goes back to the pod's own rule
   above, its pull off until a pod-driven line is claimed on it. Other boards accept it and do nothing.
 - `strength` (optional, digital v4): `"10k"`, `"2.2k"` or `"both"`. Without it the pod picks
   from the table above. Other boards ignore it, as older firmware does.
@@ -2639,7 +2639,7 @@ refuses `5000` as before (`"la voltage must be 1800 or 3300 (mv)"`).
 
 #### Pin 21 from the DUT (external reference)
 
-Digital v4 (feature `vref_dut`, hardware fact `vref_out`; firmware after 4.0.11). When the DUT has its own I/O rail and that
+Digital v4 (feature `vref_dut`, hardware fact `vref_out`; firmware 4.0.12+). When the DUT has its own I/O rail and that
 rail is wired to J1 pin 21, the pod can stop supplying pin 21 and use the DUT's rail as the reference
 for its level shifters and pull resistors. Only you know that the DUT's rail is on pin 21, so it is a
 setting, `vref`, and the pod only checks it. No v4 board is built yet: this is tested on the host with a
