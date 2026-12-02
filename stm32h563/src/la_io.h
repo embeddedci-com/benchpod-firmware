@@ -79,5 +79,13 @@ int  la_vccio_readback_mv(void);
    la_vccio_set_mv()'s error for the 3.3 V step.  la_vccio_set_mv(LA_VCCIO_5V0) calls it on a
    board with board_caps()->la_5v; exposed for the host test. */
 int  la_io_set_5v(void);
+/* Pin 21 from the DUT, or from the pod again (digital v4; see la_io.c).  la_io_set_vref_dut: 0 ok
+   (also when it already is), -1 not on this board, -2 while the I/O voltage is 5 V, -3 the DUT does
+   not supply pin 21 (the pod is back on the bank; the reading is vref_out_last_mv()).
+   la_io_set_5v returns -4 while the DUT supplies pin 21.  Both block like la_vccio_set_mv. */
+int  la_io_set_vref_dut(void);
+int  la_io_set_vref_pod(void);
+/* Put the I/O voltage back to what la_io_get_mv() said before a change that was then refused. */
+void la_io_restore(int io_mv);
 
 #endif /* LA_IO_H */

@@ -102,7 +102,15 @@ int vref_out_set_source(vref_src_t src)
 {
     if (!s_present) return -1;
     if (src == s_src) return 0;
-    if (src == VREF_SRC_5V) {
+    if (src == VREF_SRC_DUT) {
+        /* Both pod sources off: U68 stays off (it is, from the bank; from 5 V it goes off now), PR1
+           low points U67 at VIN2, which has no power.  The expanders go in reset before pin 21
+           stops following the bank, and no hold is needed: pin 21 is read before it counts as up. */
+        s_hold = false;
+        set_up(false);
+        sw_5v(false);
+        sel_5v();
+    } else if (src == VREF_SRC_5V) {
         sw_5v(true);
         HAL_Delay(3);        /* the switch's soft start (datasheet, not measured), before U67 is pointed at it */
         sel_5v();
@@ -160,7 +168,13 @@ void vref_out_poll(uint32_t now_ms)
     (void)vref_out_measure_mv();
     if (s_state != was) {
         int set = setpoint();
-        if (s_state == VREF_HIGH)
+        if (s_src == VREF_SRC_DUT && s_state == VREF_DUT_MISSING)
+            LOG_W("[vref] pin 21 at %d mV: the DUT does not supply it (the pull resistors are off "
+                  "until it does)\n", s_mv);
+        else if (s_state == VREF_HIGH && s_src == VREF_SRC_DUT)
+            LOG_W("[vref] pin 21 at %d mV, above the %d mV the pod takes from the DUT\n",
+                  s_mv, VREF_DUT_MAX_MV);
+        else if (s_state == VREF_HIGH)
             LOG_W("[vref] pin 21 at %d mV, above its %d mV setting: a DUT signal above "
                   "the I/O voltage lifts it through the pulls; select 5 V or remove the signal\n",
                   s_mv, set);

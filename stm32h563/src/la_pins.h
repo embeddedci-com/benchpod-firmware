@@ -153,6 +153,9 @@ bool la_pins_check_level(const uint8_t *las, size_t n, char *err, size_t cap);
 /* May the LA bank switch from cur_mv to new_mv?  Refused while any pin is owned, unless the
    voltage does not change.  An invalid new_mv is allowed here (the caller rejects it). */
 bool la_pins_check_voltage_change(int cur_mv, int new_mv, char *err, size_t cap);
+/* The same refusal for a change of pin 21's source (digital v4: pod or DUT): the caller says a
+   change is wanted. */
+bool la_pins_check_vref_change(char *err, size_t cap);
 
 /* ---- commits (no checks) ---- */
 void     la_pins_claim(la_fn_t fn, la_gpio_mode_t mode, uint8_t level,

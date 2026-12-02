@@ -163,7 +163,7 @@ void send_error(int conn_id, const char *message) {
    when a voltage is set; otherwise emits an error and returns false. */
 bool require_la_voltage(int conn_id) {
     if (!la_voltage_from_profile()) {
-        bp_err_la_voltage_not_set(conn_id);
+        la_voltage_refuse(conn_id);
         return false;
     }
     return true;

@@ -21,6 +21,7 @@
  */
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
 
 #include "vref_out.h"
 #include "pull_exp.h"
@@ -393,6 +394,133 @@ static void test_5v_again(void)
     CHECK(chips_have(PULL_EXP_UP, PULL_EXP_DOWN), "pulls back");
 }
 
+/* ---- pin 21 from the DUT (source dut): both pod sources off, the DUT's rail on the pin ----
+   The DUT is v_feed (it holds pin 21 at its rail; the model lets the pod's bank share the node
+   when it is selected, which is the real contention the order of the switch avoids). */
+
+/* The bank at `mv`, no DUT, LA2 pulled up and LA8 down, nothing held. */
+static void on_bank(int mv)
+{
+    limit_mv = 0;
+    c_dut = 0; v_feed = 0;
+    pin_short = no_5v = adc_dead = false;
+    CHECK(la_io_set_vref_pod() == 0, "pod supplies pin 21");
+    worker_ms(300);
+    CHECK(la_vccio_set_mv(mv) == 0, "bank %d", mv);
+    worker_ms(300);
+    CHECK(la_pull_backend_exp.set(2, LA_PULL_UP, PULL_STR_10K) == 0 &&
+          la_pull_backend_exp.set(8, LA_PULL_DOWN, PULL_STR_2K2) == 0, "pulls on");
+    CHECK(chips_have(PULL_EXP_UP, PULL_EXP_DOWN) && vref_out_source() == VREF_SRC_BANK, "on the bank");
+    clear_flags();
+}
+
+static void check_dut_safe(const char *what)
+{
+    CHECK(bad_dip == 0, "%s: out of reset with pin 21 down (%u steps)", what, bad_dip);
+    CHECK(bad_write == 0, "%s: %u expander writes in reset or with pin 21 down", what, bad_write);
+    CHECK(bad_pull == 0, "%s: a pull-up on above the DUT maximum (%u steps)", what, bad_pull);
+}
+
+/* A DUT at `v` is accepted: the pod's sources are off, pin 21 is the DUT's, the pulls come back as they were. */
+static void test_dut_ok(double v, int bank_mv)
+{
+    char what[40];
+    snprintf(what, sizeof(what), "dut at %.2f V, bank %d", v, bank_mv);
+    on_bank(bank_mv);
+    v_feed = v;
+    limit_mv = VREF_DUT_MAX_MV;
+    const double t0 = t_s;
+    CHECK(la_io_set_vref_dut() == 0 && vref_out_source() == VREF_SRC_DUT, "%s: accepted", what);
+    CHECK(!en_5v && !sel_bank_, "%s: U68 off, PR1 low", what);
+    CHECK(t_s - t0 < 0.040, "%s: took %.1f ms", what, (t_s - t0) * 1e3);
+    worker_ms(100);
+    CHECK(vref_out_state() == VREF_OK && vref_out_rail_up() && fabs(vref_out_last_mv() - v * 1000.0) < 60,
+          "%s: ok at %d mV", what, vref_out_last_mv());
+    CHECK(chips_have(PULL_EXP_UP, PULL_EXP_DOWN), "%s: the pulls are back as asked", what);
+    CHECK(la_io_get_mv() == bank_mv, "%s: the pod's I/O voltage stays", what);
+    char buf[160];
+    bp_emit_t e;
+    bp_emit_init(&e, buf, sizeof(buf));
+    vref_out_emit(&e);
+    CHECK(strstr(buf, "\"source\":\"dut\",\"set_mv\":0,") && strstr(buf, "\"state\":\"ok\",\"up\":true"),
+          "%s: reported: %s", what, buf);
+    check_dut_safe(what);
+}
+
+/* The DUT's rail goes away and comes back (power_off of the DUT rail, then power_on). */
+static void test_dut_rail_cycle(void)
+{
+    on_bank(LA_VCCIO_3V3);
+    v_feed = 3.3;
+    limit_mv = VREF_DUT_MAX_MV;
+    CHECK(la_io_set_vref_dut() == 0, "cycle: accepted");
+    worker_ms(100);
+    CHECK(chips_have(PULL_EXP_UP, PULL_EXP_DOWN), "cycle: pulls on");
+    /* The DUT rail off: pin 21 collapses.  The expanders reset themselves below 1.4 V before the
+       worker's next 50 ms sample sees it, so what counts is how soon the hook holds them. */
+    limit_mv = 0;
+    v_feed = 0;
+    const double t_off_dut = t_s;
+    while (!rst_low && t_s - t_off_dut < 0.2) worker_ms(1);
+    CHECK(rst_low && t_s - t_off_dut < 0.08, "cycle: held in reset %.0f ms after the rail went", (t_s - t_off_dut) * 1e3);
+    worker_ms(300);
+    CHECK(vref_out_source() == VREF_SRC_DUT && vref_out_state() == VREF_DUT_MISSING, "cycle: state %s",
+          vref_state_name(vref_out_state()));
+    CHECK(rst_low && !vref_out_rail_up() && held_is_pin21(), "cycle: the expanders are in reset, held pin21_down");
+    CHECK(la_pull_backend_exp.set(3, LA_PULL_UP, PULL_STR_10K) == LA_PULL_ERR_RAIL, "cycle: a pull is refused");
+    CHECK(v_pin < 0.05, "cycle: the pod does not drive pin 21 (%.2f V)", v_pin);
+    char buf[160];
+    bp_emit_t e;
+    bp_emit_init(&e, buf, sizeof(buf));
+    vref_out_emit(&e);
+    CHECK(strstr(buf, "\"source\":\"dut\"") && strstr(buf, "\"state\":\"dut_missing\",\"up\":false"),
+          "cycle: reported: %s", buf);
+    v_feed = 3.3;                      /* the DUT rail on again */
+    worker_ms(300);
+    CHECK(vref_out_state() == VREF_OK && chips_have(PULL_EXP_UP, PULL_EXP_DOWN), "cycle: back as it was");
+    CHECK(bad_write == 0, "cycle: %u expander writes in reset or with pin 21 down", bad_write);
+}
+
+/* No DUT rail, or one outside 1.65 to 5.5 V: refused, the pod supplies pin 21 again, the pulls as asked. */
+static void test_dut_refused(double v, const char *what)
+{
+    on_bank(LA_VCCIO_3V3);
+    v_feed = v;
+    limit_mv = 3300 + VREF_HIGH_MARGIN_MV;
+    if (v > 3.5) limit_mv = 0;          /* a DUT above the bank feeds pin 21: the hold keeps the pulls off */
+    CHECK(la_io_set_vref_dut() == -3, "%s: refused", what);
+    CHECK(vref_out_source() == VREF_SRC_BANK && sel_bank_ && !en_5v, "%s: back on the bank", what);
+    CHECK(vref_out_last_mv() >= 0 && fabs(vref_out_last_mv() - v * 1000.0) < 120, "%s: BP0096 reports %d mV", what,
+          vref_out_last_mv());
+    v_feed = 0;
+    worker_ms(300);
+    CHECK(vref_out_state() == VREF_OK && v_pin > 3.2 && chips_have(PULL_EXP_UP, PULL_EXP_DOWN),
+          "%s: the pod's 3.3 V and the pulls are back (%.2f V)", what, v_pin);
+    CHECK(bad_dip == 0 && bad_write == 0, "%s: no write with pin 21 down (%u, %u)", what, bad_dip, bad_write);
+    /* A DUT between 0 and the bank holding pin 21 low drags the shared node while U67 connects the
+       bank: the same contention as a DUT that is wired wrong, not modeled further. */
+    /* Pin 21 was down while U67 reconnected the bank, which shares its charge with pin 21's 1.2 uF:
+       LA_VCCIO dips to about 3.0 V for a moment (no pin in use: the change is refused otherwise). */
+    CHECK((v > 0.01 && v < 3.3) || bank_min * 1000.0 > 2950, "%s: LA_VCCIO went down to %.2f V", what, bank_min);
+}
+
+/* Back from the DUT to the pod, also while the DUT still feeds the pin. */
+static void test_dut_to_pod(void)
+{
+    on_bank(LA_VCCIO_1V8);
+    v_feed = 3.3;
+    CHECK(la_io_set_vref_dut() == 0, "to pod: dut");
+    worker_ms(100);
+    limit_mv = 1800 + VREF_HIGH_MARGIN_MV;
+    CHECK(la_io_set_vref_pod() == 0 && vref_out_source() == VREF_SRC_BANK, "to pod: back");
+    CHECK(rst_low && !vref_out_rail_up(), "to pod: the DUT's 3.3 V is above 1.8 V: the pulls stay off");
+    v_feed = 0;
+    worker_ms(300);
+    CHECK(chips_have(PULL_EXP_UP, PULL_EXP_DOWN) && vref_out_state() == VREF_OK && v_pin > 1.7 && v_pin < 2.0,
+          "to pod: pulls back at 1.8 V (%.2f V)", v_pin);
+    CHECK(bad_pull == 0 && bad_write == 0 && bad_dip == 0, "to pod: safe");
+}
+
 static void test_old_board(void)
 {
     board_caps_init(BOARD_REV_V3);
@@ -434,6 +562,16 @@ int main(void)
     test_no_reading();
     test_short();
     test_5v_again();
+    test_dut_ok(3.3, LA_VCCIO_3V3);
+    test_dut_ok(1.8, LA_VCCIO_1V8);
+    test_dut_ok(1.7, LA_VCCIO_3V3);
+    test_dut_ok(5.0, LA_VCCIO_3V3);
+    test_dut_ok(5.4, LA_VCCIO_1V8);
+    test_dut_rail_cycle();
+    test_dut_refused(0.0, "no DUT");
+    test_dut_refused(1.0, "DUT at 1.0 V");
+    test_dut_refused(5.8, "DUT at 5.8 V");
+    test_dut_to_pod();
     printf("test_vref_switch: %d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

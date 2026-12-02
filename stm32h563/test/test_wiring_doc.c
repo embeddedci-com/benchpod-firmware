@@ -150,6 +150,21 @@ static void test_la_mv(void) {
     CHECK(wiring_doc_json_la_mv((const uint8_t *)cut, 10) == 0);
 }
 
+static bool vref_dut_of(const char *s) { return wiring_doc_json_vref_dut((const uint8_t *)s, strlen(s)); }
+
+/* "vref":"dut" at the top level only: anything else is the pod supplying pin 21. */
+static void test_vref(void) {
+    CHECK(vref_dut_of("{\"la_mv\":3300,\"vref\":\"dut\"}"));
+    CHECK(vref_dut_of("{ \"vref\" : \"dut\" }"));
+    CHECK(!vref_dut_of("{\"vref\":\"pod\"}"));
+    CHECK(!vref_dut_of("{\"vref\":null}"));
+    CHECK(!vref_dut_of("{\"vref\":\"DUT\"}"));
+    CHECK(!vref_dut_of("{\"vref\":true}"));
+    CHECK(!vref_dut_of("{\"la_mv\":3300}"));
+    CHECK(!vref_dut_of(""));
+    CHECK(!vref_dut_of("{\"signals\":[{\"vref\":\"dut\"}],\"dut_dirs\":{\"vref\":\"dut\"}}"));
+}
+
 /* The profile's supply: result code, and the supply or the error text. */
 static wiring_supply_result_t supply_of(const char *s, supply_t *v, char *bad) {
     return wiring_doc_json_supply((const uint8_t *)s, strlen(s), v, bad, 40);
@@ -193,6 +208,7 @@ static void test_supply(void) {
 int main(void) {
     test_supply();
     test_la_mv();
+    test_vref();
     test_names();
     test_json_object();
     test_put_default_revisions();

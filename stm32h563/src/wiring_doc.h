@@ -88,6 +88,9 @@ bool wiring_doc_json_object_ok(const uint8_t *text, size_t len);
    null, another value, or a key of that name nested in another object). json need not be
    NUL-terminated. */
 uint16_t wiring_doc_json_la_mv(const uint8_t *json, size_t len);
+/* The profile's top-level "vref" is the text "dut" (pin 21 comes from the DUT, digital v4).  Any
+   other value, or none, is the pod supplying pin 21. */
+bool wiring_doc_json_vref_dut(const uint8_t *json, size_t len);
 
 /* Check an op against idx without building anything. */
 wiring_result_t wiring_doc_check(const wiring_index_t *idx, const wiring_op_t *op);

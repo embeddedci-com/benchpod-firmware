@@ -63,7 +63,7 @@
 # features/features.json (hosts) and stm32h563/src/bp_features.h (firmware).
 
 schema = 1
-revision = 27
+revision = 28
 api = 2
 min_client_api = 2
 floor = "3.9.2"
@@ -1116,3 +1116,11 @@ firmware = "4.0.10"
 dated = "code"
 docs = "API.md#prog_flash--flash-a-chip-over-its-programming-pins"
 note = "prog_flash warns when its data line cannot be pulled up (LA9-LA14 have no pull-up resistor, LA7-LA8 only pull down): the info/start reply and every status reply of the job carry warning and warning_code (BP0095), and a no answer or protocol error result ends with the same hint. The job still runs."
+
+[features.vref_dut]
+rev = 28
+firmware = "next"
+requires = ["vref_out"]
+docs = "API.md#pin-21-from-the-dut-external-reference"
+dated = "code"
+note = "la_voltage takes vref \"dut\" (and \"pod\"): both of the pod's sources for pin 21 go off and the DUT's own rail supplies it, checked at 1.65 to 5.5 V; refused with BP0096 (the pod supplies pin 21 again) when it is not. Not together with 5 V I/O. The vref_out reply has source \"dut\" (set_mv 0) and the state dut_missing while the DUT's rail is down. A wiring profile's \"vref\": \"dut\" is applied with its I/O voltage."
