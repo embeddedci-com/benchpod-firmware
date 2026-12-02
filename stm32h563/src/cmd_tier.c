@@ -245,6 +245,17 @@ int cmd_tier_light_of(const cmd_desc_t *d, const char *json) {
 
 int cmd_tier_light(const char *cmd, const char *json) { return cmd_tier_light_of(cmd_find(cmd), json); }
 
+/* dap_start "op":"id" answers one JSON object and keeps the connection JSON (dap_id.h), so the
+   single-reply cloud command channel can carry it; every other dap_start form switches to raw DAP. */
+int cmd_cloud_ok_of(const cmd_desc_t *d, const char *json) {
+    if (!cmd_has(d, CMD_F_STREAM)) return 1;
+    if (strcmp(d->key.name, "dap_start") == 0) {
+        char op[8] = {0};
+        return json && bp_json_get(json, "op", op, sizeof(op)) && strcmp(op, "id") == 0;
+    }
+    return 0;
+}
+
 int cmd_passes_lease_of(const cmd_desc_t *d, const char *json) {
     return cmd_tier_light_of(d, json) || cmd_has(d, CMD_F_ADMIN);
 }

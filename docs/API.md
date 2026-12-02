@@ -231,7 +231,8 @@ Commands that send several packets or switch the connection to raw bytes need a 
 (a LAN socket or a cloud byte tunnel). The single-reply cloud command channel refuses `capture`,
 `capture_dual`, `capture_read`, `measure`, `test`, `load`, `load_bin`, `replay`,
 `sensor_la`, `la_capture`, `dap_start`, `uart_proxy_start` and `speedtest` with
-`command not supported over cloud channel`. The USB console does not run JSON commands at all.
+`command not supported over cloud channel`. From firmware 4.0.11 it runs `dap_start` with
+`"op":"id"` (the [target ID read](dap-over-tunnel.md#target-id-read)), which answers one reply. The USB console does not run JSON commands at all.
 
 | `cmd` | Tier | Purpose | `data` returned | Multi-packet |
 |---|---|---|---|---|

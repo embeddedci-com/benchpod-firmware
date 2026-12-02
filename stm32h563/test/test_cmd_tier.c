@@ -254,8 +254,38 @@ static void test_flags_match_the_old_lists(void) {
     }
 }
 
+/* The single-reply cloud command channel: no streaming verb, except dap_start's one-reply ID read. */
+static void test_cloud_channel(void) {
+    CHECK(cmd_cloud_ok_of(cmd_find("status"), "{\"cmd\":\"status\"}"), "status refused");
+    CHECK(cmd_cloud_ok_of(NULL, "{\"cmd\":\"nope\"}"), "unknown verb refused before unknown command");
+    CHECK(cmd_cloud_ok_of(cmd_find("dap_start"),
+                          "{\"cmd\":\"dap_start\",\"op\":\"id\",\"swclk\":11,\"swdio\":12}"),
+          "dap_start op id refused");
+    CHECK(!cmd_cloud_ok_of(cmd_find("dap_start"), "{\"cmd\":\"dap_start\",\"swclk\":11,\"swdio\":12}"),
+          "dap_start session allowed");
+    CHECK(!cmd_cloud_ok_of(cmd_find("dap_start"), "{\"cmd\":\"dap_start\",\"op\":\"start\"}"),
+          "dap_start op start allowed");
+    CHECK(!cmd_cloud_ok_of(cmd_find("dap_start"), "{\"cmd\":\"dap_start\",\"op\":\"idle\"}"),
+          "dap_start op idle allowed");
+    CHECK(!cmd_cloud_ok_of(cmd_find("dap_start"), "{\"cmd\":\"dap_start\",\"x\":{\"op\":\"id\"}}"),
+          "a nested op counted");
+    CHECK(!cmd_cloud_ok_of(cmd_find("dap_start"), NULL), "dap_start without json allowed");
+    /* every other streaming verb stays refused, whatever it carries */
+    size_t rows = 0;
+    const cmd_desc_t *t = cmd_table_rows(&rows);
+    for (size_t i = 0; i < rows; i++) {
+        if (!(t[i].flags & CMD_F_STREAM)) continue;
+        char line[96];
+        snprintf(line, sizeof(line), "{\"cmd\":\"%s\",\"op\":\"id\"}", t[i].key.name);
+        int ok = cmd_cloud_ok_of(&t[i], line);
+        CHECK(ok == (strcmp(t[i].key.name, "dap_start") == 0), "cloud: %s %s", t[i].key.name,
+              ok ? "allowed" : "refused");
+    }
+}
+
 int main(void) {
     test_spot_checks();
+    test_cloud_channel();
     test_mixed_verbs();
     test_shared_vectors();
     test_table_shape();

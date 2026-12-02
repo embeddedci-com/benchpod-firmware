@@ -88,6 +88,10 @@ int cmd_tier_light_of(const cmd_desc_t *d, const char *json);
    CMD_F_ADMIN row. The lease verbs have their own flag (CMD_F_LEASE). NULL = unknown verb: no. */
 int cmd_passes_lease_of(const cmd_desc_t *d, const char *json);
 
+/* Runs on the single-reply cloud command channel: not a CMD_F_STREAM row, or the one-reply form of
+   one (dap_start "op":"id"). NULL = unknown verb: yes (the dispatcher answers "unknown command"). */
+int cmd_cloud_ok_of(const cmd_desc_t *d, const char *json);
+
 static inline int cmd_has(const cmd_desc_t *d, unsigned flag) { return d && (d->flags & flag); }
 
 #endif /* CMD_TABLE_H */

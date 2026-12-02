@@ -163,6 +163,8 @@ connection stays JSON (it does not become a DAP connection): the pod arms the en
 reads, disarms, releases the pins and replies. Firmware with the `dap_id` feature only. It takes
 the same pins and gates as a DAP session (LA voltage, bus masters and the emulation image switch,
 `prog_flash` busy, pin claims, an open SWD session) and the same errors.
+From firmware 4.0.11 the cloud command channel runs it too (older firmware answers
+`command not supported over cloud channel` there; use a byte tunnel or the LAN).
 
 ```json
 {"cmd":"dap_start","op":"id","swclk":11,"swdio":12}
