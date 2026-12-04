@@ -12,12 +12,14 @@
 # ---------------------------------------------------------------------------------------------
 # Receive: DATA_CLK -> IBUF -> BUFG; data -> IBUF -> IDELAYE2 -> IDDR.
 # The word launched by DATA_CLK edge E is captured by the same edge E after the BUFG delay
-# ("same-edge" capture), which is where the eye is: the BUFG path (about 4-5 ns) is longer than
-# the data path. Written as an input delay relative to the opposite edge before E:
+# ("same-edge" capture). Written as an input delay relative to the opposite edge before E:
 #   max = tCP/2 + tDDRX(max) + skew = 8.138 + 1.5 + 0.1 = 9.738
 #   min = tMP(min) + tDDRX(min) - skew = 7.324 + 0 - 0.1   = 7.224
 # Setup slack is then BUFG delay - data path - 1.6 ns; hold slack 7.224 + data path - BUFG delay.
-# Software moves the sampling point with the IDELAY taps (0..2.42 ns) and AD9363 reg 0x006.
+# Vivado 2026.2 (routed, IDELAY at 0 taps): clock path 1.40 ns, data path 0.66 ns -> setup -0.93 ns,
+# hold +4.34 ns. So this fails with AD9363 reg 0x006 at 0: the DATA_CLK delay in 0x006 (bits 7:4)
+# has to move the clock about 1 ns or more later (dig_tune does this, as on Pluto). The IDELAY
+# taps delay the data, which only helps hold.
 create_clock -name ad_data_clk -period 16.276 [get_ports ad9363_data_clk]
 set_input_delay -clock ad_data_clk -max 9.738 [get_ports {ad9363_rx_data[*]}]
 set_input_delay -clock ad_data_clk -min 7.224 [get_ports {ad9363_rx_data[*]}]
@@ -55,4 +57,4 @@ set_false_path -to   [get_ports {ad9363_spi_cs_n ad9363_spi_clk ad9363_spi_mosi}
 set_false_path -from [get_ports ad9363_spi_miso]
 set_false_path -to   [get_ports {ad9363_enable ad9363_txnrx ad9363_reset_n ad9363_en_agc ad9363_sync_in}]
 set_false_path -from [get_ports {pg_all pcie_x1_rst_n serial_rx}]
-set_false_path -to   [get_ports {user_led* serial_tx fan_pwm rf_ctl* pps_out}]
+set_false_path -to   [get_ports {user_led* serial_tx fan_pwm pps_out}]

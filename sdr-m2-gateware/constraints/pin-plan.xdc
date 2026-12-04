@@ -80,14 +80,8 @@ set_property -dict {PACKAGE_PIN U15  IOSTANDARD LVCMOS33} [get_ports DBG_IO4]  ;
 set_property -dict {PACKAGE_PIN U16  IOSTANDARD LVCMOS33} [get_ports DBG_IO5]  ;# bank 14 IO_L17N_T2_A13_D29_14
 set_property -dict {PACKAGE_PIN V16  IOSTANDARD LVCMOS33} [get_ports DBG_IO6]  ;# bank 14 IO_L18P_T2_A12_D28_14
 set_property -dict {PACKAGE_PIN V17  IOSTANDARD LVCMOS33} [get_ports DBG_IO7]  ;# bank 14 IO_L18N_T2_A11_D27_14
-set_property -dict {PACKAGE_PIN R13  IOSTANDARD LVCMOS33} [get_ports I2C_SCL]  ;# bank 14 IO_L19P_T3_A10_D26_14
-set_property -dict {PACKAGE_PIN T13  IOSTANDARD LVCMOS33} [get_ports I2C_SDA]  ;# bank 14 IO_L19N_T3_A09_D25_VREF_14
-set_property -dict {PACKAGE_PIN U14  IOSTANDARD LVCMOS33} [get_ports TCXO_EN]  ;# bank 14 IO_L20P_T3_A08_D24_14
 set_property -dict {PACKAGE_PIN V14  IOSTANDARD LVCMOS33} [get_ports PG_ALL]  ;# bank 14 IO_L20N_T3_A07_D23_14
-set_property -dict {PACKAGE_PIN V12  IOSTANDARD LVCMOS33} [get_ports RF_CTL0]  ;# bank 14 IO_L21P_T3_DQS_14
-set_property -dict {PACKAGE_PIN V13  IOSTANDARD LVCMOS33} [get_ports RF_CTL1]  ;# bank 14 IO_L21N_T3_DQS_A06_D22_14
-set_property -dict {PACKAGE_PIN T12  IOSTANDARD LVCMOS33} [get_ports RF_CTL2]  ;# bank 14 IO_L22P_T3_A05_D21_14
-set_property -dict {PACKAGE_PIN U12  IOSTANDARD LVCMOS33} [get_ports RF_CTL3]  ;# bank 14 IO_L22N_T3_A04_D20_14
+# R13, T13 (I2C), U14 (TCXO_EN) and V12, V13, T12, U12 (RF_CTL0-3) are unconnected spares since the optional pads were removed.
 
 # PCIe: lane 0 on GTP X0Y3 (PG054 v3.3 Table 91, XC7A35T CSG325)
 set_property PACKAGE_PIN D6 [get_ports PCIE_REFCLK_P]

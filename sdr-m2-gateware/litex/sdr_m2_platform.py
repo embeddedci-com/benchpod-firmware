@@ -35,7 +35,11 @@ def read_pin_plan(path=PIN_XDC):
     return pins
 
 
-def _io(p):
+def _io(p, ad_drive):
+    # FPGA-driven LVCMOS18 pins to the AD9363: slow slew, low drive. The P1 bus has no series
+    # resistors (27-40 mm stripline on L3); FB_CLK has R27 33R at the FPGA end on top.
+    ad_out = (Misc("SLEW=SLOW"), Misc(f"DRIVE={ad_drive}"))
+
     def ball(name):
         return p[name][0]
 
@@ -45,11 +49,11 @@ def _io(p):
     def sig(sub, name, *extra):
         return Subsignal(sub, Pins(ball(name)), std(name), *extra)
 
-    def bus(sub, fmt, n):
+    def bus(sub, fmt, n, *extra):
         names = [fmt.format(i) for i in range(n)]
         stds  = {p[x][1] for x in names}
         assert len(stds) == 1, names
-        return Subsignal(sub, Pins(" ".join(ball(x) for x in names)), IOStandard(stds.pop()))
+        return Subsignal(sub, Pins(" ".join(ball(x) for x in names)), IOStandard(stds.pop()), *extra)
 
     ref_p, ref_n = ball("PCIE_REFCLK_P"), "D5"   # the XDC only names the P side
     tx_p,  tx_n  = ball("PCIE_TX_P"), "B1"
@@ -70,21 +74,21 @@ def _io(p):
 
         ("ad9363", 0,
             sig("data_clk", "AD_DATA_CLK_P"),
-            sig("fb_clk",   "AD_FB_CLK_P"),
+            sig("fb_clk",   "AD_FB_CLK_P", *ad_out),
             sig("rx_frame", "AD_RX_FRAME_P"),
-            sig("tx_frame", "AD_TX_FRAME_P"),
+            sig("tx_frame", "AD_TX_FRAME_P", *ad_out),
             sig("clk_out",  "AD_CLK_OUT"),
             bus("rx_data",  "AD_P0_D{}", 12),
-            bus("tx_data",  "AD_P1_D{}", 12),
-            sig("spi_cs_n", "AD_SPI_CS_N"),
-            sig("spi_clk",  "AD_SPI_CLK"),
-            sig("spi_mosi", "AD_SPI_DI"),
+            bus("tx_data",  "AD_P1_D{}", 12, *ad_out),
+            sig("spi_cs_n", "AD_SPI_CS_N", *ad_out),
+            sig("spi_clk",  "AD_SPI_CLK",  *ad_out),
+            sig("spi_mosi", "AD_SPI_DI",   *ad_out),
             sig("spi_miso", "AD_SPI_DO"),
-            sig("enable",   "AD_ENABLE"),
-            sig("txnrx",    "AD_TXNRX"),
-            sig("reset_n",  "AD_RESET_N"),
-            sig("en_agc",   "AD_EN_AGC"),
-            sig("sync_in",  "AD_SYNC_IN"),
+            sig("enable",   "AD_ENABLE",   *ad_out),
+            sig("txnrx",    "AD_TXNRX",    *ad_out),
+            sig("reset_n",  "AD_RESET_N",  *ad_out),
+            sig("en_agc",   "AD_EN_AGC",   *ad_out),
+            sig("sync_in",  "AD_SYNC_IN",  *ad_out),
         ),
 
         # QSPI flash, x1 use after configuration: CCLK goes through STARTUPE2.
@@ -115,14 +119,7 @@ def _io(p):
         ("pps_in",  0, Pins(ball("PPS_IN")),  std("PPS_IN")),
         ("pps_out", 0, Pins(ball("PPS_OUT")), std("PPS_OUT")),
 
-        ("rf_ctl", 0, Pins(" ".join(ball(f"RF_CTL{i}") for i in range(4))), std("RF_CTL0")),
-
         ("dbg_io", 0, Pins(" ".join(ball(f"DBG_IO{i}") for i in range(8))), std("DBG_IO0")),
-
-        ("i2c", 0,
-            sig("scl", "I2C_SCL"),
-            sig("sda", "I2C_SDA"),
-        ),
     ]
 
 
@@ -130,8 +127,9 @@ class Platform(Xilinx7SeriesPlatform):
     default_clk_name   = "clk80"
     default_clk_period = 1e9 / 80e6
 
-    def __init__(self, toolchain="vivado"):
-        Xilinx7SeriesPlatform.__init__(self, "xc7a35tcsg325-2", _io(read_pin_plan()),
+    def __init__(self, toolchain="vivado", ad_drive=4):
+        assert ad_drive in (4, 8, 12, 16)   # HR LVCMOS18 drive strengths (mA)
+        Xilinx7SeriesPlatform.__init__(self, "xc7a35tcsg325-2", _io(read_pin_plan(), ad_drive),
             toolchain=toolchain)
         # Configuration, same as the pin plan's XDC header (pin-plan.xdc is not read by Vivado
         # here: LiteX writes its own XDC from the IOs above).

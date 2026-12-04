@@ -9,12 +9,13 @@
 # Server: build@10.1.0.139, Vivado 2026.2 in /home/build/Xilinx. Vivado's IP synthesis does not run
 # natively on the server's Ubuntu (missing libpixman/libtinfo5), so it runs through the existing
 # container wrapper ~/sdr-m2-pincheck/container/run.sh <dir> <command> (image sdr-m2-vivado,
-# host networking for the node-locked licence), which mounts <dir> and runs <command> in it.
+# host networking for the node-locked licence), which mounts ~/sdr-m2-pincheck (read-write) and
+# runs <command> in <dir>, so the work folder has to be under ~/sdr-m2-pincheck.
 set -e
 VARIANT=${1:-sdr_m2}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 GW=$HERE/build/$VARIANT/gateware
-RDIR=sdr-m2-gateware/$VARIANT
+RDIR=sdr-m2-pincheck/gateware-$VARIANT   # the container mounts only ~/sdr-m2-pincheck
 OUT=$HERE/build/$VARIANT/reports
 
 [ -f "$GW/sdr_m2.tcl" ] || { echo "no $GW/sdr_m2.tcl: run make gen first"; exit 1; }
@@ -33,7 +34,7 @@ if grep -n "$HERE" "$STAGE/gw/sdr_m2.tcl"; then echo "absolute local paths left 
 
 mkdir -p "$OUT"
 tar -C "$STAGE/gw" -cf - . | \
-ssh -i "$HOME/dev/.ssh/jorn-office-ubuntu" -o BatchMode=yes -o ConnectTimeout=20 build@10.1.0.139 "
+ssh -i "$HOME/dev/.ssh/jorn-office-ubuntu" -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=60 build@10.1.0.139 "
     set -e
     rm -rf \$HOME/$RDIR && mkdir -p \$HOME/$RDIR && cd \$HOME/$RDIR
     tar -xf -
@@ -44,7 +45,7 @@ ssh -i "$HOME/dev/.ssh/jorn-office-ubuntu" -o BatchMode=yes -o ConnectTimeout=20
             vivado -mode batch -nojournal -source reports.tcl > vivado_reports.log 2>&1 || echo REPORTS_FAILED >> vivado_reports.log
     fi
     ls -la sdr_m2.bit sdr_m2.bin > artefacts.txt 2>&1 || true
-    tar -cf - rpt_* *.rpt vivado_*.log artefacts.txt 2>/dev/null
+    tar -cf - rpt_* sdr_m2_*.rpt vivado_*.log artefacts.txt 2>/dev/null
 " | tar -C "$OUT" -xf -
 
 tail -5 "$OUT/vivado_build.log"
