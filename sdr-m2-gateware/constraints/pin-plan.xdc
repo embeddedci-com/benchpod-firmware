@@ -1,4 +1,5 @@
-# SDR M.2 card pin plan, XC7A35T-2CSG325I. Generated with pin-plan.md; not yet run through Vivado.
+# SDR M.2 card pin plan, XC7A35T-2CSG325I. Generated with pin-plan.md. Vivado pin check passed 2026-12-03
+# (pcb/tools/fpga/sdr-m2/pincheck/); to be re-run after the CTRL and optional-pad pins were removed.
 set_property CFGBVS VCCO [current_design]
 set_property CONFIG_VOLTAGE 3.3 [current_design]
 set_property CONFIG_MODE SPIx4 [current_design]
@@ -15,27 +16,27 @@ set_property BITSTREAM.CONFIG.SPI_FALL_EDGE YES [current_design]
 set_property -dict {PACKAGE_PIN P4   IOSTANDARD LVCMOS18} [get_ports AD_DATA_CLK_P]  ;# bank 34 IO_L12P_T1_MRCC_34
 set_property -dict {PACKAGE_PIN R2   IOSTANDARD LVCMOS18} [get_ports AD_FB_CLK_P]  ;# bank 34 IO_L13P_T2_MRCC_34
 set_property -dict {PACKAGE_PIN R3   IOSTANDARD LVCMOS18} [get_ports AD_RX_FRAME_P]  ;# bank 34 IO_L14P_T2_SRCC_34
-set_property -dict {PACKAGE_PIN M4   IOSTANDARD LVCMOS18} [get_ports AD_TX_FRAME_P]  ;# bank 34 IO_L10P_T1_34
+set_property -dict {PACKAGE_PIN M6   IOSTANDARD LVCMOS18} [get_ports AD_TX_FRAME_P]  ;# bank 34 IO_L8P_T1_34
 set_property -dict {PACKAGE_PIN N3   IOSTANDARD LVCMOS18} [get_ports AD_CLK_OUT]  ;# bank 34 IO_L11P_T1_SRCC_34
 set_property -dict {PACKAGE_PIN T4   IOSTANDARD LVCMOS18} [get_ports AD_P0_D1]  ;# bank 34 IO_L17P_T2_34
 set_property -dict {PACKAGE_PIN T3   IOSTANDARD LVCMOS18} [get_ports AD_P0_D0]  ;# bank 34 IO_L17N_T2_34
-set_property -dict {PACKAGE_PIN V3   IOSTANDARD LVCMOS18} [get_ports AD_P0_D3]  ;# bank 34 IO_L16P_T2_34
+set_property -dict {PACKAGE_PIN N1   IOSTANDARD LVCMOS18} [get_ports AD_P0_D3]  ;# bank 34 IO_L9P_T1_DQS_34
 set_property -dict {PACKAGE_PIN V2   IOSTANDARD LVCMOS18} [get_ports AD_P0_D2]  ;# bank 34 IO_L16N_T2_34
-set_property -dict {PACKAGE_PIN M2   IOSTANDARD LVCMOS18} [get_ports AD_P0_D5]  ;# bank 34 IO_L7P_T1_34
-set_property -dict {PACKAGE_PIN M1   IOSTANDARD LVCMOS18} [get_ports AD_P0_D4]  ;# bank 34 IO_L7N_T1_34
-set_property -dict {PACKAGE_PIN N1   IOSTANDARD LVCMOS18} [get_ports AD_P0_D7]  ;# bank 34 IO_L9P_T1_DQS_34
+set_property -dict {PACKAGE_PIN R5   IOSTANDARD LVCMOS18} [get_ports AD_P0_D5]  ;# bank 34 IO_L21P_T3_DQS_34
+set_property -dict {PACKAGE_PIN V3   IOSTANDARD LVCMOS18} [get_ports AD_P0_D4]  ;# bank 34 IO_L16P_T2_34
+set_property -dict {PACKAGE_PIN M1   IOSTANDARD LVCMOS18} [get_ports AD_P0_D7]  ;# bank 34 IO_L7N_T1_34
 set_property -dict {PACKAGE_PIN P1   IOSTANDARD LVCMOS18} [get_ports AD_P0_D6]  ;# bank 34 IO_L9N_T1_DQS_34
 set_property -dict {PACKAGE_PIN U2   IOSTANDARD LVCMOS18} [get_ports AD_P0_D9]  ;# bank 34 IO_L15P_T2_DQS_34
 set_property -dict {PACKAGE_PIN U1   IOSTANDARD LVCMOS18} [get_ports AD_P0_D8]  ;# bank 34 IO_L15N_T2_DQS_34
-set_property -dict {PACKAGE_PIN M6   IOSTANDARD LVCMOS18} [get_ports AD_P0_D11]  ;# bank 34 IO_L8P_T1_34
-set_property -dict {PACKAGE_PIN N6   IOSTANDARD LVCMOS18} [get_ports AD_P0_D10]  ;# bank 34 IO_L8N_T1_34
+set_property -dict {PACKAGE_PIN M4   IOSTANDARD LVCMOS18} [get_ports AD_P0_D11]  ;# bank 34 IO_L10P_T1_34
+set_property -dict {PACKAGE_PIN K1   IOSTANDARD LVCMOS18} [get_ports AD_P0_D10]  ;# bank 34 IO_L3N_T0_DQS_34
 set_property -dict {PACKAGE_PIN R7   IOSTANDARD LVCMOS18} [get_ports AD_P1_D1]  ;# bank 34 IO_L22P_T3_34
 set_property -dict {PACKAGE_PIN T7   IOSTANDARD LVCMOS18} [get_ports AD_P1_D0]  ;# bank 34 IO_L22N_T3_34
 set_property -dict {PACKAGE_PIN V8   IOSTANDARD LVCMOS18} [get_ports AD_P1_D3]  ;# bank 34 IO_L24P_T3_34
 set_property -dict {PACKAGE_PIN V7   IOSTANDARD LVCMOS18} [get_ports AD_P1_D2]  ;# bank 34 IO_L24N_T3_34
 set_property -dict {PACKAGE_PIN U7   IOSTANDARD LVCMOS18} [get_ports AD_P1_D5]  ;# bank 34 IO_L23P_T3_34
 set_property -dict {PACKAGE_PIN V6   IOSTANDARD LVCMOS18} [get_ports AD_P1_D4]  ;# bank 34 IO_L23N_T3_34
-set_property -dict {PACKAGE_PIN R5   IOSTANDARD LVCMOS18} [get_ports AD_P1_D7]  ;# bank 34 IO_L21P_T3_DQS_34
+set_property -dict {PACKAGE_PIN M2   IOSTANDARD LVCMOS18} [get_ports AD_P1_D7]  ;# bank 34 IO_L7P_T1_34
 set_property -dict {PACKAGE_PIN T5   IOSTANDARD LVCMOS18} [get_ports AD_P1_D6]  ;# bank 34 IO_L21N_T3_DQS_34
 set_property -dict {PACKAGE_PIN U6   IOSTANDARD LVCMOS18} [get_ports AD_P1_D9]  ;# bank 34 IO_L20P_T3_34
 set_property -dict {PACKAGE_PIN U5   IOSTANDARD LVCMOS18} [get_ports AD_P1_D8]  ;# bank 34 IO_L20N_T3_34
@@ -46,7 +47,7 @@ set_property -dict {PACKAGE_PIN K5   IOSTANDARD LVCMOS18} [get_ports AD_SPI_CLK]
 set_property -dict {PACKAGE_PIN J5   IOSTANDARD LVCMOS18} [get_ports AD_SPI_DI]  ;# bank 34 IO_L2P_T0_34
 set_property -dict {PACKAGE_PIN J4   IOSTANDARD LVCMOS18} [get_ports AD_SPI_DO]  ;# bank 34 IO_L2N_T0_34
 set_property -dict {PACKAGE_PIN K2   IOSTANDARD LVCMOS18} [get_ports AD_ENABLE]  ;# bank 34 IO_L3P_T0_DQS_34
-set_property -dict {PACKAGE_PIN K1   IOSTANDARD LVCMOS18} [get_ports AD_TXNRX]  ;# bank 34 IO_L3N_T0_DQS_34
+set_property -dict {PACKAGE_PIN N6   IOSTANDARD LVCMOS18} [get_ports AD_TXNRX]  ;# bank 34 IO_L8N_T1_34
 set_property -dict {PACKAGE_PIN K3   IOSTANDARD LVCMOS18} [get_ports AD_RESET_N]  ;# bank 34 IO_L4P_T0_34
 set_property -dict {PACKAGE_PIN L2   IOSTANDARD LVCMOS18} [get_ports AD_EN_AGC]  ;# bank 34 IO_L4N_T0_34
 # AD_SYNC_IN: AD9361 option only (R66 DNP). On the AD9363 build H5 is grounded through R65: drive low or leave unused.
