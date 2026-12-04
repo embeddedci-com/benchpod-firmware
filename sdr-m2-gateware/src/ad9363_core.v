@@ -14,7 +14,7 @@
 
 module ad9363_core #(
     parameter CLK_BUF       = "BUFG",
-    parameter integer CLK_DLY_TAPS = 16
+    parameter integer CLK_DLY_TAPS = 20
 ) (
     // pads
     input  wire        data_clk_pad,

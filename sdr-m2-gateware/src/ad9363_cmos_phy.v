@@ -38,7 +38,7 @@
 
 module ad9363_cmos_phy #(
     parameter         CLK_BUF       = "BUFG",   // "BUFG" or "BUFR"
-    parameter integer CLK_DLY_TAPS  = 16,       // fixed DATA_CLK delay (BUFG only), 78 ps per tap
+    parameter integer CLK_DLY_TAPS  = 20,       // fixed DATA_CLK delay (BUFG only), 78 ps per tap
     parameter integer RX_DLY_INIT   = 0,        // IDELAY taps after configuration
     parameter real    REFCLK_MHZ    = 200.0
 ) (

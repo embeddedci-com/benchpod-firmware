@@ -18,8 +18,11 @@
 # Setup slack is then BUFG delay - data path - 1.6 ns; hold slack 7.224 + data path - BUFG delay.
 # Without a clock delay Vivado 2026.2 gave: clock path 1.40 ns, data path 0.66 ns -> setup -0.93 ns,
 # hold +4.34 ns (fails with AD9363 reg 0x006 at 0). The PHY therefore puts a fixed IDELAYE2
-# (CLK_DLY_TAPS, default 16 = 1.25 ns + insertion and routing) on DATA_CLK before the BUFG. The data
-# IDELAY taps delay the data, which takes from setup and adds to hold.
+# (CLK_DLY_TAPS, default 20 = 1.56 ns + insertion and routing) on DATA_CLK before the BUFG: capture
+# clock delay 2.82 ns at 16 taps. Vivado 2026.2 (routed, data taps 0), RX P0 setup / hold:
+#   12 taps 0.197 / 2.627 ns, 16 taps 0.491 / 2.285 ns, 20 taps 0.785 / 1.943 ns (73 ps per tap).
+# The centre would be about 28 taps (not built). The data IDELAY taps delay the data, which takes
+# from setup and adds to hold.
 create_clock -name ad_data_clk -period 16.276 [get_ports ad9363_data_clk]
 set_input_delay -clock ad_data_clk -max 9.738 [get_ports {ad9363_rx_data[*]}]
 set_input_delay -clock ad_data_clk -min 7.224 [get_ports {ad9363_rx_data[*]}]
@@ -42,8 +45,8 @@ set_input_delay -clock ad_data_clk -clock_fall -min 7.224 -add_delay [get_ports 
 #   hold : data after the previous (opposite) edge + d7 + tHTX, that edge as late as tMP min allows
 #          -> min = -(tCP/2 - tMP(min)) - d7 - tHTX - skew = -0.814 - 2.1 - 0 - 0.1 = -3.014
 # rise->rise and fall->fall pairs are not real captures: false paths.
-# Valid 0x007 range on paper: d7 from about 0.9 ns (setup) to about 7 ns (hold); 0x70 is near the
-# setup end of the middle so a smaller step size still leaves setup margin.
+# Vivado 2026.2 (routed) with these numbers: TX setup +0.722 ns, hold +4.855 ns. So d7 may be
+# about 1.4 to 6.9 ns; 0x70 sits near the setup end (0xA0, 10 steps, would centre it at 0.3 ns/step).
 create_generated_clock -name ad_fb_clk -divide_by 1 -source [get_pins -hierarchical -filter {NAME =~ *i_fb_oddr/C}] [get_ports ad9363_fb_clk]
 set_output_delay -clock ad_fb_clk -max 7.138 [get_ports {ad9363_tx_data[*] ad9363_tx_frame}]
 set_output_delay -clock ad_fb_clk -min -3.014 [get_ports {ad9363_tx_data[*] ad9363_tx_frame}]
