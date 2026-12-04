@@ -25,9 +25,9 @@ module tb_ad9363_core;
     wire [11:0] m_i0, m_q0, m_i1, m_q1;
     wire [15:0] m_frames;
 
-    reg  [31:0] fb_dly = 32'd1200;   // 4 steps of reg 0x007 (about 0.3 ns each)
+    reg  [31:0] fb_dly = 32'd2100;   // AD9363 reg 0x007 FB_CLK delay, ps (driver default 0x70: 7 steps, about 0.3 ns each)
 
-    ad9363_cmos_model #(.T_CLK(16276), .T_DDRX(1000)) model (
+    ad9363_cmos_model #(.T_CLK(16276), .T_DDRX(1500)) model (   // tDDRX at its data sheet max
         .fb_dly_ps (fb_dly),
         .run (run), .r2 (r2), .start_fall (start_fall), .frame_pulse (frame_pulse),
         .rx_mode (rx_mode),
@@ -221,13 +221,13 @@ module tb_ad9363_core;
             ms = model.min_setup; mh = model.min_hold;
             $display("tx r2=%0d neg=%b fb_inv=%0d fb_dly=%0d ps: frames=%0d bad=%0d underflows=%0d setup=%0.0f ps hold=%0.0f ps setup_viol=%0d hold_viol=%0d",
                      rr2, neg, inv, dly, tx_got, tx_bad, underflows, ms, mh, model.setup_viol, model.hold_viol);
+            // FB_CLK leaves edge aligned with the data: TX needs the AD9363 FB_CLK delay (reg 0x007).
             if (dly >= 1000) begin
                 if (tx_got < 450 * (rr2 ? 1 : 2) || tx_bad != 0 || underflows != 0)
                     fail("tx case");
                 if (model.setup_viol != 0 || model.hold_viol != 0)
                     fail("tx timing with FB_CLK delay >= 1 ns");
             end else if (model.setup_viol == 0) begin
-                // zero-delay RTL: the forwarded clock is edge aligned with the data
                 fail("FB_CLK without chip delay should violate tSTX");
             end
             tx_en = 1'b0;
@@ -250,15 +250,16 @@ module tb_ad9363_core;
         rx_case(0, 0, 0, 2'b01);
         rx_case(1, 1, 0, 2'b10);
 
-        tx_case(0, 2'b00, 1'b0, 1200);
+        tx_case(0, 2'b00, 1'b0, 2100);
+        tx_case(1, 2'b00, 1'b0, 2100);
+        tx_case(1, 2'b01, 1'b0, 2100);
+        tx_case(0, 2'b00, 1'b1, 2100);
+        tx_case(1, 2'b10, 1'b1, 2100);
         tx_case(1, 2'b00, 1'b0, 1200);
-        tx_case(1, 2'b01, 1'b0, 1200);
-        tx_case(0, 2'b00, 1'b1, 1200);
-        tx_case(1, 2'b10, 1'b1, 1200);
         tx_case(0, 2'b00, 1'b0, 0);
 
         // PRBS through the digital loopback
-        r2 = 1'b1; rx_mode = 2'd2; tx_src = 2'd1; tx_en = 1'b1; fb_inv = 1'b0; fb_dly = 1200;
+        r2 = 1'b1; rx_mode = 2'd2; tx_src = 2'd1; tx_en = 1'b1; fb_inv = 1'b0; fb_dly = 2100;
         restart;
         prbs_clr = 1'b1; #200000; prbs_clr = 1'b0; #200000;
         #(3000 * 16276);
@@ -280,13 +281,14 @@ module tb_ad9363_core;
         $display("prbs model: words=%0d errs=%0d", prbs_words, prbs_errs);
         if (prbs_errs != 0) fail("prbs model");
 
-        // IDELAY load and readback, then RX still clean with 31 taps (2.4 ns)
-        dly_val = 5'd31;
+        // IDELAY load and readback, then RX still clean with 10 taps (0.78 ns). Data taps move the
+        // sampling point earlier in the word (31 taps would miss it with tDDRX at 1.5 ns).
+        dly_val = 5'd10;
         @(posedge sys_clk); dly_ld <= 13'h1fff;
         @(posedge sys_clk); dly_ld <= 13'h0000;
         @(posedge sys_clk);
         for (k = 0; k < 13; k = k + 1)
-            if (dly_cnt[k*5 +: 5] != 5'd31) fail("idelay readback");
+            if (dly_cnt[k*5 +: 5] != 5'd10) fail("idelay readback");
         rx_case(1, 0, 0, 2'b00);
 
         if (fails == 0) $display("PASS tb_ad9363_core");

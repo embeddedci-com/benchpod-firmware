@@ -64,7 +64,7 @@ class AD9363(LiteXModule):
 
     Streams: self.source (RX samples, sys domain) and self.sink (TX samples, sys domain), 64 bits.
     """
-    def __init__(self, platform, pads, pg_all, sys_clk_freq, clk_buf="BUFG"):
+    def __init__(self, platform, pads, pg_all, sys_clk_freq, clk_buf="BUFG", clk_dly_taps=16):
         self.source = stream.Endpoint([("data", 64)])
         self.sink   = stream.Endpoint([("data", 64)])
 
@@ -191,6 +191,7 @@ class AD9363(LiteXModule):
 
         self.specials += Instance("ad9363_core",
             p_CLK_BUF        = clk_buf,
+            p_CLK_DLY_TAPS   = clk_dly_taps,
             i_data_clk_pad   = pads.data_clk,
             o_fb_clk_pad     = pads.fb_clk,
             i_rx_frame_pad   = pads.rx_frame,
@@ -269,7 +270,7 @@ class AD9363(LiteXModule):
 # SoC ----------------------------------------------------------------------------------------------
 
 class SDRM2SoC(SoCMini):
-    def __init__(self, platform, sys_clk_freq=125e6, with_pcie=True, ad_clk_buf="BUFG", **kwargs):
+    def __init__(self, platform, sys_clk_freq=125e6, with_pcie=True, ad_clk_buf="BUFG", ad_clk_dly=16, **kwargs):
         SoCMini.__init__(self, platform, sys_clk_freq,
             ident         = "SDR M.2 gateware (XC7A35T + AD9363)",
             ident_version = True,
@@ -291,7 +292,8 @@ class SDRM2SoC(SoCMini):
 
         # AD9363.
         pg_all = platform.request("pg_all")
-        self.ad9363 = AD9363(platform, platform.request("ad9363"), pg_all, sys_clk_freq, clk_buf=ad_clk_buf)
+        self.ad9363 = AD9363(platform, platform.request("ad9363"), pg_all, sys_clk_freq, clk_buf=ad_clk_buf,
+            clk_dly_taps=ad_clk_dly)
         for line in open(os.path.join(CONSTRAINTS, "ad9363_timing.xdc")):
             line = line.rstrip("\n")
             if line.strip() and not line.lstrip().startswith("#"):
@@ -345,13 +347,16 @@ def main():
     parser.add_argument("--no-pcie",    action="store_true", help="Leave out PCIe.")
     parser.add_argument("--ad-clk-buf", default="BUFG", choices=["BUFG", "BUFR"],
                         help="Clock buffer for DATA_CLK.")
+    parser.add_argument("--ad-clk-dly", default=16, type=int,
+                        help="Fixed DATA_CLK IDELAY taps (78 ps each, BUFG only).")
     parser.add_argument("--ad-drive",   default=4, type=int, choices=[4, 8, 12, 16],
                         help="DRIVE (mA) of the FPGA outputs to the AD9363 (all SLEW=SLOW).")
     parser.add_argument("--output-dir", default=os.path.join(HERE, "..", "build", "sdr_m2"))
     args = parser.parse_args()
 
     platform = sdr_m2_platform.Platform(ad_drive=args.ad_drive)
-    soc = SDRM2SoC(platform, with_pcie=not args.no_pcie, ad_clk_buf=args.ad_clk_buf)
+    soc = SDRM2SoC(platform, with_pcie=not args.no_pcie, ad_clk_buf=args.ad_clk_buf,
+        ad_clk_dly=args.ad_clk_dly)
     builder = Builder(soc, output_dir=args.output_dir, csr_csv=os.path.join(args.output_dir, "csr.csv"),
                       compile_software=False)
     builder.build(build_name="sdr_m2", run=args.build)

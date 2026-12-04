@@ -13,7 +13,8 @@
 `default_nettype none
 
 module ad9363_core #(
-    parameter CLK_BUF       = "BUFG"
+    parameter CLK_BUF       = "BUFG",
+    parameter integer CLK_DLY_TAPS = 16
 ) (
     // pads
     input  wire        data_clk_pad,
@@ -84,7 +85,8 @@ module ad9363_core #(
     wire        rx_f0, rx_f1, tx_f0, tx_f1;
 
     ad9363_cmos_phy #(
-        .CLK_BUF       (CLK_BUF)
+        .CLK_BUF       (CLK_BUF),
+        .CLK_DLY_TAPS  (CLK_DLY_TAPS)
     ) i_phy (
         .data_clk_pad (data_clk_pad),
         .fb_clk_pad   (fb_clk_pad),

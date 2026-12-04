@@ -16,10 +16,10 @@
 #   max = tCP/2 + tDDRX(max) + skew = 8.138 + 1.5 + 0.1 = 9.738
 #   min = tMP(min) + tDDRX(min) - skew = 7.324 + 0 - 0.1   = 7.224
 # Setup slack is then BUFG delay - data path - 1.6 ns; hold slack 7.224 + data path - BUFG delay.
-# Vivado 2026.2 (routed, IDELAY at 0 taps): clock path 1.40 ns, data path 0.66 ns -> setup -0.93 ns,
-# hold +4.34 ns. So this fails with AD9363 reg 0x006 at 0: the DATA_CLK delay in 0x006 (bits 7:4)
-# has to move the clock about 1 ns or more later (dig_tune does this, as on Pluto). The IDELAY
-# taps delay the data, which only helps hold.
+# Without a clock delay Vivado 2026.2 gave: clock path 1.40 ns, data path 0.66 ns -> setup -0.93 ns,
+# hold +4.34 ns (fails with AD9363 reg 0x006 at 0). The PHY therefore puts a fixed IDELAYE2
+# (CLK_DLY_TAPS, default 16 = 1.25 ns + insertion and routing) on DATA_CLK before the BUFG. The data
+# IDELAY taps delay the data, which takes from setup and adds to hold.
 create_clock -name ad_data_clk -period 16.276 [get_ports ad9363_data_clk]
 set_input_delay -clock ad_data_clk -max 9.738 [get_ports {ad9363_rx_data[*]}]
 set_input_delay -clock ad_data_clk -min 7.224 [get_ports {ad9363_rx_data[*]}]
@@ -32,16 +32,30 @@ set_input_delay -clock ad_data_clk -clock_fall -max 9.238 -add_delay [get_ports 
 set_input_delay -clock ad_data_clk -clock_fall -min 7.224 -add_delay [get_ports ad9363_rx_frame]
 
 # ---------------------------------------------------------------------------------------------
-# Transmit: P1, TX_FRAME and FB_CLK all leave through ODDRs on DATA_CLK, so FB_CLK is edge aligned
-# with the data at the FPGA pins. Analysed against the next FB_CLK edge (setup) and the launching
-# edge (hold). The hold result is the pin-to-pin skew of the ODDR outputs: it says what the
-# AD9363 gets with its FB_CLK delay (reg 0x007) at 0. The real sampling point is set by 0x007
-# (dig_tune), which must give >= 1 ns setup + skew.
+# Transmit: P1, TX_FRAME and FB_CLK all leave through ODDRs on the same (delayed) DATA_CLK BUFG, so
+# FB_CLK is edge aligned with the data at the pins. The AD9363 delays FB_CLK internally by reg
+# 0x007 bits 7:4 (FB_CLK delay); with that delay each word is captured by the FB_CLK edge that
+# matches the DATA_CLK edge that launched it ("same-edge"). Constrained for the driver default
+# 0x007 = 0x70: 7 steps, taken as 2.1 ns (about 0.3 ns per step; the step size is not in the data
+# sheet: check it on the bench with the PRBS sweep). Written against the opposite FB_CLK edge:
+#   setup: data + tSTX <= same edge + d7       -> max = tSTX - d7 + tCP/2 + skew = 1.0 - 2.1 + 8.138 + 0.1 = 7.138
+#   hold : data after the previous (opposite) edge + d7 + tHTX, that edge as late as tMP min allows
+#          -> min = -(tCP/2 - tMP(min)) - d7 - tHTX - skew = -0.814 - 2.1 - 0 - 0.1 = -3.014
+# rise->rise and fall->fall pairs are not real captures: false paths.
+# Valid 0x007 range on paper: d7 from about 0.9 ns (setup) to about 7 ns (hold); 0x70 is near the
+# setup end of the middle so a smaller step size still leaves setup margin.
 create_generated_clock -name ad_fb_clk -divide_by 1 -source [get_pins -hierarchical -filter {NAME =~ *i_fb_oddr/C}] [get_ports ad9363_fb_clk]
-set_output_delay -clock ad_fb_clk -max 1.0 [get_ports {ad9363_tx_data[*] ad9363_tx_frame}]
-set_output_delay -clock ad_fb_clk -min 0.0 [get_ports {ad9363_tx_data[*] ad9363_tx_frame}]
-set_output_delay -clock ad_fb_clk -clock_fall -max 1.0 -add_delay [get_ports {ad9363_tx_data[*] ad9363_tx_frame}]
-set_output_delay -clock ad_fb_clk -clock_fall -min 0.0 -add_delay [get_ports {ad9363_tx_data[*] ad9363_tx_frame}]
+set_output_delay -clock ad_fb_clk -max 7.138 [get_ports {ad9363_tx_data[*] ad9363_tx_frame}]
+set_output_delay -clock ad_fb_clk -min -3.014 [get_ports {ad9363_tx_data[*] ad9363_tx_frame}]
+set_output_delay -clock ad_fb_clk -clock_fall -max 7.138 -add_delay [get_ports {ad9363_tx_data[*] ad9363_tx_frame}]
+set_output_delay -clock ad_fb_clk -clock_fall -min -3.014 -add_delay [get_ports {ad9363_tx_data[*] ad9363_tx_frame}]
+set_false_path -rise_from [get_clocks ad_data_clk] -rise_to [get_clocks ad_fb_clk]
+set_false_path -fall_from [get_clocks ad_data_clk] -fall_to [get_clocks ad_fb_clk]
+
+# The fixed DATA_CLK IDELAY reaches its BUFG through general routing (only IBUF -> BUFG is
+# dedicated). The delay is timed; this only stops the placer from refusing the route (the
+# 2026-12-04 run routed it).
+set_property CLOCK_DEDICATED_ROUTE FALSE [get_nets -of_objects [get_pins -hierarchical -filter {NAME =~ *i_clk_idelay/DATAOUT}]]
 
 # ---------------------------------------------------------------------------------------------
 # AD9363 CLK_OUT (N3, SRCC): only counted (clk_meter). At most 61.44 MHz (UG-570).

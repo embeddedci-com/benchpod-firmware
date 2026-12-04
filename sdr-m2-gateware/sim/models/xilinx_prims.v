@@ -19,8 +19,10 @@ module IOBUF (input wire I, input wire T, output wire O, inout wire IO);
     assign O  = IO;
 endmodule
 
+// BUFG: 1.4 ns, the IBUF + BUFG + clock tree delay Vivado reported for DATA_CLK (2026-12-04), so
+// the testbench sees the same capture point as the hardware (fabric routing is not modelled).
 module BUFG (input wire I, output wire O);
-    assign O = I;
+    assign #1400 O = I;
 endmodule
 
 module BUFR #(parameter BUFR_DIVIDE = "BYPASS", parameter SIM_DEVICE = "7SERIES")

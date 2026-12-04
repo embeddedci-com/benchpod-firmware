@@ -3,7 +3,17 @@
 //   P0 (RX, in) : AD9363 -> FPGA, launched on both DATA_CLK edges.
 //   P1 (TX, out): FPGA -> AD9363, sampled by the AD9363 on both FB_CLK edges.
 //
-// Receive: DATA_CLK -> IBUF -> clock buffer (BUFG or BUFR) = clk. Data and RX_FRAME -> IBUF ->
+// Clock (CLK_BUF = "BUFG", the default): clk = DATA_CLK -> IBUF -> IDELAYE2 (FIXED, CLK_DLY_TAPS)
+// -> BUFG. The fixed delay moves the RX sampling point into the eye with the AD9363 RX delays (reg
+// 0x006) at their defaults: without it the BUFG path (about 1.4 ns) is shorter than tDDRX max + the
+// data path, and static timing failed setup by about 0.9 ns. Each word is captured by the edge that
+// launched it.
+// A second, undelayed BUFG for the TX ODDRs (to make FB_CLK lag P1) does not route: once the IBUF
+// drives the IDELAY, its dedicated path to a BUFG is gone (Vivado 2026.2, Route 35-7 on the BUFG
+// input). So TX stays edge aligned and needs the AD9363 FB_CLK delay (reg 0x007), see below.
+// CLK_BUF = "BUFR": no clock delay (BUFR cannot take an IDELAY output).
+//
+// Receive: data and RX_FRAME -> IBUF ->
 // IDELAYE2 (VAR_LOAD) -> IDDR (SAME_EDGE_PIPELINED). rx_w0 is the word captured on the rising edge,
 // rx_w1 the one on the following falling edge (rx_w0 is the earlier one).
 //
@@ -11,8 +21,9 @@
 // half. FB_CLK is an ODDR copy of clk, so it leaves the FPGA edge aligned with P1 and TX_FRAME.
 // The AD9363 needs tSTX >= 1 ns setup and tHTX >= 0 ns hold at FB_CLK (data sheet Rev. D, CMOS
 // table). An edge-aligned FB_CLK gives about 0 ns setup, so the AD9363's own FB_CLK delay (reg
-// 0x007; ADI's dig_tune, device-tree "tx-fb-clock-delay") must be set, as on the ADALM-Pluto.
-// Inverting FB_CLK does not help: with DDR both edges carry a word.
+// 0x007 bits 7:4; ADI's dig_tune, device-tree "adi,tx-fb-clock-delay") must be set, as on the
+// ADALM-Pluto. Default to write: 0x70 (7 steps), then tune. Inverting FB_CLK does not help: with
+// DDR both edges carry a word.
 // fb_clk_inv swaps D1/D2 of the FB_CLK ODDR. UG-570 says TX_FRAME (and ENABLE/TXNRX) are captured
 // on FB_CLK rising edges, so the frame must start on the word FB_CLK's rising edge samples: keep 0
 // (w0, launched by the DATA_CLK rising edge). 1 swaps I and Q; it is there for bring-up only.
@@ -27,6 +38,7 @@
 
 module ad9363_cmos_phy #(
     parameter         CLK_BUF       = "BUFG",   // "BUFG" or "BUFR"
+    parameter integer CLK_DLY_TAPS  = 16,       // fixed DATA_CLK delay (BUFG only), 78 ps per tap
     parameter integer RX_DLY_INIT   = 0,        // IDELAY taps after configuration
     parameter real    REFCLK_MHZ    = 200.0
 ) (
@@ -68,7 +80,31 @@ module ad9363_cmos_phy #(
             BUFR #(.BUFR_DIVIDE("BYPASS"), .SIM_DEVICE("7SERIES"))
                 i_clk_buf (.I(data_clk_ibuf), .O(clk), .CE(1'b1), .CLR(1'b0));
         end else begin : g_bufg
-            BUFG i_clk_buf (.I(data_clk_ibuf), .O(clk));
+            wire data_clk_dly;
+            IDELAYE2 #(
+                .CINVCTRL_SEL          ("FALSE"),
+                .DELAY_SRC             ("IDATAIN"),
+                .HIGH_PERFORMANCE_MODE ("TRUE"),
+                .IDELAY_TYPE           ("FIXED"),
+                .IDELAY_VALUE          (CLK_DLY_TAPS),
+                .REFCLK_FREQUENCY      (REFCLK_MHZ),
+                .PIPE_SEL              ("FALSE"),
+                .SIGNAL_PATTERN        ("CLOCK")
+            ) i_clk_idelay (
+                .CE          (1'b0),
+                .INC         (1'b0),
+                .DATAIN      (1'b0),
+                .LDPIPEEN    (1'b0),
+                .CINVCTRL    (1'b0),
+                .REGRST      (1'b0),
+                .C           (1'b0),
+                .IDATAIN     (data_clk_ibuf),
+                .DATAOUT     (data_clk_dly),
+                .LD          (1'b0),
+                .CNTVALUEIN  (5'd0),
+                .CNTVALUEOUT ()
+            );
+            BUFG i_clk_buf (.I(data_clk_dly), .O(clk));
         end
     endgenerate
 
