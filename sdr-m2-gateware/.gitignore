@@ -1,0 +1,14 @@
+# LiteX / Vivado / simulation output: never committed (AMD-generated files included).
+build/
+*.vvp
+*.vcd
+*.bit
+*.bin
+*.dcp
+*.jou
+*.log
+*.rpt
+*.xpr
+.Xil/
+vivado_*
+__pycache__/
