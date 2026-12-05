@@ -16,7 +16,7 @@ gateware needs. Not tested on hardware.
 | `src/ad9363_spi.v` | SPI master, 1 to 32 bits per transfer, CS held across transfers, CPOL/CPHA at run time (AD936x: mode 1) |
 | `src/ad9363_ctrl.v` | RESET_N (released only while PG_ALL is high), ENABLE, TXNRX, EN_AGC, SYNC_IN (high-Z unless enabled) |
 | `src/clk_meter.v` | Frequency of DATA_CLK and CLK_OUT in kHz (0 when the clock is stopped) |
-| `litex/sdr_m2.py` | LiteX SoC without CPU: LitePCIe on the 7-series hard block (`S7PCIEPHY`, Gen2 x1, 64-bit), one DMA channel with MSI, CSRs over BAR0; the blocks above; QSPI flash (x1 through STARTUPE2), XADC, DNA, ICAP reload, JTAGBone (the card has no debug UART), SX1262 LoRa SPI and GPIOs, LEDs, fan PWM |
+| `litex/sdr_m2.py` | LiteX SoC without CPU: LitePCIe on the 7-series hard block (`S7PCIEPHY`, Gen2 x1, 64-bit), one DMA channel with MSI, CSRs over BAR0; the blocks above; QSPI flash (x1 through STARTUPE2), XADC, DNA, ICAP reload, JTAGBone (the card has no debug UART), SX1262 LoRa SPI and GPIOs, one user LED (blinks until the PCIe link is up), fan PWM |
 | `litex/sdr_m2_platform.py` | LiteX platform. Reads the ball assignments from `constraints/pin-plan.xdc` |
 | `constraints/pin-plan.xdc` | Copy of the hardware repo's `docs/sdr-m2-card/pin-plan.xdc` (2026-12-04: I2C, TCXO_EN, RF_CTL0-3 removed as unconnected spares; 9 bank-34 swaps from PCB routing: P0_D3/D4/D5/D7/D10/D11, P1_D7, TX_FRAME, TXNRX; debug header removed, SX1262 on bank 14). `make check-pins` diffs them |
 | `constraints/ad9363_timing.xdc` | AD9363 interface timing (data sheet Rev. D CMOS numbers) and false paths on slow pins |
@@ -40,7 +40,8 @@ DMA words are 64 bits: `{Q_b, I_b, Q_a, I_a}`, 16 bits each, 12-bit two's comple
 
 ## AD9363 bring-up notes
 
-- RESET_N: write `ad9363_ctrl.reset_n = 1` only after PG_ALL is high (`ad9363_ctrl_status.pg_ok`).
+- RESET_N: write `ad9363_ctrl.reset_n = 1` only after PG_ALL is high (`ad9363_ctrl_status.pg_ok`; PG_ALL is on
+  R1, bank 34, 1.8 V since 2026-12-05).
 - SPI: defaults to mode 1 (data launched on SCLK rise, sampled on fall, UG-570) at 12.5 MHz.
 - RX timing with reg 0x006 at its default (0x00): the fixed DATA_CLK delay in the FPGA
   (`--ad-clk-dly`, 20 taps) puts the sampling point in the eye. Each word is captured by the clock

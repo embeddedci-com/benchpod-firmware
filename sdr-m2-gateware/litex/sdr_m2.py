@@ -388,18 +388,17 @@ class SDRM2SoC(SoCMini):
         else:
             self.comb += [self.ad9363.source.ready.eq(1)]
 
-        # LEDs: 0 PCIe link up, 1 AD9363 RX locked, 2 heartbeat, 3 software.
-        leds = [platform.request("user_led", i) for i in range(4)]
+        # LED (one user LED): blinks (heartbeat, ~1 Hz) until the PCIe link is up, then on.
+        # Software can take it over with led.override / led.value.
+        led = platform.request("user_led", 0)
         hb = Signal(27)
         self.sync += hb.eq(hb + 1)
-        self.led_sw = CSRStorage(1)
+        self.led = CSRStorage(fields=[
+            CSRField("override", size=1, description="1: the LED shows `value`."),
+            CSRField("value",    size=1),
+        ])
         link_up = self.pcie_phy._link_status.fields.status if with_pcie else 0
-        self.comb += [
-            leds[0].eq(link_up),
-            leds[1].eq(self.ad9363._status.fields.rx_locked),
-            leds[2].eq(hb[26]),
-            leds[3].eq(self.led_sw.storage),
-        ]
+        self.comb += led.eq(Mux(self.led.fields.override, self.led.fields.value, link_up | hb[26]))
 
         # Fan: 100 % until software decides otherwise (thermal plan: 2T2R at full power needs it).
         fan = platform.request("fan")

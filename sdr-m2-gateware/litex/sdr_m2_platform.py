@@ -111,17 +111,14 @@ def _io(p, ad_drive):
             sig("nreset", "LORA_NRESET"),
         ),
 
-        ("user_led", 0, Pins(ball("LED0")), std("LED0")),
-        ("user_led", 1, Pins(ball("LED1")), std("LED1")),
-        ("user_led", 2, Pins(ball("LED2")), std("LED2")),
-        ("user_led", 3, Pins(ball("LED3")), std("LED3")),
+        ("user_led", 0, Pins(ball("LED0")), std("LED0")),   # the only user LED (DONE has its own)
 
         ("fan", 0,
             sig("pwm",  "FAN_PWM"),
             sig("tach", "FAN_TACH"),
         ),
 
-        ("pg_all",  0, Pins(ball("PG_ALL")),  std("PG_ALL")),
+        ("pg_all",  0, Pins(ball("PG_ALL")),  std("PG_ALL")),   # bank 34, 1.8 V pull-up
         ("pps_in",  0, Pins(ball("PPS_IN")),  std("PPS_IN")),
         ("pps_out", 0, Pins(ball("PPS_OUT")), std("PPS_OUT")),
     ]
