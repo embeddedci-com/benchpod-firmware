@@ -71,18 +71,16 @@ set_property -dict {PACKAGE_PIN M14  IOSTANDARD LVCMOS33} [get_ports LED2]  ;# b
 set_property -dict {PACKAGE_PIN N14  IOSTANDARD LVCMOS33} [get_ports LED3]  ;# bank 14 IO_L8N_T1_D12_14
 set_property -dict {PACKAGE_PIN N16  IOSTANDARD LVCMOS33} [get_ports FAN_PWM]  ;# bank 14 IO_L9P_T1_DQS_14
 set_property -dict {PACKAGE_PIN N17  IOSTANDARD LVCMOS33} [get_ports FAN_TACH]  ;# bank 14 IO_L9N_T1_DQS_D13_14
-set_property -dict {PACKAGE_PIN N18  IOSTANDARD LVCMOS33} [get_ports DBG_UART_TX]  ;# bank 14 IO_L10P_T1_D14_14
-set_property -dict {PACKAGE_PIN P18  IOSTANDARD LVCMOS33} [get_ports DBG_UART_RX]  ;# bank 14 IO_L10N_T1_D15_14
-set_property -dict {PACKAGE_PIN R18  IOSTANDARD LVCMOS33} [get_ports DBG_IO0]  ;# bank 14 IO_L15P_T2_DQS_RDWR_B_14
-set_property -dict {PACKAGE_PIN T18  IOSTANDARD LVCMOS33} [get_ports DBG_IO1]  ;# bank 14 IO_L15N_T2_DQS_DOUT_CSO_B_14
-set_property -dict {PACKAGE_PIN T17  IOSTANDARD LVCMOS33} [get_ports DBG_IO2]  ;# bank 14 IO_L16P_T2_CSI_B_14
-set_property -dict {PACKAGE_PIN U17  IOSTANDARD LVCMOS33} [get_ports DBG_IO3]  ;# bank 14 IO_L16N_T2_A15_D31_14
-set_property -dict {PACKAGE_PIN U15  IOSTANDARD LVCMOS33} [get_ports DBG_IO4]  ;# bank 14 IO_L17P_T2_A14_D30_14
-set_property -dict {PACKAGE_PIN U16  IOSTANDARD LVCMOS33} [get_ports DBG_IO5]  ;# bank 14 IO_L17N_T2_A13_D29_14
-set_property -dict {PACKAGE_PIN V16  IOSTANDARD LVCMOS33} [get_ports DBG_IO6]  ;# bank 14 IO_L18P_T2_A12_D28_14
-set_property -dict {PACKAGE_PIN V17  IOSTANDARD LVCMOS33} [get_ports DBG_IO7]  ;# bank 14 IO_L18N_T2_A11_D27_14
+set_property -dict {PACKAGE_PIN T17  IOSTANDARD LVCMOS33} [get_ports LORA_BUSY]  ;# bank 14 IO_L16P_T2_CSI_B_14
+set_property -dict {PACKAGE_PIN U17  IOSTANDARD LVCMOS33} [get_ports LORA_DIO1]  ;# bank 14 IO_L16N_T2_A15_D31_14
+set_property -dict {PACKAGE_PIN U15  IOSTANDARD LVCMOS33} [get_ports LORA_MISO]  ;# bank 14 IO_L17P_T2_A14_D30_14
+set_property -dict {PACKAGE_PIN U16  IOSTANDARD LVCMOS33} [get_ports LORA_NSS]  ;# bank 14 IO_L17N_T2_A13_D29_14
+set_property -dict {PACKAGE_PIN V16  IOSTANDARD LVCMOS33} [get_ports LORA_SCK]  ;# bank 14 IO_L18P_T2_A12_D28_14
+set_property -dict {PACKAGE_PIN V17  IOSTANDARD LVCMOS33} [get_ports LORA_MOSI]  ;# bank 14 IO_L18N_T2_A11_D27_14
+set_property -dict {PACKAGE_PIN V13  IOSTANDARD LVCMOS33} [get_ports LORA_NRESET]  ;# bank 14 IO_L21N_T3_DQS_A06_D22_14
 set_property -dict {PACKAGE_PIN V14  IOSTANDARD LVCMOS33} [get_ports PG_ALL]  ;# bank 14 IO_L20N_T3_A07_D23_14
-# R13, T13 (I2C), U14 (TCXO_EN) and V12, V13, T12, U12 (RF_CTL0-3) are unconnected spares since the optional pads were removed.
+# R13, T13 (I2C), U14 (TCXO_EN) and V12, T12, U12 (RF_CTL) are unconnected spares since the optional pads were removed.
+# N18, P18, R18, T18 (old debug UART and DBG_IO0/1) are unconnected spares. Console is JTAG-UART.
 
 # PCIe: lane 0 on GTP X0Y3 (PG054 v3.3 Table 91, XC7A35T CSG325)
 set_property PACKAGE_PIN D6 [get_ports PCIE_REFCLK_P]

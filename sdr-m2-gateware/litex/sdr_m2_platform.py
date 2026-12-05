@@ -100,9 +100,15 @@ def _io(p, ad_drive):
             sig("hold", "FLASH_D3_HOLD"),
         ),
 
-        ("serial", 0,
-            sig("tx", "DBG_UART_TX"),
-            sig("rx", "DBG_UART_RX", Misc("PULLUP=TRUE")),
+        # SX1262 LoRa transceiver (bank 14, 3.3 V). NSS has a 10k pull-up on the board.
+        ("lora", 0,
+            sig("nss",    "LORA_NSS"),
+            sig("sck",    "LORA_SCK"),
+            sig("mosi",   "LORA_MOSI"),
+            sig("miso",   "LORA_MISO"),
+            sig("busy",   "LORA_BUSY"),
+            sig("dio1",   "LORA_DIO1"),
+            sig("nreset", "LORA_NRESET"),
         ),
 
         ("user_led", 0, Pins(ball("LED0")), std("LED0")),
@@ -118,8 +124,6 @@ def _io(p, ad_drive):
         ("pg_all",  0, Pins(ball("PG_ALL")),  std("PG_ALL")),
         ("pps_in",  0, Pins(ball("PPS_IN")),  std("PPS_IN")),
         ("pps_out", 0, Pins(ball("PPS_OUT")), std("PPS_OUT")),
-
-        ("dbg_io", 0, Pins(" ".join(ball(f"DBG_IO{i}") for i in range(8))), std("DBG_IO0")),
     ]
 
 

@@ -16,9 +16,9 @@ gateware needs. Not tested on hardware.
 | `src/ad9363_spi.v` | SPI master, 1 to 32 bits per transfer, CS held across transfers, CPOL/CPHA at run time (AD936x: mode 1) |
 | `src/ad9363_ctrl.v` | RESET_N (released only while PG_ALL is high), ENABLE, TXNRX, EN_AGC, SYNC_IN (high-Z unless enabled) |
 | `src/clk_meter.v` | Frequency of DATA_CLK and CLK_OUT in kHz (0 when the clock is stopped) |
-| `litex/sdr_m2.py` | LiteX SoC without CPU: LitePCIe on the 7-series hard block (`S7PCIEPHY`, Gen2 x1, 64-bit), one DMA channel with MSI, CSRs over BAR0; the blocks above; QSPI flash (x1 through STARTUPE2), XADC, DNA, ICAP reload, UARTBone on the debug UART, LEDs, fan PWM |
+| `litex/sdr_m2.py` | LiteX SoC without CPU: LitePCIe on the 7-series hard block (`S7PCIEPHY`, Gen2 x1, 64-bit), one DMA channel with MSI, CSRs over BAR0; the blocks above; QSPI flash (x1 through STARTUPE2), XADC, DNA, ICAP reload, JTAGBone (the card has no debug UART), SX1262 LoRa SPI and GPIOs, LEDs, fan PWM |
 | `litex/sdr_m2_platform.py` | LiteX platform. Reads the ball assignments from `constraints/pin-plan.xdc` |
-| `constraints/pin-plan.xdc` | Copy of the hardware repo's `docs/sdr-m2-card/pin-plan.xdc` (2026-12-04: I2C, TCXO_EN, RF_CTL0-3 removed as unconnected spares; 9 bank-34 swaps from PCB routing: P0_D3/D4/D5/D7/D10/D11, P1_D7, TX_FRAME, TXNRX). `make check-pins` diffs them |
+| `constraints/pin-plan.xdc` | Copy of the hardware repo's `docs/sdr-m2-card/pin-plan.xdc` (2026-12-04: I2C, TCXO_EN, RF_CTL0-3 removed as unconnected spares; 9 bank-34 swaps from PCB routing: P0_D3/D4/D5/D7/D10/D11, P1_D7, TX_FRAME, TXNRX; debug header removed, SX1262 on bank 14). `make check-pins` diffs them |
 | `constraints/ad9363_timing.xdc` | AD9363 interface timing (data sheet Rev. D CMOS numbers) and false paths on slow pins |
 | `sim/` | iverilog testbenches, an AD9363 CMOS interface model and minimal models of the 7-series primitives |
 | `vivado/` | Remote build script for the build server and the post-route report script |
@@ -62,6 +62,24 @@ DMA words are 64 bits: `{Q_b, I_b, Q_a, I_a}`, 16 bits each, 12-bit two's comple
   is needed: it has no series resistor.
 - RX A and TX A are inverted at the baluns: set `rx_neg` / `tx_neg` for those channels (or take the
   180 degrees up in calibration).
+
+## SX1262 LoRa
+
+SPI on bank 14 (3.3 V): NSS U16, SCK V16, MOSI V17, MISO U15, BUSY T17, DIO1 U17, NRESET V13.
+CSRs `lora_*`: an SPI master (the same `ad9363_spi.v`, mode 0, about 7.8 MHz by default, up to 32 bits
+per transfer with `hold_cs` for longer commands), `lora_ctrl.nreset` (0 at power-up: the radio stays
+in reset until the driver releases it) and `lora_status.busy` / `.dio1`. A DIO1 rising edge raises
+MSI vector `SX1262_INTERRUPT` (2; the DMA MSIs stay at 0 and 1).
+
+- Wait for BUSY low before every command.
+- The 32 MHz TCXO is powered from DIO3: send `SetDIO3AsTCXOCtrl` first after reset (then recalibrate).
+- DIO2 drives the RF switch: send `SetDIO2AsRfSwitchCtrl(1)`.
+
+## Debug access
+
+The card has no debug UART (header removed 2026-12-04). The CSR bus is reachable over JTAG
+(JTAGBone, BSCANE2 USER1): `litex_server --jtag --jtag-config <openocd cfg>` through the JTAG pins
+(F8/R8/T9/T8, single 2.54 mm pads), then `litex_cli` / `RemoteClient`.
 
 ## Build
 
