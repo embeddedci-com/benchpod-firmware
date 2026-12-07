@@ -16,6 +16,9 @@ gateware needs. Not tested on hardware.
 | `src/ad9363_spi.v` | SPI master, 1 to 32 bits per transfer, CS held across transfers, CPOL/CPHA at run time (AD936x: mode 1) |
 | `src/ad9363_ctrl.v` | RESET_N (released only while PG_ALL is high), ENABLE, TXNRX, EN_AGC, SYNC_IN (high-Z unless enabled) |
 | `src/sx1262_spi.v` | SX1262: SPI frame engine (512-byte buffer, one command per frame), BUSY handshake, NRESET with a minimum low time, DIO1 edge to MSI |
+| `src/sdr_timebase.v` | The card's one timebase: 64-bit RX sample counter on DATA_CLK, load now or at the next PPS, PPS latch and DATA_CLK-per-PPS meter, two timed triggers, two edge captures, PPS_OUT (off, PPS copy, periodic, TX start, RX start, trigger) |
+| `src/sdr_rx_stamp.v`, `src/sdr_rx_framer.v` | RX: tag each word with its sample index, cut the stream into DMA-buffer frames with a 16-byte header (timestamp, sequence, overflow flag), timed RX start |
+| `src/sdr_tx_deframer.v`, `src/sdr_tx_sched.v` | TX: read frame headers from the DMA reader, start each burst at a sample index of the RX counter, drop late bursts (never sent late), count underflow inside bursts |
 | `src/clk_meter.v` | Frequency of DATA_CLK and CLK_OUT in kHz (0 when the clock is stopped) |
 | `litex/sdr_m2.py` | LiteX SoC without CPU: LitePCIe on the 7-series hard block (`S7PCIEPHY`, Gen2 x1, 64-bit), one DMA channel with MSI, CSRs over BAR0; the blocks above; QSPI flash (W25Q32JV, 32 Mbit: one bitstream, no fallback or multiboot; x1 through STARTUPE2), XADC, DNA, ICAP reload, JTAGBone (the card has no debug UART), SX1262 LoRa (`src/sx1262_spi.v`), one user LED (blinks until the PCIe link is up), fan PWM |
 | `litex/sdr_m2_platform.py` | LiteX platform. Reads the ball assignments from `constraints/pin-plan.xdc` |
@@ -29,6 +32,51 @@ gateware needs. Not tested on hardware.
 DMA words are 64 bits: `{Q_b, I_b, Q_a, I_a}`, 16 bits each, 12-bit two's complement
 (sign-extended on RX, bits 11:0 used on TX). 1R1T: `a`, `b` are two consecutive samples of channel 0.
 2R2T: `a` is channel 0, `b` channel 1. One word per two DATA_CLK cycles in both modes.
+
+## DMA frames and timestamps
+
+With the headers on (`ad9363_stream.rx_hdr`, `.tx_hdr`, both 1 by default) the streams are cut into
+frames of `ad9363_frame_words` 64-bit words (default 1024 = 8 KiB = one LitePCIe DMA buffer), each
+starting with a 16-byte header. Words are little-endian.
+
+| Word | RX (card to host) | TX (host to card) |
+|---|---|---|
+| 0, bits 15:0 | magic `0x5352` | magic `0x5354` |
+| 0, bits 31:16 | flags: 0 overflow (RX words lost since the previous header), 1 2R2T, 9:2 PPS count low 8 bits, 15:10 counter loads low 6 bits | flags: 0 timed (the burst starting in this frame waits for word 1), 1 end of burst (after the valid words of this frame) |
+| 0, bits 63:32 | sequence number, 0 after `rx_en` rises | bits 47:32 valid sample words in this frame (0: all), 63:48 zero |
+| 1 | sample index of the first sample of the frame | start sample index of the burst (timed only) |
+| 2 to N-1 | samples | samples (words after the valid count are skipped) |
+
+Sample index = the RX sample counter (`timebase_count`): +2 per word in 1R1T, +1 in 2R2T. One counter for
+RX and TX (D6): a TX burst with timestamp T starts when the RX sample with index T arrives (to one word;
+the fixed latency to the antenna is measured through the loopback). A burst whose time has passed when
+it reaches the scheduler is dropped whole and counted (`ad9363_tx_late`, sticky `tx_status.late`).
+A TX frame without end of burst continues the burst; a burst without end is a continuous stream (GNSS
+replay). Inside a burst a missing word sends zeros and counts `ad9363_tx_burst_uf`; between bursts the
+framer sends zeros and counts nothing. Queue timed bursts at least two DMA buffers ahead.
+
+Order: enable the DMA writer, then `rx_en`; stop: clear `rx_en`, then the DMA. Timed RX start:
+`rx_timed` = 1 and `rx_start_ts`. TX: `tx_en`, then the DMA reader; the AD9363 framer needs
+`ad9363_phy.tx_en` = 1 and `tx_src` = 0.
+
+## Timebase, PPS, triggers and captures
+
+- The counter runs while the AD9363 delivers RX frames (DATA_CLK and RX_FRAME), with or without DMA.
+- Load: `timebase_set_value`, then `timebase_ctrl.load` (with `at_pps` = 1 the load happens on the next
+  PPS edge, as UHD's set_time_next_pps).
+- Reading: write `timebase_latch`, then read `timebase_count`, `_pps_ts`, `_pps_cnt`, `_pps_clks`,
+  `_cap*_ts`, `_cap_cnt`, `_status` (one consistent snapshot; 64-bit registers are two CSR words).
+- Reference: `pps_ts` steps give samples per PPS, `pps_clks` DATA_CLK cycles per PPS.
+- PPS_OUT (`timebase_pps_out.mode`): 0 off, 1 copy of PPS_IN, 2 every `pps_out_period` samples from the
+  last load, 3 at each TX burst start, 4 at RX stream start, 5/6 when trigger 0/1 fires, 7 high.
+  `pps_out_width` in DATA_CLK cycles. Mode 3 or 4 puts the RF start on a BenchPod LA timeline.
+- Triggers (for other blocks, such as a timed SPI command): write `timebase_cmp<i>`, then
+  `timebase_ctrl.arm<i>`. `TimeBase.trig[i]` pulses one sys cycle when the counter reaches the value;
+  armed after its time (by at least one word) it does not fire and `status.late` is set.
+- Captures: a rising edge on `TimeBase.cap_in[i]` latches the counter into `timebase_cap<i>_ts`
+  (resolution one DATA_CLK cycle).
+- In the SoC: trigger 0 starts the SX1262 frame (`LoRa.timed_start`), capture 0 is SX1262 DIO1,
+  capture 1 is SX1262 NSS. Trigger 1 is free.
 
 ## Clocks
 
@@ -103,11 +151,17 @@ check `status.dio1`, since an IRQ that arrives in between gives no new edge.
 - LDO mode (DCC_SW not connected): keep `SetRegulatorMode(0)`, the default.
 - The gateware drives none of DIO2/DIO3: they only reach the TCXO and the RF switch.
 
-Timed TX hook (not built): `LoRa.timed_start` starts the loaded frame like `xfer.start` (a SetTx sent
-when the RX sample counter reaches a value; write the frame and `xfer.len` without `start`), and
-`LoRa.dio1` / `LoRa.nss` are DIO1 and NSS to timestamp on the same counter. The engine still waits for
-BUSY low before the frame, so the radio must be idle (STDBY_XOSC) when the compare fires. Unused in the
-SoC for now.
+Timed TX: timebase trigger 0 drives `LoRa.timed_start`, which starts the loaded frame like `xfer.start`.
+To send SetTx when the RX sample counter reaches T:
+1. Write 0 to `lora_buf_ptr`.
+2. Write one word to `lora_buf_wdata`: 0x83 and the 24-bit timeout, big-endian.
+3. Write `lora_xfer` with len = 4 and start = 0.
+4. Write T to `timebase_cmp0`, then set `timebase_ctrl.arm0`.
+
+The engine still waits for the 1 us hold-off and BUSY low, so the radio must be idle (STDBY_XOSC) when
+the compare fires. Capture 1 stamps the NSS rise that ends SetTx (about 4.4 us after the trigger at
+7.8 MHz SCK), and capture 0 stamps DIO1 (TxDone, RxDone). Both stamps come from the RX sample counter,
+which only runs while the AD9363 delivers RX samples.
 
 ## Debug access
 
@@ -136,6 +190,9 @@ Tested with migen e19524c, litex 9feb39a, litepcie 2d7377a.
 Vivado (2026.2, on the build server):
 
     sh vivado/run_remote.sh sdr_m2           # synth, impl, bitstream, reports -> build/sdr_m2/reports
+
+Vivado results below are from before the timebase and DMA frame blocks were added; they have not been
+re-run with them yet.
 
 Vivado results (2026-12-07 17:38 UTC, routed-board pin plan, no PERST# pull-up, 2026.2, DRIVE 4 / SLEW SLOW, 20-tap DATA_CLK delay,
 AD9363 reg 0x006 = 0x00, reg 0x007 = 0x70): routed, bitstream written, every setup, hold and pulse-width
