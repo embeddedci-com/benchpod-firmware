@@ -16,9 +16,9 @@ gateware needs. Not tested on hardware.
 | `src/ad9363_spi.v` | SPI master, 1 to 32 bits per transfer, CS held across transfers, CPOL/CPHA at run time (AD936x: mode 1) |
 | `src/ad9363_ctrl.v` | RESET_N (released only while PG_ALL is high), ENABLE, TXNRX, EN_AGC, SYNC_IN (high-Z unless enabled) |
 | `src/clk_meter.v` | Frequency of DATA_CLK and CLK_OUT in kHz (0 when the clock is stopped) |
-| `litex/sdr_m2.py` | LiteX SoC without CPU: LitePCIe on the 7-series hard block (`S7PCIEPHY`, Gen2 x1, 64-bit), one DMA channel with MSI, CSRs over BAR0; the blocks above; QSPI flash (x1 through STARTUPE2), XADC, DNA, ICAP reload, JTAGBone (the card has no debug UART), SX1262 LoRa SPI and GPIOs, one user LED (blinks until the PCIe link is up), fan PWM |
+| `litex/sdr_m2.py` | LiteX SoC without CPU: LitePCIe on the 7-series hard block (`S7PCIEPHY`, Gen2 x1, 64-bit), one DMA channel with MSI, CSRs over BAR0; the blocks above; QSPI flash (W25Q32JV, 32 Mbit: one bitstream, no fallback or multiboot; x1 through STARTUPE2), XADC, DNA, ICAP reload, JTAGBone (the card has no debug UART), SX1262 LoRa SPI and GPIOs, one user LED (blinks until the PCIe link is up), fan PWM |
 | `litex/sdr_m2_platform.py` | LiteX platform. Reads the ball assignments from `constraints/pin-plan.xdc` |
-| `constraints/pin-plan.xdc` | Copy of the hardware repo's `docs/sdr-m2-card/pin-plan.xdc` (2026-12-04: I2C, TCXO_EN, RF_CTL0-3 removed as unconnected spares; 9 bank-34 swaps from PCB routing: P0_D3/D4/D5/D7/D10/D11, P1_D7, TX_FRAME, TXNRX; debug header removed, SX1262 on bank 14). `make check-pins` diffs them |
+| `constraints/pin-plan.xdc` | Copy of the hardware repo's `docs/sdr-m2-card/pin-plan.xdc` (2026-12-04: I2C, TCXO_EN, RF_CTL0-3 removed as unconnected spares; 9 bank-34 swaps from PCB routing: P0_D3/D4/D5/D7/D10/D11, P1_D7, TX_FRAME, TXNRX; debug header removed, SX1262 on bank 14; 2026-12-06 routed board: 46 pins moved within their banks, clock pins unchanged). `make check-pins` diffs them |
 | `constraints/ad9363_timing.xdc` | AD9363 interface timing (data sheet Rev. D CMOS numbers) and false paths on slow pins |
 | `sim/` | iverilog testbenches, an AD9363 CMOS interface model and minimal models of the 7-series primitives |
 | `vivado/` | Remote build script for the build server and the post-route report script |
@@ -100,7 +100,7 @@ Vivado (2026.2, on the build server):
 
     sh vivado/run_remote.sh sdr_m2           # synth, impl, bitstream, reports -> build/sdr_m2/reports
 
-Vivado results (2026-12-04, after the routing pin swaps, 2026.2, DRIVE 4 / SLEW SLOW, 20-tap DATA_CLK delay, AD9363 reg 0x006 =
+Vivado results (2026-12-04, pin plan before the final routing (2026-12-06: not rebuilt yet), 2026.2, DRIVE 4 / SLEW SLOW, 20-tap DATA_CLK delay, AD9363 reg 0x006 =
 0x00, reg 0x007 = 0x70): routed, bitstream written, all setup and hold met. RX P0 setup / hold at other
 DATA_CLK delays: 24 taps 1.079 / 1.598 ns, 28 taps 1.372 / 1.257 ns (more centred; `--ad-clk-dly 28`).
 

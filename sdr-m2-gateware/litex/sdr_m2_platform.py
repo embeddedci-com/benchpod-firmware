@@ -144,7 +144,7 @@ class Platform(Xilinx7SeriesPlatform):
             "set_property BITSTREAM.GENERAL.COMPRESS TRUE [current_design]",
         ]
         self.toolchain.additional_commands = [
-            "write_cfgmem -force -format bin -interface spix4 -size 16 "
+            "write_cfgmem -force -format bin -interface spix4 -size 4 "
             "-loadbit \"up 0x0 {build_name}.bit\" -file {build_name}.bin",
         ]
         self.add_platform_command("set_property CFGBVS VCCO [current_design]")
