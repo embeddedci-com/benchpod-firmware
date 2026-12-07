@@ -15,8 +15,9 @@ gateware needs. Not tested on hardware.
 | `src/ad9363_core.v` | The data path: PHY, deframer, framer, per-channel saturating negation (RX A / TX A balun polarity), packing, counters |
 | `src/ad9363_spi.v` | SPI master, 1 to 32 bits per transfer, CS held across transfers, CPOL/CPHA at run time (AD936x: mode 1) |
 | `src/ad9363_ctrl.v` | RESET_N (released only while PG_ALL is high), ENABLE, TXNRX, EN_AGC, SYNC_IN (high-Z unless enabled) |
+| `src/sx1262_spi.v` | SX1262: SPI frame engine (512-byte buffer, one command per frame), BUSY handshake, NRESET with a minimum low time, DIO1 edge to MSI |
 | `src/clk_meter.v` | Frequency of DATA_CLK and CLK_OUT in kHz (0 when the clock is stopped) |
-| `litex/sdr_m2.py` | LiteX SoC without CPU: LitePCIe on the 7-series hard block (`S7PCIEPHY`, Gen2 x1, 64-bit), one DMA channel with MSI, CSRs over BAR0; the blocks above; QSPI flash (W25Q32JV, 32 Mbit: one bitstream, no fallback or multiboot; x1 through STARTUPE2), XADC, DNA, ICAP reload, JTAGBone (the card has no debug UART), SX1262 LoRa SPI and GPIOs, one user LED (blinks until the PCIe link is up), fan PWM |
+| `litex/sdr_m2.py` | LiteX SoC without CPU: LitePCIe on the 7-series hard block (`S7PCIEPHY`, Gen2 x1, 64-bit), one DMA channel with MSI, CSRs over BAR0; the blocks above; QSPI flash (W25Q32JV, 32 Mbit: one bitstream, no fallback or multiboot; x1 through STARTUPE2), XADC, DNA, ICAP reload, JTAGBone (the card has no debug UART), SX1262 LoRa (`src/sx1262_spi.v`), one user LED (blinks until the PCIe link is up), fan PWM |
 | `litex/sdr_m2_platform.py` | LiteX platform. Reads the ball assignments from `constraints/pin-plan.xdc` |
 | `constraints/pin-plan.xdc` | Copy of the hardware repo's `docs/sdr-m2-card/pin-plan.xdc` (2026-12-04: I2C, TCXO_EN, RF_CTL0-3 removed as unconnected spares; 9 bank-34 swaps from PCB routing: P0_D3/D4/D5/D7/D10/D11, P1_D7, TX_FRAME, TXNRX; debug header removed, SX1262 on bank 14; 2026-12-06 routed board: 46 pins moved within their banks, clock pins unchanged). `make check-pins` diffs them |
 | `constraints/ad9363_timing.xdc` | AD9363 interface timing (data sheet Rev. D CMOS numbers) and false paths on slow pins |
@@ -67,15 +68,46 @@ DMA words are 64 bits: `{Q_b, I_b, Q_a, I_a}`, 16 bits each, 12-bit two's comple
 ## SX1262 LoRa
 
 SPI on bank 14 (3.3 V): NSS V11, SCK V13, MOSI V9, MISO U14, BUSY V16, DIO1 U11, NRESET U15
-(`constraints/pin-plan.xdc` is the reference).
-CSRs `lora_*`: an SPI master (the same `ad9363_spi.v`, mode 0, about 7.8 MHz by default, up to 32 bits
-per transfer with `hold_cs` for longer commands), `lora_ctrl.nreset` (0 at power-up: the radio stays
-in reset until the driver releases it) and `lora_status.busy` / `.dio1`. A DIO1 rising edge raises
-MSI vector `SX1262_INTERRUPT` (2; the DMA MSIs stay at 0 and 1).
+(`constraints/pin-plan.xdc` is the reference; the schematic netlist matches it net for net).
+`src/sx1262_spi.v` sends one SX1262 command as one SPI frame (NSS low, up to 511 bytes, NSS high), so
+the largest commands (WriteBuffer of 256 bytes: 258 bytes, ReadBuffer: 259) go out in one piece.
+Mode 0, about 7.8 MHz by default (`lora_ctrl.div`; 3 gives 15.6 MHz, the fastest setting under the
+16 MHz limit). Numbers from Semtech DS_SX1261-2 Rev 2.2.
 
-- Wait for BUSY low before every command.
-- The 32 MHz TCXO is powered from DIO3: send `SetDIO3AsTCXOCtrl` first after reset (then recalibrate).
-- DIO2 drives the RF switch: send `SetDIO2AsRfSwitchCtrl(1)`.
+CSRs `lora_*`:
+
+| CSR | Use |
+|---|---|
+| `ctrl` | `nreset` (0 at power-up: the radio stays in reset until the driver releases it; a release takes effect 200 us after NRESET fell), `div` |
+| `buf_ptr`, `buf_wdata`, `buf_rdata` | 512-byte frame buffer, 128 big-endian words (frame byte 0 = bits 31:24 of word 0). Set `buf_ptr`, then each `buf_wdata` write or `buf_rdata` read moves it one word on |
+| `xfer` | `len` (bytes), `start`; `wait_busy` (1 by default), `wake` |
+| `status` | `xfer_busy`, `timeout`, `busy`, `dio1`, `irq_pending`, `nreset` |
+| `irq` | `ack`: clears `irq_pending` |
+| `frames` | frames sent |
+
+A frame: write the command bytes into the buffer, write `xfer` (len, start), wait for
+`status.xfer_busy` = 0, read the reply from the same offsets (the byte clocked in while byte i went
+out replaces byte i). The engine handles BUSY: after each frame it waits 1 us (BUSY rises up to
+600 ns after NSS), then for BUSY low before NSS falls. If BUSY stays high for 100 ms the frame is not
+sent and `status.timeout` is set (a sleeping chip, or one held in reset). `wake` drops NSS first and
+then waits for BUSY low (the NSS edge wakes the chip from SLEEP). MISO is sampled a full SCK period
+after the falling edge that launched it, not half, so board delay has room.
+
+A DIO1 rising edge sets `status.irq_pending` and raises MSI vector `SX1262_INTERRUPT` (2; the DMA MSIs
+stay at 0 and 1). DIO1 stays high until ClearIrqStatus: clear only the IRQ bits that were read, then
+check `status.dio1`, since an IRQ that arrives in between gives no new edge.
+
+- The 32 MHz TCXO (1.8 V) is powered from DIO3: send `SetDIO3AsTCXOCtrl(0x02, delay)` first after reset,
+  then `Calibrate(0x7F)` (the power-on calibration fails without the clock) and clear the device errors.
+- DIO2 drives the RF switch (PE4259, RF1 = TX path): send `SetDIO2AsRfSwitchCtrl(1)`.
+- LDO mode (DCC_SW not connected): keep `SetRegulatorMode(0)`, the default.
+- The gateware drives none of DIO2/DIO3: they only reach the TCXO and the RF switch.
+
+Timed TX hook (not built): `LoRa.timed_start` starts the loaded frame like `xfer.start` (a SetTx sent
+when the RX sample counter reaches a value; write the frame and `xfer.len` without `start`), and
+`LoRa.dio1` / `LoRa.nss` are DIO1 and NSS to timestamp on the same counter. The engine still waits for
+BUSY low before the frame, so the radio must be idle (STDBY_XOSC) when the compare fires. Unused in the
+SoC for now.
 
 ## Debug access
 
