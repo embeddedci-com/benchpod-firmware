@@ -102,12 +102,16 @@ def _io(p, ad_drive):
             sig("hold", "FLASH_D3_HOLD"),
         ),
 
-        # SX1262 LoRa transceiver (bank 14, 3.3 V). NSS has a 10k pull-up on the board.
+        # SX1262 LoRa transceiver (bank 14, 3.3 V). NSS has a 10k pull-up on the board (R74), which
+        # also keeps it high while the FPGA configures (PUDC_B is high: no pre-config pull-ups).
+        # NRESET has none on the board: the SX1262's own 50k pull-up holds it high during configuration
+        # (DS 8.3 Table 8-3), then the gateware drives it low. MISO is high-Z while NSS is high
+        # (DS 8.2): a weak pull-up keeps the input from floating.
         ("lora", 0,
             sig("nss",    "LORA_NSS"),
             sig("sck",    "LORA_SCK"),
             sig("mosi",   "LORA_MOSI"),
-            sig("miso",   "LORA_MISO"),
+            sig("miso",   "LORA_MISO", Misc("PULLUP=TRUE")),
             sig("busy",   "LORA_BUSY"),
             sig("dio1",   "LORA_DIO1"),
             sig("nreset", "LORA_NRESET"),

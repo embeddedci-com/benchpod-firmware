@@ -270,66 +270,112 @@ class AD9363(LiteXModule):
 # SX1262 ---------------------------------------------------------------------------------------------
 
 class LoRa(LiteXModule):
-    """SX1262: SPI master (src/ad9363_spi.v, mode 0 by default), BUSY/DIO1 inputs, NRESET output.
+    """SX1262: src/sx1262_spi.v (SPI frame engine with BUSY handshake, NRESET, DIO1 interrupt).
 
-    The radio stays in reset (nreset = 0) until the driver releases it. Its 32 MHz TCXO is powered
-    from DIO3 and DIO2 drives the RF switch: the driver must send SetDIO3AsTCXOCtrl and
-    SetDIO2AsRfSwitchCtrl after reset. A DIO1 rising edge raises the SX1262 MSI (vector SX1262_INTERRUPT).
+    One SX1262 command = one frame (NSS low, up to 511 bytes, NSS high). The host fills the 512-byte
+    buffer through `buf_ptr` / `buf_wdata` (big-endian words: frame byte 0 is bits 31:24 of the first
+    word), writes `xfer` (len + start), polls `status.xfer_busy`, then reads the reply bytes back from
+    the same offsets through `buf_ptr` / `buf_rdata` (each read moves the pointer one word on). The
+    engine waits for BUSY low before NSS falls (after a 1 us hold-off for the 600 ns BUSY rise),
+    so the host does not poll BUSY itself.
+
+    The radio stays in reset (ctrl.nreset = 0) until the driver releases it; a release is held off
+    until NRESET has been low for 200 us. Its 32 MHz TCXO is powered from DIO3 (1.8 V) and DIO2
+    drives the RF switch: the driver sends SetDIO3AsTCXOCtrl, Calibrate and SetDIO2AsRfSwitchCtrl
+    after reset. A DIO1 rising edge sets `irq.pending` and raises the SX1262 MSI (vector
+    SX1262_INTERRUPT).
+
+    Timed-TX hook (not built here; matches the timebase proposal): `self.timed_start` starts the loaded
+    frame like xfer.start (load SetTx 0x83 + 24-bit timeout as a 4-byte frame with xfer.len = 4 and no
+    start, then drive timed_start from the counter compare). The engine still waits for BUSY low (and
+    the 1 us hold-off) first: keep the radio idle in STDBY_XOSC before the compare fires so it starts
+    at once. `self.dio1` (DIO1 synchronised to sys, 2 cycles) and `self.nss` (NSS as driven; its rising
+    edge ends the SetTx) are for timestamping on the same counter; `self.dio1_rise` is the edge pulse.
     """
     def __init__(self, platform, pads, sys_clk_freq):
-        self.irq = Signal()
+        self.irq       = Signal()
+        self.timed_start = Signal()   # timed-TX hook: from a counter compare (0 until then)
+        self.dio1        = Signal()   # timed-TX hook: DIO1 level (sys), to timestamp
+        self.nss         = Signal()   # timed-TX hook: NSS as driven, to timestamp
+        self.dio1_rise   = Signal()
 
-        div = max(0, int(sys_clk_freq / (2 * 8e6) + 0.999) - 1)   # <= 8 MHz (SX1262: 16 MHz max)
-        self._spi_cfg = CSRStorage(fields=[
-            CSRField("div",  size=8, reset=div, description="SCK = sys_clk / (2 * (div + 1))."),
-            CSRField("cpol", size=1, reset=0),
-            CSRField("cpha", size=1, reset=0),
-        ])
-        self._spi_ctrl = CSRStorage(fields=[
-            CSRField("start",   size=1, pulse=True),
-            CSRField("nbits",   size=6, reset=8, description="1..32 bits."),
-            CSRField("hold_cs", size=1, description="Keep NSS low after this transfer."),
-        ])
-        self._spi_wdata  = CSRStorage(32, description="Left-aligned: bit 31 goes out first.")
-        self._spi_rdata  = CSRStatus(32,  description="Right-aligned.")
-        self._spi_status = CSRStatus(fields=[CSRField("busy", size=1)])
-        self.specials += Instance("ad9363_spi",
-            i_clk      = ClockSignal("sys"),
-            i_rst      = ResetSignal("sys"),
-            i_div      = self._spi_cfg.fields.div,
-            i_cpol     = self._spi_cfg.fields.cpol,
-            i_cpha     = self._spi_cfg.fields.cpha,
-            i_start    = self._spi_ctrl.fields.start,
-            i_nbits    = self._spi_ctrl.fields.nbits,
-            i_hold_cs  = self._spi_ctrl.fields.hold_cs,
-            i_wdata    = self._spi_wdata.storage,
-            o_rdata    = self._spi_rdata.status,
-            o_busy     = self._spi_status.fields.busy,
-            o_spi_cs_n = pads.nss,
-            o_spi_clk  = pads.sck,
-            o_spi_mosi = pads.mosi,
-            i_spi_miso = pads.miso,
-        )
-
+        div = max(3, int(sys_clk_freq / (2 * 8e6) + 0.999) - 1)   # <= 8 MHz (SX1262: 16 MHz max)
         self._ctrl = CSRStorage(fields=[
-            CSRField("nreset", size=1, reset=0, description="0 holds the SX1262 in reset."),
+            CSRField("nreset", size=1, reset=0,
+                description="0 holds the SX1262 in reset. 0 -> 1 takes effect 200 us after NRESET fell."),
+            CSRField("div", size=8, offset=8, reset=div,
+                description="SCK = sys_clk / (2 * (div + 1)); 7 -> 7.8 MHz, 3 -> 15.6 MHz (min, under 16 MHz)."),
         ])
-        self.comb += pads.nreset.eq(self._ctrl.fields.nreset)
-
-        busy = Signal()
-        dio1 = Signal()
-        dio1_d = Signal()
-        self.specials += [MultiReg(pads.busy, busy), MultiReg(pads.dio1, dio1)]
-        self.sync += dio1_d.eq(dio1)
-        self.comb += self.irq.eq(dio1 & ~dio1_d)
+        self._buf_ptr   = CSRStorage(7, description="Buffer word pointer (0..127). Writing it sets the pointer.")
+        self._buf_wdata = CSRStorage(32, description=
+            "Write: store the word at buf_ptr, then buf_ptr + 1. Big-endian: bits 31:24 are the first byte. "
+            "Ignored while a frame is running.")
+        self._buf_rdata = CSRStatus(32, description="Word at buf_ptr. Reading it moves buf_ptr one word on.")
+        self._xfer = CSRStorage(fields=[
+            CSRField("start",     size=1, pulse=True, description="Send the frame (ignored while xfer_busy)."),
+            CSRField("len",       size=9, offset=8, description="Frame length in bytes, 0..511 (also for timed_start)."),
+            CSRField("wait_busy", size=1, offset=20, reset=1,
+                description="Wait for BUSY low before NSS falls (100 ms timeout). Leave at 1."),
+            CSRField("wake",      size=1, offset=21,
+                description="Wake-up from SLEEP: NSS falls first, then BUSY low is awaited, then the bytes."),
+        ])
         self._status = CSRStatus(fields=[
-            CSRField("busy", size=1, description="SX1262 BUSY: wait for 0 before each command."),
-            CSRField("dio1", size=1, description="SX1262 DIO1 (IRQ) level."),
+            CSRField("xfer_busy",   size=1, description="A frame is waiting for BUSY or being sent."),
+            CSRField("timeout",     size=1, description="The last frame was not sent: BUSY stayed high 100 ms."),
+            CSRField("busy",        size=1, description="SX1262 BUSY (synchronised)."),
+            CSRField("dio1",        size=1, description="SX1262 DIO1 level (high until ClearIrqStatus)."),
+            CSRField("irq_pending", size=1, description="A DIO1 rising edge since the last irq.ack."),
+            CSRField("nreset",      size=1, description="NRESET as driven."),
         ])
+        self._irq    = CSRStorage(fields=[
+            CSRField("ack", size=1, pulse=True, description="Clear status.irq_pending."),
+        ])
+        self._frames = CSRStatus(32, description="Frames sent (wraps).")
+
+        nreset = Signal()
+        self.specials += Instance("sx1262_spi",
+            p_HOLDOFF   = int(sys_clk_freq * 1e-6),     # 1 us > TSW (600 ns, DS 8.3.1)
+            p_TIMEOUT   = int(sys_clk_freq * 0.1),      # 100 ms BUSY wait (calibration: 3.5 ms)
+            p_RESET_MIN = int(sys_clk_freq * 200e-6),   # 200 us (DS 8.1: typically 100 us)
+            i_clk         = ClockSignal("sys"),
+            i_rst         = ResetSignal("sys"),
+            i_div         = self._ctrl.fields.div,
+            i_ptr_we      = self._buf_ptr.re,
+            i_ptr_val     = self._buf_ptr.storage,
+            i_buf_we      = self._buf_wdata.re,
+            i_buf_wdata   = self._buf_wdata.storage,
+            i_buf_re      = self._buf_rdata.we,         # rd_stb: the bank latches the word in the same cycle
+            o_buf_rdata   = self._buf_rdata.status,
+            i_start       = self._xfer.fields.start,
+            i_start_ext   = self.timed_start,
+            i_len         = self._xfer.fields.len,
+            i_wait_busy   = self._xfer.fields.wait_busy,
+            i_wake        = self._xfer.fields.wake,
+            o_xfer_busy   = self._status.fields.xfer_busy,
+            o_timeout_err = self._status.fields.timeout,
+            o_frames      = self._frames.status,
+            i_sw_nreset   = self._ctrl.fields.nreset,
+            o_nreset      = nreset,
+            o_busy_s      = self._status.fields.busy,
+            o_dio1_s      = self.dio1,
+            o_dio1_rise   = self.dio1_rise,
+            o_irq_pending = self._status.fields.irq_pending,
+            i_irq_ack     = self._irq.fields.ack,
+            o_spi_nss     = self.nss,
+            o_spi_sck     = pads.sck,
+            o_spi_mosi    = pads.mosi,
+            i_spi_miso    = pads.miso,
+            i_busy_pad    = pads.busy,
+            i_dio1_pad    = pads.dio1,
+        )
         self.comb += [
-            self._status.fields.busy.eq(busy),
-            self._status.fields.dio1.eq(dio1),
+            self.irq.eq(self.dio1_rise),
+            pads.nreset.eq(nreset),
+            pads.nss.eq(self.nss),
+            self._status.fields.dio1.eq(self.dio1),
+            self._status.fields.nreset.eq(nreset),
         ]
+        platform.add_source(os.path.join(SRC, "sx1262_spi.v"))
 
 # SoC ----------------------------------------------------------------------------------------------
 

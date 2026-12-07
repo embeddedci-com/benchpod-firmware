@@ -20,8 +20,9 @@ MODELS = sim/models/xilinx_prims.v sim/ad9363_cmos_model.v
 
 .PHONY: sim gen gen-nopcie remote check-pins clean
 
-sim: build/tb_ad9363_core.vvp build/tb_ad9363_spi.vvp
+sim: build/tb_ad9363_core.vvp build/tb_ad9363_spi.vvp build/tb_sx1262_spi.vvp
 	sh sim/run_vvp.sh build/tb_ad9363_spi.vvp
+	sh sim/run_vvp.sh build/tb_sx1262_spi.vvp
 	cd build && sh ../sim/run_vvp.sh tb_ad9363_core.vvp
 
 build/tb_ad9363_core.vvp: sim/tb_ad9363_core.v $(SRC) $(MODELS)
@@ -31,6 +32,10 @@ build/tb_ad9363_core.vvp: sim/tb_ad9363_core.v $(SRC) $(MODELS)
 build/tb_ad9363_spi.vvp: sim/tb_ad9363_spi.v src/ad9363_spi.v
 	@mkdir -p build
 	$(IVERILOG) -g2012 -o $@ -s tb_ad9363_spi sim/tb_ad9363_spi.v src/ad9363_spi.v
+
+build/tb_sx1262_spi.vvp: sim/tb_sx1262_spi.v sim/sx1262_model.v src/sx1262_spi.v
+	@mkdir -p build
+	$(IVERILOG) -g2012 -o $@ -s tb_sx1262_spi sim/tb_sx1262_spi.v sim/sx1262_model.v src/sx1262_spi.v
 
 gen:
 	cd litex && $(PYTHON) sdr_m2.py --output-dir ../build/sdr_m2
