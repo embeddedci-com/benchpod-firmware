@@ -374,7 +374,11 @@ class SDRM2SoC(SoCMini):
             self.pcie_phy = S7PCIEPHY(platform, platform.request("pcie_x1"),
                 data_width = 64,
                 bar0_size  = 0x20000,
-                cd         = "sys")
+                cd         = "sys",
+                # PIPECLK mux (BUFGCTRL) fed straight from MMCM outputs instead of from the
+                # clk125/clk250 BUFGs: one BUFG less on PIPECLK than on USERCLK made the hard
+                # block's PIPECLK/USERCLK max-skew check fail by 19 ps (0.579 > 0.560 ns, fast corner).
+                pclk_mux_direct_from_mmcm = True)
             self.add_pcie(phy=self.pcie_phy, ndmas=1, address_width=64,
                 with_dma_buffering = True, dma_buffering_depth=4096,
                 with_dma_loopback  = True,
