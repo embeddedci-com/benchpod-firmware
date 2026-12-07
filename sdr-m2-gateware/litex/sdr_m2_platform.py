@@ -63,7 +63,9 @@ def _io(p, ad_drive):
         ("clk80", 0, Pins(ball("CLK_FPGA")), std("CLK_FPGA")),
 
         ("pcie_x1", 0,
-            sig("rst_n", "PCIE_PERST_N", Misc("PULLUP=TRUE")),
+            # No internal pull: the host holds PERST# low with its own pull-down (AI-Vision MP257:
+            # 10k, R128) until it releases the link; a FPGA pull-up would fight it.
+            sig("rst_n", "PCIE_PERST_N"),
             Subsignal("clk_p", Pins(ref_p)),
             Subsignal("clk_n", Pins(ref_n)),
             Subsignal("rx_p",  Pins(rx_p)),

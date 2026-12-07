@@ -3,7 +3,10 @@
 set_property CFGBVS VCCO [current_design]
 set_property CONFIG_VOLTAGE 3.3 [current_design]
 set_property CONFIG_MODE SPIx4 [current_design]
-# Configuration from the QSPI flash (W25Q128JV) with the 80 MHz EMCCLK oscillator on K18.
+# Configuration from the QSPI flash U3 (W25Q32JVUUIQ, 32 Mbit / 4 MiB, USON-8 4x3) with the 80 MHz EMCCLK
+# oscillator on K18. Single bitstream at 0x000000, no golden image; card record at 0x3F0000 (software-plan.md 2.9).
+# Vivado's Artix-7 cfgmem list (UG908 2026.2) has no W25Q32/GD25Q32 entry: program with openFPGALoader
+# (spiOverJtag_xc7a35tcsg325) or the gateware flash writer; see software-plan.md 2.9.
 set_property BITSTREAM.CONFIG.SPI_BUSWIDTH 4 [current_design]
 set_property BITSTREAM.CONFIG.EXTMASTERCCLK_EN DIV-1 [current_design]
 set_property BITSTREAM.GENERAL.COMPRESS TRUE [current_design]
@@ -76,8 +79,12 @@ set_property -dict {PACKAGE_PIN V13  IOSTANDARD LVCMOS33} [get_ports LORA_SCK]  
 set_property -dict {PACKAGE_PIN V9   IOSTANDARD LVCMOS33} [get_ports LORA_MOSI]  ;# bank 14 IO_L24N_T3_A00_D16_14
 set_property -dict {PACKAGE_PIN U15  IOSTANDARD LVCMOS33} [get_ports LORA_NRESET]  ;# bank 14 IO_L17P_T2_A14_D30_14
 set_property -dict {PACKAGE_PIN R1   IOSTANDARD LVCMOS18} [get_ports PG_ALL]  ;# bank 34 IO_L13N_T2_MRCC_34 (pull-up to 1.8 V)
-# R13, T13 (I2C), U14 (TCXO_EN) and V12, T12, U12 (RF_CTL) are unconnected spares since the optional pads were removed.
-# N18, P18, R18, T18 (old debug UART and DBG_IO0/1) are unconnected spares. Console is JTAG-UART.
+# Spare (unconnected) I/O, regenerated 2026-12-06 from pcb/sdr-m2/out/sdr-m2.xml after the routing pin swaps:
+#   bank 14 (29): J14 K15 K17 L14 M14 M15 M16 M17 N14 N17 N18 P15 P16 P18 R13 R15 R16 R17 R18 T12 T14 T15 T18
+#                 U10 U12 U16 U17 V12 V17
+#   bank 34 (11): J4 J5 J6 K1 K2 K3 K5 N2 R3 R6 V7
+#   bank 15 (50): all I/O balls (no signals). T13 (PPS_OUT) and U14 (LORA_MISO) are no longer spares.
+# Console is JTAG-UART (no debug UART).
 
 # PCIe: lane 0 on GTP X0Y3 (PG054 v3.3 Table 91, XC7A35T CSG325)
 set_property PACKAGE_PIN D6 [get_ports PCIE_REFCLK_P]
