@@ -6,12 +6,14 @@
 # Generate first (make gen). One ssh connection in all: the sources go up as a tar stream on stdin,
 # the reports come back as a tar stream on stdout. The server rate-limits ssh: never loop on this.
 #
-# Server: build@10.1.0.139, Vivado 2026.2 in /home/build/Xilinx. Vivado's IP synthesis does not run
-# natively on the server's Ubuntu (missing libpixman/libtinfo5), so it runs through the existing
-# container wrapper ~/sdr-m2-pincheck/container/run.sh <dir> <command> (image sdr-m2-vivado,
-# host networking for the node-locked licence), which mounts ~/sdr-m2-pincheck (read-write) and
-# runs <command> in <dir>, so the work folder has to be under ~/sdr-m2-pincheck.
+# Server: set VIVADO_HOST (user@host) and, if needed, VIVADO_SSH_KEY (path to the ssh key). The server
+# needs Vivado 2026.2. If Vivado's IP synthesis does not run natively there, set VIVADO_RUN to a wrapper
+# that runs "<command>" in "<dir>" (for example a container); its work folders must be under
+# ~/sdr-m2-pincheck.
 set -e
+: "${VIVADO_HOST:?set VIVADO_HOST=user@host of the Vivado build server}"
+VIVADO_RUN=${VIVADO_RUN:-}
+SSH_KEY_OPT=${VIVADO_SSH_KEY:+-i $VIVADO_SSH_KEY}
 VARIANT=${1:-sdr_m2}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 GW=$HERE/build/$VARIANT/gateware
@@ -34,14 +36,14 @@ if grep -n "$HERE" "$STAGE/gw/sdr_m2.tcl"; then echo "absolute local paths left 
 
 mkdir -p "$OUT"
 tar -C "$STAGE/gw" -cf - . | \
-ssh -i "$HOME/dev/.ssh/jorn-office-ubuntu" -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=60 build@10.1.0.139 "
+ssh $SSH_KEY_OPT -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=60 "$VIVADO_HOST" "
     set -e
     rm -rf \$HOME/$RDIR && mkdir -p \$HOME/$RDIR && cd \$HOME/$RDIR
     tar -xf -
-    ~/sdr-m2-pincheck/container/run.sh \$HOME/$RDIR \
+    $VIVADO_RUN \$HOME/$RDIR \
         vivado -mode batch -nojournal -source sdr_m2.tcl > vivado_build.log 2>&1 || echo BUILD_FAILED >> vivado_build.log
     if [ -f sdr_m2_route.dcp ]; then
-        ~/sdr-m2-pincheck/container/run.sh \$HOME/$RDIR \
+        $VIVADO_RUN \$HOME/$RDIR \
             vivado -mode batch -nojournal -source reports.tcl > vivado_reports.log 2>&1 || echo REPORTS_FAILED >> vivado_reports.log
     fi
     ls -la sdr_m2.bit sdr_m2.bin > artefacts.txt 2>&1 || true
