@@ -16,7 +16,7 @@ import argparse
 import os
 
 from migen import *
-from migen.genlib.cdc import MultiReg, BusSynchronizer
+from migen.genlib.cdc import MultiReg, BusSynchronizer, PulseSynchronizer
 from migen.genlib.resetsync import AsyncResetSynchronizer
 
 from litex.gen import LiteXModule
@@ -65,8 +65,8 @@ class AD9363(LiteXModule):
     Streams: self.source (RX samples, sys domain) and self.sink (TX samples, sys domain), 64 bits.
     """
     def __init__(self, platform, pads, pg_all, sys_clk_freq, clk_buf="BUFG", clk_dly_taps=20):
-        self.source = stream.Endpoint([("data", 64)])
-        self.sink   = stream.Endpoint([("data", 64)])
+        self.source = stream.Endpoint([("data", 64)])   # RX frames to the DMA writer
+        self.sink   = stream.Endpoint([("data", 64)])   # TX frames from the DMA reader
 
         self.cd_rfic = ClockDomain()
 
@@ -166,7 +166,7 @@ class AD9363(LiteXModule):
             CSRField("rx_overflow", size=1, description="RX samples dropped (DMA not keeping up)."),
         ])
         self._rx_frame_errs = CSRStatus(16)
-        self._tx_underflows = CSRStatus(16)
+        self._tx_underflows = CSRStatus(16, description="Framer word slots with no sample (raw; also counts the gaps between bursts: use tx_burst_uf).")
         self._prbs_errs     = CSRStatus(32)
         self._prbs_words    = CSRStatus(32)
         self._data_clk_khz  = CSRStatus(16, description="DATA_CLK frequency in kHz (0: no clock).")
@@ -243,29 +243,338 @@ class AD9363(LiteXModule):
         self.specials += Instance("clk_meter", p_GATE=int(sys_clk_freq / 1000),
             i_mclk = clk_out_buf, i_clk = ClockSignal("sys"), o_count = self._clk_out_khz.status)
 
-        # RX stream: rfic -> sys. No back-pressure on the AD9363 side: count overflows.
-        self.rx_cdc = rx_cdc = stream.ClockDomainCrossing([("data", 64)], cd_from="rfic", cd_to="sys", depth=64)
+        # Timebase hooks (driven by TimeBase, rfic domain) ---------------------------------------
+        self.rx_word  = rx_valid           # one pulse per RX word
+        self.tb_count = Signal(64)         # RX sample counter
+        self.tb_spw   = Signal(2)          # samples per word
+        self.tb_pps   = Signal(32)         # PPS count
+        self.tb_sets  = Signal(16)         # counter loads
+        self.rx_start = Signal()           # pulses: stream start (PPS_OUT trigger)
+        self.tx_start = Signal()
+        self.r2       = self._phy.fields.r2
+
+        # Streams: frames with 16-byte headers, one per DMA buffer (README "DMA frames") ------------
+        self._stream = CSRStorage(description="RX/TX streams (see README, DMA frames).", fields=[
+            CSRField("rx_en",     size=1, description="RX stream on. Enable the DMA writer first; clear this before stopping the DMA."),
+            CSRField("rx_timed",  size=1, description="RX starts at the first sample >= rx_start_ts."),
+            CSRField("rx_hdr",    size=1, reset=1, description="1: RX frames with headers, 0: raw samples."),
+            CSRField("tx_en",     size=1, offset=8, description="TX stream on (bursts from the DMA reader)."),
+            CSRField("tx_hdr",    size=1, offset=9, reset=1, description="1: TX frames with headers, 0: raw samples (one untimed burst)."),
+        ])
+        self._frame_words = CSRStorage(16, reset=1024,
+            description="64-bit words per frame = DMA buffer size / 8 (1024: 8 KiB buffers). Header included.")
+        self._rx_start_ts = CSRStorage(64, description="Timed RX start: sample index.")
+        self._rx_drops    = CSRStatus(32, description="RX words lost (the DMA did not keep up).")
+        self._rx_frames   = CSRStatus(32, description="RX frames sent.")
+        self._tx_bursts   = CSRStatus(32, description="TX bursts started.")
+        self._tx_late     = CSRStatus(32, description="TX bursts dropped because their time had passed.")
+        self._tx_burst_uf = CSRStatus(32, description="TX words missing inside bursts (underflow).")
+        self._tx_hdr_errs = CSRStatus(16, description="TX frames with a bad magic (skipped).")
+        self._tx_status   = CSRStatus(fields=[
+            CSRField("late",  size=1, description="A burst was dropped late (cleared by tx_en = 0)."),
+            CSRField("state", size=2, description="Scheduler: 0 idle, 1 waiting for its time, 2 sending, 3 dropping."),
+        ])
+
+        r2_rfic = Signal()
+        self.specials += MultiReg(self._phy.fields.r2, r2_rfic, "rfic")
+
+        # RX: rfic stamp -> crossing -> sys framer -> DMA writer.
+        rx_layout = [("data", 64), ("ts", 64), ("flags", 16)]
+        self.rx_cdc = rx_cdc = stream.ClockDomainCrossing(rx_layout, cd_from="rfic", cd_to="sys", depth=64)
+        rx_drops = Signal(32)
+        self.specials += Instance("sdr_rx_stamp",
+            i_clk       = ClockSignal("rfic"),
+            i_rst       = ResetSignal("rfic"),
+            i_en        = self._stream.fields.rx_en,
+            i_timed     = self._stream.fields.rx_timed,
+            i_start_ts  = self._rx_start_ts.storage,
+            i_r2        = r2_rfic,
+            i_spw       = self.tb_spw,
+            i_count     = self.tb_count,
+            i_pps_cnt   = self.tb_pps,
+            i_set_count = self.tb_sets,
+            i_rx_data   = rx_data,
+            i_rx_valid  = rx_valid,
+            o_o_data    = rx_cdc.sink.data,
+            o_o_ts      = rx_cdc.sink.ts,
+            o_o_flags   = rx_cdc.sink.flags,
+            o_o_valid   = rx_cdc.sink.valid,
+            i_o_ready   = rx_cdc.sink.ready,
+            o_running   = Signal(),
+            o_start     = self.rx_start,
+            o_drops     = rx_drops,
+        )
+        self.specials += Instance("sdr_rx_framer",
+            i_clk         = ClockSignal("sys"),
+            i_rst         = ResetSignal("sys"),
+            i_en          = self._stream.fields.rx_en,
+            i_hdr_en      = self._stream.fields.rx_hdr,
+            i_frame_words = self._frame_words.storage,
+            i_i_data      = rx_cdc.source.data,
+            i_i_ts        = rx_cdc.source.ts,
+            i_i_flags     = rx_cdc.source.flags,
+            i_i_valid     = rx_cdc.source.valid,
+            o_i_ready     = rx_cdc.source.ready,
+            o_o_data      = self.source.data,
+            o_o_last      = self.source.last,
+            o_o_valid     = self.source.valid,
+            i_o_ready     = self.source.ready,
+            o_frames      = self._rx_frames.status,
+        )
         rx_overflow = Signal()
-        self.comb += [
-            rx_cdc.sink.valid.eq(rx_valid),
-            rx_cdc.sink.data.eq(rx_data),
-            rx_cdc.source.connect(self.source),
-        ]
-        self.sync.rfic += If(rx_valid & ~rx_cdc.sink.ready, rx_overflow.eq(1))
+        self.sync.rfic += If(rx_cdc.sink.valid & ~rx_cdc.sink.ready, rx_overflow.eq(1))
         self.specials += MultiReg(rx_overflow, self._status.fields.rx_overflow)
 
-        # TX stream: sys -> rfic.
-        self.tx_cdc = tx_cdc = stream.ClockDomainCrossing([("data", 64)], cd_from="sys", cd_to="rfic", depth=64)
-        self.comb += [
-            self.sink.connect(tx_cdc.sink),
-            tx_data.eq(tx_cdc.source.data),
-            tx_valid.eq(tx_cdc.source.valid),
-            tx_cdc.source.ready.eq(tx_ready),
+        # TX: DMA reader -> sys deframer -> crossing -> rfic scheduler -> framer.
+        tx_layout = [("data", 64), ("ts", 64), ("flags", 3)]
+        self.tx_cdc = tx_cdc = stream.ClockDomainCrossing(tx_layout, cd_from="sys", cd_to="rfic", depth=64)
+        self.specials += Instance("sdr_tx_deframer",
+            i_clk         = ClockSignal("sys"),
+            i_rst         = ResetSignal("sys"),
+            i_en          = self._stream.fields.tx_en,
+            i_hdr_en      = self._stream.fields.tx_hdr,
+            i_frame_words = self._frame_words.storage,
+            i_i_data      = self.sink.data,
+            i_i_valid     = self.sink.valid,
+            o_i_ready     = self.sink.ready,
+            o_o_data      = tx_cdc.sink.data,
+            o_o_ts        = tx_cdc.sink.ts,
+            o_o_flags     = tx_cdc.sink.flags,
+            o_o_valid     = tx_cdc.sink.valid,
+            i_o_ready     = tx_cdc.sink.ready,
+            o_hdr_errs    = self._tx_hdr_errs.status,
+            o_bursts      = Signal(32),
+        )
+        tx_late = Signal(32)
+        tx_uf   = Signal(32)
+        tx_bst  = Signal(32)
+        tx_late_flag = Signal()
+        tx_state = Signal(2)
+        self.specials += Instance("sdr_tx_sched",
+            i_clk       = ClockSignal("rfic"),
+            i_rst       = ResetSignal("rfic"),
+            i_en        = self._stream.fields.tx_en,
+            i_count     = self.tb_count,
+            i_spw       = self.tb_spw,
+            i_i_data    = tx_cdc.source.data,
+            i_i_ts      = tx_cdc.source.ts,
+            i_i_flags   = tx_cdc.source.flags,
+            i_i_valid   = tx_cdc.source.valid,
+            o_i_ready   = tx_cdc.source.ready,
+            o_tx_data   = tx_data,
+            o_tx_valid  = tx_valid,
+            i_tx_ready  = tx_ready,
+            o_start     = self.tx_start,
+            o_late_cnt  = tx_late,
+            o_late      = tx_late_flag,
+            o_uf_cnt    = tx_uf,
+            o_burst_cnt = tx_bst,
+            o_state_o   = tx_state,
+        )
+
+        # Counters rfic -> sys.
+        for sig, dst in [(rx_drops, self._rx_drops.status), (tx_late, self._tx_late.status),
+                         (tx_uf, self._tx_burst_uf.status), (tx_bst, self._tx_bursts.status)]:
+            bs = BusSynchronizer(len(sig), "rfic", "sys")
+            self.submodules += bs
+            self.comb += [bs.i.eq(sig), dst.eq(bs.o)]
+        self.specials += [
+            MultiReg(tx_late_flag, self._tx_status.fields.late),
+            MultiReg(tx_state, self._tx_status.fields.state),
         ]
 
         for f in ["ad9363_core.v", "ad9363_cmos_phy.v", "ad9363_rx_deframer.v", "ad9363_tx_framer.v",
-                  "ad9363_prbs.v", "ad9363_spi.v", "ad9363_ctrl.v", "clk_meter.v"]:
+                  "ad9363_prbs.v", "ad9363_spi.v", "ad9363_ctrl.v", "clk_meter.v",
+                  "sdr_rx_stamp.v", "sdr_rx_framer.v", "sdr_tx_deframer.v", "sdr_tx_sched.v"]:
             platform.add_source(os.path.join(SRC, f))
+
+# Timebase -----------------------------------------------------------------------------------------
+
+class TimeBase(LiteXModule):
+    """The card's one timebase: the RX sample counter on the AD9363 DATA_CLK (src/sdr_timebase.v)
+    and the same time on the sys clock (src/sdr_timebase_sys.v).
+
+    The RX counter drives the AD9363 block's tb_* inputs (RX headers, timed TX) and PPS_OUT. The sys
+    time follows it while RX words flow and free-runs at `timebase_inc` when they stop (the RX
+    counter then follows the sys time), so triggers, captures and the PPS latch work with the
+    AD9363 idle or in reset. Hooks for other blocks (sys domain): `trig[i]` pulses one sys cycle
+    when the sys time reaches timebase_cmp<i> (after arming), and a rising edge on `cap_in[i]`
+    latches the sys time into timebase_cap<i>_ts.
+    Reading: write timebase_latch, then read the *_ts / count registers (one consistent snapshot).
+    """
+    N_CMP = 2
+    N_CAP = 2
+
+    def __init__(self, ad9363, pps_in, pps_out, sys_clk_freq):
+        self.trig   = Signal(self.N_CMP)
+        self.cap_in = Signal(self.N_CAP)
+
+        self._set_value = CSRStorage(64, description="Value to load into the counter.")
+        self._ctrl = CSRStorage(fields=[
+            CSRField("load",     size=1, pulse=True, description="Load set_value (at once or at the next PPS)."),
+            CSRField("at_pps",   size=1, offset=1, description="1: the load waits for the next PPS edge."),
+            CSRField("pps_fall", size=1, offset=2, description="1: PPS on the falling edge."),
+            CSRField("arm0",     size=1, offset=8, pulse=True, description="Arm trigger 0 (cmp0)."),
+            CSRField("arm1",     size=1, offset=9, pulse=True, description="Arm trigger 1 (cmp1)."),
+        ])
+        self._inc = CSRStorage(32, reset=int(round(1e6 / sys_clk_freq * 2**32)), description=
+            f"Sys time rate while RX samples stop: sample_rate / {sys_clk_freq:.0f} * 2^32 (one channel). "
+            "Reset: 1 MHz (time in microseconds until the AD9363 runs).")
+        self._pps_out = CSRStorage(fields=[
+            CSRField("mode", size=3, description="0 off, 1 copy of PPS_IN, 2 every period samples, 3 TX burst start, "
+                                                 "4 RX stream start, 5 trigger 0, 6 trigger 1, 7 high."),
+        ])
+        self._pps_out_width  = CSRStorage(32, reset=1, description="Pulse length in DATA_CLK cycles.")
+        self._pps_out_period = CSRStorage(32, description="Mode 2: samples between pulses (0: none).")
+        self._cmp0 = CSRStorage(64, description="Trigger 0 sample index.")
+        self._cmp1 = CSRStorage(64, description="Trigger 1 sample index.")
+        self._latch = CSRStorage(1, description="Write: snapshot the registers below.")
+        self._count     = CSRStatus(64, description="Time now (sys time: follows the RX counter, runs without it).")
+        self._pps_ts    = CSRStatus(64, description="Time at the last PPS edge (the RX counter's while alive).")
+        self._pps_cnt   = CSRStatus(32, description="PPS edges seen.")
+        self._pps_clks  = CSRStatus(32, description="DATA_CLK cycles between the last two PPS edges.")
+        self._cap0_ts   = CSRStatus(64)
+        self._cap1_ts   = CSRStatus(64)
+        self._cap_cnt   = CSRStatus(32, description="Edges captured: [15:0] cap0, [31:16] cap1.")
+        self._status    = CSRStatus(fields=[
+            CSRField("set_count",   size=16, description="Counter loads done (the RX counter's: RX header flags)."),
+            CSRField("set_pending", size=1,  description="A load waits for its PPS."),
+            CSRField("armed",       size=2,  description="Triggers armed."),
+            CSRField("late",        size=2,  description="Trigger armed after its time: did not fire."),
+            CSRField("spw",         size=2,  description="Samples per word: 2 (1R1T) or 1 (2R2T)."),
+            CSRField("alive",       size=1,  description="RX words arrived in the last ms: the RX counter leads."),
+        ])
+
+        # sys -> rfic load toggle.
+        set_tog = Signal()
+        self.sync += If(self._ctrl.fields.load, set_tog.eq(~set_tog))
+
+        count    = Signal(64)
+        pps_ts   = Signal(64)
+        pps_cnt  = Signal(32)
+        pps_clks = Signal(32)
+        sets     = Signal(16)
+        spw      = Signal(2)
+        rf_snap  = Signal(64)
+        rf_words = Signal()
+        rf_req   = Signal()
+        rf_ack   = Signal()
+        fol_snap = Signal(64)
+        fol_req  = Signal()
+        fol_ack  = Signal()
+        alive    = Signal()
+        fire     = Signal(self.N_CMP)
+        ext_fire = Signal(self.N_CMP)
+        self.specials += Instance("sdr_timebase",
+            i_clk            = ClockSignal("rfic"),
+            i_rst            = ResetSignal("rfic"),
+            i_r2             = ad9363.r2,
+            i_rx_word        = ad9363.rx_word,
+            o_count          = count,
+            o_spw            = spw,
+            i_set_value      = self._set_value.storage,
+            i_set_at_pps     = self._ctrl.fields.at_pps,
+            i_set_tog        = set_tog,
+            o_set_count      = sets,
+            i_pps_in         = pps_in,
+            i_pps_fall       = self._ctrl.fields.pps_fall,
+            o_pps_ts         = pps_ts,
+            o_pps_cnt        = pps_cnt,
+            o_pps_clks       = pps_clks,
+            o_rf_snap        = rf_snap,
+            o_rf_words       = rf_words,
+            o_rf_req         = rf_req,
+            i_rf_ack         = rf_ack,
+            i_fol_snap       = fol_snap,
+            i_fol_req        = fol_req,
+            o_fol_ack        = fol_ack,
+            i_follow         = ~alive,
+            i_ext_fire       = ext_fire,
+            i_pps_out_mode   = self._pps_out.fields.mode,
+            i_pps_out_width  = self._pps_out_width.storage,
+            i_pps_out_period = self._pps_out_period.storage,
+            i_tx_start       = ad9363.tx_start,
+            i_rx_start       = ad9363.rx_start,
+            o_pps_out        = pps_out,
+        )
+        self.comb += [
+            ad9363.tb_count.eq(count),
+            ad9363.tb_spw.eq(spw),
+            ad9363.tb_pps.eq(pps_cnt),
+            ad9363.tb_sets.eq(sets),
+        ]
+
+        time_now  = Signal(64)
+        spps_ts   = Signal(64)
+        spps_cnt  = Signal(32)
+        sset_pend = Signal()
+        armed     = Signal(self.N_CMP)
+        late      = Signal(self.N_CMP)
+        cap_ts    = Signal(64 * self.N_CAP)
+        cap_cnt   = Signal(16 * self.N_CAP)
+        self.specials += Instance("sdr_timebase_sys",
+            p_N_CMP          = self.N_CMP,
+            p_N_CAP          = self.N_CAP,
+            p_ALIVE_CYCLES   = int(sys_clk_freq * 1e-3),
+            i_clk            = ClockSignal("sys"),
+            i_rst            = ResetSignal("sys"),
+            i_inc            = self._inc.storage,
+            o_time_now       = time_now,
+            o_alive          = alive,
+            i_rf_snap        = rf_snap,
+            i_rf_words       = rf_words,
+            i_rf_req         = rf_req,
+            o_rf_ack         = rf_ack,
+            o_fol_snap       = fol_snap,
+            o_fol_req        = fol_req,
+            i_fol_ack        = fol_ack,
+            i_set_value      = self._set_value.storage,
+            i_set_at_pps     = self._ctrl.fields.at_pps,
+            i_set_load       = self._ctrl.fields.load,
+            o_set_pending    = sset_pend,
+            i_pps_in         = pps_in,
+            i_pps_fall       = self._ctrl.fields.pps_fall,
+            o_pps_ts         = spps_ts,
+            o_pps_cnt        = spps_cnt,
+            i_cmp_value      = Cat(self._cmp0.storage, self._cmp1.storage),
+            i_cmp_arm        = Cat(self._ctrl.fields.arm0, self._ctrl.fields.arm1),
+            o_cmp_fire       = fire,
+            o_cmp_armed      = armed,
+            o_cmp_late       = late,
+            i_cap_in         = self.cap_in,
+            o_cap_ts         = cap_ts,
+            o_cap_cnt        = cap_cnt,
+        )
+        self.comb += self.trig.eq(fire)
+
+        # Triggers -> rfic pulses (PPS_OUT modes 5 and 6).
+        for i in range(self.N_CMP):
+            ps = PulseSynchronizer("sys", "rfic")
+            self.submodules += ps
+            self.comb += [ps.i.eq(fire[i]), ext_fire[i].eq(ps.o)]
+
+        # Snapshot: rfic values cross with a handshake, a latch write copies them and the sys values
+        # into the CSRs.
+        snap = Cat(pps_ts, pps_clks, sets, spw)
+        bs = BusSynchronizer(len(snap), "rfic", "sys")
+        self.submodules += bs
+        self.comb += bs.i.eq(snap)
+        rf_pps_ts, rf_pps_clks, rf_sets, rf_spw = bs.o[0:64], bs.o[64:96], bs.o[96:112], bs.o[112:114]
+        self.sync += If(self._latch.re,
+            self._count.status.eq(time_now),
+            self._pps_ts.status.eq(Mux(alive, rf_pps_ts, spps_ts)),
+            self._pps_cnt.status.eq(spps_cnt),
+            self._pps_clks.status.eq(rf_pps_clks),
+            self._cap0_ts.status.eq(cap_ts[0:64]),
+            self._cap1_ts.status.eq(cap_ts[64:128]),
+            self._cap_cnt.status.eq(cap_cnt),
+            self._status.fields.set_count.eq(rf_sets),
+            self._status.fields.set_pending.eq(sset_pend),
+            self._status.fields.armed.eq(armed),
+            self._status.fields.late.eq(late),
+            self._status.fields.spw.eq(rf_spw),
+            self._status.fields.alive.eq(alive),
+        )
 
 # SX1262 ---------------------------------------------------------------------------------------------
 
@@ -412,8 +721,21 @@ class SDRM2SoC(SoCMini):
                 platform.add_platform_command(line.replace("{", "{{").replace("}", "}}"))
         platform.add_false_path_constraints(self.crg.cd_sys.clk, self.ad9363.cd_rfic.clk)
 
+        # Timebase: RX sample counter, timestamps, timed TX, PPS in/out, triggers and captures.
+        self.timebase = TimeBase(self.ad9363, platform.request("pps_in"), platform.request("pps_out"), sys_clk_freq)
+        platform.add_source(os.path.join(SRC, "sdr_timebase.v"))
+        platform.add_source(os.path.join(SRC, "sdr_timebase_sys.v"))
+
         # SX1262 LoRa.
         self.lora = LoRa(platform, platform.request("lora"), sys_clk_freq)
+        # Timed SX1262 commands on the card's timebase: compare 0 starts the preloaded frame (SetTx),
+        # capture 0 stamps DIO1 (TxDone/RxDone; the 2-cycle sys synchroniser adds 16 ns), capture 1
+        # stamps the NSS rise that ends the command (about 4.4 us after the trigger at 7.8 MHz SCK).
+        self.comb += [
+            self.lora.timed_start.eq(self.timebase.trig[0]),
+            self.timebase.cap_in[0].eq(self.lora.dio1),
+            self.timebase.cap_in[1].eq(self.lora.nss),
+        ]
 
         # PCIe.
         if with_pcie:
@@ -454,9 +776,6 @@ class SDRM2SoC(SoCMini):
         fan = platform.request("fan")
         period = int(sys_clk_freq / 25e3)
         self.fan_pwm = PWM(fan.pwm, default_enable=1, default_width=period, default_period=period)
-
-        # PPS out: low.
-        self.comb += platform.request("pps_out").eq(0)
 
 # Build --------------------------------------------------------------------------------------------
 

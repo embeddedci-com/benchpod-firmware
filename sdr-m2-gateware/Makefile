@@ -20,10 +20,18 @@ MODELS = sim/models/xilinx_prims.v sim/ad9363_cmos_model.v
 
 .PHONY: sim gen gen-nopcie remote check-pins clean
 
-sim: build/tb_ad9363_core.vvp build/tb_ad9363_spi.vvp build/tb_sx1262_spi.vvp
+TIMING_SRC = src/sdr_timebase.v src/sdr_timebase_sys.v src/sdr_rx_stamp.v src/sdr_rx_framer.v src/sdr_tx_deframer.v \
+             src/sdr_tx_sched.v
+
+sim: build/tb_ad9363_core.vvp build/tb_ad9363_spi.vvp build/tb_sx1262_spi.vvp build/tb_sdr_timing.vvp
 	sh sim/run_vvp.sh build/tb_ad9363_spi.vvp
 	sh sim/run_vvp.sh build/tb_sx1262_spi.vvp
 	cd build && sh ../sim/run_vvp.sh tb_ad9363_core.vvp
+	sh sim/run_vvp.sh build/tb_sdr_timing.vvp
+
+build/tb_sdr_timing.vvp: sim/tb_sdr_timing.v sim/models/async_fifo.v $(TIMING_SRC)
+	@mkdir -p build
+	$(IVERILOG) -g2012 -o $@ -s tb_sdr_timing sim/tb_sdr_timing.v sim/models/async_fifo.v $(TIMING_SRC)
 
 build/tb_ad9363_core.vvp: sim/tb_ad9363_core.v $(SRC) $(MODELS)
 	@mkdir -p build
