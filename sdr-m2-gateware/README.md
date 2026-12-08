@@ -16,7 +16,8 @@ gateware needs. Not tested on hardware.
 | `src/ad9363_spi.v` | SPI master, 1 to 32 bits per transfer, CS held across transfers, CPOL/CPHA at run time (AD936x: mode 1) |
 | `src/ad9363_ctrl.v` | RESET_N (released only while PG_ALL is high), ENABLE, TXNRX, EN_AGC, SYNC_IN (high-Z unless enabled) |
 | `src/sx1262_spi.v` | SX1262: SPI frame engine (512-byte buffer, one command per frame), BUSY handshake, NRESET with a minimum low time, DIO1 edge to MSI |
-| `src/sdr_timebase.v` | The card's one timebase: 64-bit RX sample counter on DATA_CLK, load now or at the next PPS, PPS latch and DATA_CLK-per-PPS meter, two timed triggers, two edge captures, PPS_OUT (off, PPS copy, periodic, TX start, RX start, trigger) |
+| `src/sdr_timebase.v` | The card's one timebase: 64-bit RX sample counter on DATA_CLK, load now or at the next PPS, PPS latch and DATA_CLK-per-PPS meter, PPS_OUT (off, PPS copy, periodic, TX start, RX start, trigger) |
+| `src/sdr_timebase_sys.v` | The same time on the sys clock: follows the RX counter, free-runs at the sample rate when RX words stop (the RX counter then follows it); two timed triggers, two edge captures, PPS latch |
 | `src/sdr_rx_stamp.v`, `src/sdr_rx_framer.v` | RX: tag each word with its sample index, cut the stream into DMA-buffer frames with a 16-byte header (timestamp, sequence, overflow flag), timed RX start |
 | `src/sdr_tx_deframer.v`, `src/sdr_tx_sched.v` | TX: read frame headers from the DMA reader, start each burst at a sample index of the RX counter, drop late bursts (never sent late), count underflow inside bursts |
 | `src/clk_meter.v` | Frequency of DATA_CLK and CLK_OUT in kHz (0 when the clock is stopped) |
@@ -61,20 +62,29 @@ Order: enable the DMA writer, then `rx_en`; stop: clear `rx_en`, then the DMA. T
 
 ## Timebase, PPS, triggers and captures
 
-- The counter runs while the AD9363 delivers RX frames (DATA_CLK and RX_FRAME), with or without DMA.
+- Two copies of one time, in samples of one channel. The RX counter (DATA_CLK) advances with the
+  RX words, with or without DMA; RX headers and timed TX use it. The sys time follows it within a
+  few samples (it never steps back; it may lead by up to 12 samples).
+- When no RX words arrive for 1 ms (`status.alive` = 0: AD9363 idle, in reset, or RX_FRAME not
+  locked), the sys time runs on at `timebase_inc` = sample rate / 125 MHz * 2^32 (set it with the
+  rate; after reset it is 1 MHz, so time counts microseconds until the AD9363 runs) and the RX
+  counter follows the sys time while DATA_CLK runs. When RX words come back, the
+  RX counter goes on from the sys time. Triggers, captures, loads and the PPS latch keep working.
 - Load: `timebase_set_value`, then `timebase_ctrl.load` (with `at_pps` = 1 the load happens on the next
   PPS edge, as UHD's set_time_next_pps).
-- Reading: write `timebase_latch`, then read `timebase_count`, `_pps_ts`, `_pps_cnt`, `_pps_clks`,
-  `_cap*_ts`, `_cap_cnt`, `_status` (one consistent snapshot; 64-bit registers are two CSR words).
+- Reading: write `timebase_latch`, then read `timebase_count` (sys time), `_pps_ts` (the RX
+  counter's while alive, else the sys time's), `_pps_cnt`, `_pps_clks`, `_cap*_ts`, `_cap_cnt`,
+  `_status` (one snapshot; 64-bit registers are two CSR words). `_pps_clks` and `status.spw` come
+  from DATA_CLK and hold their last value while it stops.
 - Reference: `pps_ts` steps give samples per PPS, `pps_clks` DATA_CLK cycles per PPS.
 - PPS_OUT (`timebase_pps_out.mode`): 0 off, 1 copy of PPS_IN, 2 every `pps_out_period` samples from the
   last load, 3 at each TX burst start, 4 at RX stream start, 5/6 when trigger 0/1 fires, 7 high.
   `pps_out_width` in DATA_CLK cycles. Mode 3 or 4 puts the RF start on a BenchPod LA timeline.
 - Triggers (for other blocks, such as a timed SPI command): write `timebase_cmp<i>`, then
-  `timebase_ctrl.arm<i>`. `TimeBase.trig[i]` pulses one sys cycle when the counter reaches the value;
-  armed after its time (by at least one word) it does not fire and `status.late` is set.
-- Captures: a rising edge on `TimeBase.cap_in[i]` latches the counter into `timebase_cap<i>_ts`
-  (resolution one DATA_CLK cycle).
+  `timebase_ctrl.arm<i>`. `TimeBase.trig[i]` pulses one sys cycle when the sys time reaches the
+  value; armed 2 or more samples after its time it does not fire and `status.late` is set.
+- Captures: a rising edge on `TimeBase.cap_in[i]` latches the sys time into `timebase_cap<i>_ts`
+  (resolution one sample).
 - In the SoC: trigger 0 starts the SX1262 frame (`LoRa.timed_start`), capture 0 is SX1262 DIO1,
   capture 1 is SX1262 NSS. Trigger 1 is free.
 
@@ -160,8 +170,8 @@ To send SetTx when the RX sample counter reaches T:
 
 The engine still waits for the 1 us hold-off and BUSY low, so the radio must be idle (STDBY_XOSC) when
 the compare fires. Capture 1 stamps the NSS rise that ends SetTx (about 4.4 us after the trigger at
-7.8 MHz SCK), and capture 0 stamps DIO1 (TxDone, RxDone). Both stamps come from the RX sample counter,
-which only runs while the AD9363 delivers RX samples.
+7.8 MHz SCK), and capture 0 stamps DIO1 (TxDone, RxDone). Trigger and stamps use the sys time, so they
+also work with the AD9363 idle (set `timebase_inc` for the time base's rate).
 
 ## Debug access
 

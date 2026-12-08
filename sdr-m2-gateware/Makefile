@@ -20,7 +20,7 @@ MODELS = sim/models/xilinx_prims.v sim/ad9363_cmos_model.v
 
 .PHONY: sim gen gen-nopcie remote check-pins clean
 
-TIMING_SRC = src/sdr_timebase.v src/sdr_rx_stamp.v src/sdr_rx_framer.v src/sdr_tx_deframer.v \
+TIMING_SRC = src/sdr_timebase.v src/sdr_timebase_sys.v src/sdr_rx_stamp.v src/sdr_rx_framer.v src/sdr_tx_deframer.v \
              src/sdr_tx_sched.v
 
 sim: build/tb_ad9363_core.vvp build/tb_ad9363_spi.vvp build/tb_sx1262_spi.vvp build/tb_sdr_timing.vvp

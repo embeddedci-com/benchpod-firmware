@@ -1,7 +1,11 @@
 // Testbench: timebase, RX timestamps/framing and timed TX, through dual-clock FIFOs.
 //
 //   sdr_timebase  counter (1R1T +2 / 2R2T +1 per word), load now / at PPS, PPS latch and
-//                 reference count, triggers (on time, immediate, late), captures, PPS_OUT modes
+//                 reference count, PPS_OUT modes
+//   sdr_timebase_sys  sys time follows the counter; triggers (on time, immediate, late), captures;
+//                 with RX words stopped and then DATA_CLK stopped: free-run at the rate, counter
+//                 follows, triggers/captures/load at PPS still work, a load sent while DATA_CLK was
+//                 off is dropped by the counter, and the counter goes on from the sys time
 //   sdr_rx_stamp + sdr_rx_framer   headers, sequence, timestamp continuity, overflow flag after
 //                 a stalled DMA, timed RX start, raw mode
 //   sdr_tx_deframer + sdr_tx_sched timed burst on time with a partial last frame, late burst
@@ -12,7 +16,8 @@
 module tb_sdr_timing;
 
     reg rclk = 1'b0, sclk = 1'b0;
-    always #8138 rclk = ~rclk;    // DATA_CLK 61.44 MHz
+    reg rclk_on = 1'b1;
+    always #8138 rclk = rclk_on ? ~rclk : 1'b0;    // DATA_CLK 61.44 MHz (stoppable)
     always #4000 sclk = ~sclk;    // sys 125 MHz
 
     reg rst = 1'b1;
@@ -48,8 +53,10 @@ module tb_sdr_timing;
     reg          set_at_pps = 1'b0, set_tog = 1'b0;
     reg          pps_in = 1'b0, pps_fall = 1'b0;
     reg  [127:0] cmp_value = 128'd0;
-    reg  [1:0]   cmp_tog = 2'b00;
+    reg  [1:0]   cmp_arm = 2'b00;
     reg  [1:0]   cap_in = 2'b00;
+    reg  [31:0]  inc = 32'd2111062325;   // 61.44 MS/s on 125 MHz
+    reg          fol_en = 1'b0;
     reg  [2:0]   pps_mode = 3'd0;
     reg  [31:0]  pps_width = 32'd1, pps_period = 32'd0;
 
@@ -63,17 +70,43 @@ module tb_sdr_timing;
     wire [127:0] cap_ts;
     wire [31:0]  cap_cnt;
     wire         pps_out, tx_start, rx_start;
+    wire [63:0]  rf_snap, fol_snap, time_now, spps_ts;
+    wire         rf_words, rf_req, rf_ack, fol_req, fol_ack, alive, sset_pending;
+    wire [15:0]  sset_count;
+    wire [31:0]  spps_cnt;
+    wire         follow = fol_en & ~alive;
+
+    // a load goes to both blocks, as from the CSRs
+    reg set_tog_d = 1'b0;
+    always @(posedge sclk) set_tog_d <= set_tog;
+    wire set_load = set_tog ^ set_tog_d;
 
     sdr_timebase tb0 (
         .clk (rclk), .rst (rst), .r2 (r2), .rx_word (rx_valid), .count (count), .spw (spw),
         .set_value (set_value), .set_at_pps (set_at_pps), .set_tog (set_tog),
         .set_count (set_count), .set_pending (set_pending),
         .pps_in (pps_in), .pps_fall (pps_fall), .pps_ts (pps_ts), .pps_cnt (pps_cnt), .pps_clks (pps_clks),
-        .cmp_value (cmp_value), .cmp_tog (cmp_tog), .cmp_fire (cmp_fire), .cmp_armed (cmp_armed),
-        .cmp_late (cmp_late), .cap_in (cap_in), .cap_ts (cap_ts), .cap_cnt (cap_cnt),
+        .rf_snap (rf_snap), .rf_words (rf_words), .rf_req (rf_req), .rf_ack (rf_ack),
+        .fol_snap (fol_snap), .fol_req (fol_req), .fol_ack (fol_ack), .follow (follow),
+        .ext_fire (2'b00),
         .pps_out_mode (pps_mode), .pps_out_width (pps_width), .pps_out_period (pps_period),
         .tx_start (tx_start), .rx_start (rx_start), .pps_out (pps_out)
     );
+
+    sdr_timebase_sys #(.ALIVE_CYCLES (2000)) tbs (
+        .clk (sclk), .rst (rst), .inc (inc), .time_now (time_now), .alive (alive),
+        .rf_snap (rf_snap), .rf_words (rf_words), .rf_req (rf_req), .rf_ack (rf_ack),
+        .fol_snap (fol_snap), .fol_req (fol_req), .fol_ack (fol_ack),
+        .set_value (set_value), .set_at_pps (set_at_pps), .set_load (set_load),
+        .set_pending (sset_pending), .set_count (sset_count),
+        .pps_in (pps_in), .pps_fall (pps_fall), .pps_ts (spps_ts), .pps_cnt (spps_cnt),
+        .cmp_value (cmp_value), .cmp_arm (cmp_arm), .cmp_fire (cmp_fire), .cmp_armed (cmp_armed),
+        .cmp_late (cmp_late), .cap_in (cap_in), .cap_ts (cap_ts), .cap_cnt (cap_cnt)
+    );
+
+    function [63:0] adiff(input [63:0] a, input [63:0] b);
+        adiff = (a > b) ? a - b : b - a;
+    endfunction
 
     // ------------------------------------------------------------ RX path
     reg         rx_en = 1'b0, rx_timed = 1'b0, hdr_en = 1'b1;
@@ -187,6 +220,12 @@ module tb_sdr_timing;
         end
     endtask
 
+    task arm(input integer u);
+        begin
+            @(negedge sclk); cmp_arm[u] = 1'b1; @(negedge sclk); cmp_arm[u] = 1'b0;
+        end
+    endtask
+
     task load_now(input [63:0] v);
         begin
             set_value = v; set_at_pps = 1'b0; set_tog = ~set_tog; rwait(6);
@@ -256,27 +295,35 @@ module tb_sdr_timing;
         if (pps_ts < t0 + 18 || pps_ts > t0 + 28) begin $display("  pps_ts-t0=%0d", pps_ts-t0); fail("falling edge select"); end
         pps_fall = 1'b0;
 
-        // ---------------------------------------------------- triggers
-        cmp_value[63:0] = count + 64'd300; cmp_tog[0] = ~cmp_tog[0];
+        // ---------------------------------------------------- sys time follows the counter
+        swait(20);
+        if (!alive) fail("sys block: not alive while RX words flow");
+        if (adiff(time_now, count) > 16) begin $display("  time=%0d count=%0d", time_now, count); fail("sys time does not follow the counter"); end
+        if (spps_cnt != pps_cnt) fail("sys PPS count");
+        if (adiff(spps_ts, pps_ts) > 16) fail("sys pps_ts vs counter pps_ts");
+
+        // ---------------------------------------------------- triggers (sys time)
+        cmp_value[63:0] = time_now + 64'd300; arm(0);
         fork
             begin : w0
-                @(posedge cmp_fire[0]); @(negedge rclk);
-                if (count < cmp_value[63:0] || count > cmp_value[63:0] + 4) fail("trigger 0 fired off time");
+                @(posedge cmp_fire[0]); #1;
+                if (time_now < cmp_value[63:0] || time_now > cmp_value[63:0] + 2) fail("trigger 0 fired off time");
+                if (adiff(count, cmp_value[63:0]) > 16) fail("trigger 0 vs RX counter");
             end
-            begin rwait(400); disable w0; fail("trigger 0 did not fire"); end
+            begin swait(800); disable w0; fail("trigger 0 did not fire"); end
         join_any
         disable fork;
-        rwait(4);
-        cmp_value[127:64] = count - 64'd40; cmp_tog[1] = ~cmp_tog[1]; rwait(10);
+        swait(4);
+        cmp_value[127:64] = time_now - 64'd40; arm(1); swait(4);
         if (!cmp_late[1] || cmp_armed[1]) fail("late trigger not flagged");
-        cmp_value[63:0] = count + 64'd8; cmp_tog[0] = ~cmp_tog[0]; rwait(10);
+        cmp_value[63:0] = time_now + 64'd1; arm(0); swait(10);
         if (cmp_late[0] || cmp_armed[0]) fail("near trigger: should have fired");
 
-        // ---------------------------------------------------- captures
-        t0 = count; cap_in[0] = 1'b1; rwait(5); cap_in[0] = 1'b0; rwait(5);
+        // ---------------------------------------------------- captures (sys time)
+        t0 = time_now; cap_in[0] = 1'b1; swait(5); cap_in[0] = 1'b0; swait(5);
         if (cap_cnt[15:0] != 16'd1) fail("capture count");
         if (cap_ts[63:0] < t0 || cap_ts[63:0] > t0 + 8) fail("capture timestamp");
-        cap_in[1] = 1'b1; rwait(5); cap_in[1] = 1'b0; rwait(5);
+        cap_in[1] = 1'b1; swait(5); cap_in[1] = 1'b0; swait(5);
         if (cap_cnt[31:16] != 16'd1 || cap_cnt[15:0] != 16'd1) fail("capture 1 count");
 
         // ---------------------------------------------------- PPS_OUT periodic (every 100 samples, 3 cycles)
@@ -287,7 +334,7 @@ module tb_sdr_timing;
         if (npo < 9 || npo > 11) fail("PPS_OUT periodic: pulse count");
         for (i = 1; i < npo; i = i + 1) begin
             if (po_cnt[i] - po_cnt[i-1] != 64'd100) fail("PPS_OUT periodic: spacing");
-            if (po_w[i] != 3) fail("PPS_OUT periodic: width");
+            if (i < npo - 1 && po_w[i] != 3) fail("PPS_OUT periodic: width");   // the last may be cut by mode 0
         end
         pps_mode = 3'd1; pps_pulse; rwait(4); pps_mode = 3'd0;
         pps_mode = 3'd7; rwait(4); if (!pps_out) fail("PPS_OUT high mode"); pps_mode = 3'd0; rwait(4);
@@ -398,6 +445,49 @@ module tb_sdr_timing;
         tx_len = 10; rwait(100);
         if (ntx != 10 || txo[9] != 64'h809) fail("raw TX");
         tx_en = 1'b0; hdr_en = 1'b1;
+
+        // ---------------------------------------------------- fallback: RX words stop
+        fol_en = 1'b1; gen_on = 1'b1; rwait(400);
+        if (!alive || adiff(time_now, count) > 16) begin $display("  alive=%0d time=%0d count=%0d", alive, time_now, count); fail("fallback: sys time before the stop"); end
+        gen_on = 1'b0; swait(2100);
+        if (alive) fail("fallback: still alive without RX words");
+        t0 = time_now; swait(1250); t1 = time_now;
+        if (t1 - t0 < 64'd611 || t1 - t0 > 64'd617) begin $display("  free-run=%0d", t1-t0); fail("fallback: free-run rate (614 samples in 10 us)"); end
+        if (adiff(time_now, count) > 16) fail("fallback: counter does not follow sys time");
+
+        // ---------------------------------------------------- fallback: DATA_CLK stops
+        rclk_on = 1'b0; swait(1250);
+        if (time_now - t1 < 64'd611) fail("fallback: sys time stopped with DATA_CLK");
+        cmp_value[63:0] = time_now + 64'd500; arm(0);
+        fork
+            begin : w1
+                @(posedge cmp_fire[0]); #1;
+                if (time_now < cmp_value[63:0] || time_now > cmp_value[63:0] + 2) fail("fallback: trigger off time");
+            end
+            begin swait(2000); disable w1; fail("fallback: trigger did not fire"); end
+        join_any
+        disable fork;
+        t0 = time_now; cap_in[0] = 1'b1; swait(5); cap_in[0] = 1'b0; swait(5);
+        if (cap_cnt[15:0] != 16'd2 || cap_ts[63:0] < t0 || cap_ts[63:0] > t0 + 8) fail("fallback: capture");
+        // a load at the next PPS while DATA_CLK is off
+        k = set_count;
+        set_value = 64'd2000000; set_at_pps = 1'b1; set_tog = ~set_tog; swait(20);
+        if (!sset_pending) fail("fallback: sys load not pending");
+        pps_in = 1'b1; swait(40); pps_in = 1'b0; swait(10);
+        if (spps_ts != 64'd2000000 || time_now < 64'd2000000 || time_now > 64'd2000040) fail("fallback: load at PPS");
+        t0 = time_now;
+
+        // ---------------------------------------------------- DATA_CLK and RX words come back
+        rclk_on = 1'b1; rwait(50);
+        if (adiff(count, time_now) > 16) begin $display("  count=%0d time=%0d", count, time_now); fail("restart: counter did not take the sys time"); end
+        if (set_count != k) fail("restart: the counter took a stale load");
+        gen_on = 1'b1; rwait(100);
+        if (!alive) fail("restart: not alive");
+        t1 = count; rwait(1000);
+        if (count - t1 < 64'd990 || count - t1 > 64'd1010) fail("restart: counter rate");
+        if (adiff(time_now, count) > 16) fail("restart: sys time does not follow");
+        pps_pulse; rwait(10);
+        if (set_count != k || count < 64'd2000000) fail("restart: stale load applied at PPS");
 
         if (fails == 0) $display("PASS tb_sdr_timing");
         else            $display("FAIL tb_sdr_timing: %0d failures", fails);

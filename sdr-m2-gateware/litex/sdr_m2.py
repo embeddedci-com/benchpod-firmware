@@ -391,17 +391,21 @@ class AD9363(LiteXModule):
 # Timebase -----------------------------------------------------------------------------------------
 
 class TimeBase(LiteXModule):
-    """The card's one timebase: the RX sample counter (src/sdr_timebase.v) on the AD9363 DATA_CLK.
+    """The card's one timebase: the RX sample counter on the AD9363 DATA_CLK (src/sdr_timebase.v)
+    and the same time on the sys clock (src/sdr_timebase_sys.v).
 
-    Drives the AD9363 block's tb_* inputs (RX headers, timed TX) and PPS_OUT. Hooks for other blocks
-    (sys domain): `trig[i]` pulses one sys cycle when the counter reaches timebase_cmp<i> (after
-    arming), and a rising edge on `cap_in[i]` latches the counter into timebase_cap<i>_ts.
+    The RX counter drives the AD9363 block's tb_* inputs (RX headers, timed TX) and PPS_OUT. The sys
+    time follows it while RX words flow and free-runs at `timebase_inc` when they stop (the RX
+    counter then follows the sys time), so triggers, captures and the PPS latch work with the
+    AD9363 idle or in reset. Hooks for other blocks (sys domain): `trig[i]` pulses one sys cycle
+    when the sys time reaches timebase_cmp<i> (after arming), and a rising edge on `cap_in[i]`
+    latches the sys time into timebase_cap<i>_ts.
     Reading: write timebase_latch, then read the *_ts / count registers (one consistent snapshot).
     """
     N_CMP = 2
     N_CAP = 2
 
-    def __init__(self, ad9363, pps_in, pps_out):
+    def __init__(self, ad9363, pps_in, pps_out, sys_clk_freq):
         self.trig   = Signal(self.N_CMP)
         self.cap_in = Signal(self.N_CAP)
 
@@ -413,6 +417,9 @@ class TimeBase(LiteXModule):
             CSRField("arm0",     size=1, offset=8, pulse=True, description="Arm trigger 0 (cmp0)."),
             CSRField("arm1",     size=1, offset=9, pulse=True, description="Arm trigger 1 (cmp1)."),
         ])
+        self._inc = CSRStorage(32, reset=int(round(1e6 / sys_clk_freq * 2**32)), description=
+            f"Sys time rate while RX samples stop: sample_rate / {sys_clk_freq:.0f} * 2^32 (one channel). "
+            "Reset: 1 MHz (time in microseconds until the AD9363 runs).")
         self._pps_out = CSRStorage(fields=[
             CSRField("mode", size=3, description="0 off, 1 copy of PPS_IN, 2 every period samples, 3 TX burst start, "
                                                  "4 RX stream start, 5 trigger 0, 6 trigger 1, 7 high."),
@@ -422,45 +429,43 @@ class TimeBase(LiteXModule):
         self._cmp0 = CSRStorage(64, description="Trigger 0 sample index.")
         self._cmp1 = CSRStorage(64, description="Trigger 1 sample index.")
         self._latch = CSRStorage(1, description="Write: snapshot the registers below.")
-        self._count     = CSRStatus(64, description="Counter (next RX sample index).")
-        self._pps_ts    = CSRStatus(64, description="Counter at the last PPS edge.")
+        self._count     = CSRStatus(64, description="Time now (sys time: follows the RX counter, runs without it).")
+        self._pps_ts    = CSRStatus(64, description="Time at the last PPS edge (the RX counter's while alive).")
         self._pps_cnt   = CSRStatus(32, description="PPS edges seen.")
         self._pps_clks  = CSRStatus(32, description="DATA_CLK cycles between the last two PPS edges.")
         self._cap0_ts   = CSRStatus(64)
         self._cap1_ts   = CSRStatus(64)
         self._cap_cnt   = CSRStatus(32, description="Edges captured: [15:0] cap0, [31:16] cap1.")
         self._status    = CSRStatus(fields=[
-            CSRField("set_count",   size=16, description="Counter loads done."),
+            CSRField("set_count",   size=16, description="Counter loads done (the RX counter's: RX header flags)."),
             CSRField("set_pending", size=1,  description="A load waits for its PPS."),
             CSRField("armed",       size=2,  description="Triggers armed."),
             CSRField("late",        size=2,  description="Trigger armed after its time: did not fire."),
             CSRField("spw",         size=2,  description="Samples per word: 2 (1R1T) or 1 (2R2T)."),
+            CSRField("alive",       size=1,  description="RX words arrived in the last ms: the RX counter leads."),
         ])
 
-        # sys -> rfic toggles.
+        # sys -> rfic load toggle.
         set_tog = Signal()
-        arm_tog = Signal(self.N_CMP)
-        self.sync += [
-            If(self._ctrl.fields.load, set_tog.eq(~set_tog)),
-            If(self._ctrl.fields.arm0, arm_tog[0].eq(~arm_tog[0])),
-            If(self._ctrl.fields.arm1, arm_tog[1].eq(~arm_tog[1])),
-        ]
+        self.sync += If(self._ctrl.fields.load, set_tog.eq(~set_tog))
 
         count    = Signal(64)
         pps_ts   = Signal(64)
         pps_cnt  = Signal(32)
         pps_clks = Signal(32)
-        cap_ts   = Signal(64 * self.N_CAP)
-        cap_cnt  = Signal(16 * self.N_CAP)
         sets     = Signal(16)
-        set_pend = Signal()
-        fire     = Signal(self.N_CMP)
-        armed    = Signal(self.N_CMP)
-        late     = Signal(self.N_CMP)
         spw      = Signal(2)
+        rf_snap  = Signal(64)
+        rf_words = Signal()
+        rf_req   = Signal()
+        rf_ack   = Signal()
+        fol_snap = Signal(64)
+        fol_req  = Signal()
+        fol_ack  = Signal()
+        alive    = Signal()
+        fire     = Signal(self.N_CMP)
+        ext_fire = Signal(self.N_CMP)
         self.specials += Instance("sdr_timebase",
-            p_N_CMP          = self.N_CMP,
-            p_N_CAP          = self.N_CAP,
             i_clk            = ClockSignal("rfic"),
             i_rst            = ResetSignal("rfic"),
             i_r2             = ad9363.r2,
@@ -471,20 +476,20 @@ class TimeBase(LiteXModule):
             i_set_at_pps     = self._ctrl.fields.at_pps,
             i_set_tog        = set_tog,
             o_set_count      = sets,
-            o_set_pending    = set_pend,
             i_pps_in         = pps_in,
             i_pps_fall       = self._ctrl.fields.pps_fall,
             o_pps_ts         = pps_ts,
             o_pps_cnt        = pps_cnt,
             o_pps_clks       = pps_clks,
-            i_cmp_value      = Cat(self._cmp0.storage, self._cmp1.storage),
-            i_cmp_tog        = arm_tog,
-            o_cmp_fire       = fire,
-            o_cmp_armed      = armed,
-            o_cmp_late       = late,
-            i_cap_in         = self.cap_in,
-            o_cap_ts         = cap_ts,
-            o_cap_cnt        = cap_cnt,
+            o_rf_snap        = rf_snap,
+            o_rf_words       = rf_words,
+            o_rf_req         = rf_req,
+            i_rf_ack         = rf_ack,
+            i_fol_snap       = fol_snap,
+            i_fol_req        = fol_req,
+            o_fol_ack        = fol_ack,
+            i_follow         = ~alive,
+            i_ext_fire       = ext_fire,
             i_pps_out_mode   = self._pps_out.fields.mode,
             i_pps_out_width  = self._pps_out_width.storage,
             i_pps_out_period = self._pps_out_period.storage,
@@ -499,23 +504,77 @@ class TimeBase(LiteXModule):
             ad9363.tb_sets.eq(sets),
         ]
 
-        # Triggers -> sys pulses.
-        for i in range(self.N_CMP):
-            ps = PulseSynchronizer("rfic", "sys")
-            self.submodules += ps
-            self.comb += [ps.i.eq(fire[i]), self.trig[i].eq(ps.o)]
+        time_now  = Signal(64)
+        spps_ts   = Signal(64)
+        spps_cnt  = Signal(32)
+        sset_pend = Signal()
+        armed     = Signal(self.N_CMP)
+        late      = Signal(self.N_CMP)
+        cap_ts    = Signal(64 * self.N_CAP)
+        cap_cnt   = Signal(16 * self.N_CAP)
+        self.specials += Instance("sdr_timebase_sys",
+            p_N_CMP          = self.N_CMP,
+            p_N_CAP          = self.N_CAP,
+            p_ALIVE_CYCLES   = int(sys_clk_freq * 1e-3),
+            i_clk            = ClockSignal("sys"),
+            i_rst            = ResetSignal("sys"),
+            i_inc            = self._inc.storage,
+            o_time_now       = time_now,
+            o_alive          = alive,
+            i_rf_snap        = rf_snap,
+            i_rf_words       = rf_words,
+            i_rf_req         = rf_req,
+            o_rf_ack         = rf_ack,
+            o_fol_snap       = fol_snap,
+            o_fol_req        = fol_req,
+            i_fol_ack        = fol_ack,
+            i_set_value      = self._set_value.storage,
+            i_set_at_pps     = self._ctrl.fields.at_pps,
+            i_set_load       = self._ctrl.fields.load,
+            o_set_pending    = sset_pend,
+            i_pps_in         = pps_in,
+            i_pps_fall       = self._ctrl.fields.pps_fall,
+            o_pps_ts         = spps_ts,
+            o_pps_cnt        = spps_cnt,
+            i_cmp_value      = Cat(self._cmp0.storage, self._cmp1.storage),
+            i_cmp_arm        = Cat(self._ctrl.fields.arm0, self._ctrl.fields.arm1),
+            o_cmp_fire       = fire,
+            o_cmp_armed      = armed,
+            o_cmp_late       = late,
+            i_cap_in         = self.cap_in,
+            o_cap_ts         = cap_ts,
+            o_cap_cnt        = cap_cnt,
+        )
+        self.comb += self.trig.eq(fire)
 
-        # Snapshot: rfic values cross with handshakes, a latch write copies them into the CSRs.
-        snap = Cat(count, pps_ts, pps_cnt, pps_clks, cap_ts, cap_cnt, sets, set_pend, armed, late, spw)
+        # Triggers -> rfic pulses (PPS_OUT modes 5 and 6).
+        for i in range(self.N_CMP):
+            ps = PulseSynchronizer("sys", "rfic")
+            self.submodules += ps
+            self.comb += [ps.i.eq(fire[i]), ext_fire[i].eq(ps.o)]
+
+        # Snapshot: rfic values cross with a handshake, a latch write copies them and the sys values
+        # into the CSRs.
+        snap = Cat(pps_ts, pps_clks, sets, spw)
         bs = BusSynchronizer(len(snap), "rfic", "sys")
         self.submodules += bs
         self.comb += bs.i.eq(snap)
-        regs = Cat(self._count.status, self._pps_ts.status, self._pps_cnt.status, self._pps_clks.status,
-                   self._cap0_ts.status, self._cap1_ts.status, self._cap_cnt.status,
-                   self._status.fields.set_count, self._status.fields.set_pending,
-                   self._status.fields.armed, self._status.fields.late, self._status.fields.spw)
-        assert len(regs) == len(snap)
-        self.sync += If(self._latch.re, regs.eq(bs.o))
+        rf_pps_ts, rf_pps_clks, rf_sets, rf_spw = bs.o[0:64], bs.o[64:96], bs.o[96:112], bs.o[112:114]
+        self.sync += If(self._latch.re,
+            self._count.status.eq(time_now),
+            self._pps_ts.status.eq(Mux(alive, rf_pps_ts, spps_ts)),
+            self._pps_cnt.status.eq(spps_cnt),
+            self._pps_clks.status.eq(rf_pps_clks),
+            self._cap0_ts.status.eq(cap_ts[0:64]),
+            self._cap1_ts.status.eq(cap_ts[64:128]),
+            self._cap_cnt.status.eq(cap_cnt),
+            self._status.fields.set_count.eq(rf_sets),
+            self._status.fields.set_pending.eq(sset_pend),
+            self._status.fields.armed.eq(armed),
+            self._status.fields.late.eq(late),
+            self._status.fields.spw.eq(rf_spw),
+            self._status.fields.alive.eq(alive),
+        )
 
 # SX1262 ---------------------------------------------------------------------------------------------
 
@@ -663,8 +722,9 @@ class SDRM2SoC(SoCMini):
         platform.add_false_path_constraints(self.crg.cd_sys.clk, self.ad9363.cd_rfic.clk)
 
         # Timebase: RX sample counter, timestamps, timed TX, PPS in/out, triggers and captures.
-        self.timebase = TimeBase(self.ad9363, platform.request("pps_in"), platform.request("pps_out"))
+        self.timebase = TimeBase(self.ad9363, platform.request("pps_in"), platform.request("pps_out"), sys_clk_freq)
         platform.add_source(os.path.join(SRC, "sdr_timebase.v"))
+        platform.add_source(os.path.join(SRC, "sdr_timebase_sys.v"))
 
         # SX1262 LoRa.
         self.lora = LoRa(platform, platform.request("lora"), sys_clk_freq)
