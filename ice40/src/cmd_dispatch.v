@@ -165,6 +165,14 @@ module cmd_dispatch #(
     output wire [3:0]        gpio_set_ch,
     output wire [1:0]        gpio_set_mode,
 
+    // ---- hard timing (strobe_apply, v70): STROBE_EDGE 0x48 / STROBE_STATUS 0x49 / STROBE_ARM 0x4A ----
+    output reg               strobe_arm_begin,   // STROBE_ARM opcode: a new armed frame set starts
+    output reg               strobe_ld_we,       // one per STROBE_ARM payload byte (rx_byte still holds it)
+    output reg               strobe_edge_stb,    // STROBE_EDGE: its payload is strobe_edge_cfg, valid in this clk
+    output wire [6:0]        strobe_edge_cfg,
+    output reg               strobe_rd_adv,      // tx_byte took strobe_rd_byte: the next status byte
+    input  wire [7:0]        strobe_rd_byte,
+
     // SET_LED (0x42): persistent status-LED mask driven by the host — bit0=green,
     // bit1=yellow, bit2=red.  Not a 1-cycle strobe; holds until the next SET_LED.
     output reg  [7:0]        led_ctrl,
@@ -346,6 +354,8 @@ module cmd_dispatch #(
     localparam S_UART_READ  = 5'd19;  // stream bytes back from the UART RX FIFO
     localparam S_UART_STATUS= 5'd20;  // stream the 3-byte UART status block
     localparam S_ADC_PROBE_HI=5'd21;  // ADC_PROBE: emit the high byte of the live sample
+    localparam S_STROBE_RD  = 5'd22;  // STROBE_STATUS: stream strobe_apply's status bytes
+    localparam S_STROBE_ARM = 5'd23;  // STROBE_ARM: every byte to strobe_apply's buffer, status bytes out
 
     localparam I2C_STATUS_LEN  = 16'd3;
     localparam UART_STATUS_LEN = 16'd3;
@@ -367,14 +377,15 @@ module cmd_dispatch #(
 `define CD_DAC_LOOP_SRC        8'b?0??_1?1?    // 0x1A
 `define CD_DAC_LOOP_INMAP      8'b?0??_11??    // 0x1C (loop image only)
 `define CD_START_DAC_LOOP      8'b?0?1_?1?1    // 0x15
-`define CD_GPIO_SET            8'b??00_??00    // 0x40
+`define CD_GPIO_SET            8'b??00_0?00    // 0x40 (bit 3 apart from STROBE_EDGE)
+`define CD_STROBE_EDGE         8'b??00_1???    // 0x48 (v70)
 `define CD_SET_LED             8'b?1??_?01?    // 0x42
 `define CD_CAPTURE_TEST        8'b?0?0_?0??    // 0x23
 `define CD_PSRAM_CS            8'b?01?_?1??    // 0x25
 `define CD_SWD_ARM             8'b??01_?000    // 0x50
 `define CD_SPI_ARM             8'b?10?_?1?1    // 0x55
 `define CD_SPI_CS              8'b?1?1_??1?    // 0x56
-`define CD_SWD_QCONFIG         8'b?10?_1???    // 0x59
+`define CD_SWD_QCONFIG         8'b?101_1???    // 0x59
 `define CD_GPIO_STEP           8'b??00_???1    // 0x41
 `define CD_CAPTURE             8'b?011_0?0?    // 0x31
 `define CD_SET_CAPTURE_BASES   8'b?01?_0??0    // 0x32
@@ -387,7 +398,7 @@ module cmd_dispatch #(
 `define CD_UART2_CONFIG        8'b?111_0??1    // 0x75
 `define CD_UART_CONFIG2        8'b??11_1??1    // 0x7D (v60)
 `define CD_I2C_DISABLE         8'b?11?_?0?1    // 0x61
-`define CD_I2C_TIMES           8'b???0_1?00    // 0x6C
+`define CD_I2C_TIMES           8'b??10_1?00    // 0x6C
 `define CD_I2C_DRDY            8'b??10_1?01    // 0x6D
 `define CD_EMU_PINMAP          8'b?11?_??10    // 0x6E
 `define CD_EMU_CONFIG          8'b?1??_??11    // 0x6F
@@ -409,15 +420,15 @@ module cmd_dispatch #(
 `define CD_I2C_READ_LOG        8'b??1?_??0?    // 0x79
 
 `ifndef SYNTHESIS
-    localparam N_COLLECT = 29, N_STREAM = 14;
+    localparam N_COLLECT = 30, N_STREAM = 14;
     localparam [N_COLLECT*8-1:0] COLLECT_OPS = {
-        OP_START_DAC, OP_DAC_LOOP_SRC, OP_DAC_LOOP_INMAP, OP_START_DAC_LOOP, OP_GPIO_SET, OP_SET_LED,
+        OP_START_DAC, OP_DAC_LOOP_SRC, OP_DAC_LOOP_INMAP, OP_START_DAC_LOOP, OP_GPIO_SET, OP_STROBE_EDGE, OP_SET_LED,
         OP_CAPTURE_TEST, OP_PSRAM_CS, OP_SWD_ARM, OP_SPI_ARM, OP_SPI_CS, OP_SWD_QCONFIG, OP_GPIO_STEP,
         OP_CAPTURE, OP_SET_CAPTURE_BASES, OP_START_DAC_PSRAM, OP_SET_DAC_STOP_AFTER, OP_SET_TRIGGER,
         OP_DAC_CTRL, OP_I2C_CONFIG, OP_UART_CONFIG, OP_UART2_CONFIG, OP_UART_CONFIG2,
         OP_I2C_DISABLE, OP_I2C_TIMES, OP_I2C_DRDY, OP_EMU_PINMAP, OP_EMU_CONFIG, OP_SPIT_CONFIG };
     localparam [N_COLLECT*8-1:0] COLLECT_PATS = {
-        `CD_START_DAC, `CD_DAC_LOOP_SRC, `CD_DAC_LOOP_INMAP, `CD_START_DAC_LOOP, `CD_GPIO_SET, `CD_SET_LED,
+        `CD_START_DAC, `CD_DAC_LOOP_SRC, `CD_DAC_LOOP_INMAP, `CD_START_DAC_LOOP, `CD_GPIO_SET, `CD_STROBE_EDGE, `CD_SET_LED,
         `CD_CAPTURE_TEST, `CD_PSRAM_CS, `CD_SWD_ARM, `CD_SPI_ARM, `CD_SPI_CS, `CD_SWD_QCONFIG, `CD_GPIO_STEP,
         `CD_CAPTURE, `CD_SET_CAPTURE_BASES, `CD_START_DAC_PSRAM, `CD_SET_DAC_STOP_AFTER, `CD_SET_TRIGGER,
         `CD_DAC_CTRL, `CD_I2C_CONFIG, `CD_UART_CONFIG, `CD_UART2_CONFIG, `CD_UART_CONFIG2,
@@ -501,6 +512,7 @@ module cmd_dispatch #(
     // registered copy cost 1 LC per bit for ~145 bits.
     assign gpio_set_ch       = arg_buf[8][3:0];
     assign gpio_set_mode     = rx_byte[1:0];
+    assign strobe_edge_cfg   = rx_byte[6:0];    // STROBE_EDGE's one payload byte
     assign step_channel      = arg_buf[5][3:0];
     assign step_steps        = {arg_buf[7], arg_buf[6]};
     assign step_delay        = {rx_byte, arg_buf[8]};
@@ -674,6 +686,10 @@ module cmd_dispatch #(
             cs_active_d <= 1'b0;
 
             gpio_set_stb     <= 1'b0;
+            strobe_arm_begin <= 1'b0;
+            strobe_ld_we     <= 1'b0;
+            strobe_edge_stb  <= 1'b0;
+            strobe_rd_adv    <= 1'b0;
             led_ctrl         <= 8'd0;   /* persistent — reset only, not per-cycle */
             step_start       <= 1'b0;
             swd_arm_stb      <= 1'b0;
@@ -707,6 +723,10 @@ module cmd_dispatch #(
             dac_cotrig_stb <= 1'b0;
             cap_start      <= 1'b0;
             gpio_set_stb   <= 1'b0;
+            strobe_arm_begin <= 1'b0;
+            strobe_ld_we   <= 1'b0;
+            strobe_edge_stb <= 1'b0;
+            strobe_rd_adv  <= 1'b0;
             step_start     <= 1'b0;
             swd_arm_stb    <= 1'b0;
             swd_disarm_stb <= 1'b0;
@@ -823,6 +843,20 @@ module cmd_dispatch #(
                             end
                             // GPIO_GET (v35): the live LA1..LA14 levels through the 2-flop
                             // synchroniser, LE, latched here so both bytes are one snapshot.
+                            // v70 hard timing (strobe_apply): the status block, and the armed frames
+                            // (every payload byte to strobe_apply's buffer, the status out on MISO).
+                            OP_STROBE_STATUS: begin
+                                tx_byte       <= strobe_rd_byte;
+                                strobe_rd_adv <= 1'b1;
+                                state         <= S_STROBE_RD;
+                            end
+                            OP_STROBE_ARM: begin
+                                tx_byte          <= strobe_rd_byte;
+                                strobe_rd_adv    <= 1'b1;
+                                strobe_arm_begin <= 1'b1;
+                                state            <= S_STROBE_ARM;
+                            end
+                            OP_STROBE_EDGE: begin arg_rem <= 16'd1; state <= S_COLLECT; end
                             OP_GPIO_GET: begin
                                 adc_dbg_latch <= {2'b00, la_levels};
                                 tx_byte       <= la_levels[7:0];
@@ -1041,6 +1075,7 @@ module cmd_dispatch #(
                                 `CD_GPIO_SET: begin
                                     gpio_set_stb  <= 1'b1;
                                 end
+                                `CD_STROBE_EDGE: strobe_edge_stb <= 1'b1;   // v70: the edge latch
                                 `CD_SET_LED: begin
                                     led_ctrl <= rx_byte;   // 1 arg: the LED mask
                                 end
@@ -1210,6 +1245,12 @@ module cmd_dispatch #(
 
                     // ADC_PROBE second byte: low byte already shifted out (loaded in
                     // S_IDLE); this rx_valid clocks the high byte, then park.
+                    S_STROBE_RD, S_STROBE_ARM: begin
+                        tx_byte       <= strobe_rd_byte;
+                        strobe_rd_adv <= 1'b1;
+                        strobe_ld_we  <= (state == S_STROBE_ARM);
+                    end
+
                     S_ADC_PROBE_HI: begin
                         tx_byte <= adc_dbg_latch[15:8];
                         state   <= S_DONE;
