@@ -171,10 +171,19 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1, SEQ_LV_HARD = 2 };
    measured a whole expander read at 0.43 ms typ, 0.58 ms max; power steps stay 0.6 ms apart. */
 #define SEQ_I2C_BIT_NS        10000u   /* 100 kHz */
 #define SEQ_I2C_START_NS      1000u    /* the exec: flags, the first byte, START */
-/* i2c.write on the LA pins (bus engine): START comes once this many bytes of the SWD_FEED frame are in
-   (measured 2026-12-09 on 30a9f1, gw 68: the START was 4.03 us before the frame's end for 2 data bytes and
-   20.28 us for 6, i.e. a fixed 9 bytes in). */
-#define SEQ_I2C_FEED_GO_BYTES 9u
+/* i2c.write on the LA pins (bus engine, i2c_master.v): the engine takes its START token as soon as it is in
+   the queue, the 4th byte of the SWD_FEED frame ([SWD_FEED][count][0][START]...), while the rest still comes;
+   the START condition (SDA falling with SCL high) follows after its own two half bits of the bus's clock
+   (i2c_master: a LOW half released, a HIGH half, then SDA pulled), plus the synchronizers. The frame's
+   extra_us carries the two half bits (prep_bus, from the session's rate; 10 us at 100 kHz).
+   Bench 2026-12-09, 30a9f1, gw 68, SPI link: START 4.03 us before the frame's end for 2 data bytes, 20.28 us
+   for 6 (#338 fitted that as "9 bytes in"): 18.7 us after the first clock = 4 bytes (8.19 us) + 10.5 us. Hard
+   (c20f84c8, the replay at 8 clocks a byte): START 7.8 us after a model that waited for the whole frame,
+   11.8 us after the strobe = 4 replayed bytes + the decode (1.64 us) + 10.2 us. The 2 half bits are 10 us at
+   100 kHz; the rest, SEQ_I2C_START_FIX_NS. */
+#define SEQ_I2C_FEED_START_BYTES 4u
+#define SEQ_I2C_START_FIX_NS  300u
+#define SEQ_I2C_START_US_DEF  10u      /* two half bits at 100 kHz, when the session's rate is not known */
 #define SEQ_POWER_GAP_NS      600000u  /* power steps at least this far apart (resource power_i2c) */
 #define SEQ_ASYNC_MAX_NS      2000000u /* an I2C transfer that has not ended by then is stopped (a fault) */
 /* can.write: the frame resolved and put into the FDCAN TX FIFO (HAL_FDCAN_AddMessageToTxFifoQ, register and
@@ -219,6 +228,8 @@ const seq_split_def_t *seq_split_def(const char *verb);
 /* The cost of a frame: issue to effect (lat) and issue to the end of the last write (exec), at
    bit_ns per bit (0: SEQ_FPGA_BIT_NS). */
 void seq_frame_cost(const seq_frame_t *f, uint32_t bit_ns, uint32_t *lat_ns, uint32_t *exec_ns);
+/* fr at a frame's length byte: an i2c.write feed frame (its START token the 4th byte) */
+bool seq_is_i2c_feed(const uint8_t *fr);
 
 /* Hard timing: can this frame be armed (FPGA kind, fits the gateware's buffer)? Its effect after the strobe
    edge in half FPGA clocks (hclk), and the link time of its arm and of the status read after it (ns, at

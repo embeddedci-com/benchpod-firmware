@@ -1063,6 +1063,14 @@ static void test_bus(void)
     CHECK(i2c_txn_xfer(&t, 0x50, w, 2, 0) == 0, "txn");
     CHECK(seq_split_static("{\"cmd\":\"i2c_xfer\",\"addr\":80,\"write\":\"EKs\"}", &f, 0) == 1 && f.b[0] == 3 + t.ntok && f.b[1] == 0x51 &&
           f.b[2] == t.ntok && f.b[3] == 0 && !memcmp(f.b + 4, t.tok, t.ntok), "i2c tokens");
+    {   /* the START: the token (4th byte) + its two half bits (10 us at 100 kHz), over the link and replayed */
+        uint32_t lat, ex;
+        seq_frame_cost(&f, 0, &lat, &ex);
+        CHECK(f.extra_us == SEQ_I2C_START_US_DEF && lat == SEQ_SPLIT_CALL_NS + SEQ_FPGA_SETUP_NS + 32u * 256u + SEQ_FPGA_DECODE_NS + 10000u + SEQ_I2C_START_FIX_NS,
+              "i2c START lat %u", lat);
+        const uint32_t h = seq_hard_lat_hclk(&f);   /* 4 * 8 clocks + 7.5 + 10.3 us: about 11.97 us */
+        CHECK(h == 2u * 4u * SEQ_HARD_P + SEQ_HARD_DECODE_HCLK + 494u, "i2c START hard %u hclk", h);
+    }
     CHECK(seq_split_static("{\"cmd\":\"i2c_xfer\",\"addr\":80,\"write\":\"EKs\",\"read\":2}", &f, 0) == 0, "write_read: best effort");
     CHECK(seq_split_static("{\"cmd\":\"i2c_xfer\",\"addr\":80,\"write\":\"AQIDBAUGBw\"}", &f, 0) == 0, "7 bytes: best effort");
     /* a session before the run: bounded, the tail after */

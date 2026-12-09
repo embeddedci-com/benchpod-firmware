@@ -4262,7 +4262,9 @@ values the sensor serves at the manager's next update, not at a write: best effo
 A bounded `spi.xfer` or `i2c.write` writes the same frames to the FPGA's bus engine as the command, the
 first ones in the window: for SPI the chip select assert (`effect_us` is when CS falls) and the frame with
 the bytes that starts the clock (SCK starts about 2 us per byte plus 7 us after CS falls), for I2C the frame
-with the tokens (`effect_us` is when the engine has them; the START follows at once). The transfer then runs
+with the tokens (`effect_us` is the START condition: the engine takes the START token, the frame's 4th byte,
+while the rest still comes, and SDA falls two half bits of the bus clock later, 10 us at 100 kHz; the same
+when the step runs hard). The transfer then runs
 on its own; after it, outside the windows, the pod does the rest of the command: waits for the engine, reads
 the reply back, releases CS, and on an I2C failure recovers the bus, with the command's errors failing the
 step. A NACK is no error, as with the command. Steps on `bus` need the transfer's time between them (from the
@@ -4321,7 +4323,8 @@ measured ones with the commit and run they came from.
 | `SEQ_SPLIT_CALL_NS` | 270 ns | in a run: the executor's spin reaching a bounded frame's target to the write's call | 2026-12-09, seq-phase4 89096f30, `hard1.py` at 34 and 50 us with a 12 MS/s capture: hard steps 0.19 to 0.31 us early against bounded ones (whose capture start shares the path) |
 | `SEQ_FPGA_TAIL_NS`, `_GAP_NS` | 200, 200 ns | last bit to chip select high, chip select high between frames | same runs: EOT to the return 404 ns |
 | `SEQ_FPGA_DECODE_NS` | 125 ns | last bit to the pin, `GPIO_SET` (3 fabric clocks) | same runs: the pin 7344 to 7384 ns after CSTART for 3 bytes (80 to 120 ns of decode) |
-| `SEQ_FPGA_STEP_DECODE_NS` | 335 ns | last bit to the stepper's first edge, `GPIO_STEP` (`la_step`, a `trigger_out` pulse) | 2026-12-09, seq-phase3 2ffe6bc4: 0.21 us after `GPIO_SET`, a run's capture at 12 and 6 MS/s, 5 runs each |
+| `SEQ_FPGA_STEP_DECODE_NS` | 335 ns | last bit to the stepper's first edge, `GPIO_STEP` (`la_step`, a `trigger_out` pulse), bounded; a hard step's replay has no extra (bench c20f84c8) | 2026-12-09, seq-phase3 2ffe6bc4: 0.21 us after `GPIO_SET`, a run's capture at 12 and 6 MS/s, 5 runs each |
+| `SEQ_I2C_FEED_START_BYTES`, `SEQ_I2C_START_FIX_NS` | 4, 300 ns | `i2c.write`: the START token is the feed frame's 4th byte; the START condition two half bits (the frame's `extra_us`) plus this after it | 2026-12-09, 30a9f1: bounded (gw 68) 4 bytes + 10.5 us; hard (c20f84c8) 4 replayed bytes + 10.2 us |
 | `SEQ_CAP_START_LAT_NS` | 330 ns | a run's capture: its start edge after the frame's decode | 2026-12-09, same runs: gpio steps 0.33 us early in the samples (0.20 to 0.40) |
 | `SEQ_DAC_UPDATE_NS` | 1200 ns | `DAC_CTRL` frame to the DAC8554 output moving (its 24-bit frame; slew and settling come after) | design (phase 0: the whole HAL write 10.8 us typ) |
 | `SEQ_GUARD_NS` | 5000 ns | interrupts masked before the issue time | design |
