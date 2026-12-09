@@ -413,6 +413,17 @@ int can_tx(const can_frame_t *in)
     return (rc == 0) ? 0 : -3;
 }
 
+int can_seq_tx(const uint8_t *h, unsigned n)
+{
+    if (!s_enabled) return -1;
+    can_frame_t f;
+    if (can_seq_decode(h, n, s_data_bitrate != 0u, &f) != 0 || can_frame_normalize(&f) < 0) return -4;
+    (void)can_busoff_recover_locked();   /* as can_busoff_poll, without its log line */
+    if (hfdcan.Instance->PSR & FDCAN_PSR_BO) return -2;
+    const int rc = can_tx_raw(&f);
+    return rc == 0 ? 0 : rc == -2 ? -4 : -3;
+}
+
 /* ---- receive (ISR producer / can_rx_pop consumer) ------------------------ */
 
 void FDCAN1_IT0_IRQHandler(void)

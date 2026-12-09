@@ -456,7 +456,9 @@ SEQ_HOT int seq_pump(seq_run_t *r)
             if (f->flags & SEQ_FF_ASYNC) async_poll(r, true);   /* allow_overlap: the bus must be free */
             const int rc = run_split(r, st->frame, target, &r->res[r->next]);
             if ((f->flags & SEQ_FF_ASYNC) && rc != -2) { r->async = (int16_t)r->next; r->async_dl = now_ext(r) + ns_ticks(SEQ_ASYNC_MAX_NS); }
-            if (rc != 0) fault(r, r->next, "", rc == -2 ? "the bus was not free at the step's time" : "the FPGA write timed out");
+            if (rc != 0) fault(r, r->next, "", rc != -2 ? "the FPGA write timed out" : f->kind == SEQ_FK_CAN ?
+                               "the CAN frame was refused at the step's time (CAN not started, bus off, TX FIFO full or an invalid frame)" :
+                               "the I2C bus was not free at the step's time");
             if (r->trig_step == (int16_t)r->next) r->trig_done = true;
             r->next++;
             continue;

@@ -16,6 +16,7 @@
 #include "seq_port.h"
 #include "seq_pod.h"
 #include "i2c_bus.h"          /* i2c_bus_seq_start: bounded power steps */
+#include "can_bus.h"          /* can_seq_tx: bounded can.write */
 #include "watchdog.h"
 
 #include <stdio.h>
@@ -111,6 +112,9 @@ static int p_split_exec(void *c, const seq_frame_t *f)
     unsigned o = 0;
     if (f->kind == SEQ_FK_I2C) {
         if (f->len < 3u || f->b[0] < 2u || i2c_bus_seq_start(f->b[1], f->b + 2, f->b[0] - 1u) != 0) return -2;
+        o = 1u + f->b[0];
+    } else if (f->kind == SEQ_FK_CAN) {
+        if (f->len < 7u || can_seq_tx(f->b + 1, f->b[0]) != 0) return -2;
         o = 1u + f->b[0];
     } else if (f->kind != SEQ_FK_FPGA) return -2;
     return o < f->len ? fpga_seq_write(f->b + o, f->len - o) : 0;

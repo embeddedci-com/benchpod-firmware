@@ -262,6 +262,7 @@ int seq_pod_split_prep(void *ctx, const char *json, uint8_t sec, uint64_t t, seq
     if (!bp_json_get(json, "cmd", verb, sizeof(verb))) return SEQ_SPLIT_BEST;
     if (!strcmp(verb, "dac_out")) return prep_dac(json, f, code, cc, why, wc);
     if (!strcmp(verb, "target_power")) return prep_power(json, f, why, wc);
+    if (!strcmp(verb, "can_write")) return SEQ_SPLIT_BOUNDED;   /* resolved against the bus at the step */
     /* the handlers' require_la_voltage: the profile's voltage now (what the first LA step would take) */
     if (!la_voltage_from_profile()) {
         snprintf(code, cc, "BP%04u", (unsigned)BP_E_LA_VOLTAGE_NOT_SET);

@@ -41,6 +41,8 @@
 #include "dac_quad.h"
 #include "cal_data.h"
 #include "target_power.h"
+#include "can_bus.h"
+#include "can_timing.h"
 
 static int checks, fails;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; printf("FAIL %s:%d: ", __func__, __LINE__); \
@@ -320,8 +322,7 @@ static int h_split_exec(void *c, const seq_frame_t *f)
         if (g_head_fail) return -2;
         memcpy(g_head, f->b, 1u + f->b[0]);
         o0 = 1u + f->b[0];
-        g_async_left = g_async_polls;
-        g_async_on = true;
+        if (f->flags & SEQ_FF_ASYNC) { g_async_left = g_async_polls; g_async_on = true; }
     }
     for (unsigned o = o0; o < f->len; o += 1u + f->b[o]) {
         wire(f->b + o + 1, f->b[o]);
@@ -661,11 +662,70 @@ static void test_power(void)
     g_head_fail = true;
     seq_run_sync(&r);
     g_head_fail = false;
-    CHECK(r.result && strstr(r.result, "the bus was not free"), "busy: %s", r.result ? r.result : "");
+    CHECK(r.result && strstr(r.result, "the I2C bus was not free"), "busy: %s", r.result ? r.result : "");
     seq_run_free(&r);
     g_pwr_regs[1] = 0;
     target_power_split_done(1, false);
     target_power_split_done(2, false);
+}
+
+/* ---- can.write ---- */
+typedef struct { const char *json; bool bus_fd; int rc; uint32_t id; bool ext, rtr, fd, brs; uint8_t dlc; } can_case_t;
+static void test_can(void)
+{
+    printf("  can.write: the head resolves to the handler's frame at the step\n");
+    /* what handle_can_write's can_parse_frame makes of each request on a classic or an FD bus */
+    static const can_case_t k[] = {
+        { "{\"cmd\":\"can_write\",\"id\":291,\"ext\":false,\"rtr\":false,\"data\":[1,2]}", false, 0, 291, false, false, false, true, 2 },
+        { "{\"cmd\":\"can_write\",\"id\":291,\"ext\":false,\"rtr\":false,\"data\":[1,2]}", true, 0, 291, false, false, true, true, 2 },
+        { "{\"cmd\":\"can_write\",\"id\":256,\"ext\":false,\"rtr\":true}", true, 0, 256, false, true, false, true, 0 },
+        { "{\"cmd\":\"can_write\",\"id\":256,\"ext\":false,\"rtr\":true,\"fd\":true}", true, -1, 0, false, false, false, false, 0 },
+        { "{\"cmd\":\"can_write\",\"id\":417001744,\"ext\":true,\"rtr\":false,\"data\":[1,2,3],\"fd\":false,\"brs\":false}", true, 0, 417001744, true, false, false, false, 3 },
+        { "{\"cmd\":\"can_write\",\"id\":2047,\"ext\":false,\"rtr\":false,\"data\":[0,1,2,3,4,5,6,7,8,9,10,11],\"brs\":false}", false, -1, 0, false, false, false, false, 0 },
+        { "{\"cmd\":\"can_write\",\"id\":2047,\"ext\":false,\"rtr\":false,\"data\":[0,1,2,3,4,5,6,7,8,9,10,11],\"brs\":false}", true, 0, 2047, false, false, true, false, 12 },
+        { "{\"cmd\":\"can_write\",\"id\":5,\"ext\":false,\"rtr\":false,\"data\":[9],\"fd\":true}", false, 0, 5, false, false, true, true, 1 },
+    };
+    for (unsigned i = 0; i < sizeof(k) / sizeof(k[0]); i++) {
+        seq_frame_t f;
+        CHECK(seq_split_static(k[i].json, &f, 0) == 1 && f.kind == SEQ_FK_CAN && f.res == SEQ_RES_CAN1 && !(f.flags & SEQ_FF_ASYNC), "%u: split", i);
+        can_frame_t c;
+        const int rc = can_seq_decode(f.b + 1, f.b[0], k[i].bus_fd, &c);
+        CHECK(rc == k[i].rc, "%u: decode %d", i, rc);
+        if (rc == 0)
+            CHECK(c.id == k[i].id && c.ext == k[i].ext && c.rtr == k[i].rtr && c.fd == k[i].fd && c.brs == k[i].brs && c.dlc == k[i].dlc &&
+                  (c.dlc == 0 || (c.data[0] == (i == 7 ? 9 : i == 6 ? 0 : 1) && c.data[c.dlc - 1] == (i == 6 ? 11 : i == 4 ? 3 : i == 7 ? 9 : 2))),
+                  "%u: id %u ext %d rtr %d fd %d brs %d dlc %u", i, c.id, c.ext, c.rtr, c.fd, c.brs, c.dlc);
+    }
+    {   /* 33 data bytes: best effort */
+        char j[256] = "{\"cmd\":\"can_write\",\"id\":1,\"data\":[0";
+        for (int b = 1; b < 33; b++) snprintf(j + strlen(j), sizeof(j) - strlen(j), ",%d", b);
+        strncat(j, "],\"fd\":true}", sizeof(j) - strlen(j) - 1);
+        seq_frame_t f;
+        CHECK(seq_split_static(j, &f, 0) == 0, "33 bytes");
+        j[strlen(j) - 15] = 0;   /* drop the 33rd byte and the tail: 32 bytes */
+        strncat(j, "],\"fd\":true}", sizeof(j) - strlen(j) - 1);
+        CHECK(seq_split_static(j, &f, 0) == 1 && f.b[0] == 6 + 32, "32 bytes: %s", j);
+        uint32_t lat, ex;
+        seq_frame_cost(&f, 0, &lat, &ex);
+        CHECK(lat == SEQ_CAN_PUT_NS + SEQ_CAN_SOF_NS && ex == SEQ_CAN_PUT_NS, "can cost lat %u exec %u", lat, ex);
+    }
+    /* a program: two frames chained, one 1 ms later; then the bus refusing one */
+    seq_run_t r; seq_err_t e;
+    CHECK(prep(&r, "def f(bp):\n    bp.can.write(0x123, b\"\\x01\\x02\")\n    bp.can.write(0x124, [3])\n    sleep(1 * ms)\n    bp.can.write(0x7FF, [1, 2, 3, 4], fd=True)\n", NULL, &e) == 0,
+          "prepare: %s", e.msg);
+    for (unsigned i = 0; i < r.nsteps; i++) if (r.steps[i].kind == SQ_K_CALL) CHECK(r.steps[i].level == SEQ_LV_BOUNDED && r.steps[i].res == SEQ_RES_CAN1, "step %u", i);
+    CHECK(r.steps[1].xf & SEQ_XF_CHAIN, "chained");
+    g_execs = 0;
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"faults\":[]") && strstr(r.result, "\"resource\":\"can1\"") && g_execs == 3, "run: %s", r.result ? r.result : "");
+    CHECK(g_head[0] == 10 && g_head[1] == 0xFF && g_head[2] == 0x07 && g_head[5] == (SEQ_CAN_FD | SEQ_CAN_FD_SET | SEQ_CAN_BRS) && g_head[6] == 4, "last head");
+    seq_run_free(&r);
+    CHECK(prep(&r, "def f(bp):\n    bp.can.write(0x123, [1])\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    g_head_fail = true;
+    seq_run_sync(&r);
+    g_head_fail = false;
+    CHECK(r.result && strstr(r.result, "\"status\":\"failed\"") && strstr(r.result, "CAN frame was refused"), "refused: %s", r.result ? r.result : "");
+    seq_run_free(&r);
 }
 
 static void test_late(void)
@@ -867,6 +927,7 @@ int main(void)
     test_late();
     test_dac();
     test_power();
+    test_can();
     test_schedule();
     test_require();
     test_trigger_mark();

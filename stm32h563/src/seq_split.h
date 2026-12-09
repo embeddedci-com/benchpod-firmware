@@ -27,8 +27,9 @@
    handler records).
    Heads: I2C   [addr][bytes...]           a write started under the mask (first byte and START), the rest fed
                                            with interrupts on (SEQ_FF_ASYNC)
-          CAN   [T0 x4][T1 x4][data...]    the FDCAN TX element (little endian words), put into the TX FIFO at
-                                           its free slot with the add request bit set */
+          CAN   [id x4 LE][SEQ_CAN_*][len][data...]   the can_write request (at most SEQ_CAN_DATA_MAX bytes); the pod
+                                           resolves it against the bus at the step (can_seq_decode, as the
+                                           handler does) and queues it in the TX FIFO */
 typedef struct {
     uint8_t  kind;          /* SEQ_FK_*: which exec */
     uint8_t  res;           /* SEQ_RES_* */
@@ -45,6 +46,13 @@ enum { SEQ_FK_NONE = 0, SEQ_FK_FPGA, SEQ_FK_I2C, SEQ_FK_CAN };
 #define SEQ_FF_TRIGGER  0x01u   /* a trigger_out step */
 #define SEQ_FF_DAC      0x02u   /* a DAC level: the DAC's own serial update comes after the frame (SEQ_DAC_UPDATE_NS) */
 #define SEQ_FF_ASYNC    0x04u   /* the transfer goes on after the masked window: the executor polls it to its end */
+/* the CAN head's flags: ext, rtr, fd (and whether the request gave it: else the bus decides), brs */
+#define SEQ_CAN_EXT     0x01u
+#define SEQ_CAN_RTR     0x02u
+#define SEQ_CAN_FD      0x04u
+#define SEQ_CAN_FD_SET  0x08u
+#define SEQ_CAN_BRS     0x10u
+#define SEQ_CAN_DATA_MAX 32u    /* a longer can_write (48 or 64 FD bytes) runs best effort */
 
 /* Resources: two steps on one resource may not overlap (the schedulability check). New engines (power
    I2C, CAN, UART, ADC, the LA bus master) take the names already listed here. */
@@ -92,11 +100,11 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1 };
 #define SEQ_I2C_START_NS      1000u    /* the exec: flags, the first byte, START */
 #define SEQ_POWER_GAP_NS      600000u  /* power steps at least this far apart (resource power_i2c) */
 #define SEQ_ASYNC_MAX_NS      2000000u /* an I2C transfer that has not ended by then is stopped (a fault) */
-/* can.write: the TX element copied into the FDCAN message RAM and the add request set (register writes); the
-   frame's start depends on the bus (idle, arbitration): SEQ_CAN_SOF_NS is the idle-bus case at 500 kbit/s
-   (the add request is sampled, then the start of frame at the next bit). The TX timestamp in the result is the
-   real start. */
-#define SEQ_CAN_PUT_NS        1000u
+/* can.write: the frame resolved and put into the FDCAN TX FIFO (HAL_FDCAN_AddMessageToTxFifoQ, register and
+   message RAM writes); the frame's start depends on the bus (idle, arbitration): SEQ_CAN_SOF_NS is the idle-bus
+   case at 500 kbit/s (the add request is taken, then the start of frame at the next bit boundary). The real
+   start of frame is not reported (no TX event FIFO or timestamp counter is set up). */
+#define SEQ_CAN_PUT_NS        2000u
 #define SEQ_CAN_SOF_NS        4000u
 
 #define SEQ_GUARD_NS          5000u    /* interrupts are masked this long before the issue time */

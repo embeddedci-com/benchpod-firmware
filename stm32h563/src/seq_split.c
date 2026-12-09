@@ -22,6 +22,7 @@ static const seq_split_def_t k_split[] = {
     { "la_step", SEQ_FK_FPGA, SEQ_RES_FPGA, 2000u },
     { "dac_out", SEQ_FK_FPGA, SEQ_RES_FPGA, 2000u },
     { "target_power", SEQ_FK_I2C, SEQ_RES_POWER_I2C, 2000u },   /* the bound is on the START */
+    { "can_write", SEQ_FK_CAN, SEQ_RES_CAN1, 2000u },             /* the bound is on the add request */
 };
 
 const seq_split_def_t *seq_split_def(const char *verb)
@@ -141,6 +142,27 @@ static int split_power(const char *json, seq_frame_t *f)
     return seq_frame_add(f, fr, sizeof(fr)) ? 1 : 0;
 }
 
+/* can_write: the request as a head (seq_split.h); what it means on the bus (FD by default on an FD bus, the
+   refusals) is decided at the step, as the handler decides it when it runs. */
+static int split_can(const char *json, seq_frame_t *f)
+{
+    char id[14], t[8];
+    uint8_t h[7u + SEQ_CAN_DATA_MAX + 1u];
+    int n = 0;
+    if (!bp_json_get(json, "id", id, sizeof(id))) return 0;
+    (void)bp_json_byte_array(json, "data", h + 7, (int)SEQ_CAN_DATA_MAX + 1, &n);
+    if (n > (int)SEQ_CAN_DATA_MAX) return 0;
+    const uint32_t v = (uint32_t)strtoul(id, NULL, 0);
+    h[0] = (uint8_t)(6 + n);
+    for (unsigned k = 0; k < 4u; k++) h[1 + k] = (uint8_t)(v >> (8u * k));
+    uint8_t fl = (bp_json_flag(json, "ext") ? SEQ_CAN_EXT : 0u) | (bp_json_flag(json, "rtr") ? SEQ_CAN_RTR : 0u);
+    if (bp_json_get(json, "fd", t, sizeof(t))) fl |= SEQ_CAN_FD_SET | (bp_json_flag(json, "fd") ? SEQ_CAN_FD : 0u);
+    if (!bp_json_get(json, "brs", t, sizeof(t)) || bp_json_flag(json, "brs")) fl |= SEQ_CAN_BRS;
+    h[5] = fl;
+    h[6] = (uint8_t)n;
+    return seq_frame_add(f, h + 1, (unsigned)h[0]) ? 1 : 0;
+}
+
 int seq_split_static(const char *json, seq_frame_t *f, unsigned gw_version)
 {
     memset(f, 0, sizeof(*f));
@@ -153,6 +175,7 @@ int seq_split_static(const char *json, seq_frame_t *f, unsigned gw_version)
     if (bp_json_flag(json, "trigger")) f->flags |= SEQ_FF_TRIGGER;
     if (!strcmp(verb, "dac_out")) return split_dac(json, f);
     if (!strcmp(verb, "target_power")) return split_power(json, f);
+    if (!strcmp(verb, "can_write")) return split_can(json, f);
     const long la = get_int(json, "la");
     if (la < 1 || la > 14) return 0;              /* lists, "all", names: best effort */
     if (!strcmp(verb, "gpio")) {

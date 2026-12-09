@@ -4207,6 +4207,7 @@ I/O voltage) makes later steps on it best effort. `setup()` and `finally` steps 
 | `trigger_out` | always (it is refused otherwise) | `stepper` for a pulse, `fpga` for a level |
 | `dac_output` (`dac_out`) with a level | analog module v3r2 or later (DAC8554, gateware with `DAC_CTRL`); the path is already routed (an earlier `dac_output` or the state before the run, with no other analog command in between); no DAC waveform plays | `fpga` |
 | `power_on`, `power_off` (`target_power`) | the `5v` or `external` supply, no delay, and no delayed power change pending (before the run or earlier in it) | `power_i2c` |
+| `can.write` (`can_write`) | at most 32 data bytes | `can1` |
 
 The write is the same bytes the command writes: one frame per pin, about 6.9 us per pin at the FPGA link's
 3.906 MHz (13 us for a step train's frame, about 11 us for a DAC level). A `dac_output` level is one `DAC_CTRL`
@@ -4224,7 +4225,14 @@ it that much early, so `effect_us` is the planned time. `end_us` is when the tra
 `power_i2c` need 0.6 ms between them (chained steps move that far); a best-effort power step on `5v` or
 `external` counts too. A NACK or a bus error fails the step (category `fault`) and records nothing. The
 `3v3` and `1v8` supplies (J1) run best effort. The power-change notification goes out right after the run
-instead of with the write. After the write, outside the window, the pod records what the command would have recorded (pin
+instead of with the write.
+
+A bounded `can.write` puts the frame into the CAN controller's transmit FIFO at its time, with interrupts
+masked (about 7 us with the guard). What the request means is decided then, as the command decides it: FD by
+default on an FD bus, and the same refusals (CAN not started, bus off, a full transmit FIFO, more than 8 bytes
+on a classic bus) fail the step with a `fault`. `effect_us` is when the frame was queued plus the idle-bus start
+at 500 kbit/s (4 us); on a busy bus the frame waits for arbitration, and the real start of frame is not
+reported. Frames back to back queue in the FIFO; the schedule does not space them. After the write, outside the window, the pod records what the command would have recorded (pin
 ownership, levels, the step train), so a later command sees the same state as after the command itself.
 
 Steps with nothing between them (no `sleep` or `at`) chain: such a step runs as soon as the previous step on
@@ -4281,6 +4289,7 @@ measured ones with the commit and run they came from.
 | `SEQ_GUARD_NS` | 5000 ns | interrupts masked before the issue time | design |
 | `SEQ_I2C_START_NS`, `SEQ_I2C_BIT_NS` | 1000, 10000 ns | the I2C start condition, one bit at 100 kHz (a power step: start + 28 bits to the last acknowledge) | design |
 | `SEQ_POWER_GAP_NS` | 600000 ns | the minimum spacing of two power steps | design |
+| `SEQ_CAN_PUT_NS`, `SEQ_CAN_SOF_NS` | 2000, 4000 ns | the frame resolved and queued in the TX FIFO; the queue to the start of frame on an idle bus | design |
 
 ### Commands a sequence can call
 
