@@ -249,10 +249,13 @@ static void test_flow(void)
     good("def f(bp):\n    for i in range(2, 10, 2):\n        for j in range(3):\n            check(i * j < 100, \"x\")\n            if j == 1:\n                continue\n            if i == 8:\n                break\n", 9);
     want_step(1, SQ_K_LOOP, 8, 0x10); want_step(4, SQ_K_JUMP, 7, 0); want_step(6, SQ_K_JUMP, 8, 0); want_step(7, SQ_K_LOOP_END, 1, 0x10);
     want_step(8, SQ_K_LOOP_END, 0, 0);
-    /* while inside a deadline; break; the back edge */
-    good("def f(bp):\n    with deadline(50 * ms, fault=True):\n        while bp.gpio(6).read() == 0:\n            sleep(100 * us)\n    bp.ping()\n", 7);
-    want_step(0, SQ_K_DEADLINE, 5, SQ_SF_FAULT); want_step(1, SQ_K_CALL, -1, SQ_SF_RESULT); want_step(2, SQ_K_BRANCH, 5, 0);
-    want_step(4, SQ_K_JUMP, 1, SQ_SF_BACK); want_step(4 + 1, SQ_K_DEADLINE_END, 0, 0);
+    /* while inside a deadline: LOOP (WHILE, its slot counts), the read, BRANCH out, the body, LOOP_END back */
+    good("def f(bp):\n    with deadline(50 * ms, fault=True):\n        while bp.gpio(6).read() == 0:\n            sleep(100 * us)\n    bp.ping()\n", 8);
+    want_step(0, SQ_K_DEADLINE, 6, SQ_SF_FAULT); want_step(1, SQ_K_LOOP, 6, SQ_SF_WHILE); want_step(2, SQ_K_CALL, -1, SQ_SF_RESULT);
+    want_step(3, SQ_K_BRANCH, 6, 0); want_step(5, SQ_K_LOOP_END, 1, SQ_SF_WHILE); want_step(6, SQ_K_DEADLINE_END, 0, 0);
+    /* continue goes to the LOOP_END, break past it */
+    good("def f(bp):\n    with deadline(5 * ms):\n        while True:\n            if bp.gpio(1).read():\n                continue\n            break\n", 9);
+    want_step(1, SQ_K_LOOP, 8, SQ_SF_WHILE); want_step(5, SQ_K_JUMP, 7, 0); want_step(6, SQ_K_JUMP, 8, 0); want_step(7, SQ_K_LOOP_END, 1, SQ_SF_WHILE);
     /* a polled wait */
     good("def f(bp):\n    bp.wait_for(bp.adc_read(\"ext\") > 1.2, timeout=20 * ms)\n    bp.gpio(1).high()\n", 7);
     want_step(0, SQ_K_DEADLINE, 5, SQ_SF_WAIT | SQ_SF_FAULT); want_step(2, SQ_K_BRANCH, 5, 0); want_step(3, SQ_K_SLEEP, -1, SQ_SF_POLL);

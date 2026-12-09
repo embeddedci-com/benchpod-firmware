@@ -4498,11 +4498,22 @@ it. A step that is the first after a decision runs `hard` only when its arm fits
 every path. A body with control flow holds until its last `sleep()`. When a deadline runs out, the steps
 after its block keep their offsets from the moment it ran out.
 
+When a decision itself comes late (a slow read before it, a best-effort step that ran long), the pod
+moves the timeline so the next step still gets the time it needs before it runs, instead of running it
+late: that step's `late_us` stays small and its `planned_us` moves. The result's `timing` then has
+`late_decisions` (how many times) and `late_decision_max_us` (the largest move). A
+`bp.gpio(pin).read()` runs `bounded` (one FPGA read in the masked window, a few us) on gateware that
+reads all pins at once, so a polled read every 100 us keeps its period.
+
 **Results.** With control flow, `steps` lists every occurrence of a step: `i` is the step's index in the
-program, `iter` the iteration numbers of the loops around it (outermost first), and times are on the
-occurrence's own timeline. The first 128 occurrences are listed in the order they finished, then each
+program, `iter` the iteration numbers of the loops around it (outermost first; a `while` loop counts
+its passes from 0 like a `for`), and `planned_us`, `issued_us`, `end_us` and `late_us` are on the run's
+own timeline, from the body's t0: the planned time is the one of that occurrence, so `late_us` is
+measured against it. `anchor_us` (only when not 0) is how far jumps and late decisions moved the
+timeline before that occurrence: its offset in the program is `planned_us - anchor_us`. The first 128 occurrences are listed in the order they finished, then each
 step's last one. Past 128, `steps_truncated` has `dropped` and per step that ran more than once `count`,
-`faults`, `late_min_ns`, `late_max_ns`, `late_mean_ns`. A step in a branch that was not taken is not
+`faults`, `late_min_ns`, `late_max_ns`, `late_mean_ns`. When the listed occurrences would not fit in the
+reply, the last ones are left out and `steps_cut` says how many. A step in a branch that was not taken is not
 listed. A deadline block or a polled wait is listed as `{"cmd":"deadline"}` or `{"cmd":"wait_for"}` with
 `waited_us` and `expired`. Faults: `deadline` (a deadline with `fault=True` ran out), `wait_timeout`
 (a polled wait timed out). `seq_plan` lists the flow steps in `flow` (`kind`, `target`, a loop's `range`,

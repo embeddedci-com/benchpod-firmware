@@ -1142,7 +1142,14 @@ static int flow_prep(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, seq
         if (st->kind == SQ_K_BRANCH && st->expr == SQ_NONE) return flow_bad(e, st, idx);
         break;
     case SQ_K_LOOP: {
-        if (rec[12] != 3u || st->tgt <= idx + 1u || st->tgt > n || fs->n >= SQ_NEST_MAX || st->slot != fs->n) return flow_bad(e, st, idx);
+        if (rec[12] != ((st->flags & SQ_SF_WHILE) ? 0u : 3u) || st->tgt <= idx + 1u || st->tgt > n || fs->n >= SQ_NEST_MAX || st->slot != fs->n)
+            return flow_bad(e, st, idx);
+        if (st->flags & SQ_SF_WHILE) {   /* a while loop: inside a deadline (the compiler's rule), its iterations unknown */
+            if (fs->nd == 0u) return flow_bad(e, st, idx);
+            fs->loop[fs->n++] = (uint16_t)idx;
+            st->dj = 1;
+            break;
+        }
         if (whole(env, sq_u16(rec + 16), &st->lo) || whole(env, sq_u16(rec + 18), &st->hi) || whole(env, sq_u16(rec + 20), &st->inc) || st->inc == 0) {
             snprintf(m, sizeof(m), "step %u: range() needs whole numbers known before the run, and a step other than 0", idx);
             return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "for i in range(10): or range(start, stop, step)");
@@ -1161,7 +1168,8 @@ static int flow_prep(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, seq
         break;
     }
     case SQ_K_LOOP_END: {
-        if (fs->n == 0u || fs->loop[fs->n - 1u] != st->id || st->slot != fs->n - 1u) return flow_bad(e, st, idx);
+        if (fs->n == 0u || fs->loop[fs->n - 1u] != st->id || st->slot != fs->n - 1u ||
+            (st->flags & SQ_SF_WHILE) != (r->steps[st->id].flags & SQ_SF_WHILE)) return flow_bad(e, st, idx);
         const seq_pstep_t *l = &r->steps[st->id];
         if (l->tgt != idx + 1u) return flow_bad(e, st, idx);
         fs->n--;

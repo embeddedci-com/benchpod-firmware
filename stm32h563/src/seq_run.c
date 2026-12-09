@@ -209,7 +209,11 @@ static int deval(const seq_run_t *r, uint16_t expr, unsigned depth, double *out)
 #else
 #define SEQ_HOT
 #endif
-SEQ_HOT static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t issued)
+/* A best-effort step (the whole handler at its time) or a check: not the masked path, small. */
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((noinline, optimize("Os")))
+#endif
+static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t issued)
 {
     const seq_pstep_t *st = &r->steps[i];
     seq_sres_t *rs = &r->res[i];
@@ -363,7 +367,8 @@ SEQ_HOT static int run_split(seq_run_t *r, uint16_t off, uint64_t target, seq_sr
     const int rc = r->h.split_exec(r->h.ctx, frame_at(r, off));
     const uint64_t end = now_ext(r);
     if (r->h.unmask) r->h.unmask(r->h.ctx, m);
-    rs->masked_ns = (uint32_t)ticks_ns(end - w0);
+    const int32_t mns = ticks_ns(end - w0);
+    rs->masked_ns = (uint16_t)(mns > 0xFFFF ? 0xFFFF : mns);
     rs->late_ns = ticks_ns(now - target);
     rs->late_us = (rs->late_ns + 500) / 1000;
     rs->issued_us = sto_us((int64_t)(now - r->t0));
@@ -634,7 +639,7 @@ SEQ_COLD static int wait_poll(seq_run_t *r)
         const uint64_t budget = ns_ticks(start ? r->start_det_ns : r->steps[i].comp_ns);
         const uint64_t lateseen = s1 > tick + budget ? s1 - tick - budget : 0u;
         if (start) {
-            r->t0 = tick + lateseen;
+            r->t0 = r->t0b = tick + lateseen;
             r->ht0_q = eq + (int64_t)mulq32(lateseen, r->h_kq);
             r->ht0 = (double)r->ht0_q / 65536.0;
             r->start_late_us = sto_us((int64_t)lateseen);
@@ -806,6 +811,33 @@ SEQ_COLD static void occ_enter(seq_run_t *r, unsigned i)
     }
     if (rs->ran) memset(rs, 0, sizeof(*rs));
     for (unsigned k = 0; k < SQ_NEST_MAX; k++) rs->iter[k] = r->lc[k];
+    if (r->phase == 1u) rs->anchor_us = sto_us((int64_t)(r->t0 - r->t0b));
+}
+
+/* After a decision (a jump, a deadline's expiry) at `now`: the next call must still have the time the plan gave it
+   after a decision (SEQ_DECIDE_NS, or its window's lead), less half the reaction time. When the decision came later than
+   that (a best-effort step before it ran long), t0 moves by the difference: the steps after it keep their times from
+   the decision instead of all reporting the same, growing lateness (each occurrence's anchor_us says where t0 was).
+   timing counts these moves. A flow step before the next call makes its own check. */
+SEQ_COLD static void reanchor(seq_run_t *r, uint64_t now)
+{
+    unsigned c = r->next;
+    while (c < r->nsteps && r->steps[c].sec == SQ_SEC_BODY && r->steps[c].kind != SQ_K_CALL && !SQ_K_FLOW(r->steps[c].kind)) c++;
+    if (c >= r->nsteps || r->steps[c].sec != SQ_SEC_BODY || r->steps[c].kind != SQ_K_CALL) return;
+    const seq_pstep_t *cs = &r->steps[c];
+    uint32_t own = 0;
+    if (cs->level != SEQ_LV_BEST_EFFORT && cs->frame != SQ_NONE) {
+        const seq_frame_t *f = frame_at(r, cs->frame);
+        own = (uint32_t)cs->comp_ns + SEQ_GUARD_NS + (cs->level == SEQ_LV_HARD ? cs->win_ns + SEQ_HARD_PREP_NS : 0u) +
+              ((f->flags & SEQ_FF_PRE) ? (f->res == SEQ_RES_ADC ? SEQ_PRE_ADC_NS : SEQ_PRE_BUS_NS) : 0u);
+    }
+    const uint64_t need = now + ns_ticks((own > SEQ_DECIDE_NS ? own : SEQ_DECIDE_NS) - SEQ_DECIDE_NS / 2u);
+    const uint64_t due = r->t0 + cs->t;
+    if (due >= need) return;
+    const uint64_t d = need - due;
+    shift_t0(r, (int64_t)d);
+    r->dec_late_n++;
+    if ((uint32_t)ticks_ns(d) > r->dec_late_max_ns) r->dec_late_max_ns = (uint32_t)ticks_ns(d);
 }
 
 /* A deadline expired: on after its block, t0 on now (the steps after it keep their times from the block's end). */
@@ -826,6 +858,7 @@ SEQ_COLD static void dl_expire(seq_run_t *r, uint64_t now)
     const unsigned end = ds->tgt;
     shift_t0(r, (int64_t)(now - (r->t0 + r->steps[end].t)));
     r->next = (uint16_t)(end + 1u);
+    reanchor(r, now_ext(r));
     if (ds->flags & SQ_SF_FAULT) { faultm(r, d, (ds->flags & SQ_SF_WAIT) ? SEQ_FM_WAIT_POLL : SEQ_FM_DEADLINE); r->fcat = SEQ_FC_DEADLINE; }
 }
 
@@ -856,12 +889,12 @@ SEQ_COLD static void flow_step(seq_run_t *r, const seq_pstep_t *st)
     case SQ_K_LOOP:
         r->lv[st->slot] = st->lo;
         r->lc[st->slot] = 0;
-        take = st->inc > 0 ? st->lo >= st->hi : st->lo <= st->hi;
+        take = !(st->flags & SQ_SF_WHILE) && (st->inc > 0 ? st->lo >= st->hi : st->lo <= st->hi);
         break;
     case SQ_K_LOOP_END: {
         const seq_pstep_t *l = &r->steps[st->tgt - 1u];
         const int32_t v = r->lv[st->slot] + l->inc;
-        take = l->inc > 0 ? v < l->hi : v > l->hi;
+        take = (st->flags & SQ_SF_WHILE) || (l->inc > 0 ? v < l->hi : v > l->hi);
         if (take) { r->lv[st->slot] = v; r->lc[st->slot]++; }
         else r->lc[st->slot] = 0;
         break;
@@ -888,6 +921,53 @@ SEQ_COLD static void flow_step(seq_run_t *r, const seq_pstep_t *st)
     }
     if (take) { shift_t0(r, st->dj); r->next = st->tgt; }
     else r->next++;
+    reanchor(r, now_ext(r));
+}
+
+/* A section's end (or a failed setup): the next section's start, or the run's end. -1: go on; else seq_pump's return.
+   Not on the timed path (the body's t0 is set at its end): small. */
+SEQ_COLD static int sec_end(seq_run_t *r)
+{
+    /* a failed or aborted setup skips the body; finally still runs (setup may have changed state) */
+    async_poll(r, true);
+    posts(r);
+    if (r->phase == 0u) {
+        const bool go = !r->failed && !r->aborted;
+        if (r->uses_la && r->h.before_body && go) r->h.before_body(r->h.ctx);
+        if (go && r->pre_frame != SQ_NONE && r->h.split_exec) {   /* the mark pin, before t0 */
+            const uint32_t m = r->h.mask ? r->h.mask(r->h.ctx) : 0u;
+            const int rc = r->h.split_exec(r->h.ctx, frame_at(r, r->pre_frame));
+            if (r->h.unmask) r->h.unmask(r->h.ctx, m);
+            if (rc == 0) { post_one(r, r->pre_frame, r->next); r->mark_dirty = true; }
+            else faultm(r, r->next, SEQ_FM_MARK);
+        }
+        cap_arm(r, go && !r->failed);
+        if (go && !r->failed) hard_sync(r);
+        r->phase = 1;
+        r->t0 = r->tb = r->t0b = now_ext(r) + r->lead[1];
+        if (r->hard_ok) {   /* t0 on the FPGA counter (Q16; the double for the result) */
+            r->ht0_q = (r->hl_ts << 16) + (int64_t)mulq32(r->t0 - r->hl_tick, r->h_kq);
+            r->ht0 = (double)r->ht0_q / 65536.0;
+        }
+        if (r->start_la > 0 && go && !r->failed) {   /* start_on: t0 is the edge */
+            if (wait_begin(r, r->start_la, r->start_edge, r->start_to_us, false, 0) == 0) r->wst = 1;
+            else faultm(r, r->next, SEQ_FM_START_LATCH);
+        }
+        return -1;
+    }
+    if (r->phase == 1u) {
+        if (r->aborted || r->timed_out) cap_stop(r, SEQ_CAPE_ABORTED, true);
+        if (r->wst || ((r->nwait || r->start_la > 0) && r->failed)) wait_end(r);   /* the latch off */
+        mark_reset(r);
+        r->phase = 2;
+        while (r->next < r->nsteps && r->steps[r->next].sec < 2u) r->next++;
+        r->post_next = r->next;
+        r->t0 = now_ext(r);
+        return -1;
+    }
+    if (cap_wait(r)) return SEQ_PUMP_PENDING;
+    finish(r);
+    return SEQ_PUMP_DONE;
 }
 
 SEQ_HOT int seq_pump(seq_run_t *r)
@@ -917,46 +997,9 @@ SEQ_HOT int seq_pump(seq_run_t *r)
             }
         }
         if (at_end || ((r->failed || r->aborted) && r->phase < 2u)) {
-            /* a failed or aborted setup skips the body; finally still runs (setup may have changed state) */
-            async_poll(r, true);
-            posts(r);
-            if (r->phase == 0u) {
-                const bool go = !r->failed && !r->aborted;
-                if (r->uses_la && r->h.before_body && go) r->h.before_body(r->h.ctx);
-                if (go && r->pre_frame != SQ_NONE && r->h.split_exec) {   /* the mark pin, before t0 */
-                    const uint32_t m = r->h.mask ? r->h.mask(r->h.ctx) : 0u;
-                    const int rc = r->h.split_exec(r->h.ctx, frame_at(r, r->pre_frame));
-                    if (r->h.unmask) r->h.unmask(r->h.ctx, m);
-                    if (rc == 0) { post_one(r, r->pre_frame, r->next); r->mark_dirty = true; }
-                    else faultm(r, r->next, SEQ_FM_MARK);
-                }
-                cap_arm(r, go && !r->failed);
-                if (go && !r->failed) hard_sync(r);
-                r->phase = 1;
-                r->t0 = r->tb = now_ext(r) + r->lead[1];
-                if (r->hard_ok) {   /* t0 on the FPGA counter (Q16; the double for the result) */
-                    r->ht0_q = (r->hl_ts << 16) + (int64_t)mulq32(r->t0 - r->hl_tick, r->h_kq);
-                    r->ht0 = (double)r->ht0_q / 65536.0;
-                }
-                if (r->start_la > 0 && go && !r->failed) {   /* start_on: t0 is the edge */
-                    if (wait_begin(r, r->start_la, r->start_edge, r->start_to_us, false, 0) == 0) r->wst = 1;
-                    else faultm(r, r->next, SEQ_FM_START_LATCH);
-                }
-                continue;
-            }
-            if (r->phase == 1u) {
-                if (r->aborted || r->timed_out) cap_stop(r, SEQ_CAPE_ABORTED, true);
-                if (r->wst || ((r->nwait || r->start_la > 0) && r->failed)) wait_end(r);   /* the latch off */
-                mark_reset(r);
-                r->phase = 2;
-                while (r->next < r->nsteps && r->steps[r->next].sec < 2u) r->next++;
-                r->post_next = r->next;
-                r->t0 = now_ext(r);
-                continue;
-            }
-            if (cap_wait(r)) return SEQ_PUMP_PENDING;
-            finish(r);
-            return SEQ_PUMP_DONE;
+            const int rc = sec_end(r);
+            if (rc >= 0) return rc;
+            continue;
         }
         uint64_t now = now_ext(r);
         if (r->phase == 1u && r->cap.state == SEQ_CAPS_ARMED) {   /* the capture's start, before the trigger and the steps */

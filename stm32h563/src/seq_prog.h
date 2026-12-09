@@ -57,12 +57,13 @@
  *
  * ---- control flow (version 2) ----
  * A jump target is a step index in the same section. Only a loop's end (back to its body's first step) and a
- * while loop's JUMP (back to its condition's first step, inside its deadline) go backward; prepare refuses any other.
- *            kind JUMP: id = target (break, continue, the end of an if arm; flags BACK: a while loop's back edge)
+ * polled wait's JUMP (back to its condition's first step, inside its deadline) go backward; prepare refuses any other.
+ *            kind JUMP: id = target (break, continue, the end of an if arm; flags BACK: a polled wait's back edge)
  *            kind BRANCH: expr = the condition, id = the target when it is false (if, elif, while)
  *            kind LOOP: args start, stop, step (known before the run), id = the step after its LOOP_END,
- *                       flags = the loop's slot (its nesting depth, 0..3) << 4
- *            kind LOOP_END: id = its LOOP (the next value, then back to LOOP + 1 or on)
+ *                       flags = the loop's slot (its nesting depth, 0..3) << 4; flags WHILE: a while loop (no
+ *                       args): LOOP, the condition's reads, BRANCH (false: after the LOOP_END), the body, LOOP_END
+ *            kind LOOP_END: id = its LOOP (the next value, then back to LOOP + 1 or on; WHILE: always back)
  *            kind DEADLINE: expr = seconds, id = its DEADLINE_END; flags FAULT: expiry is a timing fault,
  *                       WAIT: it is a polled bp.wait_for (expiry is a wait_timeout fault); slot << 4 as LOOP
  *            kind DEADLINE_END: id = its DEADLINE (the block ended in time; expiry jumps after it)
@@ -96,6 +97,7 @@ enum { SQ_K_CALL = 1, SQ_K_SLEEP, SQ_K_AT, SQ_K_CHECK, SQ_K_FAIL, SQ_K_RETURN,
 #define SQ_SF_FAULT       0x02u  /* DEADLINE: expiry is a timing fault */
 #define SQ_SF_WAIT        0x04u  /* DEADLINE: a polled bp.wait_for */
 #define SQ_SF_POLL        0x02u  /* SLEEP: a polled wait's interval */
+#define SQ_SF_WHILE       0x08u  /* LOOP, LOOP_END: a while loop (its iterations counted, no range) */
 #define SQ_SF_SLOT(f)     (((f) >> 4) & 3u)
 #define SQ_NEST_MAX       4u     /* loops (and deadlines) inside each other */
 #define SQ_LOOP_MAX       10000u /* iterations of a run's loops, nested ones multiplied */

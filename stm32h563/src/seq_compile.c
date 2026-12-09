@@ -1155,18 +1155,23 @@ static int parse_while(cc_t *cc, uint8_t sec)
                         "wrap it: with deadline(50 * ms): then the while loop indented under it; or use for i in range(n):");
     if (cc->loops >= SQ_NEST_MAX) return fail_tok(cc, SEQ_E_SYNTAX, &t, "loops nest too deeply (at most 4)", NULL, NULL, "flatten the loops");
     TRY(advance(cc));
-    const uint16_t head = cc->nsteps;
+    /* LOOP (its slot counts the iterations), the condition, BRANCH, the body, LOOP_END (always back) */
+    const uint8_t slot = cc->loops;
+    TRY(emit_step(cc, sec, SQ_K_LOOP, 0, t.line, t.col, (uint8_t)(SQ_SF_WHILE | (slot << 4)), SQ_NONE, 0, NULL));
+    const uint16_t lrec = cc->last_rec, lidx = (uint16_t)(cc->nsteps - 1u);
     uint16_t e;
     TRY(parse_cond(cc, &e, 0));
     TRY(emit_step(cc, sec, SQ_K_BRANCH, 0, t.line, t.col, 0, e, 0, NULL));
     const uint16_t br = cc->last_rec;
-    TRY(flow_push(cc, &t, CF_WHILE, head, 0));
+    TRY(flow_push(cc, &t, CF_WHILE, lidx, slot));
     cc->loops++;
     TRY(parse_block(cc, sec));
     cc->loops--;
-    TRY(emit_step(cc, sec, SQ_K_JUMP, head, t.line, t.col, SQ_SF_BACK, SQ_NONE, 0, NULL));
     cc_flow_t *f = &cc->fl[--cc->nfl];
+    flow_patch(cc, f->cont, f->ncont, cc->nsteps);
+    TRY(emit_step(cc, sec, SQ_K_LOOP_END, lidx, t.line, t.col, (uint8_t)(SQ_SF_WHILE | (slot << 4)), SQ_NONE, 0, NULL));
     set_id(cc, br, cc->nsteps);
+    set_id(cc, lrec, cc->nsteps);
     flow_patch(cc, f->brk, f->nbrk, cc->nsteps);
     return 0;
 }
@@ -1219,8 +1224,7 @@ static int parse_break(cc_t *cc, uint8_t sec, int cont)
     }
     if (i < 0) return fail_tok(cc, SEQ_E_SYNTAX, &t, cont ? "`continue`" : "`break`", " is only allowed inside a loop", NULL, NULL);
     cc_flow_t *f = &cc->fl[i];
-    if (cont && f->kind == CF_WHILE) TRY(emit_step(cc, sec, SQ_K_JUMP, f->head, t.line, t.col, SQ_SF_BACK, SQ_NONE, 0, NULL));
-    else {
+    {
         if ((cont ? f->ncont : f->nbrk) >= CC_PATCH) return fail_tok(cc, SEQ_E_SYNTAX, &t, "too many break and continue statements in one loop (at most 12)", NULL, NULL, "simplify the loop");
         TRY(emit_step(cc, sec, SQ_K_JUMP, 0, t.line, t.col, 0, SQ_NONE, 0, NULL));
         if (cont) f->cont[f->ncont++] = cc->last_rec; else f->brk[f->nbrk++] = cc->last_rec;

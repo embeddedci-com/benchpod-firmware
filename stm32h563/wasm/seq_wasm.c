@@ -261,7 +261,8 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
             first = false;
             put("{\"i\":"); putn(i); put(",\"line\":"); putn(st->line); put(",\"kind\":"); putj(kn[(st->kind - SQ_K_JUMP) % 6u]);
             put(",\"target\":"); putn(st->tgt);
-            if (st->kind == SQ_K_LOOP) {
+            if (st->kind == SQ_K_LOOP && (st->flags & SQ_SF_WHILE)) put(",\"while\":true");
+            else if (st->kind == SQ_K_LOOP) {
                 char t[48];
                 snprintf(t, sizeof(t), ",\"range\":[%ld,%ld,%ld]", (long)st->lo, (long)st->hi, (long)st->inc);
                 put(t);

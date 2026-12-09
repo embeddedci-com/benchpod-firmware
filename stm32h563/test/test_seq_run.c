@@ -23,11 +23,13 @@ static const char *g_fail_verb;        /* exec answers with an error for this ve
 static const char *g_gate_refuse;      /* the gate refuses this verb */
 static int g_abort_after;              /* abort once this many calls ran (0 = never) */
 static unsigned g_alloc_live;
+static uint64_t g_read_cost;           /* extra ticks a gpio read takes (the unsplit handler: about 370 us) */
 
 static void f_exec(void *c, const char *json, char *reply, size_t cap)
 {
     (void)c;
     g_clock += 2500;
+    if (!strcmp(json, "{\"cmd\":\"gpio\"}")) g_clock += g_read_cost;
     CHECK(g_ncalls < 512, "too many calls");
     if (g_ncalls >= 512) return;
     snprintf(g_calls[g_ncalls].json, sizeof(g_calls[0].json), "%s", json);
@@ -486,11 +488,54 @@ static void test_flow_wait(void)
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 
+/* The late of every occurrence in a result: the largest (us) and how many. */
+static long max_late(const char *res, unsigned *n)
+{
+    long m = 0;
+    *n = 0;
+    for (const char *p = res; (p = strstr(p, "\"late_us\":")) != NULL; p++) { const long v = strtol(p + 10, NULL, 10); if (v > m) m = v; (*n)++; }
+    return m;
+}
+
+/* A while loop's occurrences: their iteration numbers, each one's own planned time and lateness, the anchor. */
+static void test_flow_times(void)
+{
+    seq_run_t r;
+    const char *src = "def f(bp):\n    with deadline(5 * ms):\n        while bp.gpio(1).read() == 0:\n            sleep(100 * us)\n    bp.ping()\n";
+    /* a fast read: a read every 100 us (from its start) for 5 ms, none late */
+    if (run_src(src, &r) == 0) {
+        unsigned n;
+        const long ml = max_late(r.result, &n);
+        CHECK(!r.failed && g_ncalls >= 45 && g_ncalls <= 55, "reads %u", g_ncalls);
+        CHECK(strstr(r.result, "\"iter\":[0]") && strstr(r.result, "\"iter\":[30]"), "iterations: %.400s", r.result);
+        CHECK(ml < 30 && n >= 35, "late %ld us over %u occurrences", ml, n);
+        CHECK(strstr(r.result, "\"anchor_us\":"), "anchor: %.300s", r.result);
+        seq_run_free(&r);
+    }
+    /* a slow (unsplit) read, 370 us: each occurrence is on time against its own planned time; t0 moved at each
+       decision (timing.late_decisions); the planned times grow with the real ones */
+    g_read_cost = 370ull * (SEQ_TICKS_PER_S / 1000000u);
+    if (run_src(src, &r) == 0) {
+        unsigned n;
+        const long ml = max_late(r.result, &n);
+        CHECK(!r.failed && g_ncalls >= 8 && g_ncalls <= 14, "slow reads %u", g_ncalls);
+        CHECK(ml < 30, "late %ld us over %u occurrences: %.600s", ml, n, r.result);
+        CHECK(strstr(r.result, "\"late_decisions\":"), "timing: %s", strstr(r.result, "\"timing\"") ? strstr(r.result, "\"timing\"") : r.result);
+        const char *p = strstr(r.result, "\"iter\":[3]");
+        const char *pl = p ? strstr(p, "\"planned_us\":") : NULL;
+        CHECK(pl && strtol(pl + 13, NULL, 10) > 1000, "iteration 3 planned from the first t0: %.200s", p ? p : r.result);
+        seq_run_free(&r);
+    }
+    g_read_cost = 0;
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
 int main(void)
 {
     test_flow_loop();
     test_flow_branch();
     test_flow_wait();
+    test_flow_times();
     test_run_ok();
     test_wire_profile();
     test_fault();

@@ -37,10 +37,11 @@ static int64_t body_last_end(const seq_run_t *r)
         const seq_pstep_t *st = &r->steps[i];
         const seq_sres_t *rs = &r->res[i];
         if (st->sec != SQ_SEC_BODY || st->kind != SQ_K_CALL || !rs->ran) continue;
-        if (st->xf & SEQ_XF_WAIT) { if (rs->ran == 1) sh += (int64_t)(rs->value * 1000.0); continue; }
+        if (st->xf & SEQ_XF_WAIT) { if (rs->ran == 1 && !r->flow) sh += (int64_t)(rs->value * 1000.0); continue; }
         int64_t e = (int64_t)rs->end_us * 1000;
         const int64_t eff = (int64_t)(st->t * 1000000000ull / SEQ_TICKS_PER_S) + rs->late_ns + (int64_t)st->dur_us * 1000;
         if (eff > e) e = eff;
+        e += (int64_t)rs->anchor_us * 1000;   /* flow programs: t0 then, from the first */
         if (e + sh > end) end = e + sh;
     }
     return end;
@@ -110,6 +111,10 @@ static const char *fault_text(const seq_run_t *r, char *m, size_t cap)
     return m;
 }
 
+/* The room the result keeps after the steps array (the truncation counts, the faults, timing, the capture). */
+#define TAIL_RESERVE 3072u
+static bool fits(const bp_emit_t *e) { return bp_emit_ok(e) && bp_emit_len(e) + TAIL_RESERVE < e->cap; }
+
 /* One occurrence of step i (rs: its outcome) in the steps array. false: no room (nothing written). */
 static bool step_json(bp_emit_t *e, const seq_run_t *r, unsigned i, const seq_sres_t *rs, double sh, bool first)
 {
@@ -117,6 +122,7 @@ static bool step_json(bp_emit_t *e, const seq_run_t *r, unsigned i, const seq_sr
     const seq_pstep_t *st = &r->steps[i];
     const size_t mark = bp_emit_len(e);
     bp_emit(e, "%s{\"i\":%u,\"line\":%u,", first ? "" : ",", i, st->line);
+    if (rs->anchor_us && st->sec == SQ_SEC_BODY) bp_emit(e, "\"anchor_us\":%ld,", (long)rs->anchor_us);   /* flow: the times below include it */
     if (st->nest) {
         bp_emit_raw(e, "\"iter\":[");
         for (unsigned k = 0; k < st->nest && k < SQ_NEST_MAX; k++) bp_emit(e, "%s%u", k ? "," : "", rs->iter[k]);
@@ -127,7 +133,7 @@ static bool step_json(bp_emit_t *e, const seq_run_t *r, unsigned i, const seq_sr
         seq_fmt_num(rs->value, w, sizeof(w));
         bp_emit(e, "\"cmd\":\"%s\",\"sec\":\"body\",\"ok\":%s,\"waited_us\":%s,\"expired\":%s}", (st->flags & SQ_SF_WAIT) ? "wait_for" : "deadline",
                 rs->ran == 1 ? "true" : "false", w, (rs->hard & 0x80u) ? "true" : "false");
-        if (!bp_emit_ok(e)) { bp_emit_rewind(e, mark); return false; }
+        if (!fits(e)) { bp_emit_rewind(e, mark); return false; }
         return true;
     }
     bp_emit_raw(e, "\"cmd\":");
@@ -135,7 +141,7 @@ static bool step_json(bp_emit_t *e, const seq_run_t *r, unsigned i, const seq_sr
         bp_emit_raw(e, "\"wait_for\",\"sec\":\"body\"");
         wait_json(e, st, rs, sh);
         bp_emit_raw(e, "}");
-        if (!bp_emit_ok(e)) { bp_emit_rewind(e, mark); return false; }
+        if (!fits(e)) { bp_emit_rewind(e, mark); return false; }
         return true;
     }
     {   /* the request begins {"cmd":"<verb>" */
@@ -174,7 +180,7 @@ static bool step_json(bp_emit_t *e, const seq_run_t *r, unsigned i, const seq_sr
         if (st->conflict >= 0) bp_emit(e, ",\"conflict_with\":%d", st->conflict);
     }
     bp_emit_raw(e, bnd ? "}" : ",\"unsplit\":true}");
-    if (!bp_emit_ok(e)) { bp_emit_rewind(e, mark); return false; }
+    if (!fits(e)) { bp_emit_rewind(e, mark); return false; }
     return true;
 }
 
@@ -206,27 +212,30 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
     bp_emit_raw(&e, ",\"steps\":[");
     bool first = true;
     double sh = 0;   /* us: every time after a wait is on its edge; shown from t0 */
+    unsigned cut = 0;   /* steps the result had no room for */
     if (r->flow) {   /* control flow: every occurrence kept, then each step's last; a step that never ran is left out */
         for (unsigned k = 0; k < r->nocc; k++) {
-            if (!step_json(&e, r, r->occ[k].step, &r->occ[k].r, 0.0, first)) break;
+            if (cut || !step_json(&e, r, r->occ[k].step, &r->occ[k].r, (double)r->occ[k].r.anchor_us, first)) { cut++; continue; }
             first = false;
         }
         for (unsigned i = 0; i < r->nsteps; i++) {
             const seq_pstep_t *st = &r->steps[i];
             if ((st->kind != SQ_K_CALL && st->kind != SQ_K_DEADLINE) || !r->res[i].ran) continue;
-            if (!step_json(&e, r, i, &r->res[i], 0.0, first)) break;
+            if (cut || !step_json(&e, r, i, &r->res[i], (double)r->res[i].anchor_us, first)) { cut++; continue; }
             first = false;
         }
     } else for (unsigned i = 0; i < r->nsteps; i++) {
         const seq_pstep_t *st = &r->steps[i];
         const seq_sres_t *rs = &r->res[i];
         if (st->kind != SQ_K_CALL) continue;
-        if (!step_json(&e, r, i, rs, sh, first)) break;
+        if (cut || !step_json(&e, r, i, rs, sh, first)) { cut++; continue; }
         if ((st->xf & SEQ_XF_WAIT) && rs->ran == 1) sh += rs->value;
         first = false;
     }
+    bp_emit_raw(&e, "]");
+    if (cut) bp_emit(&e, ",\"steps_cut\":%u", cut);   /* no room in the result: the steps after the last one listed */
     if (r->flow && r->occ_dropped) {   /* past SEQ_OCC_MAX: the counts of every step that ran more than once */
-        bp_emit(&e, "],\"steps_truncated\":{\"dropped\":%lu,\"per_step\":[", (unsigned long)r->occ_dropped);
+        bp_emit(&e, ",\"steps_truncated\":{\"dropped\":%lu,\"per_step\":[", (unsigned long)r->occ_dropped);
         bool f2 = true;
         for (unsigned i = 0; i < r->nsteps; i++) {
             const seq_ostat_t *o = &r->ostat[i];
@@ -239,9 +248,8 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
             f2 = false;
         }
         bp_emit_raw(&e, "]}");
-        bp_emit_raw(&e, ",\"faults\":[");
-    } else
-    bp_emit_raw(&e, "],\"faults\":[");
+    }
+    bp_emit_raw(&e, ",\"faults\":[");
     if (r->failed) {
         const seq_pstep_t *fs = &r->steps[r->fault_step < r->nsteps ? r->fault_step : 0];
         const char *cat = r->aborted ? "abort" : r->timed_out ? "timeout" : r->fcat == SEQ_FC_WAIT ? "wait_timeout" : r->fcat == SEQ_FC_START ? "start_timeout" :
@@ -317,6 +325,11 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
         seq_fmt_num((double)max_late / 1000.0, a, sizeof(a));
         bp_emit(&e, ",\"timing\":{\"bounded_steps\":%u,\"hard_steps\":%u,\"max_late_us\":%s,\"max_late_step\":%d,\"max_masked_ns\":%lu,\"max_post_ns\":%lu", nb - nh, nh,
                 a, max_step, (unsigned long)max_masked, (unsigned long)r->post_max_ns);
+        if (r->dec_late_n) {   /* flow: decisions that came late (t0 moved by them; see anchor_us) */
+            char d[24];
+            seq_fmt_num((double)r->dec_late_max_ns / 1000.0, d, sizeof(d));
+            bp_emit(&e, ",\"late_decisions\":%lu,\"late_decision_max_us\":%s", (unsigned long)r->dec_late_n, d);
+        }
         if (r->hard_ok && r->hk > 0) {   /* the FPGA counter: t0 on it, and its rate against the sequence clock (synced) */
             char p[24];
             seq_fmt_num((r->hk * (double)SEQ_TICKS_PER_S / (double)SEQ_HARD_CLK_HZ - 1.0) * 1e6, p, sizeof(p));

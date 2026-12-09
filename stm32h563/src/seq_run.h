@@ -213,8 +213,10 @@ typedef struct {
     double   value;                   /* a read's number (RESULT steps) */
     int32_t  late_us;                 /* how late the step ran after its time */
     int32_t  late_ns;                 /* the same in ns (bounded steps: issued against deadline - comp) */
-    uint32_t masked_ns;               /* bounded: how long interrupts were masked */
-    int32_t  issued_us, end_us;       /* when the command started and ended, from the section's start */
+    int32_t  issued_us, end_us;       /* when the command started and ended, from the section's start (t0 then) */
+    int32_t  anchor_us;               /* flow programs, the body: t0 then, from the body's first t0 (jumps, waits and late
+                                         decisions move it); the result's times add it */
+    uint16_t masked_ns;               /* bounded: how long interrupts were masked (at most 65535) */
     uint8_t  ran;                     /* 0 not run, 1 ok, 2 failed (a wait: timed out) */
     uint8_t  hard;                    /* SEQ_HR_*: how a hard step went */
     char     code[8];                 /* a refusal's BP code */
@@ -340,6 +342,9 @@ typedef struct seq_run {
     uint64_t    dl_min;               /* the first expiry among them */
     uint64_t    end_t[3];             /* a section's logical end (flow programs hold the section until it) */
     uint16_t    ent;                  /* 1 + the step whose occurrence was entered last */
+    uint64_t    t0b;                  /* the body's first t0 (start_on's edge, if any): the result's times are from it */
+    uint32_t    dec_late_n;           /* decisions later than SEQ_DECIDE_NS / 2 (t0 moved by it) and the latest, in ns */
+    uint32_t    dec_late_max_ns;
     seq_ostat_t *ostat;               /* per static step (flow programs) */
     seq_occ_t  *occ;                  /* the kept occurrences */
     uint16_t    nocc;
