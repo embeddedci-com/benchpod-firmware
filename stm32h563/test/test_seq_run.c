@@ -56,7 +56,8 @@ static void *f_alloc(size_t n) { g_alloc_live++; return calloc(1, n); }
 static void f_free(void *p) { if (p) g_alloc_live--; free(p); }
 
 static size_t f_result(void *ctx, const seq_run_t *r, char *out, size_t cap) { (void)ctx; return seq_result_json(r, out, cap); }
-static const seq_hooks_t k_hooks = { NULL, f_exec, f_gate, f_ticks, f_idle, f_aborted, f_wire, f_alloc, f_free, f_result, NULL };
+static const seq_hooks_t k_hooks = { .exec = f_exec, .gate = f_gate, .ticks = f_ticks, .idle = f_idle, .aborted = f_aborted, .wire = f_wire,
+                                     .alloc = f_alloc, .release = f_free, .result = f_result };
 
 static _Alignas(8) uint8_t g_work[SEQ_CC_WORK + 64];
 static uint8_t g_prog[SQ_PROG_MAX];
@@ -98,7 +99,7 @@ static void test_run_ok(void)
     reset();
     compile(k_boot);
     seq_run_t r; seq_err_t e;
-    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, "{\"hold\":0.002}", &e) == 0, "prepare: %s | %s", e.msg, e.fix);
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, "{\"hold\":0.002}", NULL, &e) == 0, "prepare: %s | %s", e.msg, e.fix);
     CHECK(g_ncalls == 0, "prepare must not run anything");
     seq_run_sync(&r);
     CHECK(g_ncalls == 6, "calls %u", g_ncalls);
@@ -119,12 +120,51 @@ static void test_run_ok(void)
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 
+/* The pod's profile (h.wire_profile, the seqp image's seq_pod_wire) answers what the run's map (h.wire) does not. */
+static int f_wire_map(void *c, const char *name, char *out, size_t cap)
+{
+    (void)c;
+    if (!strcmp(name, "supply")) { snprintf(out, cap, "3v3"); return 0; }
+    return -1;
+}
+static unsigned g_profile_asks;
+static int f_wire_profile(const char *name, char *out, size_t cap)
+{
+    g_profile_asks++;
+    if (!strcmp(name, "WAKE")) { snprintf(out, cap, "LA7"); return 0; }
+    if (!strcmp(name, "supply")) { snprintf(out, cap, "5v"); return 0; }
+    return -1;
+}
+
+static void test_wire_profile(void)
+{
+    reset();
+    compile(k_boot);
+    seq_hooks_t h = k_hooks;
+    h.wire = f_wire_map;
+    h.wire_profile = f_wire_profile;
+    g_profile_asks = 0;
+    seq_run_t r; seq_err_t e;
+    CHECK(seq_prepare(&r, &h, g_prog, g_plen, NULL, NULL, &e) == 0, "prepare: %s | %s", e.msg, e.fix);
+    seq_run_sync(&r);
+    CHECK(g_profile_asks > 0, "the profile was never asked");
+    CHECK(strstr(g_calls[0].json, "\"supply\":\"3v3\""), "the run's map wins: %s", g_calls[0].json);
+    CHECK(strstr(g_calls[1].json, "\"la\":7"), "WAKE from the profile: %s", g_calls[1].json);
+    seq_run_free(&r);
+    /* neither knows the name: refused at prepare */
+    reset();
+    compile("def f(bp, pin=\"NOPE\"):\n    bp.gpio(pin).high()\n");
+    CHECK(seq_prepare(&r, &h, g_prog, g_plen, NULL, NULL, &e) != 0, "an unknown name must be refused");
+    seq_run_free(&r);
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
 static void test_fault(void)
 {
     reset();
     compile(k_boot);
     seq_run_t r; seq_err_t e;
-    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &e) == 0, "prepare: %s", e.msg);
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == 0, "prepare: %s", e.msg);
     g_fail_verb = "adc_read";
     seq_run_sync(&r);
     /* body stops at the failed read, finally runs (low + power off) */
@@ -136,7 +176,7 @@ static void test_fault(void)
     /* a failed check is a fault too, and the finally still runs */
     reset();
     compile("def f(bp):\n    try:\n        check(1 > 2, \"never\")\n        bp.ping()\n    finally:\n        bp.gpio(1).low()\n");
-    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &e) == 0, "prepare");
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == 0, "prepare");
     seq_run_sync(&r);
     CHECK(g_ncalls == 1 && strstr(g_calls[0].json, "\"level\":0"), "finally after check: %u", g_ncalls);
     CHECK(strstr(r.result, "check failed: never"), "message: %s", r.result);
@@ -145,7 +185,7 @@ static void test_fault(void)
     /* a failed setup: the body does not run; finally does (setup may have changed state) */
     reset();
     compile("def f(bp):\n    with setup():\n        bp.ping()\n    try:\n        bp.gpio(1).high()\n    finally:\n        bp.gpio(1).low()\n");
-    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &e) == 0, "prepare");
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == 0, "prepare");
     g_fail_verb = "ping";
     seq_run_sync(&r);
     CHECK(g_ncalls == 2, "setup failure ran %u calls (setup + finally)", g_ncalls);
@@ -157,7 +197,7 @@ static void test_abort(void)
     reset();
     compile(k_boot);
     seq_run_t r; seq_err_t e;
-    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &e) == 0, "prepare");
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == 0, "prepare");
     g_abort_after = 3;      /* after power_on, gpio high, adc read */
     seq_run_sync(&r);
     CHECK(strcmp(seq_run_status(&r), "aborted") == 0, "status %s", seq_run_status(&r));
@@ -172,39 +212,39 @@ static void test_prepare_errors(void)
     reset();
     compile(k_boot);
     g_gate_refuse = "la_step";
-    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &e) == SEQ_E_STEP, "gate: %d", e.code);
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_STEP, "gate: %d", e.code);
     CHECK(strcmp(e.bp, "BP0025") == 0 && e.step >= 0 && e.line == 10, "bp %s step %d line %d", e.bp, e.step, e.line);
     CHECK(g_ncalls == 0 && g_alloc_live == 0, "nothing ran, nothing leaked (%u)", g_alloc_live);
 
     g_gate_refuse = NULL;
     compile("def f(bp):\n    bp.set_la_voltage(3.3)\n");
-    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &e) == SEQ_E_NOT_TIMED, "S step: %d %s", e.code, e.msg);
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_NOT_TIMED, "S step: %d %s", e.code, e.msg);
     compile("def f(bp):\n    with setup():\n        bp.set_la_voltage(3.3)\n");
-    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &e) == 0, "S in setup: %s", e.msg);
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == 0, "S in setup: %s", e.msg);
     seq_run_free(&r);
 
     compile("def f(bp):\n    sleep(10 * ms)\n    at(5 * ms)\n");
-    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &e) == SEQ_E_TIME_BACKWARDS, "backwards: %d", e.code);
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_TIME_BACKWARDS, "backwards: %d", e.code);
     compile("def f(bp):\n    sleep(7200)\n");
-    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &e) == SEQ_E_TOO_LONG, "too long: %d", e.code);
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_TOO_LONG, "too long: %d", e.code);
     compile("def f(bp):\n    sleep(1800)\n    sleep(1800)\n    sleep(1800)\n");
-    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &e) == SEQ_E_TOO_LONG, "sum too long: %d", e.code);
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_TOO_LONG, "sum too long: %d", e.code);
     compile("def f(bp):\n    sleep(-1)\n");
-    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &e) == SEQ_E_BAD_ARG, "negative: %d", e.code);
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_BAD_ARG, "negative: %d", e.code);
     compile("def f(bp):\n    bp.gpio(\"NOPE\").high()\n");
-    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &e) == SEQ_E_BAD_ARG && strstr(e.msg, "NOPE"), "unknown pin: %s", e.msg);
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_BAD_ARG && strstr(e.msg, "NOPE"), "unknown pin: %s", e.msg);
     compile("def f(bp):\n    bp.gpio(99).high()\n");
-    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &e) == SEQ_E_BAD_ARG, "pin range: %s", e.msg);
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_BAD_ARG, "pin range: %s", e.msg);
     compile("def f(bp):\n    bp.adc_read(\"nope\")\n");
-    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &e) == SEQ_E_BAD_ARG && strstr(e.msg, "one of"), "values: %s", e.msg);
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_BAD_ARG && strstr(e.msg, "one of"), "values: %s", e.msg);
     compile("def f(bp, x):\n    bp.gpio(1).set(x)\n");
-    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &e) == SEQ_E_BAD_ARG && strstr(e.msg, "needs the argument"), "missing param: %s", e.msg);
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_BAD_ARG && strstr(e.msg, "needs the argument"), "missing param: %s", e.msg);
     compile("def f(bp):\n    v = bp.adc_read(\"ext\")\n    bp.gpio(1).set(v)\n");
-    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &e) == SEQ_E_BAD_ARG && strstr(e.msg, "result"), "deferred: %s", e.msg);
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_BAD_ARG && strstr(e.msg, "result"), "deferred: %s", e.msg);
     /* a program for another table */
     compile("def f(bp):\n    pass\n");
     g_prog[4] ^= 0xff;
-    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &e) == SEQ_E_TABLE, "hash: %d", e.code);
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_TABLE, "hash: %d", e.code);
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 
@@ -213,7 +253,7 @@ static void test_requests(void)
     seq_run_t r; seq_err_t e;
     reset();
     compile("def f(bp):\n    bp.spi.xfer(b\"\\x01\\xff\")\n    bp.can.write(0x123, [1, 2, 3])\n    bp.gpio(\"LA7\").high()\n");
-    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &e) == 0, "prepare: %s", e.msg);
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == 0, "prepare: %s", e.msg);
     seq_run_sync(&r);
     CHECK(g_ncalls == 3, "calls %u", g_ncalls);
     CHECK(strstr(g_calls[0].json, "\"spi_xfer\"") && strstr(g_calls[0].json, "\"tx\":\"Af8\"") && strstr(g_calls[0].json, "\"cs\":\"release\""), "spi: %s", g_calls[0].json);
@@ -229,7 +269,7 @@ static void test_long(void)
     reset();
     g_clock = 0xFFFF0000ull;      /* the counter wraps soon after the start */
     compile("def f(bp):\n    bp.gpio(1).high()\n    sleep(30)\n    bp.gpio(1).low()\n");
-    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &e) == 0, "prepare");
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == 0, "prepare");
     seq_run_sync(&r);
     CHECK(g_ncalls == 2, "calls");
     double d = us(g_calls[0].at, g_calls[1].at);
@@ -260,7 +300,7 @@ static void test_deferred_checks(void)
         reset();
         compile(src);
         seq_run_t r; seq_err_t e;
-        CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &e) == 0, "prepare %s: %s", ex[i], e.msg);
+        CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == 0, "prepare %s: %s", ex[i], e.msg);
         seq_run_sync(&r);
         int ck = -1;
         for (unsigned k = 0; k < r.nsteps; k++) if (r.steps[k].kind == SQ_K_CHECK) ck = (int)k;
@@ -277,7 +317,7 @@ static void test_deferred_checks(void)
     reset();
     compile("def f(bp, name=\"x\"):\n    check(name == \"x\", \"same\")\n    check(1 > 2, \"never\")\n");
     seq_run_t r; seq_err_t e;
-    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &e) == 0, "prepare");
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == 0, "prepare");
     CHECK((r.steps[0].flags & SEQ_PF_CK_KNOWN) && (r.steps[0].flags & SEQ_PF_CK_TRUE), "string check not settled");
     seq_run_sync(&r);
     CHECK(r.failed && strstr(r.result, "check failed: never"), "constant false check: %s", r.result ? r.result : "");
@@ -294,20 +334,20 @@ static void test_before_body(void)
     seq_run_t r; seq_err_t e;
     reset(); g_before = 0;
     compile(k_boot);
-    CHECK(seq_prepare(&r, &h, g_prog, g_plen, "{}", &e) == 0, "prepare: %s", e.msg);
+    CHECK(seq_prepare(&r, &h, g_prog, g_plen, "{}", NULL, &e) == 0, "prepare: %s", e.msg);
     seq_run_sync(&r);
     CHECK(g_before == 1, "before_body ran %u times", g_before);
     CHECK(g_before_calls_seen == 1, "before_body after %u calls (want after setup's power_on, before the body)", g_before_calls_seen);
     seq_run_free(&r);
     reset(); g_before = 0;
     compile("def f(bp):\n    bp.power_on()\n    sleep(1 * ms)\n    bp.power_off()\n");
-    CHECK(seq_prepare(&r, &h, g_prog, g_plen, "{}", &e) == 0, "prepare: %s", e.msg);
+    CHECK(seq_prepare(&r, &h, g_prog, g_plen, "{}", NULL, &e) == 0, "prepare: %s", e.msg);
     seq_run_sync(&r);
     CHECK(g_before == 0, "before_body ran for a program without LA steps");
     seq_run_free(&r);
     reset(); g_before = 0; g_fail_verb = "target_power";
     compile(k_boot);
-    CHECK(seq_prepare(&r, &h, g_prog, g_plen, "{}", &e) == 0, "prepare: %s", e.msg);
+    CHECK(seq_prepare(&r, &h, g_prog, g_plen, "{}", NULL, &e) == 0, "prepare: %s", e.msg);
     seq_run_sync(&r);
     CHECK(g_before == 0, "before_body ran after a failed setup");
     seq_run_free(&r);
@@ -318,7 +358,7 @@ static void test_bytes_args(void)
     reset();
     compile("def f(bp, d):\n    bp.i2c.write(0x50, d)\n    bp.i2c.write(0x51, b\"\\x01\\x02\\xff\")\n    bp.i2c.write(0x52, [1, 2, 3])\n");
     seq_run_t r; seq_err_t e;
-    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, "{\"d\":{\"b64\":\"AQID\"}}", &e) == 0, "prepare: %s", e.msg);
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, "{\"d\":{\"b64\":\"AQID\"}}", NULL, &e) == 0, "prepare: %s", e.msg);
     seq_run_sync(&r);
     CHECK(g_ncalls == 3, "calls %u", g_ncalls);
     CHECK(strstr(g_calls[0].json, "\"write\":\"AQID\""), "b64 arg: %s", g_calls[0].json);
@@ -328,14 +368,15 @@ static void test_bytes_args(void)
     /* an array works for the same argument, and a bad b64 is refused */
     reset();
     compile("def f(bp, d):\n    bp.i2c.write(0x50, d)\n");
-    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, "{\"d\":[1,2,3]}", &e) == 0, "array arg: %s", e.msg);
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, "{\"d\":[1,2,3]}", NULL, &e) == 0, "array arg: %s", e.msg);
     seq_run_free(&r);
-    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, "{\"d\":{\"b64\":\"!!\"}}", &e) != 0, "bad b64 accepted");
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, "{\"d\":{\"b64\":\"!!\"}}", NULL, &e) != 0, "bad b64 accepted");
 }
 
 int main(void)
 {
     test_run_ok();
+    test_wire_profile();
     test_fault();
     test_abort();
     test_prepare_errors();

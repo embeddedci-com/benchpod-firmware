@@ -87,7 +87,7 @@ const char *xip_img_err_text(xip_img_t img, xip_err_t e)
         if (e == XIP_ERR_SLOT) return "the xip_prog blob slot does not hold this firmware's image: install the blobs (benchpod install-blobs)";
         if (e == XIP_ERR_NO_IMAGE) return "this firmware was built without the xip_prog image";
     }
-    if (img == XIP_IMG_SEQ) {
+    if (img == XIP_IMG_SEQ || img == XIP_IMG_SEQP) {
         if (e == XIP_ERR_SLOT) return "the xip_seq blob slot does not hold this firmware's image: install the blobs (benchpod install-blobs)";
         if (e == XIP_ERR_NO_IMAGE) return "this firmware was built without the xip_seq image";
     }
@@ -165,14 +165,14 @@ static const xspi_guard_hooks_t k_hooks = { unmap_w25q, map_w25q };
 /* ---- the session --------------------------------------------------------------------------- */
 
 #if defined(BENCHPOD_XIP_RAM)
-/* Copy the slot's image to where it was linked (a RAM region the linker reserved). */
+/* Copy the image's part of the slot to where it was linked (a RAM region the linker reserved). */
 static xip_err_t load_into_ram(const xip_image_t *im, uint32_t len)
 {
     uint8_t *dst = (uint8_t *)(uintptr_t)im->table;
     if ((uint32_t)(im->region_end - dst) < len) return XIP_ERR_SLOT;
     for (uint32_t off = 0; off < len; off += 256u) {
         uint32_t n = len - off < 256u ? len - off : 256u;
-        if (blob_store_read((void *)(uintptr_t)im->blob, off, dst + off, n) != 0) return XIP_ERR_BUS;
+        if (blob_store_read((void *)(uintptr_t)im->blob, im->offset + off, dst + off, n) != 0) return XIP_ERR_BUS;
     }
     return XIP_OK;
 }
@@ -182,7 +182,7 @@ static xip_err_t check_image(const xip_image_t *im, uint32_t len)
 {
     uint8_t sha[32];
     if (mbedtls_sha256((const uint8_t *)(uintptr_t)im->table, len, sha, 0) != 0 ||
-        memcmp(sha, im->expected->m.sha256, 32) != 0) return XIP_ERR_HASH;
+        memcmp(sha, im->part->m.sha256, 32) != 0) return XIP_ERR_HASH;
     const xip_table_t *t = (const xip_table_t *)(uintptr_t)im->table;
     if (t->magic != XIP_TABLE_MAGIC || t->abi != im->abi || t->count != im->count) return XIP_ERR_TABLE;
     return XIP_OK;
@@ -196,6 +196,8 @@ xip_err_t xip_image_check_slot(xip_img_t img)
     if (mode == XIP_MODE_NONE || !blob_listed(im->blob)) return XIP_ERR_UNSUPPORTED;
     const xip_hash_t *want = im->expected;
     if (want->magic != XIP_HASH_MAGIC || want->m.len == 0) return XIP_ERR_NO_IMAGE;
+    const xip_hash_t *part = im->part;
+    if (part->magic != XIP_HASH_MAGIC || part->m.len == 0 || im->offset + part->m.len > want->m.len) return XIP_ERR_NO_IMAGE;
     const blob_info_t *have = blob_store_info(im->blob);
     if (!have || !have->present || have->len != want->m.len || memcmp(have->sha256, want->m.sha256, 32) != 0)
         return XIP_ERR_SLOT;
@@ -209,7 +211,7 @@ xip_err_t xip_session_begin(xip_img_t img)
     xip_err_t ce = xip_image_check_slot(img);
     if (ce != XIP_OK) return ce;
     const xip_image_t *im = xip_image(img);
-    const xip_hash_t *want = im->expected;
+    const xip_hash_t *want = im->part;   /* the session loads and checks only this image's part of the slot */
 
 #if defined(BENCHPOD_XIP_RAM)
     /* The image runs from the adc_pool: refuse while a capture or upload uses it, and drop any kept

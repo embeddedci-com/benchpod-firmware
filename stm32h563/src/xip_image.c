@@ -10,15 +10,21 @@ __attribute__((section(".xip_prog_hash"), used))
 const xip_hash_t xip_prog_expected = { XIP_HASH_MAGIC, { 0u, 0u, { 0 } } };
 
 __attribute__((section(".xip_seq_hash"), used))
-const xip_hash_t xip_seq_expected = { XIP_HASH_MAGIC, { 0u, 0u, { 0 } } };
+const xip_hash_t xip_seq_expected = { XIP_HASH_MAGIC, { 0u, 0u, { 0 } } };   /* the slot's blob: both parts */
+__attribute__((section(".xip_seqc_hash"), used))
+const xip_hash_t xip_seqc_expected = { XIP_HASH_MAGIC, { 0u, 0u, { 0 } } };  /* the compiler part */
+__attribute__((section(".xip_seqp_hash"), used))
+const xip_hash_t xip_seqp_expected = { XIP_HASH_MAGIC, { 0u, 0u, { 0 } } };  /* the planner part */
 
 static const xip_image_t k_images[XIP_IMG_COUNT] = {
     [XIP_IMG_USB]  = { "usb",  BLOB_XIP,      &xip_table,      __xip_region_end,      &xip_expected,
-                       XIP_ABI,      XIP_FN_COUNT },
+                       XIP_ABI,      XIP_FN_COUNT,      &xip_expected,      0u },
     [XIP_IMG_PROG] = { "prog", BLOB_XIP_PROG, &xip_prog_table, __xip_prog_region_end, &xip_prog_expected,
-                       XIP_PROG_ABI, XIP_PROG_FN_COUNT },
+                       XIP_PROG_ABI, XIP_PROG_FN_COUNT, &xip_prog_expected, 0u },
     [XIP_IMG_SEQ]  = { "seq",  BLOB_XIP_SEQ,  &xip_seq_table,  __xip_seq_region_end,  &xip_seq_expected,
-                       XIP_SEQ_ABI,  XIP_SEQ_FN_COUNT },
+                       XIP_SEQ_ABI,  XIP_SEQ_FN_COUNT,  &xip_seqc_expected, 0u },
+    [XIP_IMG_SEQP] = { "seqp", BLOB_XIP_SEQ,  &xip_seqp_table, __xip_seqp_region_end, &xip_seq_expected,
+                       XIP_SEQP_ABI, XIP_SEQP_FN_COUNT, &xip_seqp_expected, XIP_SEQ_PART_OFF },
 };
 
 const xip_image_t *xip_image(xip_img_t img) { return img < XIP_IMG_COUNT ? &k_images[img] : 0; }

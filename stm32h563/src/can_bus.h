@@ -33,7 +33,7 @@ typedef enum {
 } can_mode_t;
 
 /* One CAN frame: classic (0..8 data bytes) or CAN FD (fd = true, 0..64). */
-typedef struct {
+typedef struct can_frame_s {
     uint32_t id;        /* 11-bit (std) or 29-bit (ext) identifier            */
     bool     ext;       /* true = 29-bit extended identifier                  */
     bool     rtr;       /* true = remote-transmission-request (no data);      */
@@ -93,6 +93,10 @@ void can_disable(void);
    automatically (see bus-off recovery below), so a later call succeeds once
    the bus is healthy again. */
 int  can_tx(const can_frame_t *f);
+/* Timed sequences, interrupts masked (BASEPRI covers the CAN IRQ): a can_write step's head (can_seq_decode)
+   resolved on this bus and queued; never logs or waits. 0, -1 not started, -2 bus off, -3 FIFO full,
+   -4 invalid frame (the handler's replies). */
+int  can_seq_tx(const uint8_t *h, unsigned n);
 
 /* Pop up to `max` received frames into `out` (oldest first).  Non-blocking.
    Returns the number of frames copied (0 if none / not enabled). */

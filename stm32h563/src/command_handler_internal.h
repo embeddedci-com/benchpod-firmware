@@ -344,6 +344,14 @@ bool     la_claim_or_error(int conn_id, la_fn_t fn, const uint8_t *las, size_t n
 int      la_step_begin(unsigned la, uint32_t steps, uint32_t delay_us, unsigned dir_la, int dir,
                        char *err, size_t cap);
 void     la_step_poll(void);                  /* releases the train's pins once STEP_BUSY drops */
+/* Timed sequences (seq_split_pod.c, before t0): a train that already ended is put away; whether one
+   still runs. After a split la_step's write (the executor's post step): record the train as
+   la_step_begin does after its own write (flags: 1 claim step, 2 claim dir, 4 dir level). A split step
+   that the plan placed after a train's end puts that train away first (la_step_finish_now). */
+void     la_step_settle(void);
+bool     la_step_running(void);
+void     la_step_commit_split(unsigned la, unsigned dir_la, unsigned flags, uint32_t train_us);
+void     la_step_finish_now(void);
 void     la_pins_on_gateware_reconfigured(void);
 void     handle_la_pins(int conn_id, const char *json);
 void     handle_gpio(int conn_id, const char *json);

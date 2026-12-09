@@ -17,6 +17,11 @@
 3. XIP objects (xip_mod_*.o, the prog image's protocol files, sensor_def_compile.o and
    sensor_def_expr.o, the LAN certificate writer and the mbedTLS writers it alone uses) have no
    .data or .bss.
+4. An image never calls into another one. Images at different addresses (memory-mapped builds):
+   no word in one points into another. Images that share the RAM window (XIP_RAM=1, an overlay): no
+   call (bl, or a b.w tail call) in one targets a function of another, unless the target is also a
+   place in its own code (a function of its own, or for b.w a label inside one: a local jump) (the
+   linker would resolve such a call to whatever the window holds at run time).
 """
 import glob
 import os
@@ -54,10 +59,12 @@ IMAGES = (
     ("usb", ".xip", "xip_table", "__xip_start"),
     ("prog", ".xip_prog", "xip_prog_table", "__xip_prog_start"),
     ("seq", ".xip_seq", "xip_seq_table", "__xip_seq_start"),
+    ("seqp", ".xip_seqp", "xip_seqp_table", "__xip_seqp_start"),
 )
 # The XIP objects of each image, by object file pattern, for the "no static state" rule.
 OBJECTS = ("xip_mod_*.o", "xip_prog_mod.o", "prog_updi.o", "prog_pic.o", "prog_c2.o", "prog_tpi.o", "prog_pdi.o", "prog_sbw.o",
            "sensor_def_compile.o", "sensor_def_expr.o", "xip_seq_mod.o", "seq_compile.o", "seq_lex.o", "seq_prep.o", "seq_result.o", "seq_eval.o",
+           "xip_seqp_mod.o", "seq_eval_cc.o", "seq_pod_wire.o",
            "lan_cert_writer.o", "x509write_crt.o", "x509write.o", "x509_create.o", "pkwrite.o")
 
 
@@ -92,7 +99,8 @@ SECTIONS {
   .rodata : { *(.rodata*) }
   .xip 0x2009b000 : { *(.xip) }
   .xip_prog 0x90241000 : { *(.xip_prog) }
-  .xip_seq 0x90501000 : { *(.xip_seq) }
+  .xip_seq 0x20080000 : AT(0x90501000) { *(.xip_seq) }
+  .xip_seqp 0x20080000 : AT(0x90511000) { *(.xip_seqp) }
 }
 """
 # Both images: the table first (its 12-byte header and 64 entries), then the XIP function wait at
@@ -115,14 +123,43 @@ __xip_prog_start:
 xip_prog_table:
     .space 12 + 4 * 64
     .section .xip_seq,"ax"
-    .global xip_seq_table, __xip_seq_start
+    .global xip_seq_table, __xip_seq_start, seq_only
 __xip_seq_start:
 xip_seq_table:
     .space 12 + 4 * 64
+    .space 64
+    .type seq_only, %function
+    .thumb_func
+seq_only:
+    bx lr
+    .section .xip_seqp,"ax"
+    .global xip_seqp_table, __xip_seqp_start, seqp_fn
+__xip_seqp_start:
+xip_seqp_table:
+    .space 12 + 4 * 64
+    .type seqp_fn, %function
+    .thumb_func
+seqp_fn:
+    XSEQP_BODY
+    bx lr
 """
+# What seqp_fn does in the default case (nothing), and in the overlay case (a call into the seq image,
+# which shares its addresses).
+XSEQP_DEFAULT = "nop"
+XSEQP_CROSS = "bl seq_only"
 WAIT = 0x2009b10c
 SELF_TEST_CASES = (
-    # (name, internal code, expected to fail, message the failure must carry)
+    # (name, internal code, expected to fail, message the failure must carry); a name starting with
+    # "overlay" links seqp_fn with a call into the seq image instead
+    ("overlay: a call from one image into another at the same addresses", """
+    .syntax unified
+    .thumb
+    .text
+    .global _start
+    .thumb_func
+_start:
+    bx lr
+""", True, "calls seq_only in the seq image"),
     ("a literal-pool word holding wait's address", """
     .syntax unified
     .thumb
@@ -184,13 +221,15 @@ def self_test():
         def path(n):
             return os.path.join(d, n)
         open(path("t.ld"), "w").write(SELF_TEST_LD)
-        open(path("xip.s"), "w").write(SELF_TEST_XIP)
-        subprocess.run([prefix + "as", "-mcpu=cortex-m33", "-o", path("xip.o"), path("xip.s")], check=True)
+        for body, fn in ((XSEQP_DEFAULT, "xip.s"), (XSEQP_CROSS, "xipx.s")):
+            open(path(fn), "w").write(SELF_TEST_XIP.replace("XSEQP_BODY", body))
+            subprocess.run([prefix + "as", "-mcpu=cortex-m33", "-o", path(fn[:-2] + ".o"), path(fn)], check=True)
         for i, (name, src, want_fail, want_msg) in enumerate(SELF_TEST_CASES):
             open(path(f"c{i}.s"), "w").write(src)
             subprocess.run([prefix + "as", "-mcpu=cortex-m33", "-o", path(f"c{i}.o"), path(f"c{i}.s")], check=True)
             elf = path(f"c{i}.elf")
-            subprocess.run([prefix + "ld", "-T", path("t.ld"), "-o", elf, path(f"c{i}.o"), path("xip.o")], check=True)
+            xo = path("xipx.o") if name.startswith("overlay") else path("xip.o")
+            subprocess.run([prefix + "ld", "-T", path("t.ld"), "-o", elf, path(f"c{i}.o"), xo], check=True)
             if not want_fail and "two instructions" in name:
                 # the case must really contain the look-alike word at a halfword offset
                 b = section_bytes(elf, ".text")
@@ -318,6 +357,37 @@ def main(elf, build):
                 w = struct.unpack_from("<I", b, i)[0]
                 if lo2 <= (w & ~1) < lo2 + size2 and not (tlo <= lo + i < tlo + 12 + 4 * 64):
                     bad.append(f"{sec}+{i:#x} refers into the {img2} image")
+
+    # Images that share addresses (the RAM overlay): no call from one into a function of another.
+    tab = subprocess.run([OBJDUMP, "-t", elf], capture_output=True, text=True, check=True).stdout
+    for img, sec, lo, size, funcs, _, tlo in info:
+        own = {a & ~1 for a, n, f in syms_by_sec.get(sec, [])}
+        extents = []   # (start, end) of each of its functions: a b.w into one is a local jump
+        for line in tab.splitlines():
+            m = re.match(r"^([0-9a-f]{8}) .{7} (\S+)\t([0-9a-f]{8}) ", line)
+            if m and m.group(2) == sec and "F" in line[9:16]:
+                a = int(m.group(1), 16) & ~1
+                extents.append((a, a + int(m.group(3), 16)))
+        others = [(img2, sec2, {a & ~1: n for a, n, f in syms_by_sec.get(sec2, []) if f})
+                  for img2, sec2, lo2, size2, _, _, _ in info if img2 != img and lo2 == lo]
+        if not others:
+            continue
+        d = subprocess.run([OBJDUMP, "-d", "--no-show-raw-insn", "-j", sec, elf], capture_output=True, text=True, check=True).stdout
+        fn = "?"
+        for line in d.splitlines():
+            m = re.match(r"^[0-9a-f]{8} <(.+)>:", line)
+            if m:
+                fn = m.group(1)
+                continue
+            m = re.match(r"^\s*([0-9a-f]+):\s+(bl|b\.w|blx)\s+([0-9a-f]+)\b", line)
+            if not m:
+                continue
+            t = int(m.group(3), 16) & ~1
+            if t in own or (m.group(2) == "b.w" and any(s <= t < e for s, e in extents)):
+                continue
+            for img2, sec2, f2 in others:
+                if t in f2:
+                    bad.append(f"{sec} ({fn}, {m.group(1)}) calls {f2[t]} in the {img2} image: images never call each other")
 
     for pat in OBJECTS:
         for obj in sorted(glob.glob(os.path.join(build, pat))):

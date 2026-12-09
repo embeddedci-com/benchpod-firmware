@@ -12,7 +12,7 @@
 #include "sensor_def.h"
 
 uint32_t seqw_compile(const char *src, uint32_t len, int32_t line_offset);
-uint32_t seqw_plan(const char *src, uint32_t len, const char *args, uint32_t alen, const char *wiring, uint32_t wlen);
+uint32_t seqw_plan(const char *src, uint32_t len, const char *args, uint32_t alen, const char *wiring, uint32_t wlen, const char *opts, uint32_t olen);
 
 static const char *g_dir;
 
@@ -164,15 +164,18 @@ static void c_seq(const char *src, int lo) {
     put_out(seqw_compile(src, (uint32_t)strlen(src), lo));
 }
 
-static void c_plan(const char *src, const char *args, const char *wiring) {
+static void c_plan_o(const char *src, const char *args, const char *wiring, const char *opts) {
     printf("{\"fn\":\"seq_plan\",\"text\":");
     put_cstr(src);
     printf(",\"args\":");
     if (args) put_cstr(args); else printf("null");
     printf(",\"wiring\":");
     if (wiring) put_cstr(wiring); else printf("null");
-    put_out(seqw_plan(src, (uint32_t)strlen(src), args, args ? (uint32_t)strlen(args) : 0, wiring, wiring ? (uint32_t)strlen(wiring) : 0));
+    if (opts) { printf(",\"opts\":"); put_cstr(opts); }
+    put_out(seqw_plan(src, (uint32_t)strlen(src), args, args ? (uint32_t)strlen(args) : 0, wiring, wiring ? (uint32_t)strlen(wiring) : 0,
+                      opts, opts ? (uint32_t)strlen(opts) : 0));
 }
+static void c_plan(const char *src, const char *args, const char *wiring) { c_plan_o(src, args, wiring, NULL); }
 
 static void plan_cases(void) {
     static const char *const boot =
@@ -197,6 +200,36 @@ static void plan_cases(void) {
     c_plan("def f(bp):\n    sleep(4000)\n", NULL, NULL);
     c_plan("def f(bp):\n    import time\n", NULL, NULL);
     c_plan("def f(bp):\n    bp.reset_target(0.25)\n    bp.dac_output(\"3v3\", 1.25)\n    bp.uart.write(b\"AT\\r\\n\")\n", NULL, NULL);
+    /* phase 2: timing levels, the schedule check, the run options */
+    static const char *const tim =
+        "def f(bp):\n    bp.gpio(3).high()\n    sleep(20 * us)\n    bp.gpio(4).low()\n    sleep(1 * ms)\n    bp.la_step(5, 10, 0.0001)\n"
+        "    sleep(5 * ms)\n    bp.dac_output(\"3v3\", 1.25)\n";
+    c_plan(tim, NULL, NULL);
+    c_plan_o(tim, NULL, NULL, "{\"require\":\"bounded\"}");
+    c_plan_o(tim, NULL, NULL, "{\"trigger_out\":\"LA1\",\"mark_steps\":\"LA2\"}");
+    c_plan_o("def f(bp):\n    bp.gpio(3).high()\n    sleep(2 * us)\n    bp.gpio(4).high()\n", NULL, NULL, NULL);
+    c_plan_o("def f(bp):\n    bp.gpio(3).high()\n    sleep(2 * us)\n    bp.gpio(4).high()\n", NULL, NULL, "{\"allow_overlap\":true}");
+    c_plan_o("def f(bp):\n    bp.la_step(5, 100, 0.0001)\n    sleep(1 * ms)\n    bp.la_step(6, 1, 0.0001)\n", NULL, NULL, NULL);
+    c_plan_o("def f(bp):\n    bp.trigger_out(\"LA7\")\n    sleep(1 * ms)\n    bp.gpio(3).high()\n", NULL, NULL, NULL);
+    c_plan_o("def f(bp):\n    bp.gpio(3).high()\n", NULL, NULL, "{\"require\":\"hard\"}");
+    c_plan_o("def f(bp):\n    bp.gpio(3).high()\n    bp.gpio(3).low()\n    sleep(1 * ms)\n    bp.gpio(4).high()\n", NULL, NULL, NULL);
+    c_plan_o("def f(bp):\n    bp.gpio.pulse(5, 100 * us, 3)\n    bp.gpio.pulse(5, 100 * us)\n", NULL, NULL, NULL);
+    c_plan_o("def f(bp):\n    bp.dac_output(\"5v\", 1.0)\n    sleep(1 * ms)\n    bp.analog_path(\"3v3\")\n    sleep(1 * ms)\n    bp.dac_output(\"5v\", 2.0)\n    bp.dac_output(\"5v\")\n", NULL, NULL, NULL);
+    /* power: 5v/external bounded (the I2C write, 0.6 ms spacing), 3v3 and a delay best effort */
+    c_plan("def f(bp):\n    bp.power_on(\"5v\")\n    bp.power_on(\"external\")\n    sleep(1 * ms)\n    bp.power_off(\"3v3\")\n    bp.power_off(\"5v\", 0.01)\n", NULL, NULL);
+    c_plan("def f(bp):\n    bp.power_on(\"5v\")\n    sleep(300 * us)\n    bp.power_off(\"5v\")\n", NULL, NULL);
+    /* adc_read: bounded without a range (0.2 ms apart), with a range best effort */
+    c_plan("def f(bp):\n    v = bp.adc_read(\"ext\")\n    w = bp.adc_read(\"cal1\")\n    sleep(1 * ms)\n    x = bp.adc_read(\"ext\", \"low\")\n    return v + w + x\n", NULL, NULL);
+    /* bus writes: spi.xfer up to 12 bytes and i2c.write up to 6 bounded (chained after the transfer) */
+    c_plan("def f(bp):\n    with setup():\n        bp.spi.start(1, 2, 3, 4)\n    bp.spi.xfer(b\"\\x9f\\x00\\x00\\x00\")\n    bp.spi.xfer(b\"\\x06\")\n"
+           "    sleep(1 * ms)\n    bp.spi.xfer(b\"0123456789abc\")\n", NULL, NULL);
+    c_plan("def f(bp):\n    bp.i2c.write(0x50, b\"\\x10\\xab\")\n    bp.i2c.write(0x50, b\"\\x10\")\n    sleep(1 * ms)\n    bp.i2c.write_read(0x50, b\"\\x10\", 2)\n", NULL, NULL);
+    /* can.write: bounded up to 32 data bytes (the head carries the request, the pod resolves it at the step) */
+    c_plan("def f(bp, d):\n    bp.can.write(0x123, b\"\\x01\\x02\")\n    bp.can.write(0x18DAF110, [1, 2, 3], ext=True)\n    sleep(1 * ms)\n"
+           "    bp.can.write(0x7FF, d, fd=True, brs=False)\n    bp.can.write(0x100, rtr=True)\n", "{\"d\":{\"b64\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gIQ\"}}", NULL);
+    /* sensor faults: no_response / bus_stuck and the clear are one config write (bounded candidates), others best effort */
+    c_plan("def f(bp):\n    bp.sensor.fault(\"imu\", \"no_response\")\n    sleep(5 * ms)\n    bp.sensor.fault_clear(\"imu\")\n"
+           "    sleep(1 * ms)\n    bp.sensor.fault(\"imu\", \"bus_stuck\", 0.5)\n    bp.sensor.fault(\"imu\", \"stuck\")\n", NULL, NULL);
 }
 
 static void seq_cases(void) {

@@ -58,6 +58,15 @@ bool dac_quad_for_board(bool board_quad, bool has_analog, bool module);
    DAC8554 only loads channel A's input buffer (LD1:LD0 = 00) and moves no output. */
 uint8_t dac_quad_ctrl(int ch);
 
+/* The DAC_CTRL (0x38) SPI frame: [0x38][flags][ctrl][code lo][code hi].  flags bit0 = ctrl is the
+   control byte of every later DAC start, bit1 = send {ctrl, code} once (a held level). */
+#define DAC_QUAD_FRAME_LEN 5u
+void dac_quad_ctrl_frame(uint8_t flags, uint8_t ctrl, uint16_t code, uint8_t out[DAC_QUAD_FRAME_LEN]);
+
+/* The channel a path points the DAC at: DAC_QUAD_A..D, DAC_QUAD_NONE for off, -2 when the path does
+   not touch the DAC (adc_ext, current_in). */
+int dac_quad_path_channel(analog_path_t path);
+
 /* "A".."D", or "none". */
 const char *dac_quad_name(int ch);
 

@@ -1,0 +1,1248 @@
+/*
+ * test_seq_split.c: timed sequences, phase 2 (split steps), on the real pin handlers.
+ *
+ *   - the frame prepare builds for a gpio / la_step step is byte for byte what the handler writes to the
+ *     FPGA (fake SPI: fpga_la_set / fpga_la_step record their frames), and the post step leaves the pin
+ *     table exactly as the handler does; prepare itself changes nothing;
+ *   - refusals carry the handler's code;
+ *   - the schedule check: link conflicts, the guard, the window cap, the stepper, allow_overlap;
+ *   - require="bounded" names the step and line; "hard" is refused;
+ *   - trigger_out (the builtin and the run option) and mark_steps frames;
+ *   - the result's level / effect_us / masked_ns / timing fields, a late step's timing fault;
+ *   - after a run, a later unsplit la_pins read sees what the split steps did.
+ *
+ * Real code: seq_prep/seq_run/seq_result/seq_split, seq_split_pod.c + seq_pod.c (the pod's split), the
+ * pin handlers (command_handler_pins.c), la_pins.c, the pull layer. Fakes: the FPGA, the clock, the board.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "command_handler_internal.h"
+#include "board_caps.h"
+#include "board_rev.h"
+#include "i2c_bus.h"
+#include "la_pull.h"
+#include "la_pull_auto.h"
+#include "la_pins.h"
+#include "signal_engine.h"
+#include "la_io.h"
+#include "la_rate.h"
+#include "pull_exp.h"
+#include "vref_out.h"
+#include "bp_errors.h"
+#include "cmd_opcodes.h"
+#include "stm32h5xx_hal.h"   /* shim_pull */
+#include "seq_run.h"
+#include "seq_pod.h"
+#include "seq_builtins.h"
+#include "dac_quad.h"
+#include "cal_data.h"
+#include "target_power.h"
+#include "can_bus.h"
+#include "can_timing.h"
+#include "i2c_txn.h"
+#include "sensor_mgr.h"
+
+static int checks, fails;
+#define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; printf("FAIL %s:%d: ", __func__, __LINE__); \
+        printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+/* ---- fakes: the reply path (as test_ch_pins.c) ------------------------------------------ */
+static char g_reply[4096];
+static int  g_code;
+void (send_ok_str)(int c, const char *p) { (void)c; g_code = 0; snprintf(g_reply, sizeof(g_reply), "{\"status\":\"ok\",\"data\":%s}", p); }
+void bp_error_send(int c, bp_errcode_t code, const bp_err_arg_t *args, size_t n) {
+    (void)c;
+    g_code = (int)code;
+    char t[256];
+    bp_err_render(t, sizeof(t), code, args, n);
+    snprintf(g_reply, sizeof(g_reply), "{\"status\":\"error\",\"code\":\"BP%04u\",\"message\":\"%s\"}", (unsigned)code, t);
+}
+void send_error(int c, const char *m) {
+    bp_errcode_t code; size_t n;
+    const bp_err_arg_t *a = bp_err_noted(m, &code, &n);
+    if (a) { bp_error_send(c, code, a, n); return; }
+    g_code = 0;
+    snprintf(g_reply, sizeof(g_reply), "{\"status\":\"error\",\"message\":\"%s\"}", m);
+}
+int  at_send_data(int c, const uint8_t *b, size_t n) {
+    (void)c; size_t k = n < sizeof(g_reply) - 1 ? n : sizeof(g_reply) - 1;
+    memcpy(g_reply, b, k); g_reply[k] = 0; return 0;
+}
+int  at_close_connection(int c) { (void)c; return 0; }
+bool require_la_voltage(int c) { (void)c; return true; }
+static bool g_voltage_ok = true;
+bool la_voltage_from_profile(void) { return g_voltage_ok; }
+static uint64_t g_time_us;
+uint64_t time_us_64(void) { return g_time_us; }
+
+/* ---- fakes: the FPGA, recording each SPI frame as [n][bytes] ------------------------------ */
+static uint8_t  g_wire[2048];
+static unsigned g_wn;
+static bool     g_busy;
+static void wire(const uint8_t *b, unsigned n) {
+    if (g_wn + 1u + n > sizeof(g_wire)) return;
+    g_wire[g_wn++] = (uint8_t)n;
+    memcpy(g_wire + g_wn, b, n);
+    g_wn += n;
+}
+uint8_t signal_engine_fpga_version(void) { return 59; }
+uint8_t signal_engine_fpga_features_cached(void) { return 0; }
+int  fpga_la_set(unsigned ch, int mode) {
+    const uint8_t b[3] = { CMD_GPIO_SET, (uint8_t)(ch - 1u), (uint8_t)mode };
+    wire(b, 3);
+    return 0;
+}
+int  fpga_la_step(unsigned ch, uint32_t steps, uint32_t delay_us) {   /* signal_engine.c's encoding */
+    const uint16_t w = step_delay_wire(delay_us, 59);
+    const uint8_t b[6] = { CMD_GPIO_STEP, (uint8_t)(ch - 1u), (uint8_t)steps, (uint8_t)(steps >> 8), (uint8_t)w, (uint8_t)(w >> 8) };
+    wire(b, 6);
+    g_busy = true;
+    return 0;
+}
+bool fpga_la_step_busy(void) { return g_busy; }
+int  fpga_gpio_get(uint16_t *levels) { *levels = 0; return 0; }
+
+/* ---- fakes: the board (3.3 V, a board before digital v4) -------------------------------- */
+static int  g_vccio = LA_VCCIO_3V3, g_io = LA_VCCIO_3V3;
+int  la_vccio_get_mv(void) { return g_vccio; }
+int  la_io_get_mv(void) { return g_io; }
+int  la_vccio_set_mv(int mv) { g_vccio = g_io = mv; return 0; }
+int  la_vccio_status_pin(void) { return 1; }
+int  la_vccio_readback_mv(void) { return 3290; }
+GPIO_TypeDef shim_gpiog;
+void HAL_GPIO_WritePin(GPIO_TypeDef *port, uint32_t pin, GPIO_PinState st) { (void)port; (void)pin; (void)st; }
+void HAL_GPIO_Init(GPIO_TypeDef *port, GPIO_InitTypeDef *init) { (void)port; (void)init; }
+void HAL_Delay(uint32_t ms) { (void)ms; }
+/* ---- fakes: I2C1 behind i2c_bus (the real tca9554.c and target_power.c on top): the power expander's
+   register file, its writes recorded as [reg][val] ------------------------------------------------- */
+static uint8_t  g_pwr_regs[4] = { 0, 0, 0, 0x7E };
+static uint8_t  g_i2cw[64];
+static unsigned g_i2cn;
+int  i2c_bus_write(uint8_t addr, const uint8_t *buf, size_t len) {
+    if (addr == I2C_ADDR_TCA9554_PWR && len == 2) {
+        g_pwr_regs[buf[0] & 3u] = buf[1];
+        if (g_i2cn + 2u <= sizeof(g_i2cw)) { g_i2cw[g_i2cn++] = buf[0]; g_i2cw[g_i2cn++] = buf[1]; }
+    }
+    return 0;
+}
+int  i2c_bus_write_read(uint8_t addr, const uint8_t *w, size_t wl, uint8_t *rb, size_t rl) {
+    if (addr == I2C_ADDR_TCA9554_PWR && wl == 1 && rl == 1) rb[0] = g_pwr_regs[w[0] & 3u];
+    else if (rl) memset(rb, 0, rl);
+    return 0;
+}
+/* ---- fakes: a bounded adc_read's capture (command_handler_analog.c, signal_engine.c) ---- */
+static int  g_adc_armed, g_adc_posts, g_adc_mv = 1250, g_adc_be_mv = 1300;
+static bool g_adc_off, g_adc_busy, g_adc_bad;
+unsigned adc_seq_frame(uint8_t out[12]) {
+    if (g_adc_off) return 0;
+    static const uint8_t f[12] = { 11, 0x31, 16, 0, 0, 0x3C, 0, 0, 0, 0, 0, 0 };
+    memcpy(out, f, sizeof(f));
+    return 12;
+}
+int  adc_read_seq_pre(void) { if (g_adc_busy) return -1; g_adc_armed++; return 0; }
+void adc_read_seq_undo(void) { g_adc_armed--; }
+int  adc_read_seq_post(int path, double *mv, char *why, size_t wc) {
+    g_adc_posts++;
+    g_adc_armed--;
+    if (g_adc_bad) { snprintf(why, wc, "adc_read: input not settled on %s", analog_path_name((analog_path_t)path)); return -1; }
+    *mv = g_adc_mv;
+    return 0;
+}
+/* ---- fakes: the bus engine's sessions and the handlers' tails (command_handler_spi.c / _i2c.c) ---- */
+static bool g_spi_armed, g_i2c_armed, g_cs_held, g_bus_fail;
+static int  g_spi_posts, g_i2c_posts, g_bus_n, g_cs_low;
+bool fpga_spi_armed(void) { return g_spi_armed; }
+bool fpga_i2c_armed(void) { return g_i2c_armed; }
+void fpga_spi_cs(bool a) { if (!a) g_cs_low = 0; }
+bool spi_seq_cs_held(void) { return g_cs_held; }
+uint32_t spi_seq_hz(void) { return 1000000u; }
+unsigned i2c_seq_half(void) { return 120u; }   /* 100 kHz */
+int spi_seq_post(unsigned n, char *why, size_t wc) { g_spi_posts++; g_bus_n = (int)n; if (g_bus_fail) { snprintf(why, wc, "spi transfer failed"); return -1; } return 0; }
+int i2c_seq_post(unsigned nw, char *why, size_t wc) { g_i2c_posts++; g_bus_n = (int)nw; if (g_bus_fail) { snprintf(why, wc, "i2c transfer failed"); return -1; } return 0; }
+static int g_prof_cleared;
+void target_power_rail_profile_clear(int efuse) { g_prof_cleared = efuse; }
+bool vref_out_present(void) { return board_caps()->vref_out; }
+bool vref_out_rail_up(void) { return true; }
+int  vref_out_last_mv(void) { return 3300; }
+int  vref_out_measure_mv(void) { return 3300; }
+vref_src_t vref_out_source(void) { return VREF_SRC_BANK; }
+int  la_io_set_vref_dut(void) { return 0; }
+int  la_io_set_vref_pod(void) { return 0; }
+void la_io_restore(int io_mv) { g_vccio = g_io = io_mv; }
+void vref_out_set_rail_hook(void (*hook)(bool up)) { (void)hook; }
+void vref_out_emit(bp_emit_t *e) { bp_emit(e, "\"vref_out\":{\"mv\":3300}"); }
+
+/* ---- fakes: the analog module (DAC8554, signal_engine.c / i2c_bus.c state) ----------------- */
+static analog_path_t g_path = ANALOG_PATH_DAC_5V;
+static int  g_qch = DAC_QUAD_B, g_hold_ready, g_note_ch = -9, g_status_reads;
+static uint16_t g_note_code;
+static adc_range_t g_range = ADC_RANGE_NORMAL;
+analog_path_t analog_path_get(void) { return g_path; }
+int  dac_quad_channel(void) { return g_qch; }
+int  dac_quad_hold_ready(bool idle_known) { if (!idle_known) g_status_reads++; return (g_hold_ready == 3 && idle_known) ? 0 : g_hold_ready; }
+void dac_quad_hold_note(int ch, uint16_t code) { g_note_ch = ch; g_note_code = code; }
+adc_range_t adc_range_get(void) { return g_range; }
+/* What handle_dac_out writes with the path already routed: dac_set_constant16 -> dac_quad_hold -> dac_quad_write
+   -> fpga_dac_ctrl(0x02, dac_quad_ctrl(ch), code), one spi_cmd_write (signal_engine.c). */
+static void dac_handler_frame(int idx, const char *v, uint8_t out[DAC_QUAD_FRAME_LEN])
+{
+    dac_quad_ctrl_frame(0x02u, dac_quad_ctrl(idx), dac_code16_for_volts(idx, (float)atof(v)), out);
+}
+
+/* ---- helpers ---------------------------------------------------------------------------- */
+static void board(void) {
+    board_caps_init(BOARD_REV_V3);
+    la_pull_init();
+    la_pull_auto_init();
+    la_pins_reset();
+    la_step_finish_now();
+    g_busy = false;
+    g_vccio = g_io = LA_VCCIO_3V3;
+}
+/* ---- the sensor manager (sensor_mgr.h), faked: one instance "imu" in slot 3. test_sensor_mgr.c checks the real
+   config frames and the post against the handler. ---- */
+static bool g_sm_run = true, g_sm_i2c = true;
+static uint8_t g_sm_state;                 /* SM_SEQ_* the manager reports */
+static unsigned g_sm_posts, g_sm_cmds;     /* posts; sensor_fault handler runs (best effort) */
+static uint8_t g_sm_post_type = 0xFF;
+int sm_seq_fault_state(const char *inst, uint8_t *slot, uint8_t *state, bool *i2c)
+{
+    if (strcmp(inst, "imu") || !g_sm_run) return -1;
+    *slot = 3; *state = g_sm_state; *i2c = g_sm_i2c;
+    return 0;
+}
+unsigned sm_seq_config_frame(uint8_t slot, uint8_t state, uint8_t fr[9])
+{
+    const uint8_t a[9] = { CMD_I2C_CONFIG, slot, 0x48, 2, 3,
+                           (uint8_t)(0x01u | ((state & SM_SEQ_MUTE) ? 0x10u : 0u) | ((state & SM_SEQ_STUCK) ? 0x20u : 0u)), 0, 0, 0 };
+    memcpy(fr, a, sizeof(a));
+    return sizeof(a);
+}
+static uint32_t g_sm_post_us;
+int sm_seq_fault_post(uint8_t slot, uint8_t type, uint32_t dur_us)
+{
+    g_sm_posts++;
+    g_sm_post_type = type;
+    g_sm_post_us = dur_us;
+    return g_sm_run && slot == 3 ? 0 : -1;
+}
+
+static void cmd(const char *json) {
+    g_reply[0] = 0; g_code = 0;
+    if (strstr(json, "\"cmd\":\"sensor_")) { g_sm_cmds++; send_ok_str(0, "{}"); return; }
+    if (strstr(json, "\"cmd\":\"la_step\"")) handle_la_step_cmd(0, json);
+    else if (strstr(json, "\"cmd\":\"la_pins\"")) handle_la_pins(0, json);
+    else if (strstr(json, "\"cmd\":\"la_pull\"")) handle_la_pull_cmd(0, json);
+    else if (strstr(json, "\"cmd\":\"spi_start\"")) { g_spi_armed = true; g_i2c_armed = false; send_ok_str(0, "{}"); }
+    else if (strstr(json, "\"cmd\":\"i2c_start\"")) { g_i2c_armed = true; g_spi_armed = false; send_ok_str(0, "{}"); }
+    else if (strstr(json, "\"cmd\":\"spi_stop\"") || strstr(json, "\"cmd\":\"i2c_stop\"")) { g_spi_armed = g_i2c_armed = false; send_ok_str(0, "{}"); }
+    else if (strstr(json, "\"cmd\":\"spi_xfer\"") || strstr(json, "\"cmd\":\"i2c_xfer\"")) send_ok_str(0, "{\"rx\":\"\"}");
+    else if (strstr(json, "\"cmd\":\"adc_read\"")) {   /* routes the source, then reads */
+        char v[16] = "ext", o[32];
+        analog_path_t p;
+        (void)bp_json_get(json, "source", v, sizeof(v));
+        if (analog_path_from_name(v, &p) == 0) g_path = p;
+        snprintf(o, sizeof(o), "{\"mv\":%d}", g_adc_be_mv);
+        send_ok_str(0, o);
+    }
+    else if (strstr(json, "\"cmd\":\"dac_out\"") || strstr(json, "\"cmd\":\"analog_path\"")) {   /* routes (the analog fakes) */
+        char v[16] = "";
+        analog_path_t p;
+        if (bp_json_get(json, "path", v, sizeof(v)) && analog_path_from_name(v, &p) == 0) { g_path = p; g_qch = dac_quad_path_channel(p); }
+        send_ok_str(0, "{}");
+    }
+    else handle_gpio(0, json);
+}
+static bool snap_eq(const la_pins_snap_t *a, const la_pins_snap_t *b) { return memcmp(a, b, sizeof(*a)) == 0; }
+static void dump(const char *what, const uint8_t *b, unsigned n) {
+    printf("    %s:", what);
+    for (unsigned i = 0; i < n; i++) printf(" %02x", b[i]);
+    printf("\n");
+}
+
+/* One step: prepare's frame (split_prep in a session) against the handler on the same state; then the
+   post step against the handler's table. setup: commands that set the state first. */
+static void same_as_handler(const char *setup[], const char *req, int want)
+{
+    board();
+    for (unsigned i = 0; setup && setup[i]; i++) { cmd(setup[i]); CHECK(g_code == 0 && strstr(g_reply, "\"ok\""), "setup %s: %s", setup[i], g_reply); }
+    la_pins_snap_t before, after_prep, after_handler, after_post;
+    la_pins_snap_save(&before);
+    seq_frame_t f;
+    char code[8], why[160];
+    seq_pod_split_session(NULL, true);
+    const int rc = seq_pod_split_prep(NULL, req, SQ_SEC_BODY, 0, &f, code, sizeof(code), why, sizeof(why));
+    seq_pod_split_session(NULL, false);
+    la_pins_snap_save(&after_prep);
+    CHECK(snap_eq(&before, &after_prep), "%s: prepare changed the pin table", req);
+    CHECK(rc == want, "%s: level %d, want %d (%s)", req, rc, want, why);
+    /* the handler on the same state */
+    g_wn = 0;
+    cmd(req);
+    la_pins_snap_save(&after_handler);
+    if (rc == SEQ_SPLIT_REFUSE) {
+        CHECK(strstr(g_reply, "\"error\""), "%s: the handler did not refuse: %s", req, g_reply);
+        char hc[8] = "";
+        if (g_code) snprintf(hc, sizeof(hc), "BP%04u", (unsigned)g_code);
+        CHECK(!strcmp(hc, code), "%s: code %s, the handler's %s", req, code, hc);
+        return;
+    }
+    if (rc != SEQ_SPLIT_BOUNDED) return;
+    const bool same = g_wn == f.len && memcmp(g_wire, f.b, f.len) == 0;
+    CHECK(same, "%s: the frame differs from the handler's bytes", req);
+    if (!same) { dump("prepare", f.b, f.len); dump("handler", g_wire, g_wn); }
+    /* the split path: the executor writes the frame, then the post step */
+    la_pins_snap_restore(&before);
+    la_step_finish_now();
+    g_busy = false;
+    char pw[96] = "";
+    CHECK(seq_pod_post(&f, NULL, pw, sizeof(pw)) == 0, "%s: post: %s", req, pw);
+    la_pins_snap_save(&after_post);
+    CHECK(snap_eq(&after_handler, &after_post), "%s: the table after the post step differs from the handler's", req);
+}
+
+static void test_frames(void)
+{
+    printf("  frames = the handlers' bytes\n");
+    const char *none[] = { NULL };
+    const char *out_hi[] = { "{\"cmd\":\"gpio\",\"la\":3,\"mode\":\"output\",\"level\":1}", NULL };
+    const char *step5[] = { "{\"cmd\":\"la_step\",\"la\":5,\"steps\":3,\"delay_us\":10}", NULL };
+    const char *gp5[] = { "{\"cmd\":\"gpio\",\"la\":5,\"mode\":\"output\",\"level\":0}", NULL };
+    same_as_handler(none, "{\"cmd\":\"gpio\",\"la\":3,\"mode\":\"output\",\"level\":1}", SEQ_SPLIT_BOUNDED);
+    same_as_handler(out_hi, "{\"cmd\":\"gpio\",\"la\":3,\"level\":0}", SEQ_SPLIT_BOUNDED);
+    same_as_handler(out_hi, "{\"cmd\":\"gpio\",\"la\":3,\"level\":1}", SEQ_SPLIT_BOUNDED);          /* writes nothing */
+    same_as_handler(out_hi, "{\"cmd\":\"gpio\",\"la\":3,\"mode\":\"input\"}", SEQ_SPLIT_BOUNDED);
+    same_as_handler(none, "{\"cmd\":\"gpio\",\"la\":3,\"mode\":\"open_drain\",\"level\":1}", SEQ_SPLIT_BOUNDED);
+    same_as_handler(none, "{\"cmd\":\"gpio\",\"la\":3,\"mode\":\"open_drain\",\"level\":0}", SEQ_SPLIT_BOUNDED);
+    same_as_handler(out_hi, "{\"cmd\":\"gpio\",\"la\":3,\"mode\":\"off\"}", SEQ_SPLIT_BOUNDED);
+    same_as_handler(none, "{\"cmd\":\"la_step\",\"la\":5,\"steps\":10,\"delay_us\":100}", SEQ_SPLIT_BOUNDED);
+    same_as_handler(none, "{\"cmd\":\"la_step\",\"la\":5,\"steps\":10,\"delay_us\":100,\"dir_la\":6,\"direction\":1}", SEQ_SPLIT_BOUNDED);
+    same_as_handler(gp5, "{\"cmd\":\"la_step\",\"la\":5,\"steps\":2,\"delay_us\":50}", SEQ_SPLIT_BOUNDED);   /* pulsed in place */
+    /* refusals: the handler's code */
+    same_as_handler(step5, "{\"cmd\":\"gpio\",\"la\":5,\"mode\":\"output\",\"level\":1}", SEQ_SPLIT_REFUSE);
+    same_as_handler(none, "{\"cmd\":\"la_step\",\"la\":5,\"steps\":0,\"delay_us\":100}", SEQ_SPLIT_REFUSE);
+    /* best effort: several pins in one step */
+    same_as_handler(none, "{\"cmd\":\"gpio\",\"la\":[3,4],\"mode\":\"output\",\"level\":1}", SEQ_SPLIT_BEST);
+    /* the voltage is not set: BP0001 */
+    {
+        board();
+        g_voltage_ok = false;
+        seq_frame_t f; char code[8], why[96];
+        CHECK(seq_pod_split_prep(NULL, "{\"cmd\":\"gpio\",\"la\":3,\"level\":1}", SQ_SEC_BODY, 0, &f, code, sizeof(code), why, sizeof(why)) == SEQ_SPLIT_REFUSE &&
+              !strcmp(code, "BP0001"), "no voltage: %s", code);
+        g_voltage_ok = true;
+    }
+}
+
+/* ---- full runs: prepare + executor on the pod's hooks ----------------------------------- */
+static uint64_t g_clock;
+static unsigned g_masked, g_unmasked, g_execs, g_alloc_live;
+static uint32_t g_exec_extra;
+static uint64_t g_post_cost;           /* ticks one post step takes (the pod's measured cost, about 10 us) */
+static unsigned g_posts_seen, g_posts_at_exec[8];          /* extra ticks a split write takes (a late step) */
+static void h_exec(void *c, const char *json, char *reply, size_t cap)
+{
+    (void)c;
+    g_clock += 2500;
+    cmd(json);
+    snprintf(reply, cap, "%s\n", g_reply);
+}
+static bool h_gate(void *c, const char *verb, const char *json, char *code, size_t cc, char *why, size_t wc)
+{ (void)c; (void)verb; (void)json; (void)code; (void)cc; (void)why; (void)wc; return true; }
+static uint32_t h_ticks(void *c) { (void)c; g_clock += 25; return (uint32_t)g_clock; }
+static void h_idle(void *c) { (void)c; g_clock += SEQ_TICKS_PER_S / 10000; }
+static uint64_t g_loop_cost;          /* ticks the executor's loop costs per pass (abort check) */
+static bool h_aborted(void *c) { (void)c; g_clock += g_loop_cost; return false; }
+static int h_wire(void *c, const char *name, char *out, size_t cap)
+{
+    (void)c;
+    if (!strcmp(name, "TRIG")) { snprintf(out, cap, "LA1"); return 0; }
+    return -1;
+}
+static void *h_alloc(size_t n) { g_alloc_live++; return calloc(1, n); }
+static void h_free(void *p) { if (p) g_alloc_live--; free(p); }
+static size_t h_result(void *c, const seq_run_t *r, char *out, size_t cap) { (void)c; return seq_result_json(r, out, cap); }
+static uint32_t h_mask(void *c) { (void)c; g_masked++; return 7u; }
+static void h_unmask(void *c, uint32_t prev) { (void)c; CHECK(prev == 7u, "unmask value"); g_unmasked++; }
+static uint8_t  g_head[SEQ_FRAME_MAX];
+static unsigned g_async_polls = 40, g_async_left, g_polls;   /* polls until the I2C transfer ends */
+static bool     g_async_on, g_head_fail;
+static int      g_async_rc;                                  /* how it ends: 0 well, -1 a NACK */
+static int h_split_poll(void *c, bool stop)
+{
+    (void)c;
+    g_polls++;
+    g_clock += SEQ_TICKS_PER_S / 100000u;   /* 10 us a poll: 40 polls is about the write's 0.3 ms */
+    if (!g_async_on) return -1;
+    if (stop) { g_async_on = false; return -1; }
+    if (g_async_left) { g_async_left--; return 1; }
+    g_async_on = false;
+    if (g_async_rc == 0) { g_pwr_regs[1] = g_head[3]; if (g_i2cn + 2u <= sizeof(g_i2cw)) { g_i2cw[g_i2cn++] = g_head[2]; g_i2cw[g_i2cn++] = g_head[3]; } }
+    return g_async_rc;
+}
+static int h_split_exec(void *c, const seq_frame_t *f)
+{
+    (void)c;
+    if (g_execs < 8) g_posts_at_exec[g_execs] = g_posts_seen;
+    g_execs++;
+    unsigned o0 = 0;
+    if (f->kind != SEQ_FK_FPGA) {   /* the head: an I2C write starts (the bytes go out as the poll feeds them) */
+        if (g_head_fail) return -2;
+        memcpy(g_head, f->b, 1u + f->b[0]);
+        o0 = 1u + f->b[0];
+        if (f->flags & SEQ_FF_ASYNC) { g_async_left = g_async_polls; g_async_on = true; }
+    }
+    for (unsigned o = o0; o < f->len; o += 1u + f->b[o]) {
+        wire(f->b + o + 1, f->b[o]);
+        if (f->b[o + 1] == CMD_GPIO_STEP) g_busy = true;
+    }
+    uint32_t lat, ex;
+    seq_frame_cost(f, 0, &lat, &ex);
+    g_clock += (uint64_t)ex * SEQ_TICKS_PER_S / 1000000000ull + g_exec_extra;
+    return 0;
+}
+static uint64_t g_pre_cost;   /* ticks the pre-window work takes (the ADC's arm: 23 us on the bench) */
+static int h_split_pre(void *c, const seq_frame_t *f, bool undo) { (void)c; if (!undo) g_clock += g_pre_cost; return seq_pod_pre(f, undo); }
+static int h_split_post(void *c, const seq_frame_t *f, double *v, char *why, size_t wc) { (void)c; g_clock += g_post_cost; g_posts_seen++; return seq_pod_post(f, v, why, wc); }
+static uint32_t g_bit = 256u;   /* the link: /64 (256 ns a bit), /128 before gateware 52 */
+static uint32_t h_bit(void *c) { (void)c; return g_bit; }
+
+static const seq_hooks_t k_pod = {
+    .exec = h_exec, .gate = h_gate, .ticks = h_ticks, .idle = h_idle, .aborted = h_aborted, .wire = h_wire, .alloc = h_alloc,
+    .release = h_free, .result = h_result, .split_prep = seq_pod_split_prep, .split_session = seq_pod_split_session,
+    .link_bit_ns = h_bit, .mask = h_mask, .unmask = h_unmask, .split_exec = h_split_exec, .split_post = h_split_post, .split_poll = h_split_poll, .split_pre = h_split_pre,
+};
+
+static _Alignas(8) uint8_t g_work[SEQ_CC_WORK + 64];
+static uint8_t g_prog[SQ_PROG_MAX];
+static size_t g_plen;
+
+static bool compile(const char *src)
+{
+    seq_err_t e;
+    const int rc = seq_compile(g_work, sizeof(g_work), src, strlen(src), 0, g_prog, sizeof(g_prog), &g_plen, &e);
+    CHECK(rc == 0, "compile: %s", e.msg);
+    return rc == 0;
+}
+static int prep(seq_run_t *r, const char *src, const seq_opts_t *o, seq_err_t *e)
+{
+    board();
+    g_clock = 0x1000; g_wn = 0; g_masked = g_unmasked = g_execs = 0; g_exec_extra = 0;
+    if (!compile(src)) return -99;
+    return seq_prepare(r, &k_pod, g_prog, g_plen, NULL, o, e);
+}
+static seq_opts_t opts(const char *trig, const char *mark, uint8_t req, bool ov)
+{
+    seq_opts_t o;
+    memset(&o, 0, sizeof(o));
+    if (trig) snprintf(o.trigger_out, sizeof(o.trigger_out), "%s", trig);
+    if (mark) snprintf(o.mark_steps, sizeof(o.mark_steps), "%s", mark);
+    o.require = req;
+    o.allow_overlap = ov;
+    return o;
+}
+
+static const char *k_prog =
+    "def f(bp):\n"
+    "    bp.gpio(3).high()\n"           /* step 0 */
+    "    sleep(1 * ms)\n"
+    "    bp.gpio(3).low()\n"            /* step 2 */
+    "    sleep(1 * ms)\n"
+    "    bp.gpio.pulse(5, 100 * us, 20)\n"  /* step 4: a 4 ms train, still running at the end */
+    "    sleep(1 * ms)\n"
+    "    bp.gpio(4).high()\n";          /* step 6 */
+
+static void test_run(void)
+{
+    printf("  run: frames, result fields, state after\n");
+    seq_run_t r; seq_err_t e;
+    CHECK(prep(&r, k_prog, NULL, &e) == 0, "prepare: %s", e.msg);
+    la_pins_snap_t s0, s1;
+    la_pins_snap_save(&s0);
+    CHECK(g_wn == 0, "prepare wrote to the FPGA");
+    for (unsigned i = 0; i < r.nsteps; i++)
+        if (r.steps[i].kind == SQ_K_CALL) CHECK(r.steps[i].level == SEQ_LV_BOUNDED, "step %u level %u", i, r.steps[i].level);
+    seq_run_sync(&r);
+    CHECK(g_execs == 4 && g_masked == 4 && g_unmasked == 4, "execs %u masked %u unmasked %u", g_execs, g_masked, g_unmasked);
+    /* the wire: what the four handlers would write, in order */
+    const uint16_t w = step_delay_wire(100, 59);
+    const uint8_t want[] = { 3, CMD_GPIO_SET, 2, 1, 3, CMD_GPIO_SET, 2, 0, 6, CMD_GPIO_STEP, 4, 20, 0, (uint8_t)w, (uint8_t)(w >> 8),
+                             3, CMD_GPIO_SET, 3, 1 };
+    CHECK(g_wn == sizeof(want) && !memcmp(g_wire, want, sizeof(want)), "wire");
+    if (g_wn != sizeof(want) || memcmp(g_wire, want, sizeof(want))) { dump("got ", g_wire, g_wn); dump("want", want, sizeof(want)); }
+    const char *res = r.result ? r.result : "";
+    CHECK(strstr(res, "\"level\":\"bounded\",\"resource\":\"fpga\",\"effect_us\":"), "level/resource: %s", res);
+    CHECK(strstr(res, "\"resource\":\"stepper\""), "stepper: %s", res);
+    CHECK(strstr(res, "\"masked_ns\":"), "masked_ns: %s", res);
+    CHECK(strstr(res, "\"timing\":{\"bounded_steps\":4,\"max_late_us\":"), "timing: %s", res);
+    CHECK(strstr(res, "\"faults\":[]"), "faults: %s", res);
+    CHECK(!strstr(res, "\"unsplit\":true"), "bounded steps are not unsplit: %s", res);
+    CHECK(strstr(res, "\"status\":\"done\""), "status: %s", res);
+    /* the masked window: guard + the write */
+    for (unsigned i = 0; i < r.nsteps; i++)
+        if (r.steps[i].kind == SQ_K_CALL) CHECK(r.res[i].masked_ns >= SEQ_GUARD_NS - 100u && r.res[i].masked_ns < 25000u, "step %u masked %u ns", i, r.res[i].masked_ns);
+    /* the effect: the write starts comp before the planned time */
+    CHECK(r.res[2].issued_us >= 990 && r.res[2].issued_us <= 1000, "step 2 issued at %ld us", (long)r.res[2].issued_us);
+    /* the state after the run: what the unsplit handlers would have left */
+    la_pins_snap_save(&s1);
+    CHECK(!snap_eq(&s0, &s1), "the run changed nothing on the table");
+    CHECK(la_pins_fn(3) == LA_FN_GPIO && la_pins_gpio(3) == LA_GPIO_OUTPUT && la_pins_level(3) == 0, "LA3 after the run");
+    CHECK(la_pins_fn(4) == LA_FN_GPIO && la_pins_level(4) == 1, "LA4 after the run");
+    CHECK(la_pins_fn(5) == LA_FN_STEP, "LA5 claimed by the train");
+    cmd("{\"cmd\":\"la_pins\"}");
+    CHECK(strstr(g_reply, "\"ok\""), "la_pins: %s", g_reply);
+    /* a later unsplit gpio on the train's pin is refused like after an unsplit la_step */
+    cmd("{\"cmd\":\"gpio\",\"la\":5,\"mode\":\"output\",\"level\":1}");
+    CHECK(g_code == BP_E_LA_PIN_IN_USE, "LA5 in use: %d %s", g_code, g_reply);
+    /* the train ends: the poll puts its pin back, as after the handler */
+    g_busy = false;
+    g_time_us += 100000;
+    la_step_poll();
+    CHECK(la_pins_fn(5) == LA_FN_NONE, "LA5 released after the train: fn %d", (int)la_pins_fn(5));
+    seq_run_free(&r);
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+
+    /* the same program once more: prepare starts from the table the last run left */
+    CHECK(prep(&r, k_prog, NULL, &e) == 0, "prepare 2: %s", e.msg);
+    seq_run_free(&r);
+}
+
+/* The post step of step 0 (several us on the pod) must not run between step 0 and a step 20 us later. */
+static void test_post_deferred(void)
+{
+    printf("  post operations wait for a close window\n");
+    seq_run_t r; seq_err_t e;
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(20 * us)\n    bp.gpio(3).low()\n    sleep(1 * ms)\n    bp.gpio(3).high()\n", NULL, &e) == 0,
+          "prepare: %s", e.msg);
+    g_post_cost = 15000u * (SEQ_TICKS_PER_S / 1000000u) / 1000u;   /* 15 us per post */
+    g_posts_seen = 0;
+    seq_run_sync(&r);
+    g_post_cost = 0;
+    CHECK(r.res[2].late_ns < 500 && r.res[2].masked_ns >= SEQ_GUARD_NS, "step 2 late %d ns, masked %u ns", r.res[2].late_ns, r.res[2].masked_ns);
+    CHECK(g_posts_at_exec[1] == 0 && g_posts_at_exec[2] == 2, "posts before the 2nd write %u, before the 3rd %u", g_posts_at_exec[1], g_posts_at_exec[2]);
+    CHECK(r.result && strstr(r.result, "\"faults\":[]") && strstr(r.result, "\"max_post_ns\":"), "result: %s", r.result ? r.result : "");
+    CHECK(la_pins_level(3) == 1, "state after");
+    seq_run_free(&r);
+}
+
+/* Programs: the plan follows the path from step to step. */
+static bool prep_level_check(void)
+{
+    const int f0 = fails;
+    seq_run_t r; seq_err_t e;
+    g_hold_ready = 0;
+    g_path = ANALOG_PATH_OFF; g_qch = DAC_QUAD_NONE; g_status_reads = 0;
+    CHECK(prep(&r, "def f(bp):\n    with setup():\n        bp.dac_output(\"3v3\", 0.5)\n    bp.dac_output(\"3v3\", 1.0)\n    sleep(1 * ms)\n"
+                   "    bp.dac_output(\"3v3\", 2.0)\n    sleep(1 * ms)\n    bp.dac_output(\"5v\", 1.0)\n    sleep(1 * ms)\n    bp.dac_output(\"5v\", 1.5)\n", NULL, &e) == 0,
+          "prepare: %s", e.msg);
+    unsigned lv[8], n = 0;
+    for (unsigned i = 0; i < r.nsteps && n < 8; i++) if (r.steps[i].kind == SQ_K_CALL && r.steps[i].sec == SQ_SEC_BODY) lv[n++] = r.steps[i].level;
+    CHECK(n == 4 && lv[0] == SEQ_LV_BOUNDED && lv[1] == SEQ_LV_BOUNDED && lv[2] == SEQ_LV_BEST_EFFORT && lv[3] == SEQ_LV_BOUNDED,
+          "levels %u %u %u %u", lv[0], lv[1], lv[2], lv[3]);
+    CHECK(g_status_reads == 1, "STATUS read %d times (once per prepare)", g_status_reads);
+    g_wn = 0; g_note_ch = -9;
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"faults\":[]") && strstr(r.result, "\"level\":\"bounded\",\"resource\":\"fpga\""), "run: %s", r.result ? r.result : "");
+    CHECK(g_execs == 3 && g_wn == 3u * (1u + DAC_QUAD_FRAME_LEN) && g_wire[1] == CMD_DAC_CTRL, "execs %u wire %u", g_execs, g_wn);
+    CHECK(g_note_ch == DAC_QUAD_B && g_note_code == dac_code16_for_volts(1, 1.5f), "post: ch %d", g_note_ch);
+    seq_run_free(&r);
+    /* a dac_output that only routes: the plan follows it (it stays best effort itself) */
+    g_path = ANALOG_PATH_DAC_5V; g_qch = DAC_QUAD_B;
+    CHECK(prep(&r, "def f(bp):\n    bp.dac_output(\"3v3\")\n    sleep(1 * ms)\n    bp.dac_output(\"5v\", 1.0)\n    sleep(1 * ms)\n"
+                   "    bp.dac_output(\"5v\")\n    sleep(1 * ms)\n    bp.dac_output(\"5v\", 2.0)\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    n = 0;
+    for (unsigned i = 0; i < r.nsteps && n < 8; i++) if (r.steps[i].kind == SQ_K_CALL) lv[n++] = r.steps[i].level;
+    CHECK(n == 4 && lv[0] == SEQ_LV_BEST_EFFORT && lv[1] == SEQ_LV_BEST_EFFORT && lv[2] == SEQ_LV_BEST_EFFORT && lv[3] == SEQ_LV_BOUNDED,
+          "route-only levels %u %u %u %u", lv[0], lv[1], lv[2], lv[3]);
+    seq_run_free(&r);
+    /* another analog command before: the plan cannot follow it */
+    g_path = ANALOG_PATH_DAC_5V; g_qch = DAC_QUAD_B;
+    CHECK(prep(&r, "def f(bp):\n    bp.analog_path(\"3v3\")\n    sleep(1 * ms)\n    bp.dac_output(\"5v\", 1.0)\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    for (unsigned i = 0; i < r.nsteps; i++) if (r.steps[i].kind == SQ_K_CALL) CHECK(r.steps[i].level == SEQ_LV_BEST_EFFORT, "step %u after analog_path", i);
+    seq_run_free(&r);
+    /* the ADC low range: the handler refuses more than +-5 V on the 12v output */
+    g_path = ANALOG_PATH_DAC_12V; g_qch = DAC_QUAD_C; g_range = ADC_RANGE_LOW;
+    CHECK(prep(&r, "def f(bp):\n    bp.dac_output(\"12v\", 9.0)\n", NULL, &e) == SEQ_E_STEP, "low range: %d %s", e.code, e.msg);
+    seq_run_free(&r);
+    g_range = ADC_RANGE_NORMAL;
+    return fails == f0;
+}
+
+static void test_dac(void)
+{
+    printf("  dac_out: one DAC_CTRL frame when routed\n");
+    dac_quad_set_present(true);
+    seq_frame_t f; char code[8], why[160];
+    static const struct { const char *path; int idx; analog_path_t p; const char *v; } k[] = {
+        { "5v", 1, ANALOG_PATH_DAC_5V, "2.5" }, { "3v3", 0, ANALOG_PATH_DAC_3V3, "1.25" },
+        { "12v", 2, ANALOG_PATH_DAC_12V, "-3.3" }, { "cal1", 1, ANALOG_PATH_CAL1, "0.5" },
+    };
+    for (unsigned i = 0; i < sizeof(k) / sizeof(k[0]); i++) {
+        board();
+        g_path = k[i].p; g_qch = dac_quad_path_channel(k[i].p); g_hold_ready = 0;
+        char req[96];
+        snprintf(req, sizeof(req), "{\"cmd\":\"dac_out\",\"path\":\"%s\",\"v\":%s}", k[i].path, k[i].v);
+        seq_pod_split_session(NULL, true);
+        const int rc = seq_pod_split_prep(NULL, req, SQ_SEC_BODY, 0, &f, code, sizeof(code), why, sizeof(why));
+        seq_pod_split_session(NULL, false);
+        uint8_t want[1 + DAC_QUAD_FRAME_LEN];
+        want[0] = DAC_QUAD_FRAME_LEN;
+        dac_handler_frame(k[i].idx, k[i].v, want + 1);
+        CHECK(rc == SEQ_SPLIT_BOUNDED && f.len == sizeof(want) && !memcmp(f.b, want, sizeof(want)) && (f.flags & SEQ_FF_DAC),
+              "%s: level %d (%s), the frame differs from the handler's", req, rc, why);
+        if (f.len != sizeof(want) || memcmp(f.b, want, sizeof(want))) { dump("prepare", f.b, f.len); dump("handler", want, sizeof(want)); }
+        g_note_ch = -9;
+        char pw[96] = "";
+        CHECK(seq_pod_post(&f, NULL, pw, sizeof(pw)) == 0 && g_note_ch == k[i].idx && g_note_code == dac_code16_for_volts(k[i].idx, (float)atof(k[i].v)),
+              "%s: post noted ch %d code %u", req, g_note_ch, g_note_code);
+        /* the static split (the planner) gives the same frame but the code */
+        seq_frame_t g;
+        CHECK(seq_split_static(req, &g, 0) == 1 && g.len == f.len && !memcmp(g.b, f.b, 4), "%s: static split", req);
+    }
+    /* the cost: the 5-byte frame + the DAC's update */
+    {
+        uint32_t lat, ex;
+        seq_frame_cost(&f, 256u, &lat, &ex);
+        CHECK(lat == 200u + 40u * 256u + SEQ_FPGA_DECODE_NS + SEQ_DAC_UPDATE_NS && ex == 200u + 40u * 256u + 600u, "dac cost lat %u exec %u", lat, ex);
+    }
+    /* best effort: not routed, no level, no DAC8554, a stream plays */
+    struct { analog_path_t path; int ready; const char *req; const char *why; } be[] = {
+        { ANALOG_PATH_DAC_3V3, 0, "{\"cmd\":\"dac_out\",\"path\":\"5v\",\"v\":1}", "routes the output first" },
+        { ANALOG_PATH_CAL1, 0, "{\"cmd\":\"dac_out\",\"path\":\"5v\",\"v\":1}", "routes the output first" },   /* same channel, K1 moves */
+        { ANALOG_PATH_DAC_5V, 0, "{\"cmd\":\"dac_out\",\"path\":\"5v\"}", "only routes" },
+        { ANALOG_PATH_DAC_5V, 1, "{\"cmd\":\"dac_out\",\"path\":\"5v\",\"v\":1}", "one-sample waveform" },
+        { ANALOG_PATH_DAC_5V, 3, "{\"cmd\":\"dac_out\",\"path\":\"5v\",\"v\":1}", "waveform plays" },
+    };
+    for (unsigned i = 0; i < sizeof(be) / sizeof(be[0]); i++) {
+        board();
+        g_path = be[i].path; g_qch = dac_quad_path_channel(be[i].path); g_hold_ready = be[i].ready;
+        seq_pod_split_session(NULL, true);
+        const int rc = seq_pod_split_prep(NULL, be[i].req, SQ_SEC_BODY, 0, &f, code, sizeof(code), why, sizeof(why));
+        seq_pod_split_session(NULL, false);
+        CHECK(rc == SEQ_SPLIT_BEST && strstr(why, be[i].why), "case %u: level %d, why %s", i, rc, why);
+    }
+    CHECK(prep_level_check(), "programs");
+    g_hold_ready = 0; g_path = ANALOG_PATH_DAC_5V; g_qch = DAC_QUAD_B;
+    dac_quad_set_present(false);
+}
+
+/* ---- target_power (power_on / power_off) ---- */
+static void test_power(void)
+{
+    printf("  power: the expander write = the handler's, schedule, async end, state after\n");
+    target_power_init();
+    /* every register state x every request: the frame's write is the handler's (tca9554_write_pin's RMW) */
+    static const char *const req[] = {
+        "{\"cmd\":\"target_power\",\"supply\":\"5v\",\"enabled\":true}",
+        "{\"cmd\":\"target_power\",\"supply\":\"5v\",\"enabled\":false}",
+        "{\"cmd\":\"target_power\",\"supply\":\"external\",\"enabled\":true}",
+        "{\"cmd\":\"target_power\",\"supply\":\"external\",\"enabled\":false}",
+    };
+    static const uint8_t outs[] = { 0x00, 0x80, 0x01, 0x81 };
+    for (unsigned k = 0; k < sizeof(outs); k++) {
+        for (unsigned q = 0; q < 4; q++) {
+            g_pwr_regs[1] = outs[k];
+            seq_frame_t f; char code[8], why[160];
+            CHECK(seq_split_static(req[q], &f, 0) == 1 && f.kind == SEQ_FK_I2C && f.res == SEQ_RES_POWER_I2C && (f.flags & SEQ_FF_ASYNC) &&
+                  f.b[0] == 3 && f.b[1] == I2C_ADDR_TCA9554_PWR, "%s: static split", req[q]);
+            seq_pod_split_session(NULL, true);
+            g_i2cn = 0;
+            const int rc = seq_pod_split_prep(NULL, req[q], SQ_SEC_BODY, 0, &f, code, sizeof(code), why, sizeof(why));
+            seq_pod_split_session(NULL, false);
+            CHECK(rc == SEQ_SPLIT_BOUNDED && g_i2cn == 0, "%s: level %d (%s), prepare wrote %u bytes", req[q], rc, why, g_i2cn);
+            /* the handler on the same register */
+            const int ef = q < 2 ? 1 : 2;
+            const bool on = (q & 1u) == 0;
+            CHECK(target_power_schedule(ef, on, 0) == 0, "handler");
+            CHECK(g_i2cn == 2 && g_i2cw[0] == f.b[2] && g_i2cw[1] == f.b[3], "out %02x %s: frame %02x %02x, handler %02x %02x", outs[k], req[q],
+                  f.b[2], f.b[3], g_i2cw[0], g_i2cw[1]);
+            /* the post records what target_power_enable records */
+            bool en_h = false, en_p = true;
+            (void)target_power_get_cached(ef, &en_h, NULL);
+            target_power_split_done(ef, !on);
+            char pw[96] = "";
+            g_prof_cleared = 0;
+            CHECK(seq_pod_post(&f, NULL, pw, sizeof(pw)) == 0 && g_prof_cleared == ef, "post: %s", pw);
+            (void)target_power_get_cached(ef, &en_p, NULL);
+            CHECK(en_p == en_h, "%s: enabled after the post %d, after the handler %d", req[q], en_p, en_h);
+        }
+    }
+    /* a J1 supply or a delay: best effort */
+    {
+        seq_frame_t f;
+        CHECK(seq_split_static("{\"cmd\":\"target_power\",\"supply\":\"3v3\",\"enabled\":true}", &f, 0) == 0, "3v3");
+        CHECK(seq_split_static("{\"cmd\":\"target_power\",\"supply\":\"5v\",\"enabled\":true,\"delay_ms\":10}", &f, 0) == 0, "delay");
+        uint32_t lat, ex;
+        CHECK(seq_split_static("{\"cmd\":\"target_power\",\"supply\":\"5v\",\"enabled\":true}", &f, 0) == 1, "5v");
+        seq_frame_cost(&f, 0, &lat, &ex);
+        CHECK(lat == SEQ_I2C_START_NS + 28u * SEQ_I2C_BIT_NS && ex == SEQ_I2C_START_NS, "power cost lat %u exec %u", lat, ex);
+    }
+    /* a program: power on at t0, a gpio 5 ms later, power off 1 ms after that */
+    seq_run_t r; seq_err_t e;
+    g_pwr_regs[1] = 0x00;
+    target_power_split_done(1, false);
+    CHECK(prep(&r, "def f(bp):\n    bp.power_on(\"5v\")\n    sleep(5 * ms)\n    bp.gpio(3).high()\n    sleep(1 * ms)\n    bp.power_off(\"5v\")\n", NULL, &e) == 0,
+          "prepare: %s", e.msg);
+    for (unsigned i = 0; i < r.nsteps; i++) if (r.steps[i].kind == SQ_K_CALL) CHECK(r.steps[i].level == SEQ_LV_BOUNDED, "step %u level", i);
+    CHECK(r.steps[0].comp_ns == SEQ_I2C_START_NS + 28u * SEQ_I2C_BIT_NS && r.steps[0].res == SEQ_RES_POWER_I2C, "power step comp %u", r.steps[0].comp_ns);
+    g_i2cn = 0; g_polls = 0; g_async_rc = 0;
+    seq_run_sync(&r);
+    const char *res = r.result ? r.result : "";
+    CHECK(strstr(res, "\"faults\":[]") && strstr(res, "\"resource\":\"power_i2c\""), "run: %s", res);
+    CHECK(g_i2cn == 4 && g_i2cw[1] == 0x80 && g_i2cw[3] == 0x00, "the two writes: %u bytes", g_i2cn);
+    CHECK(g_polls >= 2u * 40u, "polled %u times", g_polls);
+    CHECK(r.res[0].end_us > r.res[0].issued_us + 300, "power step end %ld issued %ld", (long)r.res[0].end_us, (long)r.res[0].issued_us);
+    CHECK(r.res[0].issued_us <= -270 && r.res[0].issued_us >= -300, "issued %ld us before t0 (its write takes 0.28 ms)", (long)r.res[0].issued_us);
+    bool en = true;
+    (void)target_power_get_cached(1, &en, NULL);
+    CHECK(!en, "eFuse 1 off after the run");
+    seq_run_free(&r);
+    /* a NACK: the step fails and records nothing */
+    target_power_split_done(1, false);
+    CHECK(prep(&r, "def f(bp):\n    bp.power_on(\"5v\")\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    g_async_rc = -1;
+    seq_run_sync(&r);
+    g_async_rc = 0;
+    CHECK(r.result && strstr(r.result, "\"status\":\"failed\"") && strstr(r.result, "I2C transfer failed"), "nack: %s", r.result ? r.result : "");
+    (void)target_power_get_cached(1, &en, NULL);
+    CHECK(!en, "a failed write records nothing");
+    seq_run_free(&r);
+    /* two power steps 0.3 ms apart: refused, or a warning with allow_overlap */
+    static const char *two = "def f(bp):\n    bp.power_on(\"5v\")\n    sleep(300 * us)\n    bp.power_on(\"external\")\n";
+    CHECK(prep(&r, two, NULL, &e) == SEQ_E_SCHEDULE && e.step == 2 && e.other == 0 && !strcmp(e.bp, "power_i2c"),
+          "0.3 ms: %d step %d other %d %s | %s", e.code, e.step, e.other, e.bp, e.msg);
+    seq_run_free(&r);
+    seq_opts_t o = opts(NULL, NULL, 0, true);
+    CHECK(prep(&r, two, &o, &e) == 0 && r.steps[2].conflict == 0, "allow_overlap: %d %s", e.code, e.msg);
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"conflict_with\":0") && g_pwr_regs[1] == 0x81, "overlap run: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    CHECK(prep(&r, "def f(bp):\n    bp.power_on(\"5v\")\n    sleep(600 * us)\n    bp.power_off(\"5v\")\n", NULL, &e) == 0, "0.6 ms: %s", e.msg);
+    seq_run_free(&r);
+    /* chained: the second moves 0.6 ms on */
+    CHECK(prep(&r, "def f(bp):\n    bp.power_on(\"5v\")\n    bp.power_off(\"5v\")\n", NULL, &e) == 0 && (r.steps[1].xf & SEQ_XF_CHAIN) &&
+          r.steps[1].t >= (uint64_t)SEQ_POWER_GAP_NS * (SEQ_TICKS_PER_S / 1000000u) / 1000u, "chained: %s", e.msg);
+    seq_run_free(&r);
+    /* a delayed power change in the program: the plan cannot follow the register afterwards */
+    CHECK(prep(&r, "def f(bp):\n    bp.power_on(\"external\", 0.01)\n    sleep(1 * ms)\n    bp.power_on(\"5v\")\n", NULL, &e) == 0, "delay: %s", e.msg);
+    CHECK(r.steps[0].level == SEQ_LV_BEST_EFFORT && r.steps[2].level == SEQ_LV_BEST_EFFORT, "after a delay: %u %u", r.steps[0].level, r.steps[2].level);
+    seq_run_free(&r);
+    /* the bus not free at the step's time */
+    CHECK(prep(&r, "def f(bp):\n    bp.power_on(\"5v\")\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    g_head_fail = true;
+    seq_run_sync(&r);
+    g_head_fail = false;
+    CHECK(r.result && strstr(r.result, "the I2C bus was not free"), "busy: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    g_pwr_regs[1] = 0;
+    target_power_split_done(1, false);
+    target_power_split_done(2, false);
+}
+
+/* ---- sensor faults ---- */
+
+static void test_sensor(void)
+{
+    printf("  sensor faults: the emulation's config write, the plan follows the bus faults\n");
+    seq_frame_t f;
+    CHECK(seq_split_static("{\"cmd\":\"sensor_fault\",\"instance\":\"imu\",\"type\":\"no_response\"}", &f, 0) == 1 && f.len == 10 &&
+          f.b[1] == CMD_I2C_CONFIG && f.res == SEQ_RES_FPGA, "static: no_response");
+    CHECK(seq_split_static("{\"cmd\":\"sensor_fault\",\"instance\":\"imu\",\"type\":\"bus_stuck\"}", &f, 0) == 1, "static: bus_stuck");
+    CHECK(seq_split_static("{\"cmd\":\"sensor_fault_clear\",\"instance\":\"imu\"}", &f, 0) == 1, "static: clear");
+    CHECK(seq_split_static("{\"cmd\":\"sensor_fault\",\"instance\":\"imu\",\"type\":\"stuck\"}", &f, 0) == 0, "static: an engine fault");
+    CHECK(seq_split_static("{\"cmd\":\"sensor_fault\",\"instance\":\"imu\",\"type\":\"no_response\",\"duration_s\":0.01}", &f, 0) == 1,
+          "static: a duration (the start is bounded)");
+
+    /* mute at t0, unmute 5 ms later: two bounded config writes, the manager told after each */
+    seq_run_t r; seq_err_t e;
+    g_sm_run = true; g_sm_i2c = true; g_sm_state = 0; g_sm_posts = g_sm_cmds = 0;
+    CHECK(prep(&r, "def f(bp):\n    bp.sensor.fault(\"imu\", \"no_response\")\n    sleep(5 * ms)\n    bp.sensor.fault_clear(\"imu\")\n", NULL, &e) == 0,
+          "prepare: %s", e.msg);
+    for (unsigned i = 0; i < r.nsteps; i++) if (r.steps[i].kind == SQ_K_CALL) CHECK(r.steps[i].level == SEQ_LV_BOUNDED, "step %u level", i);
+    g_wn = 0;
+    seq_run_sync(&r);
+    const char *res = r.result ? r.result : "";
+    CHECK(strstr(res, "\"faults\":[]") != NULL, "run: %s", res);
+    CHECK(g_wn == 20 && g_wire[0] == 9 && g_wire[1] == CMD_I2C_CONFIG && g_wire[6] == 0x11 && g_wire[11] == CMD_I2C_CONFIG && g_wire[16] == 0x01,
+          "the two config writes (%u bytes): flags %02x then %02x", g_wn, g_wire[6], g_wire[16]);
+    CHECK(g_sm_posts == 2 && g_sm_post_type == 0 && g_sm_cmds == 0, "posts %u (last type %u), handler runs %u", g_sm_posts, g_sm_post_type, g_sm_cmds);
+    CHECK(r.res[0].late_ns < 2000 && r.res[2].late_ns < 2000, "late %ld %ld ns", (long)r.res[0].late_ns, (long)r.res[2].late_ns);
+    CHECK(r.res[0].masked_ns > 20000 && r.res[0].masked_ns < 30000, "masked %u ns (the 9-byte config frame and the guard)", (unsigned)r.res[0].masked_ns);
+    seq_run_free(&r);
+
+    /* muted before the run, then bus_stuck: the write keeps the mute; bus_stuck ends by itself, so the clear after it
+       runs best effort */
+    g_sm_state = SM_SEQ_MUTE; g_sm_posts = g_sm_cmds = 0;
+    CHECK(prep(&r, "def f(bp):\n    bp.sensor.fault(\"imu\", \"bus_stuck\", 0.5)\n    sleep(1 * ms)\n    bp.sensor.fault_clear(\"imu\")\n", NULL, &e) == 0,
+          "prepare: %s", e.msg);
+    CHECK(r.steps[0].level == SEQ_LV_BOUNDED && r.steps[2].level == SEQ_LV_BEST_EFFORT, "levels %u %u", r.steps[0].level, r.steps[2].level);
+    g_wn = 0;
+    seq_run_sync(&r);
+    CHECK(g_wn == 10 && g_wire[6] == 0x31, "mute and stuck: flags %02x", g_wire[6]);
+    CHECK(g_sm_posts == 1 && g_sm_post_type == 6 && g_sm_post_us == 500000u && g_sm_cmds == 1, "posts %u type %u (%u us), handler runs %u",
+          g_sm_posts, g_sm_post_type, (unsigned)g_sm_post_us, g_sm_cmds);
+    seq_run_free(&r);
+    /* bus_stuck over 1 s: refused before anything runs, as the handler refuses it */
+    g_sm_state = 0;
+    CHECK(prep(&r, "def f(bp):\n    bp.sensor.fault(\"imu\", \"bus_stuck\", 2)\n", NULL, &e) == SEQ_E_STEP && strstr(e.msg, "at most 1 s"), "bus_stuck 2 s: %d %s",
+          e.code, e.msg);
+    seq_run_free(&r);
+    /* no_response with a duration: bounded start, then the plan stops following the instance */
+    CHECK(prep(&r, "def f(bp):\n    bp.sensor.fault(\"imu\", \"no_response\", 0.002)\n    sleep(1 * ms)\n    bp.sensor.fault_clear(\"imu\")\n", NULL, &e) == 0,
+          "prepare: %s", e.msg);
+    CHECK(r.steps[0].level == SEQ_LV_BOUNDED && r.steps[2].level == SEQ_LV_BEST_EFFORT, "levels %u %u", r.steps[0].level, r.steps[2].level);
+    seq_run_free(&r);
+
+    /* an engine fault (best effort) first: the plan stops following the manager */
+    g_sm_state = 0;
+    CHECK(prep(&r, "def f(bp):\n    bp.sensor.fault(\"imu\", \"stuck\")\n    sleep(1 * ms)\n    bp.sensor.fault(\"imu\", \"no_response\")\n", NULL, &e) == 0,
+          "prepare: %s", e.msg);
+    CHECK(r.steps[0].level == SEQ_LV_BEST_EFFORT && r.steps[2].level == SEQ_LV_BEST_EFFORT, "levels %u %u", r.steps[0].level, r.steps[2].level);
+    seq_run_free(&r);
+    /* other faults on already, an SPI sensor's bus_stuck, a sensor that does not run: best effort */
+    static const struct { uint8_t state; bool i2c, run; const char *src; } be[] = {
+        { SM_SEQ_OTHER, true, true, "def f(bp):\n    bp.sensor.fault_clear(\"imu\")\n" },
+        { 0, false, true, "def f(bp):\n    bp.sensor.fault(\"imu\", \"bus_stuck\")\n" },
+        { 0, true, false, "def f(bp):\n    bp.sensor.fault(\"imu\", \"no_response\")\n" },
+        { 0, true, true, "def f(bp):\n    bp.sensor.fault(\"other\", \"no_response\")\n" },
+    };
+    for (unsigned k = 0; k < sizeof(be) / sizeof(be[0]); k++) {
+        g_sm_state = be[k].state; g_sm_i2c = be[k].i2c; g_sm_run = be[k].run;
+        CHECK(prep(&r, be[k].src, NULL, &e) == 0 && r.steps[0].level == SEQ_LV_BEST_EFFORT, "case %u: level %u (%s)", k, r.steps[0].level, e.msg);
+        seq_run_free(&r);
+    }
+    /* the instance stopped between prepare and the step: the write went out, the step fails */
+    g_sm_state = 0; g_sm_i2c = true; g_sm_run = true;
+    CHECK(prep(&r, "def f(bp):\n    bp.sensor.fault(\"imu\", \"no_response\")\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    g_sm_run = false;
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "stopped before its fault was recorded"), "gone: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    g_sm_run = true;
+}
+
+/* ---- can.write ---- */
+typedef struct { const char *json; bool bus_fd; int rc; uint32_t id; bool ext, rtr, fd, brs; uint8_t dlc; } can_case_t;
+static void test_can(void)
+{
+    printf("  can.write: the head resolves to the handler's frame at the step\n");
+    /* what handle_can_write's can_parse_frame makes of each request on a classic or an FD bus */
+    static const can_case_t k[] = {
+        { "{\"cmd\":\"can_write\",\"id\":291,\"ext\":false,\"rtr\":false,\"data\":[1,2]}", false, 0, 291, false, false, false, true, 2 },
+        { "{\"cmd\":\"can_write\",\"id\":291,\"ext\":false,\"rtr\":false,\"data\":[1,2]}", true, 0, 291, false, false, true, true, 2 },
+        { "{\"cmd\":\"can_write\",\"id\":256,\"ext\":false,\"rtr\":true}", true, 0, 256, false, true, false, true, 0 },
+        { "{\"cmd\":\"can_write\",\"id\":256,\"ext\":false,\"rtr\":true,\"fd\":true}", true, -1, 0, false, false, false, false, 0 },
+        { "{\"cmd\":\"can_write\",\"id\":417001744,\"ext\":true,\"rtr\":false,\"data\":[1,2,3],\"fd\":false,\"brs\":false}", true, 0, 417001744, true, false, false, false, 3 },
+        { "{\"cmd\":\"can_write\",\"id\":2047,\"ext\":false,\"rtr\":false,\"data\":[0,1,2,3,4,5,6,7,8,9,10,11],\"brs\":false}", false, -1, 0, false, false, false, false, 0 },
+        { "{\"cmd\":\"can_write\",\"id\":2047,\"ext\":false,\"rtr\":false,\"data\":[0,1,2,3,4,5,6,7,8,9,10,11],\"brs\":false}", true, 0, 2047, false, false, true, false, 12 },
+        { "{\"cmd\":\"can_write\",\"id\":5,\"ext\":false,\"rtr\":false,\"data\":[9],\"fd\":true}", false, 0, 5, false, false, true, true, 1 },
+    };
+    for (unsigned i = 0; i < sizeof(k) / sizeof(k[0]); i++) {
+        seq_frame_t f;
+        CHECK(seq_split_static(k[i].json, &f, 0) == 1 && f.kind == SEQ_FK_CAN && f.res == SEQ_RES_CAN1 && !(f.flags & SEQ_FF_ASYNC), "%u: split", i);
+        can_frame_t c;
+        const int rc = can_seq_decode(f.b + 1, f.b[0], k[i].bus_fd, &c);
+        CHECK(rc == k[i].rc, "%u: decode %d", i, rc);
+        if (rc == 0)
+            CHECK(c.id == k[i].id && c.ext == k[i].ext && c.rtr == k[i].rtr && c.fd == k[i].fd && c.brs == k[i].brs && c.dlc == k[i].dlc &&
+                  (c.dlc == 0 || (c.data[0] == (i == 7 ? 9 : i == 6 ? 0 : 1) && c.data[c.dlc - 1] == (i == 6 ? 11 : i == 4 ? 3 : i == 7 ? 9 : 2))),
+                  "%u: id %u ext %d rtr %d fd %d brs %d dlc %u", i, c.id, c.ext, c.rtr, c.fd, c.brs, c.dlc);
+    }
+    {   /* 33 data bytes: best effort */
+        char j[256] = "{\"cmd\":\"can_write\",\"id\":1,\"data\":[0";
+        for (int b = 1; b < 33; b++) snprintf(j + strlen(j), sizeof(j) - strlen(j), ",%d", b);
+        strncat(j, "],\"fd\":true}", sizeof(j) - strlen(j) - 1);
+        seq_frame_t f;
+        CHECK(seq_split_static(j, &f, 0) == 0, "33 bytes");
+        j[strlen(j) - 15] = 0;   /* drop the 33rd byte and the tail: 32 bytes */
+        strncat(j, "],\"fd\":true}", sizeof(j) - strlen(j) - 1);
+        CHECK(seq_split_static(j, &f, 0) == 1 && f.b[0] == 6 + 32, "32 bytes: %s", j);
+        uint32_t lat, ex;
+        seq_frame_cost(&f, 0, &lat, &ex);
+        CHECK(lat == SEQ_CAN_PUT_NS + SEQ_CAN_SOF_NS && ex == SEQ_CAN_PUT_NS, "can cost lat %u exec %u", lat, ex);
+    }
+    /* a program: two frames chained, one 1 ms later; then the bus refusing one */
+    seq_run_t r; seq_err_t e;
+    CHECK(prep(&r, "def f(bp):\n    bp.can.write(0x123, b\"\\x01\\x02\")\n    bp.can.write(0x124, [3])\n    sleep(1 * ms)\n    bp.can.write(0x7FF, [1, 2, 3, 4], fd=True)\n", NULL, &e) == 0,
+          "prepare: %s", e.msg);
+    for (unsigned i = 0; i < r.nsteps; i++) if (r.steps[i].kind == SQ_K_CALL) CHECK(r.steps[i].level == SEQ_LV_BOUNDED && r.steps[i].res == SEQ_RES_CAN1, "step %u", i);
+    CHECK(r.steps[1].xf & SEQ_XF_CHAIN, "chained");
+    g_execs = 0;
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"faults\":[]") && strstr(r.result, "\"resource\":\"can1\"") && g_execs == 3, "run: %s", r.result ? r.result : "");
+    CHECK(g_head[0] == 10 && g_head[1] == 0xFF && g_head[2] == 0x07 && g_head[5] == (SEQ_CAN_FD | SEQ_CAN_FD_SET | SEQ_CAN_BRS) && g_head[6] == 4, "last head");
+    seq_run_free(&r);
+    CHECK(prep(&r, "def f(bp):\n    bp.can.write(0x123, [1])\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    g_head_fail = true;
+    seq_run_sync(&r);
+    g_head_fail = false;
+    CHECK(r.result && strstr(r.result, "\"status\":\"failed\"") && strstr(r.result, "CAN frame was refused"), "refused: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+}
+
+/* ---- adc_read ---- */
+static void test_adc(void)
+{
+    printf("  adc_read: the capture command timed, the value read back after\n");
+    seq_run_t r; seq_err_t e;
+    seq_frame_t f;
+    CHECK(seq_split_static("{\"cmd\":\"adc_read\",\"source\":\"ext\"}", &f, 0) == 1 && f.res == SEQ_RES_ADC && (f.flags & SEQ_FF_PRE) &&
+          (f.flags & SEQ_FF_VALUE) && f.b[0] == 11 && f.b[1] == 0x31, "static split");
+    CHECK(seq_split_static("{\"cmd\":\"adc_read\",\"source\":\"ext\"}", &f, 39) == 1 && f.b[0] == 5 && f.b[1] == 0x20, "static split, gateware 39");
+    CHECK(seq_split_static("{\"cmd\":\"adc_read\",\"source\":\"ext\",\"range\":\"low\"}", &f, 0) == 0, "range: best effort");
+    CHECK(seq_split_static("{\"cmd\":\"adc_read\",\"source\":\"3v3\"}", &f, 0) == 0, "a DAC path: the handler refuses");
+    /* routed before the run: bounded; the check and the return see the read-back value */
+    g_path = ANALOG_PATH_ADC_EXT; g_adc_armed = g_adc_posts = 0;
+    static const char *one = "def f(bp):\n    v = bp.adc_read(\"ext\")\n    check(v > 1.0, \"low\")\n    return v * 2\n";
+    CHECK(prep(&r, one, NULL, &e) == 0 && r.steps[0].level == SEQ_LV_BOUNDED && r.steps[0].res == SEQ_RES_ADC, "prepare: %s", e.msg);
+    uint32_t lat, ex;
+    seq_frame_cost((const seq_frame_t *)(const void *)(r.pool + r.steps[0].frame), 256u, &lat, &ex);
+    CHECK(r.steps[0].comp_ns == lat && lat > 22000u + 3000u && lat < 30000u && r.steps[0].win_ns < SEQ_WINDOW_MAX_NS, "lat %u win %u", lat, r.steps[0].win_ns);
+    seq_run_sync(&r);
+    const char *res = r.result ? r.result : "";
+    CHECK(strstr(res, "\"faults\":[]") && strstr(res, "\"resource\":\"adc\"") && g_adc_posts == 1 && g_adc_armed == 0 && r.res[0].value == 1.25 &&
+          strstr(res, "\"value\":2.5") && strstr(res, "\"data\":{\"value\":1.25}"), "run: %s", res);
+    seq_run_free(&r);
+    /* the arm before the window takes 23 us (bench): a read at t0 and one chained after it are still on time */
+    g_pre_cost = 23u * (SEQ_TICKS_PER_S / 1000000u);
+    CHECK(prep(&r, "def f(bp):\n    v = bp.adc_read(\"ext\")\n    w = bp.adc_read(\"ext\")\n    sleep(1 * ms)\n    x = bp.adc_read(\"ext\")\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"faults\":[]"), "pre cost: %s", r.result ? r.result : "");
+    for (unsigned i = 0; i < r.nsteps; i++)
+        if (r.steps[i].kind == SQ_K_CALL) CHECK(r.res[i].late_ns < 2000, "step %u late %ld ns with a 23 us arm", i, (long)r.res[i].late_ns);
+    g_pre_cost = 0;
+    seq_run_free(&r);
+    /* a failing check: the value came back before it */
+    g_adc_mv = 800;
+    CHECK(prep(&r, one, NULL, &e) == 0, "prepare: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "check failed: low"), "check: %s", r.result ? r.result : "");
+    g_adc_mv = 1250;
+    seq_run_free(&r);
+    /* not routed: best effort (the handler routes and settles) */
+    g_path = ANALOG_PATH_DAC_5V; g_qch = DAC_QUAD_B;
+    CHECK(prep(&r, one, NULL, &e) == 0 && r.steps[0].level == SEQ_LV_BEST_EFFORT, "unrouted: %u", r.steps[0].level);
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"value\":2.6"), "best effort: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* routed in the program: bounded only 20 ms after */
+    g_path = ANALOG_PATH_DAC_5V; g_qch = DAC_QUAD_B;
+    CHECK(prep(&r, "def f(bp):\n    bp.dac_output(\"cal1\")\n    sleep(5 * ms)\n    v = bp.adc_read(\"cal1\")\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    CHECK(r.steps[2].level == SEQ_LV_BEST_EFFORT, "5 ms: %u", r.steps[2].level);
+    seq_run_free(&r);
+    CHECK(prep(&r, "def f(bp):\n    bp.dac_output(\"cal1\")\n    sleep(25 * ms)\n    v = bp.adc_read(\"cal1\")\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    CHECK(r.steps[2].level == SEQ_LV_BOUNDED, "25 ms: %u", r.steps[2].level);
+    seq_run_free(&r);
+    /* the burst not settled: the step fails with the handler's text */
+    g_path = ANALOG_PATH_ADC_EXT; g_adc_bad = true; g_adc_posts = 0;
+    CHECK(prep(&r, one, NULL, &e) == 0, "prepare: %s", e.msg);
+    seq_run_sync(&r);
+    g_adc_bad = false;
+    CHECK(r.result && strstr(r.result, "\"status\":\"failed\"") && strstr(r.result, "input not settled on adc_ext") && g_adc_posts == 1, "not settled: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* the ADC busy at the step: no window, a fault */
+    g_adc_busy = true; g_execs = 0;
+    CHECK(prep(&r, one, NULL, &e) == 0, "prepare: %s", e.msg);
+    seq_run_sync(&r);
+    g_adc_busy = false;
+    CHECK(r.result && strstr(r.result, "the ADC busy") && g_execs == 0, "busy: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* two reads 0.1 ms apart: refused; chained: 0.2 ms apart */
+    CHECK(prep(&r, "def f(bp):\n    v = bp.adc_read(\"ext\")\n    sleep(100 * us)\n    w = bp.adc_read(\"ext\")\n", NULL, &e) == SEQ_E_SCHEDULE && !strcmp(e.bp, "adc"),
+          "0.1 ms: %d %s %s", e.code, e.bp, e.msg);
+    seq_run_free(&r);
+    g_adc_posts = 0;
+    CHECK(prep(&r, "def f(bp):\n    v = bp.adc_read(\"ext\")\n    w = bp.adc_read(\"ext\")\n    return w - v\n", NULL, &e) == 0 && (r.steps[1].xf & SEQ_XF_CHAIN) &&
+          r.steps[1].t >= (uint64_t)SEQ_ADC_BUSY_NS * (SEQ_TICKS_PER_S / 1000000u) / 1000u, "chained: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"faults\":[]") && g_adc_posts == 2 && g_adc_armed == 0, "two: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    g_path = ANALOG_PATH_DAC_5V; g_qch = DAC_QUAD_B;
+}
+
+/* ---- spi.xfer / i2c.write ---- */
+static void test_bus(void)
+{
+    printf("  bus writes: the handler's first frames timed, its tail after\n");
+    seq_frame_t f;
+    /* spi.xfer: CMD_SPI_CS 1, then SWD_FEED with the bytes bit-reversed (fpga_spi_cs, fpga_spi_xfer) */
+    CHECK(seq_split_static("{\"cmd\":\"spi_xfer\",\"tx\":\"AQID\"}", &f, 0) == 1 && f.res == SEQ_RES_BUS && (f.flags & SEQ_FF_PRE), "spi split");
+    static const uint8_t spi_want[] = { 2, 0x56, 1, 6, 0x51, 3, 0, 0x80, 0x40, 0xC0 };
+    CHECK(f.len == sizeof(spi_want) && !memcmp(f.b, spi_want, sizeof(spi_want)), "spi frames");
+    if (f.len != sizeof(spi_want) || memcmp(f.b, spi_want, sizeof(spi_want))) dump("spi", f.b, f.len);
+    CHECK(seq_split_static("{\"cmd\":\"spi_xfer\",\"tx\":\"AQIDBAUGBwgJCgsM\"}", &f, 0) == 1, "12 bytes");
+    CHECK(seq_split_static("{\"cmd\":\"spi_xfer\",\"tx\":\"AQIDBAUGBwgJCgsMDQ\"}", &f, 0) == 0, "13 bytes: best effort");
+    CHECK(seq_split_static("{\"cmd\":\"spi_xfer\",\"tx\":\"AQID\",\"cs\":\"hold\"}", &f, 0) == 0, "cs hold: best effort");
+    /* i2c.write: i2c_txn_xfer's tokens in one SWD_FEED */
+    static const uint8_t w[] = { 0x10, 0xAB };
+    i2c_txn_t t;
+    CHECK(i2c_txn_xfer(&t, 0x50, w, 2, 0) == 0, "txn");
+    CHECK(seq_split_static("{\"cmd\":\"i2c_xfer\",\"addr\":80,\"write\":\"EKs\"}", &f, 0) == 1 && f.b[0] == 3 + t.ntok && f.b[1] == 0x51 &&
+          f.b[2] == t.ntok && f.b[3] == 0 && !memcmp(f.b + 4, t.tok, t.ntok), "i2c tokens");
+    CHECK(seq_split_static("{\"cmd\":\"i2c_xfer\",\"addr\":80,\"write\":\"EKs\",\"read\":2}", &f, 0) == 0, "write_read: best effort");
+    CHECK(seq_split_static("{\"cmd\":\"i2c_xfer\",\"addr\":80,\"write\":\"AQIDBAUGBw\"}", &f, 0) == 0, "7 bytes: best effort");
+    /* a session before the run: bounded, the tail after */
+    seq_run_t r; seq_err_t e;
+    g_spi_armed = true; g_i2c_armed = false; g_cs_held = false; g_spi_posts = 0;
+    CHECK(prep(&r, "def f(bp):\n    bp.spi.xfer(b\"\\x01\\x02\\x03\")\n    bp.spi.xfer(b\"\\x04\")\n", NULL, &e) == 0 &&
+          r.steps[0].level == SEQ_LV_BOUNDED && r.steps[1].level == SEQ_LV_BOUNDED && r.steps[0].res == SEQ_RES_BUS, "prepare: %s", e.msg);
+    CHECK((r.steps[1].xf & SEQ_XF_CHAIN) && r.steps[1].t >= 25u * (SEQ_TICKS_PER_S / 1000000u), "chained after the transfer (24 us at 1 MHz)");
+    CHECK(r.steps[0].win_ns < 30000u, "spi window %u", r.steps[0].win_ns);
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"faults\":[]") && strstr(r.result, "\"resource\":\"bus\"") && g_spi_posts == 2 && g_bus_n == 1, "spi run: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* no session before the run, opened in setup: the plan follows it */
+    g_spi_armed = false;
+    CHECK(prep(&r, "def f(bp):\n    with setup():\n        bp.spi.start(1, 2, 3, 4)\n    bp.spi.xfer(b\"\\x01\")\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    for (unsigned i = 0; i < r.nsteps; i++)
+        if (r.steps[i].sec == SQ_SEC_BODY && r.steps[i].kind == SQ_K_CALL) CHECK(r.steps[i].level == SEQ_LV_BOUNDED, "after spi.start: %u", r.steps[i].level);
+    g_spi_posts = 0;
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"faults\":[]") && g_spi_posts == 1, "setup run: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* stopped in the program, or CS held before the run: best effort */
+    g_spi_armed = true;
+    CHECK(prep(&r, "def f(bp):\n    bp.spi.stop()\n    sleep(1 * ms)\n    bp.spi.xfer(b\"\\x01\")\n", NULL, &e) == 0 && r.steps[2].level == SEQ_LV_BEST_EFFORT, "after stop: %s", e.msg);
+    seq_run_free(&r);
+    g_cs_held = true;
+    CHECK(prep(&r, "def f(bp):\n    bp.spi.xfer(b\"\\x01\")\n", NULL, &e) == 0 && r.steps[0].level == SEQ_LV_BEST_EFFORT, "cs held");
+    g_cs_held = false;
+    seq_run_free(&r);
+    /* the tail fails: the step fails with the handler's text */
+    CHECK(prep(&r, "def f(bp):\n    bp.spi.xfer(b\"\\x01\")\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    g_bus_fail = true;
+    seq_run_sync(&r);
+    g_bus_fail = false;
+    CHECK(r.result && strstr(r.result, "\"status\":\"failed\"") && strstr(r.result, "spi transfer failed"), "tail fails: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* the session gone at the step: no window */
+    CHECK(prep(&r, "def f(bp):\n    bp.spi.xfer(b\"\\x01\")\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    g_spi_armed = false; g_execs = 0;
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "bus session gone") && g_execs == 0, "gone: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* i2c.write bounded, i2c.read best effort */
+    g_i2c_armed = true; g_i2c_posts = 0;
+    CHECK(prep(&r, "def f(bp):\n    bp.i2c.write(0x50, b\"\\x10\\xab\")\n    sleep(1 * ms)\n    bp.i2c.read(0x50, 2)\n", NULL, &e) == 0 &&
+          r.steps[0].level == SEQ_LV_BOUNDED && r.steps[2].level == SEQ_LV_BEST_EFFORT, "i2c prepare: %s", e.msg);
+    CHECK(r.steps[0].win_ns < 40000u, "i2c window %u", r.steps[0].win_ns);
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"faults\":[]") && g_i2c_posts == 1 && g_bus_n == 2, "i2c run: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    g_i2c_armed = g_spi_armed = false;
+}
+
+static void test_late(void)
+{
+    printf("  a late step: a timing warning\n");
+    seq_run_t r; seq_err_t e;
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(1 * ms)\n    bp.gpio(3).low()\n    sleep(1 * ms)\n    bp.gpio(3).high()\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    g_exec_extra = 1500u * (SEQ_TICKS_PER_S / 1000000u);   /* every write takes 1.5 ms longer: the next is late */
+    seq_run_sync(&r);
+    const char *res = r.result ? r.result : "";
+    CHECK(strstr(res, "\"cat\":\"timing\",\"step\":2,"), "timing fault: %s", res);
+    CHECK(strstr(res, "\"status\":\"done\"") && strstr(res, "\"ok\":true"), "a warning only: %s", res);
+    seq_run_free(&r);
+}
+
+static void test_schedule(void)
+{
+    printf("  schedule: link, guard, window cap, stepper, allow_overlap\n");
+    seq_run_t r; seq_err_t e;
+    /* two writes 2 us apart on the link */
+    static const char *close = "def f(bp):\n    bp.gpio(3).high()\n    sleep(2 * us)\n    bp.gpio(4).high()\n";
+    CHECK(prep(&r, close, NULL, &e) == SEQ_E_SCHEDULE && e.step == 2 && e.line == 4 && e.other == 0 && !strcmp(e.bp, "fpga"),
+          "link conflict: %d step %d line %u other %d %s | %s", e.code, e.step, e.line, e.other, e.bp, e.msg);
+    seq_run_free(&r);
+    /* far enough: the write (~7 us) + the guard (5 us) + the loop's margin (2.5 us) */
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(15 * us)\n    bp.gpio(4).high()\n", NULL, &e) == 0, "15 us: %s", e.msg);
+    seq_run_free(&r);
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(14 * us)\n    bp.gpio(4).high()\n", NULL, &e) == SEQ_E_SCHEDULE, "14 us: %d", e.code);
+    seq_run_free(&r);
+    /* inside the guard */
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(9 * us)\n    bp.gpio(4).high()\n", NULL, &e) == SEQ_E_SCHEDULE, "guard: %d", e.code);
+    seq_run_free(&r);
+    /* no sleep between them: the second chains (moved after the first write + the guard), later steps move too */
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    bp.gpio(3).low()\n    sleep(1 * ms)\n    bp.gpio(4).high()\n", NULL, &e) == 0,
+          "chained: %s", e.msg);
+    {
+        const double t1 = (double)r.steps[1].t * 1e6 / SEQ_TICKS_PER_S, t3 = (double)r.steps[3].t * 1e6 / SEQ_TICKS_PER_S;
+        CHECK((r.steps[1].xf & SEQ_XF_CHAIN) && !(r.steps[0].xf & SEQ_XF_CHAIN) && !(r.steps[3].xf & SEQ_XF_CHAIN), "chain flags");
+        CHECK(t1 > 14.0 && t1 < 15.0, "chained step at %.2f us (write end + guard + margin)", t1);
+        CHECK(t3 > 1014.0 && t3 < 1015.0, "the step after the sleep moved with it: %.2f us", t3);
+        CHECK(r.steps[1].level == SEQ_LV_BOUNDED, "chained stays bounded");
+    }
+    g_loop_cost = 2 * (SEQ_TICKS_PER_S / 1000000u);   /* the executor's loop: 2 us between two windows */
+    seq_run_sync(&r);
+    g_loop_cost = 0;
+    CHECK(r.res[1].late_ns < 300 && r.res[1].masked_ns >= SEQ_GUARD_NS, "chained step late %d ns, masked %u ns", r.res[1].late_ns, r.res[1].masked_ns);
+    CHECK(r.result && strstr(r.result, "\"chained\":true") && strstr(r.result, "\"faults\":[]"), "chained result: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* chained trains: the second starts after the first ends */
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio.pulse(5, 100 * us, 3)\n    bp.gpio.pulse(5, 100 * us)\n", NULL, &e) == 0, "chained trains: %s", e.msg);
+    CHECK((r.steps[1].xf & SEQ_XF_CHAIN) && (double)r.steps[1].t * 1e6 / SEQ_TICKS_PER_S >= 605.0, "second train at %.1f us",
+          (double)r.steps[1].t * 1e6 / SEQ_TICKS_PER_S);
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"faults\":[]") && la_pins_fn(5) == LA_FN_STEP, "chained trains ran: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* an at() is explicit: a chain does not move it, a collision is refused */
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    bp.gpio(3).low()\n    at(15 * us)\n    bp.gpio(4).high()\n", NULL, &e) == SEQ_E_SCHEDULE,
+          "at after a chain: %d %s", e.code, e.msg);
+    seq_run_free(&r);
+    /* allow_overlap: it runs, the result marks the pair */
+    seq_opts_t o = opts(NULL, NULL, 0, true);
+    CHECK(prep(&r, close, &o, &e) == 0, "allow_overlap: %s", e.msg);
+    CHECK(r.steps[2].conflict == 0, "conflict_with %d", r.steps[2].conflict);
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"conflict_with\":0"), "result: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* a second train while the first runs (100 steps x 200 us = 20 ms) */
+    static const char *trains = "def f(bp):\n    bp.la_step(5, 100, 100 * us)\n    sleep(1 * ms)\n    bp.la_step(6, 1, 100 * us)\n";
+    CHECK(prep(&r, trains, NULL, &e) == SEQ_E_SCHEDULE && !strcmp(e.bp, "stepper") && e.other == 0, "stepper: %d %s %s", e.code, e.bp, e.msg);
+    seq_run_free(&r);
+    CHECK(prep(&r, "def f(bp):\n    bp.la_step(5, 2, 100 * us)\n    sleep(1 * ms)\n    bp.la_step(6, 1, 100 * us)\n", NULL, &e) == 0, "trains apart: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"faults\":[]"), "two trains: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* the window cap: trigger_out + mark_steps + a la_step with its direction pin in one write */
+    o = opts("TRIG", "LA2", 0, false);
+    const int rc = prep(&r, "def f(bp):\n    bp.la_step(5, 1, 100 * us, 6, 1)\n", &o, &e);
+    CHECK(rc == 0 || rc == SEQ_E_SCHEDULE, "cap: %d %s", rc, e.msg);
+    if (rc == 0) CHECK(r.steps[0].win_ns <= SEQ_WINDOW_MAX_NS, "window %u ns", r.steps[0].win_ns);
+    seq_run_free(&r);
+    /* the same on the slower link (/128): longer than the cap, refused whatever allow_overlap says */
+    g_bit = 512u;
+    o.allow_overlap = true;
+    CHECK(prep(&r, "def f(bp):\n    bp.la_step(5, 1, 100 * us, 6, 1)\n", &o, &e) == SEQ_E_SCHEDULE && strstr(e.msg, "masks interrupts"),
+          "window cap: %d %s", e.code, e.msg);
+    seq_run_free(&r);
+    g_bit = 256u;
+}
+
+static void test_require(void)
+{
+    printf("  require\n");
+    seq_run_t r; seq_err_t e;
+    seq_opts_t o = opts(NULL, NULL, SEQ_REQ_BOUNDED, false);
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(1 * ms)\n    bp.adc_read(\"ext\")\n", &o, &e) == SEQ_E_LEVEL &&
+          e.step == 2 && e.line == 4 && strstr(e.msg, "adc_read"), "require: %d step %d line %u %s", e.code, e.step, e.line, e.msg);
+    seq_run_free(&r);
+    CHECK(prep(&r, k_prog, &o, &e) == 0, "all bounded: %s", e.msg);
+    seq_run_free(&r);
+    o.require = SEQ_REQ_HARD;
+    CHECK(prep(&r, k_prog, &o, &e) == SEQ_E_LEVEL && strstr(e.msg, "hard timing is not available") && e.res == SEQ_REQ_HARD &&
+          e.other == SEQ_LV_BOUNDED && e.step == 0 && e.line == 2, "hard: %d %s", e.code, e.msg);
+    seq_run_free(&r);
+    o.require = SEQ_REQ_NONE;
+    /* a pin an unsplit step changed is not known any more: best effort after it */
+    CHECK(prep(&r, "def f(bp):\n    bp.pull(1, \"up\")\n    sleep(1 * ms)\n    bp.gpio(1).low()\n    sleep(1 * ms)\n    bp.gpio(5).low()\n", &o, &e) == 0,
+          "unknown: %s", e.msg);
+    CHECK(r.steps[0].level == SEQ_LV_BEST_EFFORT && r.steps[2].level == SEQ_LV_BEST_EFFORT && r.steps[4].level == SEQ_LV_BOUNDED,
+          "levels %u %u %u", r.steps[0].level, r.steps[2].level, r.steps[4].level);
+    seq_run_sync(&r);
+    CHECK(la_pins_fn(1) == LA_FN_GPIO && la_pins_level(1) == 0 && la_pins_fn(5) == LA_FN_GPIO, "state after a mixed run");
+    CHECK(r.result && strstr(r.result, "\"level\":\"best_effort\"") && strstr(r.result, "\"unsplit\":true"), "result: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* a refused step in the body: the handler's code */
+    CHECK(prep(&r, "def f(bp):\n    bp.la_step(5, 100, 100 * us)\n    sleep(1 * ms)\n    bp.gpio(5).high()\n", NULL, &e) == SEQ_E_STEP &&
+          !strcmp(e.bp, "BP0031") && e.step == 2, "refused: %d %s %s", e.code, e.bp, e.msg);
+    seq_run_free(&r);
+}
+
+static void test_trigger_mark(void)
+{
+    printf("  trigger_out and mark_steps\n");
+    seq_run_t r; seq_err_t e;
+    /* the builtin: a 1 us pulse (one step of the stepper) */
+    CHECK(prep(&r, "def f(bp):\n    bp.trigger_out(\"LA7\")\n    sleep(1 * ms)\n    bp.gpio(3).high()\n", NULL, &e) == 0, "builtin: %s", e.msg);
+    CHECK((r.steps[0].xf & SEQ_XF_TRIGGER) && r.steps[0].level == SEQ_LV_BOUNDED, "trigger step");
+    seq_run_sync(&r);
+    const uint16_t w1 = step_delay_wire(1, 59);
+    const uint8_t want[] = { 6, CMD_GPIO_STEP, 6, 1, 0, (uint8_t)w1, (uint8_t)(w1 >> 8), 3, CMD_GPIO_SET, 2, 1 };
+    CHECK(g_wn == sizeof(want) && !memcmp(g_wire, want, sizeof(want)), "trigger wire");
+    if (g_wn != sizeof(want) || memcmp(g_wire, want, sizeof(want))) dump("got", g_wire, g_wn);
+    CHECK(r.result && strstr(r.result, "\"trigger\":true"), "result: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* the builtin as a level: the pin's asserted state */
+    CHECK(prep(&r, "def f(bp):\n    bp.trigger_out(\"LA7\", level=1)\n", NULL, &e) == 0, "level: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(g_wn == 4 && g_wire[1] == CMD_GPIO_SET && g_wire[2] == 6 && g_wire[3] == 1, "level wire");
+    seq_run_free(&r);
+    /* the run option: a pulse on TRIG (LA1) at t0, its own write when the first step is far */
+    seq_opts_t o = opts("TRIG", NULL, 0, false);
+    CHECK(prep(&r, "def f(bp):\n    sleep(1 * ms)\n    bp.gpio(3).high()\n", &o, &e) == 0, "option: %s", e.msg);
+    CHECK(r.trig_la == 1 && r.trig_step < 0, "trig la %d step %d", r.trig_la, r.trig_step);
+    seq_run_sync(&r);
+    const uint8_t want2[] = { 6, CMD_GPIO_STEP, 0, 1, 0, (uint8_t)w1, (uint8_t)(w1 >> 8), 3, CMD_GPIO_SET, 2, 1 };
+    CHECK(g_wn == sizeof(want2) && !memcmp(g_wire, want2, sizeof(want2)), "option wire");
+    if (g_wn != sizeof(want2) || memcmp(g_wire, want2, sizeof(want2))) dump("got", g_wire, g_wn);
+    CHECK(r.result && strstr(r.result, "\"trigger_out\":{\"la\":1,\"issued_us\":"), "result: %s", r.result ? r.result : "");
+    CHECK(la_pins_fn(1) == LA_FN_NONE, "LA1 back after the pulse (the plan put the ended pulse away): fn %d", (int)la_pins_fn(1));
+    seq_run_free(&r);
+    /* the first step right at t0: the pulse rides in its write */
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n", &o, &e) == 0, "merged: %s", e.msg);
+    CHECK(r.trig_step == 0, "merged into step %d", r.trig_step);
+    seq_run_sync(&r);
+    CHECK(g_execs == 1 && g_wn == sizeof(want2) && !memcmp(g_wire, want2, sizeof(want2)), "merged wire (%u writes)", g_execs);
+    CHECK(r.result && strstr(r.result, "\"with_step\":0"), "result: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* mark_steps: LA2 low before t0, toggled with each body step (best effort ones too) */
+    o = opts(NULL, "LA2", 0, false);
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(1 * ms)\n    bp.pull(1, \"up\")\n    sleep(1 * ms)\n    bp.gpio(3).low()\n", &o, &e) == 0,
+          "mark: %s", e.msg);
+    seq_run_sync(&r);
+    const uint8_t want3[] = { 3, CMD_GPIO_SET, 1, 0,                       /* the mark's start */
+                              3, CMD_GPIO_SET, 2, 1, 3, CMD_GPIO_SET, 1, 1, /* step 0, mark high */
+                              3, CMD_GPIO_SET, 1, 0,                       /* step 2 (best effort): mark low */
+                              3, CMD_GPIO_SET, 2, 0, 3, CMD_GPIO_SET, 1, 1, /* step 4, mark high */
+                              3, CMD_GPIO_SET, 1, 0 };                     /* the body ended: mark low again */
+    CHECK(g_wn == sizeof(want3) && !memcmp(g_wire, want3, sizeof(want3)), "mark wire");
+    if (g_wn != sizeof(want3) || memcmp(g_wire, want3, sizeof(want3))) dump("got", g_wire, g_wn);
+    CHECK(la_pins_fn(2) == LA_FN_GPIO && la_pins_level(2) == 0, "LA2 after: fn %d level %d", (int)la_pins_fn(2), la_pins_level(2));
+    CHECK(r.result && strstr(r.result, "\"mark_steps\":{\"la\":2}"), "result: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* a fault in the body: the mark pin goes back low too (step 2 is refused at run: LA9 has no pull) */
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(1 * ms)\n    bp.pull(9, \"up\")\n    sleep(1 * ms)\n    bp.gpio(3).low()\n", &o, &e) == 0,
+          "mark fault: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(r.failed && la_pins_level(2) == 0 && g_wn >= 4 && !memcmp(g_wire + g_wn - 4, "\x03\x40\x01\x00", 4), "mark low after a fault (failed %d)", r.failed);
+    seq_run_free(&r);
+    /* the next run starts from low: its first toggle drives it high */
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n", &o, &e) == 0, "mark again: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(g_wn == 16 && g_wire[11] == 1 && g_wire[15] == 0, "second run: mark high with the step, low at the end");
+    seq_run_free(&r);
+    /* the mark pin used by a step */
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(2).high()\n", &o, &e) == SEQ_E_BAD_ARG && strstr(e.msg, "mark_steps"), "mark pin: %s", e.msg);
+    seq_run_free(&r);
+    /* a trigger that cannot run bounded (in setup) */
+    CHECK(prep(&r, "def f(bp):\n    with setup():\n        bp.trigger_out(\"LA7\")\n    bp.gpio(3).high()\n", NULL, &e) == SEQ_E_BAD_ARG &&
+          strstr(e.msg, "trigger_out"), "trigger in setup: %d %s", e.code, e.msg);
+    seq_run_free(&r);
+}
+
+int main(void)
+{
+    setvbuf(stdout, NULL, _IONBF, 0);
+    printf("test_seq_split\n");
+    test_frames();
+    test_run();
+    test_post_deferred();
+    test_late();
+    test_dac();
+    test_power();
+    test_can();
+    test_adc();
+    test_bus();
+    test_sensor();
+    test_schedule();
+    test_require();
+    test_trigger_mark();
+    if (fails) { printf("test_seq_split: %d of %d checks FAILED\n", fails, checks); return 1; }
+    printf("test_seq_split: all %d checks passed\n", checks);
+    return 0;
+}

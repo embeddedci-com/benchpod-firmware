@@ -138,6 +138,32 @@ int la_step_begin(unsigned la, uint32_t steps, uint32_t delay_us, unsigned dir_l
     return 0;
 }
 
+/* ---- timed sequences: split la_step ------------------------------------------ */
+
+void la_step_settle(void) {
+    if (s_step.active && !fpga_la_step_busy()) step_finish();
+}
+
+bool la_step_running(void) { return s_step.active || fpga_la_step_busy(); }
+
+void la_step_finish_now(void) {
+    if (s_step.active) step_finish();
+}
+
+void la_step_commit_split(unsigned la, unsigned dir_la, unsigned flags, uint32_t train_us) {
+    la_step_finish_now();   /* the plan keeps trains apart: an earlier one has ended */
+    if (dir_la && !(flags & 2u)) la_pins_set_level(dir_la, (flags & 4u) ? 1u : 0u);
+    uint8_t p = (uint8_t)la, d = (uint8_t)dir_la;
+    if (flags & 1u) la_pins_claim(LA_FN_STEP, LA_GPIO_NONE, 0, &p, 1);
+    if (flags & 2u) la_pins_claim(LA_FN_STEP_DIR, LA_GPIO_NONE, 0, &d, 1);
+    s_step.active       = true;
+    s_step.la           = p;
+    s_step.dir_la       = d;
+    s_step.claimed_step = (flags & 1u) != 0;
+    s_step.claimed_dir  = (flags & 2u) != 0;
+    s_step.next_check   = make_timeout_time_us(train_us > STEP_BUSY_SETTLE_US ? train_us : STEP_BUSY_SETTLE_US);
+}
+
 /* ---- reconfiguration ------------------------------------------------------ */
 
 void la_pins_on_gateware_reconfigured(void) {

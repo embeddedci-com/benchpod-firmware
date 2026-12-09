@@ -3,6 +3,8 @@
  * can_timing.h).  No HAL: host-tested.
  */
 #include "can_timing.h"
+#include "can_bus.h"
+#include <string.h>
 
 /* FDCAN register limits (RM0481 NBTP / DBTP). */
 #define NOM_PRESC_MAX  512u
@@ -127,4 +129,20 @@ int can_len_to_dlc(uint32_t len, bool fd)
         if (can_dlc_to_len(c) >= len) return (int)c;
     }
     return -1;
+}
+
+/* can_seq_decode (can_timing.h); the flags are seq_split.h's SEQ_CAN_*. */
+int can_seq_decode(const uint8_t *h, unsigned n, bool bus_fd, struct can_frame_s *f)
+{
+    if (n < 6u || h[5] > 64u || n != 6u + h[5]) return -1;
+    memset(f, 0, sizeof(*f));
+    f->id  = (uint32_t)h[0] | (uint32_t)h[1] << 8 | (uint32_t)h[2] << 16 | (uint32_t)h[3] << 24;
+    f->ext = (h[4] & 0x01u) != 0u;
+    f->rtr = (h[4] & 0x02u) != 0u;
+    f->fd  = (h[4] & 0x08u) ? (h[4] & 0x04u) != 0u : (bus_fd && !f->rtr);
+    f->brs = (h[4] & 0x10u) != 0u;
+    if ((f->fd && f->rtr) || (h[5] > 8u && !f->fd)) return -1;
+    f->dlc = h[5];
+    memcpy(f->data, h + 6, h[5]);
+    return 0;
 }

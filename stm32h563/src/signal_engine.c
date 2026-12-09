@@ -161,6 +161,7 @@ static inline bool busy_read(void)
 #include "dac_link.h"      /* the flat cable's DAC pinout: no DAC frames on a mismatched pair */
 #include "module_link.h"
 #include "cloud_client.h"   /* caps resend after restoring an image */
+#include "seq_pod.h"       /* fpga_seq_write: timed sequences */
 #include "hw_worker.h"      /* hw_worker_is_current: SPI1 is the worker's */
 #include "ice40_switch.h"   /* skip a switch to the running image; switch counters */
 
@@ -1163,8 +1164,9 @@ bool dac_quad_c_level(uint16_t *code) {
    control byte of every later DAC start, bit1 = send {ctrl, code} once.  -2 = older gateware. */
 static int fpga_dac_ctrl(uint8_t flags, uint8_t ctrl, uint16_t code) {
     if (!gw_caps()->dac_ctrl) return -2;
-    uint8_t args[4] = { flags, ctrl, (uint8_t)(code & 0xFFu), (uint8_t)(code >> 8) };
-    return spi_cmd_write(CMD_DAC_CTRL, args, sizeof(args));
+    uint8_t fr[DAC_QUAD_FRAME_LEN];
+    dac_quad_ctrl_frame(flags, ctrl, code, fr);
+    return spi_cmd_write(fr[0], fr + 1, DAC_QUAD_FRAME_LEN - 1u);
 }
 
 /* Called before every DAC start: on v3r2 send the stream's control byte again.  The register
@@ -1193,6 +1195,15 @@ static int dac_start_prep(void) {
     return 0;
 }
 
+/* What a frame that went out to channel ch leaves: the +-12 V output's level, the live mask. */
+static void quad_note(int ch, uint16_t code) {
+    if (ch == DAC_QUAD_C) { s_quad_c_code = code; s_quad_c_known = true; }
+    if (ch >= DAC_QUAD_A && ch <= DAC_QUAD_C) {
+        if (code == dac_quad_park_code(ch)) s_quad_live &= (uint8_t)~(1u << ch);
+        else                                s_quad_live |= (uint8_t)(1u << ch);
+    }
+}
+
 int dac_quad_write(int ch, uint16_t code) {
     if (module_is_off()) return SE_ERR_MODULE_OFF;
     if (!dac_quad_present() || ch < DAC_QUAD_A || ch > DAC_QUAD_D) return -1;
@@ -1207,12 +1218,21 @@ int dac_quad_write(int ch, uint16_t code) {
        frame before then would replace it, so wait it out. */
     if (running) sleep_ms(2);
     else         busy_wait_us(5);
-    if (ch == DAC_QUAD_C) { s_quad_c_code = code; s_quad_c_known = true; }
-    if (ch <= DAC_QUAD_C) {
-        if (code == dac_quad_park_code(ch)) s_quad_live &= (uint8_t)~(1u << ch);
-        else                                s_quad_live |= (uint8_t)(1u << ch);
-    }
+    quad_note(ch, code);
     return 0;
+}
+
+int dac_quad_hold_ready(bool idle_known) {
+    if (!dac_quad_present() || !gw_caps()->dac_ctrl) return 1;
+    if (module_is_off() || module_dac_pinout_mismatch()) return 2;
+    uint8_t st = 0;
+    if (!idle_known && (fpga_status_read(&st) != 0 || (st & STATUS_DAC_RUN))) return 3;
+    return 0;
+}
+
+void dac_quad_hold_note(int ch, uint16_t code) {
+    dac_timed = false;
+    quad_note(ch, code);
 }
 
 /* dac_set_constant16 on v3r2: one frame on the selected channel instead of a looped 1-sample
@@ -2220,33 +2240,57 @@ static int fill_wave16(const char *waveform, uint32_t n, uint8_t amplitude,
    iCE40 overwrites addr 0 first when the path is healthy. See docs/adc-capture-cdc-review.md. */
 static const uint16_t CAP_NOWRITE_SENTINEL[4] = { 0xDEAD, 0xBEEF, 0xCAFE, 0xF00D };
 
+/* An ADC-only capture of `samples` at `divider`: the command and its arguments (b[0] the opcode), for
+   spi_cmd_write or a timed sequence's frame. Gateware v40 and later take CMD_CAPTURE with the LA count 0,
+   older ones START_CAPTURE (count16, divider16). Returns the length. */
+static unsigned adc_cap_cmd(uint8_t b[11], size_t samples, uint32_t divider) {
+    const uint16_t wire = cap_divider_wire(divider, s_fpga_version);
+    const bool op = gw_caps()->capture_opcode_only;
+    memset(b, 0, 11);
+    b[0] = op ? CMD_CAPTURE : CMD_START_CAPTURE;
+    b[1] = (uint8_t)samples; b[2] = (uint8_t)(samples >> 8);
+    if (op) { b[3] = (uint8_t)(samples >> 16); b[4] = (uint8_t)wire; b[5] = (uint8_t)(wire >> 8); return 11u; }
+    b[3] = (uint8_t)wire; b[4] = (uint8_t)(wire >> 8);
+    return 5u;
+}
+
+/* Everything before the capture command: the regions named, the no-write sentinel stamped at the ADC
+   region base (bus owned), the bus handed to the iCE40; after it, cotrig_consume and the deadline. */
+static void adc_cap_arm(size_t samples) {
+    capture_regions_dirty((uint32_t)samples, 0u);   /* named before the sentinel write lands */
+    psram_bus_acquire();
+    psram_write(s_adc_cap_base, (const uint8_t *)CAP_NOWRITE_SENTINEL, sizeof(CAP_NOWRITE_SENTINEL));
+    psram_bus_release();
+    psram_bus_handover();  /* hand the shared bus to the iCE40 (no hold may survive this) */
+}
+
+unsigned adc_seq_frame(uint8_t out[12]) {
+    if (adc_module_off()) return 0;
+    const unsigned n = adc_cap_cmd(out + 1, ADC_SEQ_SAMPLES, adc_divider_from_rate_hz(0.0f));
+    out[0] = (uint8_t)n;
+    return 1u + n;
+}
+
+void adc_seq_arm(void) {
+    const uint32_t divider = adc_divider_from_rate_hz(0.0f);
+    adc_cap_arm(ADC_SEQ_SAMPLES);
+    cotrig_consume();   /* before the command here: nothing runs between them */
+    cap_deadline_for(ADC_SEQ_SAMPLES, divider);
+}
+
 int adc_capture_psram_start(size_t samples, float sample_rate_hz) {
     /* ADC capture streams to PSRAM, so it can be much deeper than SIGNAL_BUF_SIZE
        (the FPGA-waveform/DAC bound). The MCU read-back buffer (adc_buf16) caps it. */
     if (samples == 0 || samples > ADC_CAP_MAX_SAMPLES) return -1;
     if (adc_module_off()) return SE_ERR_MODULE_OFF;
     uint32_t divider = adc_divider_from_rate_hz(sample_rate_hz); /* FPGA_CAPTURE/divider (>=v7) */
-    uint16_t wire    = cap_divider_wire(divider, s_fpga_version);
-    /* Standard START_CAPTURE (count16, divider16); the v2 gateware streams the
-       samples into PSRAM instead of its capture BRAM. */
-    uint8_t args[4] = {
-        (uint8_t)(samples & 0xFF), (uint8_t)((samples >> 8) & 0xFF),
-        (uint8_t)(wire & 0xFF),    (uint8_t)((wire >> 8) & 0xFF),
-    };
-    /* Stamp the no-write sentinel at the ADC region base (bus owned), then hand the
-       bus over.  START_CAPTURE arms only the ADC producer (LA off) — the v2 dual
-       writer streams it to the ADC region (FPGA_PSRAM_ADC_BASE). */
-    capture_regions_dirty((uint32_t)samples, 0u);   /* named before the sentinel write lands */
-    psram_bus_acquire();
-    psram_write(s_adc_cap_base, (const uint8_t *)CAP_NOWRITE_SENTINEL, sizeof(CAP_NOWRITE_SENTINEL));
-    psram_bus_release();
-    psram_bus_handover();  /* hand the shared bus to the iCE40 (no hold may survive this) */
-    if (gw_caps()->capture_opcode_only)
-        fpga_capture_cmd((uint32_t)samples, divider, 0u, 0u);   /* ADC only: LA count 0 */
-    else {
-        capture_regions_dirty((uint32_t)samples, 0u);
-        spi_cmd_write(CMD_START_CAPTURE, args, sizeof(args));
-    }
+    /* The v2 gateware streams the samples into PSRAM instead of its capture BRAM; the command arms only
+       the ADC producer (LA off), the dual writer streams it to the ADC region (FPGA_PSRAM_ADC_BASE). */
+    adc_cap_arm(samples);
+    uint8_t b[11];
+    const unsigned n = adc_cap_cmd(b, samples, divider);
+    capture_regions_dirty((uint32_t)samples, 0u);
+    spi_cmd_write(b[0], b + 1, n - 1u);
     cotrig_consume();
     cap_deadline_for(samples, divider);
     float actual = (float)adc_capture_hz() / (float)divider;
@@ -2957,6 +3001,59 @@ int fpga_la_step(unsigned channel, uint32_t steps, uint32_t delay_us) {
     return 0;
 }
 
+/* ---- timed sequences: the bounded FPGA write (seq_pod.h) -------------------------------------
+   The frames a split step prepared before t0, written with interrupts masked: no HAL, no DMA, no
+   logging. The hw worker owns SPI1 and every HAL transfer on it has finished (SPE off) when the
+   executor runs. Per frame: chip select low, the bytes into the TX FIFO (at most 7, the FIFO holds
+   16), 200 ns for the fabric to see chip select, CSTART, wait for EOT (bounded on TIM5, which runs
+   while a sequence does), clear the flags, SPI off, chip select high for 200 ns. Transmit only
+   (CFG2.COMM), as HAL_SPI_Transmit sets it; every HAL transfer sets COMM again itself.
+   By design at 3.906 MHz (gateware >= 52, /64): 6.14 us on the wire for 3 bytes, about 6.9 us a
+   GPIO_SET frame in all (about 1730 CPU cycles at 250 MHz, 1536 of them the wire). */
+#define SEQ_W_SETUP_TICKS   50u      /* 200 ns at 250 MHz */
+#define SEQ_W_GAP_TICKS     50u
+/* The end-of-transfer wait: 4 us plus 4.4 us a byte (a byte takes 2.05 us at /64, 4.1 us at /128),
+   so a 24-byte frame at /128 (98 us) still ends before the bound. */
+#define SEQ_W_EOT_BASE_TICKS 1000u
+#define SEQ_W_EOT_BYTE_TICKS 1100u
+
+static void seq_spin(uint32_t ticks) { const uint32_t t0 = TIM5->CNT; while (TIM5->CNT - t0 < ticks) { } }
+
+int fpga_seq_write(const uint8_t *b, unsigned len) {
+    SPI_TypeDef *spi = ICE_SPI;
+    if (spi->CR1 & SPI_CR1_SPE) return -1;
+    spi->CFG2 = (spi->CFG2 & ~SPI_CFG2_COMM) | SPI_CFG2_COMM_0;   /* simplex transmit */
+    for (unsigned o = 0; o < len;) {
+        const unsigned n = b[o];
+        const uint8_t *p = b + o + 1u;
+        o += 1u + n;
+        if (n == 0u || n > 24u || o > len) return -1;
+        ICE_SPI_CS_PORT->BSRR = (uint32_t)ICE_SPI_CS_PIN << 16;     /* chip select low */
+        spi->CR2 = (spi->CR2 & ~SPI_CR2_TSIZE) | n;
+        spi->CR1 |= SPI_CR1_SPE;
+        unsigned i = 0;
+        for (; i < n && i < 7u; i++) *(volatile uint8_t *)&spi->TXDR = p[i];
+        seq_spin(SEQ_W_SETUP_TICKS);
+        spi->CR1 |= SPI_CR1_CSTART;
+        const uint32_t t0 = TIM5->CNT;
+        const uint32_t eot_ticks = SEQ_W_EOT_BASE_TICKS + n * SEQ_W_EOT_BYTE_TICKS;
+        for (; i < n; i++) {   /* a longer frame (an ADC capture, 11 bytes): the rest as the FIFO drains */
+            while (!(spi->SR & SPI_SR_TXP) && TIM5->CNT - t0 < eot_ticks) { }
+            *(volatile uint8_t *)&spi->TXDR = p[i];
+        }
+        bool done;
+        while (!(done = (spi->SR & SPI_SR_EOT) != 0u) && TIM5->CNT - t0 < eot_ticks) { }
+        spi->IFCR = SPI_IFCR_EOTC | SPI_IFCR_TXTFC;
+        spi->CR1 &= ~SPI_CR1_SPE;
+        ICE_SPI_CS_PORT->BSRR = ICE_SPI_CS_PIN;                     /* chip select high */
+        if (!done) return -1;
+        seq_spin(SEQ_W_GAP_TICKS);
+    }
+    return 0;
+}
+
+unsigned fpga_link_div(void) { return (unsigned)s_spi_div; }
+
 static bool spi_armed_local = false;   /* the same engine in SPI mode (below) */
 static bool i2c_armed_local = false;   /* the engine runs the I2C master (gw v55) */
 static bool jtag_armed_local = false;  /* the engine runs the JTAG master (gw v61) */
@@ -3232,7 +3329,10 @@ int fpga_spi_xfer(const uint8_t *tx, uint8_t *rx, size_t n) {
     spi_write_blocking(SPI_PORT, hdr, sizeof(hdr));
     spi_write_blocking(SPI_PORT, txr, n);
     cs_deselect();
+    return fpga_spi_finish(rx, n);
+}
 
+int fpga_spi_finish(uint8_t *rx, size_t n) {
     absolute_time_t deadline = make_timeout_time_us(SPI_IDLE_TIMEOUT_US);
     uint8_t st = SPI_STATUS_BUSY;
     for (;;) {
@@ -3315,7 +3415,11 @@ int fpga_i2c_run(const uint8_t *tok, size_t n, uint8_t *reply, size_t nreply, ui
     spi_write_blocking(SPI_PORT, hdr, sizeof(hdr));
     spi_write_blocking(SPI_PORT, tok, n);
     cs_deselect();
+    return fpga_i2c_finish(reply, nreply, timeout_us, arb_lost);
+}
 
+int fpga_i2c_finish(uint8_t *reply, size_t nreply, uint32_t timeout_us, bool *arb_lost) {
+    if (arb_lost) *arb_lost = false;
     absolute_time_t deadline = make_timeout_time_us(timeout_us);
     for (;;) {
         uint8_t st = 0xFF;

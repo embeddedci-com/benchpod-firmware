@@ -103,6 +103,8 @@ enum {
     SEQ_E_TOO_LONG,         /* seq_too_long */
     SEQ_E_TABLE,            /* seq_table_mismatch */
     SEQ_E_STEP,             /* a gate or handler refused a step (prepare): the BP code is in `bp` */
+    SEQ_E_SCHEDULE,         /* seq_schedule_conflict: `step` collides with `other` on resource `res` */
+    SEQ_E_LEVEL,            /* seq_level_not_met: `step` would run best effort, the run requires bounded */
 };
 #define SEQ_MSG_MAX 144u
 #define SEQ_FIX_MAX 144u
@@ -110,7 +112,9 @@ typedef struct {
     int      code;                 /* SEQ_E_* */
     uint16_t line, col;            /* 1-based, in the user's file (line_offset added) */
     int16_t  step;                 /* prepare: the step index, -1 when none */
-    char     bp[8];                /* prepare: a handler's own code ("BP0012"), "" when none */
+    char     bp[12];               /* prepare: a handler's own code ("BP0012"), "" when none; SEQ_E_SCHEDULE: the resource */
+    int16_t  other;                /* SEQ_E_SCHEDULE: the other step */
+    uint8_t  res;                  /* SEQ_E_SCHEDULE: SEQ_RES_* */
     char     msg[SEQ_MSG_MAX];
     char     fix[SEQ_FIX_MAX];
 } seq_err_t;
@@ -147,6 +151,14 @@ static inline uint8_t  sq_nlocals(const uint8_t *p) { return p[13]; }
 static inline uint32_t sq_hash(const uint8_t *p)    { return sq_u32(p + 4); }
 
 /* ---- values and the evaluator (seq_eval.c, internal flash; the compiler folds constants with it) ---- */
+#if defined(SEQ_EVAL_CC)
+/* The pod's compiler image has its own copy (seq_eval_cc.c): the two sequence images never call each
+   other (xip_image.h), and the planner's image holds seq_eval.c. */
+#define seq_eval      seq_eval_cc
+#define seq_fmt_num   seq_fmt_num_cc
+#define seq_const_val seq_const_val_cc
+#define seq_truthy    seq_truthy_cc
+#endif
 typedef struct {
     uint8_t        t;        /* SQ_TY_NUM, _STR, _BYTES, _LIST, SQ_TY_NONE (left out) */
     uint16_t       n;        /* STR: length; BYTES: count; LIST: count */

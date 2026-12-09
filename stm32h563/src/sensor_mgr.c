@@ -19,6 +19,7 @@
 #include "fpga_emu.h"
 #include "la_pins.h"
 #include "bp_log.h"
+#include "cmd_opcodes.h"   /* CMD_I2C_CONFIG, CMD_SPIT_CONFIG: the frames a timed sequence writes */
 
 #include <math.h>
 #include <stdio.h>
@@ -511,11 +512,11 @@ static void regs_attrs(sm_inst_t *s, uint8_t attrs[SD_REGIMAGE], uint16_t times[
         for (unsigned a = 0; a < SD_REGIMAGE; a++) attrs[a] &= (EMU_ATTR_FIFO | EMU_ATTR_RO);
 }
 
-/* The I2C_CONFIG / SPIT_CONFIG of an instance, faults included. */
-static int regs_config(sm_inst_t *s, bool enable) {
+/* The I2C_CONFIG / SPIT_CONFIG frame of an enabled (or, SPI, disabled) instance with these bus faults:
+   [CMD][args], the bytes fpga_emu_i2c_config / fpga_emu_spi_config send. 0 when it has none. */
+static unsigned regs_config_frame(const sm_inst_t *s, bool enable, bool mute, bool stuck, uint8_t fr[9]) {
     sd_bus_info_t bi;
-    if (sd_bus_info(s->in, &bi) != SD_OK) return -1;
-    bool mute = fault_on(s, SD_FAULT_NO_RESPONSE, NULL);
+    if (sd_bus_info(s->in, &bi) != SD_OK) return 0;
     if (s->kind == SD_KIND_SPI) {
         uint8_t f = enable ? EMU_SPI_ENABLE : 0;
         if (bi.spi_mode & 1u) f |= EMU_SPI_CPHA;
@@ -524,10 +525,11 @@ static int regs_config(sm_inst_t *s, bool enable) {
         f |= EMU_SPI_DUMMY(bi.dummy_bytes);
         uint8_t rb = (uint8_t)((bi.read_bit & 7u) | (bi.read_val ? 0x80u : 0u));
         uint8_t ib = bi.has_inc_bit ? (uint8_t)((bi.inc_bit & 7u) | (bi.inc_val ? 0x80u : 0u) | 0x40u) : 0u;
-        return fpga_emu_spi_config((uint8_t)(s->pins.cs - 1), (uint8_t)(s->pins.sclk - 1),
-                                   (uint8_t)(s->pins.mosi - 1), f, rb, ib, bi.address_mask);
+        const uint8_t a[8] = { CMD_SPIT_CONFIG, (uint8_t)(s->pins.cs - 1), (uint8_t)(s->pins.sclk - 1), (uint8_t)(s->pins.mosi - 1),
+                               f, rb, ib, bi.address_mask };
+        memcpy(fr, a, sizeof(a));
+        return sizeof(a);
     }
-    if (!enable) return fpga_emu_i2c_disable(s->target);
     /* Commands with busy_us are not acknowledged while busy (format 3.1); a definition with only
        commands and no conversion block therefore runs in nack mode. */
     uint8_t wb = bi.while_busy;
@@ -539,7 +541,7 @@ static int regs_config(sm_inst_t *s, bool enable) {
     else if (bi.addr_bits == 16) f |= EMU_I2C_ADDR16;
     else if (bi.register_bytes == 2) page = EMU_I2C_PAGE_WORD;
     if (mute) f |= EMU_I2C_MUTE;
-    if (fault_on(s, SD_FAULT_BUS_STUCK, NULL)) f |= EMU_I2C_BUS_STUCK;
+    if (stuck) f |= EMU_I2C_BUS_STUCK;
     /* With its `enabled` condition false the pin stays configured (so it holds its inactive
        level) but never asserts: no assert at the end of a conversion, and the firmware sends no
        asserts (drdy_poll, fifo_poll and the stimulus check drdy_en). */
@@ -549,8 +551,20 @@ static int regs_config(sm_inst_t *s, bool enable) {
         if (bi.drdy_active_high) drdy |= EMU_DRDY_ACTIVE_HIGH;
         if (bi.drdy_on == 0 && s->drdy_en) drdy |= EMU_DRDY_ON_CONV;
     }
-    return fpga_emu_i2c_config(s->target, s->addr7, (uint8_t)(s->pins.sda - 1), (uint8_t)(s->pins.scl - 1),
-                               f, page, bi.conv_busy_mask, drdy);
+    const uint8_t a[9] = { CMD_I2C_CONFIG, s->target, (uint8_t)(s->addr7 & 0x7Fu), (uint8_t)(s->pins.sda - 1), (uint8_t)(s->pins.scl - 1),
+                           f, page, bi.conv_busy_mask, drdy };
+    memcpy(fr, a, sizeof(a));
+    return sizeof(a);
+}
+
+/* The I2C_CONFIG / SPIT_CONFIG of an instance, faults included. */
+static int regs_config(sm_inst_t *s, bool enable) {
+    if (s->kind != SD_KIND_SPI && !enable) return fpga_emu_i2c_disable(s->target);
+    uint8_t a[9];
+    const unsigned n = regs_config_frame(s, enable, fault_on(s, SD_FAULT_NO_RESPONSE, NULL), fault_on(s, SD_FAULT_BUS_STUCK, NULL), a);
+    if (!n) return -1;
+    if (a[0] == CMD_SPIT_CONFIG) return fpga_emu_spi_config(a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+    return fpga_emu_i2c_config(a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]);
 }
 
 /* Configure the gateware for an instance: image, attributes, times, config. */
@@ -1247,13 +1261,15 @@ int sm_set(const char *inst, unsigned n, const char *const keys[], const double 
  * faults
  * ------------------------------------------------------------------------------------------- */
 
-static void bus_faults_changed(sm_inst_t *s) {
+/* config false: a timed sequence's step wrote the config already (sm_seq_fault_post). */
+static void bus_faults_changed_cfg(sm_inst_t *s, bool config) {
     if (!s->running) return;
-    if (is_regs(s)) (void)regs_config(s, true);
+    if (config && is_regs(s)) (void)regs_config(s, true);
     s->dirty = true;
 }
+static void bus_faults_changed(sm_inst_t *s) { bus_faults_changed_cfg(s, true); }
 
-static int fault_add(sm_inst_t *s, const sd_fault_t *f, bool stim, uint8_t stim_idx, char *err, size_t cap) {
+static int fault_add_cfg(sm_inst_t *s, const sd_fault_t *f, bool stim, uint8_t stim_idx, bool config, char *err, size_t cap) {
     if (!sd_fault_allowed(f->type, s->kind)) {
         seterr(err, cap, "fault %s does not apply to a%s %s sensor", sd_fault_name(f->type),
                s->kind == SD_KIND_I2C || s->kind == SD_KIND_ANALOG ? "n" : "", kind_name(s->kind));
@@ -1275,8 +1291,11 @@ static int fault_add(sm_inst_t *s, const sd_fault_t *f, bool stim, uint8_t stim_
     s->faults[k].stim = stim;
     s->faults[k].stim_idx = stim_idx;
     s->faults[k].end_us = dur > 0 ? now + (uint64_t)(dur * 1e6) : 0;
-    bus_faults_changed(s);
+    bus_faults_changed_cfg(s, config);
     return 0;
+}
+static int fault_add(sm_inst_t *s, const sd_fault_t *f, bool stim, uint8_t stim_idx, char *err, size_t cap) {
+    return fault_add_cfg(s, f, stim, stim_idx, true, err, cap);
 }
 
 static void fault_remove(sm_inst_t *s, unsigned k) {
@@ -1293,14 +1312,68 @@ int sm_fault(const char *inst, const sd_fault_t *f, char *err, size_t cap) {
     return fault_add(s_slot[slot], f, false, 0, err, cap);
 }
 
+static void fault_clear_all(sm_inst_t *s, bool config) {
+    for (unsigned k = 0; k < SM_FAULTS; k++) s->faults[k].on = false;
+    sd_clear_faults(s->in);
+    bus_faults_changed_cfg(s, config);
+}
+
 int sm_fault_clear(const char *inst, char *err, size_t cap) {
     int slot = inst ? find_slot(inst) : -1;
     if (slot < 0) { bp_note_sensor_instance_unknown(err, cap, inst ? inst : ""); return -1; }
-    sm_inst_t *s = s_slot[slot];
-    for (unsigned k = 0; k < SM_FAULTS; k++) s->faults[k].on = false;
-    sd_clear_faults(s->in);
-    bus_faults_changed(s);
+    fault_clear_all(s_slot[slot], true);
     return 0;
+}
+
+/* ---- timed sequences: sensor_fault / sensor_fault_clear as one config write (sensor_mgr.h) ---- */
+
+#if defined(__arm__)
+/* These two run only in prepare, from the W25Q (the seqp image, xip_image.h): seq_split_pod.c calls them. */
+#define SM_SEQP __attribute__((section(".xip_seqp.text.sensor_mgr"), noinline))
+#else
+#define SM_SEQP
+#endif
+
+SM_SEQP int sm_seq_fault_state(const char *inst, uint8_t *slot, uint8_t *state, bool *i2c) {
+    const int k = inst ? find_slot(inst) : -1;
+    if (k < 0) return -1;
+    const sm_inst_t *s = s_slot[k];
+    if (!s->running || !is_regs(s)) return -1;
+    uint8_t st = 0;
+    for (unsigned i = 0; i < SM_FAULTS; i++) {
+        if (!s->faults[i].on) continue;
+        const sd_fault_type_t t = s->faults[i].f.type;
+        st |= t == SD_FAULT_NO_RESPONSE ? SM_SEQ_MUTE : t == SD_FAULT_BUS_STUCK ? SM_SEQ_STUCK : SM_SEQ_OTHER;
+        if (s->faults[i].end_us) st |= SM_SEQ_OTHER;   /* it ends at a poll (async runs poll between steps) */
+    }
+    if (s_stim.running)
+        for (unsigned i = 0; i < SD_STIM_FAULTS; i++) if (s_stim.fault_slot[i] == k) st |= SM_SEQ_OTHER;
+    *slot = (uint8_t)k;
+    *state = st;
+    *i2c = s->kind == SD_KIND_I2C;
+    return 0;
+}
+
+SM_SEQP unsigned sm_seq_config_frame(uint8_t slot, uint8_t state, uint8_t fr[9]) {
+    const sm_inst_t *s = slot < SM_MAX_INST ? s_slot[slot] : NULL;
+    if (!s || !s->running || !is_regs(s)) return 0;
+    /* fpga_emu_i2c_config / fpga_emu_spi_config refuse these */
+    if (s->kind == SD_KIND_SPI ? (s->pins.cs - 1u > 13u || s->pins.sclk - 1u > 13u || s->pins.mosi - 1u > 13u)
+                               : (s->target >= FPGA_EMU_I2C_TARGETS || s->pins.sda - 1u > 13u || s->pins.scl - 1u > 13u)) return 0;
+    return regs_config_frame(s, true, (state & SM_SEQ_MUTE) != 0, (state & SM_SEQ_STUCK) != 0, fr);
+}
+
+int sm_seq_fault_post(uint8_t slot, uint8_t type, uint32_t dur_us) {
+    sm_inst_t *s = slot < SM_MAX_INST ? s_slot[slot] : NULL;
+    if (!s || !s->running) return -1;
+    if (!type) { fault_clear_all(s, false); return 0; }
+    sd_fault_t f;
+    memset(&f, 0, sizeof(f));
+    f.type = (sd_fault_type_t)type;
+    f.at = -1;
+    f.duration_s = dur_us ? dur_us / 1e6 : (f.type == SD_FAULT_BUS_STUCK ? 0.0 : -1.0);   /* bus_stuck: the cap */
+    char err[8];
+    return fault_add_cfg(s, &f, false, 0, false, err, sizeof(err));
 }
 
 /* ---------------------------------------------------------------------------------------------

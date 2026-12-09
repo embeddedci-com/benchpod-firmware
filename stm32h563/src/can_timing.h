@@ -61,4 +61,11 @@ uint8_t can_dlc_to_len(uint32_t dlc);
  * with zeros).  Returns the DLC code, or -1 if too long for the frame type. */
 int can_len_to_dlc(uint32_t len, bool fd);
 
+/* Timed sequences: a can_write step's head (seq_split.h: [id x4 LE][flags][len][data]) as the frame
+ * handle_can_write would queue on this bus (bus_fd: started with a data bitrate). Same defaults and refusals
+ * as its can_parse_frame: fd follows the bus unless given, brs on unless given. Returns 0, or -1 (the
+ * handler's error reply). */
+struct can_frame_s;
+int can_seq_decode(const uint8_t *h, unsigned n, bool bus_fd, struct can_frame_s *f);
+
 #endif /* CAN_TIMING_H */

@@ -243,6 +243,20 @@ void handle_spi_xfer(int conn_id, const char *json) {
     send_built(conn_id, &e);
 }
 
+/* ---- timed sequences: a bounded spi.xfer (seq_pod.c) ----
+   The step's window wrote what handle_spi_xfer writes first (CS asserted, the SWD_FEED frame); this is
+   its tail: wait for the engine, read the reply back (as the handler does), release CS. */
+bool spi_seq_cs_held(void) { return s_cs_held; }
+uint32_t spi_seq_hz(void) { return s_hz; }
+int spi_seq_post(unsigned n, char *why, size_t wc) {
+    const int rc = fpga_spi_finish(s_scratch.xfer.rx, n);
+    fpga_spi_cs(false);
+    s_cs_held = false;
+    if (rc == -3) { spi_session_end(); snprintf(why, wc, "the SPI engine was reset: spi_start again"); return -1; }
+    if (rc != 0) { snprintf(why, wc, "spi transfer failed"); return -1; }
+    return 0;
+}
+
 /* ---- spi_flash ---- */
 
 static void flash_error(int conn_id, int rc) {

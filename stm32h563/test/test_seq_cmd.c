@@ -38,7 +38,8 @@ static int p_wire(const char *n, char *o, size_t c) { if (!strcmp(n, "WAKE")) { 
 static void *p_alloc(size_t n) { g_live++; return calloc(1, n); }
 static void p_free(void *p) { if (p) g_live--; free(p); }
 static size_t p_result(const seq_run_t *r, char *out, size_t cap) { return seq_result_json(r, out, cap); }
-static const seq_ports_t k_ports = { p_compile, seq_prepare, p_result, p_exec, p_gate, p_ticks, p_idle, p_wire, p_alloc, p_free, NULL, NULL, NULL };
+static const seq_ports_t k_ports = { .compile = p_compile, .prepare = seq_prepare, .result = p_result, .exec = p_exec, .gate = p_gate, .ticks = p_ticks,
+                                     .idle = p_idle, .wire = p_wire, .alloc = p_alloc, .release = p_free };
 
 static char g_reply[2048];
 static seq_fail_t g_fail;
@@ -130,6 +131,21 @@ static void test_flow(void)
     upload("def f(bp):\n    bp.dac_output(\"3v3\", 1.0)\n", false, &rc);
     CHECK(rc == 0, "compile dac: %s", g_fail.err.msg);
     CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\"}") < 0 && g_fail.err.code == SEQ_E_STEP && !strcmp(g_fail.err.bp, "BP0031"), "gate");
+
+    /* the run options (phase 2) */
+    upload("def f(bp):\n    bp.gpio(1).high()\n", false, &rc);
+    CHECK(rc == 0, "compile gpio: %s", g_fail.err.msg);
+    CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\",\"require\":\"hard\"}") < 0 && g_fail.kind == SEQ_X_ERR && g_fail.err.code == SEQ_E_LEVEL &&
+          g_fail.err.res == SEQ_REQ_HARD && strstr(g_fail.err.msg, "hard timing") && g_fail.err.line == 2,
+          "require hard: %d %d", g_fail.kind, g_fail.err.code);
+    CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\",\"require\":\"soon\"}") < 0 && g_fail.kind == SEQ_X_BAD, "require bad");
+    /* no split hooks here (as a pod before phase 2): every step is best effort */
+    CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\",\"require\":\"bounded\"}") < 0 && g_fail.err.code == SEQ_E_LEVEL && g_fail.err.line == 2,
+          "require bounded: %d", g_fail.err.code);
+    CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\",\"trigger_out\":\"NOPE\"}") < 0 && g_fail.err.code == SEQ_E_BAD_ARG && strstr(g_fail.err.msg, "trigger_out"),
+          "trigger_out name: %s", g_fail.err.msg);
+    rc = cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\",\"require\":null,\"trigger_out\":null,\"allow_overlap\":false}");
+    CHECK(rc == 0 && strstr(g_reply, "\"status\":\"done\""), "null options: %s", g_reply);
 }
 
 static void test_errors(void)

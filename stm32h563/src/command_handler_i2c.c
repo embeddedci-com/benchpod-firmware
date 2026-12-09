@@ -173,6 +173,24 @@ static bool session_or_error(int conn_id) {
 }
 
 /* Run t; on failure release the bus, send the error and return false. */
+/* ---- timed sequences: a bounded i2c.write (seq_pod.c) ----
+   The step's window wrote the SWD_FEED frame of i2c_txn_xfer's tokens for a write of nw bytes; this is
+   run_or_error after it (the same budget, recovery and refusals). A NACK is no error, as in i2c_xfer. */
+unsigned i2c_seq_half(void) { return s_half; }
+int i2c_seq_post(unsigned nw, char *why, size_t wc) {
+    static const uint8_t z[8];
+    if (nw > sizeof(z) || i2c_txn_xfer(&s_t, 0, z, nw, 0) != 0) return -1;   /* the counts: tokens, reply, bits */
+    bool arb = false;
+    const int rc = fpga_i2c_finish(s_reply, s_t.nreply, i2c_txn_us(&s_t, s_half) * 2u + I2C_STRETCH_BUDGET_MS * 1000u, &arb);
+    if (rc == -3) { i2c_session_end(); (void)bp_note_i2c_engine_reset(why, wc); return -1; }
+    if (rc == -2 || arb) fpga_i2c_recover(s_sda, s_scl, s_half);
+    if (rc == -2) snprintf(why, wc, "SCL held low: a target stretched the clock for over %u ms, or the bus is stuck; the pod released the bus",
+                           (unsigned)I2C_STRETCH_BUDGET_MS);
+    else if (rc != 0) snprintf(why, wc, "i2c transfer failed");
+    else if (arb) snprintf(why, wc, "arbitration lost: another master drove SDA low; the pod released the bus");
+    return (rc != 0 || arb) ? -1 : 0;
+}
+
 static bool run_or_error(int conn_id, const i2c_txn_t *t, uint8_t *reply) {
     uint32_t budget = i2c_txn_us(t, s_half) * 2u + I2C_STRETCH_BUDGET_MS * 1000u;
     bool arb = false;

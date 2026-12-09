@@ -391,6 +391,12 @@ int  dac_quad_channel(void);
 /* The +-12 V output's (channel C's) held code: true when it holds *code, false after a stream
    played on it or before the boot park (dac_quad.h, the ADC low range). */
 bool dac_quad_c_level(uint16_t *code);
+/* Timed sequences (seq_split_pod.c): can a held level go out as one DAC_CTRL frame from a prepared
+   frame?  0 yes, 1 no DAC8554 or gateware without DAC_CTRL, 2 the module is off or its DAC pins do
+   not match, 3 a DAC stream is playing (STATUS; skipped when idle_known).  Reads STATUS over SPI. */
+int  dac_quad_hold_ready(bool idle_known);
+/* After such a frame went out (the post step): the state dac_quad_hold records. */
+void dac_quad_hold_note(int ch, uint16_t code);
 /* At boot, as soon as the iCE40 can drive the DAC: park the three voltage outputs. */
 void dac_quad_boot(void);
 
@@ -457,6 +463,13 @@ void fpga_capture_psram_release(void);
                             running, -1 = timeout / read-back error.
    Both *_start() return 0 when armed, -1 on bad params / non-v2 gateware. */
 int adc_capture_psram_start(size_t samples, float sample_rate_hz);
+/* Timed sequences (a bounded adc_read): the capture command of ADC_SEQ_SAMPLES at the default rate as one
+   FPGA frame ([n][cmd][args]; 0 when the analog module is off), and what adc_capture_psram_start does
+   before it (sentinel, bus handover, deadline): adc_seq_arm runs unmasked before the step's window, the
+   frame in it, adc_capture_psram_poll after. */
+#define ADC_SEQ_SAMPLES 16u
+unsigned adc_seq_frame(uint8_t out[12]);
+void     adc_seq_arm(void);
 int measure_psram_start(const char *waveform, float freq, uint8_t amplitude,
                         uint8_t offset, size_t samples, float sample_rate_hz);
 int adc_capture_psram_poll(uint16_t *out16, size_t samples);
@@ -652,6 +665,9 @@ void fpga_spi_cs(bool asserted);
    not touched.  0 ok; -1 bad args / not armed; -2 the engine never went idle; -3 the engine
    is no longer armed (the gateware was reconfigured). */
 int  fpga_spi_xfer(const uint8_t *tx, uint8_t *rx, size_t n);
+/* Its second half, after the SWD_FEED frame (a timed sequence writes that frame itself): wait for the
+   engine, then read rx (NULL: no read-back). Same returns. */
+int  fpga_spi_finish(uint8_t *rx, size_t n);
 
 /* ---- I2C master over the FPGA (gateware >= I2C_MASTER_MIN_GW) ----------------
    The SWD engine's third job, open drain on two LA channels (1..14); excludes SWD and SPI.  The
@@ -675,6 +691,8 @@ bool fpga_i2c_armed(void);
 /* Run tok[0..n) and read the first nreply reply bytes into reply, which must hold nreply + 1.  0 ok (*arb_lost says whether the master
    lost arbitration and stopped); -1 bad args / not armed; -2 not done within timeout_us (a target
    holds SCL low); -3 the engine is no longer armed (gateware reconfigured); -4 no FPGA answer. */
+/* fpga_i2c_run's second half, after the SWD_FEED frame (a timed sequence writes it): same returns. */
+int  fpga_i2c_finish(uint8_t *reply, size_t nreply, uint32_t timeout_us, bool *arb_lost);
 int  fpga_i2c_run(const uint8_t *tok, size_t n, uint8_t *reply, size_t nreply, uint32_t timeout_us,
                   bool *arb_lost);
 

@@ -25,6 +25,15 @@ uint8_t dac_quad_ctrl(int ch)
     return (uint8_t)(0x10u | ((unsigned)ch << 1));   /* LD1:LD0 = 01, DB18:17 = ch, PD0 = 0 */
 }
 
+void dac_quad_ctrl_frame(uint8_t flags, uint8_t ctrl, uint16_t code, uint8_t out[DAC_QUAD_FRAME_LEN])
+{
+    out[0] = 0x38u;   /* CMD_DAC_CTRL */
+    out[1] = flags;
+    out[2] = ctrl;
+    out[3] = (uint8_t)(code & 0xFFu);
+    out[4] = (uint8_t)(code >> 8);
+}
+
 const char *dac_quad_name(int ch)
 {
     static const char *const n[4] = { "A", "B", "C", "D" };
@@ -33,7 +42,7 @@ const char *dac_quad_name(int ch)
 
 /* The channel a path points the DAC at; DAC_QUAD_NONE for off.  -2 = the path does not touch the
    DAC (adc_ext and current_in only move relays, as on v3). */
-static int path_channel(analog_path_t path)
+int dac_quad_path_channel(analog_path_t path)
 {
     switch (path) {
     case ANALOG_PATH_OFF:         return DAC_QUAD_NONE;
@@ -50,7 +59,7 @@ static int path_channel(analog_path_t path)
 dac_quad_plan_t dac_quad_plan(analog_path_t path, int cur_ch, uint8_t live)
 {
     dac_quad_plan_t p = { false, cur_ch, false, 0u };
-    int ch = path_channel(path);
+    int ch = dac_quad_path_channel(path);
     if (ch == -2) return p;
     p.touch = true;
     live &= DAC_QUAD_VOLTAGE_MASK;

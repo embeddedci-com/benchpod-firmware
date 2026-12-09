@@ -230,6 +230,43 @@ void handle_current_out(int conn_id, const char *json) {
    no single voltage (the input is still moving — e.g. a DAC left driving by a
    preceding `measure`/`generate`) and is REFUSED rather than averaged.  Quick, so
    it blocks briefly. */
+/* adc_read's reading of a 16-sample burst on source p, in the range in use: this pod's fit for the source
+   (compiled, its offset and gain, adc_cal.h); current_in has no fit of its own and is scaled like cal1. The
+   UNWRAP is not per-source: it belongs to the shared front end and adc_scale_burst always applies it. */
+static adc_reading_t adc_read_burst(analog_path_t p, const uint16_t *s16, adc_range_t range, cal_lin_t *c) {
+    *c = adc_cal_range_fit(p == ANALOG_PATH_CAL2 ? ADC_CAL_SRC_CAL2 : p == ANALOG_PATH_ADC_EXT ? ADC_CAL_SRC_EXT : ADC_CAL_SRC_CAL1,
+                           range == ADC_RANGE_LOW ? 1 : 0);
+    return adc_scale_burst(s16, 16, c->a, c->b);
+}
+
+static const char k_not_settled[] = "adc_read: input not settled on %s (%u counts pk-pk over the 16-sample "
+                                    "burst, limit %u). Stop the DAC (dac_stop) or let the node settle";
+
+/* Timed sequences, a bounded adc_read (seq_pod.c): the heavy gate and the capture armed before the step's
+   window (its frame is the capture command), then the read-back and the value after it. */
+#define ADC_SEQ_CONN (-2)   /* the gate's owner while a sequence's capture runs (no connection is -1) */
+int adc_read_seq_pre(void) {
+    if (!command_handler_acquire_adc(ADC_SEQ_CONN)) return -1;
+    adc_seq_arm();
+    return 0;
+}
+void adc_read_seq_undo(void) { heavy_release(ADC_SEQ_CONN); }
+int adc_read_seq_post(int path, double *mv, char *why, size_t wc) {
+    uint16_t s16[ADC_SEQ_SAMPLES];
+    int rc;
+    while ((rc = adc_capture_psram_poll(s16, ADC_SEQ_SAMPLES)) == 0) { }
+    heavy_release(ADC_SEQ_CONN);
+    if (rc < 0) { snprintf(why, wc, "adc read failed"); return -1; }
+    cal_lin_t c;
+    const adc_reading_t rd = adc_read_burst((analog_path_t)path, s16, adc_range_get(), &c);
+    if (!rd.valid) {
+        snprintf(why, wc, k_not_settled, analog_path_name((analog_path_t)path), (unsigned)rd.span, (unsigned)ADC_BURST_MAX_SPAN);
+        return -1;
+    }
+    *mv = (double)lroundf(rd.volts * 1000.0f);   /* the reply's "mv" */
+    return 0;
+}
+
 void handle_adc_read(int conn_id, const char *json) {
     char name[16] = {0};
     analog_path_t p = ANALOG_PATH_ADC_EXT;
@@ -254,25 +291,16 @@ void handle_adc_read(int conn_id, const char *json) {
     int rc = adc_capture_psram(s16, 16, 0.0f);
     heavy_release(conn_id);
     if (rc != 0) { send_error(conn_id, "adc read failed"); return; }
-    /* Per-source affine fit.  The UNWRAP is not per-source — it belongs to the
-       shared front end and adc_scale_burst always applies it (adc_scale.h). */
-    /* This pod's fit for the source: compiled, its offset and gain (adc_cal.h). current_in has no
-       fit of its own and is scaled like cal1. */
     adc_range_t range = adc_range_get();
-    cal_lin_t c = adc_cal_range_fit(p == ANALOG_PATH_CAL2 ? ADC_CAL_SRC_CAL2
-                                  : p == ANALOG_PATH_ADC_EXT ? ADC_CAL_SRC_EXT : ADC_CAL_SRC_CAL1,
-                                    range == ADC_RANGE_LOW ? 1 : 0);
-    adc_reading_t rd = adc_scale_burst(s16, 16, c.a, c.b);
+    cal_lin_t c;
+    adc_reading_t rd = adc_read_burst(p, s16, range, &c);
     /* Samples on the ADC's rails: the input is past the range's full scale (adc_scale.h), and the
        reading is only a bound.  A clipped burst is usually also a wide one, refused below. */
     bool over = adc_count_clipped(s16, 16) > 0;
     if (!rd.valid) {
         /* Plausible-looking garbage is worse than an error: a sweep would record it. */
         char msg[176];   /* 112 cut the advice off the end */
-        snprintf(msg, sizeof(msg),
-                 "adc_read: input not settled on %s (%u counts pk-pk over the 16-sample "
-                 "burst, limit %u). Stop the DAC (dac_stop) or let the node settle",
-                 analog_path_name(p), (unsigned)rd.span, (unsigned)ADC_BURST_MAX_SPAN);
+        snprintf(msg, sizeof(msg), k_not_settled, analog_path_name(p), (unsigned)rd.span, (unsigned)ADC_BURST_MAX_SPAN);
         send_error(conn_id, msg);
         return;
     }
