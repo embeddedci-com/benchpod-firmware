@@ -11,6 +11,8 @@
 #include "sd_wasm.h"
 #include "sensor_def.h"
 
+uint32_t seqw_compile(const char *src, uint32_t len, int32_t line_offset);
+
 static const char *g_dir;
 
 /* ---- JSON line output ---- */
@@ -153,6 +155,42 @@ static const char *k_stim_repeat =
     "{\"format\":1,\"kind\":\"stimulus\",\"repeat\":true,\"signals\":{\"a\":[{\"shape\":\"ramp\",\"start\":0,\"end\":10,\"duration_s\":10}]},"
     "\"faults\":[{\"at_s\":2,\"duration_s\":1,\"type\":\"stuck\"}]}";
 
+/* Timed sequences: the compiler's output for a set of programs and every refusal. */
+static void c_seq(const char *src, int lo) {
+    printf("{\"fn\":\"seq_compile\",\"text\":");
+    put_cstr(src);
+    printf(",\"line_offset\":%d", lo);
+    put_out(seqw_compile(src, (uint32_t)strlen(src), lo));
+}
+
+static void seq_cases(void) {
+    static const char *const ok[] = {
+        "def f(bp):\n    bp.gpio.write(\"LED\", 1)\n    sleep(10 * ms)\n    bp.gpio.write(\"LED\", 0)\n",
+        "@on_pod\ndef f(bp, width=5 * ms, pin=\"BOOT0\"):\n    with setup():\n        bp.power_on(\"3v3\")\n    try:\n        bp.gpio.pulse(pin, width)\n        at(20 * ms)\n        v = bp.adc_read(\"ext\")\n        check(v > 3.0, \"rail low\")\n        return v\n    finally:\n        bp.power_off(\"3v3\")\n",
+        "def f(bp, n):\n    x = (n + 2) ** 2 // 3 % 5\n    y = max(abs(x), min(1, 2)) + round(2.5)\n    bp.gpio.write(\"A\", y)\n",
+        "def f(bp):\n    d = [1, 2, 3]\n    bp.i2c.write(0x50, d)\n",
+    };
+    static const char *const bad[] = {
+        "import time\n",
+        "def f(bp):\n    while True:\n        pass\n",
+        "def f(bp):\n    for i in range(3):\n        pass\n",
+        "def f(bp):\n    if 1:\n        pass\n",
+        "def f(bp):\n    time.sleep(1)\n",
+        "def f(bp):\n    bp.gpio.write(y, 1)\n",
+        "def f(bp):\n    bp.nosuch()\n",
+        "def f(bp):\n    bp.gpioo.write(\"A\", 1)\n",
+        "def f(bp):\n    x = lambda: 1\n",
+        "class A:\n    pass\n",
+        "def f(bp):\n    bp = 1\n",
+        "def f(bp):\n    x = 1 +\n",
+        "def f(bp):\n    bp.gpio.write(\"A\", 1, 2, 3, 4, 5)\n",
+        "def f(bp):\n    check(1 < 2 < 3, \"chain\")\n",
+        "",
+    };
+    for (unsigned i = 0; i < sizeof(ok) / sizeof(ok[0]); i++) { c_seq(ok[i], 0); c_seq(ok[i], 41); }
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) { c_seq(bad[i], 0); c_seq(bad[i], 100); }
+}
+
 int main(int argc, char **argv) {
     g_dir = argc > 1 ? argv[1] : "../test/fixtures/sensor_defs";
     static const char *const names[] = { "bme280", "bmp280", "sht4x", "mpu6050", "gps_nmea", "word_tmp117", "cmap_scd4x" };
@@ -214,5 +252,6 @@ int main(int argc, char **argv) {
     c_stim_sample(k_stim_repeat, 0, 35, 0.25);
     c_stim_validate("{\"format\":1,\"kind\":\"stimulus\",\"signals\":{\"a\":[{\"shape\":\"wobble\"}]}}");
     c_stim_sample(k_stim, 0, 100000, 0.001);
+    seq_cases();
     return 0;
 }

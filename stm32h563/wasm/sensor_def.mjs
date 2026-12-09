@@ -101,6 +101,14 @@ export class SensorDef {
     const vals = values == null ? null : enc.encode(jsonText(values));
     return this._call(this.x.uart_answer, [enc.encode(jsonText(def)), vals, req], [tMs]);
   }
+  // The timed-sequence compiler (seq_wasm.c): JSON text, {"ok":true,"prog_bytes","steps","params"} or
+  // {"ok":false,"code","line","col","message","fix"}. line_offset is added to every reported line.
+  seqCompileRaw(src, lineOffset = 0) {
+    return this._call(this.x.seq_compile, [enc.encode(src)], [lineOffset | 0]);
+  }
+  seqCompile(src, lineOffset = 0) {
+    return JSON.parse(this.seqCompileRaw(src, lineOffset));
+  }
   stimulusValidateRaw(stim) {
     return this._call(this.x.stimulus_validate, [enc.encode(jsonText(stim))], []);
   }

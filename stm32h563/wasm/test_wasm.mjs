@@ -53,6 +53,7 @@ for (const line of lines) {
     case "uart_answer": got = sd.uartAnswerRaw(defText(c), c.values, Uint8Array.from(c.request), { tMs: c.t_ms }); break;
     case "stimulus_validate": got = sd.stimulusValidateRaw(c.text); break;
     case "stimulus_sample": got = sd.stimulusSampleRaw(c.text, c.from_s, c.to_s, c.step_s); break;
+    case "seq_compile": got = sd.seqCompileRaw(c.text, c.line_offset); break;
     default: fail("unknown call " + c.fn); continue;
   }
   calls++;

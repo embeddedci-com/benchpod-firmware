@@ -242,10 +242,29 @@ def gen_h(t):
 
 
 def gen_json(t):
-    out = {"version": 1, "hash": "0x%08X" % table_hash(t), "builtins": [], "not_available": t.get("not_available", [])}
+    """The SDK's shape: root schema, table_hash, builtins. An argument whose request key ends in _us or
+    _ms and carries a scale is a duration: kind "seconds", the request says "$name|us" or "$name|ms"
+    (the host converts seconds), and the scale is dropped. `wire` is the wiring profile key (the
+    toml's `wiring`)."""
+    out = {"schema": 1, "table_hash": "0x%08X" % table_hash(t), "builtins": [],
+           "not_available": t.get("not_available", [])}
     for b in t["builtin"]:
-        e = {"name": b["name"], "verb": b["verb"], "class": b["class"], "returns": b["returns"], "sdk": b["sdk"],
-             "args": b["args"], "request": b["request"]}
+        req = dict(b["request"])
+        args = []
+        for a in b["args"]:
+            a = dict(a)
+            if "wiring" in a:
+                a["wire"] = a.pop("wiring")
+            for k, v in list(req.items()):
+                if v == "$" + a["name"] and a.get("scale") in (1000000, 1000) and k.endswith(("_us", "_ms")):
+                    unit = k[-2:]
+                    if (unit == "us") == (a["scale"] == 1000000):
+                        a["kind"] = "seconds"
+                        del a["scale"]
+                        req[k] = "$%s|%s" % (a["name"], unit)
+            args.append(a)
+        e = {"name": b["name"], "verb": b["verb"], "args": args, "request": req, "class": b["class"],
+             "returns": b["returns"], "sdk": b["sdk"]}
         for k in ("value_key", "value_scale", "value_bit"):
             if k in b:
                 e[k] = b[k]

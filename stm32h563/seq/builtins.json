@@ -1,13 +1,10 @@
 {
- "version": 1,
- "hash": "0x658ED6D9",
+ "schema": 1,
+ "table_hash": "0x658ED6D9",
  "builtins": [
   {
    "name": "gpio.high",
    "verb": "gpio",
-   "class": "F",
-   "returns": "none",
-   "sdk": "BenchPod.gpio(pin).high",
    "args": [
     {
      "name": "pin",
@@ -18,14 +15,14 @@
     "la": "$pin",
     "mode": "output",
     "level": 1
-   }
+   },
+   "class": "F",
+   "returns": "none",
+   "sdk": "BenchPod.gpio(pin).high"
   },
   {
    "name": "gpio.low",
    "verb": "gpio",
-   "class": "F",
-   "returns": "none",
-   "sdk": "BenchPod.gpio(pin).low",
    "args": [
     {
      "name": "pin",
@@ -36,14 +33,14 @@
     "la": "$pin",
     "mode": "output",
     "level": 0
-   }
+   },
+   "class": "F",
+   "returns": "none",
+   "sdk": "BenchPod.gpio(pin).low"
   },
   {
    "name": "gpio.set",
    "verb": "gpio",
-   "class": "F",
-   "returns": "none",
-   "sdk": "BenchPod.gpio(pin).set",
    "args": [
     {
      "name": "pin",
@@ -58,14 +55,14 @@
     "la": "$pin",
     "mode": "output",
     "level": "$level"
-   }
+   },
+   "class": "F",
+   "returns": "none",
+   "sdk": "BenchPod.gpio(pin).set"
   },
   {
    "name": "gpio.open_drain",
    "verb": "gpio",
-   "class": "F",
-   "returns": "none",
-   "sdk": "BenchPod.gpio(pin, 'open_drain')",
    "args": [
     {
      "name": "pin",
@@ -81,14 +78,14 @@
     "la": "$pin",
     "mode": "open_drain",
     "level": "$level"
-   }
+   },
+   "class": "F",
+   "returns": "none",
+   "sdk": "BenchPod.gpio(pin, 'open_drain')"
   },
   {
    "name": "gpio.input",
    "verb": "gpio",
-   "class": "F",
-   "returns": "none",
-   "sdk": "BenchPod.gpio(pin, 'input')",
    "args": [
     {
      "name": "pin",
@@ -98,14 +95,14 @@
    "request": {
     "la": "$pin",
     "mode": "input"
-   }
+   },
+   "class": "F",
+   "returns": "none",
+   "sdk": "BenchPod.gpio(pin, 'input')"
   },
   {
    "name": "gpio.release",
    "verb": "gpio",
-   "class": "F",
-   "returns": "none",
-   "sdk": "BenchPod.gpio(pin).release",
    "args": [
     {
      "name": "pin",
@@ -115,14 +112,14 @@
    "request": {
     "la": "$pin",
     "mode": "off"
-   }
+   },
+   "class": "F",
+   "returns": "none",
+   "sdk": "BenchPod.gpio(pin).release"
   },
   {
    "name": "gpio.read",
    "verb": "gpio",
-   "class": "R",
-   "returns": "value",
-   "sdk": "BenchPod.gpio(pin).read",
    "args": [
     {
      "name": "pin",
@@ -130,15 +127,15 @@
     }
    ],
    "request": {},
+   "class": "R",
+   "returns": "value",
+   "sdk": "BenchPod.gpio(pin).read",
    "value_key": "levels",
    "value_bit": "pin"
   },
   {
    "name": "gpio.pulse",
    "verb": "la_step",
-   "class": "F",
-   "returns": "none",
-   "sdk": "BenchPod.gpio(pin).pulse",
    "args": [
     {
      "name": "pin",
@@ -146,8 +143,7 @@
     },
     {
      "name": "width",
-     "kind": "number",
-     "scale": 1000000
+     "kind": "seconds"
     },
     {
      "name": "count",
@@ -158,15 +154,15 @@
    "request": {
     "la": "$pin",
     "steps": "$count",
-    "delay_us": "$width"
-   }
+    "delay_us": "$width|us"
+   },
+   "class": "F",
+   "returns": "none",
+   "sdk": "BenchPod.gpio(pin).pulse"
   },
   {
    "name": "la_step",
    "verb": "la_step",
-   "class": "F",
-   "returns": "none",
-   "sdk": "BenchPod.la_step",
    "args": [
     {
      "name": "la",
@@ -178,8 +174,7 @@
     },
     {
      "name": "delay",
-     "kind": "number",
-     "scale": 1000000
+     "kind": "seconds"
     },
     {
      "name": "dir_la",
@@ -195,17 +190,17 @@
    "request": {
     "la": "$la",
     "steps": "$steps",
-    "delay_us": "$delay",
+    "delay_us": "$delay|us",
     "dir_la": "$dir_la",
     "direction": "$direction"
-   }
+   },
+   "class": "F",
+   "returns": "none",
+   "sdk": "BenchPod.la_step"
   },
   {
    "name": "pull",
    "verb": "la_pull",
-   "class": "F",
-   "returns": "reply",
-   "sdk": "BenchPod.set_pull",
    "args": [
     {
      "name": "pin",
@@ -224,14 +219,14 @@
    "request": {
     "la": "$pin",
     "pull": "$direction"
-   }
+   },
+   "class": "F",
+   "returns": "reply",
+   "sdk": "BenchPod.set_pull"
   },
   {
    "name": "la_dir",
    "verb": "la_dir",
-   "class": "F",
-   "returns": "none",
-   "sdk": "BenchPod.la_dir",
    "args": [
     {
      "name": "pin",
@@ -251,14 +246,14 @@
    "request": {
     "la": "$pin",
     "dir": "$dir"
-   }
+   },
+   "class": "F",
+   "returns": "none",
+   "sdk": "BenchPod.la_dir"
   },
   {
    "name": "set_la_voltage",
    "verb": "la_voltage",
-   "class": "S",
-   "returns": "none",
-   "sdk": "BenchPod.set_la_voltage",
    "args": [
     {
      "name": "voltage",
@@ -268,14 +263,14 @@
    ],
    "request": {
     "mv": "$voltage"
-   }
+   },
+   "class": "S",
+   "returns": "none",
+   "sdk": "BenchPod.set_la_voltage"
   },
   {
    "name": "power_on",
    "verb": "target_power",
-   "class": "P",
-   "returns": "none",
-   "sdk": "BenchPod.target_power(on=True)",
    "args": [
     {
      "name": "rail",
@@ -286,27 +281,26 @@
       "3v3",
       "1v8"
      ],
-     "wiring": "supply"
+     "wire": "supply"
     },
     {
      "name": "delay",
-     "kind": "number",
-     "scale": 1000,
+     "kind": "seconds",
      "optional": true
     }
    ],
    "request": {
     "supply": "$rail",
     "enabled": true,
-    "delay_ms": "$delay"
-   }
+    "delay_ms": "$delay|ms"
+   },
+   "class": "P",
+   "returns": "none",
+   "sdk": "BenchPod.target_power(on=True)"
   },
   {
    "name": "power_off",
    "verb": "target_power",
-   "class": "P",
-   "returns": "none",
-   "sdk": "BenchPod.target_power(on=False)",
    "args": [
     {
      "name": "rail",
@@ -317,63 +311,61 @@
       "3v3",
       "1v8"
      ],
-     "wiring": "supply"
+     "wire": "supply"
     },
     {
      "name": "delay",
-     "kind": "number",
-     "scale": 1000,
+     "kind": "seconds",
      "optional": true
     }
    ],
    "request": {
     "supply": "$rail",
     "enabled": false,
-    "delay_ms": "$delay"
-   }
+    "delay_ms": "$delay|ms"
+   },
+   "class": "P",
+   "returns": "none",
+   "sdk": "BenchPod.target_power(on=False)"
   },
   {
    "name": "power_status",
    "verb": "power_status",
+   "args": [],
+   "request": {},
    "class": "R",
    "returns": "reply",
-   "sdk": "BenchPod.power_status",
-   "args": [],
-   "request": {}
+   "sdk": "BenchPod.power_status"
   },
   {
    "name": "target_status",
    "verb": "target_status",
+   "args": [],
+   "request": {},
    "class": "R",
    "returns": "reply",
-   "sdk": "BenchPod.target_status",
-   "args": [],
-   "request": {}
+   "sdk": "BenchPod.target_status"
   },
   {
    "name": "reset_target",
    "verb": "nrst",
-   "class": "P",
-   "returns": "none",
-   "sdk": "BenchPod.reset_target",
    "args": [
     {
      "name": "pulse",
-     "kind": "number",
-     "scale": 1000,
+     "kind": "seconds",
      "default": 0.1
     }
    ],
    "request": {
-    "pulse_ms": "$pulse"
-   }
+    "pulse_ms": "$pulse|ms"
+   },
+   "class": "P",
+   "returns": "none",
+   "sdk": "BenchPod.reset_target"
   },
   {
    "name": "set_reset",
    "verb": "nrst",
-   "class": "P",
-   "returns": "none",
-   "sdk": "BenchPod.set_reset",
    "args": [
     {
      "name": "asserted",
@@ -382,14 +374,14 @@
    ],
    "request": {
     "assert": "$asserted"
-   }
+   },
+   "class": "P",
+   "returns": "none",
+   "sdk": "BenchPod.set_reset"
   },
   {
    "name": "analog_path",
    "verb": "analog_path",
-   "class": "F",
-   "returns": "none",
-   "sdk": "BenchPod.analog_path",
    "args": [
     {
      "name": "path",
@@ -423,14 +415,14 @@
    "request": {
     "path": "$path",
     "range": "$range"
-   }
+   },
+   "class": "F",
+   "returns": "none",
+   "sdk": "BenchPod.analog_path"
   },
   {
    "name": "dac_output",
    "verb": "dac_out",
-   "class": "F",
-   "returns": "none",
-   "sdk": "BenchPod.dac_output",
    "args": [
     {
      "name": "path",
@@ -452,23 +444,23 @@
    "request": {
     "path": "$path",
     "v": "$volts"
-   }
+   },
+   "class": "F",
+   "returns": "none",
+   "sdk": "BenchPod.dac_output"
   },
   {
    "name": "dac_stop",
    "verb": "dac_stop",
+   "args": [],
+   "request": {},
    "class": "F",
    "returns": "none",
-   "sdk": "BenchPod.dac_stop",
-   "args": [],
-   "request": {}
+   "sdk": "BenchPod.dac_stop"
   },
   {
    "name": "current_out",
    "verb": "current_out",
-   "class": "F",
-   "returns": "none",
-   "sdk": "BenchPod.current_out",
    "args": [
     {
      "name": "current",
@@ -478,14 +470,14 @@
    ],
    "request": {
     "ua": "$current"
-   }
+   },
+   "class": "F",
+   "returns": "none",
+   "sdk": "BenchPod.current_out"
   },
   {
    "name": "adc_read",
    "verb": "adc_read",
-   "class": "R",
-   "returns": "value",
-   "sdk": "BenchPod.adc_read",
    "args": [
     {
      "name": "source",
@@ -512,15 +504,15 @@
     "source": "$source",
     "range": "$range"
    },
+   "class": "R",
+   "returns": "value",
+   "sdk": "BenchPod.adc_read",
    "value_key": "mv",
    "value_scale": 0.001
   },
   {
    "name": "adc_range",
    "verb": "adc_range",
-   "class": "F",
-   "returns": "none",
-   "sdk": "BenchPod.adc_range",
    "args": [
     {
      "name": "range",
@@ -533,14 +525,14 @@
    ],
    "request": {
     "range": "$range"
-   }
+   },
+   "class": "F",
+   "returns": "none",
+   "sdk": "BenchPod.adc_range"
   },
   {
    "name": "can.start",
    "verb": "can_start",
-   "class": "B",
-   "returns": "none",
-   "sdk": "BenchPod.can_config",
    "args": [
     {
      "name": "bitrate",
@@ -574,14 +566,14 @@
     "mode": "$mode",
     "term": "$term",
     "data_bitrate": "$data_bitrate"
-   }
+   },
+   "class": "B",
+   "returns": "none",
+   "sdk": "BenchPod.can_config"
   },
   {
    "name": "can.write",
    "verb": "can_write",
-   "class": "B",
-   "returns": "none",
-   "sdk": "BenchPod.can_write",
    "args": [
     {
      "name": "id",
@@ -620,14 +612,14 @@
     "data": "$data",
     "fd": "$fd",
     "brs": "$brs"
-   }
+   },
+   "class": "B",
+   "returns": "none",
+   "sdk": "BenchPod.can_write"
   },
   {
    "name": "can.read",
    "verb": "can_read",
-   "class": "R",
-   "returns": "reply",
-   "sdk": "BenchPod.can_read",
    "args": [
     {
      "name": "max_frames",
@@ -637,23 +629,23 @@
    ],
    "request": {
     "max": "$max_frames"
-   }
+   },
+   "class": "R",
+   "returns": "reply",
+   "sdk": "BenchPod.can_read"
   },
   {
    "name": "can.status",
    "verb": "can_status",
+   "args": [],
+   "request": {},
    "class": "R",
    "returns": "reply",
-   "sdk": "BenchPod.can_status",
-   "args": [],
-   "request": {}
+   "sdk": "BenchPod.can_status"
   },
   {
    "name": "can.term",
    "verb": "can_term",
-   "class": "F",
-   "returns": "none",
-   "sdk": "BenchPod.can_term",
    "args": [
     {
      "name": "on",
@@ -662,14 +654,14 @@
    ],
    "request": {
     "on": "$on"
-   }
+   },
+   "class": "F",
+   "returns": "none",
+   "sdk": "BenchPod.can_term"
   },
   {
    "name": "can.respond",
    "verb": "can_respond",
-   "class": "B",
-   "returns": "none",
-   "sdk": "BenchPod.can_respond",
    "args": [
     {
      "name": "match_id",
@@ -701,54 +693,54 @@
     "reply_id": "$reply_id",
     "reply_ext": "$reply_ext",
     "reply_data": "$reply_data"
-   }
+   },
+   "class": "B",
+   "returns": "none",
+   "sdk": "BenchPod.can_respond"
   },
   {
    "name": "can.respond_clear",
    "verb": "can_respond",
-   "class": "B",
-   "returns": "none",
-   "sdk": "BenchPod.can_respond_clear",
    "args": [],
    "request": {
     "clear": true
-   }
+   },
+   "class": "B",
+   "returns": "none",
+   "sdk": "BenchPod.can_respond_clear"
   },
   {
    "name": "can.stop",
    "verb": "can_stop",
+   "args": [],
+   "request": {},
    "class": "B",
    "returns": "none",
-   "sdk": "BenchPod.can_disable",
-   "args": [],
-   "request": {}
+   "sdk": "BenchPod.can_disable"
   },
   {
    "name": "spi.start",
    "verb": "spi_start",
-   "class": "B",
-   "returns": "none",
-   "sdk": "BenchPod.open_spi",
    "args": [
     {
      "name": "sck",
      "kind": "pin",
-     "wiring": "spi_sclk"
+     "wire": "spi_sclk"
     },
     {
      "name": "mosi",
      "kind": "pin",
-     "wiring": "spi_mosi"
+     "wire": "spi_mosi"
     },
     {
      "name": "miso",
      "kind": "pin",
-     "wiring": "spi_miso"
+     "wire": "spi_miso"
     },
     {
      "name": "cs",
      "kind": "pin",
-     "wiring": "spi_cs"
+     "wire": "spi_cs"
     },
     {
      "name": "clock",
@@ -768,23 +760,23 @@
     "cs": "$cs",
     "clock_hz": "$clock",
     "mode": "$mode"
-   }
+   },
+   "class": "B",
+   "returns": "none",
+   "sdk": "BenchPod.open_spi"
   },
   {
    "name": "spi.stop",
    "verb": "spi_stop",
+   "args": [],
+   "request": {},
    "class": "B",
    "returns": "none",
-   "sdk": "SpiBus.close",
-   "args": [],
-   "request": {}
+   "sdk": "SpiBus.close"
   },
   {
    "name": "spi.xfer",
    "verb": "spi_xfer",
-   "class": "B",
-   "returns": "reply",
-   "sdk": "SpiBus.transfer",
    "args": [
     {
      "name": "tx",
@@ -795,24 +787,24 @@
    "request": {
     "tx": "$tx",
     "cs": "release"
-   }
+   },
+   "class": "B",
+   "returns": "reply",
+   "sdk": "SpiBus.transfer"
   },
   {
    "name": "i2c.start",
    "verb": "i2c_start",
-   "class": "B",
-   "returns": "none",
-   "sdk": "BenchPod.open_i2c",
    "args": [
     {
      "name": "sda",
      "kind": "pin",
-     "wiring": "i2c_sda"
+     "wire": "i2c_sda"
     },
     {
      "name": "scl",
      "kind": "pin",
-     "wiring": "i2c_scl"
+     "wire": "i2c_scl"
     },
     {
      "name": "clock",
@@ -834,23 +826,23 @@
     "scl": "$scl",
     "clock_hz": "$clock",
     "pullups": "$pullups"
-   }
+   },
+   "class": "B",
+   "returns": "none",
+   "sdk": "BenchPod.open_i2c"
   },
   {
    "name": "i2c.stop",
    "verb": "i2c_stop",
+   "args": [],
+   "request": {},
    "class": "B",
    "returns": "none",
-   "sdk": "I2cBus.close",
-   "args": [],
-   "request": {}
+   "sdk": "I2cBus.close"
   },
   {
    "name": "i2c.write",
    "verb": "i2c_xfer",
-   "class": "B",
-   "returns": "reply",
-   "sdk": "I2cBus.write",
    "args": [
     {
      "name": "addr",
@@ -865,14 +857,14 @@
    "request": {
     "addr": "$addr",
     "write": "$data"
-   }
+   },
+   "class": "B",
+   "returns": "reply",
+   "sdk": "I2cBus.write"
   },
   {
    "name": "i2c.read",
    "verb": "i2c_xfer",
-   "class": "R",
-   "returns": "reply",
-   "sdk": "I2cBus.read",
    "args": [
     {
      "name": "addr",
@@ -886,14 +878,14 @@
    "request": {
     "addr": "$addr",
     "read": "$count"
-   }
+   },
+   "class": "R",
+   "returns": "reply",
+   "sdk": "I2cBus.read"
   },
   {
    "name": "i2c.write_read",
    "verb": "i2c_xfer",
-   "class": "R",
-   "returns": "reply",
-   "sdk": "I2cBus.write_read",
    "args": [
     {
      "name": "addr",
@@ -913,23 +905,23 @@
     "addr": "$addr",
     "write": "$data",
     "read": "$count"
-   }
+   },
+   "class": "R",
+   "returns": "reply",
+   "sdk": "I2cBus.write_read"
   },
   {
    "name": "i2c.scan",
    "verb": "i2c_scan",
+   "args": [],
+   "request": {},
    "class": "R",
    "returns": "reply",
-   "sdk": "I2cBus.scan",
-   "args": [],
-   "request": {}
+   "sdk": "I2cBus.scan"
   },
   {
    "name": "sensor.fault",
    "verb": "sensor_fault",
-   "class": "F",
-   "returns": "none",
-   "sdk": "BenchPod.sensors.fault",
    "args": [
     {
      "name": "instance",
@@ -949,14 +941,14 @@
     "instance": "$instance",
     "type": "$type",
     "duration_s": "$duration"
-   }
+   },
+   "class": "F",
+   "returns": "none",
+   "sdk": "BenchPod.sensors.fault"
   },
   {
    "name": "sensor.fault_clear",
    "verb": "sensor_fault_clear",
-   "class": "F",
-   "returns": "none",
-   "sdk": "BenchPod.sensors.fault_clear",
    "args": [
     {
      "name": "instance",
@@ -965,14 +957,14 @@
    ],
    "request": {
     "instance": "$instance"
-   }
+   },
+   "class": "F",
+   "returns": "none",
+   "sdk": "BenchPod.sensors.fault_clear"
   },
   {
    "name": "sensor.stop",
    "verb": "sensor_stop",
-   "class": "F",
-   "returns": "none",
-   "sdk": "BenchPod.sensors.stop",
    "args": [
     {
      "name": "instance",
@@ -981,23 +973,23 @@
    ],
    "request": {
     "instance": "$instance"
-   }
+   },
+   "class": "F",
+   "returns": "none",
+   "sdk": "BenchPod.sensors.stop"
   },
   {
    "name": "ping",
    "verb": "ping",
+   "args": [],
+   "request": {},
    "class": "R",
    "returns": "none",
-   "sdk": "BenchPod.ping",
-   "args": [],
-   "request": {}
+   "sdk": "BenchPod.ping"
   },
   {
    "name": "fpga_image",
    "verb": "fpga_image",
-   "class": "S",
-   "returns": "none",
-   "sdk": "BenchPod.fpga_image",
    "args": [
     {
      "name": "image",
@@ -1006,16 +998,19 @@
    ],
    "request": {
     "image": "$image"
-   }
+   },
+   "class": "S",
+   "returns": "none",
+   "sdk": "BenchPod.fpga_image"
   },
   {
    "name": "calibration",
    "verb": "calibrate",
+   "args": [],
+   "request": {},
    "class": "S",
    "returns": "reply",
-   "sdk": "BenchPod.calibration",
-   "args": [],
-   "request": {}
+   "sdk": "BenchPod.calibration"
   }
  ],
  "not_available": [
