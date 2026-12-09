@@ -72,6 +72,12 @@ static void test_good(void)
     good("def f(bp):\n    bp.spi.xfer(b\"\\x01\\x02\")\n", 1);
     good("def f(bp):\n    bp.can.write(0x123, [1, 2, 3])\n", 1);
     good("def f(bp):\n    fail(\"nope\")\n", 1);
+    /* wait_for: rising()/falling()/edge() fill the pin and the edge; the plain form too */
+    good("def f(bp):\n    bp.wait_for(rising(\"READY\"), timeout=10 * ms)\n    bp.gpio(1).high()\n", 2);
+    good("def f(bp):\n    bp.wait_for(falling(6), 5 * ms)\n", 1);
+    good("def f(bp):\n    bp.wait_for(edge(6), timeout=1)\n", 1);
+    good("def f(bp):\n    bp.wait_for(6, edge=\"falling\", timeout=1 * ms)\n", 1);
+    good("def f(bp, p=\"READY\"):\n    try:\n        bp.wait_for(rising(p), timeout=1 * ms)\n    finally:\n        pass\n", 1);
     /* named arguments, trailing comma, comments, blank lines, tabs */
     good("# c\n\ndef f(bp):\n\n    # hi\n    bp.gpio(pin=\"A\").high()  # x\n", 1);
 }
@@ -120,6 +126,14 @@ static void test_errors(void)
     bad("def f(bp):\n    bp = 1\n", SEQ_E_SYNTAX, "cannot be assigned", 2);
     bad("def f(bp):\n    x = 1 < 2 < 3\n", SEQ_E_SYNTAX, "chained", 2);
     bad("def f(bp):\n    x = len(\"a\")\n", SEQ_E_SYNTAX, "not available in sequences", 2);
+    bad("def f(bp):\n    bp.gpio(rising(6)).high()\n", SEQ_E_SYNTAX, "arguments of bp.wait_for only", 2);
+    bad("def f(bp):\n    x = rising(6)\n", SEQ_E_SYNTAX, "an argument of bp.wait_for only", 2);
+    bad("def f(bp):\n    with setup():\n        bp.wait_for(rising(6), timeout=1 * ms)\n", SEQ_E_SYNTAX, "waits in the timed body only", 3);
+    bad("def f(bp):\n    bp.wait_for(rising(6))\n", SEQ_E_BAD_ARG, "needs the argument", 2);
+    bad("def f(bp):\n    bp.wait_for(rising(6), edge=\"rising\", timeout=1 * ms)\n", SEQ_E_BAD_ARG, "", 2);
+    bad("def f(bp):\n    bp.wait_for(falling(6), \"rising\", 1 * ms)\n", SEQ_E_BAD_ARG, "must be a number", 2);
+    bad("def f(bp):\n    bp.wait_for_level(6, 1)\n", SEQ_E_UNKNOWN_BUILTIN, "not available", 2);
+    CHECK(strstr(g_err.fix, "bp.wait_for(rising(pin)") != NULL, "fix [%s]", g_err.fix);
 }
 
 static void test_limits(void)
