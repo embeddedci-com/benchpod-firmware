@@ -418,12 +418,14 @@ static void test_flow_loop(void)
     /* 20 pulses 10 ms apart: the loop's back edge keeps the period, no drift */
     if (run_src("def f(bp):\n    for i in range(20):\n        bp.gpio(13).high()\n        sleep(10 * ms)\n    bp.ping()\n", &r) == 0) {
         CHECK(g_ncalls == 21, "calls %u", g_ncalls);
+        /* the loop's entry is no decision (the first iteration as straight-line code): the first, best-effort call is
+           as late as in the unrolled form (this clock charges 4 us a read), the back edges keep the plan */
         for (unsigned k = 1; k < 20 && k < g_ncalls; k++) {
             const double d = us(g_calls[k - 1].at, g_calls[k].at);
-            CHECK(d > 9995 && d < 10005, "period %u: %.2f us", k, d);
+            CHECK(d > (k == 1 ? 9980 : 9995) && d < 10005, "period %u: %.2f us", k, d);
         }
-        const double tot = us(g_calls[0].at, g_calls[19].at);
-        CHECK(tot > 189995 && tot < 190005, "19 periods: %.2f us", tot);
+        const double tot = us(g_calls[1].at, g_calls[19].at);
+        CHECK(tot > 179995 && tot < 180005, "18 periods: %.2f us", tot);
         /* the last sleep is held: the ping comes 10 ms after the last pulse */
         const double d = us(g_calls[19].at, g_calls[20].at);
         CHECK(d > 9990 && d < 10100, "after the loop: %.2f us", d);

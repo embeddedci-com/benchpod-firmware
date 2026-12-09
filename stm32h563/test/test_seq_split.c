@@ -436,7 +436,7 @@ static bool     g_is_armed;
 static uint8_t  g_hcount, g_hflags;
 static uint32_t g_ts_apply;
 static unsigned g_unarmed_edges, g_applies;
-static uint64_t g_edge_clock[16];       /* the ticks of the applies */
+static uint64_t g_edge_clock[64];       /* the ticks of the applies */
 static uint32_t fpga_at(uint64_t tick) { return (uint32_t)(g_fpga_off + (uint64_t)((double)tick * 0.096 * (1.0 + g_ppm * 1e-6))) & 0xFFFFu; }
 static bool h_hard_avail(void *c) { (void)c; return g_hard; }
 /* the edge latch (STROBE_EDGE 0x48): g_edge_delay ticks after the latch is set, the pin's edge comes (0 never); the
@@ -490,7 +490,7 @@ static int h_hard_wait(void *c, uint32_t at)
     g_ts_apply = (fpga_at(g_fire) + (uint32_t)g_skew_clk) & 0xFFFFu;
     g_skew_clk = 0;
     if (g_hard_defer) { g_hflags |= SEQ_HS_DEFERRED; g_hard_defer = false; }
-    if (g_applies < 16u) g_edge_clock[g_applies] = g_fire;
+    if (g_applies < 64u) g_edge_clock[g_applies] = g_fire;
     g_applies++;
     for (unsigned o = 0; o < g_armed.len; o += 1u + g_armed.b[o]) {
         wire(g_armed.b + o + 1, g_armed.b[o]);
@@ -1999,6 +1999,49 @@ static void test_read(void)
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 
+
+/* A loop of N iterations against its unrolled form, the FPGA 39 ppm fast: the same applies at the same FPGA
+   times (the back edge moves the FPGA's t0 by the plan, at the nominal ratio, not by sequence-clock time). */
+static void loop_applies(const char *src, uint64_t *out, unsigned *n, const char **lv)
+{
+    seq_run_t r; seq_err_t e;
+    hard_reset();
+    seq_hard_k_cache = 0.096 * (1 + 39e-6);
+    CHECK(prep(&r, src, NULL, &e) == 0, "loop drift prepare: %s", e.msg);
+    seq_run_sync(&r);
+    const char *res = r.result ? r.result : "";
+    CHECK(!r.failed && !strstr(res, "guarantee_broken"), "loop drift run: %s", res);
+    *lv = strstr(res, "\"level\":\"bounded\"") ? "bounded" : "hard";
+    *n = g_applies < 64u ? g_applies : 64u;
+    for (unsigned i = 0; i < *n; i++) out[i] = g_edge_clock[i];
+    seq_run_free(&r);
+}
+static void test_loop_drift(void)
+{
+    printf("  loop drift: a loop lands where its unrolled form does\n");
+    static char ku[4096];
+    size_t o = (size_t)snprintf(ku, sizeof(ku), "def f(bp):\n");
+    for (int k = 0; k < 8; k++)
+        o += (size_t)snprintf(ku + o, sizeof(ku) - o, "    bp.gpio(3).high()\n    sleep(50 * us)\n    bp.gpio(3).low()\n    sleep(10 * ms - 50 * us)\n");
+    static const char *kl = "def f(bp):\n    for i in range(8):\n        bp.gpio(3).high()\n        sleep(50 * us)\n"
+                            "        bp.gpio(3).low()\n        sleep(10 * ms - 50 * us)\n";
+    uint64_t a[64], b[64];
+    unsigned na = 0, nb = 0;
+    const char *la = "", *lb = "";
+    loop_applies(ku, a, &na, &la);
+    loop_applies(kl, b, &nb, &lb);
+    CHECK(na == 16u && nb == 16u, "applies: unrolled %u (%s), loop %u (%s)", na, la, nb, lb);
+    for (unsigned i = 1; i < na && i < nb; i++) {
+        const int64_t d = (int64_t)(b[i] - b[0]) - (int64_t)(a[i] - a[0]);
+        CHECK(d >= -1 && d <= 1, "apply %u: loop %lld ticks from the unrolled form", i, (long long)d);
+    }
+    /* the FPGA's period: 10 ms at 24 MHz, 240000 clocks (the sequence clock's 2.5M ticks less 39 ppm) */
+    if (nb >= 16u) {
+        const double clk = (double)(b[14] - b[0]) * 0.096 * (1 + 39e-6);
+        CHECK(clk > 7.0 * 240000.0 - 2.0 && clk < 7.0 * 240000.0 + 2.0, "7 periods: %.1f FPGA clocks", clk);
+    }
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -2020,6 +2063,7 @@ int main(void)
     test_cap_run();
     test_hard();
     test_wait();
+    test_loop_drift();
     test_read();
     if (fails) { printf("test_seq_split: %d of %d checks FAILED\n", fails, checks); return 1; }
     printf("test_seq_split: all %d checks passed\n", checks);

@@ -686,6 +686,13 @@ static int64_t pre_ns(const seq_run_t *r, const seq_pstep_t *st)
 }
 
 
+/* A for loop over a range known to be non-empty: its entry is no decision (it never jumps), so the first iteration is
+   planned like straight-line code, as its unrolled form. */
+static bool loop_enters(const seq_pstep_t *st)
+{
+    return st->kind == SQ_K_LOOP && !(st->flags & SQ_SF_WHILE) && (st->inc > 0 ? st->lo < st->hi : st->lo > st->hi);
+}
+
 /* Every jump: t0 moves so that its target runs at the jump's own (logical) time, plus what the decision needs (the
    target's first call at least SEQ_DECIDE_NS after the jump's decision time). Runs after the linear plan. */
 static void flow_edges(seq_run_t *r)
@@ -693,6 +700,7 @@ static void flow_edges(seq_run_t *r)
     for (unsigned i = 0; i < r->nsteps; i++) {
         seq_pstep_t *st = &r->steps[i];
         if (st->sec != SQ_SEC_BODY || !SQ_K_FLOW(st->kind) || st->kind == SQ_K_DEADLINE || st->kind == SQ_K_DEADLINE_END) continue;
+        if (loop_enters(st)) { st->dj = 0; continue; }
         const unsigned k = st->tgt;
         const bool in = k < r->nsteps && r->steps[k].sec == SQ_SEC_BODY;
         const uint64_t tk = in ? r->steps[k].t : r->end_t[SQ_SEC_BODY];
@@ -747,6 +755,7 @@ static int schedule(seq_run_t *r, seq_err_t *e)
         if (st->kind == SQ_K_AT) { shift = 0; gap = true; continue; }
         st->t += shift;
         if (st->kind == SQ_K_SLEEP) { gap = true; continue; }
+        if (loop_enters(st)) continue;
         if (SQ_K_FLOW(st->kind)) {
             /* a decision: once the steps before it are done (it takes no time on the plan); the next step comes at least
                SEQ_DECIDE_NS later, and nothing before it can collide with what comes after (another arm, the next iteration) */
@@ -938,7 +947,7 @@ static void hard_pass(seq_run_t *r, uint32_t bit_ns)
     if (r->start_la > 0) prev_end = seq_wait_detect_ns(r->start_to_us, bit_ns);   /* t0 is the edge: seen this much later */
     for (unsigned i = 0; i < r->nsteps; i++) {
         seq_pstep_t *st = &r->steps[i];
-        if (st->sec == SQ_SEC_BODY && SQ_K_FLOW(st->kind)) { if (ns_of(st->dec) > prev_end) prev_end = ns_of(st->dec); continue; }
+        if (st->sec == SQ_SEC_BODY && SQ_K_FLOW(st->kind)) { if (!loop_enters(st) && ns_of(st->dec) > prev_end) prev_end = ns_of(st->dec); continue; }
         if (st->sec != SQ_SEC_BODY || st->kind != SQ_K_CALL) continue;
         const int64_t t = ns_of(st->t);
         const int64_t pe = st->dec && t - ns_of(st->dec - 1u) > prev_end ? t - ns_of(st->dec - 1u) : prev_end;   /* every path to it */
@@ -957,6 +966,7 @@ static void hard_pass(seq_run_t *r, uint32_t bit_ns)
             const int64_t end = t + stat_ns;
             int64_t next = INT64_MAX;
             for (unsigned j = i + 1u; j < r->nsteps && r->steps[j].sec == SQ_SEC_BODY; j++) {
+                if (loop_enters(&r->steps[j])) continue;
                 if (SQ_K_FLOW(r->steps[j].kind)) { next = ns_of(r->steps[j].dec) + SEQ_DECIDE_NS; break; }
                 if (r->steps[j].kind == SQ_K_CALL) {   /* a wait sets its latch at its time: the status read is done by then */
                     next = (r->steps[j].xf & SEQ_XF_WAIT) ? ns_of(r->steps[j].t) : hard_start(r, &r->steps[j]);

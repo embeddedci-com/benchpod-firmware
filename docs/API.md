@@ -4508,7 +4508,9 @@ def ramp_check(bp, n=20):
 
 **Time.** Flow steps take no time on the plan. Every jump (the next iteration, the end of an `if` arm, a
 `break`) moves the timeline so the step it lands on keeps its planned time from the jump: the loop above
-pulses every 10 ms with no drift, and `sleep()` after an `if` counts from the end of the arm that ran. The
+pulses every 10 ms with no drift (a loop's steps land where its unrolled form's would, `hard` ones on the
+FPGA's clock), and `sleep()` after an `if` counts from the end of the arm that ran. Entering a `for` loop
+over a range known to be non-empty is no decision: its first pass is planned like straight-line code. The
 pod decides once the steps before the decision are done; a step planned less than **20 us** after that
 moves later and says `"after_decision":true` (on the first pass, or on a jump). `require="bounded"` and
 `require="hard"` refuse a program with such a step (`seq_level_not_met`): put a `sleep(20 * us)` before

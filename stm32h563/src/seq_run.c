@@ -890,11 +890,16 @@ static void finish(seq_run_t *r)
 
 /* ---- control flow (phase 5) ---- */
 
-/* t0 (and the FPGA's t0) moves by d ticks: the steps after a jump keep their planned times from it. */
-SEQ_COLD static void shift_t0(seq_run_t *r, int64_t d)
+/* t0 (and the FPGA's t0) moves by d ticks: the steps after a jump keep their planned times from it. A planned move (a
+   jump's dj: a loop's back edge, an arm skipped) is plan time, so the FPGA's t0 moves at the nominal ratio like the plan
+   (hard_plan_q): a loop of N iterations lands where its unrolled form does. A measured move (a decision that came late,
+   a deadline's expiry) is sequence-clock time: the measured ratio. */
+SEQ_COLD static void shift_t0(seq_run_t *r, int64_t d, bool plan)
 {
     r->t0 += (uint64_t)d;
-    if (r->hard_ok) r->ht0_q += d >= 0 ? (int64_t)mulq32((uint64_t)d, r->h_kq) : -(int64_t)mulq32((uint64_t)-d, r->h_kq);
+    if (!r->hard_ok) return;
+    const uint64_t k = plan ? KNOM_Q48 : r->h_kq;
+    r->ht0_q += d >= 0 ? (int64_t)mulq32((uint64_t)d, k) : -(int64_t)mulq32((uint64_t)-d, k);
 }
 
 static void dl_update(seq_run_t *r)
@@ -952,7 +957,7 @@ SEQ_COLD static void reanchor(seq_run_t *r, uint64_t now)
     const uint64_t due = r->t0 + cs->t;
     if (due >= need) return;
     const uint64_t d = need - due;
-    shift_t0(r, (int64_t)d);
+    shift_t0(r, (int64_t)d, false);
     r->dec_late_n++;
     if ((uint32_t)ticks_ns(d) > r->dec_late_max_ns) r->dec_late_max_ns = (uint32_t)ticks_ns(d);
 }
@@ -973,7 +978,7 @@ SEQ_COLD static void dl_expire(seq_run_t *r, uint64_t now)
     rs->ran = (ds->flags & SQ_SF_FAULT) ? 2u : 1u;
     rs->hard = 0x80u;   /* expired */
     const unsigned end = ds->tgt;
-    shift_t0(r, (int64_t)(now - (r->t0 + r->steps[end].t)));
+    shift_t0(r, (int64_t)(now - (r->t0 + r->steps[end].t)), false);
     r->next = (uint16_t)(end + 1u);
     reanchor(r, now_ext(r));
     if (ds->flags & SQ_SF_FAULT) { faultm(r, d, (ds->flags & SQ_SF_WAIT) ? SEQ_FM_WAIT_POLL : SEQ_FM_DEADLINE); r->fcat = SEQ_FC_DEADLINE; }
@@ -1007,6 +1012,7 @@ SEQ_COLD static void flow_step(seq_run_t *r, const seq_pstep_t *st)
         r->lv[st->slot] = st->lo;
         r->lc[st->slot] = 0;
         take = !(st->flags & SQ_SF_WHILE) && (st->inc > 0 ? st->lo >= st->hi : st->lo <= st->hi);
+        if (!take) { r->next++; return; }   /* no decision: the first iteration is planned as straight-line code */
         break;
     case SQ_K_LOOP_END: {
         const seq_pstep_t *l = &r->steps[st->tgt - 1u];
@@ -1048,7 +1054,7 @@ SEQ_COLD static void flow_step(seq_run_t *r, const seq_pstep_t *st)
     }
     default: break;
     }
-    if (take) { shift_t0(r, st->dj); r->next = st->tgt; }
+    if (take) { shift_t0(r, st->dj, true); r->next = st->tgt; }
     else r->next++;
     reanchor(r, now_ext(r));
 }
@@ -1233,7 +1239,7 @@ SEQ_HOT int seq_pump(seq_run_t *r)
         r->next++;
         if (st->kind == SQ_K_RETURN && r->phase >= 1u) {   /* return ends its section */
             while (r->next < r->nsteps && r->steps[r->next].sec == st->sec) r->next++;
-            if (r->flow) shift_t0(r, (int64_t)(now - (r->t0 + r->end_t[r->phase])));
+            if (r->flow) shift_t0(r, (int64_t)(now - (r->t0 + r->end_t[r->phase])), false);
         }
     }
 }
