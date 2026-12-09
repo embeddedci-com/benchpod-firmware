@@ -4317,7 +4317,9 @@ measured ones with the commit and run they came from.
 |----------|-------|------|----------|
 | `SEQ_FPGA_BIT_NS` | 256 ns | one bit on the FPGA link (250 MHz / 64, gateware 52 and later; 512 before) | design |
 | `SEQ_FPGA_SETUP_NS`, `_TAIL_NS`, `_GAP_NS` | 200, 400, 200 ns | chip select to first clock, last bit to chip select high, chip select high between frames | design |
-| `SEQ_FPGA_DECODE_NS` | 125 ns | last bit to the pin (3 fabric clocks) | design |
+| `SEQ_FPGA_DECODE_NS` | 125 ns | last bit to the pin, `GPIO_SET` (3 fabric clocks) | design |
+| `SEQ_FPGA_STEP_DECODE_NS` | 335 ns | last bit to the stepper's first edge, `GPIO_STEP` (`la_step`, a `trigger_out` pulse) | 2026-12-09, seq-phase3 2ffe6bc4: 0.21 us after `GPIO_SET`, a run's capture at 12 and 6 MS/s, 5 runs each |
+| `SEQ_CAP_START_LAT_NS` | 330 ns | a run's capture: its start edge after the frame's decode | 2026-12-09, same runs: gpio steps 0.33 us early in the samples (0.20 to 0.40) |
 | `SEQ_DAC_UPDATE_NS` | 1200 ns | `DAC_CTRL` frame to the DAC8554 output moving (its 24-bit frame; slew and settling come after) | design (phase 0: the whole HAL write 10.8 us typ) |
 | `SEQ_GUARD_NS` | 5000 ns | interrupts masked before the issue time | design |
 | `SEQ_I2C_START_NS`, `SEQ_I2C_BIT_NS` | 1000, 10000 ns | the I2C start condition, one bit at 100 kHz (a power step: start + 28 bits to the last acknowledge) | design |
@@ -4410,7 +4412,7 @@ The result's `capture` object:
 | `t0_uncertainty_ns` | how well t0 is placed in the samples, see below |
 | `adc_range` | the ADC range during the capture (`normal` or `low`), for scaling the counts |
 | `truncated` | the capture holds less than the window: `error` says why |
-| `error` | `null`, or `{"reason": ..., "message": ...}`: `memory` (the window was longer than the memory at that rate), `late` (the body ran past the capture's end: a best-effort step that took longer than planned), `overflow` (the PSRAM could not keep up: nothing kept), `not_written` (the iCE40 did not write the ADC region: nothing kept), `timeout`, `aborted` (the run was aborted or timed out: the capture was stopped and holds the samples up to then), `arm` (the capture could not be armed at the run's start), `start` (its write timed out), `skipped` (the body did not run) |
+| `error` | `null`, or `{"reason": ..., "message": ...}`: `memory` (the window was longer than the memory at that rate), `late` (the capture ended before the body's last step did: a best-effort step that took longer than planned; a stop a few us short of `post_us` is not late), `overflow` (the PSRAM could not keep up: nothing kept), `not_written` (the iCE40 did not write the ADC region: nothing kept), `timeout`, `aborted` (the run was aborted or timed out: the capture was stopped and holds the samples up to then), `arm` (the capture could not be armed at the run's start), `start` (its write timed out), `skipped` (the body did not run) |
 
 A capture `error` also adds a fault with category `capture` to `faults`; like a `timing` fault it is a
 warning: `ok` and `status` stay.

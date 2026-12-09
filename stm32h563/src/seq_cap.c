@@ -244,6 +244,7 @@ int seq_cap_plan(seq_cap_t *c, const seq_cap_facts_t *f, int64_t first_win_ns, u
     put_frame(c, fr, gw);
     uint32_t exec = 0;
     seq_frame_cost(fr, bit_ns, &c->comp_ns, &exec);
+    c->comp_ns += SEQ_CAP_START_LAT_NS;
     c->win_ns = exec + SEQ_GUARD_NS;
     if (c->win_ns > SEQ_WINDOW_MAX_NS) {
         snprintf(m, sizeof(m), "capture: the start write would mask interrupts for %lu us, at most %u (a slow FPGA link: update the gateware)",

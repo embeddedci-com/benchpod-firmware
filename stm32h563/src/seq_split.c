@@ -53,7 +53,7 @@ void seq_frame_cost(const seq_frame_t *f, uint32_t bit_ns, uint32_t *lat_ns, uin
             lat = t + SEQ_CAN_SOF_NS;
         } else {
             t += SEQ_FPGA_SETUP_NS + 8u * n * bit_ns;
-            if (k == f->eff) lat = t + SEQ_FPGA_DECODE_NS + (uint32_t)f->extra_us * 1000u + ((f->flags & SEQ_FF_DAC) ? SEQ_DAC_UPDATE_NS : 0u);
+            if (k == f->eff) lat = t + (f->b[o + 1u] == CMD_GPIO_STEP ? SEQ_FPGA_STEP_DECODE_NS : SEQ_FPGA_DECODE_NS) + (uint32_t)f->extra_us * 1000u + ((f->flags & SEQ_FF_DAC) ? SEQ_DAC_UPDATE_NS : 0u);
             t += SEQ_FPGA_TAIL_NS + SEQ_FPGA_GAP_NS;
         }
         o += 1u + n;

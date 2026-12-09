@@ -35,6 +35,13 @@
 #define SEQ_CAP_FULL_GW         53u         /* DUAL_LA_FULL_RATE_MIN_GW */
 #define SEQ_CAP_OPCODE          0x31u       /* CMD_CAPTURE */
 #define SEQ_CAP_FIRST_CLK       3u          /* sample 0 is the pin div - 3 clocks after the start edge */
+/* The capture's start edge comes this much after the frame's decode (SEQ_FPGA_DECODE_NS): the pod issues the
+   start write that much earlier. Bench 2026-12-09, benchpod-30a9f1 (gw 68), seq-phase3 2ffe6bc4, 12 and
+   6 MS/s, 5 runs each: gpio steps landed 0.33 us (0.20..0.40) earlier in the samples than effect_us said,
+   trigger_out pulses 0.12 us. Only the difference between the step and the capture latency is measured;
+   this puts the whole offset on the capture (GPIO_SET's 125 ns is the fabric's), the stepper's 0.21 us in
+   SEQ_FPGA_STEP_DECODE_NS. Residual spread about +-0.1 us: SEQ_CAP_T0_UNC_NS stays. */
+#define SEQ_CAP_START_LAT_NS    330u
 #define SEQ_CAP_OPT_MAX         192u        /* the option's JSON object, at most this long (with its NUL) */
 #define SEQ_CAP_MAX_PRE_US      1000000u
 #define SEQ_CAP_MAX_POST_US     10000000u
