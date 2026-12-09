@@ -3012,7 +3012,10 @@ int fpga_la_step(unsigned channel, uint32_t steps, uint32_t delay_us) {
    GPIO_SET frame in all (about 1730 CPU cycles at 250 MHz, 1536 of them the wire). */
 #define SEQ_W_SETUP_TICKS   50u      /* 200 ns at 250 MHz */
 #define SEQ_W_GAP_TICKS     50u
-#define SEQ_W_EOT_TICKS     5000u    /* 20 us: a frame of 7 bytes at /128 takes 14 us */
+/* The end-of-transfer wait: 4 us plus 4.4 us a byte (a byte takes 2.05 us at /64, 4.1 us at /128),
+   so a 24-byte frame at /128 (98 us) still ends before the bound. */
+#define SEQ_W_EOT_BASE_TICKS 1000u
+#define SEQ_W_EOT_BYTE_TICKS 1100u
 
 static void seq_spin(uint32_t ticks) { const uint32_t t0 = TIM5->CNT; while (TIM5->CNT - t0 < ticks) { } }
 
@@ -3033,12 +3036,13 @@ int fpga_seq_write(const uint8_t *b, unsigned len) {
         seq_spin(SEQ_W_SETUP_TICKS);
         spi->CR1 |= SPI_CR1_CSTART;
         const uint32_t t0 = TIM5->CNT;
+        const uint32_t eot_ticks = SEQ_W_EOT_BASE_TICKS + n * SEQ_W_EOT_BYTE_TICKS;
         for (; i < n; i++) {   /* a longer frame (an ADC capture, 11 bytes): the rest as the FIFO drains */
-            while (!(spi->SR & SPI_SR_TXP) && TIM5->CNT - t0 < SEQ_W_EOT_TICKS) { }
+            while (!(spi->SR & SPI_SR_TXP) && TIM5->CNT - t0 < eot_ticks) { }
             *(volatile uint8_t *)&spi->TXDR = p[i];
         }
         bool done;
-        while (!(done = (spi->SR & SPI_SR_EOT) != 0u) && TIM5->CNT - t0 < SEQ_W_EOT_TICKS) { }
+        while (!(done = (spi->SR & SPI_SR_EOT) != 0u) && TIM5->CNT - t0 < eot_ticks) { }
         spi->IFCR = SPI_IFCR_EOTC | SPI_IFCR_TXTFC;
         spi->CR1 &= ~SPI_CR1_SPE;
         ICE_SPI_CS_PORT->BSRR = ICE_SPI_CS_PIN;                     /* chip select high */
