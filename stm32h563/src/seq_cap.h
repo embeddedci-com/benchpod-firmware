@@ -30,6 +30,7 @@
 #define SEQ_CAP_LA_OLD_DUAL_HZ  8000000u    /* the raw LA with the ADC on gateware before SEQ_CAP_FULL_GW */
 #define SEQ_CAP_ADC_MIN_DIV     60u         /* the ADC's shortest period: about 400 kS/s */
 #define SEQ_CAP_DIV_MAX         65535u
+#define SEQ_CAP_WAIT_DIV_MAX    24u         /* 1 MS/s: the slowest automatic LA rate of a body with waits */
 #define SEQ_CAP_STREAM_MAX_N    2097152u    /* samples per stream (4 MB): LA_PSRAM_MAX_SAMPLES, ADC_CAP_MAX_SAMPLES */
 #define SEQ_CAP_MIN_GW          40u         /* CMD_CAPTURE with both counts (CAPTURE_OPCODE_ONLY_MIN_GW) */
 #define SEQ_CAP_FULL_GW         53u         /* DUAL_LA_FULL_RATE_MIN_GW */
@@ -68,6 +69,8 @@ typedef struct {
     uint8_t  adc_on, auto_rate;   /* the ADC is in the capture; the LA rate was not given */
     uint16_t la_mask;             /* the channels asked for (bit la - 1); 0: no LA */
     uint16_t frame;               /* pool offset of the start frame (seq_frame_t) */
+    uint16_t auto_div_max;        /* no rate given: the slowest it picks (0: SEQ_CAP_DIV_MAX); a body with waits stops at
+                                     1 MS/s (SEQ_CAP_WAIT_DIV_MAX) and is truncated instead */
     uint32_t la_req_hz, adc_req_hz;
     uint32_t la_div, adc_div;     /* sample periods in 24 MHz clocks (0: that stream is off) */
     uint32_t la_n, adc_n;         /* samples armed */

@@ -618,10 +618,15 @@ SEQ_COLD static int wait_poll(seq_run_t *r)
             tick = h_tick_at(r, eq);
         }
         wait_end(r);
+        /* seen later than the detection budget (a step before the wait ran on after the edge, a busy pod): the steps
+           after it move by the difference, so the first one keeps its reaction time from when the edge was seen */
+        const uint64_t budget = ns_ticks(start ? r->start_det_ns : r->steps[i].comp_ns);
+        const uint64_t lateseen = s1 > tick + budget ? s1 - tick - budget : 0u;
         if (start) {
-            r->t0 = tick;
-            r->ht0_q = eq;
-            r->ht0 = (double)eq / 65536.0;
+            r->t0 = tick + lateseen;
+            r->ht0_q = eq + (int64_t)mulq32(lateseen, r->h_kq);
+            r->ht0 = (double)r->ht0_q / 65536.0;
+            r->start_late_us = sto_us((int64_t)lateseen);
             r->start_ok = exact ? 1u : 2u;
             r->start_ts = ts;
             r->start_wait_us = sto_us((int64_t)(tick - r->w_set));
@@ -629,15 +634,16 @@ SEQ_COLD static int wait_poll(seq_run_t *r)
         }
         const seq_pstep_t *st = &r->steps[i];
         seq_sres_t *rs = &r->res[i];
-        const int64_t shift = (int64_t)(tick - (r->t0 + st->t));
+        const int64_t shift = (int64_t)(tick + lateseen - (r->t0 + st->t));
         rs->issued_us = sto_us((int64_t)(r->w_set - r->t0));
         rs->end_us = sto_us((int64_t)(s1 - r->t0));
         rs->ran = 1;
         rs->hard = exact ? SEQ_HR_APPLIED : 0u;
         rs->fpga_ts = ts;
         rs->value = (double)shift / (double)(SEQ_TICKS_PER_S / 1000000u);
+        rs->late_ns = ticks_ns(lateseen);
         r->t0 += (uint64_t)shift;
-        if (exact) r->ht0_q = eq - (int64_t)mulq32(st->t, KNOM_Q48);
+        if (exact) r->ht0_q = eq + (int64_t)mulq32(lateseen, r->h_kq) - (int64_t)mulq32(st->t, KNOM_Q48);
         r->next++;
         return 1;
     }

@@ -926,6 +926,9 @@ static int cap_plan(seq_run_t *r, uint32_t bit_ns, seq_err_t *e)
         first = -(int64_t)r->trig_comp_ns - SEQ_GUARD_NS;
     end += waits;
     c->body_end_ns = end;
+    /* the window holds the waits' timeouts, while the edge usually comes early: keep the rate useful (the capture
+       then ends early, the result's capture.error says when) rather than slow enough for the longest wait */
+    if (waits) c->auto_div_max = SEQ_CAP_WAIT_DIV_MAX;
     seq_cap_facts_t f = { 0, true, 0 };
     char why[SEQ_MSG_MAX] = "", reason[12] = "";
     if (r->h.cap_facts && r->h.cap_facts(r->h.ctx, &f, why, sizeof(why)) != 0)
@@ -980,6 +983,7 @@ static int wait_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx, 
     snprintf(m, sizeof(m), "step %u (bp.wait_for)", idx);
     { const int rc = wait_pin_check(r, sp, st, (int)idx, (int)la, m, e); if (rc) return rc; }
     r->nwait++;
+    st->comp_ns = seq_wait_detect_ns(to, sp->bit_ns);
     /* the step right before it at the same time may cause the edge: the latch is set before it runs. A bounded write
        on the FPGA link carries it in front of its own frames; any other step has the executor set it first. */
     if (idx > 0) {
@@ -1041,6 +1045,7 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
         r->start_edge = r->opts.start_edge ? r->opts.start_edge : SEQ_EDGE_RISING;
         const uint32_t ms = r->opts.start_timeout_ms ? r->opts.start_timeout_ms : 10000u;
         r->start_to_us = ms > SEQ_WAIT_TIMEOUT_MAX_US / 1000u ? SEQ_WAIT_TIMEOUT_MAX_US : ms * 1000u;
+        r->start_det_ns = seq_wait_detect_ns(r->start_to_us, h->link_bit_ns ? h->link_bit_ns(h->ctx) : 0u);
     }
     /* the apply pulse and the edge latch (gateware v70): the hooks, or the planner's option */
     r->hard_ok = h->hard_avail ? (h->hard_arm && h->hard_fire && h->hard_wait && h->hard_status && h->hard_avail(h->ctx)) : r->opts.hard_plan;

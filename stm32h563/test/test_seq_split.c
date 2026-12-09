@@ -346,10 +346,11 @@ static unsigned g_masked, g_unmasked, g_execs, g_alloc_live;
 static uint32_t g_exec_extra;
 static uint64_t g_post_cost;           /* ticks one post step takes (the pod's measured cost, about 10 us) */
 static unsigned g_posts_seen, g_posts_at_exec[8];          /* extra ticks a split write takes (a late step) */
+static uint64_t g_exec_cost = 2500;   /* ticks one best-effort command takes */
 static void h_exec(void *c, const char *json, char *reply, size_t cap)
 {
     (void)c;
-    g_clock += 2500;
+    g_clock += g_exec_cost;
     cmd(json);
     snprintf(reply, cap, "%s\n", g_reply);
 }
@@ -1413,6 +1414,19 @@ static void test_cap_plan(void)
                                        "{\"adc\":{\"src\":\"ext\"}}", "[1]", 0 };
     for (const char *const *b = bad; *b; b++) CHECK(seq_cap_parse(*b, &c, names, &nn, m, sizeof(m)) != 0 && !strncmp(m, "capture: ", 9), "%s refused (%s)", *b, m);
 
+    /* no rate, a long window: the slowest rate that holds it; with waits in it, not below 1 MS/s (truncated instead) */
+    {
+        const seq_cap_facts_t f0 = { 60, false, 0 };
+        CHECK(seq_cap_parse("{\"la\":[6,13]}", &c, names, &nn, m, sizeof(m)) == 0, "parse auto");
+        c.body_end_ns = 60000000000ll;   /* a 60 s wait's timeout */
+        CHECK(seq_cap_plan(&c, &f0, 0, 0, &fr, reason, sizeof(reason), why, sizeof(why)) == 0 && c.la_div > 24u && c.err == SEQ_CAPE_NONE,
+              "auto rate for 60 s: div %lu err %u (%s)", (unsigned long)c.la_div, c.err, why);
+        CHECK(seq_cap_parse("{\"la\":[6,13]}", &c, names, &nn, m, sizeof(m)) == 0, "parse auto 2");
+        c.body_end_ns = 60000000000ll;
+        c.auto_div_max = SEQ_CAP_WAIT_DIV_MAX;
+        CHECK(seq_cap_plan(&c, &f0, 0, 0, &fr, reason, sizeof(reason), why, sizeof(why)) == 0 && c.la_div == SEQ_CAP_WAIT_DIV_MAX && c.err == SEQ_CAPE_MEMORY,
+              "waits: 1 MS/s, truncated: div %lu err %u (%s)", (unsigned long)c.la_div, c.err, why);
+    }
     /* t0: sample 0 of the LA pre_us before t0, the ADC's (60 - 2) clocks after it */
     const seq_cap_facts_t f = { 60, true, 0 };
     CHECK(seq_cap_parse("{\"la\":[1],\"rate_hz\":12000000,\"pre_us\":100,\"post_us\":1000,\"adc\":{\"rate_hz\":400000}}", &c, names, &nn, m, sizeof(m)) == 0, "parse");
@@ -1878,6 +1892,27 @@ static void test_wait(void)
     seq_run_sync(&r);
     CHECK(!r.failed && r.res[2].ran == 1 && r.res[3].ran == 1 && g_edge_writes == 2 && r.res[2].issued_us < r.res[1].issued_us,
           "pre-latched run (%u writes, latch %d us, ping end %d us): %s", g_edge_writes, (int)r.res[2].issued_us, (int)r.res[1].end_us, r.result ? r.result : "");
+    seq_run_free(&r);
+
+    /* the bench's case (a pull-up through the I2C expander right before the wait): the edge comes early in a long
+       best-effort step, the pod sees it when that step is done. The steps after it move by the difference
+       (seen_late_us) and keep their reaction time instead of running late. */
+    hard_reset();
+    seq_hard_k_cache = 0.096 * (1 + 39e-6);
+    CHECK(prep(&r, "def f(bp):\n    sleep(1 * ms)\n    bp.ping()\n    bp.wait_for(rising(6), timeout=5 * ms)\n    bp.gpio(3).low()\n"
+                   "    sleep(100 * us)\n    bp.gpio(3).high()\n", NULL, &e) == 0, "prepare 4c: %s", e.msg);
+    g_edge_delay = 4000u;      /* 16 us after the latch */
+    g_exec_cost = 75000u;      /* the step takes 300 us */
+    seq_run_sync(&r);
+    g_exec_cost = 2500u;
+    res = r.result ? r.result : "";
+    CHECK(!r.failed && r.res[2].ran == 1 && r.res[3].ran == 1 && r.res[5].ran == 1 && !strstr(res, "\"cat\":\"timing\""), "seen late: %s", res);
+    CHECK(r.res[2].late_ns > 250000 && r.res[2].late_ns < 300000 && strstr(res, "\"seen_late_us\":"), "seen_late %ld", (long)r.res[2].late_ns);
+    {
+        const long me = json_long(res, "\"measured_us\":", "\"wait_for\"");
+        CHECK(me >= 1010 && me <= 1020, "measured_us is the edge: %ld", me);
+        CHECK(r.res[3].late_ns < 2000 && r.res[5].late_ns < 2000, "the steps after it on time: %ld %ld", (long)r.res[3].late_ns, (long)r.res[5].late_ns);
+    }
     seq_run_free(&r);
 
     /* start_on: t0 is the edge; the first step comes the reaction after it, hard */

@@ -159,7 +159,8 @@ typedef struct {
     uint16_t req_off, req_len;        /* the JSON command in the pool (CALL) */
     int8_t   pin;                     /* gpio read: the LA channel whose bit is the value */
     uint8_t  ret, vbit;               /* a read: SEQ_RET_* of the table, and whether the value is one bit of the reply */
-    uint8_t  wedge;                   /* a wait (SEQ_XF_WAIT): SEQ_EDGE_*; dur_us is its timeout, pin its LA channel */
+    uint8_t  wedge;                   /* a wait (SEQ_XF_WAIT): SEQ_EDGE_*; dur_us is its timeout, pin its LA channel,
+                                         comp_ns its detection budget (seq_wait_detect_ns) */
     uint16_t key_off;                 /* the pool offset of "reply key\0scale", for a value read */
     uint64_t t;                       /* planned time of the step in ticks from the section's start */
     /* phase 2 */
@@ -202,7 +203,9 @@ typedef struct {
 } seq_sres_t;
 /* A wait's outcome in its seq_sres_t: issued_us when its latch was set and end_us when the executor saw the edge
    (both on the timeline before it), value the move of every later step (us, the edge minus the wait's planned
-   time), hard SEQ_HR_APPLIED when the edge's time is the FPGA's timestamp (else the time the executor saw it). */
+   time, plus late_ns), hard SEQ_HR_APPLIED when the edge's time is the FPGA's timestamp (else the time the executor
+   saw it), late_ns how much later than its detection budget the executor saw the edge (a step before the wait still
+   ran: the steps after it keep their reaction time from when it was seen, so they are that much later on the edge). */
 #define SEQ_HR_APPLIED   0x01u        /* the strobe applied the armed frames */
 #define SEQ_HR_BROKEN    0x02u        /* guarantee_broken: off the plan by more than SEQ_HARD_TOL_NS, or not applied as armed */
 #define SEQ_HR_FALLBACK  0x04u        /* the arm or the sync failed: the frame ran bounded at its time */
@@ -290,6 +293,8 @@ typedef struct seq_run {
     uint8_t     start_ok;             /* 0 not yet, 1 the edge (start_ts exact), 2 the edge (start_ts from the tick it was seen) */
     int64_t     start_ts;             /* the start edge on the FPGA counter (extended) */
     int32_t     start_wait_us;        /* from the latch's set to the edge */
+    uint32_t    start_det_ns;         /* start_on's detection budget (seq_wait_detect_ns) */
+    int32_t     start_late_us;        /* the pod saw the edge this much later than its budget: t0 moved by it */
     uint8_t     fcat;                 /* SEQ_FC_*: the fault's category when it is a wait's */
 } seq_run_t;
 enum { SEQ_FC_NONE = 0, SEQ_FC_WAIT, SEQ_FC_START };

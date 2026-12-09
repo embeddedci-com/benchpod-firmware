@@ -4415,7 +4415,10 @@ best-effort step there takes as long as its command: a step after the wait that 
 (when the latch was set), `end_us` (when the pod saw the edge), `measured_us` (the edge), `waited_us`
 (from the latch to the edge) and `fpga_ts` (the edge on the FPGA counter, the scale of
 `timing.fpga.t0_ts`; `"edge_from_poll":true` instead when the sync edges failed and the edge's time is
-when the pod saw it). All times in the result stay microseconds from t0: a step after the wait shows its
+when the pod saw it), and `seen_late_us` when the pod saw the edge later than its detection time (a step
+before the wait still ran after the edge, for example a pull change over I2C that raised the pin early in its
+write): the steps after the wait then move by that much, so the first one keeps its reaction time from when
+the edge was seen (their offsets from the edge are that much longer; nothing runs late). All times in the result stay microseconds from t0: a step after the wait shows its
 planned time on the edge (its `planned_us` is the edge plus its offset).
 
 **Timeout.** No edge within the timeout: a fault `{"cat":"wait_timeout", ...}` (owner: the DUT, failing
@@ -4426,7 +4429,7 @@ the run by default), the wait step says `"ok":false`, the steps after it do not 
 for that edge: **t0 is the external edge**, latched by the FPGA. The body's steps keep their times from it;
 the first one comes at least the reaction time after it (as above, 60 us, or 2.06 ms with a timeout over
 100 ms). The result adds `"t0_source":"start_on"`, a `start_on` object (`la`, `edge`, `timeout_us`,
-`seen`, `waited_us`) and `t0_edge_fpga_ts` (the edge on the FPGA counter). A run without it says
+`seen`, `waited_us`, and `seen_late_us` as above: t0 then moves by it) and `t0_edge_fpga_ts` (the edge on the FPGA counter). A run without it says
 `"t0_source":"timer"`. No edge in time: a fault `{"cat":"start_timeout", ...}` (owner: the bench, failing
 the run by default), nothing in the body ran, `finally` runs. The run's `timeout_s` counts from t0's wait
 start, not the edge.
@@ -4435,7 +4438,10 @@ start, not the edge.
 `gateware` (older than 70), `pin` (the pod drives the pin: an output, a bus or an emulation on it, or the
 run's `trigger_out` or `mark_steps` pin; a step that makes it an output before the wait fails the run at
 the wait), `trigger_out` (`start_on` with `trigger_out`: t0 is the external edge), `capture` (`start_on`
-with a run's capture; `wait_for` works with a capture, whose window grows by the waits' timeouts).
+with a run's capture; `wait_for` works with a capture, whose window grows by the waits' timeouts. Without
+`rate_hz` the capture picks the fastest LA rate that holds that window, but not below 1 MS/s when the body
+has waits: a longer window is truncated (`capture.error` says where it ends), since the edge usually comes
+long before the timeout).
 
 ### Capture during a run
 

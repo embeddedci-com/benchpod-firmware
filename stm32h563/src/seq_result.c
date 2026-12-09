@@ -57,9 +57,11 @@ static void wait_json(bp_emit_t *e, const seq_pstep_t *st, const seq_sres_t *rs,
     bp_emit(e, ",\"issued_us\":%ld,\"end_us\":%ld,\"ok\":%s", rnd(rs->issued_us + sh), rnd(rs->end_us + sh), rs->ran == 1 ? "true" : "false");
     if (rs->ran != 1) return;
     char a[24], b[24];
-    seq_fmt_num(pl + rs->value, a, sizeof(a));
-    seq_fmt_num(pl + rs->value - (rs->issued_us + sh), b, sizeof(b));
+    const double edge = pl + rs->value - (double)rs->late_ns / 1000.0;   /* the steps after it are late_ns later */
+    seq_fmt_num(edge, a, sizeof(a));
+    seq_fmt_num(edge - (rs->issued_us + sh), b, sizeof(b));
     bp_emit(e, ",\"measured_us\":%s,\"waited_us\":%s", a, b);
+    if (rs->late_ns > 0) { char c[24]; seq_fmt_num((double)rs->late_ns / 1000.0, c, sizeof(c)); bp_emit(e, ",\"seen_late_us\":%s", c); }
     if (rs->hard & SEQ_HR_APPLIED) { char q[24]; bp_emit(e, ",\"fpga_ts\":%s", fmt_i64(rs->fpga_ts, q, sizeof(q))); }
     else bp_emit_raw(e, ",\"edge_from_poll\":true");
 }
@@ -74,6 +76,7 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
         bp_emit(&e, ",\"t0_source\":\"start_on\",\"start_on\":{\"la\":%d,\"edge\":\"%s\",\"timeout_us\":%lu,\"seen\":%s", r->start_la,
                 edge_name(r->start_edge), (unsigned long)r->start_to_us, r->start_ok ? "true" : "false");
         if (r->start_ok) bp_emit(&e, ",\"waited_us\":%ld", (long)r->start_wait_us);
+        if (r->start_late_us > 0) bp_emit(&e, ",\"seen_late_us\":%ld", (long)r->start_late_us);
         bp_emit_raw(&e, "}");
         if (r->start_ok == 1u) { char q[24]; bp_emit(&e, ",\"t0_edge_fpga_ts\":%s", fmt_i64(r->start_ts, q, sizeof(q))); }
     } else bp_emit_raw(&e, ",\"t0_source\":\"timer\"");
