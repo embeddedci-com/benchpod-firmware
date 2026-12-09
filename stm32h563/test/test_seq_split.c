@@ -390,6 +390,7 @@ static int h_split_poll(void *c, bool stop)
     if (g_async_rc == 0) { g_pwr_regs[1] = g_head[3]; if (g_i2cn + 2u <= sizeof(g_i2cw)) { g_i2cw[g_i2cn++] = g_head[2]; g_i2cw[g_i2cn++] = g_head[3]; } }
     return g_async_rc;
 }
+static void edge_cfg(uint8_t cfg);
 static int h_split_exec(void *c, const seq_frame_t *f)
 {
     (void)c;
@@ -404,6 +405,7 @@ static int h_split_exec(void *c, const seq_frame_t *f)
     }
     for (unsigned o = o0; o < f->len; o += 1u + f->b[o]) {
         if (f->b[o + 1] == CMD_CAPTURE) g_cap_exec_clock = g_clock;
+        if (f->b[o + 1] == 0x48u) edge_cfg(f->b[o + 2]);
         wire(f->b + o + 1, f->b[o]);
         if (f->b[o + 1] == CMD_GPIO_STEP) g_busy = true;
     }
@@ -433,6 +435,25 @@ static unsigned g_unarmed_edges, g_applies;
 static uint64_t g_edge_clock[16];       /* the ticks of the applies */
 static uint32_t fpga_at(uint64_t tick) { return (uint32_t)(g_fpga_off + (uint64_t)((double)tick * 0.096 * (1.0 + g_ppm * 1e-6))) & 0xFFFFu; }
 static bool h_hard_avail(void *c) { (void)c; return g_hard; }
+/* the edge latch (STROBE_EDGE 0x48): g_edge_delay ticks after the latch is set, the pin's edge comes (0 never); the
+   timestamp is the FPGA counter at the edge plus the synchronizer's 2 clocks; the flag stays until the next write */
+static uint8_t  g_ecfg;
+static bool     g_ehit;
+static uint64_t g_edge_delay, g_edge_at, g_eset, g_edge_last;
+static unsigned g_edge_writes;
+static uint16_t g_drives;               /* wait_pin: the pins the pod drives (bit la - 1) */
+static void edge_cfg(uint8_t cfg)
+{
+    g_ecfg = cfg; g_ehit = false; g_eset = g_clock; g_edge_writes++;
+    g_edge_at = cfg && g_edge_delay ? g_clock + g_edge_delay : 0;
+    if (g_edge_at) g_edge_last = g_edge_at;
+}
+static int h_hard_edge(void *c, uint8_t cfg) { (void)c; g_clock += 1000u; edge_cfg(cfg); return 0; }
+static int h_wait_pin(void *c, unsigned la) { (void)c; return (g_drives >> (la - 1u)) & 1u; }
+static void edge_check(void)
+{
+    if (g_ecfg && !g_ehit && g_edge_at && g_edge_at <= g_clock) { g_ehit = true; g_ts_apply = (fpga_at(g_edge_at) + 2u) & 0xFFFFu; }
+}
 static int h_hard_arm(void *c, const seq_frame_t *f)
 {
     (void)c;
@@ -477,7 +498,8 @@ static int h_hard_status(void *c, uint8_t st[4])
 {
     (void)c;
     g_clock += (SEQ_FPGA_SETUP_NS + 5u * 8u * 256u + 400u + 150u) / 4u;   /* the bench: 12.7 us */
-    st[0] = (uint8_t)(g_hflags | (g_is_armed ? SEQ_HS_ARMED : 0u));
+    edge_check();
+    st[0] = (uint8_t)(g_hflags | (g_is_armed ? SEQ_HS_ARMED : 0u) | (g_ehit ? SEQ_HS_EDGE : 0u));
     st[1] = g_hcount;
     st[2] = (uint8_t)g_ts_apply; st[3] = (uint8_t)(g_ts_apply >> 8);
     g_hflags = 0;
@@ -485,6 +507,7 @@ static int h_hard_status(void *c, uint8_t st[4])
 }
 static void hard_reset(void)
 {
+    g_ecfg = 0; g_ehit = false; g_edge_delay = g_edge_at = 0; g_edge_writes = 0; g_drives = 0;
     g_hard = true; g_skew_clk = 0; g_arm_fail = g_hard_defer = false; g_is_armed = false; g_hflags = 0;
     g_unarmed_edges = g_applies = 0; seq_hard_k_cache = 0;
 }
@@ -494,6 +517,7 @@ static const seq_hooks_t k_pod = {
     .release = h_free, .result = h_result, .split_prep = seq_pod_split_prep, .split_session = seq_pod_split_session,
     .link_bit_ns = h_bit, .mask = h_mask, .unmask = h_unmask, .split_exec = h_split_exec, .split_post = h_split_post, .split_poll = h_split_poll, .split_pre = h_split_pre,
     .hard_avail = h_hard_avail, .hard_arm = h_hard_arm, .hard_fire = h_hard_fire, .hard_wait = h_hard_wait, .hard_status = h_hard_status,
+    .hard_edge = h_hard_edge, .wait_pin = h_wait_pin,
 };
 
 static _Alignas(8) uint8_t g_work[SEQ_CC_WORK + 64];
@@ -1741,6 +1765,163 @@ static void test_cap_run(void)
     CHECK(g_alloc_live == 0, "leak: %u", g_alloc_live);
 }
 
+
+/* ---- waits (phase 4): wait_for and start_on on the fake latch ---- */
+static void test_wait(void)
+{
+    printf("  wait: wait_for, start_on, timeouts, refusals\n");
+    seq_run_t r; seq_err_t e;
+    hard_reset();
+    seq_hard_k_cache = 0.096 * (1 + 39e-6);
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    at(3 * ms)\n    bp.gpio(3).low()\n", NULL, &e) == 0, "prepare at: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(r.res[2].hard == SEQ_HR_APPLIED, "a hard step right after at(): %u", r.res[2].hard);
+    seq_run_free(&r);
+    static const char *k_w =
+        "def f(bp):\n"
+        "    try:\n"
+        "        bp.gpio(3).high()\n"                               /* 0 */
+        "        sleep(1 * ms)\n"                                   /* 1 */
+        "        bp.wait_for(rising(6), timeout=20 * ms)\n"         /* 2 */
+        "        bp.gpio(3).low()\n"                                /* 3: moved to the reaction time */
+        "        sleep(1 * ms)\n"                                   /* 4 */
+        "        bp.gpio(4).high()\n"                               /* 5 */
+        "        at(3 * ms)\n"                                      /* 6: from the edge */
+        "        bp.gpio(4).low()\n"                                /* 7 */
+        "    finally:\n"
+        "        bp.gpio(5).low()\n";                               /* 8 */
+    hard_reset();
+    seq_hard_k_cache = 0.096 * (1 + 39e-6);
+    CHECK(prep(&r, k_w, NULL, &e) == 0, "prepare: %s", e.msg);
+    CHECK(r.nwait == 1 && (r.steps[2].xf & SEQ_XF_WAIT) && r.steps[2].pin == 6 && r.steps[2].wedge == SEQ_EDGE_RISING && r.steps[2].dur_us == 20000u,
+          "the wait step: xf %02x pin %d", r.steps[2].xf, r.steps[2].pin);
+    CHECK(r.steps[3].xf & SEQ_XF_REACT, "the first step after it moved: xf %02x", r.steps[3].xf);
+    {
+        const int64_t gap = (int64_t)(r.steps[3].t - r.steps[2].t) * 4;
+        CHECK(gap >= (int64_t)SEQ_WAIT_REACT_NS && gap < (int64_t)SEQ_WAIT_REACT_NS + 20000, "reaction %lld ns", (long long)gap);
+        CHECK((int64_t)(r.steps[5].t - r.steps[3].t) * 4 == 1000000, "the next keeps its sleep");
+        CHECK((int64_t)(r.steps[7].t - r.steps[2].t) * 4 == 3000000, "at() counts from the wait");
+    }
+    CHECK(r.steps[3].level == SEQ_LV_HARD && r.steps[5].level == SEQ_LV_HARD && r.steps[7].level == SEQ_LV_HARD, "hard after the wait");
+    g_edge_delay = 1234567u;   /* 4.9 ms after the latch */
+    seq_run_sync(&r);
+    const char *res = r.result ? r.result : "";
+    CHECK(!r.failed && r.res[2].ran == 1 && r.res[2].hard == SEQ_HR_APPLIED, "the wait ran: %s", res);
+    CHECK(g_edge_writes == 2 && g_ecfg == 0, "the latch set, then off (%u writes, cfg %02x)", g_edge_writes, g_ecfg);
+    {
+        /* the steps after it on the edge: the plan offset at 24 MHz from the edge's timestamp, within a clock */
+        const double base = (double)r.res[2].fpga_ts - 2.0 - 2.5;   /* the edge, without the synchronizer */
+        for (unsigned i = 3; i < 8; i++) {
+            if (r.steps[i].kind != SQ_K_CALL) continue;
+            CHECK(r.res[i].hard == SEQ_HR_APPLIED && r.res[i].ran == 1, "step %u: hard %u", i, r.res[i].hard);
+            const double want = base + 2.0 + (double)(r.steps[i].t - r.steps[2].t) * 0.096;
+            const double d = (double)r.res[i].fpga_ts - want;
+            CHECK(d > -1.5 && d < 1.5, "step %u: fpga_ts %lld want %.1f", i, (long long)r.res[i].fpga_ts, want);
+        }
+        const uint32_t ts16 = (fpga_at(g_edge_last) + 2u) & 0xFFFFu;
+        CHECK(((uint32_t)r.res[2].fpga_ts & 0xFFFFu) == ts16, "the edge's timestamp %lld (%04x)", (long long)r.res[2].fpga_ts, ts16);
+    }
+    CHECK(strstr(res, "\"cmd\":\"wait_for\"") && strstr(res, "\"la\":6,\"edge\":\"rising\",\"timeout_us\":20000"), "wait json: %s", res);
+    CHECK(strstr(res, "\"measured_us\":") && strstr(res, "\"waited_us\":") && strstr(res, "\"after_edge\":true"), "wait json 2: %s", res);
+    {
+        const long waited = json_long(res, "\"waited_us\":", "\"wait_for\"");
+        CHECK(waited >= 4930 && waited <= 4950, "waited_us %ld", waited);
+        const long pl = json_long(res, "\"planned_us\":", "\"i\":5,");
+        const long me = json_long(res, "\"measured_us\":", "\"wait_for\"");
+        CHECK(pl - me > 1000 && pl - me < 1100, "a later step's planned_us is on the edge: %ld vs %ld", pl, me);
+    }
+    CHECK(strstr(res, "\"t0_source\":\"timer\"") && !strstr(res, "guarantee_broken"), "result: %s", res);
+    seq_run_free(&r);
+
+    /* the timeout: wait_timeout, the steps after it do not run, finally does */
+    hard_reset();
+    seq_hard_k_cache = 0.096 * (1 + 39e-6);
+    CHECK(prep(&r, k_w, NULL, &e) == 0, "prepare 2: %s", e.msg);
+    seq_run_sync(&r);
+    res = r.result ? r.result : "";
+    CHECK(r.failed && r.res[2].ran == 2 && !r.res[3].ran && !r.res[7].ran && r.res[8].ran == 1, "timeout: ran %u %u %u", r.res[2].ran, r.res[3].ran, r.res[8].ran);
+    CHECK(strstr(res, "\"cat\":\"wait_timeout\",\"step\":2") && strstr(res, "no rising edge on LA6 within 20000 us"), "timeout json: %s", res);
+    CHECK(g_ecfg == 0, "the latch off after a timeout");
+    seq_run_free(&r);
+
+    /* a slow wait (timeout over 100 ms): the reaction grows by the idle */
+    hard_reset();
+    seq_hard_k_cache = 0.096 * (1 + 39e-6);
+    CHECK(prep(&r, "def f(bp):\n    bp.wait_for(falling(6), timeout=2)\n    bp.gpio(3).high()\n", NULL, &e) == 0, "prepare 3: %s", e.msg);
+    CHECK((int64_t)(r.steps[1].t - r.steps[0].t) * 4 >= (int64_t)(SEQ_WAIT_REACT_NS + SEQ_WAIT_SLOW_NS), "slow reaction");
+    g_edge_delay = 50u * SEQ_TICKS_PER_S / 1000u;
+    seq_run_sync(&r);
+    CHECK(!r.failed && r.res[0].ran == 1 && r.res[1].ran == 1 && r.res[1].hard == SEQ_HR_APPLIED, "slow wait: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+
+    /* a bounded write right before it at the same time: its frame sets the latch first, it is not hard */
+    hard_reset();
+    seq_hard_k_cache = 0.096 * (1 + 39e-6);
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    bp.wait_for(edge(6), timeout=5 * ms)\n    bp.gpio(3).low()\n", NULL, &e) == 0, "prepare 4: %s", e.msg);
+    {
+        const seq_frame_t *f = (const seq_frame_t *)(const void *)(r.pool + r.steps[0].frame);
+        CHECK((r.steps[0].xf & SEQ_XF_LATCH) && (r.steps[1].xf & SEQ_XF_ARMED) && r.steps[0].level == SEQ_LV_BOUNDED, "pre-armed: xf %02x %02x level %u",
+              r.steps[0].xf, r.steps[1].xf, r.steps[0].level);
+        CHECK(f->b[0] == 2 && f->b[1] == 0x48 && f->b[2] == (5u | SEQ_EDGE_EITHER << 4) && f->b[4] == CMD_GPIO_SET, "the latch first: %02x %02x %02x", f->b[0], f->b[1], f->b[2]);
+    }
+    g_edge_delay = 400000u;
+    seq_run_sync(&r);
+    CHECK(!r.failed && r.res[1].ran == 1 && r.res[2].hard == SEQ_HR_APPLIED && g_edge_writes == 2, "pre-armed run (%u writes): %s", g_edge_writes, r.result ? r.result : "");
+    seq_run_free(&r);
+
+    /* start_on: t0 is the edge; the first step comes the reaction after it, hard */
+    hard_reset();
+    seq_hard_k_cache = 0.096 * (1 + 39e-6);
+    seq_opts_t o = opts(NULL, NULL, 0, false);
+    snprintf(o.start_on, sizeof(o.start_on), "6");
+    o.start_edge = SEQ_EDGE_FALLING;
+    o.start_timeout_ms = 50;
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(1 * ms)\n    bp.gpio(3).low()\n", &o, &e) == 0, "prepare 5: %s", e.msg);
+    CHECK(r.start_la == 6 && r.lead[1] == 0 && (r.steps[0].xf & SEQ_XF_REACT) && r.steps[0].level == SEQ_LV_HARD, "start_on plan: la %d lead %lu xf %02x",
+          r.start_la, (unsigned long)r.lead[1], r.steps[0].xf);
+    g_edge_delay = 3000000u;
+    seq_run_sync(&r);
+    res = r.result ? r.result : "";
+    CHECK(!r.failed && r.start_ok == 1 && r.res[0].hard == SEQ_HR_APPLIED && r.res[2].hard == SEQ_HR_APPLIED, "start_on run: %s", res);
+    CHECK(strstr(res, "\"t0_source\":\"start_on\",\"start_on\":{\"la\":6,\"edge\":\"falling\",\"timeout_us\":50000,\"seen\":true,\"waited_us\":") &&
+          strstr(res, "\"t0_edge_fpga_ts\":"), "start_on json: %s", res);
+    {
+        const double want = (double)r.start_ts - 2.5 + (double)r.steps[0].t * 0.096;
+        CHECK((double)r.res[0].fpga_ts - want > -1.5 && (double)r.res[0].fpga_ts - want < 1.5, "first step on the edge: %lld want %.1f", (long long)r.res[0].fpga_ts, want);
+        const long w = json_long(res, "\"waited_us\":", "\"start_on\":{");
+        CHECK(w >= 11990 && w <= 12010, "start waited_us %ld", w);
+    }
+    seq_run_free(&r);
+
+    /* start_on's timeout: nothing in the body ran */
+    hard_reset();
+    seq_hard_k_cache = 0.096 * (1 + 39e-6);
+    CHECK(prep(&r, "def f(bp):\n    try:\n        bp.gpio(3).high()\n    finally:\n        bp.gpio(3).low()\n", &o, &e) == 0, "prepare 6: %s", e.msg);
+    seq_run_sync(&r);
+    res = r.result ? r.result : "";
+    CHECK(r.failed && !r.res[0].ran && r.res[1].ran == 1 && strstr(res, "\"cat\":\"start_timeout\"") && strstr(res, "\"seen\":false"), "start timeout: %s", res);
+    seq_run_free(&r);
+
+    /* refusals: gateware, the pod's own pin, trigger_out, start_on with trigger_out, a bad timeout */
+    hard_reset();
+    g_hard = false;
+    CHECK(prep(&r, "def f(bp):\n    bp.wait_for(rising(6), timeout=1 * ms)\n", NULL, &e) == SEQ_E_WAIT && !strcmp(e.bp, "gateware") && e.step == 0,
+          "no latch: %d %s %s", e.code, e.bp, e.msg);
+    hard_reset();
+    g_drives = 1u << 5;
+    CHECK(prep(&r, "def f(bp):\n    bp.wait_for(rising(6), timeout=1 * ms)\n", NULL, &e) == SEQ_E_WAIT && !strcmp(e.bp, "pin") && strstr(e.msg, "drives LA6"),
+          "driven: %d %s %s", e.code, e.bp, e.msg);
+    hard_reset();
+    seq_opts_t o2 = opts("6", NULL, 0, false);
+    CHECK(prep(&r, "def f(bp):\n    bp.wait_for(rising(6), timeout=1 * ms)\n", &o2, &e) == SEQ_E_WAIT && strstr(e.msg, "trigger_out pin"), "trigger pin: %s", e.msg);
+    seq_opts_t o3 = opts("1", NULL, 0, false);
+    snprintf(o3.start_on, sizeof(o3.start_on), "6");
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n", &o3, &e) == SEQ_E_WAIT && !strcmp(e.bp, "trigger_out") && e.step == -1, "start_on + trigger: %s", e.msg);
+    CHECK(prep(&r, "def f(bp):\n    bp.wait_for(rising(6), timeout=0)\n", NULL, &e) == SEQ_E_BAD_ARG, "timeout 0: %s", e.msg);
+    /* the planner (no hooks): hard_plan stands for the gateware */
+    hard_reset();
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1761,6 +1942,7 @@ int main(void)
     test_cap_plan();
     test_cap_run();
     test_hard();
+    test_wait();
     if (fails) { printf("test_seq_split: %d of %d checks FAILED\n", fails, checks); return 1; }
     printf("test_seq_split: all %d checks passed\n", checks);
     return 0;

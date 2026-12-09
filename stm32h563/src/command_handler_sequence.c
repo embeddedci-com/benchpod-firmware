@@ -19,6 +19,7 @@
 #include "watchdog.h"
 #include "gw_caps.h"
 #include "cmd_opcodes.h"
+#include "la_pins.h"          /* p_wait_pin */
 
 #include <stdio.h>
 #include <string.h>
@@ -102,6 +103,10 @@ static int p_hard_fire(void *c, uint32_t at) { (void)c; return fpga_strobe_fire(
 static int p_hard_wait(void *c, uint32_t at) { (void)c; return fpga_strobe_done(at, 2500u); }
 static int p_hard_status(void *c, uint8_t st[4]) { (void)c; return fpga_strobe_xfer(CMD_STROBE_STATUS, NULL, 4u, st); }
 
+/* Waits (phase 4): the edge latch, and whether the pod drives a pin (its function, or a GPIO output). */
+static int p_hard_edge(void *c, uint8_t cfg) { (void)c; return fpga_strobe_xfer(CMD_STROBE_EDGE, &cfg, 1u, NULL); }
+static int p_wait_pin(void *c, unsigned la) { (void)c; return la_fn_drives(la_pins_fn(la), la_pins_gpio(la)) ? 1 : 0; }
+
 static const seq_ports_t k_ports = {
     .compile = seq_port_compile, .prepare = seq_port_prepare, .result = seq_port_result, .exec = p_exec, .gate = p_gate, .ticks = p_ticks,
     .idle = p_idle, .alloc = p_alloc, .release = p_free, .clock_acquire = p_clock_acquire, .clock_release = p_clock_release,
@@ -110,6 +115,7 @@ static const seq_ports_t k_ports = {
     .link_bit_ns = p_link_bit_ns, .mask = p_mask, .unmask = p_unmask, .split_exec = p_split_exec, .split_post = p_split_post,
     .split_poll = p_split_poll, .split_pre = p_split_pre, .cap_facts = p_cap_facts, .cap = p_cap,
     .hard_avail = p_hard_avail, .hard_arm = p_hard_arm, .hard_fire = p_hard_fire, .hard_wait = p_hard_wait, .hard_status = p_hard_status,
+    .hard_edge = p_hard_edge, .wait_pin = p_wait_pin,
 };
 
 void seq_poll(void) { seq_cmd_poll(&k_ports); }
@@ -143,6 +149,7 @@ static void send_fail(int conn_id, const seq_fail_t *f)
                                  e->res == SEQ_REQ_HARD ? "hard" : "bounded", e->msg);
         break;
     case SEQ_E_CAPTURE: bp_err_seq_capture_unavailable(conn_id, e->bp, e->msg, e->fix); break;
+    case SEQ_E_WAIT: bp_err_seq_wait_unavailable(conn_id, e->step, e->line, e->bp, e->msg, e->fix); break;
     case SEQ_E_TOO_MANY_STEPS: bp_err_seq_too_many_steps(conn_id, e->msg); break;
     case SEQ_E_NOT_TIMED: bp_err_seq_step_not_timed(conn_id, step, line, e->msg); break;
     case SEQ_E_TIME_BACKWARDS: bp_err_seq_time_backwards(conn_id, step, line, e->msg); break;

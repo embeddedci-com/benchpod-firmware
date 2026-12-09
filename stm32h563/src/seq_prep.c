@@ -444,10 +444,54 @@ static void set_timing(seq_pstep_t *st, const seq_frame_t *f, uint32_t bit_ns)
     st->win_ns = (uint16_t)(w > 0xFFFFu ? 0xFFFFu : w);
 }
 
+/* ---- waits (phase 4): wait_for steps and start_on ---- */
+
+static int wait_refuse(seq_err_t *e, const seq_pstep_t *st, int step, const char *reason, const char *m, const char *fix)
+{
+    perr(e, SEQ_E_WAIT, st, step, m, NULL, NULL, fix);
+    snprintf(e->bp, sizeof(e->bp), "%s", reason);
+    return e->code;
+}
+
+/* The pin a wait watches: not the pod's own output here (mark_steps, trigger_out, a step before it that drives it). */
+static int wait_pin_check(seq_run_t *r, const seq_sp_t *sp, const seq_pstep_t *st, int step, int la, const char *what, seq_err_t *e)
+{
+    char m[SEQ_MSG_MAX];
+    if (la == r->mark_la || la == r->trig_la) {
+        snprintf(m, sizeof(m), "%s: LA%d is the %s pin", what, la, la == r->mark_la ? "mark_steps" : "trigger_out");
+        return wait_refuse(e, st, step, "pin", m, "wait on a pin the pod does not drive");
+    }
+    if (!(sp->unknown & (1u << (la - 1))) && r->h.wait_pin && r->h.wait_pin(r->h.ctx, (unsigned)la) == 1) {
+        snprintf(m, sizeof(m), "%s: the pod drives LA%d here (an output, a bus or an emulation on it)", what, la);
+        return wait_refuse(e, st, step, "pin", m, "make the pin an input first, for example bp.gpio(5).input() in setup()");
+    }
+    return 0;
+}
+
+/* The gateware's edge latch (v70): the pod's hooks, or the planner's hard_plan option. */
+static bool wait_avail(const seq_run_t *r)
+{
+    return r->h.hard_avail ? (r->h.hard_edge && r->h.hard_status && r->hard_ok) : r->opts.hard_plan;
+}
+
+static int start_on_check(seq_run_t *r, const seq_sp_t *sp, seq_err_t *e)
+{
+    if (r->start_la <= 0) return 0;
+    if (!wait_avail(r))
+        return wait_refuse(e, NULL, -1, "gateware", "start_on: the gateware has no edge latch (version 70 or later)", "update the pod's firmware, or start the run without start_on");
+    if (r->trig_la > 0)
+        return wait_refuse(e, NULL, -1, "trigger_out", "start_on: trigger_out at t0 cannot run with start_on (t0 is the external edge)",
+                           "drop trigger_out, or pulse a pin with bp.trigger_out(...) as the first step");
+    if (r->opts.capture && r->opts.capture[0])
+        return wait_refuse(e, NULL, -1, "capture", "start_on: a run's capture cannot run with start_on yet", "capture without start_on, or use bp.wait_for in the body");
+    return wait_pin_check(r, sp, NULL, -1, r->start_la, "start_on", e);
+}
+
 /* Before the first timed step: the mark pin's start (driven low, before t0) and the trigger at t0. */
 static int body_start(seq_run_t *r, seq_sp_t *sp, seq_err_t *e)
 {
     sp->body_seen = true;
+    { const int rc = start_on_check(r, sp, e); if (rc) return rc; }
     char code[8], why[SEQ_MSG_MAX], req[96];
     seq_frame_t f;
     if (r->mark_la > 0) {
@@ -512,7 +556,7 @@ static int split_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx,
         /* chained (no sleep/at since the previous body call): schedule() moves it after what it waits for */
         bool chained = false;
         for (unsigned j = idx; timed && j-- > 0 && r->steps[j].sec == SQ_SEC_BODY;) {
-            if (r->steps[j].kind == SQ_K_SLEEP || r->steps[j].kind == SQ_K_AT) break;
+            if (r->steps[j].kind == SQ_K_SLEEP || r->steps[j].kind == SQ_K_AT || (r->steps[j].xf & SEQ_XF_WAIT)) break;
             if (r->steps[j].kind == SQ_K_CALL) { chained = true; break; }
         }
         lv = split_try(r, req, (uint8_t)(st->sec | (chained ? SEQ_SEC_CHAINED : 0u)), st->t, &f, code, sizeof(code), why, sizeof(why));
@@ -617,6 +661,10 @@ static int schedule(seq_run_t *r, seq_err_t *e)
     uint64_t shift = 0;          /* ticks every later step moves by */
     bool gap = true;             /* a sleep or at since the last call (the first call is never chained) */
     char m[SEQ_MSG_MAX];
+    /* after an edge (start_on's at t0, a wait's at its time): the first call comes at least the reaction later, and
+       its own work (the window, the pre-window work) starts after the executor has seen the edge */
+    int64_t react_at = INT64_MIN, det_at = INT64_MIN;
+    if (r->start_la > 0) { react_at = seq_wait_react_ns(r->start_to_us); det_at = seq_wait_detect_ns(r->start_to_us, r->h.link_bit_ns ? r->h.link_bit_ns(r->h.ctx) : 0u); }
     if (r->trig_frame != SQ_NONE && r->trig_step < 0) {
         fpga_end = -(int64_t)r->trig_comp_ns + (int64_t)r->trig_win_ns - SEQ_GUARD_NS;
         fpga_who = -1;
@@ -630,10 +678,28 @@ static int schedule(seq_run_t *r, seq_err_t *e)
         st->t += shift;
         if (st->kind == SQ_K_SLEEP) { gap = true; continue; }
         if (st->kind != SQ_K_CALL) continue;
+        if (st->xf & SEQ_XF_WAIT) {
+            react_at = ns_of(st->t) + seq_wait_react_ns(st->dur_us);
+            det_at = ns_of(st->t) + seq_wait_detect_ns(st->dur_us, r->h.link_bit_ns ? r->h.link_bit_ns(r->h.ctx) : 0u);
+            gap = true;
+            continue;
+        }
         const bool chained = !gap;
         gap = false;
         const seq_frame_t *f = st->frame != SQ_NONE ? (const seq_frame_t *)(const void *)(r->pool + st->frame) : NULL;
         const bool bnd = st->level == SEQ_LV_BOUNDED;
+        if (react_at != INT64_MIN) {   /* the first call after an edge */
+            int64_t need = react_at;
+            const int64_t own = det_at + (bnd ? (int64_t)st->comp_ns + SEQ_GUARD_NS + pre_ns(r, st) : 0);
+            if (own > need) need = own;
+            if (ns_of(st->t) < need) {
+                const uint64_t d = ticks_of(need - ns_of(st->t));
+                st->t += d;
+                shift += d;
+                st->xf |= SEQ_XF_REACT;
+            }
+            react_at = INT64_MIN;
+        }
         const int64_t back = bnd && f ? (int64_t)f->extra_us * 1000 : 0;
         if (bnd && st->win_ns > SEQ_WINDOW_MAX_NS) {
             snprintf(m, sizeof(m), "step %u masks interrupts for %u us, at most %u us", i, (unsigned)(st->win_ns / 1000u), SEQ_WINDOW_MAX_NS / 1000u);
@@ -705,7 +771,7 @@ static int require_check(seq_run_t *r, seq_err_t *e, bool after)
     bool any = false;
     for (unsigned i = 0; i < r->nsteps; i++) {
         const seq_pstep_t *st = &r->steps[i];
-        if (st->sec != SQ_SEC_BODY || st->kind != SQ_K_CALL) continue;
+        if (st->sec != SQ_SEC_BODY || st->kind != SQ_K_CALL || (st->xf & SEQ_XF_WAIT)) continue;
         any = true;
         if (st->level >= need) continue;
         char m[SEQ_MSG_MAX];
@@ -751,12 +817,19 @@ static void hard_pass(seq_run_t *r, uint32_t bit_ns)
     if (r->trig_frame != SQ_NONE && r->trig_step < 0) prev_end = -(int64_t)r->trig_comp_ns + (int64_t)r->trig_win_ns;
     if (r->cap.state) { const int64_t c = -(int64_t)r->cap.back_ns + r->cap.win_ns + SEQ_CHAIN_MARGIN_NS; if (c > prev_end) prev_end = c; }
     const uint32_t stat_ns = seq_hard_status_ns(bit_ns);
+    if (r->start_la > 0) prev_end = seq_wait_detect_ns(r->start_to_us, bit_ns);   /* t0 is the edge: seen this much later */
     for (unsigned i = 0; i < r->nsteps; i++) {
         seq_pstep_t *st = &r->steps[i];
         if (st->sec != SQ_SEC_BODY || st->kind != SQ_K_CALL) continue;
         const int64_t t = ns_of(st->t);
+        if (st->xf & SEQ_XF_WAIT) {   /* the steps after it start once its edge is seen */
+            const int64_t d = t + seq_wait_detect_ns(st->dur_us, bit_ns);
+            if (d > prev_end) prev_end = d;
+            continue;
+        }
         const seq_frame_t *f = st->frame != SQ_NONE ? (const seq_frame_t *)(const void *)(r->pool + st->frame) : NULL;
-        if (st->level == SEQ_LV_BOUNDED && f && seq_hard_fits(f) && !(f->flags & SEQ_FF_ASYNC)) {
+        /* not a write that sets a wait's latch: the edge would overwrite its apply's timestamp before the status read */
+        if (st->level == SEQ_LV_BOUNDED && f && seq_hard_fits(f) && !(f->flags & SEQ_FF_ASYNC) && !(st->xf & SEQ_XF_LATCH)) {
             const uint32_t hclk = seq_hard_lat_hclk(f);
             const uint32_t lat = (uint32_t)(((uint64_t)hclk * 1000000000ull + SEQ_HARD_CLK_HZ) / (2ull * SEQ_HARD_CLK_HZ));
             const uint32_t arm = seq_hard_arm_ns(f, bit_ns) + (uint32_t)pre_ns(r, st);
@@ -764,7 +837,10 @@ static void hard_pass(seq_run_t *r, uint32_t bit_ns)
             const int64_t end = t + stat_ns;
             int64_t next = INT64_MAX;
             for (unsigned j = i + 1u; j < r->nsteps && r->steps[j].sec == SQ_SEC_BODY; j++)
-                if (r->steps[j].kind == SQ_K_CALL) { next = hard_start(r, &r->steps[j]); break; }
+                if (r->steps[j].kind == SQ_K_CALL) {   /* a wait sets its latch at its time: the status read is done by then */
+                    next = (r->steps[j].xf & SEQ_XF_WAIT) ? ns_of(r->steps[j].t) : hard_start(r, &r->steps[j]);
+                    break;
+                }
             if (hclk < 65536u && start - SEQ_HARD_PREP_NS >= prev_end && end <= next) {
                 st->lat_hclk = (uint16_t)hclk;
                 st->bcomp_ns = st->comp_ns;
@@ -797,7 +873,7 @@ static void leads(seq_run_t *r)
         const int64_t n = (int64_t)r->cap.comp_ns + SEQ_GUARD_NS - r->cap.start_ns;
         if (n > need) need = n;
     }
-    r->lead[1] = need > 0 ? (uint32_t)((need + 2000) * (int64_t)SEQ_TICKS_PER_S / 1000000000) : 0u;
+    r->lead[1] = need > 0 && r->start_la <= 0 ? (uint32_t)((need + 2000) * (int64_t)SEQ_TICKS_PER_S / 1000000000) : 0u;
 }
 
 static int pin_opt(seq_run_t *r, const char *txt, const char *what, int8_t *out, seq_err_t *e)
@@ -828,7 +904,7 @@ static int cap_refuse(seq_err_t *e, const seq_pstep_t *st, int step, const char 
 static int cap_plan(seq_run_t *r, uint32_t bit_ns, seq_err_t *e)
 {
     seq_cap_t *c = &r->cap;
-    int64_t first = INT64_MAX / 4, end = 0;
+    int64_t first = INT64_MAX / 4, end = 0, waits = 0;   /* waits: the steps after a wait come up to its timeout later */
     for (unsigned i = 0; i < r->nsteps; i++) {
         const seq_pstep_t *st = &r->steps[i];
         if (st->sec == SQ_SEC_SETUP || st->kind != SQ_K_CALL) continue;
@@ -840,6 +916,7 @@ static int cap_plan(seq_run_t *r, uint32_t bit_ns, seq_err_t *e)
             return cap_refuse(e, st, (int)i, "engine", m, "read the ADC from the capture's samples, or move the step into setup()");
         }
         if (st->sec != SQ_SEC_BODY) continue;
+        if (st->xf & SEQ_XF_WAIT) { waits += (int64_t)st->dur_us * 1000; continue; }
         const int64_t t = ns_of(st->t);
         const int64_t w = st->level == SEQ_LV_BOUNDED ? t - (int64_t)st->comp_ns - SEQ_GUARD_NS - pre_ns(r, st) : t;
         if (w < first) first = w;
@@ -847,6 +924,7 @@ static int cap_plan(seq_run_t *r, uint32_t bit_ns, seq_err_t *e)
     }
     if (r->trig_frame != SQ_NONE && r->trig_step < 0 && -(int64_t)r->trig_comp_ns - SEQ_GUARD_NS < first)
         first = -(int64_t)r->trig_comp_ns - SEQ_GUARD_NS;
+    end += waits;
     c->body_end_ns = end;
     seq_cap_facts_t f = { 0, true, 0 };
     char why[SEQ_MSG_MAX] = "", reason[12] = "";
@@ -862,6 +940,67 @@ static int cap_plan(seq_run_t *r, uint32_t bit_ns, seq_err_t *e)
                           !strcmp(reason, "gateware") ? "update the pod's firmware and gateware" : "capture the LA only, or switch the analog module on");
     if ((c->frame = frame_store(r, &fr)) == SQ_NONE)
         return perr(e, SEQ_E_TOO_MANY_STEPS, NULL, -1, "the pod is out of memory", NULL, NULL, "try again");
+    return 0;
+}
+
+/* A bp.wait_for step (class W): its pin, edge and timeout from the request; the latch it needs; set by the step
+   before it when that is a bounded FPGA write at the same time (the latch is then set before that step's change, so
+   a reply to it is never missed). */
+static int wait_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx, seq_err_t *e)
+{
+    const char *req = r->pool + st->req_off;
+    char v[24];
+    long la = bp_json_get(req, "la", v, sizeof(v)) ? strtol(v, NULL, 10) : 0;
+    const uint32_t to = bp_json_get(req, "timeout_us", v, sizeof(v)) ? (uint32_t)strtoul(v, NULL, 10) : 0u;
+    char ed[12] = "";
+    (void)bp_json_get(req, "edge", ed, sizeof(ed));
+    st->xf |= SEQ_XF_WAIT;
+    st->pin = (int8_t)la;
+    st->wedge = !strcmp(ed, "falling") ? SEQ_EDGE_FALLING : !strcmp(ed, "edge") ? SEQ_EDGE_EITHER : !strcmp(ed, "rising") ? SEQ_EDGE_RISING : 0u;
+    st->dur_us = to;
+    r->uses_la = true;
+    if (!sp->body_seen) { const int rc = body_start(r, sp, e); if (rc) return rc; }
+    char m[SEQ_MSG_MAX];
+    if (!st->wedge) {
+        snprintf(m, sizeof(m), "step %u: bp.wait_for's edge must be \"rising\", \"falling\" or \"edge\"", idx);
+        return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "for example bp.wait_for(falling(\"READY\"), timeout=10 * ms)");
+    }
+    if (la < 1 || la > 14) {
+        snprintf(m, sizeof(m), "step %u: bp.wait_for needs an LA pin (1 to 14)", idx);
+        return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "name the pin in the wiring profile, or pass its LA number");
+    }
+    if (to == 0u || to > SEQ_WAIT_TIMEOUT_MAX_US) {
+        snprintf(m, sizeof(m), "step %u: bp.wait_for needs a timeout above 0 and at most 600 s", idx);
+        return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "for example timeout=10 * ms");
+    }
+    if (!wait_avail(r)) {
+        snprintf(m, sizeof(m), "step %u: bp.wait_for needs the gateware's edge latch (version 70 or later)", idx);
+        return wait_refuse(e, st, (int)idx, "gateware", m, "update the pod's firmware");
+    }
+    snprintf(m, sizeof(m), "step %u (bp.wait_for)", idx);
+    { const int rc = wait_pin_check(r, sp, st, (int)idx, (int)la, m, e); if (rc) return rc; }
+    r->nwait++;
+    /* the step right before it, a bounded write on the FPGA link at the same time: its write sets the latch first */
+    if (idx > 0) {
+        seq_pstep_t *p = &r->steps[idx - 1u];
+        if (p->sec == SQ_SEC_BODY && p->kind == SQ_K_CALL && !(p->xf & SEQ_XF_WAIT) && p->level == SEQ_LV_BOUNDED && p->frame != SQ_NONE &&
+            p->t == st->t) {
+            const seq_frame_t *f = (const seq_frame_t *)(const void *)(r->pool + p->frame);
+            seq_frame_t a, mg;
+            memset(&a, 0, sizeof(a));
+            a.kind = SEQ_FK_FPGA; a.res = SEQ_RES_FPGA;
+            const uint8_t fr[2] = { 0x48u /* CMD_STROBE_EDGE */, (uint8_t)((la - 1) | (st->wedge << 4)) };
+            if (f->kind == SEQ_FK_FPGA && !(f->flags & SEQ_FF_PRE) && seq_frame_add(&a, fr, 2) && frame_merge(&mg, &a, f)) {
+                const uint16_t off = frame_store(r, &mg);
+                if (off != SQ_NONE) {
+                    p->frame = off;
+                    set_timing(p, &mg, sp->bit_ns);
+                    p->xf |= SEQ_XF_LATCH;
+                    st->xf |= SEQ_XF_ARMED;
+                }
+            }
+        }
+    }
     return 0;
 }
 
@@ -892,6 +1031,16 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
     sp.bit_ns = r->h.link_bit_ns ? r->h.link_bit_ns(r->h.ctx) : 0u;
     if ((rc = pin_opt(r, r->opts.trigger_out, "trigger_out", &r->trig_la, e)) != 0 ||
         (rc = pin_opt(r, r->opts.mark_steps, "mark_steps", &r->mark_la, e)) != 0) { seq_run_free(r); return rc; }
+    {   /* start_on: the pin, the edge, the timeout (checked with the body's first step: the pin's state then) */
+        int8_t la = 0;
+        if ((rc = pin_opt(r, r->opts.start_on, "start_on", &la, e)) != 0) { seq_run_free(r); return rc; }
+        r->start_la = la;
+        r->start_edge = r->opts.start_edge ? r->opts.start_edge : SEQ_EDGE_RISING;
+        const uint32_t ms = r->opts.start_timeout_ms ? r->opts.start_timeout_ms : 10000u;
+        r->start_to_us = ms > SEQ_WAIT_TIMEOUT_MAX_US / 1000u ? SEQ_WAIT_TIMEOUT_MAX_US : ms * 1000u;
+    }
+    /* the apply pulse and the edge latch (gateware v70): the hooks, or the planner's option */
+    r->hard_ok = h->hard_avail ? (h->hard_arm && h->hard_fire && h->hard_wait && h->hard_status && h->hard_avail(h->ctx)) : r->opts.hard_plan;
     if (r->trig_la > 0 && r->trig_la == r->mark_la) {
         rc = perr(e, SEQ_E_BAD_ARG, NULL, -1, "trigger_out and mark_steps name the same pin", NULL, NULL, "use two pins");
         seq_run_free(r); return rc;
@@ -924,7 +1073,7 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
     }
     const seq_env_t env = { r->prog, r->params, r->locals, r->nlocals, NULL, NULL };
 
-    uint64_t cursor[3] = { 0, 0, 0 };
+    uint64_t cursor[3] = { 0, 0, 0 }, anchor[3] = { 0, 0, 0 };   /* anchor: where at() counts from (the last wait) */
     uint32_t off = SQ_HDR_SIZE;
     unsigned idx = 0;
     while (off + 4u <= r->prog_len && idx <= sq_nsteps(prog)) {
@@ -959,6 +1108,13 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
                     }
                     st->req_off = (uint16_t)(q - r->pool);
                     st->req_len = (uint16_t)strlen(tq);
+                }
+                if (bn->cls == SEQ_C_W) {   /* bp.wait_for: the executor's own, no command */
+                    if ((rc = wait_step(r, &sp, st, idx, e)) != 0) { seq_run_free(r); return rc; }
+                    anchor[s] = st->t;   /* at() after it counts from the edge */
+                    idx++;
+                    off += rl;
+                    continue;
                 }
                 char verb[24];
                 req_verb(r, st, verb, sizeof(verb));
@@ -997,7 +1153,7 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
                     rc = perr(e, v.num < 0 ? SEQ_E_BAD_ARG : SEQ_E_TOO_LONG, st, (int)idx, m, NULL, NULL, "waits are 0 to 3600 seconds");
                     seq_run_free(r); return rc;
                 }
-                const uint64_t tk = secs_to_ticks(v.num);
+                const uint64_t tk = secs_to_ticks(v.num) + (st->kind == SQ_K_AT ? anchor[s] : 0u);
                 if (st->kind == SQ_K_AT) {
                     if (tk < cursor[s]) {
                         char m[SEQ_MSG_MAX];
@@ -1025,10 +1181,9 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
     if (!sp.body_seen && (rc = body_start(r, &sp, e)) != 0) { seq_run_free(r); return rc; }
     if ((rc = require_check(r, e, false)) != 0 || (rc = schedule(r, e)) != 0) { seq_run_free(r); return rc; }
     if (r->cap.state && (rc = cap_plan(r, sp.bit_ns, e)) != 0) { seq_run_free(r); return rc; }
-    r->hard_ok = h->hard_avail ? (h->hard_arm && h->hard_fire && h->hard_wait && h->hard_status && h->hard_avail(h->ctx)) : r->opts.hard_plan;
     hard_pass(r, sp.bit_ns);
     if ((rc = require_check(r, e, true)) != 0) { seq_run_free(r); return rc; }
-    r->hard_ok = r->nhard != 0;   /* the executor's: the sync edges have not run yet */
+    r->hard_ok = r->nhard != 0 || r->nwait != 0 || r->start_la > 0;   /* the executor's: the sync edges have not run yet */
     leads(r);
     return 0;
 }

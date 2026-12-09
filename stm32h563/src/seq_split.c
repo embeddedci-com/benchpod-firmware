@@ -115,6 +115,17 @@ uint32_t seq_hard_arm_ns(const seq_frame_t *f, uint32_t bit_ns)
     return SEQ_FPGA_SETUP_NS + 8u * (f->len + 2u) * bit_ns + SEQ_FPGA_TAIL_NS + SEQ_FPGA_GAP_NS + SEQ_HARD_ARM_MARGIN_NS;
 }
 
+uint32_t seq_wait_detect_ns(uint32_t timeout_us, uint32_t bit_ns)
+{
+    const uint32_t poll = seq_hard_status_ns(bit_ns) - SEQ_HARD_REPLAY_WAIT_NS;
+    return 2u * poll + SEQ_WAIT_CPU_NS + (timeout_us > SEQ_WAIT_SPIN_MAX_US ? SEQ_WAIT_SLOW_NS : 0u);
+}
+
+uint32_t seq_wait_react_ns(uint32_t timeout_us)
+{
+    return SEQ_WAIT_REACT_NS + (timeout_us > SEQ_WAIT_SPIN_MAX_US ? SEQ_WAIT_SLOW_NS : 0u);
+}
+
 uint32_t seq_hard_status_ns(uint32_t bit_ns)
 {
     if (!bit_ns) bit_ns = SEQ_FPGA_BIT_NS;
