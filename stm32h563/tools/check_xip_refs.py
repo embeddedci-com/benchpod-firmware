@@ -25,6 +25,8 @@
    call (bl, or a b.w tail call) in one targets a function of another, unless the target is also a
    place in its own code (a function of its own, or for b.w a label inside one: a local jump) (the
    linker would resolve such a call to whatever the window holds at run time).
+   In code, a word across two instructions (objdump's decoding) is no reference: only literal
+   pools and data count.
 """
 import glob
 import os
@@ -84,6 +86,20 @@ def map_owner(secs, addr):
         if secs[j][0] <= addr < secs[j][0] + secs[j][1]:
             return secs[j][2], secs[j][3], addr - secs[j][0]
     return None
+
+
+def insn_bytes(elf, sec, lo, size):
+    """A bytearray over the section: 1 where objdump decodes an instruction (code, not a literal pool or data)."""
+    code = bytearray(size)
+    d = subprocess.run([OBJDUMP, "-d", "-j", sec, elf], capture_output=True, text=True, check=True).stdout
+    for line in d.splitlines():
+        m = re.match(r"^\s*([0-9a-f]+):\t((?:[0-9a-f]{4} )+)\s*\t(\S+)", line)
+        if m and not m.group(3).startswith("."):
+            a = int(m.group(1), 16) - lo
+            n = 2 * len(m.group(2).split())
+            if 0 <= a and a + n <= size:
+                code[a:a + n] = b"\x01" * n
+    return code
 
 
 # (name, output section, table symbol, start symbol): one entry per image (src/xip_image.h)
@@ -389,11 +405,16 @@ def main(elf, build):
     # the RAM overlay shares addresses, so the rule there is the table rule above plus the linker's
     # section-by-object assignment. Cross references show up as branches into the other image:
     for img, sec, lo, size, funcs, _, tlo in info:
+        code = None   # the instruction bytes of this image: a word across two instructions is no reference
         for img2, sec2, lo2, size2, funcs2, _, _ in info:
             if img == img2 or lo == lo2:
                 continue
+            if code is None:
+                code = insn_bytes(elf, sec, lo, size)
             b = section_bytes(elf, sec)
             for i in range(0, len(b) - 3, 2):
+                if any(code[i:i + 4]):
+                    continue
                 w = struct.unpack_from("<I", b, i)[0]
                 if lo2 <= (w & ~1) < lo2 + size2 and not (tlo <= lo + i < tlo + 12 + 4 * 64):
                     bad.append(f"{sec}+{i:#x} refers into the {img2} image")
