@@ -1,0 +1,186 @@
+/* ============================================================================
+ * seq_prog.h — timed command sequences: the program format ("SQ"), the compiler's and
+ * evaluator's interfaces, and the errors they report.
+ *
+ * A sequence is one Python function (a strict subset, straight-line statements in phase 1):
+ *
+ *     def boot(bp, hold=5 * ms):
+ *         with setup():                  # untimed
+ *             bp.can.start(bitrate=500000)
+ *         try:                           # the timed body: t0 is here
+ *             bp.power_on(rail="3v3")
+ *             sleep(hold)
+ *             bp.gpio("BOOT0").high()
+ *             return bp.adc_read("ext")
+ *         finally:                       # always runs
+ *             bp.power_off(rail="3v3")
+ *
+ * seq_compile() turns the text into a program (below), on the pod inside the xip_seq image and in
+ * WASM for the SDK, from the same C code: pure C11, no heap, no globals (the caller supplies the
+ * work memory), deterministic doubles.
+ *
+ * ---- the program ----
+ * All integers little-endian, offsets are byte offsets from the start of the program (16 bits:
+ * a program is at most SQ_PROG_MAX bytes). A 16-byte header, then records.
+ *
+ *   header   0  u8 'S'  1 u8 'Q'  2 u8 version  3 u8 flags (0)
+ *            4  u32 table hash (seq_builtins.h SEQ_TABLE_HASH: the built-in table it was built for)
+ *            8  u16 size of the whole program
+ *           10  u16 number of steps
+ *           12  u8  number of params   13 u8 number of locals   14 u16 offset of the function name (STR)
+ *
+ *   record   u16 length (header included, a multiple of 4)  u8 tag  u8 info  payload
+ *            tags: PARAM, NUM, STR, BYTES, LIST (constants), EXPR, LOCAL, STEP
+ *            A record only refers to records before it. Prepare reads the records in order; a
+ *            reader skips a tag it does not know by its length, so later phases can add kinds
+ *            (jumps, waits, loops) without a format break.
+ *
+ *   PARAM    info = declared type (SQ_T_*, SQ_TY_ANY when unknown)  u16 name (STR)  u16 default
+ *            (a constant record, 0xFFFF = none)
+ *   NUM      f64
+ *   STR      NUL-terminated text (UTF-8)
+ *   BYTES    u16 count, bytes
+ *   LIST     u16 count, u16 0, count x f64
+ *   EXPR     info bit 0 = depends on a read result (known only after the run); a postfix program
+ *            over a stack of values, ended by OP_END:
+ *              OP_K u16 const offset | OP_P u8 param | OP_L u8 local | OP_RES u16 step index
+ *              unary: NEG NOT   binary: ADD SUB MUL DIV FDIV MOD POW EQ NE LT LE GT GE AND OR
+ *              ABS | ROUND (1 or 2 args) | MIN, MAX with u8 argument count
+ *   LOCAL    u16 expr offset (the local's value; locals are numbered in record order; a name that
+ *            is assigned again gets a new local)
+ *   STEP     u8 section (0 setup, 1 body, 2 finally)  u8 kind  u16 id  u16 line  u16 col
+ *            u8 nargs  u8 flags  u16 expr  then nargs x u16 expr offsets (0xFFFF = left out)
+ *            kind CALL: id = built-in, expr = unused, args in the built-in's argument order;
+ *                       flags RESULT: the call's reply is local `local` (in expr)
+ *            kind SLEEP / AT: expr = seconds     kind CHECK: expr = the condition, id = message STR
+ *            kind FAIL: id = message STR          kind RETURN: expr = the value
+ * ========================================================================== */
+#ifndef SEQ_PROG_H
+#define SEQ_PROG_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define SQ_VERSION        1u
+#define SQ_PROG_MAX       8192u     /* bytes of one program */
+#define SQ_SRC_MAX        16384u    /* bytes of source */
+#define SQ_STEPS_MAX      512u
+#define SQ_PARAMS_MAX     16u
+#define SQ_LOCALS_MAX     64u
+#define SQ_NAME_MAX       32u
+#define SQ_HDR_SIZE       16u
+#define SQ_NONE           0xFFFFu
+
+enum { SQ_REC_PARAM = 1, SQ_REC_NUM, SQ_REC_STR, SQ_REC_BYTES, SQ_REC_LIST, SQ_REC_EXPR, SQ_REC_LOCAL,
+       SQ_REC_STEP };
+enum { SQ_SEC_SETUP = 0, SQ_SEC_BODY = 1, SQ_SEC_FINALLY = 2 };
+enum { SQ_K_CALL = 1, SQ_K_SLEEP, SQ_K_AT, SQ_K_CHECK, SQ_K_FAIL, SQ_K_RETURN };
+#define SQ_SF_RESULT      1u     /* a CALL whose reply is bound to a local */
+#define SQ_EF_DEFER       1u     /* an EXPR that reads a result */
+#define SQ_STEP_HDR       12u
+
+/* value types: of a declared param, and of a value while evaluating */
+enum { SQ_TY_NUM = 0, SQ_TY_STR, SQ_TY_BYTES, SQ_TY_LIST, SQ_TY_ANY, SQ_TY_NONE };
+
+enum {
+    SQ_OP_END = 0, SQ_OP_K, SQ_OP_P, SQ_OP_L, SQ_OP_RES,
+    SQ_OP_NEG, SQ_OP_NOT,
+    SQ_OP_ADD, SQ_OP_SUB, SQ_OP_MUL, SQ_OP_DIV, SQ_OP_FDIV, SQ_OP_MOD, SQ_OP_POW,
+    SQ_OP_EQ, SQ_OP_NE, SQ_OP_LT, SQ_OP_LE, SQ_OP_GT, SQ_OP_GE, SQ_OP_AND, SQ_OP_OR,
+    SQ_OP_ABS, SQ_OP_ROUND, SQ_OP_MIN, SQ_OP_MAX,
+};
+
+/* ---- errors ---- */
+enum {
+    SEQ_OK = 0,
+    SEQ_E_SYNTAX = 1,       /* seq_compile_error: syntax, names, types */
+    SEQ_E_UNKNOWN_BUILTIN,  /* seq_unknown_builtin */
+    SEQ_E_NOT_YET,          /* seq_not_supported_yet */
+    SEQ_E_BAD_ARG,          /* seq_bad_argument */
+    SEQ_E_TOO_MANY_STEPS,   /* seq_too_many_steps (also: the program does not fit) */
+    SEQ_E_NOT_TIMED,        /* seq_step_not_timed */
+    SEQ_E_TIME_BACKWARDS,   /* seq_time_backwards */
+    SEQ_E_TOO_LONG,         /* seq_too_long */
+    SEQ_E_TABLE,            /* seq_table_mismatch */
+    SEQ_E_STEP,             /* a gate or handler refused a step (prepare): the BP code is in `bp` */
+};
+#define SEQ_MSG_MAX 144u
+#define SEQ_FIX_MAX 144u
+typedef struct {
+    int      code;                 /* SEQ_E_* */
+    uint16_t line, col;            /* 1-based, in the user's file (line_offset added) */
+    int16_t  step;                 /* prepare: the step index, -1 when none */
+    char     bp[8];                /* prepare: a handler's own code ("BP0012"), "" when none */
+    char     msg[SEQ_MSG_MAX];
+    char     fix[SEQ_FIX_MAX];
+} seq_err_t;
+
+/* ---- compile ---- */
+
+/* Work memory the compiler needs (the caller supplies it: no heap, no globals in the compiler). */
+#define SEQ_CC_WORK 6144u
+
+/* Compile `src` into out. 0 or SEQ_E_*; err is filled on failure. `line_offset` is added to every
+   reported line (the SDK passes the user's file line of the source's first line, minus 1). */
+int seq_compile(void *work, size_t work_cap, const char *src, size_t len, int32_t line_offset,
+                uint8_t *out, size_t out_cap, size_t *out_len, seq_err_t *err);
+
+/* The arguments of seq_compile in one struct (the xip_seq table entry takes one pointer). */
+typedef struct {
+    void *work; size_t work_cap;
+    const char *src; size_t len; int32_t line_offset;
+    uint8_t *out; size_t out_cap; size_t *out_len;
+    seq_err_t *err;
+} seq_compile_args_t;
+
+/* ---- reading a program ---- */
+static inline uint16_t sq_u16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+static inline uint32_t sq_u32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static inline int sq_valid(const uint8_t *p, size_t n) {
+    return n >= SQ_HDR_SIZE && p[0] == 'S' && p[1] == 'Q' && p[2] == SQ_VERSION && sq_u16(p + 8) == n;
+}
+static inline uint16_t sq_nsteps(const uint8_t *p)  { return sq_u16(p + 10); }
+static inline uint8_t  sq_nparams(const uint8_t *p) { return p[12]; }
+static inline uint8_t  sq_nlocals(const uint8_t *p) { return p[13]; }
+static inline uint32_t sq_hash(const uint8_t *p)    { return sq_u32(p + 4); }
+
+/* ---- values and the evaluator (seq_eval.c, internal flash; the compiler folds constants with it) ---- */
+typedef struct {
+    uint8_t        t;        /* SQ_TY_NUM, _STR, _BYTES, _LIST, SQ_TY_NONE (left out) */
+    uint16_t       n;        /* STR: length; BYTES: count; LIST: count */
+    double         num;      /* NUM */
+    const uint8_t *p;        /* STR/BYTES: the bytes; LIST: n x f64, unaligned */
+} seq_val_t;
+
+/* Where a read result's number comes from (after the run). Returns 0 and the number, or <0. */
+typedef int (*seq_res_fn)(void *ctx, unsigned step, double *out);
+
+typedef struct {
+    const uint8_t   *prog;
+    const seq_val_t *params;     /* bound values, nparams of them */
+    const uint16_t  *locals;     /* expression offset of each local so far, 0xFFFF = not defined */
+    uint8_t          nlocals;
+    seq_res_fn       res;        /* NULL: a result is not known yet */
+    void            *res_ctx;
+} seq_env_t;
+
+#define SEQ_EV_OK     0
+#define SEQ_EV_DEFER  1      /* the value depends on a read result that is not known yet */
+#define SEQ_EV_ERR   (-1)    /* err text set */
+/* Evaluate the EXPR record at `expr`. */
+int seq_eval(const seq_env_t *env, uint16_t expr, seq_val_t *out, char *err, size_t err_cap);
+/* The constant record at `off` as a value. */
+void seq_const_val(const uint8_t *prog, uint16_t off, seq_val_t *out);
+/* Python truthiness of a value. */
+int seq_truthy(const seq_val_t *v);
+
+/* ---- the built-in table helpers shared by the compiler and prepare ---- */
+int seq_builtin_find(const char *name);                 /* index or -1 */
+const char *seq_builtin_closest(const char *name);      /* the nearest name, or NULL */
+
+/* ---- prepare (seq_plan.c): bind, evaluate, turn every call into its JSON request, plan times ---- */
+#define SEQ_PLAN_REQ_MAX 384u        /* bytes of one request */
+
+#endif /* SEQ_PROG_H */
