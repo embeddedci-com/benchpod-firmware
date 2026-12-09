@@ -63,7 +63,9 @@ typedef struct {
        order for every gpio / la_step request, with the step's section and planned time. f arrives holding
        the static split (seq_split_static). SEQ_SPLIT_BOUNDED (f is the frame to run), SEQ_SPLIT_BEST
        (run the handler at the deadline, why may say why), SEQ_SPLIT_REFUSE (the handler would refuse:
-       code and why). begin/end around prepare: the pod saves and restores what it tried steps on. */
+       code and why). begin/end around prepare: the pod saves and restores what it tried steps on.
+       sec | SEQ_SEC_CHAINED: a body step with no sleep/at since the previous call; it runs once what it
+       needs is free (schedule() moves it), so a step train before it has ended by then. */
     int  (*split_prep)(void *ctx, const char *json, uint8_t sec, uint64_t t, seq_frame_t *f, char *code, size_t ccap,
                        char *why, size_t wcap);
     void (*split_session)(void *ctx, bool begin);
@@ -119,6 +121,8 @@ typedef struct {
 } seq_pstep_t;
 #define SEQ_XF_TRIGGER  0x01u         /* a trigger_out step */
 #define SEQ_XF_MARK     0x02u         /* carries the mark_steps toggle */
+#define SEQ_SEC_CHAINED 0x80u       /* split_prep's sec: chained (see split_prep) */
+#define SEQ_XF_CHAIN    0x04u         /* no sleep/at before it: moved to run right after the previous step's resource is free */
 
 /* The outcome of one step. */
 typedef struct {
@@ -178,6 +182,8 @@ typedef struct seq_run {
     int8_t      trig_la, mark_la;
     uint16_t    post_next;            /* the first step whose post operations have not run */
     bool        trig_post;            /* the trigger's post operations are pending */
+    bool        mark_dirty;           /* the mark pin was driven: put it back low when the body ends */
+    uint32_t    post_max_ns;          /* the longest run of post operations between two steps (result: timing.max_post_ns) */
 } seq_run_t;
 
 /* Prepare: bind `args_json` (the run request's args object, or NULL), resolve names, evaluate, build the

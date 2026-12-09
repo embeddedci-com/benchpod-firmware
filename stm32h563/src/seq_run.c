@@ -268,11 +268,44 @@ static void post_one(seq_run_t *r, uint16_t off, unsigned step)
 /* The post operations of the bounded steps that ran (the state their handlers record), in order. */
 static void posts(seq_run_t *r)
 {
-    if (r->trig_post) { r->trig_post = false; post_one(r, r->trig_frame, r->post_next); }
+    if (!r->trig_post && r->post_next >= r->next) return;
+    const uint64_t t0 = now_ext(r);
+    bool any = false;
+    if (r->trig_post) { r->trig_post = false; post_one(r, r->trig_frame, r->post_next); any = true; }
     for (; r->post_next < r->next; r->post_next++) {
         const seq_pstep_t *st = &r->steps[r->post_next];
-        if (st->frame != SQ_NONE && st->level == SEQ_LV_BOUNDED && r->res[r->post_next].ran == 1) post_one(r, st->frame, r->post_next);
+        if (st->frame != SQ_NONE && st->level == SEQ_LV_BOUNDED && r->res[r->post_next].ran == 1) { post_one(r, st->frame, r->post_next); any = true; }
     }
+    if (any) {
+        const uint32_t ns = (uint32_t)((now_ext(r) - t0) * 1000000000ull / SEQ_TICKS_PER_S);
+        if (ns > r->post_max_ns) r->post_max_ns = ns;
+    }
+}
+
+/* The ticks until the next bounded step's masked window opens (from r->next on), UINT64_MAX when none
+   is in this section: the post operations wait while that is closer than SEQ_POST_GAP_NS. */
+static uint64_t next_window(const seq_run_t *r, uint64_t now)
+{
+    if (r->phase != 1u) return UINT64_MAX;
+    for (unsigned i = r->next; i < r->nsteps && r->steps[i].sec == 1u; i++) {
+        const seq_pstep_t *st = &r->steps[i];
+        if (st->level != SEQ_LV_BOUNDED || st->frame == SQ_NONE) continue;
+        const uint64_t w = r->t0 + st->t - ((uint64_t)st->comp_ns + SEQ_GUARD_NS) * SEQ_TICKS_PER_S / 1000000000ull;
+        return w > now ? w - now : 0;
+    }
+    return UINT64_MAX;
+}
+
+/* Back to low after the body (done, failed or aborted): the next run starts from the same level. */
+static void mark_reset(seq_run_t *r)
+{
+    if (!r->mark_dirty || r->pre_frame == SQ_NONE || !r->h.split_exec) return;
+    r->mark_dirty = false;
+    const uint32_t m = r->h.mask ? r->h.mask(r->h.ctx) : 0u;
+    const int rc = r->h.split_exec(r->h.ctx, frame_at(r, r->pre_frame));
+    if (r->h.unmask) r->h.unmask(r->h.ctx, m);
+    if (rc == 0) post_one(r, r->pre_frame, r->next < r->nsteps ? r->next : 0);
+    else fault(r, r->next < r->nsteps ? r->next : 0, "", "mark_steps: the FPGA write timed out");
 }
 
 /* Unmasked until `target - guard`, then masked: wait for target, write the frame, unmask. */
@@ -310,6 +343,7 @@ static void mark_now(seq_run_t *r, unsigned i)
 static void finish(seq_run_t *r)
 {
     posts(r);
+    mark_reset(r);
     r->phase = 3;
     r->total_ticks = now_ext(r) - r->started_ticks;
     r->res_fn = res_cb;
@@ -354,7 +388,7 @@ SEQ_HOT int seq_pump(seq_run_t *r)
                     const uint32_t m = r->h.mask ? r->h.mask(r->h.ctx) : 0u;
                     const int rc = r->h.split_exec(r->h.ctx, frame_at(r, r->pre_frame));
                     if (r->h.unmask) r->h.unmask(r->h.ctx, m);
-                    if (rc == 0) post_one(r, r->pre_frame, r->next);
+                    if (rc == 0) { post_one(r, r->pre_frame, r->next); r->mark_dirty = true; }
                     else fault(r, r->next, "", "mark_steps: the FPGA write timed out");
                 }
                 r->phase = 1;
@@ -362,6 +396,7 @@ SEQ_HOT int seq_pump(seq_run_t *r)
                 continue;
             }
             if (r->phase == 1u) {
+                mark_reset(r);
                 r->phase = 2;
                 while (r->next < r->nsteps && r->steps[r->next].sec < 2u) r->next++;
                 r->post_next = r->next;
@@ -386,7 +421,9 @@ SEQ_HOT int seq_pump(seq_run_t *r)
         const uint64_t target = bounded ? due - ns_ticks(st->comp_ns) : due;
         const uint64_t start = bounded ? target - GUARD_TICKS : due;
         if (start > now + SEQ_SPIN_TICKS) { posts(r); return SEQ_PUMP_PENDING; }
-        if (!bounded || start > now + POST_GAP_TICKS) posts(r);
+        /* the post operations (several us each) never run into a masked window: a best-effort call needs
+           them first (its handler reads the table), anything else defers them while a window is close */
+        if ((!bounded && st->kind == SQ_K_CALL) || next_window(r, now) > POST_GAP_TICKS) posts(r);
         if (bounded) {
             if (run_split(r, st->frame, target, &r->res[r->next]) != 0) fault(r, r->next, "", "the FPGA write timed out");
             if (r->trig_step == (int16_t)r->next) r->trig_done = true;
