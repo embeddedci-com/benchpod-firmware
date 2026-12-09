@@ -23,9 +23,15 @@ static bool     s_powered = true;
 static uint32_t s_spi_hz;   /* the SPI master's clock while a session runs, else 0 (la_pull_strength_for) */
 static void   (*s_changed)(unsigned la);   /* la_pins_set_changed_hook */
 static la_owner_namer_t s_namer;
+static bool     s_mute;
 
 void la_pins_set_changed_hook(void (*hook)(unsigned la)) { s_changed = hook; }
-static void changed(unsigned la) { if (s_changed) s_changed(la); }
+static void changed(unsigned la) { if (s_changed && !s_mute) s_changed(la); }
+
+_Static_assert(sizeof(la_pins_snap_t) >= sizeof(s_pin), "la_pins_snap_t too small");
+void la_pins_snap_save(la_pins_snap_t *s) { memcpy(s->b, s_pin, sizeof(s_pin)); }
+void la_pins_snap_restore(const la_pins_snap_t *s) { memcpy(s_pin, s->b, sizeof(s_pin)); }
+void la_pins_mute(bool on) { s_mute = on; }
 
 void la_pins_set_owner_namer(la_owner_namer_t namer) { s_namer = namer; }
 

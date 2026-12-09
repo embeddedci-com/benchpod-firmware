@@ -86,6 +86,14 @@ typedef enum {
 /* Pod reboot state: every pin back to none. */
 void la_pins_reset(void);
 
+/* The ownership table (functions, modes, levels, owners; not the dirs) saved and put back, and the
+   changed hook held off: timed sequences try their steps on the table before t0 (seq_split_pod.c)
+   and restore it, so nothing a later command reads changed and no pull moved. */
+typedef struct { uint8_t b[(LA_PINS_COUNT + 1u) * 4u]; } la_pins_snap_t;
+void la_pins_snap_save(la_pins_snap_t *s);
+void la_pins_snap_restore(const la_pins_snap_t *s);
+void la_pins_mute(bool on);
+
 const char *la_fn_name(la_fn_t fn);
 const char *la_gpio_mode_name(la_gpio_mode_t m);          /* "" for LA_GPIO_NONE */
 /* "input" / "output" / "open_drain" / "off" (-> LA_GPIO_NONE).  false when unknown. */
