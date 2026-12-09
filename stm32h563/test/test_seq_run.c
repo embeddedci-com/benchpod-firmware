@@ -53,6 +53,10 @@ static int f_wire(void *c, const char *name, char *out, size_t cap)
     (void)c;
     if (!strcmp(name, "WAKE")) { snprintf(out, cap, "LA5"); return 0; }
     if (!strcmp(name, "supply")) { snprintf(out, cap, "3v3"); return 0; }
+    /* as a profile sent by the SDK: numbers as JSON gives them */
+    if (!strcmp(name, "uart_rx")) { snprintf(out, cap, "LA3"); return 0; }
+    if (!strcmp(name, "uart_tx")) { snprintf(out, cap, "4"); return 0; }
+    if (!strcmp(name, "uart_baud")) { snprintf(out, cap, "115200.0"); return 0; }
     return -1;
 }
 static void *f_alloc(size_t n) { g_alloc_live++; return calloc(1, n); }
@@ -637,6 +641,12 @@ static void test_uart_wait(void)
         const char *g = strstr(r.result, "\"cmd\":\"gpio\"");
         const char *pl = g ? strstr(g, "\"late_us\":") : NULL;
         CHECK(pl && strtol(pl + 10, NULL, 10) < 30, "after it on time: %s", g ? g : r.result);
+        seq_run_free(&r);
+    }
+    /* rx, tx and baud from the wiring (uart_baud 115200.0: a whole number) */
+    g_uart_rx = "APP_OK";
+    if (run_src("def f(bp):\n    bp.uart.wait_for(b\"APP_OK\", timeout=50 * ms)\n    bp.gpio(1).high()\n", &r) == 0) {
+        CHECK(!r.failed && g_ncalls == 1, "uart from the wiring: %s", r.result);
         seq_run_free(&r);
     }
     g_uart_rx = "nothing here";

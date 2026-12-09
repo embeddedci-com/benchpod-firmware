@@ -198,7 +198,13 @@ static int build_call(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, se
             have[k] = 1;
         } else if (ar->wiring) {
             char w[40];
-            if (wire(r, ar->wiring, w, sizeof(w)) == 0) {
+            char *we = w;
+            const bool found = wire(r, ar->wiring, w, sizeof(w)) == 0;
+            const double wn = found && (ac->kind == SEQ_K_INT || ac->kind == SEQ_K_NUM) ? strtod(w, &we) : 0.0;
+            if (found && we != w && !*we) {   /* a number (a JSON profile may give 115200.0): the kind's checks below */
+                av[k].t = SQ_TY_NUM; av[k].num = wn;
+                have[k] = 1;
+            } else if (found) {
                 char *q = pool_put(r, w, strlen(w));
                 if (!q) return perr(e, SEQ_E_BAD_ARG, st, (int)idx, "the sequence is too large", NULL, NULL, "use fewer or shorter arguments");
                 av[k].t = SQ_TY_STR; av[k].p = (const uint8_t *)q; av[k].n = (uint16_t)strlen(w);
