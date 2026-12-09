@@ -45,6 +45,7 @@ module top (
     input  wire        csn,
     output wire        busy,
     input  wire        bus_own,
+    input  wire        mcu_strobe,   // v70: the spare MCU-FPGA line (STM32 PF15, /ICE_STM32_OTHER2), pin 48
 
     // serial ADC (MCP33131-10)
     output wire        adc_cnvst,
@@ -824,6 +825,11 @@ module top (
         .psram_io0(psram_io0), .psram_io1(psram_io1), .psram_io2(psram_io2), .psram_io3(psram_io3));
 
     // ---- shared signal-engine control plane (v2: 14 LA channels; GATEWARE_VERSION below) ----
+    // GATEWARE_VERSION 70 = v69 + HARD TIMING (timed sequences, phase 4): the spare MCU-FPGA line
+    // mcu_strobe (pin 48, STM32 PF15) replays the frames armed with STROBE_ARM (0x4A) into cmd_dispatch
+    // on its rising edge; STROBE_STATUS (0x49) returns the timestamps of the apply, the last CAPTURE
+    // start and the edge latch (STROBE_EDGE 0x48); FPGA_FEATURES bit6 (0x40) in all three images.
+    // See strobe_apply.v.
     // GATEWARE_VERSION 69 = v68 + MODULE LINES LOW: OP_DAC_CTRL flags bit4 sets it from bit5, and
     // TRIGGER_STATUS bit2 reads it back.  While set, DAC SCLK / DIN / SYNC and ADC SCLK / SDI / CNVST
     // are low and both engines are in reset, so a pod can switch its analog module off without
@@ -1342,16 +1348,21 @@ module top (
     // exclusive across the two images, which the firmware swaps by reflashing).  The firmware reads it to advertise capabilities
     // per running image (closed-loop vs deep-replay), not by version.
 `ifdef USE_DEEP_REPLAY
-    localparam [7:0] IMG_FEATURES = 8'h2A;   // deep-DAC-PSRAM-replay + JTAG master (v61) + bus masters (v65); SWIM out (v65)
+    localparam [7:0] IMG_FEATURES = 8'h6A;   // deep-DAC-PSRAM-replay + JTAG master (v61) + bus masters (v65); SWIM out (v65); hard timing (v70)
 `elsif USE_EMULATION
-    localparam [7:0] IMG_FEATURES = 8'h04;   // sensor emulation (v54); no bus masters (v65)
+    localparam [7:0] IMG_FEATURES = 8'h44;   // sensor emulation (v54); no bus masters (v65); hard timing (v70)
 `else
-    localparam [7:0] IMG_FEATURES = 8'h29;   // closed-loop DAC control + JTAG master (v61) + bus masters (v65)
+    localparam [7:0] IMG_FEATURES = 8'h69;   // closed-loop DAC control + JTAG master (v61) + bus masters (v65); hard timing (v70)
 `endif
-    engine_block #(.N(14), .GATEWARE_VERSION(8'd69), .FEATURES(IMG_FEATURES)) engines_i (
+`ifdef SYNTHESIS
+    wire mcu_strobe_i = mcu_strobe;
+`else
+    wire mcu_strobe_i = (mcu_strobe === 1'b1);   // benches that leave the pin unconnected
+`endif
+    engine_block #(.N(14), .GATEWARE_VERSION(8'd70), .FEATURES(IMG_FEATURES)) engines_i (
         .clk(clk), .rst(rst),
         .sck(sck), .mosi(mosi), .miso(miso), .csn(csn),
-        .la(la),
+        .la(la), .mcu_strobe(mcu_strobe_i),
         .led_ctrl(led_ctrl),
         .i2c_la_busy(i2c_la_busy),
         .wave_rclk(clk48), .wave_raddr(wave_raddr), .wave_rdata(wave_rdata),

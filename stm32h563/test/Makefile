@@ -829,7 +829,7 @@ build/test_ch_capture: $(CHCAPTURE_SRCS)
 
 build/test_seq_split: $(SEQSPLIT_SRCS) $(wildcard shim_pull/*.h) ../src/seq_run.h ../src/seq_split.h ../src/seq_pod.h
 	@mkdir -p build
-	$(CC) $(CFLAGS) -Ishim_pull $(SEQSPLIT_SRCS) -lm -o $@
+	$(CC) $(CFLAGS) -DSEQ_HOST_COST -Ishim_pull $(SEQSPLIT_SRCS) -lm -o $@
 
 build/test_ch_pins: $(CHPINS_SRCS) $(wildcard shim_pull/*.h)
 	@mkdir -p build
@@ -1052,7 +1052,8 @@ endif
 # board_rev/board_caps read the board revision (check_board_rev_gates.py), every indirect OCTOSPI1
 # command goes through xspi_guard (check_xspi_guard.py), the command table's
 # hand-kept copies (tier vectors, the API.md index) match k_tiers (check_cmd_table.py), and the
-# feature table's outputs must be current and its docs links must name real anchors (gen_features.py).
+# feature table's outputs must be current and its docs links must name real anchors (gen_features.py),
+# and no %lld/%llu reaches newlib-nano's printf (check_printf_ll.py: the host tests' libc has it).
 PYTHON ?= python3
 docs-check:
 	@$(PYTHON) ../tools/emi/test_emi_tools.py
@@ -1060,6 +1061,7 @@ docs-check:
 	@$(PYTHON) check_console_contract.py
 	@$(PYTHON) check_board_rev_gates.py
 	@$(PYTHON) check_xspi_guard.py
+	@$(PYTHON) check_printf_ll.py
 	@$(PYTHON) check_cmd_table.py
 	@$(PYTHON) ../../tools/gen_features.py --check
 

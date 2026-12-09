@@ -17,9 +17,12 @@
 #include "i2c_bus.h"          /* i2c_bus_seq_start: bounded power steps */
 #include "can_bus.h"          /* can_seq_tx: bounded can.write */
 #include "watchdog.h"
+#include "gw_caps.h"
+#include "cmd_opcodes.h"
 
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 
 #include "FreeRTOS.h"
 #include "task.h"
@@ -82,6 +85,23 @@ static int p_cap_facts(void *c, seq_cap_facts_t *f, char *why, size_t wc) { (voi
 static int p_cap(void *c, int op, seq_cap_t *cp) { (void)c; return seq_cap_pod(op, cp); }
 static uint32_t p_link_bit_ns(void *c) { (void)c; return fpga_link_div() * 4u; }   /* SPI1 kernel 250 MHz: 4 ns a divider step */
 
+/* Hard timing (phase 4): the apply pulse on PF15 (signal_engine.c, gateware v70). */
+static bool p_hard_avail(void *c) { (void)c; return gw_caps()->strobe && fpga_strobe_init() == 0; }
+static int p_hard_arm(void *c, const seq_frame_t *f)
+{
+    (void)c;
+    uint8_t b[SEQ_FRAME_MAX + 1u];
+    if (!f) return fpga_strobe_xfer(CMD_STROBE_ARM, NULL, 0, NULL);
+    if (f->len + 1u > sizeof(b)) return -1;
+    memcpy(b, f->b, f->len);
+    b[f->len] = 0;   /* the end of the armed frames */
+    return fpga_strobe_xfer(CMD_STROBE_ARM, b, f->len + 1u, NULL);
+}
+/* The compare is checked after the DMA is enabled: only the request enable follows (a few cycles). */
+static int p_hard_fire(void *c, uint32_t at) { (void)c; return fpga_strobe_fire(at, SEQ_HARD_FIRE_AHEAD_TICKS); }
+static int p_hard_wait(void *c, uint32_t at) { (void)c; return fpga_strobe_done(at, 2500u); }
+static int p_hard_status(void *c, uint8_t st[4]) { (void)c; return fpga_strobe_xfer(CMD_STROBE_STATUS, NULL, 4u, st); }
+
 static const seq_ports_t k_ports = {
     .compile = seq_port_compile, .prepare = seq_port_prepare, .result = seq_port_result, .exec = p_exec, .gate = p_gate, .ticks = p_ticks,
     .idle = p_idle, .alloc = p_alloc, .release = p_free, .clock_acquire = p_clock_acquire, .clock_release = p_clock_release,
@@ -89,6 +109,7 @@ static const seq_ports_t k_ports = {
     /* split_prep, split_session and wire_profile live in the seqp image: xip_seqp_mod.c sets them around prepare */
     .link_bit_ns = p_link_bit_ns, .mask = p_mask, .unmask = p_unmask, .split_exec = p_split_exec, .split_post = p_split_post,
     .split_poll = p_split_poll, .split_pre = p_split_pre, .cap_facts = p_cap_facts, .cap = p_cap,
+    .hard_avail = p_hard_avail, .hard_arm = p_hard_arm, .hard_fire = p_hard_fire, .hard_wait = p_hard_wait, .hard_status = p_hard_status,
 };
 
 void seq_poll(void) { seq_cmd_poll(&k_ports); }
@@ -131,8 +152,162 @@ static void send_fail(int conn_id, const seq_fail_t *f)
     }
 }
 
+#ifndef BENCHPOD_RELEASE
+/* Development builds only: {"cmd":"sequence","op":"probe_hard","la":N,"n":4}. Where does a GPIO_SET land, on the
+   FPGA's counter, when it is written over the link (the bounded path) and when it is armed and strobed (the hard
+   path)? The edge latch (STROBE_EDGE) timestamps the pin's rising edge; unarmed strobe edges map the counter to
+   TIM5. Each result: the pin edge minus the write's issue tick (bounded) or minus the strobe tick (hard), in ns,
+   next to the models. Both include the edge latch's synchronizer (2 to 3 clocks) and minus the strobe path's
+   own delay (the DMA, the line, its synchronizer), so the models' difference is what to compare. Drives LA<la>.
+   "link": fpga_seq_write of 1, 2, 4 and 8 GPIO_SETs (the pin low) in one chip select, the fastest of 4 each:
+   entry to CSTART, CSTART to EOT, EOT to the return. The per-byte slope against the constant part tells a slow
+   bit (or a gap between bytes) from a slow start. Each bounded run gives the same split for its write. */
+static uint32_t pr_now(void) { return seq_clock_ticks(); }
+static void pr_spin_to(uint32_t at) { while ((int32_t)(pr_now() - at) < 0) { } }
+static int pr_status(uint8_t st[4]) { return fpga_strobe_xfer(CMD_STROBE_STATUS, NULL, 4u, st); }
+/* an unarmed edge 4 us ahead: its tick and the counter (raw 16 bits) */
+static int pr_sync(uint32_t *tick, uint32_t *ts)
+{
+    const uint32_t at = pr_now() + 1000u;
+    if (fpga_strobe_fire(at, SEQ_HARD_FIRE_AHEAD_TICKS) != 0) return -1;
+    int w;
+    while ((w = fpga_strobe_done(at, 2500u)) == 0) { }
+    uint8_t st[4];
+    if (w < 0 || pr_status(st) != 0 || !(st[0] & 0x01u)) return -2;
+    *tick = at; *ts = (uint32_t)st[2] | (uint32_t)st[3] << 8;
+    return 0;
+}
+static int pr_gpio(unsigned wire, unsigned level)
+{
+    const uint8_t fr[4] = { 3u, CMD_GPIO_SET, (uint8_t)wire, (uint8_t)level };
+    const uint32_t m = p_mask(NULL);
+    const int rc = fpga_seq_write(fr, sizeof(fr));
+    p_unmask(NULL, m);
+    return rc;
+}
+/* the TIM5 tick of an event timestamped ts_ev, from a sync edge after it (the nominal ratio: 30 us, < 2 ns off) */
+static int32_t pr_at(uint32_t sync_tick, uint32_t sync_ts, uint32_t ts_ev)
+{
+    const int16_t d = (int16_t)(uint16_t)(sync_ts - ts_ev);
+    return (int32_t)(sync_tick - (uint32_t)((double)d * (double)SEQ_TICKS_PER_S / (double)SEQ_HARD_CLK_HZ + 0.5));
+}
+static int probe_hard(const char *json, bp_emit_t *e)
+{
+    char v[16];
+    const long la = bp_json_get(json, "la", v, sizeof(v)) ? strtol(v, NULL, 10) : 0;
+    long n = bp_json_get(json, "n", v, sizeof(v)) ? strtol(v, NULL, 10) : 4;
+    if (la < 1 || la > 14) return -1;
+    if (n < 1) n = 1;
+    if (n > 16) n = 16;
+    if (!gw_caps()->strobe || fpga_strobe_init() != 0) return -2;
+    p_before_body();
+    if (!p_clock_acquire()) return -3;
+    const unsigned w = (unsigned)la - 1u;
+    const uint8_t edge_on = (uint8_t)(w | 0x10u), edge_off = 0u;
+    /* one GPIO_SET frame; the models as seq_frame_cost and seq_hard_lat_hclk give them (those live in the
+       planner's XIP image, not callable from here) */
+    const uint8_t fb[4] = { 3u, CMD_GPIO_SET, (uint8_t)w, 1u };
+    const unsigned flen = sizeof(fb);
+    const uint32_t lat_ns = SEQ_FPGA_SETUP_NS + 8u * 3u * fpga_link_div() * 4u + SEQ_FPGA_DECODE_NS;
+    const uint32_t hlat_ns = (uint32_t)((2u * 3u * SEQ_HARD_P + SEQ_HARD_DECODE_HCLK) * 1000000000ull / (2ull * SEQ_HARD_CLK_HZ));
+    bp_emit(e, "{\"status\":\"ok\",\"data\":{\"la\":%ld,\"bounded_model_ns\":%lu,\"hard_model_ns\":%lu,\"link_div\":%u,\"link\":[",
+            la, (unsigned long)lat_ns, (unsigned long)hlat_ns, fpga_link_div());
+    int err = 0;
+    for (unsigned k = 1u; k <= 8u && !err; k *= 2u) {
+        uint8_t lf[25];
+        lf[0] = (uint8_t)(3u * k);
+        for (unsigned j = 0; j < k; j++) { lf[1u + 3u * j] = CMD_GPIO_SET; lf[2u + 3u * j] = (uint8_t)w; lf[3u + 3u * j] = 0u; }
+        uint32_t best[4] = { UINT32_MAX, 0, 0, 0 };
+        for (unsigned rep = 0; rep < 4u; rep++) {
+            const uint32_t m = p_mask(NULL);
+            const uint32_t t_in = pr_now();
+            const int wr = fpga_seq_write(lf, 1u + 3u * k);
+            const uint32_t t_out = pr_now();
+            p_unmask(NULL, m);
+            if (wr) { err = 10; break; }
+            if (t_out - t_in < best[0]) {
+                best[0] = t_out - t_in;
+                best[1] = fpga_seq_w_stamp[1] - t_in;
+                best[2] = fpga_seq_w_stamp[2] - fpga_seq_w_stamp[1];
+                best[3] = t_out - fpga_seq_w_stamp[2];
+            }
+            pr_spin_to(pr_now() + 2500u);
+        }
+        bp_emit(e, "%s{\"bytes\":%u,\"write_ns\":%lu,\"start_ns\":%lu,\"wire_ns\":%lu,\"tail_ns\":%lu}", k > 1u ? "," : "", 3u * k,
+                (unsigned long)best[0] * 4ul, (unsigned long)best[1] * 4ul, (unsigned long)best[2] * 4ul, (unsigned long)best[3] * 4ul);
+    }
+    bp_emit(e, "],\"runs\":[");
+    for (long i = 0; i < n && !err; i++) {
+        uint32_t tk, ts, ts_ev;
+        uint8_t st[4];
+        /* bounded: the pin low, the latch on, the write at a known tick */
+        if (pr_gpio(w, 0) || fpga_strobe_xfer(CMD_STROBE_ARM, NULL, 0, NULL) || pr_status(st)) { err = 1; break; }
+        if (fpga_strobe_xfer(CMD_STROBE_EDGE, &edge_on, 1u, NULL)) { err = 2; break; }
+        uint32_t b = pr_now() + 2500u;
+        uint32_t m = p_mask(NULL);
+        pr_spin_to(b);
+        const int wr = fpga_seq_write(fb, flen);
+        const uint32_t b_end = pr_now();
+        p_unmask(NULL, m);
+        const uint32_t b_cs = fpga_seq_w_stamp[1], b_eot = fpga_seq_w_stamp[2];
+        pr_spin_to(pr_now() + 2500u);
+        if (wr || pr_status(st) || !(st[0] & 0x20u)) { err = 3; break; }
+        ts_ev = (uint32_t)st[2] | (uint32_t)st[3] << 8;
+        if (pr_sync(&tk, &ts)) { err = 4; break; }
+        const int32_t pin_b = pr_at(tk, ts, ts_ev);
+        /* hard: the pin low, the latch on, the frame armed, the strobe at a known tick */
+        if (pr_gpio(w, 0) || fpga_strobe_xfer(CMD_STROBE_EDGE, &edge_on, 1u, NULL)) { err = 5; break; }
+        uint8_t arm[5];
+        memcpy(arm, fb, flen); arm[flen] = 0;
+        const uint32_t a0 = pr_now();
+        if (fpga_strobe_xfer(CMD_STROBE_ARM, arm, flen + 1u, NULL)) { err = 6; break; }
+        const uint32_t a1 = pr_now();
+        const uint32_t fire = a1 + 2500u;
+        if (fpga_strobe_fire(fire, SEQ_HARD_FIRE_AHEAD_TICKS)) { err = 7; break; }
+        const uint32_t f1 = pr_now();
+        int wt;
+        while ((wt = fpga_strobe_done(fire, 2500u)) == 0) { }
+        pr_spin_to(pr_now() + 2500u);
+        const uint32_t s0 = pr_now();
+        if (wt < 0 || pr_status(st) || !(st[0] & 0x20u)) { err = 8; break; }
+        const uint32_t s1 = pr_now();
+        ts_ev = (uint32_t)st[2] | (uint32_t)st[3] << 8;
+        if (pr_sync(&tk, &ts)) { err = 9; break; }
+        const int32_t pin_h = pr_at(tk, ts, ts_ev);
+        bp_emit(e, "%s{\"bounded_ns\":%ld,\"bounded_write_ns\":%lu,\"bounded_start_ns\":%lu,\"bounded_wire_ns\":%lu,\"pin_after_cstart_ns\":%ld,"
+                "\"hard_ns\":%ld,\"arm_ns\":%lu,\"fire_setup_ns\":%lu,\"status_ns\":%lu}",
+                i ? "," : "", (long)(pin_b - (int32_t)b) * 4L, (unsigned long)(b_end - b) * 4ul, (unsigned long)(b_cs - b) * 4ul,
+                (unsigned long)(b_eot - b_cs) * 4ul, (long)(pin_b - (int32_t)b_cs) * 4L, (long)(pin_h - (int32_t)fire) * 4L,
+                (unsigned long)(a1 - a0) * 4ul, (unsigned long)(f1 - a1) * 4ul, (unsigned long)(s1 - s0) * 4ul);
+    }
+    (void)fpga_strobe_xfer(CMD_STROBE_EDGE, &edge_off, 1u, NULL);
+    (void)fpga_strobe_xfer(CMD_STROBE_ARM, NULL, 0, NULL);
+    (void)pr_gpio(w, 0);
+    p_clock_release();
+    bp_emit(e, "],\"error\":%d}}\n", err);   /* the reply's line ends it (no newline: the client waited for its timeout) */
+    return 0;
+}
+#endif
+
 void handle_sequence(int conn_id, const char *json)
 {
+#ifndef BENCHPOD_RELEASE
+    {
+        char op[16];
+        if (bp_json_get(json, "op", op, sizeof(op)) && !strcmp(op, "probe_hard")) {
+            char *out = pvPortMalloc(4096);   /* n = 16 runs and the link sweep (USB or LAN; not over the cloud) */
+            if (!out) { send_error(conn_id, "out of memory"); return; }
+            bp_emit_t pe;
+            bp_emit_init(&pe, out, 4096);
+            const int rc = probe_hard(json, &pe);
+            if (rc == 0 && bp_emit_ok(&pe)) { if (at_send_data(conn_id, (const uint8_t *)out, bp_emit_len(&pe)) != 0) at_close_connection(conn_id); }
+            else send_error(conn_id, rc == -1 ? "probe_hard: la 1..14" : rc == -2 ? "probe_hard: no strobe (gateware < 70)" :
+                                     rc == -3 ? "probe_hard: a sequence runs" : "probe_hard: reply too large");
+            vPortFree(out);
+            return;
+        }
+    }
+#endif
     char *resp = pvPortMalloc(BP_CLOUD_REPLY_MAX);
     if (!resp) { send_error(conn_id, "out of memory"); return; }
     bp_emit_t e;

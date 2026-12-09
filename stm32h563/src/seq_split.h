@@ -84,16 +84,75 @@ enum { SEQ_PO_GPIO = 1, SEQ_PO_STEP, SEQ_PO_LEVEL, SEQ_PO_DAC, SEQ_PO_POWER, SEQ
 #define SEQ_PO_SENSOR_LEN 7u
 
 /* Levels of a step (seq_pstep_t.level). */
-enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1 };
+enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1, SEQ_LV_HARD = 2 };
 
-/* ---- the FPGA link, by design (to be replaced by the bench's numbers: phase 2 results) ----
+/* ---- hard timing (gateware v70, strobe_apply.v; phase 4) ----
+   The step's FPGA frames are ARMED over SPI before the deadline (interrupts on); at the deadline a TIM5
+   compare + DMA raises PF15 (FPGA pin 48) and the gateware replays the armed frames into its command decoder,
+   one byte every SEQ_HARD_P clocks, each frame [n bytes] taking (n + 2) * SEQ_HARD_P clocks. The FPGA
+   timestamps the replay start on its own 24 MHz counter (16 bits, extended by the executor): the executor
+   compares it with the plan. */
+#define SEQ_HARD_CLK_HZ       24000000u
+#define SEQ_HARD_P            8u       /* clocks a replayed byte */
+/* The strobe edge to the effect of a 3-byte GPIO_SET replayed first: 3 * P + 7.5 clocks (simulation of
+   tb_top_strobe: 31.1 to 31.8). The constant: the synchronizer, the replay start, the decode. In half clocks. */
+#define SEQ_HARD_DECODE_HCLK  15u
+#define SEQ_HARD_GW_MIN       70u
+#define SEQ_HARD_BUF          64u      /* the gateware's buffer: the frames and the end byte */
+/* The link time of the arm (STROBE_ARM [frames][0]) and of the status read (STROBE_STATUS + 4 bytes), plus
+   room for the executor. Both run with interrupts on. The arm's margin: the fire's set up (the compare and the
+   DMA, under 1 us), its minimum lead (SEQ_HARD_FIRE_AHEAD_TICKS) and an interrupt or two; an arm that ends
+   later still runs the step, bounded and late (ran_bounded). The status read starts SEQ_HARD_REPLAY_WAIT_NS
+   after the effect (the replay of up to 63 bytes has ended by then: (n + 2) * P clocks, 2 us at most for the
+   frames a hard step arms in practice, which are planned after it anyway). Bench (#339): timing.fpga reports
+   the longest arm and status read and the least slack.
+   Interrupts stay on through the preparation, the arm and the status read, so the chain of the three must
+   absorb one interrupt: an interrupt anywhere in it pushes the arm's end later, and only the time after the
+   arm's start protects the edge. So the arm's margin holds it (bench 89096f30: an outlier of 3.6 us in
+   prep_ns; the arm itself 0.7 us over its link model with the hook and the copy, the fire's set up 0.47 us,
+   its lead 0.4 us: 6 us leaves 4.4 us for an interrupt), and the status read's margin only its own overrun
+   (12.70 us against 12.54). Bench 89096f30 at 40 us with a 4 us arm margin: slack 0 once, one step late. */
+#define SEQ_HARD_ARM_MARGIN_NS   6000u
+#define SEQ_HARD_STAT_MARGIN_NS  500u
+#define SEQ_HARD_REPLAY_WAIT_NS  2000u
+#define SEQ_HARD_FIRE_AHEAD_TICKS 100u   /* 400 ns: the compare is armed this far ahead at least */
+/* The executor's preparation of a hard step before its arm starts: the previous hard step's checks after its
+   status read, the strobe's tick, the loop. The plan keeps this much free before every arm (prep_ns in
+   timing.fpga reports the longest). Integer math since the bench showed the double-precision version (software
+   on the M33) at 24-28 us a step; b2c82039 had also recomputed the tick inside the arm's window. */
+#define SEQ_HARD_PREP_NS         3300u    /* bench 89096f30: 3124 ns without an interrupt */
+#define SEQ_HARD_STATUS_BYTES 4u
+/* One FPGA clock, and the counter's synchronizer (the strobe and the sync edges each have one clock of
+   uncertainty): a hard step further off its plan than this breaks the guarantee. */
+#define SEQ_HARD_TOL_NS       84u
+
+/* ---- the FPGA link, as measured ----
    SPI1 runs at 250 MHz / 64 = 3.906 MHz with gateware 52 and later (256 ns a bit), /128 before. A frame
-   costs: chip select low and settle, 8 bits a byte, the end of transfer (flags, SPI off), chip select
-   high long enough for the fabric's 24 MHz synchronizer. The fabric latches a GPIO_SET a few control
-   clocks after its last bit. Named so the bench can fill each in (commit + run in docs/API.md). */
+   (fpga_seq_write, and fpga_strobe_xfer the same way) costs: the register set up and a 200 ns settle before
+   CSTART, the SPI master's own start (CSTART to the first clock), 8 bits a byte, the end of transfer (flags,
+   SPI off, chip select high) and 200 ns of chip select high for the fabric's 24 MHz synchronizer. The fabric
+   latches a GPIO_SET a few control clocks after its last bit.
+   Bench 2026-12-09, benchpod-30a9f1 (gw 70), seq-phase4 a10dce28, probe_hard's link sweep (3 to 24 bytes in
+   one chip select, 3 rounds, identical): CSTART to EOT = 1166 ns + 2049.3 ns a byte, so the bit is the 256 ns
+   it should be and the extra is one constant per transfer; entry to CSTART 771 ns + 5.9 a byte; EOT to the
+   return 404 ns. The pin of a GPIO_SET moves 7344..7384 ns after CSTART for 3 bytes (6144 on the wire): the
+   constant is before the first clock (CSTART to SCK), and the fabric's decode is the 80..120 ns modeled.
+   The start is not a configured delay: CFG2's MSSI (SS to the first data) and MIDI (between data) are 0, NSS is
+   software, the data are in the FIFO before CSTART; it is the master's own start through its kernel clock
+   domain at /64 (about 4.3 bit times). Until a10dce28 the model had it as 200 ns, so every bounded write (and
+   the capture's start write with it) landed about 1.6 us after its plan, which the capture could not see. */
 #define SEQ_FPGA_BIT_NS       256u     /* default link: 250 MHz / 64 */
-#define SEQ_FPGA_SETUP_NS     200u     /* chip select low to the first clock */
-#define SEQ_FPGA_TAIL_NS      400u     /* last bit to chip select high (EOT, flags, SPI off) */
+#define SEQ_FPGA_SW_NS        800u     /* entry to CSTART: chip select, CR2, SPE, the FIFO (APB2), the 200 ns settle */
+#define SEQ_FPGA_START_NS     1100u    /* CSTART to the first clock: the SPI master's start at /64 */
+#define SEQ_FPGA_SETUP_NS     (SEQ_FPGA_SW_NS + SEQ_FPGA_START_NS)   /* the call to the first clock */
+/* In a run a bounded frame's issue tick is the executor's spin reaching its target, not the call: the spin's
+   last pass (the ticks hook, 100 ns or so) and the split_exec hook into fpga_seq_write come first. Every
+   bounded FPGA frame (the capture's start write too) goes that way, so the capture's t0 and the bounded steps
+   moved together and only the hard steps (the timer) showed it: bench 89096f30, hard1 at 34 and 50 us, a
+   capture at 12 MS/s, hard steps 0.19..0.31 us early against bounded ones at +-0.08, while probe_hard (which
+   calls fpga_seq_write itself) puts both within 53 ns of their models. */
+#define SEQ_SPLIT_CALL_NS     270u
+#define SEQ_FPGA_TAIL_NS      200u     /* last bit to chip select high (EOT, flags, SPI off) */
 #define SEQ_FPGA_GAP_NS       200u     /* chip select high between two frames */
 #define SEQ_FPGA_DECODE_NS    125u     /* last bit to the pin, GPIO_SET (3 clocks at 24 MHz) */
 /* GPIO_STEP (la_step, trigger_out's pulse): the stepper's first edge comes about 5 clocks after GPIO_SET's.
@@ -112,10 +171,19 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1 };
    measured a whole expander read at 0.43 ms typ, 0.58 ms max; power steps stay 0.6 ms apart. */
 #define SEQ_I2C_BIT_NS        10000u   /* 100 kHz */
 #define SEQ_I2C_START_NS      1000u    /* the exec: flags, the first byte, START */
-/* i2c.write on the LA pins (bus engine): START comes once this many bytes of the SWD_FEED frame are in
-   (measured 2026-12-09 on 30a9f1, gw 68: the START was 4.03 us before the frame's end for 2 data bytes and
-   20.28 us for 6, i.e. a fixed 9 bytes in). */
-#define SEQ_I2C_FEED_GO_BYTES 9u
+/* i2c.write on the LA pins (bus engine, i2c_master.v): the engine takes its START token as soon as it is in
+   the queue, the 4th byte of the SWD_FEED frame ([SWD_FEED][count][0][START]...), while the rest still comes;
+   the START condition (SDA falling with SCL high) follows after its own two half bits of the bus's clock
+   (i2c_master: a LOW half released, a HIGH half, then SDA pulled), plus the synchronizers. The frame's
+   extra_us carries the two half bits (prep_bus, from the session's rate; 10 us at 100 kHz).
+   Bench 2026-12-09, 30a9f1, gw 68, SPI link: START 4.03 us before the frame's end for 2 data bytes, 20.28 us
+   for 6 (#338 fitted that as "9 bytes in"): 18.7 us after the first clock = 4 bytes (8.19 us) + 10.5 us. Hard
+   (c20f84c8, the replay at 8 clocks a byte): START 7.8 us after a model that waited for the whole frame,
+   11.8 us after the strobe = 4 replayed bytes + the decode (1.64 us) + 10.2 us. The 2 half bits are 10 us at
+   100 kHz; the rest, SEQ_I2C_START_FIX_NS. */
+#define SEQ_I2C_FEED_START_BYTES 4u
+#define SEQ_I2C_START_FIX_NS  300u
+#define SEQ_I2C_START_US_DEF  10u      /* two half bits at 100 kHz, when the session's rate is not known */
 #define SEQ_POWER_GAP_NS      600000u  /* power steps at least this far apart (resource power_i2c) */
 #define SEQ_ASYNC_MAX_NS      2000000u /* an I2C transfer that has not ended by then is stopped (a fault) */
 /* can.write: the frame resolved and put into the FDCAN TX FIFO (HAL_FDCAN_AddMessageToTxFifoQ, register and
@@ -160,6 +228,16 @@ const seq_split_def_t *seq_split_def(const char *verb);
 /* The cost of a frame: issue to effect (lat) and issue to the end of the last write (exec), at
    bit_ns per bit (0: SEQ_FPGA_BIT_NS). */
 void seq_frame_cost(const seq_frame_t *f, uint32_t bit_ns, uint32_t *lat_ns, uint32_t *exec_ns);
+/* fr at a frame's length byte: an i2c.write feed frame (its START token the 4th byte) */
+bool seq_is_i2c_feed(const uint8_t *fr);
+
+/* Hard timing: can this frame be armed (FPGA kind, fits the gateware's buffer)? Its effect after the strobe
+   edge in half FPGA clocks (hclk), and the link time of its arm and of the status read after it (ns, at
+   bit_ns per bit, the margin included). */
+bool seq_hard_fits(const seq_frame_t *f);
+uint32_t seq_hard_lat_hclk(const seq_frame_t *f);
+uint32_t seq_hard_arm_ns(const seq_frame_t *f, uint32_t bit_ns);
+uint32_t seq_hard_status_ns(uint32_t bit_ns);
 
 /* Append one SPI frame / one post operation. false when it does not fit. */
 bool seq_frame_add(seq_frame_t *f, const uint8_t *bytes, unsigned n);

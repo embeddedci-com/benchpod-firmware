@@ -63,7 +63,7 @@
 # features/features.json (hosts) and stm32h563/src/bp_features.h (firmware).
 
 schema = 1
-revision = 32
+revision = 33
 api = 2
 min_client_api = 2
 floor = "3.9.2"
@@ -1158,3 +1158,11 @@ firmware = "next"
 dated = "code"
 docs = "API.md#capture-during-a-run"
 note = "Timed sequences, phase 3: the run option capture records LA channels and optionally the ADC into the PSRAM from pre_us before t0 to post_us after the body's last step. It is armed before t0 and started by a masked write of its own; the run's result gets a capture object (la_t0_sample, la_rate_hz, la_samples, adc_t0_sample, adc_rate_hz, adc_samples, truncated, error) and capture_read reads the samples. A capture that cannot be armed refuses the run (seq_capture_unavailable); one that stops early reports capture.error and the run completes. seq_plan reports the window."
+
+
+[features.sequence_hard]
+rev = 33
+firmware = "next"
+dated = "code"
+docs = "API.md#hard-timing"
+note = "Timed sequences, phase 4: with gateware 70 or later, a bounded FPGA step (gpio, la_step, trigger_out, dac_out, adc_read, spi_xfer, i2c_xfer, sensor faults) whose arm fits before it runs hard: its FPGA frames are armed over SPI before the deadline and applied by the apply pulse (a timer + DMA edge on the spare MCU-FPGA line) at it, with no masked window. The step's late_ns and fpga_ts come from the FPGA's own timestamp; the run measures the FPGA clock against the sequence clock and places the edges on the FPGA counter (result timing.fpga: clk_hz, t0_ts, ppm). A hard step off its plan by more than one FPGA clock plus the sync, or not applied as armed, is a timing fault with guarantee_broken. require=\"hard\" works (seq_level_not_met names the first step that is not hard). The capability: status gateware 70 or later (every image). Older gateware: every step stays bounded."

@@ -189,6 +189,7 @@ uint16_t fpga_dac_loop_input(void);
 #define FPGA_FEATURE_SWIM          0x10u   /* v62-v64: the SWIM master (deep image only); no image since v65 */
 #define FPGA_FEATURE_BUS_MASTERS   0x20u   /* v65: SWD, the SPI master and the I2C master (loop and deep images;
                                               up to v64 every image had them and the bit reads 0) */
+#define FPGA_FEATURE_STROBE        0x40u   /* v70: hard timing, the apply pulse on pin 48 (strobe_apply.v; every image) */
 uint8_t  signal_engine_fpga_features(void);
 /* The last FPGA_FEATURES reading, without an SPI read (gw_caps.h). */
 uint8_t  signal_engine_fpga_features_cached(void);
@@ -630,6 +631,7 @@ size_t fpga_swd_feed_exact(const uint8_t *in, size_t len,
                                      Constants only for now: the STM8 flash protocol follows. */
 #define SWD_QUEUE_MIN_GW    45u
 #define BUS_MASTERS_SPLIT_MIN_GW 65u  /* v65: the emulation image has no bus masters (FPGA_FEATURE_BUS_MASTERS) */
+#define STROBE_MIN_GW       70u   /* v70: STROBE_ARM / STROBE_STATUS / STROBE_EDGE, FPGA_FEATURE_STROBE */
 
 /* ---- SWD transfer queue (gateware >= SWD_QUEUE_MIN_GW; the SWD engine must be armed) ----
    See swd_ll_batch() for the layer on top. */

@@ -30,6 +30,9 @@
     localparam OP_GPIO_STEP          = 8'h41;
     localparam OP_SET_LED            = 8'h42;
     localparam OP_GPIO_GET           = 8'h43;
+    localparam OP_STROBE_EDGE        = 8'h48;
+    localparam OP_STROBE_STATUS      = 8'h49;
+    localparam OP_STROBE_ARM         = 8'h4A;
     localparam OP_SWD_ARM            = 8'h50;
     localparam OP_SWD_FEED           = 8'h51;
     localparam OP_SWD_READ           = 8'h52;

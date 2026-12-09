@@ -46,6 +46,9 @@ image only; the loop and deep images ignore those opcodes.
 | 0x41 | GPIO_STEP | channel + steps(2) + delay_us(2) | none (v40+: the wire carries the half-phase in us minus 1) |
 | 0x42 | SET_LED | mask (bit0=green, bit1=yellow, bit2=red) | none |
 | 0x43 | GPIO_GET | none | levels(2): live LA1..LA14 pin levels (bit n = LA n+1) through a 2-flop synchronizer, bits 15:14 = 0 (v35+) |
+| 0x48 | STROBE_EDGE | cfg: bits 3:0 = LA wire (channel - 1), bits 5:4 = 0 off / 1 rising / 2 falling / 3 either, bit 6 = also replay the armed frames on that edge | none (v70: the edge latch; the first matching edge of the synchronized level after this write latches the timestamp, STROBE_STATUS flags bit5, b2..b3) |
+| 0x49 | STROBE_STATUS | none | 4 bytes, repeating (v70): flags (bit0 unarmed edge*, bit1 armed, bit2 replaced*, bit3 deferred*, bit4 collision*, bit5 edge latched, bit6 capture started*, bit7 replay running; * sticky, cleared by this read, not by an arm's reply), apply_count (4 bits), timestamp(2, LE): the free-running 16-bit counter on the 24 MHz clk at the last replay start, unarmed edge or edge-latch edge |
+| 0x4A | STROBE_ARM | frames until CSn rises: each [n][n bytes] (a 0 length ends them), at most 64 bytes | the STROBE_STATUS bytes, one per payload byte (v70: on the next rising edge of mcu_strobe, STM32 PF15 / iCE40 pin 48, the frames are replayed into the command decoder, one byte every 8 clk, each as its own frame; a new STROBE_ARM replaces an armed one) |
 | 0x50 | SWD_ARM | swclk_ch + swdio_ch + nreset_ch(ignored since v37, send 0xFF) | none (nRESET is the pod's own pin, not an LA channel) |
 | 0x51 | SWD_FEED | len(2) + N remote_bitbang bytes | none (in SPI mode: data bytes to shift out, <= 512 per feed) |
 | 0x52 | SWD_READ | len(2) | N sample bytes (SWD), or the bytes clocked in (SPI mode), or 4 bytes per queued read (SWD_QFEED) |

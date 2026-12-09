@@ -58,6 +58,7 @@ SRC = src/top_v2.v            \
       src/dsp_counter.v       \
       src/dsp_counter2.v      \
       src/lc_counter.v        \
+      src/strobe_apply.v      \
       src/psram_pads.v        \
       src/dac_pads.v          \
       src/cell_gearbox48.v
@@ -239,7 +240,7 @@ define topbench
 	done
 endef
 
-.PHONY: i2cemutest all images seed-sweep promote check-release release-images flash flash-ram prog sim uarttest cdctest dactest daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topmodlowtest topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest jtagtest swimtest i2cmastertest check-protocol releasetooltest test clean help
+.PHONY: i2cemutest all images seed-sweep promote check-release release-images flash flash-ram prog sim uarttest cdctest dactest daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topmodlowtest topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest topstrobetest jtagtest swimtest i2cmastertest check-protocol releasetooltest test clean help
 
 all: $(OUT).bin
 
@@ -293,24 +294,26 @@ $(OUT).bin: $(OUT).asc
 # different netlist (USE_DEEP_REPLAY), so each needs its OWN placing+clk48 seed.
 # NOTE: keep these assignments free of trailing comments — the value is compared against the
 # seed actually used, and make would keep the trailing whitespace in it.
-# v69 seeds (module lines low): local sweep 1-64 (Yosys 0.65, nextpnr 0.10) and CI sweep 1-64 (run
-# 46684406019).  Each pin is the seed with the best worst relative margin over the four gates
-# (clk48 >= 50 MHz, clk >= 25.5 MHz, clk -> clk48 <= 15 ns, clk48 -> clk <= 15 ns) in BOTH
-# toolchains.  Tested on hardware and promoted 2026-12-01 (release/MANIFEST).
+# v70 seeds (hard timing, strobe_apply): swept 1-48 in both toolchains (local Yosys 0.65 + nextpnr
+# 0.10, and CI run 48375830899).  Each pin is a seed that passes the four gates in both (clk48 >=
+# 50 MHz, clk >= 25.5 MHz, clk -> clk48 <= 15 ns, clk48 -> clk <= 15 ns).
 # Per-version notes: ../docs/design/ice40-seed-history.md.
 # Still run SDK e2e test_la_sample_rate_matches_the_host_clock on hardware before pinning a new seed.
-# Loop image: seed 47 (local 54 ok, CI 44 ok, 39 in both).  Local: clk48 57.37 MHz, clk 27.89 MHz,
-# clk -> clk48 12.58 ns, clk48 -> clk 7.41 ns.  CI: 54.57 / 27.43 / 10.38 / 6.12.  (v68: 60.)
-SEED_LOOP ?= 47
-SEED_LOOP_FALLBACK ?= 32 38 40 49
-# Deep image: seed 36 (local 33 ok, CI 45 ok, 24 in both).  Local: 59.54 / 27.96 / 13.24 / 5.58.
-# CI: 55.84 / 29.48 / 12.80 / 5.58.  (v68: 9.)
-SEED_DEEP ?= 36
-SEED_DEEP_FALLBACK ?= 13 25 62 23
-# Emulation image (USE_EMULATION): seed 24 (local 63 ok, CI 64 ok, 63 in both).  Local: 62.52 /
-# 29.44 / 10.52 / 6.98.  CI: 62.94 / 29.04 / 11.61 / 8.08.  (v68: 15.)
+# Loop image: seed 40, the only seed of 1..48 that passes every gate in both toolchains (local 12
+# of 48 ok, CI 16 of 48: the image is at ~88% of the logic cells; CI could not place the first pin,
+# 13).  Local: clk48 55.24 MHz, clk 27.52 MHz, clk -> clk48 14.62 ns, clk48 -> clk 5.68 ns.
+# CI: 52.28 / 26.92 / 13.62 / 8.93.  (v69: 47.)
+SEED_LOOP ?= 40
+SEED_LOOP_FALLBACK ?= 44 18 13 42
+# Deep image: seed 28 (local 20 of 48 ok, CI 25 of 48; the first pin, 26, failed CI's clk -> clk48
+# gate at 15.71 ns).  Local: 55.35 / 27.31 / 13.71 / 5.58.  CI: 62.20 / 27.70 / 13.99 / 5.58.
+# (v69: 36.)
+SEED_DEEP ?= 28
+SEED_DEEP_FALLBACK ?= 17 15 33 25
+# Emulation image (USE_EMULATION): seed 24 (local 48 of 48 ok, CI 48 of 48).  Local: 62.66 /
+# 28.08 / 12.14 / 6.85.  CI: 57.52 / 28.57 / 12.79 / 10.01.  (v69: 24.)
 SEED_EMU ?= 24
-SEED_EMU_FALLBACK ?= 25 18 61 34
+SEED_EMU_FALLBACK ?= 25 18 34 14
 MULTI = $(OUT)_multi.bin
 # The GATEWARE_VERSION the images are built with, read from the source they are built from and
 # written next to each .bin (<image>.bin.gwversion). The firmware embeds it so a pod can tell
@@ -684,12 +687,16 @@ lachangetest:
 toplachangetest:
 	$(call topbench,tb_top_lachange,loop deep)
 
+# Hard timing (v70): STROBE_ARM / STROBE_STATUS / STROBE_EDGE through the whole top, on all three images.
+topstrobetest:
+	$(call topbench,tb_top_strobe,loop deep emu)
+
 # Unit tests of tools/ice40_release.py (promote's stale-image refusal, the MANIFEST fields).
 releasetooltest:
 	python3 ../tools/test_ice40_release.py
 
 # Run every self-checking testbench, then smoke-build the v1 gateware.
-test: i2cemutest uarttest cdctest dactest dac8554test daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topmodlowtest topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest jtagtest swimtest i2cmastertest check-protocol releasetooltest
+test: i2cemutest uarttest cdctest dactest dac8554test daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topmodlowtest topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest topstrobetest jtagtest swimtest i2cmastertest check-protocol releasetooltest
 	@echo "All gateware testbenches passed."
 
 clean:

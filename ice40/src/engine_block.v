@@ -36,6 +36,9 @@ module engine_block #(
     // ---- LA GPIO bank — la_bank drives these pads (SB_IO inside) ----
     inout  wire [N-1:0] la,
 
+    // ---- the spare MCU-FPGA line (v70): hard timing, see strobe_apply ----
+    input  wire         mcu_strobe,
+
     // ---- BUSY composition: each top OR's this into its own busy output, since
     //      the rest of the busy term (ADC capture / PSRAM idle) is version-specific.
     output wire         i2c_la_busy,
@@ -130,12 +133,28 @@ module engine_block #(
     output wire [13:0]  la_levels         // la_sample through a 2-flop synchroniser (GPIO_GET + trigger)
 );
 
+    reg  [13:0] la_s1, la_s2;   // the LA levels through a 2-flop synchroniser (see the end of the file)
+
     // ---- SPI slave ----
-    wire [7:0] rx_byte, tx_byte;
-    wire       rx_valid, cs_active;
+    wire [7:0] s_rx_byte, rx_byte, tx_byte;
+    wire       s_rx_valid, s_cs_active, rx_valid, cs_active;
     spi_slave spi_i (
         .clk(clk), .rst(rst), .sck(sck), .mosi(mosi), .miso(miso), .csn(csn),
-        .rx_byte(rx_byte), .rx_valid(rx_valid), .tx_byte(tx_byte), .cs_active(cs_active)
+        .rx_byte(s_rx_byte), .rx_valid(s_rx_valid), .tx_byte(tx_byte), .cs_active(s_cs_active)
+    );
+
+    // ---- hard timing (v70): the armed frames replayed into cmd_dispatch on the mcu_strobe edge ----
+    wire        strobe_arm_begin, strobe_ld_we, strobe_edge_stb, strobe_rd_adv;
+    wire [6:0]  strobe_edge_cfg;
+    wire [7:0]  strobe_rd_byte;
+    strobe_apply strobe_i (
+        .clk(clk), .rst(rst), .strobe_in(mcu_strobe),
+        .s_rx_byte(s_rx_byte), .s_rx_valid(s_rx_valid), .s_cs_active(s_cs_active),
+        .d_rx_byte(rx_byte), .d_rx_valid(rx_valid), .d_cs_active(cs_active),
+        .arm_begin(strobe_arm_begin), .ld_we(strobe_ld_we),
+        .edge_stb(strobe_edge_stb), .edge_cfg(strobe_edge_cfg), .la_levels(la_s2),
+        .cap_go(la_cap_start),
+        .rd_adv(strobe_rd_adv), .rd_byte(strobe_rd_byte)
     );
 
     // ---- Waveform BRAM (cmd_dispatch writes, version DAC engine reads) ----
@@ -184,7 +203,6 @@ module engine_block #(
     wire        emu_fifo_ovf, emu_fifo_unf;
     wire        spit_cfg_stb;  wire [55:0] spit_cfg;
     wire [N-1:0] emu_on, emu_out, emu_oe;
-    reg  [13:0] la_s1, la_s2;   // the LA levels through a 2-flop synchroniser (see the end of the file)
     wire        uart_cfg_stb, uart_cfg_enable, uart_disable_stb;
     wire [3:0]  uart_cfg_frame;
     wire [1:0]  uart_cfg_de;  wire [3:0] uart_cfg_de_ch;
@@ -231,6 +249,8 @@ module engine_block #(
         .adc_dbg_sample(adc_dbg_sample), .dac_loop_v_dbg(dac_loop_v_dbg),
         .dac_loop_in_dbg(dac_loop_in_dbg),
         .gpio_set_stb(gpio_set_stb), .gpio_set_ch(gpio_set_ch), .gpio_set_mode(gpio_set_mode),
+        .strobe_arm_begin(strobe_arm_begin), .strobe_ld_we(strobe_ld_we), .strobe_edge_stb(strobe_edge_stb),
+        .strobe_edge_cfg(strobe_edge_cfg), .strobe_rd_adv(strobe_rd_adv), .strobe_rd_byte(strobe_rd_byte),
         .led_ctrl(led_ctrl),
         .step_start(step_start), .step_channel(step_channel),
         .step_steps(step_steps), .step_delay(step_delay), .step_busy(step_busy),

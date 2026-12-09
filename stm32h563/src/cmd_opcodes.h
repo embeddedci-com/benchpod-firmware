@@ -32,6 +32,9 @@
 #define CMD_GPIO_STEP          0x41u
 #define CMD_SET_LED            0x42u
 #define CMD_GPIO_GET           0x43u
+#define CMD_STROBE_EDGE        0x48u
+#define CMD_STROBE_STATUS      0x49u
+#define CMD_STROBE_ARM         0x4Au
 #define CMD_SWD_ARM            0x50u
 #define CMD_SWD_FEED           0x51u
 #define CMD_SWD_READ           0x52u

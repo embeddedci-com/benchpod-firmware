@@ -22,6 +22,8 @@ set_io busy       46   # IOB_0a    /ICE_STM32_OTHER0 (STM32 PG1, capture-busy/do
 set_io bus_own    47   # IOB_2a    /ICE_STM32_OTHER1 (STM32 PG0, 1 = STM32 owns the
                        #            shared quad bus -> iCE40 must tristate it)
 
+set_io mcu_strobe 48   # IOB_4a    /ICE_STM32_OTHER2 (STM32 PF15, v70: hard timing, the armed frames' apply edge)
+
 # ---- Serial ADC: MCP33131D-10 (16-bit, 1 MSPS SAR) ----
 set_io adc_sdi    12   # IOB_22a   /ADC_SDI
 set_io adc_sclk   13   # IOB_24a   /ADC_SCLK

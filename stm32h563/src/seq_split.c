@@ -38,6 +38,9 @@ const seq_split_def_t *seq_split_def(const char *verb)
     return NULL;
 }
 
+/* [n][SWD_FEED][count][0][START token]...: an i2c.write feed frame (the SPI one starts with data) */
+bool seq_is_i2c_feed(const uint8_t *fr) { return fr[0] > SEQ_I2C_FEED_START_BYTES && fr[1] == CMD_SWD_FEED && fr[4] == 1u; }
+
 void seq_frame_cost(const seq_frame_t *f, uint32_t bit_ns, uint32_t *lat_ns, uint32_t *exec_ns)
 {
     if (!bit_ns) bit_ns = SEQ_FPGA_BIT_NS;
@@ -52,10 +55,12 @@ void seq_frame_cost(const seq_frame_t *f, uint32_t bit_ns, uint32_t *lat_ns, uin
             t = SEQ_CAN_PUT_NS;
             lat = t + SEQ_CAN_SOF_NS;
         } else {
-            if (k == f->eff && n > SEQ_I2C_FEED_GO_BYTES && f->b[o + 1u] == CMD_SWD_FEED && f->b[o + 4u] == 1u) {
-                /* i2c.write on the LA pins: the engine starts (START on the wire) once the first
-                   SEQ_I2C_FEED_GO_BYTES of the feed frame are in, while the rest still shifts */
-                lat = t + SEQ_FPGA_SETUP_NS + 8u * SEQ_I2C_FEED_GO_BYTES * bit_ns + SEQ_FPGA_DECODE_NS;
+            if (k == 0) t = SEQ_SPLIT_CALL_NS;   /* the executor's spin to the call */
+            if (k == f->eff && seq_is_i2c_feed(f->b + o)) {
+                /* i2c.write on the LA pins: the engine takes the START token (the 4th byte) while the rest
+                   still shifts; the START condition is its two half bits later (extra_us) */
+                lat = t + SEQ_FPGA_SETUP_NS + 8u * SEQ_I2C_FEED_START_BYTES * bit_ns + SEQ_FPGA_DECODE_NS +
+                      (uint32_t)f->extra_us * 1000u + SEQ_I2C_START_FIX_NS;
                 t += SEQ_FPGA_SETUP_NS + 8u * n * bit_ns + SEQ_FPGA_TAIL_NS + SEQ_FPGA_GAP_NS;
                 o += 1u + n;
                 continue;
@@ -68,6 +73,53 @@ void seq_frame_cost(const seq_frame_t *f, uint32_t bit_ns, uint32_t *lat_ns, uin
     }
     *lat_ns = lat;
     *exec_ns = t;
+}
+
+bool seq_hard_fits(const seq_frame_t *f)
+{
+    if (f->kind != SEQ_FK_FPGA || f->len == 0u || f->len + 1u > SEQ_HARD_BUF) return false;
+    for (unsigned o = 0; o < f->len;) {   /* every frame 1..63 bytes (a 0 length would end the replay) */
+        const unsigned n = f->b[o];
+        if (n == 0u || n > 63u) return false;
+        o += 1u + n;
+        if (o > f->len) return false;
+    }
+    return true;
+}
+
+uint32_t seq_hard_lat_hclk(const seq_frame_t *f)
+{
+    uint32_t h = 0;
+    unsigned k = 0;
+    for (unsigned o = 0; o < f->len; k++) {
+        const unsigned n = f->b[o];
+        if (k == f->eff) {
+            /* the replay: the effect after the frame's last byte, or an i2c.write's START token (the 4th) plus
+               the START condition. GPIO_STEP: the replayed stepper's first edge comes with GPIO_SET's (bench
+               c20f84c8: trigger_out hard 0.25 us early against SEQ_FPGA_STEP_DECODE_NS, gpio +0.05; the
+               stepper drives its pin the clock after its start, as GPIO_SET does) */
+            const bool i2c = seq_is_i2c_feed(f->b + o);
+            h += 2u * (i2c ? SEQ_I2C_FEED_START_BYTES : n) * SEQ_HARD_P + SEQ_HARD_DECODE_HCLK;
+            const uint32_t ns = (uint32_t)f->extra_us * 1000u + (i2c ? SEQ_I2C_START_FIX_NS : 0u) + ((f->flags & SEQ_FF_DAC) ? SEQ_DAC_UPDATE_NS : 0u);
+            return h + (uint32_t)(((uint64_t)ns * 2u * SEQ_HARD_CLK_HZ + 500000000u) / 1000000000u);
+        }
+        h += 2u * (n + 2u) * SEQ_HARD_P;
+        o += 1u + n;
+    }
+    return h;
+}
+
+uint32_t seq_hard_arm_ns(const seq_frame_t *f, uint32_t bit_ns)
+{
+    if (!bit_ns) bit_ns = SEQ_FPGA_BIT_NS;
+    return SEQ_FPGA_SETUP_NS + 8u * (f->len + 2u) * bit_ns + SEQ_FPGA_TAIL_NS + SEQ_FPGA_GAP_NS + SEQ_HARD_ARM_MARGIN_NS;
+}
+
+uint32_t seq_hard_status_ns(uint32_t bit_ns)
+{
+    if (!bit_ns) bit_ns = SEQ_FPGA_BIT_NS;
+    return SEQ_HARD_REPLAY_WAIT_NS + SEQ_FPGA_SETUP_NS + 8u * (1u + SEQ_HARD_STATUS_BYTES) * bit_ns + SEQ_FPGA_TAIL_NS + SEQ_FPGA_GAP_NS +
+           SEQ_HARD_STAT_MARGIN_NS;
 }
 
 bool seq_frame_add(seq_frame_t *f, const uint8_t *bytes, unsigned n)
@@ -227,6 +279,7 @@ static int split_bus(const char *json, seq_frame_t *f, bool spi)
         for (size_t i = 0; i < n; i++) { fr[k++] = 3u; fr[k++] = d[i]; }
         fr[k++] = 2u;
         f->dur_ns = (uint32_t)(4u + 9u * (n + 1u)) * 10000u;
+        f->extra_us = SEQ_I2C_START_US_DEF;   /* the START condition; prep_bus sets the session's */
     }
     fr[0] = CMD_SWD_FEED; fr[1] = (uint8_t)(k - 3u); fr[2] = 0;
     f->flags |= SEQ_FF_PRE;

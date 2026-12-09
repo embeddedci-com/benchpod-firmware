@@ -290,7 +290,13 @@ static int prep_bus(const char *verb, const char *json, seq_frame_t *f, char *wh
     const unsigned cnt = fd[2];
     const unsigned nw = spi ? cnt : (cnt - 4u) / 2u;
     if (spi) { const uint32_t hz = spi_seq_hz(); if (hz) f->dur_ns = (uint32_t)((uint64_t)cnt * 8u * 1000000000ull / hz) + 1000u; }
-    else { const unsigned half = i2c_seq_half(); if (half) f->dur_ns = (4u + 9u * (nw + 1u)) * 2u * half * 1000u / 24u + 1000u; }
+    else {
+        const unsigned half = i2c_seq_half();   /* FPGA clocks a half bit */
+        if (half) {
+            f->dur_ns = (4u + 9u * (nw + 1u)) * 2u * half * 1000u / 24u + 1000u;
+            f->extra_us = (uint16_t)((2u * half + 12u) / 24u);   /* the START condition: two half bits */
+        }
+    }
     const uint8_t po[SEQ_PO_BUS_LEN] = { spi ? SEQ_PO_SPI : SEQ_PO_I2C, (uint8_t)nw };
     return seq_frame_post(f, po, sizeof(po)) ? SEQ_SPLIT_BOUNDED : best(why, wc, "the frame does not fit");
 }

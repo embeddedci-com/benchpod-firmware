@@ -1390,6 +1390,8 @@ void signal_engine_init(void) {
     gp.Pull = GPIO_NOPULL;
     gp.Alternate = 0;
     gp.Pin = ICE_SPI_CS_PIN;    HAL_GPIO_Init(ICE_SPI_CS_PORT, &gp);
+    /* PF15 (/ICE_STM32_OTHER2, the hard-timing apply pulse, gateware v70) driven low from boot */
+    (void)fpga_strobe_init();
 
     /* BUSY: input with rising-edge EXTI configured but the NVIC line left
        DISABLED at idle.  BUSY is not a guaranteed-stable level when idle (the
@@ -3027,8 +3029,9 @@ int fpga_la_step(unsigned channel, uint32_t steps, uint32_t delay_us) {
    16), 200 ns for the fabric to see chip select, CSTART, wait for EOT (bounded on TIM5, which runs
    while a sequence does), clear the flags, SPI off, chip select high for 200 ns. Transmit only
    (CFG2.COMM), as HAL_SPI_Transmit sets it; every HAL transfer sets COMM again itself.
-   By design at 3.906 MHz (gateware >= 52, /64): 6.14 us on the wire for 3 bytes, about 6.9 us a
-   GPIO_SET frame in all (about 1730 CPU cycles at 250 MHz, 1536 of them the wire). */
+   At 3.906 MHz (gateware >= 52, /64): 6.14 us on the wire for 3 bytes, 8.46 us a GPIO_SET frame in all on
+   the bench (0.8 us to CSTART, 1.1 us of the SPI master's start before the first clock, 0.4 us after EOT):
+   the link model in seq_split.h. */
 #define SEQ_W_SETUP_TICKS   50u      /* 200 ns at 250 MHz */
 #define SEQ_W_GAP_TICKS     50u
 /* The end-of-transfer wait: 4 us plus 4.4 us a byte (a byte takes 2.05 us at /64, 4.1 us at /128),
@@ -3038,7 +3041,15 @@ int fpga_la_step(unsigned channel, uint32_t steps, uint32_t delay_us) {
 
 static void seq_spin(uint32_t ticks) { const uint32_t t0 = TIM5->CNT; while (TIM5->CNT - t0 < ticks) { } }
 
+#ifndef BENCHPOD_RELEASE
+volatile uint32_t fpga_seq_w_stamp[3];
+#define SEQ_W_STAMP(k, v) (fpga_seq_w_stamp[k] = (v))
+#else
+#define SEQ_W_STAMP(k, v) ((void)0)
+#endif
+
 int fpga_seq_write(const uint8_t *b, unsigned len) {
+    SEQ_W_STAMP(0, TIM5->CNT);
     SPI_TypeDef *spi = ICE_SPI;
     if (spi->CR1 & SPI_CR1_SPE) return -1;
     spi->CFG2 = (spi->CFG2 & ~SPI_CFG2_COMM) | SPI_CFG2_COMM_0;   /* simplex transmit */
@@ -3055,6 +3066,7 @@ int fpga_seq_write(const uint8_t *b, unsigned len) {
         seq_spin(SEQ_W_SETUP_TICKS);
         spi->CR1 |= SPI_CR1_CSTART;
         const uint32_t t0 = TIM5->CNT;
+        SEQ_W_STAMP(1, t0);
         const uint32_t eot_ticks = SEQ_W_EOT_BASE_TICKS + n * SEQ_W_EOT_BYTE_TICKS;
         for (; i < n; i++) {   /* a longer frame (an ADC capture, 11 bytes): the rest as the FIFO drains */
             while (!(spi->SR & SPI_SR_TXP) && TIM5->CNT - t0 < eot_ticks) { }
@@ -3062,6 +3074,7 @@ int fpga_seq_write(const uint8_t *b, unsigned len) {
         }
         bool done;
         while (!(done = (spi->SR & SPI_SR_EOT) != 0u) && TIM5->CNT - t0 < eot_ticks) { }
+        SEQ_W_STAMP(2, TIM5->CNT);
         spi->IFCR = SPI_IFCR_EOTC | SPI_IFCR_TXTFC;
         spi->CR1 &= ~SPI_CR1_SPE;
         ICE_SPI_CS_PORT->BSRR = ICE_SPI_CS_PIN;                     /* chip select high */
@@ -3072,6 +3085,123 @@ int fpga_seq_write(const uint8_t *b, unsigned len) {
 }
 
 unsigned fpga_link_div(void) { return (unsigned)s_spi_div; }
+
+/* ---- timed sequences, hard timing (gateware v70, strobe_apply.v): the apply pulse on PF15 ----------
+   /ICE_STM32_OTHER2 (PF15) reaches iCE40 pin 48 on every digital revision. PF15 has no timer output, so
+   the deadline is a TIM5 compare (TIM5 runs at 250 MHz while a sequence holds it) whose DMA request makes
+   GPDMA1 channel 5 write GPIOF->BSRR: no CPU at the deadline (phase 0: every edge landed, 42-49 ns peak to
+   peak on the FPGA's timestamps, also under LAN load). The line goes low again from the CPU any time
+   after the edge (the FPGA takes the rising edge only). */
+#define STROBE_DMA_CH   GPDMA1_Channel5
+static DMA_HandleTypeDef s_strobe_dma;
+static const uint32_t s_strobe_set = GPIO_PIN_15;
+static bool s_strobe_ready;
+
+/* PF15 an output, low (also at boot, so pin 48 never floats: a floating line only gives the gateware
+   unarmed edges, which change nothing). The DMA channel once. */
+int fpga_strobe_init(void) {
+    if (s_strobe_ready) return 0;
+    __HAL_RCC_GPIOF_CLK_ENABLE();
+    GPIOF->BSRR = (uint32_t)GPIO_PIN_15 << 16;
+    GPIO_InitTypeDef g = { 0 };
+    g.Pin = GPIO_PIN_15; g.Mode = GPIO_MODE_OUTPUT_PP; g.Pull = GPIO_NOPULL; g.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
+    HAL_GPIO_Init(GPIOF, &g);
+    __HAL_RCC_GPDMA1_CLK_ENABLE();
+    s_strobe_dma.Instance = STROBE_DMA_CH;
+    s_strobe_dma.Init.Request = GPDMA1_REQUEST_TIM5_CH1;
+    s_strobe_dma.Init.BlkHWRequest = DMA_BREQ_SINGLE_BURST;
+    s_strobe_dma.Init.Direction = DMA_MEMORY_TO_PERIPH;
+    s_strobe_dma.Init.SrcInc = DMA_SINC_FIXED;
+    s_strobe_dma.Init.DestInc = DMA_DINC_FIXED;
+    s_strobe_dma.Init.SrcDataWidth = DMA_SRC_DATAWIDTH_WORD;
+    s_strobe_dma.Init.DestDataWidth = DMA_DEST_DATAWIDTH_WORD;
+    s_strobe_dma.Init.Priority = DMA_HIGH_PRIORITY;
+    s_strobe_dma.Init.SrcBurstLength = 1;
+    s_strobe_dma.Init.DestBurstLength = 1;
+    s_strobe_dma.Init.TransferAllocatedPort = DMA_SRC_ALLOCATED_PORT0 | DMA_DEST_ALLOCATED_PORT0;
+    s_strobe_dma.Init.TransferEventMode = DMA_TCEM_BLOCK_TRANSFER;
+    s_strobe_dma.Init.Mode = DMA_NORMAL;
+    if (HAL_DMA_Init(&s_strobe_dma) != HAL_OK) return -1;
+    (void)HAL_DMA_ConfigChannelAttributes(&s_strobe_dma, DMA_CHANNEL_NPRIV);
+    s_strobe_ready = true;
+    return 0;
+}
+
+/* The edge at TIM5 tick `at` (32 bits): the compare's DMA request writes BSRR. -1 when `at` is less than
+   min_ahead ticks away (a compare in the past would fire only after the counter wraps, 17 s later). */
+int fpga_strobe_fire(uint32_t at, uint32_t min_ahead) {
+    if (!s_strobe_ready) return -1;
+    DMA_Channel_TypeDef *ch = STROBE_DMA_CH;
+    TIM5->DIER &= ~TIM_DIER_CC1DE;
+    ch->CCR &= ~DMA_CCR_EN;
+    GPIOF->BSRR = (uint32_t)GPIO_PIN_15 << 16;
+    ch->CFCR = DMA_CFCR_TCF | DMA_CFCR_HTF | DMA_CFCR_DTEF | DMA_CFCR_ULEF | DMA_CFCR_USEF | DMA_CFCR_SUSPF | DMA_CFCR_TOF;
+    ch->CBR1 = (ch->CBR1 & ~DMA_CBR1_BNDT) | 4u;
+    ch->CSAR = (uint32_t)&s_strobe_set;
+    ch->CDAR = (uint32_t)&GPIOF->BSRR;
+    TIM5->CCMR1 &= ~(TIM_CCMR1_OC1M | TIM_CCMR1_OC1PE | TIM_CCMR1_CC1S);   /* output compare, frozen, no pin */
+    TIM5->CCR1 = at;
+    TIM5->SR = ~TIM_SR_CC1IF;
+    ch->CCR |= DMA_CCR_EN;
+    if ((int32_t)(at - TIM5->CNT) < (int32_t)min_ahead) { ch->CCR &= ~DMA_CCR_EN; return -1; }
+    TIM5->DIER |= TIM_DIER_CC1DE;
+    if ((int32_t)(at - TIM5->CNT) < 0 && !(ch->CSR & DMA_CSR_TCF)) {   /* passed while it was set up */
+        TIM5->DIER &= ~TIM_DIER_CC1DE; ch->CCR &= ~DMA_CCR_EN; return -1;
+    }
+    return 0;
+}
+
+/* After the edge's tick: 1 the DMA wrote the line (it is put low again), 0 not yet, -1 it did not and the tick
+   is more than late_ticks ago (the channel is stopped). */
+int fpga_strobe_done(uint32_t at, uint32_t late_ticks) {
+    DMA_Channel_TypeDef *ch = STROBE_DMA_CH;
+    if (ch->CSR & DMA_CSR_TCF) {
+        TIM5->DIER &= ~TIM_DIER_CC1DE;
+        while ((uint32_t)(TIM5->CNT - at) < 50u) { }   /* >= 200 ns high: the gateware's 2-flop synchronizer */
+        GPIOF->BSRR = (uint32_t)GPIO_PIN_15 << 16;
+        ch->CFCR = DMA_CFCR_TCF;
+        return 1;
+    }
+    if ((int32_t)(TIM5->CNT - at) <= (int32_t)late_ticks) return 0;
+    TIM5->DIER &= ~TIM_DIER_CC1DE;
+    ch->CCR &= ~DMA_CCR_EN;
+    GPIOF->BSRR = (uint32_t)GPIO_PIN_15 << 16;
+    return -1;
+}
+
+/* One full-duplex frame [op][tx...] with rx[i] = the byte the FPGA sent during tx[i] (the status bytes during
+   STROBE_ARM's payload and STROBE_STATUS's padding). Direct register access like fpga_seq_write, interrupts
+   on or off; every wait bounded on TIM5. 0, or -1 (SPI busy, or the frame did not finish). */
+int fpga_strobe_xfer(uint8_t op, const uint8_t *tx, unsigned n, uint8_t *rx) {
+    SPI_TypeDef *spi = ICE_SPI;
+    if ((spi->CR1 & SPI_CR1_SPE) || n > 80u) return -1;
+    spi->CFG2 &= ~SPI_CFG2_COMM;                                  /* full duplex */
+    ICE_SPI_CS_PORT->BSRR = (uint32_t)ICE_SPI_CS_PIN << 16;
+    spi->CR2 = (spi->CR2 & ~SPI_CR2_TSIZE) | (n + 1u);
+    spi->CR1 |= SPI_CR1_SPE;
+    *(volatile uint8_t *)&spi->TXDR = op;
+    seq_spin(SEQ_W_SETUP_TICKS);
+    spi->CR1 |= SPI_CR1_CSTART;
+    const uint32_t t0 = TIM5->CNT;
+    const uint32_t eot_ticks = SEQ_W_EOT_BASE_TICKS + (n + 1u) * SEQ_W_EOT_BYTE_TICKS;
+    unsigned ti = 0, ri = 0;
+    bool ok = true;
+    while (ri < n + 1u) {
+        if (TIM5->CNT - t0 >= eot_ticks) { ok = false; break; }
+        if (ti < n && (spi->SR & SPI_SR_TXP) && ti + 1u - ri < 8u) *(volatile uint8_t *)&spi->TXDR = tx ? tx[ti++] : (ti++, 0u);
+        if (spi->SR & SPI_SR_RXP) {
+            const uint8_t b = *(volatile uint8_t *)&spi->RXDR;
+            if (ri > 0u && rx) rx[ri - 1u] = b;                   /* rx byte 0 answers the opcode */
+            ri++;
+        }
+    }
+    while (ok && !(spi->SR & SPI_SR_EOT)) if (TIM5->CNT - t0 >= eot_ticks) ok = false;
+    spi->IFCR = SPI_IFCR_EOTC | SPI_IFCR_TXTFC;
+    spi->CR1 &= ~SPI_CR1_SPE;
+    ICE_SPI_CS_PORT->BSRR = ICE_SPI_CS_PIN;
+    seq_spin(SEQ_W_GAP_TICKS);
+    return ok ? 0 : -1;
+}
 
 static bool spi_armed_local = false;   /* the same engine in SPI mode (below) */
 static bool i2c_armed_local = false;   /* the engine runs the I2C master (gw v55) */
