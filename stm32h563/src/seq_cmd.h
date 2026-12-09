@@ -32,6 +32,8 @@ typedef struct {
     /* The sequence clock (TIM5) belongs to one user at a time; NULL: always available. */
     bool (*clock_acquire)(void);
     void (*clock_release)(void);
+    /* seq_hooks_t.before_body; NULL: nothing. */
+    void (*before_body)(void);
 } seq_ports_t;
 
 #define SEQ_PORT_NO_BLOB   100

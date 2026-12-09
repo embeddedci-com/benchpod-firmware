@@ -285,7 +285,12 @@ SEQ_HOT int seq_pump(seq_run_t *r)
         const bool at_end = r->next >= r->nsteps || r->steps[r->next].sec != r->phase;
         if (at_end || ((r->failed || r->aborted) && r->phase < 2u)) {
             /* a failed or aborted setup skips the body; finally still runs (setup may have changed state) */
-            if (r->phase == 0u) { r->phase = 1; r->t0 = now_ext(r); continue; }
+            if (r->phase == 0u) {
+                if (r->uses_la && r->h.before_body && !r->failed && !r->aborted) r->h.before_body(r->h.ctx);
+                r->phase = 1;
+                r->t0 = now_ext(r);
+                continue;
+            }
             if (r->phase == 1u) {
                 r->phase = 2;
                 while (r->next < r->nsteps && r->steps[r->next].sec < 2u) r->next++;

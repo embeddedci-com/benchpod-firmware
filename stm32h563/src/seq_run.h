@@ -52,6 +52,10 @@ typedef struct {
     /* The result JSON of a finished run into out (the length, 0 when it cannot be built). On the pod this
        is seq_result_json inside the xip_seq image; without it the run's result has no step list. */
     size_t (*result)(void *ctx, const struct seq_run *r, char *out, size_t cap);
+    /* Once, after setup and before t0, for a run with steps on the LA bank (seq_run_t.uses_la): what the
+       first such step would do lazily and slowly (the profile's I/O voltage, 2 to 4 ms after a boot), so
+       it does not make the first timed step late. NULL: nothing. */
+    void (*before_body)(void *ctx);
 } seq_hooks_t;
 
 /* seq_pstep_t.flags, set by prepare for a check whose condition does not depend on a read: the executor
@@ -100,6 +104,7 @@ typedef struct seq_run {
     uint64_t    hi;
     uint16_t    body_t0_idx;
     bool        started_body;
+    bool        uses_la;              /* a step of class F or B (prepare): before_body runs */
     bool        failed;
     bool        aborted;
     uint16_t    fault_step;

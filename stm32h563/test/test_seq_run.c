@@ -56,7 +56,7 @@ static void *f_alloc(size_t n) { g_alloc_live++; return calloc(1, n); }
 static void f_free(void *p) { if (p) g_alloc_live--; free(p); }
 
 static size_t f_result(void *ctx, const seq_run_t *r, char *out, size_t cap) { (void)ctx; return seq_result_json(r, out, cap); }
-static const seq_hooks_t k_hooks = { NULL, f_exec, f_gate, f_ticks, f_idle, f_aborted, f_wire, f_alloc, f_free, f_result };
+static const seq_hooks_t k_hooks = { NULL, f_exec, f_gate, f_ticks, f_idle, f_aborted, f_wire, f_alloc, f_free, f_result, NULL };
 
 static _Alignas(8) uint8_t g_work[SEQ_CC_WORK + 64];
 static uint8_t g_prog[SQ_PROG_MAX];
@@ -284,6 +284,35 @@ static void test_deferred_checks(void)
     seq_run_free(&r);
 }
 
+/* before_body: once, before t0, only for a run with LA-bank steps; never when setup failed. */
+static unsigned g_before, g_before_calls_seen;
+static void f_before(void *c) { (void)c; g_before++; g_before_calls_seen = g_ncalls; }
+static void test_before_body(void)
+{
+    seq_hooks_t h = k_hooks;
+    h.before_body = f_before;
+    seq_run_t r; seq_err_t e;
+    reset(); g_before = 0;
+    compile(k_boot);
+    CHECK(seq_prepare(&r, &h, g_prog, g_plen, "{}", &e) == 0, "prepare: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(g_before == 1, "before_body ran %u times", g_before);
+    CHECK(g_before_calls_seen == 1, "before_body after %u calls (want after setup's power_on, before the body)", g_before_calls_seen);
+    seq_run_free(&r);
+    reset(); g_before = 0;
+    compile("def f(bp):\n    bp.power_on()\n    sleep(1 * ms)\n    bp.power_off()\n");
+    CHECK(seq_prepare(&r, &h, g_prog, g_plen, "{}", &e) == 0, "prepare: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(g_before == 0, "before_body ran for a program without LA steps");
+    seq_run_free(&r);
+    reset(); g_before = 0; g_fail_verb = "target_power";
+    compile(k_boot);
+    CHECK(seq_prepare(&r, &h, g_prog, g_plen, "{}", &e) == 0, "prepare: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(g_before == 0, "before_body ran after a failed setup");
+    seq_run_free(&r);
+}
+
 static void test_bytes_args(void)
 {
     reset();
@@ -314,6 +343,7 @@ int main(void)
     test_long();
     test_deferred_checks();
     test_bytes_args();
+    test_before_body();
     if (fails) { printf("test_seq_run: %d FAILED\n", fails); return 1; }
     printf("test_seq_run: all checks passed\n");
     return 0;

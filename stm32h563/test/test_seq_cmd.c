@@ -38,7 +38,7 @@ static int p_wire(const char *n, char *o, size_t c) { if (!strcmp(n, "WAKE")) { 
 static void *p_alloc(size_t n) { g_live++; return calloc(1, n); }
 static void p_free(void *p) { if (p) g_live--; free(p); }
 static size_t p_result(const seq_run_t *r, char *out, size_t cap) { return seq_result_json(r, out, cap); }
-static const seq_ports_t k_ports = { p_compile, seq_prepare, p_result, p_exec, p_gate, p_ticks, p_idle, p_wire, p_alloc, p_free, NULL, NULL };
+static const seq_ports_t k_ports = { p_compile, seq_prepare, p_result, p_exec, p_gate, p_ticks, p_idle, p_wire, p_alloc, p_free, NULL, NULL, NULL };
 
 static char g_reply[2048];
 static seq_fail_t g_fail;

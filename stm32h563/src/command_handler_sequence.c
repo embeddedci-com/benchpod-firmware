@@ -76,9 +76,12 @@ static int p_wire(const char *name, char *out, size_t cap)
 }
 static void *p_alloc(size_t n) { return pvPortMalloc(n); }
 static void p_free(void *p) { vPortFree(p); }
+/* The profile's I/O voltage, if none is set yet (the first LA step would take it, 2 to 4 ms after a boot).
+   A profile without la_mv changes nothing here; that step then refuses as it would outside a sequence. */
+static void p_before_body(void) { (void)la_voltage_from_profile(); }
 
 static const seq_ports_t k_ports = {
-    seq_port_compile, seq_port_prepare, seq_port_result, p_exec, p_gate, p_ticks, p_idle, p_wire, p_alloc, p_free, seq_clock_acquire, seq_clock_release,
+    seq_port_compile, seq_port_prepare, seq_port_result, p_exec, p_gate, p_ticks, p_idle, p_wire, p_alloc, p_free, seq_clock_acquire, seq_clock_release, p_before_body,
 };
 
 void seq_poll(void) { seq_cmd_poll(&k_ports); }

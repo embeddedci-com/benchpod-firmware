@@ -725,7 +725,10 @@ static int emit_step(cc_t *cc, uint8_t sec, uint8_t kind, uint16_t id, uint16_t 
     if (!r) return -1;
     r[4] = sec; r[5] = kind;
     r[6] = (uint8_t)id; r[7] = (uint8_t)(id >> 8);
-    r[8] = (uint8_t)line; r[9] = (uint8_t)(line >> 8);
+    /* the user's file line, like compile errors: run results and run refusals report it as is */
+    const int32_t fl = (int32_t)line + cc->line_offset;
+    const uint16_t sl = (uint16_t)(fl < 1 ? 1 : fl > 0xFFFF ? 0xFFFF : fl);
+    r[8] = (uint8_t)sl; r[9] = (uint8_t)(sl >> 8);
     r[10] = (uint8_t)col; r[11] = (uint8_t)(col >> 8);
     r[12] = (uint8_t)nargs; r[13] = flags;
     r[14] = (uint8_t)expr; r[15] = (uint8_t)(expr >> 8);

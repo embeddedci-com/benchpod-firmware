@@ -381,6 +381,7 @@ int seq_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t 
                 rc = build_call(r, &env, rec, st, idx, e);
                 if (rc) { seq_run_free(r); return rc; }
                 const seq_bname_t *bn = &k_seq_names[st->bi];
+                if (bn->cls == SEQ_C_F || bn->cls == SEQ_C_B) r->uses_la = true;
                 if (bn->cls == SEQ_C_S && st->sec != SQ_SEC_SETUP) {
                     char m[SEQ_MSG_MAX];
                     snprintf(m, sizeof(m), "step %u: bp.%s cannot run in the timed part of a sequence", idx, bn->name);

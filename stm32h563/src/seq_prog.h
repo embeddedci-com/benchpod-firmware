@@ -48,7 +48,7 @@
  *              ABS | ROUND (1 or 2 args) | MIN, MAX with u8 argument count
  *   LOCAL    u16 expr offset (the local's value; locals are numbered in record order; a name that
  *            is assigned again gets a new local)
- *   STEP     u8 section (0 setup, 1 body, 2 finally)  u8 kind  u16 id  u16 line  u16 col
+ *   STEP     u8 section (0 setup, 1 body, 2 finally)  u8 kind  u16 id  u16 line (file line, line_offset added)  u16 col
  *            u8 nargs  u8 flags  u16 expr  then nargs x u16 expr offsets (0xFFFF = left out)
  *            kind CALL: id = built-in, expr = unused, args in the built-in's argument order;
  *                       flags RESULT: the call's reply is local `local` (in expr)

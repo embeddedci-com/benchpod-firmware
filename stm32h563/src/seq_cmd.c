@@ -48,6 +48,7 @@ static bool h_gate(void *c, const char *verb, const char *json, char *code, size
 static uint32_t h_ticks(void *c) { (void)c; return s.ports->ticks(); }
 static void h_idle(void *c) { (void)c; s.ports->idle(); }
 static bool h_aborted(void *c) { (void)c; return s.abort; }
+static void h_before_body(void *c) { (void)c; if (s.ports->before_body) s.ports->before_body(); }
 static int h_wire(void *c, const char *name, char *out, size_t cap)
 {
     (void)c;
@@ -185,7 +186,7 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
     if (s.ports->clock_acquire && !s.ports->clock_acquire()) { f->kind = SEQ_X_BUSY; return -1; }
     s.conn = conn;
     s.abort = false;
-    const seq_hooks_t h = { NULL, h_exec, h_gate, h_ticks, h_idle, h_aborted, h_wire, h_alloc, h_release, h_result };
+    const seq_hooks_t h = { NULL, h_exec, h_gate, h_ticks, h_idle, h_aborted, h_wire, h_alloc, h_release, h_result, h_before_body };
     seq_err_t err;
     const int prc = s.ports->prepare(&s.run, &h, s.prog, s.prog_len, has_args ? args : NULL, &err);
     if (prc != 0) {
