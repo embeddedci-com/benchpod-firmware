@@ -43,7 +43,9 @@ void send_error(int c, const char *m) { (void)c; snprintf(g_reply, sizeof(g_repl
 bool heavy_begin(int c) { (void)c; return true; }
 void heavy_release(int c) { (void)c; }
 void cloud_client_request_caps_resend(void) {}
-void sleep_ms(uint32_t ms) { (void)ms; }
+static uint32_t g_slept, g_settle;   /* sleep_ms in all; what analog_path_settle_ms says is left */
+void sleep_ms(uint32_t ms) { g_slept += ms; }
+uint32_t analog_path_settle_ms(void) { return g_settle; }
 
 int dacmux_set_ctrl1(bool en, uint8_t sel) { (void)en; (void)sel; return 0; }
 int dacmux_set_ctrl2(bool en, uint8_t sel) { (void)en; (void)sel; return 0; }
@@ -358,6 +360,17 @@ static void test_current_in_by_revision(void) {
 }
 
 /* dac_out path cal1: the 5 V stage into the ADC loopback, the level with the 5 V calibration. */
+/* adc_read waits only for what is left of the last route change's settle (i2c_bus.c analog_path_settle_ms) */
+static void test_adc_read_settle(void) {
+    g_slept = 0; g_settle = 0;
+    handle_adc_read(0, "{\"cmd\":\"adc_read\",\"source\":\"cal1\"}");
+    CHECK(strstr(g_reply, "ok:") && g_slept == 0, "settled route: slept %u ms: %s", (unsigned)g_slept, g_reply);
+    g_settle = 15;
+    handle_adc_read(0, "{\"cmd\":\"adc_read\",\"source\":\"cal1\"}");
+    CHECK(strstr(g_reply, "ok:") && g_slept == 15, "a route 5 ms ago: slept %u ms", (unsigned)g_slept);
+    g_settle = 0;
+}
+
 static void test_dac_out_cal1(void) {
     g_held = -1;
     handle_dac_out(0, "{\"cmd\":\"dac_out\",\"path\":\"cal1\",\"v\":2.5}");
@@ -381,6 +394,7 @@ static void test_dac_out_cal1(void) {
 }
 
 int main(void) {
+    test_adc_read_settle();
     test_dac_out_cal1();
     test_current_in_by_revision();
     test_reply_with_every_part();

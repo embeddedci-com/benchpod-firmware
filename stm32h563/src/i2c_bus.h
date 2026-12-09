@@ -327,6 +327,10 @@ int analog_path_switches(analog_path_t path, bool quad, analog_switches_t *out);
    right after (a request with "range"): no automatic switch then. */
 int          analog_path_set(analog_path_t path);
 int          analog_path_set_ranged(analog_path_t path);
+/* The ms an ADC read must still wait for the last route change (relays, switches or K5) to settle: 0 when
+   it changed ADC_ROUTE_SETTLE_MS or more ago (G6K relays about 4 ms, then the front end's RC). */
+#define ADC_ROUTE_SETTLE_MS 20u
+uint32_t     analog_path_settle_ms(void);
 /* Timed sequences (bounded power steps), I2C1 only, no HAL: start a write of n data bytes to addr with the
    first byte preloaded and START set (register writes only: interrupts are masked); 0, or -1 when the bus
    is not free. Then poll with interrupts on: it feeds the next byte when the peripheral asks for it; 1 still

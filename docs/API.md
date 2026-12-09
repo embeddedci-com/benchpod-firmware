@@ -1336,7 +1336,9 @@ capabilities frame has the range as `current_out_min_ua` / `current_out_max_ua`.
 #### `adc_read` — route a source **and** return a calibrated reading
 
 `source` is `ext` (default) / `cal1` / `cal2` / `current_in`. The firmware routes the
-source, waits ~20 ms for the relays to settle, averages a short 16-sample burst,
+source, waits for the relays to settle (what is left of 20 ms since the route last changed: no
+wait when the source was already routed that long, also after a `dac_out` level change on it),
+averages a short 16-sample burst,
 applies that source's ADC calibration, and returns millivolts plus the raw 16-bit
 count and the burst's peak-to-peak spread in counts (`span`). The front-SMA input
 is high-impedance (~1 MΩ); its ÷12 divider is in the shared analog front end and
@@ -4214,7 +4216,7 @@ I/O voltage) makes later steps on it best effort. `setup()` and `finally` steps 
 | `can.write` (`can_write`) | at most 32 data bytes | `can1` |
 | `spi.xfer` (`spi_xfer`) | at most 12 bytes; CS not held by an earlier transfer (`cs:"hold"` before the run); an SPI session open (before the run, or `spi.start` earlier in the program) | `bus` |
 | `i2c.write` (`i2c_xfer` without `read`) | 1 to 6 bytes; an I2C session open (before the run, or `i2c.start` earlier in the program) | `bus` |
-| `adc_read` | no `range`; the source has been routed for 20 ms: before the run (an earlier `adc_read` of the same source, for example) or by an earlier step (`dac_output("cal1")` for `cal1`), with no other analog command in between | `adc` |
+| `adc_read` | no `range`; the source has been routed for 20 ms: before the run (an earlier `adc_read` of the same source, for example) or by an earlier step (`dac_output("cal1")` for `cal1`; a level change on the same route is no route change), with no other analog command in between. A route set in `setup()` counts from t0 | `adc` |
 | `sensor.fault` (`sensor_fault`) with `no_response` or `bus_stuck`, `sensor.fault_clear` | an I2C or SPI sensor emulation running before the run (`bus_stuck`: I2C only); no other fault on it (or one with a duration); no stimulus switching its faults; no other sensor step or `fpga_image` earlier in the program, and no earlier fault with a duration on that sensor | `fpga` |
 
 The write is the same bytes the command writes: one frame per pin, about 8.4 us per pin at the FPGA link's

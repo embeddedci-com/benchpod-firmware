@@ -425,6 +425,10 @@ static bool    s_low;           /* K5 energised: the ADC low range */
 static bool    s_shunt_100r;    /* analog module v4: R81 is 100 ohm (board_caps, latched in analog_switch_init) */
 static bool    s_low_auto;      /* the low range was picked by a current_in route (analog_path_auto_range) */
 static analog_path_t s_path = ANALOG_PATH_OFF;   /* the last path that moved the relays */
+/* The last path set (any switch) and when it changed or K5 moved: an adc_read settles only what is left of
+   ADC_ROUTE_SETTLE_MS since (a read on an unchanged route, or after a DAC level change, does not wait). */
+static int8_t   s_set_path = -1;
+static uint32_t s_route_ms;
 /* Where U55/U58 sit: the main bus on the one-piece analog boards, the module bus (I2C2) when the
    analog section is a plug-in module (module_link.h).  Set once at boot, before
    analog_switch_init(). */
@@ -463,7 +467,7 @@ void analog_switch_init(void)
     /* Drive the output register LOW *before* switching pins to outputs, so the
        TCA9554's 0xFF power-on output default never briefly energises a relay or
        routes the DAC to an unknown SMA. */
-    s_u55_out = 0x00; s_u58_out = 0x00; s_path = ANALOG_PATH_OFF;
+    s_u55_out = 0x00; s_u58_out = 0x00; s_path = ANALOG_PATH_OFF; s_set_path = -1;
     if (!dac_quad_present()) {   /* v3r2 has no U55 */
         ana_write(I2C_ADDR_TCA9554_DACMUX, TCA_REG_OUTPUT, 0x00);
         ana_write(I2C_ADDR_TCA9554_DACMUX, TCA_REG_CONFIG, (uint8_t)~U55_OUTPUT_MASK);
@@ -639,8 +643,16 @@ static int path_set(analog_path_t path, bool ranged)
     if (sw.relays) r |= calsw_set(sw.cal1, sw.cal2, sw.current_in, sw.cal_path);
     else if (k5_moved) r |= ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_OUTPUT, s_u58_out);
     if (sw.relays) s_path = path;
+    if (k5_moved || s_set_path != (int8_t)path) { s_set_path = (int8_t)path; s_route_ms = HAL_GetTick(); }
     if (k5_moved) sleep_ms(ADC_RANGE_SETTLE_MS);
     return r;
+}
+
+uint32_t analog_path_settle_ms(void)
+{
+    if (s_set_path < 0) return ADC_ROUTE_SETTLE_MS;
+    const uint32_t d = HAL_GetTick() - s_route_ms;
+    return d >= ADC_ROUTE_SETTLE_MS ? 0u : ADC_ROUTE_SETTLE_MS - d;
 }
 
 int analog_path_set(analog_path_t path) { return path_set(path, false); }

@@ -183,6 +183,8 @@ static int  g_qch = DAC_QUAD_B, g_hold_ready, g_note_ch = -9, g_status_reads;
 static uint16_t g_note_code;
 static adc_range_t g_range = ADC_RANGE_NORMAL;
 analog_path_t analog_path_get(void) { return g_path; }
+static uint32_t g_settle_left;   /* analog_path_settle_ms: the route moved this long less than 20 ms before */
+uint32_t analog_path_settle_ms(void) { return g_settle_left; }
 int  dac_quad_channel(void) { return g_qch; }
 int  dac_quad_hold_ready(bool idle_known) { if (!idle_known) g_status_reads++; return (g_hold_ready == 3 && idle_known) ? 0 : g_hold_ready; }
 void dac_quad_hold_note(int ch, uint16_t code) { g_note_ch = ch; g_note_code = code; }
@@ -1036,6 +1038,20 @@ static void test_adc(void)
     CHECK(prep(&r, one, NULL, &e) == 0 && r.steps[0].level == SEQ_LV_BEST_EFFORT, "unrouted: %u", r.steps[0].level);
     seq_run_sync(&r);
     CHECK(r.result && strstr(r.result, "\"value\":2.6"), "best effort: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* routed 5 ms before the run (15 ms left to settle): a read 10 ms into the body runs best effort, 16 ms in bounded */
+    g_path = ANALOG_PATH_ADC_EXT; g_settle_left = 15;
+    CHECK(prep(&r, "def f(bp):\n    sleep(10 * ms)\n    v = bp.adc_read(\"ext\")\n", NULL, &e) == 0 && r.steps[1].level == SEQ_LV_BEST_EFFORT,
+          "10 ms after a fresh route: %u", r.steps[1].level);
+    seq_run_free(&r);
+    CHECK(prep(&r, "def f(bp):\n    sleep(16 * ms)\n    v = bp.adc_read(\"ext\")\n", NULL, &e) == 0 && r.steps[1].level == SEQ_LV_BOUNDED,
+          "16 ms after a fresh route: %u", r.steps[1].level);
+    seq_run_free(&r);
+    g_settle_left = 0;
+    /* a level change on the route it has is no route change: the read right after it stays bounded */
+    g_path = ANALOG_PATH_CAL1; g_qch = DAC_QUAD_B;
+    CHECK(prep(&r, "def f(bp):\n    bp.dac_output(\"cal1\", 2.0)\n    sleep(1 * ms)\n    v = bp.adc_read(\"cal1\")\n", NULL, &e) == 0 &&
+          r.steps[0].level == SEQ_LV_BOUNDED && r.steps[2].level == SEQ_LV_BOUNDED, "level change: %u %u %s", r.steps[0].level, r.steps[2].level, e.msg);
     seq_run_free(&r);
     /* routed in the program: bounded only 20 ms after */
     g_path = ANALOG_PATH_DAC_5V; g_qch = DAC_QUAD_B;
