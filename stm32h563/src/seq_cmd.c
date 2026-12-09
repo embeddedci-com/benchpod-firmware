@@ -206,8 +206,8 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
             char so[64];
             if (bp_json_object(json, "start_on", so, sizeof(so))) {
                 if (bp_json_get_fit(so, "la", o.start_on, sizeof(o.start_on)) != 1) return bad(f, "start_on needs a pin: {\"la\": 6, \"edge\": \"rising\"}");
-                char ev[12] = "rising";
-                (void)bp_json_get(so, "edge", ev, sizeof(ev));
+                char ev[12];
+                if (!bp_json_get(so, "edge", ev, sizeof(ev)) || !strcmp(ev, "null")) snprintf(ev, sizeof(ev), "rising");   /* the default */
                 if (!strcmp(ev, "rising")) o.start_edge = SEQ_EDGE_RISING;
                 else if (!strcmp(ev, "falling")) o.start_edge = SEQ_EDGE_FALLING;
                 else if (!strcmp(ev, "edge")) o.start_edge = SEQ_EDGE_EITHER;

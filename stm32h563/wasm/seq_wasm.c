@@ -173,8 +173,8 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
         char so[64];
         if (bp_json_object(g_opts, "start_on", so, sizeof(so))) {
             (void)bp_json_get_fit(so, "la", o.start_on, sizeof(o.start_on));
-            char ev[12] = "rising";
-            (void)bp_json_get(so, "edge", ev, sizeof(ev));
+            char ev[12];
+            if (!bp_json_get(so, "edge", ev, sizeof(ev))) ev[0] = '\0';   /* rising */
             o.start_edge = !strcmp(ev, "falling") ? SEQ_EDGE_FALLING : !strcmp(ev, "edge") ? SEQ_EDGE_EITHER : SEQ_EDGE_RISING;
         }
         if (bp_json_get(g_opts, "start_timeout_ms", v, sizeof(v)) && strcmp(v, "null") != 0) o.start_timeout_ms = (uint32_t)strtoul(v, NULL, 10);

@@ -218,7 +218,7 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
         seq_fmt_num((double)max_late / 1000.0, a, sizeof(a));
         bp_emit(&e, ",\"timing\":{\"bounded_steps\":%u,\"hard_steps\":%u,\"max_late_us\":%s,\"max_late_step\":%d,\"max_masked_ns\":%lu,\"max_post_ns\":%lu", nb - nh, nh,
                 a, max_step, (unsigned long)max_masked, (unsigned long)r->post_max_ns);
-        if (r->hard_ok) {   /* the FPGA counter: t0 on it, and its rate against the sequence clock */
+        if (r->hard_ok && r->hk > 0) {   /* the FPGA counter: t0 on it, and its rate against the sequence clock (synced) */
             char p[24];
             seq_fmt_num((r->hk * (double)SEQ_TICKS_PER_S / (double)SEQ_HARD_CLK_HZ - 1.0) * 1e6, p, sizeof(p));
             char q[24];
@@ -231,7 +231,7 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
             if (r->h_check_max) bp_emit(&e, ",\"check_ns\":%lu", (unsigned long)r->h_check_max * NS_TICK);
             if (r->h_gap_min != UINT32_MAX) bp_emit(&e, ",\"gap_ns\":%lu", (unsigned long)r->h_gap_min * NS_TICK);
             bp_emit_raw(&e, "}");
-        } else if (r->nhard) bp_emit_raw(&e, ",\"fpga\":null");
+        } else if (r->nhard || r->nwait || r->start_la > 0) bp_emit_raw(&e, ",\"fpga\":null");   /* no sync (it failed, or the body did not run) */
         bp_emit_raw(&e, "}");
     }
     if (r->trig_la > 0) {
