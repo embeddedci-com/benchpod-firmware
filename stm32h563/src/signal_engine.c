@@ -3040,7 +3040,15 @@ int fpga_la_step(unsigned channel, uint32_t steps, uint32_t delay_us) {
 
 static void seq_spin(uint32_t ticks) { const uint32_t t0 = TIM5->CNT; while (TIM5->CNT - t0 < ticks) { } }
 
+#ifndef BENCHPOD_RELEASE
+volatile uint32_t fpga_seq_w_stamp[3];
+#define SEQ_W_STAMP(k, v) (fpga_seq_w_stamp[k] = (v))
+#else
+#define SEQ_W_STAMP(k, v) ((void)0)
+#endif
+
 int fpga_seq_write(const uint8_t *b, unsigned len) {
+    SEQ_W_STAMP(0, TIM5->CNT);
     SPI_TypeDef *spi = ICE_SPI;
     if (spi->CR1 & SPI_CR1_SPE) return -1;
     spi->CFG2 = (spi->CFG2 & ~SPI_CFG2_COMM) | SPI_CFG2_COMM_0;   /* simplex transmit */
@@ -3057,6 +3065,7 @@ int fpga_seq_write(const uint8_t *b, unsigned len) {
         seq_spin(SEQ_W_SETUP_TICKS);
         spi->CR1 |= SPI_CR1_CSTART;
         const uint32_t t0 = TIM5->CNT;
+        SEQ_W_STAMP(1, t0);
         const uint32_t eot_ticks = SEQ_W_EOT_BASE_TICKS + n * SEQ_W_EOT_BYTE_TICKS;
         for (; i < n; i++) {   /* a longer frame (an ADC capture, 11 bytes): the rest as the FIFO drains */
             while (!(spi->SR & SPI_SR_TXP) && TIM5->CNT - t0 < eot_ticks) { }
@@ -3064,6 +3073,7 @@ int fpga_seq_write(const uint8_t *b, unsigned len) {
         }
         bool done;
         while (!(done = (spi->SR & SPI_SR_EOT) != 0u) && TIM5->CNT - t0 < eot_ticks) { }
+        SEQ_W_STAMP(2, TIM5->CNT);
         spi->IFCR = SPI_IFCR_EOTC | SPI_IFCR_TXTFC;
         spi->CR1 &= ~SPI_CR1_SPE;
         ICE_SPI_CS_PORT->BSRR = ICE_SPI_CS_PIN;                     /* chip select high */

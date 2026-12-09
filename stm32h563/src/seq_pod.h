@@ -26,6 +26,10 @@ int  seq_pod_pre(const seq_frame_t *f, bool undo);
    register writes, every wait bounded on TIM5 (the sequence clock, running during a run). 0, or -1 when a
    frame did not finish in time (the transfer is stopped, chip select released). */
 int  fpga_seq_write(const uint8_t *b, unsigned len);
+#ifndef BENCHPOD_RELEASE
+/* Development builds: TIM5 at fpga_seq_write's entry, at CSTART and when it saw EOT (the last frame). */
+extern volatile uint32_t fpga_seq_w_stamp[3];
+#endif
 /* The SPI1 divider of the FPGA link now (64 or 128). */
 unsigned fpga_link_div(void);
 

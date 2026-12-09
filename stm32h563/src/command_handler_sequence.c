@@ -158,7 +158,10 @@ static void send_fail(int conn_id, const seq_fail_t *f)
    path)? The edge latch (STROBE_EDGE) timestamps the pin's rising edge; unarmed strobe edges map the counter to
    TIM5. Each result: the pin edge minus the write's issue tick (bounded) or minus the strobe tick (hard), in ns,
    next to the models. Both include the edge latch's synchronizer (2 to 3 clocks) and minus the strobe path's
-   own delay (the DMA, the line, its synchronizer), so the models' difference is what to compare. Drives LA<la>. */
+   own delay (the DMA, the line, its synchronizer), so the models' difference is what to compare. Drives LA<la>.
+   "link": fpga_seq_write of 1, 2, 4 and 8 GPIO_SETs (the pin low) in one chip select, the fastest of 4 each:
+   entry to CSTART, CSTART to EOT, EOT to the return. The per-byte slope against the constant part tells a slow
+   bit (or a gap between bytes) from a slow start. Each bounded run gives the same split for its write. */
 static uint32_t pr_now(void) { return seq_clock_ticks(); }
 static void pr_spin_to(uint32_t at) { while ((int32_t)(pr_now() - at) < 0) { } }
 static int pr_status(uint8_t st[4]) { return fpga_strobe_xfer(CMD_STROBE_STATUS, NULL, 4u, st); }
@@ -207,9 +210,33 @@ static int probe_hard(const char *json, bp_emit_t *e)
     const unsigned flen = sizeof(fb);
     const uint32_t lat_ns = SEQ_FPGA_SETUP_NS + 8u * 3u * fpga_link_div() * 4u + SEQ_FPGA_DECODE_NS;
     const uint32_t hlat_ns = (uint32_t)((2u * 3u * SEQ_HARD_P + SEQ_HARD_DECODE_HCLK) * 1000000000ull / (2ull * SEQ_HARD_CLK_HZ));
-    bp_emit(e, "{\"ok\":true,\"la\":%ld,\"bounded_model_ns\":%lu,\"hard_model_ns\":%lu,\"link_div\":%u,\"runs\":[",
+    bp_emit(e, "{\"status\":\"ok\",\"data\":{\"la\":%ld,\"bounded_model_ns\":%lu,\"hard_model_ns\":%lu,\"link_div\":%u,\"link\":[",
             la, (unsigned long)lat_ns, (unsigned long)hlat_ns, fpga_link_div());
     int err = 0;
+    for (unsigned k = 1u; k <= 8u && !err; k *= 2u) {
+        uint8_t lf[25];
+        lf[0] = (uint8_t)(3u * k);
+        for (unsigned j = 0; j < k; j++) { lf[1u + 3u * j] = CMD_GPIO_SET; lf[2u + 3u * j] = (uint8_t)w; lf[3u + 3u * j] = 0u; }
+        uint32_t best[4] = { UINT32_MAX, 0, 0, 0 };
+        for (unsigned rep = 0; rep < 4u; rep++) {
+            const uint32_t m = p_mask(NULL);
+            const uint32_t t_in = pr_now();
+            const int wr = fpga_seq_write(lf, 1u + 3u * k);
+            const uint32_t t_out = pr_now();
+            p_unmask(NULL, m);
+            if (wr) { err = 10; break; }
+            if (t_out - t_in < best[0]) {
+                best[0] = t_out - t_in;
+                best[1] = fpga_seq_w_stamp[1] - t_in;
+                best[2] = fpga_seq_w_stamp[2] - fpga_seq_w_stamp[1];
+                best[3] = t_out - fpga_seq_w_stamp[2];
+            }
+            pr_spin_to(pr_now() + 2500u);
+        }
+        bp_emit(e, "%s{\"bytes\":%u,\"write_ns\":%lu,\"start_ns\":%lu,\"wire_ns\":%lu,\"tail_ns\":%lu}", k > 1u ? "," : "", 3u * k,
+                (unsigned long)best[0] * 4ul, (unsigned long)best[1] * 4ul, (unsigned long)best[2] * 4ul, (unsigned long)best[3] * 4ul);
+    }
+    bp_emit(e, "],\"runs\":[");
     for (long i = 0; i < n && !err; i++) {
         uint32_t tk, ts, ts_ev;
         uint8_t st[4];
@@ -222,6 +249,7 @@ static int probe_hard(const char *json, bp_emit_t *e)
         const int wr = fpga_seq_write(fb, flen);
         const uint32_t b_end = pr_now();
         p_unmask(NULL, m);
+        const uint32_t b_cs = fpga_seq_w_stamp[1], b_eot = fpga_seq_w_stamp[2];
         pr_spin_to(pr_now() + 2500u);
         if (wr || pr_status(st) || !(st[0] & 0x20u)) { err = 3; break; }
         ts_ev = (uint32_t)st[2] | (uint32_t)st[3] << 8;
@@ -246,15 +274,17 @@ static int probe_hard(const char *json, bp_emit_t *e)
         ts_ev = (uint32_t)st[2] | (uint32_t)st[3] << 8;
         if (pr_sync(&tk, &ts)) { err = 9; break; }
         const int32_t pin_h = pr_at(tk, ts, ts_ev);
-        bp_emit(e, "%s{\"bounded_ns\":%ld,\"bounded_write_ns\":%lu,\"hard_ns\":%ld,\"arm_ns\":%lu,\"fire_setup_ns\":%lu,\"status_ns\":%lu}",
-                i ? "," : "", (long)(pin_b - (int32_t)b) * 4L, (unsigned long)(b_end - b) * 4ul, (long)(pin_h - (int32_t)fire) * 4L,
+        bp_emit(e, "%s{\"bounded_ns\":%ld,\"bounded_write_ns\":%lu,\"bounded_start_ns\":%lu,\"bounded_wire_ns\":%lu,\"pin_after_cstart_ns\":%ld,"
+                "\"hard_ns\":%ld,\"arm_ns\":%lu,\"fire_setup_ns\":%lu,\"status_ns\":%lu}",
+                i ? "," : "", (long)(pin_b - (int32_t)b) * 4L, (unsigned long)(b_end - b) * 4ul, (unsigned long)(b_cs - b) * 4ul,
+                (unsigned long)(b_eot - b_cs) * 4ul, (long)(pin_b - (int32_t)b_cs) * 4L, (long)(pin_h - (int32_t)fire) * 4L,
                 (unsigned long)(a1 - a0) * 4ul, (unsigned long)(f1 - a1) * 4ul, (unsigned long)(s1 - s0) * 4ul);
     }
     (void)fpga_strobe_xfer(CMD_STROBE_EDGE, &edge_off, 1u, NULL);
     (void)fpga_strobe_xfer(CMD_STROBE_ARM, NULL, 0, NULL);
     (void)pr_gpio(w, 0);
     p_clock_release();
-    bp_emit(e, "],\"error\":%d}", err);
+    bp_emit(e, "],\"error\":%d}}\n", err);   /* the reply's line ends it (no newline: the client waited for its timeout) */
     return 0;
 }
 #endif
@@ -265,10 +295,10 @@ void handle_sequence(int conn_id, const char *json)
     {
         char op[16];
         if (bp_json_get(json, "op", op, sizeof(op)) && !strcmp(op, "probe_hard")) {
-            char *out = pvPortMalloc(1024);
+            char *out = pvPortMalloc(BP_CLOUD_REPLY_MAX);
             if (!out) { send_error(conn_id, "out of memory"); return; }
             bp_emit_t pe;
-            bp_emit_init(&pe, out, 1024);
+            bp_emit_init(&pe, out, BP_CLOUD_REPLY_MAX);
             const int rc = probe_hard(json, &pe);
             if (rc == 0 && bp_emit_ok(&pe)) { if (at_send_data(conn_id, (const uint8_t *)out, bp_emit_len(&pe)) != 0) at_close_connection(conn_id); }
             else send_error(conn_id, rc == -1 ? "probe_hard: la 1..14" : rc == -2 ? "probe_hard: no strobe (gateware < 70)" :
