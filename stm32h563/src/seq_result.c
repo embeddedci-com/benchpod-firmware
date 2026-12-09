@@ -9,6 +9,20 @@
 #include <stdio.h>
 #include <string.h>
 
+/* newlib-nano's printf has no %lld: write a signed 64-bit integer by hand */
+static const char *fmt_i64(int64_t v, char *buf, size_t n)
+{
+    char t[24];
+    unsigned k = 0;
+    uint64_t u = v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
+    do { t[k++] = (char)('0' + (int)(u % 10u)); u /= 10u; } while (u && k < sizeof(t));
+    size_t o = 0;
+    if (v < 0 && o + 1 < n) buf[o++] = '-';
+    while (k && o + 1 < n) buf[o++] = t[--k];
+    buf[o] = 0;
+    return buf;
+}
+
 static const char *str_at(const seq_run_t *r, uint16_t off) { return off == SQ_NONE ? "" : (const char *)r->prog + off + 4; }
 static int32_t to_us(uint64_t t) { return (int32_t)(t * 1000000ull / SEQ_TICKS_PER_S); }
 
@@ -78,7 +92,7 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
                 /* the write started late_ns after its target (planned time - its latency): the change landed then */
                 seq_fmt_num((double)st->t * 1e6 / (double)SEQ_TICKS_PER_S + (double)rs->late_ns / 1000.0, nb, sizeof(nb));
                 bp_emit(&e, ",\"effect_us\":%s,\"masked_ns\":%lu,\"late_ns\":%ld", nb, (unsigned long)rs->masked_ns, (long)rs->late_ns);
-                if (rs->hard & SEQ_HR_APPLIED) bp_emit(&e, ",\"fpga_ts\":%lld", (long long)rs->fpga_ts);
+                if (rs->hard & SEQ_HR_APPLIED) { char q[24]; bp_emit(&e, ",\"fpga_ts\":%s", fmt_i64(rs->fpga_ts, q, sizeof(q))); }
                 if (rs->hard & SEQ_HR_FALLBACK) bp_emit_raw(&e, ",\"ran_bounded\":true");
                 if (rs->hard & SEQ_HR_BROKEN) bp_emit_raw(&e, ",\"guarantee_broken\":true");
             }
@@ -166,7 +180,8 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
         if (r->hard_ok) {   /* the FPGA counter: t0 on it, and its rate against the sequence clock */
             char p[24];
             seq_fmt_num((r->hk * (double)SEQ_TICKS_PER_S / (double)SEQ_HARD_CLK_HZ - 1.0) * 1e6, p, sizeof(p));
-            bp_emit(&e, ",\"fpga\":{\"clk_hz\":%lu,\"t0_ts\":%lld,\"ppm\":%s}", (unsigned long)SEQ_HARD_CLK_HZ, (long long)(r->ht0 + 0.5), p);
+            char q[24];
+            bp_emit(&e, ",\"fpga\":{\"clk_hz\":%lu,\"t0_ts\":%s,\"ppm\":%s}", (unsigned long)SEQ_HARD_CLK_HZ, fmt_i64((int64_t)(r->ht0 + 0.5), q, sizeof(q)), p);
         } else if (r->nhard) bp_emit_raw(&e, ",\"fpga\":null");
         bp_emit_raw(&e, "}");
     }
