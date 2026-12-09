@@ -63,7 +63,7 @@
 # features/features.json (hosts) and stm32h563/src/bp_features.h (firmware).
 
 schema = 1
-revision = 33
+revision = 34
 api = 2
 min_client_api = 2
 floor = "3.9.2"
@@ -1166,3 +1166,10 @@ firmware = "next"
 dated = "code"
 docs = "API.md#hard-timing"
 note = "Timed sequences, phase 4: with gateware 70 or later, a bounded FPGA step (gpio, la_step, trigger_out, dac_out, adc_read, spi_xfer, i2c_xfer, sensor faults) whose arm fits before it runs hard: its FPGA frames are armed over SPI before the deadline and applied by the apply pulse (a timer + DMA edge on the spare MCU-FPGA line) at it, with no masked window. The step's late_ns and fpga_ts come from the FPGA's own timestamp; the run measures the FPGA clock against the sequence clock and places the edges on the FPGA counter (result timing.fpga: clk_hz, t0_ts, ppm). A hard step off its plan by more than one FPGA clock plus the sync, or not applied as armed, is a timing fault with guarantee_broken. require=\"hard\" works (seq_level_not_met names the first step that is not hard). The capability: status gateware 70 or later (every image). Older gateware: every step stays bounded."
+
+[features.sequence_wait]
+rev = 34
+firmware = "next"
+dated = "code"
+docs = "API.md#waiting-for-an-edge"
+note = "Timed sequences, phase 4 waits: with gateware 70 or later, bp.wait_for(rising(pin), timeout=...) (also falling, edge) waits in the body for an edge on an LA input, latched by the FPGA (its timestamp, 2 to 3 FPGA clocks after the pin). The steps after it keep their offsets from the edge, hard where they fit; the first one comes at least the reaction time after it (60 us, plus 2 ms for a timeout over 100 ms). The wait's result: measured_us, waited_us, fpga_ts. A timeout is a wait_timeout fault (the body stops, finally runs). The run option start_on {la, edge} with start_timeout_ms makes t0 an external edge (result t0_source, t0_edge_fpga_ts; a timeout is a start_timeout fault and nothing in the body runs). A wait that cannot run is refused: seq_wait_unavailable (gateware, a pin the pod drives, start_on with trigger_out or a capture)."

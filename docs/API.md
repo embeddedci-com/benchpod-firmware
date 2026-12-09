@@ -4150,7 +4150,7 @@ Tier T1. One command with an `op`:
 | `op` | Fields | Reply |
 |------|--------|-------|
 | `compile` | `offset`, `total`, `data_b64` (up to 1240 characters per chunk, standard or URL base64), `line_offset`, `dry_run` | `received`, and on the last chunk `compiled`, `prog_bytes`, `steps`, `params` (`name`, `required`) |
-| `run` | `args` (object), `wiring` (object: name to `"LA5"` or `"3v3"`), `timeout_s` (default 60, up to 600), `async`, the timing options `trigger_out`, `mark_steps`, `require`, `allow_overlap` ([Timing levels](#timing-levels)), and `capture` ([Capture during a run](#capture-during-a-run)) | sync: `run_id`, `status`, and the first slice of the result (`total`, `offset`, `data`); async: `started`, `run_id`, `status:"running"` |
+| `run` | `args` (object), `wiring` (object: name to `"LA5"` or `"3v3"`), `timeout_s` (default 60, up to 600), `async`, the timing options `trigger_out`, `mark_steps`, `require`, `allow_overlap` ([Timing levels](#timing-levels)), `capture` ([Capture during a run](#capture-during-a-run)), and `start_on`, `start_timeout_ms` ([Waiting for an edge](#waiting-for-an-edge)) | sync: `run_id`, `status`, and the first slice of the result (`total`, `offset`, `data`); async: `started`, `run_id`, `status:"running"` |
 | `status` | `run_id` | `program`, `running`, `done`, `run_id`, `steps`, `step`, `status` |
 | `result` | `run_id`, `offset` | `run_id`, `status`, `total`, `offset`, `data`: a slice of the result JSON text; `offset` and `total` are bytes of that text |
 | `abort` | `run_id` | `aborted`: the body stops, `finally` runs |
@@ -4185,7 +4185,7 @@ Errors: `BP0097` (`seq_compile_error`, with `line`, `col`, `message`, `fix`), `B
 (`seq_table_mismatch`), `BP0108` (`seq_blob_missing`), `BP0109` (`seq_result_gone`), `BP0110`
 (`seq_schedule_conflict`, with `step`, `line`, `other`, `resource`), `BP0111` (`seq_level_not_met`, with
 `step`, `line`, `level`, `required`, `detail`), `BP0112` (`seq_capture_unavailable`, with `reason`, `detail`,
-`fix`). When a step would be refused by its own command, `BP0100` carries
+`fix`), `BP0113` (`seq_wait_unavailable`, with `step`, `line`, `reason`, `detail`, `fix`). When a step would be refused by its own command, `BP0100` carries
 that refusal's code in `gate_code` (for example `BP0031` for a pin in use).
 
 ### Timing levels
@@ -4376,6 +4376,65 @@ The edge reaches the step's effect a fixed time later, which the pod subtracts: 
 each byte of the frames up to the effect (16 clocks a frame in front of it). `SEQ_HARD_*` in
 `stm32h563/src/seq_split.h`; design values from the gateware simulation until the bench measures them.
 
+### Waiting for an edge
+
+With gateware 70 or later, a sequence can wait on the pod for an edge on an LA input, in the body:
+
+```python
+def handshake(bp):
+    try:
+        bp.gpio("REQ").high()
+        bp.wait_for(rising("ACK"), timeout=10 * ms)   # or falling(pin), edge(pin): either edge
+        bp.gpio("DATA").high()                        # 60 us after ACK's edge (the reaction time)
+        sleep(100 * us)
+        bp.gpio("DATA").low()                         # 160 us after the edge
+        at(2 * ms)                                    # at() after a wait counts from its edge
+        bp.gpio("REQ").low()
+    finally:
+        bp.gpio("REQ").low()
+```
+
+`bp.wait_for(pin, edge="rising", timeout=...)` is the same call without the edge form. The timeout is
+required (above 0, at most 600 s). The FPGA latches the first matching edge after the wait starts and
+timestamps it on its 24 MHz counter (2 to 3 clocks after the pin, the input's synchronizer); the pod polls
+for it. Every step after the wait keeps its planned offset from the edge, on the FPGA's clock, and runs
+`hard` where it fits ([Hard timing](#hard-timing)), so a step 100 us after the edge happens 100 us after
+the edge within the hard bound, however long the wait took.
+
+**Reaction time.** The first step after the wait comes at least **60 us** after the edge: the pod sees the
+edge within two status reads of the FPGA (about 26 us) and arms the next step (about 24 us for a `gpio`).
+A wait with a timeout over 100 ms lets the pod do other work between polls (one RTOS tick), so its
+reaction time is **2.06 ms**. A step planned closer to the edge moves to the reaction time and says
+`"after_edge":true`; the steps after it move with it until the next `at()`. A bounded FPGA write planned
+at the same time as the wait (right before it, no `sleep()` between) also sets the edge latch in the same
+frame, so an edge that answers that write is never missed; that step runs bounded, not hard.
+
+**Result.** The wait's step has `"cmd":"wait_for"`, `la`, `edge`, `timeout_us`, `planned_us`, `issued_us`
+(when the latch was set), `end_us` (when the pod saw the edge), `measured_us` (the edge), `waited_us`
+(from the latch to the edge) and `fpga_ts` (the edge on the FPGA counter, the scale of
+`timing.fpga.t0_ts`; `"edge_from_poll":true` instead when the sync edges failed and the edge's time is
+when the pod saw it). All times in the result stay microseconds from t0: a step after the wait shows its
+planned time on the edge (its `planned_us` is the edge plus its offset).
+
+**Timeout.** No edge within the timeout: a fault `{"cat":"wait_timeout", ...}` (owner: the DUT, failing
+the run by default), the wait step says `"ok":false`, the steps after it do not run, `finally` runs.
+
+**`start_on`.** The run option `"start_on":{"la":6,"edge":"rising"}` (`edge`: `rising`, `falling` or
+`edge`) with `start_timeout_ms` (default 10000, up to 600000) prepares and arms the whole run, then waits
+for that edge: **t0 is the external edge**, latched by the FPGA. The body's steps keep their times from it;
+the first one comes at least the reaction time after it (as above, 60 us, or 2.06 ms with a timeout over
+100 ms). The result adds `"t0_source":"start_on"`, a `start_on` object (`la`, `edge`, `timeout_us`,
+`seen`, `waited_us`) and `t0_edge_fpga_ts` (the edge on the FPGA counter). A run without it says
+`"t0_source":"timer"`. No edge in time: a fault `{"cat":"start_timeout", ...}` (owner: the bench, failing
+the run by default), nothing in the body ran, `finally` runs. The run's `timeout_s` counts from t0's wait
+start, not the edge.
+
+**Refusals** (`BP0113` `seq_wait_unavailable`, nothing ran; `step` is -1 for `start_on`): `reason`
+`gateware` (older than 70), `pin` (the pod drives the pin: an output, a bus or an emulation on it, or the
+run's `trigger_out` or `mark_steps` pin; a step that makes it an output before the wait fails the run at
+the wait), `trigger_out` (`start_on` with `trigger_out`: t0 is the external edge), `capture` (`start_on`
+with a run's capture; `wait_for` works with a capture, whose window grows by the waits' timeouts).
+
 ### Capture during a run
 
 The run option `capture` records LA channels, and the ADC if asked, while the sequence runs: from `pre_us`
@@ -4493,7 +4552,8 @@ or the depth.
 ### Commands a sequence can call
 
 The table is `stm32h563/seq/builtins.toml`; `seq/builtins.json` is the same for the SDKs. A call becomes
-exactly one JSON command, shown in the second column. Class `S` runs only in `setup()`.
+exactly one JSON command, shown in the second column. Class `S` runs only in `setup()`, class `W` only in the
+timed body.
 
 | Call | Command | Class | Returns |
 |------|---------|-------|---------|
@@ -4507,6 +4567,7 @@ exactly one JSON command, shown in the second column. Class `S` runs only in `se
 | `gpio.pulse(pin, width, count?)` | `la_step` | F | none |
 | `la_step(la, steps, delay, dir_la?, direction?)` | `la_step` | F | none |
 | `trigger_out(pin, pulse?, polarity?, level?)` | `gpio` (a pulse runs as `la_step`) | F | none |
+| `wait_for(pin, edge?, timeout)` | none: the executor waits ([Waiting for an edge](#waiting-for-an-edge)) | W | none |
 | `pull(pin, direction)` | `la_pull` | F | reply |
 | `la_dir(pin, dir)` | `la_dir` | F | none |
 | `set_la_voltage(voltage)` | `la_voltage` | S | none |
@@ -4557,7 +4618,7 @@ Not available in a sequence (they take several round trips, stream data or chang
 | `capture_uart` | captures stream their samples; measured runs with a capture come in a later release |
 | `replay` | waveform playback streams its samples from the host |
 | `generate` | waveform generation has too many parameters for one call yet; start it before the sequence |
-| `wait_for_level` | the SDK polls this from the host; waiting on the pod comes with control flow in a later release |
+| `wait_for_level` | the SDK polls this from the host; on the pod use bp.wait_for(rising(pin), timeout=...) |
 | `set_wiring` | the wiring profile is host-side state; load it before the sequence |
 | `expansion` | the GPIO expander runs several commands per call; use the pins it exposes before the sequence |
 | `measure_power` | power measurements stream samples over the connection |
