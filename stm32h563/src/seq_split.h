@@ -99,7 +99,7 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1, SEQ_LV_HARD = 2 };
 #define SEQ_HARD_DECODE_HCLK  15u
 #define SEQ_HARD_GW_MIN       70u
 #define SEQ_HARD_BUF          64u      /* the gateware's buffer: the frames and the end byte */
-/* The link time of the arm (STROBE_ARM [frames][0]) and of the status read (STROBE_STATUS + 8 bytes), plus
+/* The link time of the arm (STROBE_ARM [frames][0]) and of the status read (STROBE_STATUS + 4 bytes), plus
    room for the executor (the DMA set up, the loop). */
 #define SEQ_HARD_MARGIN_NS    20000u
 #define SEQ_HARD_STATUS_BYTES 4u

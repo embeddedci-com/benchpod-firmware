@@ -102,6 +102,13 @@ module strobe_apply #(
     // one pointer: the load's write address, then the replay's read address (never both at once)
     reg  [6:0] wp;               // 64: the end of the buffer (later bytes are dropped; the replay stops)
     reg  [7:0] rdata;
+    // The replayed byte and the mux select from fabric flops of their own: the decoder's paths into the
+    // clk48 crossings (loop_arm_cdc, dac_wr_cdc) start at a flop, not at the block RAM's slow output or at
+    // `active` with its fanout (the x48 gate).  rbyte follows rdata one clk later: the replay reads the
+    // next byte P/2 clk before it is sent.
+    reg  [7:0] rbyte;
+    (* keep *) reg msel;
+    always @(posedge clk) rbyte <= rdata;
     // the chip-select rise that ends the load writes a 0 after the last byte: the replay ends there
     // even when the firmware sent no 0 byte (the buffer keeps older bytes past it)
     wire end_wr = loading & ~s_cs_active & ~arm_begin & ~wp[6];
@@ -174,16 +181,16 @@ module strobe_apply #(
     always @(posedge clk) begin
         rv_r <= 1'b0;
         if (rst) begin
-            active <= 1'b0; cs_r <= 1'b0; inc <= 1'b0; wp <= 7'd0; tmr <= 3'd0; rst_s <= R_GAP;
+            active <= 1'b0; msel <= 1'b0; cs_r <= 1'b0; inc <= 1'b0; wp <= 7'd0; tmr <= 3'd0; rst_s <= R_GAP;
         end else if (arm_begin | go) begin
-            active <= go; cs_r <= 1'b0; inc <= 1'b0; wp <= 7'd0; tmr <= 3'd1; rst_s <= R_GAP;
+            active <= go; msel <= go; cs_r <= 1'b0; inc <= 1'b0; wp <= 7'd0; tmr <= 3'd1; rst_s <= R_GAP;
         end else if (loading) begin
             if (ld_we && !wp[6]) wp <= wp + 7'd1;
         end else if (active) begin
             if (tmr != 3'd0) tmr <= tmr - 3'd1;
             case (rst_s)
                 R_GAP: if (tmr == 3'd0) begin
-                    if (wp[6] || rdata == 8'd0) active <= 1'b0;   // the end of the armed frames (the 0 byte)
+                    if (wp[6] || rdata == 8'd0) begin active <= 1'b0; msel <= 1'b0; end   // the end of the armed frames (the 0 byte)
                     else begin
                         nb <= rdata[5:0]; wp <= wp + 7'd1; cs_r <= 1'b1; tmr <= P - 1; rst_s <= R_BYTE;
                     end
@@ -213,9 +220,9 @@ module strobe_apply #(
             if (flag_clr & ~(active & s_cs_active)) f_coll <= 1'b0;
         end
     end
-    assign d_rx_byte   = active ? rdata : s_rx_byte;
-    assign d_rx_valid  = active ? rv_r  : (s_rx_valid & ~drop);
-    assign d_cs_active = active ? cs_r  : (s_cs_active & ~drop);
+    assign d_rx_byte   = msel ? rbyte : s_rx_byte;
+    assign d_rx_valid  = msel ? rv_r  : (s_rx_valid & ~drop);
+    assign d_cs_active = msel ? cs_r  : (s_cs_active & ~drop);
 
     // ---- status bytes ----
     reg [1:0] ri;                // wraps after b3: the block repeats
