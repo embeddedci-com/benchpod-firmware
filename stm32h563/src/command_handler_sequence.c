@@ -120,6 +120,31 @@ static const seq_ports_t k_ports = {
 
 void seq_poll(void) { seq_cmd_poll(&k_ports); }
 
+/* A seq_err_t's BP code and args, from a table (one bp_err_seq_* call each took more internal flash): the same
+   keys, order and values as those functions (errors/catalog.toml). */
+enum { SA_STEP = 1, SA_LINE, SA_COL, SA_OTHER, SA_MSG, SA_FIX, SA_BP, SA_NONE, SA_LEVEL, SA_REQ, SA_STEPMSG };
+enum { SK_STEP, SK_LINE, SK_COL, SK_OTHER, SK_MESSAGE, SK_NAME, SK_DETAIL, SK_FIX, SK_GATE, SK_RESOURCE, SK_LEVEL, SK_REQUIRED, SK_REASON };
+static const char *const k_sa_keys[] = { "step", "line", "col", "other", "message", "name", "detail", "fix", "gate_code", "resource",
+                                         "level", "required", "reason" };
+#define SA(k, v) (uint8_t)((SK_##k) << 4 | (SA_##v))
+static const struct { uint8_t e, bp, a[BP_ERR_ARGS_MAX]; } k_sa[] = {
+    { SEQ_E_SYNTAX, BP_E_SEQ_COMPILE_ERROR, { SA(LINE, LINE), SA(COL, COL), SA(MESSAGE, MSG), SA(FIX, FIX) } },
+    { SEQ_E_UNKNOWN_BUILTIN, BP_E_SEQ_UNKNOWN_BUILTIN, { SA(LINE, LINE), SA(NAME, MSG), SA(DETAIL, FIX) } },
+    { SEQ_E_NOT_YET, BP_E_SEQ_NOT_SUPPORTED_YET, { SA(LINE, LINE), SA(DETAIL, MSG) } },
+    { SEQ_E_BAD_ARG, BP_E_SEQ_BAD_ARGUMENT, { SA(STEP, STEP), SA(LINE, LINE), SA(DETAIL, MSG), SA(GATE, NONE) } },
+    { SEQ_E_STEP, BP_E_SEQ_BAD_ARGUMENT, { SA(STEP, STEP), SA(LINE, LINE), SA(DETAIL, STEPMSG), SA(GATE, BP) } },
+    { SEQ_E_SCHEDULE, BP_E_SEQ_SCHEDULE_CONFLICT, { SA(STEP, STEP), SA(LINE, LINE), SA(OTHER, OTHER), SA(RESOURCE, BP), SA(DETAIL, MSG) } },
+    { SEQ_E_LEVEL, BP_E_SEQ_LEVEL_NOT_MET, { SA(STEP, STEP), SA(LINE, LINE), SA(LEVEL, LEVEL), SA(REQUIRED, REQ), SA(DETAIL, MSG) } },
+    { SEQ_E_CAPTURE, BP_E_SEQ_CAPTURE_UNAVAILABLE, { SA(REASON, BP), SA(DETAIL, MSG), SA(FIX, FIX) } },
+    { SEQ_E_WAIT, BP_E_SEQ_WAIT_UNAVAILABLE, { SA(STEP, STEP), SA(LINE, LINE), SA(REASON, BP), SA(DETAIL, MSG), SA(FIX, FIX) } },
+    { SEQ_E_TOO_MANY_STEPS, BP_E_SEQ_TOO_MANY_STEPS, { SA(DETAIL, MSG) } },
+    { SEQ_E_NOT_TIMED, BP_E_SEQ_STEP_NOT_TIMED, { SA(STEP, STEP), SA(LINE, LINE), SA(NAME, MSG) } },
+    { SEQ_E_TIME_BACKWARDS, BP_E_SEQ_TIME_BACKWARDS, { SA(STEP, STEP), SA(LINE, LINE), SA(DETAIL, MSG) } },
+    { SEQ_E_TOO_LONG, BP_E_SEQ_TOO_LONG, { SA(DETAIL, MSG) } },
+    { SEQ_E_TABLE, BP_E_SEQ_TABLE_MISMATCH, { 0 } },
+};
+#undef SA
+
 static void send_fail(int conn_id, const seq_fail_t *f)
 {
     const seq_err_t *e = &f->err;
@@ -131,32 +156,31 @@ static void send_fail(int conn_id, const seq_fail_t *f)
     case SEQ_X_BAD: send_error(conn_id, f->msg); return;
     default: break;
     }
-    const int32_t line = e->line, step = e->step;
-    switch (e->code) {
-    case SEQ_E_SYNTAX: bp_err_seq_compile_error(conn_id, line, e->col, e->msg, e->fix); break;
-    case SEQ_E_UNKNOWN_BUILTIN: bp_err_seq_unknown_builtin(conn_id, line, e->msg, e->fix); break;
-    case SEQ_E_NOT_YET: bp_err_seq_not_supported_yet(conn_id, line, e->msg); break;
-    case SEQ_E_BAD_ARG: bp_err_seq_bad_argument(conn_id, step, line, e->msg, ""); break;
-    case SEQ_E_STEP: {
-        char m[SEQ_MSG_MAX + 16];
-        snprintf(m, sizeof(m), "%s%s%s", e->msg, e->bp[0] ? " " : "", e->bp);
-        bp_err_seq_bad_argument(conn_id, step, line, m, e->bp);
-        break;
+    unsigned t = 0;
+    while (t < sizeof(k_sa) / sizeof(k_sa[0]) && k_sa[t].e != e->code) t++;
+    if (t == sizeof(k_sa) / sizeof(k_sa[0])) { send_error(conn_id, e->msg[0] ? e->msg : "sequence error"); return; }
+    char m[SEQ_MSG_MAX + 16];
+    bp_err_arg_t a[BP_ERR_ARGS_MAX];
+    size_t n = 0;
+    for (; n < BP_ERR_ARGS_MAX && k_sa[t].a[n]; n++) {
+        const unsigned v = k_sa[t].a[n] & 0x0Fu;
+        bp_err_arg_t *x = &a[n];
+        x->key = k_sa_keys[k_sa[t].a[n] >> 4];
+        x->is_str = v >= SA_MSG;
+        x->s = NULL;
+        x->i = v == SA_STEP ? e->step : v == SA_LINE ? e->line : v == SA_COL ? e->col : v == SA_OTHER ? e->other : 0;
+        switch (v) {
+        case SA_MSG: x->s = e->msg; break;
+        case SA_FIX: x->s = e->fix; break;
+        case SA_BP: x->s = e->bp; break;
+        case SA_NONE: x->s = ""; break;
+        case SA_LEVEL: x->s = e->other == SEQ_LV_BOUNDED ? "bounded" : "best_effort"; break;
+        case SA_REQ: x->s = e->res == SEQ_REQ_HARD ? "hard" : "bounded"; break;
+        case SA_STEPMSG: snprintf(m, sizeof(m), "%s%s%s", e->msg, e->bp[0] ? " " : "", e->bp); x->s = m; break;
+        default: break;
+        }
     }
-    case SEQ_E_SCHEDULE: bp_err_seq_schedule_conflict(conn_id, step, line, e->other, e->bp, e->msg); break;
-    case SEQ_E_LEVEL:
-        bp_err_seq_level_not_met(conn_id, step, line, e->other == SEQ_LV_BOUNDED ? "bounded" : "best_effort",
-                                 e->res == SEQ_REQ_HARD ? "hard" : "bounded", e->msg);
-        break;
-    case SEQ_E_CAPTURE: bp_err_seq_capture_unavailable(conn_id, e->bp, e->msg, e->fix); break;
-    case SEQ_E_WAIT: bp_err_seq_wait_unavailable(conn_id, e->step, e->line, e->bp, e->msg, e->fix); break;
-    case SEQ_E_TOO_MANY_STEPS: bp_err_seq_too_many_steps(conn_id, e->msg); break;
-    case SEQ_E_NOT_TIMED: bp_err_seq_step_not_timed(conn_id, step, line, e->msg); break;
-    case SEQ_E_TIME_BACKWARDS: bp_err_seq_time_backwards(conn_id, step, line, e->msg); break;
-    case SEQ_E_TOO_LONG: bp_err_seq_too_long(conn_id, e->msg); break;
-    case SEQ_E_TABLE: bp_err_seq_table_mismatch(conn_id); break;
-    default: send_error(conn_id, e->msg[0] ? e->msg : "sequence error"); break;
-    }
+    bp_error_send(conn_id, (bp_errcode_t)k_sa[t].bp, n ? a : NULL, n);
 }
 
 #ifndef BENCHPOD_RELEASE
