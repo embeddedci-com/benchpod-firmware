@@ -4478,7 +4478,10 @@ def ramp_check(bp, n=20):
   multiplied), and nest at most 4 deep. The loop variable is a number in expressions and checks.
 - **while** runs only inside `with deadline(T):` so every sequence ends in a known time. When the
   deadline runs out the run goes on after the block; with `fault=True` it is a `deadline` fault (the body
-  stops, `finally` runs). Deadlines nest at most 4 deep.
+  stops, `finally` runs). Deadlines nest at most 4 deep. `T` counts from the block's place on the
+  timeline (after a `sleep()` before it, from the sleep's end). A step that started before the deadline
+  finishes; when it was a read whose result ends the `while` loop (or meets a polled wait), the loop
+  ends by its condition and the block is not expired.
 - **break** and **continue** work in both loops (not across a `with deadline` block). **return** may
   appear anywhere in the body or `finally`; it ends that section (`finally` still runs after the body).
 - **Polled waits.** `bp.wait_for(condition, timeout=T, every=E)` reads until the condition is true,

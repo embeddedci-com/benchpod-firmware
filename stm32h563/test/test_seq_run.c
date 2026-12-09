@@ -24,18 +24,21 @@ static const char *g_gate_refuse;      /* the gate refuses this verb */
 static int g_abort_after;              /* abort once this many calls ran (0 = never) */
 static unsigned g_alloc_live;
 static uint64_t g_read_cost;           /* extra ticks a gpio read takes (the unsplit handler: about 370 us) */
+static uint64_t g_adc_cost;            /* extra ticks an adc_read takes (the handler settling a path it routed) */
+static uint64_t g_adc_at;              /* nonzero: the ADC reads 500 mV before this tick, 2000 mV from it (else 3300) */
 
 static void f_exec(void *c, const char *json, char *reply, size_t cap)
 {
     (void)c;
     g_clock += 2500;
     if (!strcmp(json, "{\"cmd\":\"gpio\"}")) g_clock += g_read_cost;
+    if (strstr(json, "\"adc_read\"")) g_clock += g_adc_cost;
     CHECK(g_ncalls < 512, "too many calls");
     if (g_ncalls >= 512) return;
     snprintf(g_calls[g_ncalls].json, sizeof(g_calls[0].json), "%s", json);
     g_calls[g_ncalls++].at = g_clock;
     if (g_fail_verb && strstr(json, g_fail_verb)) snprintf(reply, cap, "{\"status\":\"error\",\"code\":\"BP0012\",\"message\":\"nope\"}\n");
-    else if (strstr(json, "\"adc_read\"")) snprintf(reply, cap, "{\"status\":\"ok\",\"data\":{\"mv\":3300.0}}\n");
+    else if (strstr(json, "\"adc_read\"")) snprintf(reply, cap, "{\"status\":\"ok\",\"data\":{\"mv\":%s}}\n", !g_adc_at ? "3300.0" : g_clock < g_adc_at ? "500.0" : "2000.0");
     else if (strstr(json, "\"mode\":\"input\"") || !strcmp(json, "{\"cmd\":\"gpio\"}")) snprintf(reply, cap, "{\"status\":\"ok\",\"data\":{\"levels\":4}}\n");
     else snprintf(reply, cap, "{\"status\":\"ok\"}\n");
 }
@@ -668,9 +671,71 @@ static void test_uart_wait(void)
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 
+/* A condition wait and a while loop on a changing ADC value: every read is an occurrence, the condition sees each. */
+static void test_adc_wait(void)
+{
+    seq_run_t r;
+    static const char *src =
+        "def f(bp):\n"
+        "    sleep(5 * ms)\n"
+        "    with deadline(3 * ms):\n"
+        "        while bp.adc_read(\"ext\") < 1.2:\n"
+        "            sleep(200 * us)\n"
+        "    bp.ping()\n"
+        "    bp.wait_for(bp.adc_read(\"ext\") > 1.2, timeout=20 * ms)\n"
+        "    bp.gpio(13).high()\n";
+    reset();
+    g_adc_at = 1;   /* below until set */
+    compile(src);
+    seq_err_t e;
+    if (seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) != 0) { CHECK(0, "adc wait prepare: %s", e.msg); return; }
+    g_adc_at = g_clock + (uint64_t)SEQ_TICKS_PER_S / 1000u * 12u;   /* 2 V from 12 ms on: after the deadline, inside the wait */
+    seq_run_sync(&r);
+    unsigned reads = 0, before = 0;
+    for (unsigned i = 0; i < g_ncalls; i++) if (strstr(g_calls[i].json, "adc_read")) { reads++; if (g_calls[i].at < g_adc_at) before++; }
+    CHECK(!r.failed && strstr(g_calls[g_ncalls - 1].json, "\"la\":13"), "the wait met, the pulse ran: %s", r.result);
+    CHECK(before >= 10 && reads > before, "reads: %u, %u before the step", reads, before);
+    const char *res = r.result ? r.result : "";
+    unsigned occ = 0;
+    for (const char *p = strstr(res, "\"cmd\":\"adc_read\""); p; p = strstr(p + 1, "\"cmd\":\"adc_read\"")) occ++;
+    CHECK(occ == reads, "adc_read occurrences %u, reads %u: %s", occ, reads, res);
+    seq_run_free(&r);
+    /* each read takes 4 ms (more than the deadline), the wait's 25 ms (more than its timeout): the first read of the
+       loop is listed (the deadline ran out after it), and the wait's read that met the condition counts */
+    reset();
+    g_adc_at = 1;
+    compile(src);
+    if (seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) != 0) { CHECK(0, "slow adc prepare: %s", e.msg); return; }
+    g_adc_cost = (uint64_t)SEQ_TICKS_PER_S / 1000u * 4u;
+    g_adc_at = g_clock + (uint64_t)SEQ_TICKS_PER_S / 1000u * 10u;
+    seq_run_sync(&r);
+    res = r.result ? r.result : "";
+    reads = 0;
+    for (unsigned i = 0; i < g_ncalls; i++) if (strstr(g_calls[i].json, "adc_read")) reads++;
+    occ = 0;
+    for (const char *p = strstr(res, "\"cmd\":\"adc_read\""); p; p = strstr(p + 1, "\"cmd\":\"adc_read\"")) occ++;
+    CHECK(reads == 2 && occ == 2, "slow reads: %u calls, %u listed: %s", reads, occ, res);
+    CHECK(!r.failed && strstr(g_calls[g_ncalls - 1].json, "\"la\":13") && strstr(res, "\"expired\":true"), "slow: the wait met: %s", res);
+    g_adc_cost = (uint64_t)SEQ_TICKS_PER_S / 1000u * 25u;
+    seq_run_free(&r);
+    reset();
+    g_adc_at = 1;
+    compile(src);
+    if (seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) != 0) { CHECK(0, "slower adc prepare: %s", e.msg); return; }
+    g_adc_at = g_clock + (uint64_t)SEQ_TICKS_PER_S / 1000u * 10u;
+    seq_run_sync(&r);
+    res = r.result ? r.result : "";
+    CHECK(!r.failed && strstr(g_calls[g_ncalls - 1].json, "\"la\":13"), "a 25 ms read that met the condition: %s", res);
+    seq_run_free(&r);
+    g_adc_cost = 0;
+    g_adc_at = 0;
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
 int main(void)
 {
     test_uart_wait();
+    test_adc_wait();
     test_vars();
     test_flow_capture();
     test_flow_loop();

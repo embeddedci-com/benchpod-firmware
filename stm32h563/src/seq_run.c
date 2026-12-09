@@ -1002,10 +1002,17 @@ SEQ_COLD static void flow_step(seq_run_t *r, const seq_pstep_t *st)
         double v = 0;
         async_poll(r, true);
         posts(r);
-        if (r->dmask && now >= r->dl_min) { dl_expire(r, now); return; }
-        if (deval(r, st->expr, 0, &v) != SEQ_EV_OK) { rs->ran = 2; faultm(r, i, SEQ_FM_BRANCH_EVAL); r->next++; return; }
+        const bool ev = deval(r, st->expr, 0, &v) == SEQ_EV_OK;
+        take = ev && v == 0.0;
+        /* past a deadline: a while loop's condition that ends the loop still counts (its reads started before the
+           deadline: a wait's read that met it); anything else ends the block */
+        const seq_pstep_t *pe = take && st->tgt > 0u ? &r->steps[st->tgt - 1u] : NULL;   /* the step before its target */
+        if (r->dmask && now >= r->dl_min && !(pe && (pe->kind == SQ_K_LOOP_END || (pe->kind == SQ_K_JUMP && (pe->flags & SQ_SF_BACK))))) {
+            dl_expire(r, now);
+            return;
+        }
+        if (!ev) { rs->ran = 2; faultm(r, i, SEQ_FM_BRANCH_EVAL); r->next++; return; }
         rs->value = v != 0.0 ? 1.0 : 0.0;
-        take = v == 0.0;
         break;
     }
     case SQ_K_LOOP:
@@ -1022,14 +1029,16 @@ SEQ_COLD static void flow_step(seq_run_t *r, const seq_pstep_t *st)
         else r->lc[st->slot] = 0;
         break;
     }
-    case SQ_K_DEADLINE:
+    case SQ_K_DEADLINE: {   /* its time counts from its place on the plan (the executor comes to it early, after a sleep) */
+        const uint64_t at = r->t0 + st->t > now ? r->t0 + st->t : now;
         r->dl_step[st->slot] = (uint16_t)i;
-        r->dls[st->slot] = now;
-        r->dl[st->slot] = now + (uint64_t)st->dj;
+        r->dls[st->slot] = at;
+        r->dl[st->slot] = at + (uint64_t)st->dj;
         r->dmask |= (uint8_t)(1u << st->slot);
         dl_update(r);
         r->next++;
         return;
+    }
     case SQ_K_SET: {   /* a variable: its value now (a read before it posted first) */
         double v = 0;
         async_poll(r, true);
@@ -1046,7 +1055,7 @@ SEQ_COLD static void flow_step(seq_run_t *r, const seq_pstep_t *st)
             if (r->steps[j].kind == SQ_K_CALL && r->res[j].ran) { r->res[d].fpga_ts = (int64_t)r->res[j].issued_us + r->res[j].anchor_us; break; }
         r->dmask &= (uint8_t)~(1u << st->slot);
         dl_update(r);
-        r->res[d].value = (double)sto_us((int64_t)(now - r->dls[st->slot]));
+        r->res[d].value = now > r->dls[st->slot] ? (double)sto_us((int64_t)(now - r->dls[st->slot])) : 0.0;
         r->res[d].end_us = sto_us((int64_t)(now - r->t0));
         rs->ran = 0;
         r->next++;
@@ -1153,8 +1162,10 @@ SEQ_HOT int seq_pump(seq_run_t *r)
             if (!wait_poll(r)) return SEQ_PUMP_PENDING;
             continue;
         }
-        if (r->dmask && now >= r->dl_min) { dl_expire(r, now); continue; }
         const seq_pstep_t *st = &r->steps[r->next];
+        /* a branch decides itself (a loop's condition met by a read before the deadline); a block that came to its end
+           is done */
+        if (r->dmask && now >= r->dl_min && st->kind != SQ_K_BRANCH && st->kind != SQ_K_DEADLINE_END) { dl_expire(r, now); continue; }
         if (r->flow && r->ent != r->next + 1u) { occ_enter(r, r->next); r->ent = (uint16_t)(r->next + 1u); }
         if (SQ_K_FLOW(st->kind) || st->kind == SQ_K_SET) { flow_step(r, st); continue; }
         if ((st->kind == SQ_K_SLEEP || st->kind == SQ_K_AT) && r->next + 1u < r->nsteps && r->steps[r->next + 1u].sec == st->sec) {
