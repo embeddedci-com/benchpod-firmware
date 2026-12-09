@@ -179,6 +179,7 @@ C_SOURCES := \
   src/sensor_cmd.c \
   src/command_handler_sequence.c src/seq_cmd.c src/seq_run.c src/seq_clock.c src/seq_port.c \
   src/seq_compile.c src/seq_lex.c src/seq_prep.c src/seq_result.c src/seq_eval.c \
+  src/seq_split.c src/seq_split_pod.c src/seq_pod.c \
   src/sensor_mgr.c \
   src/sensor_port.c \
   $(SENSOR_DEF_SRCS) \
@@ -575,7 +576,7 @@ COLD_OS_OBJS := console adc_cal dac_limits ota wifi_bridge wifi_bridge_net wifi_
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS))): CFLAGS += -Os
 # The sequence verb layer, evaluator and glue (2026-12-08): per command, never inside the timed loop
 # (seq_run.c is -Os too, but its deadline loop and step dispatch are -O2 by attribute).
-SEQ_OS_OBJS := seq_run seq_result seq_cmd seq_eval command_handler_sequence seq_port seq_prep seq_compile seq_lex
+SEQ_OS_OBJS := seq_run seq_result seq_cmd seq_eval command_handler_sequence seq_port seq_prep seq_compile seq_lex seq_split seq_split_pod seq_pod
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(SEQ_OS_OBJS))): CFLAGS += -Os
 # More cold code at -Os (2026-11-30): per command, per connection or at boot, none on a data path.
 #   cloud_extras/caps/caps_hw.c (cloud setup and capability reports), lan_tls_resume.c, tls13_hs_free.c,

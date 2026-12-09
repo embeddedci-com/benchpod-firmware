@@ -8,6 +8,7 @@
 #include "xip_image.h"
 #include "seq_prog.h"
 #include "seq_run.h"
+#include "seq_pod.h"
 
 #include <stdint.h>
 
@@ -32,7 +33,13 @@ static int compile_entry(void *ctx)
 static int prepare_entry(void *ctx)
 {
     seq_prepare_args_t *a = (seq_prepare_args_t *)ctx;
-    a->rc = seq_prepare(a->r, a->h, a->prog, a->len, a->args_json, a->err);
+    /* the pod's split of each step (seq_split_pod.c, this image): resident code may not refer to it */
+    seq_hooks_t h = *a->h;
+    h.split_prep = seq_pod_split_prep;
+    h.split_session = seq_pod_split_session;
+    a->rc = seq_prepare(a->r, &h, a->prog, a->len, a->args_json, a->opts, a->err);
+    a->r->h.split_prep = NULL;      /* this image's addresses: never called after prepare */
+    a->r->h.split_session = NULL;
     return a->rc;
 }
 

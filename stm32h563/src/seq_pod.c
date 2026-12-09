@@ -1,0 +1,41 @@
+/* seq_pod.c: see seq_pod.h: the post step of a bounded sequence step (internal flash: it runs during the
+   run, on the hw worker, interrupts on, right after the masked window or at the next quiet moment). */
+#include "seq_pod.h"
+#include "la_pins.h"
+#include "command_handler_internal.h"   /* la_pins_drive_mask, la_step_* */
+
+#include <stdio.h>
+
+int seq_pod_post(const seq_frame_t *f, char *why, size_t wc)
+{
+    const uint8_t *p = f->b + f->len, *end = p + f->plen;
+    while (p < end) {
+        if (p[0] == SEQ_PO_GPIO && p + SEQ_PO_GPIO_LEN <= end) {
+            const uint16_t mask = (uint16_t)(p[1] | ((p[2] & 0x3Fu) << 8));
+            if (p[2] & 0x80u) la_step_finish_now();   /* the plan put an ended train away before this step */
+            la_gpio_req_t req = { .has_mode = p[3] != 0u, .mode = p[3] ? (la_gpio_mode_t)(p[3] - 1u) : LA_GPIO_NONE,
+                                  .has_level = p[4] != 0u, .level = p[4] ? (uint8_t)(p[4] - 1u) : 0u };
+            for (unsigned la = 1; la <= LA_PINS_COUNT; la++)
+                if (mask & (1u << (la - 1u))) req.las[req.n++] = (uint8_t)la;
+            char err[LA_PINS_ERR_MAX];
+            uint16_t changed = 0, affected = 0;
+            if (!la_pins_gpio_apply(&req, la_pull_mask_now(), &changed, &affected, err, sizeof(err))) {
+                la_pins_drive_mask(mask);   /* the wire back to what the table says */
+                snprintf(why, wc, "%.80s", err);
+                return -1;
+            }
+            p += SEQ_PO_GPIO_LEN;
+        } else if (p[0] == SEQ_PO_STEP && p + SEQ_PO_STEP_LEN <= end) {
+            const uint32_t us = (uint32_t)p[4] | ((uint32_t)p[5] << 8) | ((uint32_t)p[6] << 16) | ((uint32_t)p[7] << 24);
+            la_step_commit_split(p[1], p[2], p[3] & 0x7Fu, us);
+            p += SEQ_PO_STEP_LEN;
+        } else if (p[0] == SEQ_PO_LEVEL && p + SEQ_PO_LEVEL_LEN <= end) {
+            la_pins_set_level(p[1], p[2]);
+            p += SEQ_PO_LEVEL_LEN;
+        } else {
+            snprintf(why, wc, "internal error: a bad post operation");
+            return -1;
+        }
+    }
+    return 0;
+}

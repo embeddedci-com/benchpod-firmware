@@ -1,0 +1,180 @@
+/* ============================================================================
+ * seq_split_pod.c: the pod's split of a sequence step (seq_hooks_t.split_prep), before t0.
+ *
+ * Runs in the xip_seq image (it only parses and checks): xip_seq_mod.c installs it around prepare. Every
+ * step of the program is tried, in order, on the LA pin table with the same checks and the same commits
+ * as its handler (la_gpio_req_parse + la_pins_gpio_apply for gpio, la_pins_plan_step + la_step_args_ok for
+ * la_step). The table is saved at the start of prepare and put back at the end, with its changed hook (the
+ * 5 V pull rule) held off, so prepare changes nothing a later command reads; the executor's post step
+ * commits each bounded step after its write (command_handler_sequence.c).
+ *
+ * The frame holds exactly the SPI frames the handler writes: GPIO_SET per changed pin in pin order
+ * (la_pins_drive_mask), and for la_step the direction pin first, then GPIO_STEP (la_step_begin,
+ * fpga_la_step). test_seq_split.c compares them with the handlers run on a fake FPGA.
+ * ========================================================================== */
+#include "seq_run.h"
+#include "seq_split.h"
+#include "seq_pod.h"
+#include "la_pins.h"
+#include "la_io.h"
+#include "la_rate.h"
+#include "board_caps.h"
+#include "bp_errors.h"
+#include "bp_json.h"
+#include "cmd_opcodes.h"
+#include "command_handler.h"            /* la_voltage_from_profile */
+#include "command_handler_internal.h"   /* la_step_* */
+#include "signal_engine.h"              /* signal_engine_fpga_version */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* The table at the start of prepare, and the step train the plan has running. */
+static struct {
+    la_pins_snap_t snap;
+    bool     train;          /* a split train is running in the plan */
+    uint8_t  la, dir_la, flags;
+    uint64_t end_t;          /* body ticks when it ends */
+} s;
+
+void seq_pod_split_session(void *ctx, bool begin)
+{
+    (void)ctx;
+    if (begin) {
+        la_step_settle();     /* a train that ended but was not polled yet: as la_step_begin does */
+        la_pins_snap_save(&s.snap);
+        la_pins_mute(true);
+        s.train = false;
+    } else {
+        la_pins_snap_restore(&s.snap);
+        la_pins_mute(false);
+    }
+}
+
+/* A refusal text from la_pins: its catalog code (when the text carries one) and the text. */
+static int refuse(const char *err, char *code, size_t cc, char *why, size_t wc)
+{
+    bp_errcode_t c = BP_E_NONE;
+    size_t n = 0;
+    const bp_err_arg_t *a = bp_err_noted(err, &c, &n);
+    if (a && c != BP_E_NONE) snprintf(code, cc, "BP%04u", (unsigned)c);
+    snprintf(why, wc, "%s", err);
+    return SEQ_SPLIT_REFUSE;
+}
+
+static int best(char *why, size_t wc, const char *m) { snprintf(why, wc, "%s", m); return SEQ_SPLIT_BEST; }
+
+/* The plan's train ended before this step: put it away on the table, as the post step will. */
+static bool reap(uint8_t sec, uint64_t t)
+{
+    if (!s.train || sec != SQ_SEC_BODY || t < s.end_t) return false;
+    if ((s.flags & 1u) && la_pins_fn(s.la) == LA_FN_STEP) la_pins_release(s.la);
+    if ((s.flags & 2u) && la_pins_fn(s.dir_la) == LA_FN_STEP_DIR) la_pins_release(s.dir_la);
+    s.train = false;
+    return true;
+}
+
+static int prep_gpio(const char *json, bool reaped, seq_frame_t *f, char *code, size_t cc, char *why, size_t wc)
+{
+    char err[LA_PINS_ERR_MAX];
+    la_gpio_req_t req;
+    if (!la_gpio_req_parse(json, &req, err, sizeof(err))) return refuse(err, code, cc, why, wc);
+    if (req.all || req.n != 1) return best(why, wc, "only one pin per step runs bounded");
+    const unsigned la = req.las[0];
+    const int io = la_io_get_mv();
+    pull_str_t s0 = PULL_STR_NONE, s1 = PULL_STR_NONE;
+    const bool p0 = board_caps()->la_5v && la_pins_pull_auto(la, io, &s0);
+    uint16_t changed = 0, affected = 0;
+    if (!la_pins_gpio_apply(&req, la_pull_mask_now(), &changed, &affected, err, sizeof(err))) return refuse(err, code, cc, why, wc);
+    const bool p1 = board_caps()->la_5v && la_pins_pull_auto(la, io, &s1);
+    if (p0 != p1 || s0 != s1) return best(why, wc, "the step changes the pin's pull-up (5 V mode)");
+    memset(f, 0, sizeof(*f));
+    f->kind = SEQ_FK_FPGA;
+    f->res = SEQ_RES_FPGA;
+    if (bp_json_flag(json, "trigger")) f->flags |= SEQ_FF_TRIGGER;
+    for (unsigned p = 1; p <= LA_PINS_COUNT; p++) {   /* la_pins_drive_mask's order */
+        if (!(changed & (1u << (p - 1u)))) continue;
+        const uint8_t fr[3] = { CMD_GPIO_SET, (uint8_t)(p - 1u), (uint8_t)la_pins_drive(p) };
+        if (!seq_frame_add(f, fr, 3)) return best(why, wc, "too many pins");
+    }
+    const uint8_t po[SEQ_PO_GPIO_LEN] = { SEQ_PO_GPIO, (uint8_t)changed, (uint8_t)((changed >> 8) | (reaped ? 0x80u : 0u)),
+                                          (uint8_t)(req.has_mode ? 1u + (unsigned)req.mode : 0u),
+                                          (uint8_t)(req.has_level ? 1u + req.level : 0u) };
+    return seq_frame_post(f, po, sizeof(po)) ? SEQ_SPLIT_BOUNDED : best(why, wc, "too many pins");
+}
+
+static int prep_step(const char *json, uint64_t t, bool reaped, seq_frame_t *f, char *code, size_t cc, char *why, size_t wc)
+{
+    char v[16], err[LA_PINS_ERR_MAX];
+    uint32_t steps = 0, us = 0, dir_la = 0;
+    unsigned la = 0;
+    const bool trig = bp_json_flag(json, "trigger");
+    if (!bp_json_get(json, "la", v, sizeof(v))) return refuse("missing la", code, cc, why, wc);
+    la = (unsigned)atoi(v);
+    if (!bp_json_get(json, "steps", v, sizeof(v)) || !la_step_parse_u32(v, &steps)) return refuse("invalid steps", code, cc, why, wc);
+    if (!bp_json_get(json, "delay_us", v, sizeof(v)) || !la_step_parse_u32(v, &us)) return refuse("invalid delay_us", code, cc, why, wc);
+    bool dir = false;
+    if (bp_json_get(json, "dir_la", v, sizeof(v))) {
+        dir_la = (uint32_t)atoi(v);
+        if (bp_json_get(json, "direction", v, sizeof(v))) dir = atoi(v) != 0;
+    }
+    la_step_plan_t plan;
+    if (!la_pins_plan_step(la, dir_la, &plan, err, sizeof(err))) return refuse(err, code, cc, why, wc);
+    /* trigger_out may pulse 1 us (the stepper's shortest half-phase); the la_step command keeps its 4 us floor */
+    if (trig ? (steps != 1u || us < 1u || us > LA_STEP_MAX_DELAY_US) : !la_step_args_ok(steps, us, err, sizeof(err)))
+        return refuse(trig ? "trigger_out: pulse must be 1 us to 65.535 ms" : err, code, cc, why, wc);
+    if (!s.train && la_step_running()) return best(why, wc, "a step train started before the run may still be running");
+    char pol[8] = "";
+    const bool low = bp_json_get(json, "polarity", pol, sizeof(pol)) && !strcmp(pol, "low");
+    if (low && !(la_pins_fn(la) == LA_FN_GPIO && la_pins_gpio(la) == LA_GPIO_OUTPUT && la_pins_level(la) == 1))
+        return refuse("trigger_out with polarity=\"low\" needs the pin driven high first (gpio high)", code, cc, why, wc);
+    memset(f, 0, sizeof(*f));
+    f->kind = SEQ_FK_FPGA;
+    f->res = SEQ_RES_FPGA;
+    if (trig) f->flags |= SEQ_FF_TRIGGER;
+    if (dir_la) {
+        const uint8_t fr[3] = { CMD_GPIO_SET, (uint8_t)(dir_la - 1u), dir ? 1u : 0u };
+        (void)seq_frame_add(f, fr, 3);
+        f->eff = 1;
+    }
+    const uint16_t w = step_delay_wire(us, signal_engine_fpga_version());
+    const uint8_t fr[6] = { CMD_GPIO_STEP, (uint8_t)(la - 1u), (uint8_t)steps, (uint8_t)(steps >> 8), (uint8_t)w, (uint8_t)(w >> 8) };
+    (void)seq_frame_add(f, fr, 6);
+    const uint64_t train_ns = (uint64_t)steps * 2u * us * 1000u;
+    f->dur_ns = train_ns > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)train_ns;
+    if (low) f->extra_us = (uint16_t)us;
+    const uint8_t fl = (uint8_t)((plan.claim_step ? 1u : 0u) | (plan.claim_dir ? 2u : 0u) | (dir ? 4u : 0u) | (reaped ? 0x80u : 0u));
+    const uint32_t train_us = (uint32_t)((train_ns + 999u) / 1000u > 0xFFFFFFFFull ? 0xFFFFFFFFull : (train_ns + 999u) / 1000u);
+    const uint8_t po[SEQ_PO_STEP_LEN] = { SEQ_PO_STEP, (uint8_t)la, (uint8_t)dir_la, fl, (uint8_t)train_us, (uint8_t)(train_us >> 8),
+                                          (uint8_t)(train_us >> 16), (uint8_t)(train_us >> 24) };
+    (void)seq_frame_post(f, po, sizeof(po));
+    /* the plan: what la_step_begin records */
+    if (dir_la && !plan.claim_dir) la_pins_set_level(dir_la, dir ? 1u : 0u);
+    uint8_t p = (uint8_t)la, d = (uint8_t)dir_la;
+    if (plan.claim_step) la_pins_claim(LA_FN_STEP, LA_GPIO_NONE, 0, &p, 1);
+    if (plan.claim_dir) la_pins_claim(LA_FN_STEP_DIR, LA_GPIO_NONE, 0, &d, 1);
+    s.train = true;
+    s.la = p; s.dir_la = d; s.flags = fl;
+    s.end_t = t + train_ns * SEQ_TICKS_PER_S / 1000000000ull - (uint64_t)f->extra_us * (SEQ_TICKS_PER_S / 1000000ull);
+    return SEQ_SPLIT_BOUNDED;
+}
+
+int seq_pod_split_prep(void *ctx, const char *json, uint8_t sec, uint64_t t, seq_frame_t *f, char *code, size_t cc,
+                       char *why, size_t wc)
+{
+    (void)ctx;
+    code[0] = why[0] = '\0';
+    /* the handlers' require_la_voltage: the profile's voltage now (what the first LA step would take) */
+    if (!la_voltage_from_profile()) {
+        snprintf(code, cc, "BP%04u", (unsigned)BP_E_LA_VOLTAGE_NOT_SET);
+        snprintf(why, wc, "the I/O voltage is not set");
+        return SEQ_SPLIT_REFUSE;
+    }
+    char verb[16];
+    if (!bp_json_get(json, "cmd", verb, sizeof(verb))) return SEQ_SPLIT_BEST;
+    const bool reaped = reap(sec, t);
+    if (!strcmp(verb, "gpio")) return prep_gpio(json, reaped, f, code, cc, why, wc);
+    if (!strcmp(verb, "la_step")) return prep_step(json, t, reaped, f, code, cc, why, wc);
+    return SEQ_SPLIT_BEST;
+}

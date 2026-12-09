@@ -155,6 +155,8 @@ SECTIONS
     *seq_prep.o(.text .text* .rodata .rodata*)
     *seq_result.o(.text .text* .rodata .rodata*)
     *seq_eval.o(.text .text* .rodata .rodata*)
+    *seq_split.o(.text .text* .rodata .rodata*)
+    *seq_split_pod.o(.text .text* .rodata .rodata*)
     . = ALIGN(4);
     __xip_seq_end = .;
   } >XIP_SEQ

@@ -161,6 +161,7 @@ static inline bool busy_read(void)
 #include "dac_link.h"      /* the flat cable's DAC pinout: no DAC frames on a mismatched pair */
 #include "module_link.h"
 #include "cloud_client.h"   /* caps resend after restoring an image */
+#include "seq_pod.h"       /* fpga_seq_write: timed sequences */
 #include "hw_worker.h"      /* hw_worker_is_current: SPI1 is the worker's */
 #include "ice40_switch.h"   /* skip a switch to the running image; switch counters */
 
@@ -2956,6 +2957,50 @@ int fpga_la_step(unsigned channel, uint32_t steps, uint32_t delay_us) {
           channel, (unsigned long)steps, (unsigned long)delay_us);
     return 0;
 }
+
+/* ---- timed sequences: the bounded FPGA write (seq_pod.h) -------------------------------------
+   The frames a split step prepared before t0, written with interrupts masked: no HAL, no DMA, no
+   logging. The hw worker owns SPI1 and every HAL transfer on it has finished (SPE off) when the
+   executor runs. Per frame: chip select low, the bytes into the TX FIFO (at most 7, the FIFO holds
+   16), 200 ns for the fabric to see chip select, CSTART, wait for EOT (bounded on TIM5, which runs
+   while a sequence does), clear the flags, SPI off, chip select high for 200 ns. Transmit only
+   (CFG2.COMM), as HAL_SPI_Transmit sets it; every HAL transfer sets COMM again itself.
+   By design at 3.906 MHz (gateware >= 52, /64): 6.14 us on the wire for 3 bytes, about 6.9 us a
+   GPIO_SET frame in all (about 1730 CPU cycles at 250 MHz, 1536 of them the wire). */
+#define SEQ_W_SETUP_TICKS   50u      /* 200 ns at 250 MHz */
+#define SEQ_W_GAP_TICKS     50u
+#define SEQ_W_EOT_TICKS     5000u    /* 20 us: a frame of 7 bytes at /128 takes 14 us */
+
+static void seq_spin(uint32_t ticks) { const uint32_t t0 = TIM5->CNT; while (TIM5->CNT - t0 < ticks) { } }
+
+int fpga_seq_write(const uint8_t *b, unsigned len) {
+    SPI_TypeDef *spi = ICE_SPI;
+    if (spi->CR1 & SPI_CR1_SPE) return -1;
+    spi->CFG2 = (spi->CFG2 & ~SPI_CFG2_COMM) | SPI_CFG2_COMM_0;   /* simplex transmit */
+    for (unsigned o = 0; o < len;) {
+        const unsigned n = b[o];
+        const uint8_t *p = b + o + 1u;
+        o += 1u + n;
+        if (n == 0u || n > 7u || o > len) return -1;
+        ICE_SPI_CS_PORT->BSRR = (uint32_t)ICE_SPI_CS_PIN << 16;     /* chip select low */
+        spi->CR2 = (spi->CR2 & ~SPI_CR2_TSIZE) | n;
+        spi->CR1 |= SPI_CR1_SPE;
+        for (unsigned i = 0; i < n; i++) *(volatile uint8_t *)&spi->TXDR = p[i];
+        seq_spin(SEQ_W_SETUP_TICKS);
+        spi->CR1 |= SPI_CR1_CSTART;
+        const uint32_t t0 = TIM5->CNT;
+        bool done;
+        while (!(done = (spi->SR & SPI_SR_EOT) != 0u) && TIM5->CNT - t0 < SEQ_W_EOT_TICKS) { }
+        spi->IFCR = SPI_IFCR_EOTC | SPI_IFCR_TXTFC;
+        spi->CR1 &= ~SPI_CR1_SPE;
+        ICE_SPI_CS_PORT->BSRR = ICE_SPI_CS_PIN;                     /* chip select high */
+        if (!done) return -1;
+        seq_spin(SEQ_W_GAP_TICKS);
+    }
+    return 0;
+}
+
+unsigned fpga_link_div(void) { return (unsigned)s_spi_div; }
 
 static bool spi_armed_local = false;   /* the same engine in SPI mode (below) */
 static bool i2c_armed_local = false;   /* the engine runs the I2C master (gw v55) */
