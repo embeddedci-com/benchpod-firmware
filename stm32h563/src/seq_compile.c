@@ -1529,7 +1529,7 @@ static int parse_stmt(cc_t *cc, uint8_t sec)
                     if (!rr) return -1;
                     rr[4] = SQ_OP_L; rr[5] = li; rr[6] = SQ_OP_END;
                 }
-                uint8_t slot;
+                uint8_t slot = 0;
                 TRY(var_slot(cc, &t, s0, &slot));
                 TRY(emit_step(cc, sec, SQ_K_SET, slot, t.line, t.col, 0, e, 0, NULL));
                 return bind_var(cc, &t, name, slot) || expect_nl(cc) ? -1 : 0;
