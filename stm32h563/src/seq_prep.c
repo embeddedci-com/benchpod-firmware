@@ -391,7 +391,8 @@ int seq_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t 
                 char code[8] = "", why[SEQ_MSG_MAX] = "";
                 if (r->h.gate && !r->h.gate(r->h.ctx, k_seq_def[st->bi].verb, r->pool + st->req_off, code, sizeof(code), why, sizeof(why))) {
                     char m[SEQ_MSG_MAX];
-                    snprintf(m, sizeof(m), "step %u (bp.%s) would be refused: %s", idx, bn->name, why);
+                    /* bounded so the message always fits SEQ_MSG_MAX (the full reason is in the gate's own code) */
+                    snprintf(m, sizeof(m), "step %u (bp.%.20s) would be refused: %.80s", idx, bn->name, why);
                     rc = perr(e, SEQ_E_STEP, st, (int)idx, m, NULL, NULL, "fix the cause or run the sequence another way; nothing ran");
                     snprintf(e->bp, sizeof(e->bp), "%s", code);
                     seq_run_free(r); return rc;
@@ -421,7 +422,7 @@ int seq_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t 
                         char na[40], nc[40];
                         seq_fmt_num(v.num, na, sizeof(na));
                         seq_fmt_num((double)cursor[s] / (double)SEQ_TICKS_PER_S, nc, sizeof(nc));
-                        snprintf(m, sizeof(m), "step %u: at(%s s) is before the %s s the earlier steps already reach", idx, na, nc);
+                        snprintf(m, sizeof(m), "step %u: at(%.20s s) is before the %.20s s the earlier steps already reach", idx, na, nc);
                         rc = perr(e, SEQ_E_TIME_BACKWARDS, st, (int)idx, m, NULL, NULL, "use increasing times for at(), or sleep() for relative waits");
                         seq_run_free(r); return rc;
                     }

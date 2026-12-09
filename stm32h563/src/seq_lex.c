@@ -186,7 +186,8 @@ void seq_lex_next(seq_lex_t *lx, seq_tok_t *t)
         if (peekc(lx, 0) == 'e' || peekc(lx, 0) == 'E') {
             int s = peekc(lx, 1);
             if (is_dig(s) || ((s == '+' || s == '-') && is_dig(peekc(lx, 2)))) {
-                if (n < sizeof(buf) - 1u) buf[n++] = 'e'; adv(lx);
+                if (n < sizeof(buf) - 1u) buf[n++] = 'e';
+                adv(lx);
                 if (peekc(lx, 0) == '+' || peekc(lx, 0) == '-') { if (n < sizeof(buf) - 1u) buf[n++] = (char)peekc(lx, 0); adv(lx); }
                 while (is_dig(peekc(lx, 0))) { if (n < sizeof(buf) - 1u) buf[n++] = (char)peekc(lx, 0); adv(lx); }
             }
