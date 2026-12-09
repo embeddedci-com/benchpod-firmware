@@ -970,7 +970,7 @@ static int wait_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx, 
         return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "name the pin in the wiring profile, or pass its LA number");
     }
     if (to == 0u || to > SEQ_WAIT_TIMEOUT_MAX_US) {
-        snprintf(m, sizeof(m), "step %u: bp.wait_for needs a timeout above 0 and at most 600 s", idx);
+        snprintf(m, sizeof(m), "step %u: bp.wait_for needs a timeout above 0 s and at most 600 s", idx);
         return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "for example timeout=10 * ms");
     }
     if (!wait_avail(r)) {
