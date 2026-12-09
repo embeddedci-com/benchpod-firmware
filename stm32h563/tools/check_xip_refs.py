@@ -11,7 +11,10 @@
    ".word"), not every halfword: two adjacent instructions read as one word can equal an address
    in an image (an IT then a MOVS reads 0x2009bfxx, inside the RAM-linked image), a false hit
    that comes and goes with the compiler version and the layout. A hit prints the disassembly
-   around it.
+   around it. In the data sections a word counts only at a multiple of 4 in its input section (from
+   the link map, when there is one): a pointer is aligned there, packed bytes across two entries
+   are not (mbedTLS's md_info table reads 0x20098030, an address in the RAM window). A hit names
+   its input section and object.
 2. Inside .xip, function addresses appear only in the table: XIP code hands no callback to
    anything that could run it outside a session.
 3. XIP objects (xip_mod_*.o, the prog image's protocol files, sensor_def_compile.o and
@@ -54,13 +57,12 @@ def section_bytes(elf, name):
         os.unlink(path)
 
 
-def map_owner(elf, addr):
-    """The input section and object that hold addr, from the link map next to the ELF ("" when there is none):
-    tells a real reference from data that happens to equal an address."""
+def map_sections(elf):
+    """The input sections of the link map next to the ELF: sorted (address, size, name, object); [] without a map."""
     path = os.path.splitext(elf)[0] + ".map"
     if not os.path.exists(path):
-        return ""
-    name = None
+        return []
+    out, name = [], None
     for line in open(path, errors="replace"):
         m = re.match(r"^ (\.\S+)\s*$", line)
         if m:
@@ -68,11 +70,20 @@ def map_owner(elf, addr):
             continue
         m = re.match(r"^ (\.\S+)?\s+0x([0-9a-f]+)\s+0x([0-9a-f]+)\s+(\S+)", line)
         if m:
-            lo, size = int(m.group(2), 16), int(m.group(3), 16)
-            if lo <= addr < lo + size:
-                return f" (in {m.group(1) or name} of {os.path.basename(m.group(4))}, +{addr - lo:#x})"
+            out.append((int(m.group(2), 16), int(m.group(3), 16), m.group(1) or name or "?", os.path.basename(m.group(4))))
             name = None
-    return ""
+    out.sort(key=lambda x: (x[0], x[1]))
+    return out
+
+
+def map_owner(secs, addr):
+    """(input section, object, offset in it) holding addr, or None."""
+    import bisect
+    k = bisect.bisect_right([x[0] for x in secs], addr) - 1
+    for j in range(k, max(k - 16, -1), -1):   # empty sections (and fill) at the same address come first
+        if secs[j][0] <= addr < secs[j][0] + secs[j][1]:
+            return secs[j][2], secs[j][3], addr - secs[j][0]
+    return None
 
 
 # (name, output section, table symbol, start symbol): one entry per image (src/xip_image.h)
@@ -344,6 +355,7 @@ def main(elf, build):
                            f"(a literal-pool word; the code around it, in {cur_at(dis_lines, k)}):\n{ctx}")
         if not text_words and size > 0x100:
             bad.append(".text has no .word in objdump's output: the literal pools were not found, so the check cannot run")
+    msecs = map_sections(elf)
     for name in INTERNAL:
         if name not in secs or name == ".text":
             continue
@@ -355,7 +367,14 @@ def main(elf, build):
             if w in all_funcs and not (v & 1):
                 continue
             if w in all_syms and w not in allowed:
-                bad.append(f"{name}+{i:#x} ({vma + i:#010x}) holds the address of {all_syms[w]}{map_owner(elf, vma + i)}")
+                own = map_owner(msecs, vma + i)
+                # A pointer sits at a multiple of 4 in its input section (the compiler aligns both): bytes
+                # elsewhere are packed data that equals an address by chance (mbedTLS's md_info entries
+                # read 0x20098030 across two of them).
+                if own and own[2] % 4:
+                    continue
+                where = f" (in {own[0]} of {own[1]}, +{own[2]:#x})" if own else ""
+                bad.append(f"{name}+{i:#x} ({vma + i:#010x}) holds the address of {all_syms[w]}{where}")
 
     # Inside an image: function pointers only in its table.
     for img, sec, lo, size, funcs, _, tlo in info:
