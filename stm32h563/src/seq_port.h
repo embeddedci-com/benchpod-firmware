@@ -4,10 +4,14 @@
 #ifndef SEQ_PORT_H
 #define SEQ_PORT_H
 #include "seq_prog.h"
+#include "seq_run.h"
 
 /* seq_cmd's compile port: 0, SEQ_E_*, or SEQ_PORT_NO_BLOB (err.msg says why). Heap work memory. */
 int seq_port_compile(const char *src, size_t len, int32_t line_offset, uint8_t *out, size_t cap, size_t *out_len,
                      seq_err_t *err);
+int seq_port_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t len, const char *args_json,
+                     seq_err_t *err);
+size_t seq_port_result(const seq_run_t *r, char *out, size_t cap);
 /* The hw worker's loop: one step of an async run. */
 void seq_poll(void);
 

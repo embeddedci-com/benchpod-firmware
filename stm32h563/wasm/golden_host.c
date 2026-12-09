@@ -12,6 +12,7 @@
 #include "sensor_def.h"
 
 uint32_t seqw_compile(const char *src, uint32_t len, int32_t line_offset);
+uint32_t seqw_plan(const char *src, uint32_t len, const char *args, uint32_t alen, const char *wiring, uint32_t wlen);
 
 static const char *g_dir;
 
@@ -163,7 +164,43 @@ static void c_seq(const char *src, int lo) {
     put_out(seqw_compile(src, (uint32_t)strlen(src), lo));
 }
 
+static void c_plan(const char *src, const char *args, const char *wiring) {
+    printf("{\"fn\":\"seq_plan\",\"text\":");
+    put_cstr(src);
+    printf(",\"args\":");
+    if (args) put_cstr(args); else printf("null");
+    printf(",\"wiring\":");
+    if (wiring) put_cstr(wiring); else printf("null");
+    put_out(seqw_plan(src, (uint32_t)strlen(src), args, args ? (uint32_t)strlen(args) : 0, wiring, wiring ? (uint32_t)strlen(wiring) : 0));
+}
+
+static void plan_cases(void) {
+    static const char *const boot =
+        "@on_pod\ndef boot(bp, pin=\"ENABLE\", hold=5 * ms, n=2):\n"
+        "    with setup():\n        bp.power_on(\"3v3\")\n"
+        "    try:\n        bp.gpio(pin).high()\n        sleep(2 * ms)\n        v = bp.adc_read(\"ext\")\n"
+        "        check(v > 0.5, \"rail low\")\n        at(20 * ms)\n        bp.gpio.pulse(pin, hold, n)\n        return v * 2\n"
+        "    finally:\n        bp.gpio(pin).low()\n        sleep(1 * ms)\n        bp.power_off(\"3v3\")\n";
+    c_plan(boot, NULL, "{\"ENABLE\":\"LA9\"}");
+    c_plan(boot, "{\"hold\":0.002,\"n\":3}", "{\"ENABLE\":\"LA9\"}");
+    c_plan(boot, "{\"pin\":\"LA4\"}", NULL);
+    c_plan(boot, "{\"hold\":-1}", "{\"ENABLE\":\"LA9\"}");
+    c_plan(boot, NULL, NULL);
+    c_plan(boot, "{\"hold\":4000}", "{\"ENABLE\":\"LA9\"}");
+    c_plan("def f(bp, d):\n    bp.i2c.write(0x50, d)\n    bp.i2c.write(0x51, b\"\\x01\\x02\\xff\")\n    bp.i2c.write(0x52, [1, 2, 3])\n", "{\"d\":{\"b64\":\"AQID\"}}", NULL);
+    c_plan("def f(bp, d):\n    bp.i2c.write(0x50, d)\n", NULL, NULL);
+    c_plan("def f(bp):\n    bp.set_la_voltage(3.3)\n    bp.gpio(1).high()\n    sleep(0.5)\n    at(0.2)\n", NULL, NULL);
+    c_plan("def f(bp):\n    sleep(0.5)\n    bp.set_la_voltage(3.3)\n", NULL, NULL);
+    c_plan("def f(bp):\n    bp.gpio(20).high()\n", NULL, NULL);
+    c_plan("def f(bp):\n    bp.gpio(\"NOPE\").high()\n", NULL, "{\"OTHER\":5}");
+    c_plan("def f(bp):\n    bp.power_on(\"9v\")\n", NULL, NULL);
+    c_plan("def f(bp):\n    sleep(4000)\n", NULL, NULL);
+    c_plan("def f(bp):\n    import time\n", NULL, NULL);
+    c_plan("def f(bp):\n    bp.reset_target(0.25)\n    bp.dac_output(\"3v3\", 1.25)\n    bp.uart.write(b\"AT\\r\\n\")\n", NULL, NULL);
+}
+
 static void seq_cases(void) {
+    plan_cases();
     static const char *const ok[] = {
         "def f(bp):\n    bp.gpio.write(\"LED\", 1)\n    sleep(10 * ms)\n    bp.gpio.write(\"LED\", 0)\n",
         "@on_pod\ndef f(bp, width=5 * ms, pin=\"BOOT0\"):\n    with setup():\n        bp.power_on(\"3v3\")\n    try:\n        bp.gpio.pulse(pin, width)\n        at(20 * ms)\n        v = bp.adc_read(\"ext\")\n        check(v > 3.0, \"rail low\")\n        return v\n    finally:\n        bp.power_off(\"3v3\")\n",

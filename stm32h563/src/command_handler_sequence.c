@@ -12,6 +12,7 @@
 #include "bp_log.h"
 #include "seq_clock.h"
 #include "seq_cmd.h"
+#include "wiring_store.h"
 #include "seq_port.h"
 #include "watchdog.h"
 
@@ -31,12 +32,53 @@ static void p_idle(void)
     vTaskDelay(pdMS_TO_TICKS(1));
 }
 /* The pod resolves no names itself: the SDK sends the wiring's names in the run request. */
-static int p_wire(const char *name, char *out, size_t cap) { (void)name; (void)out; (void)cap; return -1; }
+/* A name from the pod's default wiring profile (wiring_store): a signal (`signals[].name`, its `la`), else a role
+   key of the profile ("uart_rx", "supply", ...). The value as text: "5", "LA5", "3v3". A `wiring` map in the run
+   request is looked at first (seq_cmd.c). */
+static const char *find_in(const char *hay, size_t len, const char *needle)
+{
+    const size_t n = strlen(needle);
+    for (size_t i = 0; i + n <= len; i++) if (memcmp(hay + i, needle, n) == 0) return hay + i;
+    return NULL;
+}
+
+static int p_wire(const char *name, char *out, size_t cap)
+{
+    const wiring_index_t *idx = wiring_store_index();
+    const uint8_t *doc = wiring_store_doc();
+    if (!idx || !doc || idx->def == WIRING_NO_DEFAULT || name[0] == '\0') return -1;
+    const wiring_entry_t *w = &idx->e[idx->def];
+    const char *js = (const char *)doc + w->off;
+    char key[64];
+    if (snprintf(key, sizeof(key), "\"name\":\"%s\"", name) >= (int)sizeof(key)) return -1;
+    for (const char *hit = js; (hit = find_in(hit, (size_t)(js + w->len - hit), key)) != NULL; hit += 1) {
+        const char *b = hit, *e = hit;
+        while (b > js && *b != '{') b--;
+        while (e < js + w->len && *e != '}') e++;
+        char obj[160];
+        const size_t n = (size_t)(e - b) + 1u;
+        if (*b != '{' || e >= js + w->len || n >= sizeof(obj)) continue;
+        memcpy(obj, b, n); obj[n] = '\0';
+        if (bp_json_get(obj, "la", out, cap) && out[0]) return 0;
+    }
+    /* a role key of the profile: "name": value */
+    if (snprintf(key, sizeof(key), "\"%s\":", name) >= (int)sizeof(key)) return -1;
+    const char *p = find_in(js, w->len, key);
+    if (!p) return -1;
+    p += strlen(key);
+    while (p < js + w->len && (*p == ' ' || *p == '\t')) p++;
+    const bool quoted = *p == '"';
+    if (quoted) p++;
+    size_t o = 0;
+    while (p < js + w->len && o + 1 < cap && (quoted ? *p != '"' : (*p != ',' && *p != '}' && *p != ' '))) out[o++] = *p++;
+    out[o] = '\0';
+    return o && strcmp(out, "null") ? 0 : -1;
+}
 static void *p_alloc(size_t n) { return pvPortMalloc(n); }
 static void p_free(void *p) { vPortFree(p); }
 
 static const seq_ports_t k_ports = {
-    seq_port_compile, p_exec, p_gate, p_ticks, p_idle, p_wire, p_alloc, p_free, seq_clock_acquire, seq_clock_release,
+    seq_port_compile, seq_port_prepare, seq_port_result, p_exec, p_gate, p_ticks, p_idle, p_wire, p_alloc, p_free, seq_clock_acquire, seq_clock_release,
 };
 
 void seq_poll(void) { seq_cmd_poll(&k_ports); }

@@ -77,6 +77,8 @@ enum {
 enum {
     XIP_SEQ_FN_SELFTEST = 0,   /* uint32_t (*)(uint32_t seed) */
     XIP_SEQ_FN_COMPILE,        /* int (*)(seq_compile_args_t *): seq_compile (seq_prog.h) */
+    XIP_SEQ_FN_RESULT,         /* int (*)(seq_result_args_t *): seq_result_json (seq_run.h), after the last step */
+    XIP_SEQ_FN_PREPARE,        /* int (*)(seq_prepare_args_t *): seq_prepare (seq_run.h), before t0 only */
     XIP_SEQ_FN_COUNT
 };
 

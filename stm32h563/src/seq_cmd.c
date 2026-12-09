@@ -56,6 +56,7 @@ static int h_wire(void *c, const char *name, char *out, size_t cap)
 }
 static void *h_alloc(size_t n) { return s.ports->alloc(n); }
 static void h_release(void *p) { if (p) s.ports->release(p); }
+static size_t h_result(void *ctx, const seq_run_t *r, char *out, size_t cap) { (void)ctx; return s.ports->result(r, out, cap); }
 
 static void begin_ok(bp_emit_t *e) { bp_emit_raw(e, "{\"status\":\"ok\",\"data\":{"); }
 static void end_ok(bp_emit_t *e) { bp_emit_raw(e, "}}\n"); }
@@ -184,11 +185,13 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
     if (s.ports->clock_acquire && !s.ports->clock_acquire()) { f->kind = SEQ_X_BUSY; return -1; }
     s.conn = conn;
     s.abort = false;
-    const seq_hooks_t h = { NULL, h_exec, h_gate, h_ticks, h_idle, h_aborted, h_wire, h_alloc, h_release };
+    const seq_hooks_t h = { NULL, h_exec, h_gate, h_ticks, h_idle, h_aborted, h_wire, h_alloc, h_release, h_result };
     seq_err_t err;
-    if (seq_prepare(&s.run, &h, s.prog, s.prog_len, has_args ? args : NULL, &err) != 0) {
+    const int prc = s.ports->prepare(&s.run, &h, s.prog, s.prog_len, has_args ? args : NULL, &err);
+    if (prc != 0) {
         s.wiring[0] = '\0';
         if (s.ports->clock_release) s.ports->clock_release();
+        if (prc == SEQ_PORT_NO_BLOB) { f->kind = SEQ_X_BLOB; snprintf(f->msg, sizeof(f->msg), "%s", err.msg); return -1; }
         f->kind = SEQ_X_ERR; f->err = err;
         return -1;
     }

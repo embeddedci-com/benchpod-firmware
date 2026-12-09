@@ -4175,7 +4175,7 @@ The result:
 ```
 
 `status` is `done`, `failed` or `aborted`. Times are microseconds since the start of the step's section
-(the body, or `finally`); setup steps have none. A fault in setup skips the body and `finally`; a fault in
+(the body, or `finally`); setup steps have none. A fault in setup skips the body but still runs `finally` (setup may have changed state); a fault in
 the body stops it and runs `finally`. `late_us` is how late a step started after its planned time.
 
 Errors: `BP0097` (`seq_compile_error`, with `line`, `col`, `message`, `fix`), `BP0098`

@@ -17,6 +17,11 @@ typedef struct {
        err.msg saying why the image cannot run. */
     int (*compile)(const char *src, size_t len, int32_t line_offset, uint8_t *out, size_t cap, size_t *out_len,
                    seq_err_t *err);
+    /* Prepare (seq_prepare; the xip_seq image on the pod). 0, SEQ_E_*, or SEQ_PORT_NO_BLOB with err.msg. */
+    int (*prepare)(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t len, const char *args_json,
+                   seq_err_t *err);
+    /* The result JSON of a finished run (seq_result_json; the xip_seq image on the pod): its length, 0 on failure. */
+    size_t (*result)(const seq_run_t *r, char *out, size_t cap);
     void (*exec)(int conn, const char *json, char *reply, size_t cap);
     bool (*gate)(int conn, const char *verb, const char *json, char *code, size_t ccap, char *why, size_t wcap);
     uint32_t (*ticks)(void);

@@ -14,6 +14,10 @@
 
 #include "sd_wasm.h"
 #include "seq_prog.h"
+#include "seq_run.h"
+#include "seq_builtins.h"
+#include "bp_json.h"
+#include <stdio.h>
 
 #if defined(__wasm__)
 #define EXPORT(name) __attribute__((export_name(name)))
@@ -22,6 +26,11 @@
 #endif
 
 uint32_t sdw_out_text(const char *s, size_t n);
+void sdw_out_begin(void);
+void sdw_out_put(const char *s, size_t n);
+uint32_t sdw_out_finish(void);
+void *sdw_alloc(uint32_t n);
+void sdw_free(void *p);
 
 static _Alignas(8) uint8_t g_work[SEQ_CC_WORK];
 static _Alignas(8) uint8_t g_prog[SQ_PROG_MAX];
@@ -93,4 +102,91 @@ EXPORT("seq_compile") uint32_t seqw_compile(const char *src, uint32_t len, int32
     }
     g_text[g_n] = 0;
     return sdw_out_text(g_text, g_n);
+}
+
+/* ---- seq_plan: compile, bind the arguments, resolve the names, build every command, plan the times ----
+ *
+ *   seq_plan(src, len, args, args_len, wiring, wiring_len) -> out_len     JSON at out_ptr():
+ *     {"ok":true,"steps":[{"i":0,"line":5,"builtin":"gpio.high","cmd":"gpio","class":"F","section":"body",
+ *                          "planned_us":0,"request":{...}}],"total_us":N}
+ *     {"ok":false,"code":"seq_bad_argument","step":2,"line":7,"col":5,"message":"...","fix":"..."}
+ *
+ * Everything that needs no live pod: no gate checks (those need the pod's state), no clock. args is the run
+ * request's args object, wiring a map of names to "LA5" or "3v3" (either may be empty). */
+static char g_args[4096], g_wiring[4096];
+
+static void *plan_alloc(size_t n) { void *p = sdw_alloc((uint32_t)n); if (p) memset(p, 0, n); return p; }
+static void plan_release(void *p) { sdw_free(p); }
+static int plan_wire(void *ctx, const char *name, char *out, size_t cap)
+{
+    (void)ctx;
+    return g_wiring[0] && bp_json_get(g_wiring, name, out, cap) && out[0] ? 0 : -1;
+}
+
+static void put(const char *s) { sdw_out_put(s, strlen(s)); }
+static void putn(unsigned long v) { char t[24]; snprintf(t, sizeof(t), "%lu", v); put(t); }
+static void putj(const char *s)
+{
+    char t[2];
+    sdw_out_put("\"", 1);
+    for (; *s; s++) {
+        if (*s == '"' || *s == '\\') sdw_out_put("\\", 1);
+        if ((unsigned char)*s < 0x20) { put("?"); continue; }
+        t[0] = *s; sdw_out_put(t, 1);
+    }
+    sdw_out_put("\"", 1);
+}
+
+EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char *args, uint32_t alen, const char *wiring, uint32_t wlen)
+{
+    size_t plen = 0;
+    seq_err_t err;
+    memset(&err, 0, sizeof(err));
+    sdw_out_begin();
+    g_args[0] = g_wiring[0] = '\0';
+    if (args && alen && alen < sizeof(g_args)) { memcpy(g_args, args, alen); g_args[alen] = '\0'; }
+    if (wiring && wlen && wlen < sizeof(g_wiring)) { memcpy(g_wiring, wiring, wlen); g_wiring[wlen] = '\0'; }
+    int rc = seq_compile(g_work, sizeof(g_work), src, len, 0, g_prog, sizeof(g_prog), &plen, &err);
+    seq_run_t r;
+    memset(&r, 0, sizeof(r));
+    if (rc == 0) {
+        const seq_hooks_t h = { NULL, NULL, NULL, NULL, NULL, NULL, plan_wire, plan_alloc, plan_release, NULL };
+        rc = seq_prepare(&r, &h, g_prog, plen, g_args[0] ? g_args : NULL, &err);
+    }
+    if (rc != 0) {
+        put("{\"ok\":false,\"code\":"); putj(code_name(rc));
+        put(",\"step\":"); putn(err.step < 0 ? 0ul : (unsigned long)err.step);
+        put(",\"line\":"); putn(err.line); put(",\"col\":"); putn(err.col);
+        put(",\"message\":"); putj(err.msg); put(",\"fix\":"); putj(err.fix); put("}");
+        return sdw_out_finish();
+    }
+    static const char *const sec[] = { "setup", "body", "finally" };
+    put("{\"ok\":true,\"steps\":[");
+    bool first = true;
+    uint64_t end_ticks = 0;
+    for (unsigned i = 0; i < r.nsteps; i++) {
+        const seq_pstep_t *st = &r.steps[i];
+        if (st->sec != SQ_SEC_SETUP && st->t > end_ticks) end_ticks = st->t;
+        if (st->kind != SQ_K_CALL) continue;
+        const seq_bname_t *bn = &k_seq_names[st->bi];
+        const char *req = r.pool + st->req_off;
+        char verb[24];
+        unsigned vn = 0;
+        while (req[8 + vn] && req[8 + vn] != '"' && vn + 1 < sizeof(verb)) { verb[vn] = req[8 + vn]; vn++; }
+        verb[vn] = '\0';
+        if (!first) put(",");
+        first = false;
+        put("{\"i\":"); putn(i); put(",\"line\":"); putn(st->line); put(",\"builtin\":");
+        putj(bn->name);
+        put(",\"cmd\":"); putj(verb);
+        put(",\"class\":\""); { char c[2] = { "FBPRWS"[bn->cls < 6 ? bn->cls : 0], 0 }; put(c); }
+        put("\",\"section\":"); putj(sec[st->sec < 3 ? st->sec : 2]);
+        put(",\"planned_us\":"); putn((unsigned long)(st->sec == SQ_SEC_SETUP ? 0 : st->t * 1000000ull / SEQ_TICKS_PER_S));
+        put(",\"request\":");
+        sdw_out_put(req, st->req_len);
+        put("}");
+    }
+    put("],\"total_us\":"); putn((unsigned long)(end_ticks * 1000000ull / SEQ_TICKS_PER_S)); put("}");
+    seq_run_free(&r);
+    return sdw_out_finish();
 }

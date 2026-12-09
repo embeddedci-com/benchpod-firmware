@@ -54,6 +54,7 @@ for (const line of lines) {
     case "stimulus_validate": got = sd.stimulusValidateRaw(c.text); break;
     case "stimulus_sample": got = sd.stimulusSampleRaw(c.text, c.from_s, c.to_s, c.step_s); break;
     case "seq_compile": got = sd.seqCompileRaw(c.text, c.line_offset); break;
+    case "seq_plan": got = sd.seqPlanRaw(c.text, c.args, c.wiring); break;
     default: fail("unknown call " + c.fn); continue;
   }
   calls++;

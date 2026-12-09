@@ -55,7 +55,8 @@ static int f_wire(void *c, const char *name, char *out, size_t cap)
 static void *f_alloc(size_t n) { g_alloc_live++; return calloc(1, n); }
 static void f_free(void *p) { if (p) g_alloc_live--; free(p); }
 
-static const seq_hooks_t k_hooks = { NULL, f_exec, f_gate, f_ticks, f_idle, f_aborted, f_wire, f_alloc, f_free };
+static size_t f_result(void *ctx, const seq_run_t *r, char *out, size_t cap) { (void)ctx; return seq_result_json(r, out, cap); }
+static const seq_hooks_t k_hooks = { NULL, f_exec, f_gate, f_ticks, f_idle, f_aborted, f_wire, f_alloc, f_free, f_result };
 
 static _Alignas(8) uint8_t g_work[SEQ_CC_WORK + 64];
 static uint8_t g_prog[SQ_PROG_MAX];
@@ -141,13 +142,13 @@ static void test_fault(void)
     CHECK(strstr(r.result, "check failed: never"), "message: %s", r.result);
     seq_run_free(&r);
 
-    /* a failed setup: the body and the finally do not run */
+    /* a failed setup: the body does not run; finally does (setup may have changed state) */
     reset();
     compile("def f(bp):\n    with setup():\n        bp.ping()\n    try:\n        bp.gpio(1).high()\n    finally:\n        bp.gpio(1).low()\n");
     CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &e) == 0, "prepare");
     g_fail_verb = "ping";
     seq_run_sync(&r);
-    CHECK(g_ncalls == 1, "setup failure ran %u calls", g_ncalls);
+    CHECK(g_ncalls == 2, "setup failure ran %u calls (setup + finally)", g_ncalls);
     seq_run_free(&r);
 }
 
@@ -236,6 +237,73 @@ static void test_long(void)
     seq_run_free(&r);
 }
 
+static int test_res(void *c, unsigned step, double *out)
+{
+    const seq_run_t *r = (const seq_run_t *)c;
+    if (step >= r->nsteps || r->res[step].ran != 1) return -1;
+    *out = r->res[step].value;
+    return 0;
+}
+
+/* A check that depends on a read is evaluated by the executor's own small evaluator: it must agree with
+   seq_eval.c (which prepare and the result use) on every operator. */
+static void test_deferred_checks(void)
+{
+    static const char *const ex[] = {
+        "v > 3.0", "v * 2 == 6.6", "round(v, 1) == 3.3", "abs(v - 5) < 2", "max(v, 4) > 3.9 and min(v, 1) < 2", "not v < 3",
+        "v ** 2 // 3 % 5 >= 3", "(v + 1) / 2 < 2.1", "-v < 0", "round(v) == 3", "v % 2 > 1.2", "v == 3.3 or v > 100",
+        "round(v * 100, -1) == 330", "v != 3.3", "v <= 3.3 and v >= 3.3", "min(1, 2, v) == 1", "v > 3 and v < 2",
+    };
+    for (unsigned i = 0; i < sizeof(ex) / sizeof(ex[0]); i++) {
+        char src[200];
+        snprintf(src, sizeof(src), "def f(bp):\n    v = bp.adc_read(\"ext\")\n    check(%s, \"m\")\n", ex[i]);
+        reset();
+        compile(src);
+        seq_run_t r; seq_err_t e;
+        CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &e) == 0, "prepare %s: %s", ex[i], e.msg);
+        seq_run_sync(&r);
+        int ck = -1;
+        for (unsigned k = 0; k < r.nsteps; k++) if (r.steps[k].kind == SQ_K_CHECK) ck = (int)k;
+        CHECK(ck >= 0, "no check step");
+        if (ck >= 0) {
+            const seq_env_t env = { r.prog, r.params, r.locals, r.nlocals, test_res, &r };
+            seq_val_t v; char et[64];
+            CHECK(seq_eval(&env, r.steps[ck].expr, &v, et, sizeof(et)) == SEQ_EV_OK, "seq_eval %s: %s", ex[i], et);
+            CHECK((seq_truthy(&v) != 0) == !r.failed, "%s: seq_eval says %d, the executor %s", ex[i], seq_truthy(&v), r.failed ? "failed it" : "passed it");
+        }
+        seq_run_free(&r);
+    }
+    /* a check that does not depend on a read is settled in prepare (strings work there) */
+    reset();
+    compile("def f(bp, name=\"x\"):\n    check(name == \"x\", \"same\")\n    check(1 > 2, \"never\")\n");
+    seq_run_t r; seq_err_t e;
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &e) == 0, "prepare");
+    CHECK((r.steps[0].flags & SEQ_PF_CK_KNOWN) && (r.steps[0].flags & SEQ_PF_CK_TRUE), "string check not settled");
+    seq_run_sync(&r);
+    CHECK(r.failed && strstr(r.result, "check failed: never"), "constant false check: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+}
+
+static void test_bytes_args(void)
+{
+    reset();
+    compile("def f(bp, d):\n    bp.i2c.write(0x50, d)\n    bp.i2c.write(0x51, b\"\\x01\\x02\\xff\")\n    bp.i2c.write(0x52, [1, 2, 3])\n");
+    seq_run_t r; seq_err_t e;
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, "{\"d\":{\"b64\":\"AQID\"}}", &e) == 0, "prepare: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(g_ncalls == 3, "calls %u", g_ncalls);
+    CHECK(strstr(g_calls[0].json, "\"write\":\"AQID\""), "b64 arg: %s", g_calls[0].json);
+    CHECK(strstr(g_calls[1].json, "\"write\":\"AQL_\""), "literal: %s", g_calls[1].json);
+    CHECK(strstr(g_calls[2].json, "\"write\":\"AQID\""), "list: %s", g_calls[2].json);
+    seq_run_free(&r);
+    /* an array works for the same argument, and a bad b64 is refused */
+    reset();
+    compile("def f(bp, d):\n    bp.i2c.write(0x50, d)\n");
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, "{\"d\":[1,2,3]}", &e) == 0, "array arg: %s", e.msg);
+    seq_run_free(&r);
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, "{\"d\":{\"b64\":\"!!\"}}", &e) != 0, "bad b64 accepted");
+}
+
 int main(void)
 {
     test_run_ok();
@@ -244,6 +312,8 @@ int main(void)
     test_prepare_errors();
     test_requests();
     test_long();
+    test_deferred_checks();
+    test_bytes_args();
     if (fails) { printf("test_seq_run: %d FAILED\n", fails); return 1; }
     printf("test_seq_run: all checks passed\n");
     return 0;

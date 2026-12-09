@@ -28,6 +28,7 @@
 /* Standard or URL base64, padding optional. 0 ok, -1 malformed or out too small. */
 int seq_b64_decode(const char *in, size_t n, uint8_t *out, size_t cap, size_t *out_len);
 
+struct seq_run;
 typedef struct {
     void *ctx;
     /* Run one JSON command through the gates and the verb's handler as the sequence's own connection.
@@ -48,14 +49,24 @@ typedef struct {
     int (*wire)(void *ctx, const char *name, char *out, size_t cap);
     void *(*alloc)(size_t n);
     void (*release)(void *p);
+    /* The result JSON of a finished run into out (the length, 0 when it cannot be built). On the pod this
+       is seq_result_json inside the xip_seq image; without it the run's result has no step list. */
+    size_t (*result)(void *ctx, const struct seq_run *r, char *out, size_t cap);
 } seq_hooks_t;
+
+/* seq_pstep_t.flags, set by prepare for a check whose condition does not depend on a read: the executor
+   does not evaluate it. */
+#define SEQ_PF_CK_KNOWN  0x10u
+#define SEQ_PF_CK_TRUE   0x20u
+#define SEQ_PF_CK_ERR    0x40u
 
 typedef struct {
     uint8_t  sec, kind, bi, flags;
     uint16_t line, col, expr, id;     /* expr/id as in the STEP record */
     uint16_t req_off, req_len;        /* the JSON command in the pool (CALL) */
     int8_t   pin;                     /* gpio read: the LA channel whose bit is the value */
-    uint8_t  pad[3];
+    uint8_t  ret, vbit;               /* a read: SEQ_RET_* of the table, and whether the value is one bit of the reply */
+    uint16_t key_off;                 /* the pool offset of "reply key\0scale", for a value read */
     uint64_t t;                       /* planned time of the step in ticks from the section's start */
 } seq_pstep_t;
 
@@ -99,6 +110,7 @@ typedef struct seq_run {
     uint64_t    timeout_ticks;        /* the body may run this long (0: no limit) */
     bool        timed_out;
     uint64_t    started_ticks;
+    int       (*res_fn)(void *ctx, unsigned step, double *out);   /* a read's number (seq_run.c), for seq_result.c */
     char       *result;               /* the result JSON, built when the run ends */
     uint32_t    result_len;
 } seq_run_t;
@@ -109,6 +121,15 @@ typedef struct seq_run {
 int seq_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t len, const char *args_json,
                 seq_err_t *err);
 void seq_run_free(seq_run_t *r);
+
+/* seq_result.c (xip_seq on the pod): not called by seq_run.c except through seq_hooks_t.result. */
+typedef struct { const seq_run_t *r; char *out; size_t cap; size_t n; } seq_result_args_t;
+
+/* The arguments of seq_prepare in one struct (the xip_seq table entry takes one pointer). */
+typedef struct {
+    seq_run_t *r; const seq_hooks_t *h; const uint8_t *prog; size_t len; const char *args_json;
+    seq_err_t *err; int rc;
+} seq_prepare_args_t;
 
 /* Execute. seq_pump() returns SEQ_PUMP_PENDING when the next step is more than SEQ_SPIN_TICKS away (the
    caller does other work, then pumps again) and SEQ_PUMP_DONE when the run is over (result built). */
