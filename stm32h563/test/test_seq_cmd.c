@@ -146,6 +146,21 @@ static void test_flow(void)
           "trigger_out name: %s", g_fail.err.msg);
     rc = cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\",\"require\":null,\"trigger_out\":null,\"allow_overlap\":false}");
     CHECK(rc == 0 && strstr(g_reply, "\"status\":\"done\""), "null options: %s", g_reply);
+    /* capture (phase 3): an object; this port has no capture hooks, so it is refused as the board's */
+    CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\",\"capture\":{\"la\":[1]}}") < 0 && g_fail.kind == SEQ_X_ERR && g_fail.err.code == SEQ_E_CAPTURE &&
+          !strcmp(g_fail.err.bp, "board"), "capture without hooks: %d %s", g_fail.err.code, g_fail.err.msg);
+    CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\",\"capture\":[1]}") < 0 && g_fail.kind == SEQ_X_BAD && strstr(g_fail.msg, "capture"), "capture not an object");
+    CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\",\"capture\":{\"la\":[1],\"pre\":1}}") < 0 && g_fail.err.code == SEQ_E_BAD_ARG &&
+          strstr(g_fail.err.msg, "unknown member"), "capture member: %s", g_fail.err.msg);
+    {
+        char big[400];
+        int n = snprintf(big, sizeof(big), "{\"cmd\":\"sequence\",\"op\":\"run\",\"capture\":{\"la\":[1],\"pad\":\"");
+        for (int i = 0; i < 200; i++) big[n++] = 'a';
+        snprintf(big + n, sizeof(big) - (size_t)n, "\"}}");
+        CHECK(cmd(1, big) < 0 && g_fail.kind == SEQ_X_BAD && strstr(g_fail.msg, "191"), "big capture: %s", g_fail.msg);
+    }
+    rc = cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\",\"capture\":null}");
+    CHECK(rc == 0 && strstr(g_reply, "\"status\":\"done\""), "capture null: %s", g_reply);
 }
 
 static void test_errors(void)

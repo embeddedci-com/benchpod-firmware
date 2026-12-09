@@ -173,6 +173,7 @@ SECTIONS
     *seq_split.o(.text .text* .rodata .rodata*)
     *seq_split_pod.o(.text .text* .rodata .rodata*)
     *seq_pod_wire.o(.text .text* .rodata .rodata*)
+    *seq_cap.o(.text .text* .rodata .rodata*)
     *(.xip_seqp.text*)
     . = ALIGN(4);
     __xip_seqp_end = .;

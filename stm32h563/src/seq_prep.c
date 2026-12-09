@@ -732,6 +732,10 @@ static void leads(seq_run_t *r)
         const int64_t n = (int64_t)st->comp_ns + SEQ_GUARD_NS + pre_ns(r, st) - ns_of(st->t);
         if (n > need) need = n;
     }
+    if (r->cap.state == SEQ_CAPS_PLANNED) {   /* the capture's start window, before the others */
+        const int64_t n = (int64_t)r->cap.comp_ns + SEQ_GUARD_NS - r->cap.start_ns;
+        if (n > need) need = n;
+    }
     r->lead[1] = need > 0 ? (uint32_t)((need + 2000) * (int64_t)SEQ_TICKS_PER_S / 1000000000) : 0u;
 }
 
@@ -746,6 +750,57 @@ static int pin_opt(seq_run_t *r, const char *txt, const char *what, int8_t *out,
     if (pin_value(r, &v, &pv) != 0)
         return perr(e, SEQ_E_BAD_ARG, NULL, -1, what, ": not a pin and not a wiring name: ", txt, "use 1..14, \"LA5\" or a name from the wiring");
     *out = (int8_t)pv;
+    return 0;
+}
+
+/* ---- the run's capture (phase 3, seq_cap.c) ---- */
+
+static int cap_refuse(seq_err_t *e, const seq_pstep_t *st, int step, const char *reason, const char *m, const char *fix)
+{
+    perr(e, SEQ_E_CAPTURE, st, step, m, NULL, NULL, fix);
+    snprintf(e->bp, sizeof(e->bp), "%s", reason);
+    return e->code;
+}
+
+/* After schedule(): the window (pre_us before t0 to post_us after the body's last step), the rates and sample
+   counts, the start frame. Steps that use the capture engine themselves are refused. */
+static int cap_plan(seq_run_t *r, uint32_t bit_ns, seq_err_t *e)
+{
+    seq_cap_t *c = &r->cap;
+    int64_t first = INT64_MAX / 4, end = 0;
+    for (unsigned i = 0; i < r->nsteps; i++) {
+        const seq_pstep_t *st = &r->steps[i];
+        if (st->sec == SQ_SEC_SETUP || st->kind != SQ_K_CALL) continue;
+        char verb[24];
+        req_verb(r, st, verb, sizeof(verb));
+        if (!strcmp(verb, "adc_read") || !strcmp(verb, "adc_range")) {
+            char m[SEQ_MSG_MAX];
+            snprintf(m, sizeof(m), "capture: step %u (bp.%.20s) needs the capture engine the run's capture holds", i, k_seq_names[st->bi].name);
+            return cap_refuse(e, st, (int)i, "engine", m, "read the ADC from the capture's samples, or move the step into setup()");
+        }
+        if (st->sec != SQ_SEC_BODY) continue;
+        const int64_t t = ns_of(st->t);
+        const int64_t w = st->level == SEQ_LV_BOUNDED ? t - (int64_t)st->comp_ns - SEQ_GUARD_NS - pre_ns(r, st) : t;
+        if (w < first) first = w;
+        if (t + (int64_t)st->dur_us * 1000 > end) end = t + (int64_t)st->dur_us * 1000;
+    }
+    if (r->trig_frame != SQ_NONE && r->trig_step < 0 && -(int64_t)r->trig_comp_ns - SEQ_GUARD_NS < first)
+        first = -(int64_t)r->trig_comp_ns - SEQ_GUARD_NS;
+    c->body_end_ns = end;
+    seq_cap_facts_t f = { 0, true, 0 };
+    char why[SEQ_MSG_MAX] = "", reason[12] = "";
+    if (r->h.cap_facts && r->h.cap_facts(r->h.ctx, &f, why, sizeof(why)) != 0)
+        return cap_refuse(e, NULL, -1, "engine", why, "stop the capture, DAC stream or loop that uses the capture engine, then run again");
+    if (r->h.exec && !r->h.cap)
+        return cap_refuse(e, NULL, -1, "board", "capture: this pod cannot capture during a run", "run without capture");
+    seq_frame_t fr;
+    if (seq_cap_plan(c, &f, first, bit_ns, &fr, reason, sizeof(reason), why, sizeof(why)) != 0)
+        return cap_refuse(e, NULL, -1, reason, why, !strcmp(reason, "rate") ? "lower the rate" :
+                          !strcmp(reason, "memory") ? "lower the rate, pre_us or post_us" :
+                          !strcmp(reason, "bandwidth") ? "lower a rate, or stop the DAC waveform" :
+                          !strcmp(reason, "gateware") ? "update the pod's firmware and gateware" : "capture the LA only, or switch the analog module on");
+    if ((c->frame = frame_store(r, &fr)) == SQ_NONE)
+        return perr(e, SEQ_E_TOO_MANY_STEPS, NULL, -1, "the pod is out of memory", NULL, NULL, "try again");
     return 0;
 }
 
@@ -779,6 +834,19 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
     if (r->trig_la > 0 && r->trig_la == r->mark_la) {
         rc = perr(e, SEQ_E_BAD_ARG, NULL, -1, "trigger_out and mark_steps name the same pin", NULL, NULL, "use two pins");
         seq_run_free(r); return rc;
+    }
+    if (r->opts.capture && r->opts.capture[0]) {
+        char m[SEQ_MSG_MAX], names[14][SEQ_CAP_NAME_MAX];
+        unsigned nn = 0;
+        if (seq_cap_parse(r->opts.capture, &r->cap, names, &nn, m, sizeof(m)) != 0) {
+            rc = perr(e, SEQ_E_BAD_ARG, NULL, -1, m, NULL, NULL, "see capture in the run options (docs/API.md)");
+            seq_run_free(r); return rc;
+        }
+        for (unsigned i = 0; i < nn; i++) {   /* wiring names */
+            int8_t la;
+            if ((rc = pin_opt(r, names[i], "capture la", &la, e)) != 0) { seq_run_free(r); return rc; }
+            r->cap.la_mask |= (uint16_t)(1u << (la - 1));
+        }
     }
 
     /* locals first: an expression only refers to earlier records */
@@ -895,6 +963,7 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
     r->run_id = 0;
     if (!sp.body_seen && (rc = body_start(r, &sp, e)) != 0) { seq_run_free(r); return rc; }
     if ((rc = require_check(r, e)) != 0 || (rc = schedule(r, e)) != 0) { seq_run_free(r); return rc; }
+    if (r->cap.state && (rc = cap_plan(r, sp.bit_ns, e)) != 0) { seq_run_free(r); return rc; }
     leads(r);
     return 0;
 }
@@ -912,6 +981,7 @@ int seq_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t 
     if (opts) r->opts = *opts;
     if (h->split_session) h->split_session(h->ctx, true);
     const int rc = prepare(r, h, prog, len, args_json, e);
+    r->opts.capture = NULL;   /* the caller's text: parsed into r->cap */
     if (h->split_session) h->split_session(h->ctx, false);
     return rc;
 }

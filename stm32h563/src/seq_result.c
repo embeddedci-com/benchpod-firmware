@@ -11,6 +11,23 @@
 
 static const char *str_at(const seq_run_t *r, uint16_t off) { return off == SQ_NONE ? "" : (const char *)r->prog + off + 4; }
 static int32_t to_us(uint64_t t) { return (int32_t)(t * 1000000ull / SEQ_TICKS_PER_S); }
+
+/* The body's last step's real end, ns from t0 (-1: none ran): a write's change plus its resource's busy
+   time (a step train), or a handler's return. */
+static int64_t body_last_end(const seq_run_t *r)
+{
+    int64_t end = -1;
+    for (unsigned i = 0; i < r->nsteps; i++) {
+        const seq_pstep_t *st = &r->steps[i];
+        const seq_sres_t *rs = &r->res[i];
+        if (st->sec != SQ_SEC_BODY || st->kind != SQ_K_CALL || !rs->ran) continue;
+        int64_t e = (int64_t)rs->end_us * 1000;
+        const int64_t eff = (int64_t)(st->t * 1000000000ull / SEQ_TICKS_PER_S) + rs->late_ns + (int64_t)st->dur_us * 1000;
+        if (eff > e) e = eff;
+        if (e > end) end = e;
+    }
+    return end;
+}
 size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
 {
     bp_emit_t e;
@@ -103,6 +120,23 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
         bp_emit_raw(&e, "}");
         if (!bp_emit_ok(&e)) { bp_emit_rewind(&e, mark); break; }
     }
+    /* the capture stopped early or holds less than its window (a warning: ok and status stay) */
+    const int64_t body_end = r->cap.state ? body_last_end(r) : -1;
+    if (r->cap.state) {
+        char cj[640];
+        bp_emit_t ce;
+        bp_emit_init(&ce, cj, sizeof(cj));
+        seq_cap_json(&r->cap, &ce, true, body_end);
+        const char *er = strstr(cj, "\"error\":{");
+        const char *m = er ? strstr(er, "\"message\":") : NULL;
+        if (bp_emit_ok(&ce) && m) {   /* m ends with the error object's and the capture's closing braces */
+            const size_t mark = bp_emit_len(&e);
+            bp_emit(&e, "%s{\"cat\":\"capture\",\"step\":-1,\"line\":0,\"code\":\"\",\"message\":", e.buf[bp_emit_len(&e) - 1] != '[' ? "," : "");
+            bp_emit_raw(&e, m + 10);
+            if (!bp_emit_ok(&e)) bp_emit_rewind(&e, mark);
+            else bp_emit_rewind(&e, bp_emit_len(&e) - 1);
+        }
+    }
     bp_emit_raw(&e, "],\"checks\":[");
     first = true;
     for (unsigned i = 0; i < r->nsteps; i++) {
@@ -141,6 +175,10 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
         bp_emit_raw(&e, "}");
     }
     if (r->mark_la > 0) bp_emit(&e, ",\"mark_steps\":{\"la\":%d}", r->mark_la);
+    if (r->cap.state) {
+        bp_emit_raw(&e, ",\"capture\":");
+        seq_cap_json(&r->cap, &e, true, body_end);
+    }
     bp_emit_raw(&e, "}");
     return bp_emit_ok(&e) ? e.len : 0;
 }
