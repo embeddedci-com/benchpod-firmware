@@ -161,6 +161,16 @@ static void test_flow(void)
     }
     rc = cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\",\"capture\":null}");
     CHECK(rc == 0 && strstr(g_reply, "\"status\":\"done\""), "capture null: %s", g_reply);
+    /* start_on (phase 4): this port has no edge latch, so it is refused as the gateware's */
+    CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\",\"start_on\":{\"la\":6,\"edge\":\"falling\"},\"start_timeout_ms\":200}") < 0 &&
+          g_fail.kind == SEQ_X_ERR && g_fail.err.code == SEQ_E_WAIT && !strcmp(g_fail.err.bp, "gateware") && g_fail.err.step == -1,
+          "start_on without a latch: %d %s", g_fail.err.code, g_fail.err.msg);
+    CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\",\"start_on\":6}") < 0 && g_fail.kind == SEQ_X_BAD && strstr(g_fail.msg, "start_on"), "start_on not an object");
+    CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\",\"start_on\":{\"edge\":\"rising\"}}") < 0 && g_fail.kind == SEQ_X_BAD, "start_on without a pin");
+    CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\",\"start_on\":{\"la\":6,\"edge\":\"up\"}}") < 0 && g_fail.kind == SEQ_X_BAD, "start_on edge");
+    CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\",\"start_on\":{\"la\":6},\"start_timeout_ms\":0}") < 0 && g_fail.kind == SEQ_X_BAD, "start_timeout_ms 0");
+    rc = cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\",\"start_on\":null,\"start_timeout_ms\":null}");
+    CHECK(rc == 0 && strstr(g_reply, "\"status\":\"done\""), "start_on null: %s", g_reply);
 }
 
 static void test_errors(void)
