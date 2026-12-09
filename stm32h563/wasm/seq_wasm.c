@@ -67,6 +67,8 @@ static const char *code_name(int c)
     case SEQ_E_NOT_TIMED: return "seq_step_not_timed";
     case SEQ_E_TIME_BACKWARDS: return "seq_time_backwards";
     case SEQ_E_TOO_LONG: return "seq_too_long";
+    case SEQ_E_SCHEDULE: return "seq_schedule_conflict";
+    case SEQ_E_LEVEL: return "seq_level_not_met";
     default: return "seq_compile_error";
     }
 }
@@ -106,14 +108,18 @@ EXPORT("seq_compile") uint32_t seqw_compile(const char *src, uint32_t len, int32
 
 /* ---- seq_plan: compile, bind the arguments, resolve the names, build every command, plan the times ----
  *
- *   seq_plan(src, len, args, args_len, wiring, wiring_len) -> out_len     JSON at out_ptr():
+ *   seq_plan(src, len, args, args_len, wiring, wiring_len[, opts, opts_len]) -> out_len     JSON at out_ptr():
  *     {"ok":true,"steps":[{"i":0,"line":5,"builtin":"gpio.high","cmd":"gpio","class":"F","section":"body",
- *                          "planned_us":0,"request":{...}}],"total_us":N}
- *     {"ok":false,"code":"seq_bad_argument","step":2,"line":7,"col":5,"message":"...","fix":"..."}
+ *                          "planned_us":0,"level":"bounded","resource":"fpga","effect_us":6.5,"request":{...}}],"total_us":N}
+ *     {"ok":false,"code":"seq_bad_argument","step":2,"line":7,"col":5,"message":"...","fix":"...","other":3,"resource":"fpga"}
  *
  * Everything that needs no live pod: no gate checks (those need the pod's state), no clock. args is the run
- * request's args object, wiring a map of names to "LA5" or "3v3" (either may be empty). */
-static char g_args[4096], g_wiring[4096];
+ * request's args object, wiring a map of names to "LA5" or "3v3" (either may be empty), opts the run options
+ * (trigger_out, mark_steps, require, allow_overlap; may be left out). level is what the step's command runs at
+ * from its request alone, with the same schedule check as the pod; the pod may still run a step best effort
+ * (its pin state before the run decides, for example a pull-up change in 5 V mode). effect_us (bounded steps):
+ * when the change reaches the pin, at the FPGA link's 3.906 MHz. */
+static char g_args[4096], g_wiring[4096], g_opts[256];
 
 static void *plan_alloc(size_t n) { void *p = sdw_alloc((uint32_t)n); if (p) memset(p, 0, n); return p; }
 static void plan_release(void *p) { sdw_free(p); }
@@ -137,8 +143,22 @@ static void putj(const char *s)
     sdw_out_put("\"", 1);
 }
 
-EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char *args, uint32_t alen, const char *wiring, uint32_t wlen)
+EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char *args, uint32_t alen, const char *wiring, uint32_t wlen,
+                                      const char *opts, uint32_t olen)
 {
+    seq_opts_t o;
+    memset(&o, 0, sizeof(o));
+    g_opts[0] = '\0';
+    if (opts && olen && olen < sizeof(g_opts)) { memcpy(g_opts, opts, olen); g_opts[olen] = '\0'; }
+    if (g_opts[0]) {
+        char v[16];
+        (void)bp_json_get_fit(g_opts, "trigger_out", o.trigger_out, sizeof(o.trigger_out));
+        (void)bp_json_get_fit(g_opts, "mark_steps", o.mark_steps, sizeof(o.mark_steps));
+        if (!strcmp(o.trigger_out, "null")) o.trigger_out[0] = '\0';
+        if (!strcmp(o.mark_steps, "null")) o.mark_steps[0] = '\0';
+        if (bp_json_get(g_opts, "require", v, sizeof(v))) o.require = !strcmp(v, "bounded") ? SEQ_REQ_BOUNDED : !strcmp(v, "hard") ? SEQ_REQ_HARD : SEQ_REQ_NONE;
+        o.allow_overlap = bp_json_flag(g_opts, "allow_overlap");
+    }
     size_t plen = 0;
     seq_err_t err;
     memset(&err, 0, sizeof(err));
@@ -150,14 +170,16 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
     seq_run_t r;
     memset(&r, 0, sizeof(r));
     if (rc == 0) {
-        const seq_hooks_t h = { NULL, NULL, NULL, NULL, NULL, NULL, plan_wire, plan_alloc, plan_release, NULL };
-        rc = seq_prepare(&r, &h, g_prog, plen, g_args[0] ? g_args : NULL, &err);
+        const seq_hooks_t h = { .wire = plan_wire, .alloc = plan_alloc, .release = plan_release };
+        rc = seq_prepare(&r, &h, g_prog, plen, g_args[0] ? g_args : NULL, &o, &err);
     }
     if (rc != 0) {
         put("{\"ok\":false,\"code\":"); putj(code_name(rc));
         put(",\"step\":"); putn(err.step < 0 ? 0ul : (unsigned long)err.step);
         put(",\"line\":"); putn(err.line); put(",\"col\":"); putn(err.col);
-        put(",\"message\":"); putj(err.msg); put(",\"fix\":"); putj(err.fix); put("}");
+        put(",\"message\":"); putj(err.msg); put(",\"fix\":"); putj(err.fix);
+        if (rc == SEQ_E_SCHEDULE) { put(",\"other\":"); put(err.other < 0 ? "-1" : ""); if (err.other >= 0) putn((unsigned long)err.other); put(",\"resource\":"); putj(err.bp); }
+        put("}");
         return sdw_out_finish();
     }
     static const char *const sec[] = { "setup", "body", "finally" };
@@ -182,6 +204,17 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
         put(",\"class\":\""); { char c[2] = { "FBPRWS"[bn->cls < 6 ? bn->cls : 0], 0 }; put(c); }
         put("\",\"section\":"); putj(sec[st->sec < 3 ? st->sec : 2]);
         put(",\"planned_us\":"); putn((unsigned long)(st->sec == SQ_SEC_SETUP ? 0 : st->t * 1000000ull / SEQ_TICKS_PER_S));
+        if (st->sec == SQ_SEC_BODY) {
+            const bool bnd = st->level == SEQ_LV_BOUNDED;
+            put(",\"level\":"); putj(bnd ? "bounded" : "best_effort");
+            if (st->res) { put(",\"resource\":"); putj(seq_res_name(st->res)); }
+            if (bnd) {   /* in 1/10 us, rounded */
+                const unsigned long t10 = (unsigned long)((st->t * 10000000ull / SEQ_TICKS_PER_S) + (st->comp_ns + 50u) / 100u);
+                put(",\"effect_us\":"); putn(t10 / 10u); { char d[3] = { '.', (char)('0' + t10 % 10u), 0 }; put(d); }
+            }
+            if (st->xf & SEQ_XF_TRIGGER) put(",\"trigger\":true");
+            if (st->conflict >= 0) { put(",\"conflict_with\":"); putn((unsigned long)st->conflict); }
+        }
         put(",\"request\":");
         sdw_out_put(req, st->req_len);
         put("}");

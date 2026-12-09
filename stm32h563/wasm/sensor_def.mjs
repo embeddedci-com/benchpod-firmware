@@ -109,12 +109,14 @@ export class SensorDef {
   // seq_plan: compile, bind args (JSON text or null), resolve names with the wiring map (JSON text or null), build
   // every command and plan the times: {"ok":true,"steps":[{i,line,builtin,cmd,class,section,planned_us,request}],"total_us"}
   // or {"ok":false,"code","step","line","col","message","fix"}. No gate checks: those need the live pod.
-  seqPlanRaw(src, args = null, wiring = null) {
+  // opts: the run options (trigger_out, mark_steps, require, allow_overlap); each step then carries its timing
+  // level, resource and effect_us, and a schedule conflict is refused as the pod refuses it.
+  seqPlanRaw(src, args = null, wiring = null, opts = null) {
     const j = (v) => (v == null ? null : enc.encode(typeof v === "string" ? v : JSON.stringify(v)));
-    return this._call(this.x.seq_plan, [enc.encode(src), j(args), j(wiring)], []);
+    return this._call(this.x.seq_plan, [enc.encode(src), j(args), j(wiring), j(opts)], []);
   }
-  seqPlan(src, args = null, wiring = null) {
-    return JSON.parse(this.seqPlanRaw(src, args, wiring));
+  seqPlan(src, args = null, wiring = null, opts = null) {
+    return JSON.parse(this.seqPlanRaw(src, args, wiring, opts));
   }
   seqCompile(src, lineOffset = 0) {
     return JSON.parse(this.seqCompileRaw(src, lineOffset));
