@@ -240,7 +240,8 @@ static bool h_gate(void *c, const char *verb, const char *json, char *code, size
 { (void)c; (void)verb; (void)json; (void)code; (void)cc; (void)why; (void)wc; return true; }
 static uint32_t h_ticks(void *c) { (void)c; g_clock += 25; return (uint32_t)g_clock; }
 static void h_idle(void *c) { (void)c; g_clock += SEQ_TICKS_PER_S / 10000; }
-static bool h_aborted(void *c) { (void)c; return false; }
+static uint64_t g_loop_cost;          /* ticks the executor's loop costs per pass (abort check) */
+static bool h_aborted(void *c) { (void)c; g_clock += g_loop_cost; return false; }
 static int h_wire(void *c, const char *name, char *out, size_t cap)
 {
     (void)c;
@@ -410,8 +411,10 @@ static void test_schedule(void)
     CHECK(prep(&r, close, NULL, &e) == SEQ_E_SCHEDULE && e.step == 2 && e.line == 4 && e.other == 0 && !strcmp(e.bp, "fpga"),
           "link conflict: %d step %d line %u other %d %s | %s", e.code, e.step, e.line, e.other, e.bp, e.msg);
     seq_run_free(&r);
-    /* far enough: the write (~7 us) + the guard (5 us) */
-    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(13 * us)\n    bp.gpio(4).high()\n", NULL, &e) == 0, "13 us: %s", e.msg);
+    /* far enough: the write (~7 us) + the guard (5 us) + the loop's margin (2.5 us) */
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(15 * us)\n    bp.gpio(4).high()\n", NULL, &e) == 0, "15 us: %s", e.msg);
+    seq_run_free(&r);
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(14 * us)\n    bp.gpio(4).high()\n", NULL, &e) == SEQ_E_SCHEDULE, "14 us: %d", e.code);
     seq_run_free(&r);
     /* inside the guard */
     CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(9 * us)\n    bp.gpio(4).high()\n", NULL, &e) == SEQ_E_SCHEDULE, "guard: %d", e.code);
@@ -422,11 +425,14 @@ static void test_schedule(void)
     {
         const double t1 = (double)r.steps[1].t * 1e6 / SEQ_TICKS_PER_S, t3 = (double)r.steps[3].t * 1e6 / SEQ_TICKS_PER_S;
         CHECK((r.steps[1].xf & SEQ_XF_CHAIN) && !(r.steps[0].xf & SEQ_XF_CHAIN) && !(r.steps[3].xf & SEQ_XF_CHAIN), "chain flags");
-        CHECK(t1 > 11.0 && t1 < 14.0, "chained step at %.2f us", t1);
-        CHECK(t3 > 1011.0 && t3 < 1014.0, "the step after the sleep moved with it: %.2f us", t3);
+        CHECK(t1 > 14.0 && t1 < 15.0, "chained step at %.2f us (write end + guard + margin)", t1);
+        CHECK(t3 > 1014.0 && t3 < 1015.0, "the step after the sleep moved with it: %.2f us", t3);
         CHECK(r.steps[1].level == SEQ_LV_BOUNDED, "chained stays bounded");
     }
+    g_loop_cost = 2 * (SEQ_TICKS_PER_S / 1000000u);   /* the executor's loop: 2 us between two windows */
     seq_run_sync(&r);
+    g_loop_cost = 0;
+    CHECK(r.res[1].late_ns < 300 && r.res[1].masked_ns >= SEQ_GUARD_NS, "chained step late %d ns, masked %u ns", r.res[1].late_ns, r.res[1].masked_ns);
     CHECK(r.result && strstr(r.result, "\"chained\":true") && strstr(r.result, "\"faults\":[]"), "chained result: %s", r.result ? r.result : "");
     seq_run_free(&r);
     /* chained trains: the second starts after the first ends */

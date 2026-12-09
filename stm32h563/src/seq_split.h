@@ -69,6 +69,7 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1 };
 #define SEQ_FPGA_DECODE_NS    125u     /* last bit to the pin (3 clocks at 24 MHz) */
 
 #define SEQ_GUARD_NS          5000u    /* interrupts are masked this long before the issue time */
+#define SEQ_CHAIN_MARGIN_NS 2500u /* room for the executor's loop between two windows (bench: 0 left it 1.7 us late) */
 #define SEQ_WINDOW_MAX_NS     60000u   /* a masked window is never longer */
 #define SEQ_POST_GAP_NS       50000u   /* post operations run when the next window is further away */
 #define SEQ_BE_SLACK_NS       300000u  /* a best-effort step train starts within this of its deadline */

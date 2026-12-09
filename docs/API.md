@@ -4213,14 +4213,15 @@ most 60 us. After the write, outside the window, the pod records what the comman
 ownership, levels, the step train), so a later command sees the same state as after the command itself.
 
 Steps with nothing between them (no `sleep` or `at`) chain: such a step runs as soon as the previous step on
-its resource is done (the previous write's end plus the guard, or the end of a step train plus the guard). It
+its resource is done (the previous write's end, or the end of a step train, plus the 5 us guard and 2.5 us
+for the pod to get from one step to the next). It
 stays bounded relative to that moved time; the result marks it `"chained":true` with the moved `planned_us`,
 and every later step moves with it until the next `at`. So `gpio("STROBE").high()` directly followed by
-`gpio("STROBE").low()` gives a strobe about 12 us wide.
+`gpio("STROBE").low()` gives a strobe about 14.5 us wide.
 
 Before anything moves, the pod checks the schedule. Only a gap the program asks for (a `sleep` or `at`) that is
-shorter than the resource needs is a conflict: two bounded writes closer than the first one's write plus the
-guard, or a step train that starts while another still runs, are refused with `BP0110`
+shorter than the resource needs is a conflict (the minimum is the chained spacing): two bounded writes closer
+than the first one's write plus 7.5 us, or a step train that starts while another still runs, are refused with `BP0110`
 (`seq_schedule_conflict`), naming both steps and the resource (step `-1` is the `trigger_out` pulse).
 `allow_overlap: true` runs them anyway and marks the later step with `conflict_with`; a write over 60 us is
 always refused.

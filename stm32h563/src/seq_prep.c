@@ -545,6 +545,9 @@ static int conflict(seq_run_t *r, seq_err_t *e, int i, int j, unsigned res, cons
 
 static int64_t ns_of(uint64_t ticks) { return (int64_t)(ticks * 1000000000ull / SEQ_TICKS_PER_S); }
 
+/* After a step train ends: the guard and the loop's margin before the next train's write. */
+#define STEP_GAP_NS ((int64_t)SEQ_GUARD_NS + (int64_t)SEQ_CHAIN_MARGIN_NS)
+
 static uint64_t ticks_of(int64_t ns) { return ns <= 0 ? 0 : (uint64_t)((ns * (int64_t)SEQ_TICKS_PER_S + 999999999) / 1000000000); }
 
 /* A body step with no sleep/at since the previous call chains: it moves to run right after the previous
@@ -587,11 +590,11 @@ static int schedule(seq_run_t *r, seq_err_t *e)
             int64_t t = ns_of(st->t), need = 0;
             if (bnd && fpga_who != -2) {
                 const int64_t w0 = t - st->comp_ns - SEQ_GUARD_NS;
-                if (fpga_end - w0 > need) need = fpga_end - w0;
+                if (fpga_end + SEQ_CHAIN_MARGIN_NS - w0 > need) need = fpga_end + SEQ_CHAIN_MARGIN_NS - w0;
             }
             if (st->res == SEQ_RES_STEPPER && step_who != -2) {
                 const int64_t s0 = bnd ? t - back : t;
-                if (step_end + SEQ_GUARD_NS - s0 > need) need = step_end + SEQ_GUARD_NS - s0;
+                if (step_end + STEP_GAP_NS - s0 > need) need = step_end + STEP_GAP_NS - s0;
             }
             if (need > 0) {
                 const uint64_t d = ticks_of(need);
@@ -603,9 +606,10 @@ static int schedule(seq_run_t *r, seq_err_t *e)
         const int64_t t = ns_of(st->t);
         if (bnd) {
             const int64_t w0 = t - st->comp_ns - SEQ_GUARD_NS, w1 = w0 + st->win_ns;
-            if (w0 < fpga_end) {
+            if (w0 < fpga_end + (fpga_who >= 0 ? (int64_t)SEQ_CHAIN_MARGIN_NS : 0)) {   /* the chain's spacing is the minimum gap */
                 if (fpga_who >= 0) snprintf(m, sizeof(m), "step %u comes %ld us after step %d; the FPGA link needs %ld us", i,
-                                            (long)((t - ns_of(r->steps[fpga_who].t)) / 1000), fpga_who, (long)((fpga_end - w0 + t - ns_of(r->steps[fpga_who].t) + 999) / 1000));
+                                            (long)((t - ns_of(r->steps[fpga_who].t)) / 1000), fpga_who,
+                                            (long)((fpga_end + SEQ_CHAIN_MARGIN_NS - w0 + t - ns_of(r->steps[fpga_who].t) + 999) / 1000));
                 else snprintf(m, sizeof(m), "step %u comes too soon after the trigger_out pulse at t0 on the FPGA link", i);
                 if (conflict(r, e, (int)i, fpga_who, SEQ_RES_FPGA, m)) return e->code;
             }
@@ -614,7 +618,7 @@ static int schedule(seq_run_t *r, seq_err_t *e)
         if (st->res == SEQ_RES_STEPPER) {
             const int64_t s0 = bnd ? t - back : t;
             const int64_t s1 = s0 + (int64_t)st->dur_us * 1000 + (bnd ? 0 : (int64_t)SEQ_BE_SLACK_NS);
-            if (s0 < step_end) {
+            if (s0 < step_end + (step_who >= 0 ? (int64_t)STEP_GAP_NS : 0)) {
                 snprintf(m, sizeof(m), "step %u starts a step train while %s still runs", i, step_who >= 0 ? "an earlier one" : "the trigger_out pulse");
                 if (conflict(r, e, (int)i, step_who, SEQ_RES_STEPPER, m)) return e->code;
             }
