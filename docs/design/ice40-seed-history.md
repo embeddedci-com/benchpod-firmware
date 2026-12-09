@@ -537,22 +537,30 @@ image's clk -> clk48 margin is thin: the next change there may need a reader pat
 
 ## v70
 
-Hard timing (`strobe_apply`, phase 4 of timed sequences). Swept 1..48 in the local toolchain only
-(Homebrew yosys 0.65, nextpnr 0.10); no CI sweep yet. Seeds passing every gate:
+Hard timing (`strobe_apply`, phase 4 of timed sequences). Swept 1..48 in both toolchains: local
+(Homebrew yosys 0.65, nextpnr 0.10) and CI (OSS CAD Suite, run 48375830899). Seeds passing every gate:
 
-| image | local (v69 local, of 64) |
-|-------|--------------------------|
-| loop  | 12/48 (54/64) |
-| deep  | 20/48 (33/64) |
-| emu   | 48/48 (63/64) |
+| image | local (v69 local, of 64) | CI | ok in both |
+|-------|--------------------------|----|------------|
+| loop  | 12/48 (54/64) | 16/48 | 1 (40) |
+| deep  | 20/48 (33/64) | 25/48 | 11 |
+| emu   | 48/48 (63/64) | 48/48 | 48 |
 
-Local results on the pins. Not tested on hardware when they were pinned:
+The first pins came from the local sweep alone (loop 13, deep 26). CI could not place loop 13
+(`noplace`), and deep 26 failed CI's clk -> clk48 gate (15.71 ns), so the PR's ice40-sim job failed.
+Re-pinned on seeds good in both. The loop seed 13 build is the one the phase 4 bench ran on
+benchpod-30a9f1; the seed 40 build has not been benched yet.
 
-| image | seed | clk48 MHz | clk MHz | clk -> clk48 ns | clk48 -> clk ns |
-|-------|------|-----------|---------|-----------------|-----------------|
-| loop  | 13   | 53.94 | 26.60 | 13.65 | 6.33 |
-| deep  | 26   | 53.74 | 28.01 | 13.85 | 6.12 |
-| emu   | 24   | 62.66 | 28.08 | 12.14 | 6.85 |
+| image | seed | toolchain | clk48 MHz | clk MHz | clk -> clk48 ns | clk48 -> clk ns |
+|-------|------|-----------|-----------|---------|-----------------|-----------------|
+| loop  | 40   | local | 55.24 | 27.52 | 14.62 | 5.68 |
+| loop  | 40   | CI    | 52.28 | 26.92 | 13.62 | 8.93 |
+| deep  | 28   | local | 55.35 | 27.31 | 13.71 | 5.58 |
+| deep  | 28   | CI    | 62.20 | 27.70 | 13.99 | 5.58 |
+| emu   | 24   | local | 62.66 | 28.08 | 12.14 | 6.85 |
+| emu   | 24   | CI    | 57.52 | 28.57 | 12.79 | 10.01 |
+
+Loop 40's local clk -> clk48 (14.62 ns) is close to the 15 ns gate; it is the only choice.
 
 The loop image is the tight one: about 4650 of 5280 logic cells (v69: 4338). Most of its failing
 seeds are `noplace` (22 of 48): the placer finds no legal placement. The first cut of
