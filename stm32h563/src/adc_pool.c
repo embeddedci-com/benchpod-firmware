@@ -20,6 +20,7 @@ uint32_t adc_pool_take(void) {
 }
 
 bool adc_pool_holds(uint32_t gen) { return gen != 0 && gen == s_gen; }
+uint32_t adc_pool_gen(void) { return s_gen; }
 
 /* Overridden by command_handler.c; a build or test without it has no asynchronous pool user. */
 __attribute__((weak)) bool adc_pool_users_busy(void) { return false; }

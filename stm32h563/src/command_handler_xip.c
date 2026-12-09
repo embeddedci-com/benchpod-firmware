@@ -5,7 +5,7 @@
  *   {"cmd":"xip"}                  -> {"supported":bool,"mode":"mapped|ram|none","image":{"size":N,
  *                                      "slot":"ok|outdated|missing|unknown"},"prog_image":{...}}
  *   {"cmd":"xip","selftest":true}  -> the same plus "selftest":{"ok":bool,"result":N,"expected":N,
- *                                      "begin_us":N,"call_us":N}
+ *                                      "begin_us":N,"call_us":N,"reused":bool}
  *   {"cmd":"xip","selftest":true,"image":"prog"}   the self-test of the prog image (default "usb")
  *
  * "image" is the USB flash image (slot xip), "prog_image" the pin programmers' (slot xip_prog).
@@ -60,9 +60,10 @@ void handle_xip(int conn_id, const char *json)
         const uint32_t call_us = (DWT->CYCCNT - t0) / (SystemCoreClock / 1000000u);
         xip_session_end();
         const uint32_t exp = expected_selftest(seed);
-        snprintf(st, sizeof(st), ",\"selftest\":{\"ok\":%s,\"result\":%lu,\"expected\":%lu,\"begin_us\":%lu,\"call_us\":%lu}",
+        snprintf(st, sizeof(st), ",\"selftest\":{\"ok\":%s,\"result\":%lu,\"expected\":%lu,\"begin_us\":%lu,\"call_us\":%lu,\"reused\":%s}",
                  got == exp ? "true" : "false", (unsigned long)got, (unsigned long)exp,
-                 (unsigned long)xip_session_last_begin_us(), (unsigned long)call_us);
+                 (unsigned long)xip_session_last_begin_us(), (unsigned long)call_us,
+                 xip_session_last_reused() ? "true" : "false");
     }
     char data[480];
     snprintf(data, sizeof(data), "{\"supported\":%s,\"mode\":\"%s\",\"image\":{\"size\":%lu,\"slot\":\"%s\"},"
