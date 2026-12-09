@@ -12,6 +12,7 @@
 #include "bp_json.h"   /* bp_emit_t */
 #include "b64url.h"
 #include "gw_caps.h"
+#include "seq_cap.h"     /* seq_cap_t: a timed sequence's capture */
 #include "bp_errors.h"  /* require_gw refuses with BP0017 */   /* gw_caps_t, require_gw */
 
 /*
@@ -236,6 +237,9 @@ void handle_la_capture(int conn_id, const char *json);
 void handle_sensor_regs(int conn_id, const char *json);
 void handle_sensor_la(int conn_id, const char *json);   /* an I2C instance's two pins, packed */
 bool capture_busy(void);                      /* an async capture or a bulk send is running */
+/* A timed sequence's own capture (seq_cap.h): seq_hooks_t.cap_facts and .cap on the pod. */
+int  seq_cap_pod_facts(seq_cap_facts_t *f, char *why, size_t wc);
+int  seq_cap_pod(int op, seq_cap_t *c);
 void capture_poll(void);                      /* trigger timeouts, completions, bulk read-back */
 void capture_on_gateware_reconfigured(void);
 void capture_conn_closed(int conn_id);
