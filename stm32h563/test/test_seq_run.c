@@ -752,6 +752,11 @@ static void test_adc_wait(void)
     seq_run_sync(&r);
     res = r.result ? r.result : "";
     CHECK(!r.failed && strstr(g_calls[g_ncalls - 1].json, "\"la\":13"), "a 25 ms read that met the condition: %s", res);
+    {   /* the step after the met wait: on time from the decision (the timeline moved), not 25 ms late */
+        const char *g = strstr(res, "\"cmd\":\"gpio\"");
+        const char *pl = g ? strstr(g, "\"late_us\":") : NULL;
+        CHECK(pl && strtol(pl + 10, NULL, 10) < 100 && strstr(res, "\"late_decisions\":"), "after the wait: %s", g ? g : res);
+    }
     seq_run_free(&r);
     g_adc_cost = 0;
     g_adc_at = 0;

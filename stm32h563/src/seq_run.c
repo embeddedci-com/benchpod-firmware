@@ -954,7 +954,9 @@ SEQ_COLD static void occ_enter(seq_run_t *r, unsigned i)
 SEQ_COLD static void reanchor(seq_run_t *r, uint64_t now)
 {
     unsigned c = r->next;
-    while (c < r->nsteps && r->steps[c].sec == SQ_SEC_BODY && r->steps[c].kind != SQ_K_CALL && !SQ_K_FLOW(r->steps[c].kind)) c++;
+    /* a block's end decides nothing: the step after a met wait or a loop that ended by its condition counts too */
+    while (c < r->nsteps && r->steps[c].sec == SQ_SEC_BODY && r->steps[c].kind != SQ_K_CALL &&
+           (!SQ_K_FLOW(r->steps[c].kind) || r->steps[c].kind == SQ_K_DEADLINE_END)) c++;
     if (c >= r->nsteps || r->steps[c].sec != SQ_SEC_BODY || r->steps[c].kind != SQ_K_CALL) return;
     const seq_pstep_t *cs = &r->steps[c];
     uint32_t own = 0;
