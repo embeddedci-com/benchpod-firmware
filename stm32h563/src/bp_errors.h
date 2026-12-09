@@ -1490,18 +1490,18 @@ static inline const char *bp_tag_seq_schedule_conflict(const char *text, int32_t
     const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"other", 0, other, 0}, {"resource", resource, 0, 1}, {"detail", detail, 0, 1} };
     return bp_err_tag(text, BP_E_SEQ_SCHEDULE_CONFLICT, a, 5);
 }
-/* BP0111: Step {step} (line {line}) would run {level}, the program requires {required} */
-static inline void bp_err_seq_level_not_met(int conn_id, int32_t step, int32_t line, const char *level, const char *required) {
-    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"level", level, 0, 1}, {"required", required, 0, 1} };
-    bp_error_send(conn_id, BP_E_SEQ_LEVEL_NOT_MET, a, 4);
+/* BP0111: Step {step} (line {line}) would run {level}, the program requires {required}: {detail} */
+static inline void bp_err_seq_level_not_met(int conn_id, int32_t step, int32_t line, const char *level, const char *required, const char *detail) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"level", level, 0, 1}, {"required", required, 0, 1}, {"detail", detail, 0, 1} };
+    bp_error_send(conn_id, BP_E_SEQ_LEVEL_NOT_MET, a, 5);
 }
-static inline const char *bp_note_seq_level_not_met(char *buf, size_t cap, int32_t step, int32_t line, const char *level, const char *required) {
-    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"level", level, 0, 1}, {"required", required, 0, 1} };
-    return bp_err_note(buf, cap, BP_E_SEQ_LEVEL_NOT_MET, a, 4);
+static inline const char *bp_note_seq_level_not_met(char *buf, size_t cap, int32_t step, int32_t line, const char *level, const char *required, const char *detail) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"level", level, 0, 1}, {"required", required, 0, 1}, {"detail", detail, 0, 1} };
+    return bp_err_note(buf, cap, BP_E_SEQ_LEVEL_NOT_MET, a, 5);
 }
-static inline const char *bp_tag_seq_level_not_met(const char *text, int32_t step, int32_t line, const char *level, const char *required) {
-    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"level", level, 0, 1}, {"required", required, 0, 1} };
-    return bp_err_tag(text, BP_E_SEQ_LEVEL_NOT_MET, a, 4);
+static inline const char *bp_tag_seq_level_not_met(const char *text, int32_t step, int32_t line, const char *level, const char *required, const char *detail) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"level", level, 0, 1}, {"required", required, 0, 1}, {"detail", detail, 0, 1} };
+    return bp_err_tag(text, BP_E_SEQ_LEVEL_NOT_MET, a, 5);
 }
 
 #endif /* BP_ERRORS_H */

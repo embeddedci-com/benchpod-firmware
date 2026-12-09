@@ -58,10 +58,12 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
             if (st->res) bp_emit(&e, ",\"resource\":\"%s\"", seq_res_name(st->res));
             if (bnd && rs->ran) {
                 char nb[24];
-                seq_fmt_num((double)rs->issued_us + (double)st->comp_ns / 1000.0, nb, sizeof(nb));
+                /* the write started late_ns after its target (planned time - its latency): the change landed then */
+                seq_fmt_num((double)st->t * 1e6 / (double)SEQ_TICKS_PER_S + (double)rs->late_ns / 1000.0, nb, sizeof(nb));
                 bp_emit(&e, ",\"effect_us\":%s,\"masked_ns\":%lu,\"late_ns\":%ld", nb, (unsigned long)rs->masked_ns, (long)rs->late_ns);
             }
             if (st->xf & SEQ_XF_TRIGGER) bp_emit_raw(&e, ",\"trigger\":true");
+            if (st->xf & SEQ_XF_CHAIN) bp_emit_raw(&e, ",\"chained\":true");
             if (st->conflict >= 0) bp_emit(&e, ",\"conflict_with\":%d", st->conflict);
         }
         bp_emit_raw(&e, bnd ? "}" : ",\"unsplit\":true}");
@@ -117,17 +119,22 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
     {
         char a[24];
         seq_fmt_num((double)max_late / 1000.0, a, sizeof(a));
-        bp_emit(&e, ",\"timing\":{\"bounded_steps\":%u,\"max_late_us\":%s,\"max_late_step\":%d,\"max_masked_ns\":%lu}", nb, a, max_step,
-                (unsigned long)max_masked);
+        bp_emit(&e, ",\"timing\":{\"bounded_steps\":%u,\"max_late_us\":%s,\"max_late_step\":%d,\"max_masked_ns\":%lu,\"max_post_ns\":%lu}", nb, a, max_step,
+                (unsigned long)max_masked, (unsigned long)r->post_max_ns);
     }
     if (r->trig_la > 0) {
         bp_emit(&e, ",\"trigger_out\":{\"la\":%d", r->trig_la);
         const seq_sres_t *ts = r->trig_step >= 0 ? &r->res[r->trig_step] : &r->trig_res;
         if (r->trig_step >= 0) bp_emit(&e, ",\"with_step\":%d", r->trig_step);
         if (ts->ran) {
-            const uint32_t lat = r->trig_comp_ns;   /* merged: its frames go first in the step's write, same latency */
+            /* alone: aimed at t0; merged: its frames go first in that step's write (same latency from the write's start) */
+            double eff = (double)ts->late_ns / 1000.0;
+            if (r->trig_step >= 0) {
+                const seq_pstep_t *ms = &r->steps[r->trig_step];
+                eff += ((double)ms->t * 1e6 / (double)SEQ_TICKS_PER_S) - (double)ms->comp_ns / 1000.0 + (double)r->trig_comp_ns / 1000.0;
+            }
             char a2[24];
-            seq_fmt_num((double)ts->issued_us + (double)lat / 1000.0, a2, sizeof(a2));
+            seq_fmt_num(eff, a2, sizeof(a2));
             bp_emit(&e, ",\"issued_us\":%ld,\"effect_us\":%s,\"late_ns\":%ld,\"ok\":%s", (long)ts->issued_us, a2, (long)ts->late_ns,
                     ts->ran == 1 ? "true" : "false");
         }

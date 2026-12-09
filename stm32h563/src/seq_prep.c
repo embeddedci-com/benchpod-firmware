@@ -468,7 +468,13 @@ static int split_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx,
     int lv = SEQ_SPLIT_BEST;
     why[0] = '\0';
     if (d && st->sec != SQ_SEC_FINALLY && !(pins & sp->unknown)) {
-        lv = split_try(r, req, st->sec, st->t, &f, code, sizeof(code), why, sizeof(why));
+        /* chained (no sleep/at since the previous body call): schedule() moves it after what it waits for */
+        bool chained = false;
+        for (unsigned j = idx; timed && j-- > 0 && r->steps[j].sec == SQ_SEC_BODY;) {
+            if (r->steps[j].kind == SQ_K_SLEEP || r->steps[j].kind == SQ_K_AT) break;
+            if (r->steps[j].kind == SQ_K_CALL) { chained = true; break; }
+        }
+        lv = split_try(r, req, (uint8_t)(st->sec | (chained ? SEQ_SEC_CHAINED : 0u)), st->t, &f, code, sizeof(code), why, sizeof(why));
         if (lv == SEQ_SPLIT_REFUSE && timed) {
             char m[SEQ_MSG_MAX];
             snprintf(m, sizeof(m), "step %u (bp.%.20s) would be refused: %.80s", idx, k_seq_names[st->bi].name, why);
@@ -539,10 +545,18 @@ static int conflict(seq_run_t *r, seq_err_t *e, int i, int j, unsigned res, cons
 
 static int64_t ns_of(uint64_t ticks) { return (int64_t)(ticks * 1000000000ull / SEQ_TICKS_PER_S); }
 
+static uint64_t ticks_of(int64_t ns) { return ns <= 0 ? 0 : (uint64_t)((ns * (int64_t)SEQ_TICKS_PER_S + 999999999) / 1000000000); }
+
+/* A body step with no sleep/at since the previous call chains: it moves to run right after the previous
+   step on its resource is free (its write's end + the guard, or the train's end + the guard), and every
+   later step moves with it until the next at(). Only an explicit gap (a sleep or at) that is too short
+   is a conflict. */
 static int schedule(seq_run_t *r, seq_err_t *e)
 {
     int64_t fpga_end = INT64_MIN, step_end = INT64_MIN;
     int fpga_who = -2, step_who = -2;
+    uint64_t shift = 0;          /* ticks every later step moves by */
+    bool gap = true;             /* a sleep or at since the last call (the first call is never chained) */
     char m[SEQ_MSG_MAX];
     if (r->trig_frame != SQ_NONE && r->trig_step < 0) {
         fpga_end = -(int64_t)r->trig_comp_ns + (int64_t)r->trig_win_ns - SEQ_GUARD_NS;
@@ -552,29 +566,54 @@ static int schedule(seq_run_t *r, seq_err_t *e)
     }
     for (unsigned i = 0; i < r->nsteps; i++) {
         seq_pstep_t *st = &r->steps[i];
-        if (st->sec != SQ_SEC_BODY || st->kind != SQ_K_CALL) continue;
-        const int64_t t = ns_of(st->t);
-        if (st->level == SEQ_LV_BOUNDED) {
-            if (st->win_ns > SEQ_WINDOW_MAX_NS) {
-                snprintf(m, sizeof(m), "step %u masks interrupts for %u us, at most %u us", i, st->win_ns / 1000u, SEQ_WINDOW_MAX_NS / 1000u);
-                const bool ov = r->opts.allow_overlap; r->opts.allow_overlap = false;
-                const int rc = conflict(r, e, (int)i, (int)i, SEQ_RES_FPGA, m);
-                r->opts.allow_overlap = ov;
-                return rc;
+        if (st->sec != SQ_SEC_BODY) continue;
+        if (st->kind == SQ_K_AT) { shift = 0; gap = true; continue; }
+        st->t += shift;
+        if (st->kind == SQ_K_SLEEP) { gap = true; continue; }
+        if (st->kind != SQ_K_CALL) continue;
+        const bool chained = !gap;
+        gap = false;
+        const seq_frame_t *f = st->frame != SQ_NONE ? (const seq_frame_t *)(const void *)(r->pool + st->frame) : NULL;
+        const bool bnd = st->level == SEQ_LV_BOUNDED;
+        const int64_t back = bnd && f ? (int64_t)f->extra_us * 1000 : 0;
+        if (bnd && st->win_ns > SEQ_WINDOW_MAX_NS) {
+            snprintf(m, sizeof(m), "step %u masks interrupts for %u us, at most %u us", i, st->win_ns / 1000u, SEQ_WINDOW_MAX_NS / 1000u);
+            const bool ov = r->opts.allow_overlap; r->opts.allow_overlap = false;
+            const int rc = conflict(r, e, (int)i, (int)i, SEQ_RES_FPGA, m);
+            r->opts.allow_overlap = ov;
+            return rc;
+        }
+        if (chained) {   /* move it after whatever it waits for */
+            int64_t t = ns_of(st->t), need = 0;
+            if (bnd && fpga_who != -2) {
+                const int64_t w0 = t - st->comp_ns - SEQ_GUARD_NS;
+                if (fpga_end - w0 > need) need = fpga_end - w0;
             }
+            if (st->res == SEQ_RES_STEPPER && step_who != -2) {
+                const int64_t s0 = bnd ? t - back : t;
+                if (step_end + SEQ_GUARD_NS - s0 > need) need = step_end + SEQ_GUARD_NS - s0;
+            }
+            if (need > 0) {
+                const uint64_t d = ticks_of(need);
+                st->t += d;
+                shift += d;
+                st->xf |= SEQ_XF_CHAIN;
+            }
+        }
+        const int64_t t = ns_of(st->t);
+        if (bnd) {
             const int64_t w0 = t - st->comp_ns - SEQ_GUARD_NS, w1 = w0 + st->win_ns;
             if (w0 < fpga_end) {
                 if (fpga_who >= 0) snprintf(m, sizeof(m), "step %u comes %ld us after step %d; the FPGA link needs %ld us", i,
-                                            (long)((t - ns_of(r->steps[fpga_who].t)) / 1000), fpga_who, (long)((fpga_end - w0 + t - ns_of(r->steps[fpga_who].t)) / 1000));
+                                            (long)((t - ns_of(r->steps[fpga_who].t)) / 1000), fpga_who, (long)((fpga_end - w0 + t - ns_of(r->steps[fpga_who].t) + 999) / 1000));
                 else snprintf(m, sizeof(m), "step %u comes too soon after the trigger_out pulse at t0 on the FPGA link", i);
                 if (conflict(r, e, (int)i, fpga_who, SEQ_RES_FPGA, m)) return e->code;
             }
             if (w1 > fpga_end) { fpga_end = w1; fpga_who = (int)i; }
         }
         if (st->res == SEQ_RES_STEPPER) {
-            const seq_frame_t *f = st->frame != SQ_NONE ? (const seq_frame_t *)(const void *)(r->pool + st->frame) : NULL;
-            const int64_t s0 = st->level == SEQ_LV_BOUNDED ? t - (f ? (int64_t)f->extra_us * 1000 : 0) : t;
-            const int64_t s1 = s0 + (int64_t)st->dur_us * 1000 + (st->level == SEQ_LV_BOUNDED ? 0 : (int64_t)SEQ_BE_SLACK_NS);
+            const int64_t s0 = bnd ? t - back : t;
+            const int64_t s1 = s0 + (int64_t)st->dur_us * 1000 + (bnd ? 0 : (int64_t)SEQ_BE_SLACK_NS);
             if (s0 < step_end) {
                 snprintf(m, sizeof(m), "step %u starts a step train while %s still runs", i, step_who >= 0 ? "an earlier one" : "the trigger_out pulse");
                 if (conflict(r, e, (int)i, step_who, SEQ_RES_STEPPER, m)) return e->code;
@@ -586,15 +625,28 @@ static int schedule(seq_run_t *r, seq_err_t *e)
 }
 
 /* require="bounded": the first body step that would run best effort. */
+/* SEQ_E_LEVEL: e->other is the step's level (SEQ_LV_*), e->res the required one (SEQ_REQ_*). require="hard":
+   no step can meet it in this firmware; the first body step is named. */
 static int require_check(seq_run_t *r, seq_err_t *e)
 {
-    if (r->opts.require != SEQ_REQ_BOUNDED) return 0;
+    if (r->opts.require != SEQ_REQ_BOUNDED && r->opts.require != SEQ_REQ_HARD) return 0;
+    const bool hard = r->opts.require == SEQ_REQ_HARD;
     for (unsigned i = 0; i < r->nsteps; i++) {
         const seq_pstep_t *st = &r->steps[i];
-        if (st->sec != SQ_SEC_BODY || st->kind != SQ_K_CALL || st->level == SEQ_LV_BOUNDED) continue;
+        if (st->sec != SQ_SEC_BODY || st->kind != SQ_K_CALL || (!hard && st->level == SEQ_LV_BOUNDED)) continue;
         char m[SEQ_MSG_MAX];
-        snprintf(m, sizeof(m), "step %u (bp.%.20s) would run best effort", i, k_seq_names[st->bi].name);
-        return perr(e, SEQ_E_LEVEL, st, (int)i, m, NULL, NULL, "use a command that runs bounded, or drop require");
+        if (hard) snprintf(m, sizeof(m), "hard timing is not available in this firmware");
+        else snprintf(m, sizeof(m), "step %u (bp.%.20s) would run best effort", i, k_seq_names[st->bi].name);
+        perr(e, SEQ_E_LEVEL, st, (int)i, m, NULL, NULL, hard ? "use require=\"bounded\"" : "use a command that runs bounded, or drop require");
+        e->other = (int16_t)st->level;
+        e->res = r->opts.require;
+        return e->code;
+    }
+    if (hard) {
+        perr(e, SEQ_E_LEVEL, NULL, -1, "hard timing is not available in this firmware", NULL, NULL, "use require=\"bounded\"");
+        e->other = SEQ_LV_BEST_EFFORT;
+        e->res = SEQ_REQ_HARD;
+        return e->code;
     }
     return 0;
 }
@@ -771,7 +823,7 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
     r->nsteps = (uint16_t)idx;
     r->run_id = 0;
     if (!sp.body_seen && (rc = body_start(r, &sp, e)) != 0) { seq_run_free(r); return rc; }
-    if ((rc = schedule(r, e)) != 0 || (rc = require_check(r, e)) != 0) { seq_run_free(r); return rc; }
+    if ((rc = require_check(r, e)) != 0 || (rc = schedule(r, e)) != 0) { seq_run_free(r); return rc; }
     leads(r);
     return 0;
 }
@@ -786,9 +838,6 @@ int seq_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t 
     r->pre_frame = r->trig_frame = SQ_NONE;
     r->trig_step = -1;
     if (opts) r->opts = *opts;
-    if (r->opts.require == SEQ_REQ_HARD)
-        return perr(e, SEQ_E_NOT_YET, NULL, -1, "require=\"hard\" is not available before phase 4 of timed sequences", NULL, NULL,
-                    "use require=\"bounded\"");
     if (h->split_session) h->split_session(h->ctx, true);
     const int rc = prepare(r, h, prog, len, args_json, e);
     if (h->split_session) h->split_session(h->ctx, false);

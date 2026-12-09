@@ -144,7 +144,10 @@ static void send_fail(int conn_id, const seq_fail_t *f)
         break;
     }
     case SEQ_E_SCHEDULE: bp_err_seq_schedule_conflict(conn_id, step, line, e->other, e->bp, e->msg); break;
-    case SEQ_E_LEVEL: bp_err_seq_level_not_met(conn_id, step, line, "best_effort", "bounded"); break;
+    case SEQ_E_LEVEL:
+        bp_err_seq_level_not_met(conn_id, step, line, e->other == SEQ_LV_BOUNDED ? "bounded" : "best_effort",
+                                 e->res == SEQ_REQ_HARD ? "hard" : "bounded", e->msg);
+        break;
     case SEQ_E_TOO_MANY_STEPS: bp_err_seq_too_many_steps(conn_id, e->msg); break;
     case SEQ_E_NOT_TIMED: bp_err_seq_step_not_timed(conn_id, step, line, e->msg); break;
     case SEQ_E_TIME_BACKWARDS: bp_err_seq_time_backwards(conn_id, step, line, e->msg); break;

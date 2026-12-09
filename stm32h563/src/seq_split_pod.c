@@ -36,6 +36,7 @@ static struct {
     bool     train;          /* a split train is running in the plan */
     uint8_t  la, dir_la, flags;
     uint64_t end_t;          /* body ticks when it ends */
+    uint64_t shift;          /* how much later than planned chained trains made the steps after them */
 } s;
 
 void seq_pod_split_session(void *ctx, bool begin)
@@ -46,6 +47,7 @@ void seq_pod_split_session(void *ctx, bool begin)
         la_pins_snap_save(&s.snap);
         la_pins_mute(true);
         s.train = false;
+        s.shift = 0;
     } else {
         la_pins_snap_restore(&s.snap);
         la_pins_mute(false);
@@ -66,9 +68,14 @@ static int refuse(const char *err, char *code, size_t cc, char *why, size_t wc)
 static int best(char *why, size_t wc, const char *m) { snprintf(why, wc, "%s", m); return SEQ_SPLIT_BEST; }
 
 /* The plan's train ended before this step: put it away on the table, as the post step will. */
+static bool reap_now(void);
 static bool reap(uint8_t sec, uint64_t t)
 {
     if (!s.train || sec != SQ_SEC_BODY || t < s.end_t) return false;
+    return reap_now();
+}
+static bool reap_now(void)
+{
     if ((s.flags & 1u) && la_pins_fn(s.la) == LA_FN_STEP) la_pins_release(s.la);
     if ((s.flags & 2u) && la_pins_fn(s.dir_la) == LA_FN_STEP_DIR) la_pins_release(s.dir_la);
     s.train = false;
@@ -173,7 +180,16 @@ int seq_pod_split_prep(void *ctx, const char *json, uint8_t sec, uint64_t t, seq
     }
     char verb[16];
     if (!bp_json_get(json, "cmd", verb, sizeof(verb))) return SEQ_SPLIT_BEST;
-    const bool reaped = reap(sec, t);
+    const bool chained = (sec & SEQ_SEC_CHAINED) != 0;
+    sec &= (uint8_t)~SEQ_SEC_CHAINED;
+    t += s.shift;
+    bool reaped;
+    if (chained && s.train && !strcmp(verb, "la_step")) {
+        /* schedule() starts it after the train before it (+ the guard): that train has ended */
+        const uint64_t start = s.end_t + (uint64_t)SEQ_GUARD_NS * SEQ_TICKS_PER_S / 1000000000ull;
+        if (start > t) { s.shift += start - t; t = start; }
+        reaped = reap_now();
+    } else reaped = reap(sec, t);
     if (!strcmp(verb, "gpio")) return prep_gpio(json, reaped, f, code, cc, why, wc);
     if (!strcmp(verb, "la_step")) return prep_step(json, t, reaped, f, code, cc, why, wc);
     return SEQ_SPLIT_BEST;
