@@ -242,8 +242,8 @@ static void test_prepare_errors(void)
     CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_BAD_ARG && strstr(e.msg, "one of"), "values: %s", e.msg);
     compile("def f(bp, x):\n    bp.gpio(1).set(x)\n");
     CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_BAD_ARG && strstr(e.msg, "needs the argument"), "missing param: %s", e.msg);
-    compile("def f(bp):\n    v = bp.adc_read(\"ext\")\n    bp.gpio(1).set(v)\n");
-    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_BAD_ARG && strstr(e.msg, "result"), "deferred: %s", e.msg);
+    compile("def f(bp):\n    v = bp.adc_read(\"ext\")\n    bp.gpio(v).high()\n");
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_BAD_ARG && strstr(e.msg, "only a number"), "deferred pin: %s", e.msg);
     /* a program for another table */
     compile("def f(bp):\n    pass\n");
     g_prog[4] ^= 0xff;
@@ -309,7 +309,7 @@ static void test_deferred_checks(void)
         for (unsigned k = 0; k < r.nsteps; k++) if (r.steps[k].kind == SQ_K_CHECK) ck = (int)k;
         CHECK(ck >= 0, "no check step");
         if (ck >= 0) {
-            const seq_env_t env = { r.prog, r.params, r.locals, r.nlocals, test_res, &r, NULL };
+            const seq_env_t env = { r.prog, r.params, r.locals, r.nlocals, test_res, &r, NULL, NULL, 0 };
             seq_val_t v; char et[64];
             CHECK(seq_eval(&env, r.steps[ck].expr, &v, et, sizeof(et)) == SEQ_EV_OK, "seq_eval %s: %s", ex[i], et);
             CHECK((seq_truthy(&v) != 0) == !r.failed, "%s: seq_eval says %d, the executor %s", ex[i], seq_truthy(&v), r.failed ? "failed it" : "passed it");
@@ -433,7 +433,7 @@ static void test_flow_loop(void)
     compile("def f(bp):\n    for i in range(200):\n        for j in range(100):\n            pass\n");
     CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_TOO_LONG, "iterations: %d %s", e.code, e.msg);
     compile("def f(bp):\n    for i in range(3):\n        bp.gpio(i + 1).high()\n");
-    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_BAD_ARG && strstr(e.msg, "loop variable"), "loop var arg: %s", e.msg);
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_BAD_ARG && strstr(e.msg, "only a number"), "loop var pin: %s", e.msg);
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 
@@ -567,8 +567,45 @@ static void test_flow_capture(void)
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 
+/* Names that change in blocks (variables) and call arguments computed during the run. */
+static void test_vars(void)
+{
+    seq_run_t r;
+    /* a counter carried across iterations, used after the loop; an argument from the loop variable */
+    if (run_src("def f(bp):\n    n = 0\n    for i in range(4):\n        n = n + i\n        bp.gpio(13).pulse(i * us + 1 * us)\n"
+                "    bp.dac_output(\"3v3\", volts=n / 4)\n    return n\n", &r) == 0) {
+        CHECK(!r.failed && g_ncalls == 5, "calls %u: %.300s", g_ncalls, r.result);
+        CHECK(g_ncalls == 5 && strstr(g_calls[0].json, "\"delay_us\":1}") && strstr(g_calls[3].json, "\"delay_us\":4}"), "pulse args: %s | %s",
+              g_calls[0].json, g_calls[3].json);
+        CHECK(g_ncalls == 5 && strstr(g_calls[4].json, "\"v\":1.5}"), "dac arg: %s", g_calls[4].json);
+        CHECK(strstr(r.result, "\"value\":6,") != NULL, "return: %.400s", r.result);
+        seq_run_free(&r);
+    }
+    /* assigned in one arm only, used after the if: the value from before it on the other path */
+    if (run_src("def f(bp):\n    x = 1\n    v = bp.gpio(3).read()\n    if v == 1:\n        x = 2\n    bp.dac_output(\"3v3\", volts=x)\n", &r) == 0) {
+        CHECK(!r.failed && g_ncalls == 2 && strstr(g_calls[1].json, "\"v\":2}"), "arm taken: %s", g_ncalls > 1 ? g_calls[1].json : r.result);
+        seq_run_free(&r);
+    }
+    if (run_src("def f(bp):\n    x = 1\n    v = bp.gpio(1).read()\n    if v == 1:\n        x = 2\n    bp.dac_output(\"3v3\", volts=x)\n", &r) == 0) {
+        CHECK(!r.failed && g_ncalls == 2 && strstr(g_calls[1].json, "\"v\":1}"), "arm not taken: %s", g_ncalls > 1 ? g_calls[1].json : r.result);
+        seq_run_free(&r);
+    }
+    /* a name first assigned in an arm that did not run: the step that uses it faults */
+    if (run_src("def f(bp):\n    v = bp.gpio(1).read()\n    if v == 1:\n        y = 2\n    bp.dac_output(\"3v3\", volts=y)\n", &r) == 0) {
+        CHECK(r.failed && g_ncalls == 1 && strstr(r.result, "an argument could not be evaluated"), "unset: %s", strstr(r.result, "\"faults\"") ? strstr(r.result, "\"faults\"") : r.result);
+        seq_run_free(&r);
+    }
+    /* a read's result kept after the loop */
+    if (run_src("def f(bp):\n    for i in range(3):\n        m = bp.adc_read(\"ext\")\n    check(m > 3, \"read\")\n", &r) == 0) {
+        CHECK(!r.failed && g_ncalls == 3, "read kept: %.300s", r.result);
+        seq_run_free(&r);
+    }
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
 int main(void)
 {
+    test_vars();
     test_flow_capture();
     test_flow_loop();
     test_flow_branch();

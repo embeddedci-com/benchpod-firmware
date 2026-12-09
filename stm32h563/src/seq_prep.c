@@ -163,20 +163,33 @@ static int build_call(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, se
     snprintf(step_txt, sizeof(step_txt), "bp.%s", bn->name);
 
     seq_val_t av[8];
-    uint8_t have[8];
+    uint8_t have[8], dyn[8];
+    unsigned ndyn = 0;
+    seq_dyn_t dv[SEQ_DYN_MAX];
     long pin0 = -1;
     for (unsigned k = 0; k < bn->nargs && k < 8u; k++) {
         const seq_bargc_t *ac = &k_seq_argc[bn->a0 + k];
         const seq_bargr_t *ar = &k_seq_argr[bn->a0 + k];
-        have[k] = 0;
+        have[k] = 0; dyn[k] = 0;
         memset(&av[k], 0, sizeof(av[k]));
         const uint16_t ex = k < nargs ? sq_u16(rec + 16 + 2u * k) : SQ_NONE;
         if (ex != SQ_NONE) {
             char et[96];
             int rc = seq_eval(env, ex, &av[k], et, sizeof(et));
-            if (rc == SEQ_EV_DEFER)
-                return perr(e, SEQ_E_BAD_ARG, st, (int)idx, step_txt, ": an argument cannot use a result read during the run or a loop variable yet", NULL,
-                            "branch on the value instead: if v > 1.5: bp.dac_output(...) else: ...");
+            if (rc == SEQ_EV_DEFER) {   /* known only during the run: a number written into the request then */
+                if ((ac->kind != SEQ_K_NUM && ac->kind != SEQ_K_INT && ac->kind != SEQ_K_BOOL) || ndyn >= SEQ_DYN_MAX)
+                    return perr(e, SEQ_E_BAD_ARG, st, (int)idx, step_txt, ": only a number argument can use a value read or computed during the run", NULL,
+                                "branch on the value instead: if v > 1.5: bp.gpio(5).high() else: ...");
+                dyn[k] = 1;
+                memset(&dv[ndyn], 0, sizeof(dv[ndyn]));
+                dv[ndyn].expr = ex;
+                dv[ndyn].scale = ar->scale;
+                dv[ndyn].fmt = ac->kind == SEQ_K_BOOL ? ((ac->flags & SEQ_AF_BOOL01) ? SEQ_DYN_BOOL01 : SEQ_DYN_BOOL)
+                             : (ac->kind == SEQ_K_NUM && !ar->scale) ? SEQ_DYN_NUM : SEQ_DYN_INT;
+                ndyn++;
+                av[k].t = SQ_TY_NUM;   /* the checks below see 0 */
+                rc = SEQ_EV_OK;
+            }
             if (rc != SEQ_EV_OK) return perr(e, SEQ_E_BAD_ARG, st, (int)idx, step_txt, ": ", et, "check the argument's expression");
             have[k] = 1;
         } else if (ac->flags & SEQ_AF_DEF) {
@@ -273,7 +286,11 @@ static int build_call(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, se
             const seq_bargc_t *ac = &k_seq_argc[bn->a0 + pr->arg];
             const seq_bargr_t *ar = &k_seq_argr[bn->a0 + pr->arg];
             const seq_val_t *v = &av[pr->arg];
-            if (ac->kind == SEQ_K_STR) {
+            if (dyn[pr->arg]) {   /* its place in the template */
+                for (unsigned q2 = 0; q2 < ndyn; q2++)
+                    if (dv[q2].expr == sq_u16(rec + 16 + 2u * pr->arg) && dv[q2].pos == 0u) { dv[q2].pos = (uint16_t)em.len; break; }
+                bp_emit_raw(&em, "0");
+            } else if (ac->kind == SEQ_K_STR) {
                 char tmp[96]; size_t n = v->n < sizeof(tmp) - 1u ? v->n : sizeof(tmp) - 1u;
                 memcpy(tmp, v->p, n); tmp[n] = '\0';
                 bp_emit_jstr(&em, tmp);
@@ -328,6 +345,19 @@ static int build_call(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, se
         r->pool_len += (uint32_t)strlen(bd->value_key) + 1u + (uint32_t)strlen(q + strlen(bd->value_key) + 1u) + 1u;
     }
     r->pool_len += (uint32_t)em.len + 1u;
+    st->dyn = 0;
+    if (ndyn) {   /* after the request (and its reply key): a count, then the arguments */
+        const uint32_t at = (r->pool_len + 3u) & ~3u;
+        if (at + 4u + ndyn * sizeof(seq_dyn_t) > r->pool_cap || at + 1u > 0xFFFFu)
+            return perr(e, SEQ_E_TOO_LONG, st, (int)idx, step_txt, ": the program is too large", NULL, "use fewer or shorter commands");
+        for (unsigned q = 0; q < ndyn; q++)
+            if (dv[q].pos == 0u) return perr(e, SEQ_E_BAD_ARG, st, (int)idx, step_txt, ": this argument cannot be computed during the run", NULL, "use a value known before the run");
+        memset(r->pool + r->pool_len, 0, at + 4u - r->pool_len);
+        r->pool[at] = (char)ndyn;
+        memcpy(r->pool + at + 4u, dv, ndyn * sizeof(seq_dyn_t));
+        r->pool_len = at + 4u + ndyn * (uint32_t)sizeof(seq_dyn_t);
+        st->dyn = (uint16_t)(at + 1u);
+    }
     return 0;
 }
 
@@ -544,7 +574,7 @@ static int split_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx,
         return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "use another pin for mark_steps");
     }
     seq_frame_t f;
-    const seq_split_def_t *d = seq_split_def(verb);
+    const seq_split_def_t *d = st->dyn ? NULL : seq_split_def(verb);   /* run-time arguments: the whole handler */
     int lv = SEQ_SPLIT_BEST;
     why[0] = '\0';
     if (!d && r->h.split_prep) {   /* the bus sessions the pod follows for spi.xfer and i2c.write */
@@ -1328,7 +1358,7 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
         }
         r->nlocals = (uint8_t)li;
     }
-    const seq_env_t env = { r->prog, r->params, r->locals, r->nlocals, NULL, NULL, NULL };
+    const seq_env_t env = { r->prog, r->params, r->locals, r->nlocals, NULL, NULL, NULL, NULL, 0 };
 
     uint64_t cursor[3] = { 0, 0, 0 }, anchor[3] = { 0, 0, 0 };   /* anchor: where at() counts from (the last wait) */
     flow_st_t fs;
@@ -1359,6 +1389,10 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
                 rc = build_call(r, &env, rec, st, idx, e, &pins);
                 if (rc) { seq_run_free(r); return rc; }
                 const seq_bname_t *bn = &k_seq_names[st->bi];
+                if (st->dyn && (bn->cls == SEQ_C_W || strstr(r->pool + st->req_off, "\"trigger\":true"))) {
+                    rc = perr(e, SEQ_E_BAD_ARG, st, (int)idx, "bp.", bn->name, "'s arguments must be known before the run", "use numbers and parameters");
+                    seq_run_free(r); return rc;
+                }
                 if (strstr(r->pool + st->req_off, "\"trigger\":true")) {   /* trigger_out: the request it runs as */
                     char tq[SEQ_PLAN_REQ_MAX], why[SEQ_MSG_MAX];
                     char *q = NULL;
@@ -1398,6 +1432,9 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
                 if ((rc = split_step(r, &sp, st, idx, pins, e)) != 0) { seq_run_free(r); return rc; }
             } else if (SQ_K_FLOW(st->kind)) {
                 if ((rc = flow_prep(r, &env, rec, st, idx, &fs, e)) != 0) { seq_run_free(r); return rc; }
+            } else if (st->kind == SQ_K_SET) {   /* a variable: set during the run (its value is checked then) */
+                if (st->id >= SQ_VARS_MAX || st->expr == SQ_NONE) { rc = flow_bad(e, st, idx); seq_run_free(r); return rc; }
+                r->flow = true;
             } else if (st->kind == SQ_K_CHECK) {
                 seq_val_t v;
                 const int er = seq_eval(&env, st->expr, &v, et, sizeof(et));

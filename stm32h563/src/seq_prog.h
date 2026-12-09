@@ -70,6 +70,9 @@
  *            SLEEP flags POLL: a polled wait's interval (the plan moves the read later when it is too short)
  *            EXPR ops (version 2): OP_I u8 slot (a for loop's variable), bit ops BAND BOR BXOR SHL SHR (binary)
  *            and BINV (unary ~) on integers
+ *            kind SET: id = a variable's slot (0..15), expr = its new value (a number). A name assigned inside a block,
+ *                       or before a block and again inside it, is a variable: the pod sets it when it gets to the step
+ *                       (no time of its own). EXPR op OP_V u8 slot reads it (known only during the run).
  * ========================================================================== */
 #ifndef SEQ_PROG_H
 #define SEQ_PROG_H
@@ -91,8 +94,9 @@ enum { SQ_REC_PARAM = 1, SQ_REC_NUM, SQ_REC_STR, SQ_REC_BYTES, SQ_REC_LIST, SQ_R
        SQ_REC_STEP };
 enum { SQ_SEC_SETUP = 0, SQ_SEC_BODY = 1, SQ_SEC_FINALLY = 2 };
 enum { SQ_K_CALL = 1, SQ_K_SLEEP, SQ_K_AT, SQ_K_CHECK, SQ_K_FAIL, SQ_K_RETURN,
-       SQ_K_JUMP, SQ_K_BRANCH, SQ_K_LOOP, SQ_K_LOOP_END, SQ_K_DEADLINE, SQ_K_DEADLINE_END };
-#define SQ_K_FLOW(k)      ((k) >= SQ_K_JUMP)
+       SQ_K_JUMP, SQ_K_BRANCH, SQ_K_LOOP, SQ_K_LOOP_END, SQ_K_DEADLINE, SQ_K_DEADLINE_END, SQ_K_SET };
+#define SQ_K_FLOW(k)      ((k) >= SQ_K_JUMP && (k) <= SQ_K_DEADLINE_END)
+#define SQ_VARS_MAX       16u    /* variables (SET) of a program */
 #define SQ_SF_BACK        0x02u  /* JUMP: a while loop's back edge */
 #define SQ_SF_FAULT       0x02u  /* DEADLINE: expiry is a timing fault */
 #define SQ_SF_WAIT        0x04u  /* DEADLINE: a polled bp.wait_for */
@@ -114,7 +118,7 @@ enum {
     SQ_OP_ADD, SQ_OP_SUB, SQ_OP_MUL, SQ_OP_DIV, SQ_OP_FDIV, SQ_OP_MOD, SQ_OP_POW,
     SQ_OP_EQ, SQ_OP_NE, SQ_OP_LT, SQ_OP_LE, SQ_OP_GT, SQ_OP_GE, SQ_OP_AND, SQ_OP_OR,
     SQ_OP_ABS, SQ_OP_ROUND, SQ_OP_MIN, SQ_OP_MAX,
-    SQ_OP_I, SQ_OP_BAND, SQ_OP_BOR, SQ_OP_BXOR, SQ_OP_SHL, SQ_OP_SHR, SQ_OP_BINV,
+    SQ_OP_I, SQ_OP_BAND, SQ_OP_BOR, SQ_OP_BXOR, SQ_OP_SHL, SQ_OP_SHR, SQ_OP_BINV, SQ_OP_V,
 };
 
 /* ---- errors ---- */
@@ -211,6 +215,8 @@ typedef struct {
     seq_res_fn       res;        /* NULL: a result is not known yet */
     void            *res_ctx;
     const int32_t   *loop;       /* the for loops' variables by slot (NULL: not known yet, SQ_OP_I defers) */
+    const double    *vars;       /* the variables (SET) by slot (NULL: not known yet, SQ_OP_V defers) */
+    uint16_t         vset;       /* which of them are set */
 } seq_env_t;
 
 #define SEQ_EV_OK     0

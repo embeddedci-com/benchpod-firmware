@@ -4484,9 +4484,17 @@ def ramp_check(bp, n=20):
 - **Polled waits.** `bp.wait_for(condition, timeout=T, every=E)` reads until the condition is true,
   every `E` (default 100 us when the condition reads the ADC, 10 us otherwise); `timeout` is required and
   its expiry is a `wait_timeout` fault. The edge form `bp.wait_for(rising(pin), timeout=...)` is unchanged.
-- Not yet: a call's argument cannot use the loop variable or a read result (branch on the value
-  instead), `at()` cannot follow or sit inside a block (use `sleep()`), a name assigned inside a block
-  cannot be used after it, and a name assigned before a loop cannot be assigned again inside it.
+- **Names that change.** A name assigned inside a block, or assigned before a block and again inside
+  it, is a variable: the pod sets it when it gets to the assignment (it takes no time of its own), so a
+  counter carries from one iteration to the next and the code after the block sees the value of the
+  path that ran (`n = n + 1` in a loop, `x = 2` in one arm of an `if`). A variable holds a number. Using
+  one that no path assigned yet is a fault when the step runs. At most 16 such names.
+- **Arguments computed during the run.** A number argument may use the loop variable, a variable or a read
+  result (`bp.gpio(13).pulse(i * us)`, `bp.dac_output("3v3", volts=v)`): the pod writes the request just
+  before the step runs, so that step runs `best_effort` (`require="bounded"` refuses it). Pins, text,
+  bytes and lists, and the arguments of `bp.wait_for` and `trigger_out`, must be known before the run.
+- Not yet: `at()` cannot follow or sit inside a block (use `sleep()`), and `sleep()` takes a time known
+  before the run.
 
 **Time.** Flow steps take no time on the plan. Every jump (the next iteration, the end of an `if` arm, a
 `break`) moves the timeline so the step it lands on keeps its planned time from the jump: the loop above

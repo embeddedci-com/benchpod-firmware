@@ -72,10 +72,16 @@ static int eval_at(const seq_env_t *env, uint16_t expr, unsigned depth, seq_val_
 
     while (ip < end && *ip != SQ_OP_END) {
         const unsigned op = *ip++;
-        if (op == SQ_OP_K || op == SQ_OP_P || op == SQ_OP_L || op == SQ_OP_RES || op == SQ_OP_I) {
+        if (op == SQ_OP_K || op == SQ_OP_P || op == SQ_OP_L || op == SQ_OP_RES || op == SQ_OP_I || op == SQ_OP_V) {
             if (sp >= EV_STACK) return bad_type(err, cap, "expression is too complex");
             seq_val_t *v = &st[sp++];
-            if (op == SQ_OP_I) {   /* a for loop's variable: known while the run goes */
+            if (op == SQ_OP_V) {   /* a variable: known while the run goes */
+                const unsigned slot = *ip++;
+                if (!env->vars || slot >= SQ_VARS_MAX) return SEQ_EV_DEFER;
+                if (!((env->vset >> slot) & 1u)) return bad_type(err, cap, "a name used before it was assigned on this path");
+                memset(v, 0, sizeof(*v));
+                v->t = SQ_TY_NUM; v->num = env->vars[slot];
+            } else if (op == SQ_OP_I) {   /* a for loop's variable: known while the run goes */
                 const unsigned slot = *ip++;
                 if (!env->loop || slot >= SQ_NEST_MAX) return SEQ_EV_DEFER;
                 memset(v, 0, sizeof(*v));

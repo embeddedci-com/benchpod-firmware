@@ -270,8 +270,8 @@ static void test_flow(void)
     bad("def f(bp):\n    break\n", SEQ_E_SYNTAX, "only allowed inside a loop", 2);
     bad("def f(bp):\n    with deadline(1 * ms):\n        for i in range(3):\n            pass\n    for i in range(3):\n        with deadline(1 * ms):\n            break\n", SEQ_E_NOT_YET, "cannot leave a `with deadline` block", 7);
     bad("def f(bp):\n    else:\n        pass\n", SEQ_E_SYNTAX, "without an `if`", 2);
-    bad("def f(bp, x=1):\n    if x:\n        y = 2\n    bp.gpio(1).write(y)\n", SEQ_E_NOT_YET, "assigned inside an if, for or while block", 4);
-    bad("def f(bp):\n    n = 0\n    for i in range(3):\n        n = n + 1\n", SEQ_E_NOT_YET, "values do not carry", 4);
+    bad("def f(bp, x=1):\n    if x:\n        y = \"LA5\"\n    bp.gpio(1).set(y)\n", SEQ_E_NOT_YET, "only a number", 3);
+    bad("def f(bp):\n    for i in range(3):\n        pass\n    bp.gpio(1).set(i)\n", SEQ_E_SYNTAX, "a loop that has ended", 4);
     bad("def f(bp, x=1):\n    if x:\n        pass\n    at(5 * ms)\n", SEQ_E_NOT_YET, "at() cannot follow", 4);
     bad("def f(bp):\n    bp.wait_for(bp.gpio(6).read() == 1)\n", SEQ_E_BAD_ARG, "needs timeout=", 2);
     bad("def f(bp):\n    with deadline(1 * ms):\n        with deadline(1 * ms):\n            with deadline(1 * ms):\n                with deadline(1 * ms):\n                    with deadline(1 * ms):\n                        pass\n", SEQ_E_SYNTAX, "nest too deeply", 6);

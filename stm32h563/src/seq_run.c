@@ -119,10 +119,14 @@ static int deval(const seq_run_t *r, uint16_t expr, unsigned depth, double *out)
     if (depth > 8u || rec[2] != SQ_REC_EXPR) return SEQ_EV_ERR;
     while (ip < end && *ip != SQ_OP_END) {
         const unsigned op = *ip++;
-        if (op == SQ_OP_K || op == SQ_OP_P || op == SQ_OP_L || op == SQ_OP_RES || op == SQ_OP_I) {
+        if (op == SQ_OP_K || op == SQ_OP_P || op == SQ_OP_L || op == SQ_OP_RES || op == SQ_OP_I || op == SQ_OP_V) {
             if (sp >= 16u) return SEQ_EV_ERR;
             double *v = &st[sp++];
-            if (op == SQ_OP_I) {
+            if (op == SQ_OP_V) {
+                const unsigned slot = *ip++;
+                if (slot >= SQ_VARS_MAX || !((r->vset >> slot) & 1u)) return SEQ_EV_ERR;
+                *v = r->vval[slot];
+            } else if (op == SQ_OP_I) {
                 const unsigned slot = *ip++;
                 if (slot >= SQ_NEST_MAX) return SEQ_EV_ERR;
                 *v = (double)r->lv[slot];
@@ -209,6 +213,60 @@ static int deval(const seq_run_t *r, uint16_t expr, unsigned depth, double *out)
 #else
 #define SEQ_HOT
 #endif
+/* A run-time argument's number as JSON text (no printf: newlib-nano has no floats). Its length, 0 when it cannot be
+   written (not finite, too large for the command). */
+static size_t dyn_num(double v, const seq_dyn_t *d, char *out)
+{
+    if (d->fmt == SEQ_DYN_BOOL) { memcpy(out, v != 0.0 ? "true" : "false", v != 0.0 ? 4u : 5u); return v != 0.0 ? 4u : 5u; }
+    if (d->fmt == SEQ_DYN_BOOL01) { out[0] = v != 0.0 ? '1' : '0'; return 1; }
+    if (d->scale) v *= (double)d->scale;
+    if (!(v > -1e15 && v < 1e15)) return 0;
+    size_t n = 0;
+    if (v < 0) { out[n++] = '-'; v = -v; }
+    uint64_t ip, fr = 0;
+    if (d->fmt == SEQ_DYN_INT) ip = (uint64_t)(v + 0.5);   /* half away from zero, as prepare's */
+    else {
+        ip = (uint64_t)v;
+        fr = (uint64_t)((v - (double)ip) * 1e9 + 0.5);
+        if (fr >= 1000000000u) { ip++; fr -= 1000000000u; }
+    }
+    char t[20];
+    unsigned k = 0;
+    do { t[k++] = (char)('0' + ip % 10u); ip /= 10u; } while (ip);
+    while (k) out[n++] = t[--k];
+    if (fr) {
+        out[n++] = '.';
+        for (uint64_t p = 100000000u; p && fr; p /= 10u) { out[n++] = (char)('0' + fr / p); fr %= p; }
+    }
+    if (n == 1 && out[0] == '-') return 0;
+    if (n == 2 && out[0] == '-' && out[1] == '0') { out[0] = '0'; n = 1; }   /* no -0 */
+    return n;
+}
+
+/* The request of a call with run-time arguments: its template with the numbers in place. 0, or -1 (an argument could
+   not be evaluated or written). */
+static int dyn_req(const seq_run_t *r, const seq_pstep_t *st, char *out, size_t cap)
+{
+    const char *tp = r->pool + st->req_off;
+    const unsigned n = (uint8_t)r->pool[st->dyn - 1u];
+    size_t o = 0;
+    for (size_t p = 0; p < st->req_len; p++) {
+        unsigned q = 0;
+        seq_dyn_t d;
+        for (; q < n; q++) { memcpy(&d, r->pool + st->dyn - 1u + 4u + q * sizeof(seq_dyn_t), sizeof(d)); if (d.pos == p) break; }
+        if (o + 24u >= cap) return -1;
+        if (q < n) {
+            double v;
+            if (deval(r, d.expr, 0, &v) != SEQ_EV_OK) return -1;
+            const size_t k = dyn_num(v, &d, out + o);
+            if (!k) return -1;
+            o += k;
+        } else out[o++] = tp[p];
+    }
+    out[o] = '\0';
+    return 0;
+}
+
 /* A best-effort step (the whole handler at its time) or a check: not the masked path, small. */
 #if defined(__GNUC__) && !defined(__clang__)
 __attribute__((noinline, optimize("Os")))
@@ -224,7 +282,13 @@ static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t issued)
     if (st->kind == SQ_K_CALL) {
         char *reply = r->reply;
         reply[0] = '\0';
-        r->h.exec(r->h.ctx, r->pool + st->req_off, reply, SEQ_REPLY_MAX);
+        const char *req = r->pool + st->req_off;
+        char dq[SEQ_PLAN_REQ_MAX + 48u];
+        if (st->dyn) {
+            if (dyn_req(r, st, dq, sizeof(dq)) != 0) { rs->ran = 2; rs->end_us = rs->issued_us; faultm(r, i, SEQ_FM_ARG_EVAL); return; }
+            req = dq;
+        }
+        r->h.exec(r->h.ctx, req, reply, SEQ_REPLY_MAX);
         rs->end_us = to_us(now_ext(r) - r->t0);
         if (!strstr(reply, "\"status\":\"ok\"")) {
             char code[8], msg[96];
@@ -907,6 +971,15 @@ SEQ_COLD static void flow_step(seq_run_t *r, const seq_pstep_t *st)
         dl_update(r);
         r->next++;
         return;
+    case SQ_K_SET: {   /* a variable: its value now (a read before it posted first) */
+        double v = 0;
+        async_poll(r, true);
+        posts(r);
+        if (deval(r, st->expr, 0, &v) != SEQ_EV_OK) { rs->ran = 2; faultm(r, i, SEQ_FM_SET_EVAL); }
+        else { r->vval[st->id & (SQ_VARS_MAX - 1u)] = v; r->vset |= (uint16_t)(1u << (st->id & (SQ_VARS_MAX - 1u))); }
+        r->next++;
+        return;
+    }
     case SQ_K_DEADLINE_END: {
         const unsigned d = st->tgt;
         r->dmask &= (uint8_t)~(1u << st->slot);
@@ -1021,7 +1094,7 @@ SEQ_HOT int seq_pump(seq_run_t *r)
         if (r->dmask && now >= r->dl_min) { dl_expire(r, now); continue; }
         const seq_pstep_t *st = &r->steps[r->next];
         if (r->flow && r->ent != r->next + 1u) { occ_enter(r, r->next); r->ent = (uint16_t)(r->next + 1u); }
-        if (SQ_K_FLOW(st->kind)) { flow_step(r, st); continue; }
+        if (SQ_K_FLOW(st->kind) || st->kind == SQ_K_SET) { flow_step(r, st); continue; }
         if ((st->kind == SQ_K_SLEEP || st->kind == SQ_K_AT) && r->next + 1u < r->nsteps && r->steps[r->next + 1u].sec == st->sec) {
             /* no work: the steps after it have their own times (waiting for an at()'s time made a hard step after it
                late); a last at() of its section still holds the run until its time */

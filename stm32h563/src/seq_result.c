@@ -90,11 +90,13 @@ static const char *fault_text(const seq_run_t *r, char *m, size_t cap)
         [SEQ_FM_BRANCH_EVAL] = "a condition could not be evaluated",
         [SEQ_FM_DEADLINE] = "the deadline ran out",
         [SEQ_FM_WAIT_POLL] = "bp.wait_for: the condition was not met within its timeout",
+        [SEQ_FM_SET_EVAL] = "an assignment's value could not be evaluated (a name not assigned on this path, or a failed read)",
+        [SEQ_FM_ARG_EVAL] = "an argument could not be evaluated (a name not assigned on this path, or a failed read)",
     };
     const unsigned id = r->fault_id;
     const bool start = id == SEQ_FM_START_STATUS || id == SEQ_FM_START_EDGE;
     const seq_pstep_t *st = r->fault_step < r->nsteps ? &r->steps[r->fault_step] : NULL;
-    if (id == SEQ_FM_NONE || id > SEQ_FM_WAIT_POLL) return r->fault_msg;
+    if (id == SEQ_FM_NONE || id > SEQ_FM_ARG_EVAL) return r->fault_msg;
     if (id < sizeof(k) / sizeof(k[0]) && k[id]) snprintf(m, cap, "%s", k[id]);
     else if (id == SEQ_FM_WAIT_STATUS || id == SEQ_FM_START_STATUS)
         snprintf(m, cap, "%s: the FPGA's edge latch did not answer", start ? "start_on" : "bp.wait_for");
@@ -202,7 +204,7 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
     for (unsigned i = 0; i < r->nsteps; i++) if (r->steps[i].kind == SQ_K_RETURN && r->res[i].ran) ret = (int)i;
     bp_emit_raw(&e, ",\"value\":");
     if (ret >= 0 && r->steps[ret].expr != SQ_NONE) {
-        const seq_env_t env = { r->prog, r->params, r->locals, r->nlocals, r->res_fn, (void *)r, NULL };
+        const seq_env_t env = { r->prog, r->params, r->locals, r->nlocals, r->res_fn, (void *)r, NULL, r->vval, r->vset };
         seq_val_t v;
         char et[48];
         if (seq_eval(&env, r->steps[ret].expr, &v, et, sizeof(et)) == SEQ_EV_OK && v.t == SQ_TY_NUM) { char nb[40]; seq_fmt_num(v.num, nb, sizeof(nb)); bp_emit_raw(&e, nb); }

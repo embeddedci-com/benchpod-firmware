@@ -195,6 +195,8 @@ typedef struct {
     uint8_t  nest;                    /* the loops around the step (its result's iter has this many entries) */
     int64_t  dj;                      /* ticks t0 moves by when the jump is taken (DEADLINE: its length in ticks) */
     int32_t  lo, hi, inc;             /* LOOP: range(lo, hi, inc) */
+    uint16_t dyn;                     /* CALL: 1 + the pool offset of its run-time arguments (a count byte, then
+                                         seq_dyn_t from +4); 0 none */
     uint64_t dec;                     /* prepare only: a flow step's decision time (ticks; the steps before it are done) */
 } seq_pstep_t;
 #define SEQ_XF_TRIGGER  0x01u         /* a trigger_out step */
@@ -207,6 +209,13 @@ typedef struct {
 #define SEQ_XF_ARMED    0x40u         /* a wait whose latch is set before the step before it (SEQ_XF_LATCH or _PRELATCH) */
 #define SEQ_XF_PRELATCH 0x80u         /* the executor sets the next step's edge latch before it runs (a wait right after it
                                          whose edge it may cause: a best-effort or an I2C step) */
+
+/* A call's argument known only during the run (a variable, a loop variable, a read result): its expression and where
+   its number goes in the request (the template holds a one-character placeholder there). Such a call runs best effort,
+   its request written just before it runs. */
+#define SEQ_DYN_MAX 4u
+enum { SEQ_DYN_NUM = 0, SEQ_DYN_INT, SEQ_DYN_BOOL, SEQ_DYN_BOOL01 };
+typedef struct { uint16_t expr, pos; uint8_t fmt, pad; uint16_t pad2; int32_t scale; } seq_dyn_t;
 
 /* The outcome of one step. */
 typedef struct {
@@ -336,6 +345,8 @@ typedef struct seq_run {
     bool        flow;                 /* the program has flow steps */
     int32_t     lv[SQ_NEST_MAX];      /* the for loops' variables by slot */
     uint16_t    lc[SQ_NEST_MAX];      /* and their iteration numbers */
+    double      vval[SQ_VARS_MAX];    /* the variables (SET steps) by slot */
+    uint16_t    vset;                 /* which of them are set */
     uint64_t    dl[SQ_NEST_MAX], dls[SQ_NEST_MAX];   /* the deadlines by slot: expiry and start (ticks) */
     uint16_t    dl_step[SQ_NEST_MAX];
     uint8_t     dmask;                /* the deadlines that run */
@@ -355,7 +366,8 @@ enum { SEQ_FC_NONE = 0, SEQ_FC_WAIT, SEQ_FC_START, SEQ_FC_DEADLINE };
 enum { SEQ_FM_NONE = 0, SEQ_FM_REFUSED, SEQ_FM_NO_VALUE, SEQ_FM_CHECK_EVAL, SEQ_FM_CHECK, SEQ_FM_FAIL, SEQ_FM_PIN_TABLE,
        SEQ_FM_I2C_LATE, SEQ_FM_I2C_FAIL, SEQ_FM_MARK, SEQ_FM_ABORTED, SEQ_FM_TIMEOUT, SEQ_FM_START_LATCH, SEQ_FM_TRIGGER,
        SEQ_FM_WAIT_DRIVES, SEQ_FM_WAIT_LATCH, SEQ_FM_ENGINE, SEQ_FM_FPGA, SEQ_FM_CAN, SEQ_FM_I2C_BUSY, SEQ_FM_WAIT_STATUS,
-       SEQ_FM_WAIT_EDGE, SEQ_FM_START_STATUS, SEQ_FM_START_EDGE, SEQ_FM_BRANCH_EVAL, SEQ_FM_DEADLINE, SEQ_FM_WAIT_POLL };
+       SEQ_FM_WAIT_EDGE, SEQ_FM_START_STATUS, SEQ_FM_START_EDGE, SEQ_FM_BRANCH_EVAL, SEQ_FM_DEADLINE, SEQ_FM_WAIT_POLL,
+       SEQ_FM_SET_EVAL, SEQ_FM_ARG_EVAL };
 
 /* The FPGA clocks per sequence-clock tick last measured (a run without a cached ratio measures it with two sync
    edges 10 ms apart before t0). 0: none. Host tests reset it. */
