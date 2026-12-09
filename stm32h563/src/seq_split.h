@@ -112,6 +112,10 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1 };
    measured a whole expander read at 0.43 ms typ, 0.58 ms max; power steps stay 0.6 ms apart. */
 #define SEQ_I2C_BIT_NS        10000u   /* 100 kHz */
 #define SEQ_I2C_START_NS      1000u    /* the exec: flags, the first byte, START */
+/* i2c.write on the LA pins (bus engine): START comes once this many bytes of the SWD_FEED frame are in
+   (measured 2026-12-09 on 30a9f1, gw 68: the START was 4.03 us before the frame's end for 2 data bytes and
+   20.28 us for 6, i.e. a fixed 9 bytes in). */
+#define SEQ_I2C_FEED_GO_BYTES 9u
 #define SEQ_POWER_GAP_NS      600000u  /* power steps at least this far apart (resource power_i2c) */
 #define SEQ_ASYNC_MAX_NS      2000000u /* an I2C transfer that has not ended by then is stopped (a fault) */
 /* can.write: the frame resolved and put into the FDCAN TX FIFO (HAL_FDCAN_AddMessageToTxFifoQ, register and
