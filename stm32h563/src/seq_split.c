@@ -52,6 +52,14 @@ void seq_frame_cost(const seq_frame_t *f, uint32_t bit_ns, uint32_t *lat_ns, uin
             t = SEQ_CAN_PUT_NS;
             lat = t + SEQ_CAN_SOF_NS;
         } else {
+            if (k == f->eff && n > SEQ_I2C_FEED_GO_BYTES && f->b[o + 1u] == CMD_SWD_FEED && f->b[o + 4u] == 1u) {
+                /* i2c.write on the LA pins: the engine starts (START on the wire) once the first
+                   SEQ_I2C_FEED_GO_BYTES of the feed frame are in, while the rest still shifts */
+                lat = t + SEQ_FPGA_SETUP_NS + 8u * SEQ_I2C_FEED_GO_BYTES * bit_ns + SEQ_FPGA_DECODE_NS;
+                t += SEQ_FPGA_SETUP_NS + 8u * n * bit_ns + SEQ_FPGA_TAIL_NS + SEQ_FPGA_GAP_NS;
+                o += 1u + n;
+                continue;
+            }
             t += SEQ_FPGA_SETUP_NS + 8u * n * bit_ns;
             if (k == f->eff) lat = t + (f->b[o + 1u] == CMD_GPIO_STEP ? SEQ_FPGA_STEP_DECODE_NS : SEQ_FPGA_DECODE_NS) + (uint32_t)f->extra_us * 1000u + ((f->flags & SEQ_FF_DAC) ? SEQ_DAC_UPDATE_NS : 0u);
             t += SEQ_FPGA_TAIL_NS + SEQ_FPGA_GAP_NS;
