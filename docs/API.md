@@ -4150,7 +4150,7 @@ Tier T1. One command with an `op`:
 | `op` | Fields | Reply |
 |------|--------|-------|
 | `compile` | `offset`, `total`, `data_b64` (up to 1240 characters per chunk, standard or URL base64), `line_offset`, `dry_run` | `received`, and on the last chunk `compiled`, `prog_bytes`, `steps`, `params` (`name`, `required`) |
-| `run` | `args` (object), `wiring` (object: name to `"LA5"` or `"3v3"`), `timeout_s` (default 60, up to 600), `async` | sync: `run_id`, `status`, and the first slice of the result (`total`, `offset`, `data`); async: `started`, `run_id`, `status:"running"` |
+| `run` | `args` (object), `wiring` (object: name to `"LA5"` or `"3v3"`), `timeout_s` (default 60, up to 600), `async`, and the timing options `trigger_out`, `mark_steps`, `require`, `allow_overlap` ([Timing levels](#timing-levels)) | sync: `run_id`, `status`, and the first slice of the result (`total`, `offset`, `data`); async: `started`, `run_id`, `status:"running"` |
 | `status` | `run_id` | `program`, `running`, `done`, `run_id`, `steps`, `step`, `status` |
 | `result` | `run_id`, `offset` | `run_id`, `status`, `total`, `offset`, `data`: a slice of the result JSON text; `offset` and `total` are bytes of that text |
 | `abort` | `run_id` | `aborted`: the body stops, `finally` runs |
@@ -4182,7 +4182,67 @@ Errors: `BP0097` (`seq_compile_error`, with `line`, `col`, `message`, `fix`), `B
 (`seq_unknown_builtin`), `BP0099` (`seq_not_supported_yet`), `BP0100` (`seq_bad_argument`, with `step` and
 `line`), `BP0101` (`seq_step_not_timed`), `BP0102` (`seq_time_backwards`), `BP0103` (`seq_too_long`),
 `BP0104` (`seq_too_many_steps`), `BP0105` (`seq_running`), `BP0106` (`seq_no_program`), `BP0107`
-(`seq_table_mismatch`), `BP0108` (`seq_blob_missing`), `BP0109` (`seq_result_gone`).
+(`seq_table_mismatch`), `BP0108` (`seq_blob_missing`), `BP0109` (`seq_result_gone`), `BP0110`
+(`seq_schedule_conflict`, with `step`, `line`, `other`, `resource`), `BP0111` (`seq_level_not_met`, with
+`step`, `line`, `level`, `required`). When a step would be refused by its own command, `BP0100` carries
+that refusal's code in `gate_code` (for example `BP0031` for a pin in use).
+
+### Timing levels
+
+Each step of the timed body runs at one of two levels:
+
+| Level | What runs at the deadline | Start within |
+|-------|---------------------------|--------------|
+| `bounded` | only the FPGA write the pod built for the step before the run, with interrupts masked | 2 us of its planned time |
+| `best_effort` | the step's whole command, as a single command would run | the command's own time (tens of us to ms) |
+
+A step runs `bounded` when its command is split (the table below) and the pod knows the state of its pin
+before the run: a pin that an earlier best-effort step changes (a `pull`, `la_dir`, a bus start or stop, the
+I/O voltage) makes later steps on it best effort. `setup()` and `finally` steps are always best effort.
+
+| Command | Bounded when | Resource |
+|---------|--------------|----------|
+| `gpio` (`high`, `low`, `set`, `open_drain`, `input`, `release`) | one pin; in 5 V mode, the step does not change that pin's pull-up | `fpga` |
+| `la_step` (`gpio.pulse`, `la_step`) | no step train started before the run is still running | `stepper` (and `fpga` for its write) |
+| `trigger_out` | always (it is refused otherwise) | `stepper` for a pulse, `fpga` for a level |
+
+The write is the same bytes the command writes: one frame per pin, about 6.9 us per pin at the FPGA link's
+3.906 MHz (13 us for a step train's frame). The pod starts the write early by that latency (`effect_us` is
+when the change reaches the pin) and masks interrupts for the write plus a 5 us guard; one masked window is at
+most 60 us. After the write, outside the window, the pod records what the command would have recorded (pin
+ownership, levels, the step train), so a later command sees the same state as after the command itself.
+
+Before anything moves, the pod checks the schedule: two bounded writes closer than the first one's write plus
+the guard, or a step train that starts while another still runs, are refused with `BP0110`
+(`seq_schedule_conflict`), naming both steps and the resource (step `-1` is the `trigger_out` pulse).
+`allow_overlap: true` runs them anyway and marks the later step with `conflict_with`; a write over 60 us is
+always refused.
+
+Run options:
+
+| Field | Value | Effect |
+|-------|-------|--------|
+| `trigger_out` | a pin (`"LA1"`, a number or a wiring name) | a 1 us high pulse on that pin at t0, for a scope or logic analyzer; when the first bounded step is less than about 23 us after t0, the pulse rides in that step's write (the result says `with_step`) |
+| `mark_steps` | a pin | driven low before t0, toggled in the same write as every body step (best-effort steps toggle it as they start) |
+| `require` | `"bounded"` | refuse the run with `BP0111` (`seq_level_not_met`) when a body step would run best effort; `"hard"` is refused until hardware-timed steps exist |
+| `allow_overlap` | `true` | see above |
+
+`trigger_out(pin, pulse?, polarity?, level?)` does the same as a step: a pulse (default 1 us, `polarity="low"`
+pulses low on a pin already driven high) or, with `level`, the pin driven: `level=1` asserts it (high, or low with `polarity="low"`), `level=0` puts it
+back to its idle level. It always runs bounded and is refused anywhere else.
+
+Result fields of a body step: `level`, `resource`, and for a bounded step `effect_us`, `masked_ns` (how long
+interrupts were off), `late_ns` (how late the write started); `trigger` when the step is a trigger,
+`conflict_with` with `allow_overlap`. Best-effort steps keep `"unsplit":true`. The run adds:
+
+```json
+"timing":{"bounded_steps":3,"max_late_us":0.4,"max_late_step":4,"max_masked_ns":12100},
+"trigger_out":{"la":1,"issued_us":-13,"effect_us":-0.4,"late_ns":120,"ok":true},
+"mark_steps":{"la":2}
+```
+
+A bounded step later than its bound (2 us) adds a fault with category `timing`; it is a warning: the step ran,
+`ok` and `status` do not change.
 
 ### Commands a sequence can call
 
@@ -4200,6 +4260,7 @@ exactly one JSON command, shown in the second column. Class `S` runs only in `se
 | `gpio.read(pin)` | `gpio` | R | value |
 | `gpio.pulse(pin, width, count?)` | `la_step` | F | none |
 | `la_step(la, steps, delay, dir_la?, direction?)` | `la_step` | F | none |
+| `trigger_out(pin, pulse?, polarity?, level?)` | `gpio` (a pulse runs as `la_step`) | F | none |
 | `pull(pin, direction)` | `la_pull` | F | reply |
 | `la_dir(pin, dir)` | `la_dir` | F | none |
 | `set_la_voltage(voltage)` | `la_voltage` | S | none |
