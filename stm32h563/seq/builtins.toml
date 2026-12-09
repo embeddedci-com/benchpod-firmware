@@ -144,6 +144,15 @@ returns = "none"
 sdk = "BenchPod.uart.wait_for"
 
 [[builtin]]
+name = "can.wait_for"
+verb = "sequence"
+args = [{ name = "id", kind = "int" }, { name = "timeout", kind = "number", scale = 1000000 }, { name = "data", kind = "bytes", enc = "b64url", optional = true }, { name = "ext", kind = "bool", default = false }]
+request = { op = "can_wait", id = "$id", ext = "$ext", data = "$data", timeout_us = "$timeout" }
+class = "W"
+returns = "none"
+sdk = "BenchPod.can.wait_for"
+
+[[builtin]]
 name = "pull"
 verb = "la_pull"
 args = [{ name = "pin", kind = "pin" }, { name = "direction", kind = "string", values = ["up", "down", "off"] }]

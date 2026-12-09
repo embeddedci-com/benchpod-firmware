@@ -59,6 +59,7 @@ typedef struct {
     int  (*hard_edge)(void *ctx, uint8_t cfg);
     int  (*wait_pin)(void *ctx, unsigned la);
     int  (*uart)(void *ctx, int op, unsigned rx, unsigned tx, uint32_t baud, uint8_t *buf, size_t cap);
+    int  (*can)(void *ctx, int op, uint8_t *buf, size_t cap);
 } seq_ports_t;
 
 #define SEQ_PORT_NO_BLOB   100

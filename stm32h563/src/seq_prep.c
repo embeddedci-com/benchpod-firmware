@@ -1166,11 +1166,44 @@ static int uart_wait_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned 
     return 0;
 }
 
+/* bp.can.wait_for (class W, op can_wait): its id, ext and leading data into the pool. */
+static int can_wait_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx, seq_err_t *e)
+{
+    const char *req = r->pool + st->req_off;
+    char v[100], m[SEQ_MSG_MAX];
+    uint8_t p[70];
+    size_t dn = 0;
+    st->xf |= SEQ_XF_WAIT;
+    st->wedge = SEQ_EDGE_CAN;
+    const bool ext = bp_json_get(req, "ext", v, sizeof(v)) && !strcmp(v, "true");
+    const long id = bp_json_get(req, "id", v, sizeof(v)) ? strtol(v, NULL, 10) : -1;
+    st->dur_us = bp_json_get(req, "timeout_us", v, sizeof(v)) ? (uint32_t)strtoul(v, NULL, 10) : 0u;
+    if (bp_json_get(req, "data", v, sizeof(v)) && strcmp(v, "null") && seq_b64_decode(v, strlen(v), p + 6, 64, &dn) != 0) dn = 65;
+    if (id < 0 || id > (ext ? 0x1FFFFFFFL : 0x7FFL) || dn > 64u) {
+        snprintf(m, sizeof(m), "step %u: bp.can.wait_for needs an id (11 bits, or 29 with ext=True) and at most 64 data bytes", idx);
+        return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "for example bp.can.wait_for(0x123, data=b\"\\x01\", timeout=50 * ms)");
+    }
+    if (st->dur_us == 0u || st->dur_us > SEQ_WAIT_TIMEOUT_MAX_US) {
+        snprintf(m, sizeof(m), "step %u: bp.can.wait_for needs a timeout above 0 s and at most 600 s", idx);
+        return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "for example timeout=50 * ms");
+    }
+    p[0] = (uint8_t)(5u + dn);   /* a length byte, the id (little endian), ext, the data */
+    p[1] = (uint8_t)id; p[2] = (uint8_t)(id >> 8); p[3] = (uint8_t)(id >> 16); p[4] = (uint8_t)(id >> 24);
+    p[5] = ext ? 1u : 0u;
+    char *q = pool_put(r, (const char *)p, 6u + dn);
+    if (!q) return perr(e, SEQ_E_TOO_LONG, st, (int)idx, "the program is too large", NULL, NULL, "use fewer or shorter commands");
+    if (!sp->body_seen) { const int rc = body_start(r, sp, e); if (rc) return rc; }
+    st->key_off = (uint16_t)(q - r->pool);
+    st->comp_ns = SEQ_UART_DETECT_NS;
+    return 0;
+}
+
 static int wait_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx, seq_err_t *e)
 {
     const char *req = r->pool + st->req_off;
     char v[24];
     if (strstr(req, "\"op\":\"uart_wait\"")) return uart_wait_step(r, sp, st, idx, e);
+    if (strstr(req, "\"op\":\"can_wait\"")) return can_wait_step(r, sp, st, idx, e);
     long la = bp_json_get(req, "la", v, sizeof(v)) ? strtol(v, NULL, 10) : 0;
     const uint32_t to = bp_json_get(req, "timeout_us", v, sizeof(v)) ? (uint32_t)strtoul(v, NULL, 10) : 0u;
     char ed[12] = "";

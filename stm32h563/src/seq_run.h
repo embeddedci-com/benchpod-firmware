@@ -121,6 +121,10 @@ typedef struct {
        session holds it), else <0. BEGIN: armed, its FIFO empty; 0 or <0. READ: the bytes received since, into buf (at
        most cap); their count, or <0. END: disarmed (when BEGIN armed it). NULL: refused. */
     int  (*uart)(void *ctx, int op, unsigned rx, unsigned tx, uint32_t baud, uint8_t *buf, size_t cap);
+    /* bp.can.wait_for: the CAN bus's receive ring. BEGIN: 0 when CAN is started (the frames received before are
+       dropped), else <0. READ: the next frame received, into buf as id (4 bytes, little endian), ext, length, data;
+       its size, or 0 none. NULL: the wait faults. */
+    int  (*can)(void *ctx, int op, uint8_t *buf, size_t cap);
 } seq_hooks_t;
 enum { SEQ_UART_CHECK = 0, SEQ_UART_BEGIN, SEQ_UART_READ, SEQ_UART_END };
 
@@ -178,7 +182,9 @@ typedef struct {
     uint8_t  ret, vbit;               /* a read: SEQ_RET_* of the table, and whether the value is one bit of the reply */
     uint8_t  wedge;                   /* a wait (SEQ_XF_WAIT): SEQ_EDGE_*; dur_us is its timeout, pin its LA channel,
                                          comp_ns its detection budget (seq_wait_detect_ns). SEQ_EDGE_UART: pin the RX
-                                         pin, lo the TX pin, hi the baud rate, key_off the pattern (a length byte, then it) */
+                                         pin, lo the TX pin, hi the baud rate, key_off the pattern (a length byte, then it).
+                                         SEQ_EDGE_CAN: key_off a length byte, then the id (4 bytes, little endian),
+                                         ext and the data the frame starts with */
     uint16_t key_off;                 /* the pool offset of "reply key\0scale", for a value read */
     uint64_t t;                       /* planned time of the step in ticks from the section's start */
     /* phase 2 */
@@ -375,7 +381,8 @@ enum { SEQ_FM_NONE = 0, SEQ_FM_REFUSED, SEQ_FM_NO_VALUE, SEQ_FM_CHECK_EVAL, SEQ_
        SEQ_FM_I2C_LATE, SEQ_FM_I2C_FAIL, SEQ_FM_MARK, SEQ_FM_ABORTED, SEQ_FM_TIMEOUT, SEQ_FM_START_LATCH, SEQ_FM_TRIGGER,
        SEQ_FM_WAIT_DRIVES, SEQ_FM_WAIT_LATCH, SEQ_FM_ENGINE, SEQ_FM_FPGA, SEQ_FM_CAN, SEQ_FM_I2C_BUSY, SEQ_FM_WAIT_STATUS,
        SEQ_FM_WAIT_EDGE, SEQ_FM_START_STATUS, SEQ_FM_START_EDGE, SEQ_FM_BRANCH_EVAL, SEQ_FM_DEADLINE, SEQ_FM_WAIT_POLL,
-       SEQ_FM_SET_EVAL, SEQ_FM_ARG_EVAL, SEQ_FM_UART_ARM, SEQ_FM_UART_READ, SEQ_FM_UART_TIMEOUT };
+       SEQ_FM_SET_EVAL, SEQ_FM_ARG_EVAL, SEQ_FM_UART_ARM, SEQ_FM_UART_READ, SEQ_FM_UART_TIMEOUT, SEQ_FM_CAN_ARM,
+       SEQ_FM_CAN_TIMEOUT };
 
 /* The FPGA clocks per sequence-clock tick last measured (a run without a cached ratio measures it with two sync
    edges 10 ms apart before t0). 0: none. Host tests reset it. */

@@ -674,41 +674,51 @@ SEQ_COLD static int wait_begin(seq_run_t *r, int la, uint8_t edge, uint32_t to_u
    state. */
 SEQ_COLD static void wait_end(seq_run_t *r)
 {
-    if (r->wst == 2u && r->next < r->nsteps && r->steps[r->next].wedge == SEQ_EDGE_UART) { if (r->h.uart) (void)r->h.uart(r->h.ctx, SEQ_UART_END, 0, 0, 0, NULL, 0); }
-    else if (r->h.hard_edge) (void)r->h.hard_edge(r->h.ctx, 0);
+    const uint8_t w = r->wst == 2u && r->next < r->nsteps ? r->steps[r->next].wedge : 0u;
+    if (w == SEQ_EDGE_UART) { if (r->h.uart) (void)r->h.uart(r->h.ctx, SEQ_UART_END, 0, 0, 0, NULL, 0); }
+    else if (w != SEQ_EDGE_CAN && r->h.hard_edge) (void)r->h.hard_edge(r->h.ctx, 0);
     r->wst = 0;
 }
 
-/* bp.uart.wait_for at its time: the UART armed, its FIFO empty. */
+/* bp.uart.wait_for at its time: the UART armed, its FIFO empty. bp.can.wait_for: CAN started, its ring emptied. */
 SEQ_COLD static void uart_begin(seq_run_t *r, const seq_pstep_t *st)
 {
     r->un = 0;
-    if (r->h.uart && r->h.uart(r->h.ctx, SEQ_UART_BEGIN, (unsigned)st->pin, (unsigned)st->lo, (uint32_t)st->hi, NULL, 0) == 0) {
+    const bool can = st->wedge == SEQ_EDGE_CAN;
+    if (can ? r->h.can && r->h.can(r->h.ctx, SEQ_UART_BEGIN, NULL, 0) == 0
+            : r->h.uart && r->h.uart(r->h.ctx, SEQ_UART_BEGIN, (unsigned)st->pin, (unsigned)st->lo, (uint32_t)st->hi, NULL, 0) == 0) {
         r->w_set = now_ext(r);
         r->w_dl = r->w_set + (uint64_t)st->dur_us * (SEQ_TICKS_PER_S / 1000000u);
         r->wslow = st->dur_us > SEQ_WAIT_SPIN_MAX_US;
         r->wst = 2;
-    } else { r->res[r->next].ran = 2; faultm(r, r->next, SEQ_FM_UART_ARM); r->next++; }
+    } else { r->res[r->next].ran = 2; faultm(r, r->next, can ? SEQ_FM_CAN_ARM : SEQ_FM_UART_ARM); r->next++; }
 }
 
-/* One poll of bp.uart.wait_for: the bytes since, matched against its pattern (the last bytes received). As wait_poll. */
+/* One poll of bp.uart.wait_for: the bytes since, matched against its pattern (the last bytes received). As wait_poll.
+   bp.can.wait_for: the frames received since (8 a poll), the first with its id, ext and leading data. */
 SEQ_COLD static int uart_poll(seq_run_t *r)
 {
     const unsigned i = r->next;
     const seq_pstep_t *st = &r->steps[i];
     seq_sres_t *rs = &r->res[i];
     if (r->failed || r->aborted) { wait_end(r); return 1; }
-    uint8_t b[64];
-    const int n = r->h.uart(r->h.ctx, SEQ_UART_READ, 0, 0, 0, b, sizeof(b));
-    const uint64_t s1 = now_ext(r);
+    uint8_t b[72];
     const uint8_t *pat = (const uint8_t *)r->pool + st->key_off;
     const unsigned pl = pat[0];
     bool hit = false;
-    for (int k = 0; k < n && !hit; k++) {
-        if (r->un == pl) { memmove(r->uwin, r->uwin + 1, pl - 1u); r->un--; }
-        r->uwin[r->un++] = b[k];
-        hit = r->un == pl && !memcmp(r->uwin, pat + 1, pl);
+    int n = 0;
+    if (st->wedge == SEQ_EDGE_CAN) {   /* pat: id (4), ext, data; a frame: id (4), ext, length, data */
+        for (unsigned k = 0; k < 8u && !hit && (n = r->h.can(r->h.ctx, SEQ_UART_READ, b, sizeof(b))) > 0; k++)
+            hit = !memcmp(b, pat + 1, 5) && b[5] >= pl - 5u && !memcmp(b + 6, pat + 6, pl - 5u);
+    } else {
+        n = r->h.uart(r->h.ctx, SEQ_UART_READ, 0, 0, 0, b, 64);
+        for (int k = 0; k < n && !hit; k++) {
+            if (r->un == pl) { memmove(r->uwin, r->uwin + 1, pl - 1u); r->un--; }
+            r->uwin[r->un++] = b[k];
+            hit = r->un == pl && !memcmp(r->uwin, pat + 1, pl);
+        }
     }
+    const uint64_t s1 = now_ext(r);
     rs->issued_us = sto_us((int64_t)(r->w_set - r->t0));
     rs->end_us = sto_us((int64_t)(s1 - r->t0));
     if (hit) {   /* the steps after it count from when the pod saw the bytes */
@@ -723,7 +733,7 @@ SEQ_COLD static int uart_poll(seq_run_t *r)
     if (n >= 0 && s1 <= r->w_dl) return r->wslow ? 0 : 1;
     wait_end(r);
     rs->ran = 2;
-    faultm(r, i, n < 0 ? SEQ_FM_UART_READ : SEQ_FM_UART_TIMEOUT);
+    faultm(r, i, n < 0 ? SEQ_FM_UART_READ : st->wedge == SEQ_EDGE_CAN ? SEQ_FM_CAN_TIMEOUT : SEQ_FM_UART_TIMEOUT);
     if (n >= 0) r->fcat = SEQ_FC_WAIT;
     r->next++;
     return 1;
@@ -735,7 +745,7 @@ SEQ_COLD static int wait_poll(seq_run_t *r)
 {
     const bool start = r->wst == 1u;
     const unsigned i = r->next;
-    if (!start && r->steps[i].wedge == SEQ_EDGE_UART) return uart_poll(r);
+    if (!start && r->steps[i].wedge >= SEQ_EDGE_UART) return uart_poll(r);
     if (r->failed || r->aborted) { wait_end(r); return 1; }   /* the pump's checks (an abort, the run's timeout) */
     uint8_t b[4];
     const int sr = r->h.hard_status(r->h.ctx, b);
@@ -1207,7 +1217,7 @@ SEQ_HOT int seq_pump(seq_run_t *r)
         if (needs || next_window(r, now) > POST_GAP_TICKS) posts(r);
         if (st->xf & SEQ_XF_WAIT) {   /* its time: set the latch (the step before may have), then poll */
             while (now < due) now = now_ext(r);
-            if (st->wedge == SEQ_EDGE_UART) { uart_begin(r, st); continue; }
+            if (st->wedge >= SEQ_EDGE_UART) { uart_begin(r, st); continue; }
             if (r->h.wait_pin && r->h.wait_pin(r->h.ctx, (unsigned)st->pin) == 1) {   /* a step before it made the pin an output */
                 r->res[r->next].ran = 2; faultm(r, r->next, SEQ_FM_WAIT_DRIVES); r->next++;
             } else if (wait_begin(r, st->pin, st->wedge, st->dur_us, r->w_pre != 0, r->w_pre) == 0) r->wst = 2;

@@ -133,6 +133,26 @@ static int p_uart(void *c, int op, unsigned rx, unsigned tx, uint32_t baud, uint
     }
 }
 
+/* bp.can.wait_for: the CAN receive ring (the frames before the wait dropped). */
+static int p_can(void *c, int op, uint8_t *buf, size_t cap)
+{
+    (void)c;
+    can_frame_t f;
+    if (op == SEQ_UART_BEGIN) {
+        can_status_t st;
+        (void)can_get_status(&st);
+        if (!st.enabled) return -1;
+        while (can_rx_pop(&f, 1) > 0) { }
+        return 0;
+    }
+    if (op != SEQ_UART_READ || can_rx_pop(&f, 1) <= 0 || cap < 6u + f.dlc) return 0;
+    memcpy(buf, &f.id, 4);   /* little endian */
+    buf[4] = f.ext ? 1u : 0u;
+    buf[5] = f.dlc;
+    memcpy(buf + 6, f.data, f.dlc);
+    return 6 + f.dlc;
+}
+
 static const seq_ports_t k_ports = {
     .compile = seq_port_compile, .prepare = seq_port_prepare, .result = seq_port_result, .exec = p_exec, .gate = p_gate, .ticks = p_ticks,
     .idle = p_idle, .alloc = p_alloc, .release = p_free, .clock_acquire = p_clock_acquire, .clock_release = p_clock_release,
@@ -141,7 +161,7 @@ static const seq_ports_t k_ports = {
     .link_bit_ns = p_link_bit_ns, .mask = p_mask, .unmask = p_unmask, .split_exec = p_split_exec, .split_post = p_split_post,
     .split_poll = p_split_poll, .split_pre = p_split_pre, .cap_facts = p_cap_facts, .cap = p_cap,
     .hard_avail = p_hard_avail, .hard_arm = p_hard_arm, .hard_fire = p_hard_fire, .hard_wait = p_hard_wait, .hard_status = p_hard_status,
-    .hard_edge = p_hard_edge, .wait_pin = p_wait_pin, .uart = p_uart,
+    .hard_edge = p_hard_edge, .wait_pin = p_wait_pin, .uart = p_uart, .can = p_can,
 };
 
 void seq_poll(void) { seq_cmd_poll(&k_ports); }

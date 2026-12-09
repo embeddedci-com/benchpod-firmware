@@ -84,9 +84,35 @@ static int f_uart(void *c, int op, unsigned rx, unsigned tx, uint32_t baud, uint
     return (int)n;
 }
 
+/* The CAN receive ring: frames that arrive g_can_dt[k] ticks after the wait begins (a frame "before" is in the ring
+   already at BEGIN and is dropped); off: CAN not started. */
+typedef struct { uint32_t id; uint8_t ext, n; uint8_t d[8]; int64_t dt; } can_t;
+static can_t g_can[4];
+static unsigned g_ncan, g_can_next;
+static int g_can_off;
+static uint64_t g_can_t0;
+static int f_can(void *c, int op, uint8_t *buf, size_t cap)
+{
+    (void)c;
+    if (op == SEQ_UART_BEGIN) {
+        if (g_can_off) return -1;
+        g_can_t0 = g_clock;
+        g_can_next = 0;
+        while (g_can_next < g_ncan && g_can[g_can_next].dt < 0) g_can_next++;   /* received before: dropped */
+        return 0;
+    }
+    g_clock += 300;
+    if (op != SEQ_UART_READ || g_can_next >= g_ncan || g_clock < g_can_t0 + (uint64_t)g_can[g_can_next].dt || cap < 14u) return 0;
+    const can_t *f = &g_can[g_can_next++];
+    memcpy(buf, &f->id, 4);
+    buf[4] = f->ext; buf[5] = f->n;
+    memcpy(buf + 6, f->d, f->n);
+    return 6 + f->n;
+}
+
 static size_t f_result(void *ctx, const seq_run_t *r, char *out, size_t cap) { (void)ctx; return seq_result_json(r, out, cap); }
 static const seq_hooks_t k_hooks = { .exec = f_exec, .gate = f_gate, .ticks = f_ticks, .idle = f_idle, .aborted = f_aborted, .wire = f_wire, .uart = f_uart,
-                                     .alloc = f_alloc, .release = f_free, .result = f_result };
+                                     .can = f_can, .alloc = f_alloc, .release = f_free, .result = f_result };
 
 static _Alignas(8) uint8_t g_work[SEQ_CC_WORK + 64];
 static uint8_t g_prog[SQ_PROG_MAX];
@@ -732,10 +758,52 @@ static void test_adc_wait(void)
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 
+/* bp.can.wait_for: a frame from before is dropped, one with another id or other data is not it, the matching one is;
+   the steps after it count from when the pod saw it; a timeout; CAN not started. */
+static void test_can_wait(void)
+{
+    seq_run_t r;
+    const char *src = "def f(bp):\n    bp.can.wait_for(0x123, data=b\"\\x01\\x02\", timeout=20 * ms)\n    sleep(1 * ms)\n    bp.gpio(1).high()\n";
+    const uint64_t ms = SEQ_TICKS_PER_S / 1000u;
+    g_ncan = 4;
+    g_can[0] = (can_t){ 0x123, 0, 2, { 1, 2 }, -1 };                 /* before the wait: dropped */
+    g_can[1] = (can_t){ 0x124, 0, 2, { 1, 2 }, (int64_t)(1 * ms) };  /* another id */
+    g_can[2] = (can_t){ 0x123, 0, 2, { 1, 3 }, (int64_t)(2 * ms) };  /* other data */
+    g_can[3] = (can_t){ 0x123, 0, 3, { 1, 2, 9 }, (int64_t)(5 * ms) };
+    if (run_src(src, &r) == 0) {
+        CHECK(!r.failed && g_ncalls == 1 && g_can_next == 4, "can met: %u %u %s", g_ncalls, g_can_next, r.result);
+        CHECK(strstr(r.result, "\"cmd\":\"can.wait_for\"") && strstr(r.result, "\"edge\":\"can\"") && strstr(r.result, "\"measured_us\":"),
+              "can result: %s", r.result);
+        const double w = us(g_can_t0, g_calls[0].at);
+        CHECK(w > 5900 && w < 6400, "the step after it 1 ms after the frame: %.1f us", w);
+        seq_run_free(&r);
+    }
+    g_ncan = 2;   /* only the wrong ones */
+    if (run_src(src, &r) == 0) {
+        CHECK(r.failed && g_ncalls == 0 && strstr(r.result, "\"cat\":\"wait_timeout\"") && strstr(r.result, "did not come"), "can timeout: %s", r.result);
+        seq_run_free(&r);
+    }
+    g_can_off = 1;
+    if (run_src(src, &r) == 0) {
+        CHECK(r.failed && g_ncalls == 0 && strstr(r.result, "CAN is not started"), "can off: %s", r.result);
+        seq_run_free(&r);
+    }
+    g_can_off = 0;
+    g_ncan = 0;
+    seq_err_t e;
+    compile("def f(bp):\n    bp.can.wait_for(0x800, timeout=5 * ms)\n");
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_BAD_ARG && strstr(e.msg, "11 bits"), "id range: %d %s", e.code, e.msg);
+    compile("def f(bp):\n    bp.can.wait_for(0x800, timeout=5 * ms, ext=True)\n    bp.gpio(1).high()\n");
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == 0, "ext id: %s", e.msg);
+    seq_run_free(&r);
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
 int main(void)
 {
     test_uart_wait();
     test_adc_wait();
+    test_can_wait();
     test_vars();
     test_flow_capture();
     test_flow_loop();

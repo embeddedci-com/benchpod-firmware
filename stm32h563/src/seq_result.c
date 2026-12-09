@@ -48,13 +48,15 @@ static int64_t body_last_end(const seq_run_t *r)
 }
 
 static long rnd(double v) { return (long)(v >= 0 ? v + 0.5 : v - 0.5); }
-static const char *edge_name(uint8_t e) { return e == SEQ_EDGE_FALLING ? "falling" : e == SEQ_EDGE_EITHER ? "edge" : e == SEQ_EDGE_UART ? "uart" : "rising"; }
+static const char *edge_name(uint8_t e) { return e == SEQ_EDGE_FALLING ? "falling" : e == SEQ_EDGE_EITHER ? "edge" : e == SEQ_EDGE_UART ? "uart" : e == SEQ_EDGE_CAN ? "can" : "rising"; }
 
 /* A wait_for step: its edge (measured_us, from t0 like every time here), how long it waited, when the executor saw it. */
 static void wait_json(bp_emit_t *e, const seq_pstep_t *st, const seq_sres_t *rs, double sh)
 {
     const double pl = (double)st->t * 1e6 / (double)SEQ_TICKS_PER_S + sh;
-    bp_emit(e, ",\"planned_us\":%ld,\"la\":%d,\"edge\":\"%s\",\"timeout_us\":%lu", rnd(pl), st->pin, edge_name(st->wedge), (unsigned long)st->dur_us);
+    bp_emit(e, ",\"planned_us\":%ld", rnd(pl));
+    if (st->pin > 0) bp_emit(e, ",\"la\":%d", st->pin);
+    bp_emit(e, ",\"edge\":\"%s\",\"timeout_us\":%lu", edge_name(st->wedge), (unsigned long)st->dur_us);
     if (!rs->ran) { bp_emit_raw(e, ",\"ok\":false,\"ran\":false"); return; }
     bp_emit(e, ",\"issued_us\":%ld,\"end_us\":%ld,\"ok\":%s", rnd(rs->issued_us + sh), rnd(rs->end_us + sh), rs->ran == 1 ? "true" : "false");
     if (rs->ran != 1) return;
@@ -94,12 +96,14 @@ static const char *fault_text(const seq_run_t *r, char *m, size_t cap)
         [SEQ_FM_UART_ARM] = "bp.uart.wait_for: the UART could not be armed (a UART session took it)",
         [SEQ_FM_UART_READ] = "bp.uart.wait_for: reading the UART failed",
         [SEQ_FM_UART_TIMEOUT] = "bp.uart.wait_for: the bytes did not come within the timeout",
+        [SEQ_FM_CAN_ARM] = "bp.can.wait_for: CAN is not started (bp.can.start before the wait)",
+        [SEQ_FM_CAN_TIMEOUT] = "bp.can.wait_for: the frame did not come within the timeout",
         [SEQ_FM_ARG_EVAL] = "an argument could not be evaluated (a name not assigned on this path, or a failed read)",
     };
     const unsigned id = r->fault_id;
     const bool start = id == SEQ_FM_START_STATUS || id == SEQ_FM_START_EDGE;
     const seq_pstep_t *st = r->fault_step < r->nsteps ? &r->steps[r->fault_step] : NULL;
-    if (id == SEQ_FM_NONE || id > SEQ_FM_UART_TIMEOUT) return r->fault_msg;
+    if (id == SEQ_FM_NONE || id > SEQ_FM_CAN_TIMEOUT) return r->fault_msg;
     if (id < sizeof(k) / sizeof(k[0]) && k[id]) snprintf(m, cap, "%s", k[id]);
     else if (id == SEQ_FM_WAIT_STATUS || id == SEQ_FM_START_STATUS)
         snprintf(m, cap, "%s: the FPGA's edge latch did not answer", start ? "start_on" : "bp.wait_for");
@@ -146,7 +150,8 @@ static bool step_json(bp_emit_t *e, const seq_run_t *r, unsigned i, const seq_sr
     }
     bp_emit_raw(e, "\"cmd\":");
     if (st->xf & SEQ_XF_WAIT) {
-        bp_emit_raw(e, st->wedge == SEQ_EDGE_UART ? "\"uart.wait_for\",\"sec\":\"body\"" : "\"wait_for\",\"sec\":\"body\"");
+        bp_emit_raw(e, st->wedge == SEQ_EDGE_UART ? "\"uart.wait_for\",\"sec\":\"body\"" : st->wedge == SEQ_EDGE_CAN ? "\"can.wait_for\",\"sec\":\"body\""
+                                                  : "\"wait_for\",\"sec\":\"body\"");
         wait_json(e, st, rs, sh);
         bp_emit_raw(e, "}");
         if (!fits(e)) { bp_emit_rewind(e, mark); return false; }
