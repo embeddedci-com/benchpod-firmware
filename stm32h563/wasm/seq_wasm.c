@@ -110,15 +110,17 @@ EXPORT("seq_compile") uint32_t seqw_compile(const char *src, uint32_t len, int32
  *
  *   seq_plan(src, len, args, args_len, wiring, wiring_len[, opts, opts_len]) -> out_len     JSON at out_ptr():
  *     {"ok":true,"steps":[{"i":0,"line":5,"builtin":"gpio.high","cmd":"gpio","class":"F","section":"body",
- *                          "planned_us":0,"level":"bounded","resource":"fpga","effect_us":6.5,"request":{...}}],"total_us":N}
+ *                          "planned_us":0,"level":"bounded","resource":"fpga","effect_us":0,"request":{...}}],"total_us":N}
  *     {"ok":false,"code":"seq_bad_argument","step":2,"line":7,"col":5,"message":"...","fix":"...","other":3,"resource":"fpga"}
  *
  * Everything that needs no live pod: no gate checks (those need the pod's state), no clock. args is the run
  * request's args object, wiring a map of names to "LA5" or "3v3" (either may be empty), opts the run options
- * (trigger_out, mark_steps, require, allow_overlap; may be left out). level is what the step's command runs at
+ * (trigger_out, mark_steps, require, allow_overlap; may be left out). A step with no sleep/at before it chains:
+ * it moves to run once the previous step's resource is free ("chained":true, planned_us moved, and every later
+ * step moves with it until the next at). level is what the step's command runs at
  * from its request alone, with the same schedule check as the pod; the pod may still run a step best effort
  * (its pin state before the run decides, for example a pull-up change in 5 V mode). effect_us (bounded steps):
- * when the change reaches the pin, at the FPGA link's 3.906 MHz. */
+ * when the change reaches the pin (the planned time to 0.1 us; the pod starts the write that much earlier). */
 static char g_args[4096], g_wiring[4096], g_opts[256];
 
 static void *plan_alloc(size_t n) { void *p = sdw_alloc((uint32_t)n); if (p) memset(p, 0, n); return p; }
@@ -178,6 +180,7 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
         put(",\"step\":"); putn(err.step < 0 ? 0ul : (unsigned long)err.step);
         put(",\"line\":"); putn(err.line); put(",\"col\":"); putn(err.col);
         put(",\"message\":"); putj(err.msg); put(",\"fix\":"); putj(err.fix);
+        if (rc == SEQ_E_LEVEL) { put(",\"level\":"); putj(err.other == SEQ_LV_BOUNDED ? "bounded" : "best_effort"); put(",\"required\":"); putj(err.res == SEQ_REQ_HARD ? "hard" : "bounded"); }
         if (rc == SEQ_E_SCHEDULE) { put(",\"other\":"); put(err.other < 0 ? "-1" : ""); if (err.other >= 0) putn((unsigned long)err.other); put(",\"resource\":"); putj(err.bp); }
         put("}");
         return sdw_out_finish();
@@ -208,11 +211,12 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
             const bool bnd = st->level == SEQ_LV_BOUNDED;
             put(",\"level\":"); putj(bnd ? "bounded" : "best_effort");
             if (st->res) { put(",\"resource\":"); putj(seq_res_name(st->res)); }
-            if (bnd) {   /* in 1/10 us, rounded */
-                const unsigned long t10 = (unsigned long)((st->t * 10000000ull / SEQ_TICKS_PER_S) + (st->comp_ns + 50u) / 100u);
-                put(",\"effect_us\":"); putn(t10 / 10u); { char d[3] = { '.', (char)('0' + t10 % 10u), 0 }; put(d); }
+            if (bnd) {   /* the write starts its latency earlier, so the change lands at the planned time; 1/10 us */
+                const unsigned long t10 = (unsigned long)((st->t * 10000000ull + SEQ_TICKS_PER_S / 2u) / SEQ_TICKS_PER_S);
+                put(",\"effect_us\":"); putn(t10 / 10u); if (t10 % 10u) { char d[3] = { '.', (char)('0' + t10 % 10u), 0 }; put(d); }
             }
             if (st->xf & SEQ_XF_TRIGGER) put(",\"trigger\":true");
+            if (st->xf & SEQ_XF_CHAIN) put(",\"chained\":true");
             if (st->conflict >= 0) { put(",\"conflict_with\":"); putn((unsigned long)st->conflict); }
         }
         put(",\"request\":");

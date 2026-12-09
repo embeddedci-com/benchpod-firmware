@@ -212,6 +212,8 @@ static void plan_cases(void) {
     c_plan_o("def f(bp):\n    bp.la_step(5, 100, 0.0001)\n    sleep(1 * ms)\n    bp.la_step(6, 1, 0.0001)\n", NULL, NULL, NULL);
     c_plan_o("def f(bp):\n    bp.trigger_out(\"LA7\")\n    sleep(1 * ms)\n    bp.gpio(3).high()\n", NULL, NULL, NULL);
     c_plan_o("def f(bp):\n    bp.gpio(3).high()\n", NULL, NULL, "{\"require\":\"hard\"}");
+    c_plan_o("def f(bp):\n    bp.gpio(3).high()\n    bp.gpio(3).low()\n    sleep(1 * ms)\n    bp.gpio(4).high()\n", NULL, NULL, NULL);
+    c_plan_o("def f(bp):\n    bp.gpio.pulse(5, 100 * us, 3)\n    bp.gpio.pulse(5, 100 * us)\n", NULL, NULL, NULL);
 }
 
 static void seq_cases(void) {

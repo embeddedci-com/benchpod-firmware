@@ -4184,7 +4184,7 @@ Errors: `BP0097` (`seq_compile_error`, with `line`, `col`, `message`, `fix`), `B
 `BP0104` (`seq_too_many_steps`), `BP0105` (`seq_running`), `BP0106` (`seq_no_program`), `BP0107`
 (`seq_table_mismatch`), `BP0108` (`seq_blob_missing`), `BP0109` (`seq_result_gone`), `BP0110`
 (`seq_schedule_conflict`, with `step`, `line`, `other`, `resource`), `BP0111` (`seq_level_not_met`, with
-`step`, `line`, `level`, `required`). When a step would be refused by its own command, `BP0100` carries
+`step`, `line`, `level`, `required`, `detail`). When a step would be refused by its own command, `BP0100` carries
 that refusal's code in `gate_code` (for example `BP0031` for a pin in use).
 
 ### Timing levels
@@ -4212,8 +4212,15 @@ when the change reaches the pin) and masks interrupts for the write plus a 5 us 
 most 60 us. After the write, outside the window, the pod records what the command would have recorded (pin
 ownership, levels, the step train), so a later command sees the same state as after the command itself.
 
-Before anything moves, the pod checks the schedule: two bounded writes closer than the first one's write plus
-the guard, or a step train that starts while another still runs, are refused with `BP0110`
+Steps with nothing between them (no `sleep` or `at`) chain: such a step runs as soon as the previous step on
+its resource is done (the previous write's end plus the guard, or the end of a step train plus the guard). It
+stays bounded relative to that moved time; the result marks it `"chained":true` with the moved `planned_us`,
+and every later step moves with it until the next `at`. So `gpio("STROBE").high()` directly followed by
+`gpio("STROBE").low()` gives a strobe about 12 us wide.
+
+Before anything moves, the pod checks the schedule. Only a gap the program asks for (a `sleep` or `at`) that is
+shorter than the resource needs is a conflict: two bounded writes closer than the first one's write plus the
+guard, or a step train that starts while another still runs, are refused with `BP0110`
 (`seq_schedule_conflict`), naming both steps and the resource (step `-1` is the `trigger_out` pulse).
 `allow_overlap: true` runs them anyway and marks the later step with `conflict_with`; a write over 60 us is
 always refused.
@@ -4223,25 +4230,27 @@ Run options:
 | Field | Value | Effect |
 |-------|-------|--------|
 | `trigger_out` | a pin (`"LA1"`, a number or a wiring name) | a 1 us high pulse on that pin at t0, for a scope or logic analyzer; when the first bounded step is less than about 23 us after t0, the pulse rides in that step's write (the result says `with_step`) |
-| `mark_steps` | a pin | driven low before t0, toggled in the same write as every body step (best-effort steps toggle it as they start) |
-| `require` | `"bounded"` | refuse the run with `BP0111` (`seq_level_not_met`) when a body step would run best effort; `"hard"` is refused until hardware-timed steps exist |
+| `mark_steps` | a pin | driven low before t0, toggled in the same write as every body step (best-effort steps toggle it as they start), and driven low again when the body ends (done, failed or aborted) |
+| `require` | `"bounded"` | refuse the run with `BP0111` (`seq_level_not_met`) when a body step would run best effort; `"hard"` is refused with `BP0111` too (`required: "hard"`): this firmware has no hardware-timed steps yet |
 | `allow_overlap` | `true` | see above |
 
 `trigger_out(pin, pulse?, polarity?, level?)` does the same as a step: a pulse (default 1 us, `polarity="low"`
 pulses low on a pin already driven high) or, with `level`, the pin driven: `level=1` asserts it (high, or low with `polarity="low"`), `level=0` puts it
 back to its idle level. It always runs bounded and is refused anywhere else.
 
-Result fields of a body step: `level`, `resource`, and for a bounded step `effect_us`, `masked_ns` (how long
-interrupts were off), `late_ns` (how late the write started); `trigger` when the step is a trigger,
-`conflict_with` with `allow_overlap`. Best-effort steps keep `"unsplit":true`. The run adds:
+Result fields of a body step: `level`, `resource`, and for a bounded step `effect_us` (when the change
+reached the pin: the planned time plus `late_ns`), `masked_ns` (how long interrupts were off), `late_ns` (how
+late the write started); `trigger` when the step is a trigger, `chained` when it was moved, `conflict_with`
+with `allow_overlap`. Best-effort steps keep `"unsplit":true`. The run adds:
 
 ```json
-"timing":{"bounded_steps":3,"max_late_us":0.4,"max_late_step":4,"max_masked_ns":12100},
+"timing":{"bounded_steps":3,"max_late_us":0.4,"max_late_step":4,"max_masked_ns":12100,"max_post_ns":9800},
 "trigger_out":{"la":1,"issued_us":-13,"effect_us":-0.4,"late_ns":120,"ok":true},
 "mark_steps":{"la":2}
 ```
 
-A bounded step later than its bound (2 us) adds a fault with category `timing`; it is a warning: the step ran,
+`max_post_ns` is the longest stretch the pod spent recording steps' state between writes; it does that only
+when no masked window is due within 50 us, so it never delays a step. A bounded step later than its bound (2 us) adds a fault with category `timing`; it is a warning: the step ran,
 `ok` and `status` do not change.
 
 ### Commands a sequence can call

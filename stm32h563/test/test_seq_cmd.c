@@ -135,7 +135,8 @@ static void test_flow(void)
     /* the run options (phase 2) */
     upload("def f(bp):\n    bp.gpio(1).high()\n", false, &rc);
     CHECK(rc == 0, "compile gpio: %s", g_fail.err.msg);
-    CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\",\"require\":\"hard\"}") < 0 && g_fail.kind == SEQ_X_ERR && g_fail.err.code == SEQ_E_NOT_YET,
+    CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\",\"require\":\"hard\"}") < 0 && g_fail.kind == SEQ_X_ERR && g_fail.err.code == SEQ_E_LEVEL &&
+          g_fail.err.res == SEQ_REQ_HARD && strstr(g_fail.err.msg, "hard timing") && g_fail.err.line == 2,
           "require hard: %d %d", g_fail.kind, g_fail.err.code);
     CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\",\"require\":\"soon\"}") < 0 && g_fail.kind == SEQ_X_BAD, "require bad");
     /* no split hooks here (as a pod before phase 2): every step is best effort */

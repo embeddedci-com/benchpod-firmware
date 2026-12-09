@@ -226,7 +226,9 @@ static void test_frames(void)
 /* ---- full runs: prepare + executor on the pod's hooks ----------------------------------- */
 static uint64_t g_clock;
 static unsigned g_masked, g_unmasked, g_execs, g_alloc_live;
-static uint32_t g_exec_extra;          /* extra ticks a split write takes (a late step) */
+static uint32_t g_exec_extra;
+static uint64_t g_post_cost;           /* ticks one post step takes (the pod's measured cost, about 10 us) */
+static unsigned g_posts_seen, g_posts_at_exec[8];          /* extra ticks a split write takes (a late step) */
 static void h_exec(void *c, const char *json, char *reply, size_t cap)
 {
     (void)c;
@@ -253,6 +255,7 @@ static void h_unmask(void *c, uint32_t prev) { (void)c; CHECK(prev == 7u, "unmas
 static int h_split_exec(void *c, const seq_frame_t *f)
 {
     (void)c;
+    if (g_execs < 8) g_posts_at_exec[g_execs] = g_posts_seen;
     g_execs++;
     for (unsigned o = 0; o < f->len; o += 1u + f->b[o]) {
         wire(f->b + o + 1, f->b[o]);
@@ -263,7 +266,7 @@ static int h_split_exec(void *c, const seq_frame_t *f)
     g_clock += (uint64_t)ex * SEQ_TICKS_PER_S / 1000000000ull + g_exec_extra;
     return 0;
 }
-static int h_split_post(void *c, const seq_frame_t *f, char *why, size_t wc) { (void)c; return seq_pod_post(f, why, wc); }
+static int h_split_post(void *c, const seq_frame_t *f, char *why, size_t wc) { (void)c; g_clock += g_post_cost; g_posts_seen++; return seq_pod_post(f, why, wc); }
 static uint32_t g_bit = 256u;   /* the link: /64 (256 ns a bit), /128 before gateware 52 */
 static uint32_t h_bit(void *c) { (void)c; return g_bit; }
 
@@ -367,6 +370,24 @@ static void test_run(void)
     seq_run_free(&r);
 }
 
+/* The post step of step 0 (several us on the pod) must not run between step 0 and a step 20 us later. */
+static void test_post_deferred(void)
+{
+    printf("  post operations wait for a close window\n");
+    seq_run_t r; seq_err_t e;
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(20 * us)\n    bp.gpio(3).low()\n    sleep(1 * ms)\n    bp.gpio(3).high()\n", NULL, &e) == 0,
+          "prepare: %s", e.msg);
+    g_post_cost = 15000u * (SEQ_TICKS_PER_S / 1000000u) / 1000u;   /* 15 us per post */
+    g_posts_seen = 0;
+    seq_run_sync(&r);
+    g_post_cost = 0;
+    CHECK(r.res[2].late_ns < 500 && r.res[2].masked_ns >= SEQ_GUARD_NS, "step 2 late %d ns, masked %u ns", r.res[2].late_ns, r.res[2].masked_ns);
+    CHECK(g_posts_at_exec[1] == 0 && g_posts_at_exec[2] == 2, "posts before the 2nd write %u, before the 3rd %u", g_posts_at_exec[1], g_posts_at_exec[2]);
+    CHECK(r.result && strstr(r.result, "\"faults\":[]") && strstr(r.result, "\"max_post_ns\":"), "result: %s", r.result ? r.result : "");
+    CHECK(la_pins_level(3) == 1, "state after");
+    seq_run_free(&r);
+}
+
 static void test_late(void)
 {
     printf("  a late step: a timing warning\n");
@@ -394,6 +415,30 @@ static void test_schedule(void)
     seq_run_free(&r);
     /* inside the guard */
     CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(9 * us)\n    bp.gpio(4).high()\n", NULL, &e) == SEQ_E_SCHEDULE, "guard: %d", e.code);
+    seq_run_free(&r);
+    /* no sleep between them: the second chains (moved after the first write + the guard), later steps move too */
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    bp.gpio(3).low()\n    sleep(1 * ms)\n    bp.gpio(4).high()\n", NULL, &e) == 0,
+          "chained: %s", e.msg);
+    {
+        const double t1 = (double)r.steps[1].t * 1e6 / SEQ_TICKS_PER_S, t3 = (double)r.steps[3].t * 1e6 / SEQ_TICKS_PER_S;
+        CHECK((r.steps[1].xf & SEQ_XF_CHAIN) && !(r.steps[0].xf & SEQ_XF_CHAIN) && !(r.steps[3].xf & SEQ_XF_CHAIN), "chain flags");
+        CHECK(t1 > 11.0 && t1 < 14.0, "chained step at %.2f us", t1);
+        CHECK(t3 > 1011.0 && t3 < 1014.0, "the step after the sleep moved with it: %.2f us", t3);
+        CHECK(r.steps[1].level == SEQ_LV_BOUNDED, "chained stays bounded");
+    }
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"chained\":true") && strstr(r.result, "\"faults\":[]"), "chained result: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* chained trains: the second starts after the first ends */
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio.pulse(5, 100 * us, 3)\n    bp.gpio.pulse(5, 100 * us)\n", NULL, &e) == 0, "chained trains: %s", e.msg);
+    CHECK((r.steps[1].xf & SEQ_XF_CHAIN) && (double)r.steps[1].t * 1e6 / SEQ_TICKS_PER_S >= 605.0, "second train at %.1f us",
+          (double)r.steps[1].t * 1e6 / SEQ_TICKS_PER_S);
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"faults\":[]") && la_pins_fn(5) == LA_FN_STEP, "chained trains ran: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* an at() is explicit: a chain does not move it, a collision is refused */
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    bp.gpio(3).low()\n    at(15 * us)\n    bp.gpio(4).high()\n", NULL, &e) == SEQ_E_SCHEDULE,
+          "at after a chain: %d %s", e.code, e.msg);
     seq_run_free(&r);
     /* allow_overlap: it runs, the result marks the pair */
     seq_opts_t o = opts(NULL, NULL, 0, true);
@@ -436,7 +481,8 @@ static void test_require(void)
     CHECK(prep(&r, k_prog, &o, &e) == 0, "all bounded: %s", e.msg);
     seq_run_free(&r);
     o.require = SEQ_REQ_HARD;
-    CHECK(prep(&r, k_prog, &o, &e) == SEQ_E_NOT_YET && strstr(e.msg, "phase 4"), "hard: %d %s", e.code, e.msg);
+    CHECK(prep(&r, k_prog, &o, &e) == SEQ_E_LEVEL && strstr(e.msg, "hard timing is not available") && e.res == SEQ_REQ_HARD &&
+          e.other == SEQ_LV_BOUNDED && e.step == 0 && e.line == 2, "hard: %d %s", e.code, e.msg);
     seq_run_free(&r);
     o.require = SEQ_REQ_NONE;
     /* a pin an unsplit step changed is not known any more: best effort after it */
@@ -499,11 +545,23 @@ static void test_trigger_mark(void)
     const uint8_t want3[] = { 3, CMD_GPIO_SET, 1, 0,                       /* the mark's start */
                               3, CMD_GPIO_SET, 2, 1, 3, CMD_GPIO_SET, 1, 1, /* step 0, mark high */
                               3, CMD_GPIO_SET, 1, 0,                       /* step 2 (best effort): mark low */
-                              3, CMD_GPIO_SET, 2, 0, 3, CMD_GPIO_SET, 1, 1 };
+                              3, CMD_GPIO_SET, 2, 0, 3, CMD_GPIO_SET, 1, 1, /* step 4, mark high */
+                              3, CMD_GPIO_SET, 1, 0 };                     /* the body ended: mark low again */
     CHECK(g_wn == sizeof(want3) && !memcmp(g_wire, want3, sizeof(want3)), "mark wire");
     if (g_wn != sizeof(want3) || memcmp(g_wire, want3, sizeof(want3))) dump("got", g_wire, g_wn);
-    CHECK(la_pins_fn(2) == LA_FN_GPIO && la_pins_level(2) == 1, "LA2 after: fn %d level %d", (int)la_pins_fn(2), la_pins_level(2));
+    CHECK(la_pins_fn(2) == LA_FN_GPIO && la_pins_level(2) == 0, "LA2 after: fn %d level %d", (int)la_pins_fn(2), la_pins_level(2));
     CHECK(r.result && strstr(r.result, "\"mark_steps\":{\"la\":2}"), "result: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* a fault in the body: the mark pin goes back low too (step 2 is refused at run: LA9 has no pull) */
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(1 * ms)\n    bp.pull(9, \"up\")\n    sleep(1 * ms)\n    bp.gpio(3).low()\n", &o, &e) == 0,
+          "mark fault: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(r.failed && la_pins_level(2) == 0 && g_wn >= 4 && !memcmp(g_wire + g_wn - 4, "\x03\x40\x01\x00", 4), "mark low after a fault (failed %d)", r.failed);
+    seq_run_free(&r);
+    /* the next run starts from low: its first toggle drives it high */
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n", &o, &e) == 0, "mark again: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(g_wn == 16 && g_wire[11] == 1 && g_wire[15] == 0, "second run: mark high with the step, low at the end");
     seq_run_free(&r);
     /* the mark pin used by a step */
     CHECK(prep(&r, "def f(bp):\n    bp.gpio(2).high()\n", &o, &e) == SEQ_E_BAD_ARG && strstr(e.msg, "mark_steps"), "mark pin: %s", e.msg);
@@ -520,6 +578,7 @@ int main(void)
     printf("test_seq_split\n");
     test_frames();
     test_run();
+    test_post_deferred();
     test_late();
     test_schedule();
     test_require();
