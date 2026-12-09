@@ -725,7 +725,7 @@ packet carries `"la":true,"la_edges"` directly.
 <a id="capture_read--resume-a-capture-read-back"></a>
 ### `capture_read` — resume a capture read-back
 
-The samples of the last `capture_dual` (or `la_capture`) stay in PSRAM after the reply. If the
+The samples of the last `capture_dual` (or `la_capture`, or a sequence run's [capture](#capture-during-a-run)) stay in PSRAM after the reply. If the
 read-back stalls (a slow cloud link), `capture_read` streams the rest from a sample index instead
 of capturing again. The reply has the same chunked format as `capture_dual`, starting at `offset`
 (ADC indices first, then LA indices continuing after them).
@@ -4150,7 +4150,7 @@ Tier T1. One command with an `op`:
 | `op` | Fields | Reply |
 |------|--------|-------|
 | `compile` | `offset`, `total`, `data_b64` (up to 1240 characters per chunk, standard or URL base64), `line_offset`, `dry_run` | `received`, and on the last chunk `compiled`, `prog_bytes`, `steps`, `params` (`name`, `required`) |
-| `run` | `args` (object), `wiring` (object: name to `"LA5"` or `"3v3"`), `timeout_s` (default 60, up to 600), `async`, and the timing options `trigger_out`, `mark_steps`, `require`, `allow_overlap` ([Timing levels](#timing-levels)) | sync: `run_id`, `status`, and the first slice of the result (`total`, `offset`, `data`); async: `started`, `run_id`, `status:"running"` |
+| `run` | `args` (object), `wiring` (object: name to `"LA5"` or `"3v3"`), `timeout_s` (default 60, up to 600), `async`, the timing options `trigger_out`, `mark_steps`, `require`, `allow_overlap` ([Timing levels](#timing-levels)), and `capture` ([Capture during a run](#capture-during-a-run)) | sync: `run_id`, `status`, and the first slice of the result (`total`, `offset`, `data`); async: `started`, `run_id`, `status:"running"` |
 | `status` | `run_id` | `program`, `running`, `done`, `run_id`, `steps`, `step`, `status` |
 | `result` | `run_id`, `offset` | `run_id`, `status`, `total`, `offset`, `data`: a slice of the result JSON text; `offset` and `total` are bytes of that text |
 | `abort` | `run_id` | `aborted`: the body stops, `finally` runs |
@@ -4184,7 +4184,8 @@ Errors: `BP0097` (`seq_compile_error`, with `line`, `col`, `message`, `fix`), `B
 `BP0104` (`seq_too_many_steps`), `BP0105` (`seq_running`), `BP0106` (`seq_no_program`), `BP0107`
 (`seq_table_mismatch`), `BP0108` (`seq_blob_missing`), `BP0109` (`seq_result_gone`), `BP0110`
 (`seq_schedule_conflict`, with `step`, `line`, `other`, `resource`), `BP0111` (`seq_level_not_met`, with
-`step`, `line`, `level`, `required`, `detail`). When a step would be refused by its own command, `BP0100` carries
+`step`, `line`, `level`, `required`, `detail`), `BP0112` (`seq_capture_unavailable`, with `reason`, `detail`,
+`fix`). When a step would be refused by its own command, `BP0100` carries
 that refusal's code in `gate_code` (for example `BP0031` for a pin in use).
 
 ### Timing levels
@@ -4325,6 +4326,120 @@ measured ones with the commit and run they came from.
 | `SEQ_ADC_START_US` | 3 us | the capture command's last bit to the first conversion (one sample period at 400 kS/s, rounded up) | design |
 | `SEQ_ADC_BUSY_NS` | 200000 ns | the minimum spacing of two bounded `adc_read` steps (burst and read-back) | design |
 | `SEQ_SPI_TX_MAX`, `SEQ_I2C_W_MAX` | 12, 6 bytes | the longest bounded `spi.xfer` and `i2c.write`: one FPGA frame inside the 60 us window | design |
+
+### Capture during a run
+
+The run option `capture` records LA channels, and the ADC if asked, while the sequence runs: from `pre_us`
+before t0 to `post_us` after the body's last step, on the same clock as the steps. The result tells where t0
+falls in the samples, so a step's `effect_us` can be found in them.
+
+```json
+{"cmd":"sequence","op":"run","capture":{"la":[1,2,6],"rate_hz":12000000,"pre_us":100,"post_us":1000,
+ "adc":{"source":"ext","rate_hz":400000}}}
+```
+
+| Field | Value | Default |
+|-------|-------|---------|
+| `la` | the LA channels to look at: numbers, `"LA5"` or wiring names. The capture records all 14 channels (one 16-bit word a sample, bit `n-1` is LA`n`); the list says which ones the run is about. | none |
+| `rate_hz` | the LA sample rate: 24 MHz divided by a whole number, at most 12 MS/s | the fastest rate whose memory holds the whole window |
+| `pre_us` | how long before t0 the capture starts, 0 to 1 000 000 | 100 |
+| `post_us` | how long after the body's last step it goes on, 0 to 10 000 000 | 1000 |
+| `adc` | `{"source": "ext", "rate_hz": 400000}`, a source (`"ext"`), or `true` (as routed). `source` is `ext`, `cal1`, `cal2` or `current_in`; the pod routes it and waits 20 ms before t0. `rate_hz` is at most 400 kS/s (24 MHz divided by 60 or more). | no ADC |
+
+`la` or `adc` must be there. The object is at most 191 bytes.
+
+How it runs:
+
+* Before t0 (with interrupts on) the pod routes the ADC source, names the PSRAM regions, writes the ADC
+  region's no-write marker and hands the PSRAM bus to the iCE40.
+* The capture command (`CMD_CAPTURE`, the same as `capture_dual`'s) is a write of its own, planned like a
+  bounded step: masked (about 28 us with the 5 us guard) and timed so that LA sample 0 is `pre_us` before t0.
+  It comes before every other window of the body; when the trigger or the first step is too close to t0 for
+  that, the pod starts the capture earlier and the result's `pre_us` says how much.
+* The capture ends by itself after the planned number of samples: `post_us` after the planned end of the
+  body's last step (its change plus the time its resource stays busy, a step train for example), or when the
+  sample memory for that rate is full. The body's steps do not wait for it. After `finally` the pod waits
+  for the end and puts the samples where `capture_read` finds them.
+* The run's result gets a `capture` object; the run's `ok` and `status` do not depend on it.
+
+Planned against the memory, before anything moves:
+
+| LA rate | Samples | Window |
+|---------|---------|--------|
+| 12 MS/s | 65 536 | 5.4 ms |
+| 8 MS/s | 78 643 | 9.8 ms |
+| 6 MS/s | 98 304 | 16.3 ms |
+| 4.8 MS/s | 131 072 | 27.3 ms |
+| 4 MS/s | 196 608 | 49.1 ms |
+| 3 MS/s and below | 2 097 152 | 0.69 s at 3 MS/s, 2.1 s at 1 MS/s, 21 s at 100 kS/s |
+| ADC, 400 kS/s and below | 2 097 152 | 5.2 s at 400 kS/s |
+
+Above 3 MS/s the LA fills a burst buffer faster than it drains into the PSRAM, so the window is short; from
+3 MS/s down a stream holds 2 097 152 samples (4 MB). The two streams and a resident DAC waveform share the
+8 MB (a DAC waveform's memory comes off the capture's). Without `rate_hz` the pod picks the fastest LA rate
+that holds the window. A window longer than the memory at the rate asked is not refused: the capture holds
+the part from `pre_us` on and says `truncated` (reason `memory`).
+
+Refused before anything moves, with `BP0112` (`seq_capture_unavailable`; `reason` says which):
+
+| `reason` | When |
+|----------|------|
+| `rate` | the LA above 12 MS/s (a run's capture has no change capture), or above 8 MS/s with the ADC on gateware before v53; the ADC above 400 kS/s |
+| `memory` | the memory at this rate does not reach t0 (`pre_us` is longer than the window the rate holds) |
+| `bandwidth` | the streams together, with a DAC waveform playing from the PSRAM, are more than the PSRAM bus takes |
+| `engine` | a capture, upload, DAC stream or loop holds the capture engine; or a step needs it: `adc_read` or `adc_range` in the body or `finally` (they can run in `setup`) |
+| `gateware` | gateware before v40 |
+| `board` | `adc` on a pod without the ADC (the digital board, or the analog module switched off) |
+
+The result's `capture` object:
+
+```json
+"capture":{"la":[1,2,6],"la_rate_hz":12000000,"la_samples":25202,"la_t0_sample":1199.94,
+ "adc_rate_hz":400000,"adc_samples":841,"adc_t0_sample":39.0313,"adc_source":"ext","adc_range":"normal",
+ "pre_us":100,"post_us":1000,"start_us":-99.953,"stop_us":2002.422,"t0_uncertainty_ns":100,
+ "truncated":false,"error":null}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `la_rate_hz`, `adc_rate_hz` | the rates the capture ran at (24 MHz over a whole divider); `null` for a stream not captured |
+| `la_samples`, `adc_samples` | the samples kept, what `capture_read` sends |
+| `la_t0_sample`, `adc_t0_sample` | where t0 falls in each stream: a sample index with a fraction. A step whose `effect_us` is `e` is at sample `la_t0_sample + e * la_rate_hz / 1e6` |
+| `pre_us` | how long before t0 LA sample 0 was planned (raised from the request when the start write needed the room) |
+| `start_us`, `stop_us` | the start (the capture command's edge) and the last kept sample, from t0 |
+| `t0_uncertainty_ns` | how well t0 is placed in the samples, see below |
+| `adc_range` | the ADC range during the capture (`normal` or `low`), for scaling the counts |
+| `truncated` | the capture holds less than the window: `error` says why |
+| `error` | `null`, or `{"reason": ..., "message": ...}`: `memory` (the window was longer than the memory at that rate), `late` (the body ran past the capture's end: a best-effort step that took longer than planned), `overflow` (the PSRAM could not keep up: nothing kept), `not_written` (the iCE40 did not write the ADC region: nothing kept), `timeout`, `aborted` (the run was aborted or timed out: the capture was stopped and holds the samples up to then), `arm` (the capture could not be armed at the run's start), `start` (its write timed out), `skipped` (the body did not run) |
+
+A capture `error` also adds a fault with category `capture` to `faults`; like a `timing` fault it is a
+warning: `ok` and `status` stay.
+
+How t0 is placed: both streams sample on the 24 MHz clock from the capture command's edge. Sample `i` of a
+stream with period `d` clocks is the pin (or the start of the ADC conversion) `d - 3 + i * d` clocks after
+that edge, the same for the LA and the ADC (gateware v52 and later; before, the ADC's first conversion is up
+to a period later). The pod times the edge with the sequence clock (TIM5, 4 ns): it starts the write early by
+its latency, as for a bounded step, and adds how late the write really started (`late_ns`) to the plan, so
+`la_t0_sample` moves with it. There is no FPGA timestamp of the edge. What is left is the write's latency
+model and the edge being taken into the 24 MHz domain (2 to 4 clocks): `t0_uncertainty_ns` (100 ns, about one
+sample at 12 MS/s). To measure it on a bench, add `trigger_out` on a captured channel: its pulse's rising
+edge in the samples is t0 plus the trigger's `effect_us`.
+
+Reading the samples: `capture_read` with `"offset":0` streams the run's capture like a `capture_dual`
+read-back, the ADC samples first (counts, `adc_samples` of them) and then the LA words as `la_edges`, with
+`adc_sample_rate_hz` and `la_sample_rate_hz` in the first packet. The SDK's `capture_correlated` reader
+parses it. The samples stay until the next capture of any kind, or anything else that writes the PSRAM
+(`capture_read` then says what wrote over them). The run's ADC routing stays as the capture left it.
+
+While the capture records it holds the capture engine and the PSRAM bus: a body step whose command needs
+them fails with the command's refusal, `BP0047` (`pod_busy`) for the capture engine or `BP0048`
+(`storage_bus_busy`) for a command that runs code from the W25Q. The planner image (`seqp`) runs at prepare, before the arm, and
+for the result, after the capture ended; nothing in between uses the W25Q.
+
+`seq_plan` (the WASM planner) reports the plan's `capture` object: the same fields without the run's
+(`la_samples` and `adc_samples` are the samples planned; `la_window_samples` and `adc_window_samples` are what
+the whole window needs), for the newest gateware and no DAC waveform; the pod's own plan can lower the rate
+or the depth.
 
 ### Commands a sequence can call
 
