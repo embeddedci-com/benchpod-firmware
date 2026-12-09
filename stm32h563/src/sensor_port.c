@@ -64,7 +64,7 @@ static void compile_refused(xip_err_t xe, char *err, size_t cap)
                  "busy: a capture, upload or flash is using the sample buffer; try again when it ends",
                  "a capture or upload is running"));
     } else if (xe == XIP_ERR_SLOT || xe == XIP_ERR_NO_IMAGE) {
-        bp_note_xip_unavailable(err, cap, "sensor_define needs the xip_prog blob, which is missing or "
+        bp_note_xip_unavailable(err, cap, "sensor_define and sensor_stimulus need the xip_prog blob, which is missing or "
                                 "from another build: install the blobs (benchpod install-blobs)");
     } else {
         bp_note_xip_unavailable(err, cap, xip_img_err_text(XIP_IMG_PROG, xe));

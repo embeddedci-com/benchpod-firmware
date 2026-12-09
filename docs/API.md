@@ -3877,7 +3877,7 @@ Errors:
 | not base64 / too long | `"data_b64 is not base64"`, `"data_b64 too long: at most 1240 characters per chunk"` |
 | the definition does not compile | `"invalid definition: registers[4].s16be: unknown name 'ax' at 17"` (format.md section 10) |
 | a capture, upload, update or flash is running | `BP0048` (`storage_bus_busy`): `"busy: a capture, upload or update is using the PSRAM bus; try again when it ends"` (or the words of what holds the bus) |
-| the `xip_prog` blob is missing or from another build | `BP0083` (`xip_unavailable`): `"... sensor_define needs the xip_prog blob, which is missing or from another build: install the blobs (benchpod install-blobs)"` |
+| the `xip_prog` blob is missing or from another build | `BP0083` (`xip_unavailable`): `"... sensor_define and sensor_stimulus need the xip_prog blob, which is missing or from another build: install the blobs (benchpod install-blobs)"` |
 | the heap is short | `"out of memory: compiling needs N bytes, M free"` |
 | 8 instances defined | `"8 instances are defined already: sensor_stop one first"` |
 
