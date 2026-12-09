@@ -375,7 +375,8 @@ static int h_split_exec(void *c, const seq_frame_t *f)
     g_clock += (uint64_t)ex * SEQ_TICKS_PER_S / 1000000000ull + g_exec_extra;
     return 0;
 }
-static int h_split_pre(void *c, const seq_frame_t *f, bool undo) { (void)c; return seq_pod_pre(f, undo); }
+static uint64_t g_pre_cost;   /* ticks the pre-window work takes (the ADC's arm: 23 us on the bench) */
+static int h_split_pre(void *c, const seq_frame_t *f, bool undo) { (void)c; if (!undo) g_clock += g_pre_cost; return seq_pod_pre(f, undo); }
 static int h_split_post(void *c, const seq_frame_t *f, double *v, char *why, size_t wc) { (void)c; g_clock += g_post_cost; g_posts_seen++; return seq_pod_post(f, v, why, wc); }
 static uint32_t g_bit = 256u;   /* the link: /64 (256 ns a bit), /128 before gateware 52 */
 static uint32_t h_bit(void *c) { (void)c; return g_bit; }
@@ -793,6 +794,15 @@ static void test_adc(void)
     const char *res = r.result ? r.result : "";
     CHECK(strstr(res, "\"faults\":[]") && strstr(res, "\"resource\":\"adc\"") && g_adc_posts == 1 && g_adc_armed == 0 && r.res[0].value == 1.25 &&
           strstr(res, "\"value\":2.5") && strstr(res, "\"data\":{\"value\":1.25}"), "run: %s", res);
+    seq_run_free(&r);
+    /* the arm before the window takes 23 us (bench): a read at t0 and one chained after it are still on time */
+    g_pre_cost = 23u * (SEQ_TICKS_PER_S / 1000000u);
+    CHECK(prep(&r, "def f(bp):\n    v = bp.adc_read(\"ext\")\n    w = bp.adc_read(\"ext\")\n    sleep(1 * ms)\n    x = bp.adc_read(\"ext\")\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"faults\":[]"), "pre cost: %s", r.result ? r.result : "");
+    for (unsigned i = 0; i < r.nsteps; i++)
+        if (r.steps[i].kind == SQ_K_CALL) CHECK(r.res[i].late_ns < 2000, "step %u late %ld ns with a 23 us arm", i, (long)r.res[i].late_ns);
+    g_pre_cost = 0;
     seq_run_free(&r);
     /* a failing check: the value came back before it */
     g_adc_mv = 800;

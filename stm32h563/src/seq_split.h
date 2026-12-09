@@ -118,6 +118,11 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1 };
 #define SEQ_ADC_START_US      3u
 #define SEQ_ADC_BUSY_NS       200000u
 #define SEQ_ADC_SETTLE_NS     20000000u
+/* SEQ_FF_PRE: the time the pod's work before the window takes (unmasked, but it holds the worker): the ADC's
+   arm (sentinel write over OCTOSPI, the bus handed to the iCE40: 23 us measured on the bench), a bus write's
+   session check. The section's lead and the chained spacing include it, so a step at t0 is on time. */
+#define SEQ_PRE_ADC_NS        40000u
+#define SEQ_PRE_BUS_NS        5000u
 /* Bus writes on the LA pins (the FPGA's bus engine): the window holds the frames the handler writes first
    (spi.xfer: CS asserted, then the SWD_FEED frame that starts the clock; i2c.write: the SWD_FEED frame of
    the tokens, START first), so the data must fit one frame and the window. */

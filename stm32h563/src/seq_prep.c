@@ -582,6 +582,14 @@ static int64_t ns_of(uint64_t ticks) { return (int64_t)(ticks * 1000000000ull / 
 
 static uint64_t ticks_of(int64_t ns) { return ns <= 0 ? 0 : (uint64_t)((ns * (int64_t)SEQ_TICKS_PER_S + 999999999) / 1000000000); }
 
+/* The pre-window work of a bounded step (SEQ_FF_PRE), in ns; 0 for other steps. */
+static int64_t pre_ns(const seq_run_t *r, const seq_pstep_t *st)
+{
+    if (st->level != SEQ_LV_BOUNDED || st->frame == SQ_NONE) return 0;
+    const seq_frame_t *f = (const seq_frame_t *)(const void *)(r->pool + st->frame);
+    return !(f->flags & SEQ_FF_PRE) ? 0 : f->res == SEQ_RES_ADC ? (int64_t)SEQ_PRE_ADC_NS : (int64_t)SEQ_PRE_BUS_NS;
+}
+
 /* A body step with no sleep/at since the previous call chains: it moves to run right after the previous
    step on its resource is free (its write's end + the guard, or the train's end + the guard), and every
    later step moves with it until the next at(). Only an explicit gap (a sleep or at) that is too short
@@ -624,7 +632,7 @@ static int schedule(seq_run_t *r, seq_err_t *e)
         if (chained) {   /* move it after whatever it waits for */
             int64_t t = ns_of(st->t), need = 0;
             if (bnd && fpga_who != -2) {
-                const int64_t w0 = t - st->comp_ns - SEQ_GUARD_NS;
+                const int64_t w0 = t - st->comp_ns - SEQ_GUARD_NS - pre_ns(r, st);
                 if (fpga_end + SEQ_CHAIN_MARGIN_NS - w0 > need) need = fpga_end + SEQ_CHAIN_MARGIN_NS - w0;
             }
             if (st->res == SEQ_RES_STEPPER && step_who != -2) {
@@ -642,7 +650,7 @@ static int schedule(seq_run_t *r, seq_err_t *e)
         }
         const int64_t t = ns_of(st->t);
         if (bnd) {
-            const int64_t w0 = t - st->comp_ns - SEQ_GUARD_NS, w1 = w0 + st->win_ns;
+            const int64_t w1 = t - st->comp_ns - SEQ_GUARD_NS + st->win_ns, w0 = w1 - st->win_ns - pre_ns(r, st);
             if (w0 < fpga_end + (fpga_who >= 0 ? (int64_t)SEQ_CHAIN_MARGIN_NS : 0)) {   /* the chain's spacing is the minimum gap */
                 if (fpga_who >= 0) snprintf(m, sizeof(m), "step %u comes %ld us after step %d; the masked writes need %ld us", i,
                                             (long)((t - ns_of(r->steps[fpga_who].t)) / 1000), fpga_who,
@@ -708,7 +716,7 @@ static void leads(seq_run_t *r)
     for (unsigned i = 0; i < r->nsteps; i++) {
         const seq_pstep_t *st = &r->steps[i];
         if (st->sec != SQ_SEC_BODY || st->level != SEQ_LV_BOUNDED) continue;
-        const int64_t n = (int64_t)st->comp_ns + SEQ_GUARD_NS - ns_of(st->t);
+        const int64_t n = (int64_t)st->comp_ns + SEQ_GUARD_NS + pre_ns(r, st) - ns_of(st->t);
         if (n > need) need = n;
     }
     r->lead[1] = need > 0 ? (uint32_t)((need + 2000) * (int64_t)SEQ_TICKS_PER_S / 1000000000) : 0u;
