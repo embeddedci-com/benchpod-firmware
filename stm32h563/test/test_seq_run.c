@@ -530,8 +530,46 @@ static void test_flow_times(void)
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 
+/* The capture window holds the body's longest path: a for loop's iterations, a deadline's timeout (a while loop
+   inside runs up to it); a body with flow keeps the automatic rate at 1 MS/s or faster. */
+static int f_cap(void *ctx, int op, seq_cap_t *c) { (void)ctx; (void)op; (void)c; return 0; }
+static int64_t cap_end_ms(const char *src)
+{
+    seq_run_t r;
+    seq_err_t e;
+    seq_hooks_t h = k_hooks;
+    h.cap = f_cap;
+    seq_opts_t o;
+    memset(&o, 0, sizeof(o));
+    o.run_json = "{\"capture\":{\"la\":[1]}}";
+    reset();
+    compile(src);
+    if (seq_prepare(&r, &h, g_prog, g_plen, NULL, &o, &e) != 0) { CHECK(0, "prepare: %s | %s", e.msg, e.fix); return -1; }
+    const int64_t end = r.cap.body_end_ns / 1000000;
+    CHECK(r.cap.auto_div_max == SEQ_CAP_WAIT_DIV_MAX, "rate floor %u", r.cap.auto_div_max);
+    seq_run_free(&r);
+    return end;
+}
+
+static void test_flow_capture(void)
+{
+    int64_t ms = cap_end_ms("def f(bp):\n    for i in range(20):\n        bp.gpio(13).high()\n        sleep(10 * ms)\n    bp.ping()\n");
+    CHECK(ms >= 199 && ms <= 202, "for: %lld ms", (long long)ms);
+    ms = cap_end_ms("def f(bp):\n    for i in range(5):\n        for j in range(4):\n            bp.gpio(13).high()\n            sleep(1 * ms)\n"
+                    "        sleep(2 * ms)\n    bp.ping()\n");
+    CHECK(ms >= 29 && ms <= 31, "nested: %lld ms", (long long)ms);
+    ms = cap_end_ms("def f(bp):\n    with deadline(50 * ms):\n        while bp.gpio(1).read() == 0:\n            sleep(100 * us)\n"
+                    "    sleep(5 * ms)\n    bp.ping()\n");
+    CHECK(ms >= 54 && ms <= 56, "while in a deadline: %lld ms", (long long)ms);
+    ms = cap_end_ms("def f(bp):\n    with deadline(500 * ms):\n        for i in range(3):\n            bp.gpio(13).high()\n            sleep(1 * ms)\n"
+                    "    bp.ping()\n");
+    CHECK(ms >= 2 && ms <= 4, "a deadline longer than its block: %lld ms", (long long)ms);
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
 int main(void)
 {
+    test_flow_capture();
     test_flow_loop();
     test_flow_branch();
     test_flow_wait();

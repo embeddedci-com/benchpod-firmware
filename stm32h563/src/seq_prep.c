@@ -985,7 +985,47 @@ static int cap_refuse(seq_err_t *e, const seq_pstep_t *st, int step, const char 
     return e->code;
 }
 
-/* After schedule(): the window (pre_us before t0 to post_us after the body's last step), the rates and sample
+/* The body's longest path beyond its first pass (ns): every for loop's further iterations (nested ones multiplied),
+   a deadline block at most its timeout, a while loop (its passes unknown) up to its deadline's. 0 without flow. */
+#define SPAN_INF (INT64_MAX / 8)
+#define SPAN_MAX ((int64_t)SEQ_MAX_RUN_S * 1000000000 * 4)   /* past the longest run: the capture is truncated anyway */
+static int64_t flow_span(const seq_run_t *r)
+{
+    struct { uint16_t at; uint8_t inf; int64_t ex; } fr[2u * SQ_NEST_MAX + 1u];
+    unsigned n = 1;
+    fr[0].ex = 0; fr[0].inf = 0; fr[0].at = 0;
+    for (unsigned i = 0; r->flow && i < r->nsteps; i++) {
+        const seq_pstep_t *st = &r->steps[i];
+        if (st->sec != SQ_SEC_BODY) continue;
+        if ((st->kind == SQ_K_LOOP || st->kind == SQ_K_DEADLINE) && n < sizeof(fr) / sizeof(fr[0])) {
+            fr[n].at = (uint16_t)i;
+            fr[n].inf = st->kind == SQ_K_LOOP && (st->flags & SQ_SF_WHILE);
+            fr[n++].ex = 0;
+        } else if ((st->kind == SQ_K_LOOP_END || st->kind == SQ_K_DEADLINE_END) && n > 1u) {
+            n--;
+            const seq_pstep_t *o = &r->steps[fr[n].at];
+            const int64_t lin = ns_of(st->t) - ns_of(o->t);   /* one pass, as planned */
+            int64_t all;
+            if (fr[n].inf) all = SPAN_INF;
+            else if (st->kind == SQ_K_LOOP_END) {
+                const int64_t span = o->inc > 0 ? (int64_t)o->hi - o->lo : (int64_t)o->lo - o->hi;
+                const int64_t stp = o->inc > 0 ? o->inc : -(int64_t)o->inc;
+                const int64_t cnt = span <= 0 ? 0 : (span + stp - 1) / stp;
+                const int64_t it = (st->dj > 0 ? ns_of((uint64_t)st->dj) : lin) + fr[n].ex;   /* one iteration with its jump */
+                all = fr[n].ex >= SPAN_INF ? SPAN_INF : (it > 0 && cnt > SPAN_MAX / it) ? SPAN_MAX : cnt * it;
+            } else {
+                const int64_t t = ns_of((uint64_t)o->dj) + SEQ_DECIDE_NS;   /* the block ends at its timeout at the latest */
+                all = fr[n].ex >= SPAN_INF ? t : (lin + fr[n].ex < t ? lin + fr[n].ex : t);
+            }
+            const int64_t ex = all >= SPAN_INF ? SPAN_INF : (all > lin ? all - lin : 0);
+            fr[n - 1u].ex = ex >= SPAN_INF || fr[n - 1u].ex >= SPAN_INF ? SPAN_INF
+                          : fr[n - 1u].ex + ex > SPAN_MAX ? SPAN_MAX : fr[n - 1u].ex + ex;
+        }
+    }
+    return fr[0].ex >= SPAN_INF ? 0 : fr[0].ex;   /* SPAN_INF only for a while outside a deadline: refused earlier */
+}
+
+/* After schedule(): the window (pre_us before t0 to post_us after the body's longest path), the rates and sample
    counts, the start frame. Steps that use the capture engine themselves are refused. */
 static int cap_plan(seq_run_t *r, uint32_t bit_ns, seq_err_t *e)
 {
@@ -1010,11 +1050,13 @@ static int cap_plan(seq_run_t *r, uint32_t bit_ns, seq_err_t *e)
     }
     if (r->trig_frame != SQ_NONE && r->trig_step < 0 && -(int64_t)r->trig_comp_ns - SEQ_GUARD_NS < first)
         first = -(int64_t)r->trig_comp_ns - SEQ_GUARD_NS;
-    end += waits;
+    const int64_t span = flow_span(r);
+    end += waits + span;
     c->body_end_ns = end;
-    /* the window holds the waits' timeouts, while the edge usually comes early: keep the rate useful (the capture
-       then ends early, the result's capture.error says when) rather than slow enough for the longest wait */
-    if (waits) c->auto_div_max = SEQ_CAP_WAIT_DIV_MAX;
+    /* the window holds the waits' timeouts and the loops' and deadlines' longest path, while the run usually ends
+       early: keep the rate useful (the capture then ends early, the result's capture.error says when) rather than
+       slow enough for the longest path */
+    if (waits || r->flow) c->auto_div_max = SEQ_CAP_WAIT_DIV_MAX;
     seq_cap_facts_t f = { 0, true, 0 };
     char why[SEQ_MSG_MAX] = "", reason[12] = "";
     if (r->h.cap_facts && r->h.cap_facts(r->h.ctx, &f, why, sizeof(why)) != 0)
