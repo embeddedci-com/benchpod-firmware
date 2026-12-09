@@ -1315,6 +1315,26 @@ static void test_cap_plan(void)
     CHECK(fabs(seq_cap_t0_sample(&c, 0, 60) - (100000.0 / 2500.0 - 58.0 / 60.0)) < 1e-9, "adc t0 sample %f", seq_cap_t0_sample(&c, 0, 60));
     CHECK(fabs(seq_cap_t0_sample(&c, 500, 2) - 1194.0) < 1e-9, "a late start moves it: %f", seq_cap_t0_sample(&c, 500, 2));
     CHECK(fabs(seq_cap_sample_ns(&c, 0, 2, 1200)) < 1e-6, "sample 1200 is t0");
+    {   /* the bench's run (2026-12-09): last step ended 2522 us after t0, post 500, the capture stopped at 3020 us:
+           not late, not truncated; only a capture that ends before the last step did is late */
+        seq_cap_t b;
+        char out[1024];
+        bp_emit_t em;
+        seq_frame_t bfr;
+        CHECK(seq_cap_parse("{\"la\":[6,13],\"rate_hz\":12000000,\"pre_us\":100,\"post_us\":500}", &b, names, &nn, m, sizeof(m)) == 0, "parse bench");
+        b.body_end_ns = 2520000;
+        CHECK(seq_cap_plan(&b, &f, 0, 0, &bfr, reason, sizeof(reason), why, sizeof(why)) == 0 && b.err == SEQ_CAPE_NONE, "plan bench: %s", why);
+        b.state = SEQ_CAPS_DONE;
+        b.la_got = b.la_n - 24u;   /* 2 us short of the planned end */
+        const double stop = seq_cap_sample_ns(&b, 0, 2, b.la_got - 1u);
+        CHECK(stop > 3017000.0 && stop < 3020500.0, "bench stop %f ns", stop);
+        bp_emit_init(&em, out, sizeof(out));
+        seq_cap_json(&b, &em, true, 2522000);
+        CHECK(strstr(out, "\"truncated\":false,\"error\":null}") != NULL, "bench run is not late: %s", out);
+        bp_emit_init(&em, out, sizeof(out));
+        seq_cap_json(&b, &em, true, 3100000);
+        CHECK(strstr(out, "\"truncated\":true,\"error\":{\"reason\":\"late\"") != NULL, "a body past the capture is late: %s", out);
+    }
     /* the window: pre + the body (1 ms) + post (1 ms) at 12 MS/s */
     CHECK(c.la_want == 25202 && c.la_n == c.la_want && c.adc_want == 841 && c.adc_n == c.adc_want && c.err == SEQ_CAPE_NONE,
           "samples la %lu/%lu adc %lu/%lu", (unsigned long)c.la_n, (unsigned long)c.la_want, (unsigned long)c.adc_n, (unsigned long)c.adc_want);

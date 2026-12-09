@@ -331,7 +331,9 @@ void seq_cap_json(const seq_cap_t *c, bp_emit_t *e, bool result, int64_t body_la
     if (c->la_div && la_n) { const double s = seq_cap_sample_ns(c, late, c->la_div, la_n - 1u); if (s > stop) stop = s; }
     if (c->adc_div && adc_n) { const double s = seq_cap_sample_ns(c, late, c->adc_div, adc_n - 1u); if (s > stop) stop = s; }
     if (result && err == SEQ_CAPE_NONE && ran && body_last_end_ns >= 0) {
-        const double need = (double)body_last_end_ns + (double)c->post_us * 1000.0;
+        /* late: the capture ended before the body's last step did. A stop a few us short of post_us (the plan's
+           end against the real one) is neither an error nor truncation. */
+        const double need = (double)body_last_end_ns;
         if ((c->la_div && (!la_n || seq_cap_sample_ns(c, late, c->la_div, la_n - 1u) < need)) ||
             (c->adc_div && (!adc_n || seq_cap_sample_ns(c, late, c->adc_div, adc_n - 1u) < need))) err = SEQ_CAPE_LATE;
     }
@@ -362,7 +364,7 @@ void seq_cap_json(const seq_cap_t *c, bp_emit_t *e, bool result, int64_t body_la
                  (long)(stop / 1000.0), (long)((c->body_end_ns + 999) / 1000 + (int64_t)c->post_us));
         break;
     case SEQ_CAPE_LATE:
-        snprintf(m, sizeof(m), "the body ran past the capture: its last step ended %ld us after t0, the capture %ld us (post_us was %lu)",
+        snprintf(m, sizeof(m), "the body ran past the capture: its last step ended %ld us after t0, the capture at %ld us (post_us was %lu)",
                  (long)(body_last_end_ns / 1000), (long)(stop / 1000.0), (unsigned long)c->post_us);
         break;
     case SEQ_CAPE_OVERFLOW: snprintf(m, sizeof(m), "the PSRAM could not keep up and the capture overflowed: nothing was kept; lower a rate"); break;
