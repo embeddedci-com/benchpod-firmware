@@ -28,6 +28,10 @@ int  sensor_port_compile_ready(char *err, size_t cap);
 int  sensor_port_compile(const char *json, size_t json_len, void *prog, size_t prog_cap, void *work,
                          size_t work_cap, size_t *prog_len, sd_err_t *se, char *err, size_t cap);
 
+/* The stimulus compiler (sd_stim_compile), the same way: SM_COMPILE_REFUSED with err set, or its result. */
+int  sensor_port_stim_compile(const char *json, size_t json_len, void *prog, size_t prog_cap, size_t *prog_len,
+                              sd_err_t *se, char *err, size_t cap);
+
 /* The running gateware image: 0 loop, 1 deep, 2 emulation, -1 unknown. */
 int  sensor_port_image(void);
 /* Load the emulation image (about 2 s). 0 ok; <0 with the reason in err. The reconfiguration

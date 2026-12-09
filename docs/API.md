@@ -3843,16 +3843,16 @@ the other fields, in a command of at most 1152 bytes, which is what the SDK send
 One upload (a definition or a stimulus) is in flight at a time: a chunk at offset 0 starts a new
 one and drops the old. An upload idle for 60 s is dropped.
 
-The definition compiler runs from the pod's W25Q (the `xip_prog` blob, `blob-xip_prog.bin`, made by
+The definition and stimulus compilers run from the pod's W25Q (the `xip_prog` blob, `blob-xip_prog.bin`, made by
 the same build as the firmware and installed with the other blobs; see [`xip`](#xip--code-that-runs-from-the-w25q)),
-for the time of the compile only. So `sensor_define` (and `dry_run`, which compiles too) needs two
+for the time of the compile only. So `sensor_define` and `sensor_stimulus` (and `dry_run`, which compiles too) need two
 things, and answers before the upload when it lacks them (on the chunk at offset 0) or after the last
 chunk when the situation changed meanwhile: no capture, upload, update or flash may be running
 (`BP0048`, `storage_bus_busy`; try again when it ends, the upload is dropped and starts again at
 offset 0), and the pod must hold the `xip_prog` image of its firmware (`BP0083`, `xip_unavailable`:
 install the blobs with `benchpod install-blobs`). Every emulated sensor is a definition, the library
-ones included, so a pod without the blob cannot start one; `sensor_stimulus` (a stimulus compiles
-in the firmware itself), a running sensor, `sensor_set` and the captures do not need it.
+ones included, so a pod without the blob cannot start one; a running sensor or stimulus, `sensor_set`
+and the captures do not need it.
 
 Replies: `{"status":"ok","data":{"instance":"env","received":768}}` for a chunk, and for the last:
 

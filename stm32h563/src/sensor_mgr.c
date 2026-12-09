@@ -982,14 +982,16 @@ int sm_define_chunk(const char *inst, uint32_t offset, uint32_t total, const uin
 
 int sm_stim_chunk(uint32_t offset, uint32_t total, const uint8_t *data, size_t n, bool dry_run,
                   bp_emit_t *e, char *err, size_t cap) {
+    if (offset == 0 && sensor_port_compile_ready(err, cap) != 0) return -1;   /* the compiler runs from xip_prog */
     int rc = upload_chunk(true, "", offset, total, data, n, SD_JSON_MAX, err, cap);
     if (rc <= 0) return rc;
     void *prog = sensor_port_alloc(SD_STIM_MAX);
     if (!prog) { upload_drop(); seterr(err, cap, "out of memory: compiling needs %u bytes", SD_STIM_MAX); return -1; }
     size_t plen = 0;
     sd_err_t se;
-    rc = sd_stim_compile((const char *)s_up.buf, total, prog, SD_STIM_MAX, &plen, &se);
+    rc = sensor_port_stim_compile((const char *)s_up.buf, total, prog, SD_STIM_MAX, &plen, &se, err, cap);
     upload_drop();
+    if (rc == SM_COMPILE_REFUSED) { sensor_port_free(prog); return -1; }   /* no compile ran: err says why */
     if (rc != SD_OK) {
         char m[160];
         sd_err_format(&se, m, sizeof(m));

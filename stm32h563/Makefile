@@ -60,7 +60,7 @@ MBEDTLS     := $(STM32CUBE)/stm32-mw-mbedtls
 # fused multiply-add (-ffp-contract=off below) and the pod computes the bytes the browser does.
 SENSOR_DEF_SRCS := src/sensor_def_json.c src/sensor_def_math.c src/sensor_def_vm.c src/sensor_def_expr.c \
                    src/sensor_def_compile.c src/sensor_def_inst.c src/sensor_def_regs.c \
-                   src/sensor_def_uart.c src/sensor_def_analog.c src/sensor_stim.c
+                   src/sensor_def_uart.c src/sensor_def_analog.c src/sensor_stim.c src/sensor_stim_cc.c
 
 C_SOURCES := \
   src/main.c \
@@ -572,7 +572,7 @@ COLD_OS_OBJS := console adc_cal dac_limits ota wifi_bridge wifi_bridge_net wifi_
                 command_handler_can cmd_tier lease_local loader_update loader_update_hw \
                 stm32h5xx_hal_tim stm32h5xx_hal_tim_ex la_pins parser stm32h5xx_hal_uart \
                 stm32h5xx_hal_uart_ex stm32h5xx_hal_dma_ex stm32h5xx_hal_adc stm32h5xx_hal_adc_ex \
-                stm32h5xx_hal_i2c stm32h5xx_hal_i2c_ex sensor_stim usbh cdc_host hid_host
+                stm32h5xx_hal_i2c stm32h5xx_hal_i2c_ex sensor_stim sensor_stim_cc usbh cdc_host hid_host
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS))): CFLAGS += -Os
 # The sequence verb layer, evaluator and glue (2026-12-08): per command, never inside the timed loop
 # (seq_run.c is -Os too, but its deadline loop and step dispatch are -O2 by attribute).

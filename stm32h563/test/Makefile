@@ -22,7 +22,7 @@ GPS_SRCS      := test_gps.c ref/gps_nmea.c
 # The sensor definition engine (pure C11), against the C models it replaces.
 SENSORDEF_CORE := ../src/sensor_def_json.c ../src/sensor_def_math.c ../src/sensor_def_vm.c ../src/sensor_def_expr.c \
                   ../src/sensor_def_compile.c ../src/sensor_def_inst.c ../src/sensor_def_regs.c \
-                  ../src/sensor_def_uart.c ../src/sensor_def_analog.c ../src/sensor_stim.c
+                  ../src/sensor_def_uart.c ../src/sensor_def_analog.c ../src/sensor_stim.c ../src/sensor_stim_cc.c
 SENSORDEF_SRCS := test_sensor_def.c $(SENSORDEF_CORE) ref/sensor_bmp280.c ref/sensor_sht4x.c \
                   ref/sensor_mpu6050.c ref/gps_nmea.c
 # The sensor manager and its commands end to end against a fake emulation gateware.
