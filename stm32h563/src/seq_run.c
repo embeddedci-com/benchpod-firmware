@@ -255,7 +255,12 @@ SEQ_HOT static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t
 /* 4 ns a tick: a shift, not a 64-bit division (it runs between hard steps) */
 static uint64_t ns_ticks(uint32_t ns) { return ns / (uint32_t)(1000000000ull / SEQ_TICKS_PER_S); }
 static int32_t ticks_ns(uint64_t t) { return (int32_t)(t * 1000000000ull / SEQ_TICKS_PER_S); }
-static int32_t sto_us(int64_t t) { return (int32_t)(t * 1000000ll / (int64_t)SEQ_TICKS_PER_S); }
+/* ticks to us: a 32-bit division when it fits (the hard steps' path), else the 64-bit one */
+static int32_t sto_us(int64_t t)
+{
+    if (t >= 0 && t <= 0xFFFFFFFFll) return (int32_t)((uint32_t)t / (uint32_t)(SEQ_TICKS_PER_S / 1000000u));
+    return (int32_t)(t * 1000000ll / (int64_t)SEQ_TICKS_PER_S);
+}
 static const seq_frame_t *frame_at(const seq_run_t *r, uint16_t off) { return (const seq_frame_t *)(const void *)(r->pool + off); }
 
 static void post_one(seq_run_t *r, uint16_t off, unsigned step)
@@ -428,7 +433,7 @@ SEQ_COLD static int hard_edge(seq_run_t *r, uint64_t *tick, uint32_t *ts)
 SEQ_COLD static void hard_sync(seq_run_t *r)
 {
     r->hard_ok = false;
-    r->h_arm_max = r->h_stat_max = r->h_prep_max = r->h_post = 0;
+    r->h_arm_max = r->h_stat_max = r->h_prep_max = r->h_post = r->h_check_max = 0;
     r->h_slack_min = r->h_gap_min = UINT32_MAX;
     r->h_prev_end = 0;
     if (!r->nhard || !r->h.hard_arm) return;
@@ -555,6 +560,7 @@ SEQ_COLD static int run_hard(seq_run_t *r, unsigned i, uint64_t fire)
         }
     }
     r->h_post = (uint32_t)(now_ext(r) - end);
+    if (r->h_post > r->h_check_max) r->h_check_max = r->h_post;
     return 0;
 }
 

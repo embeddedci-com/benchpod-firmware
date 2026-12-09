@@ -188,6 +188,7 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
             bp_emit(&e, ",\"arm_ns\":%lu,\"status_ns\":%lu", (unsigned long)r->h_arm_max * NS_TICK, (unsigned long)r->h_stat_max * NS_TICK);
             if (r->h_slack_min != UINT32_MAX) bp_emit(&e, ",\"slack_ns\":%lu", (unsigned long)r->h_slack_min * NS_TICK);
             if (r->h_prep_max) bp_emit(&e, ",\"prep_ns\":%lu", (unsigned long)r->h_prep_max * NS_TICK);
+            if (r->h_check_max) bp_emit(&e, ",\"check_ns\":%lu", (unsigned long)r->h_check_max * NS_TICK);
             if (r->h_gap_min != UINT32_MAX) bp_emit(&e, ",\"gap_ns\":%lu", (unsigned long)r->h_gap_min * NS_TICK);
             bp_emit_raw(&e, "}");
         } else if (r->nhard) bp_emit_raw(&e, ",\"fpga\":null");

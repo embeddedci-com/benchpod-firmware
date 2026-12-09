@@ -686,8 +686,8 @@ static void test_dac(void)
     {
         uint32_t lat, ex;
         seq_frame_cost(&f, 256u, &lat, &ex);
-        CHECK(lat == SEQ_FPGA_SETUP_NS + 40u * 256u + SEQ_FPGA_DECODE_NS + SEQ_DAC_UPDATE_NS &&
-              ex == SEQ_FPGA_SETUP_NS + 40u * 256u + SEQ_FPGA_TAIL_NS + SEQ_FPGA_GAP_NS, "dac cost lat %u exec %u", lat, ex);
+        CHECK(lat == SEQ_SPLIT_CALL_NS + SEQ_FPGA_SETUP_NS + 40u * 256u + SEQ_FPGA_DECODE_NS + SEQ_DAC_UPDATE_NS &&
+              ex == SEQ_SPLIT_CALL_NS + SEQ_FPGA_SETUP_NS + 40u * 256u + SEQ_FPGA_TAIL_NS + SEQ_FPGA_GAP_NS, "dac cost lat %u exec %u", lat, ex);
     }
     /* best effort: not routed, no level, no DAC8554, a stream plays */
     struct { analog_path_t path; int ready; const char *req; const char *why; } be[] = {
@@ -1138,10 +1138,10 @@ static void test_schedule(void)
     CHECK(prep(&r, close, NULL, &e) == SEQ_E_SCHEDULE && e.step == 2 && e.line == 4 && e.other == 0 && !strcmp(e.bp, "fpga"),
           "link conflict: %d step %d line %u other %d %s | %s", e.code, e.step, e.line, e.other, e.bp, e.msg);
     seq_run_free(&r);
-    /* far enough: the write (~8.4 us) + the guard (5 us) + the loop's margin (2.5 us) */
-    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(16 * us)\n    bp.gpio(4).high()\n", NULL, &e) == 0, "16 us: %s", e.msg);
+    /* far enough: the write (~8.7 us with the executor's call) + the guard (5 us) + the loop's margin (2.5 us) */
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(17 * us)\n    bp.gpio(4).high()\n", NULL, &e) == 0, "17 us: %s", e.msg);
     seq_run_free(&r);
-    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(15 * us)\n    bp.gpio(4).high()\n", NULL, &e) == SEQ_E_SCHEDULE, "15 us: %d", e.code);
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(16 * us)\n    bp.gpio(4).high()\n", NULL, &e) == SEQ_E_SCHEDULE, "16 us: %d", e.code);
     seq_run_free(&r);
     /* inside the guard */
     CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(9 * us)\n    bp.gpio(4).high()\n", NULL, &e) == SEQ_E_SCHEDULE, "guard: %d", e.code);
@@ -1578,18 +1578,18 @@ static void test_hard(void)
           r.steps[0].level, r.steps[2].level, r.steps[4].level);
     seq_run_free(&r);
 
-    /* 50 us apart: every step hard (latency 1.3 us + arm 14.6 + status 12.5 + the margins and the prep, 39.4 us a
-       GPIO_SET at /64: 40 us all hard, 39 us not); 30 us: every other one */
+    /* 50 us apart: every step hard (latency 1.3 us + arm 20.6 with its margin + status 15.0 + prep 3.3, 40.2 us a
+       GPIO_SET at /64: 41 us all hard, 40 us not); 30 us: every other one */
     {
-        static const char *k40 = "def f(bp):\n    bp.gpio(3).high()\n    sleep(40 * us)\n    bp.gpio(3).low()\n    sleep(40 * us)\n"
+        static const char *k40 = "def f(bp):\n    bp.gpio(3).high()\n    sleep(41 * us)\n    bp.gpio(3).low()\n    sleep(41 * us)\n"
                                  "    bp.gpio(3).high()\n";
-        static const char *k39 = "def f(bp):\n    bp.gpio(3).high()\n    sleep(39 * us)\n    bp.gpio(3).low()\n    sleep(39 * us)\n"
+        static const char *k39 = "def f(bp):\n    bp.gpio(3).high()\n    sleep(40 * us)\n    bp.gpio(3).low()\n    sleep(40 * us)\n"
                                  "    bp.gpio(3).high()\n";
         hard_reset();
-        CHECK(prep(&r, k40, NULL, &e) == 0 && r.nhard == 3, "40 us: %u hard %s", r.nhard, e.msg);
+        CHECK(prep(&r, k40, NULL, &e) == 0 && r.nhard == 3, "41 us: %u hard %s", r.nhard, e.msg);
         seq_run_free(&r);
         hard_reset();
-        CHECK(prep(&r, k39, NULL, &e) == 0 && r.nhard < 3, "39 us: %u hard %s", r.nhard, e.msg);
+        CHECK(prep(&r, k39, NULL, &e) == 0 && r.nhard < 3, "40 us: %u hard %s", r.nhard, e.msg);
         seq_run_free(&r);
     }
     hard_reset();

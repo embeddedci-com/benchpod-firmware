@@ -4318,6 +4318,7 @@ measured ones with the commit and run they came from.
 |----------|-------|------|----------|
 | `SEQ_FPGA_BIT_NS` | 256 ns | one bit on the FPGA link (250 MHz / 64, gateware 52 and later; 512 before) | design |
 | `SEQ_FPGA_SW_NS`, `SEQ_FPGA_START_NS` (sum: `SEQ_FPGA_SETUP_NS`) | 800, 1100 ns | the write's call to CSTART (registers and a 200 ns settle); CSTART to the first clock (the SPI master's own start) | 2026-12-09, seq-phase4 a10dce28, `probe_hard` link sweep (3 to 24 bytes, 3 rounds): CSTART to EOT 1166 ns + 2049 ns a byte, call to CSTART 771 ns + 6 ns a byte |
+| `SEQ_SPLIT_CALL_NS` | 270 ns | in a run: the executor's spin reaching a bounded frame's target to the write's call | 2026-12-09, seq-phase4 89096f30, `hard1.py` at 34 and 50 us with a 12 MS/s capture: hard steps 0.19 to 0.31 us early against bounded ones (whose capture start shares the path) |
 | `SEQ_FPGA_TAIL_NS`, `_GAP_NS` | 200, 200 ns | last bit to chip select high, chip select high between frames | same runs: EOT to the return 404 ns |
 | `SEQ_FPGA_DECODE_NS` | 125 ns | last bit to the pin, `GPIO_SET` (3 fabric clocks) | same runs: the pin 7344 to 7384 ns after CSTART for 3 bytes (80 to 120 ns of decode) |
 | `SEQ_FPGA_STEP_DECODE_NS` | 335 ns | last bit to the stepper's first edge, `GPIO_STEP` (`la_step`, a `trigger_out` pulse) | 2026-12-09, seq-phase3 2ffe6bc4: 0.21 us after `GPIO_SET`, a run's capture at 12 and 6 MS/s, 5 runs each |
@@ -4340,10 +4341,10 @@ before the deadline, with interrupts on, and at the deadline a timer compare rai
 through DMA. On that edge the gateware applies the armed frames as if they had arrived then and timestamps
 the edge on its own 24 MHz counter. Nothing is masked; the CPU is not involved at the deadline.
 
-A step stays `bounded` when its arm does not fit: the arm (about 6.3 us plus 2 us per frame byte, at the
-3.9 MHz link) and the status read after it (about 16.5 us) need the FPGA link free, so the step before must be
-done before the arm starts (with 3 us before it for the pod to compute the edge's time), and the status
-read done before the next step's own write. `gpio` steps 40 us or more apart all run hard; closer ones alternate hard and bounded, or stay bounded. A step on
+A step stays `bounded` when its arm does not fit: the arm (about 8.3 us plus 2 us per frame byte, at the
+3.9 MHz link, with room for one interrupt) and the status read after it (about 15 us) need the FPGA link free,
+so the step before must be done before the arm starts (with 3.3 us before it for the pod to compute the edge's
+time), and the status read done before the next step's own write. `gpio` steps 41 us or more apart all run hard; closer ones alternate hard and bounded, or stay bounded. A step on
 I2C (power) or CAN, and `setup()` and `finally` steps, are never hard. On older gateware every step stays
 bounded.
 
@@ -4355,11 +4356,12 @@ does not add up over a long body. Each apply refines the ratio.
 Result fields of a hard step: `level:"hard"`, `late_ns` from the FPGA timestamp (the edge against the plan),
 `effect_us` (the plan plus `late_ns`), `fpga_ts` (the effect on the FPGA counter, in 24 MHz clocks, on the same
 scale as `timing.fpga.t0_ts`), `masked_ns: 0`. The run's `timing` adds `hard_steps` and
-`"fpga":{"clk_hz":24000000,"t0_ts":N,"ppm":39.2,"arm_ns":N,"status_ns":N,"slack_ns":N,"prep_ns":N,"gap_ns":N}` (`null`
-when the sync edges failed and the hard steps ran bounded). The last five are the executor's own times over the
-hard steps: the longest arm (with the timer set up), the longest status read, the least time left between an
-arm's end and its edge, the longest preparation of a step (its edge's time, and the previous step's checks),
-and the least time between a hard step's status read and the next hard step's arm. `bounded_steps` counts the bounded ones only.
+`"fpga":{"clk_hz":24000000,"t0_ts":N,"ppm":39.2,"arm_ns":N,"status_ns":N,"slack_ns":N,"prep_ns":N,"check_ns":N,"gap_ns":N}`
+(`null` when the sync edges failed and the hard steps ran bounded). The last six are the executor's own times
+over the hard steps: the longest arm (with the timer set up), the longest status read, the least time left
+between an arm's end and its edge, the longest preparation of a step (its edge's time, and the previous step's
+checks), the longest of those checks alone, and the least time between a hard step's status read and the next
+hard step's arm. `bounded_steps` counts the bounded ones only.
 
 A hard step whose timestamp is off its plan by more than 84 ns (one FPGA clock plus the counter's sync, plus the
 ratio's uncertainty since it was last refined), whose edge came while another frame was on the link

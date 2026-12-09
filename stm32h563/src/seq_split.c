@@ -52,6 +52,7 @@ void seq_frame_cost(const seq_frame_t *f, uint32_t bit_ns, uint32_t *lat_ns, uin
             t = SEQ_CAN_PUT_NS;
             lat = t + SEQ_CAN_SOF_NS;
         } else {
+            if (k == 0) t = SEQ_SPLIT_CALL_NS;   /* the executor's spin to the call */
             if (k == f->eff && n > SEQ_I2C_FEED_GO_BYTES && f->b[o + 1u] == CMD_SWD_FEED && f->b[o + 4u] == 1u) {
                 /* i2c.write on the LA pins: the engine starts (START on the wire) once the first
                    SEQ_I2C_FEED_GO_BYTES of the feed frame are in, while the rest still shifts */

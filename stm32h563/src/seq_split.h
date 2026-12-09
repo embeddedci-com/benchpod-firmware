@@ -105,16 +105,22 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1, SEQ_LV_HARD = 2 };
    later still runs the step, bounded and late (ran_bounded). The status read starts SEQ_HARD_REPLAY_WAIT_NS
    after the effect (the replay of up to 63 bytes has ended by then: (n + 2) * P clocks, 2 us at most for the
    frames a hard step arms in practice, which are planned after it anyway). Bench (#339): timing.fpga reports
-   the longest arm and status read and the least slack. */
-#define SEQ_HARD_ARM_MARGIN_NS   4000u
-#define SEQ_HARD_STAT_MARGIN_NS  2000u
+   the longest arm and status read and the least slack.
+   Interrupts stay on through the preparation, the arm and the status read, so the chain of the three must
+   absorb one interrupt: an interrupt anywhere in it pushes the arm's end later, and only the time after the
+   arm's start protects the edge. So the arm's margin holds it (bench 89096f30: an outlier of 3.6 us in
+   prep_ns; the arm itself 0.7 us over its link model with the hook and the copy, the fire's set up 0.47 us,
+   its lead 0.4 us: 6 us leaves 4.4 us for an interrupt), and the status read's margin only its own overrun
+   (12.70 us against 12.54). Bench 89096f30 at 40 us with a 4 us arm margin: slack 0 once, one step late. */
+#define SEQ_HARD_ARM_MARGIN_NS   6000u
+#define SEQ_HARD_STAT_MARGIN_NS  500u
 #define SEQ_HARD_REPLAY_WAIT_NS  2000u
 #define SEQ_HARD_FIRE_AHEAD_TICKS 100u   /* 400 ns: the compare is armed this far ahead at least */
 /* The executor's preparation of a hard step before its arm starts: the previous hard step's checks after its
    status read, the strobe's tick, the loop. The plan keeps this much free before every arm (prep_ns in
    timing.fpga reports the longest). Integer math since the bench showed the double-precision version (software
    on the M33) at 24-28 us a step; b2c82039 had also recomputed the tick inside the arm's window. */
-#define SEQ_HARD_PREP_NS         3000u
+#define SEQ_HARD_PREP_NS         3300u    /* bench 89096f30: 3124 ns without an interrupt */
 #define SEQ_HARD_STATUS_BYTES 4u
 /* One FPGA clock, and the counter's synchronizer (the strobe and the sync edges each have one clock of
    uncertainty): a hard step further off its plan than this breaks the guarantee. */
@@ -139,6 +145,13 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1, SEQ_LV_HARD = 2 };
 #define SEQ_FPGA_SW_NS        800u     /* entry to CSTART: chip select, CR2, SPE, the FIFO (APB2), the 200 ns settle */
 #define SEQ_FPGA_START_NS     1100u    /* CSTART to the first clock: the SPI master's start at /64 */
 #define SEQ_FPGA_SETUP_NS     (SEQ_FPGA_SW_NS + SEQ_FPGA_START_NS)   /* the call to the first clock */
+/* In a run a bounded frame's issue tick is the executor's spin reaching its target, not the call: the spin's
+   last pass (the ticks hook, 100 ns or so) and the split_exec hook into fpga_seq_write come first. Every
+   bounded FPGA frame (the capture's start write too) goes that way, so the capture's t0 and the bounded steps
+   moved together and only the hard steps (the timer) showed it: bench 89096f30, hard1 at 34 and 50 us, a
+   capture at 12 MS/s, hard steps 0.19..0.31 us early against bounded ones at +-0.08, while probe_hard (which
+   calls fpga_seq_write itself) puts both within 53 ns of their models. */
+#define SEQ_SPLIT_CALL_NS     270u
 #define SEQ_FPGA_TAIL_NS      200u     /* last bit to chip select high (EOT, flags, SPI off) */
 #define SEQ_FPGA_GAP_NS       200u     /* chip select high between two frames */
 #define SEQ_FPGA_DECODE_NS    125u     /* last bit to the pin, GPIO_SET (3 clocks at 24 MHz) */
