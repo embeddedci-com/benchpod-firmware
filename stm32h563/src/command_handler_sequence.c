@@ -114,21 +114,31 @@ static int p_hard_status(void *c, uint8_t st[4]) { (void)c; return fpga_strobe_x
 static int p_hard_edge(void *c, uint8_t cfg) { (void)c; return fpga_strobe_xfer(CMD_STROBE_EDGE, &cfg, 1u, NULL); }
 static int p_wait_pin(void *c, unsigned la) { (void)c; return la_fn_drives(la_pins_fn(la), la_pins_gpio(la)) ? 1 : 0; }
 
-/* bp.uart.wait_for: the soft UART, armed for the wait unless a UART session holds it. */
+/* bp.uart.wait_for: the soft UART, armed for the wait unless a UART session holds it. As a UART session opens it:
+   the pins claimed and RX held high by its pull-up (the DUT's TX floats until its firmware sets the UART up). */
 static bool s_seq_uart;
+static uart_pins_t s_seq_upins;
 static int p_uart(void *c, int op, unsigned rx, unsigned tx, uint32_t baud, uint8_t *buf, size_t cap)
 {
     (void)c;
     switch (op) {
     case SEQ_UART_CHECK: return fpga_uart_armed() ? -1 : 0;
-    case SEQ_UART_BEGIN:
-        if (fpga_uart_config(rx, tx, baud, true) != 0) return -1;
+    case SEQ_UART_BEGIN: {
+        static char err[LA_PINS_ERR_MAX];
+        if (!uart_pins_claim(&s_seq_upins, rx, tx, 0, false, err, sizeof(err))) {
+            LOG_W("[seq] uart.wait_for: %s\n", err);
+            return -1;
+        }
+        uart_pins_hold_rx(&s_seq_upins);
+        if (fpga_uart_config(rx, tx, baud, true) != 0) { uart_pins_release(&s_seq_upins); return -1; }
         s_seq_uart = true;
         return 0;
+    }
     case SEQ_UART_READ: return (int)fpga_uart_read(buf, cap);
     default:
         if (s_seq_uart) fpga_uart_disable();
         s_seq_uart = false;
+        uart_pins_release(&s_seq_upins);
         return 0;
     }
 }
