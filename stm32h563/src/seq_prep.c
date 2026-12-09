@@ -176,7 +176,7 @@ static int build_call(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, se
             int rc = seq_eval(env, ex, &av[k], et, sizeof(et));
             if (rc == SEQ_EV_DEFER)
                 return perr(e, SEQ_E_BAD_ARG, st, (int)idx, step_txt, ": an argument cannot use a result read during the run or a loop variable yet", NULL,
-                            "branch on the value instead: if v > 1.5: bp.dac_out(...) else: ...");
+                            "branch on the value instead: if v > 1.5: bp.dac_output(...) else: ...");
             if (rc != SEQ_EV_OK) return perr(e, SEQ_E_BAD_ARG, st, (int)idx, step_txt, ": ", et, "check the argument's expression");
             have[k] = 1;
         } else if (ac->flags & SEQ_AF_DEF) {

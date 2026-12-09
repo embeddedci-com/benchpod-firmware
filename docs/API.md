@@ -4140,8 +4140,10 @@ def boot(bp, hold=5 * ms):
 Supported: calls on `bp` (the list below), `sleep(seconds)`, `at(seconds)`, `check(condition, "message")`,
 `fail("message")`, `name = expression` (numbers, text, bytes, lists of numbers, `+ - * / // % **`,
 comparisons, `and or not`, `abs min max round`, the units `s ms us ns V mV A mA uA Hz kHz MHz`),
-`return`, `pass`, a docstring, and the layout `with setup():` then `try:` / `finally:`. Everything else
-(imports, branches, loops, classes) is refused with `BP0099` (`seq_not_supported_yet`).
+`return`, `pass`, a docstring, the layout `with setup():` then `try:` / `finally:`, and control flow
+(`if`, `for`, `while` inside `with deadline(...)`, `break`, `continue`, bit operators `& | ^ ~ << >>`:
+[Control flow](#control-flow)). Everything else (imports, classes, functions inside the sequence) is
+refused with `BP0099` (`seq_not_supported_yet`).
 
 ### `sequence` — compile, run, read
 
@@ -4442,6 +4444,69 @@ with a run's capture; `wait_for` works with a capture, whose window grows by the
 `rate_hz` the capture picks the fastest LA rate that holds that window, but not below 1 MS/s when the body
 has waits: a longer window is truncated (`capture.error` says where it ends), since the edge usually comes
 long before the timeout).
+
+### Control flow
+
+A sequence can decide on the pod (program format 2, firmware with the feature `sequence_flow`):
+
+```python
+def ramp_check(bp, n=20):
+    try:
+        for i in range(n):                         # bounds known before the run
+            bp.gpio("LA13").pulse(5 * us, 1)
+            sleep(10 * ms)                         # the period: 10 ms, kept by the loop
+        if bp.adc_read("ext") > 1.5:               # the read runs as its own step first
+            bp.dac_output("3v3", 1.0)
+        elif bp.gpio("READY").read() == 0:
+            fail("not ready")
+        else:
+            return 0
+        with deadline(50 * ms, fault=True):        # while runs only inside a deadline
+            while bp.gpio("BUSY").read() == 1:
+                sleep(100 * us)
+        bp.wait_for(bp.adc_read("ext") > 1.2, timeout=20 * ms, every=200 * us)
+        return 1
+    finally:
+        bp.dac_output("3v3", 0)
+```
+
+- **if / elif / else** on any expression. A read of the pod inside a condition (`bp.adc_read(...)`,
+  `bp.gpio(pin).read()`, any call that returns a value) runs as its own step just before the decision,
+  also when `and` / `or` would not need it.
+- **for** runs over `range(stop)` or `range(start, stop[, step])` with whole numbers known before the run
+  (parameters and constants); the loops of a run make at most **10000** iterations in all (nested ones
+  multiplied), and nest at most 4 deep. The loop variable is a number in expressions and checks.
+- **while** runs only inside `with deadline(T):` so every sequence ends in a known time. When the
+  deadline runs out the run goes on after the block; with `fault=True` it is a `deadline` fault (the body
+  stops, `finally` runs). Deadlines nest at most 4 deep.
+- **break** and **continue** work in both loops (not across a `with deadline` block). **return** may
+  appear anywhere in the body or `finally`; it ends that section (`finally` still runs after the body).
+- **Polled waits.** `bp.wait_for(condition, timeout=T, every=E)` reads until the condition is true,
+  every `E` (default 100 us when the condition reads the ADC, 10 us otherwise); `timeout` is required and
+  its expiry is a `wait_timeout` fault. The edge form `bp.wait_for(rising(pin), timeout=...)` is unchanged.
+- Not yet: a call's argument cannot use the loop variable or a read result (branch on the value
+  instead), `at()` cannot follow or sit inside a block (use `sleep()`), a name assigned inside a block
+  cannot be used after it, and a name assigned before a loop cannot be assigned again inside it.
+
+**Time.** Flow steps take no time on the plan. Every jump (the next iteration, the end of an `if` arm, a
+`break`) moves the timeline so the step it lands on keeps its planned time from the jump: the loop above
+pulses every 10 ms with no drift, and `sleep()` after an `if` counts from the end of the arm that ran. The
+pod decides once the steps before the decision are done; a step planned less than **20 us** after that
+moves later and says `"after_decision":true` (on the first pass, or on a jump). `require="bounded"` and
+`require="hard"` refuse a program with such a step (`seq_level_not_met`): put a `sleep(20 * us)` before
+it. A step that is the first after a decision runs `hard` only when its arm fits after the decision on
+every path. A body with control flow holds until its last `sleep()`. When a deadline runs out, the steps
+after its block keep their offsets from the moment it ran out.
+
+**Results.** With control flow, `steps` lists every occurrence of a step: `i` is the step's index in the
+program, `iter` the iteration numbers of the loops around it (outermost first), and times are on the
+occurrence's own timeline. The first 128 occurrences are listed in the order they finished, then each
+step's last one. Past 128, `steps_truncated` has `dropped` and per step that ran more than once `count`,
+`faults`, `late_min_ns`, `late_max_ns`, `late_mean_ns`. A step in a branch that was not taken is not
+listed. A deadline block or a polled wait is listed as `{"cmd":"deadline"}` or `{"cmd":"wait_for"}` with
+`waited_us` and `expired`. Faults: `deadline` (a deadline with `fault=True` ran out), `wait_timeout`
+(a polled wait timed out). `seq_plan` lists the flow steps in `flow` (`kind`, `target`, a loop's `range`,
+a deadline's `timeout_us`) and each step's `loops` (the loops around it).
 
 ### Capture during a run
 
