@@ -76,6 +76,6 @@ int seq_port_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, si
 size_t seq_port_result(const seq_run_t *r, char *out, size_t cap)
 {
     seq_result_args_t a = { r, out, cap, 0 };
-    return xip_call(XIP_IMG_SEQP, XIP_SEQP_FN_RESULT, &a, NULL) == SEQ_PORT_NO_BLOB ? 0 : a.n;
+    return xip_call(XIP_IMG_SEQ, XIP_SEQ_FN_RESULT, &a, NULL) == SEQ_PORT_NO_BLOB ? 0 : a.n;
 }
 #endif

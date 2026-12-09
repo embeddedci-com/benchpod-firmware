@@ -1,6 +1,7 @@
 /* ============================================================================
  * seq_result.c — the result JSON of a finished run (seq_run.h). Runs once, after the last step, so it
- * lives in the xip_seq image with prepare; the executor asks for it through seq_hooks_t.result.
+ * lives in the compiler's XIP image (built with SEQ_EVAL_CC: its copy of the evaluator); the executor asks
+ * for it through seq_hooks_t.result.
  * ========================================================================== */
 #include "seq_run.h"
 #include "seq_builtins.h"
@@ -65,7 +66,7 @@ static void wait_json(bp_emit_t *e, const seq_pstep_t *st, const seq_sres_t *rs,
     if (rs->hard & SEQ_HR_APPLIED) { char q[24]; bp_emit(e, ",\"fpga_ts\":%s", fmt_i64(rs->fpga_ts, q, sizeof(q))); }
     else bp_emit_raw(e, ",\"edge_from_poll\":true");
 }
-/* The fault's text: the executor's own (fault_id) written here, in the seqp image; as long as fault_msg holds. */
+/* The fault's text: the executor's own (fault_id) written here, in the XIP image; as long as fault_msg holds. */
 static const char *fault_text(const seq_run_t *r, char *m, size_t cap)
 {
     static const char *const k[] = {

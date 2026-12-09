@@ -1,9 +1,9 @@
 /* xip_seqp_mod.c — runs from the W25Q (xip_image.h): the seqp image's table and dispatch.
  *
  * The seqp image is the planner of timed sequences: prepare (seq_prep.c, the static split seq_split.c
- * and the pod's split seq_split_pod.c), the evaluator (seq_eval.c) and the result (seq_result.c), linked
+ * and the pod's split seq_split_pod.c), the evaluator (seq_eval.c) and the capture's plan (seq_cap.c), linked
  * into .xip_seqp by name. It sits in the xip_seq slot after the compiler (XIP_SEQ_PART_OFF) and runs
- * in its own sessions: one for prepare, before t0, and one for the result, after the last step. The
+ * in its own session for prepare, before t0 (the result is the compiler's image, xip_seq_mod.c). The
  * body runs from internal flash with the image gone (the pool is free for the steps that use it). */
 #include "xip_image.h"
 #include "seq_prog.h"
@@ -39,17 +39,9 @@ static int prepare_entry(void *ctx)
     return a->rc;
 }
 
-static int result_entry(void *ctx)
-{
-    seq_result_args_t *a = (seq_result_args_t *)ctx;
-    a->n = seq_result_json(a->r, a->out, a->cap);
-    return 0;
-}
-
 __attribute__((section(".xip_seqp.table"), used))
 const xip_table_t xip_seqp_table = {
     XIP_TABLE_MAGIC, XIP_SEQP_ABI, XIP_SEQP_FN_COUNT,
     { [XIP_SEQP_FN_SELFTEST] = (const void *)selftest,
-      [XIP_SEQP_FN_PREPARE] = (const void *)prepare_entry,
-      [XIP_SEQP_FN_RESULT] = (const void *)result_entry },
+      [XIP_SEQP_FN_PREPARE] = (const void *)prepare_entry },
 };

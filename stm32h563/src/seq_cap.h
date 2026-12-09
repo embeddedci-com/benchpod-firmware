@@ -113,8 +113,19 @@ int seq_cap_plan(seq_cap_t *c, const seq_cap_facts_t *f, int64_t first_win_ns, u
 
 /* Sample i of the stream with period div, ns from t0 (late_ns: the start write's lateness, which moves every
    sample), and where t0 falls in that stream: a sample index with a fraction. */
-double seq_cap_sample_ns(const seq_cap_t *c, int32_t late_ns, uint32_t div, uint32_t i);
-double seq_cap_t0_sample(const seq_cap_t *c, int32_t late_ns, uint32_t div);
+/* Sample 0 of the first stream (the LA, else the ADC) is pre_ns before t0, moved by late_ns with the start
+   write; the other's sample 0 is (its period - the first's) clocks after that (both start on the same edge).
+   Inline: the result (seq_cap_json.c) is in the compiler's image, the plan (seq_cap.c) in the planner's. */
+#define SEQ_CAP_CLK_NS (1e9 / (double)SEQ_CAP_CLK_HZ)   /* 41.67 ns */
+static inline double seq_cap_sample_ns(const seq_cap_t *c, int32_t late_ns, uint32_t div, uint32_t i)
+{
+    const uint32_t d0 = c->la_div ? c->la_div : c->adc_div;
+    return -(double)c->pre_ns + (double)late_ns + ((double)div - (double)d0 + (double)i * (double)div) * SEQ_CAP_CLK_NS;
+}
+static inline double seq_cap_t0_sample(const seq_cap_t *c, int32_t late_ns, uint32_t div)
+{
+    return div ? -seq_cap_sample_ns(c, late_ns, div, 0) / (SEQ_CAP_CLK_NS * (double)div) : 0.0;
+}
 
 /* The samples a stream of period div (n armed) holds `clk` 24 MHz clocks after its start edge (an aborted
    run): the samples latched by then (lat_clk: the stream's own delay to the writer), less one for the margin.

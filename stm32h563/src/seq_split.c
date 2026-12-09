@@ -11,11 +11,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-const char *seq_res_name(unsigned res)
-{
-    static const char *const k[SEQ_RES__N] = { "", "fpga", "stepper", "power_i2c", "can1", "can2", "uart", "adc", "bus" };
-    return res < SEQ_RES__N ? k[res] : "";
-}
 
 /* The split verbs. late_max_ns: phase 0 measured 0.2 us start jitter masked; 2 us is the bench target. */
 static const seq_split_def_t k_split[] = {

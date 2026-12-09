@@ -60,7 +60,12 @@ enum { SEQ_FK_NONE = 0, SEQ_FK_FPGA, SEQ_FK_I2C, SEQ_FK_CAN };
    I2C, CAN, UART, ADC, the LA bus master) take the names already listed here. */
 enum { SEQ_RES_NONE = 0, SEQ_RES_FPGA, SEQ_RES_STEPPER, SEQ_RES_POWER_I2C, SEQ_RES_CAN1, SEQ_RES_CAN2, SEQ_RES_UART,
        SEQ_RES_ADC, SEQ_RES_BUS, SEQ_RES__N };
-const char *seq_res_name(unsigned res);
+/* Inline: the result (the compiler's image) and prepare (the planner's) both name them. */
+static inline const char *seq_res_name(unsigned res)
+{
+    static const char *const k[SEQ_RES__N] = { "", "fpga", "stepper", "power_i2c", "can1", "can2", "uart", "adc", "bus" };
+    return res < SEQ_RES__N ? k[res] : "";
+}
 
 /* Post operations, [op][bytes...]:
    GPIO  [mask lo][mask hi][mode: 0 keep, 1 + la_gpio_mode_t][level: 0 keep, 1 + level]  the gpio request
@@ -72,8 +77,9 @@ const char *seq_res_name(unsigned res);
    SPI   [n]                                                                              the transfer waited for, read back, CS released (spi.xfer)
    I2C   [nw]                                                                             the write waited for, the bus recovered on a failure (i2c.write)
    SENSOR [slot][type][duration us x4 LE]                                                 the sensor manager's faults as the handler leaves them (sensor.fault, type 0: fault_clear)
+   READ  (none)                                                                           the read's reply (SEQ_FF_READ) is the value: the 14 pins' levels
    GPIO mask hi bit 7 and STEP flags bit 7: the plan put an ended step train away before this step. */
-enum { SEQ_PO_GPIO = 1, SEQ_PO_STEP, SEQ_PO_LEVEL, SEQ_PO_DAC, SEQ_PO_POWER, SEQ_PO_ADC, SEQ_PO_SPI, SEQ_PO_I2C, SEQ_PO_SENSOR };
+enum { SEQ_PO_GPIO = 1, SEQ_PO_STEP, SEQ_PO_LEVEL, SEQ_PO_DAC, SEQ_PO_POWER, SEQ_PO_ADC, SEQ_PO_SPI, SEQ_PO_I2C, SEQ_PO_SENSOR, SEQ_PO_READ };
 #define SEQ_PO_GPIO_LEN   5u
 #define SEQ_PO_STEP_LEN   8u
 #define SEQ_PO_LEVEL_LEN  3u

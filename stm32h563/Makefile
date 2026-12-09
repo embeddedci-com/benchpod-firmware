@@ -179,7 +179,7 @@ C_SOURCES := \
   src/sensor_cmd.c \
   src/command_handler_sequence.c src/seq_cmd.c src/seq_run.c src/seq_clock.c src/seq_port.c \
   src/seq_compile.c src/seq_lex.c src/seq_prep.c src/seq_result.c src/seq_eval.c \
-  src/seq_split.c src/seq_split_pod.c src/seq_pod.c src/seq_pod_wire.c src/seq_cap.c \
+  src/seq_split.c src/seq_split_pod.c src/seq_pod.c src/seq_pod_wire.c src/seq_cap.c src/seq_cap_json.c \
   src/sensor_mgr.c \
   src/sensor_port.c \
   $(SENSOR_DEF_SRCS) \
@@ -576,7 +576,7 @@ COLD_OS_OBJS := console adc_cal dac_limits ota wifi_bridge wifi_bridge_net wifi_
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS))): CFLAGS += -Os
 # The sequence verb layer, evaluator and glue (2026-12-08): per command, never inside the timed loop
 # (seq_run.c is -Os too, but its deadline loop and step dispatch are -O2 by attribute).
-SEQ_OS_OBJS := seq_run seq_result seq_cmd seq_eval seq_eval_cc xip_seq_mod xip_seqp_mod command_handler_sequence seq_port seq_prep seq_compile seq_lex seq_split seq_split_pod seq_pod seq_pod_wire seq_cap
+SEQ_OS_OBJS := seq_run seq_result seq_cmd seq_eval seq_eval_cc xip_seq_mod xip_seqp_mod command_handler_sequence seq_port seq_prep seq_compile seq_lex seq_split seq_split_pod seq_pod seq_pod_wire seq_cap seq_cap_json
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(SEQ_OS_OBJS))): CFLAGS += -Os
 # More cold code at -Os (2026-11-30): per command, per connection or at boot, none on a data path.
 #   cloud_extras/caps/caps_hw.c (cloud setup and capability reports), lan_tls_resume.c, tls13_hs_free.c,
@@ -615,8 +615,9 @@ $(BUILD_DIR)/xip_mod_msc_flash.o: CFLAGS += -Os
 $(BUILD_DIR)/xip_prog_mod.o $(BUILD_DIR)/prog_updi.o $(BUILD_DIR)/prog_pic.o $(BUILD_DIR)/prog_c2.o \
 $(BUILD_DIR)/prog_tpi.o $(BUILD_DIR)/prog_pdi.o $(BUILD_DIR)/prog_sbw.o: CFLAGS += -DPROG_XIP=1
 # The two sequence images (xip_image.h) never call each other: the compiler folds constants with its
-# own copy of the evaluator (seq_eval_cc.c), its functions renamed by SEQ_EVAL_CC (seq_prog.h).
-$(BUILD_DIR)/seq_compile.o $(BUILD_DIR)/seq_eval_cc.o: CFLAGS += -DSEQ_EVAL_CC=1
+# own copy of the evaluator (seq_eval_cc.c), its functions renamed by SEQ_EVAL_CC (seq_prog.h); the
+# result (seq_result.c, seq_cap_json.c) is in the compiler's image too and uses that copy.
+$(BUILD_DIR)/seq_compile.o $(BUILD_DIR)/seq_eval_cc.o $(BUILD_DIR)/seq_result.o $(BUILD_DIR)/seq_cap_json.o: CFLAGS += -DSEQ_EVAL_CC=1
 
 ASFLAGS := $(MCU) $(OPT) -Wall -ffunction-sections -fdata-sections
 

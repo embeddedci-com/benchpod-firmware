@@ -112,7 +112,7 @@ IMAGES = (
 # The XIP objects of each image, by object file pattern, for the "no static state" rule.
 OBJECTS = ("xip_mod_*.o", "xip_prog_mod.o", "prog_updi.o", "prog_pic.o", "prog_c2.o", "prog_tpi.o", "prog_pdi.o", "prog_sbw.o",
            "sensor_def_compile.o", "sensor_def_expr.o", "xip_seq_mod.o", "seq_compile.o", "seq_lex.o", "seq_prep.o", "seq_result.o", "seq_eval.o",
-           "xip_seqp_mod.o", "seq_eval_cc.o", "seq_pod_wire.o",
+           "xip_seqp_mod.o", "seq_eval_cc.o", "seq_pod_wire.o", "seq_cap_json.o",
            "lan_cert_writer.o", "x509write_crt.o", "x509write.o", "x509_create.o", "pkwrite.o")
 
 

@@ -9,10 +9,10 @@
  *   image   section     slot       code
  *   usb     .xip        xip        the USB flash protocols, the ESP32 ROM loader and the LAN TLS
  *                                  certificate writer (src/xip_mod_*.c, lan_cert.h)
- *   seq     .xip_seq    xip_seq    the timed-sequence compiler (xip_seq_mod.c, seq_compile.c, seq_lex.c,
- *                                  seq_eval_cc.c)
- *   seqp    .xip_seqp   xip_seq    the timed-sequence planner: prepare and the result (xip_seqp_mod.c,
- *                                  seq_prep.c, seq_split.c, seq_split_pod.c, seq_result.c, seq_eval.c),
+ *   seq     .xip_seq    xip_seq    the timed-sequence compiler and a run's result (xip_seq_mod.c, seq_compile.c,
+ *                                  seq_lex.c, seq_eval_cc.c, seq_result.c, seq_cap_json.c)
+ *   seqp    .xip_seqp   xip_seq    the timed-sequence planner: prepare (xip_seqp_mod.c, seq_prep.c,
+ *                                  seq_split.c, seq_split_pod.c, seq_cap.c, seq_eval.c),
  *                                  at XIP_SEQ_PART_OFF in the same slot
  *   prog    .xip_prog   xip_prog   the pin programmers of prog_flash (xip_prog_mod.c, prog_<proto>.c) and
  *                                  the sensor definition compiler (sensor_def_compile.c, sensor_def_expr.c)
@@ -59,8 +59,8 @@ typedef enum { XIP_IMG_USB = 0, XIP_IMG_PROG, XIP_IMG_SEQ, XIP_IMG_SEQP, XIP_IMG
 #define XIP_TABLE_MAGIC  0x50495842u   /* "BXIP" */
 #define XIP_ABI          4u            /* the usb image: bump when its table's entries change meaning */
 #define XIP_PROG_ABI     2u            /* the prog image */
-#define XIP_SEQ_ABI      2u            /* the seq image (2: prepare and result moved to seqp) */
-#define XIP_SEQP_ABI     1u            /* the seqp image */
+#define XIP_SEQ_ABI      3u            /* the seq image (2: prepare and result moved to seqp; 3: the result back) */
+#define XIP_SEQP_ABI     2u            /* the seqp image (2: the result moved to seq) */
 /* Where the seqp image starts in the xip_seq slot's data: the seq image may take up to this much
    (the linker script asserts it; the mapped build links seqp at 0x90501000 + this). */
 #define XIP_SEQ_PART_OFF 0x10000u
@@ -90,6 +90,7 @@ enum {
 enum {
     XIP_SEQ_FN_SELFTEST = 0,   /* uint32_t (*)(uint32_t seed) */
     XIP_SEQ_FN_COMPILE,        /* int (*)(seq_compile_args_t *): seq_compile (seq_prog.h) */
+    XIP_SEQ_FN_RESULT,         /* int (*)(seq_result_args_t *): seq_result_json (seq_run.h), after the last step */
     XIP_SEQ_FN_COUNT
 };
 
@@ -97,7 +98,6 @@ enum {
 enum {
     XIP_SEQP_FN_SELFTEST = 0,  /* uint32_t (*)(uint32_t seed) */
     XIP_SEQP_FN_PREPARE,       /* int (*)(seq_prepare_args_t *): seq_prepare (seq_run.h), before t0 only */
-    XIP_SEQP_FN_RESULT,        /* int (*)(seq_result_args_t *): seq_result_json (seq_run.h), after the last step */
     XIP_SEQP_FN_COUNT
 };
 
