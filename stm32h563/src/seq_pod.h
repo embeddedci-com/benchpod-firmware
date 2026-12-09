@@ -28,4 +28,13 @@ int  seq_pod_pre(const seq_frame_t *f, bool undo);
 int  fpga_seq_write(const uint8_t *b, unsigned len);
 /* The SPI1 divider of the FPGA link now (64 or 128). */
 unsigned fpga_link_div(void);
+
+/* Hard timing (gateware v70): the apply pulse on PF15 (signal_engine.c). init: PF15 low, the DMA channel.
+   fire: the rising edge at TIM5 tick `at` by DMA (-1: less than min_ahead ticks away). done: 1 the edge went
+   out (the line is low again), 0 not yet, -1 it did not (more than late_ticks after `at`). xfer: one
+   full-duplex frame [op][tx...], rx[i] the reply during tx[i] (tx NULL: zeros). */
+int  fpga_strobe_init(void);
+int  fpga_strobe_fire(uint32_t at, uint32_t min_ahead);
+int  fpga_strobe_done(uint32_t at, uint32_t late_ticks);
+int  fpga_strobe_xfer(uint8_t op, const uint8_t *tx, unsigned n, uint8_t *rx);
 #endif
