@@ -1,0 +1,111 @@
+/* ============================================================================
+ * seq_split.h: timed sequences, phase 2: split commands (docs/API.md "Timing levels").
+ *
+ * A split command is prepared before t0 into a hardware frame (here: the FPGA SPI frames the command's
+ * handler would write) and executed at its deadline with interrupts masked, from that frame only. Its
+ * step runs "bounded": the pod promises a worst case and checks it on every run. Any other step runs
+ * "best effort" (the whole handler at its deadline, as in phase 1).
+ *
+ * This header and seq_split.c are platform-free: the class table, the cost model of a frame, the static
+ * split of a request (no pod state, for the WASM planner) and the schedulability check, so the SDK's
+ * timeline and the pod give the same levels and the same conflicts. The pod adds its state checks
+ * (pin ownership, pulls, the stepper) through seq_hooks_t.split_prep (seq_split_pod.c).
+ * ========================================================================== */
+#ifndef SEQ_SPLIT_H
+#define SEQ_SPLIT_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define SEQ_FRAME_MAX 48u
+
+/* One prepared step. FPGA kind: b[0..len) holds SPI frames, each [n][n bytes], written with chip select
+   toggled between them; b[len..len+plen) holds post operations (SEQ_PO_*), applied on the worker after
+   the masked window (the state the unsplit handler records). */
+typedef struct {
+    uint8_t  kind;          /* SEQ_FK_*: which exec */
+    uint8_t  res;           /* SEQ_RES_* */
+    uint8_t  len;           /* bytes of hardware frames */
+    uint8_t  plen;          /* bytes of post operations after them */
+    uint8_t  eff;           /* FPGA: the frame (0-based) whose last bit is the step's effect */
+    uint8_t  flags;         /* SEQ_FF_* */
+    uint16_t extra_us;      /* the effect is this long after that frame (trigger_out with polarity low) */
+    uint32_t dur_ns;        /* the resource stays busy this long after the effect (a step train) */
+    uint8_t  b[SEQ_FRAME_MAX];
+} seq_frame_t;
+
+enum { SEQ_FK_NONE = 0, SEQ_FK_FPGA };
+#define SEQ_FF_TRIGGER  0x01u   /* a trigger_out step */
+
+/* Resources: two steps on one resource may not overlap (the schedulability check). New engines (power
+   I2C, CAN, UART, ADC, the LA bus master) take the names already listed here. */
+enum { SEQ_RES_NONE = 0, SEQ_RES_FPGA, SEQ_RES_STEPPER, SEQ_RES_POWER_I2C, SEQ_RES_CAN1, SEQ_RES_CAN2, SEQ_RES_UART,
+       SEQ_RES_ADC, SEQ_RES_BUS, SEQ_RES__N };
+const char *seq_res_name(unsigned res);
+
+/* Post operations, [op][bytes...]:
+   GPIO  [mask lo][mask hi][mode: 0 keep, 1 + la_gpio_mode_t][level: 0 keep, 1 + level]  the gpio request
+   STEP  [la][dir_la][flags: 1 claim step, 2 claim dir, 4 dir level][us: 4 bytes LE]     a step train started
+   LEVEL [la][level]                                                                      a gpio output's new level (mark_steps)
+   GPIO mask hi bit 7 and STEP flags bit 7: the plan put an ended step train away before this step. */
+enum { SEQ_PO_GPIO = 1, SEQ_PO_STEP, SEQ_PO_LEVEL };
+#define SEQ_PO_GPIO_LEN   5u
+#define SEQ_PO_STEP_LEN   8u
+#define SEQ_PO_LEVEL_LEN  3u
+
+/* Levels of a step (seq_pstep_t.level). */
+enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1 };
+
+/* ---- the FPGA link, by design (to be replaced by the bench's numbers: phase 2 results) ----
+   SPI1 runs at 250 MHz / 64 = 3.906 MHz with gateware 52 and later (256 ns a bit), /128 before. A frame
+   costs: chip select low and settle, 8 bits a byte, the end of transfer (flags, SPI off), chip select
+   high long enough for the fabric's 24 MHz synchronizer. The fabric latches a GPIO_SET a few control
+   clocks after its last bit. Named so the bench can fill each in (commit + run in docs/API.md). */
+#define SEQ_FPGA_BIT_NS       256u     /* default link: 250 MHz / 64 */
+#define SEQ_FPGA_SETUP_NS     200u     /* chip select low to the first clock */
+#define SEQ_FPGA_TAIL_NS      400u     /* last bit to chip select high (EOT, flags, SPI off) */
+#define SEQ_FPGA_GAP_NS       200u     /* chip select high between two frames */
+#define SEQ_FPGA_DECODE_NS    125u     /* last bit to the pin (3 clocks at 24 MHz) */
+
+#define SEQ_GUARD_NS          5000u    /* interrupts are masked this long before the issue time */
+#define SEQ_WINDOW_MAX_NS     60000u   /* a masked window is never longer */
+#define SEQ_POST_GAP_NS       50000u   /* post operations run when the next window is further away */
+#define SEQ_BE_SLACK_NS       300000u  /* a best-effort step train starts within this of its deadline */
+
+/* One row per split verb. late_max_ns: a bounded step later than this adds a `timing` fault. */
+typedef struct {
+    const char *verb;
+    uint8_t     kind, res;
+    uint16_t    late_max_ns;
+} seq_split_def_t;
+
+/* The row of a verb, or NULL (the verb is never split). */
+const seq_split_def_t *seq_split_def(const char *verb);
+
+/* The cost of a frame: issue to effect (lat) and issue to the end of the last write (exec), at
+   bit_ns per bit (0: SEQ_FPGA_BIT_NS). */
+void seq_frame_cost(const seq_frame_t *f, uint32_t bit_ns, uint32_t *lat_ns, uint32_t *exec_ns);
+
+/* Append one SPI frame / one post operation. false when it does not fit. */
+bool seq_frame_add(seq_frame_t *f, const uint8_t *bytes, unsigned n);
+bool seq_frame_post(seq_frame_t *f, const uint8_t *bytes, unsigned n);
+
+/* The static split of a request: the frame the command would write when nothing on the pod is in the
+   way (no ownership, pull or stepper check). 1 split (f filled), 0 runs best effort. The pod's
+   split_prep hook does the checks and may refuse or fall back. gw_version 0: the newest encoding. */
+int seq_split_static(const char *json, seq_frame_t *f, unsigned gw_version);
+
+/* The pins (bit la-1) a request names in "la", "dir_la" (and "la" arrays). */
+uint16_t seq_req_pins(const char *json);
+
+/* trigger_out: a gpio request with "trigger":true becomes the request it runs as:
+     pulse (or neither pulse nor level): {"cmd":"la_step","la":P,"steps":1,"delay_us":W,"trigger":true[,"polarity":"low"]}
+     level:                              {"cmd":"gpio","la":P,"mode":"output","level":L,"trigger":true}
+   (level is the asserted state: with polarity low, level 1 drives the pin low). 0, or -1 with why. */
+int seq_trigger_rewrite(const char *json, char *out, size_t cap, char *why, size_t wcap);
+
+/* The GPIO_STEP half-phase field for a width in us (gateware 40 and later: width - 1). */
+uint16_t seq_step_wire(uint32_t us, unsigned gw_version);
+
+#endif /* SEQ_SPLIT_H */

@@ -11,6 +11,7 @@
 #include "sensor_def_int.h"   /* sd_parse_number */
 
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -142,8 +143,10 @@ static int pin_value(seq_run_t *r, const seq_val_t *v, long *out)
     return -2;     /* an unknown name */
 }
 
-static int build_call(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, seq_pstep_t *st, unsigned idx, seq_err_t *e)
+static int build_call(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, seq_pstep_t *st, unsigned idx, seq_err_t *e,
+                      uint16_t *pins)
 {
+    *pins = 0;
     const unsigned bi = sq_u16(rec + 6);
     if (bi >= SEQ_NBUILTIN) return perr(e, SEQ_E_TABLE, st, (int)idx, "the sequence refers to a command this pod does not have", NULL, NULL, "compile it again");
     const seq_bname_t *bn = &k_seq_names[bi];
@@ -201,6 +204,7 @@ static int build_call(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, se
             }
             if (rc) { snprintf(m, sizeof(m), "%s: `%s` must be an LA channel 1..14", step_txt, ac->name); return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "use 1..14 or \"LA5\""); }
             av[k].t = SQ_TY_NUM; av[k].num = (double)pv;
+            *pins |= (uint16_t)(1u << (pv - 1));
             if (k == 0) pin0 = pv;
             break;
         }
@@ -319,13 +323,313 @@ static int build_call(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, se
     return 0;
 }
 
+
+/* ---- split steps (phase 2) ---- */
+
+typedef struct {
+    uint16_t unknown;          /* pins whose state prepare cannot follow (an unsplit step changed them) */
+    bool     body_seen;        /* the mark pin's start and the trigger are planned */
+    uint8_t  mark_level;
+    uint32_t bit_ns;
+} seq_sp_t;
+
+static void req_verb(const seq_run_t *r, const seq_pstep_t *st, char *out, size_t cap)
+{
+    const char *v = r->pool + st->req_off + 8;   /* the request begins {"cmd":"<verb>" */
+    size_t n = 0;
+    while (v[n] && v[n] != '"' && n + 1u < cap) { out[n] = v[n]; n++; }
+    out[n] = '\0';
+}
+
+/* The pins an unsplit step may change the state of: its own, or all of them when it releases pins it
+   does not name (a bus or sensor stop) or changes what every pin does (the I/O voltage, the image). */
+static uint16_t touches(const char *verb, uint16_t pins)
+{
+    static const char *const all[] = { "spi_stop", "i2c_stop", "sensor_stop", "fpga_image", "la_voltage", 0 };
+    static const char *const own[] = { "la_pull", "la_dir", "spi_start", "i2c_start", "la_step", "gpio", 0 };
+    for (const char *const *v = all; *v; v++) if (!strcmp(*v, verb)) return 0x3FFFu;
+    for (const char *const *v = own; *v; v++) if (!strcmp(*v, verb)) return pins;
+    return 0;
+}
+
+static uint16_t frame_store(seq_run_t *r, const seq_frame_t *f)
+{
+    r->pool_len = (r->pool_len + 3u) & ~3u;
+    const size_t n = offsetof(seq_frame_t, b) + f->len + f->plen;
+    if (r->pool_len + n > r->pool_cap || r->pool_len + n >= SQ_NONE - 1u) return SQ_NONE;
+    const uint16_t off = (uint16_t)r->pool_len;
+    memcpy(r->pool + off, f, n);
+    r->pool_len += (uint32_t)n;
+    return off;
+}
+
+/* The static split, then the pod's checks. */
+static int split_try(seq_run_t *r, const char *json, uint8_t sec, uint64_t t, seq_frame_t *f, char *code, size_t cc,
+                     char *why, size_t wc)
+{
+    code[0] = why[0] = '\0';
+    if (!seq_split_static(json, f, 0)) return SEQ_SPLIT_BEST;
+    /* no pod checks: the planner (no executor either) reports the static level; a pod without the split
+       hooks runs everything best effort, as in phase 1 */
+    if (!r->h.split_prep) return r->h.exec ? SEQ_SPLIT_BEST : SEQ_SPLIT_BOUNDED;
+    return r->h.split_prep(r->h.ctx, json, sec, t, f, code, cc, why, wc);
+}
+
+/* One more GPIO_SET of the mark pin (and its post) on f. */
+static bool mark_add(seq_frame_t *f, unsigned la, unsigned level)
+{
+    const uint8_t fr[3] = { 0x40u /* CMD_GPIO_SET */, (uint8_t)(la - 1u), (uint8_t)level };
+    const uint8_t po[3] = { SEQ_PO_LEVEL, (uint8_t)la, (uint8_t)level };
+    uint8_t keep[SEQ_FRAME_MAX];
+    const unsigned np = f->plen;
+    memcpy(keep, f->b + f->len, np);           /* the frames go before the post ops */
+    f->plen = 0;
+    if (!seq_frame_add(f, fr, 3)) { memcpy(f->b + f->len, keep, np); f->plen = (uint8_t)np; return false; }
+    return seq_frame_post(f, keep, np) && seq_frame_post(f, po, 3);
+}
+
+/* a's frames and posts, then b's; the effect stays b's. */
+static bool frame_merge(seq_frame_t *out, const seq_frame_t *a, const seq_frame_t *b)
+{
+    *out = *b;
+    out->len = out->plen = 0;
+    unsigned na = 0;
+    for (unsigned o = 0; o < a->len; o += 1u + a->b[o], na++) if (!seq_frame_add(out, a->b + o + 1, a->b[o])) return false;
+    for (unsigned o = 0; o < b->len; o += 1u + b->b[o]) if (!seq_frame_add(out, b->b + o + 1, b->b[o])) return false;
+    out->eff = (uint8_t)(na + b->eff);
+    return seq_frame_post(out, a->b + a->len, a->plen) && seq_frame_post(out, b->b + b->len, b->plen);
+}
+
+static void set_timing(seq_pstep_t *st, const seq_frame_t *f, uint32_t bit_ns)
+{
+    uint32_t lat, ex;
+    seq_frame_cost(f, bit_ns, &lat, &ex);
+    st->comp_ns = (uint16_t)(lat > 0xFFFFu ? 0xFFFFu : lat);
+    const uint32_t w = ex + SEQ_GUARD_NS;
+    st->win_ns = (uint16_t)(w > 0xFFFFu ? 0xFFFFu : w);
+}
+
+/* Before the first timed step: the mark pin's start (driven low, before t0) and the trigger at t0. */
+static int body_start(seq_run_t *r, seq_sp_t *sp, seq_err_t *e)
+{
+    sp->body_seen = true;
+    char code[8], why[SEQ_MSG_MAX], req[96];
+    seq_frame_t f;
+    if (r->mark_la > 0) {
+        snprintf(req, sizeof(req), "{\"cmd\":\"gpio\",\"la\":%d,\"mode\":\"output\",\"level\":0}", r->mark_la);
+        const int rc = split_try(r, req, SQ_SEC_SETUP, 0, &f, code, sizeof(code), why, sizeof(why));
+        if (rc != SEQ_SPLIT_BOUNDED || (r->pre_frame = frame_store(r, &f)) == SQ_NONE) {
+            char m[SEQ_MSG_MAX];
+            snprintf(m, sizeof(m), "mark_steps: LA%d cannot be driven: %.100s", r->mark_la, why[0] ? why : "the pod is out of memory");
+            perr(e, rc == SEQ_SPLIT_REFUSE ? SEQ_E_STEP : SEQ_E_BAD_ARG, NULL, -1, m, NULL, NULL, "pick a free pin for mark_steps");
+            snprintf(e->bp, sizeof(e->bp), "%s", code);
+            return e->code;
+        }
+        sp->mark_level = 0;
+    }
+    if (r->trig_la > 0) {
+        snprintf(req, sizeof(req), "{\"cmd\":\"la_step\",\"la\":%d,\"steps\":1,\"delay_us\":1,\"trigger\":true}", r->trig_la);
+        const int rc = split_try(r, req, SQ_SEC_BODY, 0, &f, code, sizeof(code), why, sizeof(why));
+        if (rc != SEQ_SPLIT_BOUNDED || (r->trig_frame = frame_store(r, &f)) == SQ_NONE) {
+            char m[SEQ_MSG_MAX];
+            snprintf(m, sizeof(m), "trigger_out: LA%d cannot pulse at t0: %.100s", r->trig_la, why[0] ? why : "the pod is out of memory");
+            perr(e, rc == SEQ_SPLIT_REFUSE ? SEQ_E_STEP : SEQ_E_BAD_ARG, NULL, -1, m, NULL, NULL, "pick a free pin for trigger_out");
+            snprintf(e->bp, sizeof(e->bp), "%s", code);
+            return e->code;
+        }
+        seq_pstep_t tmp;
+        memset(&tmp, 0, sizeof(tmp));
+        set_timing(&tmp, &f, sp->bit_ns);
+        r->trig_comp_ns = tmp.comp_ns;
+        r->trig_win_ns = tmp.win_ns;
+    }
+    return 0;
+}
+
+/* After build_call and the gate: the step's level, frame, resource; the mark toggle. */
+static int split_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx, uint16_t pins, seq_err_t *e)
+{
+    char verb[24], code[8], why[SEQ_MSG_MAX];
+    req_verb(r, st, verb, sizeof(verb));
+    const char *req = r->pool + st->req_off;
+    const bool trig = strstr(req, "\"trigger\":true") != NULL;
+    const bool timed = st->sec == SQ_SEC_BODY;
+    st->conflict = -1;
+    st->frame = SQ_NONE;
+    if (trig) st->xf |= SEQ_XF_TRIGGER;
+    if (timed && !sp->body_seen) { int rc = body_start(r, sp, e); if (rc) return rc; }
+    if (timed && r->mark_la > 0 && (pins & (1u << (r->mark_la - 1)))) {
+        char m[SEQ_MSG_MAX];
+        snprintf(m, sizeof(m), "step %u (bp.%.20s) uses LA%d, the mark_steps pin", idx, k_seq_names[st->bi].name, r->mark_la);
+        return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "use another pin for mark_steps");
+    }
+    seq_frame_t f;
+    const seq_split_def_t *d = seq_split_def(verb);
+    int lv = SEQ_SPLIT_BEST;
+    why[0] = '\0';
+    if (d && st->sec != SQ_SEC_FINALLY && !(pins & sp->unknown)) {
+        lv = split_try(r, req, st->sec, st->t, &f, code, sizeof(code), why, sizeof(why));
+        if (lv == SEQ_SPLIT_REFUSE && timed) {
+            char m[SEQ_MSG_MAX];
+            snprintf(m, sizeof(m), "step %u (bp.%.20s) would be refused: %.80s", idx, k_seq_names[st->bi].name, why);
+            perr(e, SEQ_E_STEP, st, (int)idx, m, NULL, NULL, "fix the cause or run the sequence another way; nothing ran");
+            snprintf(e->bp, sizeof(e->bp), "%s", code);
+            return e->code;
+        }
+        if (lv == SEQ_SPLIT_BOUNDED && f.res == SEQ_RES_FPGA) {
+            /* the step train's engine is its own resource; the link is shared by every FPGA step */
+            st->res = !strcmp(verb, "la_step") ? (uint8_t)SEQ_RES_STEPPER : f.res;
+            st->dur_us = (f.dur_ns + 999u) / 1000u;
+        }
+    } else if (d && !strcmp(verb, "la_step")) {
+        seq_frame_t g;
+        if (seq_split_static(req, &g, 0)) { st->res = SEQ_RES_STEPPER; st->dur_us = (g.dur_ns + 999u) / 1000u; }
+    }
+    if (lv != SEQ_SPLIT_BOUNDED) sp->unknown |= touches(verb, pins);
+    if (trig && (lv != SEQ_SPLIT_BOUNDED || !timed)) {
+        char m[SEQ_MSG_MAX];
+        snprintf(m, sizeof(m), "step %u: trigger_out runs only bounded, in the timed body: %.80s", idx,
+                 why[0] ? why : (timed ? "the pin's state is not known before the run" : "it is not in the body"));
+        return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "use a pin no other step changes, in the body");
+    }
+    if (!timed) return 0;
+    if (lv == SEQ_SPLIT_BOUNDED) {
+        st->level = SEQ_LV_BOUNDED;
+        st->late_max_100ns = (uint8_t)(d->late_max_ns / 100u);
+    }
+    if (r->mark_la > 0) {
+        sp->mark_level ^= 1u;
+        if (lv != SEQ_SPLIT_BOUNDED) { memset(&f, 0, sizeof(f)); f.kind = SEQ_FK_FPGA; f.res = SEQ_RES_FPGA; }
+        if (!mark_add(&f, (unsigned)r->mark_la, sp->mark_level))
+            return perr(e, SEQ_E_BAD_ARG, st, (int)idx, "mark_steps: the step's write is too long", NULL, NULL, "drop mark_steps");
+        st->xf |= SEQ_XF_MARK;
+        lv = SEQ_SPLIT_BOUNDED;   /* a frame to store (a best-effort step runs it as it starts) */
+    }
+    if (lv != SEQ_SPLIT_BOUNDED) return 0;
+    /* the trigger at t0 rides in the same write as a bounded FPGA step that comes too soon after it */
+    if (r->trig_frame != SQ_NONE && r->trig_step < 0 && st->level == SEQ_LV_BOUNDED &&
+        st->t * 1000000000ull / SEQ_TICKS_PER_S < (uint64_t)r->trig_win_ns + SEQ_GUARD_NS) {
+        seq_frame_t m;
+        if (frame_merge(&m, (const seq_frame_t *)(const void *)(r->pool + r->trig_frame), &f)) {
+            f = m;
+            r->trig_step = (int16_t)idx;
+        }
+    }
+    if (st->level == SEQ_LV_BOUNDED) set_timing(st, &f, sp->bit_ns);
+    if ((st->frame = frame_store(r, &f)) == SQ_NONE)
+        return perr(e, SEQ_E_TOO_LONG, st, (int)idx, "the program is too large", NULL, NULL, "use fewer commands");
+    return 0;
+}
+
+/* The schedulability check over a section: bounded FPGA windows may not overlap, nor two step trains;
+   a masked window stays under SEQ_WINDOW_MAX_NS. Step -1 is the trigger_out pulse. */
+static int conflict(seq_run_t *r, seq_err_t *e, int i, int j, unsigned res, const char *detail)
+{
+    if (r->opts.allow_overlap && i >= 0 && i != j) {
+        if (r->steps[i].conflict < 0) r->steps[i].conflict = (int16_t)j;
+        return 0;
+    }
+    const seq_pstep_t *st = i >= 0 ? &r->steps[i] : NULL;
+    perr(e, SEQ_E_SCHEDULE, st, i, detail, NULL, NULL, "leave more time between them, use another resource, or allow_overlap=True");
+    e->other = (int16_t)j;
+    e->res = (uint8_t)res;
+    snprintf(e->bp, sizeof(e->bp), "%.11s", seq_res_name(res));   /* the resource's name, for the error's args */
+    return e->code;
+}
+
+static int64_t ns_of(uint64_t ticks) { return (int64_t)(ticks * 1000000000ull / SEQ_TICKS_PER_S); }
+
+static int schedule(seq_run_t *r, seq_err_t *e)
+{
+    int64_t fpga_end = INT64_MIN, step_end = INT64_MIN;
+    int fpga_who = -2, step_who = -2;
+    char m[SEQ_MSG_MAX];
+    if (r->trig_frame != SQ_NONE && r->trig_step < 0) {
+        fpga_end = -(int64_t)r->trig_comp_ns + (int64_t)r->trig_win_ns - SEQ_GUARD_NS;
+        fpga_who = -1;
+        step_end = 2000;   /* 1 us high, 1 us low */
+        step_who = -1;
+    }
+    for (unsigned i = 0; i < r->nsteps; i++) {
+        seq_pstep_t *st = &r->steps[i];
+        if (st->sec != SQ_SEC_BODY || st->kind != SQ_K_CALL) continue;
+        const int64_t t = ns_of(st->t);
+        if (st->level == SEQ_LV_BOUNDED) {
+            if (st->win_ns > SEQ_WINDOW_MAX_NS) {
+                snprintf(m, sizeof(m), "step %u masks interrupts for %u us, at most %u us", i, st->win_ns / 1000u, SEQ_WINDOW_MAX_NS / 1000u);
+                const bool ov = r->opts.allow_overlap; r->opts.allow_overlap = false;
+                const int rc = conflict(r, e, (int)i, (int)i, SEQ_RES_FPGA, m);
+                r->opts.allow_overlap = ov;
+                return rc;
+            }
+            const int64_t w0 = t - st->comp_ns - SEQ_GUARD_NS, w1 = w0 + st->win_ns;
+            if (w0 < fpga_end) {
+                if (fpga_who >= 0) snprintf(m, sizeof(m), "step %u comes %ld us after step %d; the FPGA link needs %ld us", i,
+                                            (long)((t - ns_of(r->steps[fpga_who].t)) / 1000), fpga_who, (long)((fpga_end - w0 + t - ns_of(r->steps[fpga_who].t)) / 1000));
+                else snprintf(m, sizeof(m), "step %u comes too soon after the trigger_out pulse at t0 on the FPGA link", i);
+                if (conflict(r, e, (int)i, fpga_who, SEQ_RES_FPGA, m)) return e->code;
+            }
+            if (w1 > fpga_end) { fpga_end = w1; fpga_who = (int)i; }
+        }
+        if (st->res == SEQ_RES_STEPPER) {
+            const seq_frame_t *f = st->frame != SQ_NONE ? (const seq_frame_t *)(const void *)(r->pool + st->frame) : NULL;
+            const int64_t s0 = st->level == SEQ_LV_BOUNDED ? t - (f ? (int64_t)f->extra_us * 1000 : 0) : t;
+            const int64_t s1 = s0 + (int64_t)st->dur_us * 1000 + (st->level == SEQ_LV_BOUNDED ? 0 : (int64_t)SEQ_BE_SLACK_NS);
+            if (s0 < step_end) {
+                snprintf(m, sizeof(m), "step %u starts a step train while %s still runs", i, step_who >= 0 ? "an earlier one" : "the trigger_out pulse");
+                if (conflict(r, e, (int)i, step_who, SEQ_RES_STEPPER, m)) return e->code;
+            }
+            if (s1 > step_end) { step_end = s1; step_who = (int)i; }
+        }
+    }
+    return 0;
+}
+
+/* require="bounded": the first body step that would run best effort. */
+static int require_check(seq_run_t *r, seq_err_t *e)
+{
+    if (r->opts.require != SEQ_REQ_BOUNDED) return 0;
+    for (unsigned i = 0; i < r->nsteps; i++) {
+        const seq_pstep_t *st = &r->steps[i];
+        if (st->sec != SQ_SEC_BODY || st->kind != SQ_K_CALL || st->level == SEQ_LV_BOUNDED) continue;
+        char m[SEQ_MSG_MAX];
+        snprintf(m, sizeof(m), "step %u (bp.%.20s) would run best effort", i, k_seq_names[st->bi].name);
+        return perr(e, SEQ_E_LEVEL, st, (int)i, m, NULL, NULL, "use a command that runs bounded, or drop require");
+    }
+    return 0;
+}
+
+/* The ticks between a section's start and its t0: room for the first masked window. */
+static void leads(seq_run_t *r)
+{
+    int64_t need = r->trig_frame != SQ_NONE && r->trig_step < 0 ? (int64_t)r->trig_comp_ns + SEQ_GUARD_NS : 0;
+    for (unsigned i = 0; i < r->nsteps; i++) {
+        const seq_pstep_t *st = &r->steps[i];
+        if (st->sec != SQ_SEC_BODY || st->level != SEQ_LV_BOUNDED) continue;
+        const int64_t n = (int64_t)st->comp_ns + SEQ_GUARD_NS - ns_of(st->t);
+        if (n > need) need = n;
+    }
+    r->lead[1] = need > 0 ? (uint32_t)((need + 2000) * (int64_t)SEQ_TICKS_PER_S / 1000000000) : 0u;
+}
+
+static int pin_opt(seq_run_t *r, const char *txt, const char *what, int8_t *out, seq_err_t *e)
+{
+    *out = 0;
+    if (!txt[0]) return 0;
+    seq_val_t v;
+    memset(&v, 0, sizeof(v));
+    v.t = SQ_TY_STR; v.p = (const uint8_t *)txt; v.n = (uint16_t)strlen(txt);
+    long pv;
+    if (pin_value(r, &v, &pv) != 0)
+        return perr(e, SEQ_E_BAD_ARG, NULL, -1, what, ": not a pin and not a wiring name: ", txt, "use 1..14, \"LA5\" or a name from the wiring");
+    *out = (int8_t)pv;
+    return 0;
+}
+
 /* ---- prepare ---- */
 
-int seq_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t len, const char *args_json, seq_err_t *e)
+static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t len, const char *args_json, seq_err_t *e)
 {
-    memset(r, 0, sizeof(*r));
-    memset(e, 0, sizeof(*e));
-    e->step = -1;
     r->h = *h;
     if (!sq_valid(prog, len)) return perr(e, SEQ_E_TABLE, NULL, -1, "the program is not valid", NULL, NULL, "compile the sequence again");
     if (sq_hash(prog) != SEQ_TABLE_HASH) return perr(e, SEQ_E_TABLE, NULL, -1, "the program was built for a different command table", NULL, NULL, "compile it again");
@@ -344,6 +648,15 @@ int seq_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t 
 
     int rc = bind_params(r, args_json, e);
     if (rc) { seq_run_free(r); return rc; }
+    seq_sp_t sp;
+    memset(&sp, 0, sizeof(sp));
+    sp.bit_ns = r->h.link_bit_ns ? r->h.link_bit_ns(r->h.ctx) : 0u;
+    if ((rc = pin_opt(r, r->opts.trigger_out, "trigger_out", &r->trig_la, e)) != 0 ||
+        (rc = pin_opt(r, r->opts.mark_steps, "mark_steps", &r->mark_la, e)) != 0) { seq_run_free(r); return rc; }
+    if (r->trig_la > 0 && r->trig_la == r->mark_la) {
+        rc = perr(e, SEQ_E_BAD_ARG, NULL, -1, "trigger_out and mark_steps name the same pin", NULL, NULL, "use two pins");
+        seq_run_free(r); return rc;
+    }
 
     /* locals first: an expression only refers to earlier records */
     {
@@ -373,14 +686,30 @@ int seq_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t 
             st->line = sq_u16(rec + 8); st->col = sq_u16(rec + 10);
             st->flags = rec[13]; st->expr = sq_u16(rec + 14);
             st->pin = -1;
+            st->frame = SQ_NONE;   /* split_step sets it for a call */
+            st->conflict = -1;
             const unsigned s = st->sec < 3u ? st->sec : 2u;
             st->t = cursor[s];
             char et[96];
             if (st->kind == SQ_K_CALL) {
                 st->bi = (uint8_t)st->id;
-                rc = build_call(r, &env, rec, st, idx, e);
+                uint16_t pins;
+                rc = build_call(r, &env, rec, st, idx, e, &pins);
                 if (rc) { seq_run_free(r); return rc; }
                 const seq_bname_t *bn = &k_seq_names[st->bi];
+                if (strstr(r->pool + st->req_off, "\"trigger\":true")) {   /* trigger_out: the request it runs as */
+                    char tq[SEQ_PLAN_REQ_MAX], why[SEQ_MSG_MAX];
+                    char *q = NULL;
+                    if (seq_trigger_rewrite(r->pool + st->req_off, tq, sizeof(tq), why, sizeof(why)) != 0 ||
+                        (q = pool_put(r, tq, strlen(tq))) == NULL) {
+                        rc = perr(e, SEQ_E_BAD_ARG, st, (int)idx, q ? why : "trigger_out: ", q ? NULL : why, NULL, "see trigger_out in the sequence commands list");
+                        seq_run_free(r); return rc;
+                    }
+                    st->req_off = (uint16_t)(q - r->pool);
+                    st->req_len = (uint16_t)strlen(tq);
+                }
+                char verb[24];
+                req_verb(r, st, verb, sizeof(verb));
                 if (bn->cls == SEQ_C_F || bn->cls == SEQ_C_B) r->uses_la = true;
                 if (bn->cls == SEQ_C_S && st->sec != SQ_SEC_SETUP) {
                     char m[SEQ_MSG_MAX];
@@ -389,7 +718,7 @@ int seq_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t 
                     seq_run_free(r); return rc;
                 }
                 char code[8] = "", why[SEQ_MSG_MAX] = "";
-                if (r->h.gate && !r->h.gate(r->h.ctx, k_seq_def[st->bi].verb, r->pool + st->req_off, code, sizeof(code), why, sizeof(why))) {
+                if (r->h.gate && !r->h.gate(r->h.ctx, verb, r->pool + st->req_off, code, sizeof(code), why, sizeof(why))) {
                     char m[SEQ_MSG_MAX];
                     /* bounded so the message always fits SEQ_MSG_MAX (the full reason is in the gate's own code) */
                     snprintf(m, sizeof(m), "step %u (bp.%.20s) would be refused: %.80s", idx, bn->name, why);
@@ -397,6 +726,7 @@ int seq_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t 
                     snprintf(e->bp, sizeof(e->bp), "%s", code);
                     seq_run_free(r); return rc;
                 }
+                if ((rc = split_step(r, &sp, st, idx, pins, e)) != 0) { seq_run_free(r); return rc; }
             } else if (st->kind == SQ_K_CHECK) {
                 seq_val_t v;
                 const int er = seq_eval(&env, st->expr, &v, et, sizeof(et));
@@ -440,5 +770,27 @@ int seq_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t 
     }
     r->nsteps = (uint16_t)idx;
     r->run_id = 0;
+    if (!sp.body_seen && (rc = body_start(r, &sp, e)) != 0) { seq_run_free(r); return rc; }
+    if ((rc = schedule(r, e)) != 0 || (rc = require_check(r, e)) != 0) { seq_run_free(r); return rc; }
+    leads(r);
     return 0;
+}
+
+int seq_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t len, const char *args_json,
+                const seq_opts_t *opts, seq_err_t *e)
+{
+    memset(r, 0, sizeof(*r));
+    memset(e, 0, sizeof(*e));
+    e->step = -1;
+    e->other = -1;
+    r->pre_frame = r->trig_frame = SQ_NONE;
+    r->trig_step = -1;
+    if (opts) r->opts = *opts;
+    if (r->opts.require == SEQ_REQ_HARD)
+        return perr(e, SEQ_E_NOT_YET, NULL, -1, "require=\"hard\" is not available before phase 4 of timed sequences", NULL, NULL,
+                    "use require=\"bounded\"");
+    if (h->split_session) h->split_session(h->ctx, true);
+    const int rc = prepare(r, h, prog, len, args_json, e);
+    if (h->split_session) h->split_session(h->ctx, false);
+    return rc;
 }

@@ -14,6 +14,7 @@
 #include <stdint.h>
 
 #include "seq_prog.h"
+#include "seq_split.h"
 
 /* The sequence clock: a free-running 32-bit counter at this rate (TIM5 on the pod); the executor
    extends it to 64 bits, so a run may last an hour. */
@@ -56,7 +57,40 @@ typedef struct {
        first such step would do lazily and slowly (the profile's I/O voltage, 2 to 4 ms after a boot), so
        it does not make the first timed step late. NULL: nothing. */
     void (*before_body)(void *ctx);
+
+    /* ---- split steps (phase 2; any may be NULL: every step then runs best effort) ---- */
+    /* Prepare only, never during the run: the pod's split of one step (seq_split_pod.c), called in program
+       order for every gpio / la_step request, with the step's section and planned time. f arrives holding
+       the static split (seq_split_static). SEQ_SPLIT_BOUNDED (f is the frame to run), SEQ_SPLIT_BEST
+       (run the handler at the deadline, why may say why), SEQ_SPLIT_REFUSE (the handler would refuse:
+       code and why). begin/end around prepare: the pod saves and restores what it tried steps on. */
+    int  (*split_prep)(void *ctx, const char *json, uint8_t sec, uint64_t t, seq_frame_t *f, char *code, size_t ccap,
+                       char *why, size_t wcap);
+    void (*split_session)(void *ctx, bool begin);
+    /* The FPGA link's ns per bit now (0: SEQ_FPGA_BIT_NS). */
+    uint32_t (*link_bit_ns)(void *ctx);
+    /* The executor: mask interrupts (BASEPRI) and put them back; run a frame's hardware writes (interrupts
+       masked: no waits without a bound, no allocation, no logging), 0 or <0 when a write timed out; apply
+       its post operations afterwards on the worker (0, or <0 with why when the pin table disagreed). */
+    uint32_t (*mask)(void *ctx);
+    void (*unmask)(void *ctx, uint32_t prev);
+    int  (*split_exec)(void *ctx, const seq_frame_t *f);
+    int  (*split_post)(void *ctx, const seq_frame_t *f, char *why, size_t wcap);
 } seq_hooks_t;
+
+#define SEQ_SPLIT_BOUNDED  0
+#define SEQ_SPLIT_BEST     1
+#define SEQ_SPLIT_REFUSE  (-1)
+
+/* Run options (the run request's members; @on_pod options in the SDK). Pins as given: 1..14, "LA5" or a
+   wiring name. */
+typedef struct {
+    char    trigger_out[24];          /* a 1 us trigger pulse at t0 on this pin ("" none) */
+    char    mark_steps[24];           /* this pin toggles with every timed body step ("" none) */
+    uint8_t require;                  /* SEQ_REQ_* */
+    bool    allow_overlap;            /* schedule conflicts are warnings */
+} seq_opts_t;
+enum { SEQ_REQ_NONE = 0, SEQ_REQ_BOUNDED, SEQ_REQ_HARD };
 
 /* seq_pstep_t.flags, set by prepare for a check whose condition does not depend on a read: the executor
    does not evaluate it. */
@@ -72,12 +106,26 @@ typedef struct {
     uint8_t  ret, vbit;               /* a read: SEQ_RET_* of the table, and whether the value is one bit of the reply */
     uint16_t key_off;                 /* the pool offset of "reply key\0scale", for a value read */
     uint64_t t;                       /* planned time of the step in ticks from the section's start */
+    /* phase 2 */
+    uint8_t  level;                   /* SEQ_LV_* */
+    uint8_t  res;                     /* SEQ_RES_* (0 none) */
+    uint8_t  xf;                      /* SEQ_XF_* */
+    uint8_t  late_max_100ns;          /* bounded: the class bound, 100 ns units */
+    int16_t  conflict;                /* the step it collides with (allow_overlap), -1 none */
+    uint16_t frame;                   /* bounded: pool offset of its seq_frame_t; else a mark frame or SQ_NONE */
+    uint16_t comp_ns;                 /* bounded: issue to effect */
+    uint16_t win_ns;                  /* bounded: guard + the frame's exec time (the masked window) */
+    uint32_t dur_us;                  /* its resource stays busy this long after the effect */
 } seq_pstep_t;
+#define SEQ_XF_TRIGGER  0x01u         /* a trigger_out step */
+#define SEQ_XF_MARK     0x02u         /* carries the mark_steps toggle */
 
 /* The outcome of one step. */
 typedef struct {
     double   value;                   /* a read's number (RESULT steps) */
     int32_t  late_us;                 /* how late the step ran after its time */
+    int32_t  late_ns;                 /* the same in ns (bounded steps: issued against deadline - comp) */
+    uint32_t masked_ns;               /* bounded: how long interrupts were masked */
     int32_t  issued_us, end_us;       /* when the command started and ended, from the section's start */
     uint8_t  ran;                     /* 0 not run, 1 ok, 2 failed */
     char     code[8];                 /* a refusal's BP code */
@@ -118,13 +166,25 @@ typedef struct seq_run {
     int       (*res_fn)(void *ctx, unsigned step, double *out);   /* a read's number (seq_run.c), for seq_result.c */
     char       *result;               /* the result JSON, built when the run ends */
     uint32_t    result_len;
+    /* phase 2 */
+    seq_opts_t  opts;
+    uint32_t    lead[3];              /* ticks between a section's start and its t0 (the first window's lead) */
+    uint16_t    pre_frame;            /* pool offset of the frame run before the body's t0 (mark pin), SQ_NONE */
+    uint16_t    trig_frame;           /* pool offset of the trigger_out frame at t0, SQ_NONE */
+    int16_t     trig_step;            /* >= 0: the frame rides in this step's write instead (it came too soon) */
+    uint16_t    trig_comp_ns, trig_win_ns;
+    seq_sres_t  trig_res;
+    bool        trig_done;
+    int8_t      trig_la, mark_la;
+    uint16_t    post_next;            /* the first step whose post operations have not run */
+    bool        trig_post;            /* the trigger's post operations are pending */
 } seq_run_t;
 
 /* Prepare: bind `args_json` (the run request's args object, or NULL), resolve names, evaluate, build the
    commands, check the gates, plan the times. 0, or SEQ_E_* with err filled (nothing has moved). The
    program is copied. */
 int seq_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t len, const char *args_json,
-                seq_err_t *err);
+                const seq_opts_t *opts, seq_err_t *err);
 void seq_run_free(seq_run_t *r);
 
 /* seq_result.c (xip_seq on the pod): not called by seq_run.c except through seq_hooks_t.result. */
@@ -133,7 +193,7 @@ typedef struct { const seq_run_t *r; char *out; size_t cap; size_t n; } seq_resu
 /* The arguments of seq_prepare in one struct (the xip_seq table entry takes one pointer). */
 typedef struct {
     seq_run_t *r; const seq_hooks_t *h; const uint8_t *prog; size_t len; const char *args_json;
-    seq_err_t *err; int rc;
+    seq_err_t *err; int rc; const seq_opts_t *opts;
 } seq_prepare_args_t;
 
 /* Execute. seq_pump() returns SEQ_PUMP_PENDING when the next step is more than SEQ_SPIN_TICKS away (the

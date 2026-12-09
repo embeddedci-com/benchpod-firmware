@@ -23,9 +23,9 @@ int seq_port_compile(const char *src, size_t len, int32_t line_offset, uint8_t *
     return SEQ_PORT_NO_BLOB;
 }
 int seq_port_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t len, const char *args_json,
-                     seq_err_t *err)
+                     const seq_opts_t *opts, seq_err_t *err)
 {
-    (void)r; (void)h; (void)prog; (void)len; (void)args_json;
+    (void)r; (void)h; (void)prog; (void)len; (void)args_json; (void)opts;
     memset(err, 0, sizeof(*err));
     snprintf(err->msg, sizeof(err->msg), "sequences are not part of this build");
     return SEQ_PORT_NO_BLOB;
@@ -65,9 +65,9 @@ int seq_port_compile(const char *src, size_t len, int32_t line_offset, uint8_t *
 }
 
 int seq_port_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t len, const char *args_json,
-                     seq_err_t *err)
+                     const seq_opts_t *opts, seq_err_t *err)
 {
-    seq_prepare_args_t a = { r, h, prog, len, args_json, err, 0 };
+    seq_prepare_args_t a = { r, h, prog, len, args_json, err, 0, opts };
     const int rc = xip_call(XIP_SEQ_FN_PREPARE, &a, err);
     return rc == SEQ_PORT_NO_BLOB ? rc : a.rc;
 }

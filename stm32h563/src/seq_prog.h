@@ -103,6 +103,8 @@ enum {
     SEQ_E_TOO_LONG,         /* seq_too_long */
     SEQ_E_TABLE,            /* seq_table_mismatch */
     SEQ_E_STEP,             /* a gate or handler refused a step (prepare): the BP code is in `bp` */
+    SEQ_E_SCHEDULE,         /* seq_schedule_conflict: `step` collides with `other` on resource `res` */
+    SEQ_E_LEVEL,            /* seq_level_not_met: `step` would run best effort, the run requires bounded */
 };
 #define SEQ_MSG_MAX 144u
 #define SEQ_FIX_MAX 144u
@@ -110,7 +112,9 @@ typedef struct {
     int      code;                 /* SEQ_E_* */
     uint16_t line, col;            /* 1-based, in the user's file (line_offset added) */
     int16_t  step;                 /* prepare: the step index, -1 when none */
-    char     bp[8];                /* prepare: a handler's own code ("BP0012"), "" when none */
+    char     bp[12];               /* prepare: a handler's own code ("BP0012"), "" when none; SEQ_E_SCHEDULE: the resource */
+    int16_t  other;                /* SEQ_E_SCHEDULE: the other step */
+    uint8_t  res;                  /* SEQ_E_SCHEDULE: SEQ_RES_* */
     char     msg[SEQ_MSG_MAX];
     char     fix[SEQ_FIX_MAX];
 } seq_err_t;

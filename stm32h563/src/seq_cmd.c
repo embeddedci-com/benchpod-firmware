@@ -187,12 +187,31 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
     s.wiring[0] = '\0';
     if (!bp_json_object(json, "wiring", s.wiring, sizeof(s.wiring)) && strstr(json, "\"wiring\":"))
         return bad(f, "wiring must be an object of at most 511 bytes: send only the names the sequence uses");
+    seq_opts_t o;
+    memset(&o, 0, sizeof(o));
+    {
+        char v[24];
+        if (bp_json_get_fit(json, "trigger_out", o.trigger_out, sizeof(o.trigger_out)) < 0 ||
+            bp_json_get_fit(json, "mark_steps", o.mark_steps, sizeof(o.mark_steps)) < 0) return bad(f, "trigger_out and mark_steps take a pin");
+        if (!strcmp(o.trigger_out, "null")) o.trigger_out[0] = '\0';
+        if (!strcmp(o.mark_steps, "null")) o.mark_steps[0] = '\0';
+        if (bp_json_get(json, "require", v, sizeof(v)) && strcmp(v, "null")) {
+            if (!strcmp(v, "bounded")) o.require = SEQ_REQ_BOUNDED;
+            else if (!strcmp(v, "hard")) o.require = SEQ_REQ_HARD;
+            else if (strcmp(v, "best_effort")) return bad(f, "require must be \"bounded\" (or \"hard\", from phase 4)");
+        }
+        o.allow_overlap = bp_json_flag(json, "allow_overlap");
+    }
     if (s.ports->clock_acquire && !s.ports->clock_acquire()) { f->kind = SEQ_X_BUSY; return -1; }
     s.conn = conn;
     s.abort = false;
-    const seq_hooks_t h = { NULL, h_exec, h_gate, h_ticks, h_idle, h_aborted, h_wire, h_alloc, h_release, h_result, h_before_body };
+    const seq_ports_t *p = s.ports;
+    const seq_hooks_t h = { .exec = h_exec, .gate = h_gate, .ticks = h_ticks, .idle = h_idle, .aborted = h_aborted, .wire = h_wire,
+                            .alloc = h_alloc, .release = h_release, .result = h_result, .before_body = h_before_body,
+                            .split_prep = p->split_prep, .split_session = p->split_session, .link_bit_ns = p->link_bit_ns,
+                            .mask = p->mask, .unmask = p->unmask, .split_exec = p->split_exec, .split_post = p->split_post };
     seq_err_t err;
-    const int prc = s.ports->prepare(&s.run, &h, s.prog, s.prog_len, has_args ? args : NULL, &err);
+    const int prc = s.ports->prepare(&s.run, &h, s.prog, s.prog_len, has_args ? args : NULL, &o, &err);
     if (prc != 0) {
         s.wiring[0] = '\0';
         if (s.ports->clock_release) s.ports->clock_release();

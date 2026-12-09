@@ -203,6 +203,7 @@ SEQ_HOT static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t
     const seq_pstep_t *st = &r->steps[i];
     seq_sres_t *rs = &r->res[i];
     rs->late_us = late_us;
+    rs->late_ns = late_us * 1000;
     rs->issued_us = to_us(issued - r->t0);
     rs->ran = 1;
     if (st->kind == SQ_K_CALL) {
@@ -247,8 +248,68 @@ SEQ_HOT static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t
     }
 }
 
+/* ---- split steps ---- */
+
+#define GUARD_TICKS ((uint64_t)SEQ_GUARD_NS * SEQ_TICKS_PER_S / 1000000000ull)
+#define POST_GAP_TICKS ((uint64_t)SEQ_POST_GAP_NS * SEQ_TICKS_PER_S / 1000000000ull)
+static uint64_t ns_ticks(uint32_t ns) { return (uint64_t)ns * SEQ_TICKS_PER_S / 1000000000ull; }
+static int32_t ticks_ns(uint64_t t) { return (int32_t)(t * 1000000000ull / SEQ_TICKS_PER_S); }
+static int32_t sto_us(int64_t t) { return (int32_t)(t * 1000000ll / (int64_t)SEQ_TICKS_PER_S); }
+static const seq_frame_t *frame_at(const seq_run_t *r, uint16_t off) { return (const seq_frame_t *)(const void *)(r->pool + off); }
+
+static void post_one(seq_run_t *r, uint16_t off, unsigned step)
+{
+    char why[96];
+    why[0] = '\0';
+    if (r->h.split_post && r->h.split_post(r->h.ctx, frame_at(r, off), why, sizeof(why)) != 0)
+        fault(r, step, "", why[0] ? why : "the pin table refused the step after its write");
+}
+
+/* The post operations of the bounded steps that ran (the state their handlers record), in order. */
+static void posts(seq_run_t *r)
+{
+    if (r->trig_post) { r->trig_post = false; post_one(r, r->trig_frame, r->post_next); }
+    for (; r->post_next < r->next; r->post_next++) {
+        const seq_pstep_t *st = &r->steps[r->post_next];
+        if (st->frame != SQ_NONE && st->level == SEQ_LV_BOUNDED && r->res[r->post_next].ran == 1) post_one(r, st->frame, r->post_next);
+    }
+}
+
+/* Unmasked until `target - guard`, then masked: wait for target, write the frame, unmask. */
+SEQ_HOT static int run_split(seq_run_t *r, uint16_t off, uint64_t target, seq_sres_t *rs)
+{
+    uint64_t now = now_ext(r);
+    while (now + GUARD_TICKS < target) now = now_ext(r);
+    const uint32_t m = r->h.mask ? r->h.mask(r->h.ctx) : 0u;
+    const uint64_t w0 = now_ext(r);
+    now = w0;
+    while (now < target) now = now_ext(r);
+    const int rc = r->h.split_exec(r->h.ctx, frame_at(r, off));
+    const uint64_t end = now_ext(r);
+    if (r->h.unmask) r->h.unmask(r->h.ctx, m);
+    rs->masked_ns = (uint32_t)ticks_ns(end - w0);
+    rs->late_ns = ticks_ns(now - target);
+    rs->late_us = (rs->late_ns + 500) / 1000;
+    rs->issued_us = sto_us((int64_t)(now - r->t0));
+    rs->end_us = sto_us((int64_t)(end - r->t0));
+    rs->ran = rc == 0 ? 1 : 2;
+    return rc;
+}
+
+/* A best-effort step's mark toggle, as it starts. */
+static void mark_now(seq_run_t *r, unsigned i)
+{
+    const seq_pstep_t *st = &r->steps[i];
+    if (st->frame == SQ_NONE || st->level == SEQ_LV_BOUNDED || !r->h.split_exec) return;
+    const uint32_t m = r->h.mask ? r->h.mask(r->h.ctx) : 0u;
+    (void)r->h.split_exec(r->h.ctx, frame_at(r, st->frame));
+    if (r->h.unmask) r->h.unmask(r->h.ctx, m);
+    post_one(r, st->frame, i);
+}
+
 static void finish(seq_run_t *r)
 {
+    posts(r);
     r->phase = 3;
     r->total_ticks = now_ext(r) - r->started_ticks;
     r->res_fn = res_cb;
@@ -277,7 +338,7 @@ SEQ_HOT int seq_pump(seq_run_t *r)
             r->aborted = true;
             if (!r->failed) fault(r, r->next < r->nsteps ? r->next : 0, "", "aborted");
         }
-        if (r->phase == 1u && r->timeout_ticks && !r->failed && now_ext(r) - r->t0 > r->timeout_ticks) {
+        if (r->phase == 1u && r->timeout_ticks && !r->failed && (int64_t)(now_ext(r) - r->t0) > (int64_t)r->timeout_ticks) {
             r->timed_out = true;
             fault(r, r->next < r->nsteps ? r->next : 0, "", "the run exceeded its timeout");
         }
@@ -285,27 +346,56 @@ SEQ_HOT int seq_pump(seq_run_t *r)
         const bool at_end = r->next >= r->nsteps || r->steps[r->next].sec != r->phase;
         if (at_end || ((r->failed || r->aborted) && r->phase < 2u)) {
             /* a failed or aborted setup skips the body; finally still runs (setup may have changed state) */
+            posts(r);
             if (r->phase == 0u) {
-                if (r->uses_la && r->h.before_body && !r->failed && !r->aborted) r->h.before_body(r->h.ctx);
+                const bool go = !r->failed && !r->aborted;
+                if (r->uses_la && r->h.before_body && go) r->h.before_body(r->h.ctx);
+                if (go && r->pre_frame != SQ_NONE && r->h.split_exec) {   /* the mark pin, before t0 */
+                    const uint32_t m = r->h.mask ? r->h.mask(r->h.ctx) : 0u;
+                    const int rc = r->h.split_exec(r->h.ctx, frame_at(r, r->pre_frame));
+                    if (r->h.unmask) r->h.unmask(r->h.ctx, m);
+                    if (rc == 0) post_one(r, r->pre_frame, r->next);
+                    else fault(r, r->next, "", "mark_steps: the FPGA write timed out");
+                }
                 r->phase = 1;
-                r->t0 = now_ext(r);
+                r->t0 = now_ext(r) + r->lead[1];
                 continue;
             }
             if (r->phase == 1u) {
                 r->phase = 2;
                 while (r->next < r->nsteps && r->steps[r->next].sec < 2u) r->next++;
+                r->post_next = r->next;
                 r->t0 = now_ext(r);
                 continue;
             }
             finish(r);
             return SEQ_PUMP_DONE;
         }
+        uint64_t now = now_ext(r);
+        if (r->phase == 1u && !r->trig_done && r->trig_frame != SQ_NONE && r->trig_step < 0 && r->h.split_exec) {
+            const uint64_t target = r->t0 - ns_ticks(r->trig_comp_ns);
+            if (target > now + SEQ_SPIN_TICKS) return SEQ_PUMP_PENDING;
+            r->trig_done = true;
+            if (run_split(r, r->trig_frame, target, &r->trig_res) == 0) r->trig_post = true;
+            else fault(r, r->next, "", "trigger_out: the FPGA write timed out");
+            continue;
+        }
         const seq_pstep_t *st = &r->steps[r->next];
         const uint64_t due = r->phase == 0u ? 0 : r->t0 + st->t;
-        uint64_t now = now_ext(r);
-        if (due > now + SEQ_SPIN_TICKS) return SEQ_PUMP_PENDING;
+        const bool bounded = r->phase == 1u && st->level == SEQ_LV_BOUNDED && st->frame != SQ_NONE && r->h.split_exec;
+        const uint64_t target = bounded ? due - ns_ticks(st->comp_ns) : due;
+        const uint64_t start = bounded ? target - GUARD_TICKS : due;
+        if (start > now + SEQ_SPIN_TICKS) { posts(r); return SEQ_PUMP_PENDING; }
+        if (!bounded || start > now + POST_GAP_TICKS) posts(r);
+        if (bounded) {
+            if (run_split(r, st->frame, target, &r->res[r->next]) != 0) fault(r, r->next, "", "the FPGA write timed out");
+            if (r->trig_step == (int16_t)r->next) r->trig_done = true;
+            r->next++;
+            continue;
+        }
         while (now < due) now = now_ext(r);
         const int64_t late = (int64_t)(now - (r->phase == 0u ? now : due));
+        mark_now(r, r->next);
         run_step(r, r->next, (int32_t)(late * 1000000ll / (int64_t)SEQ_TICKS_PER_S), now);
         r->next++;
     }

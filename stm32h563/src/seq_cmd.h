@@ -19,7 +19,7 @@ typedef struct {
                    seq_err_t *err);
     /* Prepare (seq_prepare; the xip_seq image on the pod). 0, SEQ_E_*, or SEQ_PORT_NO_BLOB with err.msg. */
     int (*prepare)(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t len, const char *args_json,
-                   seq_err_t *err);
+                   const seq_opts_t *opts, seq_err_t *err);
     /* The result JSON of a finished run (seq_result_json; the xip_seq image on the pod): its length, 0 on failure. */
     size_t (*result)(const seq_run_t *r, char *out, size_t cap);
     void (*exec)(int conn, const char *json, char *reply, size_t cap);
@@ -34,6 +34,16 @@ typedef struct {
     void (*clock_release)(void);
     /* seq_hooks_t.before_body; NULL: nothing. */
     void (*before_body)(void);
+    /* Split steps (seq_hooks_t, phase 2); NULL: every step runs best effort. split_prep is set inside the
+       xip_seq image on the pod (resident code may not refer to it); the host tests set it here. */
+    int  (*split_prep)(void *ctx, const char *json, uint8_t sec, uint64_t t, seq_frame_t *f, char *code, size_t ccap,
+                       char *why, size_t wcap);
+    void (*split_session)(void *ctx, bool begin);
+    uint32_t (*link_bit_ns)(void *ctx);
+    uint32_t (*mask)(void *ctx);
+    void (*unmask)(void *ctx, uint32_t prev);
+    int  (*split_exec)(void *ctx, const seq_frame_t *f);
+    int  (*split_post)(void *ctx, const seq_frame_t *f, char *why, size_t wcap);
 } seq_ports_t;
 
 #define SEQ_PORT_NO_BLOB   100

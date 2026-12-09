@@ -1,0 +1,164 @@
+/* ============================================================================
+ * seq_split.c: see seq_split.h. Platform-free: the pod links it into the xip_seq image (it runs before
+ * t0 only), the WASM planner and the host tests build it as is.
+ * ========================================================================== */
+#include "seq_split.h"
+#include "bp_json.h"
+#include "cmd_opcodes.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+const char *seq_res_name(unsigned res)
+{
+    static const char *const k[SEQ_RES__N] = { "", "fpga", "stepper", "power_i2c", "can1", "can2", "uart", "adc", "bus" };
+    return res < SEQ_RES__N ? k[res] : "";
+}
+
+/* The split verbs. late_max_ns: phase 0 measured 0.2 us start jitter masked; 2 us is the bench target. */
+static const seq_split_def_t k_split[] = {
+    { "gpio",    SEQ_FK_FPGA, SEQ_RES_FPGA, 2000u },
+    { "la_step", SEQ_FK_FPGA, SEQ_RES_FPGA, 2000u },
+};
+
+const seq_split_def_t *seq_split_def(const char *verb)
+{
+    for (unsigned i = 0; i < sizeof(k_split) / sizeof(k_split[0]); i++)
+        if (!strcmp(k_split[i].verb, verb)) return &k_split[i];
+    return NULL;
+}
+
+void seq_frame_cost(const seq_frame_t *f, uint32_t bit_ns, uint32_t *lat_ns, uint32_t *exec_ns)
+{
+    if (!bit_ns) bit_ns = SEQ_FPGA_BIT_NS;
+    uint32_t t = 0, lat = 0;
+    unsigned k = 0;
+    for (unsigned o = 0; o < f->len && k < 16u; k++) {
+        const unsigned n = f->b[o];
+        t += SEQ_FPGA_SETUP_NS + 8u * n * bit_ns;
+        if (k == f->eff) lat = t + SEQ_FPGA_DECODE_NS + (uint32_t)f->extra_us * 1000u;
+        t += SEQ_FPGA_TAIL_NS + SEQ_FPGA_GAP_NS;
+        o += 1u + n;
+    }
+    *lat_ns = lat;
+    *exec_ns = t;
+}
+
+bool seq_frame_add(seq_frame_t *f, const uint8_t *bytes, unsigned n)
+{
+    if (f->plen || f->len + 1u + n > SEQ_FRAME_MAX) return false;   /* frames come before the post ops */
+    f->b[f->len] = (uint8_t)n;
+    memcpy(f->b + f->len + 1u, bytes, n);
+    f->len = (uint8_t)(f->len + 1u + n);
+    return true;
+}
+
+bool seq_frame_post(seq_frame_t *f, const uint8_t *bytes, unsigned n)
+{
+    if ((unsigned)f->len + f->plen + n > SEQ_FRAME_MAX) return false;
+    memcpy(f->b + f->len + f->plen, bytes, n);
+    f->plen = (uint8_t)(f->plen + n);
+    return true;
+}
+
+uint16_t seq_step_wire(uint32_t us, unsigned gw_version)
+{
+    if (gw_version == 0u || gw_version >= 40u) us = us > 1u ? us - 1u : 0u;
+    return (uint16_t)(us > 0xFFFFu ? 0xFFFFu : us);
+}
+
+/* A whole number member, or -1 (missing, null, not a plain decimal). */
+static long get_int(const char *json, const char *key)
+{
+    char v[16];
+    if (!bp_json_get(json, key, v, sizeof(v)) || !v[0] || !strcmp(v, "null")) return -1;
+    char *end;
+    long x = strtol(v, &end, 10);
+    return (*end || x < 0) ? -1 : x;
+}
+
+uint16_t seq_req_pins(const char *json)
+{
+    uint16_t m = 0;
+    static const char *const keys[] = { "la", "dir_la" };
+    for (unsigned k = 0; k < 2u; k++) {
+        char v[64];
+        if (!bp_json_get(json, keys[k], v, sizeof(v))) continue;
+        const char *p = v;
+        while (*p) {
+            while (*p && (*p < '0' || *p > '9')) p++;
+            if (!*p) break;
+            long x = strtol(p, (char **)&p, 10);
+            if (x >= 1 && x <= 14) m |= (uint16_t)(1u << (x - 1));
+        }
+    }
+    return m;
+}
+
+int seq_split_static(const char *json, seq_frame_t *f, unsigned gw_version)
+{
+    memset(f, 0, sizeof(*f));
+    char verb[16];
+    if (!bp_json_get(json, "cmd", verb, sizeof(verb))) return 0;
+    const seq_split_def_t *d = seq_split_def(verb);
+    if (!d) return 0;
+    f->kind = d->kind;
+    f->res = d->res;
+    if (bp_json_flag(json, "trigger")) f->flags |= SEQ_FF_TRIGGER;
+    const long la = get_int(json, "la");
+    if (la < 1 || la > 14) return 0;              /* lists, "all", names: best effort */
+    if (!strcmp(verb, "gpio")) {
+        char mode[16] = "";
+        const bool has_mode = bp_json_get(json, "mode", mode, sizeof(mode)) && strcmp(mode, "null");
+        const long level = get_int(json, "level");
+        if (!has_mode && level < 0) return 0;     /* a read */
+        int drive;
+        if (!has_mode || !strcmp(mode, "output")) drive = level > 0 ? 1 : 0;
+        else if (!strcmp(mode, "open_drain")) drive = level == 0 ? 0 : 2;
+        else if (!strcmp(mode, "input") || !strcmp(mode, "off")) drive = 2;
+        else return 0;
+        const uint8_t fr[3] = { CMD_GPIO_SET, (uint8_t)(la - 1), (uint8_t)drive };
+        return seq_frame_add(f, fr, 3) ? 1 : 0;
+    }
+    /* la_step */
+    const long steps = get_int(json, "steps"), us = get_int(json, "delay_us"), dir_la = get_int(json, "dir_la");
+    if (steps < 1 || steps > 65535 || us < 1 || us > 65535) return 0;
+    if (dir_la >= 1 && dir_la <= 14) {
+        const uint8_t fr[3] = { CMD_GPIO_SET, (uint8_t)(dir_la - 1), get_int(json, "direction") > 0 ? 1u : 0u };
+        if (!seq_frame_add(f, fr, 3)) return 0;
+        f->eff = 1;
+    }
+    const uint16_t w = seq_step_wire((uint32_t)us, gw_version);
+    const uint8_t fr[6] = { CMD_GPIO_STEP, (uint8_t)(la - 1), (uint8_t)steps, (uint8_t)(steps >> 8), (uint8_t)w, (uint8_t)(w >> 8) };
+    if (!seq_frame_add(f, fr, 6)) return 0;
+    f->dur_ns = (uint32_t)((uint64_t)steps * 2u * (uint64_t)us * 1000u > 0xFFFFFFFFull ? 0xFFFFFFFFull : (uint64_t)steps * 2u * (uint64_t)us * 1000u);
+    {
+        char pol[8];
+        if (bp_json_get(json, "polarity", pol, sizeof(pol)) && !strcmp(pol, "low")) f->extra_us = (uint16_t)us;
+    }
+    return 1;
+}
+
+int seq_trigger_rewrite(const char *json, char *out, size_t cap, char *why, size_t wcap)
+{
+    const long la = get_int(json, "la"), pulse = get_int(json, "pulse_us"), level = get_int(json, "level");
+    char pol[8] = "high";
+    (void)bp_json_get(json, "polarity", pol, sizeof(pol));
+    const bool low = !strcmp(pol, "low");
+    int n;
+    if (la < 1 || la > 14) { snprintf(why, wcap, "trigger_out needs a pin 1..14"); return -1; }
+    if (pulse >= 0 && level >= 0) { snprintf(why, wcap, "trigger_out takes pulse or level, not both"); return -1; }
+    if (level > 1) { snprintf(why, wcap, "trigger_out: level must be 0 or 1"); return -1; }
+    if (level >= 0) {
+        n = snprintf(out, cap, "{\"cmd\":\"gpio\",\"la\":%ld,\"mode\":\"output\",\"level\":%d,\"trigger\":true}", la,
+                     (int)((level != 0) != low));
+    } else {
+        const long w = pulse >= 0 ? pulse : 1;
+        if (w < 1 || w > 65535) { snprintf(why, wcap, "trigger_out: pulse must be 1 us to 65.535 ms"); return -1; }
+        n = snprintf(out, cap, "{\"cmd\":\"la_step\",\"la\":%ld,\"steps\":1,\"delay_us\":%ld,\"trigger\":true%s}", la, w,
+                     low ? ",\"polarity\":\"low\"" : "");
+    }
+    if (n < 0 || (size_t)n >= cap) { snprintf(why, wcap, "trigger_out: the request does not fit"); return -1; }
+    return 0;
+}

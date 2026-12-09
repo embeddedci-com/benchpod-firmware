@@ -52,7 +52,19 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
             bp_emit(&e, ",\"ok\":%s", rs->ran == 1 ? "true" : "false");
             if (st->flags & SQ_SF_RESULT && rs->ran == 1) { char nb[40]; seq_fmt_num(rs->value, nb, sizeof(nb)); bp_emit(&e, ",\"data\":{\"value\":%s}", nb); }
         } else bp_emit_raw(&e, ",\"ok\":false,\"ran\":false");
-        bp_emit_raw(&e, ",\"unsplit\":true}");
+        const bool bnd = st->level == SEQ_LV_BOUNDED;
+        if (st->sec != SQ_SEC_SETUP) {
+            bp_emit(&e, ",\"level\":\"%s\"", bnd ? "bounded" : "best_effort");
+            if (st->res) bp_emit(&e, ",\"resource\":\"%s\"", seq_res_name(st->res));
+            if (bnd && rs->ran) {
+                char nb[24];
+                seq_fmt_num((double)rs->issued_us + (double)st->comp_ns / 1000.0, nb, sizeof(nb));
+                bp_emit(&e, ",\"effect_us\":%s,\"masked_ns\":%lu,\"late_ns\":%ld", nb, (unsigned long)rs->masked_ns, (long)rs->late_ns);
+            }
+            if (st->xf & SEQ_XF_TRIGGER) bp_emit_raw(&e, ",\"trigger\":true");
+            if (st->conflict >= 0) bp_emit(&e, ",\"conflict_with\":%d", st->conflict);
+        }
+        bp_emit_raw(&e, bnd ? "}" : ",\"unsplit\":true}");
         if (!bp_emit_ok(&e)) { bp_emit_rewind(&e, mark); break; }
         first = false;
     }
@@ -66,6 +78,29 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
         bp_emit_jstr(&e, r->fault_msg);
         bp_emit_raw(&e, "}");
     }
+    /* timing: a bounded step later than its class bound (a warning: ok and status stay) */
+    unsigned nb = 0;
+    int32_t max_late = 0;
+    uint32_t max_masked = 0;
+    int max_step = -1;
+    for (unsigned i = 0; i < r->nsteps; i++) {
+        const seq_pstep_t *st = &r->steps[i];
+        const seq_sres_t *rs = &r->res[i];
+        if (st->level != SEQ_LV_BOUNDED || st->sec != SQ_SEC_BODY || !rs->ran) continue;
+        nb++;
+        if (max_step < 0 || rs->late_ns > max_late) { max_late = rs->late_ns; max_step = (int)i; }
+        if (rs->masked_ns > max_masked) max_masked = rs->masked_ns;
+        if (rs->late_ns <= (int32_t)st->late_max_100ns * 100) continue;
+        const size_t mark = bp_emit_len(&e);
+        char a[24], b[24], m[96];
+        seq_fmt_num((double)rs->late_ns / 1000.0, a, sizeof(a));
+        seq_fmt_num((double)st->late_max_100ns / 10.0, b, sizeof(b));
+        snprintf(m, sizeof(m), "step %u ran %s us late; its bound is %s us", i, a, b);
+        bp_emit(&e, "%s{\"cat\":\"timing\",\"step\":%u,\"line\":%u,\"code\":\"\",\"message\":", e.buf[bp_emit_len(&e) - 1] != '[' ? "," : "", i, st->line);
+        bp_emit_jstr(&e, m);
+        bp_emit_raw(&e, "}");
+        if (!bp_emit_ok(&e)) { bp_emit_rewind(&e, mark); break; }
+    }
     bp_emit_raw(&e, "],\"checks\":[");
     first = true;
     for (unsigned i = 0; i < r->nsteps; i++) {
@@ -78,6 +113,27 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
         if (!bp_emit_ok(&e)) { bp_emit_rewind(&e, mark); break; }
         first = false;
     }
-    bp_emit_raw(&e, "]}");
+    bp_emit_raw(&e, "]");
+    {
+        char a[24];
+        seq_fmt_num((double)max_late / 1000.0, a, sizeof(a));
+        bp_emit(&e, ",\"timing\":{\"bounded_steps\":%u,\"max_late_us\":%s,\"max_late_step\":%d,\"max_masked_ns\":%lu}", nb, a, max_step,
+                (unsigned long)max_masked);
+    }
+    if (r->trig_la > 0) {
+        bp_emit(&e, ",\"trigger_out\":{\"la\":%d", r->trig_la);
+        const seq_sres_t *ts = r->trig_step >= 0 ? &r->res[r->trig_step] : &r->trig_res;
+        if (r->trig_step >= 0) bp_emit(&e, ",\"with_step\":%d", r->trig_step);
+        if (ts->ran) {
+            const uint32_t lat = r->trig_comp_ns;   /* merged: its frames go first in the step's write, same latency */
+            char a2[24];
+            seq_fmt_num((double)ts->issued_us + (double)lat / 1000.0, a2, sizeof(a2));
+            bp_emit(&e, ",\"issued_us\":%ld,\"effect_us\":%s,\"late_ns\":%ld,\"ok\":%s", (long)ts->issued_us, a2, (long)ts->late_ns,
+                    ts->ran == 1 ? "true" : "false");
+        }
+        bp_emit_raw(&e, "}");
+    }
+    if (r->mark_la > 0) bp_emit(&e, ",\"mark_steps\":{\"la\":%d}", r->mark_la);
+    bp_emit_raw(&e, "}");
     return bp_emit_ok(&e) ? e.len : 0;
 }
