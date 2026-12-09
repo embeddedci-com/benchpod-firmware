@@ -54,6 +54,27 @@ def section_bytes(elf, name):
         os.unlink(path)
 
 
+def map_owner(elf, addr):
+    """The input section and object that hold addr, from the link map next to the ELF ("" when there is none):
+    tells a real reference from data that happens to equal an address."""
+    path = os.path.splitext(elf)[0] + ".map"
+    if not os.path.exists(path):
+        return ""
+    name = None
+    for line in open(path, errors="replace"):
+        m = re.match(r"^ (\.\S+)\s*$", line)
+        if m:
+            name = m.group(1)
+            continue
+        m = re.match(r"^ (\.\S+)?\s+0x([0-9a-f]+)\s+0x([0-9a-f]+)\s+(\S+)", line)
+        if m:
+            lo, size = int(m.group(2), 16), int(m.group(3), 16)
+            if lo <= addr < lo + size:
+                return f" (in {m.group(1) or name} of {os.path.basename(m.group(4))}, +{addr - lo:#x})"
+            name = None
+    return ""
+
+
 # (name, output section, table symbol, start symbol): one entry per image (src/xip_image.h)
 IMAGES = (
     ("usb", ".xip", "xip_table", "__xip_start"),
@@ -334,7 +355,7 @@ def main(elf, build):
             if w in all_funcs and not (v & 1):
                 continue
             if w in all_syms and w not in allowed:
-                bad.append(f"{name}+{i:#x} ({vma + i:#010x}) holds the address of {all_syms[w]}")
+                bad.append(f"{name}+{i:#x} ({vma + i:#010x}) holds the address of {all_syms[w]}{map_owner(elf, vma + i)}")
 
     # Inside an image: function pointers only in its table.
     for img, sec, lo, size, funcs, _, tlo in info:
