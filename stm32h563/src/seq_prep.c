@@ -740,7 +740,7 @@ static int require_check(seq_run_t *r, seq_err_t *e, bool after)
 static int64_t hard_start(const seq_run_t *r, const seq_pstep_t *st)
 {
     const int64_t t = ns_of(st->t);
-    if (st->level == SEQ_LV_HARD) return t - st->comp_ns - st->win_ns;
+    if (st->level == SEQ_LV_HARD) return t - st->comp_ns - st->win_ns - SEQ_HARD_PREP_NS;   /* the executor's prep first */
     if (st->level == SEQ_LV_BOUNDED && st->frame != SQ_NONE) return t - st->comp_ns - SEQ_GUARD_NS - pre_ns(r, st);
     return t;
 }
@@ -765,7 +765,7 @@ static void hard_pass(seq_run_t *r, uint32_t bit_ns)
             int64_t next = INT64_MAX;
             for (unsigned j = i + 1u; j < r->nsteps && r->steps[j].sec == SQ_SEC_BODY; j++)
                 if (r->steps[j].kind == SQ_K_CALL) { next = hard_start(r, &r->steps[j]); break; }
-            if (hclk < 65536u && start >= prev_end && end <= next) {
+            if (hclk < 65536u && start - SEQ_HARD_PREP_NS >= prev_end && end <= next) {
                 st->lat_hclk = (uint16_t)hclk;
                 st->bcomp_ns = st->comp_ns;
                 st->comp_ns = lat;
@@ -789,7 +789,7 @@ static void leads(seq_run_t *r)
     for (unsigned i = 0; i < r->nsteps; i++) {
         const seq_pstep_t *st = &r->steps[i];
         if (st->sec != SQ_SEC_BODY || st->level == SEQ_LV_BEST_EFFORT) continue;
-        const int64_t n = st->level == SEQ_LV_HARD ? (int64_t)st->comp_ns + st->win_ns - ns_of(st->t)
+        const int64_t n = st->level == SEQ_LV_HARD ? (int64_t)st->comp_ns + st->win_ns + SEQ_HARD_PREP_NS - ns_of(st->t)
                                                    : (int64_t)st->comp_ns + SEQ_GUARD_NS + pre_ns(r, st) - ns_of(st->t);
         if (n > need) need = n;
     }

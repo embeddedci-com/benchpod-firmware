@@ -316,7 +316,7 @@ static uint64_t next_window(const seq_run_t *r, uint64_t now)
     for (unsigned i = r->next; i < r->nsteps && r->steps[i].sec == 1u; i++) {
         const seq_pstep_t *st = &r->steps[i];
         if (st->level == SEQ_LV_BEST_EFFORT || st->frame == SQ_NONE) continue;
-        const uint64_t w = r->t0 + st->t - ((uint64_t)st->comp_ns + (st->level == SEQ_LV_HARD ? st->win_ns : SEQ_GUARD_NS)) * SEQ_TICKS_PER_S / 1000000000ull;
+        const uint64_t w = r->t0 + st->t - ((uint64_t)st->comp_ns + (st->level == SEQ_LV_HARD ? st->win_ns + SEQ_HARD_PREP_NS : SEQ_GUARD_NS)) * SEQ_TICKS_PER_S / 1000000000ull;
         return w > now ? w - now : 0;
     }
     return UINT64_MAX;
@@ -416,7 +416,7 @@ SEQ_COLD static int hard_edge(seq_run_t *r, uint64_t *tick, uint32_t *ts)
 SEQ_COLD static void hard_sync(seq_run_t *r)
 {
     r->hard_ok = false;
-    r->h_arm_max = r->h_stat_max = 0;
+    r->h_arm_max = r->h_stat_max = r->h_prep_max = r->h_post = 0;
     r->h_slack_min = r->h_gap_min = UINT32_MAX;
     r->h_prev_end = 0;
     if (!r->nhard || !r->h.hard_arm) return;
@@ -440,10 +440,21 @@ SEQ_COLD static void hard_sync(seq_run_t *r)
     r->hard_ok = true;
 }
 
-/* The strobe edge of a hard step on the FPGA counter (clk) and as a tick. */
+/* The host tests charge the target's CPU time of the float math to their clock (SEQ_HOST_COST). */
+#ifdef SEQ_HOST_COST
+void seq_host_cost(uint32_t ns);
+#define CPU_COST(ns) seq_host_cost(ns)
+#else
+#define CPU_COST(ns) ((void)0)
+#endif
+
+/* The strobe edge of a hard step on the FPGA counter (clk) and as a tick. Several us of software double math:
+   computed once, before the arm's window (SEQ_HARD_PREP_NS), never inside it. */
+static double hard_clk(const seq_run_t *r, const seq_pstep_t *st) { return r->ht0 + (double)st->t * HK_NOM - (double)st->lat_hclk / 2.0; }
 static uint64_t hard_fire_at(const seq_run_t *r, const seq_pstep_t *st, double *clk)
 {
-    *clk = r->ht0 + (double)st->t * HK_NOM - (double)st->lat_hclk / 2.0;
+    CPU_COST(SEQ_HARD_PREP_NS * 3u / 8u);
+    *clk = hard_clk(r, st);
     const double dt = (*clk - (double)r->hl_ts) / r->hk;
     return r->hl_tick + (uint64_t)(dt > 0 ? dt + 0.5 : 0);
 }
@@ -451,12 +462,10 @@ static uint64_t hard_fire_at(const seq_run_t *r, const seq_pstep_t *st, double *
 /* Arm (interrupts on), the strobe at its tick, the status after the replay. A failed arm, or one that ended too
    late for the timer, runs the frame bounded right away (late, SEQ_HR_FALLBACK); an edge not applied as armed,
    or a timestamp off the plan by more than SEQ_HARD_TOL_NS (plus the ratio's uncertainty), breaks the guarantee. */
-SEQ_COLD static int run_hard(seq_run_t *r, unsigned i)
+SEQ_COLD static int run_hard(seq_run_t *r, unsigned i, uint64_t fire)
 {
     const seq_pstep_t *st = &r->steps[i];
     seq_sres_t *rs = &r->res[i];
-    double fclk;
-    const uint64_t fire = hard_fire_at(r, st, &fclk);
     rs->hard = 0;
     const uint64_t a0 = now_ext(r);
     if (r->h_prev_end && a0 > r->h_prev_end && a0 - r->h_prev_end < r->h_gap_min) r->h_gap_min = (uint32_t)(a0 - r->h_prev_end);
@@ -491,8 +500,9 @@ SEQ_COLD static int run_hard(seq_run_t *r, unsigned i)
         rs->hard = SEQ_HR_BROKEN | SEQ_HR_FALLBACK;
         return run_split(r, st->frame, r->t0 + st->t - ns_ticks(st->bcomp_ns), rs);
     }
+    CPU_COST(SEQ_HARD_PREP_NS * 3u / 8u);   /* the checks below, before the next step's arm (the plan's prep) */
     const int64_t ts = h_unwrap((double)r->hl_ts + (double)(fire - r->hl_tick) * r->hk, h_ts16(b));
-    const double late_ns = ((double)ts - fclk) * 1e9 / (double)SEQ_HARD_CLK_HZ;
+    const double late_ns = ((double)ts - hard_clk(r, st)) * 1e9 / (double)SEQ_HARD_CLK_HZ;
     /* the ratio's uncertainty: 2 clocks over the base it was measured on, carried over the distance since */
     const double base = (double)(r->hl_tick - r->hs_tick > HARD_SPAN_TICKS ? r->hl_tick - r->hs_tick : HARD_SPAN_TICKS);
     const double unc_ns = 2.0 / base * (double)(fire - r->hl_tick) * 1e9 / (double)SEQ_TICKS_PER_S;
@@ -508,6 +518,7 @@ SEQ_COLD static int run_hard(seq_run_t *r, unsigned i)
         r->hl_tick = fire;
         r->hl_ts = ts;
     }
+    r->h_post = (uint32_t)(now_ext(r) - end);
     return 0;
 }
 
@@ -680,6 +691,11 @@ SEQ_HOT int seq_pump(seq_run_t *r)
         double fclk;
         const uint64_t fire = hard_run ? hard_fire_at(r, st, &fclk) : 0;
         (void)fclk;
+        if (hard_run) {   /* the preparation since the previous hard step's status (its checks and this tick) */
+            const uint32_t p = (uint32_t)(now_ext(r) - now) + r->h_post;
+            r->h_post = 0;
+            if (p > r->h_prep_max) r->h_prep_max = p;
+        }
         const uint64_t target = hard_run ? fire : bounded ? due - ns_ticks(hard ? st->bcomp_ns : st->comp_ns) : due;
         const uint64_t start = hard_run ? fire - ns_ticks(st->win_ns) : bounded ? target - GUARD_TICKS : due;
         if (start > now + SEQ_SPIN_TICKS) {
@@ -710,7 +726,7 @@ SEQ_HOT int seq_pump(seq_run_t *r)
             int rc;
             if (hard_run) {
                 while (now_ext(r) < start) { }
-                rc = run_hard(r, r->next);
+                rc = run_hard(r, r->next, fire);   /* the tick computed before the window: no float math inside it */
             } else {
                 rc = run_split(r, st->frame, target, &r->res[r->next]);
                 if (hard) r->res[r->next].hard = SEQ_HR_BROKEN | SEQ_HR_FALLBACK;

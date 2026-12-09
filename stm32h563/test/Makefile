@@ -829,7 +829,7 @@ build/test_ch_capture: $(CHCAPTURE_SRCS)
 
 build/test_seq_split: $(SEQSPLIT_SRCS) $(wildcard shim_pull/*.h) ../src/seq_run.h ../src/seq_split.h ../src/seq_pod.h
 	@mkdir -p build
-	$(CC) $(CFLAGS) -Ishim_pull $(SEQSPLIT_SRCS) -lm -o $@
+	$(CC) $(CFLAGS) -DSEQ_HOST_COST -Ishim_pull $(SEQSPLIT_SRCS) -lm -o $@
 
 build/test_ch_pins: $(CHPINS_SRCS) $(wildcard shim_pull/*.h)
 	@mkdir -p build

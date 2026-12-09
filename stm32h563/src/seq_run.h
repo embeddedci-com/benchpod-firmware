@@ -251,7 +251,7 @@ typedef struct seq_run {
     /* the executor's own times over the hard steps (ticks; timing.fpga): the longest arm (link + set up of the
        compare), the longest status read, the least time left between the fire's set up and its edge, the least
        time between the previous step's end and this step's arm start; UINT32_MAX none yet */
-    uint32_t    h_arm_max, h_stat_max, h_slack_min, h_gap_min;
+    uint32_t    h_arm_max, h_stat_max, h_slack_min, h_gap_min, h_prep_max, h_post;
     uint64_t    h_prev_end;
 } seq_run_t;
 

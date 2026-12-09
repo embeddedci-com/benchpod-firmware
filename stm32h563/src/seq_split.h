@@ -110,6 +110,11 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1, SEQ_LV_HARD = 2 };
 #define SEQ_HARD_STAT_MARGIN_NS  2000u
 #define SEQ_HARD_REPLAY_WAIT_NS  2000u
 #define SEQ_HARD_FIRE_AHEAD_TICKS 100u   /* 400 ns: the compare is armed this far ahead at least */
+/* The executor's preparation of a hard step before its arm starts: the strobe's tick from the FPGA clock model
+   (double precision, in software on the M33, from the XIP image) and the loop. The plan keeps this much free
+   before every arm (prep_ns in timing.fpga reports the longest). b2c82039 recomputed the tick after the arm's
+   start, which its 4 us margin could not hold: no hard step applied. */
+#define SEQ_HARD_PREP_NS         8000u
 #define SEQ_HARD_STATUS_BYTES 4u
 /* One FPGA clock, and the counter's synchronizer (the strobe and the sync edges each have one clock of
    uncertainty): a hard step further off its plan than this breaks the guarantee. */

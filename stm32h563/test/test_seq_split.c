@@ -356,6 +356,9 @@ static void h_exec(void *c, const char *json, char *reply, size_t cap)
 static bool h_gate(void *c, const char *verb, const char *json, char *code, size_t cc, char *why, size_t wc)
 { (void)c; (void)verb; (void)json; (void)code; (void)cc; (void)why; (void)wc; return true; }
 static uint32_t h_ticks(void *c) { (void)c; g_clock += 25; return (uint32_t)g_clock; }
+/* seq_run.c's CPU_COST: the target's time for the float math (several us of software doubles from XIP), so a
+   computation inside the arm's window shows up as a late arm here as it did on the bench (b2c82039). */
+void seq_host_cost(uint32_t ns) { g_clock += (uint64_t)ns * 250u / 1000u; }
 static void h_idle(void *c) { (void)c; g_clock += SEQ_TICKS_PER_S / 10000; }
 static uint64_t g_loop_cost;          /* ticks the executor's loop costs per pass (abort check) */
 static uint64_t g_abort_at;           /* the run is aborted from this clock on (0 never) */
@@ -434,7 +437,9 @@ static int h_hard_arm(void *c, const seq_frame_t *f)
 {
     (void)c;
     if (g_arm_fail && f) return -1;
-    g_clock += (uint64_t)(f ? f->len + 3u : 2u) * 8u * 256u / 4u;   /* the link at /64 */
+    /* the link as the bench measured it (b2c82039, arm_ns 15.8 us with the timer's 0.46 us): 15.3 us for the
+       6 bytes of a GPIO_SET arm, where the model says 13.1 us */
+    g_clock += 200u + (uint64_t)(f ? f->len + 2u : 1u) * 605u;
     if (!f) { g_is_armed = false; return 0; }
     if (g_is_armed) g_hflags |= SEQ_HS_REPLACED;
     g_armed = *f;
@@ -445,7 +450,8 @@ static uint64_t g_fire;
 static int h_hard_fire(void *c, uint32_t at)
 {
     (void)c;
-    if ((int32_t)(at - (uint32_t)g_clock) < 500) return -1;
+    if ((int32_t)(at - (uint32_t)g_clock) < (int32_t)SEQ_HARD_FIRE_AHEAD_TICKS) return -1;   /* as fpga_strobe_fire */
+    g_clock += 115u;   /* the compare and the DMA set up: 460 ns on the bench */
     g_fire = g_clock + (uint32_t)(at - (uint32_t)g_clock);
     return 0;
 }
