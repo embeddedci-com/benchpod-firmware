@@ -229,8 +229,8 @@ static int op_status(bp_emit_t *e)
             s.have_run && !s.active ? "true" : "false");
     if (s.have_run) {
         const uint64_t el = s.active ? (uint64_t)0 : s.run.total_ticks;
-        bp_emit(e, ",\"run_id\":%lu,\"steps\":%u,\"step\":%u,\"status\":\"%s\",\"elapsed_us\":%llu", (unsigned long)s.run.run_id, s.run.nsteps,
-                s.run.next, s.active ? "running" : seq_run_status(&s.run), (unsigned long long)(el * 1000000ull / SEQ_TICKS_PER_S));
+        bp_emit(e, ",\"run_id\":%lu,\"steps\":%u,\"step\":%u,\"status\":\"%s\",\"elapsed_us\":%lu", (unsigned long)s.run.run_id, s.run.nsteps,
+                s.run.next, s.active ? "running" : seq_run_status(&s.run), (unsigned long)(el / (SEQ_TICKS_PER_S / 1000000ull)));   /* newlib-nano has no %llu; runs stop at 600 s */
     }
     end_ok(e);
     return 0;
