@@ -303,7 +303,8 @@ int seq_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t 
     r->pool = h->alloc(r->pool_cap);
     r->steps = h->alloc(sizeof(seq_pstep_t) * (sq_nsteps(prog) + 1u));
     r->res = h->alloc(sizeof(seq_sres_t) * (sq_nsteps(prog) + 1u));
-    if (!r->prog || !r->pool || !r->steps || !r->res) { seq_run_free(r); return perr(e, SEQ_E_TOO_MANY_STEPS, NULL, -1, "the pod is out of memory", NULL, NULL, "try again"); }
+    r->reply = h->alloc(SEQ_REPLY_MAX);
+    if (!r->prog || !r->pool || !r->steps || !r->res || !r->reply) { seq_run_free(r); return perr(e, SEQ_E_TOO_MANY_STEPS, NULL, -1, "the pod is out of memory", NULL, NULL, "try again"); }
     memcpy(r->prog, prog, len);
     r->prog_len = (uint32_t)len;
     memset(r->res, 0, sizeof(seq_sres_t) * (sq_nsteps(prog) + 1u));
@@ -404,8 +405,8 @@ int seq_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t 
 void seq_run_free(seq_run_t *r)
 {
     if (!r->h.release) return;
-    r->h.release(r->prog); r->h.release(r->pool); r->h.release(r->steps); r->h.release(r->res); r->h.release(r->result);
-    r->prog = NULL; r->pool = NULL; r->steps = NULL; r->res = NULL; r->result = NULL;
+    r->h.release(r->prog); r->h.release(r->pool); r->h.release(r->steps); r->h.release(r->res); r->h.release(r->reply); r->h.release(r->result);
+    r->reply = NULL; r->prog = NULL; r->pool = NULL; r->steps = NULL; r->res = NULL; r->result = NULL;
 }
 
 /* ---- executor ---- */
@@ -466,9 +467,9 @@ static void run_step(seq_run_t *r, unsigned i, int32_t late_us)
     rs->late_us = late_us;
     rs->ran = 1;
     if (st->kind == SQ_K_CALL) {
-        char reply[SEQ_REPLY_MAX];
+        char *reply = r->reply;
         reply[0] = '\0';
-        r->h.exec(r->h.ctx, r->pool + st->req_off, reply, sizeof(reply));
+        r->h.exec(r->h.ctx, r->pool + st->req_off, reply, SEQ_REPLY_MAX);
         if (!strstr(reply, "\"status\":\"ok\"")) {
             char code[8], msg[96];
             parse_error(reply, code, sizeof(code), msg, sizeof(msg));

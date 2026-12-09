@@ -1,0 +1,176 @@
+/*
+ * test_seq_cmd.c — the `sequence` command end to end against fake ports: chunked compile, dry run,
+ * run (sync and async), status, abort, result chunks, and every failure kind.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "seq_cmd.h"
+#include "b64url.h"
+
+static int fails;
+#define CHECK(cond, ...) do { if (!(cond)) { printf("FAIL %s:%d: ", __func__, __LINE__); \
+        printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
+
+static uint64_t g_clock;
+static unsigned g_ncalls;
+static int g_last_conn;
+static bool g_no_blob;
+static unsigned g_live;
+
+static int p_compile(const char *src, size_t len, int32_t lo, uint8_t *out, size_t cap, size_t *ol, seq_err_t *err)
+{
+    static _Alignas(8) uint8_t work[SEQ_CC_WORK + 64];
+    if (g_no_blob) { memset(err, 0, sizeof(*err)); snprintf(err->msg, sizeof(err->msg), "the xip_seq blob is missing"); return SEQ_PORT_NO_BLOB; }
+    return seq_compile(work, sizeof(work), src, len, lo, out, cap, ol, err);
+}
+static void p_exec(int conn, const char *json, char *reply, size_t cap)
+{
+    (void)json; g_last_conn = conn; g_ncalls++; g_clock += 2500;
+    snprintf(reply, cap, strstr(json, "adc_read") ? "{\"status\":\"ok\",\"data\":{\"mv\":1500}}\n" : "{\"status\":\"ok\"}\n");
+}
+static bool p_gate(int conn, const char *verb, const char *json, char *code, size_t cc, char *why, size_t wc)
+{ (void)conn; (void)json; if (!strcmp(verb, "dac_out")) { snprintf(code, cc, "BP0031"); snprintf(why, wc, "limits"); return false; } return true; }
+static uint32_t p_ticks(void) { g_clock += 1000; return (uint32_t)g_clock; }
+static void p_idle(void) { g_clock += SEQ_TICKS_PER_S / 1000; }
+static int p_wire(const char *n, char *o, size_t c) { if (!strcmp(n, "WAKE")) { snprintf(o, c, "3"); return 0; } return -1; }
+static void *p_alloc(size_t n) { g_live++; return calloc(1, n); }
+static void p_free(void *p) { if (p) g_live--; free(p); }
+static const seq_ports_t k_ports = { p_compile, p_exec, p_gate, p_ticks, p_idle, p_wire, p_alloc, p_free };
+
+static char g_reply[2048];
+static seq_fail_t g_fail;
+
+static int cmd(int conn, const char *json)
+{
+    bp_emit_t e;
+    bp_emit_init(&e, g_reply, sizeof(g_reply));
+    return seq_cmd(&k_ports, conn, json, &e, &g_fail);
+}
+
+static void upload(const char *src, bool dry, int *rc)
+{
+    char json[2200], b64[1700];
+    size_t n = strlen(src), off = 0;
+    do {
+        size_t k = n - off > 600 ? 600 : n - off;
+        size_t el = b64url_encode((const uint8_t *)src + off, k, b64, sizeof(b64));
+        b64[el] = '\0';
+        snprintf(json, sizeof(json), "{\"cmd\":\"sequence\",\"op\":\"compile\",\"offset\":%zu,\"total\":%zu,\"data_b64\":\"%s\"%s}", off, n, b64,
+                 dry ? ",\"dry_run\":true" : "");
+        *rc = cmd(1, json);
+        off += k;
+    } while (off < n && *rc == 0);
+}
+
+static const char *k_src =
+    "def f(bp, hold=1 * ms):\n"
+    "    try:\n"
+    "        bp.gpio(\"WAKE\").high()\n"
+    "        sleep(hold)\n"
+    "        v = bp.adc_read(\"ext\")\n"
+    "        return v\n"
+    "    finally:\n"
+    "        bp.gpio(\"WAKE\").low()\n";
+
+static void test_flow(void)
+{
+    int rc;
+    CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\"}") < 0 && g_fail.kind == SEQ_X_NO_PROGRAM, "no program");
+    upload(k_src, true, &rc);
+    CHECK(rc == 0 && strstr(g_reply, "\"compiled\":true") && strstr(g_reply, "\"name\":\"hold\""), "dry: %s", g_reply);
+    CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\"}") < 0 && g_fail.kind == SEQ_X_NO_PROGRAM, "dry run keeps nothing");
+    upload(k_src, false, &rc);
+    CHECK(rc == 0 && strstr(g_reply, "\"steps\":5"), "compile: %s", g_reply);
+
+    rc = cmd(7, "{\"cmd\":\"sequence\",\"op\":\"run\",\"args\":{\"hold\":0.002}}");
+    CHECK(rc == 0 && strstr(g_reply, "\"status\":\"ok\"") && strstr(g_reply, "\"run_id\":1"), "run: %s", g_reply);
+    CHECK(g_last_conn == 7 && g_ncalls == 3, "steps ran as the caller's connection: %d / %u", g_last_conn, g_ncalls);
+    /* the first chunk and the rest reassemble to the result JSON */
+    char all[8192]; size_t have = 0;
+    for (unsigned off = 0;; ) {
+        char q[128];
+        snprintf(q, sizeof(q), "{\"cmd\":\"sequence\",\"op\":\"result\",\"run_id\":1,\"offset\":%u}", off);
+        rc = cmd(1, q);
+        CHECK(rc == 0, "result: %s", g_reply);
+        char b64[1400], dat[1800];
+        CHECK(bp_json_object(g_reply, "data", dat, sizeof(dat)) && bp_json_get(dat, "data_b64", b64, sizeof(b64)), "data_b64");
+        size_t n = 0;
+        CHECK(b64url_decode(b64, (uint8_t *)all + have, sizeof(all) - have, &n) == 0, "decode");
+        have += n; off += (unsigned)n;
+        if (strstr(dat, "\"done\":true")) break;
+        if (n == 0) break;
+    }
+    all[have] = '\0';
+    CHECK(strstr(all, "\"returned\":1.5") && strstr(all, "\"status\":\"ok\""), "result json: %s", all);
+    CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"result\",\"run_id\":9}") < 0 && g_fail.kind == SEQ_X_GONE, "gone");
+
+    rc = cmd(1, "{\"cmd\":\"sequence\",\"op\":\"status\"}");
+    CHECK(rc == 0 && strstr(g_reply, "\"state\":\"done\"") && strstr(g_reply, "\"program\":true"), "status: %s", g_reply);
+
+    /* a missing argument */
+    upload("def f(bp, x):\n    bp.gpio(1).set(x)\n", false, &rc);
+    CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\"}") < 0 && g_fail.kind == SEQ_X_ERR && g_fail.err.code == SEQ_E_BAD_ARG, "bad arg");
+    rc = cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\",\"args\":{\"x\":1}}");
+    CHECK(rc == 0, "run with arg: %s", g_reply);
+    /* a gate refusal at prepare names the BP code */
+    upload("def f(bp):\n    bp.dac_output(\"3v3\", 1.0)\n", false, &rc);
+    CHECK(rc == 0, "compile dac: %s", g_fail.err.msg);
+    CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\"}") < 0 && g_fail.err.code == SEQ_E_STEP && !strcmp(g_fail.err.bp, "BP0031"), "gate");
+}
+
+static void test_errors(void)
+{
+    int rc;
+    upload("def f(bp):\n    import x\n", false, &rc);
+    CHECK(rc < 0 && g_fail.kind == SEQ_X_ERR && g_fail.err.code == SEQ_E_NOT_YET && g_fail.err.line == 2, "compile error");
+    g_no_blob = true;
+    upload(k_src, false, &rc);
+    CHECK(rc < 0 && g_fail.kind == SEQ_X_BLOB, "no blob");
+    g_no_blob = false;
+    CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"compile\",\"offset\":5,\"total\":10,\"data_b64\":\"AAAA\"}") < 0 && g_fail.kind == SEQ_X_BAD, "out of order chunk");
+    CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"nope\"}") < 0 && g_fail.kind == SEQ_X_BAD, "bad op");
+    CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"compile\",\"offset\":0,\"total\":99999,\"data_b64\":\"AAAA\"}") < 0 && g_fail.err.code == SEQ_E_TOO_MANY_STEPS, "too big");
+}
+
+static void test_async(void)
+{
+    int rc;
+    upload("def f(bp):\n    bp.gpio(1).high()\n    sleep(50 * ms)\n    bp.gpio(1).low()\n", false, &rc);
+    g_ncalls = 0;
+    rc = cmd(3, "{\"cmd\":\"sequence\",\"op\":\"run\",\"async\":true}");
+    CHECK(rc == 0 && strstr(g_reply, "\"status\":\"running\""), "async: %s", g_reply);
+    CHECK(seq_cmd_running(), "running");
+    CHECK(cmd(3, "{\"cmd\":\"sequence\",\"op\":\"run\"}") < 0 && g_fail.kind == SEQ_X_BUSY, "busy");
+    CHECK(cmd(3, "{\"cmd\":\"sequence\",\"op\":\"result\",\"run_id\":5}") < 0, "no result while running");
+    for (int i = 0; i < 100 && seq_cmd_running(); i++) { seq_cmd_poll(&k_ports); p_idle(); }
+    CHECK(!seq_cmd_running() && g_ncalls == 2, "finished: %u calls", g_ncalls);
+
+    /* abort an async run: the second command still runs only if it is in finally */
+    upload("def f(bp):\n    try:\n        bp.gpio(1).high()\n        sleep(5)\n        bp.ping()\n    finally:\n        bp.gpio(1).low()\n", false, &rc);
+    g_ncalls = 0;
+    CHECK(cmd(3, "{\"cmd\":\"sequence\",\"op\":\"run\",\"async\":true}") == 0, "start");
+    for (int i = 0; i < 20; i++) { seq_cmd_poll(&k_ports); p_idle(); }
+    CHECK(cmd(3, "{\"cmd\":\"sequence\",\"op\":\"abort\"}") == 0 && strstr(g_reply, "\"aborted\":true"), "abort");
+    for (int i = 0; i < 20 && seq_cmd_running(); i++) { seq_cmd_poll(&k_ports); p_idle(); }
+    CHECK(!seq_cmd_running() && g_ncalls == 2, "high and low ran, ping did not: %u", g_ncalls);
+    /* a lost connection aborts too */
+    CHECK(cmd(3, "{\"cmd\":\"sequence\",\"op\":\"run\",\"async\":true}") == 0, "start 2");
+    seq_cmd_conn_closed(3);
+    for (int i = 0; i < 20 && seq_cmd_running(); i++) { seq_cmd_poll(&k_ports); p_idle(); }
+    CHECK(!seq_cmd_running(), "connection lost ends the run");
+}
+
+int main(void)
+{
+    g_clock = 0x1000;
+    test_flow();
+    test_errors();
+    test_async();
+    seq_cmd_reset(&k_ports);
+    CHECK(g_live == 0, "leak %u", g_live);
+    if (fails) { printf("test_seq_cmd: %d FAILED\n", fails); return 1; }
+    printf("test_seq_cmd: all checks passed\n");
+    return 0;
+}

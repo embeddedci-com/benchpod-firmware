@@ -76,6 +76,7 @@ typedef struct seq_run {
     char       *pool;                 /* the requests (and bound text/bytes) */
     uint32_t    pool_len, pool_cap;
     seq_sres_t *res;
+    char       *reply;                /* one reply of a command (SEQ_REPLY_MAX) */
     /* execution */
     uint8_t     phase;                /* 0 setup, 1 body, 2 finally, 3 done */
     uint16_t    next;
