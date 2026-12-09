@@ -20,7 +20,7 @@
 #define CC_NEST   24u
 
 typedef struct { char name[SQ_NAME_MAX]; uint8_t is_param, idx, ty, defer; } cc_sym_t;
-typedef struct { char name[24]; uint16_t expr; uint8_t ty, defer; uint16_t line, col; } cc_arg_t;
+typedef struct { char name[24]; uint16_t expr; uint8_t ty, defer, edge; uint16_t line, col; } cc_arg_t;
 typedef struct { uint8_t ty, defer; } ety_t;
 
 typedef struct {
@@ -435,6 +435,9 @@ static int parse_atom(cc_t *cc, ety_t *ty)
                 TRY(ex_put(cc, &t, fop == SQ_OP_ABS ? 1u : 2u, b));
                 cc->sp = (uint8_t)(cc->sp - (n - 1u));
                 ty->ty = SQ_TY_NUM; ty->defer = defer;
+            } else if (call && !s && (!strcmp(name, "rising") || !strcmp(name, "falling") || !strcmp(name, "edge"))) {
+                return fail_tok(cc, SEQ_E_SYNTAX, &t, "`", name, "()` is an argument of bp.wait_for only",
+                                "write bp.wait_for(rising(\"READY\"), timeout=10 * ms)");
             } else if (call && !s) {
                 return fail_tok(cc, SEQ_E_SYNTAX, &t, "`", name, "()` is not available in sequences",
                                 "expressions can use abs, min, max and round; commands are called as bp.<command>(...)");
@@ -763,6 +766,19 @@ static int bind_name(cc_t *cc, const seq_tok_t *t, const char *name, uint8_t idx
     return 0;
 }
 
+/* At an argument: rising(...) 1, falling(...) 2, edge(...) 3 (a name that is not a variable, then `(`), else 0. */
+static int edge_form(cc_t *cc)
+{
+    if (cc->tok.k != TK_NAME) return 0;
+    char nm[SQ_NAME_MAX];
+    tok_text(cc, &cc->tok, nm, sizeof(nm));
+    const int k = !strcmp(nm, "rising") ? 1 : !strcmp(nm, "falling") ? 2 : !strcmp(nm, "edge") ? 3 : 0;
+    if (!k || sym_find(cc, nm)) return 0;
+    seq_tok_t nx;
+    if (peek(cc, &nx) != 0) return -1;
+    return nx.k == TK_OP && nx.op == LX_LP ? k : 0;
+}
+
 /* After `pod`: .name(args).name(args)... into a CALL step. result: 0 none, 1 bind to a new local (*local). */
 static int parse_call(cc_t *cc, uint8_t sec, int result, uint8_t *local)
 {
@@ -801,6 +817,29 @@ static int parse_call(cc_t *cc, uint8_t sec, int result, uint8_t *local)
                 }
                 if (!a->name[0] && named) return fail_tok(cc, SEQ_E_SYNTAX, &cc->tok, "a positional argument cannot follow a named one", NULL, NULL, "name the remaining arguments too");
                 ety_t ty;
+                a->edge = 0;
+                const int ek = a->name[0] ? 0 : edge_form(cc);
+                if (ek < 0) return -1;
+                if (ek) {   /* rising(pin), falling(pin), edge(pin): the pin, and the edge as the argument `edge` */
+                    if (cc->nargs + 1u >= CC_ARGS) return fail_tok(cc, SEQ_E_BAD_ARG, &nt, "too many arguments", NULL, NULL, "check the command's arguments in the sequence commands list");
+                    TRY(advance(cc)); TRY(advance(cc));
+                    TRY(parse_expr(cc, &ty, &a->expr));
+                    TRY(expect_op(cc, LX_RP, "`)`"));
+                    a->ty = ty.ty; a->defer = ty.defer; a->edge = 1;
+                    cc_arg_t *b2 = &cc->args[++cc->nargs];
+                    memset(b2, 0, sizeof(*b2));
+                    cat(b2->name, sizeof(b2->name), "edge", NULL, NULL, NULL);
+                    b2->line = a->line; b2->col = a->col; b2->ty = SQ_TY_STR; b2->edge = 1;
+                    static const char *const kn[] = { "rising", "falling", "edge" };
+                    uint16_t ko;
+                    TRY(const_str(cc, (const uint8_t *)kn[ek - 1], strlen(kn[ek - 1]), &ko));
+                    uint8_t *er = rec_new(cc, SQ_REC_EXPR, 0, 4, &b2->expr);
+                    if (!er) return -1;
+                    er[4] = SQ_OP_K; er[5] = (uint8_t)ko; er[6] = (uint8_t)(ko >> 8); er[7] = SQ_OP_END;
+                    cc->nargs++;
+                    if (is_op(cc, LX_COMMA)) TRY(advance(cc)); else break;
+                    continue;
+                }
                 TRY(parse_expr(cc, &ty, &a->expr));
                 a->ty = ty.ty; a->defer = ty.defer;
                 cc->nargs++;
@@ -826,6 +865,14 @@ static int parse_call(cc_t *cc, uint8_t sec, int result, uint8_t *local)
         return fail_tok(cc, SEQ_E_UNKNOWN_BUILTIN, &last, "bp has no `", name, "`; see the sequence commands list", c ? fix : NULL);
     }
     const seq_bname_t *b = &k_seq_names[bi];
+    for (unsigned i = 0; i < cc->nargs; i++)
+        if (cc->args[i].edge && b->cls != SEQ_C_W) {
+            seq_tok_t at = { 0 }; at.line = cc->args[i].line; at.col = cc->args[i].col;
+            return fail_tok(cc, SEQ_E_SYNTAX, &at, "rising(), falling() and edge() are arguments of bp.wait_for only", NULL, NULL,
+                            "write bp.wait_for(rising(\"READY\"), timeout=10 * ms)");
+        }
+    if (b->cls == SEQ_C_W && sec != SQ_SEC_BODY)
+        return fail_tok(cc, SEQ_E_SYNTAX, &last, "bp.", name, " waits in the timed body only, not in setup() or finally", "move it into the try: block");
     uint16_t slot[8];
     uint8_t filled[8];
     memset(filled, 0, sizeof(filled));
@@ -842,6 +889,7 @@ static int parse_call(cc_t *cc, uint8_t sec, int result, uint8_t *local)
                 cat(m, sizeof(m), "bp.", name, " has no argument `", a->name);
                 return fail_tok(cc, SEQ_E_BAD_ARG, &at, m, "`", NULL, "see the sequence commands list for its arguments");
             }
+            if (a->edge) pos = k + 1u;   /* rising(pin): the pin and the edge, then positional again */
         } else {
             k = pos++;
             if (k >= b->nargs) return fail_tok(cc, SEQ_E_BAD_ARG, &at, "bp.", name, " takes at most as many arguments as the SDK method", "see the sequence commands list for its arguments");

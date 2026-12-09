@@ -122,6 +122,18 @@ class = "F"
 returns = "none"
 sdk = "BenchPod.trigger_out"
 
+# wait_for runs in the executor itself (class W): the request only carries its arguments to prepare. The
+# compiler takes the edge as rising(pin), falling(pin) or edge(pin) (any change); bp.wait_for(pin, edge="falling")
+# is the same. Body only; needs gateware 70 (the FPGA's edge latch).
+[[builtin]]
+name = "wait_for"
+verb = "sequence"
+args = [{ name = "pin", kind = "pin" }, { name = "edge", kind = "string", values = ["rising", "falling", "edge"], default = "rising" }, { name = "timeout", kind = "number", scale = 1000000 }]
+request = { op = "wait_for", la = "$pin", edge = "$edge", timeout_us = "$timeout" }
+class = "W"
+returns = "none"
+sdk = "BenchPod.wait_for"
+
 [[builtin]]
 name = "pull"
 verb = "la_pull"
@@ -511,7 +523,7 @@ reason = "waveform generation has too many parameters for one call yet; start it
 
 [[not_available]]
 name = "wait_for_level"
-reason = "the SDK polls this from the host; waiting on the pod comes with control flow in a later release"
+reason = "the SDK polls this from the host; on the pod use bp.wait_for(rising(pin), timeout=...)"
 
 [[not_available]]
 name = "set_wiring"

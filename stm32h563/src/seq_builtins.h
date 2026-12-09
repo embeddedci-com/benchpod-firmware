@@ -6,8 +6,8 @@
 
 #include <stdint.h>
 
-#define SEQ_TABLE_HASH 0x9AD1C405u
-#define SEQ_NBUILTIN 48u
+#define SEQ_TABLE_HASH 0xFFE58098u
+#define SEQ_NBUILTIN 49u
 
 enum { SEQ_K_PIN = 0, SEQ_K_INT, SEQ_K_NUM, SEQ_K_BOOL, SEQ_K_STR, SEQ_K_BYTES, SEQ_K_LIST };
 #define SEQ_AF_OPT    1u   /* may be left out (and is then left out of the request) */
@@ -26,18 +26,19 @@ typedef struct { int32_t scale; const char *const *vals; const char *wiring; } s
 typedef struct { const char *key; uint8_t t, arg; int32_t i; const char *s; } seq_bpair_t;
 
 static const char *const k_seq_vals_0[] = { "high", "low", 0 };
-static const char *const k_seq_vals_1[] = { "up", "down", "off", 0 };
-static const char *const k_seq_vals_2[] = { "dut_input", "dut_output", "bidir", "unknown", 0 };
-static const char *const k_seq_vals_3[] = { "5v", "external", "3v3", "1v8", 0 };
+static const char *const k_seq_vals_1[] = { "rising", "falling", "edge", 0 };
+static const char *const k_seq_vals_2[] = { "up", "down", "off", 0 };
+static const char *const k_seq_vals_3[] = { "dut_input", "dut_output", "bidir", "unknown", 0 };
 static const char *const k_seq_vals_4[] = { "5v", "external", "3v3", "1v8", 0 };
-static const char *const k_seq_vals_5[] = { "dac_3v3", "dac_5v", "dac_12v", "adc_ext", "cal1", "cal2", "current_in", "current_out", "off", "ext", "3v3", "5v", "12v", 0 };
-static const char *const k_seq_vals_6[] = { "normal", "low", 0 };
-static const char *const k_seq_vals_7[] = { "3v3", "5v", "12v", "cal1", "off", 0 };
-static const char *const k_seq_vals_8[] = { "ext", "cal1", "cal2", "current_in", 0 };
-static const char *const k_seq_vals_9[] = { "normal", "low", 0 };
+static const char *const k_seq_vals_5[] = { "5v", "external", "3v3", "1v8", 0 };
+static const char *const k_seq_vals_6[] = { "dac_3v3", "dac_5v", "dac_12v", "adc_ext", "cal1", "cal2", "current_in", "current_out", "off", "ext", "3v3", "5v", "12v", 0 };
+static const char *const k_seq_vals_7[] = { "normal", "low", 0 };
+static const char *const k_seq_vals_8[] = { "3v3", "5v", "12v", "cal1", "off", 0 };
+static const char *const k_seq_vals_9[] = { "ext", "cal1", "cal2", "current_in", 0 };
 static const char *const k_seq_vals_10[] = { "normal", "low", 0 };
-static const char *const k_seq_vals_11[] = { "normal", "listen", "internal", "external", 0 };
-static const char *const k_seq_vals_12[] = { "pod", "external", 0 };
+static const char *const k_seq_vals_11[] = { "normal", "low", 0 };
+static const char *const k_seq_vals_12[] = { "normal", "listen", "internal", "external", 0 };
+static const char *const k_seq_vals_13[] = { "pod", "external", 0 };
 
 static const seq_bname_t k_seq_names[SEQ_NBUILTIN] __attribute__((unused)) = {
     { "gpio.high", SEQ_C_F, 1, 0 },
@@ -50,47 +51,48 @@ static const seq_bname_t k_seq_names[SEQ_NBUILTIN] __attribute__((unused)) = {
     { "gpio.pulse", SEQ_C_F, 3, 9 },
     { "la_step", SEQ_C_F, 5, 12 },
     { "trigger_out", SEQ_C_F, 4, 17 },
-    { "pull", SEQ_C_F, 2, 21 },
-    { "la_dir", SEQ_C_F, 2, 23 },
-    { "set_la_voltage", SEQ_C_S, 1, 25 },
-    { "power_on", SEQ_C_P, 2, 26 },
-    { "power_off", SEQ_C_P, 2, 28 },
-    { "power_status", SEQ_C_R, 0, 30 },
-    { "target_status", SEQ_C_R, 0, 30 },
-    { "reset_target", SEQ_C_P, 1, 30 },
-    { "set_reset", SEQ_C_P, 1, 31 },
-    { "analog_path", SEQ_C_F, 2, 32 },
-    { "dac_output", SEQ_C_F, 2, 34 },
-    { "dac_stop", SEQ_C_F, 0, 36 },
-    { "current_out", SEQ_C_F, 1, 36 },
-    { "adc_read", SEQ_C_R, 2, 37 },
-    { "adc_range", SEQ_C_F, 1, 39 },
-    { "can.start", SEQ_C_B, 4, 40 },
-    { "can.write", SEQ_C_B, 6, 44 },
-    { "can.read", SEQ_C_R, 1, 50 },
-    { "can.status", SEQ_C_R, 0, 51 },
-    { "can.term", SEQ_C_F, 1, 51 },
-    { "can.respond", SEQ_C_B, 5, 52 },
-    { "can.respond_clear", SEQ_C_B, 0, 57 },
-    { "can.stop", SEQ_C_B, 0, 57 },
-    { "spi.start", SEQ_C_B, 6, 57 },
-    { "spi.stop", SEQ_C_B, 0, 63 },
-    { "spi.xfer", SEQ_C_B, 1, 63 },
-    { "i2c.start", SEQ_C_B, 4, 64 },
-    { "i2c.stop", SEQ_C_B, 0, 68 },
-    { "i2c.write", SEQ_C_B, 2, 68 },
-    { "i2c.read", SEQ_C_R, 2, 70 },
-    { "i2c.write_read", SEQ_C_R, 3, 72 },
-    { "i2c.scan", SEQ_C_R, 0, 75 },
-    { "sensor.fault", SEQ_C_F, 3, 75 },
-    { "sensor.fault_clear", SEQ_C_F, 1, 78 },
-    { "sensor.stop", SEQ_C_F, 1, 79 },
-    { "ping", SEQ_C_R, 0, 80 },
-    { "fpga_image", SEQ_C_S, 1, 80 },
-    { "calibration", SEQ_C_S, 0, 81 },
+    { "wait_for", SEQ_C_W, 3, 21 },
+    { "pull", SEQ_C_F, 2, 24 },
+    { "la_dir", SEQ_C_F, 2, 26 },
+    { "set_la_voltage", SEQ_C_S, 1, 28 },
+    { "power_on", SEQ_C_P, 2, 29 },
+    { "power_off", SEQ_C_P, 2, 31 },
+    { "power_status", SEQ_C_R, 0, 33 },
+    { "target_status", SEQ_C_R, 0, 33 },
+    { "reset_target", SEQ_C_P, 1, 33 },
+    { "set_reset", SEQ_C_P, 1, 34 },
+    { "analog_path", SEQ_C_F, 2, 35 },
+    { "dac_output", SEQ_C_F, 2, 37 },
+    { "dac_stop", SEQ_C_F, 0, 39 },
+    { "current_out", SEQ_C_F, 1, 39 },
+    { "adc_read", SEQ_C_R, 2, 40 },
+    { "adc_range", SEQ_C_F, 1, 42 },
+    { "can.start", SEQ_C_B, 4, 43 },
+    { "can.write", SEQ_C_B, 6, 47 },
+    { "can.read", SEQ_C_R, 1, 53 },
+    { "can.status", SEQ_C_R, 0, 54 },
+    { "can.term", SEQ_C_F, 1, 54 },
+    { "can.respond", SEQ_C_B, 5, 55 },
+    { "can.respond_clear", SEQ_C_B, 0, 60 },
+    { "can.stop", SEQ_C_B, 0, 60 },
+    { "spi.start", SEQ_C_B, 6, 60 },
+    { "spi.stop", SEQ_C_B, 0, 66 },
+    { "spi.xfer", SEQ_C_B, 1, 66 },
+    { "i2c.start", SEQ_C_B, 4, 67 },
+    { "i2c.stop", SEQ_C_B, 0, 71 },
+    { "i2c.write", SEQ_C_B, 2, 71 },
+    { "i2c.read", SEQ_C_R, 2, 73 },
+    { "i2c.write_read", SEQ_C_R, 3, 75 },
+    { "i2c.scan", SEQ_C_R, 0, 78 },
+    { "sensor.fault", SEQ_C_F, 3, 78 },
+    { "sensor.fault_clear", SEQ_C_F, 1, 81 },
+    { "sensor.stop", SEQ_C_F, 1, 82 },
+    { "ping", SEQ_C_R, 0, 83 },
+    { "fpga_image", SEQ_C_S, 1, 83 },
+    { "calibration", SEQ_C_S, 0, 84 },
 };
 
-static const seq_bargc_t k_seq_argc[81] __attribute__((unused)) = {
+static const seq_bargc_t k_seq_argc[84] __attribute__((unused)) = {
     { "pin", SEQ_K_PIN, 0, 0.0, 0 },
     { "pin", SEQ_K_PIN, 0, 0.0, 0 },
     { "pin", SEQ_K_PIN, 0, 0.0, 0 },
@@ -112,6 +114,9 @@ static const seq_bargc_t k_seq_argc[81] __attribute__((unused)) = {
     { "pulse", SEQ_K_NUM, SEQ_AF_OPT, 0.0, 0 },
     { "polarity", SEQ_K_STR, SEQ_AF_DEF, 0.0, "high" },
     { "level", SEQ_K_INT, SEQ_AF_OPT, 0.0, 0 },
+    { "pin", SEQ_K_PIN, 0, 0.0, 0 },
+    { "edge", SEQ_K_STR, SEQ_AF_DEF, 0.0, "rising" },
+    { "timeout", SEQ_K_NUM, 0, 0.0, 0 },
     { "pin", SEQ_K_PIN, 0, 0.0, 0 },
     { "direction", SEQ_K_STR, 0, 0.0, 0 },
     { "pin", SEQ_K_PIN, 0, 0.0, 0 },
@@ -174,7 +179,7 @@ static const seq_bargc_t k_seq_argc[81] __attribute__((unused)) = {
     { "image", SEQ_K_INT, 0, 0.0, 0 },
 };
 
-static const seq_bargr_t k_seq_argr[81] __attribute__((unused)) = {
+static const seq_bargr_t k_seq_argr[84] __attribute__((unused)) = {
     { 0, 0, 0 },
     { 0, 0, 0 },
     { 0, 0, 0 },
@@ -198,25 +203,28 @@ static const seq_bargr_t k_seq_argr[81] __attribute__((unused)) = {
     { 0, 0, 0 },
     { 0, 0, 0 },
     { 0, k_seq_vals_1, 0 },
+    { 1000000, 0, 0 },
     { 0, 0, 0 },
     { 0, k_seq_vals_2, 0 },
-    { 1000, 0, 0 },
-    { 0, k_seq_vals_3, "supply" },
+    { 0, 0, 0 },
+    { 0, k_seq_vals_3, 0 },
     { 1000, 0, 0 },
     { 0, k_seq_vals_4, "supply" },
     { 1000, 0, 0 },
+    { 0, k_seq_vals_5, "supply" },
+    { 1000, 0, 0 },
     { 1000, 0, 0 },
     { 0, 0, 0 },
-    { 0, k_seq_vals_5, 0 },
     { 0, k_seq_vals_6, 0 },
     { 0, k_seq_vals_7, 0 },
+    { 0, k_seq_vals_8, 0 },
     { 0, 0, 0 },
     { 1000000, 0, 0 },
-    { 0, k_seq_vals_8, 0 },
     { 0, k_seq_vals_9, 0 },
     { 0, k_seq_vals_10, 0 },
-    { 0, 0, 0 },
     { 0, k_seq_vals_11, 0 },
+    { 0, 0, 0 },
+    { 0, k_seq_vals_12, 0 },
     { 0, 0, 0 },
     { 0, 0, 0 },
     { 0, 0, 0 },
@@ -242,7 +250,7 @@ static const seq_bargr_t k_seq_argr[81] __attribute__((unused)) = {
     { 0, 0, "i2c_sda" },
     { 0, 0, "i2c_scl" },
     { 0, 0, 0 },
-    { 0, k_seq_vals_12, 0 },
+    { 0, k_seq_vals_13, 0 },
     { 0, 0, 0 },
     { 0, 0, 0 },
     { 0, 0, 0 },
@@ -269,47 +277,48 @@ static const seq_bdef_t k_seq_def[SEQ_NBUILTIN] __attribute__((unused)) = {
     { "la_step", SEQ_RET_NONE, -1, 3, 0, 16, 0, 1.0 },
     { "la_step", SEQ_RET_NONE, -1, 5, 0, 19, 0, 1.0 },
     { "gpio", SEQ_RET_NONE, -1, 5, 0, 24, 0, 1.0 },
-    { "la_pull", SEQ_RET_REPLY, -1, 2, 0, 29, 0, 1.0 },
-    { "la_dir", SEQ_RET_NONE, -1, 2, 0, 31, 0, 1.0 },
-    { "la_voltage", SEQ_RET_NONE, -1, 1, 0, 33, 0, 1.0 },
-    { "target_power", SEQ_RET_NONE, -1, 3, 0, 34, 0, 1.0 },
-    { "target_power", SEQ_RET_NONE, -1, 3, 0, 37, 0, 1.0 },
-    { "power_status", SEQ_RET_REPLY, -1, 0, 0, 40, 0, 1.0 },
-    { "target_status", SEQ_RET_REPLY, -1, 0, 0, 40, 0, 1.0 },
-    { "nrst", SEQ_RET_NONE, -1, 1, 0, 40, 0, 1.0 },
-    { "nrst", SEQ_RET_NONE, -1, 1, 0, 41, 0, 1.0 },
-    { "analog_path", SEQ_RET_NONE, -1, 2, 0, 42, 0, 1.0 },
-    { "dac_out", SEQ_RET_NONE, -1, 2, 0, 44, 0, 1.0 },
-    { "dac_stop", SEQ_RET_NONE, -1, 0, 0, 46, 0, 1.0 },
-    { "current_out", SEQ_RET_NONE, -1, 1, 0, 46, 0, 1.0 },
-    { "adc_read", SEQ_RET_VALUE, -1, 2, 0, 47, "mv", 0.001 },
-    { "adc_range", SEQ_RET_NONE, -1, 1, 0, 49, 0, 1.0 },
-    { "can_start", SEQ_RET_NONE, -1, 4, 0, 50, 0, 1.0 },
-    { "can_write", SEQ_RET_NONE, -1, 6, 0, 54, 0, 1.0 },
-    { "can_read", SEQ_RET_REPLY, -1, 1, 0, 60, 0, 1.0 },
-    { "can_status", SEQ_RET_REPLY, -1, 0, 0, 61, 0, 1.0 },
-    { "can_term", SEQ_RET_NONE, -1, 1, 0, 61, 0, 1.0 },
-    { "can_respond", SEQ_RET_NONE, -1, 5, 0, 62, 0, 1.0 },
-    { "can_respond", SEQ_RET_NONE, -1, 1, 0, 67, 0, 1.0 },
-    { "can_stop", SEQ_RET_NONE, -1, 0, 0, 68, 0, 1.0 },
-    { "spi_start", SEQ_RET_NONE, -1, 6, 0, 68, 0, 1.0 },
-    { "spi_stop", SEQ_RET_NONE, -1, 0, 0, 74, 0, 1.0 },
-    { "spi_xfer", SEQ_RET_REPLY, -1, 2, 0, 74, 0, 1.0 },
-    { "i2c_start", SEQ_RET_NONE, -1, 4, 0, 76, 0, 1.0 },
-    { "i2c_stop", SEQ_RET_NONE, -1, 0, 0, 80, 0, 1.0 },
-    { "i2c_xfer", SEQ_RET_REPLY, -1, 2, 0, 80, 0, 1.0 },
-    { "i2c_xfer", SEQ_RET_REPLY, -1, 2, 0, 82, 0, 1.0 },
-    { "i2c_xfer", SEQ_RET_REPLY, -1, 3, 0, 84, 0, 1.0 },
-    { "i2c_scan", SEQ_RET_REPLY, -1, 0, 0, 87, 0, 1.0 },
-    { "sensor_fault", SEQ_RET_NONE, -1, 3, 0, 87, 0, 1.0 },
-    { "sensor_fault_clear", SEQ_RET_NONE, -1, 1, 0, 90, 0, 1.0 },
-    { "sensor_stop", SEQ_RET_NONE, -1, 1, 0, 91, 0, 1.0 },
-    { "ping", SEQ_RET_NONE, -1, 0, 0, 92, 0, 1.0 },
-    { "fpga_image", SEQ_RET_NONE, -1, 1, 0, 92, 0, 1.0 },
-    { "calibrate", SEQ_RET_REPLY, -1, 0, 0, 93, 0, 1.0 },
+    { "sequence", SEQ_RET_NONE, -1, 4, 0, 29, 0, 1.0 },
+    { "la_pull", SEQ_RET_REPLY, -1, 2, 0, 33, 0, 1.0 },
+    { "la_dir", SEQ_RET_NONE, -1, 2, 0, 35, 0, 1.0 },
+    { "la_voltage", SEQ_RET_NONE, -1, 1, 0, 37, 0, 1.0 },
+    { "target_power", SEQ_RET_NONE, -1, 3, 0, 38, 0, 1.0 },
+    { "target_power", SEQ_RET_NONE, -1, 3, 0, 41, 0, 1.0 },
+    { "power_status", SEQ_RET_REPLY, -1, 0, 0, 44, 0, 1.0 },
+    { "target_status", SEQ_RET_REPLY, -1, 0, 0, 44, 0, 1.0 },
+    { "nrst", SEQ_RET_NONE, -1, 1, 0, 44, 0, 1.0 },
+    { "nrst", SEQ_RET_NONE, -1, 1, 0, 45, 0, 1.0 },
+    { "analog_path", SEQ_RET_NONE, -1, 2, 0, 46, 0, 1.0 },
+    { "dac_out", SEQ_RET_NONE, -1, 2, 0, 48, 0, 1.0 },
+    { "dac_stop", SEQ_RET_NONE, -1, 0, 0, 50, 0, 1.0 },
+    { "current_out", SEQ_RET_NONE, -1, 1, 0, 50, 0, 1.0 },
+    { "adc_read", SEQ_RET_VALUE, -1, 2, 0, 51, "mv", 0.001 },
+    { "adc_range", SEQ_RET_NONE, -1, 1, 0, 53, 0, 1.0 },
+    { "can_start", SEQ_RET_NONE, -1, 4, 0, 54, 0, 1.0 },
+    { "can_write", SEQ_RET_NONE, -1, 6, 0, 58, 0, 1.0 },
+    { "can_read", SEQ_RET_REPLY, -1, 1, 0, 64, 0, 1.0 },
+    { "can_status", SEQ_RET_REPLY, -1, 0, 0, 65, 0, 1.0 },
+    { "can_term", SEQ_RET_NONE, -1, 1, 0, 65, 0, 1.0 },
+    { "can_respond", SEQ_RET_NONE, -1, 5, 0, 66, 0, 1.0 },
+    { "can_respond", SEQ_RET_NONE, -1, 1, 0, 71, 0, 1.0 },
+    { "can_stop", SEQ_RET_NONE, -1, 0, 0, 72, 0, 1.0 },
+    { "spi_start", SEQ_RET_NONE, -1, 6, 0, 72, 0, 1.0 },
+    { "spi_stop", SEQ_RET_NONE, -1, 0, 0, 78, 0, 1.0 },
+    { "spi_xfer", SEQ_RET_REPLY, -1, 2, 0, 78, 0, 1.0 },
+    { "i2c_start", SEQ_RET_NONE, -1, 4, 0, 80, 0, 1.0 },
+    { "i2c_stop", SEQ_RET_NONE, -1, 0, 0, 84, 0, 1.0 },
+    { "i2c_xfer", SEQ_RET_REPLY, -1, 2, 0, 84, 0, 1.0 },
+    { "i2c_xfer", SEQ_RET_REPLY, -1, 2, 0, 86, 0, 1.0 },
+    { "i2c_xfer", SEQ_RET_REPLY, -1, 3, 0, 88, 0, 1.0 },
+    { "i2c_scan", SEQ_RET_REPLY, -1, 0, 0, 91, 0, 1.0 },
+    { "sensor_fault", SEQ_RET_NONE, -1, 3, 0, 91, 0, 1.0 },
+    { "sensor_fault_clear", SEQ_RET_NONE, -1, 1, 0, 94, 0, 1.0 },
+    { "sensor_stop", SEQ_RET_NONE, -1, 1, 0, 95, 0, 1.0 },
+    { "ping", SEQ_RET_NONE, -1, 0, 0, 96, 0, 1.0 },
+    { "fpga_image", SEQ_RET_NONE, -1, 1, 0, 96, 0, 1.0 },
+    { "calibrate", SEQ_RET_REPLY, -1, 0, 0, 97, 0, 1.0 },
 };
 
-static const seq_bpair_t k_seq_pairs[93] __attribute__((unused)) = {
+static const seq_bpair_t k_seq_pairs[97] __attribute__((unused)) = {
     { "la", SEQ_PT_ARG, 0, 0, 0 },
     { "mode", SEQ_PT_STR, 0, 0, "output" },
     { "level", SEQ_PT_INT, 0, 1, 0 },
@@ -339,6 +348,10 @@ static const seq_bpair_t k_seq_pairs[93] __attribute__((unused)) = {
     { "pulse_us", SEQ_PT_ARG, 1, 0, 0 },
     { "polarity", SEQ_PT_ARG, 2, 0, 0 },
     { "level", SEQ_PT_ARG, 3, 0, 0 },
+    { "op", SEQ_PT_STR, 0, 0, "wait_for" },
+    { "la", SEQ_PT_ARG, 0, 0, 0 },
+    { "edge", SEQ_PT_ARG, 1, 0, 0 },
+    { "timeout_us", SEQ_PT_ARG, 2, 0, 0 },
     { "la", SEQ_PT_ARG, 0, 0, 0 },
     { "pull", SEQ_PT_ARG, 1, 0, 0 },
     { "la", SEQ_PT_ARG, 0, 0, 0 },
@@ -415,7 +428,7 @@ static const seq_bnot_t k_seq_notavail[14] __attribute__((unused)) = {
     { "capture_uart", "captures stream their samples; measured runs with a capture come in a later release" },
     { "replay", "waveform playback streams its samples from the host" },
     { "generate", "waveform generation has too many parameters for one call yet; start it before the sequence" },
-    { "wait_for_level", "the SDK polls this from the host; waiting on the pod comes with control flow in a later release" },
+    { "wait_for_level", "the SDK polls this from the host; on the pod use bp.wait_for(rising(pin), timeout=...)" },
     { "set_wiring", "the wiring profile is host-side state; load it before the sequence" },
     { "expansion", "the GPIO expander runs several commands per call; use the pins it exposes before the sequence" },
     { "measure_power", "power measurements stream samples over the connection" },

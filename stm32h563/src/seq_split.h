@@ -126,6 +126,34 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1, SEQ_LV_HARD = 2 };
    uncertainty): a hard step further off its plan than this breaks the guarantee. */
 #define SEQ_HARD_TOL_NS       84u
 
+/* ---- waits on an LA edge (wait_for, start_on; gateware v70's edge latch, STROBE_EDGE 0x48) ----
+   STROBE_EDGE's byte: [3:0] the pin's wire (LA n is n - 1), [5:4] 1 rising, 2 falling, 3 either, 0 off. Its bit 6
+   (the edge also replays the armed frames) is not used: v70 defers that replay while the MCU's chip select is low,
+   which the polling makes likely, and the replay's start then overwrites the edge's timestamp. The FPGA timestamps the
+   first matching edge after the write (STROBE_STATUS flag 0x20, the same timestamp as an apply) 2 to 3 clocks after
+   the pin. The executor polls STROBE_STATUS and puts every step after the wait on the edge's time (Q16 FPGA clocks,
+   as the hard steps' plan): the steps after it keep their offsets from the edge, hard where they fit.
+   A wait whose timeout is at most SEQ_WAIT_SPIN_MAX_US polls without a break (the worker keeps the CPU, as it does
+   near a deadline) and sees the edge within two status reads. A longer one lets the pod do other work between two
+   polls (an idle of the worker, a 1 ms tick), so it sees the edge up to SEQ_WAIT_SLOW_NS later.
+   The first step after the edge comes at least the reaction time after it: the detection, the executor, and the
+   arm of a GPIO_SET at /64 (so a gpio step there still runs hard). A step planned closer moves there (the result
+   marks it), and every later step moves with it until the next at(). */
+#define SEQ_WAIT_SPIN_MAX_US     100000u
+#define SEQ_WAIT_REACT_NS        60000u     /* the reaction of a polled wait: 2 status reads 26 us, a hard GPIO_SET 24 */
+#define SEQ_WAIT_SLOW_NS         2000000u   /* the slow wait's extra detection time (the idle between polls) */
+#define SEQ_WAIT_CPU_NS          2000u      /* the executor from the status read to the next step's work */
+#define SEQ_WAIT_LATCH_LEAD_NS   6000u      /* a step right before a wait: its latch is written this long before the step */
+#define SEQ_WAIT_TIMEOUT_MAX_US  600000000u /* 600 s, the longest run */
+#define SEQ_EDGE_SYNC_HCLK 5u   /* the latch's timestamp is 2 to 3 clocks after the pin's edge (la_levels' synchronizer) */
+#define SEQ_EDGE_RISING  1u
+#define SEQ_EDGE_FALLING 2u
+#define SEQ_EDGE_EITHER  3u
+/* the latch's detection time (from the edge to the end of the status read that sees it) and the reaction (to the
+   earliest step after it) of a wait with this timeout */
+uint32_t seq_wait_detect_ns(uint32_t timeout_us, uint32_t bit_ns);
+uint32_t seq_wait_react_ns(uint32_t timeout_us);
+
 /* ---- the FPGA link, as measured ----
    SPI1 runs at 250 MHz / 64 = 3.906 MHz with gateware 52 and later (256 ns a bit), /128 before. A frame
    (fpga_seq_write, and fpga_strobe_xfer the same way) costs: the register set up and a 200 ns settle before

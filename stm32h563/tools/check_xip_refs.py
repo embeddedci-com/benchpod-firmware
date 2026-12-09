@@ -11,7 +11,10 @@
    ".word"), not every halfword: two adjacent instructions read as one word can equal an address
    in an image (an IT then a MOVS reads 0x2009bfxx, inside the RAM-linked image), a false hit
    that comes and goes with the compiler version and the layout. A hit prints the disassembly
-   around it.
+   around it. In the data sections a word counts only at a multiple of 4 in its input section (from
+   the link map, when there is one): a pointer is aligned there, packed bytes across two entries
+   are not (mbedTLS's md_info table reads 0x20098030, an address in the RAM window). A hit names
+   its input section and object.
 2. Inside .xip, function addresses appear only in the table: XIP code hands no callback to
    anything that could run it outside a session.
 3. XIP objects (xip_mod_*.o, the prog image's protocol files, sensor_def_compile.o and
@@ -22,6 +25,8 @@
    call (bl, or a b.w tail call) in one targets a function of another, unless the target is also a
    place in its own code (a function of its own, or for b.w a label inside one: a local jump) (the
    linker would resolve such a call to whatever the window holds at run time).
+   In code, a word across two instructions (objdump's decoding) is no reference: only literal
+   pools and data count.
 """
 import glob
 import os
@@ -52,6 +57,49 @@ def section_bytes(elf, name):
         return open(path, "rb").read()
     finally:
         os.unlink(path)
+
+
+def map_sections(elf):
+    """The input sections of the link map next to the ELF: sorted (address, size, name, object); [] without a map."""
+    path = os.path.splitext(elf)[0] + ".map"
+    if not os.path.exists(path):
+        return []
+    out, name = [], None
+    for line in open(path, errors="replace"):
+        m = re.match(r"^ (\.\S+)\s*$", line)
+        if m:
+            name = m.group(1)
+            continue
+        m = re.match(r"^ (\.\S+)?\s+0x([0-9a-f]+)\s+0x([0-9a-f]+)\s+(\S+)", line)
+        if m:
+            out.append((int(m.group(2), 16), int(m.group(3), 16), m.group(1) or name or "?", os.path.basename(m.group(4))))
+            name = None
+    out.sort(key=lambda x: (x[0], x[1]))
+    return out
+
+
+def map_owner(secs, addr):
+    """(input section, object, offset in it) holding addr, or None."""
+    import bisect
+    k = bisect.bisect_right([x[0] for x in secs], addr) - 1
+    for j in range(k, max(k - 16, -1), -1):   # empty sections (and fill) at the same address come first
+        if secs[j][0] <= addr < secs[j][0] + secs[j][1]:
+            return secs[j][2], secs[j][3], addr - secs[j][0]
+    return None
+
+
+def insn_bytes(elf, sec, lo, size):
+    """A bytearray over the section: 1 where objdump decodes an instruction (code, not a literal pool or data)."""
+    code = bytearray(size)
+    d = subprocess.run([OBJDUMP, "-d", "-j", sec, elf], capture_output=True, text=True, check=True).stdout
+    for line in d.splitlines():
+        m = re.match(r"^\s*([0-9a-f]+):\t((?:[0-9a-f]{4} )+)\s*\t(\S+)", line)
+        if m and not m.group(3).startswith("."):
+            a = int(m.group(1), 16) - lo
+            n = 2 * len(m.group(2).split())
+            if 0 <= a and a + n <= size:
+                code[a:a + n] = b"\x01" * n
+    return code
 
 
 # (name, output section, table symbol, start symbol): one entry per image (src/xip_image.h)
@@ -323,6 +371,7 @@ def main(elf, build):
                            f"(a literal-pool word; the code around it, in {cur_at(dis_lines, k)}):\n{ctx}")
         if not text_words and size > 0x100:
             bad.append(".text has no .word in objdump's output: the literal pools were not found, so the check cannot run")
+    msecs = map_sections(elf)
     for name in INTERNAL:
         if name not in secs or name == ".text":
             continue
@@ -334,7 +383,14 @@ def main(elf, build):
             if w in all_funcs and not (v & 1):
                 continue
             if w in all_syms and w not in allowed:
-                bad.append(f"{name}+{i:#x} ({vma + i:#010x}) holds the address of {all_syms[w]}")
+                own = map_owner(msecs, vma + i)
+                # A pointer sits at a multiple of 4 in its input section (the compiler aligns both): bytes
+                # elsewhere are packed data that equals an address by chance (mbedTLS's md_info entries
+                # read 0x20098030 across two of them).
+                if own and own[2] % 4:
+                    continue
+                where = f" (in {own[0]} of {own[1]}, +{own[2]:#x})" if own else ""
+                bad.append(f"{name}+{i:#x} ({vma + i:#010x}) holds the address of {all_syms[w]}{where}")
 
     # Inside an image: function pointers only in its table.
     for img, sec, lo, size, funcs, _, tlo in info:
@@ -349,11 +405,16 @@ def main(elf, build):
     # the RAM overlay shares addresses, so the rule there is the table rule above plus the linker's
     # section-by-object assignment. Cross references show up as branches into the other image:
     for img, sec, lo, size, funcs, _, tlo in info:
+        code = None   # the instruction bytes of this image: a word across two instructions is no reference
         for img2, sec2, lo2, size2, funcs2, _, _ in info:
             if img == img2 or lo == lo2:
                 continue
+            if code is None:
+                code = insn_bytes(elf, sec, lo, size)
             b = section_bytes(elf, sec)
             for i in range(0, len(b) - 3, 2):
+                if any(code[i:i + 4]):
+                    continue
                 w = struct.unpack_from("<I", b, i)[0]
                 if lo2 <= (w & ~1) < lo2 + size2 and not (tlo <= lo + i < tlo + 12 + 4 * 64):
                     bad.append(f"{sec}+{i:#x} refers into the {img2} image")

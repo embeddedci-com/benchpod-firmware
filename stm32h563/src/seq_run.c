@@ -34,7 +34,6 @@ int seq_b64_decode(const char *in, size_t n, uint8_t *out, size_t cap, size_t *o
     return 0;
 }
 
-static const char *str_at(const seq_run_t *r, uint16_t off) { return off == SQ_NONE ? "" : (const char *)r->prog + off + 4; }
 
 void seq_run_free(seq_run_t *r)
 {
@@ -66,14 +65,17 @@ static int res_cb(void *ctx, unsigned step, double *out)
     return 0;
 }
 
-static void fault(seq_run_t *r, unsigned step, const char *code, const char *msg)
+/* The run's first fault: a text (msg), or one of the result's (id, SEQ_FM_*: its text is not in internal flash). */
+static void fault_as(seq_run_t *r, unsigned step, const char *code, const char *msg, uint8_t id)
 {
     if (r->failed) return;
     r->failed = true;
     r->fault_step = (uint16_t)step;
+    r->fault_id = id;
     snprintf(r->fault_code, sizeof(r->fault_code), "%s", code ? code : "");
     snprintf(r->fault_msg, sizeof(r->fault_msg), "%s", msg ? msg : "");
 }
+static void faultm(seq_run_t *r, unsigned step, uint8_t id) { fault_as(r, step, "", NULL, id); }
 
 static bool reply_number(const char *reply, const char *key, double *out)
 {
@@ -216,7 +218,7 @@ SEQ_HOT static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t
             parse_error(reply, code, sizeof(code), msg, sizeof(msg));
             rs->ran = 2;
             snprintf(rs->code, sizeof(rs->code), "%s", code);
-            fault(r, i, code, msg[0] ? msg : "the command was refused");
+            fault_as(r, i, code, msg[0] ? msg : NULL, msg[0] ? SEQ_FM_NONE : SEQ_FM_REFUSED);
             return;
         }
         if (st->ret == SEQ_RET_VALUE) {
@@ -227,7 +229,7 @@ SEQ_HOT static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t
                 rs->value = d * strtod(key + strlen(key) + 1u, NULL);
             } else {
                 rs->ran = 2;
-                fault(r, i, "", "the reply has no value");
+                faultm(r, i, SEQ_FM_NO_VALUE);
             }
         } else if (st->ret == SEQ_RET_REPLY) rs->value = 1.0;
     } else if (st->kind == SQ_K_CHECK) {
@@ -235,16 +237,14 @@ SEQ_HOT static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t
         int er;
         if (st->flags & SEQ_PF_CK_KNOWN) { er = (st->flags & SEQ_PF_CK_ERR) ? SEQ_EV_ERR : SEQ_EV_OK; v = (st->flags & SEQ_PF_CK_TRUE) ? 1.0 : 0.0; }
         else er = deval(r, st->expr, 0, &v);
-        if (er != SEQ_EV_OK) { rs->ran = 2; fault(r, i, "", "a check could not be evaluated"); }
+        if (er != SEQ_EV_OK) { rs->ran = 2; faultm(r, i, SEQ_FM_CHECK_EVAL); }
         else if (v == 0.0) {
             rs->ran = 2;
-            char m[96];
-            snprintf(m, sizeof(m), "check failed: %s", str_at(r, st->id));
-            fault(r, i, "", m);
+            faultm(r, i, SEQ_FM_CHECK);
         }
     } else if (st->kind == SQ_K_FAIL) {
         rs->ran = 2;
-        fault(r, i, "", str_at(r, st->id));
+        faultm(r, i, SEQ_FM_FAIL);
     }
 }
 
@@ -271,7 +271,7 @@ static void post_one(seq_run_t *r, uint16_t off, unsigned step)
     double v = 0;
     if (r->h.split_post && r->h.split_post(r->h.ctx, f, &v, why, sizeof(why)) != 0) {
         if (f->flags & (SEQ_FF_VALUE | SEQ_FF_PRE)) r->res[step].ran = 2;   /* a tail that fails: the step failed */
-        fault(r, step, "", why[0] ? why : "the pin table refused the step after its write");
+        fault_as(r, step, "", why[0] ? why : NULL, why[0] ? SEQ_FM_NONE : SEQ_FM_PIN_TABLE);
     } else if ((f->flags & SEQ_FF_VALUE) && r->steps[step].ret == SEQ_RET_VALUE) {   /* as run_step scales the reply's */
         const char *key = r->pool + r->steps[step].key_off;
         r->res[step].value = v * strtod(key + strlen(key) + 1u, NULL);
@@ -291,7 +291,7 @@ static void async_poll(seq_run_t *r, bool wait)
         r->res[i].end_us = sto_us((int64_t)(now_ext(r) - r->t0));
         if (rc != 0) {
             r->res[i].ran = 2;
-            fault(r, i, "", late ? "the I2C transfer did not end in time" : "the I2C transfer failed (no acknowledge or a bus error)");
+            faultm(r, i, late ? SEQ_FM_I2C_LATE : SEQ_FM_I2C_FAIL);
         }
     }
 }
@@ -337,7 +337,7 @@ static void mark_reset(seq_run_t *r)
     const int rc = r->h.split_exec(r->h.ctx, frame_at(r, r->pre_frame));
     if (r->h.unmask) r->h.unmask(r->h.ctx, m);
     if (rc == 0) post_one(r, r->pre_frame, r->next < r->nsteps ? r->next : 0);
-    else fault(r, r->next < r->nsteps ? r->next : 0, "", "mark_steps: the FPGA write timed out");
+    else faultm(r, r->next < r->nsteps ? r->next : 0, SEQ_FM_MARK);
 }
 
 /* Unmasked until `target - guard`, then masked: wait for target, write the frame, unmask. */
@@ -436,7 +436,7 @@ SEQ_COLD static void hard_sync(seq_run_t *r)
     r->h_arm_max = r->h_stat_max = r->h_prep_max = r->h_post = r->h_check_max = 0;
     r->h_slack_min = r->h_gap_min = UINT32_MAX;
     r->h_prev_end = 0;
-    if (!r->nhard || !r->h.hard_arm) return;
+    if ((!r->nhard && !r->nwait && r->start_la <= 0) || !r->h.hard_arm) return;
     uint64_t t0k, t1k;
     uint32_t ts0, ts1;
     if (r->h.hard_arm(r->h.ctx, NULL) != 0 || hard_edge(r, &t0k, &ts0) != 0) return;
@@ -564,6 +564,99 @@ SEQ_COLD static int run_hard(seq_run_t *r, unsigned i, uint64_t fire)
     return 0;
 }
 
+/* ---- waits (phase 4): an edge on an LA pin, latched by the FPGA (STROBE_EDGE), seen by polling STROBE_STATUS ----
+   The steps after the wait keep their offsets from its edge: t0 (and ht0_q, the hard steps' plan on the FPGA counter)
+   move by the edge's time against the wait's planned time. start_on is the same wait before the body: t0 is its edge. */
+/* The FPGA counter at a tick (Q16 clocks), and back, from the latest anchor at the measured ratio. */
+static int64_t h_q_at(const seq_run_t *r, uint64_t tick)
+{
+    return tick >= r->hl_tick ? (r->hl_ts << 16) + (int64_t)mulq32(tick - r->hl_tick, r->h_kq)
+                              : (r->hl_ts << 16) - (int64_t)mulq32(r->hl_tick - tick, r->h_kq);
+}
+static uint64_t h_tick_at(const seq_run_t *r, int64_t q)
+{
+    const int64_t d = q - (r->hl_ts << 16);
+    return d >= 0 ? r->hl_tick + ((mulq32((uint64_t)d, r->h_rq) + 0x8000u) >> 16)
+                  : r->hl_tick - ((mulq32((uint64_t)-d, r->h_rq) + 0x8000u) >> 16);
+}
+
+/* Set the latch (unless the step before did, in its write) and start polling. */
+SEQ_COLD static int wait_begin(seq_run_t *r, int la, uint8_t edge, uint32_t to_us, bool armed, uint64_t set_at)
+{
+    if (!armed && (!r->h.hard_edge || r->h.hard_edge(r->h.ctx, (uint8_t)((la - 1) | (edge << 4))) != 0)) return -1;
+    r->w_set = armed ? set_at : now_ext(r);
+    r->w_dl = r->w_set + (uint64_t)to_us * (SEQ_TICKS_PER_S / 1000000u);
+    r->wslow = to_us > SEQ_WAIT_SPIN_MAX_US;
+    return 0;
+}
+
+/* The wait is over: the latch off (an edge after it would overwrite the next apply's timestamp), and the state. */
+SEQ_COLD static void wait_end(seq_run_t *r)
+{
+    if (r->h.hard_edge) (void)r->h.hard_edge(r->h.ctx, 0);
+    r->wst = 0;
+}
+
+/* One poll. 1: a step to run or the run to go on (the edge, the timeout, an abort); 0 not yet (a slow wait returns
+   to the caller between polls: SEQ_PUMP_PENDING). */
+SEQ_COLD static int wait_poll(seq_run_t *r)
+{
+    const bool start = r->wst == 1u;
+    const unsigned i = r->next;
+    if (r->failed || r->aborted) { wait_end(r); return 1; }   /* the pump's checks (an abort, the run's timeout) */
+    uint8_t b[4];
+    const int sr = r->h.hard_status(r->h.ctx, b);
+    const uint64_t s1 = now_ext(r);
+    if (sr == 0 && (b[0] & SEQ_HS_EDGE)) {
+        uint64_t tick = s1;
+        int64_t ts = 0, eq = 0;
+        const bool exact = r->hard_ok;
+        if (exact) {   /* the edge is before the read's end: the timestamp nearest below it (2.7 ms of counter) */
+            const int64_t ref = ((h_q_at(r, s1) + 32768) >> 16) + 64;
+            ts = ref - (int64_t)(uint16_t)((uint32_t)ref - h_ts16(b));
+            eq = (ts << 16) - (int64_t)SEQ_EDGE_SYNC_HCLK * 32768;
+            tick = h_tick_at(r, eq);
+        }
+        wait_end(r);
+        /* seen later than the detection budget (a step before the wait ran on after the edge, a busy pod): the steps
+           after it move by the difference, so the first one keeps its reaction time from when the edge was seen */
+        const uint64_t budget = ns_ticks(start ? r->start_det_ns : r->steps[i].comp_ns);
+        const uint64_t lateseen = s1 > tick + budget ? s1 - tick - budget : 0u;
+        if (start) {
+            r->t0 = tick + lateseen;
+            r->ht0_q = eq + (int64_t)mulq32(lateseen, r->h_kq);
+            r->ht0 = (double)r->ht0_q / 65536.0;
+            r->start_late_us = sto_us((int64_t)lateseen);
+            r->start_ok = exact ? 1u : 2u;
+            r->start_ts = ts;
+            r->start_wait_us = sto_us((int64_t)(tick - r->w_set));
+            return 1;
+        }
+        const seq_pstep_t *st = &r->steps[i];
+        seq_sres_t *rs = &r->res[i];
+        const int64_t shift = (int64_t)(tick + lateseen - (r->t0 + st->t));
+        rs->issued_us = sto_us((int64_t)(r->w_set - r->t0));
+        rs->end_us = sto_us((int64_t)(s1 - r->t0));
+        rs->ran = 1;
+        rs->hard = exact ? SEQ_HR_APPLIED : 0u;
+        rs->fpga_ts = ts;
+        rs->value = (double)shift / (double)(SEQ_TICKS_PER_S / 1000000u);
+        rs->late_ns = ticks_ns(lateseen);
+        r->t0 += (uint64_t)shift;
+        if (exact) r->ht0_q = eq + (int64_t)mulq32(lateseen, r->h_kq) - (int64_t)mulq32(st->t, KNOM_Q48);
+        r->next++;
+        return 1;
+    }
+    if (sr == 0 && s1 <= r->w_dl) return r->wslow ? 0 : 1;
+    /* the timeout (or the status read failed): a wait_timeout / start_timeout fault, the body stops, finally runs */
+    wait_end(r);
+    if (!start) { r->res[i].ran = 2; r->res[i].issued_us = sto_us((int64_t)(r->w_set - r->t0)); r->res[i].end_us = sto_us((int64_t)(s1 - r->t0)); }
+    faultm(r, i, (uint8_t)((sr != 0 ? SEQ_FM_WAIT_STATUS : SEQ_FM_WAIT_EDGE) + (start ? SEQ_FM_START_STATUS - SEQ_FM_WAIT_STATUS : 0)));
+    if (sr == 0) r->fcat = start ? SEQ_FC_START : SEQ_FC_WAIT;
+    if (!start) r->next++;
+    return 1;
+}
+
 /* Before t0, interrupts on: route the ADC, the regions, the bus to the iCE40. A capture that cannot be armed
    is reported in the result (capture.error); the run goes on. */
 SEQ_COLD static void cap_arm(seq_run_t *r, bool go)
@@ -669,11 +762,11 @@ SEQ_HOT int seq_pump(seq_run_t *r)
         if (r->phase >= 3) return SEQ_PUMP_DONE;
         if (!r->aborted && r->h.aborted && r->h.aborted(r->h.ctx)) {
             r->aborted = true;
-            if (!r->failed) fault(r, r->next < r->nsteps ? r->next : 0, "", "aborted");
+            faultm(r, r->next < r->nsteps ? r->next : 0, SEQ_FM_ABORTED);
         }
-        if (r->phase == 1u && r->timeout_ticks && !r->failed && (int64_t)(now_ext(r) - r->t0) > (int64_t)r->timeout_ticks) {
+        if (r->phase == 1u && r->timeout_ticks && !r->failed && (int64_t)(now_ext(r) - r->tb) > (int64_t)r->timeout_ticks) {
             r->timed_out = true;
-            fault(r, r->next < r->nsteps ? r->next : 0, "", "the run exceeded its timeout");
+            faultm(r, r->next < r->nsteps ? r->next : 0, SEQ_FM_TIMEOUT);
         }
         while (r->next < r->nsteps && r->steps[r->next].sec < r->phase) r->next++;
         async_poll(r, false);
@@ -690,20 +783,25 @@ SEQ_HOT int seq_pump(seq_run_t *r)
                     const int rc = r->h.split_exec(r->h.ctx, frame_at(r, r->pre_frame));
                     if (r->h.unmask) r->h.unmask(r->h.ctx, m);
                     if (rc == 0) { post_one(r, r->pre_frame, r->next); r->mark_dirty = true; }
-                    else fault(r, r->next, "", "mark_steps: the FPGA write timed out");
+                    else faultm(r, r->next, SEQ_FM_MARK);
                 }
                 cap_arm(r, go && !r->failed);
                 if (go && !r->failed) hard_sync(r);
                 r->phase = 1;
-                r->t0 = now_ext(r) + r->lead[1];
+                r->t0 = r->tb = now_ext(r) + r->lead[1];
                 if (r->hard_ok) {   /* t0 on the FPGA counter (Q16; the double for the result) */
                     r->ht0_q = (r->hl_ts << 16) + (int64_t)mulq32(r->t0 - r->hl_tick, r->h_kq);
                     r->ht0 = (double)r->ht0_q / 65536.0;
+                }
+                if (r->start_la > 0 && go && !r->failed) {   /* start_on: t0 is the edge */
+                    if (wait_begin(r, r->start_la, r->start_edge, r->start_to_us, false, 0) == 0) r->wst = 1;
+                    else faultm(r, r->next, SEQ_FM_START_LATCH);
                 }
                 continue;
             }
             if (r->phase == 1u) {
                 if (r->aborted || r->timed_out) cap_stop(r, SEQ_CAPE_ABORTED, true);
+                if (r->wst || ((r->nwait || r->start_la > 0) && r->failed)) wait_end(r);   /* the latch off */
                 mark_reset(r);
                 r->phase = 2;
                 while (r->next < r->nsteps && r->steps[r->next].sec < 2u) r->next++;
@@ -725,10 +823,21 @@ SEQ_HOT int seq_pump(seq_run_t *r)
             if (target > now + SEQ_SPIN_TICKS) return SEQ_PUMP_PENDING;
             r->trig_done = true;
             if (run_split(r, r->trig_frame, target, &r->trig_res) == 0) r->trig_post = true;
-            else fault(r, r->next, "", "trigger_out: the FPGA write timed out");
+            else faultm(r, r->next, SEQ_FM_TRIGGER);
+            continue;
+        }
+        if (r->wst) {   /* a wait: poll its latch */
+            if (!wait_poll(r)) return SEQ_PUMP_PENDING;
             continue;
         }
         const seq_pstep_t *st = &r->steps[r->next];
+        if ((st->kind == SQ_K_SLEEP || st->kind == SQ_K_AT) && r->next + 1u < r->nsteps && r->steps[r->next + 1u].sec == st->sec) {
+            /* no work: the steps after it have their own times (waiting for an at()'s time made a hard step after it
+               late); a last at() of its section still holds the run until its time */
+            r->res[r->next].ran = 1;
+            r->next++;
+            continue;
+        }
         const uint64_t due = r->phase == 0u ? 0 : r->t0 + st->t;
         const bool hard = r->phase == 1u && st->level == SEQ_LV_HARD && st->frame != SQ_NONE && r->h.split_exec;
         const bool hard_run = hard && r->hard_ok;   /* else bounded: the sync failed */
@@ -746,6 +855,12 @@ SEQ_HOT int seq_pump(seq_run_t *r)
             posts(r);
             return SEQ_PUMP_PENDING;
         }
+        if ((st->xf & (SEQ_XF_LATCH | SEQ_XF_PRELATCH)) && !r->w_pre && r->phase == 1u) {   /* a wait follows: its latch first */
+            const seq_pstep_t *w = &r->steps[r->next + 1u];
+            while (now_ext(r) + ns_ticks(SEQ_WAIT_LATCH_LEAD_NS) < start) { }   /* just before the step's own work */
+            if ((st->xf & SEQ_XF_LATCH) || (r->h.hard_edge && r->h.hard_edge(r->h.ctx, (uint8_t)((w->pin - 1) | (w->wedge << 4))) == 0))
+                r->w_pre = now_ext(r);
+        }
         /* the post operations (several us each) never run into a masked window: a best-effort call needs
            them first (its handler reads the table, it may use the bus a transfer is still on), anything else
            defers them while a window is close */
@@ -753,6 +868,15 @@ SEQ_HOT int seq_pump(seq_run_t *r)
         const bool needs = !bounded && (st->kind == SQ_K_CALL || st->kind == SQ_K_CHECK);
         if (needs) async_poll(r, true);
         if (needs || next_window(r, now) > POST_GAP_TICKS) posts(r);
+        if (st->xf & SEQ_XF_WAIT) {   /* its time: set the latch (the step before may have), then poll */
+            while (now < due) now = now_ext(r);
+            if (r->h.wait_pin && r->h.wait_pin(r->h.ctx, (unsigned)st->pin) == 1) {   /* a step before it made the pin an output */
+                r->res[r->next].ran = 2; faultm(r, r->next, SEQ_FM_WAIT_DRIVES); r->next++;
+            } else if (wait_begin(r, st->pin, st->wedge, st->dur_us, r->w_pre != 0, r->w_pre) == 0) r->wst = 2;
+            else { r->res[r->next].ran = 2; faultm(r, r->next, SEQ_FM_WAIT_LATCH); r->next++; }
+            r->w_pre = 0;
+            continue;
+        }
         if (bounded) {
             const seq_frame_t *f = frame_at(r, st->frame);
             if (f->flags & SEQ_FF_ASYNC) async_poll(r, true);   /* allow_overlap: the bus must be free */
@@ -761,7 +885,7 @@ SEQ_HOT int seq_pump(seq_run_t *r)
                 posts(r);
                 if (!r->h.split_pre || r->h.split_pre(r->h.ctx, f, false) != 0) {
                     r->res[r->next].ran = 2;
-                    fault(r, r->next, "", "the step's engine was not ready at its time (the ADC busy, or the bus session gone)");
+                    faultm(r, r->next, SEQ_FM_ENGINE);
                     r->next++;
                     continue;
                 }
@@ -776,9 +900,7 @@ SEQ_HOT int seq_pump(seq_run_t *r)
             }
             if (rc != 0 && (f->flags & SEQ_FF_PRE)) r->h.split_pre(r->h.ctx, f, true);
             if ((f->flags & SEQ_FF_ASYNC) && rc != -2) { r->async = (int16_t)r->next; r->async_dl = now_ext(r) + ns_ticks(SEQ_ASYNC_MAX_NS); }
-            if (rc != 0) fault(r, r->next, "", rc != -2 ? "the FPGA write timed out" : f->kind == SEQ_FK_CAN ?
-                               "the CAN frame was refused at the step's time (CAN not started, bus off, TX FIFO full or an invalid frame)" :
-                               "the I2C bus was not free at the step's time");
+            if (rc != 0) faultm(r, r->next, rc != -2 ? SEQ_FM_FPGA : f->kind == SEQ_FK_CAN ? SEQ_FM_CAN : SEQ_FM_I2C_BUSY);
             if (r->trig_step == (int16_t)r->next) r->trig_done = true;
             r->next++;
             continue;

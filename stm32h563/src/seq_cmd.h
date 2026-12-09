@@ -55,6 +55,9 @@ typedef struct {
     int  (*hard_fire)(void *ctx, uint32_t at);
     int  (*hard_wait)(void *ctx, uint32_t at);
     int  (*hard_status)(void *ctx, uint8_t st[4]);
+    /* Waits on an LA edge (seq_hooks_t, phase 4); NULL: wait_for and start_on are refused. */
+    int  (*hard_edge)(void *ctx, uint8_t cfg);
+    int  (*wait_pin)(void *ctx, unsigned la);
 } seq_ports_t;
 
 #define SEQ_PORT_NO_BLOB   100

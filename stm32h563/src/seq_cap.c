@@ -275,9 +275,10 @@ int seq_cap_plan(seq_cap_t *c, const seq_cap_facts_t *f, int64_t first_win_ns, u
             const uint32_t most = la_psram_max_samples_at(SEQ_CAP_CLK_HZ, (float)SEQ_CAP_CLK_HZ / (float)c->la_div, room);
             c->la_n = c->la_want < most ? c->la_want : most;
             /* no rate given: the fastest that holds the whole window */
-            if (c->auto_rate && c->la_n < c->la_want && c->la_div < SEQ_CAP_DIV_MAX) {
+            const uint32_t dmax = c->auto_div_max ? c->auto_div_max : SEQ_CAP_DIV_MAX;
+            if (c->auto_rate && c->la_n < c->la_want && c->la_div < dmax) {
                 uint32_t d = c->la_div + (c->la_div < 16u ? 1u : c->la_div / 16u);
-                c->la_div = d > SEQ_CAP_DIV_MAX ? SEQ_CAP_DIV_MAX : d;
+                c->la_div = d > dmax ? dmax : d;
                 continue;
             }
         }

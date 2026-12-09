@@ -71,6 +71,7 @@ static const char *code_name(int c)
     case SEQ_E_SCHEDULE: return "seq_schedule_conflict";
     case SEQ_E_LEVEL: return "seq_level_not_met";
     case SEQ_E_CAPTURE: return "seq_capture_unavailable";
+    case SEQ_E_WAIT: return "seq_wait_unavailable";
     default: return "seq_compile_error";
     }
 }
@@ -117,8 +118,10 @@ EXPORT("seq_compile") uint32_t seqw_compile(const char *src, uint32_t len, int32
  *
  * Everything that needs no live pod: no gate checks (those need the pod's state), no clock. args is the run
  * request's args object, wiring a map of names to "LA5" or "3v3" (either may be empty), opts the run options
- * (trigger_out, mark_steps, require, allow_overlap, gateware: the pod's gateware version, hard steps from 70 on, left out:
- * 70; may be left out). A step with no sleep/at before it chains:
+ * (trigger_out, mark_steps, require, allow_overlap, start_on, start_timeout_ms, gateware: the pod's gateware version, hard
+ * steps and waits from 70 on, left out: 70; may be left out). A bp.wait_for step shows "level":"wait" and its "wait"
+ * (la, edge, timeout_us); the first step after a wait (or start_on's edge) that moved to the reaction time says
+ * "after_edge":true. Times after a wait are from its planned time (the pod puts them on the edge). A step with no sleep/at before it chains:
  * it moves to run once the previous step's resource is free ("chained":true, planned_us moved, and every later
  * step moves with it until the next at). level is what the step's command runs at
  * from its request alone, with the same schedule check as the pod; the pod may still run a step best effort
@@ -167,6 +170,14 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
         if (bp_json_get(g_opts, "gateware", v, sizeof(v)) && strcmp(v, "null") != 0) o.hard_plan = strtol(v, NULL, 10) >= (long)SEQ_HARD_GW_MIN;
         static char capture[SEQ_CAP_OPT_MAX];
         if (bp_json_object(g_opts, "capture", capture, sizeof(capture))) o.capture = capture;
+        char so[64];
+        if (bp_json_object(g_opts, "start_on", so, sizeof(so))) {
+            (void)bp_json_get_fit(so, "la", o.start_on, sizeof(o.start_on));
+            char ev[12];
+            if (!bp_json_get(so, "edge", ev, sizeof(ev))) ev[0] = '\0';   /* rising */
+            o.start_edge = !strcmp(ev, "falling") ? SEQ_EDGE_FALLING : !strcmp(ev, "edge") ? SEQ_EDGE_EITHER : SEQ_EDGE_RISING;
+        }
+        if (bp_json_get(g_opts, "start_timeout_ms", v, sizeof(v)) && strcmp(v, "null") != 0) o.start_timeout_ms = (uint32_t)strtoul(v, NULL, 10);
     }
     size_t plen = 0;
     seq_err_t err;
@@ -184,11 +195,11 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
     }
     if (rc != 0) {
         put("{\"ok\":false,\"code\":"); putj(code_name(rc));
-        put(",\"step\":"); putn(err.step < 0 ? 0ul : (unsigned long)err.step);
+        put(",\"step\":"); if (err.step < 0) put("-1"); else putn((unsigned long)err.step);
         put(",\"line\":"); putn(err.line); put(",\"col\":"); putn(err.col);
         put(",\"message\":"); putj(err.msg); put(",\"fix\":"); putj(err.fix);
         if (rc == SEQ_E_LEVEL) { put(",\"level\":"); putj(err.other == SEQ_LV_HARD ? "hard" : err.other == SEQ_LV_BOUNDED ? "bounded" : "best_effort"); put(",\"required\":"); putj(err.res == SEQ_REQ_HARD ? "hard" : "bounded"); }
-        if (rc == SEQ_E_CAPTURE) { put(",\"reason\":"); putj(err.bp); }
+        if (rc == SEQ_E_CAPTURE || rc == SEQ_E_WAIT) { put(",\"reason\":"); putj(err.bp); }
         if (rc == SEQ_E_SCHEDULE) { put(",\"other\":"); put(err.other < 0 ? "-1" : ""); if (err.other >= 0) putn((unsigned long)err.other); put(",\"resource\":"); putj(err.bp); }
         put("}");
         return sdw_out_finish();
@@ -215,7 +226,11 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
         put(",\"class\":\""); { char c[2] = { "FBPRWS"[bn->cls < 6 ? bn->cls : 0], 0 }; put(c); }
         put("\",\"section\":"); putj(sec[st->sec < 3 ? st->sec : 2]);
         put(",\"planned_us\":"); putn((unsigned long)(st->sec == SQ_SEC_SETUP ? 0 : st->t * 1000000ull / SEQ_TICKS_PER_S));
-        if (st->sec == SQ_SEC_BODY) {
+        if (st->xf & SEQ_XF_WAIT) {
+            static const char *const en[] = { "rising", "rising", "falling", "edge" };
+            put(",\"level\":\"wait\",\"wait\":{\"la\":"); putn((unsigned long)st->pin); put(",\"edge\":"); putj(en[st->wedge & 3u]);
+            put(",\"timeout_us\":"); putn(st->dur_us); put("}");
+        } else if (st->sec == SQ_SEC_BODY) {
             const bool bnd = st->level != SEQ_LV_BEST_EFFORT;
             put(",\"level\":"); putj(st->level == SEQ_LV_HARD ? "hard" : bnd ? "bounded" : "best_effort");
             if (st->res) { put(",\"resource\":"); putj(seq_res_name(st->res)); }
@@ -225,6 +240,7 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
             }
             if (st->xf & SEQ_XF_TRIGGER) put(",\"trigger\":true");
             if (st->xf & SEQ_XF_CHAIN) put(",\"chained\":true");
+            if (st->xf & SEQ_XF_REACT) put(",\"after_edge\":true");
             if (st->conflict >= 0) { put(",\"conflict_with\":"); putn((unsigned long)st->conflict); }
         }
         put(",\"request\":");
@@ -232,6 +248,7 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
         put("}");
     }
     put("],\"total_us\":"); putn((unsigned long)(end_ticks * 1000000ull / SEQ_TICKS_PER_S));
+    if (r.start_la > 0) put(",\"t0_source\":\"start_on\"");
     if (r.cap.state) {   /* the run's capture: its window from t0, rates and sample counts (the pod's gateware may lower them) */
         char cj[640];
         bp_emit_t ce;

@@ -111,6 +111,12 @@ typedef struct {
     int  (*hard_fire)(void *ctx, uint32_t at);
     int  (*hard_wait)(void *ctx, uint32_t at);
     int  (*hard_status)(void *ctx, uint8_t st[4]);
+    /* Waits (phase 4, wait_for and start_on): STROBE_EDGE with this byte (seq_split.h; 0 turns the latch off); 0 or
+       <0. NULL: a wait is refused. */
+    int  (*hard_edge)(void *ctx, uint8_t cfg);
+    /* Prepare only: does the pod drive this LA pin now (an output, a bus or an emulation that drives it)? 1 yes, 0 no.
+       Called in program order, so the steps before it count (split_prep follows them). NULL: not checked. */
+    int  (*wait_pin)(void *ctx, unsigned la);
 } seq_hooks_t;
 
 /* STROBE_STATUS byte 0 (strobe_apply.v); * sticky, cleared by the read */
@@ -119,6 +125,7 @@ typedef struct {
 #define SEQ_HS_REPLACED  0x04u   /* * an arm replaced an armed set */
 #define SEQ_HS_DEFERRED  0x08u   /* * the edge came while the MCU's chip select was low: applied at its rise */
 #define SEQ_HS_COLLISION 0x10u   /* * an MCU frame during a replay was dropped */
+#define SEQ_HS_EDGE      0x20u   /* the edge latch fired (cleared by the next STROBE_EDGE) */
 #define SEQ_HS_RUNNING   0x80u
 
 #define SEQ_SPLIT_BOUNDED  0
@@ -134,6 +141,15 @@ typedef struct {
     bool    allow_overlap;            /* schedule conflicts are warnings */
     bool    hard_plan;                /* no hard_avail hook (the WASM planner): plan hard steps (the gateware has it) */
     const char *capture;              /* the capture option's JSON object (NULL none); prepare only: NULL after it */
+    char    start_on[24];             /* t0 is an edge on this pin ("" none): start_on {"la": n, "edge": ...} */
+    uint8_t start_edge;               /* SEQ_EDGE_*: rising when 0 */
+    uint32_t start_timeout_ms;        /* how long to wait for it (0: 10 s) */
+    /* seq_cmd's run request (NULL: the members above as given). Prepare reads the options above, args, wiring and
+       timeout_s from it (the parsing runs in the seqp image, not from internal flash): args_json is ignored, the
+       wiring object is copied to `wiring` (wiring_cap bytes, "" when none), and a malformed option is SEQ_E_OPTS. */
+    const char *run_json;
+    char    *wiring;
+    size_t   wiring_cap;
 } seq_opts_t;
 enum { SEQ_REQ_NONE = 0, SEQ_REQ_BOUNDED, SEQ_REQ_HARD };
 
@@ -149,6 +165,8 @@ typedef struct {
     uint16_t req_off, req_len;        /* the JSON command in the pool (CALL) */
     int8_t   pin;                     /* gpio read: the LA channel whose bit is the value */
     uint8_t  ret, vbit;               /* a read: SEQ_RET_* of the table, and whether the value is one bit of the reply */
+    uint8_t  wedge;                   /* a wait (SEQ_XF_WAIT): SEQ_EDGE_*; dur_us is its timeout, pin its LA channel,
+                                         comp_ns its detection budget (seq_wait_detect_ns) */
     uint16_t key_off;                 /* the pool offset of "reply key\0scale", for a value read */
     uint64_t t;                       /* planned time of the step in ticks from the section's start */
     /* phase 2 */
@@ -169,6 +187,12 @@ typedef struct {
 #define SEQ_XF_MARK     0x02u         /* carries the mark_steps toggle */
 #define SEQ_SEC_CHAINED 0x80u       /* split_prep's sec: chained (see split_prep) */
 #define SEQ_XF_CHAIN    0x04u         /* no sleep/at before it: moved to run right after the previous step's resource is free */
+#define SEQ_XF_WAIT     0x08u         /* bp.wait_for: the executor waits for the edge; the steps after it are on its time */
+#define SEQ_XF_REACT    0x10u         /* moved to the reaction time after a wait's (or start_on's) edge */
+#define SEQ_XF_LATCH    0x20u         /* its write also sets the next step's edge latch (a wait right after it) */
+#define SEQ_XF_ARMED    0x40u         /* a wait whose latch is set before the step before it (SEQ_XF_LATCH or _PRELATCH) */
+#define SEQ_XF_PRELATCH 0x80u         /* the executor sets the next step's edge latch before it runs (a wait right after it
+                                         whose edge it may cause: a best-effort or an I2C step) */
 
 /* The outcome of one step. */
 typedef struct {
@@ -177,11 +201,17 @@ typedef struct {
     int32_t  late_ns;                 /* the same in ns (bounded steps: issued against deadline - comp) */
     uint32_t masked_ns;               /* bounded: how long interrupts were masked */
     int32_t  issued_us, end_us;       /* when the command started and ended, from the section's start */
-    uint8_t  ran;                     /* 0 not run, 1 ok, 2 failed */
+    uint8_t  ran;                     /* 0 not run, 1 ok, 2 failed (a wait: timed out) */
     uint8_t  hard;                    /* SEQ_HR_*: how a hard step went */
     char     code[8];                 /* a refusal's BP code */
-    int64_t  fpga_ts;                 /* hard: the effect on the FPGA counter (24 MHz, extended from the run's sync edge) */
+    int64_t  fpga_ts;                 /* hard: the effect on the FPGA counter (24 MHz, extended from the run's sync edge);
+                                         a wait: its edge */
 } seq_sres_t;
+/* A wait's outcome in its seq_sres_t: issued_us when its latch was set and end_us when the executor saw the edge
+   (both on the timeline before it), value the move of every later step (us, the edge minus the wait's planned
+   time, plus late_ns), hard SEQ_HR_APPLIED when the edge's time is the FPGA's timestamp (else the time the executor
+   saw it), late_ns how much later than its detection budget the executor saw the edge (a step before the wait still
+   ran: the steps after it keep their reaction time from when it was seen, so they are that much later on the edge). */
 #define SEQ_HR_APPLIED   0x01u        /* the strobe applied the armed frames */
 #define SEQ_HR_BROKEN    0x02u        /* guarantee_broken: off the plan by more than SEQ_HARD_TOL_NS, or not applied as armed */
 #define SEQ_HR_FALLBACK  0x04u        /* the arm or the sync failed: the frame ran bounded at its time */
@@ -212,7 +242,8 @@ typedef struct seq_run {
     bool        aborted;
     uint16_t    fault_step;
     char        fault_code[8];
-    char        fault_msg[96];
+    char        fault_msg[96];        /* the fault's text when it is not one of the result's (fault_id 0) */
+    uint8_t     fault_id;             /* SEQ_FM_*: the result writes its text (seq_result.c), not internal flash */
     uint32_t    run_id;
     uint64_t    total_ticks;
     uint64_t    timeout_ticks;        /* the body may run this long (0: no limit) */
@@ -255,7 +286,30 @@ typedef struct seq_run {
        time between the previous step's end and this step's arm start; UINT32_MAX none yet */
     uint32_t    h_arm_max, h_stat_max, h_slack_min, h_gap_min, h_prep_max, h_post, h_check_max;
     uint64_t    h_prev_end;
+    /* phase 4: waits (wait_for, start_on). tb the body's start (the run's timeout counts from it); a wait moves t0
+       (and ht0_q) to put the steps after it on its edge. */
+    uint64_t    tb;
+    uint16_t    nwait;                /* wait_for steps */
+    uint8_t     wst;                  /* 0 none, 1 start_on's edge, 2 a wait_for step's (r->next) */
+    bool        wslow;                /* the wait idles between polls (its timeout is over SEQ_WAIT_SPIN_MAX_US) */
+    uint64_t    w_set, w_dl;          /* the latch was set at; the wait times out at */
+    uint64_t    w_pre;                /* the step before the wait set the latch at this tick (0: the wait sets it) */
+    int8_t      start_la;             /* start_on's pin (0: none) */
+    uint8_t     start_edge;           /* SEQ_EDGE_* */
+    uint32_t    start_to_us;
+    uint8_t     start_ok;             /* 0 not yet, 1 the edge (start_ts exact), 2 the edge (start_ts from the tick it was seen) */
+    int64_t     start_ts;             /* the start edge on the FPGA counter (extended) */
+    int32_t     start_wait_us;        /* from the latch's set to the edge */
+    uint32_t    start_det_ns;         /* start_on's detection budget (seq_wait_detect_ns) */
+    int32_t     start_late_us;        /* the pod saw the edge this much later than its budget: t0 moved by it */
+    uint8_t     fcat;                 /* SEQ_FC_*: the fault's category when it is a wait's */
 } seq_run_t;
+enum { SEQ_FC_NONE = 0, SEQ_FC_WAIT, SEQ_FC_START };
+/* seq_run_t.fault_id: the executor's own fault texts, written by the result (seq_result.c, in the seqp image) */
+enum { SEQ_FM_NONE = 0, SEQ_FM_REFUSED, SEQ_FM_NO_VALUE, SEQ_FM_CHECK_EVAL, SEQ_FM_CHECK, SEQ_FM_FAIL, SEQ_FM_PIN_TABLE,
+       SEQ_FM_I2C_LATE, SEQ_FM_I2C_FAIL, SEQ_FM_MARK, SEQ_FM_ABORTED, SEQ_FM_TIMEOUT, SEQ_FM_START_LATCH, SEQ_FM_TRIGGER,
+       SEQ_FM_WAIT_DRIVES, SEQ_FM_WAIT_LATCH, SEQ_FM_ENGINE, SEQ_FM_FPGA, SEQ_FM_CAN, SEQ_FM_I2C_BUSY, SEQ_FM_WAIT_STATUS,
+       SEQ_FM_WAIT_EDGE, SEQ_FM_START_STATUS, SEQ_FM_START_EDGE };
 
 /* The FPGA clocks per sequence-clock tick last measured (a run without a cached ratio measures it with two sync
    edges 10 ms apart before t0). 0: none. Host tests reset it. */

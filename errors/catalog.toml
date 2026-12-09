@@ -1466,3 +1466,16 @@ sdk = "follow the fix in the error: lower the rate, pre_us or post_us, stop what
 cli = "lower the capture's rate, pre_us or post_us, or stop what holds the capture engine, then run again"
 mcp = "change the capture option as the error says (rate, pre_us, post_us, adc), or stop what holds the capture engine"
 web = "The run's capture cannot be set up as asked. Lower the rate or the window, or stop the other capture."
+
+[BP0113]
+name = "seq_wait_unavailable"
+area = "protocol"
+since = "next"
+args = { step = "int", line = "int", reason = "str", detail = "str", fix = "str" }
+message = "Step {step} (line {line}) cannot wait for its edge ({reason}): {detail}"
+cause = "A bp.wait_for step, or the run's start_on option (step -1), waits for an edge on an LA pin with the FPGA's edge latch. reason says why it cannot: gateware (older than version 70, no edge latch), pin (the pod drives the pin: an output, a bus or an emulation on it, or the run's trigger_out or mark_steps pin), trigger_out (start_on with trigger_out: t0 is the external edge), capture (start_on with a run's capture). Nothing ran."
+[BP0113.fix]
+sdk = "follow the fix in the error: make the pin an input, drop trigger_out or the capture, or update the pod's firmware"
+cli = "make the pin an input, drop trigger_out or the capture, or update the pod's firmware, then run again"
+mcp = "follow the fix in the error (the pin, trigger_out, the capture or the firmware), then run again"
+web = "The sequence cannot wait for that edge. Make the pin an input, or update the pod."
