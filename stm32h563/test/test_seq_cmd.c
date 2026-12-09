@@ -114,6 +114,18 @@ static void test_flow(void)
     CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\"}") < 0 && g_fail.kind == SEQ_X_ERR && g_fail.err.code == SEQ_E_BAD_ARG, "bad arg");
     rc = cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\",\"args\":{\"x\":1}}");
     CHECK(rc == 0, "run with arg: %s", g_reply);
+    /* an args or wiring object too large to copy is refused, never dropped (other pins could move) */
+    {
+        static char big[1400];
+        int n = snprintf(big, sizeof(big), "{\"cmd\":\"sequence\",\"op\":\"run\",\"args\":{\"x\":1},\"wiring\":{");
+        for (int i = 0; i < 40; i++) n += snprintf(big + n, sizeof(big) - (size_t)n, "%s\"SIGNAL_%02d\":\"LA%d\"", i ? "," : "", i, i % 14 + 1);
+        snprintf(big + n, sizeof(big) - (size_t)n, "}}");
+        CHECK(cmd(1, big) < 0 && g_fail.kind == SEQ_X_BAD && strstr(g_fail.msg, "wiring"), "big wiring: kind %d %s", g_fail.kind, g_fail.msg);
+        n = snprintf(big, sizeof(big), "{\"cmd\":\"sequence\",\"op\":\"run\",\"args\":{\"x\":1,\"pad\":\"");
+        for (int i = 0; i < 600; i++) big[n++] = 'a';
+        snprintf(big + n, sizeof(big) - (size_t)n, "\"}}");
+        CHECK(cmd(1, big) < 0 && g_fail.kind == SEQ_X_BAD && strstr(g_fail.msg, "args"), "big args: kind %d %s", g_fail.kind, g_fail.msg);
+    }
     /* a gate refusal at prepare names the BP code */
     upload("def f(bp):\n    bp.dac_output(\"3v3\", 1.0)\n", false, &rc);
     CHECK(rc == 0, "compile dac: %s", g_fail.err.msg);

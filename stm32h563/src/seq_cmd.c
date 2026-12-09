@@ -181,8 +181,12 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
     run_drop();
     char args[512];
     const bool has_args = bp_json_object(json, "args", args, sizeof(args));
+    /* Present but not copied means too large (or not an object): refuse, never fall back to the
+       defaults (args) or the pod's profile (wiring), which could move other pins. */
+    if (!has_args && strstr(json, "\"args\":")) return bad(f, "args must be an object of at most 511 bytes");
     s.wiring[0] = '\0';
-    (void)bp_json_object(json, "wiring", s.wiring, sizeof(s.wiring));
+    if (!bp_json_object(json, "wiring", s.wiring, sizeof(s.wiring)) && strstr(json, "\"wiring\":"))
+        return bad(f, "wiring must be an object of at most 511 bytes: send only the names the sequence uses");
     if (s.ports->clock_acquire && !s.ports->clock_acquire()) { f->kind = SEQ_X_BUSY; return -1; }
     s.conn = conn;
     s.abort = false;
