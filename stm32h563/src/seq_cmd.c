@@ -179,53 +179,12 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
     if (s.active) { f->kind = SEQ_X_BUSY; return -1; }
     if (!s.prog) { f->kind = SEQ_X_NO_PROGRAM; return -1; }
     run_drop();
-    char args[512];
-    const bool has_args = bp_json_object(json, "args", args, sizeof(args));
-    /* Present but not copied means too large (or not an object): refuse, never fall back to the
-       defaults (args) or the pod's profile (wiring), which could move other pins. */
-    if (!has_args && strstr(json, "\"args\":")) return bad(f, "args must be an object of at most 511 bytes");
-    s.wiring[0] = '\0';
-    if (!bp_json_object(json, "wiring", s.wiring, sizeof(s.wiring)) && strstr(json, "\"wiring\":"))
-        return bad(f, "wiring must be an object of at most 511 bytes: send only the names the sequence uses");
-    seq_opts_t o;
+    seq_opts_t o;   /* prepare parses the request's options (seq_prep.c: in the seqp image on the pod) */
     memset(&o, 0, sizeof(o));
-    char capture[SEQ_CAP_OPT_MAX];
-    {
-        char v[24];
-        if (bp_json_get_fit(json, "trigger_out", o.trigger_out, sizeof(o.trigger_out)) < 0 ||
-            bp_json_get_fit(json, "mark_steps", o.mark_steps, sizeof(o.mark_steps)) < 0) return bad(f, "trigger_out and mark_steps take a pin");
-        if (!strcmp(o.trigger_out, "null")) o.trigger_out[0] = '\0';
-        if (!strcmp(o.mark_steps, "null")) o.mark_steps[0] = '\0';
-        if (bp_json_get(json, "require", v, sizeof(v)) && strcmp(v, "null")) {
-            if (!strcmp(v, "bounded")) o.require = SEQ_REQ_BOUNDED;
-            else if (!strcmp(v, "hard")) o.require = SEQ_REQ_HARD;
-            else if (strcmp(v, "best_effort")) return bad(f, "require must be \"bounded\" (or \"hard\", from phase 4)");
-        }
-        o.allow_overlap = bp_json_flag(json, "allow_overlap");
-        {   /* start_on {"la": n, "edge": "rising"|"falling"|"edge"}, start_timeout_ms */
-            char so[64];
-            if (bp_json_object(json, "start_on", so, sizeof(so))) {
-                if (bp_json_get_fit(so, "la", o.start_on, sizeof(o.start_on)) != 1) return bad(f, "start_on needs a pin: {\"la\": 6, \"edge\": \"rising\"}");
-                char ev[12];
-                if (!bp_json_get(so, "edge", ev, sizeof(ev)) || !strcmp(ev, "null")) snprintf(ev, sizeof(ev), "rising");   /* the default */
-                if (!strcmp(ev, "rising")) o.start_edge = SEQ_EDGE_RISING;
-                else if (!strcmp(ev, "falling")) o.start_edge = SEQ_EDGE_FALLING;
-                else if (!strcmp(ev, "edge")) o.start_edge = SEQ_EDGE_EITHER;
-                else return bad(f, "start_on's edge must be \"rising\", \"falling\" or \"edge\"");
-            } else if (bp_json_get(json, "start_on", v, sizeof(v)) ? strcmp(v, "null") != 0 : strstr(json, "\"start_on\":") != NULL)
-                return bad(f, "start_on must be an object: {\"la\": 6, \"edge\": \"rising\"}");
-            if (bp_json_get(json, "start_timeout_ms", v, sizeof(v)) && strcmp(v, "null")) {
-                const double ms = strtod(v, NULL);
-                if (!(ms >= 1.0 && ms <= 600000.0)) return bad(f, "start_timeout_ms must be 1 to 600000");
-                o.start_timeout_ms = (uint32_t)ms;
-            }
-        }
-        if (bp_json_object(json, "capture", capture, sizeof(capture))) o.capture = capture;
-        else {
-            if (bp_json_get(json, "capture", v, sizeof(v)) ? strcmp(v, "null") != 0 : strstr(json, "\"capture\":") != NULL)
-                return bad(f, "capture must be an object of at most 191 bytes");
-        }
-    }
+    o.run_json = json;
+    o.wiring = s.wiring;
+    o.wiring_cap = sizeof(s.wiring);
+    s.wiring[0] = '\0';
     if (s.ports->clock_acquire && !s.ports->clock_acquire()) { f->kind = SEQ_X_BUSY; return -1; }
     s.conn = conn;
     s.abort = false;
@@ -238,22 +197,16 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
                             .hard_avail = p->hard_avail, .hard_arm = p->hard_arm, .hard_fire = p->hard_fire, .hard_wait = p->hard_wait,
                             .hard_status = p->hard_status, .hard_edge = p->hard_edge, .wait_pin = p->wait_pin };
     seq_err_t err;
-    const int prc = s.ports->prepare(&s.run, &h, s.prog, s.prog_len, has_args ? args : NULL, &o, &err);
+    const int prc = s.ports->prepare(&s.run, &h, s.prog, s.prog_len, NULL, &o, &err);
     if (prc != 0) {
         s.wiring[0] = '\0';
         if (s.ports->clock_release) s.ports->clock_release();
         if (prc == SEQ_PORT_NO_BLOB) { f->kind = SEQ_X_BLOB; snprintf(f->msg, sizeof(f->msg), "%s", err.msg); return -1; }
+        if (prc == SEQ_E_OPTS) { f->kind = SEQ_X_BAD; snprintf(f->msg, sizeof(f->msg), "%s", err.msg); return -1; }
         f->kind = SEQ_X_ERR; f->err = err;
         return -1;
     }
     s.have_run = true;
-    {
-        char tv[24];
-        double to = 60.0;
-        if (bp_json_get(json, "timeout_s", tv, sizeof(tv))) to = strtod(tv, NULL);
-        if (to <= 0.0 || to > 600.0) to = 60.0;
-        s.run.timeout_ticks = (uint64_t)(to * (double)SEQ_TICKS_PER_S);
-    }
     s.run.run_id = ++s.next_id;
     s.result_id = s.run.run_id;
     const bool async = bp_json_flag(json, "async");

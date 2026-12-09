@@ -108,6 +108,8 @@ enum {
     SEQ_E_CAPTURE,          /* seq_capture_unavailable: the run's capture cannot be armed; `bp` holds the reason */
     SEQ_E_WAIT,             /* seq_wait_unavailable: a wait_for step (`step`) or start_on (-1) cannot run; `bp` holds the
                                reason (gateware, pin, capture, trigger_out) */
+    SEQ_E_OPTS,             /* prepare from a run request (seq_opts_t.run_json): an option is malformed; msg says which
+                               (seq_cmd answers a plain error, as before the options moved into prepare) */
 };
 #define SEQ_MSG_MAX 144u
 #define SEQ_FIX_MAX 144u

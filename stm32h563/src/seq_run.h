@@ -144,6 +144,12 @@ typedef struct {
     char    start_on[24];             /* t0 is an edge on this pin ("" none): start_on {"la": n, "edge": ...} */
     uint8_t start_edge;               /* SEQ_EDGE_*: rising when 0 */
     uint32_t start_timeout_ms;        /* how long to wait for it (0: 10 s) */
+    /* seq_cmd's run request (NULL: the members above as given). Prepare reads the options above, args, wiring and
+       timeout_s from it (the parsing runs in the seqp image, not from internal flash): args_json is ignored, the
+       wiring object is copied to `wiring` (wiring_cap bytes, "" when none), and a malformed option is SEQ_E_OPTS. */
+    const char *run_json;
+    char    *wiring;
+    size_t   wiring_cap;
 } seq_opts_t;
 enum { SEQ_REQ_NONE = 0, SEQ_REQ_BOUNDED, SEQ_REQ_HARD };
 
