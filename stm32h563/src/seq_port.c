@@ -32,22 +32,23 @@ int seq_port_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, si
 }
 size_t seq_port_result(const seq_run_t *r, char *out, size_t cap) { (void)r; (void)out; (void)cap; return 0; }
 #else
-/* One XIP session on the hw worker (xip_session.h): the image's entry `fn` with `ctx`. SEQ_PORT_NO_BLOB when it
-   cannot run (err->msg, if err, says why), else the entry's return value. */
-static int xip_call(unsigned fn, void *ctx, seq_err_t *err)
+/* One XIP session on the hw worker (xip_session.h): image `img`'s entry `fn` with `ctx` (the compiler is the
+   seq image, prepare and the result the seqp image). SEQ_PORT_NO_BLOB when it cannot run (err->msg, if err,
+   says why), else the entry's return value. */
+static int xip_call(xip_img_t img, unsigned fn, void *ctx, seq_err_t *err)
 {
     const char *why = NULL;
     xip_err_t xe = XIP_OK;
     if (!hw_worker_is_current()) why = "internal error: sequence code off the hw worker";
     else if ((why = bus_busy_reason()) == NULL) {   /* the test every user of the W25Q bus makes first */
-        xe = xip_image_check_slot(XIP_IMG_SEQ);
-        if (xe == XIP_OK) xe = xip_session_begin(XIP_IMG_SEQ);
+        xe = xip_image_check_slot(img);
+        if (xe == XIP_OK) xe = xip_session_begin(img);
         if (xe == XIP_OK) {
             const int rc = xip_session_call_ctx(fn, ctx);
             xip_session_end();
             return rc;
         }
-        why = xip_img_err_text(XIP_IMG_SEQ, xe);
+        why = xip_img_err_text(img, xe);
     }
     if (err) { memset(err, 0, sizeof(*err)); snprintf(err->msg, sizeof(err->msg), "%s", why); }
     return SEQ_PORT_NO_BLOB;
@@ -59,7 +60,7 @@ int seq_port_compile(const char *src, size_t len, int32_t line_offset, uint8_t *
     void *work = pvPortMalloc(SEQ_CC_WORK + 8u);
     if (!work) { memset(err, 0, sizeof(*err)); snprintf(err->msg, sizeof(err->msg), "out of memory"); return SEQ_PORT_NO_BLOB; }
     seq_compile_args_t a = { (void *)(((uintptr_t)work + 7u) & ~(uintptr_t)7u), SEQ_CC_WORK, src, len, line_offset, out, cap, out_len, err };
-    const int rc = xip_call(XIP_SEQ_FN_COMPILE, &a, err);
+    const int rc = xip_call(XIP_IMG_SEQ, XIP_SEQ_FN_COMPILE, &a, err);
     vPortFree(work);
     return rc;
 }
@@ -68,13 +69,13 @@ int seq_port_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, si
                      const seq_opts_t *opts, seq_err_t *err)
 {
     seq_prepare_args_t a = { r, h, prog, len, args_json, err, 0, opts };
-    const int rc = xip_call(XIP_SEQ_FN_PREPARE, &a, err);
+    const int rc = xip_call(XIP_IMG_SEQP, XIP_SEQP_FN_PREPARE, &a, err);
     return rc == SEQ_PORT_NO_BLOB ? rc : a.rc;
 }
 
 size_t seq_port_result(const seq_run_t *r, char *out, size_t cap)
 {
     seq_result_args_t a = { r, out, cap, 0 };
-    return xip_call(XIP_SEQ_FN_RESULT, &a, NULL) == SEQ_PORT_NO_BLOB ? 0 : a.n;
+    return xip_call(XIP_IMG_SEQP, XIP_SEQP_FN_RESULT, &a, NULL) == SEQ_PORT_NO_BLOB ? 0 : a.n;
 }
 #endif

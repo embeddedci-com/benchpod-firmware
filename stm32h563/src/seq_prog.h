@@ -151,6 +151,14 @@ static inline uint8_t  sq_nlocals(const uint8_t *p) { return p[13]; }
 static inline uint32_t sq_hash(const uint8_t *p)    { return sq_u32(p + 4); }
 
 /* ---- values and the evaluator (seq_eval.c, internal flash; the compiler folds constants with it) ---- */
+#if defined(SEQ_EVAL_CC)
+/* The pod's compiler image has its own copy (seq_eval_cc.c): the two sequence images never call each
+   other (xip_image.h), and the planner's image holds seq_eval.c. */
+#define seq_eval      seq_eval_cc
+#define seq_fmt_num   seq_fmt_num_cc
+#define seq_const_val seq_const_val_cc
+#define seq_truthy    seq_truthy_cc
+#endif
 typedef struct {
     uint8_t        t;        /* SQ_TY_NUM, _STR, _BYTES, _LIST, SQ_TY_NONE (left out) */
     uint16_t       n;        /* STR: length; BYTES: count; LIST: count */

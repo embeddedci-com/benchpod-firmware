@@ -68,8 +68,10 @@ MEMORY
   XIP         (rx)    : ORIGIN = 0x90201000,   LENGTH = 252K
   /* The second image (src/xip_image.h): the pin programmers, slot "xip_prog", W25Q 0x240000 */
   XIP_PROG    (rx)    : ORIGIN = 0x90241000,   LENGTH = 252K
-  /* The third image: the timed-sequence compiler, slot "xip_seq", W25Q 0x500000 */
-  XIP_SEQ     (rx)    : ORIGIN = 0x90501000,   LENGTH = 252K
+  /* The sequence images, both in slot "xip_seq" (W25Q 0x500000, 252 KB of data): the compiler at
+     the start of the slot's data, the planner (prepare, result) 64 KB further (XIP_SEQ_PART_OFF) */
+  XIP_SEQ     (rx)    : ORIGIN = 0x90501000,   LENGTH = 64K
+  XIP_SEQP    (rx)    : ORIGIN = 0x90511000,   LENGTH = 188K
 }
 
 /* main.c icache_init() makes 0x080E0000 and up non-cacheable (the persistence records and
@@ -143,8 +145,11 @@ SECTIONS
   } >XIP_PROG
   __xip_prog_region_end = ORIGIN(XIP_PROG) + LENGTH(XIP_PROG);
 
-  /* The third W25Q image: the timed-sequence compiler. Linked like the second (see above); its load
-     address is the mapped build's, distinct from the others. */
+  /* The third and fourth W25Q images, the timed sequences, linked like the second (see above), their
+     load addresses the mapped build's. Both live in the one xip_seq slot (xip_image.h): the
+     compiler first, the planner XIP_SEQ_PART_OFF (64 KB) into the slot's data. Each session loads
+     one of them, so neither may refer to the other (seq_eval_cc.o is the compiler's own copy of the
+     evaluator). */
   .xip_seq : AT(0x90501000)
   {
     __xip_seq_start = .;
@@ -152,15 +157,27 @@ SECTIONS
     *xip_seq_mod.o(.text .text* .rodata .rodata*)
     *seq_compile.o(.text .text* .rodata .rodata*)
     *seq_lex.o(.text .text* .rodata .rodata*)
+    *seq_eval_cc.o(.text .text* .rodata .rodata*)
+    . = ALIGN(4);
+    __xip_seq_end = .;
+  } >XIP_SEQ
+  __xip_seq_region_end = ORIGIN(XIP_SEQ) + LENGTH(XIP_SEQ);
+  .xip_seqp : AT(0x90511000)
+  {
+    __xip_seqp_start = .;
+    KEEP(*(.xip_seqp.table))
+    *xip_seqp_mod.o(.text .text* .rodata .rodata*)
     *seq_prep.o(.text .text* .rodata .rodata*)
     *seq_result.o(.text .text* .rodata .rodata*)
     *seq_eval.o(.text .text* .rodata .rodata*)
     *seq_split.o(.text .text* .rodata .rodata*)
     *seq_split_pod.o(.text .text* .rodata .rodata*)
+    *(.xip_seqp.text*)
     . = ALIGN(4);
-    __xip_seq_end = .;
-  } >XIP_SEQ
-  __xip_seq_region_end = ORIGIN(XIP_SEQ) + LENGTH(XIP_SEQ);
+    __xip_seqp_end = .;
+  } >XIP_SEQP
+  __xip_seqp_region_end = ORIGIN(XIP_SEQP) + LENGTH(XIP_SEQP);
+  ASSERT(SIZEOF(.xip_seq) <= 0x10000, "the sequence compiler image is over 64 KB: it would overlap the planner in the xip_seq slot")
 
   /* XIP_RAM=1 builds (the Makefile fills this in): adc_pool (src/adc_pool.h) at its own fixed
      region, the end of RAM, and both W25Q images linked at that same address (the XIP and
@@ -182,6 +199,16 @@ SECTIONS
   {
     . = ALIGN(4);
     KEEP(*(.xip_seq_hash))
+  } >FLASH
+  .xip_seqc_hash :
+  {
+    . = ALIGN(4);
+    KEEP(*(.xip_seqc_hash))
+  } >FLASH
+  .xip_seqp_hash :
+  {
+    . = ALIGN(4);
+    KEEP(*(.xip_seqp_hash))
   } >FLASH
 
   .text :
