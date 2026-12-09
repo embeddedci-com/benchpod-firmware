@@ -114,6 +114,15 @@ returns = "none"
 sdk = "BenchPod.la_step"
 
 [[builtin]]
+name = "trigger_out"
+verb = "gpio"
+args = [{ name = "pin", kind = "pin" }, { name = "pulse", kind = "number", scale = 1000000, optional = true }, { name = "polarity", kind = "string", values = ["high", "low"], default = "high" }, { name = "level", kind = "int", optional = true }]
+request = { la = "$pin", trigger = true, pulse_us = "$pulse", polarity = "$polarity", level = "$level" }
+class = "F"
+returns = "none"
+sdk = "BenchPod.trigger_out"
+
+[[builtin]]
 name = "pull"
 verb = "la_pull"
 args = [{ name = "pin", kind = "pin" }, { name = "direction", kind = "string", values = ["up", "down", "off"] }]
