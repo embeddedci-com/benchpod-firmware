@@ -1570,6 +1570,26 @@ static void test_hard(void)
     CHECK(r.steps[0].level == SEQ_LV_HARD && r.steps[2].level == SEQ_LV_BOUNDED && r.steps[4].level == SEQ_LV_BOUNDED, "close levels %u %u %u",
           r.steps[0].level, r.steps[2].level, r.steps[4].level);
     seq_run_free(&r);
+
+    /* 50 us apart: every step hard (arm 13 us + status 11 us + the margins, ~34 us a GPIO_SET at /64); 30 us: every
+       other one */
+    hard_reset();
+    seq_hard_k_cache = 0.096 * (1 + 39e-6);
+    static const char *k50 = "def f(bp):\n    bp.gpio(3).high()\n    sleep(50 * us)\n    bp.gpio(3).low()\n    sleep(50 * us)\n"
+                             "    bp.gpio(3).high()\n    sleep(50 * us)\n    bp.gpio(3).low()\n";
+    CHECK(prep(&r, k50, NULL, &e) == 0, "50 us: %s", e.msg);
+    CHECK(r.nhard == 4, "50 us: %u hard", r.nhard);
+    seq_run_sync(&r);
+    res = r.result ? r.result : "";
+    CHECK(strstr(res, "\"hard_steps\":4") && !strstr(res, "guarantee_broken") && !strstr(res, "ran_bounded"), "50 us run: %s", res);
+    CHECK(strstr(res, "\"arm_ns\":") && strstr(res, "\"status_ns\":") && strstr(res, "\"slack_ns\":") && strstr(res, "\"gap_ns\":"), "executor times: %s", res);
+    seq_run_free(&r);
+    static const char *k30 = "def f(bp):\n    bp.gpio(3).high()\n    sleep(30 * us)\n    bp.gpio(3).low()\n    sleep(30 * us)\n"
+                             "    bp.gpio(3).high()\n";
+    CHECK(prep(&r, k30, NULL, &e) == 0, "30 us: %s", e.msg);
+    CHECK(r.steps[0].level == SEQ_LV_HARD && r.steps[2].level == SEQ_LV_BOUNDED && r.steps[4].level == SEQ_LV_HARD, "30 us levels %u %u %u",
+          r.steps[0].level, r.steps[2].level, r.steps[4].level);
+    seq_run_free(&r);
     seq_opts_t o = opts(NULL, NULL, SEQ_REQ_HARD, false);
     CHECK(prep(&r, close, &o, &e) == SEQ_E_LEVEL && e.step == 2 && strstr(e.msg, "too close") && e.other == SEQ_LV_BOUNDED, "require hard: %d %d %s", e.code, e.step, e.msg);
     seq_run_free(&r);

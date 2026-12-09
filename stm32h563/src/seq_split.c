@@ -103,13 +103,14 @@ uint32_t seq_hard_lat_hclk(const seq_frame_t *f)
 uint32_t seq_hard_arm_ns(const seq_frame_t *f, uint32_t bit_ns)
 {
     if (!bit_ns) bit_ns = SEQ_FPGA_BIT_NS;
-    return SEQ_FPGA_SETUP_NS + 8u * (f->len + 2u) * bit_ns + SEQ_FPGA_TAIL_NS + SEQ_FPGA_GAP_NS + SEQ_HARD_MARGIN_NS;
+    return SEQ_FPGA_SETUP_NS + 8u * (f->len + 2u) * bit_ns + SEQ_FPGA_TAIL_NS + SEQ_FPGA_GAP_NS + SEQ_HARD_ARM_MARGIN_NS;
 }
 
 uint32_t seq_hard_status_ns(uint32_t bit_ns)
 {
     if (!bit_ns) bit_ns = SEQ_FPGA_BIT_NS;
-    return SEQ_FPGA_SETUP_NS + 8u * (1u + SEQ_HARD_STATUS_BYTES) * bit_ns + SEQ_FPGA_TAIL_NS + SEQ_FPGA_GAP_NS + SEQ_HARD_MARGIN_NS;
+    return SEQ_HARD_REPLAY_WAIT_NS + SEQ_FPGA_SETUP_NS + 8u * (1u + SEQ_HARD_STATUS_BYTES) * bit_ns + SEQ_FPGA_TAIL_NS + SEQ_FPGA_GAP_NS +
+           SEQ_HARD_STAT_MARGIN_NS;
 }
 
 bool seq_frame_add(seq_frame_t *f, const uint8_t *bytes, unsigned n)

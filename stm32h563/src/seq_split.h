@@ -100,8 +100,16 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1, SEQ_LV_HARD = 2 };
 #define SEQ_HARD_GW_MIN       70u
 #define SEQ_HARD_BUF          64u      /* the gateware's buffer: the frames and the end byte */
 /* The link time of the arm (STROBE_ARM [frames][0]) and of the status read (STROBE_STATUS + 4 bytes), plus
-   room for the executor (the DMA set up, the loop). */
-#define SEQ_HARD_MARGIN_NS    20000u
+   room for the executor. Both run with interrupts on. The arm's margin: the fire's set up (the compare and the
+   DMA, under 1 us), its minimum lead (SEQ_HARD_FIRE_AHEAD_TICKS) and an interrupt or two; an arm that ends
+   later still runs the step, bounded and late (ran_bounded). The status read starts SEQ_HARD_REPLAY_WAIT_NS
+   after the effect (the replay of up to 63 bytes has ended by then: (n + 2) * P clocks, 2 us at most for the
+   frames a hard step arms in practice, which are planned after it anyway). Bench (#339): timing.fpga reports
+   the longest arm and status read and the least slack. */
+#define SEQ_HARD_ARM_MARGIN_NS   4000u
+#define SEQ_HARD_STAT_MARGIN_NS  2000u
+#define SEQ_HARD_REPLAY_WAIT_NS  2000u
+#define SEQ_HARD_FIRE_AHEAD_TICKS 100u   /* 400 ns: the compare is armed this far ahead at least */
 #define SEQ_HARD_STATUS_BYTES 4u
 /* One FPGA clock, and the counter's synchronizer (the strobe and the sync edges each have one clock of
    uncertainty): a hard step further off its plan than this breaks the guarantee. */

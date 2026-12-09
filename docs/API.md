@@ -4339,9 +4339,10 @@ before the deadline, with interrupts on, and at the deadline a timer compare rai
 through DMA. On that edge the gateware applies the armed frames as if they had arrived then and timestamps
 the edge on its own 24 MHz counter. Nothing is masked; the CPU is not involved at the deadline.
 
-A step stays `bounded` when its arm does not fit: the arm (about 7 us plus 2 us per frame byte) and the status
-read after it need the FPGA link free, so the step before must be done before the arm starts, and the status
-read done before the next step's own write; steps closer than about 40 to 60 us apart stay bounded. A step on
+A step stays `bounded` when its arm does not fit: the arm (about 4.8 us plus 2 us per frame byte, at the
+3.9 MHz link) and the status read after it (about 15 us) need the FPGA link free, so the step before must be
+done before the arm starts, and the status read done before the next step's own write. `gpio` steps 34 us or
+more apart all run hard; closer ones alternate hard and bounded, or stay bounded. A step on
 I2C (power) or CAN, and `setup()` and `finally` steps, are never hard. On older gateware every step stays
 bounded.
 
@@ -4353,8 +4354,10 @@ does not add up over a long body. Each apply refines the ratio.
 Result fields of a hard step: `level:"hard"`, `late_ns` from the FPGA timestamp (the edge against the plan),
 `effect_us` (the plan plus `late_ns`), `fpga_ts` (the effect on the FPGA counter, in 24 MHz clocks, on the same
 scale as `timing.fpga.t0_ts`), `masked_ns: 0`. The run's `timing` adds `hard_steps` and
-`"fpga":{"clk_hz":24000000,"t0_ts":N,"ppm":39.2}` (`null` when the sync edges failed and the hard steps ran
-bounded). `bounded_steps` counts the bounded ones only.
+`"fpga":{"clk_hz":24000000,"t0_ts":N,"ppm":39.2,"arm_ns":N,"status_ns":N,"slack_ns":N,"gap_ns":N}` (`null` when
+the sync edges failed and the hard steps ran bounded). The last four are the executor's own times over the hard
+steps: the longest arm (with the timer set up), the longest status read, the least time left between an arm's
+end and its edge, and the least time between a hard step's status read and the next hard step's arm. `bounded_steps` counts the bounded ones only.
 
 A hard step whose timestamp is off its plan by more than 84 ns (one FPGA clock plus the counter's sync, plus the
 ratio's uncertainty since it was last refined), whose edge came while another frame was on the link

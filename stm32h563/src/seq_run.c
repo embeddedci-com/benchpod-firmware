@@ -416,6 +416,9 @@ SEQ_COLD static int hard_edge(seq_run_t *r, uint64_t *tick, uint32_t *ts)
 SEQ_COLD static void hard_sync(seq_run_t *r)
 {
     r->hard_ok = false;
+    r->h_arm_max = r->h_stat_max = 0;
+    r->h_slack_min = r->h_gap_min = UINT32_MAX;
+    r->h_prev_end = 0;
     if (!r->nhard || !r->h.hard_arm) return;
     uint64_t t0k, t1k;
     uint32_t ts0, ts1;
@@ -455,8 +458,14 @@ SEQ_COLD static int run_hard(seq_run_t *r, unsigned i)
     double fclk;
     const uint64_t fire = hard_fire_at(r, st, &fclk);
     rs->hard = 0;
+    const uint64_t a0 = now_ext(r);
+    if (r->h_prev_end && a0 > r->h_prev_end && a0 - r->h_prev_end < r->h_gap_min) r->h_gap_min = (uint32_t)(a0 - r->h_prev_end);
     int rc = r->h.hard_arm(r->h.ctx, frame_at(r, st->frame));
     if (rc == 0) rc = r->h.hard_fire(r->h.ctx, (uint32_t)fire);
+    const uint64_t a1 = now_ext(r);
+    if (a1 - a0 > r->h_arm_max) r->h_arm_max = (uint32_t)(a1 - a0);
+    if (fire > a1 && fire - a1 < r->h_slack_min) r->h_slack_min = (uint32_t)(fire - a1);
+    else if (fire <= a1) r->h_slack_min = 0;
     if (rc != 0) {
         (void)r->h.hard_arm(r->h.ctx, NULL);
         rs->hard = SEQ_HR_BROKEN | SEQ_HR_FALLBACK;
@@ -464,10 +473,13 @@ SEQ_COLD static int run_hard(seq_run_t *r, unsigned i)
     }
     int w;
     while ((w = r->h.hard_wait(r->h.ctx, (uint32_t)fire)) == 0) { }
-    while (now_ext(r) < fire + ns_ticks(st->comp_ns + 2000u)) { }   /* the replay ends: then the status */
+    while (now_ext(r) < fire + ns_ticks(st->comp_ns + SEQ_HARD_REPLAY_WAIT_NS)) { }   /* the replay ends: then the status */
     uint8_t b[4];
+    const uint64_t s0 = now_ext(r);
     const int sr = r->h.hard_status(r->h.ctx, b);
     const uint64_t end = now_ext(r);
+    if (end - s0 > r->h_stat_max) r->h_stat_max = (uint32_t)(end - s0);
+    r->h_prev_end = end;
     rs->masked_ns = 0;
     rs->issued_us = sto_us((int64_t)(fire - r->t0));
     rs->end_us = sto_us((int64_t)(end - r->t0));

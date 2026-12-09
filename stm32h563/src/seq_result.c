@@ -24,6 +24,7 @@ static const char *fmt_i64(int64_t v, char *buf, size_t n)
 }
 
 static const char *str_at(const seq_run_t *r, uint16_t off) { return off == SQ_NONE ? "" : (const char *)r->prog + off + 4; }
+#define NS_TICK (1000000000ul / (unsigned long)SEQ_TICKS_PER_S)
 static int32_t to_us(uint64_t t) { return (int32_t)(t * 1000000ull / SEQ_TICKS_PER_S); }
 
 /* The body's last step's real end, ns from t0 (-1: none ran): a write's change plus its resource's busy
@@ -181,7 +182,13 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
             char p[24];
             seq_fmt_num((r->hk * (double)SEQ_TICKS_PER_S / (double)SEQ_HARD_CLK_HZ - 1.0) * 1e6, p, sizeof(p));
             char q[24];
-            bp_emit(&e, ",\"fpga\":{\"clk_hz\":%lu,\"t0_ts\":%s,\"ppm\":%s}", (unsigned long)SEQ_HARD_CLK_HZ, fmt_i64((int64_t)(r->ht0 + 0.5), q, sizeof(q)), p);
+            bp_emit(&e, ",\"fpga\":{\"clk_hz\":%lu,\"t0_ts\":%s,\"ppm\":%s", (unsigned long)SEQ_HARD_CLK_HZ, fmt_i64((int64_t)(r->ht0 + 0.5), q, sizeof(q)), p);
+            /* the executor's own times (the margins of the hard plan): the longest arm and status read, the least
+               slack before an edge and the least gap between a status read and the next arm, in ns */
+            bp_emit(&e, ",\"arm_ns\":%lu,\"status_ns\":%lu", (unsigned long)r->h_arm_max * NS_TICK, (unsigned long)r->h_stat_max * NS_TICK);
+            if (r->h_slack_min != UINT32_MAX) bp_emit(&e, ",\"slack_ns\":%lu", (unsigned long)r->h_slack_min * NS_TICK);
+            if (r->h_gap_min != UINT32_MAX) bp_emit(&e, ",\"gap_ns\":%lu", (unsigned long)r->h_gap_min * NS_TICK);
+            bp_emit_raw(&e, "}");
         } else if (r->nhard) bp_emit_raw(&e, ",\"fpga\":null");
         bp_emit_raw(&e, "}");
     }
