@@ -58,8 +58,27 @@ static int f_wire(void *c, const char *name, char *out, size_t cap)
 static void *f_alloc(size_t n) { g_alloc_live++; return calloc(1, n); }
 static void f_free(void *p) { if (p) g_alloc_live--; free(p); }
 
+/* The soft UART: g_uart_rx comes in g_uart_chunk bytes a read; busy: a session holds it. */
+static const char *g_uart_rx;
+static size_t g_uart_at, g_uart_chunk = 3;
+static int g_uart_busy, g_uart_armed, g_uart_ends;
+static int f_uart(void *c, int op, unsigned rx, unsigned tx, uint32_t baud, uint8_t *buf, size_t cap)
+{
+    (void)c; (void)rx; (void)tx; (void)baud;
+    if (op == SEQ_UART_CHECK) return g_uart_busy ? -1 : 0;
+    if (op == SEQ_UART_BEGIN) { g_uart_armed = 1; g_uart_at = 0; return 0; }
+    if (op == SEQ_UART_END) { g_uart_armed = 0; g_uart_ends++; return 0; }
+    g_clock += 500;
+    size_t n = g_uart_rx ? strlen(g_uart_rx + g_uart_at) : 0;
+    if (n > g_uart_chunk) n = g_uart_chunk;
+    if (n > cap) n = cap;
+    memcpy(buf, g_uart_rx + g_uart_at, n);
+    g_uart_at += n;
+    return (int)n;
+}
+
 static size_t f_result(void *ctx, const seq_run_t *r, char *out, size_t cap) { (void)ctx; return seq_result_json(r, out, cap); }
-static const seq_hooks_t k_hooks = { .exec = f_exec, .gate = f_gate, .ticks = f_ticks, .idle = f_idle, .aborted = f_aborted, .wire = f_wire,
+static const seq_hooks_t k_hooks = { .exec = f_exec, .gate = f_gate, .ticks = f_ticks, .idle = f_idle, .aborted = f_aborted, .wire = f_wire, .uart = f_uart,
                                      .alloc = f_alloc, .release = f_free, .result = f_result };
 
 static _Alignas(8) uint8_t g_work[SEQ_CC_WORK + 64];
@@ -479,6 +498,7 @@ static void test_flow_wait(void)
     /* a polled wait that is met at once, one that times out */
     if (run_src("def f(bp):\n    bp.wait_for(bp.gpio(3).read() == 1, timeout=1 * ms)\n    bp.gpio(1).high()\n", &r) == 0) {
         CHECK(!r.failed && g_ncalls == 2 && strstr(r.result, "\"cmd\":\"wait_for\"") && strstr(r.result, "\"expired\":false"), "poll met: %u %s", g_ncalls, r.result);
+        CHECK(strstr(r.result, "\"expired\":false,\"measured_us\":"), "poll met: measured_us: %s", r.result);
         seq_run_free(&r);
     }
     if (run_src("def f(bp):\n    bp.wait_for(bp.gpio(1).read() == 1, timeout=1 * ms, every=200 * us)\n    bp.gpio(1).high()\n", &r) == 0) {
@@ -603,8 +623,42 @@ static void test_vars(void)
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 
+/* bp.uart.wait_for: the bytes across reads, the steps after it from when the pod saw them; a timeout; a held UART. */
+static void test_uart_wait(void)
+{
+    seq_run_t r;
+    const char *src = "def f(bp):\n    bp.uart.wait_for(b\"APP_OK\", timeout=50 * ms, rx=3, tx=4)\n    sleep(1 * ms)\n    bp.gpio(1).high()\n";
+    g_uart_rx = "boot...APAPP_OK\r\n";
+    g_uart_ends = 0;
+    if (run_src(src, &r) == 0) {
+        CHECK(!r.failed && g_ncalls == 1 && !g_uart_armed && g_uart_ends == 1, "uart met: %u %s", g_ncalls, r.result);
+        CHECK(strstr(r.result, "\"cmd\":\"uart.wait_for\"") && strstr(r.result, "\"measured_us\":") && strstr(r.result, "\"edge\":\"uart\""),
+              "uart result: %s", r.result);
+        const char *g = strstr(r.result, "\"cmd\":\"gpio\"");
+        const char *pl = g ? strstr(g, "\"late_us\":") : NULL;
+        CHECK(pl && strtol(pl + 10, NULL, 10) < 30, "after it on time: %s", g ? g : r.result);
+        seq_run_free(&r);
+    }
+    g_uart_rx = "nothing here";
+    if (run_src(src, &r) == 0) {
+        CHECK(r.failed && g_ncalls == 0 && !g_uart_armed && strstr(r.result, "\"cat\":\"wait_timeout\"") && strstr(r.result, "did not come"),
+              "uart timeout: %s", r.result);
+        seq_run_free(&r);
+    }
+    g_uart_rx = NULL;
+    g_uart_busy = 1;
+    seq_err_t e;
+    compile(src);
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_WAIT && !strcmp(e.bp, "uart"), "uart held: %d %s", e.code, e.msg);
+    g_uart_busy = 0;
+    compile("def f(bp):\n    bp.uart.wait_for(b\"\", timeout=50 * ms, rx=3, tx=4)\n");
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_BAD_ARG, "empty pattern: %d %s", e.code, e.msg);
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
 int main(void)
 {
+    test_uart_wait();
     test_vars();
     test_flow_capture();
     test_flow_loop();

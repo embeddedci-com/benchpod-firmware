@@ -1107,10 +1107,54 @@ static int cap_plan(seq_run_t *r, uint32_t bit_ns, seq_err_t *e)
 /* A bp.wait_for step (class W): its pin, edge and timeout from the request; the latch it needs; set by the step
    before it when that is a bounded FPGA write at the same time (the latch is then set before that step's change, so
    a reply to it is never missed). */
+/* bp.uart.wait_for (class W, op uart_wait): its pattern into the pool, the UART's pins and rate. */
+static int uart_wait_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx, seq_err_t *e)
+{
+    const char *req = r->pool + st->req_off;
+    char v[64], m[SEQ_MSG_MAX];
+    uint8_t pat[SEQ_UART_PAT_MAX];
+    size_t pn = 0;
+    st->xf |= SEQ_XF_WAIT;
+    st->wedge = SEQ_EDGE_UART;
+    st->pin = (int8_t)(bp_json_get(req, "la", v, sizeof(v)) ? strtol(v, NULL, 10) : 0);
+    st->lo = bp_json_get(req, "tx", v, sizeof(v)) ? (int32_t)strtol(v, NULL, 10) : 0;
+    st->hi = bp_json_get(req, "baud", v, sizeof(v)) ? (int32_t)strtol(v, NULL, 10) : 0;
+    st->dur_us = bp_json_get(req, "timeout_us", v, sizeof(v)) ? (uint32_t)strtoul(v, NULL, 10) : 0u;
+    if (!bp_json_get(req, "data", v, sizeof(v)) || seq_b64_decode(v, strlen(v), pat, sizeof(pat), &pn) != 0 || pn == 0u) {
+        snprintf(m, sizeof(m), "step %u: bp.uart.wait_for takes 1 to %u bytes to wait for", idx, SEQ_UART_PAT_MAX);
+        return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "for example bp.uart.wait_for(b\"APP_OK\", timeout=2 * s)");
+    }
+    if (st->pin < 1 || st->pin > 14 || st->lo < 1 || st->lo > 14 || st->lo == st->pin || st->hi < 300 || st->hi > 3000000) {
+        snprintf(m, sizeof(m), "step %u: bp.uart.wait_for needs two LA pins (rx, tx) and a baud rate of 300 to 3000000", idx);
+        return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "set uart_rx and uart_tx in the wiring profile, or pass rx=, tx=, baud=");
+    }
+    if (st->dur_us == 0u || st->dur_us > SEQ_WAIT_TIMEOUT_MAX_US) {
+        snprintf(m, sizeof(m), "step %u: bp.uart.wait_for needs a timeout above 0 s and at most 600 s", idx);
+        return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "for example timeout=2 * s");
+    }
+    if (r->h.exec && (!r->h.uart || r->h.uart(r->h.ctx, SEQ_UART_CHECK, (unsigned)st->pin, (unsigned)st->lo, (uint32_t)st->hi, NULL, 0) != 0)) {   /* not the WASM planner */
+        snprintf(m, sizeof(m), "step %u: bp.uart.wait_for needs the pod's UART, which a UART session holds", idx);
+        return wait_refuse(e, st, (int)idx, "uart", m, "close the UART session (uart_proxy_stop), then run again");
+    }
+    char lp[SEQ_UART_PAT_MAX + 1u];
+    lp[0] = (char)pn;
+    memcpy(lp + 1, pat, pn);
+    char *q = pool_put(r, lp, pn + 1u);   /* a length byte, then the bytes */
+    if (!q) return perr(e, SEQ_E_TOO_LONG, st, (int)idx, "the program is too large", NULL, NULL, "use fewer or shorter commands");
+    if (!sp->body_seen) { const int rc = body_start(r, sp, e); if (rc) return rc; }
+    snprintf(m, sizeof(m), "step %u (bp.uart.wait_for)", idx);
+    { const int rc = wait_pin_check(r, sp, st, (int)idx, st->pin, m, e); if (rc) return rc; }
+    st->key_off = (uint16_t)(q - r->pool);
+    st->comp_ns = SEQ_UART_DETECT_NS;
+    r->uses_la = true;
+    return 0;
+}
+
 static int wait_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx, seq_err_t *e)
 {
     const char *req = r->pool + st->req_off;
     char v[24];
+    if (strstr(req, "\"op\":\"uart_wait\"")) return uart_wait_step(r, sp, st, idx, e);
     long la = bp_json_get(req, "la", v, sizeof(v)) ? strtol(v, NULL, 10) : 0;
     const uint32_t to = bp_json_get(req, "timeout_us", v, sizeof(v)) ? (uint32_t)strtoul(v, NULL, 10) : 0u;
     char ed[12] = "";

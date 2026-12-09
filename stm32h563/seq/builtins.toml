@@ -135,6 +135,15 @@ returns = "none"
 sdk = "BenchPod.wait_for"
 
 [[builtin]]
+name = "uart.wait_for"
+verb = "sequence"
+args = [{ name = "pattern", kind = "bytes", enc = "b64url" }, { name = "timeout", kind = "number", scale = 1000000 }, { name = "rx", kind = "pin", wiring = "uart_rx" }, { name = "tx", kind = "pin", wiring = "uart_tx" }, { name = "baud", kind = "int", default = 115200 }]
+request = { op = "uart_wait", data = "$pattern", timeout_us = "$timeout", la = "$rx", tx = "$tx", baud = "$baud" }
+class = "W"
+returns = "none"
+sdk = "BenchPod.uart.wait_for"
+
+[[builtin]]
 name = "pull"
 verb = "la_pull"
 args = [{ name = "pin", kind = "pin" }, { name = "direction", kind = "string", values = ["up", "down", "off"] }]

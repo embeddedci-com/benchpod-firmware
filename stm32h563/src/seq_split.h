@@ -158,6 +158,9 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1, SEQ_LV_HARD = 2 };
 #define SEQ_EDGE_RISING  1u
 #define SEQ_EDGE_FALLING 2u
 #define SEQ_EDGE_EITHER  3u
+#define SEQ_EDGE_UART    4u    /* not an edge: bp.uart.wait_for (bytes on the soft UART, seq_hooks_t.uart) */
+#define SEQ_UART_PAT_MAX 32u   /* bytes of its pattern */
+#define SEQ_UART_DETECT_NS 200000u   /* from the last byte's stop bit to the executor seeing it (FIFO polls) */
 /* the latch's detection time (from the edge to the end of the status read that sees it) and the reaction (to the
    earliest step after it) of a wait with this timeout */
 uint32_t seq_wait_detect_ns(uint32_t timeout_us, uint32_t bit_ns);

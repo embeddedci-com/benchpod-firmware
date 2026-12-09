@@ -48,7 +48,7 @@ static int64_t body_last_end(const seq_run_t *r)
 }
 
 static long rnd(double v) { return (long)(v >= 0 ? v + 0.5 : v - 0.5); }
-static const char *edge_name(uint8_t e) { return e == SEQ_EDGE_FALLING ? "falling" : e == SEQ_EDGE_EITHER ? "edge" : "rising"; }
+static const char *edge_name(uint8_t e) { return e == SEQ_EDGE_FALLING ? "falling" : e == SEQ_EDGE_EITHER ? "edge" : e == SEQ_EDGE_UART ? "uart" : "rising"; }
 
 /* A wait_for step: its edge (measured_us, from t0 like every time here), how long it waited, when the executor saw it. */
 static void wait_json(bp_emit_t *e, const seq_pstep_t *st, const seq_sres_t *rs, double sh)
@@ -91,12 +91,15 @@ static const char *fault_text(const seq_run_t *r, char *m, size_t cap)
         [SEQ_FM_DEADLINE] = "the deadline ran out",
         [SEQ_FM_WAIT_POLL] = "bp.wait_for: the condition was not met within its timeout",
         [SEQ_FM_SET_EVAL] = "an assignment's value could not be evaluated (a name not assigned on this path, or a failed read)",
+        [SEQ_FM_UART_ARM] = "bp.uart.wait_for: the UART could not be armed (a UART session took it)",
+        [SEQ_FM_UART_READ] = "bp.uart.wait_for: reading the UART failed",
+        [SEQ_FM_UART_TIMEOUT] = "bp.uart.wait_for: the bytes did not come within the timeout",
         [SEQ_FM_ARG_EVAL] = "an argument could not be evaluated (a name not assigned on this path, or a failed read)",
     };
     const unsigned id = r->fault_id;
     const bool start = id == SEQ_FM_START_STATUS || id == SEQ_FM_START_EDGE;
     const seq_pstep_t *st = r->fault_step < r->nsteps ? &r->steps[r->fault_step] : NULL;
-    if (id == SEQ_FM_NONE || id > SEQ_FM_ARG_EVAL) return r->fault_msg;
+    if (id == SEQ_FM_NONE || id > SEQ_FM_UART_TIMEOUT) return r->fault_msg;
     if (id < sizeof(k) / sizeof(k[0]) && k[id]) snprintf(m, cap, "%s", k[id]);
     else if (id == SEQ_FM_WAIT_STATUS || id == SEQ_FM_START_STATUS)
         snprintf(m, cap, "%s: the FPGA's edge latch did not answer", start ? "start_on" : "bp.wait_for");
@@ -133,14 +136,17 @@ static bool step_json(bp_emit_t *e, const seq_run_t *r, unsigned i, const seq_sr
     if (st->kind == SQ_K_DEADLINE) {   /* a polled wait_for or a deadline block: how long it took, whether it ran out */
         char w[24];
         seq_fmt_num(rs->value, w, sizeof(w));
-        bp_emit(e, "\"cmd\":\"%s\",\"sec\":\"body\",\"ok\":%s,\"waited_us\":%s,\"expired\":%s}", (st->flags & SQ_SF_WAIT) ? "wait_for" : "deadline",
+        bp_emit(e, "\"cmd\":\"%s\",\"sec\":\"body\",\"ok\":%s,\"waited_us\":%s,\"expired\":%s", (st->flags & SQ_SF_WAIT) ? "wait_for" : "deadline",
                 rs->ran == 1 ? "true" : "false", w, (rs->hard & 0x80u) ? "true" : "false");
+        /* a polled wait that was met: its last read's time (from the body's first t0) */
+        if ((st->flags & SQ_SF_WAIT) && rs->ran == 1 && !(rs->hard & 0x80u) && rs->fpga_ts >= 0) bp_emit(e, ",\"measured_us\":%ld", (long)rs->fpga_ts);
+        bp_emit_raw(e, "}");
         if (!fits(e)) { bp_emit_rewind(e, mark); return false; }
         return true;
     }
     bp_emit_raw(e, "\"cmd\":");
     if (st->xf & SEQ_XF_WAIT) {
-        bp_emit_raw(e, "\"wait_for\",\"sec\":\"body\"");
+        bp_emit_raw(e, st->wedge == SEQ_EDGE_UART ? "\"uart.wait_for\",\"sec\":\"body\"" : "\"wait_for\",\"sec\":\"body\"");
         wait_json(e, st, rs, sh);
         bp_emit_raw(e, "}");
         if (!fits(e)) { bp_emit_rewind(e, mark); return false; }

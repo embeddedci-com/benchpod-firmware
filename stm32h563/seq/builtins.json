@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "table_hash": "0xFFE58098",
+ "table_hash": "0x6FA309EA",
  "builtins": [
   {
    "name": "gpio.high",
@@ -269,6 +269,47 @@
    "class": "W",
    "returns": "none",
    "sdk": "BenchPod.wait_for"
+  },
+  {
+   "name": "uart.wait_for",
+   "verb": "sequence",
+   "args": [
+    {
+     "name": "pattern",
+     "kind": "bytes",
+     "enc": "b64url"
+    },
+    {
+     "name": "timeout",
+     "kind": "seconds"
+    },
+    {
+     "name": "rx",
+     "kind": "pin",
+     "wire": "uart_rx"
+    },
+    {
+     "name": "tx",
+     "kind": "pin",
+     "wire": "uart_tx"
+    },
+    {
+     "name": "baud",
+     "kind": "int",
+     "default": 115200
+    }
+   ],
+   "request": {
+    "op": "uart_wait",
+    "data": "$pattern",
+    "timeout_us": "$timeout|us",
+    "la": "$rx",
+    "tx": "$tx",
+    "baud": "$baud"
+   },
+   "class": "W",
+   "returns": "none",
+   "sdk": "BenchPod.uart.wait_for"
   },
   {
    "name": "pull",

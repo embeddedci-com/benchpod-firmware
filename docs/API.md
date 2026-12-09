@@ -4484,6 +4484,16 @@ def ramp_check(bp, n=20):
 - **Polled waits.** `bp.wait_for(condition, timeout=T, every=E)` reads until the condition is true,
   every `E` (default 100 us when the condition reads the ADC, 10 us otherwise); `timeout` is required and
   its expiry is a `wait_timeout` fault. The edge form `bp.wait_for(rising(pin), timeout=...)` is unchanged.
+  The result's `{"cmd":"wait_for"}` entry of a wait that was met has `measured_us`: the time of the read that
+  met it, from t0.
+- **UART waits.** `bp.uart.wait_for(b"APP_OK", timeout=2 * s)` arms the pod's UART when the step's time
+  comes (its FIFO emptied: only bytes received after that count) and waits until the last bytes received
+  are the pattern (1 to 32 bytes). `rx` and `tx` default to the wiring's `uart_rx` and `uart_tx`, `baud` to
+  115200. The steps after it count from when the pod saw the bytes, like after an edge: its result entry
+  (`"cmd":"uart.wait_for"`, `"edge":"uart"`) has `measured_us` (that time, to about 0.2 ms: the pod polls
+  the UART's FIFO) and `waited_us`. A timeout is a `wait_timeout` fault. A UART session (`uart_proxy_start`)
+  holding the UART refuses the run (`seq_wait_unavailable`, reason `uart`); the wait disarms the UART when it
+  ends.
 - **Names that change.** A name assigned inside a block, or assigned before a block and again inside
   it, is a variable: the pod sets it when it gets to the assignment (it takes no time of its own), so a
   counter carries from one iteration to the next and the code after the block sees the value of the

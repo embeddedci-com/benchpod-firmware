@@ -1473,7 +1473,7 @@ area = "protocol"
 since = "next"
 args = { step = "int", line = "int", reason = "str", detail = "str", fix = "str" }
 message = "Step {step} (line {line}) cannot wait for its edge ({reason}): {detail}"
-cause = "A bp.wait_for step, or the run's start_on option (step -1), waits for an edge on an LA pin with the FPGA's edge latch. reason says why it cannot: gateware (older than version 70, no edge latch), pin (the pod drives the pin: an output, a bus or an emulation on it, or the run's trigger_out or mark_steps pin), trigger_out (start_on with trigger_out: t0 is the external edge), capture (start_on with a run's capture). Nothing ran."
+cause = "A bp.wait_for step, or the run's start_on option (step -1), waits for an edge on an LA pin with the FPGA's edge latch. reason says why it cannot: gateware (older than version 70, no edge latch), pin (the pod drives the pin: an output, a bus or an emulation on it, or the run's trigger_out or mark_steps pin), trigger_out (start_on with trigger_out: t0 is the external edge), capture (start_on with a run's capture), uart (bp.uart.wait_for: a UART session holds the pod's UART; close it first). Nothing ran."
 [BP0113.fix]
 sdk = "follow the fix in the error: make the pin an input, drop trigger_out or the capture, or update the pod's firmware"
 cli = "make the pin an input, drop trigger_out or the capture, or update the pod's firmware, then run again"

@@ -20,6 +20,7 @@
 #include "gw_caps.h"
 #include "cmd_opcodes.h"
 #include "la_pins.h"          /* p_wait_pin */
+#include "signal_engine.h"    /* p_uart: the soft UART */
 
 #include <stdio.h>
 #include <string.h>
@@ -113,6 +114,25 @@ static int p_hard_status(void *c, uint8_t st[4]) { (void)c; return fpga_strobe_x
 static int p_hard_edge(void *c, uint8_t cfg) { (void)c; return fpga_strobe_xfer(CMD_STROBE_EDGE, &cfg, 1u, NULL); }
 static int p_wait_pin(void *c, unsigned la) { (void)c; return la_fn_drives(la_pins_fn(la), la_pins_gpio(la)) ? 1 : 0; }
 
+/* bp.uart.wait_for: the soft UART, armed for the wait unless a UART session holds it. */
+static bool s_seq_uart;
+static int p_uart(void *c, int op, unsigned rx, unsigned tx, uint32_t baud, uint8_t *buf, size_t cap)
+{
+    (void)c;
+    switch (op) {
+    case SEQ_UART_CHECK: return fpga_uart_armed() ? -1 : 0;
+    case SEQ_UART_BEGIN:
+        if (fpga_uart_config(rx, tx, baud, true) != 0) return -1;
+        s_seq_uart = true;
+        return 0;
+    case SEQ_UART_READ: return (int)fpga_uart_read(buf, cap);
+    default:
+        if (s_seq_uart) fpga_uart_disable();
+        s_seq_uart = false;
+        return 0;
+    }
+}
+
 static const seq_ports_t k_ports = {
     .compile = seq_port_compile, .prepare = seq_port_prepare, .result = seq_port_result, .exec = p_exec, .gate = p_gate, .ticks = p_ticks,
     .idle = p_idle, .alloc = p_alloc, .release = p_free, .clock_acquire = p_clock_acquire, .clock_release = p_clock_release,
@@ -121,7 +141,7 @@ static const seq_ports_t k_ports = {
     .link_bit_ns = p_link_bit_ns, .mask = p_mask, .unmask = p_unmask, .split_exec = p_split_exec, .split_post = p_split_post,
     .split_poll = p_split_poll, .split_pre = p_split_pre, .cap_facts = p_cap_facts, .cap = p_cap,
     .hard_avail = p_hard_avail, .hard_arm = p_hard_arm, .hard_fire = p_hard_fire, .hard_wait = p_hard_wait, .hard_status = p_hard_status,
-    .hard_edge = p_hard_edge, .wait_pin = p_wait_pin,
+    .hard_edge = p_hard_edge, .wait_pin = p_wait_pin, .uart = p_uart,
 };
 
 void seq_poll(void) { seq_cmd_poll(&k_ports); }
