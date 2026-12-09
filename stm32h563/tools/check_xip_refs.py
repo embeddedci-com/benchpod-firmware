@@ -145,6 +145,19 @@ _start:
     .section .rodata
     .word wait
 """, True, "holds the address of wait"),
+    # An even word at wait's address is a data pointer into the shared RAM window, not a
+    # function pointer (those carry the Thumb bit): it links clean.
+    ("an even data word at wait's address", """
+    .syntax unified
+    .thumb
+    .text
+    .global _start
+    .thumb_func
+_start:
+    ldr r0, =0x2009b10c
+    bx lr
+    .ltorg
+""", False, None),
     # Two instructions, at .text+2: as one word they read 0x2009b10c, wait's address. They are
     # code, not data, so this links clean (the halfword scan up to v64 flagged it).
     ("two instructions that read as wait's address", """
@@ -178,7 +191,7 @@ def self_test():
             subprocess.run([prefix + "as", "-mcpu=cortex-m33", "-o", path(f"c{i}.o"), path(f"c{i}.s")], check=True)
             elf = path(f"c{i}.elf")
             subprocess.run([prefix + "ld", "-T", path("t.ld"), "-o", elf, path(f"c{i}.o"), path("xip.o")], check=True)
-            if not want_fail:
+            if not want_fail and "two instructions" in name:
                 # the case must really contain the look-alike word at a halfword offset
                 b = section_bytes(elf, ".text")
                 if struct.unpack_from("<I", b, 2)[0] != WAIT:
@@ -205,6 +218,7 @@ def main(elf, build):
     syms_by_sec = symbols(elf)
     bad = []
     all_syms = {}    # address -> name, over every image (internal code may hold none of them)
+    all_funcs = set()  # the addresses in all_syms that are functions
     allowed = set()  # the tables and the images' first bytes
     ranges = []      # (lo, hi) of each image
     info = []
@@ -221,6 +235,7 @@ def main(elf, build):
                 names.setdefault(a & ~1, set()).add(n)
                 if is_f:
                     funcs.add(a & ~1)
+                    all_funcs.add(a & ~1)
         allowed |= {a for a, n in names.items() if n & {table, start}}
         tlo = next((a for a, n in names.items() if table in n), lo)
         info.append((img, sec, lo, size, funcs, all_syms, tlo))
@@ -259,6 +274,10 @@ def main(elf, build):
                 bad.append(f".text+{a - vma:#x} ({a:#010x}): objdump says .word {v:#010x}, the bytes disagree")
                 continue
             w = v & ~1
+            # A pointer to Thumb code always has bit 0 set: an even word at a function's address
+            # is a data pointer into the RAM window the images share (adc_pool), not a callback.
+            if w in all_funcs and not (v & 1):
+                continue
             if w in all_syms and w not in allowed:
                 ctx = "\n".join("      " + ln for ln in dis_lines[max(0, k - 12):k + 3])
                 bad.append(f".text+{a - vma:#x} ({a:#010x}) holds the address of {all_syms[w]} "
@@ -271,7 +290,10 @@ def main(elf, build):
         vma, _ = secs[name]
         b = section_bytes(elf, name)
         for i in range(0, len(b) - 3, 4):
-            w = struct.unpack_from("<I", b, i)[0] & ~1
+            v = struct.unpack_from("<I", b, i)[0]
+            w = v & ~1
+            if w in all_funcs and not (v & 1):
+                continue
             if w in all_syms and w not in allowed:
                 bad.append(f"{name}+{i:#x} ({vma + i:#010x}) holds the address of {all_syms[w]}")
 

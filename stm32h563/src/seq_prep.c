@@ -283,14 +283,16 @@ static int build_call(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, se
                 } else {
                     bp_emit_raw(&em, "[");
                     if (v->t == SQ_TY_BYTES) for (unsigned i = 0; i < n; i++) bp_emit(&em, "%s%u", i ? "," : "", bytes[i]);
-                    else for (unsigned i = 0; i < v->n; i++) { double d; memcpy(&d, v->p + 8u * i, 8); bp_emit(&em, "%s%.12g", i ? "," : "", d); }
+                    else for (unsigned i = 0; i < v->n; i++) { double d; char nb[40]; memcpy(&d, v->p + 8u * i, 8); seq_fmt_num(d, nb, sizeof(nb)); bp_emit(&em, "%s%s", i ? "," : "", nb); }
                     bp_emit_raw(&em, "]");
                 }
             } else {
                 double d = v->num;
-                if (ar->scale) bp_emit(&em, "%.0f", d * (double)ar->scale >= 0 ? floor(d * (double)ar->scale + 0.5) : ceil(d * (double)ar->scale - 0.5));
-                else if (ac->kind == SEQ_K_NUM) bp_emit(&em, "%.12g", d);
-                else bp_emit(&em, "%.0f", d);
+                char nb[40];
+                if (ar->scale) seq_fmt_num(d * (double)ar->scale >= 0 ? floor(d * (double)ar->scale + 0.5) : ceil(d * (double)ar->scale - 0.5), nb, sizeof(nb));
+                else if (ac->kind == SEQ_K_NUM) seq_fmt_num(d, nb, sizeof(nb));
+                else seq_fmt_num(d >= 0 ? floor(d + 0.5) : ceil(d - 0.5), nb, sizeof(nb));
+                bp_emit_raw(&em, nb);
             }
         }
     }
@@ -306,7 +308,9 @@ static int build_call(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, se
         /* the reply key and its scale ride in the pool, after the request: the executor has no table */
         char *q = r->pool + r->pool_len + (uint32_t)em.len + 1u;
         const size_t room = r->pool_cap - (r->pool_len + (uint32_t)em.len + 1u);
-        const int kn = snprintf(q, room, "%s%c%.17g", bd->value_key, '\0', bd->value_scale);
+        char sb[40];
+        seq_fmt_num(bd->value_scale, sb, sizeof(sb));
+        const int kn = snprintf(q, room, "%s%c%s", bd->value_key, '\0', sb);
         if (kn < 0 || (size_t)kn + 1u >= room) return perr(e, SEQ_E_TOO_LONG, st, (int)idx, step_txt, ": the program is too large", NULL, "use fewer or shorter commands");
         st->key_off = (uint16_t)(r->pool_len + (uint32_t)em.len + 1u);
         r->pool_len += (uint32_t)strlen(bd->value_key) + 1u + (uint32_t)strlen(q + strlen(bd->value_key) + 1u) + 1u;
@@ -413,8 +417,10 @@ int seq_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t 
                 if (st->kind == SQ_K_AT) {
                     if (tk < cursor[s]) {
                         char m[SEQ_MSG_MAX];
-                        snprintf(m, sizeof(m), "step %u: at(%.6g s) is before the %.6g s the earlier steps already reach", idx, v.num,
-                                 (double)cursor[s] / (double)SEQ_TICKS_PER_S);
+                        char na[40], nc[40];
+                        seq_fmt_num(v.num, na, sizeof(na));
+                        seq_fmt_num((double)cursor[s] / (double)SEQ_TICKS_PER_S, nc, sizeof(nc));
+                        snprintf(m, sizeof(m), "step %u: at(%s s) is before the %s s the earlier steps already reach", idx, na, nc);
                         rc = perr(e, SEQ_E_TIME_BACKWARDS, st, (int)idx, m, NULL, NULL, "use increasing times for at(), or sleep() for relative waits");
                         seq_run_free(r); return rc;
                     }

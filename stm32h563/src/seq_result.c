@@ -25,7 +25,7 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
         const seq_env_t env = { r->prog, r->params, r->locals, r->nlocals, r->res_fn, (void *)r };
         seq_val_t v;
         char et[48];
-        if (seq_eval(&env, r->steps[ret].expr, &v, et, sizeof(et)) == SEQ_EV_OK && v.t == SQ_TY_NUM) bp_emit(&e, "%.12g", v.num);
+        if (seq_eval(&env, r->steps[ret].expr, &v, et, sizeof(et)) == SEQ_EV_OK && v.t == SQ_TY_NUM) { char nb[40]; seq_fmt_num(v.num, nb, sizeof(nb)); bp_emit_raw(&e, nb); }
         else bp_emit_raw(&e, "null");
     } else bp_emit_raw(&e, "null");
 
@@ -50,7 +50,7 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
         if (rs->ran) {
             if (st->sec != SQ_SEC_SETUP) bp_emit(&e, ",\"issued_us\":%ld,\"end_us\":%ld,\"late_us\":%ld", (long)rs->issued_us, (long)rs->end_us, (long)rs->late_us);
             bp_emit(&e, ",\"ok\":%s", rs->ran == 1 ? "true" : "false");
-            if (st->flags & SQ_SF_RESULT && rs->ran == 1) bp_emit(&e, ",\"data\":{\"value\":%.12g}", rs->value);
+            if (st->flags & SQ_SF_RESULT && rs->ran == 1) { char nb[40]; seq_fmt_num(rs->value, nb, sizeof(nb)); bp_emit(&e, ",\"data\":{\"value\":%s}", nb); }
         } else bp_emit_raw(&e, ",\"ok\":false,\"ran\":false");
         bp_emit_raw(&e, ",\"unsplit\":true}");
         if (!bp_emit_ok(&e)) { bp_emit_rewind(&e, mark); break; }

@@ -52,13 +52,6 @@ int sd_builtin_find(const char *name, size_t len) {
 /* ---- pure numeric operations ---- */
 #define NAN_ sd_nan()
 
-int64_t sd_to_i64(double v) {
-    if (v != v) return 0;
-    if (v >= 9223372036854775807.0) return INT64_MAX;
-    if (v <= -9223372036854775808.0) return INT64_MIN;
-    return (int64_t)v;   /* truncates toward zero */
-}
-
 double sd_sat(double v, int bits, bool is_signed) {
     if (v != v) return 0;
     double r = round(v);
@@ -242,103 +235,7 @@ int sd_builtin_num(int id, const double *a, unsigned n, double *out) {
     return SD_OK;
 }
 
-/* ---- number formatting (templates) ---- */
-typedef struct { char *o; size_t cap, n; } wbuf_t;
-static void wch(wbuf_t *w, char c) { if (w->n < w->cap) w->o[w->n] = c; w->n++; }
-static void wstr(wbuf_t *w, const char *s, size_t n) { for (size_t i = 0; i < n; i++) wch(w, s[i]); }
-
-/* Decimal digits of u into d (reversed); returns the count. */
-static unsigned udigits(uint64_t u, char *d) {
-    unsigned n = 0;
-    do { d[n++] = (char)('0' + u % 10u); u /= 10u; } while (u);
-    return n;
-}
-
-static const double P10[] = { 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12,
-                              1e13, 1e14, 1e15 };
-
-/* body: the digits (and point) of |v| without sign; returns length.  From 1e18 on, the
-   exponent form d.dddddde+NN (one fixed way on every platform). */
-static size_t fixed_body(double a, unsigned prec, char *body, size_t cap) {
-    char d[24];
-    size_t n = 0;
-    double sc = a * P10[prec];
-    if (a < 1e18 && sc < 9.2e18) {
-        uint64_t s = (uint64_t)llround(sc);
-        uint64_t ip = s / (uint64_t)P10[prec], fp = s % (uint64_t)P10[prec];
-        unsigned k = udigits(ip, d);
-        for (unsigned i = 0; i < k && n < cap; i++) body[n++] = d[k - 1 - i];
-        if (prec) {
-            if (n < cap) body[n++] = '.';
-            k = udigits(fp, d);
-            for (unsigned i = k; i < prec && n < cap; i++) body[n++] = '0';
-            for (unsigned i = 0; i < k && n < cap; i++) body[n++] = d[k - 1 - i];
-        }
-    } else {
-        unsigned e = 0;
-        while (a >= 10.0 && e < 400) { a /= 10.0; e++; }
-        n = fixed_body(a, 6, body, cap > 8 ? cap - 6 : cap);
-        if (n + 6 <= cap) {
-            body[n++] = 'e'; body[n++] = '+';
-            body[n++] = (char)('0' + e / 100); body[n++] = (char)('0' + e / 10 % 10); body[n++] = (char)('0' + e % 10);
-        }
-    }
-    return n;
-}
-
-size_t sd_fmt_num(double v, uint8_t flags, uint8_t width, uint8_t prec, uint8_t conv, char *out,
-                  size_t cap) {
-    char body[64];
-    size_t bn = 0;
-    bool neg = false;
-    if (v != v) {
-        memcpy(body, "nan", 3); bn = 3;
-    } else if (v == sd_inf() || v == -sd_inf()) {
-        neg = v < 0;
-        memcpy(body, "inf", 3); bn = 3;
-    } else if (conv == SDC_D) {
-        int64_t i = sd_to_i64(v);
-        neg = i < 0;
-        uint64_t u = neg ? (uint64_t)0 - (uint64_t)i : (uint64_t)i;
-        char d[24];
-        unsigned k = udigits(u, d);
-        for (unsigned q = 0; q < k; q++) body[bn++] = d[k - 1 - q];
-    } else if (conv == SDC_X || conv == SDC_XU) {
-        uint64_t u = (uint64_t)sd_to_i64(v);
-        const char *hx = conv == SDC_X ? "0123456789abcdef" : "0123456789ABCDEF";
-        char d[20];
-        unsigned k = 0;
-        do { d[k++] = hx[u & 15u]; u >>= 4; } while (u);
-        for (unsigned q = 0; q < k; q++) body[bn++] = d[k - 1 - q];
-    } else if (conv == SDC_F) {
-        neg = v < 0;
-        bn = fixed_body(neg ? -v : v, (flags & SDF_PREC) ? (prec > 15 ? 15 : prec) : 6, body, sizeof(body));
-    } else {
-        /* default: a whole number as an integer, else up to 6 decimals without trailing zeros */
-        neg = v < 0;
-        double a = neg ? -v : v;
-        if (a == floor(a) && a < 1e15) {
-            bn = fixed_body(a, 0, body, sizeof(body));
-        } else {
-            bn = fixed_body(a, 6, body, sizeof(body));
-            if (a < 1e18) {
-                while (bn > 1 && body[bn - 1] == '0') bn--;
-                if (bn > 1 && body[bn - 1] == '.') bn--;
-            }
-        }
-        if (bn == 1 && body[0] == '0') neg = false;   /* -0.0000001 prints 0 */
-    }
-    wbuf_t w = { out, cap, 0 };
-    char sign = neg ? '-' : ((flags & SDF_PLUS) ? '+' : 0);
-    size_t len = bn + (sign ? 1u : 0u);
-    size_t pad = width > len ? width - len : 0;
-    if (!(flags & SDF_MINUS) && !(flags & SDF_ZERO)) for (size_t i = 0; i < pad; i++) wch(&w, ' ');
-    if (sign) wch(&w, sign);
-    if (!(flags & SDF_MINUS) && (flags & SDF_ZERO)) for (size_t i = 0; i < pad; i++) wch(&w, '0');
-    wstr(&w, body, bn);
-    if (flags & SDF_MINUS) for (size_t i = 0; i < pad; i++) wch(&w, ' ');
-    return w.n > cap ? cap + 1 : w.n;
-}
+/* number formatting (sd_fmt_num, sd_to_i64): sensor_def_math.c, shared with the sequence engine */
 
 /* ---- string built-ins ---- */
 static void civil_from_days(int64_t z, int64_t *y, unsigned *m, unsigned *d) {

@@ -414,8 +414,9 @@ static bool dispatch_gate(int conn_id, const char *cmd, const cmd_desc_t *d, con
 
     /* A client older than this firmware takes (features.toml min_client_api): refused first, on
        every JSON transport (LAN, USB, cloud command channel, cloud tunnels), so it hears this
-       before any other refusal. The EMC test build's own loop is not a client. */
-    if (conn_id != CH_EMI_CONN) {
+       before any other refusal. The EMC test build's own loop is not a client, and neither is a
+       sequence step: the `sequence` command that carries it already passed this check. */
+    if (conn_id != CH_EMI_CONN && !s_seq_exec) {
         int32_t sent = 0;
         if (!cmd_gate_client_api(d, buf, BP_MIN_CLIENT_API, &sent)) {
             bp_err_client_too_old(conn_id, sent, (int32_t)BP_MIN_CLIENT_API, (int32_t)BP_API);

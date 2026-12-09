@@ -10,6 +10,7 @@
 #include "sensor_def_int.h"   /* sd_pow */
 
 #include <string.h>
+#include <math.h>
 
 #define EV_STACK 16u
 #define EV_DEPTH 8u
@@ -177,4 +178,23 @@ static int eval_at(const seq_env_t *env, uint16_t expr, unsigned depth, seq_val_
 int seq_eval(const seq_env_t *env, uint16_t expr, seq_val_t *out, char *err, size_t err_cap)
 {
     return eval_at(env, expr, 0, out, err, err_cap);
+}
+
+size_t seq_fmt_num(double v, char *out, size_t cap)
+{
+    if (!cap) return 0;
+    const double a = v < 0 ? -v : v;
+    size_t n;
+    if (a == floor(a) && a < 1e15) {
+        n = sd_fmt_num(v, 0, 0, 0, SDC_DEFAULT, out, cap - 1);
+    } else {
+        n = sd_fmt_num(v, SDF_PREC, 0, 12, SDC_F, out, cap - 1);
+        if (n < cap) {
+            while (n > 1 && out[n - 1] == '0') n--;
+            if (n > 1 && out[n - 1] == '.') n--;
+        }
+    }
+    if (n >= cap) n = cap - 1;
+    out[n] = '\0';
+    return n;
 }

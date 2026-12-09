@@ -171,6 +171,10 @@ typedef struct {
 #define SEQ_EV_ERR   (-1)    /* err text set */
 /* Evaluate the EXPR record at `expr`. */
 int seq_eval(const seq_env_t *env, uint16_t expr, seq_val_t *out, char *err, size_t err_cap);
+/* A number as JSON text without printf (the pod's newlib-nano prints no floats; the WASM build
+   must give the same bytes): whole numbers below 1e15 as integers, others with up to 12
+   decimals and no trailing zeros. Writes a NUL; returns the length (cap-1 when cut). */
+size_t seq_fmt_num(double v, char *out, size_t cap);
 /* The constant record at `off` as a value. */
 void seq_const_val(const uint8_t *prog, uint16_t off, seq_val_t *out);
 /* Python truthiness of a value. */
