@@ -75,6 +75,21 @@ int  sm_set(const char *inst, unsigned n, const char *const keys[], const double
             char *err, size_t cap);
 int  sm_fault(const char *inst, const sd_fault_t *f, char *err, size_t cap);
 int  sm_fault_clear(const char *inst, char *err, size_t cap);
+/* Timed sequences: sensor_fault no_response / bus_stuck and sensor_fault_clear on an I2C or SPI emulation are one
+   config write (I2C_CONFIG / SPIT_CONFIG), made at the step's time; the manager's state follows after the window.
+   sm_seq_fault_state: a running I2C/SPI instance's slot and bus faults (SM_SEQ_*), -1 for any other.
+   sm_seq_config_frame: the config frame ([CMD][args], 8 or 9 bytes) for those faults, 0 when there is none.
+   Both run in prepare only, from the seqp image on the pod (seq_split_pod.c).
+   sm_seq_fault_post: after the write, the state the handler leaves (type 0: sensor_fault_clear, else an
+   sd_fault_type_t; dur_us 0: no duration), without writing the config again. <0 when the instance is gone.
+   A duration ends at the manager's poll, as the handler's does (in a run without async: after the run). */
+#define SM_SEQ_MUTE   0x01u   /* no_response on */
+#define SM_SEQ_STUCK  0x02u   /* bus_stuck on */
+#define SM_SEQ_OTHER  0x04u   /* another fault on, one that ends by itself, or the stimulus switches its faults:
+                                 the plan cannot follow */
+int      sm_seq_fault_state(const char *inst, uint8_t *slot, uint8_t *state, bool *i2c);
+unsigned sm_seq_config_frame(uint8_t slot, uint8_t state, uint8_t fr[9]);
+int      sm_seq_fault_post(uint8_t slot, uint8_t type, uint32_t dur_us);
 /* inst NULL = every instance. Releases pins, forgets the definition. 0 ok, <0 unknown. */
 int  sm_stop(const char *inst, char *err, size_t cap);
 int  sm_stim_start(double at_s, char *err, size_t cap);

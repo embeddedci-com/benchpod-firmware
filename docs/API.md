@@ -4211,6 +4211,7 @@ I/O voltage) makes later steps on it best effort. `setup()` and `finally` steps 
 | `spi.xfer` (`spi_xfer`) | at most 12 bytes; CS not held by an earlier transfer (`cs:"hold"` before the run); an SPI session open (before the run, or `spi.start` earlier in the program) | `bus` |
 | `i2c.write` (`i2c_xfer` without `read`) | 1 to 6 bytes; an I2C session open (before the run, or `i2c.start` earlier in the program) | `bus` |
 | `adc_read` | no `range`; the source has been routed for 20 ms: before the run (an earlier `adc_read` of the same source, for example) or by an earlier step (`dac_output("cal1")` for `cal1`), with no other analog command in between | `adc` |
+| `sensor.fault` (`sensor_fault`) with `no_response` or `bus_stuck`, `sensor.fault_clear` | an I2C or SPI sensor emulation running before the run (`bus_stuck`: I2C only); no other fault on it (or one with a duration); no stimulus switching its faults; no other sensor step or `fpga_image` earlier in the program, and no earlier fault with a duration on that sensor | `fpga` |
 
 The write is the same bytes the command writes: one frame per pin, about 6.9 us per pin at the FPGA link's
 3.906 MHz (13 us for a step train's frame, about 11 us for a DAC level). A `dac_output` level is one `DAC_CTRL`
@@ -4245,6 +4246,16 @@ outside any later window, before the next check that could use it, so `check` an
 as with the command. The command's 20 ms settle after routing is skipped: the source is already routed and
 settled, which is why the step needs that. A burst that is not settled fails the step with the command's
 message. Reads on `adc` need 0.2 ms between them.
+
+A bounded sensor fault is the one write the command makes to the emulation gateware: its `I2C_CONFIG` (or
+`SPIT_CONFIG` for SPI) frame with the mute and bus-stuck flags, from the sensor's faults, which the pod reads
+once before the run and follows through the program (about 24 us masked with the guard). `effect_us` is when
+the sensor stops (or starts again) answering. After the window the pod records the fault as the command
+does, without writing the frame again; `sensor_status` lists it. A duration ends at the sensor manager's next
+poll, as with the command: in a run without `async` that is after the run, so end a fault at a planned time
+with `sensor.fault_clear`. `bus_stuck` needs a duration of at most 1 s, as the command does (refused before
+the run). The other faults (`stuck`, `offset`, `gain`, `corrupt`, the UART and analog ones) change the
+values the sensor serves at the manager's next update, not at a write: best effort.
 
 A bounded `spi.xfer` or `i2c.write` writes the same frames to the FPGA's bus engine as the command, the
 first ones in the window: for SPI the chip select assert (`effect_us` is when CS falls) and the frame with

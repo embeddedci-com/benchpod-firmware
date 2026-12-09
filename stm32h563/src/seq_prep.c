@@ -353,6 +353,9 @@ static void req_verb(const seq_run_t *r, const seq_pstep_t *st, char *out, size_
 /* Beyond the 14 pins: the analog state (the path, the DAC's channel, a stream) that dac_out's split relies
    on. dac_out itself is followed by the pod's split (seq_split_pod.c). */
 #define SQ_UNK_ANALOG 0x4000u
+/* The sensor manager's state (instances, their faults) that the sensor_fault split relies on: any other sensor
+   step, or one that runs best effort, or a new image, and the pod's split stops following it. */
+#define SQ_UNK_SENSOR 0x8000u
 
 static uint16_t touches(const char *verb, uint16_t pins)
 {
@@ -361,15 +364,18 @@ static uint16_t touches(const char *verb, uint16_t pins)
     static const char *const ana[] = { "analog_path", "dac_stop", "current_out", "adc_read", "adc_range", "calibrate", "fpga_image", 0 };
     uint16_t m = 0;
     for (const char *const *v = ana; *v; v++) if (!strcmp(*v, verb)) m = SQ_UNK_ANALOG;
+    if (!strncmp(verb, "sensor_", 7) || !strcmp(verb, "fpga_image")) m |= SQ_UNK_SENSOR;
     for (const char *const *v = all; *v; v++) if (!strcmp(*v, verb)) return (uint16_t)(m | 0x3FFFu);
     for (const char *const *v = own; *v; v++) if (!strcmp(*v, verb)) return pins;
     return m;
 }
 
-/* What a split verb's prepare relies on: its pins, and for dac_out and adc_read the analog state. */
+/* What a split verb's prepare relies on: its pins, for dac_out and adc_read the analog state, for the sensor faults
+   the sensor manager's. */
 static uint16_t relies(const char *verb, uint16_t pins)
 {
-    return (uint16_t)(pins | ((!strcmp(verb, "dac_out") || !strcmp(verb, "adc_read")) ? SQ_UNK_ANALOG : 0u));
+    return (uint16_t)(pins | ((!strcmp(verb, "dac_out") || !strcmp(verb, "adc_read")) ? SQ_UNK_ANALOG : 0u) |
+                      (!strncmp(verb, "sensor_fault", 12) ? SQ_UNK_SENSOR : 0u));
 }
 
 static uint16_t frame_store(seq_run_t *r, const seq_frame_t *f)

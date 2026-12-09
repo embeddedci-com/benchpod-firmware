@@ -633,6 +633,81 @@ static void test_compile_refused(void) {
     CHECK(g_fpga.allocs == 0, "nothing leaked: %ld", g_fpga.allocs);
 }
 
+/* ---- timed sequences: the config frame a split sensor fault writes = the handler's write -------- */
+
+static bool i2c_frame_is(const uint8_t *fr, unsigned n, const fake_target_t *t, unsigned target) {
+    return n == 9 && fr[0] == 0x60 && fr[1] == target && fr[2] == t->addr7 && fr[3] == t->sda && fr[4] == t->scl &&
+           fr[5] == t->flags && fr[6] == t->page && fr[7] == t->mask && fr[8] == t->drdy;
+}
+
+static void test_seq_faults(void) {
+    fresh();
+    CHECK(define_text("r", k_drdy_def, strlen(k_drdy_def)), "drdy def: %s", g_err);
+    CHECK(define_text("spi", k_spi_def, strlen(k_spi_def)), "spi: %s", g_err);
+    CHECK(define_fixture("gps", "gps_nmea"), "gps");
+    CHECK(run("{\"cmd\":\"sensor_start\",\"instance\":\"r\",\"pins\":{\"sda\":1,\"scl\":2,\"drdy\":7}}"), "start: %s", g_err);
+    CHECK(run("{\"cmd\":\"sensor_start\",\"instance\":\"spi\",\"pins\":{\"sclk\":5,\"mosi\":6,\"miso\":8,\"cs\":9}}"), "spi: %s", g_err);
+    CHECK(run("{\"cmd\":\"sensor_start\",\"instance\":\"gps\",\"pins\":{\"tx\":11,\"rx\":12}}"), "gps: %s", g_err);
+    uint8_t slot = 0xFF, st = 0xFF, fr[9];
+    bool i2c = false;
+    CHECK(sm_seq_fault_state("r", &slot, &st, &i2c) == 0 && st == 0 && i2c, "state: slot %u st %u", slot, st);
+    CHECK(sm_seq_fault_state("gps", &slot, &st, &i2c) < 0, "a UART sensor has no config write");
+    CHECK(sm_seq_fault_state("nope", &slot, &st, &i2c) < 0, "unknown instance");
+
+    /* I2C: every bus-fault state's frame is what the handler writes for it */
+    static const struct { const char *on; uint8_t st; } k[] = {
+        { "{\"cmd\":\"sensor_fault\",\"instance\":\"r\",\"type\":\"no_response\"}", SM_SEQ_MUTE },
+        { "{\"cmd\":\"sensor_fault\",\"instance\":\"r\",\"type\":\"bus_stuck\",\"duration_s\":1}", SM_SEQ_MUTE | SM_SEQ_STUCK },
+        { "{\"cmd\":\"sensor_fault_clear\",\"instance\":\"r\"}", 0 },
+    };
+    CHECK(sm_seq_fault_state("r", &slot, &st, &i2c) == 0, "r");
+    for (unsigned i = 0; i < sizeof(k) / sizeof(k[0]); i++) {
+        const unsigned n = sm_seq_config_frame(slot, k[i].st, fr);
+        const unsigned c0 = g_fpga.t[0].configs;
+        CHECK(run(k[i].on), "%s: %s", k[i].on, g_err);
+        CHECK(g_fpga.t[0].configs == c0 + 1u && i2c_frame_is(fr, n, &g_fpga.t[0], 0), "%s: frame (%u bytes, flags %02x) is the handler's (flags %02x)",
+              k[i].on, n, fr[5], g_fpga.t[0].flags);
+        uint8_t st2 = 0;
+        CHECK(sm_seq_fault_state("r", &slot, &st2, &i2c) == 0 && (st2 & (uint8_t)~SM_SEQ_OTHER) == k[i].st, "state after: %u", st2);
+    }
+    /* bus_stuck ends by itself: reported as one the plan cannot follow */
+    CHECK(run("{\"cmd\":\"sensor_fault\",\"instance\":\"r\",\"type\":\"bus_stuck\",\"duration_s\":0.5}"), "stuck: %s", g_err);
+    CHECK(sm_seq_fault_state("r", &slot, &st, &i2c) == 0 && (st & SM_SEQ_OTHER), "bus_stuck has an end: %u", st);
+    run("{\"cmd\":\"sensor_fault_clear\",\"instance\":\"r\"}");
+
+    /* the post: the state the handler leaves, without a second config write */
+    const unsigned c0 = g_fpga.t[0].configs;
+    CHECK(sm_seq_fault_post(slot, SD_FAULT_NO_RESPONSE, 0) == 0 && g_fpga.t[0].configs == c0, "post: no write");
+    CHECK(run("{\"cmd\":\"sensor_status\",\"instance\":\"r\"}") && strstr(g_reply, "\"type\":\"no_response\""), "status: %s", g_reply);
+    CHECK(sm_seq_fault_state("r", &slot, &st, &i2c) == 0 && st == SM_SEQ_MUTE, "followed: %u", st);
+    CHECK(sm_seq_fault_post(slot, SD_FAULT_NONE, 0) == 0 && g_fpga.t[0].configs == c0, "clear post: no write");
+    CHECK(sm_seq_fault_state("r", &slot, &st, &i2c) == 0 && st == 0, "cleared: %u", st);
+    /* a duration: it ends at the manager's poll, as the handler's */
+    CHECK(sm_seq_fault_post(slot, SD_FAULT_NO_RESPONSE, 20000u) == 0 && g_fpga.t[0].configs == c0, "post with a duration");
+    CHECK(sm_seq_fault_state("r", &slot, &st, &i2c) == 0 && st == (SM_SEQ_MUTE | SM_SEQ_OTHER), "a fault that ends: %u", st);
+    poll_ms(25);
+    CHECK(sm_seq_fault_state("r", &slot, &st, &i2c) == 0 && st == 0 && !(g_fpga.t[0].flags & EMU_I2C_MUTE), "ended at the poll: %u, flags %02x",
+          st, g_fpga.t[0].flags);
+    /* an engine fault on: the plan cannot follow it */
+    CHECK(run("{\"cmd\":\"sensor_fault\",\"instance\":\"r\",\"type\":\"stuck\"}"), "stuck: %s", g_err);
+    CHECK(sm_seq_fault_state("r", &slot, &st, &i2c) == 0 && st == SM_SEQ_OTHER, "engine fault: %u", st);
+    run("{\"cmd\":\"sensor_fault_clear\",\"instance\":\"r\"}");
+
+    /* SPI: the frame is the handler's SPIT_CONFIG */
+    CHECK(sm_seq_fault_state("spi", &slot, &st, &i2c) == 0 && !i2c, "spi");
+    const unsigned n = sm_seq_config_frame(slot, SM_SEQ_MUTE, fr);
+    CHECK(run("{\"cmd\":\"sensor_fault\",\"instance\":\"spi\",\"type\":\"no_response\"}"), "spi mute: %s", g_err);
+    CHECK(n == 8 && fr[0] == 0x7C && memcmp(fr + 1, g_fpga.spi_cfg, 7) == 0 && (fr[4] & EMU_SPI_MUTE), "SPIT_CONFIG frame %u bytes, flags %02x", n, fr[4]);
+    /* gone */
+    CHECK(run("{\"cmd\":\"sensor_stop\",\"instance\":\"r\"}"), "stop");
+    uint8_t rs = 0, rst = 0;
+    CHECK(sm_seq_fault_state("spi", &rs, &rst, &i2c) == 0, "spi still runs");
+    CHECK(sm_seq_fault_state("r", &slot, &st, &i2c) < 0, "stopped");
+    CHECK(run("{\"cmd\":\"sensor_stop\",\"instance\":\"spi\"}"), "stop spi");
+    CHECK(sm_seq_fault_post(rs, SD_FAULT_NO_RESPONSE, 0) < 0, "post after the instance stopped");
+    sm_reset();
+}
+
 int main(void) {
     test_define();
     test_bme280_mpu();
@@ -641,6 +716,7 @@ int main(void) {
     test_all_buses();
     test_uart_requests();
     test_drdy_faults_stimulus();
+    test_seq_faults();
     test_analog();
     test_reply_sizes();
     test_out_of_memory();

@@ -31,6 +31,8 @@
 #include "target_power.h"               /* target_power_pending */
 #include "tca9554.h"
 #include "supply.h"
+#include "sensor_mgr.h"                 /* sm_seq_*: the sensor faults */
+#include "sensor_def.h"                 /* SD_FAULT_* */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,6 +52,7 @@ static struct {
     int64_t  path_t;         /* ticks: when the plan last moved the analog path (long before t0: before the run) */
     int8_t   spi, i2c;       /* the bus engine's session in the plan: -1 not read yet, 0 none, 1 open */
     bool     cs_held;        /* spi: CS held by an earlier spi.xfer(cs="hold") */
+    int8_t   sens[SM_MAX_INST];   /* sensor faults: each instance's bus faults in the plan (SM_SEQ_*), -1 not read yet */
 } s;
 
 void seq_pod_split_session(void *ctx, bool begin)
@@ -67,6 +70,7 @@ void seq_pod_split_session(void *ctx, bool begin)
         s.pwr_bad = false;
         s.path_t = INT64_MIN / 2;
         s.spi = s.i2c = -1;
+        memset(s.sens, -1, sizeof(s.sens));
     } else {
         la_pins_snap_restore(&s.snap);
         la_pins_mute(false);
@@ -322,12 +326,57 @@ static int prep_power(const char *json, seq_frame_t *f, char *why, size_t wc)
     return seq_frame_post(f, po, sizeof(po)) ? SEQ_SPLIT_BOUNDED : best(why, wc, "the frame does not fit");
 }
 
+/* sensor_fault no_response / bus_stuck and sensor_fault_clear on a running I2C or SPI emulation (f: the static
+   split): the one write the handler makes (regs_config: I2C_CONFIG or SPIT_CONFIG with the mute and bus-stuck
+   flags), for the instance's bus faults followed through the plan. Read once per instance, then followed; any
+   other sensor step makes prepare stop asking (SQ_UNK_SENSOR). A fault with a duration (bus_stuck always has
+   one) ends at the manager's poll, so the plan stops following that instance after it. */
+static int prep_sensor(const char *verb, const char *json, seq_frame_t *f, char *code, size_t cc, char *why, size_t wc)
+{
+    char inst[SM_NAME_MAX + 2] = "", ty[16] = "", ds[24] = "";
+    const bool clear = verb[12] != '\0';
+    uint8_t slot = 0, st = 0;
+    bool i2c = false;
+    if (!bp_json_get(json, "instance", inst, sizeof(inst)) || sm_seq_fault_state(inst, &slot, &st, &i2c) != 0)
+        return best(why, wc, "not a running I2C or SPI sensor emulation");
+    if (s.sens[slot] >= 0) st = (uint8_t)s.sens[slot];
+    s.sens[slot] = SM_SEQ_OTHER;   /* unless the step below is bounded */
+    uint8_t type = SD_FAULT_NONE;
+    double dur = -1.0;
+    if (!clear) {
+        (void)bp_json_get(json, "type", ty, sizeof(ty));
+        type = !strcmp(ty, "no_response") ? SD_FAULT_NO_RESPONSE : SD_FAULT_BUS_STUCK;
+        if (type == SD_FAULT_BUS_STUCK && !i2c) return best(why, wc, "bus_stuck applies to I2C sensors");
+        if (bp_json_get(json, "duration_s", ds, sizeof(ds)) && ds[0] && strcmp(ds, "null")) dur = atof(ds);
+        if (type == SD_FAULT_BUS_STUCK && (dur < 0 || dur > 1.0)) {   /* the handler's check (sensor_stim.c), no catalog code */
+            (void)code; (void)cc;
+            snprintf(why, wc, "invalid fault: bus_stuck lasts at most 1 s ('duration_s')");
+            return SEQ_SPLIT_REFUSE;
+        }
+    }
+    if (st & SM_SEQ_OTHER) return best(why, wc, "other faults are on (or end by themselves, or the stimulus switches them): they change at the manager's update");
+    const uint8_t nst = clear ? 0u : (uint8_t)(st | (type == SD_FAULT_NO_RESPONSE ? SM_SEQ_MUTE : SM_SEQ_STUCK));
+    uint8_t fr[9];
+    const unsigned n = sm_seq_config_frame(slot, nst, fr);
+    if (!n) return best(why, wc, "the emulation has no config write");
+    s.sens[slot] = dur >= 0 || type == SD_FAULT_BUS_STUCK ? (int8_t)SM_SEQ_OTHER : (int8_t)nst;
+    const uint32_t dus = dur > 0 ? (uint32_t)(dur * 1e6 + 0.5) : 0u;
+    const uint8_t fl = f->flags;
+    memset(f, 0, sizeof(*f));
+    f->kind = SEQ_FK_FPGA;
+    f->res = SEQ_RES_FPGA;
+    f->flags = fl;
+    (void)seq_frame_add(f, fr, n);
+    const uint8_t po[SEQ_PO_SENSOR_LEN] = { SEQ_PO_SENSOR, slot, type, (uint8_t)dus, (uint8_t)(dus >> 8), (uint8_t)(dus >> 16), (uint8_t)(dus >> 24) };
+    return seq_frame_post(f, po, sizeof(po)) ? SEQ_SPLIT_BOUNDED : best(why, wc, "the frame does not fit");
+}
+
 int seq_pod_split_prep(void *ctx, const char *json, uint8_t sec, uint64_t t, seq_frame_t *f, char *code, size_t cc,
                        char *why, size_t wc)
 {
     (void)ctx;
     code[0] = why[0] = '\0';
-    char verb[16];
+    char verb[24];
     if (!bp_json_get(json, "cmd", verb, sizeof(verb))) return SEQ_SPLIT_BEST;
     if (!strcmp(verb, "dac_out")) return prep_dac(json, t, f, code, cc, why, wc);
     if (!strcmp(verb, "adc_read")) return prep_adc(json, t, f, why, wc);
@@ -335,6 +384,7 @@ int seq_pod_split_prep(void *ctx, const char *json, uint8_t sec, uint64_t t, seq
     for (const char *const *v = bus; *v; v++) if (!strcmp(*v, verb)) return prep_bus(verb, json, f, why, wc);
     if (!strcmp(verb, "target_power")) return prep_power(json, f, why, wc);
     if (!strcmp(verb, "can_write")) return SEQ_SPLIT_BOUNDED;   /* resolved against the bus at the step */
+    if (!strncmp(verb, "sensor_fault", 12)) return prep_sensor(verb, json, f, code, cc, why, wc);
     /* the handlers' require_la_voltage: the profile's voltage now (what the first LA step would take) */
     if (!la_voltage_from_profile()) {
         snprintf(code, cc, "BP%04u", (unsigned)BP_E_LA_VOLTAGE_NOT_SET);

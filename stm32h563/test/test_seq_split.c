@@ -44,6 +44,7 @@
 #include "can_bus.h"
 #include "can_timing.h"
 #include "i2c_txn.h"
+#include "sensor_mgr.h"
 
 static int checks, fails;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; printf("FAIL %s:%d: ", __func__, __LINE__); \
@@ -202,8 +203,37 @@ static void board(void) {
     g_busy = false;
     g_vccio = g_io = LA_VCCIO_3V3;
 }
+/* ---- the sensor manager (sensor_mgr.h), faked: one instance "imu" in slot 3. test_sensor_mgr.c checks the real
+   config frames and the post against the handler. ---- */
+static bool g_sm_run = true, g_sm_i2c = true;
+static uint8_t g_sm_state;                 /* SM_SEQ_* the manager reports */
+static unsigned g_sm_posts, g_sm_cmds;     /* posts; sensor_fault handler runs (best effort) */
+static uint8_t g_sm_post_type = 0xFF;
+int sm_seq_fault_state(const char *inst, uint8_t *slot, uint8_t *state, bool *i2c)
+{
+    if (strcmp(inst, "imu") || !g_sm_run) return -1;
+    *slot = 3; *state = g_sm_state; *i2c = g_sm_i2c;
+    return 0;
+}
+unsigned sm_seq_config_frame(uint8_t slot, uint8_t state, uint8_t fr[9])
+{
+    const uint8_t a[9] = { CMD_I2C_CONFIG, slot, 0x48, 2, 3,
+                           (uint8_t)(0x01u | ((state & SM_SEQ_MUTE) ? 0x10u : 0u) | ((state & SM_SEQ_STUCK) ? 0x20u : 0u)), 0, 0, 0 };
+    memcpy(fr, a, sizeof(a));
+    return sizeof(a);
+}
+static uint32_t g_sm_post_us;
+int sm_seq_fault_post(uint8_t slot, uint8_t type, uint32_t dur_us)
+{
+    g_sm_posts++;
+    g_sm_post_type = type;
+    g_sm_post_us = dur_us;
+    return g_sm_run && slot == 3 ? 0 : -1;
+}
+
 static void cmd(const char *json) {
     g_reply[0] = 0; g_code = 0;
+    if (strstr(json, "\"cmd\":\"sensor_")) { g_sm_cmds++; send_ok_str(0, "{}"); return; }
     if (strstr(json, "\"cmd\":\"la_step\"")) handle_la_step_cmd(0, json);
     else if (strstr(json, "\"cmd\":\"la_pins\"")) handle_la_pins(0, json);
     else if (strstr(json, "\"cmd\":\"la_pull\"")) handle_la_pull_cmd(0, json);
@@ -713,6 +743,88 @@ static void test_power(void)
     target_power_split_done(2, false);
 }
 
+/* ---- sensor faults ---- */
+
+static void test_sensor(void)
+{
+    printf("  sensor faults: the emulation's config write, the plan follows the bus faults\n");
+    seq_frame_t f;
+    CHECK(seq_split_static("{\"cmd\":\"sensor_fault\",\"instance\":\"imu\",\"type\":\"no_response\"}", &f, 0) == 1 && f.len == 10 &&
+          f.b[1] == CMD_I2C_CONFIG && f.res == SEQ_RES_FPGA, "static: no_response");
+    CHECK(seq_split_static("{\"cmd\":\"sensor_fault\",\"instance\":\"imu\",\"type\":\"bus_stuck\"}", &f, 0) == 1, "static: bus_stuck");
+    CHECK(seq_split_static("{\"cmd\":\"sensor_fault_clear\",\"instance\":\"imu\"}", &f, 0) == 1, "static: clear");
+    CHECK(seq_split_static("{\"cmd\":\"sensor_fault\",\"instance\":\"imu\",\"type\":\"stuck\"}", &f, 0) == 0, "static: an engine fault");
+    CHECK(seq_split_static("{\"cmd\":\"sensor_fault\",\"instance\":\"imu\",\"type\":\"no_response\",\"duration_s\":0.01}", &f, 0) == 1,
+          "static: a duration (the start is bounded)");
+
+    /* mute at t0, unmute 5 ms later: two bounded config writes, the manager told after each */
+    seq_run_t r; seq_err_t e;
+    g_sm_run = true; g_sm_i2c = true; g_sm_state = 0; g_sm_posts = g_sm_cmds = 0;
+    CHECK(prep(&r, "def f(bp):\n    bp.sensor.fault(\"imu\", \"no_response\")\n    sleep(5 * ms)\n    bp.sensor.fault_clear(\"imu\")\n", NULL, &e) == 0,
+          "prepare: %s", e.msg);
+    for (unsigned i = 0; i < r.nsteps; i++) if (r.steps[i].kind == SQ_K_CALL) CHECK(r.steps[i].level == SEQ_LV_BOUNDED, "step %u level", i);
+    g_wn = 0;
+    seq_run_sync(&r);
+    const char *res = r.result ? r.result : "";
+    CHECK(strstr(res, "\"faults\":[]") != NULL, "run: %s", res);
+    CHECK(g_wn == 20 && g_wire[0] == 9 && g_wire[1] == CMD_I2C_CONFIG && g_wire[6] == 0x11 && g_wire[11] == CMD_I2C_CONFIG && g_wire[16] == 0x01,
+          "the two config writes (%u bytes): flags %02x then %02x", g_wn, g_wire[6], g_wire[16]);
+    CHECK(g_sm_posts == 2 && g_sm_post_type == 0 && g_sm_cmds == 0, "posts %u (last type %u), handler runs %u", g_sm_posts, g_sm_post_type, g_sm_cmds);
+    CHECK(r.res[0].late_ns < 2000 && r.res[2].late_ns < 2000, "late %ld %ld ns", (long)r.res[0].late_ns, (long)r.res[2].late_ns);
+    CHECK(r.res[0].masked_ns > 20000 && r.res[0].masked_ns < 30000, "masked %u ns (the 9-byte config frame and the guard)", (unsigned)r.res[0].masked_ns);
+    seq_run_free(&r);
+
+    /* muted before the run, then bus_stuck: the write keeps the mute; bus_stuck ends by itself, so the clear after it
+       runs best effort */
+    g_sm_state = SM_SEQ_MUTE; g_sm_posts = g_sm_cmds = 0;
+    CHECK(prep(&r, "def f(bp):\n    bp.sensor.fault(\"imu\", \"bus_stuck\", 0.5)\n    sleep(1 * ms)\n    bp.sensor.fault_clear(\"imu\")\n", NULL, &e) == 0,
+          "prepare: %s", e.msg);
+    CHECK(r.steps[0].level == SEQ_LV_BOUNDED && r.steps[2].level == SEQ_LV_BEST_EFFORT, "levels %u %u", r.steps[0].level, r.steps[2].level);
+    g_wn = 0;
+    seq_run_sync(&r);
+    CHECK(g_wn == 10 && g_wire[6] == 0x31, "mute and stuck: flags %02x", g_wire[6]);
+    CHECK(g_sm_posts == 1 && g_sm_post_type == 6 && g_sm_post_us == 500000u && g_sm_cmds == 1, "posts %u type %u (%u us), handler runs %u",
+          g_sm_posts, g_sm_post_type, (unsigned)g_sm_post_us, g_sm_cmds);
+    seq_run_free(&r);
+    /* bus_stuck over 1 s: refused before anything runs, as the handler refuses it */
+    g_sm_state = 0;
+    CHECK(prep(&r, "def f(bp):\n    bp.sensor.fault(\"imu\", \"bus_stuck\", 2)\n", NULL, &e) == SEQ_E_STEP && strstr(e.msg, "at most 1 s"), "bus_stuck 2 s: %d %s",
+          e.code, e.msg);
+    seq_run_free(&r);
+    /* no_response with a duration: bounded start, then the plan stops following the instance */
+    CHECK(prep(&r, "def f(bp):\n    bp.sensor.fault(\"imu\", \"no_response\", 0.002)\n    sleep(1 * ms)\n    bp.sensor.fault_clear(\"imu\")\n", NULL, &e) == 0,
+          "prepare: %s", e.msg);
+    CHECK(r.steps[0].level == SEQ_LV_BOUNDED && r.steps[2].level == SEQ_LV_BEST_EFFORT, "levels %u %u", r.steps[0].level, r.steps[2].level);
+    seq_run_free(&r);
+
+    /* an engine fault (best effort) first: the plan stops following the manager */
+    g_sm_state = 0;
+    CHECK(prep(&r, "def f(bp):\n    bp.sensor.fault(\"imu\", \"stuck\")\n    sleep(1 * ms)\n    bp.sensor.fault(\"imu\", \"no_response\")\n", NULL, &e) == 0,
+          "prepare: %s", e.msg);
+    CHECK(r.steps[0].level == SEQ_LV_BEST_EFFORT && r.steps[2].level == SEQ_LV_BEST_EFFORT, "levels %u %u", r.steps[0].level, r.steps[2].level);
+    seq_run_free(&r);
+    /* other faults on already, an SPI sensor's bus_stuck, a sensor that does not run: best effort */
+    static const struct { uint8_t state; bool i2c, run; const char *src; } be[] = {
+        { SM_SEQ_OTHER, true, true, "def f(bp):\n    bp.sensor.fault_clear(\"imu\")\n" },
+        { 0, false, true, "def f(bp):\n    bp.sensor.fault(\"imu\", \"bus_stuck\")\n" },
+        { 0, true, false, "def f(bp):\n    bp.sensor.fault(\"imu\", \"no_response\")\n" },
+        { 0, true, true, "def f(bp):\n    bp.sensor.fault(\"other\", \"no_response\")\n" },
+    };
+    for (unsigned k = 0; k < sizeof(be) / sizeof(be[0]); k++) {
+        g_sm_state = be[k].state; g_sm_i2c = be[k].i2c; g_sm_run = be[k].run;
+        CHECK(prep(&r, be[k].src, NULL, &e) == 0 && r.steps[0].level == SEQ_LV_BEST_EFFORT, "case %u: level %u (%s)", k, r.steps[0].level, e.msg);
+        seq_run_free(&r);
+    }
+    /* the instance stopped between prepare and the step: the write went out, the step fails */
+    g_sm_state = 0; g_sm_i2c = true; g_sm_run = true;
+    CHECK(prep(&r, "def f(bp):\n    bp.sensor.fault(\"imu\", \"no_response\")\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    g_sm_run = false;
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "stopped before its fault was recorded"), "gone: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    g_sm_run = true;
+}
+
 /* ---- can.write ---- */
 typedef struct { const char *json; bool bus_fd; int rc; uint32_t id; bool ext, rtr, fd, brs; uint8_t dlc; } can_case_t;
 static void test_can(void)
@@ -1126,6 +1238,7 @@ int main(void)
     test_can();
     test_adc();
     test_bus();
+    test_sensor();
     test_schedule();
     test_require();
     test_trigger_mark();

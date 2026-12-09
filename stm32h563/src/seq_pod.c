@@ -6,6 +6,7 @@
 #include "signal_engine.h"              /* dac_quad_hold_note */
 #include "target_power.h"
 #include "command_handler.h"             /* target_power_rail_profile_clear */
+#include "sensor_mgr.h"                  /* sm_seq_fault_post */
 
 #include <stdio.h>
 
@@ -63,6 +64,10 @@ int seq_pod_post(const seq_frame_t *f, double *value, char *why, size_t wc)
             target_power_split_done(p[1], p[2] != 0u);   /* as target_power_enable after its write */
             target_power_rail_profile_clear(p[1]);       /* the handler's s_rail_profile: no profile named */
             p += SEQ_PO_POWER_LEN;
+        } else if (p[0] == SEQ_PO_SENSOR && p + SEQ_PO_SENSOR_LEN <= end) {
+            const uint32_t us = (uint32_t)p[3] | ((uint32_t)p[4] << 8) | ((uint32_t)p[5] << 16) | ((uint32_t)p[6] << 24);
+            if (sm_seq_fault_post(p[1], p[2], us) != 0) { snprintf(why, wc, "the sensor emulation stopped before its fault was recorded"); return -1; }
+            p += SEQ_PO_SENSOR_LEN;
         } else if (p[0] == SEQ_PO_DAC && p + SEQ_PO_DAC_LEN <= end) {
             dac_quad_hold_note(p[1], (uint16_t)(p[2] | (p[3] << 8)));
             p += SEQ_PO_DAC_LEN;

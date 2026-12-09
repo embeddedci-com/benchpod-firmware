@@ -27,6 +27,8 @@ static const seq_split_def_t k_split[] = {
     { "adc_read", SEQ_FK_FPGA, SEQ_RES_ADC, 2000u },              /* the bound is on the capture command */
     { "spi_xfer", SEQ_FK_FPGA, SEQ_RES_BUS, 2000u },              /* the bound is on CS */
     { "i2c_xfer", SEQ_FK_FPGA, SEQ_RES_BUS, 2000u },              /* the bound is on the feed (START follows) */
+    { "sensor_fault", SEQ_FK_FPGA, SEQ_RES_FPGA, 2000u },         /* the emulation's config write (bus faults) */
+    { "sensor_fault_clear", SEQ_FK_FPGA, SEQ_RES_FPGA, 2000u },
 };
 
 const seq_split_def_t *seq_split_def(const char *verb)
@@ -223,10 +225,22 @@ static int split_bus(const char *json, seq_frame_t *f, bool spi)
     return seq_frame_add(f, fr, k) ? 1 : 0;
 }
 
+/* sensor_fault no_response / bus_stuck, and sensor_fault_clear: one write of the emulation's config (I2C_CONFIG,
+   9 bytes; SPIT_CONFIG 8), whose bytes the pod fills from the running instance (sm_seq_config_frame). The start
+   is bounded; a duration ends at the sensor manager's poll, as without a sequence. The other faults reach the
+   bus at the manager's next update: best effort. */
+static int split_sensor(const char *json, seq_frame_t *f, bool clear)
+{
+    char ty[16] = "";
+    if (!clear && (!bp_json_get(json, "type", ty, sizeof(ty)) || (strcmp(ty, "no_response") && strcmp(ty, "bus_stuck")))) return 0;
+    const uint8_t fr[9] = { CMD_I2C_CONFIG };
+    return seq_frame_add(f, fr, sizeof(fr)) ? 1 : 0;
+}
+
 int seq_split_static(const char *json, seq_frame_t *f, unsigned gw_version)
 {
     memset(f, 0, sizeof(*f));
-    char verb[16];
+    char verb[24];
     if (!bp_json_get(json, "cmd", verb, sizeof(verb))) return 0;
     const seq_split_def_t *d = seq_split_def(verb);
     if (!d) return 0;
@@ -238,6 +252,7 @@ int seq_split_static(const char *json, seq_frame_t *f, unsigned gw_version)
     if (!strcmp(verb, "can_write")) return split_can(json, f);
     if (!strcmp(verb, "adc_read")) return split_adc(json, f, gw_version);
     if (!strcmp(verb, "spi_xfer") || !strcmp(verb, "i2c_xfer")) return split_bus(json, f, verb[0] == 's');
+    if (!strncmp(verb, "sensor_fault", 12)) return split_sensor(json, f, verb[12] != '\0');
     const long la = get_int(json, "la");
     if (la < 1 || la > 14) return 0;              /* lists, "all", names: best effort */
     if (!strcmp(verb, "gpio")) {

@@ -71,8 +71,9 @@ const char *seq_res_name(unsigned res);
    ADC   [path]                                                                           the capture read back and scaled (adc_read's value)
    SPI   [n]                                                                              the transfer waited for, read back, CS released (spi.xfer)
    I2C   [nw]                                                                             the write waited for, the bus recovered on a failure (i2c.write)
+   SENSOR [slot][type][duration us x4 LE]                                                 the sensor manager's faults as the handler leaves them (sensor.fault, type 0: fault_clear)
    GPIO mask hi bit 7 and STEP flags bit 7: the plan put an ended step train away before this step. */
-enum { SEQ_PO_GPIO = 1, SEQ_PO_STEP, SEQ_PO_LEVEL, SEQ_PO_DAC, SEQ_PO_POWER, SEQ_PO_ADC, SEQ_PO_SPI, SEQ_PO_I2C };
+enum { SEQ_PO_GPIO = 1, SEQ_PO_STEP, SEQ_PO_LEVEL, SEQ_PO_DAC, SEQ_PO_POWER, SEQ_PO_ADC, SEQ_PO_SPI, SEQ_PO_I2C, SEQ_PO_SENSOR };
 #define SEQ_PO_GPIO_LEN   5u
 #define SEQ_PO_STEP_LEN   8u
 #define SEQ_PO_LEVEL_LEN  3u
@@ -80,6 +81,7 @@ enum { SEQ_PO_GPIO = 1, SEQ_PO_STEP, SEQ_PO_LEVEL, SEQ_PO_DAC, SEQ_PO_POWER, SEQ
 #define SEQ_PO_POWER_LEN  3u
 #define SEQ_PO_ADC_LEN    2u
 #define SEQ_PO_BUS_LEN    2u   /* SPI, I2C */
+#define SEQ_PO_SENSOR_LEN 7u
 
 /* Levels of a step (seq_pstep_t.level). */
 enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1 };

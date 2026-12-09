@@ -227,6 +227,9 @@ static void plan_cases(void) {
     /* can.write: bounded up to 32 data bytes (the head carries the request, the pod resolves it at the step) */
     c_plan("def f(bp, d):\n    bp.can.write(0x123, b\"\\x01\\x02\")\n    bp.can.write(0x18DAF110, [1, 2, 3], ext=True)\n    sleep(1 * ms)\n"
            "    bp.can.write(0x7FF, d, fd=True, brs=False)\n    bp.can.write(0x100, rtr=True)\n", "{\"d\":{\"b64\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gIQ\"}}", NULL);
+    /* sensor faults: no_response / bus_stuck and the clear are one config write (bounded candidates), others best effort */
+    c_plan("def f(bp):\n    bp.sensor.fault(\"imu\", \"no_response\")\n    sleep(5 * ms)\n    bp.sensor.fault_clear(\"imu\")\n"
+           "    sleep(1 * ms)\n    bp.sensor.fault(\"imu\", \"bus_stuck\", 0.5)\n    bp.sensor.fault(\"imu\", \"stuck\")\n", NULL, NULL);
 }
 
 static void seq_cases(void) {
