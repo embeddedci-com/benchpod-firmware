@@ -4,6 +4,8 @@
 #include "la_pins.h"
 #include "command_handler_internal.h"   /* la_pins_drive_mask, la_step_* */
 #include "signal_engine.h"              /* dac_quad_hold_note */
+#include "target_power.h"
+#include "command_handler.h"             /* target_power_rail_profile_clear */
 
 #include <stdio.h>
 
@@ -33,6 +35,10 @@ int seq_pod_post(const seq_frame_t *f, char *why, size_t wc)
         } else if (p[0] == SEQ_PO_LEVEL && p + SEQ_PO_LEVEL_LEN <= end) {
             la_pins_set_level(p[1], p[2]);
             p += SEQ_PO_LEVEL_LEN;
+        } else if (p[0] == SEQ_PO_POWER && p + SEQ_PO_POWER_LEN <= end) {
+            target_power_split_done(p[1], p[2] != 0u);   /* as target_power_enable after its write */
+            target_power_rail_profile_clear(p[1]);       /* the handler's s_rail_profile: no profile named */
+            p += SEQ_PO_POWER_LEN;
         } else if (p[0] == SEQ_PO_DAC && p + SEQ_PO_DAC_LEN <= end) {
             dac_quad_hold_note(p[1], (uint16_t)(p[2] | (p[3] << 8)));
             p += SEQ_PO_DAC_LEN;

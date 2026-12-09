@@ -30,6 +30,11 @@ int target_power_enable(int efuse, bool on);
 /* Schedule an eFuse change after delay_ms (0 = immediate).  A new schedule for
    the same eFuse replaces a pending one.  Returns 0, -1 on bad index. */
 int target_power_schedule(int efuse, bool on, uint32_t delay_ms);
+/* Timed sequences: a delayed change is still pending on that eFuse. */
+bool target_power_pending(int efuse);
+/* Timed sequences, after a bounded power step wrote the expander (seq_pod_post): what target_power_enable
+   records. The change notification (an I2C read of FLT) goes out from the next target_power_poll. */
+void target_power_split_done(int efuse, bool on);
 
 /* Apply scheduled changes whose delay elapsed.  Call once per main-loop iter. */
 void target_power_poll(void);

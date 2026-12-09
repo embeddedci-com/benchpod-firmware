@@ -129,6 +129,22 @@ int target_power_enable(int efuse, bool on)
     return 0;
 }
 
+static bool notify_pending[2];   /* a sequence switched the eFuse: target_power_poll notifies */
+
+bool target_power_pending(int efuse)
+{
+    const int idx = efuse_index(efuse);
+    return idx >= 0 && pending[idx].armed;
+}
+
+void target_power_split_done(int efuse, bool on)
+{
+    const int idx = efuse_index(efuse);
+    if (idx < 0) return;
+    enabled_state[idx] = on;
+    notify_pending[idx] = true;
+}
+
 int target_power_schedule(int efuse, bool on, uint32_t delay_ms)
 {
     int idx = efuse_index(efuse);
@@ -148,6 +164,10 @@ void target_power_poll(void)
         if (pending[i].armed && time_reached(pending[i].at)) {
             pending[i].armed = false;
             target_power_enable(i + 1, pending[i].on);
+        }
+        if (notify_pending[i]) {
+            notify_pending[i] = false;
+            if (event_cb) event_cb(i + 1, enabled_state[i], efuse_fault_now(i));
         }
     }
 

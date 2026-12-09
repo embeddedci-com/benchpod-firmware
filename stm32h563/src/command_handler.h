@@ -112,6 +112,9 @@ int  command_handler_dig_output(unsigned la, int level);
 int  command_handler_dig_step(unsigned la, uint32_t steps, uint32_t delay_us, unsigned dir_la, int dir);
 bool command_handler_step_busy(void);
 
+/* Timed sequences: a bounded target_power step names no wiring profile (the rail's profile becomes none). */
+void target_power_rail_profile_clear(int efuse);
+
 /* The LA I/O voltage is set, or was just set from the wiring profile's la_mv (the profile a powered
    rail was switched on with, else the pod's default). False when neither: the caller refuses with
    "la voltage not set". Hw worker. */

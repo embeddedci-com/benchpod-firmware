@@ -78,6 +78,10 @@ typedef struct {
     void (*unmask)(void *ctx, uint32_t prev);
     int  (*split_exec)(void *ctx, const seq_frame_t *f);
     int  (*split_post)(void *ctx, const seq_frame_t *f, char *why, size_t wcap);
+    /* A frame with SEQ_FF_ASYNC left a transfer running after the window (an I2C write: split_exec started it
+       and returned anything but -2): called with interrupts on until it is done, 1 still running, 0 done,
+       <0 failed (the bus is recovered). stop: give up now (its time ran out). */
+    int  (*split_poll)(void *ctx, bool stop);
 } seq_hooks_t;
 
 #define SEQ_SPLIT_BOUNDED  0
@@ -115,8 +119,8 @@ typedef struct {
     uint8_t  late_max_100ns;          /* bounded: the class bound, 100 ns units */
     int16_t  conflict;                /* the step it collides with (allow_overlap), -1 none */
     uint16_t frame;                   /* bounded: pool offset of its seq_frame_t; else a mark frame or SQ_NONE */
-    uint16_t comp_ns;                 /* bounded: issue to effect */
     uint16_t win_ns;                  /* bounded: guard + the frame's exec time (the masked window) */
+    uint32_t comp_ns;                 /* bounded: issue to effect (an I2C power step: about 0.28 ms) */
     uint32_t dur_us;                  /* its resource stays busy this long after the effect */
 } seq_pstep_t;
 #define SEQ_XF_TRIGGER  0x01u         /* a trigger_out step */
@@ -184,6 +188,8 @@ typedef struct seq_run {
     bool        trig_post;            /* the trigger's post operations are pending */
     bool        mark_dirty;           /* the mark pin was driven: put it back low when the body ends */
     uint32_t    post_max_ns;          /* the longest run of post operations between two steps (result: timing.max_post_ns) */
+    int16_t     async;                /* the step whose transfer still runs after its window (SEQ_FF_ASYNC), -1 none */
+    uint64_t    async_dl;             /* ticks: it is stopped (a fault) when not done by then */
 } seq_run_t;
 
 /* Prepare: bind `args_json` (the run request's args object, or NULL), resolve names, evaluate, build the

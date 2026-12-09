@@ -379,8 +379,9 @@ static int split_try(seq_run_t *r, const char *json, uint8_t sec, uint64_t t, se
 {
     code[0] = why[0] = '\0';
     if (!seq_split_static(json, f, 0)) {
-        /* a dac_out that only routes still moves the path the pod follows for later levels */
-        if (r->h.split_prep && !strncmp(json, "{\"cmd\":\"dac_out\"", 16)) (void)r->h.split_prep(r->h.ctx, json, sec, t, f, code, cc, why, wc);
+        /* a dac_out that only routes, a delayed target_power: they still change what the pod follows */
+        if (r->h.split_prep && (!strncmp(json, "{\"cmd\":\"dac_out\"", 16) || !strncmp(json, "{\"cmd\":\"target_power\"", 21)))
+            (void)r->h.split_prep(r->h.ctx, json, sec, t, f, code, cc, why, wc);
         return SEQ_SPLIT_BEST;
     }
     /* no pod checks: the planner (no executor either) reports the static level; a pod without the split
@@ -418,7 +419,7 @@ static void set_timing(seq_pstep_t *st, const seq_frame_t *f, uint32_t bit_ns)
 {
     uint32_t lat, ex;
     seq_frame_cost(f, bit_ns, &lat, &ex);
-    st->comp_ns = (uint16_t)(lat > 0xFFFFu ? 0xFFFFu : lat);
+    st->comp_ns = lat;
     const uint32_t w = ex + SEQ_GUARD_NS;
     st->win_ns = (uint16_t)(w > 0xFFFFu ? 0xFFFFu : w);
 }
@@ -496,14 +497,18 @@ static int split_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx,
             snprintf(e->bp, sizeof(e->bp), "%s", code);
             return e->code;
         }
-        if (lv == SEQ_SPLIT_BOUNDED && f.res == SEQ_RES_FPGA) {
+        if (lv == SEQ_SPLIT_BOUNDED) {
             /* the step train's engine is its own resource; the link is shared by every FPGA step */
             st->res = !strcmp(verb, "la_step") ? (uint8_t)SEQ_RES_STEPPER : f.res;
             st->dur_us = (f.dur_ns + 999u) / 1000u;
         }
-    } else if (d && !strcmp(verb, "la_step")) {
+    }
+    if (d && lv != SEQ_SPLIT_BOUNDED) {   /* best effort: still on its resource (a step train, the power expander) */
         seq_frame_t g;
-        if (seq_split_static(req, &g, 0)) { st->res = SEQ_RES_STEPPER; st->dur_us = (g.dur_ns + 999u) / 1000u; }
+        if (seq_split_static(req, &g, 0) && g.res != SEQ_RES_FPGA) {
+            st->res = !strcmp(verb, "la_step") ? (uint8_t)SEQ_RES_STEPPER : g.res;
+            st->dur_us = (g.dur_ns + 999u) / 1000u;
+        }
     }
     if (lv != SEQ_SPLIT_BOUNDED) sp->unknown |= touches(verb, pins);
     if (trig && (lv != SEQ_SPLIT_BOUNDED || !timed)) {
@@ -527,7 +532,7 @@ static int split_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx,
     }
     if (lv != SEQ_SPLIT_BOUNDED) return 0;
     /* the trigger at t0 rides in the same write as a bounded FPGA step that comes too soon after it */
-    if (r->trig_frame != SQ_NONE && r->trig_step < 0 && st->level == SEQ_LV_BOUNDED &&
+    if (r->trig_frame != SQ_NONE && r->trig_step < 0 && st->level == SEQ_LV_BOUNDED && f.kind == SEQ_FK_FPGA &&
         st->t * 1000000000ull / SEQ_TICKS_PER_S < (uint64_t)r->trig_win_ns + SEQ_GUARD_NS) {
         seq_frame_t m;
         if (frame_merge(&m, (const seq_frame_t *)(const void *)(r->pool + r->trig_frame), &f)) {
@@ -572,6 +577,9 @@ static int schedule(seq_run_t *r, seq_err_t *e)
 {
     int64_t fpga_end = INT64_MIN, step_end = INT64_MIN;
     int fpga_who = -2, step_who = -2;
+    int64_t res_end[SEQ_RES__N];   /* the other resources (power expander, CAN): busy until, after the effect */
+    int res_who[SEQ_RES__N];
+    for (unsigned k = 0; k < SEQ_RES__N; k++) { res_end[k] = INT64_MIN; res_who[k] = -2; }
     uint64_t shift = 0;          /* ticks every later step moves by */
     bool gap = true;             /* a sleep or at since the last call (the first call is never chained) */
     char m[SEQ_MSG_MAX];
@@ -610,6 +618,8 @@ static int schedule(seq_run_t *r, seq_err_t *e)
                 const int64_t s0 = bnd ? t - back : t;
                 if (step_end + STEP_GAP_NS - s0 > need) need = step_end + STEP_GAP_NS - s0;
             }
+            if (st->res > SEQ_RES_STEPPER && st->res < SEQ_RES__N && res_who[st->res] != -2 && res_end[st->res] - t > need)
+                need = res_end[st->res] - t;
             if (need > 0) {
                 const uint64_t d = ticks_of(need);
                 st->t += d;
@@ -621,7 +631,7 @@ static int schedule(seq_run_t *r, seq_err_t *e)
         if (bnd) {
             const int64_t w0 = t - st->comp_ns - SEQ_GUARD_NS, w1 = w0 + st->win_ns;
             if (w0 < fpga_end + (fpga_who >= 0 ? (int64_t)SEQ_CHAIN_MARGIN_NS : 0)) {   /* the chain's spacing is the minimum gap */
-                if (fpga_who >= 0) snprintf(m, sizeof(m), "step %u comes %ld us after step %d; the FPGA link needs %ld us", i,
+                if (fpga_who >= 0) snprintf(m, sizeof(m), "step %u comes %ld us after step %d; the masked writes need %ld us", i,
                                             (long)((t - ns_of(r->steps[fpga_who].t)) / 1000), fpga_who,
                                             (long)((fpga_end + SEQ_CHAIN_MARGIN_NS - w0 + t - ns_of(r->steps[fpga_who].t) + 999) / 1000));
                 else snprintf(m, sizeof(m), "step %u comes too soon after the trigger_out pulse at t0 on the FPGA link", i);
@@ -637,6 +647,15 @@ static int schedule(seq_run_t *r, seq_err_t *e)
                 if (conflict(r, e, (int)i, step_who, SEQ_RES_STEPPER, m)) return e->code;
             }
             if (s1 > step_end) { step_end = s1; step_who = (int)i; }
+        }
+        if (st->res > SEQ_RES_STEPPER && st->res < SEQ_RES__N) {
+            const int w = res_who[st->res];
+            if (w != -2 && t < res_end[st->res]) {
+                snprintf(m, sizeof(m), "step %u comes %ld us after step %d; %s needs %ld us", i, (long)((t - ns_of(r->steps[w].t)) / 1000), w,
+                         seq_res_name(st->res), (long)((res_end[st->res] - ns_of(r->steps[w].t) + 999) / 1000));
+                if (conflict(r, e, (int)i, w, st->res, m)) return e->code;
+            }
+            if (t + (int64_t)st->dur_us * 1000 > res_end[st->res]) { res_end[st->res] = t + (int64_t)st->dur_us * 1000; res_who[st->res] = (int)i; }
         }
     }
     return 0;
@@ -855,6 +874,7 @@ int seq_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t 
     e->other = -1;
     r->pre_frame = r->trig_frame = SQ_NONE;
     r->trig_step = -1;
+    r->async = -1;
     if (opts) r->opts = *opts;
     if (h->split_session) h->split_session(h->ctx, true);
     const int rc = prepare(r, h, prog, len, args_json, e);

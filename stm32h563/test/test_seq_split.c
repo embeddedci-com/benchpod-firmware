@@ -40,6 +40,7 @@
 #include "seq_builtins.h"
 #include "dac_quad.h"
 #include "cal_data.h"
+#include "target_power.h"
 
 static int checks, fails;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; printf("FAIL %s:%d: ", __func__, __LINE__); \
@@ -108,13 +109,29 @@ int  la_io_get_mv(void) { return g_io; }
 int  la_vccio_set_mv(int mv) { g_vccio = g_io = mv; return 0; }
 int  la_vccio_status_pin(void) { return 1; }
 int  la_vccio_readback_mv(void) { return 3290; }
-int tca9554_set_dir(uint8_t addr, uint8_t pin, bool out) { (void)addr; (void)pin; (void)out; return 0; }
-int tca9554_write_pin(uint8_t addr, uint8_t pin, bool v) { (void)addr; (void)pin; (void)v; return 0; }
 GPIO_TypeDef shim_gpiog;
 void HAL_GPIO_WritePin(GPIO_TypeDef *port, uint32_t pin, GPIO_PinState st) { (void)port; (void)pin; (void)st; }
 void HAL_GPIO_Init(GPIO_TypeDef *port, GPIO_InitTypeDef *init) { (void)port; (void)init; }
 void HAL_Delay(uint32_t ms) { (void)ms; }
-int  i2c_bus_write(uint8_t addr, const uint8_t *buf, size_t len) { (void)addr; (void)buf; (void)len; return 0; }
+/* ---- fakes: I2C1 behind i2c_bus (the real tca9554.c and target_power.c on top): the power expander's
+   register file, its writes recorded as [reg][val] ------------------------------------------------- */
+static uint8_t  g_pwr_regs[4] = { 0, 0, 0, 0x7E };
+static uint8_t  g_i2cw[64];
+static unsigned g_i2cn;
+int  i2c_bus_write(uint8_t addr, const uint8_t *buf, size_t len) {
+    if (addr == I2C_ADDR_TCA9554_PWR && len == 2) {
+        g_pwr_regs[buf[0] & 3u] = buf[1];
+        if (g_i2cn + 2u <= sizeof(g_i2cw)) { g_i2cw[g_i2cn++] = buf[0]; g_i2cw[g_i2cn++] = buf[1]; }
+    }
+    return 0;
+}
+int  i2c_bus_write_read(uint8_t addr, const uint8_t *w, size_t wl, uint8_t *rb, size_t rl) {
+    if (addr == I2C_ADDR_TCA9554_PWR && wl == 1 && rl == 1) rb[0] = g_pwr_regs[w[0] & 3u];
+    else if (rl) memset(rb, 0, rl);
+    return 0;
+}
+static int g_prof_cleared;
+void target_power_rail_profile_clear(int efuse) { g_prof_cleared = efuse; }
 bool vref_out_present(void) { return board_caps()->vref_out; }
 bool vref_out_rail_up(void) { return true; }
 int  vref_out_last_mv(void) { return 3300; }
@@ -125,7 +142,6 @@ int  la_io_set_vref_pod(void) { return 0; }
 void la_io_restore(int io_mv) { g_vccio = g_io = io_mv; }
 void vref_out_set_rail_hook(void (*hook)(bool up)) { (void)hook; }
 void vref_out_emit(bp_emit_t *e) { bp_emit(e, "\"vref_out\":{\"mv\":3300}"); }
-int  target_power_get_cached(int efuse, bool *en, bool *flt) { if (en) *en = efuse == 1; if (flt) *flt = false; return 0; }
 
 /* ---- fakes: the analog module (DAC8554, signal_engine.c / i2c_bus.c state) ----------------- */
 static analog_path_t g_path = ANALOG_PATH_DAC_5V;
@@ -278,12 +294,36 @@ static void h_free(void *p) { if (p) g_alloc_live--; free(p); }
 static size_t h_result(void *c, const seq_run_t *r, char *out, size_t cap) { (void)c; return seq_result_json(r, out, cap); }
 static uint32_t h_mask(void *c) { (void)c; g_masked++; return 7u; }
 static void h_unmask(void *c, uint32_t prev) { (void)c; CHECK(prev == 7u, "unmask value"); g_unmasked++; }
+static uint8_t  g_head[SEQ_FRAME_MAX];
+static unsigned g_async_polls = 40, g_async_left, g_polls;   /* polls until the I2C transfer ends */
+static bool     g_async_on, g_head_fail;
+static int      g_async_rc;                                  /* how it ends: 0 well, -1 a NACK */
+static int h_split_poll(void *c, bool stop)
+{
+    (void)c;
+    g_polls++;
+    g_clock += SEQ_TICKS_PER_S / 100000u;   /* 10 us a poll: 40 polls is about the write's 0.3 ms */
+    if (!g_async_on) return -1;
+    if (stop) { g_async_on = false; return -1; }
+    if (g_async_left) { g_async_left--; return 1; }
+    g_async_on = false;
+    if (g_async_rc == 0) { g_pwr_regs[1] = g_head[3]; if (g_i2cn + 2u <= sizeof(g_i2cw)) { g_i2cw[g_i2cn++] = g_head[2]; g_i2cw[g_i2cn++] = g_head[3]; } }
+    return g_async_rc;
+}
 static int h_split_exec(void *c, const seq_frame_t *f)
 {
     (void)c;
     if (g_execs < 8) g_posts_at_exec[g_execs] = g_posts_seen;
     g_execs++;
-    for (unsigned o = 0; o < f->len; o += 1u + f->b[o]) {
+    unsigned o0 = 0;
+    if (f->kind != SEQ_FK_FPGA) {   /* the head: an I2C write starts (the bytes go out as the poll feeds them) */
+        if (g_head_fail) return -2;
+        memcpy(g_head, f->b, 1u + f->b[0]);
+        o0 = 1u + f->b[0];
+        g_async_left = g_async_polls;
+        g_async_on = true;
+    }
+    for (unsigned o = o0; o < f->len; o += 1u + f->b[o]) {
         wire(f->b + o + 1, f->b[o]);
         if (f->b[o + 1] == CMD_GPIO_STEP) g_busy = true;
     }
@@ -299,7 +339,7 @@ static uint32_t h_bit(void *c) { (void)c; return g_bit; }
 static const seq_hooks_t k_pod = {
     .exec = h_exec, .gate = h_gate, .ticks = h_ticks, .idle = h_idle, .aborted = h_aborted, .wire = h_wire, .alloc = h_alloc,
     .release = h_free, .result = h_result, .split_prep = seq_pod_split_prep, .split_session = seq_pod_split_session,
-    .link_bit_ns = h_bit, .mask = h_mask, .unmask = h_unmask, .split_exec = h_split_exec, .split_post = h_split_post,
+    .link_bit_ns = h_bit, .mask = h_mask, .unmask = h_unmask, .split_exec = h_split_exec, .split_post = h_split_post, .split_poll = h_split_poll,
 };
 
 static _Alignas(8) uint8_t g_work[SEQ_CC_WORK + 64];
@@ -515,6 +555,119 @@ static void test_dac(void)
     dac_quad_set_present(false);
 }
 
+/* ---- target_power (power_on / power_off) ---- */
+static void test_power(void)
+{
+    printf("  power: the expander write = the handler's, schedule, async end, state after\n");
+    target_power_init();
+    /* every register state x every request: the frame's write is the handler's (tca9554_write_pin's RMW) */
+    static const char *const req[] = {
+        "{\"cmd\":\"target_power\",\"supply\":\"5v\",\"enabled\":true}",
+        "{\"cmd\":\"target_power\",\"supply\":\"5v\",\"enabled\":false}",
+        "{\"cmd\":\"target_power\",\"supply\":\"external\",\"enabled\":true}",
+        "{\"cmd\":\"target_power\",\"supply\":\"external\",\"enabled\":false}",
+    };
+    static const uint8_t outs[] = { 0x00, 0x80, 0x01, 0x81 };
+    for (unsigned k = 0; k < sizeof(outs); k++) {
+        for (unsigned q = 0; q < 4; q++) {
+            g_pwr_regs[1] = outs[k];
+            seq_frame_t f; char code[8], why[160];
+            CHECK(seq_split_static(req[q], &f, 0) == 1 && f.kind == SEQ_FK_I2C && f.res == SEQ_RES_POWER_I2C && (f.flags & SEQ_FF_ASYNC) &&
+                  f.b[0] == 3 && f.b[1] == I2C_ADDR_TCA9554_PWR, "%s: static split", req[q]);
+            seq_pod_split_session(NULL, true);
+            g_i2cn = 0;
+            const int rc = seq_pod_split_prep(NULL, req[q], SQ_SEC_BODY, 0, &f, code, sizeof(code), why, sizeof(why));
+            seq_pod_split_session(NULL, false);
+            CHECK(rc == SEQ_SPLIT_BOUNDED && g_i2cn == 0, "%s: level %d (%s), prepare wrote %u bytes", req[q], rc, why, g_i2cn);
+            /* the handler on the same register */
+            const int ef = q < 2 ? 1 : 2;
+            const bool on = (q & 1u) == 0;
+            CHECK(target_power_schedule(ef, on, 0) == 0, "handler");
+            CHECK(g_i2cn == 2 && g_i2cw[0] == f.b[2] && g_i2cw[1] == f.b[3], "out %02x %s: frame %02x %02x, handler %02x %02x", outs[k], req[q],
+                  f.b[2], f.b[3], g_i2cw[0], g_i2cw[1]);
+            /* the post records what target_power_enable records */
+            bool en_h = false, en_p = true;
+            (void)target_power_get_cached(ef, &en_h, NULL);
+            target_power_split_done(ef, !on);
+            char pw[96] = "";
+            g_prof_cleared = 0;
+            CHECK(seq_pod_post(&f, pw, sizeof(pw)) == 0 && g_prof_cleared == ef, "post: %s", pw);
+            (void)target_power_get_cached(ef, &en_p, NULL);
+            CHECK(en_p == en_h, "%s: enabled after the post %d, after the handler %d", req[q], en_p, en_h);
+        }
+    }
+    /* a J1 supply or a delay: best effort */
+    {
+        seq_frame_t f;
+        CHECK(seq_split_static("{\"cmd\":\"target_power\",\"supply\":\"3v3\",\"enabled\":true}", &f, 0) == 0, "3v3");
+        CHECK(seq_split_static("{\"cmd\":\"target_power\",\"supply\":\"5v\",\"enabled\":true,\"delay_ms\":10}", &f, 0) == 0, "delay");
+        uint32_t lat, ex;
+        CHECK(seq_split_static("{\"cmd\":\"target_power\",\"supply\":\"5v\",\"enabled\":true}", &f, 0) == 1, "5v");
+        seq_frame_cost(&f, 0, &lat, &ex);
+        CHECK(lat == SEQ_I2C_START_NS + 28u * SEQ_I2C_BIT_NS && ex == SEQ_I2C_START_NS, "power cost lat %u exec %u", lat, ex);
+    }
+    /* a program: power on at t0, a gpio 5 ms later, power off 1 ms after that */
+    seq_run_t r; seq_err_t e;
+    g_pwr_regs[1] = 0x00;
+    target_power_split_done(1, false);
+    CHECK(prep(&r, "def f(bp):\n    bp.power_on(\"5v\")\n    sleep(5 * ms)\n    bp.gpio(3).high()\n    sleep(1 * ms)\n    bp.power_off(\"5v\")\n", NULL, &e) == 0,
+          "prepare: %s", e.msg);
+    for (unsigned i = 0; i < r.nsteps; i++) if (r.steps[i].kind == SQ_K_CALL) CHECK(r.steps[i].level == SEQ_LV_BOUNDED, "step %u level", i);
+    CHECK(r.steps[0].comp_ns == SEQ_I2C_START_NS + 28u * SEQ_I2C_BIT_NS && r.steps[0].res == SEQ_RES_POWER_I2C, "power step comp %u", r.steps[0].comp_ns);
+    g_i2cn = 0; g_polls = 0; g_async_rc = 0;
+    seq_run_sync(&r);
+    const char *res = r.result ? r.result : "";
+    CHECK(strstr(res, "\"faults\":[]") && strstr(res, "\"resource\":\"power_i2c\""), "run: %s", res);
+    CHECK(g_i2cn == 4 && g_i2cw[1] == 0x80 && g_i2cw[3] == 0x00, "the two writes: %u bytes", g_i2cn);
+    CHECK(g_polls >= 2u * 40u, "polled %u times", g_polls);
+    CHECK(r.res[0].end_us > r.res[0].issued_us + 300, "power step end %ld issued %ld", (long)r.res[0].end_us, (long)r.res[0].issued_us);
+    CHECK(r.res[0].issued_us <= -270 && r.res[0].issued_us >= -300, "issued %ld us before t0 (its write takes 0.28 ms)", (long)r.res[0].issued_us);
+    bool en = true;
+    (void)target_power_get_cached(1, &en, NULL);
+    CHECK(!en, "eFuse 1 off after the run");
+    seq_run_free(&r);
+    /* a NACK: the step fails and records nothing */
+    target_power_split_done(1, false);
+    CHECK(prep(&r, "def f(bp):\n    bp.power_on(\"5v\")\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    g_async_rc = -1;
+    seq_run_sync(&r);
+    g_async_rc = 0;
+    CHECK(r.result && strstr(r.result, "\"status\":\"failed\"") && strstr(r.result, "I2C transfer failed"), "nack: %s", r.result ? r.result : "");
+    (void)target_power_get_cached(1, &en, NULL);
+    CHECK(!en, "a failed write records nothing");
+    seq_run_free(&r);
+    /* two power steps 0.3 ms apart: refused, or a warning with allow_overlap */
+    static const char *two = "def f(bp):\n    bp.power_on(\"5v\")\n    sleep(300 * us)\n    bp.power_on(\"external\")\n";
+    CHECK(prep(&r, two, NULL, &e) == SEQ_E_SCHEDULE && e.step == 2 && e.other == 0 && !strcmp(e.bp, "power_i2c"),
+          "0.3 ms: %d step %d other %d %s | %s", e.code, e.step, e.other, e.bp, e.msg);
+    seq_run_free(&r);
+    seq_opts_t o = opts(NULL, NULL, 0, true);
+    CHECK(prep(&r, two, &o, &e) == 0 && r.steps[2].conflict == 0, "allow_overlap: %d %s", e.code, e.msg);
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"conflict_with\":0") && g_pwr_regs[1] == 0x81, "overlap run: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    CHECK(prep(&r, "def f(bp):\n    bp.power_on(\"5v\")\n    sleep(600 * us)\n    bp.power_off(\"5v\")\n", NULL, &e) == 0, "0.6 ms: %s", e.msg);
+    seq_run_free(&r);
+    /* chained: the second moves 0.6 ms on */
+    CHECK(prep(&r, "def f(bp):\n    bp.power_on(\"5v\")\n    bp.power_off(\"5v\")\n", NULL, &e) == 0 && (r.steps[1].xf & SEQ_XF_CHAIN) &&
+          r.steps[1].t >= (uint64_t)SEQ_POWER_GAP_NS * (SEQ_TICKS_PER_S / 1000000u) / 1000u, "chained: %s", e.msg);
+    seq_run_free(&r);
+    /* a delayed power change in the program: the plan cannot follow the register afterwards */
+    CHECK(prep(&r, "def f(bp):\n    bp.power_on(\"external\", 0.01)\n    sleep(1 * ms)\n    bp.power_on(\"5v\")\n", NULL, &e) == 0, "delay: %s", e.msg);
+    CHECK(r.steps[0].level == SEQ_LV_BEST_EFFORT && r.steps[2].level == SEQ_LV_BEST_EFFORT, "after a delay: %u %u", r.steps[0].level, r.steps[2].level);
+    seq_run_free(&r);
+    /* the bus not free at the step's time */
+    CHECK(prep(&r, "def f(bp):\n    bp.power_on(\"5v\")\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    g_head_fail = true;
+    seq_run_sync(&r);
+    g_head_fail = false;
+    CHECK(r.result && strstr(r.result, "the bus was not free"), "busy: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    g_pwr_regs[1] = 0;
+    target_power_split_done(1, false);
+    target_power_split_done(2, false);
+}
+
 static void test_late(void)
 {
     printf("  a late step: a timing warning\n");
@@ -713,6 +866,7 @@ int main(void)
     test_post_deferred();
     test_late();
     test_dac();
+    test_power();
     test_schedule();
     test_require();
     test_trigger_mark();

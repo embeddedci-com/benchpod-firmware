@@ -20,9 +20,15 @@
 
 #define SEQ_FRAME_MAX 48u
 
-/* One prepared step. FPGA kind: b[0..len) holds SPI frames, each [n][n bytes], written with chip select
-   toggled between them; b[len..len+plen) holds post operations (SEQ_PO_*), applied on the worker after
-   the masked window (the state the unsplit handler records). */
+/* One prepared step. b[0..len) holds frames, each [n][n bytes]. FPGA kind: every frame is an SPI frame to the
+   FPGA, written with chip select toggled between them. Other kinds: frame 0 is the kind's own (the head,
+   below), any frames after it are FPGA frames written right after it (the mark_steps toggle). b[len..len+plen)
+   holds post operations (SEQ_PO_*), applied on the worker after the masked window (the state the unsplit
+   handler records).
+   Heads: I2C   [addr][bytes...]           a write started under the mask (first byte and START), the rest fed
+                                           with interrupts on (SEQ_FF_ASYNC)
+          CAN   [T0 x4][T1 x4][data...]    the FDCAN TX element (little endian words), put into the TX FIFO at
+                                           its free slot with the add request bit set */
 typedef struct {
     uint8_t  kind;          /* SEQ_FK_*: which exec */
     uint8_t  res;           /* SEQ_RES_* */
@@ -35,9 +41,10 @@ typedef struct {
     uint8_t  b[SEQ_FRAME_MAX];
 } seq_frame_t;
 
-enum { SEQ_FK_NONE = 0, SEQ_FK_FPGA };
+enum { SEQ_FK_NONE = 0, SEQ_FK_FPGA, SEQ_FK_I2C, SEQ_FK_CAN };
 #define SEQ_FF_TRIGGER  0x01u   /* a trigger_out step */
 #define SEQ_FF_DAC      0x02u   /* a DAC level: the DAC's own serial update comes after the frame (SEQ_DAC_UPDATE_NS) */
+#define SEQ_FF_ASYNC    0x04u   /* the transfer goes on after the masked window: the executor polls it to its end */
 
 /* Resources: two steps on one resource may not overlap (the schedulability check). New engines (power
    I2C, CAN, UART, ADC, the LA bus master) take the names already listed here. */
@@ -50,12 +57,14 @@ const char *seq_res_name(unsigned res);
    STEP  [la][dir_la][flags: 1 claim step, 2 claim dir, 4 dir level][us: 4 bytes LE]     a step train started
    LEVEL [la][level]                                                                      a gpio output's new level (mark_steps)
    DAC   [channel][code lo][code hi]                                                      a DAC8554 channel holds the code (dac_out)
+   POWER [efuse][on]                                                                      an eFuse switched (target_power)
    GPIO mask hi bit 7 and STEP flags bit 7: the plan put an ended step train away before this step. */
-enum { SEQ_PO_GPIO = 1, SEQ_PO_STEP, SEQ_PO_LEVEL, SEQ_PO_DAC };
+enum { SEQ_PO_GPIO = 1, SEQ_PO_STEP, SEQ_PO_LEVEL, SEQ_PO_DAC, SEQ_PO_POWER };
 #define SEQ_PO_GPIO_LEN   5u
 #define SEQ_PO_STEP_LEN   8u
 #define SEQ_PO_LEVEL_LEN  3u
 #define SEQ_PO_DAC_LEN    4u
+#define SEQ_PO_POWER_LEN  3u
 
 /* Levels of a step (seq_pstep_t.level). */
 enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1 };
@@ -74,6 +83,21 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1 };
    is idle), then the output moves (its slew and settling are not in this number). Phase 0 measured the
    whole DAC_CTRL write through the HAL path at 10.8 us typical, 11.7 us p99. */
 #define SEQ_DAC_UPDATE_NS     1200u
+
+/* target_power: the power expander (TCA9554) on I2C1 at 100 kHz. The exec preloads the register byte and
+   sets START (register writes only); the expander's output moves at the data byte's acknowledge: START, the
+   address, the register and the data byte, 28 bit times after the issue. The bus is busy to the STOP. Phase 0
+   measured a whole expander read at 0.43 ms typ, 0.58 ms max; power steps stay 0.6 ms apart. */
+#define SEQ_I2C_BIT_NS        10000u   /* 100 kHz */
+#define SEQ_I2C_START_NS      1000u    /* the exec: flags, the first byte, START */
+#define SEQ_POWER_GAP_NS      600000u  /* power steps at least this far apart (resource power_i2c) */
+#define SEQ_ASYNC_MAX_NS      2000000u /* an I2C transfer that has not ended by then is stopped (a fault) */
+/* can.write: the TX element copied into the FDCAN message RAM and the add request set (register writes); the
+   frame's start depends on the bus (idle, arbitration): SEQ_CAN_SOF_NS is the idle-bus case at 500 kbit/s
+   (the add request is sampled, then the start of frame at the next bit). The TX timestamp in the result is the
+   real start. */
+#define SEQ_CAN_PUT_NS        1000u
+#define SEQ_CAN_SOF_NS        4000u
 
 #define SEQ_GUARD_NS          5000u    /* interrupts are masked this long before the issue time */
 #define SEQ_CHAIN_MARGIN_NS 2500u /* room for the executor's loop between two windows (bench: 0 left it 1.7 us late) */

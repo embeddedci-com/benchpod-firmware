@@ -95,6 +95,10 @@ void device_poll(void) {
    RAM only: a reboot turns the DUT off, and the next power-on names its profile again. */
 static char s_rail_profile[2][WIRING_NAME_MAX + 1];   /* [efuse - 1] */
 
+void target_power_rail_profile_clear(int efuse) {
+    if (efuse == 1 || efuse == 2) s_rail_profile[efuse - 1][0] = '\0';
+}
+
 /* The supply a request names: "supply" ("5v", "external", "3v3", "1v8") or the older "efuse" (1 or 2),
    never both (BP0091).  1: *out is set.  0: neither key.  -1: the error is sent. */
 int request_supply(int conn_id, const char *json, supply_t *out) {

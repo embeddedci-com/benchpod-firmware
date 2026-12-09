@@ -215,6 +215,9 @@ static void plan_cases(void) {
     c_plan_o("def f(bp):\n    bp.gpio(3).high()\n    bp.gpio(3).low()\n    sleep(1 * ms)\n    bp.gpio(4).high()\n", NULL, NULL, NULL);
     c_plan_o("def f(bp):\n    bp.gpio.pulse(5, 100 * us, 3)\n    bp.gpio.pulse(5, 100 * us)\n", NULL, NULL, NULL);
     c_plan_o("def f(bp):\n    bp.dac_output(\"5v\", 1.0)\n    sleep(1 * ms)\n    bp.analog_path(\"3v3\")\n    sleep(1 * ms)\n    bp.dac_output(\"5v\", 2.0)\n    bp.dac_output(\"5v\")\n", NULL, NULL, NULL);
+    /* power: 5v/external bounded (the I2C write, 0.6 ms spacing), 3v3 and a delay best effort */
+    c_plan("def f(bp):\n    bp.power_on(\"5v\")\n    bp.power_on(\"external\")\n    sleep(1 * ms)\n    bp.power_off(\"3v3\")\n    bp.power_off(\"5v\", 0.01)\n", NULL, NULL);
+    c_plan("def f(bp):\n    bp.power_on(\"5v\")\n    sleep(300 * us)\n    bp.power_off(\"5v\")\n", NULL, NULL);
 }
 
 static void seq_cases(void) {

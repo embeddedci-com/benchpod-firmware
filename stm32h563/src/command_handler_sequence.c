@@ -15,6 +15,7 @@
 #include "wiring_store.h"
 #include "seq_port.h"
 #include "seq_pod.h"
+#include "i2c_bus.h"          /* i2c_bus_seq_start: bounded power steps */
 #include "watchdog.h"
 
 #include <stdio.h>
@@ -102,11 +103,19 @@ static void p_clock_release(void)
    60 us, the tick waits); faults and anything above configMAX_SYSCALL_INTERRUPT_PRIORITY stay. */
 static uint32_t p_mask(void *c) { (void)c; return (uint32_t)portSET_INTERRUPT_MASK_FROM_ISR(); }
 static void p_unmask(void *c, uint32_t prev) { (void)c; portCLEAR_INTERRUPT_MASK_FROM_ISR(prev); }
+/* The frame's head (frame 0 of a non-FPGA kind, seq_split.h), then its FPGA frames. -2: the head did not start,
+   -1: an FPGA write timed out. */
 static int p_split_exec(void *c, const seq_frame_t *f)
 {
     (void)c;
-    return f->kind == SEQ_FK_FPGA ? fpga_seq_write(f->b, f->len) : -1;
+    unsigned o = 0;
+    if (f->kind == SEQ_FK_I2C) {
+        if (f->len < 3u || f->b[0] < 2u || i2c_bus_seq_start(f->b[1], f->b + 2, f->b[0] - 1u) != 0) return -2;
+        o = 1u + f->b[0];
+    } else if (f->kind != SEQ_FK_FPGA) return -2;
+    return o < f->len ? fpga_seq_write(f->b + o, f->len - o) : 0;
 }
+static int p_split_poll(void *c, bool stop) { (void)c; return i2c_bus_seq_poll(stop); }
 static int p_split_post(void *c, const seq_frame_t *f, char *why, size_t wc) { (void)c; return seq_pod_post(f, why, wc); }
 static uint32_t p_link_bit_ns(void *c) { (void)c; return fpga_link_div() * 4u; }   /* SPI1 kernel 250 MHz: 4 ns a divider step */
 
@@ -116,6 +125,7 @@ static const seq_ports_t k_ports = {
     .before_body = p_before_body,
     /* split_prep and split_session live in the xip_seq image: xip_seq_mod.c sets them around prepare */
     .link_bit_ns = p_link_bit_ns, .mask = p_mask, .unmask = p_unmask, .split_exec = p_split_exec, .split_post = p_split_post,
+    .split_poll = p_split_poll,
 };
 
 void seq_poll(void) { seq_cmd_poll(&k_ports); }

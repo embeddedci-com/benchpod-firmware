@@ -28,6 +28,9 @@
 #include "i2c_bus.h"                    /* analog_path_get, adc_range_get */
 #include "dac_quad.h"
 #include "cal_data.h"                   /* dac_code16_for_volts */
+#include "target_power.h"               /* target_power_pending */
+#include "tca9554.h"
+#include "supply.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,6 +45,8 @@ static struct {
     uint64_t shift;          /* how much later than planned chained trains made the steps after them */
     int8_t   path, ch;       /* dac_out: the analog path and DAC channel in the plan (-3: not read yet) */
     bool     dac_idle;       /* no DAC stream plays (after a dac_out with a level) */
+    int16_t  pwr_out;        /* target_power: the power expander's output register in the plan (-1: not read yet) */
+    bool     pwr_bad;        /* a delayed change: the plan cannot follow the register */
 } s;
 
 void seq_pod_split_session(void *ctx, bool begin)
@@ -55,6 +60,8 @@ void seq_pod_split_session(void *ctx, bool begin)
         s.shift = 0;
         s.path = s.ch = -3;
         s.dac_idle = false;
+        s.pwr_out = -1;
+        s.pwr_bad = false;
     } else {
         la_pins_snap_restore(&s.snap);
         la_pins_mute(false);
@@ -215,6 +222,37 @@ static int prep_dac(const char *json, seq_frame_t *f, char *code, size_t cc, cha
     return SEQ_SPLIT_BOUNDED;
 }
 
+/* target_power now on 5v or external (f arrives with the static split: [addr][0x01][value]). The handler's
+   tca9554_write_pin reads the power expander's output register and writes it back with the eFuse's EN bit
+   changed (eFuse 1: P7, eFuse 2: P0). The register is read here once and followed through the program (only
+   target_power writes it), so the frame is exactly that write. A delayed change still pending would land in
+   the middle of the run: best effort then. */
+static int prep_power(const char *json, seq_frame_t *f, char *why, size_t wc)
+{
+    char sup[12], en[8], dl[12];
+    supply_t sp;
+    if (!bp_json_get(json, "supply", sup, sizeof(sup)) || supply_resolve(sup, NULL, false, &sp) != SUPPLY_REQ_OK || supply_is_j1(sp) ||
+        !bp_json_get(json, "enabled", en, sizeof(en)) || (strcmp(en, "true") && strcmp(en, "false")))
+        return best(why, wc, "only the 5v and external supplies run bounded");
+    if (bp_json_get(json, "delay_ms", dl, sizeof(dl)) && strtoul(dl, NULL, 0) > 0) s.pwr_bad = true;   /* lands at a time of its own */
+    if (s.pwr_bad || target_power_pending(1) || target_power_pending(2)) {
+        s.pwr_bad = true;
+        return best(why, wc, "a delayed power change is pending");
+    }
+    const int efuse = supply_efuse(sp);
+    if (s.pwr_out < 0) {
+        uint8_t out = 0;
+        if (tca9554_read_reg(I2C_ADDR_TCA9554_PWR, 0x01u, &out) != 0) return best(why, wc, "the power expander did not answer");
+        s.pwr_out = out;
+    }
+    const uint8_t bit = efuse == 1 ? 0x80u : 0x01u;
+    const bool on = !strcmp(en, "true");
+    s.pwr_out = (int16_t)(on ? (s.pwr_out | bit) : (s.pwr_out & (uint8_t)~bit));
+    f->b[3] = (uint8_t)s.pwr_out;
+    const uint8_t po[SEQ_PO_POWER_LEN] = { SEQ_PO_POWER, (uint8_t)efuse, on ? 1u : 0u };
+    return seq_frame_post(f, po, sizeof(po)) ? SEQ_SPLIT_BOUNDED : best(why, wc, "the frame does not fit");
+}
+
 int seq_pod_split_prep(void *ctx, const char *json, uint8_t sec, uint64_t t, seq_frame_t *f, char *code, size_t cc,
                        char *why, size_t wc)
 {
@@ -223,6 +261,7 @@ int seq_pod_split_prep(void *ctx, const char *json, uint8_t sec, uint64_t t, seq
     char verb[16];
     if (!bp_json_get(json, "cmd", verb, sizeof(verb))) return SEQ_SPLIT_BEST;
     if (!strcmp(verb, "dac_out")) return prep_dac(json, f, code, cc, why, wc);
+    if (!strcmp(verb, "target_power")) return prep_power(json, f, why, wc);
     /* the handlers' require_la_voltage: the profile's voltage now (what the first LA step would take) */
     if (!la_voltage_from_profile()) {
         snprintf(code, cc, "BP%04u", (unsigned)BP_E_LA_VOLTAGE_NOT_SET);

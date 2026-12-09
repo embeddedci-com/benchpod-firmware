@@ -302,6 +302,41 @@ static int i2c_finish_ex(i2c_ctx_t *b, HAL_StatusTypeDef st, bool timeout_bit_co
 
 static int i2c_finish(i2c_ctx_t *b, HAL_StatusTypeDef st) { return i2c_finish_ex(b, st, true); }
 
+/* i2c_bus_seq_start / _poll (i2c_bus.h). The HAL handle stays READY: every HAL transfer writes CR2 again. */
+static struct { const uint8_t *p; uint8_t left; } s_seq;
+
+int i2c_bus_seq_start(uint8_t addr, const uint8_t *b, unsigned n)
+{
+    i2c_ctx_t *c = &s_bus[I2C_BUS_MAIN];
+    I2C_TypeDef *i = c->inst;
+    if (!c->ready || c->held_low || n == 0u || n > 255u || !(i->CR1 & I2C_CR1_PE) || (i->ISR & I2C_ISR_BUSY)) return -1;
+    i->ICR = I2C_ICR_STOPCF | I2C_ICR_NACKCF | I2C_ICR_BERRCF | I2C_ICR_ARLOCF;
+    i->ISR = I2C_ISR_TXE;                     /* flush TXDR, then preload the first byte (sent after the address) */
+    i->TXDR = b[0];
+    s_seq.p = b + 1;
+    s_seq.left = (uint8_t)(n - 1u);
+    i->CR2 = ((uint32_t)addr << 1) | ((uint32_t)n << I2C_CR2_NBYTES_Pos) | I2C_CR2_AUTOEND | I2C_CR2_START;
+    return 0;
+}
+
+int i2c_bus_seq_poll(bool stop)
+{
+    i2c_ctx_t *c = &s_bus[I2C_BUS_MAIN];
+    I2C_TypeDef *i = c->inst;
+    const uint32_t isr = i->ISR;
+    if (!stop && !(isr & (I2C_ISR_NACKF | I2C_ISR_BERR | I2C_ISR_ARLO))) {
+        if (s_seq.left && (isr & I2C_ISR_TXIS)) { i->TXDR = *s_seq.p++; s_seq.left--; }
+        if (!(isr & I2C_ISR_STOPF)) return 1;
+        i->ICR = I2C_ICR_STOPCF;
+        if (!s_seq.left) return 0;
+    }
+    /* a NACK, a bus error, lost arbitration, an early STOP or out of time: as after a failed HAL transfer */
+    i->ICR = I2C_ICR_STOPCF | I2C_ICR_NACKCF | I2C_ICR_BERRCF | I2C_ICR_ARLOCF;
+    s_seq.left = 0;
+    i2c_recover(c, HAL_ERROR, false);
+    return -1;
+}
+
 int i2c_bus_write_on(i2c_bus_id_t bus, uint8_t addr, const uint8_t *buf, size_t len)
 {
     i2c_ctx_t *b = bus_ctx(bus);

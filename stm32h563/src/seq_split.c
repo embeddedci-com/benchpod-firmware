@@ -21,6 +21,7 @@ static const seq_split_def_t k_split[] = {
     { "gpio",    SEQ_FK_FPGA, SEQ_RES_FPGA, 2000u },
     { "la_step", SEQ_FK_FPGA, SEQ_RES_FPGA, 2000u },
     { "dac_out", SEQ_FK_FPGA, SEQ_RES_FPGA, 2000u },
+    { "target_power", SEQ_FK_I2C, SEQ_RES_POWER_I2C, 2000u },   /* the bound is on the START */
 };
 
 const seq_split_def_t *seq_split_def(const char *verb)
@@ -37,9 +38,17 @@ void seq_frame_cost(const seq_frame_t *f, uint32_t bit_ns, uint32_t *lat_ns, uin
     unsigned k = 0;
     for (unsigned o = 0; o < f->len && k < 16u; k++) {
         const unsigned n = f->b[o];
-        t += SEQ_FPGA_SETUP_NS + 8u * n * bit_ns;
-        if (k == f->eff) lat = t + SEQ_FPGA_DECODE_NS + (uint32_t)f->extra_us * 1000u + ((f->flags & SEQ_FF_DAC) ? SEQ_DAC_UPDATE_NS : 0u);
-        t += SEQ_FPGA_TAIL_NS + SEQ_FPGA_GAP_NS;
+        if (k == 0 && f->kind == SEQ_FK_I2C) {          /* START and the bytes up to the last one's acknowledge */
+            t = SEQ_I2C_START_NS;
+            lat = t + (1u + 9u * n) * SEQ_I2C_BIT_NS;
+        } else if (k == 0 && f->kind == SEQ_FK_CAN) {   /* the element into the message RAM, then the start of frame */
+            t = SEQ_CAN_PUT_NS;
+            lat = t + SEQ_CAN_SOF_NS;
+        } else {
+            t += SEQ_FPGA_SETUP_NS + 8u * n * bit_ns;
+            if (k == f->eff) lat = t + SEQ_FPGA_DECODE_NS + (uint32_t)f->extra_us * 1000u + ((f->flags & SEQ_FF_DAC) ? SEQ_DAC_UPDATE_NS : 0u);
+            t += SEQ_FPGA_TAIL_NS + SEQ_FPGA_GAP_NS;
+        }
         o += 1u + n;
     }
     *lat_ns = lat;
@@ -115,6 +124,23 @@ static int split_dac(const char *json, seq_frame_t *f)
     return 0;
 }
 
+/* target_power on the 5v (eFuse 1, EN on P7) or external (eFuse 2, EN on P0) supply, now: one write of the
+   power expander's output register (handler: tca9554_write_pin, a read-modify-write; the pod reads the
+   register before the run). The J1 supplies and a delay run best effort. */
+#define SEQ_PWR_I2C_ADDR 0x22u   /* I2C_ADDR_TCA9554_PWR (i2c_bus.h; test_seq_split checks it) */
+static int split_power(const char *json, seq_frame_t *f)
+{
+    char sup[12], en[8];
+    if (!bp_json_get(json, "supply", sup, sizeof(sup)) || !bp_json_get(json, "enabled", en, sizeof(en))) return 0;
+    if (get_int(json, "delay_ms") > 0 || strstr(json, "\"profile\"")) return 0;   /* a profile name: the handler records it */
+    const uint8_t bit = !strcmp(sup, "5v") ? 0x80u : !strcmp(sup, "external") ? 0x01u : 0u;
+    if (!bit || (strcmp(en, "true") && strcmp(en, "false"))) return 0;
+    const uint8_t fr[3] = { SEQ_PWR_I2C_ADDR, 0x01u, !strcmp(en, "true") ? bit : 0u };
+    f->flags |= SEQ_FF_ASYNC;
+    f->dur_ns = SEQ_POWER_GAP_NS;
+    return seq_frame_add(f, fr, sizeof(fr)) ? 1 : 0;
+}
+
 int seq_split_static(const char *json, seq_frame_t *f, unsigned gw_version)
 {
     memset(f, 0, sizeof(*f));
@@ -126,6 +152,7 @@ int seq_split_static(const char *json, seq_frame_t *f, unsigned gw_version)
     f->res = d->res;
     if (bp_json_flag(json, "trigger")) f->flags |= SEQ_FF_TRIGGER;
     if (!strcmp(verb, "dac_out")) return split_dac(json, f);
+    if (!strcmp(verb, "target_power")) return split_power(json, f);
     const long la = get_int(json, "la");
     if (la < 1 || la > 14) return 0;              /* lists, "all", names: best effort */
     if (!strcmp(verb, "gpio")) {

@@ -4206,6 +4206,7 @@ I/O voltage) makes later steps on it best effort. `setup()` and `finally` steps 
 | `la_step` (`gpio.pulse`, `la_step`) | no step train started before the run is still running | `stepper` (and `fpga` for its write) |
 | `trigger_out` | always (it is refused otherwise) | `stepper` for a pulse, `fpga` for a level |
 | `dac_output` (`dac_out`) with a level | analog module v3r2 or later (DAC8554, gateware with `DAC_CTRL`); the path is already routed (an earlier `dac_output` or the state before the run, with no other analog command in between); no DAC waveform plays | `fpga` |
+| `power_on`, `power_off` (`target_power`) | the `5v` or `external` supply, no delay, and no delayed power change pending (before the run or earlier in it) | `power_i2c` |
 
 The write is the same bytes the command writes: one frame per pin, about 6.9 us per pin at the FPGA link's
 3.906 MHz (13 us for a step train's frame, about 11 us for a DAC level). A `dac_output` level is one `DAC_CTRL`
@@ -4213,7 +4214,17 @@ frame; the relay writes the command repeats on a path that is already routed cha
 out. A `dac_output` without a level (it only routes, over I2C) runs best effort, and so does the first level
 on a path that is not routed yet: route it with an earlier `dac_output(path)`. The pod starts the write early by that latency (`effect_us` is
 when the change reaches the pin) and masks interrupts for the write plus a 5 us guard; one masked window is at
-most 60 us. After the write, outside the window, the pod records what the command would have recorded (pin
+most 60 us.
+
+A bounded power step is one I2C write to the power expander (the same register value the command writes, which
+the pod reads once before the run and follows through the program). Only its start is masked (about 1 us): the
+pod sets the start condition at its time and feeds the remaining bytes with interrupts on, so the eFuse's
+enable pin changes when the last byte is acknowledged, about 0.28 ms after the start at 100 kHz. The pod starts
+it that much early, so `effect_us` is the planned time. `end_us` is when the transfer ended. Power steps on
+`power_i2c` need 0.6 ms between them (chained steps move that far); a best-effort power step on `5v` or
+`external` counts too. A NACK or a bus error fails the step (category `fault`) and records nothing. The
+`3v3` and `1v8` supplies (J1) run best effort. The power-change notification goes out right after the run
+instead of with the write. After the write, outside the window, the pod records what the command would have recorded (pin
 ownership, levels, the step train), so a later command sees the same state as after the command itself.
 
 Steps with nothing between them (no `sleep` or `at`) chain: such a step runs as soon as the previous step on
@@ -4268,6 +4279,8 @@ measured ones with the commit and run they came from.
 | `SEQ_FPGA_DECODE_NS` | 125 ns | last bit to the pin (3 fabric clocks) | design |
 | `SEQ_DAC_UPDATE_NS` | 1200 ns | `DAC_CTRL` frame to the DAC8554 output moving (its 24-bit frame; slew and settling come after) | design (phase 0: the whole HAL write 10.8 us typ) |
 | `SEQ_GUARD_NS` | 5000 ns | interrupts masked before the issue time | design |
+| `SEQ_I2C_START_NS`, `SEQ_I2C_BIT_NS` | 1000, 10000 ns | the I2C start condition, one bit at 100 kHz (a power step: start + 28 bits to the last acknowledge) | design |
+| `SEQ_POWER_GAP_NS` | 600000 ns | the minimum spacing of two power steps | design |
 
 ### Commands a sequence can call
 

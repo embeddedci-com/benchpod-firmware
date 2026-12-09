@@ -265,10 +265,29 @@ static void post_one(seq_run_t *r, uint16_t off, unsigned step)
         fault(r, step, "", why[0] ? why : "the pin table refused the step after its write");
 }
 
-/* The post operations of the bounded steps that ran (the state their handlers record), in order. */
+/* A transfer still running after its window (an I2C power write): poll it with interrupts on, once or (wait)
+   to its end. Its end is the step's end_us; a failure or the time running out is the step's fault. */
+static void async_poll(seq_run_t *r, bool wait)
+{
+    while (r->async >= 0) {
+        const bool late = now_ext(r) > r->async_dl;
+        const int rc = r->h.split_poll ? r->h.split_poll(r->h.ctx, late) : -1;
+        if (rc == 1) { if (!wait) return; continue; }
+        const unsigned i = (unsigned)r->async;
+        r->async = -1;
+        r->res[i].end_us = sto_us((int64_t)(now_ext(r) - r->t0));
+        if (rc != 0) {
+            r->res[i].ran = 2;
+            fault(r, i, "", late ? "the I2C transfer did not end in time" : "the I2C transfer failed (no acknowledge or a bus error)");
+        }
+    }
+}
+
+/* The post operations of the bounded steps that ran (the state their handlers record), in order. Not while a
+   transfer still runs: its step's state counts only once it ended well. */
 static void posts(seq_run_t *r)
 {
-    if (!r->trig_post && r->post_next >= r->next) return;
+    if (r->async >= 0 || (!r->trig_post && r->post_next >= r->next)) return;
     const uint64_t t0 = now_ext(r);
     bool any = false;
     if (r->trig_post) { r->trig_post = false; post_one(r, r->trig_frame, r->post_next); any = true; }
@@ -312,7 +331,7 @@ static void mark_reset(seq_run_t *r)
 SEQ_HOT static int run_split(seq_run_t *r, uint16_t off, uint64_t target, seq_sres_t *rs)
 {
     uint64_t now = now_ext(r);
-    while (now + GUARD_TICKS < target) now = now_ext(r);
+    while (now + GUARD_TICKS < target) { async_poll(r, false); now = now_ext(r); }
     const uint32_t m = r->h.mask ? r->h.mask(r->h.ctx) : 0u;
     const uint64_t w0 = now_ext(r);
     now = w0;
@@ -377,9 +396,11 @@ SEQ_HOT int seq_pump(seq_run_t *r)
             fault(r, r->next < r->nsteps ? r->next : 0, "", "the run exceeded its timeout");
         }
         while (r->next < r->nsteps && r->steps[r->next].sec < r->phase) r->next++;
+        async_poll(r, false);
         const bool at_end = r->next >= r->nsteps || r->steps[r->next].sec != r->phase;
         if (at_end || ((r->failed || r->aborted) && r->phase < 2u)) {
             /* a failed or aborted setup skips the body; finally still runs (setup may have changed state) */
+            async_poll(r, true);
             posts(r);
             if (r->phase == 0u) {
                 const bool go = !r->failed && !r->aborted;
@@ -420,12 +441,22 @@ SEQ_HOT int seq_pump(seq_run_t *r)
         const bool bounded = r->phase == 1u && st->level == SEQ_LV_BOUNDED && st->frame != SQ_NONE && r->h.split_exec;
         const uint64_t target = bounded ? due - ns_ticks(st->comp_ns) : due;
         const uint64_t start = bounded ? target - GUARD_TICKS : due;
-        if (start > now + SEQ_SPIN_TICKS) { posts(r); return SEQ_PUMP_PENDING; }
+        if (start > now + SEQ_SPIN_TICKS) {
+            if (r->async >= 0) continue;   /* never sleep (or let the worker's other jobs at I2C1) while a transfer runs */
+            posts(r);
+            return SEQ_PUMP_PENDING;
+        }
         /* the post operations (several us each) never run into a masked window: a best-effort call needs
-           them first (its handler reads the table), anything else defers them while a window is close */
+           them first (its handler reads the table, it may use the bus a transfer is still on), anything else
+           defers them while a window is close */
+        if (!bounded && st->kind == SQ_K_CALL) async_poll(r, true);
         if ((!bounded && st->kind == SQ_K_CALL) || next_window(r, now) > POST_GAP_TICKS) posts(r);
         if (bounded) {
-            if (run_split(r, st->frame, target, &r->res[r->next]) != 0) fault(r, r->next, "", "the FPGA write timed out");
+            const seq_frame_t *f = frame_at(r, st->frame);
+            if (f->flags & SEQ_FF_ASYNC) async_poll(r, true);   /* allow_overlap: the bus must be free */
+            const int rc = run_split(r, st->frame, target, &r->res[r->next]);
+            if ((f->flags & SEQ_FF_ASYNC) && rc != -2) { r->async = (int16_t)r->next; r->async_dl = now_ext(r) + ns_ticks(SEQ_ASYNC_MAX_NS); }
+            if (rc != 0) fault(r, r->next, "", rc == -2 ? "the bus was not free at the step's time" : "the FPGA write timed out");
             if (r->trig_step == (int16_t)r->next) r->trig_done = true;
             r->next++;
             continue;
