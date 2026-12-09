@@ -77,6 +77,12 @@ static int p_split_exec(void *c, const seq_frame_t *f)
         if (f->len < 7u || can_seq_tx(f->b + 1, f->b[0]) != 0) return -2;
         o = 1u + f->b[0];
     } else if (f->kind != SEQ_FK_FPGA) return -2;
+    else if ((f->flags & SEQ_FF_READ) && f->len >= 4u && f->b[0] == 3u) {   /* gpio.read: GPIO_GET, full duplex */
+        uint8_t rx[2];
+        if (fpga_strobe_xfer(f->b[1], NULL, 2u, rx) != 0) return -1;
+        seq_pod_levels = (uint16_t)((rx[0] | ((unsigned)rx[1] << 8)) & 0x3FFFu);
+        o = 4u;
+    }
     return o < f->len ? fpga_seq_write(f->b + o, f->len - o) : 0;
 }
 static int p_split_poll(void *c, bool stop) { (void)c; return i2c_bus_seq_poll(stop); }

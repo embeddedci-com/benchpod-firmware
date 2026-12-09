@@ -48,6 +48,8 @@ enum { SEQ_FK_NONE = 0, SEQ_FK_FPGA, SEQ_FK_I2C, SEQ_FK_CAN };
 #define SEQ_FF_ASYNC    0x04u   /* the transfer goes on after the masked window: the executor polls it to its end */
 #define SEQ_FF_PRE      0x08u   /* the pod prepares the hardware before the window, unmasked (split_pre: adc_read) */
 #define SEQ_FF_VALUE    0x10u   /* the post operations give the step's value (adc_read's "mv") */
+#define SEQ_FF_READ     0x20u   /* frame 0 is a read [n][op][0...]: full duplex, the reply kept for SEQ_PO_READ (gpio.read: GPIO_GET,
+                                   the levels latched at the opcode's decode) */
 /* the CAN head's flags: ext, rtr, fd (and whether the request gave it: else the bus decides), brs */
 #define SEQ_CAN_EXT     0x01u
 #define SEQ_CAN_RTR     0x02u
@@ -88,6 +90,7 @@ enum { SEQ_PO_GPIO = 1, SEQ_PO_STEP, SEQ_PO_LEVEL, SEQ_PO_DAC, SEQ_PO_POWER, SEQ
 #define SEQ_PO_ADC_LEN    2u
 #define SEQ_PO_BUS_LEN    2u   /* SPI, I2C */
 #define SEQ_PO_SENSOR_LEN 7u
+#define SEQ_PO_READ_LEN   1u
 
 /* Levels of a step (seq_pstep_t.level). */
 enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1, SEQ_LV_HARD = 2 };

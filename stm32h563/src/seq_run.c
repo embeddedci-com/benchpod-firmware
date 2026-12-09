@@ -234,7 +234,7 @@ SEQ_HOT static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t
             double d;
             const char *key = r->pool + st->key_off;
             if (reply_number(reply, key, &d)) {
-                if (st->vbit) d = (double)((((unsigned long)d) >> (st->pin >= 0 ? st->pin : 0)) & 1ul);
+                if (st->vbit) d = (double)((((unsigned long)d) >> (st->pin > 0 ? st->pin - 1 : 0)) & 1ul);   /* bit la - 1 */
                 rs->value = d * strtod(key + strlen(key) + 1u, NULL);
             } else {
                 rs->ran = 2;
@@ -282,7 +282,9 @@ static void post_one(seq_run_t *r, uint16_t off, unsigned step)
         if (f->flags & (SEQ_FF_VALUE | SEQ_FF_PRE)) r->res[step].ran = 2;   /* a tail that fails: the step failed */
         fault_as(r, step, "", why[0] ? why : NULL, why[0] ? SEQ_FM_NONE : SEQ_FM_PIN_TABLE);
     } else if ((f->flags & SEQ_FF_VALUE) && r->steps[step].ret == SEQ_RET_VALUE) {   /* as run_step scales the reply's */
-        const char *key = r->pool + r->steps[step].key_off;
+        const seq_pstep_t *st = &r->steps[step];
+        const char *key = r->pool + st->key_off;
+        if (st->vbit) v = (double)((((unsigned long)v) >> (st->pin > 0 ? st->pin - 1 : 0)) & 1ul);
         r->res[step].value = v * strtod(key + strlen(key) + 1u, NULL);
     }
 }

@@ -553,7 +553,8 @@ static int split_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx,
             if (!strcmp(*v, verb)) { memset(&f, 0, sizeof(f)); (void)r->h.split_prep(r->h.ctx, req, st->sec, st->t, &f, code, sizeof(code), why, sizeof(why)); }
         why[0] = '\0';
     }
-    if (d && st->sec != SQ_SEC_FINALLY && !(relies(verb, pins) & sp->unknown)) {
+    const bool rd = !strcmp(req, "{\"cmd\":\"gpio\"}");   /* gpio.read: relies on no pin's state */
+    if (d && st->sec != SQ_SEC_FINALLY && (rd || !(relies(verb, pins) & sp->unknown))) {
         /* chained (no sleep/at since the previous body call): schedule() moves it after what it waits for */
         bool chained = false;
         for (unsigned j = idx; timed && j-- > 0 && r->steps[j].sec == SQ_SEC_BODY;) {
@@ -603,7 +604,7 @@ static int split_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx,
     }
     if (lv != SEQ_SPLIT_BOUNDED) return 0;
     /* the trigger at t0 rides in the same write as a bounded FPGA step that comes too soon after it */
-    if (r->trig_frame != SQ_NONE && r->trig_step < 0 && st->level == SEQ_LV_BOUNDED && f.kind == SEQ_FK_FPGA && !(f.flags & SEQ_FF_PRE) &&
+    if (r->trig_frame != SQ_NONE && r->trig_step < 0 && st->level == SEQ_LV_BOUNDED && f.kind == SEQ_FK_FPGA && !(f.flags & (SEQ_FF_PRE | SEQ_FF_READ)) &&
         st->t * 1000000000ull / SEQ_TICKS_PER_S < (uint64_t)r->trig_win_ns + SEQ_GUARD_NS) {
         seq_frame_t m;
         if (frame_merge(&m, (const seq_frame_t *)(const void *)(r->pool + r->trig_frame), &f)) {

@@ -475,7 +475,7 @@ static void test_flow_wait(void)
         seq_run_free(&r);
     }
     /* a polled wait that is met at once, one that times out */
-    if (run_src("def f(bp):\n    bp.wait_for(bp.gpio(2).read() == 1, timeout=1 * ms)\n    bp.gpio(1).high()\n", &r) == 0) {
+    if (run_src("def f(bp):\n    bp.wait_for(bp.gpio(3).read() == 1, timeout=1 * ms)\n    bp.gpio(1).high()\n", &r) == 0) {
         CHECK(!r.failed && g_ncalls == 2 && strstr(r.result, "\"cmd\":\"wait_for\"") && strstr(r.result, "\"expired\":false"), "poll met: %u %s", g_ncalls, r.result);
         seq_run_free(&r);
     }

@@ -392,12 +392,15 @@ static int h_split_poll(void *c, bool stop)
     return g_async_rc;
 }
 static void edge_cfg(uint8_t cfg);
+static uint16_t g_levels;   /* what a read frame (GPIO_GET) answers; g_reads counts them */
+static unsigned g_reads;
 static int h_split_exec(void *c, const seq_frame_t *f)
 {
     (void)c;
     if (g_execs < 8) g_posts_at_exec[g_execs] = g_posts_seen;
     g_execs++;
     unsigned o0 = 0;
+    if (f->flags & SEQ_FF_READ) { CHECK(f->b[0] == 3u && f->b[1] == CMD_GPIO_GET, "read frame"); seq_pod_levels = g_levels; g_reads++; o0 = 4u; }
     if (f->kind != SEQ_FK_FPGA) {   /* the head: an I2C write starts (the bytes go out as the poll feeds them) */
         if (g_head_fail) return -2;
         memcpy(g_head, f->b, 1u + f->b[0]);
@@ -1969,6 +1972,33 @@ static void test_wait(void)
     hard_reset();
 }
 
+/* gpio.read in the body: a bounded GPIO_GET, the pin's bit the value; polled at 100 us in a while loop. */
+static void test_read(void)
+{
+    printf("  gpio.read: bounded GPIO_GET, polled in a loop\n");
+    seq_run_t r; seq_err_t e;
+    const char *src = "def f(bp):\n    bp.gpio(3).high()\n    with deadline(2 * ms):\n        while bp.gpio(1).read() == 0:\n            sleep(100 * us)\n"
+                      "    v = bp.gpio(2).read()\n    check(v == 1, \"LA2\")\n    bp.gpio(3).low()\n";
+    g_levels = 0x2u; g_reads = 0;   /* LA2 high, LA1 low: the loop runs to the deadline */
+    if (prep(&r, src, NULL, &e) == 0) {
+        for (unsigned i = 0; i < r.nsteps; i++)
+            if (r.steps[i].kind == SQ_K_CALL) CHECK(r.steps[i].level != SEQ_LV_BEST_EFFORT, "step %u level %u", i, r.steps[i].level);
+        seq_run_sync(&r);
+        CHECK(!r.failed && g_reads >= 17 && g_reads <= 22, "reads %u failed %d: %.400s", g_reads, r.failed, r.result ? r.result : "");
+        CHECK(r.result && strstr(r.result, "\"expired\":true") && !strstr(r.result, "\"unsplit\":true"), "result: %.600s", r.result ? r.result : "");
+        seq_run_free(&r);
+    } else CHECK(0, "prepare: %s", e.msg);
+    g_levels = 0x1u; g_reads = 0;   /* LA1 high: the first read ends the loop; LA2 low fails the check */
+    if (prep(&r, src, NULL, &e) == 0) {
+        seq_run_sync(&r);
+        CHECK(g_reads == 2 && r.failed && r.result && strstr(r.result, "\"cat\":\"check\""), "reads %u: %.400s", g_reads, r.result ? r.result : "");
+        seq_run_free(&r);
+    } else CHECK(0, "prepare: %s", e.msg);
+    seq_frame_t f;
+    CHECK(seq_split_static("{\"cmd\":\"gpio\"}", &f, 0) == 1 && (f.flags & SEQ_FF_READ) && !seq_hard_fits(&f), "static read frame");
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1990,6 +2020,7 @@ int main(void)
     test_cap_run();
     test_hard();
     test_wait();
+    test_read();
     if (fails) { printf("test_seq_split: %d of %d checks FAILED\n", fails, checks); return 1; }
     printf("test_seq_split: all %d checks passed\n", checks);
     return 0;

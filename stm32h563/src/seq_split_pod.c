@@ -19,6 +19,7 @@
 #include "la_io.h"
 #include "la_rate.h"
 #include "board_caps.h"
+#include "gw_caps.h"
 #include "bp_errors.h"
 #include "bp_json.h"
 #include "cmd_opcodes.h"
@@ -397,6 +398,7 @@ int seq_pod_split_prep(void *ctx, const char *json, uint8_t sec, uint64_t t, seq
         snprintf(why, wc, "the I/O voltage is not set");
         return SEQ_SPLIT_REFUSE;
     }
+    if (!strcmp(json, "{\"cmd\":\"gpio\"}")) return gw_caps()->gpio_get ? SEQ_SPLIT_BOUNDED : best(why, wc, "the gateware has no GPIO_GET");   /* gpio.read */
     const bool chained = (sec & SEQ_SEC_CHAINED) != 0;
     sec &= (uint8_t)~SEQ_SEC_CHAINED;
     t += s.shift;
