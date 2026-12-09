@@ -4190,10 +4190,11 @@ that refusal's code in `gate_code` (for example `BP0031` for a pin in use).
 
 ### Timing levels
 
-Each step of the timed body runs at one of two levels:
+Each step of the timed body runs at one of three levels:
 
 | Level | What runs at the deadline | Start within |
 |-------|---------------------------|--------------|
+| `hard` | nothing on the CPU: a timer edge applies the FPGA frames armed before it ([Hard timing](#hard-timing), gateware 70 and later) | one FPGA clock (41.7 ns), checked on the FPGA's timestamp |
 | `bounded` | only the FPGA write the pod built for the step before the run, with interrupts masked | 2 us of its planned time |
 | `best_effort` | the step's whole command, as a single command would run | the command's own time (tens of us to ms) |
 
@@ -4288,7 +4289,7 @@ Run options:
 |-------|-------|--------|
 | `trigger_out` | a pin (`"LA1"`, a number or a wiring name) | a 1 us high pulse on that pin at t0, for a scope or logic analyzer; when the first bounded step is less than about 23 us after t0, the pulse rides in that step's write (the result says `with_step`) |
 | `mark_steps` | a pin | driven low before t0, toggled in the same write as every body step (best-effort steps toggle it as they start), and driven low again when the body ends (done, failed or aborted) |
-| `require` | `"bounded"` | refuse the run with `BP0111` (`seq_level_not_met`) when a body step would run best effort; `"hard"` is refused with `BP0111` too (`required: "hard"`): this firmware has no hardware-timed steps yet |
+| `require` | `"bounded"` or `"hard"` | refuse the run with `BP0111` (`seq_level_not_met`) when a body step would run below that level; the error names the first such step, its `level` and `required` |
 | `allow_overlap` | `true` | see above |
 
 `trigger_out(pin, pulse?, polarity?, level?)` does the same as a step: a pulse (default 1 us, `polarity="low"`
@@ -4328,6 +4329,42 @@ measured ones with the commit and run they came from.
 | `SEQ_ADC_START_US` | 3 us | the capture command's last bit to the first conversion (one sample period at 400 kS/s, rounded up) | design |
 | `SEQ_ADC_BUSY_NS` | 200000 ns | the minimum spacing of two bounded `adc_read` steps (burst and read-back) | design |
 | `SEQ_SPI_TX_MAX`, `SEQ_I2C_W_MAX` | 12, 6 bytes | the longest bounded `spi.xfer` and `i2c.write`: one FPGA frame inside the 60 us window | design |
+
+### Hard timing
+
+With gateware 70 or later (`status`: `gateware` of 70 or more; every image has it), a bounded step whose write goes to the FPGA (`gpio`,
+`la_step`, `trigger_out`, `dac_output`, `adc_read`, `spi.xfer`, `i2c.write`, the sensor faults) runs `hard`
+when there is room for its arm: the pod writes the step's FPGA frames into the gateware's arm buffer over SPI
+before the deadline, with interrupts on, and at the deadline a timer compare raises the spare MCU-FPGA line
+through DMA. On that edge the gateware applies the armed frames as if they had arrived then and timestamps
+the edge on its own 24 MHz counter. Nothing is masked; the CPU is not involved at the deadline.
+
+A step stays `bounded` when its arm does not fit: the arm (about 7 us plus 2 us per frame byte) and the status
+read after it need the FPGA link free, so the step before must be done before the arm starts, and the status
+read done before the next step's own write; steps closer than about 40 to 60 us apart stay bounded. A step on
+I2C (power) or CAN, and `setup()` and `finally` steps, are never hard. On older gateware every step stays
+bounded.
+
+Before t0 the pod sends one or two unarmed edges (10 ms apart, the first run after a boot; one later, with the
+ratio it measured kept) to measure the FPGA clock against the sequence clock, then places every edge on the
+FPGA counter: the plan is kept on the FPGA's clock from t0, so the drift between the two clocks (tens of ppm)
+does not add up over a long body. Each apply refines the ratio.
+
+Result fields of a hard step: `level:"hard"`, `late_ns` from the FPGA timestamp (the edge against the plan),
+`effect_us` (the plan plus `late_ns`), `fpga_ts` (the effect on the FPGA counter, in 24 MHz clocks, on the same
+scale as `timing.fpga.t0_ts`), `masked_ns: 0`. The run's `timing` adds `hard_steps` and
+`"fpga":{"clk_hz":24000000,"t0_ts":N,"ppm":39.2}` (`null` when the sync edges failed and the hard steps ran
+bounded). `bounded_steps` counts the bounded ones only.
+
+A hard step whose timestamp is off its plan by more than 84 ns (one FPGA clock plus the counter's sync, plus the
+ratio's uncertainty since it was last refined), whose edge came while another frame was on the link
+(deferred), or which was not applied as armed, adds a `timing` fault with `"guarantee_broken":true`, and the
+step says `guarantee_broken` too. A step whose arm failed or ended too late runs bounded at once (late) and
+says `"ran_bounded":true`. The run still completes; clients fail on a broken guarantee by default.
+
+The edge reaches the step's effect a fixed time later, which the pod subtracts: 7.5 clocks plus 8 clocks for
+each byte of the frames up to the effect (16 clocks a frame in front of it). `SEQ_HARD_*` in
+`stm32h563/src/seq_split.h`; design values from the gateware simulation until the bench measures them.
 
 ### Capture during a run
 
