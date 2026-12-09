@@ -1,0 +1,83 @@
+/* ============================================================================
+ * seq_result.c — the result JSON of a finished run (seq_run.h). Runs once, after the last step, so it
+ * lives in the xip_seq image with prepare; the executor asks for it through seq_hooks_t.result.
+ * ========================================================================== */
+#include "seq_run.h"
+#include "seq_builtins.h"
+#include "bp_json.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static const char *str_at(const seq_run_t *r, uint16_t off) { return off == SQ_NONE ? "" : (const char *)r->prog + off + 4; }
+static int32_t to_us(uint64_t t) { return (int32_t)(t * 1000000ull / SEQ_TICKS_PER_S); }
+size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
+{
+    bp_emit_t e;
+    bp_emit_init(&e, out, cap);
+    static const char *const sec[] = { "setup", "body", "finally" };
+    bp_emit(&e, "{\"ok\":%s,\"run_id\":%lu,\"status\":\"%s\",\"t0_clock\":\"tim5\"", r->failed ? "false" : "true", (unsigned long)r->run_id,
+            seq_run_status(r));
+    int ret = -1;
+    for (unsigned i = 0; i < r->nsteps; i++) if (r->steps[i].kind == SQ_K_RETURN && r->res[i].ran) ret = (int)i;
+    bp_emit_raw(&e, ",\"value\":");
+    if (ret >= 0 && r->steps[ret].expr != SQ_NONE) {
+        const seq_env_t env = { r->prog, r->params, r->locals, r->nlocals, r->res_fn, (void *)r };
+        seq_val_t v;
+        char et[48];
+        if (seq_eval(&env, r->steps[ret].expr, &v, et, sizeof(et)) == SEQ_EV_OK && v.t == SQ_TY_NUM) { char nb[40]; seq_fmt_num(v.num, nb, sizeof(nb)); bp_emit_raw(&e, nb); }
+        else bp_emit_raw(&e, "null");
+    } else bp_emit_raw(&e, "null");
+
+    bp_emit_raw(&e, ",\"steps\":[");
+    bool first = true;
+    for (unsigned i = 0; i < r->nsteps; i++) {
+        const seq_pstep_t *st = &r->steps[i];
+        const seq_sres_t *rs = &r->res[i];
+        if (st->kind != SQ_K_CALL) continue;
+        const size_t mark = bp_emit_len(&e);
+        bp_emit(&e, "%s{\"i\":%u,\"line\":%u,\"cmd\":", first ? "" : ",", i, st->line);
+        {   /* the request begins {"cmd":"<verb>" */
+            const char *v = r->pool + st->req_off + 8;
+            char vb[24];
+            size_t vn = 0;
+            while (v[vn] && v[vn] != '"' && vn + 1 < sizeof(vb)) { vb[vn] = v[vn]; vn++; }
+            vb[vn] = '\0';
+            bp_emit_jstr(&e, vb);
+        }
+        bp_emit(&e, ",\"sec\":\"%s\"", sec[st->sec < 3 ? st->sec : 2]);
+        if (st->sec != SQ_SEC_SETUP) bp_emit(&e, ",\"planned_us\":%ld", (long)to_us(st->t));
+        if (rs->ran) {
+            if (st->sec != SQ_SEC_SETUP) bp_emit(&e, ",\"issued_us\":%ld,\"end_us\":%ld,\"late_us\":%ld", (long)rs->issued_us, (long)rs->end_us, (long)rs->late_us);
+            bp_emit(&e, ",\"ok\":%s", rs->ran == 1 ? "true" : "false");
+            if (st->flags & SQ_SF_RESULT && rs->ran == 1) { char nb[40]; seq_fmt_num(rs->value, nb, sizeof(nb)); bp_emit(&e, ",\"data\":{\"value\":%s}", nb); }
+        } else bp_emit_raw(&e, ",\"ok\":false,\"ran\":false");
+        bp_emit_raw(&e, ",\"unsplit\":true}");
+        if (!bp_emit_ok(&e)) { bp_emit_rewind(&e, mark); break; }
+        first = false;
+    }
+    bp_emit_raw(&e, "],\"faults\":[");
+    if (r->failed) {
+        const seq_pstep_t *fs = &r->steps[r->fault_step < r->nsteps ? r->fault_step : 0];
+        const char *cat = r->aborted ? "abort" : r->timed_out ? "timeout" : r->fault_code[0] ? "step_error" : (r->nsteps && fs->kind == SQ_K_CHECK) ? "check" : "fail";
+        bp_emit(&e, "{\"cat\":\"%s\",\"step\":%u,\"line\":%u,\"code\":", cat, r->fault_step, r->nsteps ? fs->line : 0);
+        bp_emit_jstr(&e, r->fault_code);
+        bp_emit_raw(&e, ",\"message\":");
+        bp_emit_jstr(&e, r->fault_msg);
+        bp_emit_raw(&e, "}");
+    }
+    bp_emit_raw(&e, "],\"checks\":[");
+    first = true;
+    for (unsigned i = 0; i < r->nsteps; i++) {
+        const seq_pstep_t *st = &r->steps[i];
+        if (st->kind != SQ_K_CHECK || !r->res[i].ran) continue;
+        const size_t mark = bp_emit_len(&e);
+        bp_emit(&e, "%s{\"line\":%u,\"ok\":%s,\"message\":", first ? "" : ",", st->line, r->res[i].ran == 1 ? "true" : "false");
+        bp_emit_jstr(&e, str_at(r, st->id));
+        bp_emit_raw(&e, "}");
+        if (!bp_emit_ok(&e)) { bp_emit_rewind(&e, mark); break; }
+        first = false;
+    }
+    bp_emit_raw(&e, "]}");
+    return bp_emit_ok(&e) ? e.len : 0;
+}

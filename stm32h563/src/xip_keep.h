@@ -16,7 +16,7 @@
 #include <stdint.h>
 #include "blob_store.h"
 
-#define XIP_KEEP_IMAGES 2u   /* 0: xip, 1: xip_prog */
+#define XIP_KEEP_IMAGES 3u   /* 0: xip, 1: xip_prog, 2: xip_seq */
 
 typedef struct {
     uint8_t saved;      /* images copied from the live slot to the firmware slot's copy */

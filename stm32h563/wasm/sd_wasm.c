@@ -838,3 +838,10 @@ EXPORT("stimulus_sample") uint32_t sdw_stimulus_sample(const char *json, uint32_
     o_ch('}');
     return finish();
 }
+
+/* For seq_wasm.c: publish a finished JSON text through out_ptr(). */
+uint32_t sdw_out_text(const char *s, size_t n) { o_reset(); o_raw(s, n); return finish(); }
+/* For seq_wasm.c: build a large JSON text piece by piece in the output buffer. */
+void sdw_out_begin(void) { o_reset(); }
+void sdw_out_put(const char *s, size_t n) { o_raw(s, n); }
+uint32_t sdw_out_finish(void) { return finish(); }

@@ -1,0 +1,135 @@
+/*
+ * command_handler_sequence.c — the `sequence` verb (docs/API.md "Timed sequences"): the pod's side of
+ * seq_cmd.c. Compile goes to the sequence compiler (seq_port.c), steps run through the normal
+ * handlers (command_handler_seq_exec), the clock is TIM5 (seq_clock.c).
+ */
+#include "command_handler_internal.h"
+#include "command_handler.h"
+#include "bp_errors.h"
+#include "at_driver.h"
+#include "bp_json.h"
+#include "bp_limits.h"
+#include "bp_log.h"
+#include "seq_clock.h"
+#include "seq_cmd.h"
+#include "wiring_store.h"
+#include "seq_port.h"
+#include "watchdog.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "FreeRTOS.h"
+#include "task.h"
+
+static void p_exec(int conn, const char *json, char *reply, size_t cap) { command_handler_seq_exec(conn, json, reply, cap); }
+static bool p_gate(int conn, const char *verb, const char *json, char *code, size_t cc, char *why, size_t wc)
+{ return command_handler_seq_gate(conn, verb, json, code, cc, why, wc); }
+static uint32_t p_ticks(void) { return seq_clock_ticks(); }
+static void p_idle(void)
+{
+    watchdog_heartbeat(WD_TASK_WORKER, "worker");
+    vTaskDelay(pdMS_TO_TICKS(1));
+}
+/* The pod resolves no names itself: the SDK sends the wiring's names in the run request. */
+/* A name from the pod's default wiring profile (wiring_store): a signal (`signals[].name`, its `la`), else a role
+   key of the profile ("uart_rx", "supply", ...). The value as text: "5", "LA5", "3v3". A `wiring` map in the run
+   request is looked at first (seq_cmd.c). */
+static const char *find_in(const char *hay, size_t len, const char *needle)
+{
+    const size_t n = strlen(needle);
+    for (size_t i = 0; i + n <= len; i++) if (memcmp(hay + i, needle, n) == 0) return hay + i;
+    return NULL;
+}
+
+static int p_wire(const char *name, char *out, size_t cap)
+{
+    const wiring_index_t *idx = wiring_store_index();
+    const uint8_t *doc = wiring_store_doc();
+    if (!idx || !doc || idx->def == WIRING_NO_DEFAULT || name[0] == '\0') return -1;
+    const wiring_entry_t *w = &idx->e[idx->def];
+    const char *js = (const char *)doc + w->off;
+    char key[64];
+    if (snprintf(key, sizeof(key), "\"name\":\"%s\"", name) >= (int)sizeof(key)) return -1;
+    for (const char *hit = js; (hit = find_in(hit, (size_t)(js + w->len - hit), key)) != NULL; hit += 1) {
+        const char *b = hit, *e = hit;
+        while (b > js && *b != '{') b--;
+        while (e < js + w->len && *e != '}') e++;
+        char obj[160];
+        const size_t n = (size_t)(e - b) + 1u;
+        if (*b != '{' || e >= js + w->len || n >= sizeof(obj)) continue;
+        memcpy(obj, b, n); obj[n] = '\0';
+        if (bp_json_get(obj, "la", out, cap) && out[0]) return 0;
+    }
+    /* a role key of the profile: "name": value */
+    if (snprintf(key, sizeof(key), "\"%s\":", name) >= (int)sizeof(key)) return -1;
+    const char *p = find_in(js, w->len, key);
+    if (!p) return -1;
+    p += strlen(key);
+    while (p < js + w->len && (*p == ' ' || *p == '\t')) p++;
+    const bool quoted = *p == '"';
+    if (quoted) p++;
+    size_t o = 0;
+    while (p < js + w->len && o + 1 < cap && (quoted ? *p != '"' : (*p != ',' && *p != '}' && *p != ' '))) out[o++] = *p++;
+    out[o] = '\0';
+    return o && strcmp(out, "null") ? 0 : -1;
+}
+static void *p_alloc(size_t n) { return pvPortMalloc(n); }
+static void p_free(void *p) { vPortFree(p); }
+/* The profile's I/O voltage, if none is set yet (the first LA step would take it, 2 to 4 ms after a boot).
+   A profile without la_mv changes nothing here; that step then refuses as it would outside a sequence. */
+static void p_before_body(void) { (void)la_voltage_from_profile(); }
+
+static const seq_ports_t k_ports = {
+    seq_port_compile, seq_port_prepare, seq_port_result, p_exec, p_gate, p_ticks, p_idle, p_wire, p_alloc, p_free, seq_clock_acquire, seq_clock_release, p_before_body,
+};
+
+void seq_poll(void) { seq_cmd_poll(&k_ports); }
+
+static void send_fail(int conn_id, const seq_fail_t *f)
+{
+    const seq_err_t *e = &f->err;
+    switch (f->kind) {
+    case SEQ_X_NO_PROGRAM: bp_err_seq_no_program(conn_id); return;
+    case SEQ_X_BUSY: bp_err_seq_running(conn_id); return;
+    case SEQ_X_GONE: bp_err_seq_result_gone(conn_id, (int32_t)f->run_id); return;
+    case SEQ_X_BLOB: bp_err_seq_blob_missing(conn_id); return;
+    case SEQ_X_BAD: send_error(conn_id, f->msg); return;
+    default: break;
+    }
+    const int32_t line = e->line, step = e->step;
+    switch (e->code) {
+    case SEQ_E_SYNTAX: bp_err_seq_compile_error(conn_id, line, e->col, e->msg, e->fix); break;
+    case SEQ_E_UNKNOWN_BUILTIN: bp_err_seq_unknown_builtin(conn_id, line, e->msg, e->fix); break;
+    case SEQ_E_NOT_YET: bp_err_seq_not_supported_yet(conn_id, line, e->msg); break;
+    case SEQ_E_BAD_ARG: bp_err_seq_bad_argument(conn_id, step, line, e->msg); break;
+    case SEQ_E_STEP: {
+        char m[SEQ_MSG_MAX + 16];
+        snprintf(m, sizeof(m), "%s%s%s", e->msg, e->bp[0] ? " " : "", e->bp);
+        bp_err_seq_bad_argument(conn_id, step, line, m);
+        break;
+    }
+    case SEQ_E_TOO_MANY_STEPS: bp_err_seq_too_many_steps(conn_id, e->msg); break;
+    case SEQ_E_NOT_TIMED: bp_err_seq_step_not_timed(conn_id, step, line, e->msg); break;
+    case SEQ_E_TIME_BACKWARDS: bp_err_seq_time_backwards(conn_id, step, line, e->msg); break;
+    case SEQ_E_TOO_LONG: bp_err_seq_too_long(conn_id, e->msg); break;
+    case SEQ_E_TABLE: bp_err_seq_table_mismatch(conn_id); break;
+    default: send_error(conn_id, e->msg[0] ? e->msg : "sequence error"); break;
+    }
+}
+
+void handle_sequence(int conn_id, const char *json)
+{
+    char *resp = pvPortMalloc(BP_CLOUD_REPLY_MAX);
+    if (!resp) { send_error(conn_id, "out of memory"); return; }
+    bp_emit_t e;
+    bp_emit_init(&e, resp, BP_CLOUD_REPLY_MAX);
+    seq_fail_t f;
+    if (seq_cmd(&k_ports, conn_id, json, &e, &f) != 0) send_fail(conn_id, &f);
+    else if (!bp_emit_ok(&e)) bp_err_reply_too_large(conn_id);
+    else {
+        LOG_D("[cmd] -> ok  sequence (%u bytes)\n", (unsigned)bp_emit_len(&e));
+        if (at_send_data(conn_id, (const uint8_t *)resp, bp_emit_len(&e)) != 0) at_close_connection(conn_id);
+    }
+    vPortFree(resp);
+}

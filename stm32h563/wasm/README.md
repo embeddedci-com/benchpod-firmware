@@ -170,3 +170,17 @@ sd.stimulusSample(stim, 0, 120, 0.5);
 
 `loadSensorDef` takes a URL (fetched), a `Response`, the bytes or a compiled
 `WebAssembly.Module`. Each method has a `...Raw` twin that returns the JSON text unparsed.
+
+## Timed-sequence compiler (seq_compile)
+
+`seq_wasm.c` adds one export to the same module: the compiler of timed sequences, the C the pod runs
+from its `xip_seq` image.
+
+| Export | Arguments | Result |
+|--------|-----------|--------|
+| `seq_compile` | source pointer and length (from `sd_alloc`), `line_offset` (i32, added to every reported line) | length of the JSON at `out_ptr()` |
+
+`{"ok":true,"prog_bytes":N,"steps":N,"params":[{"name":"x","required":true}]}` or
+`{"ok":false,"code":"seq_compile_error","line":L,"col":C,"message":"...","fix":"..."}`. `code` is the
+error's catalog name. `sensor_def.mjs` wraps it as `seqCompile(src, lineOffset)`; `make test` replays
+the golden cases (native build against the module, byte for byte).

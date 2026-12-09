@@ -252,6 +252,8 @@ static bool iface_addressed(const net_if_t *i) {
    task drains them (net_tx_drain). */
 int at_send_data(int conn_id, const uint8_t *buf, size_t len)
 {
+    /* A timed sequence's command: its reply is caught, not sent (command_handler_seq_exec). */
+    if (command_handler_sink_take(conn_id, buf, len)) return 0;
     /* Cloud command channel: capture the reply (worker-local buffer) so it can be
        framed as a command.response once the worker finishes the command. */
     if (conn_id == CH_CLOUD_CONN) {
@@ -273,6 +275,7 @@ int at_send_data(int conn_id, const uint8_t *buf, size_t len)
 
 size_t at_send_avail(int conn_id)
 {
+    if (command_handler_sink_on(conn_id)) return 0xFFFFu;
     if (conn_id == CH_CLOUD_CONN)   return 0xFFFFu;   /* captured to RAM, framed once */
 #if defined(BENCHPOD_EMI_TEST)
     if (conn_id == CH_EMI_CONN)     return emi_test_avail();

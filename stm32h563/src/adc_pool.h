@@ -42,6 +42,8 @@ static inline uint8_t *adc_pool_scratch(void) { return (uint8_t *)adc_pool + ADC
 uint32_t adc_pool_take(void);
 /* Is the trace region still what generation `gen` put there? false for 0. */
 bool adc_pool_holds(uint32_t gen);
+/* The current generation (0 before the first take). */
+uint32_t adc_pool_gen(void);
 
 /* The pool is also the RAM the XIP images run from (XIP_RAM=1, xip_session.h): a session overlays
    the whole pool, so nothing may read or write it meanwhile, and what it held is gone.

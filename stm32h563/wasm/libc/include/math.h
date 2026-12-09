@@ -12,6 +12,7 @@ double sdw_fmod(double x, double y);
 double sdw_ldexp(double x, int n);
 
 static inline double floor(double x) { return __builtin_floor(x); }
+static inline double rint(double x) { return __builtin_rint(x); }   /* ties to even: f64.nearest */
 static inline double ceil(double x) { return __builtin_ceil(x); }
 static inline double trunc(double x) { return __builtin_trunc(x); }
 static inline double sqrt(double x) { return __builtin_sqrt(x); }

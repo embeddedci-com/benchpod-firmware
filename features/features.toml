@@ -63,7 +63,7 @@
 # features/features.json (hosts) and stm32h563/src/bp_features.h (firmware).
 
 schema = 1
-revision = 29
+revision = 30
 api = 2
 min_client_api = 2
 floor = "3.9.2"
@@ -1137,3 +1137,10 @@ requires = ["vref_out"]
 docs = "API.md#pull-resistors-on-digital-v4"
 dated = "code"
 note = "In 5 V mode the pod pulls up, by itself, the lines it drives push-pull (UART TX, SPI clock, data and chip select, GPIO output, step, SWD and JTAG clocks, an emulated sensor's TX): 10k, 2.2k for SPI clock and data above 1 MHz. The pull shows in la_pins. A pull you set (la pull, set_pull, a profile's pulls), off included, always wins; la pull takes auto to give a channel back. I2C, one-wire and open-drain lines are not touched."
+
+[features.sequences]
+rev = 30
+firmware = "next"
+dated = "code"
+docs = "API.md#timed-sequences"
+note = "The sequence command compiles a short Python function on the pod (the xip_seq blob) and runs it on the pod's own clock: calls on the pod, sleep and at, check, setup and finally. The commands a sequence can call are the table seq/builtins.json. Every step is checked against the gates before anything moves; a failed step stops the body and finally still runs."

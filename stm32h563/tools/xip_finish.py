@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""After the link: extract the W25Q images (.xip and .xip_prog, src/xip_image.h), patch each one's
+"""After the link: extract the W25Q images (.xip, .xip_prog and .xip_seq, src/xip_image.h), patch each one's
 length and SHA-256 into the firmware (.xip_hash, .xip_prog_hash), and publish them as blobs.
 
   usage: xip_finish.py build/bench_pod_stm32.elf build/blobs
@@ -21,7 +21,8 @@ OBJCOPY = os.environ.get("OBJCOPY", "arm-none-eabi-objcopy")
 MAGIC = 0x48504958  # "XIPH", xip_hash_t.magic
 
 # (blob name = slot name, image section, the hash section in internal flash)
-IMAGES = (("xip", ".xip", ".xip_hash"), ("xip_prog", ".xip_prog", ".xip_prog_hash"))
+IMAGES = (("xip", ".xip", ".xip_hash"), ("xip_prog", ".xip_prog", ".xip_prog_hash"),
+          ("xip_seq", ".xip_seq", ".xip_seq_hash"))
 
 
 def finish(elf, blobs, name, section, hash_section):

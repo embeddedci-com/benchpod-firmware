@@ -101,6 +101,24 @@ export class SensorDef {
     const vals = values == null ? null : enc.encode(jsonText(values));
     return this._call(this.x.uart_answer, [enc.encode(jsonText(def)), vals, req], [tMs]);
   }
+  // The timed-sequence compiler (seq_wasm.c): JSON text, {"ok":true,"prog_bytes","steps","params"} or
+  // {"ok":false,"code","line","col","message","fix"}. line_offset is added to every reported line.
+  seqCompileRaw(src, lineOffset = 0) {
+    return this._call(this.x.seq_compile, [enc.encode(src)], [lineOffset | 0]);
+  }
+  // seq_plan: compile, bind args (JSON text or null), resolve names with the wiring map (JSON text or null), build
+  // every command and plan the times: {"ok":true,"steps":[{i,line,builtin,cmd,class,section,planned_us,request}],"total_us"}
+  // or {"ok":false,"code","step","line","col","message","fix"}. No gate checks: those need the live pod.
+  seqPlanRaw(src, args = null, wiring = null) {
+    const j = (v) => (v == null ? null : enc.encode(typeof v === "string" ? v : JSON.stringify(v)));
+    return this._call(this.x.seq_plan, [enc.encode(src), j(args), j(wiring)], []);
+  }
+  seqPlan(src, args = null, wiring = null) {
+    return JSON.parse(this.seqPlanRaw(src, args, wiring));
+  }
+  seqCompile(src, lineOffset = 0) {
+    return JSON.parse(this.seqCompileRaw(src, lineOffset));
+  }
   stimulusValidateRaw(stim) {
     return this._call(this.x.stimulus_validate, [enc.encode(jsonText(stim))], []);
   }

@@ -114,9 +114,22 @@ typedef enum {
     BP_E_DUPLICATE_JSON_KEY = 94,
     BP_E_PROG_DATA_NO_PULL = 95,
     BP_E_VREF_DUT_MISSING = 96,
+    BP_E_SEQ_COMPILE_ERROR = 97,
+    BP_E_SEQ_UNKNOWN_BUILTIN = 98,
+    BP_E_SEQ_NOT_SUPPORTED_YET = 99,
+    BP_E_SEQ_BAD_ARGUMENT = 100,
+    BP_E_SEQ_STEP_NOT_TIMED = 101,
+    BP_E_SEQ_TIME_BACKWARDS = 102,
+    BP_E_SEQ_TOO_LONG = 103,
+    BP_E_SEQ_TOO_MANY_STEPS = 104,
+    BP_E_SEQ_RUNNING = 105,
+    BP_E_SEQ_NO_PROGRAM = 106,
+    BP_E_SEQ_TABLE_MISMATCH = 107,
+    BP_E_SEQ_BLOB_MISSING = 108,
+    BP_E_SEQ_RESULT_GONE = 109,
 } bp_errcode_t;
 
-#define BP_E_LAST 96
+#define BP_E_LAST 109
 #define BP_ERR_ARGS_MAX 4   /* the most args one code has */
 
 /* One value sent with a code: key, and either a string (is_str) or an integer. */
@@ -1304,6 +1317,163 @@ static inline const char *bp_note_vref_dut_missing(char *buf, size_t cap, int32_
 static inline const char *bp_tag_vref_dut_missing(const char *text, int32_t mv) {
     const bp_err_arg_t a[] = { {"mv", 0, mv, 0} };
     return bp_err_tag(text, BP_E_VREF_DUT_MISSING, a, 1);
+}
+/* BP0097: Sequence error at line {line}, column {col}: {message} */
+static inline void bp_err_seq_compile_error(int conn_id, int32_t line, int32_t col, const char *message, const char *fix) {
+    const bp_err_arg_t a[] = { {"line", 0, line, 0}, {"col", 0, col, 0}, {"message", message, 0, 1}, {"fix", fix, 0, 1} };
+    bp_error_send(conn_id, BP_E_SEQ_COMPILE_ERROR, a, 4);
+}
+static inline const char *bp_note_seq_compile_error(char *buf, size_t cap, int32_t line, int32_t col, const char *message, const char *fix) {
+    const bp_err_arg_t a[] = { {"line", 0, line, 0}, {"col", 0, col, 0}, {"message", message, 0, 1}, {"fix", fix, 0, 1} };
+    return bp_err_note(buf, cap, BP_E_SEQ_COMPILE_ERROR, a, 4);
+}
+static inline const char *bp_tag_seq_compile_error(const char *text, int32_t line, int32_t col, const char *message, const char *fix) {
+    const bp_err_arg_t a[] = { {"line", 0, line, 0}, {"col", 0, col, 0}, {"message", message, 0, 1}, {"fix", fix, 0, 1} };
+    return bp_err_tag(text, BP_E_SEQ_COMPILE_ERROR, a, 4);
+}
+/* BP0098: Line {line} of the sequence uses a command the pod does not have: {name} ({detail}) */
+static inline void bp_err_seq_unknown_builtin(int conn_id, int32_t line, const char *name, const char *detail) {
+    const bp_err_arg_t a[] = { {"line", 0, line, 0}, {"name", name, 0, 1}, {"detail", detail, 0, 1} };
+    bp_error_send(conn_id, BP_E_SEQ_UNKNOWN_BUILTIN, a, 3);
+}
+static inline const char *bp_note_seq_unknown_builtin(char *buf, size_t cap, int32_t line, const char *name, const char *detail) {
+    const bp_err_arg_t a[] = { {"line", 0, line, 0}, {"name", name, 0, 1}, {"detail", detail, 0, 1} };
+    return bp_err_note(buf, cap, BP_E_SEQ_UNKNOWN_BUILTIN, a, 3);
+}
+static inline const char *bp_tag_seq_unknown_builtin(const char *text, int32_t line, const char *name, const char *detail) {
+    const bp_err_arg_t a[] = { {"line", 0, line, 0}, {"name", name, 0, 1}, {"detail", detail, 0, 1} };
+    return bp_err_tag(text, BP_E_SEQ_UNKNOWN_BUILTIN, a, 3);
+}
+/* BP0099: Line {line} uses something sequences do not support yet: {detail} */
+static inline void bp_err_seq_not_supported_yet(int conn_id, int32_t line, const char *detail) {
+    const bp_err_arg_t a[] = { {"line", 0, line, 0}, {"detail", detail, 0, 1} };
+    bp_error_send(conn_id, BP_E_SEQ_NOT_SUPPORTED_YET, a, 2);
+}
+static inline const char *bp_note_seq_not_supported_yet(char *buf, size_t cap, int32_t line, const char *detail) {
+    const bp_err_arg_t a[] = { {"line", 0, line, 0}, {"detail", detail, 0, 1} };
+    return bp_err_note(buf, cap, BP_E_SEQ_NOT_SUPPORTED_YET, a, 2);
+}
+static inline const char *bp_tag_seq_not_supported_yet(const char *text, int32_t line, const char *detail) {
+    const bp_err_arg_t a[] = { {"line", 0, line, 0}, {"detail", detail, 0, 1} };
+    return bp_err_tag(text, BP_E_SEQ_NOT_SUPPORTED_YET, a, 2);
+}
+/* BP0100: Step {step} (line {line}) of the sequence has a bad argument: {detail} */
+static inline void bp_err_seq_bad_argument(int conn_id, int32_t step, int32_t line, const char *detail) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"detail", detail, 0, 1} };
+    bp_error_send(conn_id, BP_E_SEQ_BAD_ARGUMENT, a, 3);
+}
+static inline const char *bp_note_seq_bad_argument(char *buf, size_t cap, int32_t step, int32_t line, const char *detail) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"detail", detail, 0, 1} };
+    return bp_err_note(buf, cap, BP_E_SEQ_BAD_ARGUMENT, a, 3);
+}
+static inline const char *bp_tag_seq_bad_argument(const char *text, int32_t step, int32_t line, const char *detail) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"detail", detail, 0, 1} };
+    return bp_err_tag(text, BP_E_SEQ_BAD_ARGUMENT, a, 3);
+}
+/* BP0101: Step {step} (line {line}) calls {name}, which cannot run inside the timed part of a sequence */
+static inline void bp_err_seq_step_not_timed(int conn_id, int32_t step, int32_t line, const char *name) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"name", name, 0, 1} };
+    bp_error_send(conn_id, BP_E_SEQ_STEP_NOT_TIMED, a, 3);
+}
+static inline const char *bp_note_seq_step_not_timed(char *buf, size_t cap, int32_t step, int32_t line, const char *name) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"name", name, 0, 1} };
+    return bp_err_note(buf, cap, BP_E_SEQ_STEP_NOT_TIMED, a, 3);
+}
+static inline const char *bp_tag_seq_step_not_timed(const char *text, int32_t step, int32_t line, const char *name) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"name", name, 0, 1} };
+    return bp_err_tag(text, BP_E_SEQ_STEP_NOT_TIMED, a, 3);
+}
+/* BP0102: Step {step} (line {line}) asks for a time that has already passed: {detail} */
+static inline void bp_err_seq_time_backwards(int conn_id, int32_t step, int32_t line, const char *detail) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"detail", detail, 0, 1} };
+    bp_error_send(conn_id, BP_E_SEQ_TIME_BACKWARDS, a, 3);
+}
+static inline const char *bp_note_seq_time_backwards(char *buf, size_t cap, int32_t step, int32_t line, const char *detail) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"detail", detail, 0, 1} };
+    return bp_err_note(buf, cap, BP_E_SEQ_TIME_BACKWARDS, a, 3);
+}
+static inline const char *bp_tag_seq_time_backwards(const char *text, int32_t step, int32_t line, const char *detail) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"detail", detail, 0, 1} };
+    return bp_err_tag(text, BP_E_SEQ_TIME_BACKWARDS, a, 3);
+}
+/* BP0103: The sequence is too long: {detail} */
+static inline void bp_err_seq_too_long(int conn_id, const char *detail) {
+    const bp_err_arg_t a[] = { {"detail", detail, 0, 1} };
+    bp_error_send(conn_id, BP_E_SEQ_TOO_LONG, a, 1);
+}
+static inline const char *bp_note_seq_too_long(char *buf, size_t cap, const char *detail) {
+    const bp_err_arg_t a[] = { {"detail", detail, 0, 1} };
+    return bp_err_note(buf, cap, BP_E_SEQ_TOO_LONG, a, 1);
+}
+static inline const char *bp_tag_seq_too_long(const char *text, const char *detail) {
+    const bp_err_arg_t a[] = { {"detail", detail, 0, 1} };
+    return bp_err_tag(text, BP_E_SEQ_TOO_LONG, a, 1);
+}
+/* BP0104: The sequence is too large: {detail} */
+static inline void bp_err_seq_too_many_steps(int conn_id, const char *detail) {
+    const bp_err_arg_t a[] = { {"detail", detail, 0, 1} };
+    bp_error_send(conn_id, BP_E_SEQ_TOO_MANY_STEPS, a, 1);
+}
+static inline const char *bp_note_seq_too_many_steps(char *buf, size_t cap, const char *detail) {
+    const bp_err_arg_t a[] = { {"detail", detail, 0, 1} };
+    return bp_err_note(buf, cap, BP_E_SEQ_TOO_MANY_STEPS, a, 1);
+}
+static inline const char *bp_tag_seq_too_many_steps(const char *text, const char *detail) {
+    const bp_err_arg_t a[] = { {"detail", detail, 0, 1} };
+    return bp_err_tag(text, BP_E_SEQ_TOO_MANY_STEPS, a, 1);
+}
+/* BP0105: A sequence is running on the pod */
+static inline void bp_err_seq_running(int conn_id) {
+    bp_error_send(conn_id, BP_E_SEQ_RUNNING, 0, 0);
+}
+static inline const char *bp_note_seq_running(char *buf, size_t cap) {
+    return bp_err_note(buf, cap, BP_E_SEQ_RUNNING, 0, 0);
+}
+static inline const char *bp_tag_seq_running(const char *text) {
+    return bp_err_tag(text, BP_E_SEQ_RUNNING, 0, 0);
+}
+/* BP0106: The pod has no prepared sequence */
+static inline void bp_err_seq_no_program(int conn_id) {
+    bp_error_send(conn_id, BP_E_SEQ_NO_PROGRAM, 0, 0);
+}
+static inline const char *bp_note_seq_no_program(char *buf, size_t cap) {
+    return bp_err_note(buf, cap, BP_E_SEQ_NO_PROGRAM, 0, 0);
+}
+static inline const char *bp_tag_seq_no_program(const char *text) {
+    return bp_err_tag(text, BP_E_SEQ_NO_PROGRAM, 0, 0);
+}
+/* BP0107: The sequence was built for a different command table */
+static inline void bp_err_seq_table_mismatch(int conn_id) {
+    bp_error_send(conn_id, BP_E_SEQ_TABLE_MISMATCH, 0, 0);
+}
+static inline const char *bp_note_seq_table_mismatch(char *buf, size_t cap) {
+    return bp_err_note(buf, cap, BP_E_SEQ_TABLE_MISMATCH, 0, 0);
+}
+static inline const char *bp_tag_seq_table_mismatch(const char *text) {
+    return bp_err_tag(text, BP_E_SEQ_TABLE_MISMATCH, 0, 0);
+}
+/* BP0108: The sequence compiler is not installed on the pod */
+static inline void bp_err_seq_blob_missing(int conn_id) {
+    bp_error_send(conn_id, BP_E_SEQ_BLOB_MISSING, 0, 0);
+}
+static inline const char *bp_note_seq_blob_missing(char *buf, size_t cap) {
+    return bp_err_note(buf, cap, BP_E_SEQ_BLOB_MISSING, 0, 0);
+}
+static inline const char *bp_tag_seq_blob_missing(const char *text) {
+    return bp_err_tag(text, BP_E_SEQ_BLOB_MISSING, 0, 0);
+}
+/* BP0109: The result of sequence run {run_id} is no longer on the pod */
+static inline void bp_err_seq_result_gone(int conn_id, int32_t run_id) {
+    const bp_err_arg_t a[] = { {"run_id", 0, run_id, 0} };
+    bp_error_send(conn_id, BP_E_SEQ_RESULT_GONE, a, 1);
+}
+static inline const char *bp_note_seq_result_gone(char *buf, size_t cap, int32_t run_id) {
+    const bp_err_arg_t a[] = { {"run_id", 0, run_id, 0} };
+    return bp_err_note(buf, cap, BP_E_SEQ_RESULT_GONE, a, 1);
+}
+static inline const char *bp_tag_seq_result_gone(const char *text, int32_t run_id) {
+    const bp_err_arg_t a[] = { {"run_id", 0, run_id, 0} };
+    return bp_err_tag(text, BP_E_SEQ_RESULT_GONE, a, 1);
 }
 
 #endif /* BP_ERRORS_H */

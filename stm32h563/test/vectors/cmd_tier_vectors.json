@@ -95,6 +95,7 @@
     "i2c_xfer": "T1",
     "i2c_scan": "T1",
     "sensor_define": "T1",
+    "sequence": "T1",
     "sensor_start": "T1",
     "sensor_set": "T1",
     "sensor_stimulus": "T1",

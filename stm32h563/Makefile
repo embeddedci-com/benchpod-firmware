@@ -37,8 +37,8 @@ AS      := $(PREFIX)gcc -x assembler-with-cpp
 CP      := $(PREFIX)objcopy
 SZ      := $(PREFIX)size
 NM      := $(PREFIX)nm
-HEX     := $(CP) -O ihex -R .xip -R .xip_prog
-BIN     := $(CP) -O binary -S -R .xip -R .xip_prog
+HEX     := $(CP) -O ihex -R .xip -R .xip_prog -R .xip_seq
+BIN     := $(CP) -O binary -S -R .xip -R .xip_prog -R .xip_seq
 
 #######################################
 # SDK / library paths
@@ -177,6 +177,8 @@ C_SOURCES := \
   src/scpi_server.c \
   src/command_handler_sensors.c \
   src/sensor_cmd.c \
+  src/command_handler_sequence.c src/seq_cmd.c src/seq_run.c src/seq_clock.c src/seq_port.c \
+  src/seq_compile.c src/seq_lex.c src/seq_prep.c src/seq_result.c src/seq_eval.c \
   src/sensor_mgr.c \
   src/sensor_port.c \
   $(SENSOR_DEF_SRCS) \
@@ -247,7 +249,7 @@ C_SOURCES := \
   src/xip_image.c \
   src/xip_mod_core.c \
   src/lan_cert_writer.c \
-  src/xip_prog_mod.c \
+  src/xip_prog_mod.c src/xip_seq_mod.c \
   src/xip_mod_msc_flash.c \
   src/msc_flash_names.c \
   src/xip_mod_ctrl_flash.c \
@@ -571,6 +573,10 @@ COLD_OS_OBJS := console adc_cal dac_limits ota wifi_bridge wifi_bridge_net wifi_
                 stm32h5xx_hal_uart_ex stm32h5xx_hal_dma_ex stm32h5xx_hal_adc stm32h5xx_hal_adc_ex \
                 stm32h5xx_hal_i2c stm32h5xx_hal_i2c_ex sensor_stim usbh cdc_host hid_host
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS))): CFLAGS += -Os
+# The sequence verb layer, evaluator and glue (2026-12-08): per command, never inside the timed loop
+# (seq_run.c is -Os too, but its deadline loop and step dispatch are -O2 by attribute).
+SEQ_OS_OBJS := seq_run seq_result seq_cmd seq_eval command_handler_sequence seq_port seq_prep seq_compile seq_lex
+$(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(SEQ_OS_OBJS))): CFLAGS += -Os
 # More cold code at -Os (2026-11-30): per command, per connection or at boot, none on a data path.
 #   cloud_extras/caps/caps_hw.c (cloud setup and capability reports), lan_tls_resume.c, tls13_hs_free.c,
 #   usb_host.c, usb_host_desc.c, usb_host_reply.c (USB host command setup and the device report),
@@ -642,14 +648,15 @@ $(XIP_POOL_LD): Makefile | $(BUILD_DIR)
 	  '  .adc_pool (NOLOAD) : { . = ALIGN(4); KEEP(*(.adc_pool)) } >POOL' \
 	  '  ASSERT(ADDR(.adc_pool) == ORIGIN(POOL), "adc_pool is not at the start of the POOL region")' \
 	  '  ASSERT(SIZEOF(.adc_pool) == LENGTH(POOL), "POOL (XIP_RAM_KB in the Makefile) and ADC_POOL_BYTES differ")' \
-	  '  ASSERT(ORIGIN(XIP) == ORIGIN(POOL) && ORIGIN(XIP_PROG) == ORIGIN(POOL), "the XIP images are not linked at the adc_pool")' \
-	  '  ASSERT(SIZEOF(.xip) <= SIZEOF(.adc_pool) && SIZEOF(.xip_prog) <= SIZEOF(.adc_pool), "a W25Q image does not fit the adc_pool it overlays")' > $@
+	  '  ASSERT(ORIGIN(XIP) == ORIGIN(POOL) && ORIGIN(XIP_PROG) == ORIGIN(POOL) && ORIGIN(XIP_SEQ) == ORIGIN(POOL), "the XIP images are not linked at the adc_pool")' \
+	  '  ASSERT(SIZEOF(.xip) <= SIZEOF(.adc_pool) && SIZEOF(.xip_prog) <= SIZEOF(.adc_pool) && SIZEOF(.xip_seq) <= SIZEOF(.adc_pool), "a W25Q image does not fit the adc_pool it overlays")' > $@
 $(XIP_RAM_LD): $(LDSCRIPT) $(XIP_POOL_LD) Makefile | $(BUILD_DIR)
 	@sed -e 's|^  RAM         (xrw)   : ORIGIN = 0x20000000,   LENGTH = 640K|  RAM         (xrw)   : ORIGIN = 0x20000000,   LENGTH = $(XIP_RAM_RAM_KB)K\n  POOL        (rwx)   : ORIGIN = $(XIP_RAM_ORIGIN),   LENGTH = $(XIP_RAM_KB)K|' \
 	     -e 's|^  XIP         (rx)    : ORIGIN = 0x90201000,   LENGTH = 252K|  XIP         (rwx)   : ORIGIN = $(XIP_RAM_ORIGIN),   LENGTH = $(XIP_RAM_KB)K|' \
 	     -e 's|^  XIP_PROG    (rx)    : ORIGIN = 0x90241000,   LENGTH = 252K|  XIP_PROG    (rwx)   : ORIGIN = $(XIP_RAM_ORIGIN),   LENGTH = $(XIP_RAM_KB)K|' \
+	     -e 's|^  XIP_SEQ     (rx)    : ORIGIN = 0x90501000,   LENGTH = 252K|  XIP_SEQ     (rwx)   : ORIGIN = $(XIP_RAM_ORIGIN),   LENGTH = $(XIP_RAM_KB)K|' \
 	     -e '/ADC_POOL_SECTION/r $(XIP_POOL_LD)' $< > $@
-	@test "$$(grep -c '$(XIP_RAM_ORIGIN)' $@)" = 3 && grep -q 'LENGTH = $(XIP_RAM_RAM_KB)K' $@ && grep -q '>POOL' $@ || { echo "xip_ram.ld: the linker script's RAM, XIP, XIP_PROG or ADC_POOL_SECTION line changed"; $(RM) $@; exit 1; }
+	@test "$$(grep -c '$(XIP_RAM_ORIGIN)' $@)" = 4 && grep -q 'LENGTH = $(XIP_RAM_RAM_KB)K' $@ && grep -q '>POOL' $@ || { echo "xip_ram.ld: the linker script's RAM, XIP, XIP_PROG or ADC_POOL_SECTION line changed"; $(RM) $@; exit 1; }
 $(BUILD_DIR)/$(TARGET).elf: $(XIP_RAM_LD)
 LDSCRIPT := $(XIP_RAM_LD)
 endif
@@ -991,7 +998,7 @@ help:
 	@echo "  flash          : SWD flash via OpenOCD (needs a probe; verifies)"
 	@echo "  flash-dfu      : USB-DFU write of the firmware (~0.5 MB); blobs go to the W25Q separately"
 	@echo "  fetch          : build/download the ESP32-C3 slave image (ESP_SLAVE_URL=<url> to download)"
-	@echo "  build/blobs/   : blob-{gw0,gw1,gw2,esp,xip,xip_prog}.bin + blobs-manifest.json for the W25Q blob slots"
+	@echo "  build/blobs/   : blob-{gw0,gw1,gw2,esp,xip,xip_prog,xip_seq}.bin + blobs-manifest.json for the W25Q blob slots"
 	@echo "  dev-key        : make (or show) this machine's firmware signing key; dev builds then sign"
 	@echo "                   build/*.bin.sig and trust it (RELEASE=1 builds trust only keys/release-N.pub)"
 	@echo "                   (also an LMS key for format 2: SIGN_LMS=1 adds build/*.bin.sig2)"

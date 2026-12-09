@@ -16,7 +16,8 @@ CC      ?= cc
 ENGINE := ../src/sensor_def_json.c ../src/sensor_def_math.c ../src/sensor_def_vm.c ../src/sensor_def_expr.c \
           ../src/sensor_def_compile.c ../src/sensor_def_inst.c ../src/sensor_def_regs.c \
           ../src/sensor_def_uart.c ../src/sensor_def_analog.c ../src/sensor_stim.c
-HEADERS := $(wildcard ../src/sensor_def*.h) sd_wasm.h $(wildcard libc/include/*.h)
+SEQ := ../src/seq_compile.c ../src/seq_lex.c ../src/seq_eval.c ../src/seq_prep.c ../src/seq_run.c ../src/bp_json.c ../src/b64url.c
+HEADERS := ../src/seq_prog.h ../src/seq_lex.h ../src/seq_builtins.h $(wildcard ../src/sensor_def*.h) sd_wasm.h $(wildcard libc/include/*.h)
 FIXTURES := ../test/fixtures/sensor_defs
 
 # -ffp-contract=off: no fused multiply-add, so every platform rounds the same way.
@@ -35,13 +36,19 @@ build:
 build/obj: | build
 	mkdir -p build/obj
 
-WASM_OBJS := $(patsubst ../src/%.c,build/obj/%.o,$(ENGINE)) build/obj/sd_wasm.o build/obj/shim.o
+WASM_OBJS := $(patsubst ../src/%.c,build/obj/%.o,$(ENGINE) $(SEQ)) build/obj/sd_wasm.o build/obj/seq_wasm.o build/obj/shim.o build/obj/shim_stdio.o
 
 build/obj/%.o: ../src/%.c $(HEADERS) | build/obj
 	$(CLANG) $(WASM_CFLAGS) -c $< -o $@
 
 build/obj/sd_wasm.o: sd_wasm.c $(HEADERS) | build/obj
 	$(CLANG) $(WASM_CFLAGS) -c $< -o $@
+
+build/obj/seq_wasm.o: seq_wasm.c $(HEADERS) | build/obj
+	$(CLANG) $(WASM_CFLAGS) -c $< -o $@
+
+build/obj/shim_stdio.o: libc/shim_stdio.c libc/stdio_shim.h | build/obj
+	$(CLANG) $(WASM_CFLAGS) -fno-builtin -c $< -o $@
 
 build/obj/shim.o: libc/shim.c $(HEADERS) | build/obj
 	$(CLANG) $(WASM_CFLAGS) -fno-builtin -c $< -o $@
@@ -50,8 +57,11 @@ build/sensor_def.wasm: $(WASM_OBJS)
 	$(WASMLD) $(WASM_LDFLAGS) $(WASM_OBJS) -o $@
 	@ls -l $@ | awk '{print "sensor_def.wasm: " $$5 " bytes"}'
 
-build/golden_host: golden_host.c sd_wasm.c $(ENGINE) $(HEADERS) | build
-	$(CC) $(HOST_CFLAGS) -o $@ golden_host.c sd_wasm.c $(ENGINE) -lm
+build/golden_host: golden_host.c sd_wasm.c seq_wasm.c $(ENGINE) $(SEQ) $(HEADERS) | build
+	$(CC) $(HOST_CFLAGS) -o $@ golden_host.c sd_wasm.c seq_wasm.c $(ENGINE) $(SEQ) -lm
+
+build/shim_stdio_test: shim_stdio_test.c libc/shim_stdio.c libc/stdio_shim.h | build
+	$(CC) -std=gnu11 -O1 -Wall -Wextra -I. -o $@ shim_stdio_test.c libc/shim_stdio.c
 
 build/shim_math_test: shim_math_test.c libc/shim.c | build
 	$(CC) -std=gnu11 -O2 -ffp-contract=off -DSHIM_MATH_ONLY -o $@ shim_math_test.c libc/shim.c -lm
@@ -59,8 +69,9 @@ build/shim_math_test: shim_math_test.c libc/shim.c | build
 build/golden.jsonl: build/golden_host $(wildcard $(FIXTURES)/*.json)
 	./build/golden_host $(FIXTURES) > $@
 
-test: build/sensor_def.wasm build/shim_math_test build/golden.jsonl
+test: build/sensor_def.wasm build/shim_math_test build/shim_stdio_test build/golden.jsonl
 	./build/shim_math_test
+	./build/shim_stdio_test
 	@if command -v $(NODE) >/dev/null 2>&1; then \
 		$(NODE) test_wasm.mjs build/sensor_def.wasm build/golden.jsonl $(FIXTURES); \
 	else echo "SKIP: node not found, the WASM golden comparison did not run"; fi

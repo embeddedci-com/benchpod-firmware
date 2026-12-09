@@ -112,7 +112,14 @@ static void test_limits(void) {
     CHECK(blob_slot_base(BLOB_XIP_PROG) >= blob_slot_base(BLOB_XIP) + BLOB_HDR_SIZE + blob_slot_capacity(BLOB_XIP) &&
           blob_slot_base(BLOB_XIP_PROG) + BLOB_HDR_SIZE + blob_slot_capacity(BLOB_XIP_PROG) <= 0x5FF000u,
           "xip_prog slot overlaps xip or reaches the C3 record sector");
+    /* xip_seq: 0x500000, with its two keep copies after it, all below the C3 record sector */
+    CHECK(blob_listed(BLOB_XIP_SEQ) && blob_from_name("xip_seq") == BLOB_XIP_SEQ, "xip_seq not listed with xip");
+    CHECK(blob_slot_base(BLOB_XIP_SEQ) == 0x500000u && blob_slot_capacity(BLOB_XIP_SEQ) == 0x40000u - BLOB_HDR_SIZE, "xip_seq slot");
+    CHECK(blob_slot_base(BLOB_XIP_SEQ_K0) == 0x540000u && blob_slot_base(BLOB_XIP_SEQ_K1) == 0x580000u &&
+          blob_slot_base(BLOB_XIP_SEQ_K1) + BLOB_HDR_SIZE + blob_slot_capacity(BLOB_XIP_SEQ_K1) <= 0x5FF000u,
+          "xip_seq keep slots overlap each other or reach the C3 record sector");
     blob_store_set_xip_listed(false);
+    CHECK(!blob_listed(BLOB_XIP_SEQ) && blob_from_name("xip_seq") == -1, "xip_seq listed without xip");
     CHECK(!blob_listed(BLOB_XIP_PROG) && blob_from_name("xip_prog") == -1, "xip_prog listed without xip");
     blob_store_set_xip_listed(true);
     blob_store_set_esp_listed(true);

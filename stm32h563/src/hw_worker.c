@@ -20,6 +20,7 @@
 #include "esp_rom_flash.h"
 #include "esp_dut_flash.h"
 #include "prog_flash.h"
+#include "seq_port.h"
 #if defined(BENCHPOD_USB_HOST)
 #include "usb_flash.h"
 #include "usb_serial.h"
@@ -481,6 +482,7 @@ static void worker_task(void *arg) {
         lan_tls_poll();           /* the LAN TLS certificate a first boot still needs (XIP) */
         c3_update_poll();         /* an esp update: start writing it into the C3 when due */
         esp_rom_flash_poll();     /* a C3 flash: one step, never a wait */
+        seq_poll();               /* a timed sequence started with async: one step, never a long wait */
         prog_flash_poll();        /* a chip flash over its programming pins (prog_flash): one step */
         esp_dut_flash_poll();     /* an ESP32 DUT flash (esp_flash): one step, never a wait */
 #if defined(BENCHPOD_USB_HOST)

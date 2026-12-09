@@ -102,3 +102,16 @@ The public page is https://embeddedci.com/docs/errors (one anchor per code). Rul
 | BP0094 | `duplicate_json_key` | protocol | 4.0.8 | The command repeats the key {key} |
 | BP0095 | `prog_data_no_pull` | io | 4.0.10 | LA{la} cannot pull up on this board: the data line floats when released |
 | BP0096 | `vref_dut_missing` | io | 4.0.12 | The DUT does not supply the I/O reference (VREF OUT, {mv} mV) |
+| BP0097 | `seq_compile_error` | protocol | next | Sequence error at line {line}, column {col}: {message} |
+| BP0098 | `seq_unknown_builtin` | protocol | next | Line {line} of the sequence uses a command the pod does not have: {name} ({detail}) |
+| BP0099 | `seq_not_supported_yet` | protocol | next | Line {line} uses something sequences do not support yet: {detail} |
+| BP0100 | `seq_bad_argument` | protocol | next | Step {step} (line {line}) of the sequence has a bad argument: {detail} |
+| BP0101 | `seq_step_not_timed` | protocol | next | Step {step} (line {line}) calls {name}, which cannot run inside the timed part of a sequence |
+| BP0102 | `seq_time_backwards` | protocol | next | Step {step} (line {line}) asks for a time that has already passed: {detail} |
+| BP0103 | `seq_too_long` | protocol | next | The sequence is too long: {detail} |
+| BP0104 | `seq_too_many_steps` | protocol | next | The sequence is too large: {detail} |
+| BP0105 | `seq_running` | busy | next | A sequence is running on the pod |
+| BP0106 | `seq_no_program` | protocol | next | The pod has no prepared sequence |
+| BP0107 | `seq_table_mismatch` | firmware | next | The sequence was built for a different command table |
+| BP0108 | `seq_blob_missing` | firmware | next | The sequence compiler is not installed on the pod |
+| BP0109 | `seq_result_gone` | protocol | next | The result of sequence run {run_id} is no longer on the pod |

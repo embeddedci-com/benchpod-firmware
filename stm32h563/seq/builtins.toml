@@ -1,0 +1,529 @@
+# The built-in commands of timed sequences: the one source for the pod's compiler and prepare step
+# (src/seq_builtins.h), the WASM build, and the SDK, MCP and docs (seq/builtins.json). Regenerate
+# with `python3 tools/gen_seq_builtins.py` (CI runs it with --check).
+#
+# One [[builtin]] is one call in a sequence. A call maps to exactly ONE existing JSON command (the
+# `verb`), so the pod runs it through the command's normal handler. SDK methods that need several
+# round trips or host logic are listed under [[not_available]] with the reason.
+#
+#   name     "gpio.high" is bp.gpio(pin).high(); "can.write" is bp.can.write(...). The arguments of
+#            every call in the chain are one list, in order (gpio(pin) first, then the method's own).
+#   verb     the JSON command it becomes (must exist in the command table).
+#   args     name, kind, and optionally:
+#              default  the value when the call omits it (an arg without a default is required,
+#                       unless optional = true: then it is left out of the request)
+#              scale    the request carries round(value * scale) as an integer (seconds to
+#                       microseconds: 1e6)
+#              enc      bytes only: "array" (default, a JSON array of numbers) or "b64url"
+#              values   the strings a "string" arg accepts
+#              wiring   the wiring profile key used when the call omits the arg (rail, uart_rx, ...)
+#              bool01   a bool sent as 0 or 1 instead of false or true
+#            kinds: pin (an LA channel: 1..14, "LA5" or a wiring name), int, number, bool, string,
+#            bytes (bytes literal or list of 0..255), list (list of numbers)
+#   request  the JSON members of the command; "$name" takes the arg, anything else is a constant
+#   class    F FPGA register, B bounded bus transfer, P power and slow I/O, R read, W wait or event,
+#            S setup only (refused in the timed body and in finally)
+#   returns  none | value | reply. value: a number taken from the reply's `value_key` (times
+#            `value_scale`); with `value_bit` the key holds a bit mask and the value is that pin's
+#            bit. reply: the reply's data object.
+#   sdk      the SDK method this mirrors (docs and the drift check)
+
+# ---- GPIO and LA pins (handle: bp.gpio(pin)) ------------------------------------------------
+
+[[builtin]]
+name = "gpio.high"
+verb = "gpio"
+args = [{ name = "pin", kind = "pin" }]
+request = { la = "$pin", mode = "output", level = 1 }
+class = "F"
+returns = "none"
+sdk = "BenchPod.gpio(pin).high"
+
+[[builtin]]
+name = "gpio.low"
+verb = "gpio"
+args = [{ name = "pin", kind = "pin" }]
+request = { la = "$pin", mode = "output", level = 0 }
+class = "F"
+returns = "none"
+sdk = "BenchPod.gpio(pin).low"
+
+[[builtin]]
+name = "gpio.set"
+verb = "gpio"
+args = [{ name = "pin", kind = "pin" }, { name = "level", kind = "int" }]
+request = { la = "$pin", mode = "output", level = "$level" }
+class = "F"
+returns = "none"
+sdk = "BenchPod.gpio(pin).set"
+
+[[builtin]]
+name = "gpio.open_drain"
+verb = "gpio"
+args = [{ name = "pin", kind = "pin" }, { name = "level", kind = "int", default = 1 }]
+request = { la = "$pin", mode = "open_drain", level = "$level" }
+class = "F"
+returns = "none"
+sdk = "BenchPod.gpio(pin, 'open_drain')"
+
+[[builtin]]
+name = "gpio.input"
+verb = "gpio"
+args = [{ name = "pin", kind = "pin" }]
+request = { la = "$pin", mode = "input" }
+class = "F"
+returns = "none"
+sdk = "BenchPod.gpio(pin, 'input')"
+
+[[builtin]]
+name = "gpio.release"
+verb = "gpio"
+args = [{ name = "pin", kind = "pin" }]
+request = { la = "$pin", mode = "off" }
+class = "F"
+returns = "none"
+sdk = "BenchPod.gpio(pin).release"
+
+[[builtin]]
+name = "gpio.read"
+verb = "gpio"
+args = [{ name = "pin", kind = "pin" }]
+request = {}
+class = "R"
+returns = "value"
+value_key = "levels"
+value_bit = "pin"
+sdk = "BenchPod.gpio(pin).read"
+
+[[builtin]]
+name = "gpio.pulse"
+verb = "la_step"
+args = [{ name = "pin", kind = "pin" }, { name = "width", kind = "number", scale = 1000000 }, { name = "count", kind = "int", default = 1 }]
+request = { la = "$pin", steps = "$count", delay_us = "$width" }
+class = "F"
+returns = "none"
+sdk = "BenchPod.gpio(pin).pulse"
+
+[[builtin]]
+name = "la_step"
+verb = "la_step"
+args = [{ name = "la", kind = "pin" }, { name = "steps", kind = "int" }, { name = "delay", kind = "number", scale = 1000000 }, { name = "dir_la", kind = "pin", optional = true }, { name = "direction", kind = "int", default = 0 }]
+request = { la = "$la", steps = "$steps", delay_us = "$delay", dir_la = "$dir_la", direction = "$direction" }
+class = "F"
+returns = "none"
+sdk = "BenchPod.la_step"
+
+[[builtin]]
+name = "pull"
+verb = "la_pull"
+args = [{ name = "pin", kind = "pin" }, { name = "direction", kind = "string", values = ["up", "down", "off"] }]
+request = { la = "$pin", pull = "$direction" }
+class = "F"
+returns = "reply"
+sdk = "BenchPod.set_pull"
+
+[[builtin]]
+name = "la_dir"
+verb = "la_dir"
+args = [{ name = "pin", kind = "pin" }, { name = "dir", kind = "string", values = ["dut_input", "dut_output", "bidir", "unknown"] }]
+request = { la = "$pin", dir = "$dir" }
+class = "F"
+returns = "none"
+sdk = "BenchPod.la_dir"
+
+[[builtin]]
+name = "set_la_voltage"
+verb = "la_voltage"
+args = [{ name = "voltage", kind = "number", scale = 1000 }]
+request = { mv = "$voltage" }
+class = "S"
+returns = "none"
+sdk = "BenchPod.set_la_voltage"
+
+# ---- target power and reset -----------------------------------------------------------------
+
+[[builtin]]
+name = "power_on"
+verb = "target_power"
+args = [{ name = "rail", kind = "string", values = ["5v", "external", "3v3", "1v8"], wiring = "supply" }, { name = "delay", kind = "number", scale = 1000, optional = true }]
+request = { supply = "$rail", enabled = true, delay_ms = "$delay" }
+class = "P"
+returns = "none"
+sdk = "BenchPod.target_power(on=True)"
+
+[[builtin]]
+name = "power_off"
+verb = "target_power"
+args = [{ name = "rail", kind = "string", values = ["5v", "external", "3v3", "1v8"], wiring = "supply" }, { name = "delay", kind = "number", scale = 1000, optional = true }]
+request = { supply = "$rail", enabled = false, delay_ms = "$delay" }
+class = "P"
+returns = "none"
+sdk = "BenchPod.target_power(on=False)"
+
+[[builtin]]
+name = "power_status"
+verb = "power_status"
+args = []
+request = {}
+class = "R"
+returns = "reply"
+sdk = "BenchPod.power_status"
+
+[[builtin]]
+name = "target_status"
+verb = "target_status"
+args = []
+request = {}
+class = "R"
+returns = "reply"
+sdk = "BenchPod.target_status"
+
+[[builtin]]
+name = "reset_target"
+verb = "nrst"
+args = [{ name = "pulse", kind = "number", scale = 1000, default = 0.1 }]
+request = { pulse_ms = "$pulse" }
+class = "P"
+returns = "none"
+sdk = "BenchPod.reset_target"
+
+[[builtin]]
+name = "set_reset"
+verb = "nrst"
+args = [{ name = "asserted", kind = "bool" }]
+request = { assert = "$asserted" }
+class = "P"
+returns = "none"
+sdk = "BenchPod.set_reset"
+
+# ---- analog ---------------------------------------------------------------------------------
+
+[[builtin]]
+name = "analog_path"
+verb = "analog_path"
+args = [{ name = "path", kind = "string", values = ["dac_3v3", "dac_5v", "dac_12v", "adc_ext", "cal1", "cal2", "current_in", "current_out", "off", "ext", "3v3", "5v", "12v"] }, { name = "range", kind = "string", values = ["normal", "low"], optional = true }]
+request = { path = "$path", range = "$range" }
+class = "F"
+returns = "none"
+sdk = "BenchPod.analog_path"
+
+[[builtin]]
+name = "dac_output"
+verb = "dac_out"
+args = [{ name = "path", kind = "string", values = ["3v3", "5v", "12v", "cal1", "off"] }, { name = "volts", kind = "number", optional = true }]
+request = { path = "$path", v = "$volts" }
+class = "F"
+returns = "none"
+sdk = "BenchPod.dac_output"
+
+[[builtin]]
+name = "dac_stop"
+verb = "dac_stop"
+args = []
+request = {}
+class = "F"
+returns = "none"
+sdk = "BenchPod.dac_stop"
+
+[[builtin]]
+name = "current_out"
+verb = "current_out"
+args = [{ name = "current", kind = "number", scale = 1000000 }]
+request = { ua = "$current" }
+class = "F"
+returns = "none"
+sdk = "BenchPod.current_out"
+
+[[builtin]]
+name = "adc_read"
+verb = "adc_read"
+args = [{ name = "source", kind = "string", values = ["ext", "cal1", "cal2", "current_in"], default = "ext" }, { name = "range", kind = "string", values = ["normal", "low"], optional = true }]
+request = { source = "$source", range = "$range" }
+class = "R"
+returns = "value"
+value_key = "mv"
+value_scale = 0.001
+sdk = "BenchPod.adc_read"
+
+[[builtin]]
+name = "adc_range"
+verb = "adc_range"
+args = [{ name = "range", kind = "string", values = ["normal", "low"] }]
+request = { range = "$range" }
+class = "F"
+returns = "none"
+sdk = "BenchPod.adc_range"
+
+# ---- CAN ------------------------------------------------------------------------------------
+
+[[builtin]]
+name = "can.start"
+verb = "can_start"
+args = [{ name = "bitrate", kind = "int", default = 500000 }, { name = "mode", kind = "string", values = ["normal", "listen", "internal", "external"], default = "normal" }, { name = "term", kind = "bool", default = false }, { name = "data_bitrate", kind = "int", optional = true }]
+request = { bitrate = "$bitrate", mode = "$mode", term = "$term", data_bitrate = "$data_bitrate" }
+class = "B"
+returns = "none"
+sdk = "BenchPod.can_config"
+
+[[builtin]]
+name = "can.write"
+verb = "can_write"
+args = [{ name = "id", kind = "int" }, { name = "data", kind = "bytes", optional = true }, { name = "ext", kind = "bool", default = false }, { name = "rtr", kind = "bool", default = false }, { name = "fd", kind = "bool", optional = true }, { name = "brs", kind = "bool", optional = true }]
+request = { id = "$id", ext = "$ext", rtr = "$rtr", data = "$data", fd = "$fd", brs = "$brs" }
+class = "B"
+returns = "none"
+sdk = "BenchPod.can_write"
+
+[[builtin]]
+name = "can.read"
+verb = "can_read"
+args = [{ name = "max_frames", kind = "int", default = 8 }]
+request = { max = "$max_frames" }
+class = "R"
+returns = "reply"
+sdk = "BenchPod.can_read"
+
+[[builtin]]
+name = "can.status"
+verb = "can_status"
+args = []
+request = {}
+class = "R"
+returns = "reply"
+sdk = "BenchPod.can_status"
+
+[[builtin]]
+name = "can.term"
+verb = "can_term"
+args = [{ name = "on", kind = "bool" }]
+request = { on = "$on" }
+class = "F"
+returns = "none"
+sdk = "BenchPod.can_term"
+
+[[builtin]]
+name = "can.respond"
+verb = "can_respond"
+args = [{ name = "match_id", kind = "int" }, { name = "reply_id", kind = "int" }, { name = "reply_data", kind = "bytes", optional = true }, { name = "match_ext", kind = "bool", default = false }, { name = "reply_ext", kind = "bool", default = false }]
+request = { match_id = "$match_id", ext = "$match_ext", reply_id = "$reply_id", reply_ext = "$reply_ext", reply_data = "$reply_data" }
+class = "B"
+returns = "none"
+sdk = "BenchPod.can_respond"
+
+[[builtin]]
+name = "can.respond_clear"
+verb = "can_respond"
+args = []
+request = { clear = true }
+class = "B"
+returns = "none"
+sdk = "BenchPod.can_respond_clear"
+
+[[builtin]]
+name = "can.stop"
+verb = "can_stop"
+args = []
+request = {}
+class = "B"
+returns = "none"
+sdk = "BenchPod.can_disable"
+
+# ---- SPI and I2C on the LA pins -------------------------------------------------------------
+
+[[builtin]]
+name = "spi.start"
+verb = "spi_start"
+args = [{ name = "sck", kind = "pin", wiring = "spi_sclk" }, { name = "mosi", kind = "pin", wiring = "spi_mosi" }, { name = "miso", kind = "pin", wiring = "spi_miso" }, { name = "cs", kind = "pin", wiring = "spi_cs" }, { name = "clock", kind = "number", default = 1000000 }, { name = "mode", kind = "int", default = 0 }]
+request = { sck = "$sck", mosi = "$mosi", miso = "$miso", cs = "$cs", clock_hz = "$clock", mode = "$mode" }
+class = "B"
+returns = "none"
+sdk = "BenchPod.open_spi"
+
+[[builtin]]
+name = "spi.stop"
+verb = "spi_stop"
+args = []
+request = {}
+class = "B"
+returns = "none"
+sdk = "SpiBus.close"
+
+[[builtin]]
+name = "spi.xfer"
+verb = "spi_xfer"
+args = [{ name = "tx", kind = "bytes", enc = "b64url" }]
+request = { tx = "$tx", cs = "release" }
+class = "B"
+returns = "reply"
+sdk = "SpiBus.transfer"
+
+[[builtin]]
+name = "i2c.start"
+verb = "i2c_start"
+args = [{ name = "sda", kind = "pin", wiring = "i2c_sda" }, { name = "scl", kind = "pin", wiring = "i2c_scl" }, { name = "clock", kind = "number", default = 100000 }, { name = "pullups", kind = "string", values = ["pod", "external"], default = "pod" }]
+request = { sda = "$sda", scl = "$scl", clock_hz = "$clock", pullups = "$pullups" }
+class = "B"
+returns = "none"
+sdk = "BenchPod.open_i2c"
+
+[[builtin]]
+name = "i2c.stop"
+verb = "i2c_stop"
+args = []
+request = {}
+class = "B"
+returns = "none"
+sdk = "I2cBus.close"
+
+[[builtin]]
+name = "i2c.write"
+verb = "i2c_xfer"
+args = [{ name = "addr", kind = "int" }, { name = "data", kind = "bytes", enc = "b64url" }]
+request = { addr = "$addr", write = "$data" }
+class = "B"
+returns = "reply"
+sdk = "I2cBus.write"
+
+[[builtin]]
+name = "i2c.read"
+verb = "i2c_xfer"
+args = [{ name = "addr", kind = "int" }, { name = "count", kind = "int" }]
+request = { addr = "$addr", read = "$count" }
+class = "R"
+returns = "reply"
+sdk = "I2cBus.read"
+
+[[builtin]]
+name = "i2c.write_read"
+verb = "i2c_xfer"
+args = [{ name = "addr", kind = "int" }, { name = "data", kind = "bytes", enc = "b64url" }, { name = "count", kind = "int" }]
+request = { addr = "$addr", write = "$data", read = "$count" }
+class = "R"
+returns = "reply"
+sdk = "I2cBus.write_read"
+
+[[builtin]]
+name = "i2c.scan"
+verb = "i2c_scan"
+args = []
+request = {}
+class = "R"
+returns = "reply"
+sdk = "I2cBus.scan"
+
+# ---- emulated sensors -----------------------------------------------------------------------
+
+[[builtin]]
+name = "sensor.fault"
+verb = "sensor_fault"
+args = [{ name = "instance", kind = "string" }, { name = "type", kind = "string" }, { name = "duration", kind = "number", optional = true }]
+request = { instance = "$instance", type = "$type", duration_s = "$duration" }
+class = "F"
+returns = "none"
+sdk = "BenchPod.sensors.fault"
+
+[[builtin]]
+name = "sensor.fault_clear"
+verb = "sensor_fault_clear"
+args = [{ name = "instance", kind = "string" }]
+request = { instance = "$instance" }
+class = "F"
+returns = "none"
+sdk = "BenchPod.sensors.fault_clear"
+
+[[builtin]]
+name = "sensor.stop"
+verb = "sensor_stop"
+args = [{ name = "instance", kind = "string" }]
+request = { instance = "$instance" }
+class = "F"
+returns = "none"
+sdk = "BenchPod.sensors.stop"
+
+# ---- the rest -------------------------------------------------------------------------------
+
+[[builtin]]
+name = "ping"
+verb = "ping"
+args = []
+request = {}
+class = "R"
+returns = "none"
+sdk = "BenchPod.ping"
+
+[[builtin]]
+name = "fpga_image"
+verb = "fpga_image"
+args = [{ name = "image", kind = "int" }]
+request = { image = "$image" }
+class = "S"
+returns = "none"
+sdk = "BenchPod.fpga_image"
+
+[[builtin]]
+name = "calibration"
+verb = "calibrate"
+args = []
+request = {}
+class = "S"
+returns = "reply"
+sdk = "BenchPod.calibration"
+
+# ---- not available in sequences --------------------------------------------------------------
+# Listed so the compiler can say why. The reason is shown to the user.
+
+[[not_available]]
+name = "flash"
+reason = "flashing runs for seconds and is a setup task: run it before the sequence"
+
+[[not_available]]
+name = "open_uart"
+reason = "the UART bridge switches the connection into a raw byte stream, which a sequence cannot carry yet"
+
+[[not_available]]
+name = "capture_adc"
+reason = "captures stream their samples; measured runs with a capture come in a later release"
+
+[[not_available]]
+name = "capture_la"
+reason = "captures stream their samples; measured runs with a capture come in a later release"
+
+[[not_available]]
+name = "capture_uart"
+reason = "captures stream their samples; measured runs with a capture come in a later release"
+
+[[not_available]]
+name = "replay"
+reason = "waveform playback streams its samples from the host"
+
+[[not_available]]
+name = "generate"
+reason = "waveform generation has too many parameters for one call yet; start it before the sequence"
+
+[[not_available]]
+name = "wait_for_level"
+reason = "the SDK polls this from the host; waiting on the pod comes with control flow in a later release"
+
+[[not_available]]
+name = "set_wiring"
+reason = "the wiring profile is host-side state; load it before the sequence"
+
+[[not_available]]
+name = "expansion"
+reason = "the GPIO expander runs several commands per call; use the pins it exposes before the sequence"
+
+[[not_available]]
+name = "measure_power"
+reason = "power measurements stream samples over the connection"
+
+[[not_available]]
+name = "power_profile"
+reason = "power profiles stream samples over the connection"
+
+[[not_available]]
+name = "usb_flash"
+reason = "flashing runs for seconds and is a setup task: run it before the sequence"
+
+[[not_available]]
+name = "prog_flash"
+reason = "flashing runs for seconds and is a setup task: run it before the sequence"

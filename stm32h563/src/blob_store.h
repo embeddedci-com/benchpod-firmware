@@ -25,6 +25,8 @@
  *   0x240000  slot XIP_PROG, the second code image (the pin programmers of prog_flash, the sensor definition
  *             compiler), 256 KB,
  *             listed with the XIP slot.
+ *   0x500000  slot XIP_SEQ, the third code image (the timed-sequence compiler), 256 KB, listed with
+ *             the XIP slot; its copies for the firmware slots at 0x540000 and 0x580000.
  *   0x280000  the EMI test build's run log (emi_log.h), 440 KB up to 0x2EE000, in the free space
  *             before slot FW_B. Not a blob slot: only `make EMI_TEST=1` builds write it, and
  *             test_blob_store.c checks that no slot overlaps it.
@@ -83,6 +85,9 @@ typedef enum {
     BLOB_XIP_PROG_K0,       /*   (W25Q 0x400000 / 0x440000), and with fw-b (0x480000 / 0x4C0000), */
     BLOB_XIP_K1,            /*   so a rollback gets its own W25Q code back (xip_keep.h). Inside the */
     BLOB_XIP_PROG_K1,       /*   retired esp slot. */
+    BLOB_XIP_SEQ,           /* the third W25Q image: the timed-sequence compiler. Listed like BLOB_XIP, at W25Q 0x500000 */
+    BLOB_XIP_SEQ_K0,        /* internal: its copies with firmware slot fw (0x540000) and fw-b (0x580000) */
+    BLOB_XIP_SEQ_K1,
     BLOB_SLOT_COUNT
 } blob_id_t;
 

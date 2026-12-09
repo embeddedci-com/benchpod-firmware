@@ -68,5 +68,7 @@ bool      xip_session_active(void);
 
 /* Timing of the last begin (us), for the command's reply. */
 uint32_t  xip_session_last_begin_us(void);
+/* Did the last session reuse the image still in RAM (XIP_RAM builds; hash checked, no W25Q copy)? */
+bool      xip_session_last_reused(void);
 
 #endif /* XIP_SESSION_H */

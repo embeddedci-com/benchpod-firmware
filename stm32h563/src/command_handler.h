@@ -66,6 +66,13 @@ size_t command_handler_dispatch_cloud(const char *command_json, char *out, size_
    at_send_data() for CH_CLOUD_CONN; not for general use. */
 void command_handler_cloud_capture_append(const uint8_t *buf, size_t len);
 
+/* Timed sequences (seq_cmd.h): run one command, or only its gates, as `conn_id`, with the reply caught. */
+void command_handler_seq_exec(int conn_id, const char *json, char *reply, size_t cap);
+bool command_handler_seq_gate(int conn_id, const char *verb, const char *json, char *code, size_t ccap, char *why, size_t wcap);
+/* at_send_data / at_send_avail: the reply of that connection is being caught. */
+bool command_handler_sink_take(int conn_id, const uint8_t *buf, size_t len);
+bool command_handler_sink_on(int conn_id);
+
 /* Call from main loop: sends pending stream chunks after async ADC DMA
    completes.  Must run in main-loop context (not IRQ) because it calls
    at_send_data which does blocking UART I/O. */
