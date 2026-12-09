@@ -23,6 +23,7 @@
 #include "lwip/netif.h"
 #include "netif/etharp.h"
 #include "ethernetif.h"
+#include "seq_clock.h"
 #include "board_uid.h"
 #include "lan8742.h"
 #include "board_pins.h"
@@ -881,6 +882,8 @@ int ethernetif_measure_refclk(struct netif *netif, uint32_t *hz_out)
 {
   if (!hz_out) return -1;
   *hz_out = 0;
+  /* TIM5 is the sequence clock while a timed sequence runs (seq_clock.h): refuse before touching the link. */
+  if (!seq_clock_refclk_begin()) return -1;
 
   eth_stop();
   netif_set_down(netif);
@@ -924,6 +927,7 @@ int ethernetif_measure_refclk(struct netif *netif, uint32_t *hz_out)
   g.Alternate = GPIO_AF11_ETH;
   HAL_GPIO_Init(GPIOA, &g);
 
+  seq_clock_refclk_end();
   uint32_t edges = c1 - c0;
   if (elapsed == 0) { ethernetif_phy_restart(netif); return -1; }
   *hz_out = (uint32_t)(((uint64_t)edges * (uint64_t)SystemCoreClock) / (uint64_t)elapsed);

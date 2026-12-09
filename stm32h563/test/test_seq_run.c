@@ -111,9 +111,9 @@ static void test_run_ok(void)
     CHECK(us(g_calls[1].at, g_calls[3].at) > 19990 && us(g_calls[1].at, g_calls[3].at) < 20100, "pulse at %.1f us", us(g_calls[1].at, g_calls[3].at));
     /* finally: low at its start, power off 1 ms later */
     CHECK(us(g_calls[4].at, g_calls[5].at) > 990 && us(g_calls[4].at, g_calls[5].at) < 1100, "finally spacing %.1f", us(g_calls[4].at, g_calls[5].at));
-    CHECK(strcmp(seq_run_status(&r), "ok") == 0, "status %s", seq_run_status(&r));
-    CHECK(r.result && strstr(r.result, "\"returned\":3.3"), "result: %s", r.result ? r.result : "(none)");
-    CHECK(r.result && strstr(r.result, "\"fault\":null"), "fault");
+    CHECK(strcmp(seq_run_status(&r), "done") == 0, "status %s", seq_run_status(&r));
+    CHECK(r.result && strstr(r.result, "\"value\":3.3"), "result: %s", r.result ? r.result : "(none)");
+    CHECK(r.result && strstr(r.result, "\"faults\":[]"), "fault");
     seq_run_free(&r);
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
@@ -129,7 +129,7 @@ static void test_fault(void)
     /* body stops at the failed read, finally runs (low + power off) */
     CHECK(g_ncalls == 5, "calls %u", g_ncalls);
     CHECK(strcmp(seq_run_status(&r), "failed") == 0, "status");
-    CHECK(strstr(r.result, "\"code\":\"BP0012\""), "code in result: %s", r.result);
+    CHECK(strstr(r.result, "\"cat\":\"step_error\"") && strstr(r.result, "BP0012"), "code in result: %s", r.result);
     seq_run_free(&r);
 
     /* a failed check is a fault too, and the finally still runs */

@@ -37,7 +37,7 @@ static void p_idle(void) { g_clock += SEQ_TICKS_PER_S / 1000; }
 static int p_wire(const char *n, char *o, size_t c) { if (!strcmp(n, "WAKE")) { snprintf(o, c, "3"); return 0; } return -1; }
 static void *p_alloc(size_t n) { g_live++; return calloc(1, n); }
 static void p_free(void *p) { if (p) g_live--; free(p); }
-static const seq_ports_t k_ports = { p_compile, p_exec, p_gate, p_ticks, p_idle, p_wire, p_alloc, p_free };
+static const seq_ports_t k_ports = { p_compile, p_exec, p_gate, p_ticks, p_idle, p_wire, p_alloc, p_free, NULL, NULL };
 
 static char g_reply[2048];
 static seq_fail_t g_fail;
@@ -85,7 +85,7 @@ static void test_flow(void)
     CHECK(rc == 0 && strstr(g_reply, "\"steps\":5"), "compile: %s", g_reply);
 
     rc = cmd(7, "{\"cmd\":\"sequence\",\"op\":\"run\",\"args\":{\"hold\":0.002}}");
-    CHECK(rc == 0 && strstr(g_reply, "\"status\":\"ok\"") && strstr(g_reply, "\"run_id\":1"), "run: %s", g_reply);
+    CHECK(rc == 0 && strstr(g_reply, "\"status\":\"done\"") && strstr(g_reply, "\"run_id\":1"), "run: %s", g_reply);
     CHECK(g_last_conn == 7 && g_ncalls == 3, "steps ran as the caller's connection: %d / %u", g_last_conn, g_ncalls);
     /* the first chunk and the rest reassemble to the result JSON */
     char all[8192]; size_t have = 0;
@@ -94,20 +94,19 @@ static void test_flow(void)
         snprintf(q, sizeof(q), "{\"cmd\":\"sequence\",\"op\":\"result\",\"run_id\":1,\"offset\":%u}", off);
         rc = cmd(1, q);
         CHECK(rc == 0, "result: %s", g_reply);
-        char b64[1400], dat[1800];
-        CHECK(bp_json_object(g_reply, "data", dat, sizeof(dat)) && bp_json_get(dat, "data_b64", b64, sizeof(b64)), "data_b64");
-        size_t n = 0;
-        CHECK(b64url_decode(b64, (uint8_t *)all + have, sizeof(all) - have, &n) == 0, "decode");
+        char txt[1800], dat[1800], tot[16];
+        CHECK(bp_json_object(g_reply, "data", dat, sizeof(dat)) && bp_json_get(dat, "data", txt, sizeof(txt)) && bp_json_get(dat, "total", tot, sizeof(tot)), "data");
+        size_t n = strlen(txt);
+        memcpy(all + have, txt, n);
         have += n; off += (unsigned)n;
-        if (strstr(dat, "\"done\":true")) break;
-        if (n == 0) break;
+        if (have >= (size_t)atoi(tot) || n == 0) break;
     }
     all[have] = '\0';
-    CHECK(strstr(all, "\"returned\":1.5") && strstr(all, "\"status\":\"ok\""), "result json: %s", all);
+    CHECK(strstr(all, "\"value\":1.5") && strstr(all, "\"status\":\"done\""), "result json: %s", all);
     CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"result\",\"run_id\":9}") < 0 && g_fail.kind == SEQ_X_GONE, "gone");
 
     rc = cmd(1, "{\"cmd\":\"sequence\",\"op\":\"status\"}");
-    CHECK(rc == 0 && strstr(g_reply, "\"state\":\"done\"") && strstr(g_reply, "\"program\":true"), "status: %s", g_reply);
+    CHECK(rc == 0 && strstr(g_reply, "\"done\":true") && strstr(g_reply, "\"program\":true"), "status: %s", g_reply);
 
     /* a missing argument */
     upload("def f(bp, x):\n    bp.gpio(1).set(x)\n", false, &rc);

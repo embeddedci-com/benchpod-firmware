@@ -33,6 +33,9 @@ static const struct {
     [BLOB_XIP_PROG_K0] = { "xip_prog-k0", 0x440000u, 0x040000u },
     [BLOB_XIP_K1] = { "xip-k1", 0x480000u, 0x040000u },
     [BLOB_XIP_PROG_K1] = { "xip_prog-k1", 0x4C0000u, 0x040000u },
+    [BLOB_XIP_SEQ] = { "xip_seq", 0x500000u, 0x040000u },
+    [BLOB_XIP_SEQ_K0] = { "xip_seq-k0", 0x540000u, 0x040000u },
+    [BLOB_XIP_SEQ_K1] = { "xip_seq-k1", 0x580000u, 0x040000u },
 };
 
 static blob_info_t s_info[BLOB_SLOT_COUNT];
@@ -68,7 +71,7 @@ bool blob_listed(blob_id_t id)
     if (id == BLOB_BRIDGE) return true;
 #endif
     if (id == BLOB_ESP) return s_esp_listed;
-    if (id == BLOB_XIP || id == BLOB_XIP_PROG) return s_xip_listed;
+    if (id == BLOB_XIP || id == BLOB_XIP_PROG || id == BLOB_XIP_SEQ) return s_xip_listed;
     return id < BLOB_COUNT || id == BLOB_GW2;
 }
 

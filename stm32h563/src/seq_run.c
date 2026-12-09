@@ -13,6 +13,27 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Standard or URL base64, padding optional. */
+int seq_b64_decode(const char *in, size_t n, uint8_t *out, size_t cap, size_t *out_len)
+{
+    while (n && in[n - 1] == '=') n--;
+    if (n % 4 == 1) return -1;
+    size_t o = 0;
+    uint32_t acc = 0;
+    unsigned bits = 0;
+    for (size_t i = 0; i < n; i++) {
+        const unsigned char c = (unsigned char)in[i];
+        int v = c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26 : c >= '0' && c <= '9' ? c - '0' + 52
+              : (c == '+' || c == '-') ? 62 : (c == '/' || c == '_') ? 63 : -1;
+        if (v < 0) return -1;
+        acc = (acc << 6) | (uint32_t)v;
+        bits += 6;
+        if (bits >= 8) { bits -= 8; if (o >= cap) return -1; out[o++] = (uint8_t)(acc >> bits); }
+    }
+    *out_len = o;
+    return 0;
+}
+
 /* ---- helpers ---- */
 
 static int perr(seq_err_t *e, int code, const seq_pstep_t *st, int step, const char *m1, const char *m2, const char *m3,
@@ -63,6 +84,19 @@ static int bind_params(seq_run_t *r, const char *args, seq_err_t *e)
             int fit = args ? bp_json_get_fit(args, name, txt, sizeof(txt)) : 0;
             uint8_t arr[128];
             int alen = 0;
+            char obj[300];
+            if (args && bp_json_object(args, name, obj, sizeof(obj))) {
+                char b[260];
+                size_t bl = 0;
+                if (bp_json_get(obj, "b64", b, sizeof(b)) && seq_b64_decode(b, strlen(b), arr, sizeof(arr), &bl) == 0 && bl > 0) {
+                    char *q = pool_put(r, (const char *)arr, bl);
+                    if (!q) return perr(e, SEQ_E_BAD_ARG, NULL, -1, "the arguments are too large", NULL, NULL, "pass less data");
+                    v->t = SQ_TY_BYTES; v->n = (uint16_t)bl; v->p = (const uint8_t *)q;
+                    pi++;
+                    off += sq_u16(rec);
+                    continue;
+                }
+            }
             const int is_arr = args && bp_json_byte_array(args, name, arr, (int)sizeof(arr), &alen) && alen >= 0 &&
                                (fit == 0 || txt[0] == '[' || fit < 0 || !fit);
             if (is_arr && alen > 0) {
@@ -460,16 +494,20 @@ static void parse_error(const char *reply, char *code, size_t ccap, char *msg, s
     if (p) { p = strchr(p + 2, ':') + 2; size_t n = 0; while (p[n] && p[n] != '"' && n < mcap - 1u) { msg[n] = p[n]; n++; } msg[n] = '\0'; }
 }
 
-static void run_step(seq_run_t *r, unsigned i, int32_t late_us)
+static int32_t to_us(uint64_t t) { return (int32_t)(t * 1000000ull / SEQ_TICKS_PER_S); }
+
+static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t issued)
 {
     const seq_pstep_t *st = &r->steps[i];
     seq_sres_t *rs = &r->res[i];
     rs->late_us = late_us;
+    rs->issued_us = to_us(issued - r->t0);
     rs->ran = 1;
     if (st->kind == SQ_K_CALL) {
         char *reply = r->reply;
         reply[0] = '\0';
         r->h.exec(r->h.ctx, r->pool + st->req_off, reply, SEQ_REPLY_MAX);
+        rs->end_us = to_us(now_ext(r) - r->t0);
         if (!strstr(reply, "\"status\":\"ok\"")) {
             char code[8], msg[96];
             parse_error(reply, code, sizeof(code), msg, sizeof(msg));
@@ -529,6 +567,10 @@ int seq_pump(seq_run_t *r)
             r->aborted = true;
             if (!r->failed) fault(r, r->next < r->nsteps ? r->next : 0, "", "aborted");
         }
+        if (r->phase == 1u && r->timeout_ticks && !r->failed && now_ext(r) - r->t0 > r->timeout_ticks) {
+            r->timed_out = true;
+            fault(r, r->next < r->nsteps ? r->next : 0, "", "the run exceeded its timeout");
+        }
         while (r->next < r->nsteps && r->steps[r->next].sec < r->phase) r->next++;
         const bool at_end = r->next >= r->nsteps || r->steps[r->next].sec != r->phase;
         if (at_end || ((r->failed || r->aborted) && r->phase < 2u)) {
@@ -549,7 +591,7 @@ int seq_pump(seq_run_t *r)
         if (due > now + SEQ_SPIN_TICKS) return SEQ_PUMP_PENDING;
         while (now < due) now = now_ext(r);
         const int64_t late = (int64_t)(now - (r->phase == 0u ? now : due));
-        run_step(r, r->next, (int32_t)(late * 1000000ll / (int64_t)SEQ_TICKS_PER_S));
+        run_step(r, r->next, (int32_t)(late * 1000000ll / (int64_t)SEQ_TICKS_PER_S), now);
         r->next++;
     }
 }
@@ -559,7 +601,7 @@ void seq_run_sync(seq_run_t *r)
     while (seq_pump(r) != SEQ_PUMP_DONE) r->h.idle(r->h.ctx);
 }
 
-const char *seq_run_status(const seq_run_t *r) { return r->aborted ? "aborted" : r->failed ? "failed" : "ok"; }
+const char *seq_run_status(const seq_run_t *r) { return r->aborted ? "aborted" : r->failed ? "failed" : "done"; }
 
 /* ---- the result ---- */
 
@@ -568,48 +610,61 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
     bp_emit_t e;
     bp_emit_init(&e, out, cap);
     static const char *const sec[] = { "setup", "body", "finally" };
-    bp_emit(&e, "{\"run_id\":%lu,\"status\":\"%s\",\"total_us\":%llu,\"steps\":[", (unsigned long)r->run_id, seq_run_status(r),
-            (unsigned long long)(r->total_ticks * 1000000ull / SEQ_TICKS_PER_S));
-    bool first = true;
-    bool truncated = false;
+    bp_emit(&e, "{\"ok\":%s,\"run_id\":%lu,\"status\":\"%s\",\"t0_clock\":\"tim5\"", r->failed ? "false" : "true", (unsigned long)r->run_id,
+            seq_run_status(r));
     int ret = -1;
-    for (unsigned i = 0; i < r->nsteps; i++) {
-        const seq_pstep_t *st = &r->steps[i];
-        if (st->kind == SQ_K_RETURN && r->res[i].ran == 0) continue;
-        if (st->kind == SQ_K_RETURN) ret = (int)i;
-        if (st->kind == SQ_K_SLEEP) continue;
-        const size_t mark = bp_emit_len(&e);
-        const seq_sres_t *rs = &r->res[i];
-        bp_emit(&e, "%s{\"i\":%u,\"line\":%u,\"section\":\"%s\",\"t_us\":%llu", first ? "" : ",", i, st->line, sec[st->sec < 3 ? st->sec : 2],
-                (unsigned long long)(st->t * 1000000ull / SEQ_TICKS_PER_S));
-        if (st->kind == SQ_K_CALL) { bp_emit_raw(&e, ",\"name\":"); bp_emit_jstr(&e, k_seq_names[st->bi].name); }
-        else if (st->kind == SQ_K_CHECK) bp_emit_raw(&e, ",\"name\":\"check\"");
-        else if (st->kind == SQ_K_FAIL) bp_emit_raw(&e, ",\"name\":\"fail\"");
-        else if (st->kind == SQ_K_AT) bp_emit_raw(&e, ",\"name\":\"at\"");
-        if (rs->ran) bp_emit(&e, ",\"late_us\":%ld,\"ok\":%s", (long)rs->late_us, rs->ran == 1 ? "true" : "false");
-        else bp_emit_raw(&e, ",\"ran\":false");
-        if (rs->ran == 1 && st->kind == SQ_K_CALL && (st->flags & SQ_SF_RESULT)) bp_emit(&e, ",\"value\":%.12g", rs->value);
-        if (rs->code[0]) { bp_emit_raw(&e, ",\"code\":"); bp_emit_jstr(&e, rs->code); }
-        bp_emit_raw(&e, "}");
-        if (!bp_emit_ok(&e)) { bp_emit_rewind(&e, mark); truncated = true; break; }
-        first = false;
-    }
-    bp_emit(&e, "],\"truncated\":%s", truncated ? "true" : "false");
+    for (unsigned i = 0; i < r->nsteps; i++) if (r->steps[i].kind == SQ_K_RETURN && r->res[i].ran) ret = (int)i;
+    bp_emit_raw(&e, ",\"value\":");
     if (ret >= 0 && r->steps[ret].expr != SQ_NONE) {
         const seq_env_t env = { r->prog, r->params, r->locals, r->nlocals, res_cb, (void *)r };
         seq_val_t v;
         char et[48];
-        if (seq_eval(&env, r->steps[ret].expr, &v, et, sizeof(et)) == SEQ_EV_OK && v.t == SQ_TY_NUM) bp_emit(&e, ",\"returned\":%.12g", v.num);
-        else bp_emit_raw(&e, ",\"returned\":null");
-    } else bp_emit_raw(&e, ",\"returned\":null");
+        if (seq_eval(&env, r->steps[ret].expr, &v, et, sizeof(et)) == SEQ_EV_OK && v.t == SQ_TY_NUM) bp_emit(&e, "%.12g", v.num);
+        else bp_emit_raw(&e, "null");
+    } else bp_emit_raw(&e, "null");
+
+    bp_emit_raw(&e, ",\"steps\":[");
+    bool first = true;
+    for (unsigned i = 0; i < r->nsteps; i++) {
+        const seq_pstep_t *st = &r->steps[i];
+        const seq_sres_t *rs = &r->res[i];
+        if (st->kind != SQ_K_CALL) continue;
+        const size_t mark = bp_emit_len(&e);
+        bp_emit(&e, "%s{\"i\":%u,\"line\":%u,\"cmd\":", first ? "" : ",", i, st->line);
+        bp_emit_jstr(&e, k_seq_def[st->bi].verb);
+        bp_emit(&e, ",\"sec\":\"%s\"", sec[st->sec < 3 ? st->sec : 2]);
+        if (st->sec != SQ_SEC_SETUP) bp_emit(&e, ",\"planned_us\":%ld", (long)to_us(st->t));
+        if (rs->ran) {
+            if (st->sec != SQ_SEC_SETUP) bp_emit(&e, ",\"issued_us\":%ld,\"end_us\":%ld,\"late_us\":%ld", (long)rs->issued_us, (long)rs->end_us, (long)rs->late_us);
+            bp_emit(&e, ",\"ok\":%s", rs->ran == 1 ? "true" : "false");
+            if (st->flags & SQ_SF_RESULT && rs->ran == 1) bp_emit(&e, ",\"data\":{\"value\":%.12g}", rs->value);
+        } else bp_emit_raw(&e, ",\"ok\":false,\"ran\":false");
+        bp_emit_raw(&e, ",\"unsplit\":true}");
+        if (!bp_emit_ok(&e)) { bp_emit_rewind(&e, mark); break; }
+        first = false;
+    }
+    bp_emit_raw(&e, "],\"faults\":[");
     if (r->failed) {
         const seq_pstep_t *fs = &r->steps[r->fault_step < r->nsteps ? r->fault_step : 0];
-        bp_emit(&e, ",\"fault\":{\"step\":%u,\"line\":%u,\"code\":", r->fault_step, r->nsteps ? fs->line : 0);
+        const char *cat = r->aborted ? "abort" : r->timed_out ? "timeout" : r->fault_code[0] ? "step_error" : (r->nsteps && fs->kind == SQ_K_CHECK) ? "check" : "fail";
+        bp_emit(&e, "{\"cat\":\"%s\",\"step\":%u,\"line\":%u,\"code\":", cat, r->fault_step, r->nsteps ? fs->line : 0);
         bp_emit_jstr(&e, r->fault_code);
         bp_emit_raw(&e, ",\"message\":");
         bp_emit_jstr(&e, r->fault_msg);
         bp_emit_raw(&e, "}");
-    } else bp_emit_raw(&e, ",\"fault\":null");
-    bp_emit_raw(&e, "}");
+    }
+    bp_emit_raw(&e, "],\"checks\":[");
+    first = true;
+    for (unsigned i = 0; i < r->nsteps; i++) {
+        const seq_pstep_t *st = &r->steps[i];
+        if (st->kind != SQ_K_CHECK || !r->res[i].ran) continue;
+        const size_t mark = bp_emit_len(&e);
+        bp_emit(&e, "%s{\"line\":%u,\"ok\":%s,\"message\":", first ? "" : ",", st->line, r->res[i].ran == 1 ? "true" : "false");
+        bp_emit_jstr(&e, str_at(r, st->id));
+        bp_emit_raw(&e, "}");
+        if (!bp_emit_ok(&e)) { bp_emit_rewind(&e, mark); break; }
+        first = false;
+    }
+    bp_emit_raw(&e, "]}");
     return bp_emit_ok(&e) ? e.len : 0;
 }

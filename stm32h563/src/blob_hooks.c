@@ -38,6 +38,7 @@ void blob_store_on_installed(blob_id_t id)
         esp_wifi_ctrl_image_installed();
         break;
     case BLOB_XIP_PROG:
+    case BLOB_XIP_SEQ:
         fw_boot_xip_sync(true);   /* keep a copy with this firmware's slot (xip_keep.h) */
         break;
     case BLOB_XIP:

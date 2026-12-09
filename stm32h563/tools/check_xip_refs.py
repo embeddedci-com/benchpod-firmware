@@ -53,10 +53,11 @@ def section_bytes(elf, name):
 IMAGES = (
     ("usb", ".xip", "xip_table", "__xip_start"),
     ("prog", ".xip_prog", "xip_prog_table", "__xip_prog_start"),
+    ("seq", ".xip_seq", "xip_seq_table", "__xip_seq_start"),
 )
 # The XIP objects of each image, by object file pattern, for the "no static state" rule.
 OBJECTS = ("xip_mod_*.o", "xip_prog_mod.o", "prog_updi.o", "prog_pic.o", "prog_c2.o", "prog_tpi.o", "prog_pdi.o", "prog_sbw.o",
-           "sensor_def_compile.o", "sensor_def_expr.o",
+           "sensor_def_compile.o", "sensor_def_expr.o", "xip_seq_mod.o", "seq_compile.o", "seq_lex.o",
            "lan_cert_writer.o", "x509write_crt.o", "x509write.o", "x509_create.o", "pkwrite.o")
 
 
@@ -91,6 +92,7 @@ SECTIONS {
   .rodata : { *(.rodata*) }
   .xip 0x2009b000 : { *(.xip) }
   .xip_prog 0x90241000 : { *(.xip_prog) }
+  .xip_seq 0x90501000 : { *(.xip_seq) }
 }
 """
 # Both images: the table first (its 12-byte header and 64 entries), then the XIP function wait at
@@ -111,6 +113,11 @@ wait:
     .global xip_prog_table, __xip_prog_start
 __xip_prog_start:
 xip_prog_table:
+    .space 12 + 4 * 64
+    .section .xip_seq,"ax"
+    .global xip_seq_table, __xip_seq_start
+__xip_seq_start:
+xip_seq_table:
     .space 12 + 4 * 64
 """
 WAIT = 0x2009b10c

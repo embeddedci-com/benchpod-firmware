@@ -68,6 +68,8 @@ MEMORY
   XIP         (rx)    : ORIGIN = 0x90201000,   LENGTH = 252K
   /* The second image (src/xip_image.h): the pin programmers, slot "xip_prog", W25Q 0x240000 */
   XIP_PROG    (rx)    : ORIGIN = 0x90241000,   LENGTH = 252K
+  /* The third image: the timed-sequence compiler, slot "xip_seq", W25Q 0x500000 */
+  XIP_SEQ     (rx)    : ORIGIN = 0x90501000,   LENGTH = 252K
 }
 
 /* main.c icache_init() makes 0x080E0000 and up non-cacheable (the persistence records and
@@ -141,6 +143,20 @@ SECTIONS
   } >XIP_PROG
   __xip_prog_region_end = ORIGIN(XIP_PROG) + LENGTH(XIP_PROG);
 
+  /* The third W25Q image: the timed-sequence compiler. Linked like the second (see above); its load
+     address is the mapped build's, distinct from the others. */
+  .xip_seq : AT(0x90501000)
+  {
+    __xip_seq_start = .;
+    KEEP(*(.xip_seq.table))
+    *xip_seq_mod.o(.text .text* .rodata .rodata*)
+    *seq_compile.o(.text .text* .rodata .rodata*)
+    *seq_lex.o(.text .text* .rodata .rodata*)
+    . = ALIGN(4);
+    __xip_seq_end = .;
+  } >XIP_SEQ
+  __xip_seq_region_end = ORIGIN(XIP_SEQ) + LENGTH(XIP_SEQ);
+
   /* XIP_RAM=1 builds (the Makefile fills this in): adc_pool (src/adc_pool.h) at its own fixed
      region, the end of RAM, and both W25Q images linked at that same address (the XIP and
      XIP_PROG regions above): a session copies its image over the idle pool. */
@@ -156,6 +172,11 @@ SECTIONS
   {
     . = ALIGN(4);
     KEEP(*(.xip_prog_hash))
+  } >FLASH
+  .xip_seq_hash :
+  {
+    . = ALIGN(4);
+    KEEP(*(.xip_seq_hash))
   } >FLASH
 
   .text :

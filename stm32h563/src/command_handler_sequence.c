@@ -1,0 +1,90 @@
+/*
+ * command_handler_sequence.c — the `sequence` verb (docs/API.md "Timed sequences"): the pod's side of
+ * seq_cmd.c. Compile goes to the sequence compiler (seq_port.c), steps run through the normal
+ * handlers (command_handler_seq_exec), the clock is TIM5 (seq_clock.c).
+ */
+#include "command_handler_internal.h"
+#include "command_handler.h"
+#include "bp_errors.h"
+#include "at_driver.h"
+#include "bp_json.h"
+#include "bp_limits.h"
+#include "bp_log.h"
+#include "seq_clock.h"
+#include "seq_cmd.h"
+#include "seq_port.h"
+#include "watchdog.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "FreeRTOS.h"
+#include "task.h"
+
+static void p_exec(int conn, const char *json, char *reply, size_t cap) { command_handler_seq_exec(conn, json, reply, cap); }
+static bool p_gate(int conn, const char *verb, const char *json, char *code, size_t cc, char *why, size_t wc)
+{ return command_handler_seq_gate(conn, verb, json, code, cc, why, wc); }
+static uint32_t p_ticks(void) { return seq_clock_ticks(); }
+static void p_idle(void)
+{
+    watchdog_heartbeat(WD_TASK_WORKER, "worker");
+    vTaskDelay(pdMS_TO_TICKS(1));
+}
+/* The pod resolves no names itself: the SDK sends the wiring's names in the run request. */
+static int p_wire(const char *name, char *out, size_t cap) { (void)name; (void)out; (void)cap; return -1; }
+static void *p_alloc(size_t n) { return pvPortMalloc(n); }
+static void p_free(void *p) { vPortFree(p); }
+
+static const seq_ports_t k_ports = {
+    seq_port_compile, p_exec, p_gate, p_ticks, p_idle, p_wire, p_alloc, p_free, seq_clock_acquire, seq_clock_release,
+};
+
+void seq_poll(void) { seq_cmd_poll(&k_ports); }
+
+static void send_fail(int conn_id, const seq_fail_t *f)
+{
+    const seq_err_t *e = &f->err;
+    switch (f->kind) {
+    case SEQ_X_NO_PROGRAM: bp_err_seq_no_program(conn_id); return;
+    case SEQ_X_BUSY: bp_err_seq_running(conn_id); return;
+    case SEQ_X_GONE: bp_err_seq_result_gone(conn_id, (int32_t)f->run_id); return;
+    case SEQ_X_BLOB: bp_err_seq_blob_missing(conn_id); return;
+    case SEQ_X_BAD: send_error(conn_id, f->msg); return;
+    default: break;
+    }
+    const int32_t line = e->line, step = e->step;
+    switch (e->code) {
+    case SEQ_E_SYNTAX: bp_err_seq_compile_error(conn_id, line, e->col, e->msg, e->fix); break;
+    case SEQ_E_UNKNOWN_BUILTIN: bp_err_seq_unknown_builtin(conn_id, line, e->msg, e->fix); break;
+    case SEQ_E_NOT_YET: bp_err_seq_not_supported_yet(conn_id, line, e->msg); break;
+    case SEQ_E_BAD_ARG: bp_err_seq_bad_argument(conn_id, step, line, e->msg); break;
+    case SEQ_E_STEP: {
+        char m[SEQ_MSG_MAX + 16];
+        snprintf(m, sizeof(m), "%s%s%s", e->msg, e->bp[0] ? " " : "", e->bp);
+        bp_err_seq_bad_argument(conn_id, step, line, m);
+        break;
+    }
+    case SEQ_E_TOO_MANY_STEPS: bp_err_seq_too_many_steps(conn_id, e->msg); break;
+    case SEQ_E_NOT_TIMED: bp_err_seq_step_not_timed(conn_id, step, line, e->msg); break;
+    case SEQ_E_TIME_BACKWARDS: bp_err_seq_time_backwards(conn_id, step, line, e->msg); break;
+    case SEQ_E_TOO_LONG: bp_err_seq_too_long(conn_id, e->msg); break;
+    case SEQ_E_TABLE: bp_err_seq_table_mismatch(conn_id); break;
+    default: send_error(conn_id, e->msg[0] ? e->msg : "sequence error"); break;
+    }
+}
+
+void handle_sequence(int conn_id, const char *json)
+{
+    char *resp = pvPortMalloc(BP_CLOUD_REPLY_MAX);
+    if (!resp) { send_error(conn_id, "out of memory"); return; }
+    bp_emit_t e;
+    bp_emit_init(&e, resp, BP_CLOUD_REPLY_MAX);
+    seq_fail_t f;
+    if (seq_cmd(&k_ports, conn_id, json, &e, &f) != 0) send_fail(conn_id, &f);
+    else if (!bp_emit_ok(&e)) bp_err_reply_too_large(conn_id);
+    else {
+        LOG_D("[cmd] -> ok  sequence (%u bytes)\n", (unsigned)bp_emit_len(&e));
+        if (at_send_data(conn_id, (const uint8_t *)resp, bp_emit_len(&e)) != 0) at_close_connection(conn_id);
+    }
+    vPortFree(resp);
+}

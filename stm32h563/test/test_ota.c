@@ -759,10 +759,22 @@ static void test_xip_target(void) {
     mock_xip_prog_manifest = mock_xip_manifest;
     CHECK(ota_begin_target(N, hex, OTA_TARGET_XIP_PROG, 0) == 0, "this firmware's xip_prog image was refused");
     ota_abort();
+    /* The third image, xip_seq: same rules, its own manifest. */
+    CHECK(ota_target_from_name("xip_seq") == OTA_TARGET_XIP_SEQ, "xip_seq not known where its slot is listed");
+    memset(&mock_xip_seq_manifest, 0, sizeof(mock_xip_seq_manifest));
+    CHECK(ota_begin_target(N, hex, OTA_TARGET_XIP_SEQ, 0) != 0, "xip_seq accepted from a firmware without an image");
+    ota_abort();
+    CHECK(ota_begin_target(N, hex, OTA_TARGET_XIP_SEQ, 0) != 0, "xip_seq accepted against the xip_prog manifest");
+    ota_abort();
+    mock_xip_seq_manifest = mock_xip_manifest;
+    CHECK(ota_begin_target(N, hex, OTA_TARGET_XIP_SEQ, 0) == 0, "this firmware's xip_seq image was refused");
+    ota_abort();
     blob_store_set_xip_listed(false);
+    CHECK(ota_target_from_name("xip_seq") == -1, "xip_seq known where its slot is not listed");
     blob_store_set_esp_listed(true);
     memset(&mock_xip_manifest, 0, sizeof(mock_xip_manifest));
     memset(&mock_xip_prog_manifest, 0, sizeof(mock_xip_prog_manifest));
+    memset(&mock_xip_seq_manifest, 0, sizeof(mock_xip_seq_manifest));
 }
 
 static void test_blob_targets(void) {

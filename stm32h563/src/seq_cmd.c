@@ -9,7 +9,7 @@
 #include <string.h>
 
 #define CHUNK_B64_MAX   1240u
-#define RESULT_CHUNK    900u      /* bytes of result per reply (1200 base64 characters) */
+#define RESULT_CHUNK    600u      /* bytes of result JSON text per reply (escaping can double it) */
 
 static struct {
     char      *src;               /* the source being uploaded */
@@ -26,27 +26,6 @@ static struct {
     const seq_ports_t *ports;
     volatile bool abort;
 } s;
-
-/* Standard or URL base64, padding optional. */
-static int b64_decode(const char *in, size_t n, uint8_t *out, size_t cap, size_t *out_len)
-{
-    while (n && in[n - 1] == '=') n--;
-    if (n % 4 == 1) return -1;
-    size_t o = 0;
-    uint32_t acc = 0;
-    unsigned bits = 0;
-    for (size_t i = 0; i < n; i++) {
-        const unsigned char c = (unsigned char)in[i];
-        int v = c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26 : c >= '0' && c <= '9' ? c - '0' + 52
-              : (c == '+' || c == '-') ? 62 : (c == '/' || c == '_') ? 63 : -1;
-        if (v < 0) return -1;
-        acc = (acc << 6) | (uint32_t)v;
-        bits += 6;
-        if (bits >= 8) { bits -= 8; if (o >= cap) return -1; out[o++] = (uint8_t)(acc >> bits); }
-    }
-    *out_len = o;
-    return 0;
-}
 
 static void src_drop(void)
 {
@@ -124,7 +103,7 @@ static int op_compile(const char *json, bp_emit_t *e, seq_fail_t *f)
     if (fit < 0) return bad(f, "data_b64 too long: at most 1240 characters per chunk");
     uint8_t raw[CHUNK_B64_MAX];
     size_t n = 0;
-    if (b64_decode(b64, strlen(b64), raw, sizeof(raw), &n) != 0) return bad(f, "data_b64 is not base64");
+    if (seq_b64_decode(b64, strlen(b64), raw, sizeof(raw), &n) != 0) return bad(f, "data_b64 is not base64");
     if (off == 0) {
         src_drop();
         s.src = s.ports->alloc(total + 1u);
@@ -152,7 +131,7 @@ static int op_compile(const char *json, bp_emit_t *e, seq_fail_t *f)
     src_drop();
     if (rc == SEQ_PORT_NO_BLOB) { s.ports->release(out); f->kind = SEQ_X_BLOB; snprintf(f->msg, sizeof(f->msg), "%s", err.msg); return -1; }
     if (rc != 0) { s.ports->release(out); f->kind = SEQ_X_ERR; f->err = err; return -1; }
-    bp_emit(e, "\"received\":%lu,\"compiled\":true,\"program_bytes\":%u,\"steps\":%u,\"params\":[", (unsigned long)s.src_got, (unsigned)plen, sq_nsteps(out));
+    bp_emit(e, "\"received\":%lu,\"compiled\":true,\"prog_bytes\":%u,\"steps\":%u,\"params\":[", (unsigned long)s.src_got, (unsigned)plen, sq_nsteps(out));
     {
         uint32_t o = SQ_HDR_SIZE;
         bool first = true;
@@ -179,17 +158,18 @@ static int op_compile(const char *json, bp_emit_t *e, seq_fail_t *f)
 
 /* ---- run ---- */
 
+/* A slice of the result JSON text: offset and total are byte offsets into that text. */
 static void emit_chunk(bp_emit_t *e, uint32_t off)
 {
     const seq_run_t *r = &s.run;
     const uint32_t total = r->result_len;
     uint32_t n = off < total ? total - off : 0;
     if (n > RESULT_CHUNK) n = RESULT_CHUNK;
-    char enc[RESULT_CHUNK * 4 / 3 + 8];
-    size_t el = n ? b64url_encode((const uint8_t *)r->result + off, n, enc, sizeof(enc)) : 0;
-    enc[el] = '\0';
-    bp_emit(e, "\"total\":%lu,\"offset\":%lu,\"done\":%s,\"data_b64\":", (unsigned long)total, (unsigned long)off, off + n >= total ? "true" : "false");
-    bp_emit_jstr(e, enc);
+    char tmp[RESULT_CHUNK + 1];
+    if (n) memcpy(tmp, r->result + off, n);
+    tmp[n] = '\0';
+    bp_emit(e, "\"total\":%lu,\"offset\":%lu,\"data\":", (unsigned long)total, (unsigned long)off);
+    bp_emit_jstr(e, tmp);
 }
 
 static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
@@ -201,29 +181,39 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
     const bool has_args = bp_json_object(json, "args", args, sizeof(args));
     s.wiring[0] = '\0';
     (void)bp_json_object(json, "wiring", s.wiring, sizeof(s.wiring));
+    if (s.ports->clock_acquire && !s.ports->clock_acquire()) { f->kind = SEQ_X_BUSY; return -1; }
     s.conn = conn;
     s.abort = false;
     const seq_hooks_t h = { NULL, h_exec, h_gate, h_ticks, h_idle, h_aborted, h_wire, h_alloc, h_release };
     seq_err_t err;
     if (seq_prepare(&s.run, &h, s.prog, s.prog_len, has_args ? args : NULL, &err) != 0) {
         s.wiring[0] = '\0';
+        if (s.ports->clock_release) s.ports->clock_release();
         f->kind = SEQ_X_ERR; f->err = err;
         return -1;
     }
     s.have_run = true;
+    {
+        char tv[24];
+        double to = 60.0;
+        if (bp_json_get(json, "timeout_s", tv, sizeof(tv))) to = strtod(tv, NULL);
+        if (to <= 0.0 || to > 600.0) to = 60.0;
+        s.run.timeout_ticks = (uint64_t)(to * (double)SEQ_TICKS_PER_S);
+    }
     s.run.run_id = ++s.next_id;
     s.result_id = s.run.run_id;
     const bool async = bp_json_flag(json, "async");
     begin_ok(e);
     if (async) {
         s.active = true;
-        bp_emit(e, "\"run_id\":%lu,\"status\":\"running\",\"steps\":%u", (unsigned long)s.run.run_id, s.run.nsteps);
+        bp_emit(e, "\"started\":true,\"run_id\":%lu,\"status\":\"running\"", (unsigned long)s.run.run_id);
         end_ok(e);
         return 0;
     }
     seq_run_sync(&s.run);
+    if (s.ports->clock_release) s.ports->clock_release();
     bp_emit(e, "\"run_id\":%lu,\"status\":\"%s\",", (unsigned long)s.run.run_id, seq_run_status(&s.run));
-    if (!s.run.result) { bp_emit_raw(e, "\"total\":0,\"offset\":0,\"done\":true,\"data_b64\":\"\""); }
+    if (!s.run.result) { bp_emit_raw(e, "\"total\":0,\"offset\":0,\"data\":\"\""); }
     else emit_chunk(e, 0);
     end_ok(e);
     return 0;
@@ -232,10 +222,12 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
 static int op_status(bp_emit_t *e)
 {
     begin_ok(e);
-    bp_emit(e, "\"program\":%s,\"state\":\"%s\"", s.prog ? "true" : "false", s.active ? "running" : s.have_run ? "done" : "idle");
+    bp_emit(e, "\"program\":%s,\"running\":%s,\"done\":%s", s.prog ? "true" : "false", s.active ? "true" : "false",
+            s.have_run && !s.active ? "true" : "false");
     if (s.have_run) {
-        bp_emit(e, ",\"run_id\":%lu,\"steps\":%u,\"step\":%u,\"status\":\"%s\"", (unsigned long)s.run.run_id, s.run.nsteps, s.run.next,
-                s.active ? "running" : seq_run_status(&s.run));
+        const uint64_t el = s.active ? (uint64_t)0 : s.run.total_ticks;
+        bp_emit(e, ",\"run_id\":%lu,\"steps\":%u,\"step\":%u,\"status\":\"%s\",\"elapsed_us\":%llu", (unsigned long)s.run.run_id, s.run.nsteps,
+                s.run.next, s.active ? "running" : seq_run_status(&s.run), (unsigned long long)(el * 1000000ull / SEQ_TICKS_PER_S));
     }
     end_ok(e);
     return 0;
@@ -283,7 +275,7 @@ void seq_cmd_poll(const seq_ports_t *ports)
 {
     if (!s.active) return;
     s.ports = ports;
-    if (seq_pump(&s.run) == SEQ_PUMP_DONE) s.active = false;
+    if (seq_pump(&s.run) == SEQ_PUMP_DONE) { s.active = false; if (ports->clock_release) ports->clock_release(); }
 }
 
 void seq_cmd_conn_closed(int conn)

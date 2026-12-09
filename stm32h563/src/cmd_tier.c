@@ -180,6 +180,7 @@ static const cmd_desc_t k_tiers[] = {
     { { "i2c_xfer", CMD_TIER_T1 }, 0, CMD_FN(handle_i2c_xfer), NULL },
     { { "i2c_scan", CMD_TIER_T1 }, 0, CMD_FN(handle_i2c_scan), NULL },
     { { "sensor_define", CMD_TIER_T1 }, 0, CMD_FN(handle_sensor), NULL },
+    { { "sequence", CMD_TIER_T1 }, 0, CMD_FN(handle_sequence), NULL },
     { { "sensor_start", CMD_TIER_T1 }, 0, CMD_FN(handle_sensor), NULL },
     { { "sensor_set", CMD_TIER_T1 }, 0, CMD_FN(handle_sensor), NULL },
     { { "sensor_stimulus", CMD_TIER_T1 }, 0, CMD_FN(handle_sensor), NULL },

@@ -8,10 +8,10 @@
 
 #include <string.h>
 
-static const blob_id_t k_live[XIP_KEEP_IMAGES] = { BLOB_XIP, BLOB_XIP_PROG };
+static const blob_id_t k_live[XIP_KEEP_IMAGES] = { BLOB_XIP, BLOB_XIP_PROG, BLOB_XIP_SEQ };
 static const blob_id_t k_copy[2][XIP_KEEP_IMAGES] = {
-    { BLOB_XIP_K0, BLOB_XIP_PROG_K0 },
-    { BLOB_XIP_K1, BLOB_XIP_PROG_K1 },
+    { BLOB_XIP_K0, BLOB_XIP_PROG_K0, BLOB_XIP_SEQ_K0 },
+    { BLOB_XIP_K1, BLOB_XIP_PROG_K1, BLOB_XIP_SEQ_K1 },
 };
 
 static bool holds(blob_id_t id, const blob_manifest_t *want)

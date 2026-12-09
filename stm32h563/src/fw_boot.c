@@ -282,7 +282,8 @@ int fw_boot_prepare_rollback(char *why, size_t cap)
     int rc = blob_store_write(slot_blob(b), len, 0u, sha, flash_src, NULL);
     if (rc == 0 && xip_supported()) {
         const blob_manifest_t *const want[XIP_KEEP_IMAGES] = {
-            &xip_image_expected_of(XIP_IMG_USB)->m, &xip_image_expected_of(XIP_IMG_PROG)->m };
+            &xip_image_expected_of(XIP_IMG_USB)->m, &xip_image_expected_of(XIP_IMG_PROG)->m,
+            &xip_image_expected_of(XIP_IMG_SEQ)->m };
         (void)xip_keep_sync((int)b, want);   /* its W25Q code images go with it */
     }
     w25q_session_close();
@@ -316,7 +317,8 @@ void fw_boot_xip_sync(bool session)
     }
     if (!xip_supported()) return;
     const blob_manifest_t *const want[XIP_KEEP_IMAGES] = {
-        &xip_image_expected_of(XIP_IMG_USB)->m, &xip_image_expected_of(XIP_IMG_PROG)->m };
+        &xip_image_expected_of(XIP_IMG_USB)->m, &xip_image_expected_of(XIP_IMG_PROG)->m,
+            &xip_image_expected_of(XIP_IMG_SEQ)->m };
     if (session) w25q_session_open(); else w25q_open();
     xip_keep_result_t r = xip_keep_sync(fw_boot_running_slot(), want);
     if (session) w25q_session_close(); else w25q_close();

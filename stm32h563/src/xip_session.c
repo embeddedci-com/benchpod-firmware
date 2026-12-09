@@ -63,6 +63,10 @@ const char *xip_img_err_text(xip_img_t img, xip_err_t e)
         if (e == XIP_ERR_SLOT) return "the xip_prog blob slot does not hold this firmware's image: install the blobs (benchpod install-blobs)";
         if (e == XIP_ERR_NO_IMAGE) return "this firmware was built without the xip_prog image";
     }
+    if (img == XIP_IMG_SEQ) {
+        if (e == XIP_ERR_SLOT) return "the xip_seq blob slot does not hold this firmware's image: install the blobs (benchpod install-blobs)";
+        if (e == XIP_ERR_NO_IMAGE) return "this firmware was built without the xip_seq image";
+    }
     return xip_err_text(e);
 }
 

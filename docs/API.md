@@ -300,6 +300,7 @@ Commands that send several packets or switch the connection to raw bytes need a 
 | `i2c_scan` | T1 | List the addresses that answer on the bus | object | no |
 | `spi_flash` | T1 | SPI NOR flash operations (id, read, erase, program) | object | no |
 | `sensor_define` | T1 | Upload and compile a sensor definition (chunked) | object | no |
+| `sequence` | T1 | Compile, run and read a timed sequence ([Timed sequences](#timed-sequences)) | object | no |
 | `sensor_start` | T1 | Start an emulated sensor instance (I2C, SPI, UART or analog) | object | no |
 | `sensor_set` | T1 | Set an instance's readings | object | no |
 | `sensor_stimulus` | T1 | Upload a stimulus (chunked) | object | no |
@@ -4114,6 +4115,148 @@ have them (their documentation is `docs/API.md` at the `v3.10.1` tag).
 | capability `i2c_sensor` | `sensors` |
 | capability `sensor_types` | `sensors` (and `sensors_format`) |
 | capability `gps` | `sensors` with `sensors_digital` (UART sensors need the emulation image) |
+
+## Timed sequences
+
+A sequence is a short Python function the pod compiles and then runs on its own clock, so the gaps
+between commands are set by the pod and not by the network. Steps run in order; `sleep(...)` and
+`at(...)` set when the next one starts. The SDKs wrap this (`@on_pod`); the commands below are what
+they send.
+
+```python
+def boot(bp, hold=5 * ms):
+    with setup():                       # not timed
+        bp.power_on("3v3")
+    try:                                # the timed body: time 0 is its first step
+        bp.gpio("BOOT0").high()
+        sleep(hold)
+        v = bp.adc_read("ext")
+        check(v > 3.0, "rail low")
+        return v
+    finally:                            # always runs, also after a failure or an abort
+        bp.power_off("3v3")
+```
+
+Supported: calls on `bp` (the list below), `sleep(seconds)`, `at(seconds)`, `check(condition, "message")`,
+`fail("message")`, `name = expression` (numbers, text, bytes, lists of numbers, `+ - * / // % **`,
+comparisons, `and or not`, `abs min max round`, the units `s ms us ns V mV A mA uA Hz kHz MHz`),
+`return`, `pass`, a docstring, and the layout `with setup():` then `try:` / `finally:`. Everything else
+(imports, branches, loops, classes) is refused with `BP0099` (`seq_not_supported_yet`).
+
+### `sequence` — compile, run, read
+
+Tier T1. One command with an `op`:
+
+| `op` | Fields | Reply |
+|------|--------|-------|
+| `compile` | `offset`, `total`, `data_b64` (up to 1240 characters per chunk, standard or URL base64), `line_offset`, `dry_run` | `received`, and on the last chunk `compiled`, `prog_bytes`, `steps`, `params` (`name`, `required`) |
+| `run` | `args` (object), `wiring` (object: name to `"LA5"` or `"3v3"`), `timeout_s` (default 60, up to 600), `async` | sync: `run_id`, `status`, and the first slice of the result (`total`, `offset`, `data`); async: `started`, `run_id`, `status:"running"` |
+| `status` | `run_id` | `program`, `running`, `done`, `run_id`, `steps`, `step`, `status` |
+| `result` | `run_id`, `offset` | `run_id`, `status`, `total`, `offset`, `data`: a slice of the result JSON text; `offset` and `total` are bytes of that text |
+| `abort` | `run_id` | `aborted`: the body stops, `finally` runs |
+
+The source is at most 16 KB. A bytes value in `args` is sent as `{"b64": "..."}`. Reported line numbers
+include `line_offset`, so they match the file the sequence came from.
+
+`compile` runs the compiler from the `xip_seq` blob (see the blob list); without it
+the pod answers `BP0108` (`seq_blob_missing`). `run` checks every step against the same gates a single
+command would meet (tier, leases, board, DAC limits, sensor conflicts) **before anything moves**; a
+refusal names the step and its line and nothing ran. Each step then runs through the command's normal
+handler as the connection that started the run. While an `async` run is active every other command except
+`sequence`, `status` and `ping` answers `BP0105` (`seq_running`). If the connection that started an async
+run closes, the run aborts and `finally` runs.
+
+The result:
+
+```json
+{"ok":true,"run_id":7,"status":"done","t0_clock":"tim5","value":3.71,
+ "steps":[{"i":0,"line":5,"cmd":"gpio","sec":"body","planned_us":0,"issued_us":3,"end_us":40,"late_us":3,"ok":true,"unsplit":true}],
+ "faults":[],"checks":[{"line":7,"ok":true,"message":"rail low"}]}
+```
+
+`status` is `done`, `failed` or `aborted`. Times are microseconds since the start of the step's section
+(the body, or `finally`); setup steps have none. A fault in setup skips the body and `finally`; a fault in
+the body stops it and runs `finally`. `late_us` is how late a step started after its planned time.
+
+Errors: `BP0097` (`seq_compile_error`, with `line`, `col`, `message`, `fix`), `BP0098`
+(`seq_unknown_builtin`), `BP0099` (`seq_not_supported_yet`), `BP0100` (`seq_bad_argument`, with `step` and
+`line`), `BP0101` (`seq_step_not_timed`), `BP0102` (`seq_time_backwards`), `BP0103` (`seq_too_long`),
+`BP0104` (`seq_too_many_steps`), `BP0105` (`seq_running`), `BP0106` (`seq_no_program`), `BP0107`
+(`seq_table_mismatch`), `BP0108` (`seq_blob_missing`), `BP0109` (`seq_result_gone`).
+
+### Commands a sequence can call
+
+The table is `stm32h563/seq/builtins.toml`; `seq/builtins.json` is the same for the SDKs. A call becomes
+exactly one JSON command, shown in the second column. Class `S` runs only in `setup()`.
+
+| Call | Command | Class | Returns |
+|------|---------|-------|---------|
+| `gpio.high(pin)` | `gpio` | F | none |
+| `gpio.low(pin)` | `gpio` | F | none |
+| `gpio.set(pin, level)` | `gpio` | F | none |
+| `gpio.open_drain(pin, level?)` | `gpio` | F | none |
+| `gpio.input(pin)` | `gpio` | F | none |
+| `gpio.release(pin)` | `gpio` | F | none |
+| `gpio.read(pin)` | `gpio` | R | value |
+| `gpio.pulse(pin, width, count?)` | `la_step` | F | none |
+| `la_step(la, steps, delay, dir_la?, direction?)` | `la_step` | F | none |
+| `pull(pin, direction)` | `la_pull` | F | reply |
+| `la_dir(pin, dir)` | `la_dir` | F | none |
+| `set_la_voltage(voltage)` | `la_voltage` | S | none |
+| `power_on(rail, delay?)` | `target_power` | P | none |
+| `power_off(rail, delay?)` | `target_power` | P | none |
+| `power_status()` | `power_status` | R | reply |
+| `target_status()` | `target_status` | R | reply |
+| `reset_target(pulse?)` | `nrst` | P | none |
+| `set_reset(asserted)` | `nrst` | P | none |
+| `analog_path(path, range?)` | `analog_path` | F | none |
+| `dac_output(path, volts?)` | `dac_out` | F | none |
+| `dac_stop()` | `dac_stop` | F | none |
+| `current_out(current)` | `current_out` | F | none |
+| `adc_read(source?, range?)` | `adc_read` | R | value |
+| `adc_range(range)` | `adc_range` | F | none |
+| `can.start(bitrate?, mode?, term?, data_bitrate?)` | `can_start` | B | none |
+| `can.write(id, data?, ext?, rtr?, fd?, brs?)` | `can_write` | B | none |
+| `can.read(max_frames?)` | `can_read` | R | reply |
+| `can.status()` | `can_status` | R | reply |
+| `can.term(on)` | `can_term` | F | none |
+| `can.respond(match_id, reply_id, reply_data?, match_ext?, reply_ext?)` | `can_respond` | B | none |
+| `can.respond_clear()` | `can_respond` | B | none |
+| `can.stop()` | `can_stop` | B | none |
+| `spi.start(sck, mosi, miso, cs, clock?, mode?)` | `spi_start` | B | none |
+| `spi.stop()` | `spi_stop` | B | none |
+| `spi.xfer(tx)` | `spi_xfer` | B | reply |
+| `i2c.start(sda, scl, clock?, pullups?)` | `i2c_start` | B | none |
+| `i2c.stop()` | `i2c_stop` | B | none |
+| `i2c.write(addr, data)` | `i2c_xfer` | B | reply |
+| `i2c.read(addr, count)` | `i2c_xfer` | R | reply |
+| `i2c.write_read(addr, data, count)` | `i2c_xfer` | R | reply |
+| `i2c.scan()` | `i2c_scan` | R | reply |
+| `sensor.fault(instance, type, duration?)` | `sensor_fault` | F | none |
+| `sensor.fault_clear(instance)` | `sensor_fault_clear` | F | none |
+| `sensor.stop(instance)` | `sensor_stop` | F | none |
+| `ping()` | `ping` | R | none |
+| `fpga_image(image)` | `fpga_image` | S | none |
+| `calibration()` | `calibrate` | S | reply |
+
+Not available in a sequence (they take several round trips, stream data or change host state):
+
+| Call | Reason |
+|------|--------|
+| `flash` | flashing runs for seconds and is a setup task: run it before the sequence |
+| `open_uart` | the UART bridge switches the connection into a raw byte stream, which a sequence cannot carry yet |
+| `capture_adc` | captures stream their samples; measured runs with a capture come in a later release |
+| `capture_la` | captures stream their samples; measured runs with a capture come in a later release |
+| `capture_uart` | captures stream their samples; measured runs with a capture come in a later release |
+| `replay` | waveform playback streams its samples from the host |
+| `generate` | waveform generation has too many parameters for one call yet; start it before the sequence |
+| `wait_for_level` | the SDK polls this from the host; waiting on the pod comes with control flow in a later release |
+| `set_wiring` | the wiring profile is host-side state; load it before the sequence |
+| `expansion` | the GPIO expander runs several commands per call; use the pins it exposes before the sequence |
+| `measure_power` | power measurements stream samples over the connection |
+| `power_profile` | power profiles stream samples over the connection |
+| `usb_flash` | flashing runs for seconds and is a setup task: run it before the sequence |
+| `prog_flash` | flashing runs for seconds and is a setup task: run it before the sequence |
 
 ## Device Identity (Ed25519)
 

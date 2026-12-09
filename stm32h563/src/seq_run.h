@@ -25,6 +25,9 @@
 #define SEQ_RESULT_MAX    (24u * 1024u)
 #define SEQ_POOL_MAX      (24u * 1024u)
 
+/* Standard or URL base64, padding optional. 0 ok, -1 malformed or out too small. */
+int seq_b64_decode(const char *in, size_t n, uint8_t *out, size_t cap, size_t *out_len);
+
 typedef struct {
     void *ctx;
     /* Run one JSON command through the gates and the verb's handler as the sequence's own connection.
@@ -60,6 +63,7 @@ typedef struct {
 typedef struct {
     double   value;                   /* a read's number (RESULT steps) */
     int32_t  late_us;                 /* how late the step ran after its time */
+    int32_t  issued_us, end_us;       /* when the command started and ended, from the section's start */
     uint8_t  ran;                     /* 0 not run, 1 ok, 2 failed */
     char     code[8];                 /* a refusal's BP code */
 } seq_sres_t;
@@ -92,6 +96,8 @@ typedef struct seq_run {
     char        fault_msg[96];
     uint32_t    run_id;
     uint64_t    total_ticks;
+    uint64_t    timeout_ticks;        /* the body may run this long (0: no limit) */
+    bool        timed_out;
     uint64_t    started_ticks;
     char       *result;               /* the result JSON, built when the run ends */
     uint32_t    result_len;

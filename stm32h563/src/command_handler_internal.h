@@ -352,6 +352,7 @@ void     handle_la_pull_cmd(int conn_id, const char *json);
 void     handle_la_voltage(int conn_id, const char *json);
 /* Emulated sensors (command_handler_sensors.c; the JSON is in sensor_cmd.c). */
 void     handle_sensor(int conn_id, const char *json);   /* every sensor_* verb but sensor_la */
+void     handle_sequence(int conn_id, const char *json);   /* the sequence verb (timed sequences) */
 
 /* SPI master on the LA pins (command_handler_spi.c). */
 void handle_spi_start(int conn_id, const char *json);

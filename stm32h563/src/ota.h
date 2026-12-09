@@ -64,9 +64,11 @@ typedef enum {
                            image this firmware was linked with, only where the slot is listed */
     OTA_TARGET_XIP_PROG,/* the second W25Q image (the pin programmers) -> W25Q slot "xip_prog", under the
                            same rules as OTA_TARGET_XIP. Signing target 10. */
+    OTA_TARGET_XIP_SEQ, /* the third W25Q image (the timed-sequence compiler) -> W25Q slot "xip_seq", same
+                           rules as OTA_TARGET_XIP. Signing target 11. */
 } ota_target_t;
 
-/* "firmware", "gw0", "gw1", "esp", "ca", "tls", "bridge", "gw2", "xip", "xip_prog" (NULL or "" = firmware; "bridge"
+/* "firmware", "gw0", "gw1", "esp", "ca", "tls", "bridge", "gw2", "xip", "xip_prog", "xip_seq" (NULL or "" = firmware; "bridge"
    only with BENCHPOD_WIFI_BRIDGE, "xip" and "xip_prog" only where their slots are listed). -1 if unknown. */
 int         ota_target_from_name(const char *name);
 const char *ota_target_name(ota_target_t t);

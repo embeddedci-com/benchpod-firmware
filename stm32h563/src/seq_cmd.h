@@ -24,6 +24,9 @@ typedef struct {
     int (*wire)(const char *name, char *out, size_t cap);
     void *(*alloc)(size_t n);
     void (*release)(void *p);
+    /* The sequence clock (TIM5) belongs to one user at a time; NULL: always available. */
+    bool (*clock_acquire)(void);
+    void (*clock_release)(void);
 } seq_ports_t;
 
 #define SEQ_PORT_NO_BLOB   100

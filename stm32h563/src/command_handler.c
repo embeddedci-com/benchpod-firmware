@@ -55,6 +55,7 @@
 #include "wifi_bridge_net.h"
 #endif
 #include "bp_log.h"
+#include "seq_cmd.h"
 
 /* JSON parsing/emitting is shared (see bp_json.h).  These thin aliases keep the
    handler bodies below reading the way they did before the parser was unified. */
@@ -395,7 +396,16 @@ const char *command_handler_device_gate(const char *verb, const char *json) {
 /* One command, its row `d` already looked up (cmd_table.h: tier, gate flags and handler; NULL =
    unknown verb, which still goes through the gates as T3 before it is refused).  Every gate
    below reads that row: the verb is looked up once per command. */
-static void dispatch_row(int conn_id, const char *cmd, const cmd_desc_t *d, const char *buf) {
+/* While a timed sequence (seq_cmd.h) runs, nothing else drives the pod: a command from anywhere but the
+   sequence itself gets seq_running. status, ping and sequence still answer (abort, status, result). */
+static bool s_seq_exec;   /* the sequence's own command is being dispatched */
+static bool seq_blocks(const char *cmd) {
+    if (s_seq_exec || !seq_cmd_running()) return false;
+    return strcmp(cmd, "sequence") && strcmp(cmd, "status") && strcmp(cmd, "ping");
+}
+
+static bool dispatch_gate(int conn_id, const char *cmd, const cmd_desc_t *d, const char *buf) {
+    if (seq_blocks(cmd)) { bp_err_seq_running(conn_id); return false; }
     const cmd_tier_t tier = cmd_tier_of(d, buf);
     /* High-frequency polled reads (the web UI refreshes them on a timer) would flood the serial
        console with identical lines, so they are not traced. */
@@ -409,7 +419,7 @@ static void dispatch_row(int conn_id, const char *cmd, const cmd_desc_t *d, cons
         int32_t sent = 0;
         if (!cmd_gate_client_api(d, buf, BP_MIN_CLIENT_API, &sent)) {
             bp_err_client_too_old(conn_id, sent, (int32_t)BP_MIN_CLIENT_API, (int32_t)BP_API);
-            return;
+            return false;
         }
     }
 
@@ -435,10 +445,10 @@ static void dispatch_row(int conn_id, const char *cmd, const cmd_desc_t *d, cons
         char why[112];
         const char *refused = cmd_gate_check(d, cmd, buf, tier, &g, why, sizeof(why));
         /* Each refusal is noted with its code (BP0025, BP0040, ...): send_error sends it. */
-        if (refused) { send_error(conn_id, refused); return; }
+        if (refused) { send_error(conn_id, refused); return false; }
     }
     /* The pod's own lease (lease_local.h): on every transport, only its owners drive the pod. */
-    if (!command_handler_lease_gate(conn_id, d, buf)) return;
+    if (!command_handler_lease_gate(conn_id, d, buf)) return false;
 
     /* A digital board and an analog module that disagree on the flat cable's DAC pins
        (dac_link.h): nothing drives the DAC. signal_engine blocks the frames too. */
@@ -446,32 +456,88 @@ static void dispatch_row(int conn_id, const char *cmd, const cmd_desc_t *d, cons
         char mod[20];
         module_dac_pinout_module(mod, sizeof(mod));
         bp_err_dac_pinout_mismatch(conn_id, cmd, module_dac_pinout_digital(), mod);
-        return;
+        return false;
     }
 
     /* DAC output limits (dac_limits.h): one check here covers every transport (LAN, cloud
        tunnel, cloud command channel). No-op on a pod without limits. */
     {
         const char *why = dac_limits_check_command(cmd, buf);
-        if (why) { send_error(conn_id, why); return; }
+        if (why) { send_error(conn_id, why); return false; }
     }
     /* The ADC low range keeps the +-12 V output within +-5 V (dac_quad.h). The DAC writes and the
        range switch check it too; this names the command in the refusal. */
     {
         const char *why = dac_quad_low_check_command(cmd, buf, adc_range_get() == ADC_RANGE_LOW,
                                                      dac_quad_channel());
-        if (why) { send_error(conn_id, why); return; }
+        if (why) { send_error(conn_id, why); return false; }
     }
     /* An analog sensor plays the DAC or the 4-20 mA output: nothing else may drive it. */
     {
         const char *why = sensor_mgr_command_conflict(cmd);
-        if (why) { send_error(conn_id, why); return; }
+        if (why) { send_error(conn_id, why); return false; }
     }
 
+    return true;
+}
+
+static void dispatch_row(int conn_id, const char *cmd, const cmd_desc_t *d, const char *buf) {
+    if (!dispatch_gate(conn_id, cmd, d, buf)) return;
     /* The status LED flashes for a command that drives the pod, not for the polled reads. */
     status_led_note_command(d && !cmd_has(d, CMD_F_NOISY) && !cmd_tier_light_of(d, buf));
     if (d && d->fn) d->fn(conn_id, buf);
     else bp_err_unknown_command(conn_id, cmd);
+}
+
+void dispatch_line(int conn_id, const char *buf);
+
+/* ---- the reply sink of timed sequences (seq_cmd.h) ----
+   A sequence runs each step through the normal gates and handler as the connection that started it,
+   with the handler's reply caught here instead of sent. Worker task only. */
+static struct { bool on; int conn; char *buf; size_t cap, len; } s_sink;
+
+bool command_handler_sink_take(int conn_id, const uint8_t *buf, size_t len) {
+    if (!s_sink.on || conn_id != s_sink.conn) return false;
+    if (s_sink.len + len >= s_sink.cap) len = s_sink.cap - 1u - s_sink.len;
+    memcpy(s_sink.buf + s_sink.len, buf, len);
+    s_sink.len += len;
+    s_sink.buf[s_sink.len] = '\0';
+    return true;
+}
+
+bool command_handler_sink_on(int conn_id) { return s_sink.on && conn_id == s_sink.conn; }
+
+static void sink_begin(int conn_id, char *buf, size_t cap) {
+    s_sink.on = true; s_sink.conn = conn_id; s_sink.buf = buf; s_sink.cap = cap; s_sink.len = 0;
+    if (cap) buf[0] = '\0';
+}
+static void sink_end(void) { s_sink.on = false; }
+
+static void sink_error(const char *reply, char *code, size_t ccap, char *why, size_t wcap) {
+    code[0] = '\0'; why[0] = '\0';
+    const char *p = strstr(reply, "\"code\":\"");
+    if (p) { p += 8; size_t n = 0; while (p[n] && p[n] != '"' && n + 1u < ccap) { code[n] = p[n]; n++; } code[n] = '\0'; }
+    p = strstr(reply, "\"message\":\"");
+    if (p) { p += 11; size_t n = 0; while (p[n] && p[n] != '"' && n + 1u < wcap) { why[n] = p[n]; n++; } why[n] = '\0'; }
+}
+
+void command_handler_seq_exec(int conn_id, const char *json, char *reply, size_t cap) {
+    sink_begin(conn_id, reply, cap);
+    s_seq_exec = true;
+    dispatch_line(conn_id, json);
+    s_seq_exec = false;
+    sink_end();
+}
+
+bool command_handler_seq_gate(int conn_id, const char *verb, const char *json, char *code, size_t ccap, char *why, size_t wcap) {
+    char reply[420];
+    sink_begin(conn_id, reply, sizeof(reply));
+    s_seq_exec = true;
+    const bool ok = dispatch_gate(conn_id, verb, cmd_find(verb), json);
+    s_seq_exec = false;
+    sink_end();
+    if (!ok) sink_error(reply, code, ccap, why, wcap);
+    return ok;
 }
 
 /* A command that repeats a key is refused whole (BP0094): two readers could pick different
@@ -529,6 +595,7 @@ void command_handler_conn_closed(int conn_id) {
     /* A LAN client's OTA session outlives its socket: the next LAN connection adopts it (ota.h). */
     if (command_handler_policy_src(conn_id) == POLICY_SRC_LAN) ota_owner_gone(OTA_OWNER_LAN(conn_id));
     capture_conn_closed(conn_id);
+    seq_cmd_conn_closed(conn_id);   /* a sequence this connection started stops (finally still runs) */
 
     /* Abort an in-flight speed-test upload owned by this conn (the sink direction
        clears via the proto reset below). */
