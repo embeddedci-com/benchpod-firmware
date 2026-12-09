@@ -393,6 +393,19 @@ static void posts(seq_run_t *r)
     }
 }
 
+/* A step before `next` whose post is still to run arms the same capture as f (its value is in the buffer f's arming
+   overwrites). */
+static bool pre_pending(const seq_run_t *r, const seq_frame_t *f)
+{
+    for (unsigned i = r->post_next; i < r->next; i++) {
+        const seq_pstep_t *st = &r->steps[i];
+        if (st->frame == SQ_NONE || st->level == SEQ_LV_BEST_EFFORT || r->res[i].ran != 1) continue;
+        const seq_frame_t *g = frame_at(r, st->frame);
+        if ((g->flags & SEQ_FF_PRE) && g->res == f->res) return true;
+    }
+    return r->trig_post;
+}
+
 /* The ticks until the next bounded step's masked window opens (from r->next on), UINT64_MAX when none
    is in this section: the post operations wait while that is closer than SEQ_POST_GAP_NS. */
 static uint64_t next_window(const seq_run_t *r, uint64_t now)
@@ -900,6 +913,17 @@ static void finish(seq_run_t *r)
 
 /* ---- control flow (phase 5) ---- */
 
+/* The executor goes on at step tgt (a jump, a deadline's expiry, return): the post operations of the steps that ran
+   before it first (they are in program order from post_next: a loop's next pass would leave them out, and the read
+   values with them), then post_next follows. */
+SEQ_COLD static void jump_to(seq_run_t *r, unsigned tgt)
+{
+    async_poll(r, true);
+    posts(r);
+    r->next = (uint16_t)tgt;
+    r->post_next = (uint16_t)tgt;
+}
+
 /* t0 (and the FPGA's t0) moves by d ticks: the steps after a jump keep their planned times from it. A planned move (a
    jump's dj: a loop's back edge, an arm skipped) is plan time, so the FPGA's t0 moves at the nominal ratio like the plan
    (hard_plan_q): a loop of N iterations lands where its unrolled form does. A measured move (a decision that came late,
@@ -946,8 +970,9 @@ SEQ_COLD static void occ_enter(seq_run_t *r, unsigned i)
     if (r->phase == 1u) rs->anchor_us = sto_us((int64_t)(r->t0 - r->t0b));
 }
 
-/* After a decision (a jump, a deadline's expiry) at `now`: the next call must still have the time the plan gave it
-   after a decision (SEQ_DECIDE_NS, or its window's lead), less half the reaction time. When the decision came later than
+#define SEQ_REANCHOR_NS 3000u   /* from a decision to the next step's work: the flow steps, its result entry */
+/* After a decision (a jump, a deadline's expiry) at `now`: the next call must still have the time it needs before it
+   (a bounded step's window lead, all of it; a best-effort one half the reaction time). When the decision came later than
    that (a best-effort step before it ran long), t0 moves by the difference: the steps after it keep their times from
    the decision instead of all reporting the same, growing lateness (each occurrence's anchor_us says where t0 was).
    timing counts these moves. A flow step before the next call makes its own check. */
@@ -965,7 +990,9 @@ SEQ_COLD static void reanchor(seq_run_t *r, uint64_t now)
         own = (uint32_t)cs->comp_ns + SEQ_GUARD_NS + (cs->level == SEQ_LV_HARD ? cs->win_ns + SEQ_HARD_PREP_NS : 0u) +
               ((f->flags & SEQ_FF_PRE) ? (f->res == SEQ_RES_ADC ? SEQ_PRE_ADC_NS : SEQ_PRE_BUS_NS) : 0u);
     }
-    const uint64_t need = now + ns_ticks((own > SEQ_DECIDE_NS ? own : SEQ_DECIDE_NS) - SEQ_DECIDE_NS / 2u);
+    /* a bounded or hard step keeps all of its own lead (its window, the guard, the work before it) and the executor's
+       few us to get to it: never late. A best-effort one: half the reaction time. */
+    const uint64_t need = now + ns_ticks(own ? own + SEQ_REANCHOR_NS : SEQ_DECIDE_NS / 2u);
     const uint64_t due = r->t0 + cs->t;
     if (due >= need) return;
     const uint64_t d = need - due;
@@ -991,7 +1018,7 @@ SEQ_COLD static void dl_expire(seq_run_t *r, uint64_t now)
     rs->hard = 0x80u;   /* expired */
     const unsigned end = ds->tgt;
     shift_t0(r, (int64_t)(now - (r->t0 + r->steps[end].t)), false);
-    r->next = (uint16_t)(end + 1u);
+    jump_to(r, end + 1u);
     reanchor(r, now_ext(r));
     if (ds->flags & SQ_SF_FAULT) { faultm(r, d, (ds->flags & SQ_SF_WAIT) ? SEQ_FM_WAIT_POLL : SEQ_FM_DEADLINE); r->fcat = SEQ_FC_DEADLINE; }
 }
@@ -1075,7 +1102,7 @@ SEQ_COLD static void flow_step(seq_run_t *r, const seq_pstep_t *st)
     }
     default: break;
     }
-    if (take) { shift_t0(r, st->dj, true); r->next = st->tgt; }
+    if (take) { shift_t0(r, st->dj, true); jump_to(r, st->tgt); }
     else r->next++;
     reanchor(r, now_ext(r));
 }
@@ -1232,7 +1259,7 @@ SEQ_HOT int seq_pump(seq_run_t *r)
             if (f->flags & SEQ_FF_ASYNC) async_poll(r, true);   /* allow_overlap: the bus must be free */
             if (f->flags & SEQ_FF_PRE) {   /* an earlier capture is read back before this one is armed */
                 async_poll(r, true);
-                posts(r);
+                if (pre_pending(r, f)) posts(r);   /* only then: the other steps' posts (a write's) would eat its lead */
                 if (!r->h.split_pre || r->h.split_pre(r->h.ctx, f, false) != 0) {
                     r->res[r->next].ran = 2;
                     faultm(r, r->next, SEQ_FM_ENGINE);
@@ -1261,7 +1288,9 @@ SEQ_HOT int seq_pump(seq_run_t *r)
         run_step(r, r->next, (int32_t)(late * 1000000ll / (int64_t)SEQ_TICKS_PER_S), now);
         r->next++;
         if (st->kind == SQ_K_RETURN && r->phase >= 1u) {   /* return ends its section */
-            while (r->next < r->nsteps && r->steps[r->next].sec == st->sec) r->next++;
+            unsigned e = r->next;
+            while (e < r->nsteps && r->steps[e].sec == st->sec) e++;
+            jump_to(r, e);
             if (r->flow) shift_t0(r, (int64_t)(now - (r->t0 + r->end_t[r->phase])), false);
         }
     }

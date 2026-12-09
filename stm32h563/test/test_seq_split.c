@@ -2058,6 +2058,58 @@ static void test_loop_drift(void)
     }
 }
 
+/* A bounded adc_read in a loop: every pass's value read back (the post operations after a jump), and the bounded
+   steps after the decisions on time. */
+static void test_loop_reads(void)
+{
+    printf("  loop reads: a bounded adc_read every pass, the steps after decisions on time\n");
+    seq_run_t r; seq_err_t e;
+    hard_reset();
+    g_path = ANALOG_PATH_ADC_EXT; g_adc_armed = g_adc_posts = 0; g_adc_mv = 1250;
+    g_pre_cost = 23u * (SEQ_TICKS_PER_S / 1000000u);
+    static const char *k =
+        "def f(bp):\n"
+        "    sleep(25 * ms)\n"
+        "    with deadline(3 * ms):\n"
+        "        while bp.adc_read(\"ext\") < 5.0:\n"
+        "            sleep(200 * us)\n"
+        "    bp.gpio(3).high()\n"
+        "    bp.wait_for(bp.adc_read(\"ext\") > 1.0, timeout=5 * ms)\n"
+        "    bp.gpio(3).low()\n";
+    CHECK(prep(&r, k, NULL, &e) == 0, "prepare: %s", e.msg);
+    unsigned rd = 0;
+    for (unsigned i = 0; i < r.nsteps; i++) if (r.steps[i].kind == SQ_K_CALL && r.steps[i].res == SEQ_RES_ADC) { rd++; CHECK(r.steps[i].level == SEQ_LV_BOUNDED, "read %u level %u", i, r.steps[i].level); }
+    CHECK(rd == 2, "two read steps: %u", rd);
+    seq_run_sync(&r);
+    const char *res = r.result ? r.result : "";
+    unsigned n = 0, good = 0;
+    for (const char *p = strstr(res, "\"cmd\":\"adc_read\""); p; p = strstr(p + 1, "\"cmd\":\"adc_read\"")) {
+        n++;
+        const char *v = strstr(p, "\"data\":{\"value\":");
+        const char *nx = strstr(p + 1, "\"cmd\":");
+        if (v && (!nx || v < nx) && strtod(v + 16, NULL) == 1.25) good++;
+    }
+    CHECK(n >= 8 && good == n, "every pass read 1.25: %u of %u", good, n);
+    CHECK(g_adc_posts == (int)n && g_adc_armed == 0, "posts %d for %u reads, armed %d", g_adc_posts, n, g_adc_armed);
+    CHECK(!strstr(res, "\"cat\":\"timing\"") && !strstr(res, "guarantee_broken"), "the bounded steps on time: %s", res);
+    for (unsigned i = 0; i < r.nsteps; i++)
+        if (r.steps[i].kind == SQ_K_CALL && r.steps[i].level == SEQ_LV_BOUNDED && r.res[i].ran)
+            CHECK(r.res[i].late_ns <= 2000, "step %u late %ld ns", i, (long)r.res[i].late_ns);
+    seq_run_free(&r);
+    /* the read-backs take 40 us each (the gpio's post must not eat the next read's lead):, the bounded steps stay on time */
+    g_post_cost = 40u * (SEQ_TICKS_PER_S / 1000000u);
+    CHECK(prep(&r, k, NULL, &e) == 0, "prepare 2: %s", e.msg);
+    seq_run_sync(&r);
+    res = r.result ? r.result : "";
+    CHECK(!strstr(res, "\"cat\":\"timing\"") && strstr(res, "\"value\":0}") == NULL, "slow posts: %s", res);
+    for (unsigned i = 0; i < r.nsteps; i++)
+        if (r.steps[i].kind == SQ_K_CALL && r.steps[i].level == SEQ_LV_BOUNDED && r.res[i].ran)
+            CHECK(r.res[i].late_ns <= 2000, "slow posts: step %u late %ld ns", i, (long)r.res[i].late_ns);
+    g_post_cost = 0;
+    g_pre_cost = 0;
+    seq_run_free(&r);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -2080,6 +2132,7 @@ int main(void)
     test_hard();
     test_wait();
     test_loop_drift();
+    test_loop_reads();
     test_read();
     if (fails) { printf("test_seq_split: %d of %d checks FAILED\n", fails, checks); return 1; }
     printf("test_seq_split: all %d checks passed\n", checks);
