@@ -130,9 +130,10 @@ typedef enum {
     BP_E_SEQ_SCHEDULE_CONFLICT = 110,
     BP_E_SEQ_LEVEL_NOT_MET = 111,
     BP_E_SEQ_CAPTURE_UNAVAILABLE = 112,
+    BP_E_SEQ_WAIT_UNAVAILABLE = 113,
 } bp_errcode_t;
 
-#define BP_E_LAST 112
+#define BP_E_LAST 113
 #define BP_ERR_ARGS_MAX 5   /* the most args one code has */
 
 /* One value sent with a code: key, and either a string (is_str) or an integer. */
@@ -1516,6 +1517,19 @@ static inline const char *bp_note_seq_capture_unavailable(char *buf, size_t cap,
 static inline const char *bp_tag_seq_capture_unavailable(const char *text, const char *reason, const char *detail, const char *fix) {
     const bp_err_arg_t a[] = { {"reason", reason, 0, 1}, {"detail", detail, 0, 1}, {"fix", fix, 0, 1} };
     return bp_err_tag(text, BP_E_SEQ_CAPTURE_UNAVAILABLE, a, 3);
+}
+/* BP0113: Step {step} (line {line}) cannot wait for its edge ({reason}): {detail} */
+static inline void bp_err_seq_wait_unavailable(int conn_id, int32_t step, int32_t line, const char *reason, const char *detail, const char *fix) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"reason", reason, 0, 1}, {"detail", detail, 0, 1}, {"fix", fix, 0, 1} };
+    bp_error_send(conn_id, BP_E_SEQ_WAIT_UNAVAILABLE, a, 5);
+}
+static inline const char *bp_note_seq_wait_unavailable(char *buf, size_t cap, int32_t step, int32_t line, const char *reason, const char *detail, const char *fix) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"reason", reason, 0, 1}, {"detail", detail, 0, 1}, {"fix", fix, 0, 1} };
+    return bp_err_note(buf, cap, BP_E_SEQ_WAIT_UNAVAILABLE, a, 5);
+}
+static inline const char *bp_tag_seq_wait_unavailable(const char *text, int32_t step, int32_t line, const char *reason, const char *detail, const char *fix) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"reason", reason, 0, 1}, {"detail", detail, 0, 1}, {"fix", fix, 0, 1} };
+    return bp_err_tag(text, BP_E_SEQ_WAIT_UNAVAILABLE, a, 5);
 }
 
 #endif /* BP_ERRORS_H */

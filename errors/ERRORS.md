@@ -118,3 +118,4 @@ The public page is https://embeddedci.com/docs/errors (one anchor per code). Rul
 | BP0110 | `seq_schedule_conflict` | protocol | next | Step {step} (line {line}) collides with step {other} on {resource}: {detail} |
 | BP0111 | `seq_level_not_met` | protocol | next | Step {step} (line {line}) would run {level}, the program requires {required}: {detail} |
 | BP0112 | `seq_capture_unavailable` | protocol | next | The run's capture cannot be armed ({reason}): {detail} |
+| BP0113 | `seq_wait_unavailable` | protocol | next | Step {step} (line {line}) cannot wait for its edge ({reason}): {detail} |
