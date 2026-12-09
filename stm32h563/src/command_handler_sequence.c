@@ -17,6 +17,8 @@
 #include "i2c_bus.h"          /* i2c_bus_seq_start: bounded power steps */
 #include "can_bus.h"          /* can_seq_tx: bounded can.write */
 #include "watchdog.h"
+#include "gw_caps.h"
+#include "cmd_opcodes.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -82,6 +84,23 @@ static int p_cap_facts(void *c, seq_cap_facts_t *f, char *why, size_t wc) { (voi
 static int p_cap(void *c, int op, seq_cap_t *cp) { (void)c; return seq_cap_pod(op, cp); }
 static uint32_t p_link_bit_ns(void *c) { (void)c; return fpga_link_div() * 4u; }   /* SPI1 kernel 250 MHz: 4 ns a divider step */
 
+/* Hard timing (phase 4): the apply pulse on PF15 (signal_engine.c, gateware v70). */
+static bool p_hard_avail(void *c) { (void)c; return gw_caps()->strobe && fpga_strobe_init() == 0; }
+static int p_hard_arm(void *c, const seq_frame_t *f)
+{
+    (void)c;
+    uint8_t b[SEQ_FRAME_MAX + 1u];
+    if (!f) return fpga_strobe_xfer(CMD_STROBE_ARM, NULL, 0, NULL);
+    if (f->len + 1u > sizeof(b)) return -1;
+    memcpy(b, f->b, f->len);
+    b[f->len] = 0;   /* the end of the armed frames */
+    return fpga_strobe_xfer(CMD_STROBE_ARM, b, f->len + 1u, NULL);
+}
+/* At least 2 us ahead: the compare and the DMA are set up in well under that. */
+static int p_hard_fire(void *c, uint32_t at) { (void)c; return fpga_strobe_fire(at, 500u); }
+static int p_hard_wait(void *c, uint32_t at) { (void)c; return fpga_strobe_done(at, 2500u); }
+static int p_hard_status(void *c, uint8_t st[8]) { (void)c; return fpga_strobe_xfer(CMD_STROBE_STATUS, NULL, 8u, st); }
+
 static const seq_ports_t k_ports = {
     .compile = seq_port_compile, .prepare = seq_port_prepare, .result = seq_port_result, .exec = p_exec, .gate = p_gate, .ticks = p_ticks,
     .idle = p_idle, .alloc = p_alloc, .release = p_free, .clock_acquire = p_clock_acquire, .clock_release = p_clock_release,
@@ -89,6 +108,7 @@ static const seq_ports_t k_ports = {
     /* split_prep, split_session and wire_profile live in the seqp image: xip_seqp_mod.c sets them around prepare */
     .link_bit_ns = p_link_bit_ns, .mask = p_mask, .unmask = p_unmask, .split_exec = p_split_exec, .split_post = p_split_post,
     .split_poll = p_split_poll, .split_pre = p_split_pre, .cap_facts = p_cap_facts, .cap = p_cap,
+    .hard_avail = p_hard_avail, .hard_arm = p_hard_arm, .hard_fire = p_hard_fire, .hard_wait = p_hard_wait, .hard_status = p_hard_status,
 };
 
 void seq_poll(void) { seq_cmd_poll(&k_ports); }

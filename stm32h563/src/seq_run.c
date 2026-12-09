@@ -300,7 +300,7 @@ static void posts(seq_run_t *r)
     if (r->trig_post) { r->trig_post = false; post_one(r, r->trig_frame, r->post_next); any = true; }
     for (; r->post_next < r->next; r->post_next++) {
         const seq_pstep_t *st = &r->steps[r->post_next];
-        if (st->frame != SQ_NONE && st->level == SEQ_LV_BOUNDED && r->res[r->post_next].ran == 1) { post_one(r, st->frame, r->post_next); any = true; }
+        if (st->frame != SQ_NONE && st->level != SEQ_LV_BEST_EFFORT && r->res[r->post_next].ran == 1) { post_one(r, st->frame, r->post_next); any = true; }
     }
     if (any) {
         const uint32_t ns = (uint32_t)((now_ext(r) - t0) * 1000000000ull / SEQ_TICKS_PER_S);
@@ -315,8 +315,8 @@ static uint64_t next_window(const seq_run_t *r, uint64_t now)
     if (r->phase != 1u) return UINT64_MAX;
     for (unsigned i = r->next; i < r->nsteps && r->steps[i].sec == 1u; i++) {
         const seq_pstep_t *st = &r->steps[i];
-        if (st->level != SEQ_LV_BOUNDED || st->frame == SQ_NONE) continue;
-        const uint64_t w = r->t0 + st->t - ((uint64_t)st->comp_ns + SEQ_GUARD_NS) * SEQ_TICKS_PER_S / 1000000000ull;
+        if (st->level == SEQ_LV_BEST_EFFORT || st->frame == SQ_NONE) continue;
+        const uint64_t w = r->t0 + st->t - ((uint64_t)st->comp_ns + (st->level == SEQ_LV_HARD ? st->win_ns : SEQ_GUARD_NS)) * SEQ_TICKS_PER_S / 1000000000ull;
         return w > now ? w - now : 0;
     }
     return UINT64_MAX;
@@ -359,7 +359,7 @@ SEQ_HOT static int run_split(seq_run_t *r, uint16_t off, uint64_t target, seq_sr
 static void mark_now(seq_run_t *r, unsigned i)
 {
     const seq_pstep_t *st = &r->steps[i];
-    if (st->frame == SQ_NONE || st->level == SEQ_LV_BOUNDED || !r->h.split_exec) return;
+    if (st->frame == SQ_NONE || st->level != SEQ_LV_BEST_EFFORT || !r->h.split_exec) return;
     const uint32_t m = r->h.mask ? r->h.mask(r->h.ctx) : 0u;
     (void)r->h.split_exec(r->h.ctx, frame_at(r, st->frame));
     if (r->h.unmask) r->h.unmask(r->h.ctx, m);
@@ -377,6 +377,128 @@ _Static_assert(1000000000ull % SEQ_TICKS_PER_S == 0, "NS_PER_TICK");
 #else
 #define SEQ_COLD
 #endif
+
+/* ---- hard timing (phase 4): arm before the deadline, the timer + DMA strobe at it, the FPGA's timestamp ----
+   The FPGA counter (24 MHz, 24 bits) against the sequence clock: an unarmed strobe edge at a known tick before
+   t0 (and a second one 10 ms later when no ratio is cached) gives hk, FPGA clocks a tick; every apply refines it
+   over a longer base. The plan is on the FPGA counter from t0 (ht0), so the drift between the two clocks is
+   corrected: each strobe edge is placed at plan + t0 on the FPGA counter, minus the frame's replay latency. */
+double seq_hard_k_cache;
+#define HK_NOM ((double)SEQ_HARD_CLK_HZ / (double)SEQ_TICKS_PER_S)
+#define HARD_LEAD_TICKS 1000u      /* a sync edge: 4 us after it is set up */
+#define HARD_SPAN_TICKS (SEQ_TICKS_PER_S / 100u)   /* the two sync edges: 10 ms apart */
+
+static uint32_t h_ts24(const uint8_t *b) { return (uint32_t)b[2] | (uint32_t)b[3] << 8 | (uint32_t)b[4] << 16; }
+/* The 24-bit counter value nearest to pred (extended). */
+static int64_t h_unwrap(double pred, uint32_t raw)
+{
+    const int64_t p = (int64_t)(pred + 0.5);
+    const int32_t d = (int32_t)(((raw - (uint32_t)p) & 0xFFFFFFu) << 8) >> 8;
+    return p + d;
+}
+static double h_abs(double x) { return x < 0 ? -x : x; }
+
+/* One unarmed edge at a known tick: the tick and its timestamp (raw). 0 or -1. */
+SEQ_COLD static int hard_edge(seq_run_t *r, uint64_t *tick, uint32_t *ts)
+{
+    const uint64_t at = now_ext(r) + HARD_LEAD_TICKS;
+    if (r->h.hard_fire(r->h.ctx, (uint32_t)at) != 0) return -1;
+    int w;
+    while ((w = r->h.hard_wait(r->h.ctx, (uint32_t)at)) == 0) { }
+    uint8_t st[8];
+    if (w < 0 || r->h.hard_status(r->h.ctx, st) != 0 || !(st[0] & SEQ_HS_UNARMED)) return -1;
+    *tick = at;
+    *ts = h_ts24(st);
+    r->hcount = st[1];
+    return 0;
+}
+
+/* Before t0: nothing armed, the sync edges. hard_ok false: the hard steps run bounded (SEQ_HR_FALLBACK). */
+SEQ_COLD static void hard_sync(seq_run_t *r)
+{
+    r->hard_ok = false;
+    if (!r->nhard || !r->h.hard_arm) return;
+    uint64_t t0k, t1k;
+    uint32_t ts0, ts1;
+    if (r->h.hard_arm(r->h.ctx, NULL) != 0 || hard_edge(r, &t0k, &ts0) != 0) return;
+    r->hs_tick = r->hl_tick = t0k;
+    r->hs_ts = r->hl_ts = (int64_t)ts0;
+    double k = seq_hard_k_cache;
+    if (!(k > HK_NOM * 0.999 && k < HK_NOM * 1.001)) {   /* none cached (or nonsense): measure it */
+        while (now_ext(r) < t0k + HARD_SPAN_TICKS) r->h.idle(r->h.ctx);
+        if (hard_edge(r, &t1k, &ts1) != 0) return;
+        const double dt = (double)(t1k - t0k);
+        const int64_t d = h_unwrap(dt * HK_NOM, (ts1 - ts0) & 0xFFFFFFu);
+        k = (double)d / dt;
+        if (!(k > HK_NOM * 0.999 && k < HK_NOM * 1.001)) return;
+        r->hl_tick = t1k;
+        r->hl_ts = (int64_t)ts0 + d;
+    }
+    r->hk = k;
+    r->hard_ok = true;
+}
+
+/* The strobe edge of a hard step on the FPGA counter (clk) and as a tick. */
+static uint64_t hard_fire_at(const seq_run_t *r, const seq_pstep_t *st, double *clk)
+{
+    *clk = r->ht0 + (double)st->t * HK_NOM - (double)st->lat_hclk / 2.0;
+    const double dt = (*clk - (double)r->hl_ts) / r->hk;
+    return r->hl_tick + (uint64_t)(dt > 0 ? dt + 0.5 : 0);
+}
+
+/* Arm (interrupts on), the strobe at its tick, the status after the replay. A failed arm, or one that ended too
+   late for the timer, runs the frame bounded right away (late, SEQ_HR_FALLBACK); an edge not applied as armed,
+   or a timestamp off the plan by more than SEQ_HARD_TOL_NS (plus the ratio's uncertainty), breaks the guarantee. */
+SEQ_COLD static int run_hard(seq_run_t *r, unsigned i)
+{
+    const seq_pstep_t *st = &r->steps[i];
+    seq_sres_t *rs = &r->res[i];
+    double fclk;
+    const uint64_t fire = hard_fire_at(r, st, &fclk);
+    rs->hard = 0;
+    int rc = r->h.hard_arm(r->h.ctx, frame_at(r, st->frame));
+    if (rc == 0) rc = r->h.hard_fire(r->h.ctx, (uint32_t)fire);
+    if (rc != 0) {
+        (void)r->h.hard_arm(r->h.ctx, NULL);
+        rs->hard = SEQ_HR_BROKEN | SEQ_HR_FALLBACK;
+        return run_split(r, st->frame, r->t0 + st->t - ns_ticks(st->bcomp_ns), rs);
+    }
+    int w;
+    while ((w = r->h.hard_wait(r->h.ctx, (uint32_t)fire)) == 0) { }
+    while (now_ext(r) < fire + ns_ticks(st->comp_ns + 2000u)) { }   /* the replay ends: then the status */
+    uint8_t b[8];
+    const int sr = r->h.hard_status(r->h.ctx, b);
+    const uint64_t end = now_ext(r);
+    rs->masked_ns = 0;
+    rs->issued_us = sto_us((int64_t)(fire - r->t0));
+    rs->end_us = sto_us((int64_t)(end - r->t0));
+    if (sr != 0) { rs->hard = SEQ_HR_BROKEN; rs->ran = 2; return -1; }
+    const bool applied = w > 0 && b[1] == (uint8_t)(r->hcount + 1u);
+    r->hcount = b[1];
+    if (!applied) {   /* the edge did not apply it: write it now (late) */
+        (void)r->h.hard_arm(r->h.ctx, NULL);
+        rs->hard = SEQ_HR_BROKEN | SEQ_HR_FALLBACK;
+        return run_split(r, st->frame, r->t0 + st->t - ns_ticks(st->bcomp_ns), rs);
+    }
+    const int64_t ts = h_unwrap((double)r->hl_ts + (double)(fire - r->hl_tick) * r->hk, h_ts24(b));
+    const double late_ns = ((double)ts - fclk) * 1e9 / (double)SEQ_HARD_CLK_HZ;
+    /* the ratio's uncertainty: 2 clocks over the base it was measured on, carried over the distance since */
+    const double base = (double)(r->hl_tick - r->hs_tick > HARD_SPAN_TICKS ? r->hl_tick - r->hs_tick : HARD_SPAN_TICKS);
+    const double unc_ns = 2.0 / base * (double)(fire - r->hl_tick) * 1e9 / (double)SEQ_TICKS_PER_S;
+    rs->late_ns = (int32_t)(late_ns < 0 ? late_ns - 0.5 : late_ns + 0.5);
+    rs->late_us = (rs->late_ns + 500) / 1000;
+    rs->fpga_ts = ts + (st->lat_hclk + 1u) / 2u;
+    rs->hard = SEQ_HR_APPLIED;
+    rs->ran = 1;
+    if (h_abs(late_ns) > (double)SEQ_HARD_TOL_NS + unc_ns || (b[0] & (SEQ_HS_DEFERRED | SEQ_HS_COLLISION | SEQ_HS_REPLACED)))
+        rs->hard |= SEQ_HR_BROKEN;
+    else if (fire - r->hs_tick > HARD_SPAN_TICKS) {   /* a longer base: the ratio from the sync edge to this apply */
+        r->hk = (double)(ts - r->hs_ts) / (double)(fire - r->hs_tick);
+        r->hl_tick = fire;
+        r->hl_ts = ts;
+    }
+    return 0;
+}
 
 /* Before t0, interrupts on: route the ADC, the regions, the bus to the iCE40. A capture that cannot be armed
    is reported in the result (capture.error); the run goes on. */
@@ -454,6 +576,7 @@ SEQ_COLD static int cap_start(seq_run_t *r, uint64_t now)
 
 static void finish(seq_run_t *r)
 {
+    if (r->hard_ok) seq_hard_k_cache = r->hk;
     posts(r);
     mark_reset(r);
     r->phase = 3;
@@ -506,8 +629,10 @@ SEQ_HOT int seq_pump(seq_run_t *r)
                     else fault(r, r->next, "", "mark_steps: the FPGA write timed out");
                 }
                 cap_arm(r, go && !r->failed);
+                if (go && !r->failed) hard_sync(r);
                 r->phase = 1;
                 r->t0 = now_ext(r) + r->lead[1];
+                if (r->hard_ok) r->ht0 = (double)r->hl_ts + (double)(r->t0 - r->hl_tick) * r->hk;
                 continue;
             }
             if (r->phase == 1u) {
@@ -538,9 +663,14 @@ SEQ_HOT int seq_pump(seq_run_t *r)
         }
         const seq_pstep_t *st = &r->steps[r->next];
         const uint64_t due = r->phase == 0u ? 0 : r->t0 + st->t;
-        const bool bounded = r->phase == 1u && st->level == SEQ_LV_BOUNDED && st->frame != SQ_NONE && r->h.split_exec;
-        const uint64_t target = bounded ? due - ns_ticks(st->comp_ns) : due;
-        const uint64_t start = bounded ? target - GUARD_TICKS : due;
+        const bool hard = r->phase == 1u && st->level == SEQ_LV_HARD && st->frame != SQ_NONE && r->h.split_exec;
+        const bool hard_run = hard && r->hard_ok;   /* else bounded: the sync failed */
+        const bool bounded = r->phase == 1u && (st->level == SEQ_LV_BOUNDED || hard) && st->frame != SQ_NONE && r->h.split_exec;
+        double fclk;
+        const uint64_t fire = hard_run ? hard_fire_at(r, st, &fclk) : 0;
+        (void)fclk;
+        const uint64_t target = hard_run ? fire : bounded ? due - ns_ticks(hard ? st->bcomp_ns : st->comp_ns) : due;
+        const uint64_t start = hard_run ? fire - ns_ticks(st->win_ns) : bounded ? target - GUARD_TICKS : due;
         if (start > now + SEQ_SPIN_TICKS) {
             if (r->async >= 0) continue;   /* never sleep (or let the worker's other jobs at I2C1) while a transfer runs */
             posts(r);
@@ -566,7 +696,14 @@ SEQ_HOT int seq_pump(seq_run_t *r)
                     continue;
                 }
             }
-            const int rc = run_split(r, st->frame, target, &r->res[r->next]);
+            int rc;
+            if (hard_run) {
+                while (now_ext(r) < start) { }
+                rc = run_hard(r, r->next);
+            } else {
+                rc = run_split(r, st->frame, target, &r->res[r->next]);
+                if (hard) r->res[r->next].hard = SEQ_HR_BROKEN | SEQ_HR_FALLBACK;
+            }
             if (rc != 0 && (f->flags & SEQ_FF_PRE)) r->h.split_pre(r->h.ctx, f, true);
             if ((f->flags & SEQ_FF_ASYNC) && rc != -2) { r->async = (int16_t)r->next; r->async_dl = now_ext(r) + ns_ticks(SEQ_ASYNC_MAX_NS); }
             if (rc != 0) fault(r, r->next, "", rc != -2 ? "the FPGA write timed out" : f->kind == SEQ_FK_CAN ?

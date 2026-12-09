@@ -18,6 +18,7 @@
 #include "seq_builtins.h"
 #include "bp_json.h"
 #include <stdio.h>
+#include <stdlib.h>
 
 #if defined(__wasm__)
 #define EXPORT(name) __attribute__((export_name(name)))
@@ -116,7 +117,8 @@ EXPORT("seq_compile") uint32_t seqw_compile(const char *src, uint32_t len, int32
  *
  * Everything that needs no live pod: no gate checks (those need the pod's state), no clock. args is the run
  * request's args object, wiring a map of names to "LA5" or "3v3" (either may be empty), opts the run options
- * (trigger_out, mark_steps, require, allow_overlap; may be left out). A step with no sleep/at before it chains:
+ * (trigger_out, mark_steps, require, allow_overlap, gateware: the pod's gateware version, hard steps from 70 on, left out:
+ * 70; may be left out). A step with no sleep/at before it chains:
  * it moves to run once the previous step's resource is free ("chained":true, planned_us moved, and every later
  * step moves with it until the next at). level is what the step's command runs at
  * from its request alone, with the same schedule check as the pod; the pod may still run a step best effort
@@ -151,6 +153,7 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
 {
     seq_opts_t o;
     memset(&o, 0, sizeof(o));
+    o.hard_plan = true;   /* the gateware has the apply pulse unless opts.gateware says otherwise */
     g_opts[0] = '\0';
     if (opts && olen && olen < sizeof(g_opts)) { memcpy(g_opts, opts, olen); g_opts[olen] = '\0'; }
     if (g_opts[0]) {
@@ -161,6 +164,7 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
         if (!strcmp(o.mark_steps, "null")) o.mark_steps[0] = '\0';
         if (bp_json_get(g_opts, "require", v, sizeof(v))) o.require = !strcmp(v, "bounded") ? SEQ_REQ_BOUNDED : !strcmp(v, "hard") ? SEQ_REQ_HARD : SEQ_REQ_NONE;
         o.allow_overlap = bp_json_flag(g_opts, "allow_overlap");
+        if (bp_json_get(g_opts, "gateware", v, sizeof(v)) && strcmp(v, "null") != 0) o.hard_plan = strtol(v, NULL, 10) >= (long)SEQ_HARD_GW_MIN;
         static char capture[SEQ_CAP_OPT_MAX];
         if (bp_json_object(g_opts, "capture", capture, sizeof(capture))) o.capture = capture;
     }
@@ -183,7 +187,7 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
         put(",\"step\":"); putn(err.step < 0 ? 0ul : (unsigned long)err.step);
         put(",\"line\":"); putn(err.line); put(",\"col\":"); putn(err.col);
         put(",\"message\":"); putj(err.msg); put(",\"fix\":"); putj(err.fix);
-        if (rc == SEQ_E_LEVEL) { put(",\"level\":"); putj(err.other == SEQ_LV_BOUNDED ? "bounded" : "best_effort"); put(",\"required\":"); putj(err.res == SEQ_REQ_HARD ? "hard" : "bounded"); }
+        if (rc == SEQ_E_LEVEL) { put(",\"level\":"); putj(err.other == SEQ_LV_HARD ? "hard" : err.other == SEQ_LV_BOUNDED ? "bounded" : "best_effort"); put(",\"required\":"); putj(err.res == SEQ_REQ_HARD ? "hard" : "bounded"); }
         if (rc == SEQ_E_CAPTURE) { put(",\"reason\":"); putj(err.bp); }
         if (rc == SEQ_E_SCHEDULE) { put(",\"other\":"); put(err.other < 0 ? "-1" : ""); if (err.other >= 0) putn((unsigned long)err.other); put(",\"resource\":"); putj(err.bp); }
         put("}");
@@ -212,8 +216,8 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
         put("\",\"section\":"); putj(sec[st->sec < 3 ? st->sec : 2]);
         put(",\"planned_us\":"); putn((unsigned long)(st->sec == SQ_SEC_SETUP ? 0 : st->t * 1000000ull / SEQ_TICKS_PER_S));
         if (st->sec == SQ_SEC_BODY) {
-            const bool bnd = st->level == SEQ_LV_BOUNDED;
-            put(",\"level\":"); putj(bnd ? "bounded" : "best_effort");
+            const bool bnd = st->level != SEQ_LV_BEST_EFFORT;
+            put(",\"level\":"); putj(st->level == SEQ_LV_HARD ? "hard" : bnd ? "bounded" : "best_effort");
             if (st->res) { put(",\"resource\":"); putj(seq_res_name(st->res)); }
             if (bnd) {   /* the write starts its latency earlier, so the change lands at the planned time; 1/10 us */
                 const unsigned long t10 = (unsigned long)((st->t * 10000000ull + SEQ_TICKS_PER_S / 2u) / SEQ_TICKS_PER_S);

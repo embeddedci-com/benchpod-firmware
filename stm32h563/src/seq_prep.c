@@ -636,7 +636,7 @@ static int schedule(seq_run_t *r, seq_err_t *e)
         const bool bnd = st->level == SEQ_LV_BOUNDED;
         const int64_t back = bnd && f ? (int64_t)f->extra_us * 1000 : 0;
         if (bnd && st->win_ns > SEQ_WINDOW_MAX_NS) {
-            snprintf(m, sizeof(m), "step %u masks interrupts for %u us, at most %u us", i, st->win_ns / 1000u, SEQ_WINDOW_MAX_NS / 1000u);
+            snprintf(m, sizeof(m), "step %u masks interrupts for %u us, at most %u us", i, (unsigned)(st->win_ns / 1000u), SEQ_WINDOW_MAX_NS / 1000u);
             const bool ov = r->opts.allow_overlap; r->opts.allow_overlap = false;
             const int rc = conflict(r, e, (int)i, (int)i, SEQ_RES_FPGA, m);
             r->opts.allow_overlap = ov;
@@ -695,31 +695,91 @@ static int schedule(seq_run_t *r, seq_err_t *e)
     return 0;
 }
 
-/* require="bounded": the first body step that would run best effort. */
-/* SEQ_E_LEVEL: e->other is the step's level (SEQ_LV_*), e->res the required one (SEQ_REQ_*). require="hard":
-   no step can meet it in this firmware; the first body step is named. */
-static int require_check(seq_run_t *r, seq_err_t *e)
+/* require="bounded" (before schedule) / "hard" (after hard_pass): the first body step below the level.
+   SEQ_E_LEVEL: e->other is the step's level (SEQ_LV_*), e->res the required one (SEQ_REQ_*). */
+static int require_check(seq_run_t *r, seq_err_t *e, bool after)
 {
-    if (r->opts.require != SEQ_REQ_BOUNDED && r->opts.require != SEQ_REQ_HARD) return 0;
-    const bool hard = r->opts.require == SEQ_REQ_HARD;
+    if (r->opts.require != (after ? SEQ_REQ_HARD : SEQ_REQ_BOUNDED)) return 0;
+    const bool hard = after;
+    const uint8_t need = hard ? SEQ_LV_HARD : SEQ_LV_BOUNDED;
+    bool any = false;
     for (unsigned i = 0; i < r->nsteps; i++) {
         const seq_pstep_t *st = &r->steps[i];
-        if (st->sec != SQ_SEC_BODY || st->kind != SQ_K_CALL || (!hard && st->level == SEQ_LV_BOUNDED)) continue;
+        if (st->sec != SQ_SEC_BODY || st->kind != SQ_K_CALL) continue;
+        any = true;
+        if (st->level >= need) continue;
         char m[SEQ_MSG_MAX];
-        if (hard) snprintf(m, sizeof(m), "hard timing is not available in this firmware");
-        else snprintf(m, sizeof(m), "step %u (bp.%.20s) would run best effort", i, k_seq_names[st->bi].name);
-        perr(e, SEQ_E_LEVEL, st, (int)i, m, NULL, NULL, hard ? "use require=\"bounded\"" : "use a command that runs bounded, or drop require");
+        const char *fix = "use a command that runs bounded, or drop require";
+        if (!hard) snprintf(m, sizeof(m), "step %u (bp.%.20s) would run best effort", i, k_seq_names[st->bi].name);
+        else if (!r->hard_ok) { snprintf(m, sizeof(m), "step %u (bp.%.20s): the gateware has no hard timing (version 70 or later)", i, k_seq_names[st->bi].name); fix = "update the gateware, or use require=\"bounded\""; }
+        else if (st->level == SEQ_LV_BOUNDED && st->frame != SQ_NONE && !seq_hard_fits((const seq_frame_t *)(const void *)(r->pool + st->frame))) {
+            snprintf(m, sizeof(m), "step %u (bp.%.20s) writes no FPGA frame that can be armed", i, k_seq_names[st->bi].name);
+            fix = "use require=\"bounded\"";
+        } else if (st->level == SEQ_LV_BOUNDED) {
+            snprintf(m, sizeof(m), "step %u (bp.%.20s) is too close to the step before or after it to be armed in between", i, k_seq_names[st->bi].name);
+            fix = "leave more time around it (the arm takes about 40 us), or use require=\"bounded\"";
+        } else snprintf(m, sizeof(m), "step %u (bp.%.20s) would run best effort", i, k_seq_names[st->bi].name);
+        perr(e, SEQ_E_LEVEL, st, (int)i, m, NULL, NULL, fix);
         e->other = (int16_t)st->level;
         e->res = r->opts.require;
         return e->code;
     }
-    if (hard) {
-        perr(e, SEQ_E_LEVEL, NULL, -1, "hard timing is not available in this firmware", NULL, NULL, "use require=\"bounded\"");
+    if (hard && !any) {
+        perr(e, SEQ_E_LEVEL, NULL, -1, "the body has no step to run hard", NULL, NULL, "use require=\"bounded\"");
         e->other = SEQ_LV_BEST_EFFORT;
         e->res = SEQ_REQ_HARD;
         return e->code;
     }
     return 0;
+}
+
+/* Phase 4: a bounded FPGA step becomes hard when the gateware has the apply pulse, its frames fit the arm buffer,
+   and its arm (before the strobe edge) and status read (after the replay) fit between the steps around it: the
+   executor runs one step at a time, so the previous step must be done before the arm starts, and the status read
+   done before the next step's own link work. Runs after schedule() (the bounded plan is the fallback). */
+static int64_t hard_start(const seq_run_t *r, const seq_pstep_t *st)
+{
+    const int64_t t = ns_of(st->t);
+    if (st->level == SEQ_LV_HARD) return t - st->comp_ns - st->win_ns;
+    if (st->level == SEQ_LV_BOUNDED && st->frame != SQ_NONE) return t - st->comp_ns - SEQ_GUARD_NS - pre_ns(r, st);
+    return t;
+}
+static void hard_pass(seq_run_t *r, uint32_t bit_ns)
+{
+    if (!r->hard_ok) return;
+    int64_t prev_end = INT64_MIN;
+    if (r->trig_frame != SQ_NONE && r->trig_step < 0) prev_end = -(int64_t)r->trig_comp_ns + (int64_t)r->trig_win_ns;
+    if (r->cap.state) { const int64_t c = -(int64_t)r->cap.back_ns + r->cap.win_ns + SEQ_CHAIN_MARGIN_NS; if (c > prev_end) prev_end = c; }
+    const uint32_t stat_ns = seq_hard_status_ns(bit_ns);
+    for (unsigned i = 0; i < r->nsteps; i++) {
+        seq_pstep_t *st = &r->steps[i];
+        if (st->sec != SQ_SEC_BODY || st->kind != SQ_K_CALL) continue;
+        const int64_t t = ns_of(st->t);
+        const seq_frame_t *f = st->frame != SQ_NONE ? (const seq_frame_t *)(const void *)(r->pool + st->frame) : NULL;
+        if (st->level == SEQ_LV_BOUNDED && f && seq_hard_fits(f) && !(f->flags & SEQ_FF_ASYNC)) {
+            const uint32_t hclk = seq_hard_lat_hclk(f);
+            const uint32_t lat = (uint32_t)(((uint64_t)hclk * 1000000000ull + SEQ_HARD_CLK_HZ) / (2ull * SEQ_HARD_CLK_HZ));
+            const uint32_t arm = seq_hard_arm_ns(f, bit_ns) + (uint32_t)pre_ns(r, st);
+            const int64_t start = t - lat - arm;
+            const int64_t end = t + stat_ns;
+            int64_t next = INT64_MAX;
+            for (unsigned j = i + 1u; j < r->nsteps && r->steps[j].sec == SQ_SEC_BODY; j++)
+                if (r->steps[j].kind == SQ_K_CALL) { next = hard_start(r, &r->steps[j]); break; }
+            if (hclk < 65536u && start >= prev_end && end <= next) {
+                st->lat_hclk = (uint16_t)hclk;
+                st->bcomp_ns = st->comp_ns;
+                st->comp_ns = lat;
+                st->win_ns = arm;
+                st->level = SEQ_LV_HARD;
+                r->nhard++;
+            }
+        }
+        int64_t e;
+        if (st->level == SEQ_LV_HARD) e = t + stat_ns;
+        else if (st->level == SEQ_LV_BOUNDED && f) e = t - st->comp_ns - SEQ_GUARD_NS + st->win_ns + SEQ_CHAIN_MARGIN_NS + (int64_t)((f->flags & SEQ_FF_ASYNC) ? SEQ_ASYNC_MAX_NS : 0u);
+        else e = t + SEQ_BE_SLACK_NS;
+        if (e > prev_end) prev_end = e;
+    }
 }
 
 /* The ticks between a section's start and its t0: room for the first masked window. */
@@ -728,8 +788,9 @@ static void leads(seq_run_t *r)
     int64_t need = r->trig_frame != SQ_NONE && r->trig_step < 0 ? (int64_t)r->trig_comp_ns + SEQ_GUARD_NS : 0;
     for (unsigned i = 0; i < r->nsteps; i++) {
         const seq_pstep_t *st = &r->steps[i];
-        if (st->sec != SQ_SEC_BODY || st->level != SEQ_LV_BOUNDED) continue;
-        const int64_t n = (int64_t)st->comp_ns + SEQ_GUARD_NS + pre_ns(r, st) - ns_of(st->t);
+        if (st->sec != SQ_SEC_BODY || st->level == SEQ_LV_BEST_EFFORT) continue;
+        const int64_t n = st->level == SEQ_LV_HARD ? (int64_t)st->comp_ns + st->win_ns - ns_of(st->t)
+                                                   : (int64_t)st->comp_ns + SEQ_GUARD_NS + pre_ns(r, st) - ns_of(st->t);
         if (n > need) need = n;
     }
     if (r->cap.state == SEQ_CAPS_PLANNED) {   /* the capture's start window, before the others */
@@ -962,8 +1023,12 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
     r->nsteps = (uint16_t)idx;
     r->run_id = 0;
     if (!sp.body_seen && (rc = body_start(r, &sp, e)) != 0) { seq_run_free(r); return rc; }
-    if ((rc = require_check(r, e)) != 0 || (rc = schedule(r, e)) != 0) { seq_run_free(r); return rc; }
+    if ((rc = require_check(r, e, false)) != 0 || (rc = schedule(r, e)) != 0) { seq_run_free(r); return rc; }
     if (r->cap.state && (rc = cap_plan(r, sp.bit_ns, e)) != 0) { seq_run_free(r); return rc; }
+    r->hard_ok = h->hard_avail ? (h->hard_arm && h->hard_fire && h->hard_wait && h->hard_status && h->hard_avail(h->ctx)) : r->opts.hard_plan;
+    hard_pass(r, sp.bit_ns);
+    if ((rc = require_check(r, e, true)) != 0) { seq_run_free(r); return rc; }
+    r->hard_ok = r->nhard != 0;   /* the executor's: the sync edges have not run yet */
     leads(r);
     return 0;
 }

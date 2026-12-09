@@ -415,10 +415,80 @@ static int h_split_post(void *c, const seq_frame_t *f, double *v, char *why, siz
 static uint32_t g_bit = 256u;   /* the link: /64 (256 ns a bit), /128 before gateware 52 */
 static uint32_t h_bit(void *c) { (void)c; return g_bit; }
 
+/* ---- a fake FPGA with the apply pulse (gateware v70, strobe_apply.v): its 24 MHz counter runs g_ppm fast against
+   the sequence clock; an edge applies the armed frames (onto g_wire, as the bounded write would) ---- */
+static bool     g_hard;                 /* hard_avail */
+static double   g_ppm = 39.0;
+static uint32_t g_fpga_off = 0xFFF000u; /* the counter wraps early in a run */
+static int      g_skew_clk;             /* added to the apply timestamp of the next apply (a late edge) */
+static bool     g_arm_fail, g_hard_defer;
+static seq_frame_t g_armed;
+static bool     g_is_armed;
+static uint8_t  g_hcount, g_hflags;
+static uint32_t g_ts_apply;
+static unsigned g_unarmed_edges, g_applies;
+static uint64_t g_edge_clock[16];       /* the ticks of the applies */
+static uint32_t fpga_at(uint64_t tick) { return (uint32_t)(g_fpga_off + (uint64_t)((double)tick * 0.096 * (1.0 + g_ppm * 1e-6))) & 0xFFFFFFu; }
+static bool h_hard_avail(void *c) { (void)c; return g_hard; }
+static int h_hard_arm(void *c, const seq_frame_t *f)
+{
+    (void)c;
+    if (g_arm_fail && f) return -1;
+    g_clock += (uint64_t)(f ? f->len + 3u : 2u) * 8u * 256u / 4u;   /* the link at /64 */
+    if (!f) { g_is_armed = false; return 0; }
+    if (g_is_armed) g_hflags |= SEQ_HS_REPLACED;
+    g_armed = *f;
+    g_is_armed = true;
+    return 0;
+}
+static uint64_t g_fire;
+static int h_hard_fire(void *c, uint32_t at)
+{
+    (void)c;
+    if ((int32_t)(at - (uint32_t)g_clock) < 500) return -1;
+    g_fire = g_clock + (uint32_t)(at - (uint32_t)g_clock);
+    return 0;
+}
+static int h_hard_wait(void *c, uint32_t at)
+{
+    (void)c; (void)at;
+    if (g_clock < g_fire) g_clock = g_fire + 10u;
+    if (!g_is_armed) { g_hflags |= SEQ_HS_UNARMED; g_ts_apply = fpga_at(g_fire); g_unarmed_edges++; return 1; }
+    g_is_armed = false;
+    g_hcount++;
+    g_ts_apply = (fpga_at(g_fire) + (uint32_t)g_skew_clk) & 0xFFFFFFu;
+    g_skew_clk = 0;
+    if (g_hard_defer) { g_hflags |= SEQ_HS_DEFERRED; g_hard_defer = false; }
+    if (g_applies < 16u) g_edge_clock[g_applies] = g_fire;
+    g_applies++;
+    for (unsigned o = 0; o < g_armed.len; o += 1u + g_armed.b[o]) {
+        wire(g_armed.b + o + 1, g_armed.b[o]);
+        if (g_armed.b[o + 1] == CMD_GPIO_STEP) g_busy = true;
+    }
+    return 1;
+}
+static int h_hard_status(void *c, uint8_t st[8])
+{
+    (void)c;
+    g_clock += 9u * 8u * 256u / 4u;
+    st[0] = (uint8_t)(g_hflags | (g_is_armed ? SEQ_HS_ARMED : 0u));
+    st[1] = g_hcount;
+    st[2] = (uint8_t)g_ts_apply; st[3] = (uint8_t)(g_ts_apply >> 8); st[4] = (uint8_t)(g_ts_apply >> 16);
+    st[5] = st[6] = st[7] = 0;
+    g_hflags = 0;
+    return 0;
+}
+static void hard_reset(void)
+{
+    g_hard = true; g_skew_clk = 0; g_arm_fail = g_hard_defer = false; g_is_armed = false; g_hflags = 0;
+    g_unarmed_edges = g_applies = 0; seq_hard_k_cache = 0;
+}
+
 static const seq_hooks_t k_pod = {
     .exec = h_exec, .gate = h_gate, .ticks = h_ticks, .idle = h_idle, .aborted = h_aborted, .wire = h_wire, .alloc = h_alloc,
     .release = h_free, .result = h_result, .split_prep = seq_pod_split_prep, .split_session = seq_pod_split_session,
     .link_bit_ns = h_bit, .mask = h_mask, .unmask = h_unmask, .split_exec = h_split_exec, .split_post = h_split_post, .split_poll = h_split_poll, .split_pre = h_split_pre,
+    .hard_avail = h_hard_avail, .hard_arm = h_hard_arm, .hard_fire = h_hard_fire, .hard_wait = h_hard_wait, .hard_status = h_hard_status,
 };
 
 static _Alignas(8) uint8_t g_work[SEQ_CC_WORK + 64];
@@ -482,7 +552,7 @@ static void test_run(void)
     CHECK(strstr(res, "\"level\":\"bounded\",\"resource\":\"fpga\",\"effect_us\":"), "level/resource: %s", res);
     CHECK(strstr(res, "\"resource\":\"stepper\""), "stepper: %s", res);
     CHECK(strstr(res, "\"masked_ns\":"), "masked_ns: %s", res);
-    CHECK(strstr(res, "\"timing\":{\"bounded_steps\":4,\"max_late_us\":"), "timing: %s", res);
+    CHECK(strstr(res, "\"timing\":{\"bounded_steps\":4,\"hard_steps\":0,\"max_late_us\":"), "timing: %s", res);
     CHECK(strstr(res, "\"faults\":[]"), "faults: %s", res);
     CHECK(!strstr(res, "\"unsplit\":true"), "bounded steps are not unsplit: %s", res);
     CHECK(strstr(res, "\"status\":\"done\""), "status: %s", res);
@@ -1138,7 +1208,7 @@ static void test_require(void)
     CHECK(prep(&r, k_prog, &o, &e) == 0, "all bounded: %s", e.msg);
     seq_run_free(&r);
     o.require = SEQ_REQ_HARD;
-    CHECK(prep(&r, k_prog, &o, &e) == SEQ_E_LEVEL && strstr(e.msg, "hard timing is not available") && e.res == SEQ_REQ_HARD &&
+    CHECK(prep(&r, k_prog, &o, &e) == SEQ_E_LEVEL && strstr(e.msg, "the gateware has no hard timing") && e.res == SEQ_REQ_HARD &&
           e.other == SEQ_LV_BOUNDED && e.step == 0 && e.line == 2, "hard: %d %s", e.code, e.msg);
     seq_run_free(&r);
     o.require = SEQ_REQ_NONE;
@@ -1393,6 +1463,128 @@ static void test_cap_plan(void)
           "recorded %lu %lu", (unsigned long)seq_cap_recorded(21, 2, 100, 0), (unsigned long)seq_cap_recorded(600, 60, 10, 59));
 }
 
+/* ---- phase 4: hard timing ---- */
+static long json_long(const char *s, const char *key, const char *after)
+{
+    const char *p = after ? strstr(s, after) : s;
+    p = p ? strstr(p, key) : NULL;
+    return p ? strtol(p + strlen(key), NULL, 10) : -999999;
+}
+static void test_hard(void)
+{
+    printf("  hard: levels, the arm, the strobe, timestamps, drift\n");
+    seq_run_t r; seq_err_t e;
+    hard_reset();
+    CHECK(prep(&r, k_prog, NULL, &e) == 0, "prepare: %s", e.msg);
+    for (unsigned i = 0; i < r.nsteps; i++)
+        if (r.steps[i].kind == SQ_K_CALL) CHECK(r.steps[i].level == SEQ_LV_HARD, "step %u level %u", i, r.steps[i].level);
+    CHECK(r.nhard == 4 && r.steps[0].lat_hclk == 2u * 3u * SEQ_HARD_P + SEQ_HARD_DECODE_HCLK, "nhard %u lat %u", r.nhard, r.steps[0].lat_hclk);
+    CHECK(g_wn == 0, "prepare wrote to the FPGA");
+    const uint64_t c0 = g_clock;
+    seq_run_sync(&r);
+    CHECK(g_clock - c0 > SEQ_TICKS_PER_S / 100u, "the second sync edge, 10 ms after the first");
+    CHECK(g_unarmed_edges == 2 && g_applies == 4, "edges: %u sync, %u applies", g_unarmed_edges, g_applies);
+    CHECK(g_masked == 0, "no masked window: %u", g_masked);
+    const uint8_t want[] = { 3, CMD_GPIO_SET, 3, 1,  3, CMD_GPIO_SET, 3, 0,  8, CMD_GPIO_STEP, 5, 20, 0, 0x0C, 0x30, 0x0C, 0x30,
+                             3, CMD_GPIO_SET, 4, 1 };
+    (void)want;
+    const char *res = r.result ? r.result : "";
+    CHECK(strstr(res, "\"level\":\"hard\""), "level hard: %s", res);
+    CHECK(strstr(res, "\"fpga_ts\":"), "fpga_ts: %s", res);
+    CHECK(!strstr(res, "guarantee_broken"), "no broken guarantee: %s", res);
+    CHECK(strstr(res, "\"hard_steps\":4"), "hard_steps: %s", res);
+    CHECK(strstr(res, "\"fpga\":{\"clk_hz\":24000000,\"t0_ts\":"), "timing.fpga: %s", res);
+    const long ppm = json_long(res, "\"ppm\":", NULL);
+    CHECK(ppm >= 37 && ppm <= 41, "ppm %ld: %s", ppm, res);
+    for (unsigned i = 0; i < r.nsteps; i++) {
+        if (r.steps[i].kind != SQ_K_CALL) continue;
+        CHECK(r.res[i].hard == SEQ_HR_APPLIED && r.res[i].ran == 1, "step %u: hard %u ran %u", i, r.res[i].hard, r.res[i].ran);
+        CHECK(r.res[i].late_ns >= -(int32_t)SEQ_HARD_TOL_NS && r.res[i].late_ns <= (int32_t)SEQ_HARD_TOL_NS, "step %u late %ld", i, (long)r.res[i].late_ns);
+        /* the effect on the FPGA counter: t0 + the plan at 24 MHz (the drift corrected), within a clock */
+        const double want_clk = r.ht0 + (double)r.steps[i].t * 0.096;
+        const double d = (double)r.res[i].fpga_ts - want_clk;
+        CHECK(d > -1.5 && d < 1.5, "step %u: fpga_ts %lld, plan %.1f", i, (long long)r.res[i].fpga_ts, want_clk);
+    }
+    /* 1 s of body without the correction would be 39 us off: a step 3 ms in is 0.1 us off uncorrected, so check the fire ticks */
+    {
+        const double k = r.hk;
+        CHECK(k > 0.096 * (1 + 37e-6) && k < 0.096 * (1 + 41e-6), "hk %.9f", k);
+    }
+    CHECK(seq_hard_k_cache == r.hk, "the ratio is cached");
+    seq_run_free(&r);
+
+    /* a cached ratio: one sync edge */
+    g_unarmed_edges = g_applies = 0;
+    CHECK(prep(&r, k_prog, NULL, &e) == 0, "prepare 2: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(g_unarmed_edges == 1 && g_applies == 4, "cached: %u sync edges", g_unarmed_edges);
+    seq_run_free(&r);
+
+    /* a late edge (the timestamp 3 clocks off) and a deferred one: guarantee_broken, a timing fault, the run still ok */
+    hard_reset();
+    CHECK(prep(&r, k_prog, NULL, &e) == 0, "prepare 3: %s", e.msg);
+    g_skew_clk = 0;
+    seq_run_sync(&r);
+    seq_run_free(&r);
+    hard_reset();
+    seq_hard_k_cache = 0.096 * (1 + 39e-6);
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(1 * ms)\n    bp.gpio(3).low()\n", NULL, &e) == 0, "prepare 4: %s", e.msg);
+    g_skew_clk = 3;
+    seq_run_sync(&r);
+    res = r.result ? r.result : "";
+    CHECK(r.res[0].hard == (SEQ_HR_APPLIED | SEQ_HR_BROKEN) && r.res[2].hard == SEQ_HR_APPLIED, "skew: %u %u", r.res[0].hard, r.res[2].hard);
+    CHECK(r.res[0].late_ns >= 100 && r.res[0].late_ns <= 150, "skew late %ld", (long)r.res[0].late_ns);
+    CHECK(strstr(res, "\"cat\":\"timing\",\"step\":0") && strstr(res, "\"guarantee_broken\":true") && strstr(res, "\"status\":\"done\""), "skew result: %s", res);
+    seq_run_free(&r);
+    hard_reset();
+    seq_hard_k_cache = 0.096 * (1 + 39e-6);
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(1 * ms)\n    bp.gpio(3).low()\n", NULL, &e) == 0, "prepare 5: %s", e.msg);
+    g_hard_defer = true;
+    seq_run_sync(&r);
+    CHECK(r.res[0].hard == (SEQ_HR_APPLIED | SEQ_HR_BROKEN), "deferred: %u", r.res[0].hard);
+    seq_run_free(&r);
+
+    /* the arm fails: the frame runs bounded right away, late, guarantee_broken + ran_bounded */
+    hard_reset();
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(1 * ms)\n    bp.gpio(3).low()\n", NULL, &e) == 0, "prepare 6: %s", e.msg);
+    g_arm_fail = true; g_wn = 0;
+    seq_run_sync(&r);
+    res = r.result ? r.result : "";
+    CHECK(r.res[0].hard == (SEQ_HR_BROKEN | SEQ_HR_FALLBACK) && r.res[0].ran == 1, "fallback: %u ran %u", r.res[0].hard, r.res[0].ran);
+    CHECK(strstr(res, "\"ran_bounded\":true") && g_wn == 8, "fallback result: %s (%u bytes)", res, g_wn);
+    seq_run_free(&r);
+
+    /* the sync fails (no edge timestamps): every hard step runs bounded */
+    hard_reset();
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n", NULL, &e) == 0, "prepare 7: %s", e.msg);
+    g_fpga_off = 0xFFF000u;
+    r.h.hard_status = NULL;   /* (the executor checks it at the sync) */
+    r.h.hard_arm = NULL;
+    seq_run_sync(&r);
+    CHECK(r.res[0].hard == (SEQ_HR_BROKEN | SEQ_HR_FALLBACK) && r.res[0].ran == 1 && !r.hard_ok, "no sync: %u", r.res[0].hard);
+    seq_run_free(&r);
+
+    /* steps closer than the arm stay bounded; require="hard" names the first */
+    hard_reset();
+    const char *close = "def f(bp):\n    bp.gpio(3).high()\n    sleep(1 * ms)\n    bp.gpio(3).low()\n    sleep(20 * us)\n    bp.gpio(3).high()\n";
+    CHECK(prep(&r, close, NULL, &e) == 0, "close: %s", e.msg);
+    CHECK(r.steps[0].level == SEQ_LV_HARD && r.steps[2].level == SEQ_LV_BOUNDED && r.steps[4].level == SEQ_LV_BOUNDED, "close levels %u %u %u",
+          r.steps[0].level, r.steps[2].level, r.steps[4].level);
+    seq_run_free(&r);
+    seq_opts_t o = opts(NULL, NULL, SEQ_REQ_HARD, false);
+    CHECK(prep(&r, close, &o, &e) == SEQ_E_LEVEL && e.step == 2 && strstr(e.msg, "too close") && e.other == SEQ_LV_BOUNDED, "require hard: %d %d %s", e.code, e.step, e.msg);
+    seq_run_free(&r);
+    CHECK(prep(&r, k_prog, &o, &e) == 0, "require hard met: %s", e.msg);
+    seq_run_free(&r);
+    o.require = SEQ_REQ_NONE;
+    /* a best-effort step: require hard names it */
+    o.require = SEQ_REQ_HARD;
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(1 * ms)\n    bp.adc_read(\"ext\")\n", &o, &e) == SEQ_E_LEVEL && e.step == 2, "require hard, best effort: %s", e.msg);
+    seq_run_free(&r);
+    g_hard = false;
+    seq_hard_k_cache = 0;
+}
+
 static void test_cap_run(void)
 {
     printf("  capture: a run with one\n");
@@ -1499,6 +1691,7 @@ int main(void)
     test_trigger_mark();
     test_cap_plan();
     test_cap_run();
+    test_hard();
     if (fails) { printf("test_seq_split: %d of %d checks FAILED\n", fails, checks); return 1; }
     printf("test_seq_split: all %d checks passed\n", checks);
     return 0;

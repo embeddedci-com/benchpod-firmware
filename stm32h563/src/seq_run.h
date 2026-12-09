@@ -99,7 +99,27 @@ typedef struct {
        body (1 recording, 0 done: la_got/adc_got set, -SEQ_CAPE_*), SEQ_CAP_STOP (end it now, keep
        la_got/adc_got samples; 0). */
     int  (*cap)(void *ctx, int op, seq_cap_t *c);
+
+    /* ---- hard timing (phase 4, gateware v70; any NULL: no step runs hard) ---- */
+    /* Prepare: does the gateware have the apply pulse (FPGA_FEATURE_STROBE)? NULL: seq_opts_t.hard_plan. */
+    bool (*hard_avail)(void *ctx);
+    /* Interrupts on. arm: STROBE_ARM with f's frames and the end byte (f NULL: disarm); 0 or <0. fire: the strobe's
+       rising edge at counter tick `at` by the timer and DMA; 0, or <0 when `at` is too close or past. wait:
+       1 the edge went out (the line is low again), 0 not yet, <0 it did not. status: STROBE_STATUS's 8 bytes
+       (flags, apply count, apply timestamp LE 24 bits, event timestamp); 0 or <0. */
+    int  (*hard_arm)(void *ctx, const seq_frame_t *f);
+    int  (*hard_fire)(void *ctx, uint32_t at);
+    int  (*hard_wait)(void *ctx, uint32_t at);
+    int  (*hard_status)(void *ctx, uint8_t st[8]);
 } seq_hooks_t;
+
+/* STROBE_STATUS byte 0 (strobe_apply.v); * sticky, cleared by the read */
+#define SEQ_HS_UNARMED   0x01u   /* * an edge with nothing armed */
+#define SEQ_HS_ARMED     0x02u
+#define SEQ_HS_REPLACED  0x04u   /* * an arm replaced an armed set */
+#define SEQ_HS_DEFERRED  0x08u   /* * the edge came while the MCU's chip select was low: applied at its rise */
+#define SEQ_HS_COLLISION 0x10u   /* * an MCU frame during a replay was dropped */
+#define SEQ_HS_RUNNING   0x80u
 
 #define SEQ_SPLIT_BOUNDED  0
 #define SEQ_SPLIT_BEST     1
@@ -112,6 +132,7 @@ typedef struct {
     char    mark_steps[24];           /* this pin toggles with every timed body step ("" none) */
     uint8_t require;                  /* SEQ_REQ_* */
     bool    allow_overlap;            /* schedule conflicts are warnings */
+    bool    hard_plan;                /* no hard_avail hook (the WASM planner): plan hard steps (the gateware has it) */
     const char *capture;              /* the capture option's JSON object (NULL none); prepare only: NULL after it */
 } seq_opts_t;
 enum { SEQ_REQ_NONE = 0, SEQ_REQ_BOUNDED, SEQ_REQ_HARD };
@@ -137,9 +158,12 @@ typedef struct {
     uint8_t  late_max_100ns;          /* bounded: the class bound, 100 ns units */
     int16_t  conflict;                /* the step it collides with (allow_overlap), -1 none */
     uint16_t frame;                   /* bounded: pool offset of its seq_frame_t; else a mark frame or SQ_NONE */
-    uint16_t win_ns;                  /* bounded: guard + the frame's exec time (the masked window) */
+    uint32_t win_ns;                  /* bounded: guard + the frame's exec time (the masked window); hard: the arm */
     uint32_t comp_ns;                 /* bounded: issue to effect (an I2C power step: about 0.28 ms) */
     uint32_t dur_us;                  /* its resource stays busy this long after the effect */
+    uint16_t lat_hclk;                /* hard: the strobe edge to the effect, half FPGA clocks */
+    uint32_t bcomp_ns;                /* hard: the bounded comp_ns (the fallback when the arm or the sync fails);
+                                         comp_ns is then the strobe edge to the effect, win_ns the arm's link time */
 } seq_pstep_t;
 #define SEQ_XF_TRIGGER  0x01u         /* a trigger_out step */
 #define SEQ_XF_MARK     0x02u         /* carries the mark_steps toggle */
@@ -154,8 +178,13 @@ typedef struct {
     uint32_t masked_ns;               /* bounded: how long interrupts were masked */
     int32_t  issued_us, end_us;       /* when the command started and ended, from the section's start */
     uint8_t  ran;                     /* 0 not run, 1 ok, 2 failed */
+    uint8_t  hard;                    /* SEQ_HR_*: how a hard step went */
     char     code[8];                 /* a refusal's BP code */
+    int64_t  fpga_ts;                 /* hard: the effect on the FPGA counter (24 MHz, extended from the run's sync edge) */
 } seq_sres_t;
+#define SEQ_HR_APPLIED   0x01u        /* the strobe applied the armed frames */
+#define SEQ_HR_BROKEN    0x02u        /* guarantee_broken: off the plan by more than SEQ_HARD_TOL_NS, or not applied as armed */
+#define SEQ_HR_FALLBACK  0x04u        /* the arm or the sync failed: the frame ran bounded at its time */
 
 typedef struct seq_run {
     seq_hooks_t h;
@@ -211,7 +240,19 @@ typedef struct seq_run {
     /* phase 3 */
     seq_cap_t   cap;                  /* the run's capture (state SEQ_CAPS_OFF: none) */
     uint64_t    cap_dl;               /* ticks: the capture must have ended by then */
+    /* phase 4: hard timing. The FPGA counter against the sequence clock: hk FPGA clocks a tick, from the sync edge
+       (hs_*) and the latest apply (hl_*); ht0 the body's t0 on the FPGA counter. */
+    uint16_t    nhard;                /* hard steps planned */
+    bool        hard_ok;              /* the sync edges worked: hard steps run hard */
+    uint8_t     hcount;               /* the gateware's apply count after the last read */
+    double      hk, ht0;
+    uint64_t    hs_tick, hl_tick;
+    int64_t     hs_ts, hl_ts;
 } seq_run_t;
+
+/* The FPGA clocks per sequence-clock tick last measured (a run without a cached ratio measures it with two sync
+   edges 10 ms apart before t0). 0: none. Host tests reset it. */
+extern double seq_hard_k_cache;
 
 /* Prepare: bind `args_json` (the run request's args object, or NULL), resolve names, evaluate, build the
    commands, check the gates, plan the times. 0, or SEQ_E_* with err filled (nothing has moved). The

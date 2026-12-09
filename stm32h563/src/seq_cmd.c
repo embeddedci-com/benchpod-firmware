@@ -216,7 +216,9 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
                             .alloc = h_alloc, .release = h_release, .result = h_result, .before_body = h_before_body,
                             .split_prep = p->split_prep, .split_session = p->split_session, .link_bit_ns = p->link_bit_ns,
                             .mask = p->mask, .unmask = p->unmask, .split_exec = p->split_exec, .split_post = p->split_post,
-                            .split_poll = p->split_poll, .split_pre = p->split_pre, .cap_facts = p->cap_facts, .cap = p->cap };
+                            .split_poll = p->split_poll, .split_pre = p->split_pre, .cap_facts = p->cap_facts, .cap = p->cap,
+                            .hard_avail = p->hard_avail, .hard_arm = p->hard_arm, .hard_fire = p->hard_fire, .hard_wait = p->hard_wait,
+                            .hard_status = p->hard_status };
     seq_err_t err;
     const int prc = s.ports->prepare(&s.run, &h, s.prog, s.prog_len, has_args ? args : NULL, &o, &err);
     if (prc != 0) {

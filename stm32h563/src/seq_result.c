@@ -69,15 +69,18 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
             bp_emit(&e, ",\"ok\":%s", rs->ran == 1 ? "true" : "false");
             if (st->flags & SQ_SF_RESULT && rs->ran == 1) { char nb[40]; seq_fmt_num(rs->value, nb, sizeof(nb)); bp_emit(&e, ",\"data\":{\"value\":%s}", nb); }
         } else bp_emit_raw(&e, ",\"ok\":false,\"ran\":false");
-        const bool bnd = st->level == SEQ_LV_BOUNDED;
+        const bool bnd = st->level != SEQ_LV_BEST_EFFORT;
         if (st->sec != SQ_SEC_SETUP) {
-            bp_emit(&e, ",\"level\":\"%s\"", bnd ? "bounded" : "best_effort");
+            bp_emit(&e, ",\"level\":\"%s\"", st->level == SEQ_LV_HARD ? "hard" : bnd ? "bounded" : "best_effort");
             if (st->res) bp_emit(&e, ",\"resource\":\"%s\"", seq_res_name(st->res));
             if (bnd && rs->ran) {
                 char nb[24];
                 /* the write started late_ns after its target (planned time - its latency): the change landed then */
                 seq_fmt_num((double)st->t * 1e6 / (double)SEQ_TICKS_PER_S + (double)rs->late_ns / 1000.0, nb, sizeof(nb));
                 bp_emit(&e, ",\"effect_us\":%s,\"masked_ns\":%lu,\"late_ns\":%ld", nb, (unsigned long)rs->masked_ns, (long)rs->late_ns);
+                if (rs->hard & SEQ_HR_APPLIED) bp_emit(&e, ",\"fpga_ts\":%lld", (long long)rs->fpga_ts);
+                if (rs->hard & SEQ_HR_FALLBACK) bp_emit_raw(&e, ",\"ran_bounded\":true");
+                if (rs->hard & SEQ_HR_BROKEN) bp_emit_raw(&e, ",\"guarantee_broken\":true");
             }
             if (st->xf & SEQ_XF_TRIGGER) bp_emit_raw(&e, ",\"trigger\":true");
             if (st->xf & SEQ_XF_CHAIN) bp_emit_raw(&e, ",\"chained\":true");
@@ -98,25 +101,30 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
         bp_emit_raw(&e, "}");
     }
     /* timing: a bounded step later than its class bound (a warning: ok and status stay) */
-    unsigned nb = 0;
+    unsigned nb = 0, nh = 0;
     int32_t max_late = 0;
     uint32_t max_masked = 0;
     int max_step = -1;
     for (unsigned i = 0; i < r->nsteps; i++) {
         const seq_pstep_t *st = &r->steps[i];
         const seq_sres_t *rs = &r->res[i];
-        if (st->level != SEQ_LV_BOUNDED || st->sec != SQ_SEC_BODY || !rs->ran) continue;
+        if (st->level == SEQ_LV_BEST_EFFORT || st->sec != SQ_SEC_BODY || !rs->ran) continue;
         nb++;
+        if (st->level == SEQ_LV_HARD) nh++;
         if (max_step < 0 || rs->late_ns > max_late) { max_late = rs->late_ns; max_step = (int)i; }
         if (rs->masked_ns > max_masked) max_masked = rs->masked_ns;
-        if (rs->late_ns <= (int32_t)st->late_max_100ns * 100) continue;
+        const bool broken = (rs->hard & SEQ_HR_BROKEN) != 0;
+        if (!broken && (st->level == SEQ_LV_HARD || rs->late_ns <= (int32_t)st->late_max_100ns * 100)) continue;
         const size_t mark = bp_emit_len(&e);
-        char a[24], b[24], m[96];
+        char a[24], b[24], m[128];
         seq_fmt_num((double)rs->late_ns / 1000.0, a, sizeof(a));
         seq_fmt_num((double)st->late_max_100ns / 10.0, b, sizeof(b));
-        snprintf(m, sizeof(m), "step %u ran %s us late; its bound is %s us", i, a, b);
+        if (!broken) snprintf(m, sizeof(m), "step %u ran %s us late; its bound is %s us", i, a, b);
+        else if (rs->hard & SEQ_HR_FALLBACK) snprintf(m, sizeof(m), "hard step %u was not applied by the strobe; it ran bounded, %s us late", i, a);
+        else snprintf(m, sizeof(m), "hard step %u landed %ld ns off its plan (the FPGA timestamp); the guarantee is %u ns", i, (long)rs->late_ns, SEQ_HARD_TOL_NS);
         bp_emit(&e, "%s{\"cat\":\"timing\",\"step\":%u,\"line\":%u,\"code\":\"\",\"message\":", e.buf[bp_emit_len(&e) - 1] != '[' ? "," : "", i, st->line);
         bp_emit_jstr(&e, m);
+        if (broken) bp_emit_raw(&e, ",\"guarantee_broken\":true");
         bp_emit_raw(&e, "}");
         if (!bp_emit_ok(&e)) { bp_emit_rewind(&e, mark); break; }
     }
@@ -153,8 +161,14 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
     {
         char a[24];
         seq_fmt_num((double)max_late / 1000.0, a, sizeof(a));
-        bp_emit(&e, ",\"timing\":{\"bounded_steps\":%u,\"max_late_us\":%s,\"max_late_step\":%d,\"max_masked_ns\":%lu,\"max_post_ns\":%lu}", nb, a, max_step,
-                (unsigned long)max_masked, (unsigned long)r->post_max_ns);
+        bp_emit(&e, ",\"timing\":{\"bounded_steps\":%u,\"hard_steps\":%u,\"max_late_us\":%s,\"max_late_step\":%d,\"max_masked_ns\":%lu,\"max_post_ns\":%lu", nb - nh, nh,
+                a, max_step, (unsigned long)max_masked, (unsigned long)r->post_max_ns);
+        if (r->hard_ok) {   /* the FPGA counter: t0 on it, and its rate against the sequence clock */
+            char p[24];
+            seq_fmt_num((r->hk * (double)SEQ_TICKS_PER_S / (double)SEQ_HARD_CLK_HZ - 1.0) * 1e6, p, sizeof(p));
+            bp_emit(&e, ",\"fpga\":{\"clk_hz\":%lu,\"t0_ts\":%lld,\"ppm\":%s}", (unsigned long)SEQ_HARD_CLK_HZ, (long long)(r->ht0 + 0.5), p);
+        } else if (r->nhard) bp_emit_raw(&e, ",\"fpga\":null");
+        bp_emit_raw(&e, "}");
     }
     if (r->trig_la > 0) {
         bp_emit(&e, ",\"trigger_out\":{\"la\":%d", r->trig_la);

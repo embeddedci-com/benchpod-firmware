@@ -70,6 +70,48 @@ void seq_frame_cost(const seq_frame_t *f, uint32_t bit_ns, uint32_t *lat_ns, uin
     *exec_ns = t;
 }
 
+bool seq_hard_fits(const seq_frame_t *f)
+{
+    if (f->kind != SEQ_FK_FPGA || f->len == 0u || f->len + 1u > SEQ_HARD_BUF) return false;
+    for (unsigned o = 0; o < f->len;) {   /* every frame 1..63 bytes (a 0 length would end the replay) */
+        const unsigned n = f->b[o];
+        if (n == 0u || n > 63u) return false;
+        o += 1u + n;
+        if (o > f->len) return false;
+    }
+    return true;
+}
+
+uint32_t seq_hard_lat_hclk(const seq_frame_t *f)
+{
+    uint32_t h = 0;
+    unsigned k = 0;
+    for (unsigned o = 0; o < f->len; k++) {
+        const unsigned n = f->b[o];
+        if (k == f->eff) {
+            h += 2u * n * SEQ_HARD_P + SEQ_HARD_DECODE_HCLK;
+            const uint32_t ns = (f->b[o + 1u] == CMD_GPIO_STEP ? SEQ_FPGA_STEP_DECODE_NS - SEQ_FPGA_DECODE_NS : 0u) + (uint32_t)f->extra_us * 1000u +
+                                ((f->flags & SEQ_FF_DAC) ? SEQ_DAC_UPDATE_NS : 0u);
+            return h + (uint32_t)(((uint64_t)ns * 2u * SEQ_HARD_CLK_HZ + 500000000u) / 1000000000u);
+        }
+        h += 2u * (n + 2u) * SEQ_HARD_P;
+        o += 1u + n;
+    }
+    return h;
+}
+
+uint32_t seq_hard_arm_ns(const seq_frame_t *f, uint32_t bit_ns)
+{
+    if (!bit_ns) bit_ns = SEQ_FPGA_BIT_NS;
+    return SEQ_FPGA_SETUP_NS + 8u * (f->len + 2u) * bit_ns + SEQ_FPGA_TAIL_NS + SEQ_FPGA_GAP_NS + SEQ_HARD_MARGIN_NS;
+}
+
+uint32_t seq_hard_status_ns(uint32_t bit_ns)
+{
+    if (!bit_ns) bit_ns = SEQ_FPGA_BIT_NS;
+    return SEQ_FPGA_SETUP_NS + 8u * (1u + SEQ_HARD_STATUS_BYTES) * bit_ns + SEQ_FPGA_TAIL_NS + SEQ_FPGA_GAP_NS + SEQ_HARD_MARGIN_NS;
+}
+
 bool seq_frame_add(seq_frame_t *f, const uint8_t *bytes, unsigned n)
 {
     if (f->plen || f->len + 1u + n > SEQ_FRAME_MAX) return false;   /* frames come before the post ops */

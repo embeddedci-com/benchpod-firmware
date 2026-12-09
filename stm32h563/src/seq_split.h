@@ -84,7 +84,27 @@ enum { SEQ_PO_GPIO = 1, SEQ_PO_STEP, SEQ_PO_LEVEL, SEQ_PO_DAC, SEQ_PO_POWER, SEQ
 #define SEQ_PO_SENSOR_LEN 7u
 
 /* Levels of a step (seq_pstep_t.level). */
-enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1 };
+enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1, SEQ_LV_HARD = 2 };
+
+/* ---- hard timing (gateware v70, strobe_apply.v; phase 4) ----
+   The step's FPGA frames are ARMED over SPI before the deadline (interrupts on); at the deadline a TIM5
+   compare + DMA raises PF15 (FPGA pin 48) and the gateware replays the armed frames into its command decoder,
+   one byte every SEQ_HARD_P clocks, each frame [n bytes] taking (n + 2) * SEQ_HARD_P clocks. The FPGA
+   timestamps the replay start on its own 24 MHz counter: the executor compares it with the plan. */
+#define SEQ_HARD_CLK_HZ       24000000u
+#define SEQ_HARD_P            8u       /* clocks a replayed byte */
+/* The strobe edge to the effect of a 3-byte GPIO_SET replayed first: 3 * P + 7.5 clocks (simulation of
+   tb_top_strobe: 31.1 to 31.8). The constant: the synchronizer, the replay start, the decode. In half clocks. */
+#define SEQ_HARD_DECODE_HCLK  15u
+#define SEQ_HARD_GW_MIN       70u
+#define SEQ_HARD_BUF          64u      /* the gateware's buffer: the frames and the end byte */
+/* The link time of the arm (STROBE_ARM [frames][0]) and of the status read (STROBE_STATUS + 8 bytes), plus
+   room for the executor (the DMA set up, the loop). */
+#define SEQ_HARD_MARGIN_NS    20000u
+#define SEQ_HARD_STATUS_BYTES 8u
+/* One FPGA clock, and the counter's synchronizer (the strobe and the sync edges each have one clock of
+   uncertainty): a hard step further off its plan than this breaks the guarantee. */
+#define SEQ_HARD_TOL_NS       84u
 
 /* ---- the FPGA link, by design (to be replaced by the bench's numbers: phase 2 results) ----
    SPI1 runs at 250 MHz / 64 = 3.906 MHz with gateware 52 and later (256 ns a bit), /128 before. A frame
@@ -160,6 +180,14 @@ const seq_split_def_t *seq_split_def(const char *verb);
 /* The cost of a frame: issue to effect (lat) and issue to the end of the last write (exec), at
    bit_ns per bit (0: SEQ_FPGA_BIT_NS). */
 void seq_frame_cost(const seq_frame_t *f, uint32_t bit_ns, uint32_t *lat_ns, uint32_t *exec_ns);
+
+/* Hard timing: can this frame be armed (FPGA kind, fits the gateware's buffer)? Its effect after the strobe
+   edge in half FPGA clocks (hclk), and the link time of its arm and of the status read after it (ns, at
+   bit_ns per bit, the margin included). */
+bool seq_hard_fits(const seq_frame_t *f);
+uint32_t seq_hard_lat_hclk(const seq_frame_t *f);
+uint32_t seq_hard_arm_ns(const seq_frame_t *f, uint32_t bit_ns);
+uint32_t seq_hard_status_ns(uint32_t bit_ns);
 
 /* Append one SPI frame / one post operation. false when it does not fit. */
 bool seq_frame_add(seq_frame_t *f, const uint8_t *bytes, unsigned n);

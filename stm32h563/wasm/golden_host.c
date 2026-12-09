@@ -212,6 +212,11 @@ static void plan_cases(void) {
     c_plan_o("def f(bp):\n    bp.la_step(5, 100, 0.0001)\n    sleep(1 * ms)\n    bp.la_step(6, 1, 0.0001)\n", NULL, NULL, NULL);
     c_plan_o("def f(bp):\n    bp.trigger_out(\"LA7\")\n    sleep(1 * ms)\n    bp.gpio(3).high()\n", NULL, NULL, NULL);
     c_plan_o("def f(bp):\n    bp.gpio(3).high()\n", NULL, NULL, "{\"require\":\"hard\"}");
+    /* phase 4: hard steps (the gateware's version from the options; left out: it has the apply pulse) */
+    c_plan_o(tim, NULL, NULL, "{\"gateware\":68}");
+    c_plan_o(tim, NULL, NULL, "{\"require\":\"hard\"}");
+    c_plan_o(tim, NULL, NULL, "{\"require\":\"hard\",\"gateware\":69}");
+    c_plan_o("def f(bp):\n    bp.gpio(3).high()\n    sleep(1 * ms)\n    bp.gpio(3).low()\n", NULL, NULL, "{\"require\":\"hard\"}");
     c_plan_o("def f(bp):\n    bp.gpio(3).high()\n    bp.gpio(3).low()\n    sleep(1 * ms)\n    bp.gpio(4).high()\n", NULL, NULL, NULL);
     c_plan_o("def f(bp):\n    bp.gpio.pulse(5, 100 * us, 3)\n    bp.gpio.pulse(5, 100 * us)\n", NULL, NULL, NULL);
     c_plan_o("def f(bp):\n    bp.dac_output(\"5v\", 1.0)\n    sleep(1 * ms)\n    bp.analog_path(\"3v3\")\n    sleep(1 * ms)\n    bp.dac_output(\"5v\", 2.0)\n    bp.dac_output(\"5v\")\n", NULL, NULL, NULL);
