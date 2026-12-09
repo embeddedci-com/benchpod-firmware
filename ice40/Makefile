@@ -294,24 +294,23 @@ $(OUT).bin: $(OUT).asc
 # different netlist (USE_DEEP_REPLAY), so each needs its OWN placing+clk48 seed.
 # NOTE: keep these assignments free of trailing comments — the value is compared against the
 # seed actually used, and make would keep the trailing whitespace in it.
-# v69 seeds (module lines low): local sweep 1-64 (Yosys 0.65, nextpnr 0.10) and CI sweep 1-64 (run
-# 46684406019).  Each pin is the seed with the best worst relative margin over the four gates
-# (clk48 >= 50 MHz, clk >= 25.5 MHz, clk -> clk48 <= 15 ns, clk48 -> clk <= 15 ns) in BOTH
-# toolchains.  Tested on hardware and promoted 2026-12-01 (release/MANIFEST).
+# v70 seeds (hard timing, strobe_apply): local sweep 1-48 (Yosys 0.65, nextpnr 0.10) only, no CI
+# sweep yet.  Each pin is the seed with the best worst relative margin over the four gates
+# (clk48 >= 50 MHz, clk >= 25.5 MHz, clk -> clk48 <= 15 ns, clk48 -> clk <= 15 ns).
+# NOT tested on hardware when pinned (2026-12-09); run a CI sweep before a release pins them for good.
 # Per-version notes: ../docs/design/ice40-seed-history.md.
 # Still run SDK e2e test_la_sample_rate_matches_the_host_clock on hardware before pinning a new seed.
-# Loop image: seed 47 (local 54 ok, CI 44 ok, 39 in both).  Local: clk48 57.37 MHz, clk 27.89 MHz,
-# clk -> clk48 12.58 ns, clk48 -> clk 7.41 ns.  CI: 54.57 / 27.43 / 10.38 / 6.12.  (v68: 60.)
-SEED_LOOP ?= 47
-SEED_LOOP_FALLBACK ?= 32 38 40 49
-# Deep image: seed 36 (local 33 ok, CI 45 ok, 24 in both).  Local: 59.54 / 27.96 / 13.24 / 5.58.
-# CI: 55.84 / 29.48 / 12.80 / 5.58.  (v68: 9.)
-SEED_DEEP ?= 36
-SEED_DEEP_FALLBACK ?= 13 25 62 23
-# Emulation image (USE_EMULATION): seed 24 (local 63 ok, CI 64 ok, 63 in both).  Local: 62.52 /
-# 29.44 / 10.52 / 6.98.  CI: 62.94 / 29.04 / 11.61 / 8.08.  (v68: 15.)
+# Loop image: seed 13 (local 12 of 48 ok: the image is at ~88% of the logic cells).  Local: clk48
+# 53.94 MHz, clk 26.60 MHz, clk -> clk48 13.65 ns, clk48 -> clk 6.33 ns.  (v69: 47.)
+SEED_LOOP ?= 13
+SEED_LOOP_FALLBACK ?= 42 18 44 20
+# Deep image: seed 26 (local 20 of 48 ok).  Local: 53.74 / 28.01 / 13.85 / 6.12.  (v69: 36.)
+SEED_DEEP ?= 26
+SEED_DEEP_FALLBACK ?= 17 28 27 25
+# Emulation image (USE_EMULATION): seed 24 (local 48 of 48 ok).  Local: 62.66 / 28.08 / 12.14 /
+# 6.85.  (v69: 24.)
 SEED_EMU ?= 24
-SEED_EMU_FALLBACK ?= 25 18 61 34
+SEED_EMU_FALLBACK ?= 25 18 34 14
 MULTI = $(OUT)_multi.bin
 # The GATEWARE_VERSION the images are built with, read from the source they are built from and
 # written next to each .bin (<image>.bin.gwversion). The firmware embeds it so a pod can tell

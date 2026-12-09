@@ -535,6 +535,35 @@ reader: `dac_psram_mode` to `run48_s` (31, 45, 58), and `cell_tgl` to the enable
 the reset of `cap_pend` (44, 60). So the v69 crossing is not what limits those seeds. The deep
 image's clk -> clk48 margin is thin: the next change there may need a reader path shortened.
 
+## v70
+
+Hard timing (`strobe_apply`, phase 4 of timed sequences). Swept 1..48 in the local toolchain only
+(Homebrew yosys 0.65, nextpnr 0.10); no CI sweep yet. Seeds passing every gate:
+
+| image | local (v69 local, of 64) |
+|-------|--------------------------|
+| loop  | 12/48 (54/64) |
+| deep  | 20/48 (33/64) |
+| emu   | 48/48 (63/64) |
+
+Local results on the pins. Not tested on hardware when they were pinned:
+
+| image | seed | clk48 MHz | clk MHz | clk -> clk48 ns | clk48 -> clk ns |
+|-------|------|-----------|---------|-----------------|-----------------|
+| loop  | 13   | 53.94 | 26.60 | 13.65 | 6.33 |
+| deep  | 26   | 53.74 | 28.01 | 13.85 | 6.12 |
+| emu   | 24   | 62.66 | 28.08 | 12.14 | 6.85 |
+
+The loop image is the tight one: about 4650 of 5280 logic cells (v69: 4338). Most of its failing
+seeds are `noplace` (22 of 48): the placer finds no legal placement. The first cut of
+`strobe_apply` (24-bit timestamps, three latches, 11 status bytes) placed on no seed and the
+second (two latches, 8 bytes) on 2 of 48; the version pinned here has a 16-bit counter, one latch
+and a 4-byte status. Its `xdomain` failures were the decoder's paths into `loop_arm_cdc` and
+`dac_wr_cdc`, which started at the block RAM output or at `active` and went through the replay
+mux. The replayed byte and the mux select now come from fabric flops of their own, which took the
+loop pass count from 1 in 31 to 12 in 48. The next loop change will likely need logic cells back
+from somewhere else.
+
 ## nextpnr `--opt-timing` trial (2026-11-25, on gateware v68, not adopted)
 
 Question: does `--opt-timing` raise the seed pass rate enough to adopt it? Seeds 1..32 per image,
