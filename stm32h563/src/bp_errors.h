@@ -127,10 +127,12 @@ typedef enum {
     BP_E_SEQ_TABLE_MISMATCH = 107,
     BP_E_SEQ_BLOB_MISSING = 108,
     BP_E_SEQ_RESULT_GONE = 109,
+    BP_E_SEQ_SCHEDULE_CONFLICT = 110,
+    BP_E_SEQ_LEVEL_NOT_MET = 111,
 } bp_errcode_t;
 
-#define BP_E_LAST 109
-#define BP_ERR_ARGS_MAX 4   /* the most args one code has */
+#define BP_E_LAST 111
+#define BP_ERR_ARGS_MAX 5   /* the most args one code has */
 
 /* One value sent with a code: key, and either a string (is_str) or an integer. */
 typedef struct { const char *key; const char *s; int32_t i; uint8_t is_str; } bp_err_arg_t;
@@ -1358,17 +1360,17 @@ static inline const char *bp_tag_seq_not_supported_yet(const char *text, int32_t
     return bp_err_tag(text, BP_E_SEQ_NOT_SUPPORTED_YET, a, 2);
 }
 /* BP0100: Step {step} (line {line}) of the sequence has a bad argument: {detail} */
-static inline void bp_err_seq_bad_argument(int conn_id, int32_t step, int32_t line, const char *detail) {
-    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"detail", detail, 0, 1} };
-    bp_error_send(conn_id, BP_E_SEQ_BAD_ARGUMENT, a, 3);
+static inline void bp_err_seq_bad_argument(int conn_id, int32_t step, int32_t line, const char *detail, const char *gate_code) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"detail", detail, 0, 1}, {"gate_code", gate_code, 0, 1} };
+    bp_error_send(conn_id, BP_E_SEQ_BAD_ARGUMENT, a, 4);
 }
-static inline const char *bp_note_seq_bad_argument(char *buf, size_t cap, int32_t step, int32_t line, const char *detail) {
-    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"detail", detail, 0, 1} };
-    return bp_err_note(buf, cap, BP_E_SEQ_BAD_ARGUMENT, a, 3);
+static inline const char *bp_note_seq_bad_argument(char *buf, size_t cap, int32_t step, int32_t line, const char *detail, const char *gate_code) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"detail", detail, 0, 1}, {"gate_code", gate_code, 0, 1} };
+    return bp_err_note(buf, cap, BP_E_SEQ_BAD_ARGUMENT, a, 4);
 }
-static inline const char *bp_tag_seq_bad_argument(const char *text, int32_t step, int32_t line, const char *detail) {
-    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"detail", detail, 0, 1} };
-    return bp_err_tag(text, BP_E_SEQ_BAD_ARGUMENT, a, 3);
+static inline const char *bp_tag_seq_bad_argument(const char *text, int32_t step, int32_t line, const char *detail, const char *gate_code) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"detail", detail, 0, 1}, {"gate_code", gate_code, 0, 1} };
+    return bp_err_tag(text, BP_E_SEQ_BAD_ARGUMENT, a, 4);
 }
 /* BP0101: Step {step} (line {line}) calls {name}, which cannot run inside the timed part of a sequence */
 static inline void bp_err_seq_step_not_timed(int conn_id, int32_t step, int32_t line, const char *name) {
@@ -1474,6 +1476,32 @@ static inline const char *bp_note_seq_result_gone(char *buf, size_t cap, int32_t
 static inline const char *bp_tag_seq_result_gone(const char *text, int32_t run_id) {
     const bp_err_arg_t a[] = { {"run_id", 0, run_id, 0} };
     return bp_err_tag(text, BP_E_SEQ_RESULT_GONE, a, 1);
+}
+/* BP0110: Step {step} (line {line}) collides with step {other} on {resource}: {detail} */
+static inline void bp_err_seq_schedule_conflict(int conn_id, int32_t step, int32_t line, int32_t other, const char *resource, const char *detail) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"other", 0, other, 0}, {"resource", resource, 0, 1}, {"detail", detail, 0, 1} };
+    bp_error_send(conn_id, BP_E_SEQ_SCHEDULE_CONFLICT, a, 5);
+}
+static inline const char *bp_note_seq_schedule_conflict(char *buf, size_t cap, int32_t step, int32_t line, int32_t other, const char *resource, const char *detail) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"other", 0, other, 0}, {"resource", resource, 0, 1}, {"detail", detail, 0, 1} };
+    return bp_err_note(buf, cap, BP_E_SEQ_SCHEDULE_CONFLICT, a, 5);
+}
+static inline const char *bp_tag_seq_schedule_conflict(const char *text, int32_t step, int32_t line, int32_t other, const char *resource, const char *detail) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"other", 0, other, 0}, {"resource", resource, 0, 1}, {"detail", detail, 0, 1} };
+    return bp_err_tag(text, BP_E_SEQ_SCHEDULE_CONFLICT, a, 5);
+}
+/* BP0111: Step {step} (line {line}) would run {level}, the program requires {required} */
+static inline void bp_err_seq_level_not_met(int conn_id, int32_t step, int32_t line, const char *level, const char *required) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"level", level, 0, 1}, {"required", required, 0, 1} };
+    bp_error_send(conn_id, BP_E_SEQ_LEVEL_NOT_MET, a, 4);
+}
+static inline const char *bp_note_seq_level_not_met(char *buf, size_t cap, int32_t step, int32_t line, const char *level, const char *required) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"level", level, 0, 1}, {"required", required, 0, 1} };
+    return bp_err_note(buf, cap, BP_E_SEQ_LEVEL_NOT_MET, a, 4);
+}
+static inline const char *bp_tag_seq_level_not_met(const char *text, int32_t step, int32_t line, const char *level, const char *required) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"level", level, 0, 1}, {"required", required, 0, 1} };
+    return bp_err_tag(text, BP_E_SEQ_LEVEL_NOT_MET, a, 4);
 }
 
 #endif /* BP_ERRORS_H */
