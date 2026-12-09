@@ -158,6 +158,12 @@ enum { SEQ_REQ_NONE = 0, SEQ_REQ_BOUNDED, SEQ_REQ_HARD };
 #define SEQ_PF_CK_KNOWN  0x10u
 #define SEQ_PF_CK_TRUE   0x20u
 #define SEQ_PF_CK_ERR    0x40u
+#define SEQ_PF_DECIDE    0x08u        /* moved later on some path: it came too soon after a decision (if, loop, deadline) */
+/* The executor's time from a decision's planned time (the previous steps' end) to the next step's own work. */
+#define SEQ_DECIDE_NS    20000u
+/* Occurrences of steps a run keeps in full (a loop repeats steps): past it, the per-step counts (seq_ostat_t) and each
+   step's last occurrence (seq_sres_t) remain; the result says steps_truncated. */
+#define SEQ_OCC_MAX      128u
 
 typedef struct {
     uint8_t  sec, kind, bi, flags;
@@ -182,6 +188,14 @@ typedef struct {
     uint16_t lat_hclk;                /* hard: the strobe edge to the effect, half FPGA clocks */
     uint32_t bcomp_ns;                /* hard: the bounded comp_ns (the fallback when the arm or the sync fails);
                                          comp_ns is then the strobe edge to the effect, win_ns the arm's link time */
+    /* phase 5: control flow. t of a flow step is its logical time (the cursor: flow steps take no time of their own) */
+    uint16_t tgt;                     /* JUMP, BRANCH (false), LOOP (empty or done: after LOOP_END), LOOP_END (back: LOOP + 1),
+                                         DEADLINE (its DEADLINE_END) */
+    uint8_t  slot;                    /* LOOP, LOOP_END, DEADLINE, DEADLINE_END: the slot */
+    uint8_t  nest;                    /* the loops around the step (its result's iter has this many entries) */
+    int64_t  dj;                      /* ticks t0 moves by when the jump is taken (DEADLINE: its length in ticks) */
+    int32_t  lo, hi, inc;             /* LOOP: range(lo, hi, inc) */
+    uint64_t dec;                     /* prepare only: a flow step's decision time (ticks; the steps before it are done) */
 } seq_pstep_t;
 #define SEQ_XF_TRIGGER  0x01u         /* a trigger_out step */
 #define SEQ_XF_MARK     0x02u         /* carries the mark_steps toggle */
@@ -206,7 +220,20 @@ typedef struct {
     char     code[8];                 /* a refusal's BP code */
     int64_t  fpga_ts;                 /* hard: the effect on the FPGA counter (24 MHz, extended from the run's sync edge);
                                          a wait: its edge */
+    uint16_t iter[SQ_NEST_MAX];       /* the loops' iteration numbers when it ran (outermost first) */
 } seq_sres_t;
+/* A static step's occurrences over the run (programs with control flow). */
+typedef struct {
+    uint32_t n;                       /* occurrences */
+    uint32_t faults;
+    int32_t  late_min_ns, late_max_ns;
+    int64_t  late_sum_ns;
+} seq_ostat_t;
+/* One kept occurrence (the first SEQ_OCC_MAX). */
+typedef struct {
+    seq_sres_t r;
+    uint16_t   step;
+} seq_occ_t;
 /* A wait's outcome in its seq_sres_t: issued_us when its latch was set and end_us when the executor saw the edge
    (both on the timeline before it), value the move of every later step (us, the edge minus the wait's planned
    time, plus late_ns), hard SEQ_HR_APPLIED when the edge's time is the FPGA's timestamp (else the time the executor
@@ -303,13 +330,27 @@ typedef struct seq_run {
     uint32_t    start_det_ns;         /* start_on's detection budget (seq_wait_detect_ns) */
     int32_t     start_late_us;        /* the pod saw the edge this much later than its budget: t0 moved by it */
     uint8_t     fcat;                 /* SEQ_FC_*: the fault's category when it is a wait's */
+    /* phase 5: control flow. A jump moves t0 by its dj: the steps after it keep their planned times from the jump. */
+    bool        flow;                 /* the program has flow steps */
+    int32_t     lv[SQ_NEST_MAX];      /* the for loops' variables by slot */
+    uint16_t    lc[SQ_NEST_MAX];      /* and their iteration numbers */
+    uint64_t    dl[SQ_NEST_MAX], dls[SQ_NEST_MAX];   /* the deadlines by slot: expiry and start (ticks) */
+    uint16_t    dl_step[SQ_NEST_MAX];
+    uint8_t     dmask;                /* the deadlines that run */
+    uint64_t    dl_min;               /* the first expiry among them */
+    uint64_t    end_t[3];             /* a section's logical end (flow programs hold the section until it) */
+    uint16_t    ent;                  /* 1 + the step whose occurrence was entered last */
+    seq_ostat_t *ostat;               /* per static step (flow programs) */
+    seq_occ_t  *occ;                  /* the kept occurrences */
+    uint16_t    nocc;
+    uint32_t    occ_dropped;          /* occurrences not kept (only counted in ostat) */
 } seq_run_t;
-enum { SEQ_FC_NONE = 0, SEQ_FC_WAIT, SEQ_FC_START };
+enum { SEQ_FC_NONE = 0, SEQ_FC_WAIT, SEQ_FC_START, SEQ_FC_DEADLINE };
 /* seq_run_t.fault_id: the executor's own fault texts, written by the result (seq_result.c, in the seqp image) */
 enum { SEQ_FM_NONE = 0, SEQ_FM_REFUSED, SEQ_FM_NO_VALUE, SEQ_FM_CHECK_EVAL, SEQ_FM_CHECK, SEQ_FM_FAIL, SEQ_FM_PIN_TABLE,
        SEQ_FM_I2C_LATE, SEQ_FM_I2C_FAIL, SEQ_FM_MARK, SEQ_FM_ABORTED, SEQ_FM_TIMEOUT, SEQ_FM_START_LATCH, SEQ_FM_TRIGGER,
        SEQ_FM_WAIT_DRIVES, SEQ_FM_WAIT_LATCH, SEQ_FM_ENGINE, SEQ_FM_FPGA, SEQ_FM_CAN, SEQ_FM_I2C_BUSY, SEQ_FM_WAIT_STATUS,
-       SEQ_FM_WAIT_EDGE, SEQ_FM_START_STATUS, SEQ_FM_START_EDGE };
+       SEQ_FM_WAIT_EDGE, SEQ_FM_START_STATUS, SEQ_FM_START_EDGE, SEQ_FM_BRANCH_EVAL, SEQ_FM_DEADLINE, SEQ_FM_WAIT_POLL };
 
 /* The FPGA clocks per sequence-clock tick last measured (a run without a cached ratio measures it with two sync
    edges 10 ms apart before t0). 0: none. Host tests reset it. */

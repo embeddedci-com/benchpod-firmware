@@ -175,7 +175,8 @@ static int build_call(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, se
             char et[96];
             int rc = seq_eval(env, ex, &av[k], et, sizeof(et));
             if (rc == SEQ_EV_DEFER)
-                return perr(e, SEQ_E_BAD_ARG, st, (int)idx, step_txt, ": an argument cannot use a result read during the run yet", NULL, "decide the value on the PC and pass it as an argument");
+                return perr(e, SEQ_E_BAD_ARG, st, (int)idx, step_txt, ": an argument cannot use a result read during the run or a loop variable yet", NULL,
+                            "branch on the value instead: if v > 1.5: bp.dac_out(...) else: ...");
             if (rc != SEQ_EV_OK) return perr(e, SEQ_E_BAD_ARG, st, (int)idx, step_txt, ": ", et, "check the argument's expression");
             have[k] = 1;
         } else if (ac->flags & SEQ_AF_DEF) {
@@ -647,6 +648,36 @@ static int64_t pre_ns(const seq_run_t *r, const seq_pstep_t *st)
     return !(f->flags & SEQ_FF_PRE) ? 0 : f->res == SEQ_RES_ADC ? (int64_t)SEQ_PRE_ADC_NS : (int64_t)SEQ_PRE_BUS_NS;
 }
 
+
+/* Every jump: t0 moves so that its target runs at the jump's own (logical) time, plus what the decision needs (the
+   target's first call at least SEQ_DECIDE_NS after the jump's decision time). Runs after the linear plan. */
+static void flow_edges(seq_run_t *r)
+{
+    for (unsigned i = 0; i < r->nsteps; i++) {
+        seq_pstep_t *st = &r->steps[i];
+        if (st->sec != SQ_SEC_BODY || !SQ_K_FLOW(st->kind) || st->kind == SQ_K_DEADLINE || st->kind == SQ_K_DEADLINE_END) continue;
+        const unsigned k = st->tgt;
+        const bool in = k < r->nsteps && r->steps[k].sec == SQ_SEC_BODY;
+        const uint64_t tk = in ? r->steps[k].t : r->end_t[SQ_SEC_BODY];
+        int64_t dj = (int64_t)(st->t - tk);
+        unsigned c = k;
+        while (in && c < r->nsteps && r->steps[c].sec == SQ_SEC_BODY && r->steps[c].kind != SQ_K_CALL && !SQ_K_FLOW(r->steps[c].kind)) c++;
+        if (in && c < r->nsteps && r->steps[c].sec == SQ_SEC_BODY && r->steps[c].kind == SQ_K_CALL) {
+            seq_pstep_t *cs = &r->steps[c];
+            const bool bnd = cs->level == SEQ_LV_BOUNDED;
+            const int64_t at = ns_of(st->t) + ns_of(cs->t) - ns_of(tk);   /* on this path */
+            int64_t need = ns_of(st->dec) + SEQ_DECIDE_NS;
+            const int64_t own = ns_of(st->dec) + (bnd ? (int64_t)cs->comp_ns + SEQ_GUARD_NS + pre_ns(r, cs) : 0);
+            if (own > need) need = own;
+            if (at < need) { dj += (int64_t)ticks_of(need - at); cs->flags |= SEQ_PF_DECIDE; }
+            const int64_t at2 = at > need ? at : need;
+            const uint64_t g = ticks_of(at2 - ns_of(st->dec)) + 1u;
+            if (cs->dec == 0u || g < cs->dec) cs->dec = g;   /* the least time the executor is free before it, on any path */
+        }
+        st->dj = dj;
+    }
+}
+
 /* A body step with no sleep/at since the previous call chains: it moves to run right after the previous
    step on its resource is free (its write's end + the guard, or the train's end + the guard), and every
    later step moves with it until the next at(). Only an explicit gap (a sleep or at) that is too short
@@ -664,6 +695,8 @@ static int schedule(seq_run_t *r, seq_err_t *e)
     /* after an edge (start_on's at t0, a wait's at its time): the first call comes at least the reaction later, and
        its own work (the window, the pre-window work) starts after the executor has seen the edge */
     int64_t react_at = INT64_MIN, det_at = INT64_MIN;
+    int64_t done = 0;            /* the executor is done with the steps so far (ns): a decision's time */
+    bool decide = false;         /* the pending reaction is a decision's (if, loop, deadline), not an edge's */
     if (r->start_la > 0) { react_at = seq_wait_react_ns(r->start_to_us); det_at = seq_wait_detect_ns(r->start_to_us, r->h.link_bit_ns ? r->h.link_bit_ns(r->h.ctx) : 0u); }
     if (r->trig_frame != SQ_NONE && r->trig_step < 0) {
         fpga_end = -(int64_t)r->trig_comp_ns + (int64_t)r->trig_win_ns - SEQ_GUARD_NS;
@@ -677,10 +710,32 @@ static int schedule(seq_run_t *r, seq_err_t *e)
         if (st->kind == SQ_K_AT) { shift = 0; gap = true; continue; }
         st->t += shift;
         if (st->kind == SQ_K_SLEEP) { gap = true; continue; }
+        if (SQ_K_FLOW(st->kind)) {
+            /* a decision: once the steps before it are done (it takes no time on the plan); the next step comes at least
+               SEQ_DECIDE_NS later, and nothing before it can collide with what comes after (another arm, the next iteration) */
+            int64_t d = done;
+            if (det_at != INT64_MIN && det_at > d) d = det_at;
+            if (fpga_end > d) d = fpga_end;
+            if (step_end > d) d = step_end;
+            for (unsigned k = 0; k < SEQ_RES__N; k++) if (res_end[k] > d) d = res_end[k];
+            if (d < 0) d = 0;
+            st->dec = ticks_of(d);
+            done = d;
+            react_at = d + SEQ_DECIDE_NS;
+            det_at = d;
+            decide = true;
+            gap = true;
+            fpga_end = step_end = INT64_MIN;
+            fpga_who = step_who = -2;
+            for (unsigned k = 0; k < SEQ_RES__N; k++) { res_end[k] = INT64_MIN; res_who[k] = -2; }
+            continue;
+        }
         if (st->kind != SQ_K_CALL) continue;
         if (st->xf & SEQ_XF_WAIT) {
             react_at = ns_of(st->t) + seq_wait_react_ns(st->dur_us);
             det_at = ns_of(st->t) + seq_wait_detect_ns(st->dur_us, r->h.link_bit_ns ? r->h.link_bit_ns(r->h.ctx) : 0u);
+            if (det_at > done) done = det_at;
+            decide = false;
             gap = true;
             continue;
         }
@@ -696,9 +751,11 @@ static int schedule(seq_run_t *r, seq_err_t *e)
                 const uint64_t d = ticks_of(need - ns_of(st->t));
                 st->t += d;
                 shift += d;
-                st->xf |= SEQ_XF_REACT;
+                if (decide) st->flags |= SEQ_PF_DECIDE; else st->xf |= SEQ_XF_REACT;
             }
+            if (decide) st->dec = ticks_of(ns_of(st->t) - det_at) + 1u;   /* the executor is free this long before it */
             react_at = INT64_MIN;
+            decide = false;
         }
         const int64_t back = bnd && f ? (int64_t)f->extra_us * 1000 : 0;
         if (bnd && st->win_ns > SEQ_WINDOW_MAX_NS) {
@@ -757,7 +814,13 @@ static int schedule(seq_run_t *r, seq_err_t *e)
             }
             if (t + (int64_t)st->dur_us * 1000 > res_end[st->res]) { res_end[st->res] = t + (int64_t)st->dur_us * 1000; res_who[st->res] = (int)i; }
         }
+        {   /* when the executor is done with it */
+            /* a best-effort call: when it starts (its handler's time is not known; a step after a decision on it may run late) */
+            const int64_t de = bnd ? t - st->comp_ns - SEQ_GUARD_NS + st->win_ns + SEQ_CHAIN_MARGIN_NS : t;
+            if (de > done) done = de;
+        }
     }
+    if (r->flow) { r->end_t[SQ_SEC_BODY] += shift; flow_edges(r); }
     return 0;
 }
 
@@ -799,6 +862,24 @@ static int require_check(seq_run_t *r, seq_err_t *e, bool after)
     return 0;
 }
 
+/* require="bounded" or "hard": no step may come too soon after a decision on some path (it would run later than planned). */
+static int require_decide(seq_run_t *r, seq_err_t *e)
+{
+    if (r->opts.require == SEQ_REQ_NONE || !r->flow) return 0;
+    for (unsigned i = 0; i < r->nsteps; i++) {
+        const seq_pstep_t *st = &r->steps[i];
+        if (st->sec != SQ_SEC_BODY || st->kind != SQ_K_CALL || !(st->flags & SEQ_PF_DECIDE)) continue;
+        char m[SEQ_MSG_MAX];
+        snprintf(m, sizeof(m), "step %u (bp.%.20s) comes less than %u us after a decision (if, a loop, a deadline) on some path",
+                 i, k_seq_names[st->bi].name, SEQ_DECIDE_NS / 1000u);
+        perr(e, SEQ_E_LEVEL, st, (int)i, m, NULL, NULL, "leave 20 us after the decision (a sleep before the step), or drop require");
+        e->other = (int16_t)st->level;
+        e->res = r->opts.require;
+        return e->code;
+    }
+    return 0;
+}
+
 /* Phase 4: a bounded FPGA step becomes hard when the gateware has the apply pulse, its frames fit the arm buffer,
    and its arm (before the strobe edge) and status read (after the replay) fit between the steps around it: the
    executor runs one step at a time, so the previous step must be done before the arm starts, and the status read
@@ -820,8 +901,10 @@ static void hard_pass(seq_run_t *r, uint32_t bit_ns)
     if (r->start_la > 0) prev_end = seq_wait_detect_ns(r->start_to_us, bit_ns);   /* t0 is the edge: seen this much later */
     for (unsigned i = 0; i < r->nsteps; i++) {
         seq_pstep_t *st = &r->steps[i];
+        if (st->sec == SQ_SEC_BODY && SQ_K_FLOW(st->kind)) { if (ns_of(st->dec) > prev_end) prev_end = ns_of(st->dec); continue; }
         if (st->sec != SQ_SEC_BODY || st->kind != SQ_K_CALL) continue;
         const int64_t t = ns_of(st->t);
+        const int64_t pe = st->dec && t - ns_of(st->dec - 1u) > prev_end ? t - ns_of(st->dec - 1u) : prev_end;   /* every path to it */
         if (st->xf & SEQ_XF_WAIT) {   /* the steps after it start once its edge is seen */
             const int64_t d = t + seq_wait_detect_ns(st->dur_us, bit_ns);
             if (d > prev_end) prev_end = d;
@@ -836,12 +919,14 @@ static void hard_pass(seq_run_t *r, uint32_t bit_ns)
             const int64_t start = t - lat - arm;
             const int64_t end = t + stat_ns;
             int64_t next = INT64_MAX;
-            for (unsigned j = i + 1u; j < r->nsteps && r->steps[j].sec == SQ_SEC_BODY; j++)
+            for (unsigned j = i + 1u; j < r->nsteps && r->steps[j].sec == SQ_SEC_BODY; j++) {
+                if (SQ_K_FLOW(r->steps[j].kind)) { next = ns_of(r->steps[j].dec) + SEQ_DECIDE_NS; break; }
                 if (r->steps[j].kind == SQ_K_CALL) {   /* a wait sets its latch at its time: the status read is done by then */
                     next = (r->steps[j].xf & SEQ_XF_WAIT) ? ns_of(r->steps[j].t) : hard_start(r, &r->steps[j]);
                     break;
                 }
-            if (hclk < 65536u && start - SEQ_HARD_PREP_NS >= prev_end && end <= next) {
+            }
+            if (hclk < 65536u && start - SEQ_HARD_PREP_NS >= pe && end <= next) {
                 st->lat_hclk = (uint16_t)hclk;
                 st->bcomp_ns = st->comp_ns;
                 st->comp_ns = lat;
@@ -1013,6 +1098,119 @@ static int wait_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx, 
 
 /* ---- prepare ---- */
 
+
+/* ---- control flow (phase 5) ---- */
+
+typedef struct {
+    uint8_t  n;                       /* loops open */
+    uint16_t loop[SQ_NEST_MAX];       /* their LOOP steps */
+    uint8_t  nd;                      /* deadlines open */
+    uint16_t dl[SQ_NEST_MAX];
+    uint64_t iters;                   /* the iterations of the loops open, multiplied */
+    uint64_t total;                   /* every loop's iterations over the run */
+} flow_st_t;
+
+static int flow_bad(seq_err_t *e, const seq_pstep_t *st, unsigned idx)
+{
+    return perr(e, SEQ_E_TABLE, st, (int)idx, "the program's control flow is not valid", NULL, NULL, "compile the sequence again");
+}
+
+static int whole(const seq_env_t *env, uint16_t expr, int32_t *out)
+{
+    seq_val_t v;
+    char et[64];
+    if (expr == SQ_NONE || seq_eval(env, expr, &v, et, sizeof(et)) != SEQ_EV_OK || v.t != SQ_TY_NUM) return -1;
+    if (!(v.num >= -2147483647.0 && v.num <= 2147483647.0) || (double)(int32_t)v.num != v.num) return -1;
+    *out = (int32_t)v.num;
+    return 0;
+}
+
+/* A flow step's targets, a loop's range, a deadline's length; nesting and the run's loop iterations. */
+static int flow_prep(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, seq_pstep_t *st, unsigned idx, flow_st_t *fs, seq_err_t *e)
+{
+    const unsigned n = sq_nsteps(r->prog);
+    r->flow = true;
+    st->tgt = st->id;
+    st->slot = (uint8_t)SQ_SF_SLOT(st->flags);
+    char m[SEQ_MSG_MAX];
+    switch (st->kind) {
+    case SQ_K_JUMP:
+    case SQ_K_BRANCH:
+        if (st->tgt > n || (st->tgt <= idx && !(st->kind == SQ_K_JUMP && (st->flags & SQ_SF_BACK) && fs->nd > 0u && st->tgt > fs->dl[fs->nd - 1u])))
+            return flow_bad(e, st, idx);
+        if (st->kind == SQ_K_BRANCH && st->expr == SQ_NONE) return flow_bad(e, st, idx);
+        break;
+    case SQ_K_LOOP: {
+        if (rec[12] != 3u || st->tgt <= idx + 1u || st->tgt > n || fs->n >= SQ_NEST_MAX || st->slot != fs->n) return flow_bad(e, st, idx);
+        if (whole(env, sq_u16(rec + 16), &st->lo) || whole(env, sq_u16(rec + 18), &st->hi) || whole(env, sq_u16(rec + 20), &st->inc) || st->inc == 0) {
+            snprintf(m, sizeof(m), "step %u: range() needs whole numbers known before the run, and a step other than 0", idx);
+            return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "for i in range(10): or range(start, stop, step)");
+        }
+        const int64_t span = st->inc > 0 ? (int64_t)st->hi - st->lo : (int64_t)st->lo - st->hi;
+        const int64_t step = st->inc > 0 ? st->inc : -(int64_t)st->inc;
+        const uint64_t cnt = span <= 0 ? 0u : (uint64_t)((span + step - 1) / step);
+        fs->loop[fs->n++] = (uint16_t)idx;
+        fs->iters *= cnt ? cnt : 1u;
+        if (cnt) fs->total += fs->iters;
+        if (fs->iters > SQ_LOOP_MAX || fs->total > SQ_LOOP_MAX) {
+            snprintf(m, sizeof(m), "step %u: the loops run more than %u iterations in all", idx, SQ_LOOP_MAX);
+            return perr(e, SEQ_E_TOO_LONG, st, (int)idx, m, NULL, NULL, "use fewer iterations, or split the sequence");
+        }
+        st->dj = (int64_t)cnt;   /* until flow_check: the iterations */
+        break;
+    }
+    case SQ_K_LOOP_END: {
+        if (fs->n == 0u || fs->loop[fs->n - 1u] != st->id || st->slot != fs->n - 1u) return flow_bad(e, st, idx);
+        const seq_pstep_t *l = &r->steps[st->id];
+        if (l->tgt != idx + 1u) return flow_bad(e, st, idx);
+        fs->n--;
+        fs->iters /= l->dj ? (uint64_t)l->dj : 1u;
+        st->tgt = (uint16_t)(st->id + 1u);
+        st->nest = (uint8_t)(fs->n + 1u);   /* its iteration is the loop's */
+        break;
+    }
+    case SQ_K_DEADLINE: {
+        seq_val_t v;
+        char et[64];
+        if (st->tgt <= idx || st->tgt >= n || fs->nd >= SQ_NEST_MAX || st->slot != fs->nd || st->sec != SQ_SEC_BODY) return flow_bad(e, st, idx);
+        if (seq_eval(env, st->expr, &v, et, sizeof(et)) != SEQ_EV_OK || v.t != SQ_TY_NUM || !(v.num > 0) || v.num > (double)SEQ_MAX_RUN_S) {
+            snprintf(m, sizeof(m), "step %u: a deadline or a wait's timeout is 0 to 3600 seconds", idx);
+            return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "use units: with deadline(50 * ms):");
+        }
+        st->dj = (int64_t)secs_to_ticks(v.num);
+        fs->dl[fs->nd++] = (uint16_t)idx;
+        break;
+    }
+    case SQ_K_DEADLINE_END:
+        if (fs->nd == 0u || fs->dl[fs->nd - 1u] != st->id || r->steps[st->id].tgt != idx) return flow_bad(e, st, idx);
+        fs->nd--;
+        break;
+    default:
+        return flow_bad(e, st, idx);
+    }
+    return 0;
+}
+
+static int flow_check(seq_run_t *r, const flow_st_t *fs, const uint64_t *cursor, seq_err_t *e)
+{
+    if (fs->n || fs->nd) return flow_bad(e, NULL, 0);
+    for (unsigned i = 0; i < r->nsteps; i++) {   /* a jump stays in its section */
+        const seq_pstep_t *st = &r->steps[i];
+        if (!SQ_K_FLOW(st->kind) || st->kind == SQ_K_DEADLINE_END) continue;
+        if (st->tgt < r->nsteps && r->steps[st->tgt].sec != st->sec) {
+            /* the section's end is allowed: the first step of the next one */
+            if (st->tgt == 0u || r->steps[st->tgt - 1u].sec != st->sec) return flow_bad(e, st, i);
+        }
+        if (st->tgt >= r->nsteps && st->tgt > r->nsteps) return flow_bad(e, st, i);
+    }
+    r->ostat = r->h.alloc(sizeof(seq_ostat_t) * (r->nsteps + 1u));
+    r->occ = r->h.alloc(sizeof(seq_occ_t) * SEQ_OCC_MAX);
+    if (!r->ostat || !r->occ) return perr(e, SEQ_E_TOO_MANY_STEPS, NULL, -1, "the pod is out of memory", NULL, NULL, "try again");
+    memset(r->ostat, 0, sizeof(seq_ostat_t) * (r->nsteps + 1u));
+    for (unsigned s = 0; s < 3u; s++) r->end_t[s] = cursor[s];
+    return 0;
+}
+
 static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t len, const char *args_json, seq_err_t *e)
 {
     r->h = *h;
@@ -1079,9 +1277,12 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
         }
         r->nlocals = (uint8_t)li;
     }
-    const seq_env_t env = { r->prog, r->params, r->locals, r->nlocals, NULL, NULL };
+    const seq_env_t env = { r->prog, r->params, r->locals, r->nlocals, NULL, NULL, NULL };
 
     uint64_t cursor[3] = { 0, 0, 0 }, anchor[3] = { 0, 0, 0 };   /* anchor: where at() counts from (the last wait) */
+    flow_st_t fs;
+    memset(&fs, 0, sizeof(fs));
+    fs.iters = 1;
     uint32_t off = SQ_HDR_SIZE;
     unsigned idx = 0;
     while (off + 4u <= r->prog_len && idx <= sq_nsteps(prog)) {
@@ -1095,6 +1296,7 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
             st->line = sq_u16(rec + 8); st->col = sq_u16(rec + 10);
             st->flags = rec[13]; st->expr = sq_u16(rec + 14);
             st->pin = -1;
+            st->nest = fs.n;
             st->frame = SQ_NONE;   /* split_step sets it for a call */
             st->conflict = -1;
             const unsigned s = st->sec < 3u ? st->sec : 2u;
@@ -1143,6 +1345,8 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
                     seq_run_free(r); return rc;
                 }
                 if ((rc = split_step(r, &sp, st, idx, pins, e)) != 0) { seq_run_free(r); return rc; }
+            } else if (SQ_K_FLOW(st->kind)) {
+                if ((rc = flow_prep(r, &env, rec, st, idx, &fs, e)) != 0) { seq_run_free(r); return rc; }
             } else if (st->kind == SQ_K_CHECK) {
                 seq_val_t v;
                 const int er = seq_eval(&env, st->expr, &v, et, sizeof(et));
@@ -1162,6 +1366,10 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
                     seq_run_free(r); return rc;
                 }
                 const uint64_t tk = secs_to_ticks(v.num) + (st->kind == SQ_K_AT ? anchor[s] : 0u);
+                if (st->kind == SQ_K_AT && r->flow) {
+                    rc = perr(e, SEQ_E_BAD_ARG, st, (int)idx, "at() after control flow is not supported yet", NULL, NULL, "use sleep()");
+                    seq_run_free(r); return rc;
+                }
                 if (st->kind == SQ_K_AT) {
                     if (tk < cursor[s]) {
                         char m[SEQ_MSG_MAX];
@@ -1186,8 +1394,9 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
     }
     r->nsteps = (uint16_t)idx;
     r->run_id = 0;
+    if (r->flow && (rc = flow_check(r, &fs, cursor, e)) != 0) { seq_run_free(r); return rc; }
     if (!sp.body_seen && (rc = body_start(r, &sp, e)) != 0) { seq_run_free(r); return rc; }
-    if ((rc = require_check(r, e, false)) != 0 || (rc = schedule(r, e)) != 0) { seq_run_free(r); return rc; }
+    if ((rc = require_check(r, e, false)) != 0 || (rc = schedule(r, e)) != 0 || (rc = require_decide(r, e)) != 0) { seq_run_free(r); return rc; }
     if (r->cap.state && (rc = cap_plan(r, sp.bit_ns, e)) != 0) { seq_run_free(r); return rc; }
     hard_pass(r, sp.bit_ns);
     if ((rc = require_check(r, e, true)) != 0) { seq_run_free(r); return rc; }

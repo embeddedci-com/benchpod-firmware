@@ -16,7 +16,7 @@ static int fails;
 
 /* ---- fakes ---- */
 typedef struct { char json[400]; uint64_t at; } call_t;
-static call_t g_calls[64];
+static call_t g_calls[512];
 static unsigned g_ncalls;
 static uint64_t g_clock;               /* ticks, 64 bits; the hook returns the low 32 */
 static const char *g_fail_verb;        /* exec answers with an error for this verb */
@@ -28,12 +28,13 @@ static void f_exec(void *c, const char *json, char *reply, size_t cap)
 {
     (void)c;
     g_clock += 2500;
-    CHECK(g_ncalls < 64, "too many calls");
+    CHECK(g_ncalls < 512, "too many calls");
+    if (g_ncalls >= 512) return;
     snprintf(g_calls[g_ncalls].json, sizeof(g_calls[0].json), "%s", json);
     g_calls[g_ncalls++].at = g_clock;
     if (g_fail_verb && strstr(json, g_fail_verb)) snprintf(reply, cap, "{\"status\":\"error\",\"code\":\"BP0012\",\"message\":\"nope\"}\n");
     else if (strstr(json, "\"adc_read\"")) snprintf(reply, cap, "{\"status\":\"ok\",\"data\":{\"mv\":3300.0}}\n");
-    else if (strstr(json, "\"mode\":\"input\"")) snprintf(reply, cap, "{\"status\":\"ok\",\"data\":{\"levels\":4}}\n");
+    else if (strstr(json, "\"mode\":\"input\"") || !strcmp(json, "{\"cmd\":\"gpio\"}")) snprintf(reply, cap, "{\"status\":\"ok\",\"data\":{\"levels\":4}}\n");
     else snprintf(reply, cap, "{\"status\":\"ok\"}\n");
 }
 static bool f_gate(void *c, const char *verb, const char *json, char *code, size_t cc, char *why, size_t wc)
@@ -306,7 +307,7 @@ static void test_deferred_checks(void)
         for (unsigned k = 0; k < r.nsteps; k++) if (r.steps[k].kind == SQ_K_CHECK) ck = (int)k;
         CHECK(ck >= 0, "no check step");
         if (ck >= 0) {
-            const seq_env_t env = { r.prog, r.params, r.locals, r.nlocals, test_res, &r };
+            const seq_env_t env = { r.prog, r.params, r.locals, r.nlocals, test_res, &r, NULL };
             seq_val_t v; char et[64];
             CHECK(seq_eval(&env, r.steps[ck].expr, &v, et, sizeof(et)) == SEQ_EV_OK, "seq_eval %s: %s", ex[i], et);
             CHECK((seq_truthy(&v) != 0) == !r.failed, "%s: seq_eval says %d, the executor %s", ex[i], seq_truthy(&v), r.failed ? "failed it" : "passed it");
@@ -373,8 +374,123 @@ static void test_bytes_args(void)
     CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, "{\"d\":{\"b64\":\"!!\"}}", NULL, &e) != 0, "bad b64 accepted");
 }
 
+/* ---- phase 5: control flow ---- */
+
+static int run_src(const char *src, seq_run_t *r)
+{
+    seq_err_t e;
+    reset();
+    compile(src);
+    const int rc = seq_prepare(r, &k_hooks, g_prog, g_plen, NULL, NULL, &e);
+    CHECK(rc == 0, "prepare: %s | %s", e.msg, e.fix);
+    if (rc == 0) seq_run_sync(r);
+    return rc;
+}
+
+static void test_flow_loop(void)
+{
+    seq_run_t r;
+    /* 20 pulses 10 ms apart: the loop's back edge keeps the period, no drift */
+    if (run_src("def f(bp):\n    for i in range(20):\n        bp.gpio(13).high()\n        sleep(10 * ms)\n    bp.ping()\n", &r) == 0) {
+        CHECK(g_ncalls == 21, "calls %u", g_ncalls);
+        for (unsigned k = 1; k < 20 && k < g_ncalls; k++) {
+            const double d = us(g_calls[k - 1].at, g_calls[k].at);
+            CHECK(d > 9995 && d < 10005, "period %u: %.2f us", k, d);
+        }
+        const double tot = us(g_calls[0].at, g_calls[19].at);
+        CHECK(tot > 189995 && tot < 190005, "19 periods: %.2f us", tot);
+        /* the last sleep is held: the ping comes 10 ms after the last pulse */
+        const double d = us(g_calls[19].at, g_calls[20].at);
+        CHECK(d > 9990 && d < 10100, "after the loop: %.2f us", d);
+        CHECK(!r.failed && strstr(r.result, "\"iter\":[19]") && strstr(r.result, "\"iter\":[0]"), "occurrences: %.300s", r.result);
+        seq_run_free(&r);
+    }
+    /* the loop variable in a check, continue and break */
+    if (run_src("def f(bp):\n    for i in range(10):\n        if i == 2:\n            continue\n        if i == 5:\n            break\n"
+                "        check(i != 2 and i < 5 and (i & 8) == 0, \"skip\")\n        bp.gpio(1).high()\n", &r) == 0) {
+        CHECK(!r.failed && g_ncalls == 4, "calls %u failed %d: %s", g_ncalls, r.failed, r.result);
+        seq_run_free(&r);
+    }
+    /* nested loops: iter has both */
+    if (run_src("def f(bp):\n    for i in range(2, 8, 3):\n        for j in range(3, 0, -1):\n            check(j > 0, \"j\")\n            bp.gpio(1).high()\n", &r) == 0) {
+        CHECK(g_ncalls == 6 && strstr(r.result, "\"iter\":[1,2]"), "nested: %u %.400s", g_ncalls, r.result);
+        seq_run_free(&r);
+    }
+    /* an empty range skips the body */
+    if (run_src("def f(bp, n=0):\n    for i in range(n):\n        bp.gpio(1).high()\n    bp.ping()\n", &r) == 0) {
+        CHECK(g_ncalls == 1, "empty range: %u", g_ncalls);
+        seq_run_free(&r);
+    }
+    /* past SEQ_OCC_MAX occurrences: the counts remain */
+    if (run_src("def f(bp):\n    for i in range(200):\n        bp.gpio(1).high()\n        sleep(20 * us)\n", &r) == 0) {
+        CHECK(g_ncalls == 200, "calls %u", g_ncalls);
+        CHECK(strstr(r.result, "\"steps_truncated\":{\"dropped\":71") && strstr(r.result, "\"count\":200"), "truncated: %s", strstr(r.result, "steps_truncated") ? strstr(r.result, "steps_truncated") : r.result);
+        seq_run_free(&r);
+    }
+    seq_err_t e;
+    compile("def f(bp):\n    for i in range(200):\n        for j in range(100):\n            pass\n");
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_TOO_LONG, "iterations: %d %s", e.code, e.msg);
+    compile("def f(bp):\n    for i in range(3):\n        bp.gpio(i + 1).high()\n");
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_BAD_ARG && strstr(e.msg, "loop variable"), "loop var arg: %s", e.msg);
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
+static void test_flow_branch(void)
+{
+    seq_run_t r;
+    /* the read (3.3 V) decides; the arm not taken leaves no step */
+    if (run_src("def f(bp):\n    if bp.adc_read(\"ext\") > 3.0:\n        bp.gpio(1).high()\n    else:\n        bp.gpio(2).high()\n    bp.ping()\n", &r) == 0) {
+        CHECK(g_ncalls == 3 && strstr(g_calls[1].json, "\"la\":1"), "then arm: %u %s", g_ncalls, g_calls[1].json);
+        CHECK(!strstr(r.result, "\"i\":4,"), "the else arm's step is not in the result: %s", r.result);
+        CHECK(strstr(r.result, "\"after_decision\":true"), "the then arm comes after the decision: %s", r.result);
+        seq_run_free(&r);
+    }
+    if (run_src("def f(bp):\n    v = bp.adc_read(\"ext\")\n    if v > 5:\n        bp.gpio(1).high()\n    elif v > 3:\n        sleep(2 * ms)\n        bp.gpio(2).high()\n    else:\n        bp.gpio(3).high()\n    sleep(1 * ms)\n    bp.ping()\n    return v\n", &r) == 0) {
+        CHECK(g_ncalls == 3 && strstr(g_calls[1].json, "\"la\":2"), "elif arm: %u %s", g_ncalls, g_calls[1].json);
+        const double d = us(g_calls[0].at, g_calls[1].at), d2 = us(g_calls[1].at, g_calls[2].at);
+        CHECK(d > 1990 && d < 2100, "elif sleep %.1f", d);
+        CHECK(d2 > 990 && d2 < 1100, "after the if %.1f", d2);
+        CHECK(strstr(r.result, "\"value\":3.3"), "return: %s", r.result);
+        seq_run_free(&r);
+    }
+    /* return inside an if ends the body; finally still runs */
+    if (run_src("def f(bp, x=1):\n    try:\n        if x:\n            return 7\n        bp.gpio(1).high()\n    finally:\n        bp.gpio(2).low()\n", &r) == 0) {
+        CHECK(g_ncalls == 1 && strstr(g_calls[0].json, "\"la\":2") && strstr(r.result, "\"value\":7"), "return: %u %s", g_ncalls, r.result);
+        seq_run_free(&r);
+    }
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
+static void test_flow_wait(void)
+{
+    seq_run_t r;
+    /* while in a deadline: LA1 reads 0 (levels 4 is LA3); the deadline ends the loop, no fault */
+    if (run_src("def f(bp):\n    with deadline(2 * ms):\n        while bp.gpio(1).read() == 0:\n            sleep(100 * us)\n    bp.ping()\n", &r) == 0) {
+        CHECK(!r.failed && g_ncalls >= 15 && g_ncalls <= 23 && strstr(g_calls[g_ncalls - 1].json, "ping"), "deadline: %u calls failed %d", g_ncalls, r.failed);
+        CHECK(strstr(r.result, "\"cmd\":\"deadline\"") && strstr(r.result, "\"expired\":true"), "deadline result: %s", r.result);
+        seq_run_free(&r);
+    }
+    if (run_src("def f(bp):\n    with deadline(1 * ms, fault=True):\n        while True:\n            sleep(100 * us)\n    bp.ping()\n", &r) == 0) {
+        CHECK(r.failed && g_ncalls == 0 && strstr(r.result, "\"cat\":\"deadline\""), "deadline fault: %u %s", g_ncalls, r.result);
+        seq_run_free(&r);
+    }
+    /* a polled wait that is met at once, one that times out */
+    if (run_src("def f(bp):\n    bp.wait_for(bp.gpio(2).read() == 1, timeout=1 * ms)\n    bp.gpio(1).high()\n", &r) == 0) {
+        CHECK(!r.failed && g_ncalls == 2 && strstr(r.result, "\"cmd\":\"wait_for\"") && strstr(r.result, "\"expired\":false"), "poll met: %u %s", g_ncalls, r.result);
+        seq_run_free(&r);
+    }
+    if (run_src("def f(bp):\n    bp.wait_for(bp.gpio(1).read() == 1, timeout=1 * ms, every=200 * us)\n    bp.gpio(1).high()\n", &r) == 0) {
+        CHECK(r.failed && g_ncalls >= 4 && g_ncalls <= 7 && strstr(r.result, "\"cat\":\"wait_timeout\""), "poll timeout: %u %s", g_ncalls, r.result);
+        seq_run_free(&r);
+    }
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
 int main(void)
 {
+    test_flow_loop();
+    test_flow_branch();
+    test_flow_wait();
     test_run_ok();
     test_wire_profile();
     test_fault();

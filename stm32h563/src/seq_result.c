@@ -85,11 +85,14 @@ static const char *fault_text(const seq_run_t *r, char *m, size_t cap)
         [SEQ_FM_FPGA] = "the FPGA write timed out",
         [SEQ_FM_CAN] = "the CAN frame was refused at the step's time (CAN not started, bus off, TX FIFO full or an invalid frame)",
         [SEQ_FM_I2C_BUSY] = "the I2C bus was not free at the step's time",
+        [SEQ_FM_BRANCH_EVAL] = "a condition could not be evaluated",
+        [SEQ_FM_DEADLINE] = "the deadline ran out",
+        [SEQ_FM_WAIT_POLL] = "bp.wait_for: the condition was not met within its timeout",
     };
     const unsigned id = r->fault_id;
     const bool start = id == SEQ_FM_START_STATUS || id == SEQ_FM_START_EDGE;
     const seq_pstep_t *st = r->fault_step < r->nsteps ? &r->steps[r->fault_step] : NULL;
-    if (id == SEQ_FM_NONE || id > SEQ_FM_START_EDGE) return r->fault_msg;
+    if (id == SEQ_FM_NONE || id > SEQ_FM_WAIT_POLL) return r->fault_msg;
     if (id < sizeof(k) / sizeof(k[0]) && k[id]) snprintf(m, cap, "%s", k[id]);
     else if (id == SEQ_FM_WAIT_STATUS || id == SEQ_FM_START_STATUS)
         snprintf(m, cap, "%s: the FPGA's edge latch did not answer", start ? "start_on" : "bp.wait_for");
@@ -106,11 +109,78 @@ static const char *fault_text(const seq_run_t *r, char *m, size_t cap)
     return m;
 }
 
+/* One occurrence of step i (rs: its outcome) in the steps array. false: no room (nothing written). */
+static bool step_json(bp_emit_t *e, const seq_run_t *r, unsigned i, const seq_sres_t *rs, double sh, bool first)
+{
+    static const char *const sec[] = { "setup", "body", "finally" };
+    const seq_pstep_t *st = &r->steps[i];
+    const size_t mark = bp_emit_len(e);
+    bp_emit(e, "%s{\"i\":%u,\"line\":%u,", first ? "" : ",", i, st->line);
+    if (st->nest) {
+        bp_emit_raw(e, "\"iter\":[");
+        for (unsigned k = 0; k < st->nest && k < SQ_NEST_MAX; k++) bp_emit(e, "%s%u", k ? "," : "", rs->iter[k]);
+        bp_emit_raw(e, "],");
+    }
+    if (st->kind == SQ_K_DEADLINE) {   /* a polled wait_for or a deadline block: how long it took, whether it ran out */
+        char w[24];
+        seq_fmt_num(rs->value, w, sizeof(w));
+        bp_emit(e, "\"cmd\":\"%s\",\"sec\":\"body\",\"ok\":%s,\"waited_us\":%s,\"expired\":%s}", (st->flags & SQ_SF_WAIT) ? "wait_for" : "deadline",
+                rs->ran == 1 ? "true" : "false", w, (rs->hard & 0x80u) ? "true" : "false");
+        if (!bp_emit_ok(e)) { bp_emit_rewind(e, mark); return false; }
+        return true;
+    }
+    bp_emit_raw(e, "\"cmd\":");
+    if (st->xf & SEQ_XF_WAIT) {
+        bp_emit_raw(e, "\"wait_for\",\"sec\":\"body\"");
+        wait_json(e, st, rs, sh);
+        bp_emit_raw(e, "}");
+        if (!bp_emit_ok(e)) { bp_emit_rewind(e, mark); return false; }
+        return true;
+    }
+    {   /* the request begins {"cmd":"<verb>" */
+        const char *v = r->pool + st->req_off + 8;
+        char vb[24];
+        size_t vn = 0;
+        while (v[vn] && v[vn] != '"' && vn + 1 < sizeof(vb)) { vb[vn] = v[vn]; vn++; }
+        vb[vn] = '\0';
+        bp_emit_jstr(e, vb);
+    }
+    bp_emit(e, ",\"sec\":\"%s\"", sec[st->sec < 3 ? st->sec : 2]);
+    const double ssh = st->sec == SQ_SEC_BODY ? sh : 0.0;
+    if (st->sec != SQ_SEC_SETUP) bp_emit(e, ",\"planned_us\":%ld", rnd((double)to_us(st->t) + ssh));
+    if (rs->ran) {
+        if (st->sec != SQ_SEC_SETUP) bp_emit(e, ",\"issued_us\":%ld,\"end_us\":%ld,\"late_us\":%ld", rnd(rs->issued_us + ssh), rnd(rs->end_us + ssh), (long)rs->late_us);
+        bp_emit(e, ",\"ok\":%s", rs->ran == 1 ? "true" : "false");
+        if (st->flags & SQ_SF_RESULT && rs->ran == 1) { char nb[40]; seq_fmt_num(rs->value, nb, sizeof(nb)); bp_emit(e, ",\"data\":{\"value\":%s}", nb); }
+    } else bp_emit_raw(e, ",\"ok\":false,\"ran\":false");
+    const bool bnd = st->level != SEQ_LV_BEST_EFFORT;
+    if (st->sec != SQ_SEC_SETUP) {
+        bp_emit(e, ",\"level\":\"%s\"", st->level == SEQ_LV_HARD ? "hard" : bnd ? "bounded" : "best_effort");
+        if (st->res) bp_emit(e, ",\"resource\":\"%s\"", seq_res_name(st->res));
+        if (bnd && rs->ran) {
+            char nb[24];
+            /* the write started late_ns after its target (planned time - its latency): the change landed then */
+            seq_fmt_num((double)st->t * 1e6 / (double)SEQ_TICKS_PER_S + (double)rs->late_ns / 1000.0 + ssh, nb, sizeof(nb));
+            bp_emit(e, ",\"effect_us\":%s,\"masked_ns\":%lu,\"late_ns\":%ld", nb, (unsigned long)rs->masked_ns, (long)rs->late_ns);
+            if (rs->hard & SEQ_HR_APPLIED) { char q[24]; bp_emit(e, ",\"fpga_ts\":%s", fmt_i64(rs->fpga_ts, q, sizeof(q))); }
+            if (rs->hard & SEQ_HR_FALLBACK) bp_emit_raw(e, ",\"ran_bounded\":true");
+            if (rs->hard & SEQ_HR_BROKEN) bp_emit_raw(e, ",\"guarantee_broken\":true");
+        }
+        if (st->xf & SEQ_XF_TRIGGER) bp_emit_raw(e, ",\"trigger\":true");
+        if (st->xf & SEQ_XF_CHAIN) bp_emit_raw(e, ",\"chained\":true");
+        if (st->xf & SEQ_XF_REACT) bp_emit_raw(e, ",\"after_edge\":true");
+        if (st->flags & SEQ_PF_DECIDE) bp_emit_raw(e, ",\"after_decision\":true");
+        if (st->conflict >= 0) bp_emit(e, ",\"conflict_with\":%d", st->conflict);
+    }
+    bp_emit_raw(e, bnd ? "}" : ",\"unsplit\":true}");
+    if (!bp_emit_ok(e)) { bp_emit_rewind(e, mark); return false; }
+    return true;
+}
+
 size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
 {
     bp_emit_t e;
     bp_emit_init(&e, out, cap);
-    static const char *const sec[] = { "setup", "body", "finally" };
     bp_emit(&e, "{\"ok\":%s,\"run_id\":%lu,\"status\":\"%s\",\"t0_clock\":\"tim5\"", r->failed ? "false" : "true", (unsigned long)r->run_id,
             seq_run_status(r));
     if (r->start_la > 0) {   /* t0 is start_on's edge: on the FPGA counter (exact), or the tick the executor saw it */
@@ -125,7 +195,7 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
     for (unsigned i = 0; i < r->nsteps; i++) if (r->steps[i].kind == SQ_K_RETURN && r->res[i].ran) ret = (int)i;
     bp_emit_raw(&e, ",\"value\":");
     if (ret >= 0 && r->steps[ret].expr != SQ_NONE) {
-        const seq_env_t env = { r->prog, r->params, r->locals, r->nlocals, r->res_fn, (void *)r };
+        const seq_env_t env = { r->prog, r->params, r->locals, r->nlocals, r->res_fn, (void *)r, NULL };
         seq_val_t v;
         char et[48];
         if (seq_eval(&env, r->steps[ret].expr, &v, et, sizeof(et)) == SEQ_EV_OK && v.t == SQ_TY_NUM) { char nb[40]; seq_fmt_num(v.num, nb, sizeof(nb)); bp_emit_raw(&e, nb); }
@@ -135,63 +205,46 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
     bp_emit_raw(&e, ",\"steps\":[");
     bool first = true;
     double sh = 0;   /* us: every time after a wait is on its edge; shown from t0 */
-    for (unsigned i = 0; i < r->nsteps; i++) {
+    if (r->flow) {   /* control flow: every occurrence kept, then each step's last; a step that never ran is left out */
+        for (unsigned k = 0; k < r->nocc; k++) {
+            if (!step_json(&e, r, r->occ[k].step, &r->occ[k].r, 0.0, first)) break;
+            first = false;
+        }
+        for (unsigned i = 0; i < r->nsteps; i++) {
+            const seq_pstep_t *st = &r->steps[i];
+            if ((st->kind != SQ_K_CALL && st->kind != SQ_K_DEADLINE) || !r->res[i].ran) continue;
+            if (!step_json(&e, r, i, &r->res[i], 0.0, first)) break;
+            first = false;
+        }
+    } else for (unsigned i = 0; i < r->nsteps; i++) {
         const seq_pstep_t *st = &r->steps[i];
         const seq_sres_t *rs = &r->res[i];
         if (st->kind != SQ_K_CALL) continue;
-        const size_t mark = bp_emit_len(&e);
-        bp_emit(&e, "%s{\"i\":%u,\"line\":%u,\"cmd\":", first ? "" : ",", i, st->line);
-        if (st->xf & SEQ_XF_WAIT) {
-            bp_emit_raw(&e, "\"wait_for\",\"sec\":\"body\"");
-            wait_json(&e, st, rs, sh);
-            bp_emit_raw(&e, "}");
-            if (rs->ran == 1) sh += rs->value;
-            if (!bp_emit_ok(&e)) { bp_emit_rewind(&e, mark); break; }
-            first = false;
-            continue;
-        }
-        {   /* the request begins {"cmd":"<verb>" */
-            const char *v = r->pool + st->req_off + 8;
-            char vb[24];
-            size_t vn = 0;
-            while (v[vn] && v[vn] != '"' && vn + 1 < sizeof(vb)) { vb[vn] = v[vn]; vn++; }
-            vb[vn] = '\0';
-            bp_emit_jstr(&e, vb);
-        }
-        bp_emit(&e, ",\"sec\":\"%s\"", sec[st->sec < 3 ? st->sec : 2]);
-        const double ssh = st->sec == SQ_SEC_BODY ? sh : 0.0;
-        if (st->sec != SQ_SEC_SETUP) bp_emit(&e, ",\"planned_us\":%ld", rnd((double)to_us(st->t) + ssh));
-        if (rs->ran) {
-            if (st->sec != SQ_SEC_SETUP) bp_emit(&e, ",\"issued_us\":%ld,\"end_us\":%ld,\"late_us\":%ld", rnd(rs->issued_us + ssh), rnd(rs->end_us + ssh), (long)rs->late_us);
-            bp_emit(&e, ",\"ok\":%s", rs->ran == 1 ? "true" : "false");
-            if (st->flags & SQ_SF_RESULT && rs->ran == 1) { char nb[40]; seq_fmt_num(rs->value, nb, sizeof(nb)); bp_emit(&e, ",\"data\":{\"value\":%s}", nb); }
-        } else bp_emit_raw(&e, ",\"ok\":false,\"ran\":false");
-        const bool bnd = st->level != SEQ_LV_BEST_EFFORT;
-        if (st->sec != SQ_SEC_SETUP) {
-            bp_emit(&e, ",\"level\":\"%s\"", st->level == SEQ_LV_HARD ? "hard" : bnd ? "bounded" : "best_effort");
-            if (st->res) bp_emit(&e, ",\"resource\":\"%s\"", seq_res_name(st->res));
-            if (bnd && rs->ran) {
-                char nb[24];
-                /* the write started late_ns after its target (planned time - its latency): the change landed then */
-                seq_fmt_num((double)st->t * 1e6 / (double)SEQ_TICKS_PER_S + (double)rs->late_ns / 1000.0 + ssh, nb, sizeof(nb));
-                bp_emit(&e, ",\"effect_us\":%s,\"masked_ns\":%lu,\"late_ns\":%ld", nb, (unsigned long)rs->masked_ns, (long)rs->late_ns);
-                if (rs->hard & SEQ_HR_APPLIED) { char q[24]; bp_emit(&e, ",\"fpga_ts\":%s", fmt_i64(rs->fpga_ts, q, sizeof(q))); }
-                if (rs->hard & SEQ_HR_FALLBACK) bp_emit_raw(&e, ",\"ran_bounded\":true");
-                if (rs->hard & SEQ_HR_BROKEN) bp_emit_raw(&e, ",\"guarantee_broken\":true");
-            }
-            if (st->xf & SEQ_XF_TRIGGER) bp_emit_raw(&e, ",\"trigger\":true");
-            if (st->xf & SEQ_XF_CHAIN) bp_emit_raw(&e, ",\"chained\":true");
-            if (st->xf & SEQ_XF_REACT) bp_emit_raw(&e, ",\"after_edge\":true");
-            if (st->conflict >= 0) bp_emit(&e, ",\"conflict_with\":%d", st->conflict);
-        }
-        bp_emit_raw(&e, bnd ? "}" : ",\"unsplit\":true}");
-        if (!bp_emit_ok(&e)) { bp_emit_rewind(&e, mark); break; }
+        if (!step_json(&e, r, i, rs, sh, first)) break;
+        if ((st->xf & SEQ_XF_WAIT) && rs->ran == 1) sh += rs->value;
         first = false;
     }
+    if (r->flow && r->occ_dropped) {   /* past SEQ_OCC_MAX: the counts of every step that ran more than once */
+        bp_emit(&e, "],\"steps_truncated\":{\"dropped\":%lu,\"per_step\":[", (unsigned long)r->occ_dropped);
+        bool f2 = true;
+        for (unsigned i = 0; i < r->nsteps; i++) {
+            const seq_ostat_t *o = &r->ostat[i];
+            if (o->n < 2u) continue;
+            const size_t mark = bp_emit_len(&e);
+            char q[24];
+            bp_emit(&e, "%s{\"i\":%u,\"count\":%lu,\"faults\":%lu,\"late_min_ns\":%ld,\"late_max_ns\":%ld,\"late_mean_ns\":%s}", f2 ? "" : ",", i,
+                    (unsigned long)o->n, (unsigned long)o->faults, (long)o->late_min_ns, (long)o->late_max_ns, fmt_i64(o->late_sum_ns / (int64_t)o->n, q, sizeof(q)));
+            if (!bp_emit_ok(&e)) { bp_emit_rewind(&e, mark); break; }
+            f2 = false;
+        }
+        bp_emit_raw(&e, "]}");
+        bp_emit_raw(&e, ",\"faults\":[");
+    } else
     bp_emit_raw(&e, "],\"faults\":[");
     if (r->failed) {
         const seq_pstep_t *fs = &r->steps[r->fault_step < r->nsteps ? r->fault_step : 0];
         const char *cat = r->aborted ? "abort" : r->timed_out ? "timeout" : r->fcat == SEQ_FC_WAIT ? "wait_timeout" : r->fcat == SEQ_FC_START ? "start_timeout" :
+                          r->fcat == SEQ_FC_DEADLINE ? (r->fault_id == SEQ_FM_WAIT_POLL ? "wait_timeout" : "deadline") :
                           r->fault_code[0] ? "step_error" : (r->nsteps && fs->kind == SQ_K_CHECK) ? "check" : "fail";
         bp_emit(&e, "{\"cat\":\"%s\",\"step\":%u,\"line\":%u,\"code\":", cat, r->fault_step, r->nsteps ? fs->line : 0);
         bp_emit_jstr(&e, r->fault_code);
