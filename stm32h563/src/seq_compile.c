@@ -157,7 +157,7 @@ static int expect_nl(cc_t *cc)
 
 static int too_big(cc_t *cc, const seq_tok_t *t)
 {
-    return fail_tok(cc, SEQ_E_TOO_MANY_STEPS, t, "the sequence is too large: a program is at most 8 KB", NULL, NULL,
+    return fail_tok(cc, SEQ_E_TOO_MANY_STEPS, t, "the sequence is too large: a program is at most 16 KB", NULL, NULL,
                     "split it into shorter sequences, or use fewer, simpler steps");
 }
 

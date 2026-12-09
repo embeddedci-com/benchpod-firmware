@@ -62,7 +62,7 @@
 #include <stdint.h>
 
 #define SQ_VERSION        1u
-#define SQ_PROG_MAX       8192u     /* bytes of one program */
+#define SQ_PROG_MAX       16384u    /* bytes of one program */
 #define SQ_SRC_MAX        16384u    /* bytes of source */
 #define SQ_STEPS_MAX      512u
 #define SQ_PARAMS_MAX     16u
@@ -77,7 +77,7 @@ enum { SQ_SEC_SETUP = 0, SQ_SEC_BODY = 1, SQ_SEC_FINALLY = 2 };
 enum { SQ_K_CALL = 1, SQ_K_SLEEP, SQ_K_AT, SQ_K_CHECK, SQ_K_FAIL, SQ_K_RETURN };
 #define SQ_SF_RESULT      1u     /* a CALL whose reply is bound to a local */
 #define SQ_EF_DEFER       1u     /* an EXPR that reads a result */
-#define SQ_STEP_HDR       12u
+#define SQ_STEP_HDR       16u    /* a STEP record before its argument list */
 
 /* value types: of a declared param, and of a value while evaluating */
 enum { SQ_TY_NUM = 0, SQ_TY_STR, SQ_TY_BYTES, SQ_TY_LIST, SQ_TY_ANY, SQ_TY_NONE };
