@@ -752,6 +752,9 @@ uint32_t signal_engine_la_change_units(void);
 int fpga_la_change_wait(void);
 /* The last capture that ended failed on CAP_OVF (a full buffer), not a timeout. */
 bool signal_engine_last_cap_overflowed(void);
+/* A timed sequence's capture (seq_cap.h): before and after the run's own CMD_CAPTURE write. */
+void fpga_seq_capture_arm(uint32_t adc_count, uint32_t la_count);
+void fpga_seq_capture_started(uint32_t adc_count, uint32_t adc_div, uint32_t la_count, uint32_t la_div);
 
 /* Poll an armed capture.  Returns 1 = done (the shared bus has been ACQUIRED for
    the MCU; read it back then release), 0 = still capturing, -1 = timeout. */

@@ -69,6 +69,7 @@ static const char *code_name(int c)
     case SEQ_E_TOO_LONG: return "seq_too_long";
     case SEQ_E_SCHEDULE: return "seq_schedule_conflict";
     case SEQ_E_LEVEL: return "seq_level_not_met";
+    case SEQ_E_CAPTURE: return "seq_capture_unavailable";
     default: return "seq_compile_error";
     }
 }
@@ -121,7 +122,7 @@ EXPORT("seq_compile") uint32_t seqw_compile(const char *src, uint32_t len, int32
  * from its request alone, with the same schedule check as the pod; the pod may still run a step best effort
  * (its pin state before the run decides, for example a pull-up change in 5 V mode). effect_us (bounded steps):
  * when the change reaches the pin (the planned time to 0.1 us; the pod starts the write that much earlier). */
-static char g_args[4096], g_wiring[4096], g_opts[256];
+static char g_args[4096], g_wiring[4096], g_opts[512];
 
 static void *plan_alloc(size_t n) { void *p = sdw_alloc((uint32_t)n); if (p) memset(p, 0, n); return p; }
 static void plan_release(void *p) { sdw_free(p); }
@@ -160,6 +161,8 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
         if (!strcmp(o.mark_steps, "null")) o.mark_steps[0] = '\0';
         if (bp_json_get(g_opts, "require", v, sizeof(v))) o.require = !strcmp(v, "bounded") ? SEQ_REQ_BOUNDED : !strcmp(v, "hard") ? SEQ_REQ_HARD : SEQ_REQ_NONE;
         o.allow_overlap = bp_json_flag(g_opts, "allow_overlap");
+        static char capture[SEQ_CAP_OPT_MAX];
+        if (bp_json_object(g_opts, "capture", capture, sizeof(capture))) o.capture = capture;
     }
     size_t plen = 0;
     seq_err_t err;
@@ -181,6 +184,7 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
         put(",\"line\":"); putn(err.line); put(",\"col\":"); putn(err.col);
         put(",\"message\":"); putj(err.msg); put(",\"fix\":"); putj(err.fix);
         if (rc == SEQ_E_LEVEL) { put(",\"level\":"); putj(err.other == SEQ_LV_BOUNDED ? "bounded" : "best_effort"); put(",\"required\":"); putj(err.res == SEQ_REQ_HARD ? "hard" : "bounded"); }
+        if (rc == SEQ_E_CAPTURE) { put(",\"reason\":"); putj(err.bp); }
         if (rc == SEQ_E_SCHEDULE) { put(",\"other\":"); put(err.other < 0 ? "-1" : ""); if (err.other >= 0) putn((unsigned long)err.other); put(",\"resource\":"); putj(err.bp); }
         put("}");
         return sdw_out_finish();
@@ -223,7 +227,15 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
         sdw_out_put(req, st->req_len);
         put("}");
     }
-    put("],\"total_us\":"); putn((unsigned long)(end_ticks * 1000000ull / SEQ_TICKS_PER_S)); put("}");
+    put("],\"total_us\":"); putn((unsigned long)(end_ticks * 1000000ull / SEQ_TICKS_PER_S));
+    if (r.cap.state) {   /* the run's capture: its window from t0, rates and sample counts (the pod's gateware may lower them) */
+        char cj[640];
+        bp_emit_t ce;
+        bp_emit_init(&ce, cj, sizeof(cj));
+        seq_cap_json(&r.cap, &ce, false, -1);
+        if (bp_emit_ok(&ce)) { put(",\"capture\":"); sdw_out_put(cj, bp_emit_len(&ce)); }
+    }
+    put("}");
     seq_run_free(&r);
     return sdw_out_finish();
 }

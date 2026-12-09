@@ -27,6 +27,10 @@
 #include "b64url.h"
 #include "la_pins.h"        /* capture-trigger parsing/messages */
 #include "sensor_mgr.h"   /* sensor_la: an I2C instance's pins */
+#include "seq_cap.h"        /* a timed sequence's own capture */
+#include "board_caps.h"
+#include "module_link.h"    /* module_is_off */
+#include "i2c_bus.h"        /* analog_path_set, adc_range_get */
 #if defined(BENCHPOD_EMI_TEST)
 #include "emi_test.h"     /* emi_test_readback_on: `emi readback off` */
 #endif
@@ -356,9 +360,12 @@ static void capture_trigger_done(void) {
 /* True while any async capture path owns the shared buffers: a v2 PSRAM
    capture/measure (v2cap), a deep LA→PSRAM capture (lacap), a unified capture
    (dualcap), or a paced bulk send (bulk). */
+/* A timed sequence's capture (seq_cap.h) from its arm to its end. */
+static struct { bool active; } seqcap;
+
 bool capture_busy(void) {
     return v2cap.active || lacap.active || chgscan.active || dualcap.active || sensla.active ||
-           sensla.reading || bulk.active;
+           sensla.reading || bulk.active || seqcap.active;
 }
 
 /* Scratch for one PSRAM-sourced chunk (deep LA capture read-back).  Sized to one
@@ -1863,4 +1870,96 @@ void handle_la_capture(int conn_id, const char *json) {
     lacap.rate_hz  = (uint32_t)lroundf(la_actual);
     lacap.chg_k    = chg_k;
     lacap.pre      = pre;
+}
+
+/* ---- a timed sequence's own capture (seq_cap.h, docs/API.md "Capture during a run") ----
+   The run plans it (seq_cap.c, prepare), arms it here before its t0, writes the CMD_CAPTURE frame itself at
+   its time with interrupts masked (seq_run.c), and polls it here after the body. While it records it counts
+   in capture_busy(): heavy commands and every W25Q session (bus_busy_reason) wait, as for capture_dual. The
+   samples stay in the PSRAM: capture_read streams them (last_cap), until the next capture. */
+#define SEQCAP_CONN (-3)   /* the heavy gate's owner while it runs (ADC_SEQ_CONN is -2) */
+
+int seq_cap_pod_facts(seq_cap_facts_t *f, char *why, size_t wc)
+{
+    f->gw = signal_engine_fpga_version();
+    if (!f->gw) f->gw = 1;   /* the iCE40 does not answer: refused as too old (0 is the planner's newest) */
+    f->adc = board_caps()->analog.present && !module_is_off();
+    f->dac_bytes = signal_engine_dac_resident_bytes();
+    if (capture_busy() || heavy_owner_conn() != -1 || load_bin_owner() >= 0) {
+        snprintf(why, wc, "capture: a capture, upload, DAC stream or loop holds the capture engine");
+        return -1;
+    }
+    return 0;
+}
+
+/* The kept samples as capture_read's: the read-back covers them until anything writes over them. */
+static void seqcap_publish(const seq_cap_t *c)
+{
+    last_cap.valid = c->la_got || c->adc_got;
+    last_cap.adc_samples = c->adc_got;
+    last_cap.la_samples = c->la_got;
+    last_cap.adc_rate_hz = c->adc_got ? FPGA_HFOSC_HZ / c->adc_div : 0u;
+    last_cap.la_rate_hz = c->la_got ? FPGA_HFOSC_HZ / c->la_div : 0u;
+    if (last_cap.valid)
+        psram_regions_track(signal_engine_adc_cap_base(), c->adc_got * 2u, signal_engine_la_cap_base(), c->la_got * 2u);
+}
+
+static void seqcap_end(void)
+{
+    seqcap.active = false;
+    heavy_release(SEQCAP_CONN);
+}
+
+int seq_cap_pod(int op, seq_cap_t *c)
+{
+    switch (op) {
+    case SEQ_CAP_ARM: {
+        if (!command_handler_acquire_adc(SEQCAP_CONN)) return -1;
+        static const analog_path_t k_src[] = { ANALOG_PATH_OFF, ANALOG_PATH_ADC_EXT, ANALOG_PATH_CAL1, ANALOG_PATH_CAL2, ANALOG_PATH_CURRENT_IN };
+        if (c->adc_on && c->adc_src && c->adc_src < 5u) {
+            if (analog_path_set(k_src[c->adc_src]) != 0) { heavy_release(SEQCAP_CONN); return -1; }
+            sleep_ms(20);    /* the relays and the front end settle, as adc_read */
+        }
+        c->adc_range = adc_range_get() == ADC_RANGE_LOW;
+        last_cap.valid = false;   /* the regions are written over */
+        (void)fpga_set_trigger(0u, 0u);          /* the run's write starts it, no pin trigger (-2: none on this gateware) */
+        if (fpga_set_capture_bases(0u, c->adc_n ? c->adc_base : signal_engine_adc_cap_base()) != 0) { heavy_release(SEQCAP_CONN); return -1; }
+        fpga_set_dac_stop_after_us(0u);
+        fpga_seq_capture_arm(c->adc_n, c->la_n);
+        seqcap.active = true;
+        return 0;
+    }
+    case SEQ_CAP_STARTED:
+        fpga_seq_capture_started(c->adc_n, c->adc_div, c->la_n, c->la_div);
+        return 0;
+    case SEQ_CAP_POLL: {
+        const int r = fpga_capture_psram_wait();
+        if (r == 0) return 1;
+        if (r > 0) {   /* done: the bus is held */
+            if (c->adc_n >= 4u && fpga_capture_adc_sentinel_survived()) {
+                fpga_capture_psram_release();
+                signal_engine_psram_report_wedge();
+                seqcap_end();
+                return -SEQ_CAPE_NOT_WRITTEN;
+            }
+            c->la_got = c->la_n;
+            c->adc_got = c->adc_n;
+            seqcap_publish(c);
+            fpga_capture_psram_release();
+            seqcap_end();
+            return 0;
+        }
+        const bool ovf = signal_engine_last_cap_overflowed();
+        fpga_capture_abort();   /* a timeout leaves the fabric capturing */
+        seqcap_end();
+        return ovf ? -SEQ_CAPE_OVERFLOW : -SEQ_CAPE_TIMEOUT;
+    }
+    case SEQ_CAP_STOP:
+        fpga_capture_abort();
+        seqcap_publish(c);
+        seqcap_end();
+        return 0;
+    default:
+        return -1;
+    }
 }

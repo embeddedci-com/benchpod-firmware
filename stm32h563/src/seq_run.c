@@ -366,6 +366,92 @@ static void mark_now(seq_run_t *r, unsigned i)
     post_one(r, st->frame, i);
 }
 
+/* ---- the run's capture (phase 3) ---- */
+/* Not on the timed path (cap_start's write is run_split's): small, never inlined into seq_pump. */
+#define NS_PER_TICK (1000000000u / (uint32_t)SEQ_TICKS_PER_S)   /* 4: SEQ_TICKS_PER_S divides a second's ns */
+_Static_assert(1000000000ull % SEQ_TICKS_PER_S == 0, "NS_PER_TICK");
+#if defined(__GNUC__) && !defined(__clang__)
+#define SEQ_COLD __attribute__((noinline, optimize("Os")))
+#elif defined(__GNUC__)
+#define SEQ_COLD __attribute__((noinline))
+#else
+#define SEQ_COLD
+#endif
+
+/* Before t0, interrupts on: route the ADC, the regions, the bus to the iCE40. A capture that cannot be armed
+   is reported in the result (capture.error); the run goes on. */
+SEQ_COLD static void cap_arm(seq_run_t *r, bool go)
+{
+    seq_cap_t *c = &r->cap;
+    if (c->state != SEQ_CAPS_PLANNED) return;
+    if (!go) { c->state = SEQ_CAPS_DONE; c->err = SEQ_CAPE_SKIPPED; return; }
+    if (!r->h.cap || r->h.cap(r->h.ctx, SEQ_CAP_ARM, c) != 0) { c->state = SEQ_CAPS_DONE; c->err = SEQ_CAPE_ARM; return; }
+    c->state = SEQ_CAPS_ARMED;
+}
+
+/* End it now (an abort, a timeout, a start that failed): keep what the writer has (from the start edge to
+   now), or nothing. */
+/* seq_cap.h: resident, the executor stops a capture with it. */
+SEQ_COLD uint32_t seq_cap_recorded(uint64_t clk, uint32_t div, uint32_t n, uint32_t lat_clk)
+{
+    if (!div || !n || clk <= lat_clk) return 0;
+    const uint64_t got = (clk - lat_clk) / div;   /* sample i is latched (i + 1) periods after the start */
+    return got <= 1u ? 0u : got - 1u >= n ? n : (uint32_t)(got - 1u);   /* one held back: the writer's margin */
+}
+
+SEQ_COLD static void cap_stop(seq_run_t *r, int err, bool keep)
+{
+    seq_cap_t *c = &r->cap;
+    if (c->state != SEQ_CAPS_ARMED && c->state != SEQ_CAPS_STARTED) return;
+    c->la_got = c->adc_got = 0;
+    if (keep && c->state == SEQ_CAPS_STARTED) {
+        const uint64_t now = now_ext(r), edge = c->issued + c->comp_ns / NS_PER_TICK;
+        const uint64_t clk = now > edge ? (now - edge) * (SEQ_CAP_CLK_HZ / 1000000u) / (SEQ_TICKS_PER_S / 1000000u) : 0u;
+        c->la_got = seq_cap_recorded(clk, c->la_div, c->la_n, 0u);
+        c->adc_got = seq_cap_recorded(clk, c->adc_div, c->adc_n, SEQ_CAP_ADC_LAT_CLK);
+    }
+    if (r->h.cap) (void)r->h.cap(r->h.ctx, SEQ_CAP_STOP, c);
+    c->state = SEQ_CAPS_DONE;
+    if (err > c->err || c->err == SEQ_CAPE_MEMORY) c->err = (uint8_t)err;
+}
+
+/* After finally: wait for the capture's end (its own sample count). 1: still recording. */
+SEQ_COLD static int cap_wait(seq_run_t *r)
+{
+    seq_cap_t *c = &r->cap;
+    if (c->state == SEQ_CAPS_ARMED) { cap_stop(r, SEQ_CAPE_SKIPPED, false); return 0; }
+    if (c->state != SEQ_CAPS_STARTED) return 0;
+    if (r->aborted) { cap_stop(r, SEQ_CAPE_ABORTED, true); return 0; }
+    const int rc = r->h.cap(r->h.ctx, SEQ_CAP_POLL, c);
+    if (rc == 1) {
+        if (now_ext(r) <= r->cap_dl) return 1;
+        cap_stop(r, SEQ_CAPE_TIMEOUT, false);
+        return 0;
+    }
+    c->state = SEQ_CAPS_DONE;
+    if (rc < 0) { c->la_got = c->adc_got = 0; c->err = (uint8_t)-rc; }
+    return 0;
+}
+
+/* At its time before t0: the capture's start write, masked like a bounded step's. 1: not yet, 0 started,
+   -1 failed. */
+SEQ_COLD static int cap_start(seq_run_t *r, uint64_t now)
+{
+    seq_cap_t *c = &r->cap;
+    const uint64_t target = r->t0 - c->back_ns / NS_PER_TICK;   /* lead[1] holds it: t0 is later */
+    if (target > now + SEQ_SPIN_TICKS) return 1;
+    seq_sres_t rs;
+    const int rc = run_split(r, c->frame, target, &rs);
+    c->issued = target + (uint32_t)(rs.late_ns > 0 ? rs.late_ns : 0) / NS_PER_TICK;
+    c->late_ns = rs.late_ns;
+    c->masked_ns = rs.masked_ns;
+    if (rc != 0) { cap_stop(r, SEQ_CAPE_START, false); return -1; }
+    c->state = SEQ_CAPS_STARTED;
+    (void)r->h.cap(r->h.ctx, SEQ_CAP_STARTED, c);
+    r->cap_dl = c->issued + ((uint64_t)c->dur_ms + 2000u) * (SEQ_TICKS_PER_S / 1000u);   /* its window, the writer, the poll */
+    return 0;
+}
+
 static void finish(seq_run_t *r)
 {
     posts(r);
@@ -419,11 +505,13 @@ SEQ_HOT int seq_pump(seq_run_t *r)
                     if (rc == 0) { post_one(r, r->pre_frame, r->next); r->mark_dirty = true; }
                     else fault(r, r->next, "", "mark_steps: the FPGA write timed out");
                 }
+                cap_arm(r, go && !r->failed);
                 r->phase = 1;
                 r->t0 = now_ext(r) + r->lead[1];
                 continue;
             }
             if (r->phase == 1u) {
+                if (r->aborted || r->timed_out) cap_stop(r, SEQ_CAPE_ABORTED, true);
                 mark_reset(r);
                 r->phase = 2;
                 while (r->next < r->nsteps && r->steps[r->next].sec < 2u) r->next++;
@@ -431,10 +519,15 @@ SEQ_HOT int seq_pump(seq_run_t *r)
                 r->t0 = now_ext(r);
                 continue;
             }
+            if (cap_wait(r)) return SEQ_PUMP_PENDING;
             finish(r);
             return SEQ_PUMP_DONE;
         }
         uint64_t now = now_ext(r);
+        if (r->phase == 1u && r->cap.state == SEQ_CAPS_ARMED) {   /* the capture's start, before the trigger and the steps */
+            if (cap_start(r, now) == 1) return SEQ_PUMP_PENDING;
+            continue;
+        }
         if (r->phase == 1u && !r->trig_done && r->trig_frame != SQ_NONE && r->trig_step < 0 && r->h.split_exec) {
             const uint64_t target = r->t0 - ns_ticks(r->trig_comp_ns);
             if (target > now + SEQ_SPIN_TICKS) return SEQ_PUMP_PENDING;

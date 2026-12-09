@@ -63,7 +63,7 @@
 # features/features.json (hosts) and stm32h563/src/bp_features.h (firmware).
 
 schema = 1
-revision = 31
+revision = 32
 api = 2
 min_client_api = 2
 floor = "3.9.2"
@@ -1152,3 +1152,9 @@ firmware = "next"
 dated = "code"
 docs = "API.md#timing-levels"
 note = "Timed sequences, phase 2: gpio and la_step steps whose pin state is known before the run are split: their FPGA frames are built at prepare and written at the deadline with interrupts masked (bounded, within 2 us). Each step's result says its level, resource, effect_us and masked_ns, the run's timing object the worst lateness. Run options trigger_out, mark_steps, require=\"bounded\" and allow_overlap; the trigger_out builtin. Two steps that collide on a resource are refused (seq_schedule_conflict), require=\"bounded\" with a best-effort step too (seq_level_not_met)."
+[features.sequence_capture]
+rev = 32
+firmware = "next"
+dated = "code"
+docs = "API.md#capture-during-a-run"
+note = "Timed sequences, phase 3: the run option capture records LA channels and optionally the ADC into the PSRAM from pre_us before t0 to post_us after the body's last step. It is armed before t0 and started by a masked write of its own; the run's result gets a capture object (la_t0_sample, la_rate_hz, la_samples, adc_t0_sample, adc_rate_hz, adc_samples, truncated, error) and capture_read reads the samples. A capture that cannot be armed refuses the run (seq_capture_unavailable); one that stops early reports capture.error and the run completes. seq_plan reports the window."

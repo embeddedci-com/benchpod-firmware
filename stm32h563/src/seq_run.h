@@ -15,6 +15,7 @@
 
 #include "seq_prog.h"
 #include "seq_split.h"
+#include "seq_cap.h"
 
 /* The sequence clock: a free-running 32-bit counter at this rate (TIM5 on the pod); the executor
    extends it to 64 bits, so a run may last an hour. */
@@ -88,6 +89,16 @@ typedef struct {
     /* A frame with SEQ_FF_PRE: the hardware prepared just before the window, interrupts on (an ADC capture
        armed); 0, or <0: the step does not run (a fault). undo: the window failed after a good pre. */
     int  (*split_pre)(void *ctx, const seq_frame_t *f, bool undo);
+
+    /* ---- the run's capture (phase 3, seq_cap.h; NULL: a run with `capture` is refused) ---- */
+    /* Prepare only: what the plan needs from the pod (gateware, the ADC, a resident DAC waveform); 0, or <0
+       with why: the capture engine is in use. NULL: the planner's defaults. */
+    int  (*cap_facts)(void *ctx, seq_cap_facts_t *f, char *why, size_t wcap);
+    /* The executor, interrupts on: SEQ_CAP_ARM before t0 (route the ADC, name the regions, the sentinel, the
+       bus to the iCE40; 0 or <0), SEQ_CAP_STARTED right after the start write (0), SEQ_CAP_POLL after the
+       body (1 recording, 0 done: la_got/adc_got set, -SEQ_CAPE_*), SEQ_CAP_STOP (end it now, keep
+       la_got/adc_got samples; 0). */
+    int  (*cap)(void *ctx, int op, seq_cap_t *c);
 } seq_hooks_t;
 
 #define SEQ_SPLIT_BOUNDED  0
@@ -101,6 +112,7 @@ typedef struct {
     char    mark_steps[24];           /* this pin toggles with every timed body step ("" none) */
     uint8_t require;                  /* SEQ_REQ_* */
     bool    allow_overlap;            /* schedule conflicts are warnings */
+    const char *capture;              /* the capture option's JSON object (NULL none); prepare only: NULL after it */
 } seq_opts_t;
 enum { SEQ_REQ_NONE = 0, SEQ_REQ_BOUNDED, SEQ_REQ_HARD };
 
@@ -196,6 +208,9 @@ typedef struct seq_run {
     uint32_t    post_max_ns;          /* the longest run of post operations between two steps (result: timing.max_post_ns) */
     int16_t     async;                /* the step whose transfer still runs after its window (SEQ_FF_ASYNC), -1 none */
     uint64_t    async_dl;             /* ticks: it is stopped (a fault) when not done by then */
+    /* phase 3 */
+    seq_cap_t   cap;                  /* the run's capture (state SEQ_CAPS_OFF: none) */
+    uint64_t    cap_dl;               /* ticks: the capture must have ended by then */
 } seq_run_t;
 
 /* Prepare: bind `args_json` (the run request's args object, or NULL), resolve names, evaluate, build the

@@ -95,7 +95,12 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1 };
 #define SEQ_FPGA_SETUP_NS     200u     /* chip select low to the first clock */
 #define SEQ_FPGA_TAIL_NS      400u     /* last bit to chip select high (EOT, flags, SPI off) */
 #define SEQ_FPGA_GAP_NS       200u     /* chip select high between two frames */
-#define SEQ_FPGA_DECODE_NS    125u     /* last bit to the pin (3 clocks at 24 MHz) */
+#define SEQ_FPGA_DECODE_NS    125u     /* last bit to the pin, GPIO_SET (3 clocks at 24 MHz) */
+/* GPIO_STEP (la_step, trigger_out's pulse): the stepper's first edge comes about 5 clocks after GPIO_SET's.
+   Measured relative to GPIO_SET: bench 2026-12-09, benchpod-30a9f1 (gw 68), seq-phase3 2ffe6bc4, a run's
+   capture at 12 and 6 MS/s, 5 runs each: a trigger_out pulse landed 0.21 us later than a gpio step against
+   the same model (mean of -0.12 and -0.33 us). */
+#define SEQ_FPGA_STEP_DECODE_NS 335u
 /* dac_out: the fabric sends the 24-bit DAC8554 frame after the DAC_CTRL frame (about 1.2 us when the DAC
    is idle), then the output moves (its slew and settling are not in this number). Phase 0 measured the
    whole DAC_CTRL write through the HAL path at 10.8 us typical, 11.7 us p99. */

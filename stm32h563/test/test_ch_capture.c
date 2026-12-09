@@ -22,6 +22,8 @@
 #include "b64url.h"
 #include "stm32h5xx_hal.h"
 #include "pico_compat.h"
+#include "i2c_bus.h"
+#include "seq_cap.h"
 
 static int fails;
 #define CHECK(cond, ...) do { if (!(cond)) { printf("FAIL %s:%d: ", __func__, __LINE__); \
@@ -157,6 +159,18 @@ uint32_t signal_engine_dac_resident_bytes(void) { return 0; }
 uint32_t signal_engine_la_max_samples(bool adc) { (void)adc; return 4000000u; }
 uint32_t signal_engine_adc_max_samples(void) { return 2000000u; }
 void signal_engine_psram_report_wedge(void) {}
+/* a timed sequence's capture (seq_cap_pod) */
+static int g_seq_arms, g_seq_starts, g_path_set = -1, g_sleeps;
+static uint32_t g_seq_adc_n, g_seq_la_n;
+bool command_handler_acquire_adc(int c) { if (g_owner != -1) return false; g_owner = c; return true; }
+int heavy_owner_conn(void) { return g_owner; }
+int load_bin_owner(void) { return -1; }
+bool module_is_off(void) { return false; }
+void sleep_ms(uint32_t ms) { g_sleeps += (int)ms; }
+int analog_path_set(analog_path_t p) { g_path_set = (int)p; return 0; }
+adc_range_t adc_range_get(void) { return ADC_RANGE_NORMAL; }
+void fpga_seq_capture_arm(uint32_t adc_n, uint32_t la_n) { g_seq_arms++; g_seq_adc_n = adc_n; g_seq_la_n = la_n; }
+void fpga_seq_capture_started(uint32_t an, uint32_t ad, uint32_t ln, uint32_t ld) { (void)an; (void)ad; (void)ln; (void)ld; g_seq_starts++; }
 
 /* ---- reply parsing --------------------------------------------------------------------- */
 /* Walk the newline-separated frames of g_tx: dense values go to dense[], LA edges are expanded
@@ -658,6 +672,61 @@ static void test_sensor_la_immediate_and_errors(void) {
     g_gw = 47; g_wait_rc = 0; g_rate_hz = 0;
 }
 
+/* A timed sequence's own capture: armed (the ADC routed, the gate held), polled to its end, the samples
+   published for capture_read with the run's rates; an overflow keeps nothing; a stop keeps what it had. */
+static void test_seq_capture(void) {
+    for (size_t i = 0; i < 1000; i++) g_adc[i] = (uint16_t)(i * 5);
+    for (size_t i = 0; i < 2000; i++) g_la[i] = (uint16_t)((i / 250) & 1);
+    seq_cap_facts_t f;
+    char why[96];
+    g_gw = 60;
+    CHECK(seq_cap_pod_facts(&f, why, sizeof(why)) == 0 && f.gw == 60 && f.adc && f.dac_bytes == 0, "facts");
+    seq_cap_t c;
+    memset(&c, 0, sizeof(c));
+    c.adc_on = 1; c.adc_src = SEQ_CAP_SRC_CAL1; c.adc_n = 1000; c.adc_div = 60; c.la_n = 2000; c.la_div = 2; c.adc_base = 4000;
+    g_wait_rc = 0;
+    CHECK(seq_cap_pod(SEQ_CAP_ARM, &c) == 0 && g_seq_arms == 1 && g_seq_adc_n == 1000 && g_seq_la_n == 2000, "arm");
+    CHECK(g_path_set == ANALOG_PATH_CAL1 && g_sleeps >= 20 && capture_busy() && g_owner != -1, "routed, settled, busy (owner %d)", g_owner);
+    CHECK(seq_cap_pod_facts(&f, why, sizeof(why)) != 0, "facts while it records: busy");
+    CHECK(!heavy_begin(3), "a heavy command waits");
+    CHECK(seq_cap_pod(SEQ_CAP_STARTED, &c) == 0 && g_seq_starts == 1, "started");
+    CHECK(seq_cap_pod(SEQ_CAP_POLL, &c) == 1, "still recording");
+    g_wait_rc = 1;
+    CHECK(seq_cap_pod(SEQ_CAP_POLL, &c) == 0 && c.la_got == 2000 && c.adc_got == 1000 && !capture_busy() && g_owner == -1 && !g_bus, "done");
+    g_wait_rc = 0;
+    clear_tx();
+    handle_capture_read(1, "{\"cmd\":\"capture_read\",\"offset\":0,\"enc\":\"dec\"}");
+    pump_all();
+    parse(d, &nd, l, &nl, &more, first, sizeof(first));
+    CHECK(strstr(first, "\"adc_sample_rate_hz\":400000,\"la_sample_rate_hz\":12000000,") != NULL, "first frame: %.120s", first);
+    CHECK(nd == 1000 && nl == 2000 && !more && d[999] == g_adc[999] && l[250] == 1 && l[499] == 1 && l[500] == 0, "read back adc %zu la %zu", nd, nl);
+
+    /* an overflow: nothing kept, the gate free again */
+    memset(&c, 0, sizeof(c));
+    c.la_n = 2000; c.la_div = 2;
+    CHECK(seq_cap_pod(SEQ_CAP_ARM, &c) == 0, "arm 2");
+    g_wait_rc = -1; g_ovf = true;
+    const int aborts = g_aborts;
+    CHECK(seq_cap_pod(SEQ_CAP_POLL, &c) == -SEQ_CAPE_OVERFLOW && g_aborts == aborts + 1 && !capture_busy() && g_owner == -1, "overflow");
+    g_wait_rc = 0; g_ovf = false;
+    clear_tx();
+    handle_capture_read(1, "{\"cmd\":\"capture_read\",\"offset\":0}");
+    CHECK(strstr(g_err, "no capture") != NULL, "nothing to read after an overflow: %s", g_err);
+
+    /* stopped early (an abort): the samples the executor counted */
+    memset(&c, 0, sizeof(c));
+    c.la_n = 2000; c.la_div = 2;
+    CHECK(seq_cap_pod(SEQ_CAP_ARM, &c) == 0, "arm 3");
+    c.la_got = 700;
+    CHECK(seq_cap_pod(SEQ_CAP_STOP, &c) == 0 && !capture_busy() && g_owner == -1, "stop");
+    clear_tx();
+    handle_capture_read(1, "{\"cmd\":\"capture_read\",\"offset\":0,\"enc\":\"dec\"}");
+    pump_all();
+    parse(d, &nd, l, &nl, &more, first, sizeof(first));
+    CHECK(nd == 0 && nl == 700 && !more, "kept la %zu", nl);
+    g_gw = 47;
+}
+
 int main(void) {
     test_la_capture_send();
     test_test_pattern_decimal_paced();
@@ -673,6 +742,7 @@ int main(void) {
     test_sensor_la_waits_for_start();
     test_sensor_la_timeout();
     test_sensor_la_immediate_and_errors();
+    test_seq_capture();
     free(g_tx);
     if (fails) { printf("test_ch_capture: %d FAILED\n", fails); return 1; }
     printf("test_ch_capture: all passed\n");

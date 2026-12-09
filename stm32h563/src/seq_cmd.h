@@ -46,6 +46,9 @@ typedef struct {
     int  (*split_post)(void *ctx, const seq_frame_t *f, double *value, char *why, size_t wcap);
     int  (*split_poll)(void *ctx, bool stop);
     int  (*split_pre)(void *ctx, const seq_frame_t *f, bool undo);
+    /* The run's capture (seq_hooks_t, phase 3); NULL: a run with `capture` is refused. */
+    int  (*cap_facts)(void *ctx, seq_cap_facts_t *f, char *why, size_t wcap);
+    int  (*cap)(void *ctx, int op, seq_cap_t *c);
 } seq_ports_t;
 
 #define SEQ_PORT_NO_BLOB   100

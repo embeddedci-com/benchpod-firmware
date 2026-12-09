@@ -129,9 +129,10 @@ typedef enum {
     BP_E_SEQ_RESULT_GONE = 109,
     BP_E_SEQ_SCHEDULE_CONFLICT = 110,
     BP_E_SEQ_LEVEL_NOT_MET = 111,
+    BP_E_SEQ_CAPTURE_UNAVAILABLE = 112,
 } bp_errcode_t;
 
-#define BP_E_LAST 111
+#define BP_E_LAST 112
 #define BP_ERR_ARGS_MAX 5   /* the most args one code has */
 
 /* One value sent with a code: key, and either a string (is_str) or an integer. */
@@ -1502,6 +1503,19 @@ static inline const char *bp_note_seq_level_not_met(char *buf, size_t cap, int32
 static inline const char *bp_tag_seq_level_not_met(const char *text, int32_t step, int32_t line, const char *level, const char *required, const char *detail) {
     const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"level", level, 0, 1}, {"required", required, 0, 1}, {"detail", detail, 0, 1} };
     return bp_err_tag(text, BP_E_SEQ_LEVEL_NOT_MET, a, 5);
+}
+/* BP0112: The run's capture cannot be armed ({reason}): {detail} */
+static inline void bp_err_seq_capture_unavailable(int conn_id, const char *reason, const char *detail, const char *fix) {
+    const bp_err_arg_t a[] = { {"reason", reason, 0, 1}, {"detail", detail, 0, 1}, {"fix", fix, 0, 1} };
+    bp_error_send(conn_id, BP_E_SEQ_CAPTURE_UNAVAILABLE, a, 3);
+}
+static inline const char *bp_note_seq_capture_unavailable(char *buf, size_t cap, const char *reason, const char *detail, const char *fix) {
+    const bp_err_arg_t a[] = { {"reason", reason, 0, 1}, {"detail", detail, 0, 1}, {"fix", fix, 0, 1} };
+    return bp_err_note(buf, cap, BP_E_SEQ_CAPTURE_UNAVAILABLE, a, 3);
+}
+static inline const char *bp_tag_seq_capture_unavailable(const char *text, const char *reason, const char *detail, const char *fix) {
+    const bp_err_arg_t a[] = { {"reason", reason, 0, 1}, {"detail", detail, 0, 1}, {"fix", fix, 0, 1} };
+    return bp_err_tag(text, BP_E_SEQ_CAPTURE_UNAVAILABLE, a, 3);
 }
 
 #endif /* BP_ERRORS_H */

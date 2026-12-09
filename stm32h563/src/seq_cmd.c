@@ -189,6 +189,7 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
         return bad(f, "wiring must be an object of at most 511 bytes: send only the names the sequence uses");
     seq_opts_t o;
     memset(&o, 0, sizeof(o));
+    char capture[SEQ_CAP_OPT_MAX];
     {
         char v[24];
         if (bp_json_get_fit(json, "trigger_out", o.trigger_out, sizeof(o.trigger_out)) < 0 ||
@@ -201,6 +202,11 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
             else if (strcmp(v, "best_effort")) return bad(f, "require must be \"bounded\" (or \"hard\", from phase 4)");
         }
         o.allow_overlap = bp_json_flag(json, "allow_overlap");
+        if (bp_json_object(json, "capture", capture, sizeof(capture))) o.capture = capture;
+        else {
+            if (bp_json_get(json, "capture", v, sizeof(v)) ? strcmp(v, "null") != 0 : strstr(json, "\"capture\":") != NULL)
+                return bad(f, "capture must be an object of at most 191 bytes");
+        }
     }
     if (s.ports->clock_acquire && !s.ports->clock_acquire()) { f->kind = SEQ_X_BUSY; return -1; }
     s.conn = conn;
@@ -210,7 +216,7 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
                             .alloc = h_alloc, .release = h_release, .result = h_result, .before_body = h_before_body,
                             .split_prep = p->split_prep, .split_session = p->split_session, .link_bit_ns = p->link_bit_ns,
                             .mask = p->mask, .unmask = p->unmask, .split_exec = p->split_exec, .split_post = p->split_post,
-                            .split_poll = p->split_poll, .split_pre = p->split_pre };
+                            .split_poll = p->split_poll, .split_pre = p->split_pre, .cap_facts = p->cap_facts, .cap = p->cap };
     seq_err_t err;
     const int prc = s.ports->prepare(&s.run, &h, s.prog, s.prog_len, has_args ? args : NULL, &o, &err);
     if (prc != 0) {

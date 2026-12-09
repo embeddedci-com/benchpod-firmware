@@ -78,6 +78,8 @@ static int p_split_exec(void *c, const seq_frame_t *f)
 static int p_split_poll(void *c, bool stop) { (void)c; return i2c_bus_seq_poll(stop); }
 static int p_split_post(void *c, const seq_frame_t *f, double *v, char *why, size_t wc) { (void)c; return seq_pod_post(f, v, why, wc); }
 static int p_split_pre(void *c, const seq_frame_t *f, bool undo) { (void)c; return seq_pod_pre(f, undo); }
+static int p_cap_facts(void *c, seq_cap_facts_t *f, char *why, size_t wc) { (void)c; return seq_cap_pod_facts(f, why, wc); }
+static int p_cap(void *c, int op, seq_cap_t *cp) { (void)c; return seq_cap_pod(op, cp); }
 static uint32_t p_link_bit_ns(void *c) { (void)c; return fpga_link_div() * 4u; }   /* SPI1 kernel 250 MHz: 4 ns a divider step */
 
 static const seq_ports_t k_ports = {
@@ -86,7 +88,7 @@ static const seq_ports_t k_ports = {
     .before_body = p_before_body,
     /* split_prep, split_session and wire_profile live in the seqp image: xip_seqp_mod.c sets them around prepare */
     .link_bit_ns = p_link_bit_ns, .mask = p_mask, .unmask = p_unmask, .split_exec = p_split_exec, .split_post = p_split_post,
-    .split_poll = p_split_poll, .split_pre = p_split_pre,
+    .split_poll = p_split_poll, .split_pre = p_split_pre, .cap_facts = p_cap_facts, .cap = p_cap,
 };
 
 void seq_poll(void) { seq_cmd_poll(&k_ports); }
@@ -119,6 +121,7 @@ static void send_fail(int conn_id, const seq_fail_t *f)
         bp_err_seq_level_not_met(conn_id, step, line, e->other == SEQ_LV_BOUNDED ? "bounded" : "best_effort",
                                  e->res == SEQ_REQ_HARD ? "hard" : "bounded", e->msg);
         break;
+    case SEQ_E_CAPTURE: bp_err_seq_capture_unavailable(conn_id, e->bp, e->msg, e->fix); break;
     case SEQ_E_TOO_MANY_STEPS: bp_err_seq_too_many_steps(conn_id, e->msg); break;
     case SEQ_E_NOT_TIMED: bp_err_seq_step_not_timed(conn_id, step, line, e->msg); break;
     case SEQ_E_TIME_BACKWARDS: bp_err_seq_time_backwards(conn_id, step, line, e->msg); break;

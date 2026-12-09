@@ -14,6 +14,7 @@
  * Real code: seq_prep/seq_run/seq_result/seq_split, seq_split_pod.c + seq_pod.c (the pod's split), the
  * pin handlers (command_handler_pins.c), la_pins.c, the pull layer. Fakes: the FPGA, the clock, the board.
  */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -340,6 +341,7 @@ static void test_frames(void)
 
 /* ---- full runs: prepare + executor on the pod's hooks ----------------------------------- */
 static uint64_t g_clock;
+static uint64_t g_cap_exec_clock;   /* when the capture's start write ran */
 static unsigned g_masked, g_unmasked, g_execs, g_alloc_live;
 static uint32_t g_exec_extra;
 static uint64_t g_post_cost;           /* ticks one post step takes (the pod's measured cost, about 10 us) */
@@ -356,7 +358,8 @@ static bool h_gate(void *c, const char *verb, const char *json, char *code, size
 static uint32_t h_ticks(void *c) { (void)c; g_clock += 25; return (uint32_t)g_clock; }
 static void h_idle(void *c) { (void)c; g_clock += SEQ_TICKS_PER_S / 10000; }
 static uint64_t g_loop_cost;          /* ticks the executor's loop costs per pass (abort check) */
-static bool h_aborted(void *c) { (void)c; g_clock += g_loop_cost; return false; }
+static uint64_t g_abort_at;           /* the run is aborted from this clock on (0 never) */
+static bool h_aborted(void *c) { (void)c; g_clock += g_loop_cost; return g_abort_at && g_clock >= g_abort_at; }
 static int h_wire(void *c, const char *name, char *out, size_t cap)
 {
     (void)c;
@@ -397,6 +400,7 @@ static int h_split_exec(void *c, const seq_frame_t *f)
         if (f->flags & SEQ_FF_ASYNC) { g_async_left = g_async_polls; g_async_on = true; }
     }
     for (unsigned o = o0; o < f->len; o += 1u + f->b[o]) {
+        if (f->b[o + 1] == CMD_CAPTURE) g_cap_exec_clock = g_clock;
         wire(f->b + o + 1, f->b[o]);
         if (f->b[o + 1] == CMD_GPIO_STEP) g_busy = true;
     }
@@ -1225,6 +1229,257 @@ static void test_trigger_mark(void)
     seq_run_free(&r);
 }
 
+/* ---- phase 3: the run's capture (seq_cap.c planned, a fake engine) ---- */
+
+static seq_cap_facts_t g_capf = { 60, true, 0 };
+static int g_cap_facts_rc, g_cap_arm_rc, g_cap_poll_rc, g_cap_arms, g_cap_starts, g_cap_polls, g_cap_stops;
+static uint64_t g_cap_arm_clock, g_cap_done_at;
+static uint32_t g_cap_stop_la, g_cap_stop_adc;
+static int hc_facts(void *c, seq_cap_facts_t *f, char *why, size_t wc)
+{
+    (void)c;
+    *f = g_capf;
+    if (g_cap_facts_rc) snprintf(why, wc, "capture: busy");
+    return g_cap_facts_rc;
+}
+static int hc_cap(void *c, int op, seq_cap_t *cp)
+{
+    (void)c;
+    switch (op) {
+    case SEQ_CAP_ARM: g_cap_arms++; g_cap_arm_clock = g_clock; g_clock += SEQ_TICKS_PER_S / 50; return g_cap_arm_rc;   /* 20 ms settle */
+    case SEQ_CAP_STARTED:
+        g_cap_starts++;
+        g_cap_done_at = g_clock + (uint64_t)cp->dur_ms * (SEQ_TICKS_PER_S / 1000u);
+        return 0;
+    case SEQ_CAP_POLL:
+        g_cap_polls++;
+        if (g_clock < g_cap_done_at) return 1;
+        if (g_cap_poll_rc) return g_cap_poll_rc;
+        cp->la_got = cp->la_n; cp->adc_got = cp->adc_n;
+        return 0;
+    case SEQ_CAP_STOP: g_cap_stops++; g_cap_stop_la = cp->la_got; g_cap_stop_adc = cp->adc_got; return 0;
+    default: return -1;
+    }
+}
+
+static int prep_cap(seq_run_t *r, const char *src, const char *cap, seq_err_t *e, seq_hooks_t *h)
+{
+    *h = k_pod;
+    h->cap_facts = hc_facts;
+    h->cap = hc_cap;
+    board();
+    g_clock = 0x1000; g_wn = 0; g_masked = g_unmasked = g_execs = 0; g_exec_extra = 0; g_cap_exec_clock = 0;
+    g_cap_arms = g_cap_starts = g_cap_polls = g_cap_stops = 0;
+    if (!compile(src)) return -99;
+    seq_opts_t o = opts(NULL, NULL, 0, false);
+    o.capture = cap;
+    return seq_prepare(r, h, g_prog, g_plen, NULL, &o, e);
+}
+
+static double jnum(const char *json, const char *key)
+{
+    char pat[48];
+    snprintf(pat, sizeof(pat), "\"%s\":", key);
+    const char *p = json ? strstr(json, pat) : NULL;
+    return p ? strtod(p + strlen(pat), NULL) : -1e300;
+}
+
+static void test_cap_plan(void)
+{
+    printf("  capture: option, plan, t0 math\n");
+    seq_cap_t c;
+    char names[14][SEQ_CAP_NAME_MAX], m[SEQ_MSG_MAX], why[96], reason[12];
+    unsigned nn;
+    seq_frame_t fr;
+    /* the option */
+    CHECK(seq_cap_parse("{\"la\":[1,\"LA6\",\"CLK\"],\"rate_hz\":12000000,\"pre_us\":50,\"post_us\":200,\"adc\":{\"source\":\"cal1\",\"rate_hz\":100000}}",
+                        &c, names, &nn, m, sizeof(m)) == 0, "parse: %s", m);
+    CHECK(c.la_mask == 0x21 && nn == 1 && !strcmp(names[0], "CLK") && c.la_req_hz == 12000000u && c.pre_req_us == 50 && c.post_us == 200 &&
+          c.adc_on && c.adc_src == SEQ_CAP_SRC_CAL1 && c.adc_req_hz == 100000u && !c.auto_rate, "parsed");
+    CHECK(seq_cap_parse("{\"la\":[2]}", &c, names, &nn, m, sizeof(m)) == 0 && c.pre_req_us == 100 && c.post_us == 1000 && c.auto_rate && !c.adc_on,
+          "defaults");
+    CHECK(seq_cap_parse("{\"adc\":true}", &c, names, &nn, m, sizeof(m)) == 0 && c.adc_on && !c.adc_src && !c.la_mask, "adc only");
+    CHECK(seq_cap_parse("{\"adc\":\"current_in\"}", &c, names, &nn, m, sizeof(m)) == 0 && c.adc_src == SEQ_CAP_SRC_CURRENT_IN, "adc source text");
+    static const char *const bad[] = { "{}", "{\"la\":[15]}", "{\"la\":3}", "{\"la\":[1],\"pre\":5}", "{\"la\":[1],\"pre_us\":-1}",
+                                       "{\"la\":[1],\"post_us\":20000000}", "{\"adc\":{\"source\":\"dac\"}}", "{\"la\":[1],\"rate_hz\":10}",
+                                       "{\"adc\":{\"src\":\"ext\"}}", "[1]", 0 };
+    for (const char *const *b = bad; *b; b++) CHECK(seq_cap_parse(*b, &c, names, &nn, m, sizeof(m)) != 0 && !strncmp(m, "capture: ", 9), "%s refused (%s)", *b, m);
+
+    /* t0: sample 0 of the LA pre_us before t0, the ADC's (60 - 2) clocks after it */
+    const seq_cap_facts_t f = { 60, true, 0 };
+    CHECK(seq_cap_parse("{\"la\":[1],\"rate_hz\":12000000,\"pre_us\":100,\"post_us\":1000,\"adc\":{\"rate_hz\":400000}}", &c, names, &nn, m, sizeof(m)) == 0, "parse");
+    c.body_end_ns = 1000000;
+    CHECK(seq_cap_plan(&c, &f, 0, 0, &fr, reason, sizeof(reason), why, sizeof(why)) == 0, "plan: %s", why);
+    CHECK(c.la_div == 2 && c.adc_div == 60 && c.pre_ns == 100000, "divs %lu %lu pre %lu", (unsigned long)c.la_div, (unsigned long)c.adc_div, (unsigned long)c.pre_ns);
+    CHECK(fabs(seq_cap_t0_sample(&c, 0, 2) - 1200.0) < 1e-9, "la t0 sample %f", seq_cap_t0_sample(&c, 0, 2));
+    CHECK(fabs(seq_cap_t0_sample(&c, 0, 60) - (100000.0 / 2500.0 - 58.0 / 60.0)) < 1e-9, "adc t0 sample %f", seq_cap_t0_sample(&c, 0, 60));
+    CHECK(fabs(seq_cap_t0_sample(&c, 500, 2) - 1194.0) < 1e-9, "a late start moves it: %f", seq_cap_t0_sample(&c, 500, 2));
+    CHECK(fabs(seq_cap_sample_ns(&c, 0, 2, 1200)) < 1e-6, "sample 1200 is t0");
+    {   /* the bench's run (2026-12-09): last step ended 2522 us after t0, post 500, the capture stopped at 3020 us:
+           not late, not truncated; only a capture that ends before the last step did is late */
+        seq_cap_t b;
+        char out[1024];
+        bp_emit_t em;
+        seq_frame_t bfr;
+        CHECK(seq_cap_parse("{\"la\":[6,13],\"rate_hz\":12000000,\"pre_us\":100,\"post_us\":500}", &b, names, &nn, m, sizeof(m)) == 0, "parse bench");
+        b.body_end_ns = 2520000;
+        CHECK(seq_cap_plan(&b, &f, 0, 0, &bfr, reason, sizeof(reason), why, sizeof(why)) == 0 && b.err == SEQ_CAPE_NONE, "plan bench: %s", why);
+        b.state = SEQ_CAPS_DONE;
+        b.la_got = b.la_n - 24u;   /* 2 us short of the planned end */
+        const double stop = seq_cap_sample_ns(&b, 0, 2, b.la_got - 1u);
+        CHECK(stop > 3017000.0 && stop < 3020500.0, "bench stop %f ns", stop);
+        bp_emit_init(&em, out, sizeof(out));
+        seq_cap_json(&b, &em, true, 2522000);
+        CHECK(strstr(out, "\"truncated\":false,\"error\":null}") != NULL, "bench run is not late: %s", out);
+        bp_emit_init(&em, out, sizeof(out));
+        seq_cap_json(&b, &em, true, 3100000);
+        CHECK(strstr(out, "\"truncated\":true,\"error\":{\"reason\":\"late\"") != NULL, "a body past the capture is late: %s", out);
+    }
+    /* the window: pre + the body (1 ms) + post (1 ms) at 12 MS/s */
+    CHECK(c.la_want == 25202 && c.la_n == c.la_want && c.adc_want == 841 && c.adc_n == c.adc_want && c.err == SEQ_CAPE_NONE,
+          "samples la %lu/%lu adc %lu/%lu", (unsigned long)c.la_n, (unsigned long)c.la_want, (unsigned long)c.adc_n, (unsigned long)c.adc_want);
+    CHECK(seq_cap_sample_ns(&c, 0, 2, c.la_n - 1u) >= 2000000.0 && seq_cap_sample_ns(&c, 0, 60, c.adc_n - 1u) >= 2000000.0, "the window's end is in");
+    CHECK(c.start_ns > -100000 && c.start_ns < -99900 && c.dur_ms == 3, "start %lld dur %lu", (long long)c.start_ns, (unsigned long)c.dur_ms);
+    /* the frame: CMD_CAPTURE with both counts and the wire dividers */
+    const uint16_t aw = cap_divider_wire(60, 60), lw = la_divider_wire(2, 60);
+    const uint8_t want[] = { 11, CMD_CAPTURE, (uint8_t)c.adc_n, (uint8_t)(c.adc_n >> 8), 0, (uint8_t)aw, (uint8_t)(aw >> 8),
+                             (uint8_t)c.la_n, (uint8_t)(c.la_n >> 8), (uint8_t)(c.la_n >> 16), (uint8_t)lw, (uint8_t)(lw >> 8) };
+    CHECK(fr.kind == SEQ_FK_FPGA && fr.len == sizeof(want) && !memcmp(fr.b, want, sizeof(want)), "frame");
+    CHECK(c.win_ns <= SEQ_WINDOW_MAX_NS && c.comp_ns > 0, "window %lu", (unsigned long)c.win_ns);
+    /* pre is raised so the start's window ends before the first body window (at t0 - 2 us here) */
+    CHECK(seq_cap_parse("{\"la\":[1],\"pre_us\":0}", &c, names, &nn, m, sizeof(m)) == 0, "parse");
+    CHECK(seq_cap_plan(&c, &f, -2000, 0, &fr, reason, sizeof(reason), why, sizeof(why)) == 0, "plan: %s", why);
+    CHECK(c.pre_ns > 0 && c.start_ns - (int64_t)c.comp_ns + (int64_t)(c.win_ns - SEQ_GUARD_NS) + SEQ_CHAIN_MARGIN_NS <= -2000, "raised pre %lu", (unsigned long)c.pre_ns);
+    /* no rate: the fastest that holds the window (100 ms does not fit the burst buffer at 12 MS/s) */
+    CHECK(seq_cap_parse("{\"la\":[1]}", &c, names, &nn, m, sizeof(m)) == 0, "parse");
+    c.body_end_ns = 100000000;
+    CHECK(seq_cap_plan(&c, &f, 0, 0, &fr, reason, sizeof(reason), why, sizeof(why)) == 0 && c.la_div > 2 && c.la_n == c.la_want && !c.err,
+          "auto rate: div %lu n %lu want %lu", (unsigned long)c.la_div, (unsigned long)c.la_n, (unsigned long)c.la_want);
+    /* an explicit rate whose memory ends before the window: truncated (memory), not refused */
+    CHECK(seq_cap_parse("{\"la\":[1],\"rate_hz\":12000000}", &c, names, &nn, m, sizeof(m)) == 0, "parse");
+    c.body_end_ns = 100000000;
+    CHECK(seq_cap_plan(&c, &f, 0, 0, &fr, reason, sizeof(reason), why, sizeof(why)) == 0 && c.err == SEQ_CAPE_MEMORY && c.la_n < c.la_want, "truncated");
+    /* refusals */
+    struct { const char *opt; seq_cap_facts_t f; const char *reason; } const ref[] = {
+        { "{\"la\":[1],\"rate_hz\":24000000}", { 60, true, 0 }, "rate" },
+        { "{\"la\":[1],\"rate_hz\":12000000,\"adc\":true}", { 50, true, 0 }, "rate" },       /* 8 MS/s with the ADC before gateware 53 */
+        { "{\"adc\":{\"rate_hz\":1000000}}", { 60, true, 0 }, "rate" },
+        { "{\"la\":[1],\"rate_hz\":12000000,\"pre_us\":10000}", { 60, true, 0 }, "memory" },  /* 120000 samples before t0 */
+        { "{\"adc\":true}", { 60, false, 0 }, "board" },
+        { "{\"la\":[1]}", { 39, true, 0 }, "gateware" },
+    };
+    for (unsigned i = 0; i < sizeof(ref) / sizeof(ref[0]); i++) {
+        CHECK(seq_cap_parse(ref[i].opt, &c, names, &nn, m, sizeof(m)) == 0, "parse %u", i);
+        c.body_end_ns = 0;
+        reason[0] = '\0';
+        CHECK(seq_cap_plan(&c, &ref[i].f, 0, 0, &fr, reason, sizeof(reason), why, sizeof(why)) != 0 && !strcmp(reason, ref[i].reason),
+              "refusal %u: %s (%s)", i, reason, why);
+    }
+    CHECK(seq_cap_parse("{\"la\":[1],\"rate_hz\":12000000,\"adc\":true}", &c, names, &nn, m, sizeof(m)) == 0 &&
+          seq_cap_plan(&c, &(seq_cap_facts_t){ 50, true, 0 }, 0, 0, &fr, reason, sizeof(reason), why, sizeof(why)) != 0, "old dual");
+    CHECK(seq_cap_parse("{\"la\":[1],\"rate_hz\":8000000,\"adc\":true}", &c, names, &nn, m, sizeof(m)) == 0 &&
+          seq_cap_plan(&c, &(seq_cap_facts_t){ 50, true, 0 }, 0, 0, &fr, reason, sizeof(reason), why, sizeof(why)) == 0 && c.la_div == 3, "8 MS/s on 50");
+    /* a resident DAC waveform takes memory: a deep ADC window is cut sooner */
+    CHECK(seq_cap_parse("{\"adc\":true,\"post_us\":0}", &c, names, &nn, m, sizeof(m)) == 0, "parse");
+    c.body_end_ns = 20000000000ll;   /* 20 s at 400 kS/s: 8M samples, more than the 2M a stream holds */
+    CHECK(seq_cap_plan(&c, &f, 0, 0, &fr, reason, sizeof(reason), why, sizeof(why)) == 0 && c.adc_n == SEQ_CAP_STREAM_MAX_N && c.err == SEQ_CAPE_MEMORY, "adc cap");
+    CHECK(seq_cap_parse("{\"adc\":true,\"post_us\":0}", &c, names, &nn, m, sizeof(m)) == 0, "parse");
+    c.body_end_ns = 20000000000ll;
+    CHECK(seq_cap_plan(&c, &(seq_cap_facts_t){ 60, true, 6u * 1024u * 1024u }, 0, 0, &fr, reason, sizeof(reason), why, sizeof(why)) == 0 &&
+          c.adc_n < 1100000u && c.adc_n > 900000u, "adc under a DAC waveform: %lu", (unsigned long)c.adc_n);
+    /* recorded samples when a capture is stopped early */
+    CHECK(seq_cap_recorded(0, 2, 100, 0) == 0 && seq_cap_recorded(3, 2, 100, 0) == 0 && seq_cap_recorded(21, 2, 100, 0) == 9 &&
+          seq_cap_recorded(100000, 2, 100, 0) == 100 && seq_cap_recorded(120, 60, 10, 59) == 0 && seq_cap_recorded(600, 60, 10, 59) == 8,
+          "recorded %lu %lu", (unsigned long)seq_cap_recorded(21, 2, 100, 0), (unsigned long)seq_cap_recorded(600, 60, 10, 59));
+}
+
+static void test_cap_run(void)
+{
+    printf("  capture: a run with one\n");
+    seq_run_t r; seq_err_t e; seq_hooks_t h;
+    const char *prog = "def f(bp):\n    bp.gpio(3).high()\n    sleep(1 * ms)\n    bp.gpio(3).low()\n";
+    CHECK(prep_cap(&r, prog, "{\"la\":[3],\"rate_hz\":12000000,\"pre_us\":100,\"post_us\":1000}", &e, &h) == 0, "prepare: %s", e.msg);
+    CHECK(r.cap.state == SEQ_CAPS_PLANNED && r.lead[1] * 4ull >= (uint64_t)r.cap.back_ns, "lead %lu back %lu", (unsigned long)r.lead[1], (unsigned long)r.cap.back_ns);
+    seq_run_sync(&r);
+    CHECK(g_cap_arms == 1 && g_cap_starts == 1 && g_cap_polls >= 1 && g_cap_stops == 0, "ops arm %d start %d poll %d stop %d", g_cap_arms, g_cap_starts, g_cap_polls, g_cap_stops);
+    /* the start write first, at t0 - pre - its latency; armed before t0 was set */
+    CHECK(g_wn >= 12 && g_wire[1] == CMD_CAPTURE, "start write first");
+    const int64_t at = (int64_t)(g_cap_exec_clock - r.cap.issued);
+    CHECK(at >= 0 && at < 250 && r.cap.late_ns >= 0 && r.cap.late_ns < 1000, "start at +%lld ticks (late %ld ns)", (long long)at, (long)r.cap.late_ns);
+    CHECK(g_cap_arm_clock < r.cap.issued, "armed before the start");
+    /* step 0 (gpio at t0) ran its write after the start: t0 = the start's target + back_ns */
+    CHECK(r.res[0].ran == 1 && r.res[0].late_ns >= 0 && r.res[0].late_ns < 1000, "step 0 on time (late %ld)", (long)r.res[0].late_ns);
+    CHECK(r.cap.masked_ns > 0 && r.cap.masked_ns <= SEQ_WINDOW_MAX_NS, "masked %lu", (unsigned long)r.cap.masked_ns);
+    const char *res = r.result;
+    CHECK(res && strstr(res, "\"capture\":{\"la\":[3],\"la_rate_hz\":12000000,\"la_samples\":25202,") && strstr(res, "\"truncated\":false,\"error\":null}"),
+          "result: %s", res ? res : "");
+    const double t0s = jnum(res, "la_t0_sample");
+    CHECK(fabs(t0s - (1200.0 - r.cap.late_ns * 0.012)) < 1e-3, "la_t0_sample %f late %ld", t0s, (long)r.cap.late_ns);
+    CHECK(strstr(res, "\"ok\":true") && !strstr(res, "\"cat\":\"capture\""), "ok, no capture fault");
+    seq_run_free(&r);
+
+    /* the ADC with it, and its source */
+    CHECK(prep_cap(&r, prog, "{\"la\":[3],\"adc\":{\"source\":\"ext\"}}", &e, &h) == 0, "prepare adc: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"adc_rate_hz\":400000") && strstr(r.result, "\"adc_source\":\"ext\",\"adc_range\":\"normal\""), "adc result: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+
+    /* the memory ends first: truncated, a capture warning, the run still ok */
+    CHECK(prep_cap(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(100 * ms)\n    bp.gpio(3).low()\n", "{\"la\":[3],\"rate_hz\":12000000}", &e, &h) == 0, "prepare long: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"truncated\":true,\"error\":{\"reason\":\"memory\"") && strstr(r.result, "{\"cat\":\"capture\",\"step\":-1,\"line\":0,\"code\":\"\",\"message\":\"the sample memory") &&
+          strstr(r.result, "\"status\":\"done\""), "memory: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+
+    /* an overflow: nothing kept, the run completes */
+    g_cap_poll_rc = -SEQ_CAPE_OVERFLOW;
+    CHECK(prep_cap(&r, prog, "{\"la\":[3]}", &e, &h) == 0, "prepare ovf: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"la_samples\":0,") && strstr(r.result, "\"reason\":\"overflow\"") && strstr(r.result, "\"ok\":true"), "overflow: %s", r.result ? r.result : "");
+    g_cap_poll_rc = 0;
+    seq_run_free(&r);
+
+    /* not armed (the engine was taken): the body runs, the result says so */
+    g_cap_arm_rc = -1;
+    CHECK(prep_cap(&r, prog, "{\"la\":[3]}", &e, &h) == 0, "prepare arm: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(g_cap_starts == 0 && g_execs == 2 && r.result && strstr(r.result, "\"reason\":\"arm\""), "arm failed: %s", r.result ? r.result : "");
+    g_cap_arm_rc = 0;
+    seq_run_free(&r);
+
+    /* aborted in the body: stopped at once, the samples up to then kept */
+    CHECK(prep_cap(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(50 * ms)\n    bp.gpio(3).low()\n", "{\"la\":[3],\"rate_hz\":1000000}", &e, &h) == 0, "prepare abort: %s", e.msg);
+    g_abort_at = g_clock + SEQ_TICKS_PER_S / 20;   /* 50 ms: after the arm's 20 ms and t0 */
+    seq_run_sync(&r);
+    g_abort_at = 0;
+    CHECK(r.aborted && g_cap_stops == 1 && g_cap_stop_la > 1000 && g_cap_stop_la < r.cap.la_n, "abort: stops %d kept %lu of %lu", g_cap_stops,
+          (unsigned long)g_cap_stop_la, (unsigned long)r.cap.la_n);
+    CHECK(r.result && strstr(r.result, "\"reason\":\"aborted\"") && strstr(r.result, "\"truncated\":true"), "abort result: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+
+    /* refused at prepare: a step that needs the capture engine; the engine in use; a pod without the hooks */
+    CHECK(prep_cap(&r, "def f(bp):\n    bp.gpio(3).high()\n    bp.adc_read(\"ext\")\n", "{\"la\":[3]}", &e, &h) == SEQ_E_CAPTURE && !strcmp(e.bp, "engine") && e.step == 1,
+          "adc_read: %d %s", e.code, e.msg);
+    CHECK(prep_cap(&r, "def f(bp):\n    bp.adc_read(\"ext\")\n    bp.gpio(3).high()\n", "{\"la\":[3]}", &e, &h) == SEQ_E_CAPTURE, "adc_read first: %s", e.msg);
+    g_cap_facts_rc = -1;
+    CHECK(prep_cap(&r, prog, "{\"la\":[3]}", &e, &h) == SEQ_E_CAPTURE && !strcmp(e.bp, "engine"), "busy: %s", e.msg);
+    g_cap_facts_rc = 0;
+    CHECK(prep_cap(&r, prog, "{\"la\":[\"TRIG\",3]}", &e, &h) == 0 && r.cap.la_mask == 0x5, "a wiring name: %s", e.msg);
+    seq_run_free(&r);
+    CHECK(prep_cap(&r, prog, "{\"la\":[\"NOPE\"]}", &e, &h) == SEQ_E_BAD_ARG, "an unknown name: %s", e.msg);
+    seq_hooks_t h2 = k_pod;
+    seq_opts_t o = opts(NULL, NULL, 0, false);
+    o.capture = "{\"la\":[3]}";
+    CHECK(compile(prog) && seq_prepare(&r, &h2, g_prog, g_plen, NULL, &o, &e) == SEQ_E_CAPTURE && !strcmp(e.bp, "board"), "no hooks: %s", e.msg);
+    /* with trigger_out at t0: the start comes first, the trigger keeps its time */
+    CHECK(prep_cap(&r, "def f(bp):\n    bp.trigger_out(\"LA7\")\n    sleep(1 * ms)\n    bp.gpio(3).high()\n", "{\"la\":[3,7],\"pre_us\":0}", &e, &h) == 0, "trigger: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(g_wire[1] == CMD_CAPTURE && g_wire[13] == CMD_GPIO_STEP && r.res[0].ran == 1 && r.cap.pre_ns > 0, "capture, then the trigger (pre %lu)", (unsigned long)r.cap.pre_ns);
+    CHECK(r.result && strstr(r.result, "\"truncated\":false"), "trigger result: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    CHECK(g_alloc_live == 0, "leak: %u", g_alloc_live);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1242,6 +1497,8 @@ int main(void)
     test_schedule();
     test_require();
     test_trigger_mark();
+    test_cap_plan();
+    test_cap_run();
     if (fails) { printf("test_seq_split: %d of %d checks FAILED\n", fails, checks); return 1; }
     printf("test_seq_split: all %d checks passed\n", checks);
     return 0;

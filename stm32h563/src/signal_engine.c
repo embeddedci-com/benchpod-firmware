@@ -2740,6 +2740,25 @@ int fpga_dual_capture_start(uint32_t adc_count, uint16_t adc_div,
     return 0;
 }
 
+/* A timed sequence's capture (seq_cap.h): the capture command is the run's own masked write at its time
+   (seq_run.c), so this does what fpga_dual_capture_start does around it. Before: the regions named, the
+   ADC sentinel, the bus to the iCE40. After: the co-triggered DAC start taken, the deadline. */
+void fpga_seq_capture_arm(uint32_t adc_count, uint32_t la_count) {
+    s_cap_overflowed = false;
+    capture_regions_dirty(adc_count, la_count);
+    psram_bus_acquire();
+    if (adc_count) psram_write(s_adc_cap_base, (const uint8_t *)CAP_NOWRITE_SENTINEL, sizeof(CAP_NOWRITE_SENTINEL));
+    psram_bus_release();
+    psram_bus_handover();
+}
+
+void fpga_seq_capture_started(uint32_t adc_count, uint32_t adc_div, uint32_t la_count, uint32_t la_div) {
+    cotrig_consume();
+    const uint64_t adc_win = (uint64_t)adc_count * adc_div, la_win = (uint64_t)la_count * la_div;
+    const uint64_t win_ms = (adc_win > la_win ? adc_win : la_win) / (FPGA_HFOSC_HZ / 1000u);
+    psram_cap_deadline = make_timeout_time_ms((uint32_t)(win_ms + 5000u));
+}
+
 /* capture_dual with the LA as a change capture (gateware >= v50, LA above 12 MS/s): the ADC as
    usual, the LA at 48 MHz / k for `la_samples`.  The caller placed the ADC region at the top
    (fpga_set_capture_bases), so the LA stream may use everything below it: the gateware takes the

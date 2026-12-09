@@ -14,6 +14,9 @@ double sdw_ldexp(double x, int n);
 static inline double floor(double x) { return __builtin_floor(x); }
 static inline double rint(double x) { return __builtin_rint(x); }   /* ties to even: f64.nearest */
 static inline double ceil(double x) { return __builtin_ceil(x); }
+static inline float ceilf(float x) { return __builtin_ceilf(x); }   /* f32.ceil (la_rate.c) */
+static inline float roundf(float x) { return (float)sdw_round((double)x); }   /* exact: a float is a double (la_rate.c) */
+static inline long lroundf(float x) { return (long)sdw_llround((double)x); }
 static inline double trunc(double x) { return __builtin_trunc(x); }
 static inline double sqrt(double x) { return __builtin_sqrt(x); }
 static inline double fabs(double x) { return __builtin_fabs(x); }
