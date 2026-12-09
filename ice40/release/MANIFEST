@@ -2,14 +2,14 @@
 # Written by `make -C ice40 promote`; checked by `make -C ice40 check-release`.
 gateware_version=70
 source_sha256=d3bc82035b9741f8edffbcc3ba29a19773c2ead3d04e9b2d45cb28ee09de9439
-built_from=8871c96e
+built_from=8e4d6282
 promoted=2026-12-09
 yosys=Yosys 0.65 (git sha1 aec814bdf3071f7e0fd0fbe43f7f711e99d01e24, clang++ 16.0.0 -fPIC -O3)
 nextpnr="nextpnr-ice40" -- Next Generation Place and Route (Version )
 nextpnr_revision=homebrew nextpnr-ice40 0.10 (sha256 f958aee03e46adaa)
 synth_flags=-abc9 -dsp -spram -top top
 pnr_flags=--up5k --package sg48 --pcf vbench_pod.pcf --pcf-allow-unconstrained --pre-pack clocks.py --threads 1
-hw_verified=NOT hardware-verified: dev build for the phase 4 bench (hard timing, seq-phase4); re-promote after the bench
+hw_verified=hardware-verified on benchpod-30a9f1 2026-12-09 (loop image: phase 4 hard timing, bench_sdk/bench_capture/hard1 at seq-phase4 8e4d6282); deep and emu placed and simulated, not benched
 loop.sha256=c97c891fb428cfc75752dc647f51b1e0bde31d304ca0dd7220191c190a086da6
 loop.seed=13
 loop.defines=-DVERSION_V2
