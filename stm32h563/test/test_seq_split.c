@@ -476,7 +476,7 @@ static int h_hard_wait(void *c, uint32_t at)
 static int h_hard_status(void *c, uint8_t st[4])
 {
     (void)c;
-    g_clock += 5u * 8u * 256u / 4u;
+    g_clock += (SEQ_FPGA_SETUP_NS + 5u * 8u * 256u + 400u + 150u) / 4u;   /* the bench: 12.7 us */
     st[0] = (uint8_t)(g_hflags | (g_is_armed ? SEQ_HS_ARMED : 0u));
     st[1] = g_hcount;
     st[2] = (uint8_t)g_ts_apply; st[3] = (uint8_t)(g_ts_apply >> 8);
@@ -686,7 +686,8 @@ static void test_dac(void)
     {
         uint32_t lat, ex;
         seq_frame_cost(&f, 256u, &lat, &ex);
-        CHECK(lat == 200u + 40u * 256u + SEQ_FPGA_DECODE_NS + SEQ_DAC_UPDATE_NS && ex == 200u + 40u * 256u + 600u, "dac cost lat %u exec %u", lat, ex);
+        CHECK(lat == SEQ_FPGA_SETUP_NS + 40u * 256u + SEQ_FPGA_DECODE_NS + SEQ_DAC_UPDATE_NS &&
+              ex == SEQ_FPGA_SETUP_NS + 40u * 256u + SEQ_FPGA_TAIL_NS + SEQ_FPGA_GAP_NS, "dac cost lat %u exec %u", lat, ex);
     }
     /* best effort: not routed, no level, no DAC8554, a stream plays */
     struct { analog_path_t path; int ready; const char *req; const char *why; } be[] = {
@@ -1137,10 +1138,10 @@ static void test_schedule(void)
     CHECK(prep(&r, close, NULL, &e) == SEQ_E_SCHEDULE && e.step == 2 && e.line == 4 && e.other == 0 && !strcmp(e.bp, "fpga"),
           "link conflict: %d step %d line %u other %d %s | %s", e.code, e.step, e.line, e.other, e.bp, e.msg);
     seq_run_free(&r);
-    /* far enough: the write (~7 us) + the guard (5 us) + the loop's margin (2.5 us) */
-    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(15 * us)\n    bp.gpio(4).high()\n", NULL, &e) == 0, "15 us: %s", e.msg);
+    /* far enough: the write (~8.4 us) + the guard (5 us) + the loop's margin (2.5 us) */
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(16 * us)\n    bp.gpio(4).high()\n", NULL, &e) == 0, "16 us: %s", e.msg);
     seq_run_free(&r);
-    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(14 * us)\n    bp.gpio(4).high()\n", NULL, &e) == SEQ_E_SCHEDULE, "14 us: %d", e.code);
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(15 * us)\n    bp.gpio(4).high()\n", NULL, &e) == SEQ_E_SCHEDULE, "15 us: %d", e.code);
     seq_run_free(&r);
     /* inside the guard */
     CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(9 * us)\n    bp.gpio(4).high()\n", NULL, &e) == SEQ_E_SCHEDULE, "guard: %d", e.code);
@@ -1151,8 +1152,8 @@ static void test_schedule(void)
     {
         const double t1 = (double)r.steps[1].t * 1e6 / SEQ_TICKS_PER_S, t3 = (double)r.steps[3].t * 1e6 / SEQ_TICKS_PER_S;
         CHECK((r.steps[1].xf & SEQ_XF_CHAIN) && !(r.steps[0].xf & SEQ_XF_CHAIN) && !(r.steps[3].xf & SEQ_XF_CHAIN), "chain flags");
-        CHECK(t1 > 14.0 && t1 < 15.0, "chained step at %.2f us (write end + guard + margin)", t1);
-        CHECK(t3 > 1014.0 && t3 < 1015.0, "the step after the sleep moved with it: %.2f us", t3);
+        CHECK(t1 > 15.5 && t1 < 16.5, "chained step at %.2f us (write end + guard + margin)", t1);
+        CHECK(t3 > 1015.5 && t3 < 1016.5, "the step after the sleep moved with it: %.2f us", t3);
         CHECK(r.steps[1].level == SEQ_LV_BOUNDED, "chained stays bounded");
     }
     g_loop_cost = 2 * (SEQ_TICKS_PER_S / 1000000u);   /* the executor's loop: 2 us between two windows */
@@ -1577,8 +1578,20 @@ static void test_hard(void)
           r.steps[0].level, r.steps[2].level, r.steps[4].level);
     seq_run_free(&r);
 
-    /* 50 us apart: every step hard (arm 13 us + status 11 us + the margins, ~34 us a GPIO_SET at /64); 30 us: every
-       other one */
+    /* 50 us apart: every step hard (latency 1.3 us + arm 14.6 + status 12.5 + the margins and the prep, 39.4 us a
+       GPIO_SET at /64: 40 us all hard, 39 us not); 30 us: every other one */
+    {
+        static const char *k40 = "def f(bp):\n    bp.gpio(3).high()\n    sleep(40 * us)\n    bp.gpio(3).low()\n    sleep(40 * us)\n"
+                                 "    bp.gpio(3).high()\n";
+        static const char *k39 = "def f(bp):\n    bp.gpio(3).high()\n    sleep(39 * us)\n    bp.gpio(3).low()\n    sleep(39 * us)\n"
+                                 "    bp.gpio(3).high()\n";
+        hard_reset();
+        CHECK(prep(&r, k40, NULL, &e) == 0 && r.nhard == 3, "40 us: %u hard %s", r.nhard, e.msg);
+        seq_run_free(&r);
+        hard_reset();
+        CHECK(prep(&r, k39, NULL, &e) == 0 && r.nhard < 3, "39 us: %u hard %s", r.nhard, e.msg);
+        seq_run_free(&r);
+    }
     hard_reset();
     seq_hard_k_cache = 0.096 * (1 + 39e-6);
     static const char *k50 = "def f(bp):\n    bp.gpio(3).high()\n    sleep(50 * us)\n    bp.gpio(3).low()\n    sleep(50 * us)\n"
@@ -1590,6 +1603,29 @@ static void test_hard(void)
     CHECK(strstr(res, "\"hard_steps\":4") && !strstr(res, "guarantee_broken") && !strstr(res, "ran_bounded"), "50 us run: %s", res);
     CHECK(strstr(res, "\"arm_ns\":") && strstr(res, "\"status_ns\":") && strstr(res, "\"slack_ns\":") && strstr(res, "\"gap_ns\":"), "executor times: %s", res);
     seq_run_free(&r);
+    /* drift: the cached ratio 5 ppm off the FPGA's (34 against 39), 12 hard steps 15 ms apart (180 ms). Unrefined,
+       the last edge would be 0.9 us off; the integer refinement on each apply keeps every one within a clock */
+    hard_reset();
+    seq_hard_k_cache = 0.096 * (1 + 34e-6);
+    {
+        static char kd[1024];
+        size_t o = (size_t)snprintf(kd, sizeof(kd), "def f(bp):\n");
+        for (int k = 0; k < 12; k++)
+            o += (size_t)snprintf(kd + o, sizeof(kd) - o, "    bp.gpio(3).%s()\n    sleep(15 * ms)\n", (k & 1) ? "low" : "high");
+        CHECK(prep(&r, kd, NULL, &e) == 0, "drift: %s", e.msg);
+        CHECK(r.nhard == 12, "drift: %u hard", r.nhard);
+        seq_run_sync(&r);
+        res = r.result ? r.result : "";
+        CHECK(!strstr(res, "guarantee_broken") && !strstr(res, "ran_bounded"), "drift run: %s", res);
+        for (unsigned i = 0; i < 24u; i += 2u) {   /* step 2 still on the cached ratio (75 ns at 15 ms), refined from there */
+            const long lim = i == 2u ? 90 : 45;
+            CHECK(r.res[i].late_ns >= -lim && r.res[i].late_ns <= lim, "drift step %u late %ld", i, (long)r.res[i].late_ns);
+        }
+        const long ppm = json_long(res, "\"ppm\":", NULL);
+        CHECK(ppm >= 38 && ppm <= 40, "drift: ppm %ld refined", ppm);
+        CHECK(strstr(res, "\"prep_ns\":"), "prep_ns: %s", res);
+        seq_run_free(&r);
+    }
     static const char *k30 = "def f(bp):\n    bp.gpio(3).high()\n    sleep(30 * us)\n    bp.gpio(3).low()\n    sleep(30 * us)\n"
                              "    bp.gpio(3).high()\n";
     CHECK(prep(&r, k30, NULL, &e) == 0, "30 us: %s", e.msg);

@@ -4215,8 +4215,8 @@ I/O voltage) makes later steps on it best effort. `setup()` and `finally` steps 
 | `adc_read` | no `range`; the source has been routed for 20 ms: before the run (an earlier `adc_read` of the same source, for example) or by an earlier step (`dac_output("cal1")` for `cal1`), with no other analog command in between | `adc` |
 | `sensor.fault` (`sensor_fault`) with `no_response` or `bus_stuck`, `sensor.fault_clear` | an I2C or SPI sensor emulation running before the run (`bus_stuck`: I2C only); no other fault on it (or one with a duration); no stimulus switching its faults; no other sensor step or `fpga_image` earlier in the program, and no earlier fault with a duration on that sensor | `fpga` |
 
-The write is the same bytes the command writes: one frame per pin, about 6.9 us per pin at the FPGA link's
-3.906 MHz (13 us for a step train's frame, about 11 us for a DAC level). A `dac_output` level is one `DAC_CTRL`
+The write is the same bytes the command writes: one frame per pin, about 8.4 us per pin at the FPGA link's
+3.906 MHz (about 14.5 us for a step train's frame, about 12.5 us for a DAC level). A `dac_output` level is one `DAC_CTRL`
 frame; the relay writes the command repeats on a path that is already routed change nothing and are left
 out. A `dac_output` without a level (it only routes, over I2C) runs best effort, and so does the first level
 on a path that is not routed yet: route it with an earlier `dac_output(path)`. The pod starts the write early by that latency (`effect_us` is
@@ -4317,8 +4317,9 @@ measured ones with the commit and run they came from.
 | Constant | Value | What | Measured |
 |----------|-------|------|----------|
 | `SEQ_FPGA_BIT_NS` | 256 ns | one bit on the FPGA link (250 MHz / 64, gateware 52 and later; 512 before) | design |
-| `SEQ_FPGA_SETUP_NS`, `_TAIL_NS`, `_GAP_NS` | 200, 400, 200 ns | chip select to first clock, last bit to chip select high, chip select high between frames | design |
-| `SEQ_FPGA_DECODE_NS` | 125 ns | last bit to the pin, `GPIO_SET` (3 fabric clocks) | design |
+| `SEQ_FPGA_SW_NS`, `SEQ_FPGA_START_NS` (sum: `SEQ_FPGA_SETUP_NS`) | 800, 1100 ns | the write's call to CSTART (registers and a 200 ns settle); CSTART to the first clock (the SPI master's own start) | 2026-12-09, seq-phase4 a10dce28, `probe_hard` link sweep (3 to 24 bytes, 3 rounds): CSTART to EOT 1166 ns + 2049 ns a byte, call to CSTART 771 ns + 6 ns a byte |
+| `SEQ_FPGA_TAIL_NS`, `_GAP_NS` | 200, 200 ns | last bit to chip select high, chip select high between frames | same runs: EOT to the return 404 ns |
+| `SEQ_FPGA_DECODE_NS` | 125 ns | last bit to the pin, `GPIO_SET` (3 fabric clocks) | same runs: the pin 7344 to 7384 ns after CSTART for 3 bytes (80 to 120 ns of decode) |
 | `SEQ_FPGA_STEP_DECODE_NS` | 335 ns | last bit to the stepper's first edge, `GPIO_STEP` (`la_step`, a `trigger_out` pulse) | 2026-12-09, seq-phase3 2ffe6bc4: 0.21 us after `GPIO_SET`, a run's capture at 12 and 6 MS/s, 5 runs each |
 | `SEQ_CAP_START_LAT_NS` | 330 ns | a run's capture: its start edge after the frame's decode | 2026-12-09, same runs: gpio steps 0.33 us early in the samples (0.20 to 0.40) |
 | `SEQ_DAC_UPDATE_NS` | 1200 ns | `DAC_CTRL` frame to the DAC8554 output moving (its 24-bit frame; slew and settling come after) | design (phase 0: the whole HAL write 10.8 us typ) |
@@ -4339,10 +4340,10 @@ before the deadline, with interrupts on, and at the deadline a timer compare rai
 through DMA. On that edge the gateware applies the armed frames as if they had arrived then and timestamps
 the edge on its own 24 MHz counter. Nothing is masked; the CPU is not involved at the deadline.
 
-A step stays `bounded` when its arm does not fit: the arm (about 4.8 us plus 2 us per frame byte, at the
-3.9 MHz link) and the status read after it (about 15 us) need the FPGA link free, so the step before must be
-done before the arm starts (with about 8 us before it for the pod to compute the edge's time), and the status
-read done before the next step's own write. `gpio` steps 42 us or more apart all run hard; closer ones alternate hard and bounded, or stay bounded. A step on
+A step stays `bounded` when its arm does not fit: the arm (about 6.3 us plus 2 us per frame byte, at the
+3.9 MHz link) and the status read after it (about 16.5 us) need the FPGA link free, so the step before must be
+done before the arm starts (with 3 us before it for the pod to compute the edge's time), and the status
+read done before the next step's own write. `gpio` steps 40 us or more apart all run hard; closer ones alternate hard and bounded, or stay bounded. A step on
 I2C (power) or CAN, and `setup()` and `finally` steps, are never hard. On older gateware every step stays
 bounded.
 

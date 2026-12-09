@@ -110,24 +110,36 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1, SEQ_LV_HARD = 2 };
 #define SEQ_HARD_STAT_MARGIN_NS  2000u
 #define SEQ_HARD_REPLAY_WAIT_NS  2000u
 #define SEQ_HARD_FIRE_AHEAD_TICKS 100u   /* 400 ns: the compare is armed this far ahead at least */
-/* The executor's preparation of a hard step before its arm starts: the strobe's tick from the FPGA clock model
-   (double precision, in software on the M33, from the XIP image) and the loop. The plan keeps this much free
-   before every arm (prep_ns in timing.fpga reports the longest). b2c82039 recomputed the tick after the arm's
-   start, which its 4 us margin could not hold: no hard step applied. */
-#define SEQ_HARD_PREP_NS         8000u
+/* The executor's preparation of a hard step before its arm starts: the previous hard step's checks after its
+   status read, the strobe's tick, the loop. The plan keeps this much free before every arm (prep_ns in
+   timing.fpga reports the longest). Integer math since the bench showed the double-precision version (software
+   on the M33) at 24-28 us a step; b2c82039 had also recomputed the tick inside the arm's window. */
+#define SEQ_HARD_PREP_NS         3000u
 #define SEQ_HARD_STATUS_BYTES 4u
 /* One FPGA clock, and the counter's synchronizer (the strobe and the sync edges each have one clock of
    uncertainty): a hard step further off its plan than this breaks the guarantee. */
 #define SEQ_HARD_TOL_NS       84u
 
-/* ---- the FPGA link, by design (to be replaced by the bench's numbers: phase 2 results) ----
+/* ---- the FPGA link, as measured ----
    SPI1 runs at 250 MHz / 64 = 3.906 MHz with gateware 52 and later (256 ns a bit), /128 before. A frame
-   costs: chip select low and settle, 8 bits a byte, the end of transfer (flags, SPI off), chip select
-   high long enough for the fabric's 24 MHz synchronizer. The fabric latches a GPIO_SET a few control
-   clocks after its last bit. Named so the bench can fill each in (commit + run in docs/API.md). */
+   (fpga_seq_write, and fpga_strobe_xfer the same way) costs: the register set up and a 200 ns settle before
+   CSTART, the SPI master's own start (CSTART to the first clock), 8 bits a byte, the end of transfer (flags,
+   SPI off, chip select high) and 200 ns of chip select high for the fabric's 24 MHz synchronizer. The fabric
+   latches a GPIO_SET a few control clocks after its last bit.
+   Bench 2026-12-09, benchpod-30a9f1 (gw 70), seq-phase4 a10dce28, probe_hard's link sweep (3 to 24 bytes in
+   one chip select, 3 rounds, identical): CSTART to EOT = 1166 ns + 2049.3 ns a byte, so the bit is the 256 ns
+   it should be and the extra is one constant per transfer; entry to CSTART 771 ns + 5.9 a byte; EOT to the
+   return 404 ns. The pin of a GPIO_SET moves 7344..7384 ns after CSTART for 3 bytes (6144 on the wire): the
+   constant is before the first clock (CSTART to SCK), and the fabric's decode is the 80..120 ns modeled.
+   The start is not a configured delay: CFG2's MSSI (SS to the first data) and MIDI (between data) are 0, NSS is
+   software, the data are in the FIFO before CSTART; it is the master's own start through its kernel clock
+   domain at /64 (about 4.3 bit times). Until a10dce28 the model had it as 200 ns, so every bounded write (and
+   the capture's start write with it) landed about 1.6 us after its plan, which the capture could not see. */
 #define SEQ_FPGA_BIT_NS       256u     /* default link: 250 MHz / 64 */
-#define SEQ_FPGA_SETUP_NS     200u     /* chip select low to the first clock */
-#define SEQ_FPGA_TAIL_NS      400u     /* last bit to chip select high (EOT, flags, SPI off) */
+#define SEQ_FPGA_SW_NS        800u     /* entry to CSTART: chip select, CR2, SPE, the FIFO (APB2), the 200 ns settle */
+#define SEQ_FPGA_START_NS     1100u    /* CSTART to the first clock: the SPI master's start at /64 */
+#define SEQ_FPGA_SETUP_NS     (SEQ_FPGA_SW_NS + SEQ_FPGA_START_NS)   /* the call to the first clock */
+#define SEQ_FPGA_TAIL_NS      200u     /* last bit to chip select high (EOT, flags, SPI off) */
 #define SEQ_FPGA_GAP_NS       200u     /* chip select high between two frames */
 #define SEQ_FPGA_DECODE_NS    125u     /* last bit to the pin, GPIO_SET (3 clocks at 24 MHz) */
 /* GPIO_STEP (la_step, trigger_out's pulse): the stepper's first edge comes about 5 clocks after GPIO_SET's.

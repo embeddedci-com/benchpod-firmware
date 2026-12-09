@@ -245,7 +245,9 @@ typedef struct seq_run {
     uint16_t    nhard;                /* hard steps planned */
     bool        hard_ok;              /* the sync edges worked: hard steps run hard */
     uint8_t     hcount;               /* the gateware's apply count (4 bits) after the last read */
-    double      hk, ht0;
+    double      hk, ht0;              /* for the result and the cache: the run itself uses the integers below */
+    uint64_t    h_kq, h_rq;           /* FPGA clocks a tick (Q48), ticks an FPGA clock (Q32) */
+    int64_t     ht0_q;                /* ht0, Q16 clocks */
     uint64_t    hs_tick, hl_tick;
     int64_t     hs_ts, hl_ts;
     /* the executor's own times over the hard steps (ticks; timing.fpga): the longest arm (link + set up of the

@@ -295,10 +295,10 @@ void handle_sequence(int conn_id, const char *json)
     {
         char op[16];
         if (bp_json_get(json, "op", op, sizeof(op)) && !strcmp(op, "probe_hard")) {
-            char *out = pvPortMalloc(BP_CLOUD_REPLY_MAX);
+            char *out = pvPortMalloc(4096);   /* n = 16 runs and the link sweep (USB or LAN; not over the cloud) */
             if (!out) { send_error(conn_id, "out of memory"); return; }
             bp_emit_t pe;
-            bp_emit_init(&pe, out, BP_CLOUD_REPLY_MAX);
+            bp_emit_init(&pe, out, 4096);
             const int rc = probe_hard(json, &pe);
             if (rc == 0 && bp_emit_ok(&pe)) { if (at_send_data(conn_id, (const uint8_t *)out, bp_emit_len(&pe)) != 0) at_close_connection(conn_id); }
             else send_error(conn_id, rc == -1 ? "probe_hard: la 1..14" : rc == -2 ? "probe_hard: no strobe (gateware < 70)" :

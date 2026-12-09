@@ -3029,8 +3029,9 @@ int fpga_la_step(unsigned channel, uint32_t steps, uint32_t delay_us) {
    16), 200 ns for the fabric to see chip select, CSTART, wait for EOT (bounded on TIM5, which runs
    while a sequence does), clear the flags, SPI off, chip select high for 200 ns. Transmit only
    (CFG2.COMM), as HAL_SPI_Transmit sets it; every HAL transfer sets COMM again itself.
-   By design at 3.906 MHz (gateware >= 52, /64): 6.14 us on the wire for 3 bytes, about 6.9 us a
-   GPIO_SET frame in all (about 1730 CPU cycles at 250 MHz, 1536 of them the wire). */
+   At 3.906 MHz (gateware >= 52, /64): 6.14 us on the wire for 3 bytes, 8.46 us a GPIO_SET frame in all on
+   the bench (0.8 us to CSTART, 1.1 us of the SPI master's start before the first clock, 0.4 us after EOT):
+   the link model in seq_split.h. */
 #define SEQ_W_SETUP_TICKS   50u      /* 200 ns at 250 MHz */
 #define SEQ_W_GAP_TICKS     50u
 /* The end-of-transfer wait: 4 us plus 4.4 us a byte (a byte takes 2.05 us at /64, 4.1 us at /128),

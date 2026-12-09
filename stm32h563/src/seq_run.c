@@ -252,7 +252,8 @@ SEQ_HOT static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t
 
 #define GUARD_TICKS ((uint64_t)SEQ_GUARD_NS * SEQ_TICKS_PER_S / 1000000000ull)
 #define POST_GAP_TICKS ((uint64_t)SEQ_POST_GAP_NS * SEQ_TICKS_PER_S / 1000000000ull)
-static uint64_t ns_ticks(uint32_t ns) { return (uint64_t)ns * SEQ_TICKS_PER_S / 1000000000ull; }
+/* 4 ns a tick: a shift, not a 64-bit division (it runs between hard steps) */
+static uint64_t ns_ticks(uint32_t ns) { return ns / (uint32_t)(1000000000ull / SEQ_TICKS_PER_S); }
 static int32_t ticks_ns(uint64_t t) { return (int32_t)(t * 1000000000ull / SEQ_TICKS_PER_S); }
 static int32_t sto_us(int64_t t) { return (int32_t)(t * 1000000ll / (int64_t)SEQ_TICKS_PER_S); }
 static const seq_frame_t *frame_at(const seq_run_t *r, uint16_t off) { return (const seq_frame_t *)(const void *)(r->pool + off); }
@@ -316,7 +317,7 @@ static uint64_t next_window(const seq_run_t *r, uint64_t now)
     for (unsigned i = r->next; i < r->nsteps && r->steps[i].sec == 1u; i++) {
         const seq_pstep_t *st = &r->steps[i];
         if (st->level == SEQ_LV_BEST_EFFORT || st->frame == SQ_NONE) continue;
-        const uint64_t w = r->t0 + st->t - ((uint64_t)st->comp_ns + (st->level == SEQ_LV_HARD ? st->win_ns + SEQ_HARD_PREP_NS : SEQ_GUARD_NS)) * SEQ_TICKS_PER_S / 1000000000ull;
+        const uint64_t w = r->t0 + st->t - ns_ticks(st->comp_ns + (st->level == SEQ_LV_HARD ? st->win_ns + SEQ_HARD_PREP_NS : SEQ_GUARD_NS));
         return w > now ? w - now : 0;
     }
     return UINT64_MAX;
@@ -395,7 +396,18 @@ static int64_t h_unwrap(double pred, uint32_t raw)
     const int64_t p = (int64_t)(pred + 0.5);
     return p + (int16_t)(uint16_t)(raw - (uint32_t)p);
 }
-static double h_abs(double x) { return x < 0 ? -x : x; }
+
+/* The run-time math of hard steps is integer (and single-precision float, in hardware): the M33 has no double
+   FPU, and the soft-float version took 24-28 us a step on the bench (prep_ns, a10dce28). Clocks are Q16
+   fixed point; h_kq FPGA clocks a tick in Q48, h_rq ticks an FPGA clock in Q32. */
+_Static_assert(SEQ_HARD_CLK_HZ == 24000000u && SEQ_TICKS_PER_S == 250000000u, "KNOM_Q48: 12/125");
+#define KNOM_Q48 ((12ull << 48) / 125u)
+/* (a * b) >> 32 from 32-bit halves (four UMULLs); the result must fit 64 bits */
+static uint64_t mulq32(uint64_t a, uint64_t b)
+{
+    const uint64_t al = (uint32_t)a, ah = a >> 32, bl = (uint32_t)b, bh = b >> 32;
+    return ((ah * bh) << 32) + al * bh + ah * bl + ((al * bl) >> 32);
+}
 
 /* One unarmed edge at a known tick: the tick and its timestamp (raw). 0 or -1. */
 SEQ_COLD static int hard_edge(seq_run_t *r, uint64_t *tick, uint32_t *ts)
@@ -437,10 +449,14 @@ SEQ_COLD static void hard_sync(seq_run_t *r)
         r->hl_ts = (int64_t)ts0 + d;
     }
     r->hk = k;
+    r->h_kq = (uint64_t)(k * 281474976710656.0 + 0.5);     /* 2^48 */
+    r->h_rq = (uint64_t)(4294967296.0 / k + 0.5);           /* 2^32 */
     r->hard_ok = true;
 }
 
-/* The host tests charge the target's CPU time of the float math to their clock (SEQ_HOST_COST). */
+/* The host tests charge the target's CPU time to their clock (SEQ_HOST_COST): the bench's figures for this
+   integer path (the double-precision version it replaced cost 24-28 us a step, and the tests charged 13.8 us in
+   each of its two places to show it). */
 #ifdef SEQ_HOST_COST
 void seq_host_cost(uint32_t ns);
 #define CPU_COST(ns) seq_host_cost(ns)
@@ -448,15 +464,18 @@ void seq_host_cost(uint32_t ns);
 #define CPU_COST(ns) ((void)0)
 #endif
 
-/* The strobe edge of a hard step on the FPGA counter (clk) and as a tick. Several us of software double math:
-   computed once, before the arm's window (SEQ_HARD_PREP_NS), never inside it. */
-static double hard_clk(const seq_run_t *r, const seq_pstep_t *st) { return r->ht0 + (double)st->t * HK_NOM - (double)st->lat_hclk / 2.0; }
-static uint64_t hard_fire_at(const seq_run_t *r, const seq_pstep_t *st, double *clk)
+/* A hard step's planned edge on the FPGA counter, Q16 clocks: t0 there plus the plan at the nominal ratio, minus the
+   frame's replay latency (half clocks). */
+static int64_t hard_plan_q(const seq_run_t *r, const seq_pstep_t *st)
 {
-    CPU_COST(SEQ_HARD_PREP_NS * 3u / 8u);
-    *clk = hard_clk(r, st);
-    const double dt = (*clk - (double)r->hl_ts) / r->hk;
-    return r->hl_tick + (uint64_t)(dt > 0 ? dt + 0.5 : 0);
+    return r->ht0_q + (int64_t)mulq32(st->t, KNOM_Q48) - (int64_t)st->lat_hclk * 32768;
+}
+/* Its strobe tick: from the latest anchor (the sync edge or an apply) at the measured ratio. */
+static uint64_t hard_fire_at(const seq_run_t *r, const seq_pstep_t *st)
+{
+    CPU_COST(300u);
+    const int64_t d = hard_plan_q(r, st) - (r->hl_ts << 16);
+    return d <= 0 ? r->hl_tick : r->hl_tick + ((mulq32((uint64_t)d, r->h_rq) + 0x8000u) >> 16);
 }
 
 /* Arm (interrupts on), the strobe at its tick, the status after the replay. A failed arm, or one that ended too
@@ -500,23 +519,40 @@ SEQ_COLD static int run_hard(seq_run_t *r, unsigned i, uint64_t fire)
         rs->hard = SEQ_HR_BROKEN | SEQ_HR_FALLBACK;
         return run_split(r, st->frame, r->t0 + st->t - ns_ticks(st->bcomp_ns), rs);
     }
-    CPU_COST(SEQ_HARD_PREP_NS * 3u / 8u);   /* the checks below, before the next step's arm (the plan's prep) */
-    const int64_t ts = h_unwrap((double)r->hl_ts + (double)(fire - r->hl_tick) * r->hk, h_ts16(b));
-    const double late_ns = ((double)ts - hard_clk(r, st)) * 1e9 / (double)SEQ_HARD_CLK_HZ;
-    /* the ratio's uncertainty: 2 clocks over the base it was measured on, carried over the distance since */
-    const double base = (double)(r->hl_tick - r->hs_tick > HARD_SPAN_TICKS ? r->hl_tick - r->hs_tick : HARD_SPAN_TICKS);
-    const double unc_ns = 2.0 / base * (double)(fire - r->hl_tick) * 1e9 / (double)SEQ_TICKS_PER_S;
-    rs->late_ns = (int32_t)(late_ns < 0 ? late_ns - 0.5 : late_ns + 0.5);
+    CPU_COST(700u);   /* the checks below, before the next step's arm (the plan's prep) */
+    const int64_t plan = hard_plan_q(r, st);
+    const int64_t pred = (plan + 32768) >> 16;
+    const int64_t ts = pred + (int16_t)(uint16_t)(h_ts16(b) - (uint32_t)pred);
+    int64_t lq = (ts << 16) - plan;   /* late, Q16 clocks */
+    if (lq > (1ll << 30)) lq = 1ll << 30;
+    if (lq < -(1ll << 30)) lq = -(1ll << 30);
+    /* ns = clocks * 1e9 / 24e6 = Q16 * 0.000635783: * 2730667 >> 32 (0.4 ppm) */
+    const int64_t lns = (lq * 2730667ll) / 4294967296ll;
+    rs->late_ns = (int32_t)lns;
     rs->late_us = (rs->late_ns + 500) / 1000;
     rs->fpga_ts = ts + (st->lat_hclk + 1u) / 2u;
     rs->hard = SEQ_HR_APPLIED;
     rs->ran = 1;
-    if (h_abs(late_ns) > (double)SEQ_HARD_TOL_NS + unc_ns || (b[0] & (SEQ_HS_DEFERRED | SEQ_HS_COLLISION | SEQ_HS_REPLACED)))
+    /* the ratio's uncertainty: 2 clocks over the base it was measured on, carried over the distance since
+       (8 * dt / base ns); off when |late| - tol is more, compared without a division */
+    const uint64_t base = r->hl_tick - r->hs_tick > HARD_SPAN_TICKS ? r->hl_tick - r->hs_tick : HARD_SPAN_TICKS;
+    const uint32_t al = (uint32_t)(lns < 0 ? -lns : lns);
+    const uint64_t over = al > SEQ_HARD_TOL_NS ? (al - SEQ_HARD_TOL_NS > (1u << 20) ? (1u << 20) : al - SEQ_HARD_TOL_NS) : 0u;
+    if (over * base > 8ull * (fire - r->hl_tick) || (b[0] & (SEQ_HS_DEFERRED | SEQ_HS_COLLISION | SEQ_HS_REPLACED)))
         rs->hard |= SEQ_HR_BROKEN;
-    else if (fire - r->hs_tick > HARD_SPAN_TICKS) {   /* a longer base: the ratio from the sync edge to this apply */
-        r->hk = (double)(ts - r->hs_ts) / (double)(fire - r->hs_tick);
-        r->hl_tick = fire;
-        r->hl_ts = ts;
+    else if (fire - r->hs_tick > HARD_SPAN_TICKS) {
+        /* a longer base: the ratio from the sync edge to this apply. One Newton step each way on the fixed-point
+           ratios; the corrections (ppm of them) in hardware single precision. */
+        const uint64_t dt = fire - r->hs_tick;
+        const int64_t dc = ts - r->hs_ts;
+        if (dc > 0) {
+            const int64_t et = (int64_t)(dt << 16) - (int64_t)mulq32((uint64_t)dc << 16, r->h_rq);   /* Q16 ticks */
+            const int64_t ec = ((int64_t)dc << 16) - (int64_t)mulq32(dt, r->h_kq);                  /* Q16 clocks */
+            r->h_rq += (int64_t)((float)et * (65536.0f / (float)dc));
+            r->h_kq += (int64_t)((float)ec * (4294967296.0f / (float)dt));
+            r->hl_tick = fire;
+            r->hl_ts = ts;
+        }
     }
     r->h_post = (uint32_t)(now_ext(r) - end);
     return 0;
@@ -598,7 +634,7 @@ SEQ_COLD static int cap_start(seq_run_t *r, uint64_t now)
 
 static void finish(seq_run_t *r)
 {
-    if (r->hard_ok) seq_hard_k_cache = r->hk;
+    if (r->hard_ok) seq_hard_k_cache = r->hk = (double)r->h_kq / 281474976710656.0;
     posts(r);
     mark_reset(r);
     r->phase = 3;
@@ -654,7 +690,10 @@ SEQ_HOT int seq_pump(seq_run_t *r)
                 if (go && !r->failed) hard_sync(r);
                 r->phase = 1;
                 r->t0 = now_ext(r) + r->lead[1];
-                if (r->hard_ok) r->ht0 = (double)r->hl_ts + (double)(r->t0 - r->hl_tick) * r->hk;
+                if (r->hard_ok) {   /* t0 on the FPGA counter (Q16; the double for the result) */
+                    r->ht0_q = (r->hl_ts << 16) + (int64_t)mulq32(r->t0 - r->hl_tick, r->h_kq);
+                    r->ht0 = (double)r->ht0_q / 65536.0;
+                }
                 continue;
             }
             if (r->phase == 1u) {
@@ -688,9 +727,7 @@ SEQ_HOT int seq_pump(seq_run_t *r)
         const bool hard = r->phase == 1u && st->level == SEQ_LV_HARD && st->frame != SQ_NONE && r->h.split_exec;
         const bool hard_run = hard && r->hard_ok;   /* else bounded: the sync failed */
         const bool bounded = r->phase == 1u && (st->level == SEQ_LV_BOUNDED || hard) && st->frame != SQ_NONE && r->h.split_exec;
-        double fclk;
-        const uint64_t fire = hard_run ? hard_fire_at(r, st, &fclk) : 0;
-        (void)fclk;
+        const uint64_t fire = hard_run ? hard_fire_at(r, st) : 0;
         if (hard_run) {   /* the preparation since the previous hard step's status (its checks and this tick) */
             const uint32_t p = (uint32_t)(now_ext(r) - now) + r->h_post;
             r->h_post = 0;
