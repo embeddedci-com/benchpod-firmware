@@ -215,6 +215,15 @@ static void plan_cases(void) {
     c_plan_o("def f(bp):\n    bp.gpio(3).high()\n    bp.gpio(3).low()\n    sleep(1 * ms)\n    bp.gpio(4).high()\n", NULL, NULL, NULL);
     c_plan_o("def f(bp):\n    bp.gpio.pulse(5, 100 * us, 3)\n    bp.gpio.pulse(5, 100 * us)\n", NULL, NULL, NULL);
     c_plan_o("def f(bp):\n    bp.dac_output(\"5v\", 1.0)\n    sleep(1 * ms)\n    bp.analog_path(\"3v3\")\n    sleep(1 * ms)\n    bp.dac_output(\"5v\", 2.0)\n    bp.dac_output(\"5v\")\n", NULL, NULL, NULL);
+    /* phase 3: the run's capture (its window, rates and sample counts; the refusals) */
+    c_plan_o("def f(bp):\n    bp.gpio(3).high()\n    sleep(1 * ms)\n    bp.gpio(3).low()\n", NULL, NULL,
+             "{\"capture\":{\"la\":[3,\"LA6\"],\"rate_hz\":12000000,\"pre_us\":100,\"post_us\":1000}}");
+    c_plan_o("def f(bp):\n    bp.trigger_out(\"LA7\")\n    bp.gpio(3).high()\n    sleep(20 * ms)\n    bp.gpio(3).low()\n", NULL, "{\"CLK\":\"LA3\"}",
+             "{\"capture\":{\"la\":[\"CLK\",7],\"pre_us\":0,\"post_us\":500,\"adc\":{\"source\":\"ext\",\"rate_hz\":400000}}}");
+    c_plan_o("def f(bp):\n    bp.gpio(3).high()\n    sleep(1 * s)\n    bp.gpio(3).low()\n", NULL, NULL, "{\"capture\":{\"la\":[3],\"rate_hz\":12000000}}");
+    c_plan_o("def f(bp):\n    bp.gpio(3).high()\n", NULL, NULL, "{\"capture\":{\"la\":[3],\"rate_hz\":24000000}}");
+    c_plan_o("def f(bp):\n    bp.gpio(3).high()\n    bp.adc_read(\"ext\")\n", NULL, NULL, "{\"capture\":{\"adc\":\"ext\"}}");
+    c_plan_o("def f(bp):\n    bp.gpio(3).high()\n", NULL, NULL, "{\"capture\":{\"la\":[3],\"pre\":5}}");
     /* power: 5v/external bounded (the I2C write, 0.6 ms spacing), 3v3 and a delay best effort */
     c_plan("def f(bp):\n    bp.power_on(\"5v\")\n    bp.power_on(\"external\")\n    sleep(1 * ms)\n    bp.power_off(\"3v3\")\n    bp.power_off(\"5v\", 0.01)\n", NULL, NULL);
     c_plan("def f(bp):\n    bp.power_on(\"5v\")\n    sleep(300 * us)\n    bp.power_off(\"5v\")\n", NULL, NULL);
