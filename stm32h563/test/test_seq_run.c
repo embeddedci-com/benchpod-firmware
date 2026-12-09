@@ -627,7 +627,7 @@ static void test_vars(void)
 static void test_uart_wait(void)
 {
     seq_run_t r;
-    const char *src = "def f(bp):\n    bp.uart.wait_for(b\"APP_OK\", timeout=50 * ms, rx=3, tx=4)\n    sleep(1 * ms)\n    bp.gpio(1).high()\n";
+    const char *src = "def f(bp):\n    bp.uart.wait_for(b\"APP_OK\", timeout=50 * ms, rx=3, tx=4, baud=115200)\n    sleep(1 * ms)\n    bp.gpio(1).high()\n";
     g_uart_rx = "boot...APAPP_OK\r\n";
     g_uart_ends = 0;
     if (run_src(src, &r) == 0) {
@@ -651,7 +651,7 @@ static void test_uart_wait(void)
     compile(src);
     CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_WAIT && !strcmp(e.bp, "uart"), "uart held: %d %s", e.code, e.msg);
     g_uart_busy = 0;
-    compile("def f(bp):\n    bp.uart.wait_for(b\"\", timeout=50 * ms, rx=3, tx=4)\n");
+    compile("def f(bp):\n    bp.uart.wait_for(b\"\", timeout=50 * ms, rx=3, tx=4, baud=115200)\n");
     CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_BAD_ARG, "empty pattern: %d %s", e.code, e.msg);
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }

@@ -6,7 +6,7 @@
 
 #include <stdint.h>
 
-#define SEQ_TABLE_HASH 0x6FA309EAu
+#define SEQ_TABLE_HASH 0x2F4EC10Eu
 #define SEQ_NBUILTIN 50u
 
 enum { SEQ_K_PIN = 0, SEQ_K_INT, SEQ_K_NUM, SEQ_K_BOOL, SEQ_K_STR, SEQ_K_BYTES, SEQ_K_LIST };
@@ -122,7 +122,7 @@ static const seq_bargc_t k_seq_argc[89] __attribute__((unused)) = {
     { "timeout", SEQ_K_NUM, 0, 0.0, 0 },
     { "rx", SEQ_K_PIN, 0, 0.0, 0 },
     { "tx", SEQ_K_PIN, 0, 0.0, 0 },
-    { "baud", SEQ_K_INT, SEQ_AF_DEF, 115200.0, 0 },
+    { "baud", SEQ_K_INT, 0, 0.0, 0 },
     { "pin", SEQ_K_PIN, 0, 0.0, 0 },
     { "direction", SEQ_K_STR, 0, 0.0, 0 },
     { "pin", SEQ_K_PIN, 0, 0.0, 0 },
@@ -214,7 +214,7 @@ static const seq_bargr_t k_seq_argr[89] __attribute__((unused)) = {
     { 1000000, 0, 0 },
     { 0, 0, "uart_rx" },
     { 0, 0, "uart_tx" },
-    { 0, 0, 0 },
+    { 0, 0, "uart_baud" },
     { 0, 0, 0 },
     { 0, k_seq_vals_2, 0 },
     { 0, 0, 0 },

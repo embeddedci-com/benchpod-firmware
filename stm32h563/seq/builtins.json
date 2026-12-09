@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "table_hash": "0x6FA309EA",
+ "table_hash": "0x2F4EC10E",
  "builtins": [
   {
    "name": "gpio.high",
@@ -296,7 +296,7 @@
     {
      "name": "baud",
      "kind": "int",
-     "default": 115200
+     "wire": "uart_baud"
     }
    ],
    "request": {
