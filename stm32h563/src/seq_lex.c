@@ -223,9 +223,12 @@ void seq_lex_next(seq_lex_t *lx, seq_tok_t *t)
     case '%': t->op = d == '=' ? LX_OTHER : LX_PERCENT; if (d == '=') n = 2; break;
     case '=': if (d == '=') { t->op = LX_EQ; n = 2; } else t->op = LX_ASSIGN; break;
     case '!': if (d == '=') { t->op = LX_NE; n = 2; } else t->op = LX_OTHER; break;
-    case '<': if (d == '=') { t->op = LX_LE; n = 2; } else if (d == '<') { t->op = LX_OTHER; n = 2; } else t->op = LX_LT; break;
-    case '>': if (d == '=') { t->op = LX_GE; n = 2; } else if (d == '>') { t->op = LX_OTHER; n = 2; } else t->op = LX_GT; break;
-    case '&': case '|': case '^': case '~': t->op = LX_OTHER; break;
+    case '<': if (d == '=') { t->op = LX_LE; n = 2; } else if (d == '<') { t->op = peekc(lx, 2) == '=' ? LX_OTHER : LX_SHL; n = peekc(lx, 2) == '=' ? 3 : 2; } else t->op = LX_LT; break;
+    case '>': if (d == '=') { t->op = LX_GE; n = 2; } else if (d == '>') { t->op = peekc(lx, 2) == '=' ? LX_OTHER : LX_SHR; n = peekc(lx, 2) == '=' ? 3 : 2; } else t->op = LX_GT; break;
+    case '&': case '|': case '^':
+        if (d == '=') { t->op = LX_OTHER; n = 2; } else t->op = c == '&' ? LX_AMP : c == '|' ? LX_PIPE : LX_CARET;
+        break;
+    case '~': t->op = LX_TILDE; break;
     default: fail(lx, t, "this character is not supported in sequences"); return;
     }
     for (uint32_t i = 0; i < n; i++) adv(lx);

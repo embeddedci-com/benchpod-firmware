@@ -53,7 +53,22 @@
  *            kind CALL: id = built-in, expr = unused, args in the built-in's argument order;
  *                       flags RESULT: the call's reply is local `local` (in expr)
  *            kind SLEEP / AT: expr = seconds     kind CHECK: expr = the condition, id = message STR
- *            kind FAIL: id = message STR          kind RETURN: expr = the value
+ *            kind FAIL: id = message STR          kind RETURN: expr = the value (anywhere: it ends the section)
+ *
+ * ---- control flow (version 2) ----
+ * A jump target is a step index in the same section. Only a loop's end (back to its body's first step) and a
+ * while loop's JUMP (back to its condition's first step, inside its deadline) go backward; prepare refuses any other.
+ *            kind JUMP: id = target (break, continue, the end of an if arm; flags BACK: a while loop's back edge)
+ *            kind BRANCH: expr = the condition, id = the target when it is false (if, elif, while)
+ *            kind LOOP: args start, stop, step (known before the run), id = the step after its LOOP_END,
+ *                       flags = the loop's slot (its nesting depth, 0..3) << 4
+ *            kind LOOP_END: id = its LOOP (the next value, then back to LOOP + 1 or on)
+ *            kind DEADLINE: expr = seconds, id = its DEADLINE_END; flags FAULT: expiry is a timing fault,
+ *                       WAIT: it is a polled bp.wait_for (expiry is a wait_timeout fault); slot << 4 as LOOP
+ *            kind DEADLINE_END: id = its DEADLINE (the block ended in time; expiry jumps after it)
+ *            SLEEP flags POLL: a polled wait's interval (the plan moves the read later when it is too short)
+ *            EXPR ops (version 2): OP_I u8 slot (a for loop's variable), bit ops BAND BOR BXOR SHL SHR (binary)
+ *            and BINV (unary ~) on integers
  * ========================================================================== */
 #ifndef SEQ_PROG_H
 #define SEQ_PROG_H
@@ -61,7 +76,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SQ_VERSION        1u
+#define SQ_VERSION        2u
 #define SQ_PROG_MAX       16384u    /* bytes of one program */
 #define SQ_SRC_MAX        16384u    /* bytes of source */
 #define SQ_STEPS_MAX      512u
@@ -74,7 +89,16 @@
 enum { SQ_REC_PARAM = 1, SQ_REC_NUM, SQ_REC_STR, SQ_REC_BYTES, SQ_REC_LIST, SQ_REC_EXPR, SQ_REC_LOCAL,
        SQ_REC_STEP };
 enum { SQ_SEC_SETUP = 0, SQ_SEC_BODY = 1, SQ_SEC_FINALLY = 2 };
-enum { SQ_K_CALL = 1, SQ_K_SLEEP, SQ_K_AT, SQ_K_CHECK, SQ_K_FAIL, SQ_K_RETURN };
+enum { SQ_K_CALL = 1, SQ_K_SLEEP, SQ_K_AT, SQ_K_CHECK, SQ_K_FAIL, SQ_K_RETURN,
+       SQ_K_JUMP, SQ_K_BRANCH, SQ_K_LOOP, SQ_K_LOOP_END, SQ_K_DEADLINE, SQ_K_DEADLINE_END };
+#define SQ_K_FLOW(k)      ((k) >= SQ_K_JUMP)
+#define SQ_SF_BACK        0x02u  /* JUMP: a while loop's back edge */
+#define SQ_SF_FAULT       0x02u  /* DEADLINE: expiry is a timing fault */
+#define SQ_SF_WAIT        0x04u  /* DEADLINE: a polled bp.wait_for */
+#define SQ_SF_POLL        0x02u  /* SLEEP: a polled wait's interval */
+#define SQ_SF_SLOT(f)     (((f) >> 4) & 3u)
+#define SQ_NEST_MAX       4u     /* loops (and deadlines) inside each other */
+#define SQ_LOOP_MAX       10000u /* iterations of a run's loops, nested ones multiplied */
 #define SQ_SF_RESULT      1u     /* a CALL whose reply is bound to a local */
 #define SQ_EF_DEFER       1u     /* an EXPR that reads a result */
 #define SQ_STEP_HDR       16u    /* a STEP record before its argument list */
@@ -88,6 +112,7 @@ enum {
     SQ_OP_ADD, SQ_OP_SUB, SQ_OP_MUL, SQ_OP_DIV, SQ_OP_FDIV, SQ_OP_MOD, SQ_OP_POW,
     SQ_OP_EQ, SQ_OP_NE, SQ_OP_LT, SQ_OP_LE, SQ_OP_GT, SQ_OP_GE, SQ_OP_AND, SQ_OP_OR,
     SQ_OP_ABS, SQ_OP_ROUND, SQ_OP_MIN, SQ_OP_MAX,
+    SQ_OP_I, SQ_OP_BAND, SQ_OP_BOR, SQ_OP_BXOR, SQ_OP_SHL, SQ_OP_SHR, SQ_OP_BINV,
 };
 
 /* ---- errors ---- */
@@ -183,6 +208,7 @@ typedef struct {
     uint8_t          nlocals;
     seq_res_fn       res;        /* NULL: a result is not known yet */
     void            *res_ctx;
+    const int32_t   *loop;       /* the for loops' variables by slot (NULL: not known yet, SQ_OP_I defers) */
 } seq_env_t;
 
 #define SEQ_EV_OK     0
@@ -198,6 +224,29 @@ size_t seq_fmt_num(double v, char *out, size_t cap);
 void seq_const_val(const uint8_t *prog, uint16_t off, seq_val_t *out);
 /* Python truthiness of a value. */
 int seq_truthy(const seq_val_t *v);
+
+/* The bit operators on whole numbers below 2^53 (Python's on int; shifts 0..63): seq_eval.c and the executor share it.
+   0 and the value in *r, or -1. op SQ_OP_BINV takes x only. */
+static inline int sq_bitop(unsigned op, double x, double y, double *r)
+{
+    const double lim = 9007199254740992.0;
+    if (!(x > -lim && x < lim) || !(y > -lim && y < lim)) return -1;
+    const int64_t a = (int64_t)x, b = (int64_t)y;
+    if ((double)a != x || (double)b != y) return -1;
+    int64_t q;
+    switch (op) {
+    case SQ_OP_BAND: q = a & b; break;
+    case SQ_OP_BOR:  q = a | b; break;
+    case SQ_OP_BXOR: q = a ^ b; break;
+    case SQ_OP_BINV: q = ~a; break;
+    case SQ_OP_SHL:  if (b < 0 || b > 63) return -1; q = (int64_t)((uint64_t)a << b); if ((q >> b) != a) return -1; break;
+    case SQ_OP_SHR:  if (b < 0) return -1; q = b > 63 ? (a < 0 ? -1 : 0) : a >> b; break;
+    default: return -1;
+    }
+    if (q >= (int64_t)lim || q <= -(int64_t)lim) return -1;
+    *r = (double)q;
+    return 0;
+}
 
 /* ---- the built-in table helpers shared by the compiler and prepare ---- */
 int seq_builtin_find(const char *name);                 /* index or -1 */
