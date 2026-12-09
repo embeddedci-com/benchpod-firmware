@@ -9,11 +9,20 @@
 
 #include <stdio.h>
 
+/* By the frame's tail: an adc_read arms its capture; a bus write checks its session is still there (the
+   executor ran the earlier steps' tails first, so the engine is idle). */
 int seq_pod_pre(const seq_frame_t *f, bool undo)
 {
-    (void)f;   /* adc_read is the only step with a pre operation */
-    if (undo) { adc_read_seq_undo(); return 0; }
-    return adc_read_seq_pre();
+    const uint8_t op = f->plen ? f->b[f->len] : 0u;
+    if (op == SEQ_PO_ADC) {
+        if (undo) { adc_read_seq_undo(); return 0; }
+        return adc_read_seq_pre();
+    }
+    if (op == SEQ_PO_SPI) {
+        if (undo) fpga_spi_cs(false);
+        return fpga_spi_armed() ? 0 : -1;
+    }
+    return op == SEQ_PO_I2C && fpga_i2c_armed() ? 0 : -1;
 }
 
 int seq_pod_post(const seq_frame_t *f, double *value, char *why, size_t wc)
@@ -47,6 +56,9 @@ int seq_pod_post(const seq_frame_t *f, double *value, char *why, size_t wc)
             if (adc_read_seq_post(p[1], &mv, why, wc) != 0) return -1;
             if (value) *value = mv;
             p += SEQ_PO_ADC_LEN;
+        } else if ((p[0] == SEQ_PO_SPI || p[0] == SEQ_PO_I2C) && p + SEQ_PO_BUS_LEN <= end) {
+            if ((p[0] == SEQ_PO_SPI ? spi_seq_post(p[1], why, wc) : i2c_seq_post(p[1], why, wc)) != 0) return -1;
+            p += SEQ_PO_BUS_LEN;
         } else if (p[0] == SEQ_PO_POWER && p + SEQ_PO_POWER_LEN <= end) {
             target_power_split_done(p[1], p[2] != 0u);   /* as target_power_enable after its write */
             target_power_rail_profile_clear(p[1]);       /* the handler's s_rail_profile: no profile named */

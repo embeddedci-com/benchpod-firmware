@@ -69,14 +69,17 @@ const char *seq_res_name(unsigned res);
    DAC   [channel][code lo][code hi]                                                      a DAC8554 channel holds the code (dac_out)
    POWER [efuse][on]                                                                      an eFuse switched (target_power)
    ADC   [path]                                                                           the capture read back and scaled (adc_read's value)
+   SPI   [n]                                                                              the transfer waited for, read back, CS released (spi.xfer)
+   I2C   [nw]                                                                             the write waited for, the bus recovered on a failure (i2c.write)
    GPIO mask hi bit 7 and STEP flags bit 7: the plan put an ended step train away before this step. */
-enum { SEQ_PO_GPIO = 1, SEQ_PO_STEP, SEQ_PO_LEVEL, SEQ_PO_DAC, SEQ_PO_POWER, SEQ_PO_ADC };
+enum { SEQ_PO_GPIO = 1, SEQ_PO_STEP, SEQ_PO_LEVEL, SEQ_PO_DAC, SEQ_PO_POWER, SEQ_PO_ADC, SEQ_PO_SPI, SEQ_PO_I2C };
 #define SEQ_PO_GPIO_LEN   5u
 #define SEQ_PO_STEP_LEN   8u
 #define SEQ_PO_LEVEL_LEN  3u
 #define SEQ_PO_DAC_LEN    4u
 #define SEQ_PO_POWER_LEN  3u
 #define SEQ_PO_ADC_LEN    2u
+#define SEQ_PO_BUS_LEN    2u   /* SPI, I2C */
 
 /* Levels of a step (seq_pstep_t.level). */
 enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1 };
@@ -115,6 +118,11 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1 };
 #define SEQ_ADC_START_US      3u
 #define SEQ_ADC_BUSY_NS       200000u
 #define SEQ_ADC_SETTLE_NS     20000000u
+/* Bus writes on the LA pins (the FPGA's bus engine): the window holds the frames the handler writes first
+   (spi.xfer: CS asserted, then the SWD_FEED frame that starts the clock; i2c.write: the SWD_FEED frame of
+   the tokens, START first), so the data must fit one frame and the window. */
+#define SEQ_SPI_TX_MAX        12u
+#define SEQ_I2C_W_MAX         6u
 #define SEQ_CAN_SOF_NS        4000u
 
 #define SEQ_GUARD_NS          5000u    /* interrupts are masked this long before the issue time */

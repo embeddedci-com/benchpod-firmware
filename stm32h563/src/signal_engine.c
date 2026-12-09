@@ -3024,7 +3024,7 @@ int fpga_seq_write(const uint8_t *b, unsigned len) {
         const unsigned n = b[o];
         const uint8_t *p = b + o + 1u;
         o += 1u + n;
-        if (n == 0u || n > 16u || o > len) return -1;
+        if (n == 0u || n > 24u || o > len) return -1;
         ICE_SPI_CS_PORT->BSRR = (uint32_t)ICE_SPI_CS_PIN << 16;     /* chip select low */
         spi->CR2 = (spi->CR2 & ~SPI_CR2_TSIZE) | n;
         spi->CR1 |= SPI_CR1_SPE;
@@ -3325,7 +3325,10 @@ int fpga_spi_xfer(const uint8_t *tx, uint8_t *rx, size_t n) {
     spi_write_blocking(SPI_PORT, hdr, sizeof(hdr));
     spi_write_blocking(SPI_PORT, txr, n);
     cs_deselect();
+    return fpga_spi_finish(rx, n);
+}
 
+int fpga_spi_finish(uint8_t *rx, size_t n) {
     absolute_time_t deadline = make_timeout_time_us(SPI_IDLE_TIMEOUT_US);
     uint8_t st = SPI_STATUS_BUSY;
     for (;;) {
@@ -3408,7 +3411,11 @@ int fpga_i2c_run(const uint8_t *tok, size_t n, uint8_t *reply, size_t nreply, ui
     spi_write_blocking(SPI_PORT, hdr, sizeof(hdr));
     spi_write_blocking(SPI_PORT, tok, n);
     cs_deselect();
+    return fpga_i2c_finish(reply, nreply, timeout_us, arb_lost);
+}
 
+int fpga_i2c_finish(uint8_t *reply, size_t nreply, uint32_t timeout_us, bool *arb_lost) {
+    if (arb_lost) *arb_lost = false;
     absolute_time_t deadline = make_timeout_time_us(timeout_us);
     for (;;) {
         uint8_t st = 0xFF;

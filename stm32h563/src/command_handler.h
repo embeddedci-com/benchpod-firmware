@@ -118,6 +118,13 @@ bool command_handler_step_busy(void);
 int  adc_read_seq_pre(void);
 void adc_read_seq_undo(void);
 int  adc_read_seq_post(int path, double *mv, char *why, size_t wc);
+/* Timed sequences, bounded bus writes: the session state the plan starts from, and the tail of the handler
+   after the window's frames (0, or -1 with the handler's error text). Hw worker. */
+bool     spi_seq_cs_held(void);
+uint32_t spi_seq_hz(void);
+int      spi_seq_post(unsigned n, char *why, size_t wc);
+unsigned i2c_seq_half(void);
+int      i2c_seq_post(unsigned nw, char *why, size_t wc);
 /* Timed sequences: a bounded target_power step names no wiring profile (the rail's profile becomes none). */
 void target_power_rail_profile_clear(int efuse);
 

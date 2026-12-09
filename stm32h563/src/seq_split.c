@@ -4,6 +4,7 @@
  * ========================================================================== */
 #include "seq_split.h"
 #include "bp_json.h"
+#include "b64url.h"
 #include "cmd_opcodes.h"
 
 #include <stdio.h>
@@ -24,6 +25,8 @@ static const seq_split_def_t k_split[] = {
     { "target_power", SEQ_FK_I2C, SEQ_RES_POWER_I2C, 2000u },   /* the bound is on the START */
     { "can_write", SEQ_FK_CAN, SEQ_RES_CAN1, 2000u },             /* the bound is on the add request */
     { "adc_read", SEQ_FK_FPGA, SEQ_RES_ADC, 2000u },              /* the bound is on the capture command */
+    { "spi_xfer", SEQ_FK_FPGA, SEQ_RES_BUS, 2000u },              /* the bound is on CS */
+    { "i2c_xfer", SEQ_FK_FPGA, SEQ_RES_BUS, 2000u },              /* the bound is on the feed (START follows) */
 };
 
 const seq_split_def_t *seq_split_def(const char *verb)
@@ -183,6 +186,43 @@ static int split_adc(const char *json, seq_frame_t *f, unsigned gw_version)
     return seq_frame_add(f, fr, op ? 11u : 5u) ? 1 : 0;
 }
 
+/* spi.xfer (CS released after it, the default) of at most SEQ_SPI_TX_MAX bytes, or i2c.write (no read) of
+   1..SEQ_I2C_W_MAX bytes: handle_spi_xfer's first two writes (CMD_SPI_CS 1, then SWD_FEED with the bytes
+   bit-reversed: the engine shifts bit 0 first), or i2c_txn_xfer's tokens in one SWD_FEED. The pod checks the
+   session and adds the tail (seq_pod.c); dur_ns assumes 1 MHz SPI and 100 kHz I2C until it knows the clock. */
+static uint8_t rev8(uint8_t b)
+{
+    b = (uint8_t)((b & 0xF0u) >> 4 | (b & 0x0Fu) << 4);
+    b = (uint8_t)((b & 0xCCu) >> 2 | (b & 0x33u) << 2);
+    return (uint8_t)((b & 0xAAu) >> 1 | (b & 0x55u) << 1);
+}
+static int split_bus(const char *json, seq_frame_t *f, bool spi)
+{
+    char b64[24], t[12];
+    uint8_t d[SEQ_SPI_TX_MAX + 2], fr[3u + 4u + 2u * SEQ_I2C_W_MAX];
+    size_t n = 0;
+    if (bp_json_get_fit(json, spi ? "tx" : "write", b64, sizeof(b64)) != 1 || b64url_decode(b64, d, sizeof(d), &n) != 0 || n == 0) return 0;
+    unsigned k = 3;
+    if (spi) {
+        if (n > SEQ_SPI_TX_MAX || (bp_json_get(json, "cs", t, sizeof(t)) && strcmp(t, "release"))) return 0;
+        static const uint8_t cs[2] = { CMD_SPI_CS, 1u };
+        (void)seq_frame_add(f, cs, sizeof(cs));
+        for (size_t i = 0; i < n; i++) fr[k++] = rev8(d[i]);
+        f->dur_ns = (uint32_t)n * 8000u;
+    } else {
+        const long a = get_int(json, "addr");
+        if (n > SEQ_I2C_W_MAX || a < 0 || a > 0x7F || bp_json_get(json, "read", t, sizeof(t))) return 0;
+        fr[k++] = 1u;                    /* START, address + W, the bytes, STOP (i2c_txn.c's tokens) */
+        fr[k++] = 3u; fr[k++] = (uint8_t)(a << 1);
+        for (size_t i = 0; i < n; i++) { fr[k++] = 3u; fr[k++] = d[i]; }
+        fr[k++] = 2u;
+        f->dur_ns = (uint32_t)(4u + 9u * (n + 1u)) * 10000u;
+    }
+    fr[0] = CMD_SWD_FEED; fr[1] = (uint8_t)(k - 3u); fr[2] = 0;
+    f->flags |= SEQ_FF_PRE;
+    return seq_frame_add(f, fr, k) ? 1 : 0;
+}
+
 int seq_split_static(const char *json, seq_frame_t *f, unsigned gw_version)
 {
     memset(f, 0, sizeof(*f));
@@ -197,6 +237,7 @@ int seq_split_static(const char *json, seq_frame_t *f, unsigned gw_version)
     if (!strcmp(verb, "target_power")) return split_power(json, f);
     if (!strcmp(verb, "can_write")) return split_can(json, f);
     if (!strcmp(verb, "adc_read")) return split_adc(json, f, gw_version);
+    if (!strcmp(verb, "spi_xfer") || !strcmp(verb, "i2c_xfer")) return split_bus(json, f, verb[0] == 's');
     const long la = get_int(json, "la");
     if (la < 1 || la > 14) return 0;              /* lists, "all", names: best effort */
     if (!strcmp(verb, "gpio")) {

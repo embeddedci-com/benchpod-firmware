@@ -4208,6 +4208,8 @@ I/O voltage) makes later steps on it best effort. `setup()` and `finally` steps 
 | `dac_output` (`dac_out`) with a level | analog module v3r2 or later (DAC8554, gateware with `DAC_CTRL`); the path is already routed (an earlier `dac_output` or the state before the run, with no other analog command in between); no DAC waveform plays | `fpga` |
 | `power_on`, `power_off` (`target_power`) | the `5v` or `external` supply, no delay, and no delayed power change pending (before the run or earlier in it) | `power_i2c` |
 | `can.write` (`can_write`) | at most 32 data bytes | `can1` |
+| `spi.xfer` (`spi_xfer`) | at most 12 bytes; CS not held by an earlier transfer (`cs:"hold"` before the run); an SPI session open (before the run, or `spi.start` earlier in the program) | `bus` |
+| `i2c.write` (`i2c_xfer` without `read`) | 1 to 6 bytes; an I2C session open (before the run, or `i2c.start` earlier in the program) | `bus` |
 | `adc_read` | no `range`; the source has been routed for 20 ms: before the run (an earlier `adc_read` of the same source, for example) or by an earlier step (`dac_output("cal1")` for `cal1`), with no other analog command in between | `adc` |
 
 The write is the same bytes the command writes: one frame per pin, about 6.9 us per pin at the FPGA link's
@@ -4242,7 +4244,16 @@ later (`effect_us`). The burst takes 40 us at 400 kS/s; the pod reads it back an
 outside any later window, before the next check that could use it, so `check` and `return` see the same value
 as with the command. The command's 20 ms settle after routing is skipped: the source is already routed and
 settled, which is why the step needs that. A burst that is not settled fails the step with the command's
-message. Reads on `adc` need 0.2 ms between them. After the write, outside the window, the pod records what the command would have recorded (pin
+message. Reads on `adc` need 0.2 ms between them.
+
+A bounded `spi.xfer` or `i2c.write` writes the same frames to the FPGA's bus engine as the command, the
+first ones in the window: for SPI the chip select assert (`effect_us` is when CS falls) and the frame with
+the bytes that starts the clock (SCK starts about 2 us per byte plus 7 us after CS falls), for I2C the frame
+with the tokens (`effect_us` is when the engine has them; the START follows at once). The transfer then runs
+on its own; after it, outside the windows, the pod does the rest of the command: waits for the engine, reads
+the reply back, releases CS, and on an I2C failure recovers the bus, with the command's errors failing the
+step. A NACK is no error, as with the command. Steps on `bus` need the transfer's time between them (from the
+session's clock); chained steps move that far. After the write, outside the window, the pod records what the command would have recorded (pin
 ownership, levels, the step train), so a later command sees the same state as after the command itself.
 
 Steps with nothing between them (no `sleep` or `at`) chain: such a step runs as soon as the previous step on
@@ -4302,6 +4313,7 @@ measured ones with the commit and run they came from.
 | `SEQ_CAN_PUT_NS`, `SEQ_CAN_SOF_NS` | 2000, 4000 ns | the frame resolved and queued in the TX FIFO; the queue to the start of frame on an idle bus | design |
 | `SEQ_ADC_START_US` | 3 us | the capture command's last bit to the first conversion (one sample period at 400 kS/s, rounded up) | design |
 | `SEQ_ADC_BUSY_NS` | 200000 ns | the minimum spacing of two bounded `adc_read` steps (burst and read-back) | design |
+| `SEQ_SPI_TX_MAX`, `SEQ_I2C_W_MAX` | 12, 6 bytes | the longest bounded `spi.xfer` and `i2c.write`: one FPGA frame inside the 60 us window | design |
 
 ### Commands a sequence can call
 

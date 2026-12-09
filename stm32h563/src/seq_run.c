@@ -264,7 +264,7 @@ static void post_one(seq_run_t *r, uint16_t off, unsigned step)
     const seq_frame_t *f = frame_at(r, off);
     double v = 0;
     if (r->h.split_post && r->h.split_post(r->h.ctx, f, &v, why, sizeof(why)) != 0) {
-        if (f->flags & SEQ_FF_VALUE) r->res[step].ran = 2;
+        if (f->flags & (SEQ_FF_VALUE | SEQ_FF_PRE)) r->res[step].ran = 2;   /* a tail that fails: the step failed */
         fault(r, step, "", why[0] ? why : "the pin table refused the step after its write");
     } else if ((f->flags & SEQ_FF_VALUE) && r->steps[step].ret == SEQ_RET_VALUE) {   /* as run_step scales the reply's */
         const char *key = r->pool + r->steps[step].key_off;
@@ -468,7 +468,7 @@ SEQ_HOT int seq_pump(seq_run_t *r)
                 posts(r);
                 if (!r->h.split_pre || r->h.split_pre(r->h.ctx, f, false) != 0) {
                     r->res[r->next].ran = 2;
-                    fault(r, r->next, "", "the ADC was busy at the step's time");
+                    fault(r, r->next, "", "the step's engine was not ready at its time (the ADC busy, or the bus session gone)");
                     r->next++;
                     continue;
                 }

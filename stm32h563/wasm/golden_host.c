@@ -220,6 +220,10 @@ static void plan_cases(void) {
     c_plan("def f(bp):\n    bp.power_on(\"5v\")\n    sleep(300 * us)\n    bp.power_off(\"5v\")\n", NULL, NULL);
     /* adc_read: bounded without a range (0.2 ms apart), with a range best effort */
     c_plan("def f(bp):\n    v = bp.adc_read(\"ext\")\n    w = bp.adc_read(\"cal1\")\n    sleep(1 * ms)\n    x = bp.adc_read(\"ext\", \"low\")\n    return v + w + x\n", NULL, NULL);
+    /* bus writes: spi.xfer up to 12 bytes and i2c.write up to 6 bounded (chained after the transfer) */
+    c_plan("def f(bp):\n    with setup():\n        bp.spi.start(1, 2, 3, 4)\n    bp.spi.xfer(b\"\\x9f\\x00\\x00\\x00\")\n    bp.spi.xfer(b\"\\x06\")\n"
+           "    sleep(1 * ms)\n    bp.spi.xfer(b\"0123456789abc\")\n", NULL, NULL);
+    c_plan("def f(bp):\n    bp.i2c.write(0x50, b\"\\x10\\xab\")\n    bp.i2c.write(0x50, b\"\\x10\")\n    sleep(1 * ms)\n    bp.i2c.write_read(0x50, b\"\\x10\", 2)\n", NULL, NULL);
     /* can.write: bounded up to 32 data bytes (the head carries the request, the pod resolves it at the step) */
     c_plan("def f(bp, d):\n    bp.can.write(0x123, b\"\\x01\\x02\")\n    bp.can.write(0x18DAF110, [1, 2, 3], ext=True)\n    sleep(1 * ms)\n"
            "    bp.can.write(0x7FF, d, fd=True, brs=False)\n    bp.can.write(0x100, rtr=True)\n", "{\"d\":{\"b64\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gIQ\"}}", NULL);

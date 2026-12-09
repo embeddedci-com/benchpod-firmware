@@ -665,6 +665,9 @@ void fpga_spi_cs(bool asserted);
    not touched.  0 ok; -1 bad args / not armed; -2 the engine never went idle; -3 the engine
    is no longer armed (the gateware was reconfigured). */
 int  fpga_spi_xfer(const uint8_t *tx, uint8_t *rx, size_t n);
+/* Its second half, after the SWD_FEED frame (a timed sequence writes that frame itself): wait for the
+   engine, then read rx (NULL: no read-back). Same returns. */
+int  fpga_spi_finish(uint8_t *rx, size_t n);
 
 /* ---- I2C master over the FPGA (gateware >= I2C_MASTER_MIN_GW) ----------------
    The SWD engine's third job, open drain on two LA channels (1..14); excludes SWD and SPI.  The
@@ -688,6 +691,8 @@ bool fpga_i2c_armed(void);
 /* Run tok[0..n) and read the first nreply reply bytes into reply, which must hold nreply + 1.  0 ok (*arb_lost says whether the master
    lost arbitration and stopped); -1 bad args / not armed; -2 not done within timeout_us (a target
    holds SCL low); -3 the engine is no longer armed (gateware reconfigured); -4 no FPGA answer. */
+/* fpga_i2c_run's second half, after the SWD_FEED frame (a timed sequence writes it): same returns. */
+int  fpga_i2c_finish(uint8_t *reply, size_t nreply, uint32_t timeout_us, bool *arb_lost);
 int  fpga_i2c_run(const uint8_t *tok, size_t n, uint8_t *reply, size_t nreply, uint32_t timeout_us,
                   bool *arb_lost);
 

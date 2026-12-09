@@ -382,9 +382,13 @@ static int split_try(seq_run_t *r, const char *json, uint8_t sec, uint64_t t, se
 {
     code[0] = why[0] = '\0';
     if (!seq_split_static(json, f, 0)) {
-        /* a dac_out that only routes, a delayed target_power: they still change what the pod follows */
-        if (r->h.split_prep && (!strncmp(json, "{\"cmd\":\"dac_out\"", 16) || !strncmp(json, "{\"cmd\":\"target_power\"", 21)))
+        /* a dac_out that only routes, a delayed target_power, a long or CS-holding spi.xfer: they still change
+           what the pod follows */
+        if (r->h.split_prep && (!strncmp(json, "{\"cmd\":\"dac_out\"", 16) || !strncmp(json, "{\"cmd\":\"target_power\"", 21) ||
+                                !strncmp(json + 8, "spi_xfer\"", 9) || !strncmp(json + 8, "i2c_xfer\"", 9))) {
+            memset(f, 0, sizeof(*f));
             (void)r->h.split_prep(r->h.ctx, json, sec, t, f, code, cc, why, wc);
+        }
         return SEQ_SPLIT_BEST;
     }
     /* no pod checks: the planner (no executor either) reports the static level; a pod without the split
@@ -485,6 +489,12 @@ static int split_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx,
     const seq_split_def_t *d = seq_split_def(verb);
     int lv = SEQ_SPLIT_BEST;
     why[0] = '\0';
+    if (!d && r->h.split_prep) {   /* the bus sessions the pod follows for spi.xfer and i2c.write */
+        static const char *const sess[] = { "spi_start", "i2c_start", "spi_stop", "i2c_stop", "fpga_image", 0 };
+        for (const char *const *v = sess; *v; v++)
+            if (!strcmp(*v, verb)) { memset(&f, 0, sizeof(f)); (void)r->h.split_prep(r->h.ctx, req, st->sec, st->t, &f, code, sizeof(code), why, sizeof(why)); }
+        why[0] = '\0';
+    }
     if (d && st->sec != SQ_SEC_FINALLY && !(relies(verb, pins) & sp->unknown)) {
         /* chained (no sleep/at since the previous body call): schedule() moves it after what it waits for */
         bool chained = false;

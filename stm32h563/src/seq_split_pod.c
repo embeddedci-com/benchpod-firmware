@@ -48,6 +48,8 @@ static struct {
     int16_t  pwr_out;        /* target_power: the power expander's output register in the plan (-1: not read yet) */
     bool     pwr_bad;        /* a delayed change: the plan cannot follow the register */
     int64_t  path_t;         /* ticks: when the plan last moved the analog path (long before t0: before the run) */
+    int8_t   spi, i2c;       /* the bus engine's session in the plan: -1 not read yet, 0 none, 1 open */
+    bool     cs_held;        /* spi: CS held by an earlier spi.xfer(cs="hold") */
 } s;
 
 void seq_pod_split_session(void *ctx, bool begin)
@@ -64,6 +66,7 @@ void seq_pod_split_session(void *ctx, bool begin)
         s.pwr_out = -1;
         s.pwr_bad = false;
         s.path_t = INT64_MIN / 2;
+        s.spi = s.i2c = -1;
     } else {
         la_pins_snap_restore(&s.snap);
         la_pins_mute(false);
@@ -256,6 +259,38 @@ static int prep_adc(const char *json, uint64_t t, seq_frame_t *f, char *why, siz
     return seq_frame_post(f, po, sizeof(po)) ? SEQ_SPLIT_BOUNDED : best(why, wc, "the frame does not fit");
 }
 
+/* The bus engine's sessions through the plan: spi_start / i2c_start open one (a failure fails the run anyway),
+   spi_stop / i2c_stop and fpga_image end them (the engine is one: opening one ends the other). spi.xfer and
+   i2c.write: bounded with the session open and, for SPI, CS not held by an earlier spi.xfer(cs="hold"). */
+static void bus_known(void)
+{
+    if (s.spi < 0) { s.spi = fpga_spi_armed() ? 1 : 0; s.i2c = fpga_i2c_armed() ? 1 : 0; s.cs_held = spi_seq_cs_held(); }
+}
+static int prep_bus(const char *verb, const char *json, seq_frame_t *f, char *why, size_t wc)
+{
+    bus_known();
+    if (!strcmp(verb, "spi_start") || !strcmp(verb, "i2c_start")) { s.spi = verb[0] == 's'; s.i2c = !s.spi; s.cs_held = false; return SEQ_SPLIT_BEST; }
+    if (strcmp(verb, "spi_xfer") && strcmp(verb, "i2c_xfer")) { s.spi = s.i2c = 0; s.cs_held = false; return SEQ_SPLIT_BEST; }   /* stops, fpga_image */
+    const bool spi = verb[0] == 's';
+    if (spi) {
+        char cs[12] = "release";
+        (void)bp_json_get(json, "cs", cs, sizeof(cs));
+        const bool held = s.cs_held;
+        s.cs_held = s.spi && !strcmp(cs, "hold");
+        if (!s.spi) return best(why, wc, "no SPI session in the plan");
+        if (held) return best(why, wc, "CS is held by an earlier spi.xfer");
+    } else if (!s.i2c) return best(why, wc, "no I2C session in the plan");
+    if (!f->len) return SEQ_SPLIT_BEST;   /* only followed (the static split ran it best effort) */
+    /* the feed frame: [n][SWD_FEED][count][0][bytes] */
+    const uint8_t *fd = spi ? f->b + 3 : f->b;
+    const unsigned cnt = fd[2];
+    const unsigned nw = spi ? cnt : (cnt - 4u) / 2u;
+    if (spi) { const uint32_t hz = spi_seq_hz(); if (hz) f->dur_ns = (uint32_t)((uint64_t)cnt * 8u * 1000000000ull / hz) + 1000u; }
+    else { const unsigned half = i2c_seq_half(); if (half) f->dur_ns = (4u + 9u * (nw + 1u)) * 2u * half * 1000u / 24u + 1000u; }
+    const uint8_t po[SEQ_PO_BUS_LEN] = { spi ? SEQ_PO_SPI : SEQ_PO_I2C, (uint8_t)nw };
+    return seq_frame_post(f, po, sizeof(po)) ? SEQ_SPLIT_BOUNDED : best(why, wc, "the frame does not fit");
+}
+
 /* target_power now on 5v or external (f arrives with the static split: [addr][0x01][value]). The handler's
    tca9554_write_pin reads the power expander's output register and writes it back with the eFuse's EN bit
    changed (eFuse 1: P7, eFuse 2: P0). The register is read here once and followed through the program (only
@@ -296,6 +331,8 @@ int seq_pod_split_prep(void *ctx, const char *json, uint8_t sec, uint64_t t, seq
     if (!bp_json_get(json, "cmd", verb, sizeof(verb))) return SEQ_SPLIT_BEST;
     if (!strcmp(verb, "dac_out")) return prep_dac(json, t, f, code, cc, why, wc);
     if (!strcmp(verb, "adc_read")) return prep_adc(json, t, f, why, wc);
+    static const char *const bus[] = { "spi_xfer", "i2c_xfer", "spi_start", "i2c_start", "spi_stop", "i2c_stop", "fpga_image", 0 };
+    for (const char *const *v = bus; *v; v++) if (!strcmp(*v, verb)) return prep_bus(verb, json, f, why, wc);
     if (!strcmp(verb, "target_power")) return prep_power(json, f, why, wc);
     if (!strcmp(verb, "can_write")) return SEQ_SPLIT_BOUNDED;   /* resolved against the bus at the step */
     /* the handlers' require_la_voltage: the profile's voltage now (what the first LA step would take) */

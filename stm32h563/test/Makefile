@@ -192,7 +192,7 @@ SEQSPLIT_SRCS := test_seq_split.c ../src/seq_split_pod.c ../src/seq_pod.c ../src
                  ../src/gw_caps.c ../src/command_handler_pins.c ../src/la_pull.c ../src/la_pull_auto.c ../src/pull_tca9554.c ../src/la_pins.c ../src/board_caps.c \
                  ../src/bp_json.c ../src/pull_exp.c ../src/pull_exp_logic.c ../src/bp_errors.c \
                  ../src/dac_quad.c ../src/analog_path.c ../src/dac_limits.c ../src/cal_data.c ../src/config_store.c mocks/mock_flash.c \
-                 ../src/target_power.c ../src/tca9554.c ../src/supply.c ../src/can_timing.c
+                 ../src/target_power.c ../src/tca9554.c ../src/supply.c ../src/can_timing.c ../src/i2c_txn.c
 # status: the real handler with its inputs faked at their longest, the caps[] list from cloud_caps.c.
 CHSTATUS_SRCS := test_ch_status.c ../src/log_ring.c ../src/command_handler_status.c ../src/vdd_sag.c ../src/ice40_switch.c ../src/cloud_caps.c ../src/bp_json.c
 CHSTATUS_DEFS := -DBENCHPOD_WIFI_BRIDGE=1 -I../../wifi-bridge/components/bridge_core/include \

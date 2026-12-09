@@ -43,6 +43,7 @@
 #include "target_power.h"
 #include "can_bus.h"
 #include "can_timing.h"
+#include "i2c_txn.h"
 
 static int checks, fails;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; printf("FAIL %s:%d: ", __func__, __LINE__); \
@@ -150,6 +151,17 @@ int  adc_read_seq_post(int path, double *mv, char *why, size_t wc) {
     *mv = g_adc_mv;
     return 0;
 }
+/* ---- fakes: the bus engine's sessions and the handlers' tails (command_handler_spi.c / _i2c.c) ---- */
+static bool g_spi_armed, g_i2c_armed, g_cs_held, g_bus_fail;
+static int  g_spi_posts, g_i2c_posts, g_bus_n, g_cs_low;
+bool fpga_spi_armed(void) { return g_spi_armed; }
+bool fpga_i2c_armed(void) { return g_i2c_armed; }
+void fpga_spi_cs(bool a) { if (!a) g_cs_low = 0; }
+bool spi_seq_cs_held(void) { return g_cs_held; }
+uint32_t spi_seq_hz(void) { return 1000000u; }
+unsigned i2c_seq_half(void) { return 120u; }   /* 100 kHz */
+int spi_seq_post(unsigned n, char *why, size_t wc) { g_spi_posts++; g_bus_n = (int)n; if (g_bus_fail) { snprintf(why, wc, "spi transfer failed"); return -1; } return 0; }
+int i2c_seq_post(unsigned nw, char *why, size_t wc) { g_i2c_posts++; g_bus_n = (int)nw; if (g_bus_fail) { snprintf(why, wc, "i2c transfer failed"); return -1; } return 0; }
 static int g_prof_cleared;
 void target_power_rail_profile_clear(int efuse) { g_prof_cleared = efuse; }
 bool vref_out_present(void) { return board_caps()->vref_out; }
@@ -195,6 +207,10 @@ static void cmd(const char *json) {
     if (strstr(json, "\"cmd\":\"la_step\"")) handle_la_step_cmd(0, json);
     else if (strstr(json, "\"cmd\":\"la_pins\"")) handle_la_pins(0, json);
     else if (strstr(json, "\"cmd\":\"la_pull\"")) handle_la_pull_cmd(0, json);
+    else if (strstr(json, "\"cmd\":\"spi_start\"")) { g_spi_armed = true; g_i2c_armed = false; send_ok_str(0, "{}"); }
+    else if (strstr(json, "\"cmd\":\"i2c_start\"")) { g_i2c_armed = true; g_spi_armed = false; send_ok_str(0, "{}"); }
+    else if (strstr(json, "\"cmd\":\"spi_stop\"") || strstr(json, "\"cmd\":\"i2c_stop\"")) { g_spi_armed = g_i2c_armed = false; send_ok_str(0, "{}"); }
+    else if (strstr(json, "\"cmd\":\"spi_xfer\"") || strstr(json, "\"cmd\":\"i2c_xfer\"")) send_ok_str(0, "{\"rx\":\"\"}");
     else if (strstr(json, "\"cmd\":\"adc_read\"")) {   /* routes the source, then reads */
         char v[16] = "ext", o[32];
         analog_path_t p;
@@ -811,7 +827,7 @@ static void test_adc(void)
     CHECK(prep(&r, one, NULL, &e) == 0, "prepare: %s", e.msg);
     seq_run_sync(&r);
     g_adc_busy = false;
-    CHECK(r.result && strstr(r.result, "the ADC was busy") && g_execs == 0, "busy: %s", r.result ? r.result : "");
+    CHECK(r.result && strstr(r.result, "the ADC busy") && g_execs == 0, "busy: %s", r.result ? r.result : "");
     seq_run_free(&r);
     /* two reads 0.1 ms apart: refused; chained: 0.2 ms apart */
     CHECK(prep(&r, "def f(bp):\n    v = bp.adc_read(\"ext\")\n    sleep(100 * us)\n    w = bp.adc_read(\"ext\")\n", NULL, &e) == SEQ_E_SCHEDULE && !strcmp(e.bp, "adc"),
@@ -824,6 +840,78 @@ static void test_adc(void)
     CHECK(r.result && strstr(r.result, "\"faults\":[]") && g_adc_posts == 2 && g_adc_armed == 0, "two: %s", r.result ? r.result : "");
     seq_run_free(&r);
     g_path = ANALOG_PATH_DAC_5V; g_qch = DAC_QUAD_B;
+}
+
+/* ---- spi.xfer / i2c.write ---- */
+static void test_bus(void)
+{
+    printf("  bus writes: the handler's first frames timed, its tail after\n");
+    seq_frame_t f;
+    /* spi.xfer: CMD_SPI_CS 1, then SWD_FEED with the bytes bit-reversed (fpga_spi_cs, fpga_spi_xfer) */
+    CHECK(seq_split_static("{\"cmd\":\"spi_xfer\",\"tx\":\"AQID\"}", &f, 0) == 1 && f.res == SEQ_RES_BUS && (f.flags & SEQ_FF_PRE), "spi split");
+    static const uint8_t spi_want[] = { 2, 0x56, 1, 6, 0x51, 3, 0, 0x80, 0x40, 0xC0 };
+    CHECK(f.len == sizeof(spi_want) && !memcmp(f.b, spi_want, sizeof(spi_want)), "spi frames");
+    if (f.len != sizeof(spi_want) || memcmp(f.b, spi_want, sizeof(spi_want))) dump("spi", f.b, f.len);
+    CHECK(seq_split_static("{\"cmd\":\"spi_xfer\",\"tx\":\"AQIDBAUGBwgJCgsM\"}", &f, 0) == 1, "12 bytes");
+    CHECK(seq_split_static("{\"cmd\":\"spi_xfer\",\"tx\":\"AQIDBAUGBwgJCgsMDQ\"}", &f, 0) == 0, "13 bytes: best effort");
+    CHECK(seq_split_static("{\"cmd\":\"spi_xfer\",\"tx\":\"AQID\",\"cs\":\"hold\"}", &f, 0) == 0, "cs hold: best effort");
+    /* i2c.write: i2c_txn_xfer's tokens in one SWD_FEED */
+    static const uint8_t w[] = { 0x10, 0xAB };
+    i2c_txn_t t;
+    CHECK(i2c_txn_xfer(&t, 0x50, w, 2, 0) == 0, "txn");
+    CHECK(seq_split_static("{\"cmd\":\"i2c_xfer\",\"addr\":80,\"write\":\"EKs\"}", &f, 0) == 1 && f.b[0] == 3 + t.ntok && f.b[1] == 0x51 &&
+          f.b[2] == t.ntok && f.b[3] == 0 && !memcmp(f.b + 4, t.tok, t.ntok), "i2c tokens");
+    CHECK(seq_split_static("{\"cmd\":\"i2c_xfer\",\"addr\":80,\"write\":\"EKs\",\"read\":2}", &f, 0) == 0, "write_read: best effort");
+    CHECK(seq_split_static("{\"cmd\":\"i2c_xfer\",\"addr\":80,\"write\":\"AQIDBAUGBw\"}", &f, 0) == 0, "7 bytes: best effort");
+    /* a session before the run: bounded, the tail after */
+    seq_run_t r; seq_err_t e;
+    g_spi_armed = true; g_i2c_armed = false; g_cs_held = false; g_spi_posts = 0;
+    CHECK(prep(&r, "def f(bp):\n    bp.spi.xfer(b\"\\x01\\x02\\x03\")\n    bp.spi.xfer(b\"\\x04\")\n", NULL, &e) == 0 &&
+          r.steps[0].level == SEQ_LV_BOUNDED && r.steps[1].level == SEQ_LV_BOUNDED && r.steps[0].res == SEQ_RES_BUS, "prepare: %s", e.msg);
+    CHECK((r.steps[1].xf & SEQ_XF_CHAIN) && r.steps[1].t >= 25u * (SEQ_TICKS_PER_S / 1000000u), "chained after the transfer (24 us at 1 MHz)");
+    CHECK(r.steps[0].win_ns < 30000u, "spi window %u", r.steps[0].win_ns);
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"faults\":[]") && strstr(r.result, "\"resource\":\"bus\"") && g_spi_posts == 2 && g_bus_n == 1, "spi run: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* no session before the run, opened in setup: the plan follows it */
+    g_spi_armed = false;
+    CHECK(prep(&r, "def f(bp):\n    with setup():\n        bp.spi.start(1, 2, 3, 4)\n    bp.spi.xfer(b\"\\x01\")\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    for (unsigned i = 0; i < r.nsteps; i++)
+        if (r.steps[i].sec == SQ_SEC_BODY && r.steps[i].kind == SQ_K_CALL) CHECK(r.steps[i].level == SEQ_LV_BOUNDED, "after spi.start: %u", r.steps[i].level);
+    g_spi_posts = 0;
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"faults\":[]") && g_spi_posts == 1, "setup run: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* stopped in the program, or CS held before the run: best effort */
+    g_spi_armed = true;
+    CHECK(prep(&r, "def f(bp):\n    bp.spi.stop()\n    sleep(1 * ms)\n    bp.spi.xfer(b\"\\x01\")\n", NULL, &e) == 0 && r.steps[2].level == SEQ_LV_BEST_EFFORT, "after stop: %s", e.msg);
+    seq_run_free(&r);
+    g_cs_held = true;
+    CHECK(prep(&r, "def f(bp):\n    bp.spi.xfer(b\"\\x01\")\n", NULL, &e) == 0 && r.steps[0].level == SEQ_LV_BEST_EFFORT, "cs held");
+    g_cs_held = false;
+    seq_run_free(&r);
+    /* the tail fails: the step fails with the handler's text */
+    CHECK(prep(&r, "def f(bp):\n    bp.spi.xfer(b\"\\x01\")\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    g_bus_fail = true;
+    seq_run_sync(&r);
+    g_bus_fail = false;
+    CHECK(r.result && strstr(r.result, "\"status\":\"failed\"") && strstr(r.result, "spi transfer failed"), "tail fails: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* the session gone at the step: no window */
+    CHECK(prep(&r, "def f(bp):\n    bp.spi.xfer(b\"\\x01\")\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    g_spi_armed = false; g_execs = 0;
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "bus session gone") && g_execs == 0, "gone: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* i2c.write bounded, i2c.read best effort */
+    g_i2c_armed = true; g_i2c_posts = 0;
+    CHECK(prep(&r, "def f(bp):\n    bp.i2c.write(0x50, b\"\\x10\\xab\")\n    sleep(1 * ms)\n    bp.i2c.read(0x50, 2)\n", NULL, &e) == 0 &&
+          r.steps[0].level == SEQ_LV_BOUNDED && r.steps[2].level == SEQ_LV_BEST_EFFORT, "i2c prepare: %s", e.msg);
+    CHECK(r.steps[0].win_ns < 40000u, "i2c window %u", r.steps[0].win_ns);
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"faults\":[]") && g_i2c_posts == 1 && g_bus_n == 2, "i2c run: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    g_i2c_armed = g_spi_armed = false;
 }
 
 static void test_late(void)
@@ -1027,6 +1115,7 @@ int main(void)
     test_power();
     test_can();
     test_adc();
+    test_bus();
     test_schedule();
     test_require();
     test_trigger_mark();
