@@ -259,10 +259,17 @@ static const seq_frame_t *frame_at(const seq_run_t *r, uint16_t off) { return (c
 
 static void post_one(seq_run_t *r, uint16_t off, unsigned step)
 {
-    char why[96];
+    char why[160];
     why[0] = '\0';
-    if (r->h.split_post && r->h.split_post(r->h.ctx, frame_at(r, off), why, sizeof(why)) != 0)
+    const seq_frame_t *f = frame_at(r, off);
+    double v = 0;
+    if (r->h.split_post && r->h.split_post(r->h.ctx, f, &v, why, sizeof(why)) != 0) {
+        if (f->flags & SEQ_FF_VALUE) r->res[step].ran = 2;
         fault(r, step, "", why[0] ? why : "the pin table refused the step after its write");
+    } else if ((f->flags & SEQ_FF_VALUE) && r->steps[step].ret == SEQ_RET_VALUE) {   /* as run_step scales the reply's */
+        const char *key = r->pool + r->steps[step].key_off;
+        r->res[step].value = v * strtod(key + strlen(key) + 1u, NULL);
+    }
 }
 
 /* A transfer still running after its window (an I2C power write): poll it with interrupts on, once or (wait)
@@ -449,12 +456,25 @@ SEQ_HOT int seq_pump(seq_run_t *r)
         /* the post operations (several us each) never run into a masked window: a best-effort call needs
            them first (its handler reads the table, it may use the bus a transfer is still on), anything else
            defers them while a window is close */
-        if (!bounded && st->kind == SQ_K_CALL) async_poll(r, true);
-        if ((!bounded && st->kind == SQ_K_CALL) || next_window(r, now) > POST_GAP_TICKS) posts(r);
+        /* a check reads the values the post operations give (a bounded adc_read) */
+        const bool needs = !bounded && (st->kind == SQ_K_CALL || st->kind == SQ_K_CHECK);
+        if (needs) async_poll(r, true);
+        if (needs || next_window(r, now) > POST_GAP_TICKS) posts(r);
         if (bounded) {
             const seq_frame_t *f = frame_at(r, st->frame);
             if (f->flags & SEQ_FF_ASYNC) async_poll(r, true);   /* allow_overlap: the bus must be free */
+            if (f->flags & SEQ_FF_PRE) {   /* an earlier capture is read back before this one is armed */
+                async_poll(r, true);
+                posts(r);
+                if (!r->h.split_pre || r->h.split_pre(r->h.ctx, f, false) != 0) {
+                    r->res[r->next].ran = 2;
+                    fault(r, r->next, "", "the ADC was busy at the step's time");
+                    r->next++;
+                    continue;
+                }
+            }
             const int rc = run_split(r, st->frame, target, &r->res[r->next]);
+            if (rc != 0 && (f->flags & SEQ_FF_PRE)) r->h.split_pre(r->h.ctx, f, true);
             if ((f->flags & SEQ_FF_ASYNC) && rc != -2) { r->async = (int16_t)r->next; r->async_dl = now_ext(r) + ns_ticks(SEQ_ASYNC_MAX_NS); }
             if (rc != 0) fault(r, r->next, "", rc != -2 ? "the FPGA write timed out" : f->kind == SEQ_FK_CAN ?
                                "the CAN frame was refused at the step's time (CAN not started, bus off, TX FIFO full or an invalid frame)" :

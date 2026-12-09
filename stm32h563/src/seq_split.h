@@ -46,6 +46,8 @@ enum { SEQ_FK_NONE = 0, SEQ_FK_FPGA, SEQ_FK_I2C, SEQ_FK_CAN };
 #define SEQ_FF_TRIGGER  0x01u   /* a trigger_out step */
 #define SEQ_FF_DAC      0x02u   /* a DAC level: the DAC's own serial update comes after the frame (SEQ_DAC_UPDATE_NS) */
 #define SEQ_FF_ASYNC    0x04u   /* the transfer goes on after the masked window: the executor polls it to its end */
+#define SEQ_FF_PRE      0x08u   /* the pod prepares the hardware before the window, unmasked (split_pre: adc_read) */
+#define SEQ_FF_VALUE    0x10u   /* the post operations give the step's value (adc_read's "mv") */
 /* the CAN head's flags: ext, rtr, fd (and whether the request gave it: else the bus decides), brs */
 #define SEQ_CAN_EXT     0x01u
 #define SEQ_CAN_RTR     0x02u
@@ -66,13 +68,15 @@ const char *seq_res_name(unsigned res);
    LEVEL [la][level]                                                                      a gpio output's new level (mark_steps)
    DAC   [channel][code lo][code hi]                                                      a DAC8554 channel holds the code (dac_out)
    POWER [efuse][on]                                                                      an eFuse switched (target_power)
+   ADC   [path]                                                                           the capture read back and scaled (adc_read's value)
    GPIO mask hi bit 7 and STEP flags bit 7: the plan put an ended step train away before this step. */
-enum { SEQ_PO_GPIO = 1, SEQ_PO_STEP, SEQ_PO_LEVEL, SEQ_PO_DAC, SEQ_PO_POWER };
+enum { SEQ_PO_GPIO = 1, SEQ_PO_STEP, SEQ_PO_LEVEL, SEQ_PO_DAC, SEQ_PO_POWER, SEQ_PO_ADC };
 #define SEQ_PO_GPIO_LEN   5u
 #define SEQ_PO_STEP_LEN   8u
 #define SEQ_PO_LEVEL_LEN  3u
 #define SEQ_PO_DAC_LEN    4u
 #define SEQ_PO_POWER_LEN  3u
+#define SEQ_PO_ADC_LEN    2u
 
 /* Levels of a step (seq_pstep_t.level). */
 enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1 };
@@ -105,6 +109,12 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1 };
    case at 500 kbit/s (the add request is taken, then the start of frame at the next bit boundary). The real
    start of frame is not reported (no TX event FIFO or timestamp counter is set up). */
 #define SEQ_CAN_PUT_NS        2000u
+/* adc_read: the capture command's last bit to the first conversion (one sample period at 400 kS/s, rounded up:
+   the frame's extra_us), the 16-sample burst plus the read-back that keep the ADC busy, and how long before
+   the step its input must have been routed (the handler's 20 ms relay and front-end settle). */
+#define SEQ_ADC_START_US      3u
+#define SEQ_ADC_BUSY_NS       200000u
+#define SEQ_ADC_SETTLE_NS     20000000u
 #define SEQ_CAN_SOF_NS        4000u
 
 #define SEQ_GUARD_NS          5000u    /* interrupts are masked this long before the issue time */

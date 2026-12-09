@@ -9,7 +9,14 @@
 
 #include <stdio.h>
 
-int seq_pod_post(const seq_frame_t *f, char *why, size_t wc)
+int seq_pod_pre(const seq_frame_t *f, bool undo)
+{
+    (void)f;   /* adc_read is the only step with a pre operation */
+    if (undo) { adc_read_seq_undo(); return 0; }
+    return adc_read_seq_pre();
+}
+
+int seq_pod_post(const seq_frame_t *f, double *value, char *why, size_t wc)
 {
     const uint8_t *p = f->b + f->len, *end = p + f->plen;
     while (p < end) {
@@ -35,6 +42,11 @@ int seq_pod_post(const seq_frame_t *f, char *why, size_t wc)
         } else if (p[0] == SEQ_PO_LEVEL && p + SEQ_PO_LEVEL_LEN <= end) {
             la_pins_set_level(p[1], p[2]);
             p += SEQ_PO_LEVEL_LEN;
+        } else if (p[0] == SEQ_PO_ADC && p + SEQ_PO_ADC_LEN <= end) {
+            double mv = 0;
+            if (adc_read_seq_post(p[1], &mv, why, wc) != 0) return -1;
+            if (value) *value = mv;
+            p += SEQ_PO_ADC_LEN;
         } else if (p[0] == SEQ_PO_POWER && p + SEQ_PO_POWER_LEN <= end) {
             target_power_split_done(p[1], p[2] != 0u);   /* as target_power_enable after its write */
             target_power_rail_profile_clear(p[1]);       /* the handler's s_rail_profile: no profile named */

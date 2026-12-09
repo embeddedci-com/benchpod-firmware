@@ -77,11 +77,14 @@ typedef struct {
     uint32_t (*mask)(void *ctx);
     void (*unmask)(void *ctx, uint32_t prev);
     int  (*split_exec)(void *ctx, const seq_frame_t *f);
-    int  (*split_post)(void *ctx, const seq_frame_t *f, char *why, size_t wcap);
+    int  (*split_post)(void *ctx, const seq_frame_t *f, double *value, char *why, size_t wcap);
     /* A frame with SEQ_FF_ASYNC left a transfer running after the window (an I2C write: split_exec started it
        and returned anything but -2): called with interrupts on until it is done, 1 still running, 0 done,
        <0 failed (the bus is recovered). stop: give up now (its time ran out). */
     int  (*split_poll)(void *ctx, bool stop);
+    /* A frame with SEQ_FF_PRE: the hardware prepared just before the window, interrupts on (an ADC capture
+       armed); 0, or <0: the step does not run (a fault). undo: the window failed after a good pre. */
+    int  (*split_pre)(void *ctx, const seq_frame_t *f, bool undo);
 } seq_hooks_t;
 
 #define SEQ_SPLIT_BOUNDED  0

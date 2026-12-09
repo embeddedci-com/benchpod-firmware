@@ -463,6 +463,13 @@ void fpga_capture_psram_release(void);
                             running, -1 = timeout / read-back error.
    Both *_start() return 0 when armed, -1 on bad params / non-v2 gateware. */
 int adc_capture_psram_start(size_t samples, float sample_rate_hz);
+/* Timed sequences (a bounded adc_read): the capture command of ADC_SEQ_SAMPLES at the default rate as one
+   FPGA frame ([n][cmd][args]; 0 when the analog module is off), and what adc_capture_psram_start does
+   before it (sentinel, bus handover, deadline): adc_seq_arm runs unmasked before the step's window, the
+   frame in it, adc_capture_psram_poll after. */
+#define ADC_SEQ_SAMPLES 16u
+unsigned adc_seq_frame(uint8_t out[12]);
+void     adc_seq_arm(void);
 int measure_psram_start(const char *waveform, float freq, uint8_t amplitude,
                         uint8_t offset, size_t samples, float sample_rate_hz);
 int adc_capture_psram_poll(uint16_t *out16, size_t samples);

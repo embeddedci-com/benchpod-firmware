@@ -2240,33 +2240,57 @@ static int fill_wave16(const char *waveform, uint32_t n, uint8_t amplitude,
    iCE40 overwrites addr 0 first when the path is healthy. See docs/adc-capture-cdc-review.md. */
 static const uint16_t CAP_NOWRITE_SENTINEL[4] = { 0xDEAD, 0xBEEF, 0xCAFE, 0xF00D };
 
+/* An ADC-only capture of `samples` at `divider`: the command and its arguments (b[0] the opcode), for
+   spi_cmd_write or a timed sequence's frame. Gateware v40 and later take CMD_CAPTURE with the LA count 0,
+   older ones START_CAPTURE (count16, divider16). Returns the length. */
+static unsigned adc_cap_cmd(uint8_t b[11], size_t samples, uint32_t divider) {
+    const uint16_t wire = cap_divider_wire(divider, s_fpga_version);
+    const bool op = gw_caps()->capture_opcode_only;
+    memset(b, 0, 11);
+    b[0] = op ? CMD_CAPTURE : CMD_START_CAPTURE;
+    b[1] = (uint8_t)samples; b[2] = (uint8_t)(samples >> 8);
+    if (op) { b[3] = (uint8_t)(samples >> 16); b[4] = (uint8_t)wire; b[5] = (uint8_t)(wire >> 8); return 11u; }
+    b[3] = (uint8_t)wire; b[4] = (uint8_t)(wire >> 8);
+    return 5u;
+}
+
+/* Everything before the capture command: the regions named, the no-write sentinel stamped at the ADC
+   region base (bus owned), the bus handed to the iCE40; after it, cotrig_consume and the deadline. */
+static void adc_cap_arm(size_t samples) {
+    capture_regions_dirty((uint32_t)samples, 0u);   /* named before the sentinel write lands */
+    psram_bus_acquire();
+    psram_write(s_adc_cap_base, (const uint8_t *)CAP_NOWRITE_SENTINEL, sizeof(CAP_NOWRITE_SENTINEL));
+    psram_bus_release();
+    psram_bus_handover();  /* hand the shared bus to the iCE40 (no hold may survive this) */
+}
+
+unsigned adc_seq_frame(uint8_t out[12]) {
+    if (adc_module_off()) return 0;
+    const unsigned n = adc_cap_cmd(out + 1, ADC_SEQ_SAMPLES, adc_divider_from_rate_hz(0.0f));
+    out[0] = (uint8_t)n;
+    return 1u + n;
+}
+
+void adc_seq_arm(void) {
+    const uint32_t divider = adc_divider_from_rate_hz(0.0f);
+    adc_cap_arm(ADC_SEQ_SAMPLES);
+    cotrig_consume();   /* before the command here: nothing runs between them */
+    cap_deadline_for(ADC_SEQ_SAMPLES, divider);
+}
+
 int adc_capture_psram_start(size_t samples, float sample_rate_hz) {
     /* ADC capture streams to PSRAM, so it can be much deeper than SIGNAL_BUF_SIZE
        (the FPGA-waveform/DAC bound). The MCU read-back buffer (adc_buf16) caps it. */
     if (samples == 0 || samples > ADC_CAP_MAX_SAMPLES) return -1;
     if (adc_module_off()) return SE_ERR_MODULE_OFF;
     uint32_t divider = adc_divider_from_rate_hz(sample_rate_hz); /* FPGA_CAPTURE/divider (>=v7) */
-    uint16_t wire    = cap_divider_wire(divider, s_fpga_version);
-    /* Standard START_CAPTURE (count16, divider16); the v2 gateware streams the
-       samples into PSRAM instead of its capture BRAM. */
-    uint8_t args[4] = {
-        (uint8_t)(samples & 0xFF), (uint8_t)((samples >> 8) & 0xFF),
-        (uint8_t)(wire & 0xFF),    (uint8_t)((wire >> 8) & 0xFF),
-    };
-    /* Stamp the no-write sentinel at the ADC region base (bus owned), then hand the
-       bus over.  START_CAPTURE arms only the ADC producer (LA off) — the v2 dual
-       writer streams it to the ADC region (FPGA_PSRAM_ADC_BASE). */
-    capture_regions_dirty((uint32_t)samples, 0u);   /* named before the sentinel write lands */
-    psram_bus_acquire();
-    psram_write(s_adc_cap_base, (const uint8_t *)CAP_NOWRITE_SENTINEL, sizeof(CAP_NOWRITE_SENTINEL));
-    psram_bus_release();
-    psram_bus_handover();  /* hand the shared bus to the iCE40 (no hold may survive this) */
-    if (gw_caps()->capture_opcode_only)
-        fpga_capture_cmd((uint32_t)samples, divider, 0u, 0u);   /* ADC only: LA count 0 */
-    else {
-        capture_regions_dirty((uint32_t)samples, 0u);
-        spi_cmd_write(CMD_START_CAPTURE, args, sizeof(args));
-    }
+    /* The v2 gateware streams the samples into PSRAM instead of its capture BRAM; the command arms only
+       the ADC producer (LA off), the dual writer streams it to the ADC region (FPGA_PSRAM_ADC_BASE). */
+    adc_cap_arm(samples);
+    uint8_t b[11];
+    const unsigned n = adc_cap_cmd(b, samples, divider);
+    capture_regions_dirty((uint32_t)samples, 0u);
+    spi_cmd_write(b[0], b + 1, n - 1u);
     cotrig_consume();
     cap_deadline_for(samples, divider);
     float actual = (float)adc_capture_hz() / (float)divider;
@@ -3000,14 +3024,19 @@ int fpga_seq_write(const uint8_t *b, unsigned len) {
         const unsigned n = b[o];
         const uint8_t *p = b + o + 1u;
         o += 1u + n;
-        if (n == 0u || n > 7u || o > len) return -1;
+        if (n == 0u || n > 16u || o > len) return -1;
         ICE_SPI_CS_PORT->BSRR = (uint32_t)ICE_SPI_CS_PIN << 16;     /* chip select low */
         spi->CR2 = (spi->CR2 & ~SPI_CR2_TSIZE) | n;
         spi->CR1 |= SPI_CR1_SPE;
-        for (unsigned i = 0; i < n; i++) *(volatile uint8_t *)&spi->TXDR = p[i];
+        unsigned i = 0;
+        for (; i < n && i < 7u; i++) *(volatile uint8_t *)&spi->TXDR = p[i];
         seq_spin(SEQ_W_SETUP_TICKS);
         spi->CR1 |= SPI_CR1_CSTART;
         const uint32_t t0 = TIM5->CNT;
+        for (; i < n; i++) {   /* a longer frame (an ADC capture, 11 bytes): the rest as the FIFO drains */
+            while (!(spi->SR & SPI_SR_TXP) && TIM5->CNT - t0 < SEQ_W_EOT_TICKS) { }
+            *(volatile uint8_t *)&spi->TXDR = p[i];
+        }
         bool done;
         while (!(done = (spi->SR & SPI_SR_EOT) != 0u) && TIM5->CNT - t0 < SEQ_W_EOT_TICKS) { }
         spi->IFCR = SPI_IFCR_EOTC | SPI_IFCR_TXTFC;

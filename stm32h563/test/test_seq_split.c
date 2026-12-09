@@ -132,6 +132,24 @@ int  i2c_bus_write_read(uint8_t addr, const uint8_t *w, size_t wl, uint8_t *rb, 
     else if (rl) memset(rb, 0, rl);
     return 0;
 }
+/* ---- fakes: a bounded adc_read's capture (command_handler_analog.c, signal_engine.c) ---- */
+static int  g_adc_armed, g_adc_posts, g_adc_mv = 1250, g_adc_be_mv = 1300;
+static bool g_adc_off, g_adc_busy, g_adc_bad;
+unsigned adc_seq_frame(uint8_t out[12]) {
+    if (g_adc_off) return 0;
+    static const uint8_t f[12] = { 11, 0x31, 16, 0, 0, 0x3C, 0, 0, 0, 0, 0, 0 };
+    memcpy(out, f, sizeof(f));
+    return 12;
+}
+int  adc_read_seq_pre(void) { if (g_adc_busy) return -1; g_adc_armed++; return 0; }
+void adc_read_seq_undo(void) { g_adc_armed--; }
+int  adc_read_seq_post(int path, double *mv, char *why, size_t wc) {
+    g_adc_posts++;
+    g_adc_armed--;
+    if (g_adc_bad) { snprintf(why, wc, "adc_read: input not settled on %s", analog_path_name((analog_path_t)path)); return -1; }
+    *mv = g_adc_mv;
+    return 0;
+}
 static int g_prof_cleared;
 void target_power_rail_profile_clear(int efuse) { g_prof_cleared = efuse; }
 bool vref_out_present(void) { return board_caps()->vref_out; }
@@ -177,6 +195,14 @@ static void cmd(const char *json) {
     if (strstr(json, "\"cmd\":\"la_step\"")) handle_la_step_cmd(0, json);
     else if (strstr(json, "\"cmd\":\"la_pins\"")) handle_la_pins(0, json);
     else if (strstr(json, "\"cmd\":\"la_pull\"")) handle_la_pull_cmd(0, json);
+    else if (strstr(json, "\"cmd\":\"adc_read\"")) {   /* routes the source, then reads */
+        char v[16] = "ext", o[32];
+        analog_path_t p;
+        (void)bp_json_get(json, "source", v, sizeof(v));
+        if (analog_path_from_name(v, &p) == 0) g_path = p;
+        snprintf(o, sizeof(o), "{\"mv\":%d}", g_adc_be_mv);
+        send_ok_str(0, o);
+    }
     else if (strstr(json, "\"cmd\":\"dac_out\"") || strstr(json, "\"cmd\":\"analog_path\"")) {   /* routes (the analog fakes) */
         char v[16] = "";
         analog_path_t p;
@@ -228,7 +254,7 @@ static void same_as_handler(const char *setup[], const char *req, int want)
     la_step_finish_now();
     g_busy = false;
     char pw[96] = "";
-    CHECK(seq_pod_post(&f, pw, sizeof(pw)) == 0, "%s: post: %s", req, pw);
+    CHECK(seq_pod_post(&f, NULL, pw, sizeof(pw)) == 0, "%s: post: %s", req, pw);
     la_pins_snap_save(&after_post);
     CHECK(snap_eq(&after_handler, &after_post), "%s: the table after the post step differs from the handler's", req);
 }
@@ -333,14 +359,15 @@ static int h_split_exec(void *c, const seq_frame_t *f)
     g_clock += (uint64_t)ex * SEQ_TICKS_PER_S / 1000000000ull + g_exec_extra;
     return 0;
 }
-static int h_split_post(void *c, const seq_frame_t *f, char *why, size_t wc) { (void)c; g_clock += g_post_cost; g_posts_seen++; return seq_pod_post(f, why, wc); }
+static int h_split_pre(void *c, const seq_frame_t *f, bool undo) { (void)c; return seq_pod_pre(f, undo); }
+static int h_split_post(void *c, const seq_frame_t *f, double *v, char *why, size_t wc) { (void)c; g_clock += g_post_cost; g_posts_seen++; return seq_pod_post(f, v, why, wc); }
 static uint32_t g_bit = 256u;   /* the link: /64 (256 ns a bit), /128 before gateware 52 */
 static uint32_t h_bit(void *c) { (void)c; return g_bit; }
 
 static const seq_hooks_t k_pod = {
     .exec = h_exec, .gate = h_gate, .ticks = h_ticks, .idle = h_idle, .aborted = h_aborted, .wire = h_wire, .alloc = h_alloc,
     .release = h_free, .result = h_result, .split_prep = seq_pod_split_prep, .split_session = seq_pod_split_session,
-    .link_bit_ns = h_bit, .mask = h_mask, .unmask = h_unmask, .split_exec = h_split_exec, .split_post = h_split_post, .split_poll = h_split_poll,
+    .link_bit_ns = h_bit, .mask = h_mask, .unmask = h_unmask, .split_exec = h_split_exec, .split_post = h_split_post, .split_poll = h_split_poll, .split_pre = h_split_pre,
 };
 
 static _Alignas(8) uint8_t g_work[SEQ_CC_WORK + 64];
@@ -523,7 +550,7 @@ static void test_dac(void)
         if (f.len != sizeof(want) || memcmp(f.b, want, sizeof(want))) { dump("prepare", f.b, f.len); dump("handler", want, sizeof(want)); }
         g_note_ch = -9;
         char pw[96] = "";
-        CHECK(seq_pod_post(&f, pw, sizeof(pw)) == 0 && g_note_ch == k[i].idx && g_note_code == dac_code16_for_volts(k[i].idx, (float)atof(k[i].v)),
+        CHECK(seq_pod_post(&f, NULL, pw, sizeof(pw)) == 0 && g_note_ch == k[i].idx && g_note_code == dac_code16_for_volts(k[i].idx, (float)atof(k[i].v)),
               "%s: post noted ch %d code %u", req, g_note_ch, g_note_code);
         /* the static split (the planner) gives the same frame but the code */
         seq_frame_t g;
@@ -592,7 +619,7 @@ static void test_power(void)
             target_power_split_done(ef, !on);
             char pw[96] = "";
             g_prof_cleared = 0;
-            CHECK(seq_pod_post(&f, pw, sizeof(pw)) == 0 && g_prof_cleared == ef, "post: %s", pw);
+            CHECK(seq_pod_post(&f, NULL, pw, sizeof(pw)) == 0 && g_prof_cleared == ef, "post: %s", pw);
             (void)target_power_get_cached(ef, &en_p, NULL);
             CHECK(en_p == en_h, "%s: enabled after the post %d, after the handler %d", req[q], en_p, en_h);
         }
@@ -726,6 +753,77 @@ static void test_can(void)
     g_head_fail = false;
     CHECK(r.result && strstr(r.result, "\"status\":\"failed\"") && strstr(r.result, "CAN frame was refused"), "refused: %s", r.result ? r.result : "");
     seq_run_free(&r);
+}
+
+/* ---- adc_read ---- */
+static void test_adc(void)
+{
+    printf("  adc_read: the capture command timed, the value read back after\n");
+    seq_run_t r; seq_err_t e;
+    seq_frame_t f;
+    CHECK(seq_split_static("{\"cmd\":\"adc_read\",\"source\":\"ext\"}", &f, 0) == 1 && f.res == SEQ_RES_ADC && (f.flags & SEQ_FF_PRE) &&
+          (f.flags & SEQ_FF_VALUE) && f.b[0] == 11 && f.b[1] == 0x31, "static split");
+    CHECK(seq_split_static("{\"cmd\":\"adc_read\",\"source\":\"ext\"}", &f, 39) == 1 && f.b[0] == 5 && f.b[1] == 0x20, "static split, gateware 39");
+    CHECK(seq_split_static("{\"cmd\":\"adc_read\",\"source\":\"ext\",\"range\":\"low\"}", &f, 0) == 0, "range: best effort");
+    CHECK(seq_split_static("{\"cmd\":\"adc_read\",\"source\":\"3v3\"}", &f, 0) == 0, "a DAC path: the handler refuses");
+    /* routed before the run: bounded; the check and the return see the read-back value */
+    g_path = ANALOG_PATH_ADC_EXT; g_adc_armed = g_adc_posts = 0;
+    static const char *one = "def f(bp):\n    v = bp.adc_read(\"ext\")\n    check(v > 1.0, \"low\")\n    return v * 2\n";
+    CHECK(prep(&r, one, NULL, &e) == 0 && r.steps[0].level == SEQ_LV_BOUNDED && r.steps[0].res == SEQ_RES_ADC, "prepare: %s", e.msg);
+    uint32_t lat, ex;
+    seq_frame_cost((const seq_frame_t *)(const void *)(r.pool + r.steps[0].frame), 256u, &lat, &ex);
+    CHECK(r.steps[0].comp_ns == lat && lat > 22000u + 3000u && lat < 30000u && r.steps[0].win_ns < SEQ_WINDOW_MAX_NS, "lat %u win %u", lat, r.steps[0].win_ns);
+    seq_run_sync(&r);
+    const char *res = r.result ? r.result : "";
+    CHECK(strstr(res, "\"faults\":[]") && strstr(res, "\"resource\":\"adc\"") && g_adc_posts == 1 && g_adc_armed == 0 && r.res[0].value == 1.25 &&
+          strstr(res, "\"value\":2.5") && strstr(res, "\"data\":{\"value\":1.25}"), "run: %s", res);
+    seq_run_free(&r);
+    /* a failing check: the value came back before it */
+    g_adc_mv = 800;
+    CHECK(prep(&r, one, NULL, &e) == 0, "prepare: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "check failed: low"), "check: %s", r.result ? r.result : "");
+    g_adc_mv = 1250;
+    seq_run_free(&r);
+    /* not routed: best effort (the handler routes and settles) */
+    g_path = ANALOG_PATH_DAC_5V; g_qch = DAC_QUAD_B;
+    CHECK(prep(&r, one, NULL, &e) == 0 && r.steps[0].level == SEQ_LV_BEST_EFFORT, "unrouted: %u", r.steps[0].level);
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"value\":2.6"), "best effort: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* routed in the program: bounded only 20 ms after */
+    g_path = ANALOG_PATH_DAC_5V; g_qch = DAC_QUAD_B;
+    CHECK(prep(&r, "def f(bp):\n    bp.dac_output(\"cal1\")\n    sleep(5 * ms)\n    v = bp.adc_read(\"cal1\")\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    CHECK(r.steps[2].level == SEQ_LV_BEST_EFFORT, "5 ms: %u", r.steps[2].level);
+    seq_run_free(&r);
+    CHECK(prep(&r, "def f(bp):\n    bp.dac_output(\"cal1\")\n    sleep(25 * ms)\n    v = bp.adc_read(\"cal1\")\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    CHECK(r.steps[2].level == SEQ_LV_BOUNDED, "25 ms: %u", r.steps[2].level);
+    seq_run_free(&r);
+    /* the burst not settled: the step fails with the handler's text */
+    g_path = ANALOG_PATH_ADC_EXT; g_adc_bad = true; g_adc_posts = 0;
+    CHECK(prep(&r, one, NULL, &e) == 0, "prepare: %s", e.msg);
+    seq_run_sync(&r);
+    g_adc_bad = false;
+    CHECK(r.result && strstr(r.result, "\"status\":\"failed\"") && strstr(r.result, "input not settled on adc_ext") && g_adc_posts == 1, "not settled: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* the ADC busy at the step: no window, a fault */
+    g_adc_busy = true; g_execs = 0;
+    CHECK(prep(&r, one, NULL, &e) == 0, "prepare: %s", e.msg);
+    seq_run_sync(&r);
+    g_adc_busy = false;
+    CHECK(r.result && strstr(r.result, "the ADC was busy") && g_execs == 0, "busy: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* two reads 0.1 ms apart: refused; chained: 0.2 ms apart */
+    CHECK(prep(&r, "def f(bp):\n    v = bp.adc_read(\"ext\")\n    sleep(100 * us)\n    w = bp.adc_read(\"ext\")\n", NULL, &e) == SEQ_E_SCHEDULE && !strcmp(e.bp, "adc"),
+          "0.1 ms: %d %s %s", e.code, e.bp, e.msg);
+    seq_run_free(&r);
+    g_adc_posts = 0;
+    CHECK(prep(&r, "def f(bp):\n    v = bp.adc_read(\"ext\")\n    w = bp.adc_read(\"ext\")\n    return w - v\n", NULL, &e) == 0 && (r.steps[1].xf & SEQ_XF_CHAIN) &&
+          r.steps[1].t >= (uint64_t)SEQ_ADC_BUSY_NS * (SEQ_TICKS_PER_S / 1000000u) / 1000u, "chained: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"faults\":[]") && g_adc_posts == 2 && g_adc_armed == 0, "two: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    g_path = ANALOG_PATH_DAC_5V; g_qch = DAC_QUAD_B;
 }
 
 static void test_late(void)
@@ -928,6 +1026,7 @@ int main(void)
     test_dac();
     test_power();
     test_can();
+    test_adc();
     test_schedule();
     test_require();
     test_trigger_mark();

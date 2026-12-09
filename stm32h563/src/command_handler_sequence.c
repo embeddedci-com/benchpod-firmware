@@ -120,7 +120,8 @@ static int p_split_exec(void *c, const seq_frame_t *f)
     return o < f->len ? fpga_seq_write(f->b + o, f->len - o) : 0;
 }
 static int p_split_poll(void *c, bool stop) { (void)c; return i2c_bus_seq_poll(stop); }
-static int p_split_post(void *c, const seq_frame_t *f, char *why, size_t wc) { (void)c; return seq_pod_post(f, why, wc); }
+static int p_split_post(void *c, const seq_frame_t *f, double *v, char *why, size_t wc) { (void)c; return seq_pod_post(f, v, why, wc); }
+static int p_split_pre(void *c, const seq_frame_t *f, bool undo) { (void)c; return seq_pod_pre(f, undo); }
 static uint32_t p_link_bit_ns(void *c) { (void)c; return fpga_link_div() * 4u; }   /* SPI1 kernel 250 MHz: 4 ns a divider step */
 
 static const seq_ports_t k_ports = {
@@ -129,7 +130,7 @@ static const seq_ports_t k_ports = {
     .before_body = p_before_body,
     /* split_prep and split_session live in the xip_seq image: xip_seq_mod.c sets them around prepare */
     .link_bit_ns = p_link_bit_ns, .mask = p_mask, .unmask = p_unmask, .split_exec = p_split_exec, .split_post = p_split_post,
-    .split_poll = p_split_poll,
+    .split_poll = p_split_poll, .split_pre = p_split_pre,
 };
 
 void seq_poll(void) { seq_cmd_poll(&k_ports); }

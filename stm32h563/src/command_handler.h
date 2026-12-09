@@ -112,6 +112,12 @@ int  command_handler_dig_output(unsigned la, int level);
 int  command_handler_dig_step(unsigned la, uint32_t steps, uint32_t delay_us, unsigned dir_la, int dir);
 bool command_handler_step_busy(void);
 
+/* Timed sequences, a bounded adc_read: pre (unmasked, before the window: the heavy gate, the capture armed;
+   -1 busy), undo (the window failed), post (the read-back, the reply's "mv" in *mv; -1 with the handler's
+   error text). path: analog_path_t. Hw worker. */
+int  adc_read_seq_pre(void);
+void adc_read_seq_undo(void);
+int  adc_read_seq_post(int path, double *mv, char *why, size_t wc);
 /* Timed sequences: a bounded target_power step names no wiring profile (the rail's profile becomes none). */
 void target_power_rail_profile_clear(int efuse);
 

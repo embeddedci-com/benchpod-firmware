@@ -109,6 +109,10 @@ int dac_set_constant16(uint16_t code, uint32_t div) { (void)div; g_held = code; 
 int dac_quad_current_out(uint16_t code) { (void)code; return 0; }
 static uint16_t g_adc_count = 65522;
 int adc_capture_psram(uint16_t *out, size_t n, float rate) { (void)rate; for (size_t i = 0; i < n; i++) out[i] = g_adc_count; return 0; }
+/* a bounded adc_read in a timed sequence (not exercised here) */
+int adc_capture_psram_poll(uint16_t *out, size_t n) { for (size_t i = 0; i < n; i++) out[i] = g_adc_count; return 1; }
+void adc_seq_arm(void) {}
+bool command_handler_acquire_adc(int c) { (void)c; return true; }
 
 int adc_cal_measure_current_in(adc_reading_t *out) {
     uint16_t b[16];

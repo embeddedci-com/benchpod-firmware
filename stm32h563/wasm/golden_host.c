@@ -218,6 +218,8 @@ static void plan_cases(void) {
     /* power: 5v/external bounded (the I2C write, 0.6 ms spacing), 3v3 and a delay best effort */
     c_plan("def f(bp):\n    bp.power_on(\"5v\")\n    bp.power_on(\"external\")\n    sleep(1 * ms)\n    bp.power_off(\"3v3\")\n    bp.power_off(\"5v\", 0.01)\n", NULL, NULL);
     c_plan("def f(bp):\n    bp.power_on(\"5v\")\n    sleep(300 * us)\n    bp.power_off(\"5v\")\n", NULL, NULL);
+    /* adc_read: bounded without a range (0.2 ms apart), with a range best effort */
+    c_plan("def f(bp):\n    v = bp.adc_read(\"ext\")\n    w = bp.adc_read(\"cal1\")\n    sleep(1 * ms)\n    x = bp.adc_read(\"ext\", \"low\")\n    return v + w + x\n", NULL, NULL);
     /* can.write: bounded up to 32 data bytes (the head carries the request, the pod resolves it at the step) */
     c_plan("def f(bp, d):\n    bp.can.write(0x123, b\"\\x01\\x02\")\n    bp.can.write(0x18DAF110, [1, 2, 3], ext=True)\n    sleep(1 * ms)\n"
            "    bp.can.write(0x7FF, d, fd=True, brs=False)\n    bp.can.write(0x100, rtr=True)\n", "{\"d\":{\"b64\":\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gIQ\"}}", NULL);

@@ -359,8 +359,11 @@ static uint16_t touches(const char *verb, uint16_t pins)
     return m;
 }
 
-/* What a split verb's prepare relies on: its pins, and for dac_out the analog state. */
-static uint16_t relies(const char *verb, uint16_t pins) { return (uint16_t)(pins | (!strcmp(verb, "dac_out") ? SQ_UNK_ANALOG : 0u)); }
+/* What a split verb's prepare relies on: its pins, and for dac_out and adc_read the analog state. */
+static uint16_t relies(const char *verb, uint16_t pins)
+{
+    return (uint16_t)(pins | ((!strcmp(verb, "dac_out") || !strcmp(verb, "adc_read")) ? SQ_UNK_ANALOG : 0u));
+}
 
 static uint16_t frame_store(seq_run_t *r, const seq_frame_t *f)
 {
@@ -532,7 +535,7 @@ static int split_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx,
     }
     if (lv != SEQ_SPLIT_BOUNDED) return 0;
     /* the trigger at t0 rides in the same write as a bounded FPGA step that comes too soon after it */
-    if (r->trig_frame != SQ_NONE && r->trig_step < 0 && st->level == SEQ_LV_BOUNDED && f.kind == SEQ_FK_FPGA &&
+    if (r->trig_frame != SQ_NONE && r->trig_step < 0 && st->level == SEQ_LV_BOUNDED && f.kind == SEQ_FK_FPGA && !(f.flags & SEQ_FF_PRE) &&
         st->t * 1000000000ull / SEQ_TICKS_PER_S < (uint64_t)r->trig_win_ns + SEQ_GUARD_NS) {
         seq_frame_t m;
         if (frame_merge(&m, (const seq_frame_t *)(const void *)(r->pool + r->trig_frame), &f)) {

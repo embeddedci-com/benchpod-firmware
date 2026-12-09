@@ -23,6 +23,7 @@ static const seq_split_def_t k_split[] = {
     { "dac_out", SEQ_FK_FPGA, SEQ_RES_FPGA, 2000u },
     { "target_power", SEQ_FK_I2C, SEQ_RES_POWER_I2C, 2000u },   /* the bound is on the START */
     { "can_write", SEQ_FK_CAN, SEQ_RES_CAN1, 2000u },             /* the bound is on the add request */
+    { "adc_read", SEQ_FK_FPGA, SEQ_RES_ADC, 2000u },              /* the bound is on the capture command */
 };
 
 const seq_split_def_t *seq_split_def(const char *verb)
@@ -163,6 +164,25 @@ static int split_can(const char *json, seq_frame_t *f)
     return seq_frame_add(f, h + 1, (unsigned)h[0]) ? 1 : 0;
 }
 
+/* adc_read without a range: the capture command of 16 samples (the pod writes the real one: its divider and
+   gateware, adc_seq_frame; gateware v40 and later take the 11-byte CMD_CAPTURE, as here), the capture armed
+   before the window, the value read back after it. The source must be routed 20 ms before (the pod checks). */
+static int split_adc(const char *json, seq_frame_t *f, unsigned gw_version)
+{
+    char src[16] = "ext", t[8] = "";
+    if (!bp_json_get(json, "source", src, sizeof(src)) || !strcmp(src, "null")) memcpy(src, "ext", 4);
+    static const char *const ok[] = { "ext", "sma", "adc_ext", "cal1", "cal2", "current_in", 0 };
+    unsigned k = 0;
+    while (ok[k] && strcmp(ok[k], src)) k++;
+    if (!ok[k] || (bp_json_get(json, "range", t, sizeof(t)) && strcmp(t, "null"))) return 0;
+    const bool op = gw_version == 0 || gw_version >= 40u;
+    const uint8_t fr[11] = { op ? 0x31u : 0x20u, 16u };   /* CMD_CAPTURE / CMD_START_CAPTURE, 16 samples */
+    f->flags |= SEQ_FF_PRE | SEQ_FF_VALUE;
+    f->extra_us = SEQ_ADC_START_US;
+    f->dur_ns = SEQ_ADC_BUSY_NS;
+    return seq_frame_add(f, fr, op ? 11u : 5u) ? 1 : 0;
+}
+
 int seq_split_static(const char *json, seq_frame_t *f, unsigned gw_version)
 {
     memset(f, 0, sizeof(*f));
@@ -176,6 +196,7 @@ int seq_split_static(const char *json, seq_frame_t *f, unsigned gw_version)
     if (!strcmp(verb, "dac_out")) return split_dac(json, f);
     if (!strcmp(verb, "target_power")) return split_power(json, f);
     if (!strcmp(verb, "can_write")) return split_can(json, f);
+    if (!strcmp(verb, "adc_read")) return split_adc(json, f, gw_version);
     const long la = get_int(json, "la");
     if (la < 1 || la > 14) return 0;              /* lists, "all", names: best effort */
     if (!strcmp(verb, "gpio")) {

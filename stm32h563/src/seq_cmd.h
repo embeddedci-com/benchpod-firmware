@@ -43,8 +43,9 @@ typedef struct {
     uint32_t (*mask)(void *ctx);
     void (*unmask)(void *ctx, uint32_t prev);
     int  (*split_exec)(void *ctx, const seq_frame_t *f);
-    int  (*split_post)(void *ctx, const seq_frame_t *f, char *why, size_t wcap);
+    int  (*split_post)(void *ctx, const seq_frame_t *f, double *value, char *why, size_t wcap);
     int  (*split_poll)(void *ctx, bool stop);
+    int  (*split_pre)(void *ctx, const seq_frame_t *f, bool undo);
 } seq_ports_t;
 
 #define SEQ_PORT_NO_BLOB   100

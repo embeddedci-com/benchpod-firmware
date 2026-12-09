@@ -47,6 +47,7 @@ static struct {
     bool     dac_idle;       /* no DAC stream plays (after a dac_out with a level) */
     int16_t  pwr_out;        /* target_power: the power expander's output register in the plan (-1: not read yet) */
     bool     pwr_bad;        /* a delayed change: the plan cannot follow the register */
+    int64_t  path_t;         /* ticks: when the plan last moved the analog path (long before t0: before the run) */
 } s;
 
 void seq_pod_split_session(void *ctx, bool begin)
@@ -62,6 +63,7 @@ void seq_pod_split_session(void *ctx, bool begin)
         s.dac_idle = false;
         s.pwr_out = -1;
         s.pwr_bad = false;
+        s.path_t = INT64_MIN / 2;
     } else {
         la_pins_snap_restore(&s.snap);
         la_pins_mute(false);
@@ -184,7 +186,7 @@ static int prep_step(const char *json, uint64_t t, bool reaped, seq_frame_t *f, 
 /* dac_out with a level (handle_dac_out -> dac_set_constant16 -> dac_quad_hold): one DAC_CTRL frame when the
    path is already routed (the handler's analog_path_set changes nothing then), no stream plays and the board
    has the DAC8554. Any other dac_out runs best effort: it moves relays over I2C first. */
-static int prep_dac(const char *json, seq_frame_t *f, char *code, size_t cc, char *why, size_t wc)
+static int prep_dac(const char *json, uint64_t t, seq_frame_t *f, char *code, size_t cc, char *why, size_t wc)
 {
     char name[16] = "", vs[24] = "";
     analog_path_t p;
@@ -195,6 +197,7 @@ static int prep_dac(const char *json, seq_frame_t *f, char *code, size_t cc, cha
     if (s.path == -3) { s.path = (int8_t)analog_path_get(); s.ch = (int8_t)dac_quad_channel(); }
     const bool routed = s.path == (int8_t)p && s.ch == (int8_t)dac_quad_path_channel(p);
     const bool idle = s.dac_idle;
+    if (s.path != (int8_t)p) s.path_t = (int64_t)t;
     s.path = (int8_t)p;                       /* after the step, whatever its level */
     s.ch = (int8_t)dac_quad_path_channel(p);
     const bool has_v = ch >= 0 && bp_json_get(json, "v", vs, sizeof(vs)) && vs[0] && strcmp(vs, "null");
@@ -220,6 +223,37 @@ static int prep_dac(const char *json, seq_frame_t *f, char *code, size_t cc, cha
     const uint8_t po[SEQ_PO_DAC_LEN] = { SEQ_PO_DAC, (uint8_t)ch, (uint8_t)c16, (uint8_t)(c16 >> 8) };
     (void)seq_frame_post(f, po, sizeof(po));
     return SEQ_SPLIT_BOUNDED;
+}
+
+/* adc_read without a range (f: the static split). The handler routes the source (relays over I2C) and waits
+   20 ms before its capture: bounded only when the plan has had the source routed for that long already (the
+   state before the run, or an earlier dac_output to cal1), so routing it again changes nothing. The frame is
+   the handler's capture command; the capture is armed just before the window and read back after it. */
+static int prep_adc(const char *json, uint64_t t, seq_frame_t *f, char *why, size_t wc)
+{
+    char name[16] = "ext";
+    analog_path_t p;
+    if (!bp_json_get(json, "source", name, sizeof(name)) || !strcmp(name, "null")) strcpy(name, "ext");
+    if (analog_path_from_name(name, &p) != 0) return best(why, wc, "unknown source");
+    if (s.path == -3) { s.path = (int8_t)analog_path_get(); s.ch = (int8_t)dac_quad_channel(); }
+    if (s.path != (int8_t)p) return best(why, wc, "the step routes the input first (relays over I2C, then 20 ms to settle)");
+    if ((int64_t)t - s.path_t < (int64_t)((uint64_t)SEQ_ADC_SETTLE_NS * SEQ_TICKS_PER_S / 1000000000ull))
+        return best(why, wc, "the input was routed less than 20 ms before");
+    uint8_t fr[12];
+    const unsigned n = adc_seq_frame(fr);
+    if (!n) return best(why, wc, "the analog module is off");
+    const uint8_t fl = f->flags, ex = (uint8_t)f->extra_us;
+    const uint32_t dur = f->dur_ns;
+    memset(f, 0, sizeof(*f));
+    f->kind = SEQ_FK_FPGA;
+    f->res = SEQ_RES_ADC;
+    f->flags = fl;
+    f->extra_us = ex;
+    f->dur_ns = dur;
+    memcpy(f->b, fr, n);
+    f->len = (uint8_t)n;
+    const uint8_t po[SEQ_PO_ADC_LEN] = { SEQ_PO_ADC, (uint8_t)p };
+    return seq_frame_post(f, po, sizeof(po)) ? SEQ_SPLIT_BOUNDED : best(why, wc, "the frame does not fit");
 }
 
 /* target_power now on 5v or external (f arrives with the static split: [addr][0x01][value]). The handler's
@@ -260,7 +294,8 @@ int seq_pod_split_prep(void *ctx, const char *json, uint8_t sec, uint64_t t, seq
     code[0] = why[0] = '\0';
     char verb[16];
     if (!bp_json_get(json, "cmd", verb, sizeof(verb))) return SEQ_SPLIT_BEST;
-    if (!strcmp(verb, "dac_out")) return prep_dac(json, f, code, cc, why, wc);
+    if (!strcmp(verb, "dac_out")) return prep_dac(json, t, f, code, cc, why, wc);
+    if (!strcmp(verb, "adc_read")) return prep_adc(json, t, f, why, wc);
     if (!strcmp(verb, "target_power")) return prep_power(json, f, why, wc);
     if (!strcmp(verb, "can_write")) return SEQ_SPLIT_BOUNDED;   /* resolved against the bus at the step */
     /* the handlers' require_la_voltage: the profile's voltage now (what the first LA step would take) */
