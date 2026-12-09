@@ -65,6 +65,47 @@ static void wait_json(bp_emit_t *e, const seq_pstep_t *st, const seq_sres_t *rs,
     if (rs->hard & SEQ_HR_APPLIED) { char q[24]; bp_emit(e, ",\"fpga_ts\":%s", fmt_i64(rs->fpga_ts, q, sizeof(q))); }
     else bp_emit_raw(e, ",\"edge_from_poll\":true");
 }
+/* The fault's text: the executor's own (fault_id) written here, in the seqp image; as long as fault_msg holds. */
+static const char *fault_text(const seq_run_t *r, char *m, size_t cap)
+{
+    static const char *const k[] = {
+        [SEQ_FM_REFUSED] = "the command was refused",
+        [SEQ_FM_NO_VALUE] = "the reply has no value",
+        [SEQ_FM_CHECK_EVAL] = "a check could not be evaluated",
+        [SEQ_FM_PIN_TABLE] = "the pin table refused the step after its write",
+        [SEQ_FM_I2C_LATE] = "the I2C transfer did not end in time",
+        [SEQ_FM_I2C_FAIL] = "the I2C transfer failed (no acknowledge or a bus error)",
+        [SEQ_FM_MARK] = "mark_steps: the FPGA write timed out",
+        [SEQ_FM_ABORTED] = "aborted",
+        [SEQ_FM_TIMEOUT] = "the run exceeded its timeout",
+        [SEQ_FM_START_LATCH] = "start_on: the FPGA's edge latch could not be set",
+        [SEQ_FM_TRIGGER] = "trigger_out: the FPGA write timed out",
+        [SEQ_FM_WAIT_LATCH] = "bp.wait_for: the FPGA's edge latch could not be set",
+        [SEQ_FM_ENGINE] = "the step's engine was not ready at its time (the ADC busy, or the bus session gone)",
+        [SEQ_FM_FPGA] = "the FPGA write timed out",
+        [SEQ_FM_CAN] = "the CAN frame was refused at the step's time (CAN not started, bus off, TX FIFO full or an invalid frame)",
+        [SEQ_FM_I2C_BUSY] = "the I2C bus was not free at the step's time",
+    };
+    const unsigned id = r->fault_id;
+    const bool start = id == SEQ_FM_START_STATUS || id == SEQ_FM_START_EDGE;
+    const seq_pstep_t *st = r->fault_step < r->nsteps ? &r->steps[r->fault_step] : NULL;
+    if (id == SEQ_FM_NONE || id > SEQ_FM_START_EDGE) return r->fault_msg;
+    if (id < sizeof(k) / sizeof(k[0]) && k[id]) snprintf(m, cap, "%s", k[id]);
+    else if (id == SEQ_FM_WAIT_STATUS || id == SEQ_FM_START_STATUS)
+        snprintf(m, cap, "%s: the FPGA's edge latch did not answer", start ? "start_on" : "bp.wait_for");
+    else if (!start && !st) m[0] = '\0';
+    else if (id == SEQ_FM_CHECK) snprintf(m, cap, "check failed: %s", str_at(r, st->id));
+    else if (id == SEQ_FM_FAIL) snprintf(m, cap, "%s", str_at(r, st->id));
+    else if (id == SEQ_FM_WAIT_DRIVES) snprintf(m, cap, "bp.wait_for: the pod drives LA%d (a step before made it an output)", st->pin);
+    else {
+        const uint8_t ed = start ? r->start_edge : st->wedge;
+        snprintf(m, cap, "%s: no %s edge on LA%d within %lu us", start ? "start_on" : "bp.wait_for",
+                 ed == SEQ_EDGE_FALLING ? "falling" : ed == SEQ_EDGE_EITHER ? "rising or falling" : "rising",
+                 start ? r->start_la : st->pin, (unsigned long)(start ? r->start_to_us : st->dur_us));
+    }
+    return m;
+}
+
 size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
 {
     bp_emit_t e;
@@ -155,7 +196,8 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
         bp_emit(&e, "{\"cat\":\"%s\",\"step\":%u,\"line\":%u,\"code\":", cat, r->fault_step, r->nsteps ? fs->line : 0);
         bp_emit_jstr(&e, r->fault_code);
         bp_emit_raw(&e, ",\"message\":");
-        bp_emit_jstr(&e, r->fault_msg);
+        char fm[sizeof(r->fault_msg)];
+        bp_emit_jstr(&e, fault_text(r, fm, sizeof(fm)));
         bp_emit_raw(&e, "}");
     }
     /* timing: a bounded step later than its class bound (a warning: ok and status stay) */

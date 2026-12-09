@@ -1945,7 +1945,8 @@ static void test_wait(void)
     CHECK(prep(&r, "def f(bp):\n    try:\n        bp.gpio(3).high()\n    finally:\n        bp.gpio(3).low()\n", &o, &e) == 0, "prepare 6: %s", e.msg);
     seq_run_sync(&r);
     res = r.result ? r.result : "";
-    CHECK(r.failed && !r.res[0].ran && r.res[1].ran == 1 && strstr(res, "\"cat\":\"start_timeout\"") && strstr(res, "\"seen\":false"), "start timeout: %s", res);
+    CHECK(r.failed && !r.res[0].ran && r.res[1].ran == 1 && strstr(res, "\"cat\":\"start_timeout\"") && strstr(res, "\"seen\":false") &&
+          strstr(res, "\"message\":\"start_on: no falling edge on LA6 within 50000 us\""), "start timeout: %s", res);
     seq_run_free(&r);
 
     /* refusals: gateware, the pod's own pin, trigger_out, start_on with trigger_out, a bad timeout */

@@ -34,7 +34,6 @@ int seq_b64_decode(const char *in, size_t n, uint8_t *out, size_t cap, size_t *o
     return 0;
 }
 
-static const char *str_at(const seq_run_t *r, uint16_t off) { return off == SQ_NONE ? "" : (const char *)r->prog + off + 4; }
 
 void seq_run_free(seq_run_t *r)
 {
@@ -66,14 +65,17 @@ static int res_cb(void *ctx, unsigned step, double *out)
     return 0;
 }
 
-static void fault(seq_run_t *r, unsigned step, const char *code, const char *msg)
+/* The run's first fault: a text (msg), or one of the result's (id, SEQ_FM_*: its text is not in internal flash). */
+static void fault_as(seq_run_t *r, unsigned step, const char *code, const char *msg, uint8_t id)
 {
     if (r->failed) return;
     r->failed = true;
     r->fault_step = (uint16_t)step;
+    r->fault_id = id;
     snprintf(r->fault_code, sizeof(r->fault_code), "%s", code ? code : "");
     snprintf(r->fault_msg, sizeof(r->fault_msg), "%s", msg ? msg : "");
 }
+static void faultm(seq_run_t *r, unsigned step, uint8_t id) { fault_as(r, step, "", NULL, id); }
 
 static bool reply_number(const char *reply, const char *key, double *out)
 {
@@ -216,7 +218,7 @@ SEQ_HOT static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t
             parse_error(reply, code, sizeof(code), msg, sizeof(msg));
             rs->ran = 2;
             snprintf(rs->code, sizeof(rs->code), "%s", code);
-            fault(r, i, code, msg[0] ? msg : "the command was refused");
+            fault_as(r, i, code, msg[0] ? msg : NULL, msg[0] ? SEQ_FM_NONE : SEQ_FM_REFUSED);
             return;
         }
         if (st->ret == SEQ_RET_VALUE) {
@@ -227,7 +229,7 @@ SEQ_HOT static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t
                 rs->value = d * strtod(key + strlen(key) + 1u, NULL);
             } else {
                 rs->ran = 2;
-                fault(r, i, "", "the reply has no value");
+                faultm(r, i, SEQ_FM_NO_VALUE);
             }
         } else if (st->ret == SEQ_RET_REPLY) rs->value = 1.0;
     } else if (st->kind == SQ_K_CHECK) {
@@ -235,16 +237,14 @@ SEQ_HOT static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t
         int er;
         if (st->flags & SEQ_PF_CK_KNOWN) { er = (st->flags & SEQ_PF_CK_ERR) ? SEQ_EV_ERR : SEQ_EV_OK; v = (st->flags & SEQ_PF_CK_TRUE) ? 1.0 : 0.0; }
         else er = deval(r, st->expr, 0, &v);
-        if (er != SEQ_EV_OK) { rs->ran = 2; fault(r, i, "", "a check could not be evaluated"); }
+        if (er != SEQ_EV_OK) { rs->ran = 2; faultm(r, i, SEQ_FM_CHECK_EVAL); }
         else if (v == 0.0) {
             rs->ran = 2;
-            char m[96];
-            snprintf(m, sizeof(m), "check failed: %s", str_at(r, st->id));
-            fault(r, i, "", m);
+            faultm(r, i, SEQ_FM_CHECK);
         }
     } else if (st->kind == SQ_K_FAIL) {
         rs->ran = 2;
-        fault(r, i, "", str_at(r, st->id));
+        faultm(r, i, SEQ_FM_FAIL);
     }
 }
 
@@ -271,7 +271,7 @@ static void post_one(seq_run_t *r, uint16_t off, unsigned step)
     double v = 0;
     if (r->h.split_post && r->h.split_post(r->h.ctx, f, &v, why, sizeof(why)) != 0) {
         if (f->flags & (SEQ_FF_VALUE | SEQ_FF_PRE)) r->res[step].ran = 2;   /* a tail that fails: the step failed */
-        fault(r, step, "", why[0] ? why : "the pin table refused the step after its write");
+        fault_as(r, step, "", why[0] ? why : NULL, why[0] ? SEQ_FM_NONE : SEQ_FM_PIN_TABLE);
     } else if ((f->flags & SEQ_FF_VALUE) && r->steps[step].ret == SEQ_RET_VALUE) {   /* as run_step scales the reply's */
         const char *key = r->pool + r->steps[step].key_off;
         r->res[step].value = v * strtod(key + strlen(key) + 1u, NULL);
@@ -291,7 +291,7 @@ static void async_poll(seq_run_t *r, bool wait)
         r->res[i].end_us = sto_us((int64_t)(now_ext(r) - r->t0));
         if (rc != 0) {
             r->res[i].ran = 2;
-            fault(r, i, "", late ? "the I2C transfer did not end in time" : "the I2C transfer failed (no acknowledge or a bus error)");
+            faultm(r, i, late ? SEQ_FM_I2C_LATE : SEQ_FM_I2C_FAIL);
         }
     }
 }
@@ -337,7 +337,7 @@ static void mark_reset(seq_run_t *r)
     const int rc = r->h.split_exec(r->h.ctx, frame_at(r, r->pre_frame));
     if (r->h.unmask) r->h.unmask(r->h.ctx, m);
     if (rc == 0) post_one(r, r->pre_frame, r->next < r->nsteps ? r->next : 0);
-    else fault(r, r->next < r->nsteps ? r->next : 0, "", "mark_steps: the FPGA write timed out");
+    else faultm(r, r->next < r->nsteps ? r->next : 0, SEQ_FM_MARK);
 }
 
 /* Unmasked until `target - guard`, then masked: wait for target, write the frame, unmask. */
@@ -649,16 +649,9 @@ SEQ_COLD static int wait_poll(seq_run_t *r)
     }
     if (sr == 0 && s1 <= r->w_dl) return r->wslow ? 0 : 1;
     /* the timeout (or the status read failed): a wait_timeout / start_timeout fault, the body stops, finally runs */
-    const int la = start ? r->start_la : r->steps[i].pin;
-    const uint8_t ed = start ? r->start_edge : r->steps[i].wedge;
-    const uint32_t to = start ? r->start_to_us : r->steps[i].dur_us;
     wait_end(r);
-    char m[96];
-    if (sr != 0) snprintf(m, sizeof(m), "%s: the FPGA's edge latch did not answer", start ? "start_on" : "bp.wait_for");
-    else snprintf(m, sizeof(m), "%s: no %s edge on LA%d within %lu us", start ? "start_on" : "bp.wait_for",
-                  ed == SEQ_EDGE_FALLING ? "falling" : ed == SEQ_EDGE_EITHER ? "rising or falling" : "rising", la, (unsigned long)to);
     if (!start) { r->res[i].ran = 2; r->res[i].issued_us = sto_us((int64_t)(r->w_set - r->t0)); r->res[i].end_us = sto_us((int64_t)(s1 - r->t0)); }
-    fault(r, i, "", m);
+    faultm(r, i, (uint8_t)((sr != 0 ? SEQ_FM_WAIT_STATUS : SEQ_FM_WAIT_EDGE) + (start ? SEQ_FM_START_STATUS - SEQ_FM_WAIT_STATUS : 0)));
     if (sr == 0) r->fcat = start ? SEQ_FC_START : SEQ_FC_WAIT;
     if (!start) r->next++;
     return 1;
@@ -769,11 +762,11 @@ SEQ_HOT int seq_pump(seq_run_t *r)
         if (r->phase >= 3) return SEQ_PUMP_DONE;
         if (!r->aborted && r->h.aborted && r->h.aborted(r->h.ctx)) {
             r->aborted = true;
-            if (!r->failed) fault(r, r->next < r->nsteps ? r->next : 0, "", "aborted");
+            faultm(r, r->next < r->nsteps ? r->next : 0, SEQ_FM_ABORTED);
         }
         if (r->phase == 1u && r->timeout_ticks && !r->failed && (int64_t)(now_ext(r) - r->tb) > (int64_t)r->timeout_ticks) {
             r->timed_out = true;
-            fault(r, r->next < r->nsteps ? r->next : 0, "", "the run exceeded its timeout");
+            faultm(r, r->next < r->nsteps ? r->next : 0, SEQ_FM_TIMEOUT);
         }
         while (r->next < r->nsteps && r->steps[r->next].sec < r->phase) r->next++;
         async_poll(r, false);
@@ -790,7 +783,7 @@ SEQ_HOT int seq_pump(seq_run_t *r)
                     const int rc = r->h.split_exec(r->h.ctx, frame_at(r, r->pre_frame));
                     if (r->h.unmask) r->h.unmask(r->h.ctx, m);
                     if (rc == 0) { post_one(r, r->pre_frame, r->next); r->mark_dirty = true; }
-                    else fault(r, r->next, "", "mark_steps: the FPGA write timed out");
+                    else faultm(r, r->next, SEQ_FM_MARK);
                 }
                 cap_arm(r, go && !r->failed);
                 if (go && !r->failed) hard_sync(r);
@@ -802,7 +795,7 @@ SEQ_HOT int seq_pump(seq_run_t *r)
                 }
                 if (r->start_la > 0 && go && !r->failed) {   /* start_on: t0 is the edge */
                     if (wait_begin(r, r->start_la, r->start_edge, r->start_to_us, false, 0) == 0) r->wst = 1;
-                    else fault(r, r->next, "", "start_on: the FPGA's edge latch could not be set");
+                    else faultm(r, r->next, SEQ_FM_START_LATCH);
                 }
                 continue;
             }
@@ -830,7 +823,7 @@ SEQ_HOT int seq_pump(seq_run_t *r)
             if (target > now + SEQ_SPIN_TICKS) return SEQ_PUMP_PENDING;
             r->trig_done = true;
             if (run_split(r, r->trig_frame, target, &r->trig_res) == 0) r->trig_post = true;
-            else fault(r, r->next, "", "trigger_out: the FPGA write timed out");
+            else faultm(r, r->next, SEQ_FM_TRIGGER);
             continue;
         }
         if (r->wst) {   /* a wait: poll its latch */
@@ -878,11 +871,9 @@ SEQ_HOT int seq_pump(seq_run_t *r)
         if (st->xf & SEQ_XF_WAIT) {   /* its time: set the latch (the step before may have), then poll */
             while (now < due) now = now_ext(r);
             if (r->h.wait_pin && r->h.wait_pin(r->h.ctx, (unsigned)st->pin) == 1) {   /* a step before it made the pin an output */
-                char m[96];
-                snprintf(m, sizeof(m), "bp.wait_for: the pod drives LA%d (a step before made it an output)", st->pin);
-                r->res[r->next].ran = 2; fault(r, r->next, "", m); r->next++;
+                r->res[r->next].ran = 2; faultm(r, r->next, SEQ_FM_WAIT_DRIVES); r->next++;
             } else if (wait_begin(r, st->pin, st->wedge, st->dur_us, r->w_pre != 0, r->w_pre) == 0) r->wst = 2;
-            else { r->res[r->next].ran = 2; fault(r, r->next, "", "bp.wait_for: the FPGA's edge latch could not be set"); r->next++; }
+            else { r->res[r->next].ran = 2; faultm(r, r->next, SEQ_FM_WAIT_LATCH); r->next++; }
             r->w_pre = 0;
             continue;
         }
@@ -894,7 +885,7 @@ SEQ_HOT int seq_pump(seq_run_t *r)
                 posts(r);
                 if (!r->h.split_pre || r->h.split_pre(r->h.ctx, f, false) != 0) {
                     r->res[r->next].ran = 2;
-                    fault(r, r->next, "", "the step's engine was not ready at its time (the ADC busy, or the bus session gone)");
+                    faultm(r, r->next, SEQ_FM_ENGINE);
                     r->next++;
                     continue;
                 }
@@ -909,9 +900,7 @@ SEQ_HOT int seq_pump(seq_run_t *r)
             }
             if (rc != 0 && (f->flags & SEQ_FF_PRE)) r->h.split_pre(r->h.ctx, f, true);
             if ((f->flags & SEQ_FF_ASYNC) && rc != -2) { r->async = (int16_t)r->next; r->async_dl = now_ext(r) + ns_ticks(SEQ_ASYNC_MAX_NS); }
-            if (rc != 0) fault(r, r->next, "", rc != -2 ? "the FPGA write timed out" : f->kind == SEQ_FK_CAN ?
-                               "the CAN frame was refused at the step's time (CAN not started, bus off, TX FIFO full or an invalid frame)" :
-                               "the I2C bus was not free at the step's time");
+            if (rc != 0) faultm(r, r->next, rc != -2 ? SEQ_FM_FPGA : f->kind == SEQ_FK_CAN ? SEQ_FM_CAN : SEQ_FM_I2C_BUSY);
             if (r->trig_step == (int16_t)r->next) r->trig_done = true;
             r->next++;
             continue;

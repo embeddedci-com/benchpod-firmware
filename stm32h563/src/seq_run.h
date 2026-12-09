@@ -242,7 +242,8 @@ typedef struct seq_run {
     bool        aborted;
     uint16_t    fault_step;
     char        fault_code[8];
-    char        fault_msg[96];
+    char        fault_msg[96];        /* the fault's text when it is not one of the result's (fault_id 0) */
+    uint8_t     fault_id;             /* SEQ_FM_*: the result writes its text (seq_result.c), not internal flash */
     uint32_t    run_id;
     uint64_t    total_ticks;
     uint64_t    timeout_ticks;        /* the body may run this long (0: no limit) */
@@ -304,6 +305,11 @@ typedef struct seq_run {
     uint8_t     fcat;                 /* SEQ_FC_*: the fault's category when it is a wait's */
 } seq_run_t;
 enum { SEQ_FC_NONE = 0, SEQ_FC_WAIT, SEQ_FC_START };
+/* seq_run_t.fault_id: the executor's own fault texts, written by the result (seq_result.c, in the seqp image) */
+enum { SEQ_FM_NONE = 0, SEQ_FM_REFUSED, SEQ_FM_NO_VALUE, SEQ_FM_CHECK_EVAL, SEQ_FM_CHECK, SEQ_FM_FAIL, SEQ_FM_PIN_TABLE,
+       SEQ_FM_I2C_LATE, SEQ_FM_I2C_FAIL, SEQ_FM_MARK, SEQ_FM_ABORTED, SEQ_FM_TIMEOUT, SEQ_FM_START_LATCH, SEQ_FM_TRIGGER,
+       SEQ_FM_WAIT_DRIVES, SEQ_FM_WAIT_LATCH, SEQ_FM_ENGINE, SEQ_FM_FPGA, SEQ_FM_CAN, SEQ_FM_I2C_BUSY, SEQ_FM_WAIT_STATUS,
+       SEQ_FM_WAIT_EDGE, SEQ_FM_START_STATUS, SEQ_FM_START_EDGE };
 
 /* The FPGA clocks per sequence-clock tick last measured (a run without a cached ratio measures it with two sync
    edges 10 ms apart before t0). 0: none. Host tests reset it. */
