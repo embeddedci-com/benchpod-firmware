@@ -241,13 +241,41 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
             if (st->xf & SEQ_XF_TRIGGER) put(",\"trigger\":true");
             if (st->xf & SEQ_XF_CHAIN) put(",\"chained\":true");
             if (st->xf & SEQ_XF_REACT) put(",\"after_edge\":true");
+            if (st->flags & SEQ_PF_DECIDE) put(",\"after_decision\":true");
             if (st->conflict >= 0) { put(",\"conflict_with\":"); putn((unsigned long)st->conflict); }
         }
+        if (st->nest) { put(",\"loops\":"); putn(st->nest); }
         put(",\"request\":");
         sdw_out_put(req, st->req_len);
         put("}");
     }
-    put("],\"total_us\":"); putn((unsigned long)(end_ticks * 1000000ull / SEQ_TICKS_PER_S));
+    put("]");
+    if (r.flow) {   /* control flow: each flow step, its target, a loop's range, a deadline's length; planned_us is on its own path's time */
+        static const char *const kn[] = { "jump", "branch", "loop", "loop_end", "deadline", "deadline_end" };
+        put(",\"flow\":[");
+        first = true;
+        for (unsigned i = 0; i < r.nsteps; i++) {
+            const seq_pstep_t *st = &r.steps[i];
+            if (!SQ_K_FLOW(st->kind)) continue;
+            if (!first) put(",");
+            first = false;
+            put("{\"i\":"); putn(i); put(",\"line\":"); putn(st->line); put(",\"kind\":"); putj(kn[(st->kind - SQ_K_JUMP) % 6u]);
+            put(",\"target\":"); putn(st->tgt);
+            if (st->kind == SQ_K_LOOP) {
+                char t[48];
+                snprintf(t, sizeof(t), ",\"range\":[%ld,%ld,%ld]", (long)st->lo, (long)st->hi, (long)st->inc);
+                put(t);
+            }
+            if (st->kind == SQ_K_DEADLINE) {
+                put(",\"timeout_us\":"); putn((unsigned long)((uint64_t)st->dj * 1000000ull / SEQ_TICKS_PER_S));
+                if (st->flags & SQ_SF_WAIT) put(",\"wait_for\":true");
+                if (st->flags & SQ_SF_FAULT) put(",\"fault\":true");
+            }
+            put("}");
+        }
+        put("]");
+    }
+    put(",\"total_us\":"); putn((unsigned long)(end_ticks * 1000000ull / SEQ_TICKS_PER_S));
     if (r.start_la > 0) put(",\"t0_source\":\"start_on\"");
     if (r.cap.state) {   /* the run's capture: its window from t0, rates and sample counts (the pod's gateware may lower them) */
         char cj[640];
