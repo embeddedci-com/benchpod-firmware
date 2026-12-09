@@ -220,6 +220,16 @@ static void plan_cases(void) {
     c_plan_o("def f(bp):\n    bp.gpio(3).high()\n    bp.gpio(3).low()\n    sleep(1 * ms)\n    bp.gpio(4).high()\n", NULL, NULL, NULL);
     c_plan_o("def f(bp):\n    bp.gpio.pulse(5, 100 * us, 3)\n    bp.gpio.pulse(5, 100 * us)\n", NULL, NULL, NULL);
     c_plan_o("def f(bp):\n    bp.dac_output(\"5v\", 1.0)\n    sleep(1 * ms)\n    bp.analog_path(\"3v3\")\n    sleep(1 * ms)\n    bp.dac_output(\"5v\", 2.0)\n    bp.dac_output(\"5v\")\n", NULL, NULL, NULL);
+    /* phase 4 waits: wait_for (the reaction time, at() from the edge), start_on, the refusals */
+    static const char *const wt =
+        "def f(bp):\n    bp.gpio(3).high()\n    bp.wait_for(rising(6), timeout=10 * ms)\n    bp.gpio(3).low()\n    sleep(1 * ms)\n    bp.gpio(4).high()\n"
+        "    at(2 * ms)\n    bp.gpio(4).low()\n    bp.wait_for(falling(\"ACK\"), timeout=1)\n    bp.gpio(5).high()\n";
+    c_plan_o(wt, NULL, "{\"ACK\":\"LA7\"}", NULL);
+    c_plan_o(wt, NULL, "{\"ACK\":\"LA7\"}", "{\"gateware\":69}");
+    c_plan_o(wt, NULL, "{\"ACK\":\"LA7\"}", "{\"trigger_out\":\"LA6\"}");
+    c_plan_o("def f(bp):\n    bp.gpio(3).high()\n    sleep(1 * ms)\n    bp.gpio(3).low()\n", NULL, NULL, "{\"start_on\":{\"la\":6,\"edge\":\"falling\"},\"start_timeout_ms\":500}");
+    c_plan_o("def f(bp):\n    bp.gpio(3).high()\n", NULL, NULL, "{\"start_on\":{\"la\":6},\"trigger_out\":\"LA1\"}");
+    c_plan_o("def f(bp):\n    bp.gpio(3).high()\n", NULL, NULL, "{\"start_on\":{\"la\":6},\"capture\":{\"la\":[3]}}");
     /* phase 3: the run's capture (its window, rates and sample counts; the refusals) */
     c_plan_o("def f(bp):\n    bp.gpio(3).high()\n    sleep(1 * ms)\n    bp.gpio(3).low()\n", NULL, NULL,
              "{\"capture\":{\"la\":[3,\"LA6\"],\"rate_hz\":12000000,\"pre_us\":100,\"post_us\":1000}}");
