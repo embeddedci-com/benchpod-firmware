@@ -31,9 +31,11 @@ static int prepare_entry(void *ctx)
     seq_hooks_t h = *a->h;
     h.split_prep = seq_pod_split_prep;
     h.split_session = seq_pod_split_session;
+    h.wire_profile = seq_pod_wire;
     a->rc = seq_prepare(a->r, &h, a->prog, a->len, a->args_json, a->opts, a->err);
     a->r->h.split_prep = NULL;      /* this image's addresses: never called after prepare */
     a->r->h.split_session = NULL;
+    a->r->h.wire_profile = NULL;
     return a->rc;
 }
 

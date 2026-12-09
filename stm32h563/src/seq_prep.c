@@ -114,10 +114,17 @@ static int bind_params(seq_run_t *r, const char *args, seq_err_t *e)
 
 /* ---- one call into its JSON command ---- */
 
+/* A wiring name: the run's map (h.wire), else the pod's profile (h.wire_profile). 0 found. */
+static int wire(seq_run_t *r, const char *name, char *out, size_t cap)
+{
+    if (r->h.wire && r->h.wire(r->h.ctx, name, out, cap) == 0) return 0;
+    return r->h.wire_profile ? r->h.wire_profile(name, out, cap) : -1;
+}
+
 static bool wiring_pin(seq_run_t *r, const char *name, long *out)
 {
     char buf[40];
-    if (!r->h.wire || r->h.wire(r->h.ctx, name, buf, sizeof(buf)) != 0) return false;
+    if (wire(r, name, buf, sizeof(buf)) != 0) return false;
     const char *s = buf;
     if ((s[0] == 'L' || s[0] == 'l') && (s[1] == 'A' || s[1] == 'a')) s += 2;
     char *end;
@@ -177,7 +184,7 @@ static int build_call(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, se
             have[k] = 1;
         } else if (ar->wiring) {
             char w[40];
-            if (r->h.wire && r->h.wire(r->h.ctx, ar->wiring, w, sizeof(w)) == 0) {
+            if (wire(r, ar->wiring, w, sizeof(w)) == 0) {
                 char *q = pool_put(r, w, strlen(w));
                 if (!q) return perr(e, SEQ_E_BAD_ARG, st, (int)idx, "the sequence is too large", NULL, NULL, "use fewer or shorter arguments");
                 av[k].t = SQ_TY_STR; av[k].p = (const uint8_t *)q; av[k].n = (uint16_t)strlen(w);

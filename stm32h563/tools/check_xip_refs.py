@@ -19,7 +19,8 @@
    .data or .bss.
 4. An image never calls into another one. Images at different addresses (memory-mapped builds):
    no word in one points into another. Images that share the RAM window (XIP_RAM=1, an overlay): no
-   call (bl, b.w) in one targets a function of another and none of its own at that address (the
+   call (bl, or a b.w tail call) in one targets a function of another, unless the target is also a
+   place in its own code (a function of its own, or for b.w a label inside one: a local jump) (the
    linker would resolve such a call to whatever the window holds at run time).
 """
 import glob
@@ -63,7 +64,7 @@ IMAGES = (
 # The XIP objects of each image, by object file pattern, for the "no static state" rule.
 OBJECTS = ("xip_mod_*.o", "xip_prog_mod.o", "prog_updi.o", "prog_pic.o", "prog_c2.o", "prog_tpi.o", "prog_pdi.o", "prog_sbw.o",
            "sensor_def_compile.o", "sensor_def_expr.o", "xip_seq_mod.o", "seq_compile.o", "seq_lex.o", "seq_prep.o", "seq_result.o", "seq_eval.o",
-           "xip_seqp_mod.o", "seq_eval_cc.o",
+           "xip_seqp_mod.o", "seq_eval_cc.o", "seq_pod_wire.o",
            "lan_cert_writer.o", "x509write_crt.o", "x509write.o", "x509_create.o", "pkwrite.o")
 
 
@@ -358,8 +359,15 @@ def main(elf, build):
                     bad.append(f"{sec}+{i:#x} refers into the {img2} image")
 
     # Images that share addresses (the RAM overlay): no call from one into a function of another.
+    tab = subprocess.run([OBJDUMP, "-t", elf], capture_output=True, text=True, check=True).stdout
     for img, sec, lo, size, funcs, _, tlo in info:
         own = {a & ~1 for a, n, f in syms_by_sec.get(sec, [])}
+        extents = []   # (start, end) of each of its functions: a b.w into one is a local jump
+        for line in tab.splitlines():
+            m = re.match(r"^([0-9a-f]{8}) .{7} (\S+)\t([0-9a-f]{8}) ", line)
+            if m and m.group(2) == sec and "F" in line[9:16]:
+                a = int(m.group(1), 16) & ~1
+                extents.append((a, a + int(m.group(3), 16)))
         others = [(img2, sec2, {a & ~1: n for a, n, f in syms_by_sec.get(sec2, []) if f})
                   for img2, sec2, lo2, size2, _, _, _ in info if img2 != img and lo2 == lo]
         if not others:
@@ -375,7 +383,7 @@ def main(elf, build):
             if not m:
                 continue
             t = int(m.group(3), 16) & ~1
-            if t in own:
+            if t in own or (m.group(2) == "b.w" and any(s <= t < e for s, e in extents)):
                 continue
             for img2, sec2, f2 in others:
                 if t in f2:

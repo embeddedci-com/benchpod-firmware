@@ -120,6 +120,45 @@ static void test_run_ok(void)
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 
+/* The pod's profile (h.wire_profile, the seqp image's seq_pod_wire) answers what the run's map (h.wire) does not. */
+static int f_wire_map(void *c, const char *name, char *out, size_t cap)
+{
+    (void)c;
+    if (!strcmp(name, "supply")) { snprintf(out, cap, "3v3"); return 0; }
+    return -1;
+}
+static unsigned g_profile_asks;
+static int f_wire_profile(const char *name, char *out, size_t cap)
+{
+    g_profile_asks++;
+    if (!strcmp(name, "WAKE")) { snprintf(out, cap, "LA7"); return 0; }
+    if (!strcmp(name, "supply")) { snprintf(out, cap, "5v"); return 0; }
+    return -1;
+}
+
+static void test_wire_profile(void)
+{
+    reset();
+    compile(k_boot);
+    seq_hooks_t h = k_hooks;
+    h.wire = f_wire_map;
+    h.wire_profile = f_wire_profile;
+    g_profile_asks = 0;
+    seq_run_t r; seq_err_t e;
+    CHECK(seq_prepare(&r, &h, g_prog, g_plen, NULL, NULL, &e) == 0, "prepare: %s | %s", e.msg, e.fix);
+    seq_run_sync(&r);
+    CHECK(g_profile_asks > 0, "the profile was never asked");
+    CHECK(strstr(g_calls[0].json, "\"supply\":\"3v3\""), "the run's map wins: %s", g_calls[0].json);
+    CHECK(strstr(g_calls[1].json, "\"la\":7"), "WAKE from the profile: %s", g_calls[1].json);
+    seq_run_free(&r);
+    /* neither knows the name: refused at prepare */
+    reset();
+    compile("def f(bp, pin=\"NOPE\"):\n    bp.gpio(pin).high()\n");
+    CHECK(seq_prepare(&r, &h, g_prog, g_plen, NULL, NULL, &e) != 0, "an unknown name must be refused");
+    seq_run_free(&r);
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
 static void test_fault(void)
 {
     reset();
@@ -337,6 +376,7 @@ static void test_bytes_args(void)
 int main(void)
 {
     test_run_ok();
+    test_wire_profile();
     test_fault();
     test_abort();
     test_prepare_errors();

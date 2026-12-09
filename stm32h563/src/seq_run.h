@@ -48,10 +48,13 @@ typedef struct {
     /* A name from the wiring (run request map, else the pod's default profile): its value as "5",
        "LA5" or "3v3". 0 found, <0 unknown. */
     int (*wire)(void *ctx, const char *name, char *out, size_t cap);
+    /* The same from the pod's default profile, asked when `wire` finds nothing. Set by the planner image for
+       prepare only (seq_pod_wire, xip_seqp_mod.c), so the profile search runs from the W25Q. NULL: none. */
+    int (*wire_profile)(const char *name, char *out, size_t cap);
     void *(*alloc)(size_t n);
     void (*release)(void *p);
     /* The result JSON of a finished run into out (the length, 0 when it cannot be built). On the pod this
-       is seq_result_json inside the xip_seq image; without it the run's result has no step list. */
+       is seq_result_json inside the seqp image (xip_seq slot); without it the run's result has no step list. */
     size_t (*result)(void *ctx, const struct seq_run *r, char *out, size_t cap);
     /* Once, after setup and before t0, for a run with steps on the LA bank (seq_run_t.uses_la): what the
        first such step would do lazily and slowly (the profile's I/O voltage, 2 to 4 ms after a boot), so

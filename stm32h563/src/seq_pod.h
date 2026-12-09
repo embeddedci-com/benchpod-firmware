@@ -1,6 +1,6 @@
 /* seq_pod.h: the pod's side of split sequence steps (phase 2).
  *
- *   seq_split_pod.c (xip_seq image, before t0): seq_hooks_t.split_prep and .split_session, installed by
+ *   seq_split_pod.c (the seqp image, before t0): seq_hooks_t.split_prep and .split_session, installed by
  *     xip_seq_mod.c around prepare.
  *   command_handler_sequence.c (internal flash, during the run): mask, unmask, split_exec, split_post.
  *   signal_engine.c: fpga_seq_write, the frames written with direct register access. */
@@ -14,6 +14,8 @@
 int  seq_pod_split_prep(void *ctx, const char *json, uint8_t sec, uint64_t t, seq_frame_t *f, char *code, size_t cc,
                         char *why, size_t wc);
 void seq_pod_split_session(void *ctx, bool begin);
+/* A wiring name from the pod's default profile (seq_pod_wire.c, the seqp image): seq_hooks_t.wire_profile. */
+int  seq_pod_wire(const char *name, char *out, size_t cap);
 /* The post operations of a frame (SEQ_PO_*): what the handler records after its write. 0, or <0 with why
    (the pin table refused: the wire is put back to what the table says). */
 int  seq_pod_post(const seq_frame_t *f, double *value, char *why, size_t wc);
