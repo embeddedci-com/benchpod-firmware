@@ -143,6 +143,7 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1, SEQ_LV_HARD = 2 };
 #define SEQ_WAIT_REACT_NS        60000u     /* the reaction of a polled wait: 2 status reads 26 us, a hard GPIO_SET 24 */
 #define SEQ_WAIT_SLOW_NS         2000000u   /* the slow wait's extra detection time (the idle between polls) */
 #define SEQ_WAIT_CPU_NS          2000u      /* the executor from the status read to the next step's work */
+#define SEQ_WAIT_LATCH_LEAD_NS   6000u      /* a step right before a wait: its latch is written this long before the step */
 #define SEQ_WAIT_TIMEOUT_MAX_US  600000000u /* 600 s, the longest run */
 #define SEQ_EDGE_SYNC_HCLK 5u   /* the latch's timestamp is 2 to 3 clocks after the pin's edge (la_levels' synchronizer) */
 #define SEQ_EDGE_RISING  1u

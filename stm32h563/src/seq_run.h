@@ -183,7 +183,9 @@ typedef struct {
 #define SEQ_XF_WAIT     0x08u         /* bp.wait_for: the executor waits for the edge; the steps after it are on its time */
 #define SEQ_XF_REACT    0x10u         /* moved to the reaction time after a wait's (or start_on's) edge */
 #define SEQ_XF_LATCH    0x20u         /* its write also sets the next step's edge latch (a wait right after it) */
-#define SEQ_XF_ARMED    0x40u         /* a wait whose latch the step before it set */
+#define SEQ_XF_ARMED    0x40u         /* a wait whose latch is set before the step before it (SEQ_XF_LATCH or _PRELATCH) */
+#define SEQ_XF_PRELATCH 0x80u         /* the executor sets the next step's edge latch before it runs (a wait right after it
+                                         whose edge it may cause: a best-effort or an I2C step) */
 
 /* The outcome of one step. */
 typedef struct {
@@ -281,6 +283,7 @@ typedef struct seq_run {
     uint8_t     wst;                  /* 0 none, 1 start_on's edge, 2 a wait_for step's (r->next) */
     bool        wslow;                /* the wait idles between polls (its timeout is over SEQ_WAIT_SPIN_MAX_US) */
     uint64_t    w_set, w_dl;          /* the latch was set at; the wait times out at */
+    uint64_t    w_pre;                /* the step before the wait set the latch at this tick (0: the wait sets it) */
     int8_t      start_la;             /* start_on's pin (0: none) */
     uint8_t     start_edge;           /* SEQ_EDGE_* */
     uint32_t    start_to_us;

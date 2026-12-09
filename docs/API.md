@@ -4405,9 +4405,11 @@ the edge within the hard bound, however long the wait took.
 edge within two status reads of the FPGA (about 26 us) and arms the next step (about 24 us for a `gpio`).
 A wait with a timeout over 100 ms lets the pod do other work between polls (one RTOS tick), so its
 reaction time is **2.06 ms**. A step planned closer to the edge moves to the reaction time and says
-`"after_edge":true`; the steps after it move with it until the next `at()`. A bounded FPGA write planned
-at the same time as the wait (right before it, no `sleep()` between) also sets the edge latch in the same
-frame, so an edge that answers that write is never missed; that step runs bounded, not hard.
+`"after_edge":true`; the steps after it move with it until the next `at()`. A step planned at the same
+time as the wait (right before it, no `sleep()` between) gets the edge latch set just before it runs (a
+bounded FPGA write carries it in front of its own frames; any other step has it written 6 us before), so
+an edge that answers that step is never missed. That step runs bounded or best effort, not hard. A
+best-effort step there takes as long as its command: a step after the wait that falls inside it runs late.
 
 **Result.** The wait's step has `"cmd":"wait_for"`, `la`, `edge`, `timeout_us`, `planned_us`, `issued_us`
 (when the latch was set), `end_us` (when the pod saw the edge), `measured_us` (the edge), `waited_us`

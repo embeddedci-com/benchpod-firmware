@@ -856,6 +856,12 @@ SEQ_HOT int seq_pump(seq_run_t *r)
             posts(r);
             return SEQ_PUMP_PENDING;
         }
+        if ((st->xf & (SEQ_XF_LATCH | SEQ_XF_PRELATCH)) && !r->w_pre && r->phase == 1u) {   /* a wait follows: its latch first */
+            const seq_pstep_t *w = &r->steps[r->next + 1u];
+            while (now_ext(r) + ns_ticks(SEQ_WAIT_LATCH_LEAD_NS) < start) { }   /* just before the step's own work */
+            if ((st->xf & SEQ_XF_LATCH) || (r->h.hard_edge && r->h.hard_edge(r->h.ctx, (uint8_t)((w->pin - 1) | (w->wedge << 4))) == 0))
+                r->w_pre = now_ext(r);
+        }
         /* the post operations (several us each) never run into a masked window: a best-effort call needs
            them first (its handler reads the table, it may use the bus a transfer is still on), anything else
            defers them while a window is close */
@@ -869,8 +875,9 @@ SEQ_HOT int seq_pump(seq_run_t *r)
                 char m[96];
                 snprintf(m, sizeof(m), "bp.wait_for: the pod drives LA%d (a step before made it an output)", st->pin);
                 r->res[r->next].ran = 2; fault(r, r->next, "", m); r->next++;
-            } else if (wait_begin(r, st->pin, st->wedge, st->dur_us, (st->xf & SEQ_XF_ARMED) != 0, due) == 0) r->wst = 2;
+            } else if (wait_begin(r, st->pin, st->wedge, st->dur_us, r->w_pre != 0, r->w_pre) == 0) r->wst = 2;
             else { r->res[r->next].ran = 2; fault(r, r->next, "", "bp.wait_for: the FPGA's edge latch could not be set"); r->next++; }
+            r->w_pre = 0;
             continue;
         }
         if (bounded) {

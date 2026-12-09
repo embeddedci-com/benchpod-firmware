@@ -829,7 +829,7 @@ static void hard_pass(seq_run_t *r, uint32_t bit_ns)
         }
         const seq_frame_t *f = st->frame != SQ_NONE ? (const seq_frame_t *)(const void *)(r->pool + st->frame) : NULL;
         /* not a write that sets a wait's latch: the edge would overwrite its apply's timestamp before the status read */
-        if (st->level == SEQ_LV_BOUNDED && f && seq_hard_fits(f) && !(f->flags & SEQ_FF_ASYNC) && !(st->xf & SEQ_XF_LATCH)) {
+        if (st->level == SEQ_LV_BOUNDED && f && seq_hard_fits(f) && !(f->flags & SEQ_FF_ASYNC) && !(st->xf & (SEQ_XF_LATCH | SEQ_XF_PRELATCH))) {
             const uint32_t hclk = seq_hard_lat_hclk(f);
             const uint32_t lat = (uint32_t)(((uint64_t)hclk * 1000000000ull + SEQ_HARD_CLK_HZ) / (2ull * SEQ_HARD_CLK_HZ));
             const uint32_t arm = seq_hard_arm_ns(f, bit_ns) + (uint32_t)pre_ns(r, st);
@@ -980,11 +980,15 @@ static int wait_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx, 
     snprintf(m, sizeof(m), "step %u (bp.wait_for)", idx);
     { const int rc = wait_pin_check(r, sp, st, (int)idx, (int)la, m, e); if (rc) return rc; }
     r->nwait++;
-    /* the step right before it, a bounded write on the FPGA link at the same time: its write sets the latch first */
+    /* the step right before it at the same time may cause the edge: the latch is set before it runs. A bounded write
+       on the FPGA link carries it in front of its own frames; any other step has the executor set it first. */
     if (idx > 0) {
         seq_pstep_t *p = &r->steps[idx - 1u];
-        if (p->sec == SQ_SEC_BODY && p->kind == SQ_K_CALL && !(p->xf & SEQ_XF_WAIT) && p->level == SEQ_LV_BOUNDED && p->frame != SQ_NONE &&
-            p->t == st->t) {
+        if (p->sec == SQ_SEC_BODY && p->kind == SQ_K_CALL && !(p->xf & SEQ_XF_WAIT) && p->t == st->t) {
+            p->xf |= SEQ_XF_PRELATCH;
+            st->xf |= SEQ_XF_ARMED;
+        }
+        if ((p->xf & SEQ_XF_PRELATCH) && p->level == SEQ_LV_BOUNDED && p->frame != SQ_NONE) {
             const seq_frame_t *f = (const seq_frame_t *)(const void *)(r->pool + p->frame);
             seq_frame_t a, mg;
             memset(&a, 0, sizeof(a));
@@ -995,8 +999,7 @@ static int wait_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx, 
                 if (off != SQ_NONE) {
                     p->frame = off;
                     set_timing(p, &mg, sp->bit_ns);
-                    p->xf |= SEQ_XF_LATCH;
-                    st->xf |= SEQ_XF_ARMED;
+                    p->xf = (uint8_t)((p->xf & ~SEQ_XF_PRELATCH) | SEQ_XF_LATCH);
                 }
             }
         }

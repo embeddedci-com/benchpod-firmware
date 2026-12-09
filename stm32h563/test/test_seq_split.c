@@ -1869,6 +1869,17 @@ static void test_wait(void)
     CHECK(!r.failed && r.res[1].ran == 1 && r.res[2].hard == SEQ_HR_APPLIED && g_edge_writes == 2, "pre-armed run (%u writes): %s", g_edge_writes, r.result ? r.result : "");
     seq_run_free(&r);
 
+    /* a best-effort step right before it: the executor sets the latch before that step runs */
+    hard_reset();
+    seq_hard_k_cache = 0.096 * (1 + 39e-6);
+    CHECK(prep(&r, "def f(bp):\n    sleep(1 * ms)\n    bp.ping()\n    bp.wait_for(rising(6), timeout=5 * ms)\n    bp.gpio(3).low()\n", NULL, &e) == 0, "prepare 4b: %s", e.msg);
+    CHECK((r.steps[1].xf & SEQ_XF_PRELATCH) && (r.steps[2].xf & SEQ_XF_ARMED), "pre-latched: xf %02x %02x", r.steps[1].xf, r.steps[2].xf);
+    g_edge_delay = 2000u;   /* 8 us after the latch: during the ping (10 us) */
+    seq_run_sync(&r);
+    CHECK(!r.failed && r.res[2].ran == 1 && r.res[3].ran == 1 && g_edge_writes == 2 && r.res[2].issued_us < r.res[1].issued_us,
+          "pre-latched run (%u writes, latch %d us, ping end %d us): %s", g_edge_writes, (int)r.res[2].issued_us, (int)r.res[1].end_us, r.result ? r.result : "");
+    seq_run_free(&r);
+
     /* start_on: t0 is the edge; the first step comes the reaction after it, hard */
     hard_reset();
     seq_hard_k_cache = 0.096 * (1 + 39e-6);
