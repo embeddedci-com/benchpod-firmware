@@ -379,7 +379,7 @@ _Static_assert(1000000000ull % SEQ_TICKS_PER_S == 0, "NS_PER_TICK");
 #endif
 
 /* ---- hard timing (phase 4): arm before the deadline, the timer + DMA strobe at it, the FPGA's timestamp ----
-   The FPGA counter (24 MHz, 24 bits) against the sequence clock: an unarmed strobe edge at a known tick before
+   The FPGA counter (24 MHz, 16 bits, extended here) against the sequence clock: an unarmed strobe edge at a known tick before
    t0 (and a second one 10 ms later when no ratio is cached) gives hk, FPGA clocks a tick; every apply refines it
    over a longer base. The plan is on the FPGA counter from t0 (ht0), so the drift between the two clocks is
    corrected: each strobe edge is placed at plan + t0 on the FPGA counter, minus the frame's replay latency. */
@@ -388,13 +388,12 @@ double seq_hard_k_cache;
 #define HARD_LEAD_TICKS 1000u      /* a sync edge: 4 us after it is set up */
 #define HARD_SPAN_TICKS (SEQ_TICKS_PER_S / 100u)   /* the two sync edges: 10 ms apart */
 
-static uint32_t h_ts24(const uint8_t *b) { return (uint32_t)b[2] | (uint32_t)b[3] << 8 | (uint32_t)b[4] << 16; }
-/* The 24-bit counter value nearest to pred (extended). */
+static uint32_t h_ts16(const uint8_t *b) { return (uint32_t)b[2] | (uint32_t)b[3] << 8; }
+/* The 16-bit counter value nearest to pred (extended): pred must be within 1.3 ms (32768 clocks). */
 static int64_t h_unwrap(double pred, uint32_t raw)
 {
     const int64_t p = (int64_t)(pred + 0.5);
-    const int32_t d = (int32_t)(((raw - (uint32_t)p) & 0xFFFFFFu) << 8) >> 8;
-    return p + d;
+    return p + (int16_t)(uint16_t)(raw - (uint32_t)p);
 }
 static double h_abs(double x) { return x < 0 ? -x : x; }
 
@@ -405,11 +404,11 @@ SEQ_COLD static int hard_edge(seq_run_t *r, uint64_t *tick, uint32_t *ts)
     if (r->h.hard_fire(r->h.ctx, (uint32_t)at) != 0) return -1;
     int w;
     while ((w = r->h.hard_wait(r->h.ctx, (uint32_t)at)) == 0) { }
-    uint8_t st[8];
+    uint8_t st[4];
     if (w < 0 || r->h.hard_status(r->h.ctx, st) != 0 || !(st[0] & SEQ_HS_UNARMED)) return -1;
     *tick = at;
-    *ts = h_ts24(st);
-    r->hcount = st[1];
+    *ts = h_ts16(st);
+    r->hcount = st[1] & 0x0Fu;
     return 0;
 }
 
@@ -428,7 +427,7 @@ SEQ_COLD static void hard_sync(seq_run_t *r)
         while (now_ext(r) < t0k + HARD_SPAN_TICKS) r->h.idle(r->h.ctx);
         if (hard_edge(r, &t1k, &ts1) != 0) return;
         const double dt = (double)(t1k - t0k);
-        const int64_t d = h_unwrap(dt * HK_NOM, (ts1 - ts0) & 0xFFFFFFu);
+        const int64_t d = h_unwrap(dt * HK_NOM, (ts1 - ts0) & 0xFFFFu);
         k = (double)d / dt;
         if (!(k > HK_NOM * 0.999 && k < HK_NOM * 1.001)) return;
         r->hl_tick = t1k;
@@ -466,21 +465,21 @@ SEQ_COLD static int run_hard(seq_run_t *r, unsigned i)
     int w;
     while ((w = r->h.hard_wait(r->h.ctx, (uint32_t)fire)) == 0) { }
     while (now_ext(r) < fire + ns_ticks(st->comp_ns + 2000u)) { }   /* the replay ends: then the status */
-    uint8_t b[8];
+    uint8_t b[4];
     const int sr = r->h.hard_status(r->h.ctx, b);
     const uint64_t end = now_ext(r);
     rs->masked_ns = 0;
     rs->issued_us = sto_us((int64_t)(fire - r->t0));
     rs->end_us = sto_us((int64_t)(end - r->t0));
     if (sr != 0) { rs->hard = SEQ_HR_BROKEN; rs->ran = 2; return -1; }
-    const bool applied = w > 0 && b[1] == (uint8_t)(r->hcount + 1u);
-    r->hcount = b[1];
+    const bool applied = w > 0 && (b[1] & 0x0Fu) == ((r->hcount + 1u) & 0x0Fu);
+    r->hcount = b[1] & 0x0Fu;
     if (!applied) {   /* the edge did not apply it: write it now (late) */
         (void)r->h.hard_arm(r->h.ctx, NULL);
         rs->hard = SEQ_HR_BROKEN | SEQ_HR_FALLBACK;
         return run_split(r, st->frame, r->t0 + st->t - ns_ticks(st->bcomp_ns), rs);
     }
-    const int64_t ts = h_unwrap((double)r->hl_ts + (double)(fire - r->hl_tick) * r->hk, h_ts24(b));
+    const int64_t ts = h_unwrap((double)r->hl_ts + (double)(fire - r->hl_tick) * r->hk, h_ts16(b));
     const double late_ns = ((double)ts - fclk) * 1e9 / (double)SEQ_HARD_CLK_HZ;
     /* the ratio's uncertainty: 2 clocks over the base it was measured on, carried over the distance since */
     const double base = (double)(r->hl_tick - r->hs_tick > HARD_SPAN_TICKS ? r->hl_tick - r->hs_tick : HARD_SPAN_TICKS);

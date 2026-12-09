@@ -54,7 +54,7 @@ typedef struct {
     int  (*hard_arm)(void *ctx, const seq_frame_t *f);
     int  (*hard_fire)(void *ctx, uint32_t at);
     int  (*hard_wait)(void *ctx, uint32_t at);
-    int  (*hard_status)(void *ctx, uint8_t st[8]);
+    int  (*hard_status)(void *ctx, uint8_t st[4]);
 } seq_ports_t;
 
 #define SEQ_PORT_NO_BLOB   100

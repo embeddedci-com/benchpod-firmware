@@ -26,23 +26,21 @@
 //
 // While the replay runs the dispatcher sees only the replay.  The STM32 must not start a frame of
 // its own then (it knows when the replay ends); if it does, that frame is dropped up to its chip
-// select rise and the `collision` flag is set.  An edge while the STM32's chip select is low waits
-// for the rise (`deferred`, and the timestamp is the later replay start).  One frame set is armed at
-// a time: a new STROBE_ARM replaces it (`replaced`); an edge with nothing armed is `unarmed` and
-// only timestamps itself, which is how the firmware reads the counter at a known TIM5 tick (the
-// clock sync and drift measurement).
+// select rise and the `collision` flag is set.  An edge while the
+// STM32's chip select is low waits for the rise (`deferred`, and the timestamp is the later replay
+// start).  One frame set is armed at a time: a new STROBE_ARM replaces it (`replaced`); an edge with
+// nothing armed is `unarmed` and only timestamps itself, which is how the firmware reads the counter
+// at a known TIM5 tick (the clock sync and drift measurement).
 //
-// STROBE_STATUS (0x49) and the reply bytes clocked out during STROBE_ARM's payload (full duplex,
-// so an arm also returns the previous apply's timestamp):
+// STROBE_STATUS (0x49) and the reply bytes clocked out during STROBE_ARM's payload (full duplex):
 //   b0  flags: bit0 unarmed edge*, bit1 armed, bit2 replaced*, bit3 deferred*, bit4 collision*,
 //              bit5 the edge latch fired, bit6 a capture started*, bit7 a replay is running
-//              (* sticky, cleared once b0 has been sent)
-//   b1  apply_count (edges that started a replay, wraps)
-//   b2..b4  apply timestamp: the free-running TW-bit counter on clk (24 MHz) at the replay start
-//           (or at an unarmed edge)
-//   b5..b7  event timestamp: the counter when the edge latch fired, or, while the edge latch is not
-//           waiting for an edge, when a CAPTURE frame started the producers (flag bit6 says one did)
-// The block repeats after b7 (8 bytes).
+//              (* sticky, cleared once STROBE_STATUS has sent b0; an arm's reply leaves them)
+//   b1  apply_count (edges that started a replay, 4 bits, wraps)
+//   b2..b3  timestamp: the free-running 16-bit counter on clk (24 MHz, wraps every 2.73 ms; the
+//           firmware extends it) at the last replay start, unarmed edge or edge-latch edge
+// The block repeats after b3 (4 bytes).  A replayed CAPTURE starts the producers a fixed time after
+// the replay start (11 * P + 1..4 clk for the 11-byte frame), so the apply timestamp times it too.
 //
 // Edge latch (STROBE_EDGE 0x48, 1 byte: [3:0] channel (wire index, LA ch+1), [5:4] 0 off, 1 rising,
 // 2 falling, 3 either, [6] also replay the armed frames on that edge (hardware reaction)): the first
@@ -52,8 +50,8 @@
 // start_on (trigger in).
 // ============================================================================
 module strobe_apply #(
-    parameter TW = 24,           // timestamp counter width (24: wraps every 0.70 s at 24 MHz)
-    parameter P  = 8             // clk per replayed byte (>= 4)
+    parameter TW = 16,           // timestamp counter width (16: wraps every 2.73 ms at 24 MHz; the firmware extends it)
+    parameter P  = 8             // clk per replayed byte (4 or 8: the byte timer has 3 bits)
 )(
     input  wire        clk,
     input  wire        rst,
@@ -101,15 +99,15 @@ module strobe_apply #(
     // ---- the armed frames: one block RAM, 64 bytes ----
     reg armed, loading;
     reg  [7:0] mem [0:63];
-    reg  [6:0] wp;               // bytes written (64: full, later bytes are dropped)
-    reg  [6:0] rp;               // replay read pointer (64: the end of the buffer)
+    // one pointer: the load's write address, then the replay's read address (never both at once)
+    reg  [6:0] wp;               // 64: the end of the buffer (later bytes are dropped; the replay stops)
     reg  [7:0] rdata;
     // the chip-select rise that ends the load writes a 0 after the last byte: the replay ends there
     // even when the firmware sent no 0 byte (the buffer keeps older bytes past it)
     wire end_wr = loading & ~s_cs_active & ~arm_begin & ~wp[6];
     always @(posedge clk) begin
         if ((ld_we | end_wr) && !wp[6]) mem[wp[5:0]] <= end_wr ? 8'd0 : s_rx_byte;
-        rdata <= mem[rp[5:0]];
+        rdata <= mem[wp[5:0]];
     end
 
     // ---- edge latch ----
@@ -130,31 +128,30 @@ module strobe_apply #(
     end
 
     // ---- arm / go ----
-    reg pend, active, drop;
-    reg f_miss, f_repl, f_def, f_coll, f_cap;
-    reg [7:0] n_apply;
+    reg pend, active;
+    reg f_miss, f_repl, f_def, f_cap;
+    reg [3:0] n_apply;
     wire trig = rise | (e_fire & e_apply);
     wire go   = armed & ~active & ~s_cs_active & (trig | pend);
     wire flag_clr;
 
     always @(posedge clk) begin
         if (rst) begin
-            armed <= 1'b0; loading <= 1'b0; pend <= 1'b0; wp <= 7'd0;
+            armed <= 1'b0; loading <= 1'b0; pend <= 1'b0;
             f_miss <= 1'b0; f_repl <= 1'b0; f_def <= 1'b0; f_cap <= 1'b0; n_apply <= 8'd0;
         end else begin
             if (flag_clr) begin f_miss <= 1'b0; f_repl <= 1'b0; f_def <= 1'b0; f_cap <= 1'b0; end
             if (arm_begin) begin
                 if (armed) f_repl <= 1'b1;
-                armed <= 1'b0; pend <= 1'b0; loading <= 1'b1; wp <= 7'd0;
+                armed <= 1'b0; pend <= 1'b0; loading <= 1'b1;
             end else if (loading) begin
-                if (ld_we && !wp[6]) wp <= wp + 7'd1;
                 if (!s_cs_active) begin
                     loading <= 1'b0;
                     armed   <= (wp != 7'd0);
                 end
             end else if (go) begin
                 armed <= 1'b0; pend <= 1'b0;
-                n_apply <= n_apply + 8'd1;
+                n_apply <= n_apply + 4'd1;
             end else if (trig & armed) begin   // the STM32's chip select is low (or a replay runs): wait
                 pend <= 1'b1; f_def <= 1'b1;
             end
@@ -164,50 +161,50 @@ module strobe_apply #(
     end
 
     // ---- timestamps ----
-    // ts_event: the edge latch's edge, or (while the edge latch is not waiting for one) a capture start
-    reg [TW-1:0] ts_apply, ts_event;
-    wire e_wait = (e_mode != 2'd0) & ~e_hit;
-    always @(posedge clk) begin
-        if (go | (rise & ~armed)) ts_apply <= now;
-        if (e_fire | (cap_go & ~e_wait)) ts_event <= now;
-    end
+    // one latch (the loop image is full): the replay start, an unarmed edge, or the edge latch's edge
+    reg [TW-1:0] ts_apply;
+    always @(posedge clk) if (go | (rise & ~armed) | e_fire) ts_apply <= now;
 
     // ---- replay ----
     localparam [1:0] R_GAP = 2'd0, R_BYTE = 2'd1, R_HOLD = 2'd2;
     reg [1:0] rst_s;             // replay state
-    reg [3:0] tmr;
+    reg [2:0] tmr;
     reg [5:0] nb;                // bytes left in this frame
     reg       inc, cs_r, rv_r;
     always @(posedge clk) begin
         rv_r <= 1'b0;
         if (rst) begin
-            active <= 1'b0; cs_r <= 1'b0; inc <= 1'b0; rp <= 7'd0; tmr <= 4'd0; rst_s <= R_GAP;
-        end else if (go) begin
-            active <= 1'b1; cs_r <= 1'b0; inc <= 1'b0; rp <= 7'd0; tmr <= 4'd1; rst_s <= R_GAP;
+            active <= 1'b0; cs_r <= 1'b0; inc <= 1'b0; wp <= 7'd0; tmr <= 3'd0; rst_s <= R_GAP;
+        end else if (arm_begin | go) begin
+            active <= go; cs_r <= 1'b0; inc <= 1'b0; wp <= 7'd0; tmr <= 3'd1; rst_s <= R_GAP;
+        end else if (loading) begin
+            if (ld_we && !wp[6]) wp <= wp + 7'd1;
         end else if (active) begin
-            if (tmr != 4'd0) tmr <= tmr - 4'd1;
+            if (tmr != 3'd0) tmr <= tmr - 3'd1;
             case (rst_s)
-                R_GAP: if (tmr == 4'd0) begin
-                    if (rp[6] || rdata == 8'd0) active <= 1'b0;   // the end of the armed frames (the 0 byte)
+                R_GAP: if (tmr == 3'd0) begin
+                    if (wp[6] || rdata == 8'd0) active <= 1'b0;   // the end of the armed frames (the 0 byte)
                     else begin
-                        nb <= rdata[5:0]; rp <= rp + 7'd1; cs_r <= 1'b1; tmr <= P - 1; rst_s <= R_BYTE;
+                        nb <= rdata[5:0]; wp <= wp + 7'd1; cs_r <= 1'b1; tmr <= P - 1; rst_s <= R_BYTE;
                     end
                 end
                 R_BYTE: begin
-                    if (inc && tmr == P / 2) begin rp <= rp + 7'd1; inc <= 1'b0; end
-                    if (tmr == 4'd0) begin
+                    if (inc && tmr == P / 2) begin wp <= wp + 7'd1; inc <= 1'b0; end
+                    if (tmr == 3'd0) begin
                         rv_r <= 1'b1; nb <= nb - 6'd1; tmr <= P - 1;
                         if (nb == 6'd1) rst_s <= R_HOLD; else inc <= 1'b1;
                     end
                 end
-                default: if (tmr == 4'd0) begin   // R_HOLD: the last byte held, then chip select off
-                    cs_r <= 1'b0; rp <= rp + 7'd1; tmr <= P - 1; rst_s <= R_GAP;
+                default: if (tmr == 3'd0) begin   // R_HOLD: the last byte held, then chip select off
+                    cs_r <= 1'b0; wp <= wp + 7'd1; tmr <= P - 1; rst_s <= R_GAP;
                 end
             endcase
         end
     end
 
-    // the STM32's frame that overlaps a replay is dropped up to its chip select rise
+    // the STM32's frame that overlaps a replay is dropped up to its chip select rise (its tail would
+    // otherwise reach the dispatcher as a frame of its own)
+    reg drop, f_coll;
     always @(posedge clk) begin
         if (rst) begin drop <= 1'b0; f_coll <= 1'b0; end
         else begin
@@ -216,29 +213,24 @@ module strobe_apply #(
             if (flag_clr & ~(active & s_cs_active)) f_coll <= 1'b0;
         end
     end
-
     assign d_rx_byte   = active ? rdata : s_rx_byte;
     assign d_rx_valid  = active ? rv_r  : (s_rx_valid & ~drop);
     assign d_cs_active = active ? cs_r  : (s_cs_active & ~drop);
 
     // ---- status bytes ----
-    reg [2:0] ri;                // wraps after b7: the block repeats
-    assign flag_clr = rd_adv & (ri == 3'd0);
+    reg [1:0] ri;                // wraps after b3: the block repeats
+    assign flag_clr = rd_adv & (ri == 2'd0) & ~loading;   // STROBE_STATUS clears; an arm's reply does not
     always @(posedge clk) begin
-        if (rst | ~d_cs_active) ri <= 3'd0;
-        else if (rd_adv) ri <= ri + 3'd1;
+        if (rst | ~d_cs_active) ri <= 2'd0;
+        else if (rd_adv) ri <= ri + 2'd1;
     end
-    wire [23:0] ta = ts_apply, tv = ts_event;   // TW <= 24: zero-extended
+    wire [15:0] ta = ts_apply;   // TW <= 16: zero-extended
     always @* begin
         case (ri)
-            3'd0:  rd_byte = {active, f_cap, e_hit, f_coll, f_def, f_repl, armed, f_miss};
-            3'd1:  rd_byte = n_apply;
-            3'd2:  rd_byte = ta[7:0];
-            3'd3:  rd_byte = ta[15:8];
-            3'd4:  rd_byte = ta[23:16];
-            3'd5:  rd_byte = tv[7:0];
-            3'd6:  rd_byte = tv[15:8];
-            default: rd_byte = tv[23:16];
+            2'd0:  rd_byte = {active, f_cap, e_hit, f_coll, f_def, f_repl, armed, f_miss};
+            2'd1:  rd_byte = {4'd0, n_apply};
+            2'd2:  rd_byte = ta[7:0];
+            default: rd_byte = ta[15:8];
         endcase
     end
 endmodule

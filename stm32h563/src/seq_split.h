@@ -90,7 +90,8 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1, SEQ_LV_HARD = 2 };
    The step's FPGA frames are ARMED over SPI before the deadline (interrupts on); at the deadline a TIM5
    compare + DMA raises PF15 (FPGA pin 48) and the gateware replays the armed frames into its command decoder,
    one byte every SEQ_HARD_P clocks, each frame [n bytes] taking (n + 2) * SEQ_HARD_P clocks. The FPGA
-   timestamps the replay start on its own 24 MHz counter: the executor compares it with the plan. */
+   timestamps the replay start on its own 24 MHz counter (16 bits, extended by the executor): the executor
+   compares it with the plan. */
 #define SEQ_HARD_CLK_HZ       24000000u
 #define SEQ_HARD_P            8u       /* clocks a replayed byte */
 /* The strobe edge to the effect of a 3-byte GPIO_SET replayed first: 3 * P + 7.5 clocks (simulation of
@@ -101,7 +102,7 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1, SEQ_LV_HARD = 2 };
 /* The link time of the arm (STROBE_ARM [frames][0]) and of the status read (STROBE_STATUS + 8 bytes), plus
    room for the executor (the DMA set up, the loop). */
 #define SEQ_HARD_MARGIN_NS    20000u
-#define SEQ_HARD_STATUS_BYTES 8u
+#define SEQ_HARD_STATUS_BYTES 4u
 /* One FPGA clock, and the counter's synchronizer (the strobe and the sync edges each have one clock of
    uncertainty): a hard step further off its plan than this breaks the guarantee. */
 #define SEQ_HARD_TOL_NS       84u

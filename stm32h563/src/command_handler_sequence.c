@@ -99,7 +99,7 @@ static int p_hard_arm(void *c, const seq_frame_t *f)
 /* At least 2 us ahead: the compare and the DMA are set up in well under that. */
 static int p_hard_fire(void *c, uint32_t at) { (void)c; return fpga_strobe_fire(at, 500u); }
 static int p_hard_wait(void *c, uint32_t at) { (void)c; return fpga_strobe_done(at, 2500u); }
-static int p_hard_status(void *c, uint8_t st[8]) { (void)c; return fpga_strobe_xfer(CMD_STROBE_STATUS, NULL, 8u, st); }
+static int p_hard_status(void *c, uint8_t st[4]) { (void)c; return fpga_strobe_xfer(CMD_STROBE_STATUS, NULL, 4u, st); }
 
 static const seq_ports_t k_ports = {
     .compile = seq_port_compile, .prepare = seq_port_prepare, .result = seq_port_result, .exec = p_exec, .gate = p_gate, .ticks = p_ticks,

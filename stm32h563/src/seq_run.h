@@ -105,12 +105,12 @@ typedef struct {
     bool (*hard_avail)(void *ctx);
     /* Interrupts on. arm: STROBE_ARM with f's frames and the end byte (f NULL: disarm); 0 or <0. fire: the strobe's
        rising edge at counter tick `at` by the timer and DMA; 0, or <0 when `at` is too close or past. wait:
-       1 the edge went out (the line is low again), 0 not yet, <0 it did not. status: STROBE_STATUS's 8 bytes
-       (flags, apply count, apply timestamp LE 24 bits, event timestamp); 0 or <0. */
+       1 the edge went out (the line is low again), 0 not yet, <0 it did not. status: STROBE_STATUS's 4 bytes
+       (flags, apply count (4 bits), timestamp LE 16 bits: the last apply, unarmed edge or edge-latch edge); 0 or <0. */
     int  (*hard_arm)(void *ctx, const seq_frame_t *f);
     int  (*hard_fire)(void *ctx, uint32_t at);
     int  (*hard_wait)(void *ctx, uint32_t at);
-    int  (*hard_status)(void *ctx, uint8_t st[8]);
+    int  (*hard_status)(void *ctx, uint8_t st[4]);
 } seq_hooks_t;
 
 /* STROBE_STATUS byte 0 (strobe_apply.v); * sticky, cleared by the read */
@@ -244,7 +244,7 @@ typedef struct seq_run {
        (hs_*) and the latest apply (hl_*); ht0 the body's t0 on the FPGA counter. */
     uint16_t    nhard;                /* hard steps planned */
     bool        hard_ok;              /* the sync edges worked: hard steps run hard */
-    uint8_t     hcount;               /* the gateware's apply count after the last read */
+    uint8_t     hcount;               /* the gateware's apply count (4 bits) after the last read */
     double      hk, ht0;
     uint64_t    hs_tick, hl_tick;
     int64_t     hs_ts, hl_ts;

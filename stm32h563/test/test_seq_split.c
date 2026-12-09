@@ -419,7 +419,7 @@ static uint32_t h_bit(void *c) { (void)c; return g_bit; }
    the sequence clock; an edge applies the armed frames (onto g_wire, as the bounded write would) ---- */
 static bool     g_hard;                 /* hard_avail */
 static double   g_ppm = 39.0;
-static uint32_t g_fpga_off = 0xFFF000u; /* the counter wraps early in a run */
+static uint32_t g_fpga_off = 0xF000u;   /* the counter wraps early in a run */
 static int      g_skew_clk;             /* added to the apply timestamp of the next apply (a late edge) */
 static bool     g_arm_fail, g_hard_defer;
 static seq_frame_t g_armed;
@@ -428,7 +428,7 @@ static uint8_t  g_hcount, g_hflags;
 static uint32_t g_ts_apply;
 static unsigned g_unarmed_edges, g_applies;
 static uint64_t g_edge_clock[16];       /* the ticks of the applies */
-static uint32_t fpga_at(uint64_t tick) { return (uint32_t)(g_fpga_off + (uint64_t)((double)tick * 0.096 * (1.0 + g_ppm * 1e-6))) & 0xFFFFFFu; }
+static uint32_t fpga_at(uint64_t tick) { return (uint32_t)(g_fpga_off + (uint64_t)((double)tick * 0.096 * (1.0 + g_ppm * 1e-6))) & 0xFFFFu; }
 static bool h_hard_avail(void *c) { (void)c; return g_hard; }
 static int h_hard_arm(void *c, const seq_frame_t *f)
 {
@@ -455,8 +455,8 @@ static int h_hard_wait(void *c, uint32_t at)
     if (g_clock < g_fire) g_clock = g_fire + 10u;
     if (!g_is_armed) { g_hflags |= SEQ_HS_UNARMED; g_ts_apply = fpga_at(g_fire); g_unarmed_edges++; return 1; }
     g_is_armed = false;
-    g_hcount++;
-    g_ts_apply = (fpga_at(g_fire) + (uint32_t)g_skew_clk) & 0xFFFFFFu;
+    g_hcount = (uint8_t)((g_hcount + 1u) & 0x0Fu);
+    g_ts_apply = (fpga_at(g_fire) + (uint32_t)g_skew_clk) & 0xFFFFu;
     g_skew_clk = 0;
     if (g_hard_defer) { g_hflags |= SEQ_HS_DEFERRED; g_hard_defer = false; }
     if (g_applies < 16u) g_edge_clock[g_applies] = g_fire;
@@ -467,14 +467,13 @@ static int h_hard_wait(void *c, uint32_t at)
     }
     return 1;
 }
-static int h_hard_status(void *c, uint8_t st[8])
+static int h_hard_status(void *c, uint8_t st[4])
 {
     (void)c;
-    g_clock += 9u * 8u * 256u / 4u;
+    g_clock += 5u * 8u * 256u / 4u;
     st[0] = (uint8_t)(g_hflags | (g_is_armed ? SEQ_HS_ARMED : 0u));
     st[1] = g_hcount;
-    st[2] = (uint8_t)g_ts_apply; st[3] = (uint8_t)(g_ts_apply >> 8); st[4] = (uint8_t)(g_ts_apply >> 16);
-    st[5] = st[6] = st[7] = 0;
+    st[2] = (uint8_t)g_ts_apply; st[3] = (uint8_t)(g_ts_apply >> 8);
     g_hflags = 0;
     return 0;
 }
@@ -1557,7 +1556,7 @@ static void test_hard(void)
     /* the sync fails (no edge timestamps): every hard step runs bounded */
     hard_reset();
     CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n", NULL, &e) == 0, "prepare 7: %s", e.msg);
-    g_fpga_off = 0xFFF000u;
+    g_fpga_off = 0xF000u;
     r.h.hard_status = NULL;   /* (the executor checks it at the sync) */
     r.h.hard_arm = NULL;
     seq_run_sync(&r);
