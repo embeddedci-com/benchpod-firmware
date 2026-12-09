@@ -1,0 +1,530 @@
+/*
+ * test_seq_split.c: timed sequences, phase 2 (split steps), on the real pin handlers.
+ *
+ *   - the frame prepare builds for a gpio / la_step step is byte for byte what the handler writes to the
+ *     FPGA (fake SPI: fpga_la_set / fpga_la_step record their frames), and the post step leaves the pin
+ *     table exactly as the handler does; prepare itself changes nothing;
+ *   - refusals carry the handler's code;
+ *   - the schedule check: link conflicts, the guard, the window cap, the stepper, allow_overlap;
+ *   - require="bounded" names the step and line; "hard" is refused;
+ *   - trigger_out (the builtin and the run option) and mark_steps frames;
+ *   - the result's level / effect_us / masked_ns / timing fields, a late step's timing fault;
+ *   - after a run, a later unsplit la_pins read sees what the split steps did.
+ *
+ * Real code: seq_prep/seq_run/seq_result/seq_split, seq_split_pod.c + seq_pod.c (the pod's split), the
+ * pin handlers (command_handler_pins.c), la_pins.c, the pull layer. Fakes: the FPGA, the clock, the board.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "command_handler_internal.h"
+#include "board_caps.h"
+#include "board_rev.h"
+#include "i2c_bus.h"
+#include "la_pull.h"
+#include "la_pull_auto.h"
+#include "la_pins.h"
+#include "signal_engine.h"
+#include "la_io.h"
+#include "la_rate.h"
+#include "pull_exp.h"
+#include "vref_out.h"
+#include "bp_errors.h"
+#include "cmd_opcodes.h"
+#include "stm32h5xx_hal.h"   /* shim_pull */
+#include "seq_run.h"
+#include "seq_pod.h"
+#include "seq_builtins.h"
+
+static int checks, fails;
+#define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; printf("FAIL %s:%d: ", __func__, __LINE__); \
+        printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+/* ---- fakes: the reply path (as test_ch_pins.c) ------------------------------------------ */
+static char g_reply[4096];
+static int  g_code;
+void (send_ok_str)(int c, const char *p) { (void)c; g_code = 0; snprintf(g_reply, sizeof(g_reply), "{\"status\":\"ok\",\"data\":%s}", p); }
+void bp_error_send(int c, bp_errcode_t code, const bp_err_arg_t *args, size_t n) {
+    (void)c;
+    g_code = (int)code;
+    char t[256];
+    bp_err_render(t, sizeof(t), code, args, n);
+    snprintf(g_reply, sizeof(g_reply), "{\"status\":\"error\",\"code\":\"BP%04u\",\"message\":\"%s\"}", (unsigned)code, t);
+}
+void send_error(int c, const char *m) {
+    bp_errcode_t code; size_t n;
+    const bp_err_arg_t *a = bp_err_noted(m, &code, &n);
+    if (a) { bp_error_send(c, code, a, n); return; }
+    g_code = 0;
+    snprintf(g_reply, sizeof(g_reply), "{\"status\":\"error\",\"message\":\"%s\"}", m);
+}
+int  at_send_data(int c, const uint8_t *b, size_t n) {
+    (void)c; size_t k = n < sizeof(g_reply) - 1 ? n : sizeof(g_reply) - 1;
+    memcpy(g_reply, b, k); g_reply[k] = 0; return 0;
+}
+int  at_close_connection(int c) { (void)c; return 0; }
+bool require_la_voltage(int c) { (void)c; return true; }
+static bool g_voltage_ok = true;
+bool la_voltage_from_profile(void) { return g_voltage_ok; }
+static uint64_t g_time_us;
+uint64_t time_us_64(void) { return g_time_us; }
+
+/* ---- fakes: the FPGA, recording each SPI frame as [n][bytes] ------------------------------ */
+static uint8_t  g_wire[2048];
+static unsigned g_wn;
+static bool     g_busy;
+static void wire(const uint8_t *b, unsigned n) {
+    if (g_wn + 1u + n > sizeof(g_wire)) return;
+    g_wire[g_wn++] = (uint8_t)n;
+    memcpy(g_wire + g_wn, b, n);
+    g_wn += n;
+}
+uint8_t signal_engine_fpga_version(void) { return 59; }
+uint8_t signal_engine_fpga_features_cached(void) { return 0; }
+int  fpga_la_set(unsigned ch, int mode) {
+    const uint8_t b[3] = { CMD_GPIO_SET, (uint8_t)(ch - 1u), (uint8_t)mode };
+    wire(b, 3);
+    return 0;
+}
+int  fpga_la_step(unsigned ch, uint32_t steps, uint32_t delay_us) {   /* signal_engine.c's encoding */
+    const uint16_t w = step_delay_wire(delay_us, 59);
+    const uint8_t b[6] = { CMD_GPIO_STEP, (uint8_t)(ch - 1u), (uint8_t)steps, (uint8_t)(steps >> 8), (uint8_t)w, (uint8_t)(w >> 8) };
+    wire(b, 6);
+    g_busy = true;
+    return 0;
+}
+bool fpga_la_step_busy(void) { return g_busy; }
+int  fpga_gpio_get(uint16_t *levels) { *levels = 0; return 0; }
+
+/* ---- fakes: the board (3.3 V, a board before digital v4) -------------------------------- */
+static int  g_vccio = LA_VCCIO_3V3, g_io = LA_VCCIO_3V3;
+int  la_vccio_get_mv(void) { return g_vccio; }
+int  la_io_get_mv(void) { return g_io; }
+int  la_vccio_set_mv(int mv) { g_vccio = g_io = mv; return 0; }
+int  la_vccio_status_pin(void) { return 1; }
+int  la_vccio_readback_mv(void) { return 3290; }
+int tca9554_set_dir(uint8_t addr, uint8_t pin, bool out) { (void)addr; (void)pin; (void)out; return 0; }
+int tca9554_write_pin(uint8_t addr, uint8_t pin, bool v) { (void)addr; (void)pin; (void)v; return 0; }
+GPIO_TypeDef shim_gpiog;
+void HAL_GPIO_WritePin(GPIO_TypeDef *port, uint32_t pin, GPIO_PinState st) { (void)port; (void)pin; (void)st; }
+void HAL_GPIO_Init(GPIO_TypeDef *port, GPIO_InitTypeDef *init) { (void)port; (void)init; }
+void HAL_Delay(uint32_t ms) { (void)ms; }
+int  i2c_bus_write(uint8_t addr, const uint8_t *buf, size_t len) { (void)addr; (void)buf; (void)len; return 0; }
+bool vref_out_present(void) { return board_caps()->vref_out; }
+bool vref_out_rail_up(void) { return true; }
+int  vref_out_last_mv(void) { return 3300; }
+int  vref_out_measure_mv(void) { return 3300; }
+vref_src_t vref_out_source(void) { return VREF_SRC_BANK; }
+int  la_io_set_vref_dut(void) { return 0; }
+int  la_io_set_vref_pod(void) { return 0; }
+void la_io_restore(int io_mv) { g_vccio = g_io = io_mv; }
+void vref_out_set_rail_hook(void (*hook)(bool up)) { (void)hook; }
+void vref_out_emit(bp_emit_t *e) { bp_emit(e, "\"vref_out\":{\"mv\":3300}"); }
+int  target_power_get_cached(int efuse, bool *en, bool *flt) { if (en) *en = efuse == 1; if (flt) *flt = false; return 0; }
+
+/* ---- helpers ---------------------------------------------------------------------------- */
+static void board(void) {
+    board_caps_init(BOARD_REV_V3);
+    la_pull_init();
+    la_pull_auto_init();
+    la_pins_reset();
+    la_step_finish_now();
+    g_busy = false;
+    g_vccio = g_io = LA_VCCIO_3V3;
+}
+static void cmd(const char *json) {
+    g_reply[0] = 0; g_code = 0;
+    if (strstr(json, "\"cmd\":\"la_step\"")) handle_la_step_cmd(0, json);
+    else if (strstr(json, "\"cmd\":\"la_pins\"")) handle_la_pins(0, json);
+    else if (strstr(json, "\"cmd\":\"la_pull\"")) handle_la_pull_cmd(0, json);
+    else handle_gpio(0, json);
+}
+static bool snap_eq(const la_pins_snap_t *a, const la_pins_snap_t *b) { return memcmp(a, b, sizeof(*a)) == 0; }
+static void dump(const char *what, const uint8_t *b, unsigned n) {
+    printf("    %s:", what);
+    for (unsigned i = 0; i < n; i++) printf(" %02x", b[i]);
+    printf("\n");
+}
+
+/* One step: prepare's frame (split_prep in a session) against the handler on the same state; then the
+   post step against the handler's table. setup: commands that set the state first. */
+static void same_as_handler(const char *setup[], const char *req, int want)
+{
+    board();
+    for (unsigned i = 0; setup && setup[i]; i++) { cmd(setup[i]); CHECK(g_code == 0 && strstr(g_reply, "\"ok\""), "setup %s: %s", setup[i], g_reply); }
+    la_pins_snap_t before, after_prep, after_handler, after_post;
+    la_pins_snap_save(&before);
+    seq_frame_t f;
+    char code[8], why[160];
+    seq_pod_split_session(NULL, true);
+    const int rc = seq_pod_split_prep(NULL, req, SQ_SEC_BODY, 0, &f, code, sizeof(code), why, sizeof(why));
+    seq_pod_split_session(NULL, false);
+    la_pins_snap_save(&after_prep);
+    CHECK(snap_eq(&before, &after_prep), "%s: prepare changed the pin table", req);
+    CHECK(rc == want, "%s: level %d, want %d (%s)", req, rc, want, why);
+    /* the handler on the same state */
+    g_wn = 0;
+    cmd(req);
+    la_pins_snap_save(&after_handler);
+    if (rc == SEQ_SPLIT_REFUSE) {
+        CHECK(strstr(g_reply, "\"error\""), "%s: the handler did not refuse: %s", req, g_reply);
+        char hc[8] = "";
+        if (g_code) snprintf(hc, sizeof(hc), "BP%04u", (unsigned)g_code);
+        CHECK(!strcmp(hc, code), "%s: code %s, the handler's %s", req, code, hc);
+        return;
+    }
+    if (rc != SEQ_SPLIT_BOUNDED) return;
+    const bool same = g_wn == f.len && memcmp(g_wire, f.b, f.len) == 0;
+    CHECK(same, "%s: the frame differs from the handler's bytes", req);
+    if (!same) { dump("prepare", f.b, f.len); dump("handler", g_wire, g_wn); }
+    /* the split path: the executor writes the frame, then the post step */
+    la_pins_snap_restore(&before);
+    la_step_finish_now();
+    g_busy = false;
+    char pw[96] = "";
+    CHECK(seq_pod_post(&f, pw, sizeof(pw)) == 0, "%s: post: %s", req, pw);
+    la_pins_snap_save(&after_post);
+    CHECK(snap_eq(&after_handler, &after_post), "%s: the table after the post step differs from the handler's", req);
+}
+
+static void test_frames(void)
+{
+    printf("  frames = the handlers' bytes\n");
+    const char *none[] = { NULL };
+    const char *out_hi[] = { "{\"cmd\":\"gpio\",\"la\":3,\"mode\":\"output\",\"level\":1}", NULL };
+    const char *step5[] = { "{\"cmd\":\"la_step\",\"la\":5,\"steps\":3,\"delay_us\":10}", NULL };
+    const char *gp5[] = { "{\"cmd\":\"gpio\",\"la\":5,\"mode\":\"output\",\"level\":0}", NULL };
+    same_as_handler(none, "{\"cmd\":\"gpio\",\"la\":3,\"mode\":\"output\",\"level\":1}", SEQ_SPLIT_BOUNDED);
+    same_as_handler(out_hi, "{\"cmd\":\"gpio\",\"la\":3,\"level\":0}", SEQ_SPLIT_BOUNDED);
+    same_as_handler(out_hi, "{\"cmd\":\"gpio\",\"la\":3,\"level\":1}", SEQ_SPLIT_BOUNDED);          /* writes nothing */
+    same_as_handler(out_hi, "{\"cmd\":\"gpio\",\"la\":3,\"mode\":\"input\"}", SEQ_SPLIT_BOUNDED);
+    same_as_handler(none, "{\"cmd\":\"gpio\",\"la\":3,\"mode\":\"open_drain\",\"level\":1}", SEQ_SPLIT_BOUNDED);
+    same_as_handler(none, "{\"cmd\":\"gpio\",\"la\":3,\"mode\":\"open_drain\",\"level\":0}", SEQ_SPLIT_BOUNDED);
+    same_as_handler(out_hi, "{\"cmd\":\"gpio\",\"la\":3,\"mode\":\"off\"}", SEQ_SPLIT_BOUNDED);
+    same_as_handler(none, "{\"cmd\":\"la_step\",\"la\":5,\"steps\":10,\"delay_us\":100}", SEQ_SPLIT_BOUNDED);
+    same_as_handler(none, "{\"cmd\":\"la_step\",\"la\":5,\"steps\":10,\"delay_us\":100,\"dir_la\":6,\"direction\":1}", SEQ_SPLIT_BOUNDED);
+    same_as_handler(gp5, "{\"cmd\":\"la_step\",\"la\":5,\"steps\":2,\"delay_us\":50}", SEQ_SPLIT_BOUNDED);   /* pulsed in place */
+    /* refusals: the handler's code */
+    same_as_handler(step5, "{\"cmd\":\"gpio\",\"la\":5,\"mode\":\"output\",\"level\":1}", SEQ_SPLIT_REFUSE);
+    same_as_handler(none, "{\"cmd\":\"la_step\",\"la\":5,\"steps\":0,\"delay_us\":100}", SEQ_SPLIT_REFUSE);
+    /* best effort: several pins in one step */
+    same_as_handler(none, "{\"cmd\":\"gpio\",\"la\":[3,4],\"mode\":\"output\",\"level\":1}", SEQ_SPLIT_BEST);
+    /* the voltage is not set: BP0001 */
+    {
+        board();
+        g_voltage_ok = false;
+        seq_frame_t f; char code[8], why[96];
+        CHECK(seq_pod_split_prep(NULL, "{\"cmd\":\"gpio\",\"la\":3,\"level\":1}", SQ_SEC_BODY, 0, &f, code, sizeof(code), why, sizeof(why)) == SEQ_SPLIT_REFUSE &&
+              !strcmp(code, "BP0001"), "no voltage: %s", code);
+        g_voltage_ok = true;
+    }
+}
+
+/* ---- full runs: prepare + executor on the pod's hooks ----------------------------------- */
+static uint64_t g_clock;
+static unsigned g_masked, g_unmasked, g_execs, g_alloc_live;
+static uint32_t g_exec_extra;          /* extra ticks a split write takes (a late step) */
+static void h_exec(void *c, const char *json, char *reply, size_t cap)
+{
+    (void)c;
+    g_clock += 2500;
+    cmd(json);
+    snprintf(reply, cap, "%s\n", g_reply);
+}
+static bool h_gate(void *c, const char *verb, const char *json, char *code, size_t cc, char *why, size_t wc)
+{ (void)c; (void)verb; (void)json; (void)code; (void)cc; (void)why; (void)wc; return true; }
+static uint32_t h_ticks(void *c) { (void)c; g_clock += 25; return (uint32_t)g_clock; }
+static void h_idle(void *c) { (void)c; g_clock += SEQ_TICKS_PER_S / 10000; }
+static bool h_aborted(void *c) { (void)c; return false; }
+static int h_wire(void *c, const char *name, char *out, size_t cap)
+{
+    (void)c;
+    if (!strcmp(name, "TRIG")) { snprintf(out, cap, "LA1"); return 0; }
+    return -1;
+}
+static void *h_alloc(size_t n) { g_alloc_live++; return calloc(1, n); }
+static void h_free(void *p) { if (p) g_alloc_live--; free(p); }
+static size_t h_result(void *c, const seq_run_t *r, char *out, size_t cap) { (void)c; return seq_result_json(r, out, cap); }
+static uint32_t h_mask(void *c) { (void)c; g_masked++; return 7u; }
+static void h_unmask(void *c, uint32_t prev) { (void)c; CHECK(prev == 7u, "unmask value"); g_unmasked++; }
+static int h_split_exec(void *c, const seq_frame_t *f)
+{
+    (void)c;
+    g_execs++;
+    for (unsigned o = 0; o < f->len; o += 1u + f->b[o]) {
+        wire(f->b + o + 1, f->b[o]);
+        if (f->b[o + 1] == CMD_GPIO_STEP) g_busy = true;
+    }
+    uint32_t lat, ex;
+    seq_frame_cost(f, 0, &lat, &ex);
+    g_clock += (uint64_t)ex * SEQ_TICKS_PER_S / 1000000000ull + g_exec_extra;
+    return 0;
+}
+static int h_split_post(void *c, const seq_frame_t *f, char *why, size_t wc) { (void)c; return seq_pod_post(f, why, wc); }
+static uint32_t g_bit = 256u;   /* the link: /64 (256 ns a bit), /128 before gateware 52 */
+static uint32_t h_bit(void *c) { (void)c; return g_bit; }
+
+static const seq_hooks_t k_pod = {
+    .exec = h_exec, .gate = h_gate, .ticks = h_ticks, .idle = h_idle, .aborted = h_aborted, .wire = h_wire, .alloc = h_alloc,
+    .release = h_free, .result = h_result, .split_prep = seq_pod_split_prep, .split_session = seq_pod_split_session,
+    .link_bit_ns = h_bit, .mask = h_mask, .unmask = h_unmask, .split_exec = h_split_exec, .split_post = h_split_post,
+};
+
+static _Alignas(8) uint8_t g_work[SEQ_CC_WORK + 64];
+static uint8_t g_prog[SQ_PROG_MAX];
+static size_t g_plen;
+
+static bool compile(const char *src)
+{
+    seq_err_t e;
+    const int rc = seq_compile(g_work, sizeof(g_work), src, strlen(src), 0, g_prog, sizeof(g_prog), &g_plen, &e);
+    CHECK(rc == 0, "compile: %s", e.msg);
+    return rc == 0;
+}
+static int prep(seq_run_t *r, const char *src, const seq_opts_t *o, seq_err_t *e)
+{
+    board();
+    g_clock = 0x1000; g_wn = 0; g_masked = g_unmasked = g_execs = 0; g_exec_extra = 0;
+    if (!compile(src)) return -99;
+    return seq_prepare(r, &k_pod, g_prog, g_plen, NULL, o, e);
+}
+static seq_opts_t opts(const char *trig, const char *mark, uint8_t req, bool ov)
+{
+    seq_opts_t o;
+    memset(&o, 0, sizeof(o));
+    if (trig) snprintf(o.trigger_out, sizeof(o.trigger_out), "%s", trig);
+    if (mark) snprintf(o.mark_steps, sizeof(o.mark_steps), "%s", mark);
+    o.require = req;
+    o.allow_overlap = ov;
+    return o;
+}
+
+static const char *k_prog =
+    "def f(bp):\n"
+    "    bp.gpio(3).high()\n"           /* step 0 */
+    "    sleep(1 * ms)\n"
+    "    bp.gpio(3).low()\n"            /* step 2 */
+    "    sleep(1 * ms)\n"
+    "    bp.gpio.pulse(5, 100 * us, 20)\n"  /* step 4: a 4 ms train, still running at the end */
+    "    sleep(1 * ms)\n"
+    "    bp.gpio(4).high()\n";          /* step 6 */
+
+static void test_run(void)
+{
+    printf("  run: frames, result fields, state after\n");
+    seq_run_t r; seq_err_t e;
+    CHECK(prep(&r, k_prog, NULL, &e) == 0, "prepare: %s", e.msg);
+    la_pins_snap_t s0, s1;
+    la_pins_snap_save(&s0);
+    CHECK(g_wn == 0, "prepare wrote to the FPGA");
+    for (unsigned i = 0; i < r.nsteps; i++)
+        if (r.steps[i].kind == SQ_K_CALL) CHECK(r.steps[i].level == SEQ_LV_BOUNDED, "step %u level %u", i, r.steps[i].level);
+    seq_run_sync(&r);
+    CHECK(g_execs == 4 && g_masked == 4 && g_unmasked == 4, "execs %u masked %u unmasked %u", g_execs, g_masked, g_unmasked);
+    /* the wire: what the four handlers would write, in order */
+    const uint16_t w = step_delay_wire(100, 59);
+    const uint8_t want[] = { 3, CMD_GPIO_SET, 2, 1, 3, CMD_GPIO_SET, 2, 0, 6, CMD_GPIO_STEP, 4, 20, 0, (uint8_t)w, (uint8_t)(w >> 8),
+                             3, CMD_GPIO_SET, 3, 1 };
+    CHECK(g_wn == sizeof(want) && !memcmp(g_wire, want, sizeof(want)), "wire");
+    if (g_wn != sizeof(want) || memcmp(g_wire, want, sizeof(want))) { dump("got ", g_wire, g_wn); dump("want", want, sizeof(want)); }
+    const char *res = r.result ? r.result : "";
+    CHECK(strstr(res, "\"level\":\"bounded\",\"resource\":\"fpga\",\"effect_us\":"), "level/resource: %s", res);
+    CHECK(strstr(res, "\"resource\":\"stepper\""), "stepper: %s", res);
+    CHECK(strstr(res, "\"masked_ns\":"), "masked_ns: %s", res);
+    CHECK(strstr(res, "\"timing\":{\"bounded_steps\":4,\"max_late_us\":"), "timing: %s", res);
+    CHECK(strstr(res, "\"faults\":[]"), "faults: %s", res);
+    CHECK(!strstr(res, "\"unsplit\":true"), "bounded steps are not unsplit: %s", res);
+    CHECK(strstr(res, "\"status\":\"done\""), "status: %s", res);
+    /* the masked window: guard + the write */
+    for (unsigned i = 0; i < r.nsteps; i++)
+        if (r.steps[i].kind == SQ_K_CALL) CHECK(r.res[i].masked_ns >= SEQ_GUARD_NS - 100u && r.res[i].masked_ns < 25000u, "step %u masked %u ns", i, r.res[i].masked_ns);
+    /* the effect: the write starts comp before the planned time */
+    CHECK(r.res[2].issued_us >= 990 && r.res[2].issued_us <= 1000, "step 2 issued at %ld us", (long)r.res[2].issued_us);
+    /* the state after the run: what the unsplit handlers would have left */
+    la_pins_snap_save(&s1);
+    CHECK(!snap_eq(&s0, &s1), "the run changed nothing on the table");
+    CHECK(la_pins_fn(3) == LA_FN_GPIO && la_pins_gpio(3) == LA_GPIO_OUTPUT && la_pins_level(3) == 0, "LA3 after the run");
+    CHECK(la_pins_fn(4) == LA_FN_GPIO && la_pins_level(4) == 1, "LA4 after the run");
+    CHECK(la_pins_fn(5) == LA_FN_STEP, "LA5 claimed by the train");
+    cmd("{\"cmd\":\"la_pins\"}");
+    CHECK(strstr(g_reply, "\"ok\""), "la_pins: %s", g_reply);
+    /* a later unsplit gpio on the train's pin is refused like after an unsplit la_step */
+    cmd("{\"cmd\":\"gpio\",\"la\":5,\"mode\":\"output\",\"level\":1}");
+    CHECK(g_code == BP_E_LA_PIN_IN_USE, "LA5 in use: %d %s", g_code, g_reply);
+    /* the train ends: the poll puts its pin back, as after the handler */
+    g_busy = false;
+    g_time_us += 100000;
+    la_step_poll();
+    CHECK(la_pins_fn(5) == LA_FN_NONE, "LA5 released after the train: fn %d", (int)la_pins_fn(5));
+    seq_run_free(&r);
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+
+    /* the same program once more: prepare starts from the table the last run left */
+    CHECK(prep(&r, k_prog, NULL, &e) == 0, "prepare 2: %s", e.msg);
+    seq_run_free(&r);
+}
+
+static void test_late(void)
+{
+    printf("  a late step: a timing warning\n");
+    seq_run_t r; seq_err_t e;
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(1 * ms)\n    bp.gpio(3).low()\n    sleep(1 * ms)\n    bp.gpio(3).high()\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    g_exec_extra = 1500u * (SEQ_TICKS_PER_S / 1000000u);   /* every write takes 1.5 ms longer: the next is late */
+    seq_run_sync(&r);
+    const char *res = r.result ? r.result : "";
+    CHECK(strstr(res, "\"cat\":\"timing\",\"step\":2,"), "timing fault: %s", res);
+    CHECK(strstr(res, "\"status\":\"done\"") && strstr(res, "\"ok\":true"), "a warning only: %s", res);
+    seq_run_free(&r);
+}
+
+static void test_schedule(void)
+{
+    printf("  schedule: link, guard, window cap, stepper, allow_overlap\n");
+    seq_run_t r; seq_err_t e;
+    /* two writes 2 us apart on the link */
+    static const char *close = "def f(bp):\n    bp.gpio(3).high()\n    sleep(2 * us)\n    bp.gpio(4).high()\n";
+    CHECK(prep(&r, close, NULL, &e) == SEQ_E_SCHEDULE && e.step == 2 && e.line == 4 && e.other == 0 && !strcmp(e.bp, "fpga"),
+          "link conflict: %d step %d line %u other %d %s | %s", e.code, e.step, e.line, e.other, e.bp, e.msg);
+    seq_run_free(&r);
+    /* far enough: the write (~7 us) + the guard (5 us) */
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(13 * us)\n    bp.gpio(4).high()\n", NULL, &e) == 0, "13 us: %s", e.msg);
+    seq_run_free(&r);
+    /* inside the guard */
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(9 * us)\n    bp.gpio(4).high()\n", NULL, &e) == SEQ_E_SCHEDULE, "guard: %d", e.code);
+    seq_run_free(&r);
+    /* allow_overlap: it runs, the result marks the pair */
+    seq_opts_t o = opts(NULL, NULL, 0, true);
+    CHECK(prep(&r, close, &o, &e) == 0, "allow_overlap: %s", e.msg);
+    CHECK(r.steps[2].conflict == 0, "conflict_with %d", r.steps[2].conflict);
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"conflict_with\":0"), "result: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* a second train while the first runs (100 steps x 200 us = 20 ms) */
+    static const char *trains = "def f(bp):\n    bp.la_step(5, 100, 100 * us)\n    sleep(1 * ms)\n    bp.la_step(6, 1, 100 * us)\n";
+    CHECK(prep(&r, trains, NULL, &e) == SEQ_E_SCHEDULE && !strcmp(e.bp, "stepper") && e.other == 0, "stepper: %d %s %s", e.code, e.bp, e.msg);
+    seq_run_free(&r);
+    CHECK(prep(&r, "def f(bp):\n    bp.la_step(5, 2, 100 * us)\n    sleep(1 * ms)\n    bp.la_step(6, 1, 100 * us)\n", NULL, &e) == 0, "trains apart: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"faults\":[]"), "two trains: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* the window cap: trigger_out + mark_steps + a la_step with its direction pin in one write */
+    o = opts("TRIG", "LA2", 0, false);
+    const int rc = prep(&r, "def f(bp):\n    bp.la_step(5, 1, 100 * us, 6, 1)\n", &o, &e);
+    CHECK(rc == 0 || rc == SEQ_E_SCHEDULE, "cap: %d %s", rc, e.msg);
+    if (rc == 0) CHECK(r.steps[0].win_ns <= SEQ_WINDOW_MAX_NS, "window %u ns", r.steps[0].win_ns);
+    seq_run_free(&r);
+    /* the same on the slower link (/128): longer than the cap, refused whatever allow_overlap says */
+    g_bit = 512u;
+    o.allow_overlap = true;
+    CHECK(prep(&r, "def f(bp):\n    bp.la_step(5, 1, 100 * us, 6, 1)\n", &o, &e) == SEQ_E_SCHEDULE && strstr(e.msg, "masks interrupts"),
+          "window cap: %d %s", e.code, e.msg);
+    seq_run_free(&r);
+    g_bit = 256u;
+}
+
+static void test_require(void)
+{
+    printf("  require\n");
+    seq_run_t r; seq_err_t e;
+    seq_opts_t o = opts(NULL, NULL, SEQ_REQ_BOUNDED, false);
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(1 * ms)\n    bp.adc_read(\"ext\")\n", &o, &e) == SEQ_E_LEVEL &&
+          e.step == 2 && e.line == 4 && strstr(e.msg, "adc_read"), "require: %d step %d line %u %s", e.code, e.step, e.line, e.msg);
+    seq_run_free(&r);
+    CHECK(prep(&r, k_prog, &o, &e) == 0, "all bounded: %s", e.msg);
+    seq_run_free(&r);
+    o.require = SEQ_REQ_HARD;
+    CHECK(prep(&r, k_prog, &o, &e) == SEQ_E_NOT_YET && strstr(e.msg, "phase 4"), "hard: %d %s", e.code, e.msg);
+    seq_run_free(&r);
+    o.require = SEQ_REQ_NONE;
+    /* a pin an unsplit step changed is not known any more: best effort after it */
+    CHECK(prep(&r, "def f(bp):\n    bp.pull(1, \"up\")\n    sleep(1 * ms)\n    bp.gpio(1).low()\n    sleep(1 * ms)\n    bp.gpio(5).low()\n", &o, &e) == 0,
+          "unknown: %s", e.msg);
+    CHECK(r.steps[0].level == SEQ_LV_BEST_EFFORT && r.steps[2].level == SEQ_LV_BEST_EFFORT && r.steps[4].level == SEQ_LV_BOUNDED,
+          "levels %u %u %u", r.steps[0].level, r.steps[2].level, r.steps[4].level);
+    seq_run_sync(&r);
+    CHECK(la_pins_fn(1) == LA_FN_GPIO && la_pins_level(1) == 0 && la_pins_fn(5) == LA_FN_GPIO, "state after a mixed run");
+    CHECK(r.result && strstr(r.result, "\"level\":\"best_effort\"") && strstr(r.result, "\"unsplit\":true"), "result: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* a refused step in the body: the handler's code */
+    CHECK(prep(&r, "def f(bp):\n    bp.la_step(5, 100, 100 * us)\n    sleep(1 * ms)\n    bp.gpio(5).high()\n", NULL, &e) == SEQ_E_STEP &&
+          !strcmp(e.bp, "BP0031") && e.step == 2, "refused: %d %s %s", e.code, e.bp, e.msg);
+    seq_run_free(&r);
+}
+
+static void test_trigger_mark(void)
+{
+    printf("  trigger_out and mark_steps\n");
+    seq_run_t r; seq_err_t e;
+    /* the builtin: a 1 us pulse (one step of the stepper) */
+    CHECK(prep(&r, "def f(bp):\n    bp.trigger_out(\"LA7\")\n    sleep(1 * ms)\n    bp.gpio(3).high()\n", NULL, &e) == 0, "builtin: %s", e.msg);
+    CHECK((r.steps[0].xf & SEQ_XF_TRIGGER) && r.steps[0].level == SEQ_LV_BOUNDED, "trigger step");
+    seq_run_sync(&r);
+    const uint16_t w1 = step_delay_wire(1, 59);
+    const uint8_t want[] = { 6, CMD_GPIO_STEP, 6, 1, 0, (uint8_t)w1, (uint8_t)(w1 >> 8), 3, CMD_GPIO_SET, 2, 1 };
+    CHECK(g_wn == sizeof(want) && !memcmp(g_wire, want, sizeof(want)), "trigger wire");
+    if (g_wn != sizeof(want) || memcmp(g_wire, want, sizeof(want))) dump("got", g_wire, g_wn);
+    CHECK(r.result && strstr(r.result, "\"trigger\":true"), "result: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* the builtin as a level: the pin's asserted state */
+    CHECK(prep(&r, "def f(bp):\n    bp.trigger_out(\"LA7\", level=1)\n", NULL, &e) == 0, "level: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(g_wn == 4 && g_wire[1] == CMD_GPIO_SET && g_wire[2] == 6 && g_wire[3] == 1, "level wire");
+    seq_run_free(&r);
+    /* the run option: a pulse on TRIG (LA1) at t0, its own write when the first step is far */
+    seq_opts_t o = opts("TRIG", NULL, 0, false);
+    CHECK(prep(&r, "def f(bp):\n    sleep(1 * ms)\n    bp.gpio(3).high()\n", &o, &e) == 0, "option: %s", e.msg);
+    CHECK(r.trig_la == 1 && r.trig_step < 0, "trig la %d step %d", r.trig_la, r.trig_step);
+    seq_run_sync(&r);
+    const uint8_t want2[] = { 6, CMD_GPIO_STEP, 0, 1, 0, (uint8_t)w1, (uint8_t)(w1 >> 8), 3, CMD_GPIO_SET, 2, 1 };
+    CHECK(g_wn == sizeof(want2) && !memcmp(g_wire, want2, sizeof(want2)), "option wire");
+    if (g_wn != sizeof(want2) || memcmp(g_wire, want2, sizeof(want2))) dump("got", g_wire, g_wn);
+    CHECK(r.result && strstr(r.result, "\"trigger_out\":{\"la\":1,\"issued_us\":"), "result: %s", r.result ? r.result : "");
+    CHECK(la_pins_fn(1) == LA_FN_NONE, "LA1 back after the pulse (the plan put the ended pulse away): fn %d", (int)la_pins_fn(1));
+    seq_run_free(&r);
+    /* the first step right at t0: the pulse rides in its write */
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n", &o, &e) == 0, "merged: %s", e.msg);
+    CHECK(r.trig_step == 0, "merged into step %d", r.trig_step);
+    seq_run_sync(&r);
+    CHECK(g_execs == 1 && g_wn == sizeof(want2) && !memcmp(g_wire, want2, sizeof(want2)), "merged wire (%u writes)", g_execs);
+    CHECK(r.result && strstr(r.result, "\"with_step\":0"), "result: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* mark_steps: LA2 low before t0, toggled with each body step (best effort ones too) */
+    o = opts(NULL, "LA2", 0, false);
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(1 * ms)\n    bp.pull(1, \"up\")\n    sleep(1 * ms)\n    bp.gpio(3).low()\n", &o, &e) == 0,
+          "mark: %s", e.msg);
+    seq_run_sync(&r);
+    const uint8_t want3[] = { 3, CMD_GPIO_SET, 1, 0,                       /* the mark's start */
+                              3, CMD_GPIO_SET, 2, 1, 3, CMD_GPIO_SET, 1, 1, /* step 0, mark high */
+                              3, CMD_GPIO_SET, 1, 0,                       /* step 2 (best effort): mark low */
+                              3, CMD_GPIO_SET, 2, 0, 3, CMD_GPIO_SET, 1, 1 };
+    CHECK(g_wn == sizeof(want3) && !memcmp(g_wire, want3, sizeof(want3)), "mark wire");
+    if (g_wn != sizeof(want3) || memcmp(g_wire, want3, sizeof(want3))) dump("got", g_wire, g_wn);
+    CHECK(la_pins_fn(2) == LA_FN_GPIO && la_pins_level(2) == 1, "LA2 after: fn %d level %d", (int)la_pins_fn(2), la_pins_level(2));
+    CHECK(r.result && strstr(r.result, "\"mark_steps\":{\"la\":2}"), "result: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* the mark pin used by a step */
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(2).high()\n", &o, &e) == SEQ_E_BAD_ARG && strstr(e.msg, "mark_steps"), "mark pin: %s", e.msg);
+    seq_run_free(&r);
+    /* a trigger that cannot run bounded (in setup) */
+    CHECK(prep(&r, "def f(bp):\n    with setup():\n        bp.trigger_out(\"LA7\")\n    bp.gpio(3).high()\n", NULL, &e) == SEQ_E_BAD_ARG &&
+          strstr(e.msg, "trigger_out"), "trigger in setup: %d %s", e.code, e.msg);
+    seq_run_free(&r);
+}
+
+int main(void)
+{
+    setvbuf(stdout, NULL, _IONBF, 0);
+    printf("test_seq_split\n");
+    test_frames();
+    test_run();
+    test_late();
+    test_schedule();
+    test_require();
+    test_trigger_mark();
+    if (fails) { printf("test_seq_split: %d of %d checks FAILED\n", fails, checks); return 1; }
+    printf("test_seq_split: all %d checks passed\n", checks);
+    return 0;
+}
