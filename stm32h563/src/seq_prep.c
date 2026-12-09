@@ -327,7 +327,7 @@ static int build_call(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, se
 /* ---- split steps (phase 2) ---- */
 
 typedef struct {
-    uint16_t unknown;          /* pins whose state prepare cannot follow (an unsplit step changed them) */
+    uint16_t unknown;          /* pins whose state prepare cannot follow (an unsplit step changed them), SQ_UNK_* */
     bool     body_seen;        /* the mark pin's start and the trigger are planned */
     uint8_t  mark_level;
     uint32_t bit_ns;
@@ -343,14 +343,24 @@ static void req_verb(const seq_run_t *r, const seq_pstep_t *st, char *out, size_
 
 /* The pins an unsplit step may change the state of: its own, or all of them when it releases pins it
    does not name (a bus or sensor stop) or changes what every pin does (the I/O voltage, the image). */
+/* Beyond the 14 pins: the analog state (the path, the DAC's channel, a stream) that dac_out's split relies
+   on. dac_out itself is followed by the pod's split (seq_split_pod.c). */
+#define SQ_UNK_ANALOG 0x4000u
+
 static uint16_t touches(const char *verb, uint16_t pins)
 {
     static const char *const all[] = { "spi_stop", "i2c_stop", "sensor_stop", "fpga_image", "la_voltage", 0 };
     static const char *const own[] = { "la_pull", "la_dir", "spi_start", "i2c_start", "la_step", "gpio", 0 };
-    for (const char *const *v = all; *v; v++) if (!strcmp(*v, verb)) return 0x3FFFu;
+    static const char *const ana[] = { "analog_path", "dac_stop", "current_out", "adc_read", "adc_range", "calibrate", "fpga_image", 0 };
+    uint16_t m = 0;
+    for (const char *const *v = ana; *v; v++) if (!strcmp(*v, verb)) m = SQ_UNK_ANALOG;
+    for (const char *const *v = all; *v; v++) if (!strcmp(*v, verb)) return (uint16_t)(m | 0x3FFFu);
     for (const char *const *v = own; *v; v++) if (!strcmp(*v, verb)) return pins;
-    return 0;
+    return m;
 }
+
+/* What a split verb's prepare relies on: its pins, and for dac_out the analog state. */
+static uint16_t relies(const char *verb, uint16_t pins) { return (uint16_t)(pins | (!strcmp(verb, "dac_out") ? SQ_UNK_ANALOG : 0u)); }
 
 static uint16_t frame_store(seq_run_t *r, const seq_frame_t *f)
 {
@@ -368,7 +378,11 @@ static int split_try(seq_run_t *r, const char *json, uint8_t sec, uint64_t t, se
                      char *why, size_t wc)
 {
     code[0] = why[0] = '\0';
-    if (!seq_split_static(json, f, 0)) return SEQ_SPLIT_BEST;
+    if (!seq_split_static(json, f, 0)) {
+        /* a dac_out that only routes still moves the path the pod follows for later levels */
+        if (r->h.split_prep && !strncmp(json, "{\"cmd\":\"dac_out\"", 16)) (void)r->h.split_prep(r->h.ctx, json, sec, t, f, code, cc, why, wc);
+        return SEQ_SPLIT_BEST;
+    }
     /* no pod checks: the planner (no executor either) reports the static level; a pod without the split
        hooks runs everything best effort, as in phase 1 */
     if (!r->h.split_prep) return r->h.exec ? SEQ_SPLIT_BEST : SEQ_SPLIT_BOUNDED;
@@ -467,7 +481,7 @@ static int split_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx,
     const seq_split_def_t *d = seq_split_def(verb);
     int lv = SEQ_SPLIT_BEST;
     why[0] = '\0';
-    if (d && st->sec != SQ_SEC_FINALLY && !(pins & sp->unknown)) {
+    if (d && st->sec != SQ_SEC_FINALLY && !(relies(verb, pins) & sp->unknown)) {
         /* chained (no sleep/at since the previous body call): schedule() moves it after what it waits for */
         bool chained = false;
         for (unsigned j = idx; timed && j-- > 0 && r->steps[j].sec == SQ_SEC_BODY;) {

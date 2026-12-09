@@ -24,7 +24,10 @@
 #include "cmd_opcodes.h"
 #include "command_handler.h"            /* la_voltage_from_profile */
 #include "command_handler_internal.h"   /* la_step_* */
-#include "signal_engine.h"              /* signal_engine_fpga_version */
+#include "signal_engine.h"              /* signal_engine_fpga_version, dac_quad_* */
+#include "i2c_bus.h"                    /* analog_path_get, adc_range_get */
+#include "dac_quad.h"
+#include "cal_data.h"                   /* dac_code16_for_volts */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,6 +40,8 @@ static struct {
     uint8_t  la, dir_la, flags;
     uint64_t end_t;          /* body ticks when it ends */
     uint64_t shift;          /* how much later than planned chained trains made the steps after them */
+    int8_t   path, ch;       /* dac_out: the analog path and DAC channel in the plan (-3: not read yet) */
+    bool     dac_idle;       /* no DAC stream plays (after a dac_out with a level) */
 } s;
 
 void seq_pod_split_session(void *ctx, bool begin)
@@ -48,6 +53,8 @@ void seq_pod_split_session(void *ctx, bool begin)
         la_pins_mute(true);
         s.train = false;
         s.shift = 0;
+        s.path = s.ch = -3;
+        s.dac_idle = false;
     } else {
         la_pins_snap_restore(&s.snap);
         la_pins_mute(false);
@@ -167,19 +174,61 @@ static int prep_step(const char *json, uint64_t t, bool reaped, seq_frame_t *f, 
     return SEQ_SPLIT_BOUNDED;
 }
 
+/* dac_out with a level (handle_dac_out -> dac_set_constant16 -> dac_quad_hold): one DAC_CTRL frame when the
+   path is already routed (the handler's analog_path_set changes nothing then), no stream plays and the board
+   has the DAC8554. Any other dac_out runs best effort: it moves relays over I2C first. */
+static int prep_dac(const char *json, seq_frame_t *f, char *code, size_t cc, char *why, size_t wc)
+{
+    char name[16] = "", vs[24] = "";
+    analog_path_t p;
+    if (!bp_json_get(json, "path", name, sizeof(name))) return refuse("missing path", code, cc, why, wc);
+    if (analog_path_from_name(name, &p) != 0) return refuse("unknown path", code, cc, why, wc);
+    const int ch = p == ANALOG_PATH_DAC_3V3 ? 0 : (p == ANALOG_PATH_DAC_5V || p == ANALOG_PATH_CAL1) ? 1 : p == ANALOG_PATH_DAC_12V ? 2 : -1;
+    if (ch < 0 && p != ANALOG_PATH_OFF) return refuse("path must be 3v3|5v|12v|cal1|off", code, cc, why, wc);
+    if (s.path == -3) { s.path = (int8_t)analog_path_get(); s.ch = (int8_t)dac_quad_channel(); }
+    const bool routed = s.path == (int8_t)p && s.ch == (int8_t)dac_quad_path_channel(p);
+    const bool idle = s.dac_idle;
+    s.path = (int8_t)p;                       /* after the step, whatever its level */
+    s.ch = (int8_t)dac_quad_path_channel(p);
+    const bool has_v = ch >= 0 && bp_json_get(json, "v", vs, sizeof(vs)) && vs[0] && strcmp(vs, "null");
+    if (!has_v) return best(why, wc, "dac_output without a level only routes the output");
+    s.dac_idle = true;                        /* dac_quad_hold stops a stream first */
+    switch (dac_quad_hold_ready(idle)) {
+    case 0: break;
+    case 1: return best(why, wc, "this analog module or gateware sets a level as a one-sample waveform");
+    case 2: return best(why, wc, "the analog module is off");
+    default: return best(why, wc, "a DAC waveform plays: the step stops it first");
+    }
+    if (!routed) return best(why, wc, "the step routes the output first (relays over I2C); route it with an earlier dac_output");
+    const uint16_t c16 = dac_code16_for_volts(ch, (float)atof(vs));
+    const char *low = dac_quad_low_check_hold(adc_range_get() == ADC_RANGE_LOW, ch, c16);
+    if (low) return refuse(low, code, cc, why, wc);
+    memset(f, 0, sizeof(*f));
+    f->kind = SEQ_FK_FPGA;
+    f->res = SEQ_RES_FPGA;
+    f->flags = SEQ_FF_DAC;
+    uint8_t fr[DAC_QUAD_FRAME_LEN];
+    dac_quad_ctrl_frame(0x02u, dac_quad_ctrl(ch), c16, fr);
+    (void)seq_frame_add(f, fr, sizeof(fr));
+    const uint8_t po[SEQ_PO_DAC_LEN] = { SEQ_PO_DAC, (uint8_t)ch, (uint8_t)c16, (uint8_t)(c16 >> 8) };
+    (void)seq_frame_post(f, po, sizeof(po));
+    return SEQ_SPLIT_BOUNDED;
+}
+
 int seq_pod_split_prep(void *ctx, const char *json, uint8_t sec, uint64_t t, seq_frame_t *f, char *code, size_t cc,
                        char *why, size_t wc)
 {
     (void)ctx;
     code[0] = why[0] = '\0';
+    char verb[16];
+    if (!bp_json_get(json, "cmd", verb, sizeof(verb))) return SEQ_SPLIT_BEST;
+    if (!strcmp(verb, "dac_out")) return prep_dac(json, f, code, cc, why, wc);
     /* the handlers' require_la_voltage: the profile's voltage now (what the first LA step would take) */
     if (!la_voltage_from_profile()) {
         snprintf(code, cc, "BP%04u", (unsigned)BP_E_LA_VOLTAGE_NOT_SET);
         snprintf(why, wc, "the I/O voltage is not set");
         return SEQ_SPLIT_REFUSE;
     }
-    char verb[16];
-    if (!bp_json_get(json, "cmd", verb, sizeof(verb))) return SEQ_SPLIT_BEST;
     const bool chained = (sec & SEQ_SEC_CHAINED) != 0;
     sec &= (uint8_t)~SEQ_SEC_CHAINED;
     t += s.shift;

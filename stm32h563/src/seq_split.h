@@ -37,6 +37,7 @@ typedef struct {
 
 enum { SEQ_FK_NONE = 0, SEQ_FK_FPGA };
 #define SEQ_FF_TRIGGER  0x01u   /* a trigger_out step */
+#define SEQ_FF_DAC      0x02u   /* a DAC level: the DAC's own serial update comes after the frame (SEQ_DAC_UPDATE_NS) */
 
 /* Resources: two steps on one resource may not overlap (the schedulability check). New engines (power
    I2C, CAN, UART, ADC, the LA bus master) take the names already listed here. */
@@ -48,11 +49,13 @@ const char *seq_res_name(unsigned res);
    GPIO  [mask lo][mask hi][mode: 0 keep, 1 + la_gpio_mode_t][level: 0 keep, 1 + level]  the gpio request
    STEP  [la][dir_la][flags: 1 claim step, 2 claim dir, 4 dir level][us: 4 bytes LE]     a step train started
    LEVEL [la][level]                                                                      a gpio output's new level (mark_steps)
+   DAC   [channel][code lo][code hi]                                                      a DAC8554 channel holds the code (dac_out)
    GPIO mask hi bit 7 and STEP flags bit 7: the plan put an ended step train away before this step. */
-enum { SEQ_PO_GPIO = 1, SEQ_PO_STEP, SEQ_PO_LEVEL };
+enum { SEQ_PO_GPIO = 1, SEQ_PO_STEP, SEQ_PO_LEVEL, SEQ_PO_DAC };
 #define SEQ_PO_GPIO_LEN   5u
 #define SEQ_PO_STEP_LEN   8u
 #define SEQ_PO_LEVEL_LEN  3u
+#define SEQ_PO_DAC_LEN    4u
 
 /* Levels of a step (seq_pstep_t.level). */
 enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1 };
@@ -67,6 +70,10 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1 };
 #define SEQ_FPGA_TAIL_NS      400u     /* last bit to chip select high (EOT, flags, SPI off) */
 #define SEQ_FPGA_GAP_NS       200u     /* chip select high between two frames */
 #define SEQ_FPGA_DECODE_NS    125u     /* last bit to the pin (3 clocks at 24 MHz) */
+/* dac_out: the fabric sends the 24-bit DAC8554 frame after the DAC_CTRL frame (about 1.2 us when the DAC
+   is idle), then the output moves (its slew and settling are not in this number). Phase 0 measured the
+   whole DAC_CTRL write through the HAL path at 10.8 us typical, 11.7 us p99. */
+#define SEQ_DAC_UPDATE_NS     1200u
 
 #define SEQ_GUARD_NS          5000u    /* interrupts are masked this long before the issue time */
 #define SEQ_CHAIN_MARGIN_NS 2500u /* room for the executor's loop between two windows (bench: 0 left it 1.7 us late) */

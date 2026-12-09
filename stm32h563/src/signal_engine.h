@@ -391,6 +391,12 @@ int  dac_quad_channel(void);
 /* The +-12 V output's (channel C's) held code: true when it holds *code, false after a stream
    played on it or before the boot park (dac_quad.h, the ADC low range). */
 bool dac_quad_c_level(uint16_t *code);
+/* Timed sequences (seq_split_pod.c): can a held level go out as one DAC_CTRL frame from a prepared
+   frame?  0 yes, 1 no DAC8554 or gateware without DAC_CTRL, 2 the module is off or its DAC pins do
+   not match, 3 a DAC stream is playing (STATUS; skipped when idle_known).  Reads STATUS over SPI. */
+int  dac_quad_hold_ready(bool idle_known);
+/* After such a frame went out (the post step): the state dac_quad_hold records. */
+void dac_quad_hold_note(int ch, uint16_t code);
 /* At boot, as soon as the iCE40 can drive the DAC: park the three voltage outputs. */
 void dac_quad_boot(void);
 

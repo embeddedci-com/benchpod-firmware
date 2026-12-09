@@ -609,6 +609,7 @@ static int path_set(analog_path_t path, bool ranged)
 }
 
 int analog_path_set(analog_path_t path) { return path_set(path, false); }
+analog_path_t analog_path_get(void) { return s_path; }
 int analog_path_set_ranged(analog_path_t path) { return path_set(path, true); }
 
 bool adc_range_supported(void) { return s_low_hw; }

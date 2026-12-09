@@ -327,6 +327,8 @@ int analog_path_switches(analog_path_t path, bool quad, analog_switches_t *out);
    right after (a request with "range"): no automatic switch then. */
 int          analog_path_set(analog_path_t path);
 int          analog_path_set_ranged(analog_path_t path);
+/* The last path that moved the relays (every path but current_out). */
+analog_path_t analog_path_get(void);
 
 /* Canonical name for a path (e.g. "dac_5v"); "" if out of range. */
 const char  *analog_path_name(analog_path_t path);

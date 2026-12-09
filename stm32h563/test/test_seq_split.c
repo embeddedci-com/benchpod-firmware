@@ -38,6 +38,8 @@
 #include "seq_run.h"
 #include "seq_pod.h"
 #include "seq_builtins.h"
+#include "dac_quad.h"
+#include "cal_data.h"
 
 static int checks, fails;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { fails++; printf("FAIL %s:%d: ", __func__, __LINE__); \
@@ -125,6 +127,23 @@ void vref_out_set_rail_hook(void (*hook)(bool up)) { (void)hook; }
 void vref_out_emit(bp_emit_t *e) { bp_emit(e, "\"vref_out\":{\"mv\":3300}"); }
 int  target_power_get_cached(int efuse, bool *en, bool *flt) { if (en) *en = efuse == 1; if (flt) *flt = false; return 0; }
 
+/* ---- fakes: the analog module (DAC8554, signal_engine.c / i2c_bus.c state) ----------------- */
+static analog_path_t g_path = ANALOG_PATH_DAC_5V;
+static int  g_qch = DAC_QUAD_B, g_hold_ready, g_note_ch = -9, g_status_reads;
+static uint16_t g_note_code;
+static adc_range_t g_range = ADC_RANGE_NORMAL;
+analog_path_t analog_path_get(void) { return g_path; }
+int  dac_quad_channel(void) { return g_qch; }
+int  dac_quad_hold_ready(bool idle_known) { if (!idle_known) g_status_reads++; return (g_hold_ready == 3 && idle_known) ? 0 : g_hold_ready; }
+void dac_quad_hold_note(int ch, uint16_t code) { g_note_ch = ch; g_note_code = code; }
+adc_range_t adc_range_get(void) { return g_range; }
+/* What handle_dac_out writes with the path already routed: dac_set_constant16 -> dac_quad_hold -> dac_quad_write
+   -> fpga_dac_ctrl(0x02, dac_quad_ctrl(ch), code), one spi_cmd_write (signal_engine.c). */
+static void dac_handler_frame(int idx, const char *v, uint8_t out[DAC_QUAD_FRAME_LEN])
+{
+    dac_quad_ctrl_frame(0x02u, dac_quad_ctrl(idx), dac_code16_for_volts(idx, (float)atof(v)), out);
+}
+
 /* ---- helpers ---------------------------------------------------------------------------- */
 static void board(void) {
     board_caps_init(BOARD_REV_V3);
@@ -140,6 +159,12 @@ static void cmd(const char *json) {
     if (strstr(json, "\"cmd\":\"la_step\"")) handle_la_step_cmd(0, json);
     else if (strstr(json, "\"cmd\":\"la_pins\"")) handle_la_pins(0, json);
     else if (strstr(json, "\"cmd\":\"la_pull\"")) handle_la_pull_cmd(0, json);
+    else if (strstr(json, "\"cmd\":\"dac_out\"") || strstr(json, "\"cmd\":\"analog_path\"")) {   /* routes (the analog fakes) */
+        char v[16] = "";
+        analog_path_t p;
+        if (bp_json_get(json, "path", v, sizeof(v)) && analog_path_from_name(v, &p) == 0) { g_path = p; g_qch = dac_quad_path_channel(p); }
+        send_ok_str(0, "{}");
+    }
     else handle_gpio(0, json);
 }
 static bool snap_eq(const la_pins_snap_t *a, const la_pins_snap_t *b) { return memcmp(a, b, sizeof(*a)) == 0; }
@@ -389,6 +414,107 @@ static void test_post_deferred(void)
     seq_run_free(&r);
 }
 
+/* Programs: the plan follows the path from step to step. */
+static bool prep_level_check(void)
+{
+    const int f0 = fails;
+    seq_run_t r; seq_err_t e;
+    g_hold_ready = 0;
+    g_path = ANALOG_PATH_OFF; g_qch = DAC_QUAD_NONE; g_status_reads = 0;
+    CHECK(prep(&r, "def f(bp):\n    with setup():\n        bp.dac_output(\"3v3\", 0.5)\n    bp.dac_output(\"3v3\", 1.0)\n    sleep(1 * ms)\n"
+                   "    bp.dac_output(\"3v3\", 2.0)\n    sleep(1 * ms)\n    bp.dac_output(\"5v\", 1.0)\n    sleep(1 * ms)\n    bp.dac_output(\"5v\", 1.5)\n", NULL, &e) == 0,
+          "prepare: %s", e.msg);
+    unsigned lv[8], n = 0;
+    for (unsigned i = 0; i < r.nsteps && n < 8; i++) if (r.steps[i].kind == SQ_K_CALL && r.steps[i].sec == SQ_SEC_BODY) lv[n++] = r.steps[i].level;
+    CHECK(n == 4 && lv[0] == SEQ_LV_BOUNDED && lv[1] == SEQ_LV_BOUNDED && lv[2] == SEQ_LV_BEST_EFFORT && lv[3] == SEQ_LV_BOUNDED,
+          "levels %u %u %u %u", lv[0], lv[1], lv[2], lv[3]);
+    CHECK(g_status_reads == 1, "STATUS read %d times (once per prepare)", g_status_reads);
+    g_wn = 0; g_note_ch = -9;
+    seq_run_sync(&r);
+    CHECK(r.result && strstr(r.result, "\"faults\":[]") && strstr(r.result, "\"level\":\"bounded\",\"resource\":\"fpga\""), "run: %s", r.result ? r.result : "");
+    CHECK(g_execs == 3 && g_wn == 3u * (1u + DAC_QUAD_FRAME_LEN) && g_wire[1] == CMD_DAC_CTRL, "execs %u wire %u", g_execs, g_wn);
+    CHECK(g_note_ch == DAC_QUAD_B && g_note_code == dac_code16_for_volts(1, 1.5f), "post: ch %d", g_note_ch);
+    seq_run_free(&r);
+    /* a dac_output that only routes: the plan follows it (it stays best effort itself) */
+    g_path = ANALOG_PATH_DAC_5V; g_qch = DAC_QUAD_B;
+    CHECK(prep(&r, "def f(bp):\n    bp.dac_output(\"3v3\")\n    sleep(1 * ms)\n    bp.dac_output(\"5v\", 1.0)\n    sleep(1 * ms)\n"
+                   "    bp.dac_output(\"5v\")\n    sleep(1 * ms)\n    bp.dac_output(\"5v\", 2.0)\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    n = 0;
+    for (unsigned i = 0; i < r.nsteps && n < 8; i++) if (r.steps[i].kind == SQ_K_CALL) lv[n++] = r.steps[i].level;
+    CHECK(n == 4 && lv[0] == SEQ_LV_BEST_EFFORT && lv[1] == SEQ_LV_BEST_EFFORT && lv[2] == SEQ_LV_BEST_EFFORT && lv[3] == SEQ_LV_BOUNDED,
+          "route-only levels %u %u %u %u", lv[0], lv[1], lv[2], lv[3]);
+    seq_run_free(&r);
+    /* another analog command before: the plan cannot follow it */
+    g_path = ANALOG_PATH_DAC_5V; g_qch = DAC_QUAD_B;
+    CHECK(prep(&r, "def f(bp):\n    bp.analog_path(\"3v3\")\n    sleep(1 * ms)\n    bp.dac_output(\"5v\", 1.0)\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    for (unsigned i = 0; i < r.nsteps; i++) if (r.steps[i].kind == SQ_K_CALL) CHECK(r.steps[i].level == SEQ_LV_BEST_EFFORT, "step %u after analog_path", i);
+    seq_run_free(&r);
+    /* the ADC low range: the handler refuses more than +-5 V on the 12v output */
+    g_path = ANALOG_PATH_DAC_12V; g_qch = DAC_QUAD_C; g_range = ADC_RANGE_LOW;
+    CHECK(prep(&r, "def f(bp):\n    bp.dac_output(\"12v\", 9.0)\n", NULL, &e) == SEQ_E_STEP, "low range: %d %s", e.code, e.msg);
+    seq_run_free(&r);
+    g_range = ADC_RANGE_NORMAL;
+    return fails == f0;
+}
+
+static void test_dac(void)
+{
+    printf("  dac_out: one DAC_CTRL frame when routed\n");
+    dac_quad_set_present(true);
+    seq_frame_t f; char code[8], why[160];
+    static const struct { const char *path; int idx; analog_path_t p; const char *v; } k[] = {
+        { "5v", 1, ANALOG_PATH_DAC_5V, "2.5" }, { "3v3", 0, ANALOG_PATH_DAC_3V3, "1.25" },
+        { "12v", 2, ANALOG_PATH_DAC_12V, "-3.3" }, { "cal1", 1, ANALOG_PATH_CAL1, "0.5" },
+    };
+    for (unsigned i = 0; i < sizeof(k) / sizeof(k[0]); i++) {
+        board();
+        g_path = k[i].p; g_qch = dac_quad_path_channel(k[i].p); g_hold_ready = 0;
+        char req[96];
+        snprintf(req, sizeof(req), "{\"cmd\":\"dac_out\",\"path\":\"%s\",\"v\":%s}", k[i].path, k[i].v);
+        seq_pod_split_session(NULL, true);
+        const int rc = seq_pod_split_prep(NULL, req, SQ_SEC_BODY, 0, &f, code, sizeof(code), why, sizeof(why));
+        seq_pod_split_session(NULL, false);
+        uint8_t want[1 + DAC_QUAD_FRAME_LEN];
+        want[0] = DAC_QUAD_FRAME_LEN;
+        dac_handler_frame(k[i].idx, k[i].v, want + 1);
+        CHECK(rc == SEQ_SPLIT_BOUNDED && f.len == sizeof(want) && !memcmp(f.b, want, sizeof(want)) && (f.flags & SEQ_FF_DAC),
+              "%s: level %d (%s), the frame differs from the handler's", req, rc, why);
+        if (f.len != sizeof(want) || memcmp(f.b, want, sizeof(want))) { dump("prepare", f.b, f.len); dump("handler", want, sizeof(want)); }
+        g_note_ch = -9;
+        char pw[96] = "";
+        CHECK(seq_pod_post(&f, pw, sizeof(pw)) == 0 && g_note_ch == k[i].idx && g_note_code == dac_code16_for_volts(k[i].idx, (float)atof(k[i].v)),
+              "%s: post noted ch %d code %u", req, g_note_ch, g_note_code);
+        /* the static split (the planner) gives the same frame but the code */
+        seq_frame_t g;
+        CHECK(seq_split_static(req, &g, 0) == 1 && g.len == f.len && !memcmp(g.b, f.b, 4), "%s: static split", req);
+    }
+    /* the cost: the 5-byte frame + the DAC's update */
+    {
+        uint32_t lat, ex;
+        seq_frame_cost(&f, 256u, &lat, &ex);
+        CHECK(lat == 200u + 40u * 256u + SEQ_FPGA_DECODE_NS + SEQ_DAC_UPDATE_NS && ex == 200u + 40u * 256u + 600u, "dac cost lat %u exec %u", lat, ex);
+    }
+    /* best effort: not routed, no level, no DAC8554, a stream plays */
+    struct { analog_path_t path; int ready; const char *req; const char *why; } be[] = {
+        { ANALOG_PATH_DAC_3V3, 0, "{\"cmd\":\"dac_out\",\"path\":\"5v\",\"v\":1}", "routes the output first" },
+        { ANALOG_PATH_CAL1, 0, "{\"cmd\":\"dac_out\",\"path\":\"5v\",\"v\":1}", "routes the output first" },   /* same channel, K1 moves */
+        { ANALOG_PATH_DAC_5V, 0, "{\"cmd\":\"dac_out\",\"path\":\"5v\"}", "only routes" },
+        { ANALOG_PATH_DAC_5V, 1, "{\"cmd\":\"dac_out\",\"path\":\"5v\",\"v\":1}", "one-sample waveform" },
+        { ANALOG_PATH_DAC_5V, 3, "{\"cmd\":\"dac_out\",\"path\":\"5v\",\"v\":1}", "waveform plays" },
+    };
+    for (unsigned i = 0; i < sizeof(be) / sizeof(be[0]); i++) {
+        board();
+        g_path = be[i].path; g_qch = dac_quad_path_channel(be[i].path); g_hold_ready = be[i].ready;
+        seq_pod_split_session(NULL, true);
+        const int rc = seq_pod_split_prep(NULL, be[i].req, SQ_SEC_BODY, 0, &f, code, sizeof(code), why, sizeof(why));
+        seq_pod_split_session(NULL, false);
+        CHECK(rc == SEQ_SPLIT_BEST && strstr(why, be[i].why), "case %u: level %d, why %s", i, rc, why);
+    }
+    CHECK(prep_level_check(), "programs");
+    g_hold_ready = 0; g_path = ANALOG_PATH_DAC_5V; g_qch = DAC_QUAD_B;
+    dac_quad_set_present(false);
+}
+
 static void test_late(void)
 {
     printf("  a late step: a timing warning\n");
@@ -586,6 +712,7 @@ int main(void)
     test_run();
     test_post_deferred();
     test_late();
+    test_dac();
     test_schedule();
     test_require();
     test_trigger_mark();

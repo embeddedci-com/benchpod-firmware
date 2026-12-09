@@ -4205,9 +4205,13 @@ I/O voltage) makes later steps on it best effort. `setup()` and `finally` steps 
 | `gpio` (`high`, `low`, `set`, `open_drain`, `input`, `release`) | one pin; in 5 V mode, the step does not change that pin's pull-up | `fpga` |
 | `la_step` (`gpio.pulse`, `la_step`) | no step train started before the run is still running | `stepper` (and `fpga` for its write) |
 | `trigger_out` | always (it is refused otherwise) | `stepper` for a pulse, `fpga` for a level |
+| `dac_output` (`dac_out`) with a level | analog module v3r2 or later (DAC8554, gateware with `DAC_CTRL`); the path is already routed (an earlier `dac_output` or the state before the run, with no other analog command in between); no DAC waveform plays | `fpga` |
 
 The write is the same bytes the command writes: one frame per pin, about 6.9 us per pin at the FPGA link's
-3.906 MHz (13 us for a step train's frame). The pod starts the write early by that latency (`effect_us` is
+3.906 MHz (13 us for a step train's frame, about 11 us for a DAC level). A `dac_output` level is one `DAC_CTRL`
+frame; the relay writes the command repeats on a path that is already routed change nothing and are left
+out. A `dac_output` without a level (it only routes, over I2C) runs best effort, and so does the first level
+on a path that is not routed yet: route it with an earlier `dac_output(path)`. The pod starts the write early by that latency (`effect_us` is
 when the change reaches the pin) and masks interrupts for the write plus a 5 us guard; one masked window is at
 most 60 us. After the write, outside the window, the pod records what the command would have recorded (pin
 ownership, levels, the step train), so a later command sees the same state as after the command itself.
@@ -4253,6 +4257,17 @@ with `allow_overlap`. Best-effort steps keep `"unsplit":true`. The run adds:
 `max_post_ns` is the longest stretch the pod spent recording steps' state between writes; it does that only
 when no masked window is due within 50 us, so it never delays a step. A bounded step later than its bound (2 us) adds a fault with category `timing`; it is a warning: the step ran,
 `ok` and `status` do not change.
+
+The pod's latency constants (`stm32h563/src/seq_split.h`): design values until the bench fills in the
+measured ones with the commit and run they came from.
+
+| Constant | Value | What | Measured |
+|----------|-------|------|----------|
+| `SEQ_FPGA_BIT_NS` | 256 ns | one bit on the FPGA link (250 MHz / 64, gateware 52 and later; 512 before) | design |
+| `SEQ_FPGA_SETUP_NS`, `_TAIL_NS`, `_GAP_NS` | 200, 400, 200 ns | chip select to first clock, last bit to chip select high, chip select high between frames | design |
+| `SEQ_FPGA_DECODE_NS` | 125 ns | last bit to the pin (3 fabric clocks) | design |
+| `SEQ_DAC_UPDATE_NS` | 1200 ns | `DAC_CTRL` frame to the DAC8554 output moving (its 24-bit frame; slew and settling come after) | design (phase 0: the whole HAL write 10.8 us typ) |
+| `SEQ_GUARD_NS` | 5000 ns | interrupts masked before the issue time | design |
 
 ### Commands a sequence can call
 

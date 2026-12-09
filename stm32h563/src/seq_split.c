@@ -20,6 +20,7 @@ const char *seq_res_name(unsigned res)
 static const seq_split_def_t k_split[] = {
     { "gpio",    SEQ_FK_FPGA, SEQ_RES_FPGA, 2000u },
     { "la_step", SEQ_FK_FPGA, SEQ_RES_FPGA, 2000u },
+    { "dac_out", SEQ_FK_FPGA, SEQ_RES_FPGA, 2000u },
 };
 
 const seq_split_def_t *seq_split_def(const char *verb)
@@ -37,7 +38,7 @@ void seq_frame_cost(const seq_frame_t *f, uint32_t bit_ns, uint32_t *lat_ns, uin
     for (unsigned o = 0; o < f->len && k < 16u; k++) {
         const unsigned n = f->b[o];
         t += SEQ_FPGA_SETUP_NS + 8u * n * bit_ns;
-        if (k == f->eff) lat = t + SEQ_FPGA_DECODE_NS + (uint32_t)f->extra_us * 1000u;
+        if (k == f->eff) lat = t + SEQ_FPGA_DECODE_NS + (uint32_t)f->extra_us * 1000u + ((f->flags & SEQ_FF_DAC) ? SEQ_DAC_UPDATE_NS : 0u);
         t += SEQ_FPGA_TAIL_NS + SEQ_FPGA_GAP_NS;
         o += 1u + n;
     }
@@ -96,6 +97,24 @@ uint16_t seq_req_pins(const char *json)
     return m;
 }
 
+/* dac_out with a level on a voltage output: one DAC_CTRL frame (analog v3r2 and later, dac_quad.h), the
+   channel's control byte 0x10 | ch << 1; the code is the pod's calibration, 0 here (the cost is the same).
+   Without a level the step only routes: best effort. */
+static int split_dac(const char *json, seq_frame_t *f)
+{
+    static const char *const k_path[] = { "3v3", "5v", "12v", "cal1", "dac_3v3", "dac_5v", "dac_12v" };
+    static const uint8_t k_ch[] = { 0, 1, 2, 1, 0, 1, 2 };
+    char path[16], v[24];
+    if (!bp_json_get(json, "path", path, sizeof(path)) || !bp_json_get(json, "v", v, sizeof(v)) || !v[0] || !strcmp(v, "null")) return 0;
+    for (unsigned i = 0; i < sizeof(k_ch); i++) {
+        if (strcmp(path, k_path[i])) continue;
+        const uint8_t fr[5] = { CMD_DAC_CTRL, 0x02u, (uint8_t)(0x10u | (k_ch[i] << 1)), 0, 0 };
+        f->flags |= SEQ_FF_DAC;
+        return seq_frame_add(f, fr, sizeof(fr)) ? 1 : 0;
+    }
+    return 0;
+}
+
 int seq_split_static(const char *json, seq_frame_t *f, unsigned gw_version)
 {
     memset(f, 0, sizeof(*f));
@@ -106,6 +125,7 @@ int seq_split_static(const char *json, seq_frame_t *f, unsigned gw_version)
     f->kind = d->kind;
     f->res = d->res;
     if (bp_json_flag(json, "trigger")) f->flags |= SEQ_FF_TRIGGER;
+    if (!strcmp(verb, "dac_out")) return split_dac(json, f);
     const long la = get_int(json, "la");
     if (la < 1 || la > 14) return 0;              /* lists, "all", names: best effort */
     if (!strcmp(verb, "gpio")) {

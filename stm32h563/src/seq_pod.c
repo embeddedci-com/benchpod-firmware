@@ -3,6 +3,7 @@
 #include "seq_pod.h"
 #include "la_pins.h"
 #include "command_handler_internal.h"   /* la_pins_drive_mask, la_step_* */
+#include "signal_engine.h"              /* dac_quad_hold_note */
 
 #include <stdio.h>
 
@@ -32,6 +33,9 @@ int seq_pod_post(const seq_frame_t *f, char *why, size_t wc)
         } else if (p[0] == SEQ_PO_LEVEL && p + SEQ_PO_LEVEL_LEN <= end) {
             la_pins_set_level(p[1], p[2]);
             p += SEQ_PO_LEVEL_LEN;
+        } else if (p[0] == SEQ_PO_DAC && p + SEQ_PO_DAC_LEN <= end) {
+            dac_quad_hold_note(p[1], (uint16_t)(p[2] | (p[3] << 8)));
+            p += SEQ_PO_DAC_LEN;
         } else {
             snprintf(why, wc, "internal error: a bad post operation");
             return -1;

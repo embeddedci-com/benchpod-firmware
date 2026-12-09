@@ -1164,8 +1164,9 @@ bool dac_quad_c_level(uint16_t *code) {
    control byte of every later DAC start, bit1 = send {ctrl, code} once.  -2 = older gateware. */
 static int fpga_dac_ctrl(uint8_t flags, uint8_t ctrl, uint16_t code) {
     if (!gw_caps()->dac_ctrl) return -2;
-    uint8_t args[4] = { flags, ctrl, (uint8_t)(code & 0xFFu), (uint8_t)(code >> 8) };
-    return spi_cmd_write(CMD_DAC_CTRL, args, sizeof(args));
+    uint8_t fr[DAC_QUAD_FRAME_LEN];
+    dac_quad_ctrl_frame(flags, ctrl, code, fr);
+    return spi_cmd_write(fr[0], fr + 1, DAC_QUAD_FRAME_LEN - 1u);
 }
 
 /* Called before every DAC start: on v3r2 send the stream's control byte again.  The register
@@ -1194,6 +1195,15 @@ static int dac_start_prep(void) {
     return 0;
 }
 
+/* What a frame that went out to channel ch leaves: the +-12 V output's level, the live mask. */
+static void quad_note(int ch, uint16_t code) {
+    if (ch == DAC_QUAD_C) { s_quad_c_code = code; s_quad_c_known = true; }
+    if (ch >= DAC_QUAD_A && ch <= DAC_QUAD_C) {
+        if (code == dac_quad_park_code(ch)) s_quad_live &= (uint8_t)~(1u << ch);
+        else                                s_quad_live |= (uint8_t)(1u << ch);
+    }
+}
+
 int dac_quad_write(int ch, uint16_t code) {
     if (module_is_off()) return SE_ERR_MODULE_OFF;
     if (!dac_quad_present() || ch < DAC_QUAD_A || ch > DAC_QUAD_D) return -1;
@@ -1208,12 +1218,21 @@ int dac_quad_write(int ch, uint16_t code) {
        frame before then would replace it, so wait it out. */
     if (running) sleep_ms(2);
     else         busy_wait_us(5);
-    if (ch == DAC_QUAD_C) { s_quad_c_code = code; s_quad_c_known = true; }
-    if (ch <= DAC_QUAD_C) {
-        if (code == dac_quad_park_code(ch)) s_quad_live &= (uint8_t)~(1u << ch);
-        else                                s_quad_live |= (uint8_t)(1u << ch);
-    }
+    quad_note(ch, code);
     return 0;
+}
+
+int dac_quad_hold_ready(bool idle_known) {
+    if (!dac_quad_present() || !gw_caps()->dac_ctrl) return 1;
+    if (module_is_off() || module_dac_pinout_mismatch()) return 2;
+    uint8_t st = 0;
+    if (!idle_known && (fpga_status_read(&st) != 0 || (st & STATUS_DAC_RUN))) return 3;
+    return 0;
+}
+
+void dac_quad_hold_note(int ch, uint16_t code) {
+    dac_timed = false;
+    quad_note(ch, code);
 }
 
 /* dac_set_constant16 on v3r2: one frame on the selected channel instead of a looped 1-sample
