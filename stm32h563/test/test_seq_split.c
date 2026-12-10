@@ -1663,7 +1663,7 @@ static void test_hard(void)
     CHECK(strstr(res, "\"fpga\":{\"clk_hz\":24000000,\"t0_ts\":"), "timing.fpga: %s", res);
     /* the cache misses between a status read and the next arm: the monitor cleared at each status read, read at each
        arm after one (k_prog's steps are 1 ms apart and more: none counted) */
-    CHECK(g_miss_clears == 4 && strstr(res, "\"cache_misses\":0}"), "cache misses: %u clears: %s", g_miss_clears, res);
+    CHECK(g_miss_clears == 4 && (strstr(res, "\"cache_misses\":0}") || strstr(res, "\"cache_misses\":0,")), "cache misses: %u clears: %s", g_miss_clears, res);
     const long ppm = json_long(res, "\"ppm\":", NULL);
     CHECK(ppm >= 37 && ppm <= 41, "ppm %ld: %s", ppm, res);
     for (unsigned i = 0; i < r.nsteps; i++) {
@@ -1806,7 +1806,7 @@ static void test_hard(void)
         g_hl_run = &r; g_hl_even = 0; g_hl_last = r.hl_tick;
         seq_run_sync(&r);
         g_hl_run = NULL;
-        CHECK(g_applies == 40u && g_hl_even == 0 && r.misses == 0 && !strstr(r.result ? r.result : "", "guarantee_broken"),
+        CHECK(g_applies == 40u && g_hl_even == 0 && r.misses == 0 && strstr(r.result ? r.result : "", "\"lead_min_ns\":") && !strstr(r.result ? r.result : "", "guarantee_broken"),
               "7c: %u applies, %u ratio updates right after a high, misses %u: %s", g_applies, g_hl_even, r.misses, r.result ? r.result : "");
     }
     seq_run_free(&r);
@@ -2551,7 +2551,7 @@ static void test_wake_steps(void)
         CHECK(g_applies == 4, "pass %d: applies %u", pass, g_applies);
         CHECK(g_sleeps == 0 && g_step_after_sleep == 0, "pass %d: no sleep toward a step (%u sleeps)", pass, g_sleeps);
         /* steps 41 us apart: the cache misses before each arm after the first are read (the monitor's 9) */
-        CHECK(g_miss_clears == 4 && strstr(res, "\"cache_misses\":9}"), "pass %d: cache misses: %s", pass, res);
+        CHECK(g_miss_clears == 4 && (strstr(res, "\"cache_misses\":9}") || strstr(res, "\"cache_misses\":9,")), "pass %d: cache misses: %s", pass, res);
         seq_run_free(&r);
     }
     /* with a monitor: the executor sleeps between its samples, a step never follows a sleep directly */

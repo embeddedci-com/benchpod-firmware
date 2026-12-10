@@ -529,6 +529,10 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
             if (r->h_gap_min != UINT32_MAX) bp_emit(&e, ",\"gap_ns\":%lu", (unsigned long)r->h_gap_min * NS_TICK);
             if (r->h.misses) bp_emit(&e, ",\"cache_misses\":%lu", (unsigned long)r->h_miss_max);
             if (r->h.warm) bp_emit(&e, ",\"warms\":%lu", (unsigned long)r->warms);
+            if (r->h_lead_min != UINT32_MAX) bp_emit(&e, ",\"lead_min_ns\":%lu,\"lead_min_step\":%u", (unsigned long)r->h_lead_min * NS_TICK, r->h_lead_step);
+            if (r->h_br[0] | r->h_br[1] | r->h_br[2] | r->h_br[3])
+                bp_emit(&e, ",\"broken\":{\"off_plan\":%u,\"flags\":%u,\"not_applied\":%u,\"failed\":%u,\"off_max_ns\":%lu}", r->h_br[0], r->h_br[1],
+                        r->h_br[2], r->h_br[3], (unsigned long)r->h_br_off_ns);
             bp_emit_raw(&e, "}");
         } else if (r->nhard || r->nwait || r->start_la > 0) bp_emit_raw(&e, ",\"fpga\":null");   /* no sync (it failed, or the body did not run) */
         bp_emit_raw(&e, "}");

@@ -434,6 +434,10 @@ typedef struct seq_run {
        time between the previous step's end and this step's arm start; UINT32_MAX none yet */
     uint32_t    h_arm_max, h_stat_max, h_slack_min, h_gap_min, h_prep_max, h_post, h_check_max;
     uint32_t    h_miss_max;   /* the most instruction cache misses from a status read to the next arm, steps < 100 us apart */
+    uint16_t    h_br[4];      /* guarantee_broken hard steps by cause: off the plan, the status's flags, not applied, arm/status failed */
+    uint32_t    h_br_off_ns;  /* the most a broken step was off its plan (ns) */
+    uint32_t    h_lead_min;   /* the least time from reaching a hard step (its spin, warm and arm still ahead) to its edge */
+    uint16_t    h_lead_step;  /* that step */
     uint64_t    h_prev_end;
     /* phase 4: waits (wait_for, start_on). tb the body's start (the run's timeout counts from it); a wait moves t0
        (and ht0_q) to put the steps after it on its edge. */

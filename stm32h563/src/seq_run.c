@@ -596,7 +596,9 @@ SEQ_COLD static void hard_sync(seq_run_t *r)
 {
     r->hard_ok = false;
     r->h_arm_max = r->h_stat_max = r->h_prep_max = r->h_post = r->h_check_max = r->h_miss_max = 0;
-    r->h_slack_min = r->h_gap_min = UINT32_MAX;
+    r->h_slack_min = r->h_gap_min = r->h_lead_min = UINT32_MAX;
+    r->h_br[0] = r->h_br[1] = r->h_br[2] = r->h_br[3] = 0;
+    r->h_br_off_ns = 0;
     r->h_prev_end = 0;
     r->ha_tick = 0;
     /* a captured run too: the capture runs on the FPGA's clock, the result's ppm lets the SDK match its times */
@@ -686,6 +688,7 @@ SEQ_PATH_TEXT SEQ_COLD static int run_hard(seq_run_t *r, unsigned i, uint64_t fi
     if (rc != 0) {
         (void)r->h.hard_arm(r->h.ctx, NULL);
         rs->hard = SEQ_HR_BROKEN | SEQ_HR_FALLBACK;
+        r->h_br[3]++;
         return run_split(r, st->frame, r->t0 + st->t - ns_ticks(st->bcomp_ns), rs);
     }
     int w;
@@ -701,12 +704,13 @@ SEQ_PATH_TEXT SEQ_COLD static int run_hard(seq_run_t *r, unsigned i, uint64_t fi
     rs->masked_ns = 0;
     rs->issued_us = sto_us((int64_t)(fire - r->t0));
     rs->end_us = sto_us((int64_t)(end - r->t0));
-    if (sr != 0) { rs->hard = SEQ_HR_BROKEN; rs->ran = 2; return -1; }
+    if (sr != 0) { rs->hard = SEQ_HR_BROKEN; rs->ran = 2; r->h_br[3]++; return -1; }
     const bool applied = w > 0 && (b[1] & 0x0Fu) == ((r->hcount + 1u) & 0x0Fu);
     r->hcount = b[1] & 0x0Fu;
     if (!applied) {   /* the edge did not apply it: write it now (late) */
         (void)r->h.hard_arm(r->h.ctx, NULL);
         rs->hard = SEQ_HR_BROKEN | SEQ_HR_FALLBACK;
+        r->h_br[2]++;
         return run_split(r, st->frame, r->t0 + st->t - ns_ticks(st->bcomp_ns), rs);
     }
     CPU_COST(700u);   /* the checks below, before the next step's arm (the plan's prep) */
@@ -730,8 +734,11 @@ SEQ_PATH_TEXT SEQ_COLD static int run_hard(seq_run_t *r, unsigned i, uint64_t fi
     const uint64_t base = r->hl_tick - r->hs_tick > HARD_SPAN_TICKS ? r->hl_tick - r->hs_tick : HARD_SPAN_TICKS;
     const uint32_t al = (uint32_t)(lns < 0 ? -lns : lns);
     const uint64_t over = al > SEQ_HARD_TOL_NS ? (al - SEQ_HARD_TOL_NS > (1u << 20) ? (1u << 20) : al - SEQ_HARD_TOL_NS) : 0u;
-    if (over * base > 8ull * (fire - r->hl_tick) || (b[0] & (SEQ_HS_DEFERRED | SEQ_HS_COLLISION | SEQ_HS_REPLACED)))
+    if (over * base > 8ull * (fire - r->hl_tick) || (b[0] & (SEQ_HS_DEFERRED | SEQ_HS_COLLISION | SEQ_HS_REPLACED))) {
         rs->hard |= SEQ_HR_BROKEN;
+        r->h_br[(b[0] & (SEQ_HS_DEFERRED | SEQ_HS_COLLISION | SEQ_HS_REPLACED)) ? 1 : 0]++;
+        if (al > r->h_br_off_ns) r->h_br_off_ns = al;
+    }
     else if (fire - r->hs_tick > HARD_SPAN_TICKS && fire - r->hs_tick >= 2u * (r->hl_tick - r->hs_tick) && !step_near(r, i, end)) {
         /* a longer base, once it has doubled: the ratio from the sync edge to this apply. One Newton step each way on
            the fixed-point ratios; the corrections (ppm of them) in hardware single precision, no libgcc conversion.
@@ -1815,6 +1822,11 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
             }
             int rc;
             if (hard_run) {
+                {   /* the lead it has: reaching the step to its edge (bench loop7c: is the step after a sleep reached late?) */
+                    const uint64_t n0 = now_ext(r);
+                    const uint32_t ld = fire > n0 ? (uint32_t)(fire - n0 > UINT32_MAX ? UINT32_MAX : fire - n0) : 0u;
+                    if (ld < r->h_lead_min) { r->h_lead_min = ld; r->h_lead_step = (uint16_t)r->next; }
+                }
                 /* the hard path back into the cache right before the step, after the posts and the spin (an async
                    run resumes up to SEQ_ASYNC_LOOP_NS ahead: a warm there was gone again by the step, bench 7c) */
                 if (warm && start > now_ext(r) + ns_ticks(SEQ_WARM_NS)) {
