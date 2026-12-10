@@ -4499,21 +4499,26 @@ def ramp_check(bp, n=20):
   comes (its FIFO emptied: only bytes received after that count) and waits until the last bytes received
   are the pattern (1 to 32 bytes). `rx`, `tx` and `baud` default to the wiring's `uart_rx`, `uart_tx` and
   `uart_baud`. The steps after it count from when the pod saw the bytes, like after an edge: its result entry
-  (`"cmd":"uart.wait_for"`, `"edge":"uart"`) has `measured_us` (that time, to about 0.2 ms: the pod polls
-  the UART's FIFO) and `waited_us`. The first step after it comes at least 60 us after that time, whatever
+  (`"cmd":"uart.wait_for"`, `"edge":"uart"`) has `measured_us` (when the pod read the last byte of the pattern) and `waited_us`. The first step after it comes at least 60 us after that time, whatever
   the timeout (the time is already when the pod saw the bytes, so there is no 2.06 ms for a long timeout), and
   hard steps after it run hard. A timeout is a `wait_timeout` fault. A UART session (`uart_proxy_start`)
   holding the UART refuses the run (`seq_wait_unavailable`, reason `uart`). The wait claims the UART's pins and holds RX
   high with its pull-up, as `uart_proxy_start` does; it puts them back off the timed path (about 1.5 ms, the
   pull-up over I2C): in the first gap of 3 ms or more before a timed step, before a best-effort step or
   another UART wait, or at the end of its section.
+- **UART and CAN detection.** The pod reads the UART's FIFO (the CAN ring) between its other work. A wait
+  with a timeout over 100 ms sleeps one scheduler tick (up to 1 ms) between reads, except while bytes (frames)
+  arrive and for 0.3 ms after the last ones: a pattern within or at the end of a stream of bytes is seen within
+  about 0.1 ms of its last stop bit. A pattern whose bytes all arrive during one sleep, after a silence, is seen
+  up to 1 ms after its last byte. Waits with a timeout of 100 ms or less read without a break. At most 20 ms of
+  reading go without a sleep (the network and the watchdog run).
 - **CAN waits.** `bp.can.wait_for(0x123, timeout=50 * ms, data=b"\x01", ext=False)` waits for a received
   frame with that id (29 bits with `ext=True`) whose data starts with `data` (any data without it). CAN must
   be started (`bp.can.start` in `setup()`, or `can_start` before the run), else the step faults. When the
   step's time comes the frames already received are dropped, and the frames the wait reads are consumed
   (a later `can_read` sees the ones after the match). The steps after it count from when the pod saw the
-  frame: its result entry (`"cmd":"can.wait_for"`, `"edge":"can"`) has `measured_us` (to about 0.2 ms) and
-  `waited_us`; the reaction is 60 us, as after a UART wait. A timeout is a `wait_timeout` fault.
+  frame: its result entry (`"cmd":"can.wait_for"`, `"edge":"can"`) has `measured_us` and `waited_us`;
+  the reaction is 60 us, and the detection as for a UART wait. A timeout is a `wait_timeout` fault.
 - **Names that change.** A name assigned inside a block, or assigned before a block and again inside
   it, is a variable: the pod sets it when it gets to the assignment (it takes no time of its own), so a
   counter carries from one iteration to the next and the code after the block sees the value of the

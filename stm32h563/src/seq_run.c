@@ -761,6 +761,8 @@ static void uart_end_now(seq_run_t *r)
 SEQ_COLD static void uart_begin(seq_run_t *r, const seq_pstep_t *st)
 {
     r->un = 0;
+    r->u_last = 0;
+    r->u_spin0 = now_ext(r);
     const bool can = st->wedge == SEQ_EDGE_CAN;
     if (!can) uart_end_now(r);   /* an earlier UART wait's */
     async_poll(r, true);         /* the steps after it are planned from its match alone: no transfer runs on */
@@ -812,7 +814,15 @@ SEQ_COLD static int uart_poll(seq_run_t *r)
         r->next++;
         return 1;
     }
-    if (n >= 0 && s1 <= r->w_dl) return r->wslow ? 0 : 1;
+    if (n >= 0 && s1 <= r->w_dl) {
+        /* a long wait sleeps a tick (up to 1 ms) between polls, except while bytes arrive and SEQ_UART_LINGER_NS after
+           them: a pattern inside or at the end of a burst is seen within one read, not a tick later */
+        if (n > 0) r->u_last = s1;
+        const bool burst = r->u_last && s1 - r->u_last < ns_ticks(SEQ_UART_LINGER_NS);
+        if (!r->wslow || (burst && s1 - r->u_spin0 < ns_ticks(SEQ_UART_SPIN_MAX_NS))) return 1;
+        r->u_spin0 = s1;   /* a spell without a break counts from here (the sleep's start) */
+        return 0;
+    }
     wait_end(r);
     rs->ran = 2;
     faultm(r, i, n < 0 ? SEQ_FM_UART_READ : st->wedge == SEQ_EDGE_CAN ? SEQ_FM_CAN_TIMEOUT : SEQ_FM_UART_TIMEOUT);

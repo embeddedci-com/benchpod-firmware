@@ -362,7 +362,8 @@ static uint32_t h_ticks(void *c) { (void)c; g_clock += 25; return (uint32_t)g_cl
 /* seq_run.c's CPU_COST: the target's time for the float math (several us of software doubles from XIP), so a
    computation inside the arm's window shows up as a late arm here as it did on the bench (b2c82039). */
 void seq_host_cost(uint32_t ns) { g_clock += (uint64_t)ns * 250u / 1000u; }
-static void h_idle(void *c) { (void)c; g_clock += SEQ_TICKS_PER_S / 10000; }
+static uint64_t g_idle_ticks = SEQ_TICKS_PER_S / 10000;   /* the worker's sleep (the pod: a 1 ms tick) */
+static void h_idle(void *c) { (void)c; g_clock += g_idle_ticks; }
 static uint64_t g_loop_cost;          /* ticks the executor's loop costs per pass (abort check) */
 static uint64_t g_abort_at;           /* the run is aborted from this clock on (0 never) */
 static bool h_aborted(void *c) { (void)c; g_clock += g_loop_cost; return g_abort_at && g_clock >= g_abort_at; }
@@ -378,6 +379,10 @@ static int h_wire(void *c, const char *name, char *out, size_t cap)
 /* a fake soft UART: "APP_OK" once the clock passes g_uart_at (0: never) */
 static uint64_t g_uart_at;
 static bool g_uart_sent;
+static const char *g_ustream;   /* a stream of bytes at 115200 baud from g_uart_at (NULL: "APP_OK" at once) */
+static size_t g_ulen, g_upos;
+static uint64_t g_uread_at[400];   /* the clock at the end of the read that returned byte k */
+#define UART_BYTE_TICKS (10u * SEQ_TICKS_PER_S / 115200u)   /* 86.8 us */
 static unsigned g_uart_ends;
 static bool g_uart_on;
 #define UART_END_COST (1400u * (SEQ_TICKS_PER_S / 1000000u))   /* the pod: pins and the pull-up over I2C, about 1.4 ms */
@@ -387,6 +392,14 @@ static int h_uart(void *c, int op, unsigned rx, unsigned tx, uint32_t baud, uint
     if (op == SEQ_UART_BEGIN) { CHECK(!g_uart_on, "armed twice"); g_uart_on = true; g_uart_sent = false; return 0; }
     if (op == SEQ_UART_END) { if (g_uart_on) { g_uart_ends++; g_clock += UART_END_COST; } g_uart_on = false; return 0; }
     if (op != SEQ_UART_READ) return 0;
+    if (g_ustream) {   /* a stream: byte k's stop bit ends at g_uart_at + (k + 1) byte times */
+        size_t n = 0;
+        const size_t p0 = g_upos;
+        while (n < cap && g_upos < g_ulen && g_clock >= g_uart_at + (uint64_t)(g_upos + 1u) * UART_BYTE_TICKS) buf[n++] = (uint8_t)g_ustream[g_upos++];
+        g_clock += 5000u;   /* the read: 20 us */
+        for (size_t q = p0; q < g_upos && q < 400u; q++) g_uread_at[q] = g_clock;
+        return (int)n;
+    }
     if (!g_uart_at || g_clock < g_uart_at || g_uart_sent || cap < 6) return 0;
     g_uart_sent = true;
     memcpy(buf, "APP_OK", 6);
@@ -1892,6 +1905,47 @@ static void test_uart_wait_hard(void)
     seq_run_free(&r);
 }
 
+/* A UART wait polls without a break while bytes arrive: APP_OK at the end of a 280-byte burst, with the worker's 1 ms
+   sleep between polls and the hard steps' sync edges every 20 ms, is seen within 0.35 ms of its last stop bit. */
+static void test_uart_detect(void)
+{
+    printf("  uart wait: detection within 0.35 ms of the last byte\n");
+    static char stream[400];
+    size_t n = 0;
+    for (; n < 280; n++) stream[n] = (char)('a' + n % 26);
+    memcpy(stream + n, "APP_OK\r\nmore text after it\r\n", 30); n += 30;
+    static const char *k =
+        "def f(bp):\n"
+        "    bp.gpio(5).high()\n"
+        "    bp.uart.wait_for(b\"APP_OK\", timeout=5 * s)\n"
+        "    bp.gpio(5).low()\n";
+    long worst = 0;
+    for (unsigned ph = 0; ph < 12; ph++) {
+        seq_run_t r; seq_err_t e;
+        hard_reset();
+        seq_hard_k_cache = 0.096 * (1 + 39e-6);
+        g_idle_ticks = SEQ_TICKS_PER_S / 1000u;
+        CHECK(prep(&r, k, NULL, &e) == 0, "prepare: %s", e.msg);
+        g_ustream = stream; g_ulen = n; g_upos = 0;
+        g_uart_at = g_clock + 1234567u + ph * 21013u;   /* about 5 ms in, a different phase against the ticks each pass */
+        g_uart_on = false;
+        seq_run_sync(&r);
+        unsigned w = 0;
+        while (w < r.nsteps && !(r.steps[w].xf & SEQ_XF_WAIT)) w++;
+        CHECK(!r.failed && w < r.nsteps && r.res[w].ran == 1, "pass %u: met (%s)", ph, r.result ? r.result : "");
+        /* the 'K' (byte 285) ends at g_uart_at + 286 byte times; the match was seen at t0's move (s1) */
+        const uint64_t kend = g_uart_at + 286u * UART_BYTE_TICKS;
+        const uint64_t seen = g_uread_at[285];
+        const long d = (long)((int64_t)(seen - kend) * 4 / 1000);
+        if (d > worst) worst = d;
+        CHECK(d >= 0 && d <= 350, "pass %u: seen %ld us after the 'K'", ph, d);
+        seq_run_free(&r);
+    }
+    printf("    worst %ld us\n", worst);
+    g_ustream = NULL; g_uart_at = 0;
+    g_idle_ticks = SEQ_TICKS_PER_S / 10000;
+}
+
 static void test_wait(void)
 {
     printf("  wait: wait_for, start_on, timeouts, refusals\n");
@@ -2261,6 +2315,7 @@ int main(void)
     test_one_timebase();
     test_loop_reads();
     test_uart_wait_hard();
+    test_uart_detect();
     test_read();
     if (fails) { printf("test_seq_split: %d of %d checks FAILED\n", fails, checks); return 1; }
     printf("test_seq_split: all %d checks passed\n", checks);
