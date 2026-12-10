@@ -2825,6 +2825,41 @@ static void test_fset_restore_pins(void)
     CHECK(la_pins_fn(6) == LA_FN_NONE, "LA6 released after the run: fn %d gpio %d level %d", (int)la_pins_fn(6), (int)la_pins_gpio(6), (int)la_pins_level(6));
     CHECK(la_pins_fn(13) == LA_FN_GPIO && la_pins_level(13) == 1, "LA13 high (setup) after the run");
     seq_run_free(&r);
+/* 5c-1c: a fault set's when= and until= (sampled reads, as monitors) and duration=. */
+static void test_fset_conditions(void)
+{
+    printf("  fault sets: when=, until=, duration=\n");
+    seq_run_t r; seq_err_t e;
+    hard_reset();
+    g_hard = false;
+    g_levels = 0; g_reads = 0;
+    CHECK(prep(&r, "def f(bp):\n    with fault_set(\"hi\", when=bp.gpio(13).read() == 1, duration=2 * ms, every=100 * us):\n        bp.gpio(6).low()\n"
+                   "    try:\n        sleep(10 * ms)\n    finally:\n        pass\n", NULL, &e) == 0, "prepare when: %s | %s", e.msg, e.fix);
+    g_lv_from = g_clock + 3u * (SEQ_TICKS_PER_S / 1000u); g_lv_alt = 1u << 12; g_lv_until = UINT64_MAX;
+    seq_run_sync(&r);
+    g_lv_from = 0;
+    const char *res = r.result ? r.result : "";
+    if (getenv("PEEK")) printf("%s\n", res);
+    const seq_fset_t *f = r.fsx ? &r.fsx->s[0] : NULL;
+    CHECK(!r.failed && f && f->nsw == 2 && f->sw[0].on && f->sw[0].src == SEQ_FSS_WHEN && f->sw[1].src == SEQ_FSS_DURATION, "switches: %s", res);
+    if (f && f->nsw == 2) CHECK(f->sw[1].t_us - f->sw[0].t_us >= 1990 && f->sw[1].t_us - f->sw[0].t_us < 2150, "on for %ld us", (long)(f->sw[1].t_us - f->sw[0].t_us));
+    CHECK(r.mon[0].state == 2u && r.mon[0].samples < 45u, "when= samples until it switched: %lu", (unsigned long)r.mon[0].samples);
+    CHECK(strstr(res, "\"source\":\"when\"") && strstr(res, "\"source\":\"duration\"") && strstr(res, "\"duration_us\":2000") &&
+          strstr(res, "\"on_fail\":\"fault_set\",\"confirm\":1,\"switch\":\"when\""), "result: %s", res);
+    seq_run_free(&r);
+    /* until= switches a set a step switched on; a when= that never holds leaves its set off */
+    g_levels = 0; g_reads = 0;
+    CHECK(prep(&r, "def f(bp):\n    with fault_set(\"a\", until=bp.gpio(13).read() == 1):\n        bp.gpio(6).low()\n"
+                   "    with fault_set(\"b\", when=bp.gpio(2).read() == 1):\n        bp.gpio(7).low()\n"
+                   "    try:\n        fault_on(\"a\")\n        sleep(10 * ms)\n    finally:\n        pass\n", NULL, &e) == 0, "prepare until: %s | %s", e.msg, e.fix);
+    g_lv_from = g_clock + 3u * (SEQ_TICKS_PER_S / 1000u); g_lv_alt = 1u << 12; g_lv_until = UINT64_MAX;
+    seq_run_sync(&r);
+    g_lv_from = 0;
+    res = r.result ? r.result : "";
+    if (getenv("PEEK")) printf("%s\n", res);
+    CHECK(!r.failed && r.fsx && r.fsx->s[0].nsw == 2 && r.fsx->s[0].sw[1].src == SEQ_FSS_UNTIL && r.fsx->s[1].nsw == 0, "until: %s", res);
+    seq_run_free(&r);
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 
 static void test_safety(void)
@@ -3067,6 +3102,7 @@ int main(void)
     test_read();
     test_safety();
     test_fset_restore_pins();
+    test_fset_conditions();
     test_wake_steps();
     test_trip_no_yield();
     test_task_hard();

@@ -109,6 +109,10 @@ typedef struct {
     uint16_t   fs_name_off[SQ_FSET_MAX], fs_line[SQ_FSET_MAX];
     uint16_t   fs_rec[SQ_FSET_ACTS];   /* the set being parsed: its actions' records (their restores follow) */
     uint8_t    nfs, fs_nsyms[SQ_FSET_MAX], fs_n, fs_all, fs_in;
+    uint16_t   fs_dur[SQ_FSET_MAX];    /* duration= (an expression, SQ_NONE none) */
+    /* the sets' when= and until= monitors: their MON steps go first in the body */
+    uint8_t    fsm_n, fsm_k[SQ_MON_MAX], fsm_flags[SQ_MON_MAX];
+    uint16_t   fsm_args[SQ_MON_MAX][3], fsm_line[SQ_MON_MAX], fsm_col[SQ_MON_MAX];
 } cc_t;
 
 _Static_assert(sizeof(cc_t) <= SEQ_CC_WORK, "SEQ_CC_WORK is too small for the compiler state");
@@ -1811,6 +1815,74 @@ static int fs_ref(cc_t *cc, unsigned *k)
                     "declare it before the body: with fault_set(\"name\"): ...");
 }
 
+/* fault_set(name, when=, until=, duration=, every=, confirm=): a when= or until= is a monitor (SQ_MON_SWITCH) on a GPIO
+   or ADC read, sampled every `every`; its MON step goes first in the body (fs_mon_steps), its condition after the body. */
+static int fs_kwargs(cc_t *cc, unsigned k)
+{
+    uint16_t every = SQ_NONE, confirm = SQ_NONE;
+    uint8_t m0 = cc->fsm_n, cond = 0;
+    while (is_op(cc, LX_COMMA)) {
+        TRY(advance(cc));
+        if (is_op(cc, LX_RP)) break;
+        seq_tok_t nx;
+        if (cc->tok.k != TK_NAME || peek(cc, &nx) != 0 || nx.k != TK_OP || nx.op != LX_ASSIGN)
+            return fail_tok(cc, SEQ_E_SYNTAX, &cc->tok, "fault_set() takes its name, then when=, until=, duration=, every= and confirm=", NULL, NULL,
+                            "with fault_set(\"x\", when=bp.gpio(\"LA13\").read() == 1, duration=5 * ms):");
+        char an[16] = "";
+        const seq_tok_t at = cc->tok;
+        tok_text(cc, &at, an, sizeof(an));
+        TRY(advance(cc)); TRY(advance(cc));
+        const int when = !strcmp(an, "when");
+        if (when || !strcmp(an, "until")) {
+            if (cond & (when ? 1u : 2u)) return fail_tok(cc, SEQ_E_SYNTAX, &at, an, "= is given twice", NULL, NULL);
+            cond |= when ? 1u : 2u;
+            static const char *const edge[] = { "rising", "falling", "edge", "can_frame", 0 };
+            for (unsigned i = 0; edge[i]; i++)
+                if (is_kw(cc, &cc->tok, edge[i]))
+                    return fail_tok(cc, SEQ_E_NOT_YET, &cc->tok, "a fault set switched by ", edge[i], "() comes in a later firmware",
+                                    "use a sampled read for now: when=bp.gpio(\"LA13\").read() == 1");
+            if (cc->nmon >= SQ_MON_MAX)
+                return mon_fail(cc, &at, "count", "a sequence has at most 4 monitors (a fault set's when= and until= count)", NULL, "use fewer monitors or conditions");
+            const unsigned km = cc->nmon++, j = cc->fsm_n++;
+            pos_save(cc, &cc->mon_at[km]);
+            TRY(skip_arg(cc));
+            cc->fsm_k[j] = (uint8_t)km;
+            cc->fsm_flags[j] = (uint8_t)(SQ_MON_SWITCH | SQ_SF_WHOLE | (when ? SQ_SF_WHEN : 0u) | (k << 4));
+            cc->fsm_args[j][2] = cc->fs_name_off[k];
+            cc->fsm_line[j] = at.line;
+            cc->fsm_col[j] = at.col;
+            continue;
+        }
+        if (!strcmp(an, "repeat"))
+            return fail_tok(cc, SEQ_E_NOT_YET, &at, "fault_set(repeat=True) comes in a later firmware", NULL, NULL, "switch the set again with fault_on() from the body");
+        if (strcmp(an, "duration") && strcmp(an, "every") && strcmp(an, "confirm"))
+            return fail_tok(cc, SEQ_E_SYNTAX, &at, "fault_set() has no argument `", an, "`", "fault_set(name, when=, until=, duration=, every=, confirm=)");
+        ety_t ty;
+        uint16_t x;
+        TRY(parse_expr(cc, &ty, &x));
+        if (!is_arith_ty(ty.ty) || ty.defer)
+            return fail_tok(cc, SEQ_E_SYNTAX, &at, an, " must be a number known before the run", NULL, an[0] == 'c' ? "confirm=2" : "use units: duration=5 * ms");
+        if (an[0] == 'd') cc->fs_dur[k] = x;
+        else if (an[0] == 'e') every = x;
+        else confirm = x;
+    }
+    if ((every != SQ_NONE || confirm != SQ_NONE) && !cond)
+        return fail_tok(cc, SEQ_E_SYNTAX, &cc->tok, "every= and confirm= go with when= or until=", NULL, NULL, NULL);
+    for (unsigned j = m0; j < cc->fsm_n; j++) { cc->fsm_args[j][0] = every; cc->fsm_args[j][1] = confirm; }
+    return 0;
+}
+
+/* The sets' when= and until= monitors: their MON steps, first in the body. */
+static int fs_mon_steps(cc_t *cc)
+{
+    for (unsigned j = 0; j < cc->fsm_n; j++) {
+        const unsigned km = cc->fsm_k[j];
+        TRY(emit_step(cc, SQ_SEC_BODY, SQ_K_MON, (uint16_t)km, cc->fsm_line[j], cc->fsm_col[j], cc->fsm_flags[j], SQ_NONE, 3, cc->fsm_args[j]));
+        cc->mon_rec[km] = cc->last_rec;
+    }
+    return 0;
+}
+
 /* At `with fault_set`: its name (when=, until=, duration= and repeat= come later), the block saved for emit_deferred. */
 static int parse_fset_decl(cc_t *cc)
 {
@@ -1833,12 +1905,8 @@ static int parse_fset_decl(cc_t *cc)
     memcpy(cc->fs_name[k], cc->tmp, (size_t)n + 1u);
     TRY(const_str(cc, cc->tmp, (size_t)n, &cc->fs_name_off[k]));
     TRY(advance(cc));
-    if (is_op(cc, LX_COMMA)) {
-        TRY(advance(cc));
-        if (!is_op(cc, LX_RP))
-            return fail_tok(cc, SEQ_E_NOT_YET, &cc->tok, "fault_set() takes only its name yet: when=, until=, duration= and repeat= come in a later firmware", NULL, NULL,
-                            "switch the set from the body with fault_on(\"name\") and fault_off(\"name\")");
-    }
+    cc->fs_dur[k] = SQ_NONE;
+    TRY(fs_kwargs(cc, k));
     TRY(expect_op(cc, LX_RP, "`)`"));
     cc->fs_line[k] = t.line;
     cc->fs_nsyms[k] = cc->nsyms;
@@ -1911,7 +1979,7 @@ static int emit_deferred(cc_t *cc)
         pos_load(cc, &cc->fs_at[k]);
         const uint8_t ns = cc->nsyms;
         cc->nsyms = cc->fs_nsyms[k];
-        TRY(emit_step(cc, SQ_SEC_FSET, SQ_K_FSET, (uint16_t)k, cc->fs_line[k], 1, 0, cc->fs_name_off[k], 0, NULL));
+        TRY(emit_step(cc, SQ_SEC_FSET, SQ_K_FSET, (uint16_t)k, cc->fs_line[k], 1, 0, cc->fs_name_off[k], cc->fs_dur[k] != SQ_NONE ? 1u : 0u, &cc->fs_dur[k]));
         cc->fs_n = 0;
         cc->fs_in = 1;
         TRY(parse_suite(cc, SQ_SEC_FSET));
@@ -2278,6 +2346,7 @@ static int parse_function(cc_t *cc)
             return fail_tok(cc, SEQ_E_SYNTAX, &cc->tok, "with setup(): comes first, then with safe_state():, each once, then the fault sets", NULL, NULL,
                             "the layout is: with setup(): ... with safe_state(): ... with fault_set(...): ... then try: ... finally: ...");
     }
+    TRY(fs_mon_steps(cc));
     if (is_kw(cc, &cc->tok, "try")) {
         TRY(advance(cc));
         TRY(parse_suite(cc, SQ_SEC_BODY));

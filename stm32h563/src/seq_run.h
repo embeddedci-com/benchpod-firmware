@@ -417,10 +417,14 @@ typedef struct {
     uint16_t step;                    /* the FSW step, SQ_NONE: the run switched it off (after safe_state, before finally, at the end) */
     uint8_t  on;
     uint8_t  cur;                     /* the cursor that switched it: 0 the body, k task k */
+    uint8_t  src;                     /* SEQ_FSS_*: what switched it */
 } seq_fsw_t;
+enum { SEQ_FSS_STEP = 0, SEQ_FSS_END, SEQ_FSS_WHEN, SEQ_FSS_UNTIL, SEQ_FSS_DURATION };
 typedef struct {
     uint16_t fset, off0, end;         /* its FSET step (the actions follow), its FSET_OFF (the restores follow), past them */
     uint16_t nsw, noop;               /* switches, switches to the state it was in */
+    uint32_t dur;                     /* duration= (ticks, 0 none): on that long after each switch-on */
+    uint64_t off_due;                 /* the duration's switch-off (ticks, UINT64_MAX none) */
     seq_fsw_t sw[SEQ_FS_SW];
 } seq_fset_t;
 typedef struct {

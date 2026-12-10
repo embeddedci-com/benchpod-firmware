@@ -312,7 +312,8 @@ static void keep_data(seq_run_t *r, seq_sres_t *rs, const char *reply)
 #if defined(__GNUC__) && !defined(__clang__)
 __attribute__((noinline, optimize("Os")))
 #endif
-static void fs_switch(seq_run_t *r, unsigned k, bool on, unsigned at);
+static void fs_switch(seq_run_t *r, unsigned k, bool on, unsigned at, uint8_t src);
+static void md_update(seq_run_t *r);
 static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t issued)
 {
     const seq_pstep_t *st = &r->steps[i];
@@ -367,7 +368,7 @@ static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t issued)
     } else if (st->kind == SQ_K_FAIL) {
         rs->ran = 2;
         faultm(r, i, SEQ_FM_FAIL);
-    } else if (st->kind == SQ_K_FSW) fs_switch(r, st->id, (st->flags & SQ_SF_ON) != 0u, i);
+    } else if (st->kind == SQ_K_FSW) fs_switch(r, st->id, (st->flags & SQ_SF_ON) != 0u, i, SEQ_FSS_STEP);
 }
 
 /* ---- split steps ---- */
@@ -517,9 +518,10 @@ static void mark_now(seq_run_t *r, unsigned i)
 
 /* ---- fault sets (phase 5c) ---- */
 
-/* Set k on or off (at: the FSW step, SQ_NONE the run's own switch-off): its actions or its restores, at once, in order;
-   one with a frame (planned bounded) on its frame, the others through their handlers. Already in that state: counted. */
-SEQ_COLD static void fs_switch(seq_run_t *r, unsigned k, bool on, unsigned at)
+/* Set k on or off (at: the FSW step, else SQ_NONE; src: SEQ_FSS_*): its actions or its restores, at once, in order;
+   one with a frame (planned bounded) on its frame, the others through their handlers. Already in that state: counted.
+   A switch-on starts its duration= (md_expire switches it off). */
+SEQ_COLD static void fs_switch(seq_run_t *r, unsigned k, bool on, unsigned at, uint8_t src)
 {
     seq_fsets_t *x = r->fsx;
     if (!x || k >= x->n) return;
@@ -532,8 +534,11 @@ SEQ_COLD static void fs_switch(seq_run_t *r, unsigned k, bool on, unsigned at)
         w->step = (uint16_t)at;
         w->on = on;
         w->cur = r->ci;
+        w->src = src;
     }
     f->nsw++;
+    f->off_due = on && f->dur ? now_ext(r) + f->dur : UINT64_MAX;
+    md_update(r);
     posts(r);
     for (unsigned i = (on ? f->fset : f->off0) + 1u, e = on ? f->off0 : f->end; i < e; i++) {
         const seq_pstep_t *st = &r->steps[i];
@@ -547,7 +552,7 @@ SEQ_COLD static void fs_switch(seq_run_t *r, unsigned k, bool on, unsigned at)
 /* The sets still on switch off: after safe_state, before finally, at the run's end. */
 SEQ_COLD static void fs_all_off(seq_run_t *r)
 {
-    for (unsigned k = 0; r->fsx && r->fsx->on && k < r->fsx->n; k++) if ((r->fsx->on >> k) & 1u) fs_switch(r, k, false, SQ_NONE);
+    for (unsigned k = 0; r->fsx && r->fsx->on && k < r->fsx->n; k++) if ((r->fsx->on >> k) & 1u) fs_switch(r, k, false, SQ_NONE, SEQ_FSS_END);
 }
 
 /* ---- the run's capture (phase 3) ---- */
@@ -1359,6 +1364,7 @@ SEQ_COLD static void md_update(seq_run_t *r)
 {
     r->md_min = UINT64_MAX;
     for (unsigned k = 0; k < r->nmd; k++) if (r->md[k].active && r->md[k].expiry < r->md_min) r->md_min = r->md[k].expiry;
+    for (unsigned k = 0; r->fsx && k < r->fsx->n; k++) if (r->fsx->s[k].off_due < r->md_min) r->md_min = r->fsx->s[k].off_due;   /* duration= */
 }
 
 /* A body step that writes an output with a timer ran (its effect at `eff`): start it or stop it. */
@@ -1400,6 +1406,8 @@ SEQ_COLD static void md_reset(seq_run_t *r, seq_md_t *m)
 /* A timer ran out: the reset now, then (in the body) the max_duration fault and the trip. */
 SEQ_COLD static void md_expire(seq_run_t *r, uint64_t now)
 {
+    for (unsigned k = 0; r->fsx && k < r->fsx->n; k++)
+        if (r->fsx->s[k].off_due <= now) fs_switch(r, k, false, SQ_NONE, SEQ_FSS_DURATION);   /* a fault set's duration= */
     for (unsigned k = 0; k < r->nmd; k++) {
         seq_md_t *m = &r->md[k];
         if (!m->active || m->expiry > now) continue;
@@ -1448,6 +1456,25 @@ SEQ_COLD static int mon_pick(seq_run_t *r, uint64_t now, uint64_t nw)
     return -1;
 }
 
+/* A fault set's when= (switch on, once) or until= (switch off, each time the set is on) whose condition held `confirm`
+   samples in a row. A set already in that state: the samples are not counted toward it. */
+SEQ_COLD static void mon_switch(seq_run_t *r, seq_mon_t *m, uint64_t b0, const double *val)
+{
+    const unsigned k = SQ_SF_SLOT(r->steps[m->step].flags);
+    const bool on = (r->steps[m->step].flags & SQ_SF_WHEN) != 0u;
+    if (!r->fsx || k >= r->fsx->n || (((r->fsx->on >> k) & 1u) != 0u) == on) { m->run = 0; return; }
+    m->violations++;   /* the condition held while it could switch */
+    if (++m->run < m->confirm) return;
+    m->run = 0;
+    if (!m->tripped) {
+        m->tripped = 1;
+        m->first_viol = (int64_t)(b0 - r->t0b);
+        for (unsigned j = 0; j < m->nrd; j++) m->first_value[j] = (float)val[j];
+    }
+    fs_switch(r, k, on, SQ_NONE, on ? SEQ_FSS_WHEN : SEQ_FSS_UNTIL);
+    if (on && m->state == 1u) { m->state = 2; m->end = b0; r->mon_on--; }   /* when= switches once */
+}
+
 /* One sample: the reads (their bounded frames, now), the condition, the stats; a confirmed violation acts. */
 SEQ_COLD static void mon_sample(seq_run_t *r, unsigned k)
 {
@@ -1491,7 +1518,9 @@ SEQ_COLD static void mon_sample(seq_run_t *r, unsigned k)
     }
     double c = 0;
     const uint64_t bc = now_ext(r);
-    const bool viol = err || deval(r, r->steps[m->step].expr, 0, &c) != SEQ_EV_OK || c == 0.0;
+    const bool sw = m->on_fail == SQ_MON_SWITCH;   /* a fault set's when= or until=: it acts when its condition is true */
+    const int ev = deval(r, r->steps[m->step].expr, 0, &c);
+    const bool viol = sw ? !err && ev == SEQ_EV_OK && c != 0.0 : err || ev != SEQ_EV_OK || c == 0.0;
     const uint64_t b1 = now_ext(r);
     tp[3] = b1 - bc;
     for (unsigned q = 0; q < 4u; q++) if (tp[q] > m->rd_max[q]) m->rd_max[q] = (uint32_t)(tp[q] > 0xFFFFFFFFu ? 0xFFFFFFFFu : tp[q]);
@@ -1510,6 +1539,7 @@ SEQ_COLD static void mon_sample(seq_run_t *r, unsigned k)
     r->busy += b1 - b0;
     r->mon_busy += b1 - b0;
     if (!viol) { m->run = 0; return; }
+    if (sw) { mon_switch(r, m, b0, val); return; }
     m->violations++;
     if (++m->run < m->confirm || m->tripped) return;
     m->tripped = 1;

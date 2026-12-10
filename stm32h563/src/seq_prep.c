@@ -1755,6 +1755,14 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
                 } else if ((rc = split_step(r, &sp, st, idx, pins, e)) != 0) { seq_run_free(r); return rc; }
             } else if (st->kind == SQ_K_MON) {
                 if ((rc = mon_prep(r, &env, rec, st, idx, &every[r->nmon], e)) != 0) { seq_run_free(r); return rc; }
+            } else if (st->kind == SQ_K_FSET && rec[12] >= 1u) {   /* duration=: kept in dur_us (seq_fs_prep takes it) */
+                seq_val_t v;
+                if (seq_eval(&env, sq_u16(rec + 16), &v, et, sizeof(et)) != SEQ_EV_OK || v.t != SQ_TY_NUM || !(v.num > 0) || v.num > (double)SEQ_MAX_RUN_S) {
+                    rc = perr(e, SEQ_E_BAD_ARG, st, (int)idx, "fault_set: duration must be a time above 0, at most an hour", NULL, NULL, "use units: duration=5 * ms");
+                    seq_run_free(r); return rc;
+                }
+                st->dur_us = (uint32_t)(v.num * 1e6 + 0.5);
+                if (!st->dur_us) st->dur_us = 1;
             } else if (st->kind == SQ_K_MON_END) {
                 if (st->id >= r->nmon) { rc = flow_bad(e, st, idx); seq_run_free(r); return rc; }
             } else if (st->kind == SQ_K_TASK || st->kind == SQ_K_TASK_END) {   /* checked by tasks_alloc; the float at its start */

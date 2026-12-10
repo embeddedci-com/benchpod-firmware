@@ -32,6 +32,8 @@ int seq_fs_prep(seq_run_t *r, seq_err_t *e)
             if (st->id != (unsigned)(k + 1) || st->id >= n) goto bad;
             k = st->id;
             fs->s[k].fset = fs->s[k].off0 = (uint16_t)i;
+            fs->s[k].dur = (uint32_t)((uint64_t)st->dur_us * SEQ_TICKS_PER_S / 1000000u);
+            fs->s[k].off_due = UINT64_MAX;
         } else if (st->kind == SQ_K_FSET_OFF) {
             if (k < 0 || st->id != (unsigned)k) goto bad;
             fs->s[k].off0 = (uint16_t)i;
