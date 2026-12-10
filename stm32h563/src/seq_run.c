@@ -521,42 +521,116 @@ static void mark_now(seq_run_t *r, unsigned i)
 /* Set k on or off (at: the FSW step, else SQ_NONE; src: SEQ_FSS_*): its actions or its restores, at once, in order;
    one with a frame (planned bounded) on its frame, the others through their handlers. Already in that state: counted.
    A switch-on starts its duration= (md_expire switches it off). */
+SEQ_COLD static void fs_edge_check(seq_run_t *r);
+SEQ_COLD static void fs_edge_sync(seq_run_t *r, bool live);
+SEQ_PATH_TEXT static uint32_t h_ts16(const uint8_t *b);
+static int64_t h_q_at(const seq_run_t *r, uint64_t tick);
+static uint64_t h_tick_at(const seq_run_t *r, int64_t q);
 SEQ_COLD static void fs_switch(seq_run_t *r, unsigned k, bool on, unsigned at, uint8_t src)
 {
     seq_fsets_t *x = r->fsx;
     if (!x || k >= x->n) return;
+    if (x->armed && !x->etick && (int)k == r->fs_edge) fs_edge_check(r);   /* an edge that came first: it switched already */
     seq_fset_t *f = &x->s[k];
+    const uint64_t t = x->etick ? x->etick : now_ext(r);
+    const uint8_t cov = x->ecur, ef = x->eflags;
+    x->etick = 0; x->ecur = x->eflags = 0;
     if ((((x->on >> k) & 1u) != 0u) == on) { f->noop++; return; }
     x->on = (uint8_t)(on ? x->on | (1u << k) : x->on & ~(1u << k));
     if (f->nsw < SEQ_FS_SW) {
         seq_fsw_t *w = &f->sw[f->nsw];
-        w->t_us = sto_us((int64_t)(now_ext(r) - r->t0b));
+        w->t_us = sto_us((int64_t)(t - r->t0b));
+        w->t_ns = t > r->t0b ? (uint16_t)(((t - r->t0b) % (SEQ_TICKS_PER_S / 1000000u)) * (1000000000u / SEQ_TICKS_PER_S)) : 0u;
         w->step = (uint16_t)at;
         w->on = on;
         w->cur = r->ci;
         w->src = src;
+        w->edge = ef;
     }
     const unsigned wi = f->nsw;
     const uint64_t s0 = now_ext(r);
     f->nsw++;
-    f->off_due = on && f->dur ? now_ext(r) + f->dur : UINT64_MAX;
+    f->off_due = on && f->dur ? t + f->dur : UINT64_MAX;
     md_update(r);
     posts(r);
-    for (unsigned i = (on ? f->fset : f->off0) + 1u, e = on ? f->off0 : f->end; i < e; i++) {
+    for (unsigned i = (on ? f->fset : f->off0) + 1u, e = on ? f->off0 : f->end, j = 0; i < e; i++, j++) {
         const seq_pstep_t *st = &r->steps[i];
-        if (st->frame != SQ_NONE && st->level == SEQ_LV_BOUNDED && r->h.split_exec) {
+        if ((cov >> j) & 1u) {   /* the gateware replayed it on the edge: its table update */
+            r->res[i].ran = 1;
+            r->res[i].issued_us = r->res[i].end_us = sto_us((int64_t)(t - r->t0));
+            post_one(r, st->frame, i);
+        } else if (st->frame != SQ_NONE && st->level == SEQ_LV_BOUNDED && r->h.split_exec) {
             if (run_split(r, st->frame, now_ext(r), &r->res[i]) == 0) post_one(r, st->frame, i);
             else faultm(r, i, SEQ_FM_FPGA);
         } else run_step(r, i, 0, now_ext(r));
     }
     if (!r->in_step) r->hold += (uint32_t)(now_ext(r) - s0);   /* a step's switch counts in the step's */
     if (wi < SEQ_FS_SW) { const int32_t u = sto_us((int64_t)(now_ext(r) - s0)); f->sw[wi].took_us = (uint16_t)(u > 0xFFFF ? 0xFFFF : u < 0 ? 0 : u); }
+    fs_edge_sync(r, true);
 }
 
 /* The sets still on switch off: after safe_state, before finally, at the run's end. */
 SEQ_COLD static void fs_all_off(seq_run_t *r)
 {
     for (unsigned k = 0; r->fsx && r->fsx->on && k < r->fsx->n; k++) if ((r->fsx->on >> k) & 1u) fs_switch(r, k, false, SQ_NONE, SEQ_FSS_END);
+}
+
+/* The edge set (gateware v71): armed for what its state needs (live: the body runs), the on image while it is off and
+   when= has not fired, the off image while it is on with until= an edge, else nothing and the latch off (BUSY back to
+   the capture's). STROBE_EDGE's bit 6 replays the armed frames on the edge; BUSY shows the latch. */
+SEQ_COLD static void fs_edge_sync(seq_run_t *r, bool live)
+{
+    seq_fsets_t *x = r->fsx;
+    if (r->fs_edge < 0 || !x || !r->h.fs_edge_hit) return;
+    const bool on = ((x->on >> r->fs_edge) & 1u) != 0u;
+    if (!live) x->stop = 1;
+    const uint8_t want = x->stop ? SEQ_FSA_OFF : !on && x->ecfg[0] && !x->fired ? SEQ_FSA_ON : on && x->ecfg[1] ? SEQ_FSA_OFF_LIST : SEQ_FSA_OFF;
+    if (want == x->armed) return;
+    x->armed = want;
+    x->epoll = UINT64_MAX;
+    if (want == SEQ_FSA_OFF) (void)r->h.hard_edge(r->h.ctx, 0);
+    const unsigned d = want == SEQ_FSA_OFF_LIST;
+    seq_frame_t f;
+    memset(&f, 0, sizeof(f));
+    f.kind = SEQ_FK_FPGA;
+    f.len = want ? x->elen[d] : 0u;
+    memcpy(f.b, x->eimg[d], f.len);
+    if (r->h.hard_arm(r->h.ctx, f.len ? &f : NULL) != 0 || (want && r->h.hard_edge(r->h.ctx, x->ecfg[d]) != 0)) {
+        faultm(r, x->s[r->fs_edge].fset, SEQ_FM_FPGA);
+        x->armed = SEQ_FSA_OFF;
+    } else if (want) x->epoll = now_ext(r) + ns_ticks(SEQ_FS_EDGE_POLL_NS);
+    md_update(r);
+}
+
+/* The edge set's latch poll (BUSY, a GPIO read): when it fired, the replay's end, the edge's FPGA timestamp, and the
+   switch (the steps the replay ran only post their table updates; the others run now). */
+SEQ_COLD static void fs_edge_check(seq_run_t *r)
+{
+    seq_fsets_t *x = r->fsx;
+    if (!x || !x->armed) return;
+    if (r->h.fs_edge_hit(r->h.ctx) != 1) { x->epoll = now_ext(r) + ns_ticks(SEQ_FS_EDGE_POLL_NS); md_update(r); return; }
+    const uint64_t s1 = now_ext(r);
+    uint8_t b[4];
+    int sr;
+    do sr = r->h.hard_status(r->h.ctx, b); while (sr == 0 && (b[0] & SEQ_HS_RUNNING) && now_ext(r) - s1 < ns_ticks(100000u));
+    uint64_t tick = s1;
+    uint8_t fl = SEQ_FSE_EDGE;
+    if (sr == 0 && r->hard_ok) {   /* the timestamp nearest below the read (polled every 50 us: well within its 2.73 ms) */
+        const int64_t ref = ((h_q_at(r, s1) + 32768) >> 16) + 64;
+        const int64_t ts = ref - (int64_t)(uint16_t)((uint32_t)ref - h_ts16(b));
+        tick = h_tick_at(r, (ts << 16) - (int64_t)SEQ_EDGE_SYNC_HCLK * 32768);
+        if (tick > s1) tick = s1;
+    }
+    if (sr == 0 && (b[0] & SEQ_HS_DEFERRED)) fl |= SEQ_FSE_DEFERRED;
+    const unsigned d = x->armed == SEQ_FSA_OFF_LIST;
+    x->armed = SEQ_FSA_OFF;   /* the latch is one-shot: the switch's sync arms what the new state needs */
+    x->epoll = UINT64_MAX;
+    (void)r->h.hard_edge(r->h.ctx, 0);
+    if (!d) x->fired = 1;
+    x->etick = tick ? tick : 1u;
+    x->eflags = fl;
+    x->ecur = x->ecov[d];
+    fs_switch(r, (unsigned)r->fs_edge, !d, SQ_NONE, d ? SEQ_FSS_UNTIL : SEQ_FSS_WHEN);
 }
 
 /* ---- the run's capture (phase 3) ---- */
@@ -620,6 +694,7 @@ static int64_t h_q_at(const seq_run_t *r, uint64_t tick);
 /* A sync edge now: the anchor and the ratio. 0 when it moved; the old anchor stays when not. */
 SEQ_COLD static int hard_reanchor(seq_run_t *r)
 {
+    if (r->fsx && r->fsx->armed) return -1;   /* a sync edge would replay the edge set's armed frames */
     uint64_t tk;
     uint32_t t16;
     if (hard_edge(r, &tk, &t16) != 0) return -1;
@@ -659,7 +734,7 @@ SEQ_COLD static void hard_sync(seq_run_t *r)
     r->h_prev_end = 0;
     r->ha_tick = 0;
     /* a captured run too: the capture runs on the FPGA's clock, the result's ppm lets the SDK match its times */
-    if ((!r->nhard && !r->nwait && r->start_la <= 0 && r->cap.state != SEQ_CAPS_ARMED) || !r->h.hard_arm) return;
+    if ((!r->nhard && !r->nwait && r->start_la <= 0 && r->fs_edge < 0 && r->cap.state != SEQ_CAPS_ARMED) || !r->h.hard_arm) return;
     uint64_t t0k, t1k;
     uint32_t ts0, ts1;
     if (r->h.hard_arm(r->h.ctx, NULL) != 0 || hard_edge(r, &t0k, &ts0) != 0) return;
@@ -1369,6 +1444,7 @@ SEQ_COLD static void md_update(seq_run_t *r)
     r->md_min = UINT64_MAX;
     for (unsigned k = 0; k < r->nmd; k++) if (r->md[k].active && r->md[k].expiry < r->md_min) r->md_min = r->md[k].expiry;
     for (unsigned k = 0; r->fsx && k < r->fsx->n; k++) if (r->fsx->s[k].off_due < r->md_min) r->md_min = r->fsx->s[k].off_due;   /* duration= */
+    if (r->fsx && r->fsx->epoll < r->md_min) r->md_min = r->fsx->epoll;   /* the edge set's latch poll */
 }
 
 /* A body step that writes an output with a timer ran (its effect at `eff`): start it or stop it. */
@@ -1410,6 +1486,7 @@ SEQ_COLD static void md_reset(seq_run_t *r, seq_md_t *m)
 /* A timer ran out: the reset now, then (in the body) the max_duration fault and the trip. */
 SEQ_COLD static void md_expire(seq_run_t *r, uint64_t now)
 {
+    if (r->fsx && r->fsx->epoll <= now) fs_edge_check(r);
     for (unsigned k = 0; r->fsx && k < r->fsx->n; k++)
         if (r->fsx->s[k].off_due <= now) fs_switch(r, k, false, SQ_NONE, SEQ_FSS_DURATION);   /* a fault set's duration= */
     for (unsigned k = 0; k < r->nmd; k++) {
@@ -1814,6 +1891,7 @@ SEQ_COLD static int sec_end(seq_run_t *r)
         }
         cap_arm(r, go && !r->failed);
         if (go && !r->failed) hard_sync(r);
+        if (go && !r->failed) fs_edge_sync(r, true);   /* the edge set armed before t0 */
         r->phase = 1;
         r->pend = r->safe0 < r->fin0 ? r->safe0 : r->fin0;
         while (r->pend > r->next && r->steps[r->pend - 1u].sec != SQ_SEC_BODY) r->pend--;   /* the tasks' ranges, the monitors' reads */
@@ -1831,6 +1909,7 @@ SEQ_COLD static int sec_end(seq_run_t *r)
         return -1;
     }
     if (r->phase == 1u) {
+        if (r->fsx && r->fsx->armed) { fs_edge_check(r); fs_edge_sync(r, false); }   /* a last edge, then the latch off (BUSY back) */
         if (r->aborted || r->timed_out) cap_stop(r, SEQ_CAPE_ABORTED, true);
         /* leaving the body, by its end, return, a fault, abort, timeout or a trip: everything the body had armed */
         if (r->wst || ((r->nwait || r->start_la > 0) && r->failed)) wait_end(r);   /* the latch off */
