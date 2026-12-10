@@ -416,9 +416,11 @@ static int h_split_poll(void *c, bool stop)
 static void edge_cfg(uint8_t cfg);
 static uint16_t g_levels;   /* what a read frame (GPIO_GET) answers; g_reads counts them */
 static unsigned g_reads;
+static uint64_t g_exec_clock[64];   /* the ticks of the bounded writes (FPGA frames) */
 static int h_split_exec(void *c, const seq_frame_t *f)
 {
     (void)c;
+    if (g_execs < 64 && f->kind == SEQ_FK_FPGA) g_exec_clock[g_execs] = g_clock;
     if (g_execs < 8) g_posts_at_exec[g_execs] = g_posts_seen;
     g_execs++;
     unsigned o0 = 0;
@@ -1591,8 +1593,8 @@ static void test_hard(void)
         if (r.steps[i].kind != SQ_K_CALL) continue;
         CHECK(r.res[i].hard == SEQ_HR_APPLIED && r.res[i].ran == 1, "step %u: hard %u ran %u", i, r.res[i].hard, r.res[i].ran);
         CHECK(r.res[i].late_ns >= -(int32_t)SEQ_HARD_TOL_NS && r.res[i].late_ns <= (int32_t)SEQ_HARD_TOL_NS, "step %u late %ld", i, (long)r.res[i].late_ns);
-        /* the effect on the FPGA counter: t0 + the plan at 24 MHz (the drift corrected), within a clock */
-        const double want_clk = r.ht0 + (double)r.steps[i].t * 0.096;
+        /* the effect on the FPGA counter: t0 + the plan on the sequence clock, at the FPGA's ratio, within a clock */
+        const double want_clk = r.ht0 + (double)r.steps[i].t * 0.096 * (1 + g_ppm * 1e-6);
         const double d = (double)r.res[i].fpga_ts - want_clk;
         CHECK(d > -1.5 && d < 1.5, "step %u: fpga_ts %lld, plan %.1f", i, (long long)r.res[i].fpga_ts, want_clk);
     }
@@ -1932,12 +1934,12 @@ static void test_wait(void)
     CHECK(!r.failed && r.res[2].ran == 1 && r.res[2].hard == SEQ_HR_APPLIED, "the wait ran: %s", res);
     CHECK(g_edge_writes == 2 && g_ecfg == 0, "the latch set, then off (%u writes, cfg %02x)", g_edge_writes, g_ecfg);
     {
-        /* the steps after it on the edge: the plan offset at 24 MHz from the edge's timestamp, within a clock */
+        /* the steps after it on the edge: the plan offset (sequence clock, at the FPGA's ratio) from the edge's timestamp */
         const double base = (double)r.res[2].fpga_ts - 2.0 - 2.5;   /* the edge, without the synchronizer */
         for (unsigned i = 3; i < 8; i++) {
             if (r.steps[i].kind != SQ_K_CALL) continue;
             CHECK(r.res[i].hard == SEQ_HR_APPLIED && r.res[i].ran == 1, "step %u: hard %u", i, r.res[i].hard);
-            const double want = base + 2.0 + (double)(r.steps[i].t - r.steps[2].t) * 0.096;
+            const double want = base + 2.0 + (double)(r.steps[i].t - r.steps[2].t) * 0.096 * (1 + g_ppm * 1e-6);
             const double d = (double)r.res[i].fpga_ts - want;
             CHECK(d > -1.5 && d < 1.5, "step %u: fpga_ts %lld want %.1f", i, (long long)r.res[i].fpga_ts, want);
         }
@@ -2141,10 +2143,44 @@ static void test_loop_drift(void)
         const int64_t d = (int64_t)(b[i] - b[0]) - (int64_t)(a[i] - a[0]);
         CHECK(d >= -1 && d <= 1, "apply %u: loop %lld ticks from the unrolled form", i, (long long)d);
     }
-    /* the FPGA's period: 10 ms at 24 MHz, 240000 clocks (the sequence clock's 2.5M ticks less 39 ppm) */
+    /* one time base: 10 ms on the sequence clock (2.5M ticks), the FPGA's 39 ppm fast clock corrected */
     if (nb >= 16u) {
-        const double clk = (double)(b[14] - b[0]) * 0.096 * (1 + 39e-6);
-        CHECK(clk > 7.0 * 240000.0 - 2.0 && clk < 7.0 * 240000.0 + 2.0, "7 periods: %.1f FPGA clocks", clk);
+        const int64_t d = (int64_t)(b[14] - b[0]) - 7 * 2500000;
+        CHECK(d >= -2 && d <= 2, "7 periods: %lld ticks off 70 ms on the sequence clock", (long long)d);
+    }
+}
+
+/* Hard and bounded steps on one clock: 20 pulses 10 ms apart, hard (the strobe at the FPGA's 39 ppm fast clock) and
+   bounded (no strobe): every edge at its plan on the sequence clock, both runs alike. */
+static void test_one_timebase(void)
+{
+    printf("  one time base: hard and bounded steps on the sequence clock\n");
+    static const char *k = "def f(bp):\n    for i in range(20):\n        bp.gpio(3).high()\n        sleep(10 * ms)\n";
+    seq_run_t r; seq_err_t e;
+    uint64_t hard[64], bnd[64];
+    unsigned nh = 0, nbd = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        hard_reset();
+        seq_hard_k_cache = 0;   /* measured: two sync edges */
+        g_hard = pass == 0;
+        g_execs = 0;
+        CHECK(prep(&r, k, NULL, &e) == 0, "prepare: %s", e.msg);
+        seq_run_sync(&r);
+        const char *res = r.result ? r.result : "";
+        CHECK(!r.failed && !strstr(res, "guarantee_broken") && !strstr(res, "\"cat\":\"timing\""), "pass %d: %s", pass, res);
+        if (pass == 0) { nh = g_applies < 64u ? g_applies : 64u; for (unsigned i = 0; i < nh; i++) hard[i] = g_edge_clock[i]; }
+        else { nbd = g_execs < 64u ? g_execs : 64u; for (unsigned i = 0; i < nbd; i++) bnd[i] = g_exec_clock[i]; }
+        seq_run_free(&r);
+    }
+    g_hard = true;
+    CHECK(nh == 20u && nbd >= 20u, "hard applies %u, bounded writes %u", nh, nbd);
+    for (unsigned i = 1; i < nh && i < 20u; i++) {
+        const int64_t dh = (int64_t)(hard[i] - hard[0]) - (int64_t)i * 2500000;
+        CHECK(dh >= -2 && dh <= 2, "hard %u: %lld ticks off its plan", i, (long long)dh);
+    }
+    for (unsigned i = 1; i < nbd && i < 20u; i++) {
+        const int64_t db = (int64_t)(bnd[i] - bnd[0]) - (int64_t)i * 2500000;
+        CHECK(db >= -40 && db <= 40, "bounded %u: %lld ticks off its plan (the fake clock steps)", i, (long long)db);
     }
 }
 
@@ -2222,6 +2258,7 @@ int main(void)
     test_hard();
     test_wait();
     test_loop_drift();
+    test_one_timebase();
     test_loop_reads();
     test_uart_wait_hard();
     test_read();
