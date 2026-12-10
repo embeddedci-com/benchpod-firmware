@@ -548,7 +548,7 @@ static void test_timeline(void)
     g_heap = 65536;
     /* open */
     CHECK(tl_open(",\"stop_on\":[\"step_error\"]") == 0 && strstr(g_reply, "\"timeline\":{\"epoch_us\":0,") && strstr(g_reply, "\"depth\":32") &&
-          strstr(g_reply, "\"batch_max\":8") && seq_cmd_running(), "open: %s", g_reply);
+          strstr(g_reply, "\"batch_max\":4") && seq_cmd_running(), "open: %s", g_reply);
     CHECK(tcmd("{\"cmd\":\"sequence\",\"op\":\"clock\"}") == 0 && strstr(g_reply, "\"run_id\":") && !strstr(g_reply, "\"run_id\":0"), "clock in a run: %s", g_reply);
     tl_pump(3);
     /* three items, blanks as json.dumps writes them, cmd not first in one */

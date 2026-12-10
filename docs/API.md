@@ -5219,7 +5219,7 @@ it with `timeline`, `async: true` and `link_timeout_ms` (required: the host's po
 
 ```json
 {"status":"ok","data":{"started":true,"run_id":12,"status":"running",
- "timeline":{"epoch_us":81234567,"now_us":81240012,"depth":32,"batch_max":8}}}
+ "timeline":{"epoch_us":81234567,"now_us":81240012,"depth":32,"batch_max":4}}}
 ```
 
 `epoch_us` is the pod's uptime clock (microseconds) at the run's clock zero: a command's time `t_ns` counts
@@ -5230,7 +5230,8 @@ categories that stop the timeline (`step_error`, `timing`); a failed command in 
 reported and the rest run. `depth` is the queue's length (32, 16 when the pod's heap is short; `BP0103`
 below that).
 
-**`tl_push`** queues up to `batch_max` commands:
+**`tl_push`** queues commands, up to 8 in one push; `batch_max` is the push size the pod serves best between
+queued commands, so send that many and keep up to two pushes in flight:
 
 ```json
 {"cmd":"sequence","op":"tl_push","run_id":12,"items":[

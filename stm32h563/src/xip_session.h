@@ -70,5 +70,10 @@ bool      xip_session_active(void);
 uint32_t  xip_session_last_begin_us(void);
 /* Did the last session reuse the image still in RAM (XIP_RAM builds; hash checked, no W25Q copy)? */
 bool      xip_session_last_reused(void);
+/* XIP_RAM=1: while on, a session of the image kept in the pool skips the CRC of the copy when nothing took the pool
+   since it was loaded and checked: no new generation (adc_pool_take: captures, uploads, SCPI traces) and no scratch
+   (adc_pool_scratch: SCPI replies, sensor and I2C-LA reads, console diagnostics). A timeline's push, poll and close
+   (seq_port.c) turn it on: they run every few ms, and the CRC was 0.3 ms of each. */
+void      xip_session_trust_kept(bool on);
 
 #endif /* XIP_SESSION_H */
