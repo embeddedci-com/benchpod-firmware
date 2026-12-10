@@ -501,6 +501,7 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
             bp_emit(&e, ",\"misses\":%lu,\"load_pct\":%s,\"monitor_ns\":%lu", (unsigned long)r->misses, lp,
                     (unsigned long)(r->mon_busy * NS_TICK > 0xFFFFFFFFull ? 0xFFFFFFFFul : (unsigned long)(r->mon_busy * NS_TICK)));
             if (r->opts.max_misses1) bp_emit(&e, ",\"max_misses\":%lu", (unsigned long)r->opts.max_misses1 - 1ul);
+            if (r->yields) bp_emit(&e, ",\"yields\":%lu", (unsigned long)r->yields);
         }
         if (r->dec_late_n) {   /* flow: decisions that came late (t0 moved by them; see anchor_us) */
             char d[24];

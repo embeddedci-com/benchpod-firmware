@@ -1649,7 +1649,12 @@ static void test_hard(void)
         const double k = r.hk;
         CHECK(k > 0.096 * (1 + 37e-6) && k < 0.096 * (1 + 41e-6), "hk %.9f", k);
     }
-    CHECK(seq_hard_k_cache == r.hk, "the ratio is cached");
+    /* review 15: a ratio measured over a few ms is not kept for the next run; one over 100 ms is */
+    CHECK(seq_hard_k_cache == 0, "a short base is not cached: %.9f", seq_hard_k_cache);
+    seq_run_free(&r);
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(150 * ms)\n    bp.gpio(3).low()\n", NULL, &e) == 0, "prepare long: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(seq_hard_k_cache == r.hk && fabs(r.hk / 0.096 - 1 - g_ppm * 1e-6) < 0.5e-6, "a 150 ms base is cached: %.9f", seq_hard_k_cache);
     seq_run_free(&r);
 
     /* a cached ratio: one sync edge */
@@ -1802,6 +1807,18 @@ static void test_cap_run(void)
     const double t0s = jnum(res, "la_t0_sample");
     CHECK(fabs(t0s - (1200.0 - r.cap.late_ns * 0.012)) < 1e-3, "la_t0_sample %f late %ld", t0s, (long)r.cap.late_ns);
     CHECK(strstr(res, "\"ok\":true") && !strstr(res, "\"cat\":\"capture\""), "ok, no capture fault");
+    seq_run_free(&r);
+
+    /* review 8: a captured run without hard steps reports the FPGA's ppm too (the SDK scales the capture's times) */
+    seq_hard_k_cache = 0;
+    CHECK(prep_cap(&r, "def f(bp):\n    bp.ping()\n    sleep(30 * ms)\n    bp.ping()\n", "{\"la\":[3]}", &e, &h) == 0, "prepare ppm: %s", e.msg);
+    CHECK(r.nhard == 0, "ppm: %u hard", r.nhard);
+    seq_run_sync(&r);
+    {
+        const char *f = r.result ? strstr(r.result, "\"fpga\":{") : NULL;
+        const double ppm = f ? jnum(f, "ppm") : 0;
+        CHECK(f && ppm > 35 && ppm < 43, "ppm without hard steps: %f %s", ppm, r.result ? r.result : "");
+    }
     seq_run_free(&r);
 
     /* the ADC with it, and its source */
@@ -2136,6 +2153,50 @@ static void test_wait(void)
         CHECK(w >= 11990 && w <= 12010, "start waited_us %ld", w);
     }
     seq_run_free(&r);
+
+    /* review 4: a 60 s start_on, the cached ratio 3 ppm off the FPGA's (180 us at the edge), polled once a 1 ms tick:
+       the edge's 16-bit timestamp must not unwrap a counter period (2.73 ms) early, whatever the edge's phase to the poll */
+    {
+        const uint64_t idle0 = g_idle_ticks;
+        g_idle_ticks = SEQ_TICKS_PER_S / 1000u;
+        unsigned bad = 0;
+        for (unsigned k = 0; k < 8; k++) {
+            hard_reset();
+            seq_hard_k_cache = 0.096 * (1 + 36e-6);
+            seq_opts_t o4 = opts(NULL, NULL, 0, false);
+            snprintf(o4.start_on, sizeof(o4.start_on), "6");
+            o4.start_edge = SEQ_EDGE_RISING;
+            o4.start_timeout_ms = 65000;
+            if (prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(1 * ms)\n    bp.gpio(3).low()\n", &o4, &e) != 0) { CHECK(0, "prepare 60 s: %s", e.msg); break; }
+            g_edge_delay = 60ull * SEQ_TICKS_PER_S + k * 31250u;   /* 125 us steps over the 1 ms poll */
+            seq_run_sync(&r);
+            /* the edge on the extended FPGA counter, from the first sync edge (hs) at the fake's true rate */
+            const double want = (double)r.hs_ts + ((double)g_edge_last * 0.096 * (1 + g_ppm * 1e-6) - (double)r.hs_tick * 0.096 * (1 + g_ppm * 1e-6)) + 2.0;
+            const double off = (double)r.start_ts - want;
+            if (r.start_ok != 1 || off < -2.5 || off > 2.5) {
+                bad++;
+                printf("    60 s start_on %u: ok %u, the edge's timestamp %+.1f clocks off\n", k, r.start_ok, off);
+            }
+            seq_run_free(&r);
+        }
+        CHECK(bad == 0, "60 s start_on: %u of 8 edges time-stamped off", bad);
+        /* polls 3 ms apart (a busy worker): the 16-bit timestamp cannot tell which period, not exact */
+        g_idle_ticks = 3u * SEQ_TICKS_PER_S / 1000u;
+        hard_reset();
+        seq_hard_k_cache = 0.096 * (1 + 39e-6);
+        seq_opts_t o5 = opts(NULL, NULL, 0, false);
+        snprintf(o5.start_on, sizeof(o5.start_on), "6");
+        o5.start_edge = SEQ_EDGE_RISING;
+        o5.start_timeout_ms = 1000;
+        if (prep(&r, "def f(bp):\n    bp.gpio(3).high()\n", &o5, &e) == 0) {
+            g_edge_delay = 100ull * SEQ_TICKS_PER_S / 1000u;
+            seq_run_sync(&r);
+            CHECK(r.start_ok == 2, "polls 3 ms apart: start_ok %u (2: not exact)", r.start_ok);
+            CHECK(r.res[0].ran == 1 && r.ht0_q != 0, "polls 3 ms apart: t0 on the FPGA counter, the step ran");
+            seq_run_free(&r);
+        }
+        g_idle_ticks = idle0;
+    }
 
     /* start_on's timeout: nothing in the body ran */
     hard_reset();
@@ -2546,6 +2607,43 @@ static void test_safety(void)
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 
+/* review 7: an async run (the worker's loop, its I2C polls and a 1 ms tick, between two pumps: 2.4 ms here) keeps the
+   sync timing: hard steps applied, a max_duration reset within 15 us of its expiry */
+static void run_async(seq_run_t *r, uint64_t loop)
+{
+    r->bg = true;
+    for (unsigned n = 0; n < 100000u; n++) {
+        const int rc = seq_pump(r);
+        if (rc == SEQ_PUMP_DONE) return;
+        g_clock += loop;
+    }
+}
+static void test_async_timing(void)
+{
+    printf("  async: hard steps and max_duration with a slow worker loop\n");
+    const uint64_t loop = 24u * (SEQ_TICKS_PER_S / 10000u);   /* 2.4 ms */
+    seq_run_t r; seq_err_t e;
+    hard_reset();
+    seq_hard_k_cache = 0.096 * (1 + 39e-6);
+    CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(10 * ms)\n    bp.gpio(3).low()\n    sleep(10 * ms)\n    bp.gpio(3).high()\n    sleep(10 * ms)\n    bp.gpio(3).low()\n",
+               NULL, &e) == 0 && r.nhard == 4, "prepare async hard: %s", e.msg);
+    run_async(&r, loop);
+    const char *res = r.result ? r.result : "";
+    CHECK(g_applies == 4 && !strstr(res, "guarantee_broken") && !strstr(res, "ran_bounded"), "async hard: %u applies %s", g_applies, res);
+    seq_run_free(&r);
+
+    seq_hooks_t h = k_pod;
+    h.pin_before = h_pin_before13;
+    board();
+    g_clock = 0x1000; g_wn = 0; g_exec_extra = 0;
+    CHECK(compile("def f(bp):\n    bp.gpio(13).high(max_duration=7 * ms)\n    sleep(20 * ms)\n    bp.gpio(4).high()\n") &&
+          seq_prepare(&r, &h, g_prog, g_plen, NULL, NULL, &e) == 0, "prepare async md: %s", e.msg);
+    run_async(&r, loop);
+    CHECK(r.md[0].expired == 1 && r.md[0].reset_at - r.md[0].expiry < 15u * (SEQ_TICKS_PER_S / 1000000u), "async md: reset %.1f us after the expiry",
+          (double)(r.md[0].reset_at - r.md[0].expiry) / (SEQ_TICKS_PER_S / 1000000u));
+    seq_run_free(&r);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -2576,6 +2674,7 @@ int main(void)
     test_safety();
     test_wake_steps();
     test_safety_bench();
+    test_async_timing();
     if (fails) { printf("test_seq_split: %d of %d checks FAILED\n", fails, checks); return 1; }
     printf("test_seq_split: all %d checks passed\n", checks);
     return 0;

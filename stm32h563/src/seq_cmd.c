@@ -20,6 +20,7 @@ static struct {
     bool       have_run;          /* run holds a prepared or finished run */
     bool       active;            /* an async run is in progress */
     int        conn;
+    char       hash[17];          /* prog's: its table hash and the CRC-32 of its bytes, hex (run's prog_hash) */
     uint32_t   next_id;
     uint32_t   result_id;         /* the run whose result is kept */
     char       wiring[512];
@@ -92,6 +93,46 @@ static int bad(seq_fail_t *f, const char *msg)
 
 /* ---- compile ---- */
 
+/* The program's identity: the built-in table it was built for and a CRC-32 of its bytes. A run that names it runs
+   only that program (another client may have compiled another one meanwhile). */
+static void prog_hash(const uint8_t *p, size_t n, char out[17])
+{
+    uint32_t c = 0xFFFFFFFFu;
+    for (size_t i = 0; i < n; i++) {
+        c ^= p[i];
+        for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+    }
+    snprintf(out, 17, "%08lx%08lx", (unsigned long)sq_hash(p), (unsigned long)~c);
+}
+
+/* One chunk of source into s.src: its 2.4 KB of buffers in a frame of its own, gone before the compiler (deep on the
+   worker's stack) runs. NULL, or what is wrong. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static const char *take_chunk(const char *json, uint32_t off, uint32_t total)
+{
+    char b64[CHUNK_B64_MAX + 4];
+    const int fit = bp_json_get_fit(json, "data_b64", b64, sizeof(b64));
+    if (fit == 0) return "data_b64 required";
+    if (fit < 0) return "data_b64 too long: at most 1240 characters per chunk";
+    uint8_t raw[CHUNK_B64_MAX];
+    size_t n = 0;
+    if (seq_b64_decode(b64, strlen(b64), raw, sizeof(raw), &n) != 0) return "data_b64 is not base64";
+    if (off == 0) {
+        src_drop();
+        s.src = s.ports->alloc(total + 1u);
+        if (!s.src) return "out of memory";
+        s.src_total = total;
+    } else if (!s.src || off != s.src_got || total != s.src_total) {
+        return "chunks must arrive in order, starting at offset 0, with the same total";
+    }
+    if (s.src_got + n > s.src_total) return "more data than total";
+    memcpy(s.src + s.src_got, raw, n);
+    s.src_got += (uint32_t)n;
+    return NULL;
+}
+
 static int op_compile(const char *json, bp_emit_t *e, seq_fail_t *f)
 {
     if (s.active) { f->kind = SEQ_X_BUSY; return -1; }
@@ -108,24 +149,8 @@ static int op_compile(const char *json, bp_emit_t *e, seq_fail_t *f)
         snprintf(f->err.fix, sizeof(f->err.fix), "split the sequence into shorter ones");
         return -1;
     }
-    char b64[CHUNK_B64_MAX + 4];
-    int fit = bp_json_get_fit(json, "data_b64", b64, sizeof(b64));
-    if (fit == 0) return bad(f, "data_b64 required");
-    if (fit < 0) return bad(f, "data_b64 too long: at most 1240 characters per chunk");
-    uint8_t raw[CHUNK_B64_MAX];
-    size_t n = 0;
-    if (seq_b64_decode(b64, strlen(b64), raw, sizeof(raw), &n) != 0) return bad(f, "data_b64 is not base64");
-    if (off == 0) {
-        src_drop();
-        s.src = s.ports->alloc(total + 1u);
-        if (!s.src) return bad(f, "out of memory");
-        s.src_total = total;
-    } else if (!s.src || off != s.src_got || total != s.src_total) {
-        return bad(f, "chunks must arrive in order, starting at offset 0, with the same total");
-    }
-    if (s.src_got + n > s.src_total) return bad(f, "more data than total");
-    memcpy(s.src + s.src_got, raw, n);
-    s.src_got += (uint32_t)n;
+    const char *why = take_chunk(json, off, total);
+    if (why) return bad(f, why);
     const bool dry = bp_json_flag(json, "dry_run");
     begin_ok(e);
     if (s.src_got < s.src_total) {
@@ -158,11 +183,14 @@ static int op_compile(const char *json, bp_emit_t *e, seq_fail_t *f)
             o += sq_u16(r);
         }
     }
-    bp_emit_raw(e, "]");
+    char h[17];
+    prog_hash(out, plen, h);
+    bp_emit(e, "],\"prog_hash\":\"%s\"", h);
     end_ok(e);
     if (dry) { s.ports->release(out); return 0; }
     if (s.prog) s.ports->release(s.prog);
     s.prog = out; s.prog_len = plen;
+    memcpy(s.hash, h, sizeof(h));
     run_drop();
     return 0;
 }
@@ -175,7 +203,10 @@ static void emit_chunk(bp_emit_t *e, uint32_t off)
     const seq_run_t *r = &s.run;
     const uint32_t total = r->result_len;
     uint32_t n = off < total ? total - off : 0;
-    if (n > RESULT_CHUNK) n = RESULT_CHUNK;
+    if (n > RESULT_CHUNK) {   /* the cut on a character's start: a UTF-8 character split over two replies is not JSON text */
+        n = RESULT_CHUNK;
+        while (n > RESULT_CHUNK - 4u && ((uint8_t)r->result[off + n] & 0xC0u) == 0x80u) n--;
+    }
     char tmp[RESULT_CHUNK + 1];
     if (n) memcpy(tmp, r->result + off, n);
     tmp[n] = '\0';
@@ -187,6 +218,11 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
 {
     if (s.active) { f->kind = SEQ_X_BUSY; return -1; }
     if (!s.prog) { f->kind = SEQ_X_NO_PROGRAM; return -1; }
+    {   /* prog_hash: the program the client compiled, else seq_no_program (it compiles again) */
+        char h[24];
+        const int hf = bp_json_get_fit(json, "prog_hash", h, sizeof(h));
+        if (hf < 0 || (hf > 0 && strcmp(h, s.hash) != 0)) { f->kind = SEQ_X_NO_PROGRAM; return -1; }
+    }
     run_drop();
     seq_opts_t o;   /* prepare parses the request's options (seq_prep.c: in the seqp image on the pod) */
     memset(&o, 0, sizeof(o));
@@ -227,6 +263,7 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
     begin_ok(e);
     if (async) {
         s.active = true;
+        s.run.bg = true;
         bp_emit(e, "\"started\":true,\"run_id\":%lu,\"status\":\"running\"", (unsigned long)s.run.run_id);
         end_ok(e);
         return 0;

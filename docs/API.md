@@ -4169,8 +4169,8 @@ Tier T1. One command with an `op`:
 
 | `op` | Fields | Reply |
 |------|--------|-------|
-| `compile` | `offset`, `total`, `data_b64` (up to 1240 characters per chunk, standard or URL base64), `line_offset`, `dry_run` | `received`, and on the last chunk `compiled`, `prog_bytes`, `steps`, `params` (`name`, `required`) |
-| `run` | `args` (object), `wiring` (object: name to `"LA5"` or `"3v3"`), `timeout_s` (default 60, up to 600), `async`, the timing options `trigger_out`, `mark_steps`, `require`, `allow_overlap` ([Timing levels](#timing-levels)), `capture` ([Capture during a run](#capture-during-a-run)), `start_on`, `start_timeout_ms` ([Waiting for an edge](#waiting-for-an-edge)), and `link_timeout_ms`, `max_misses`, `miss_ignore`, `safe_state_on` ([Safety](#safety-safe-state-monitors-link-loss)) | sync: `run_id`, `status`, and the first slice of the result (`total`, `offset`, `data`); async: `started`, `run_id`, `status:"running"` |
+| `compile` | `offset`, `total`, `data_b64` (up to 1240 characters per chunk, standard or URL base64), `line_offset`, `dry_run` | `received`, and on the last chunk `compiled`, `prog_bytes`, `steps`, `params` (`name`, `required`), `prog_hash` (16 hex digits: the built-in table's hash and a CRC-32 of the program) |
+| `run` | `prog_hash` (optional: the program the client compiled; another one loaded meanwhile answers `BP0106` `seq_no_program`, compile again), `args` (object), `wiring` (object: name to `"LA5"` or `"3v3"`), `timeout_s` (default 60, up to 600), `async`, the timing options `trigger_out`, `mark_steps`, `require`, `allow_overlap` ([Timing levels](#timing-levels)), `capture` ([Capture during a run](#capture-during-a-run)), `start_on`, `start_timeout_ms` ([Waiting for an edge](#waiting-for-an-edge)), and `link_timeout_ms`, `max_misses`, `miss_ignore`, `safe_state_on` ([Safety](#safety-safe-state-monitors-link-loss)) | sync: `run_id`, `status`, and the first slice of the result (`total`, `offset`, `data`); async: `started`, `run_id`, `status:"running"` |
 | `status` | `run_id` | `program`, `running`, `done`, `run_id`, `steps`, `step`, `status` |
 | `result` | `run_id`, `offset` | `run_id`, `status`, `total`, `offset`, `data`: a slice of the result JSON text; `offset` and `total` are bytes of that text |
 | `abort` | `run_id` | `aborted`: the body stops, `safe_state` runs (when the program has one), then `finally` |
@@ -4504,7 +4504,9 @@ def ramp_check(bp, n=20):
   stops, `finally` runs). Deadlines nest at most 4 deep. `T` counts from the block's place on the
   timeline (after a `sleep()` before it, from the sleep's end). A step that started before the deadline
   finishes; when it was a read whose result ends the `while` loop (or meets a polled wait), the loop
-  ends by its condition and the block is not expired.
+  ends by its condition and the block is not expired. A `wait_for` on an edge, UART or CAN inside the
+  block ends with it (no `wait_timeout`). Leaving the body (its end, `return`, a fault, an abort) ends every
+  deadline: none runs on into `safe_state` or `finally`.
 - **break** and **continue** work in both loops (not across a `with deadline` block). **return** may
   appear anywhere in the body or `finally`; it ends that section (`finally` still runs after the body).
 - **Polled waits.** `bp.wait_for(condition, timeout=T, every=E)` reads until the condition is true,
@@ -4690,7 +4692,13 @@ New top-level members (each only when the program uses it):
 - `link`: `timeout_ms`, `last_seen_us`, `lost` (`null`, `"closed"` or `"timeout"`), `lost_us`.
 - `max_duration`: per output that was set `i`, `line`, `output` (`LA13`, `dac:cal1`, `rail:5v`,
   `current_out`), `limit_us`, `set_us`, `reset_us`, `late_us`, `expired`, `at_run_end`, `reset_ok`.
-- `timing` gains `misses`, `max_misses`, `load_pct` (the pod's busy share of the body) and `monitor_ns`.
+- `timing` gains `misses`, `max_misses`, `load_pct` (the pod's busy share of the body), `monitor_ns`, and `yields`:
+  how often the pod gave the network and the watchdog a tick in a stretch of steps closer than 1.5 ms (one
+  every 20 ms, where no timed step is near).
+
+An `async` run keeps the sync timing: the pod leaves its other work (polls, queued commands) only when the
+next timed step, monitor sample or `max_duration` timer is more than 4.5 ms away. A command sent during an
+async run may wait that long.
 
 Fault categories: `monitor`, `safe_state`, `max_duration`, `connection`, and `timing` with
 `monitor_gap` or `max_misses_exceeded`.
@@ -4776,7 +4784,7 @@ The result's `capture` object:
 |-------|---------|
 | `la_rate_hz`, `adc_rate_hz` | the rates the capture ran at (24 MHz over a whole divider); `null` for a stream not captured |
 | `la_samples`, `adc_samples` | the samples kept, what `capture_read` sends |
-| `la_t0_sample`, `adc_t0_sample` | where t0 falls in each stream: a sample index with a fraction. A step whose `effect_us` is `e` (hard or bounded) is at sample `la_t0_sample + e * la_rate_hz / 1e6 * (1 + ppm / 1e6)`, with `ppm` from `timing.fpga.ppm`: the captures run on the FPGA's clock, the result's times on the sequence clock, tens of ppm apart (about 90 us after a 2 s wait). Without hard steps (no `timing.fpga`) leave the factor out |
+| `la_t0_sample`, `adc_t0_sample` | where t0 falls in each stream: a sample index with a fraction. A step whose `effect_us` is `e` (hard or bounded) is at sample `la_t0_sample + e * la_rate_hz / 1e6 * (1 + ppm / 1e6)`, with `ppm` from `timing.fpga.ppm`: the captures run on the FPGA's clock, the result's times on the sequence clock, tens of ppm apart (about 90 us after a 2 s wait). A run with a capture always has `timing.fpga`, also without hard steps |
 | `pre_us` | how long before t0 LA sample 0 was planned (raised from the request when the start write needed the room) |
 | `start_us`, `stop_us` | the start (the capture command's edge) and the last kept sample, from t0 |
 | `t0_uncertainty_ns` | how well t0 is placed in the samples, see below |

@@ -50,7 +50,8 @@ static bool f_gate(void *c, const char *verb, const char *json, char *code, size
     return true;
 }
 static uint32_t f_ticks(void *c) { (void)c; g_clock += 1000; return (uint32_t)g_clock; }
-static void f_idle(void *c) { (void)c; g_clock += SEQ_TICKS_PER_S / 1000; }
+static unsigned g_idles;
+static void f_idle(void *c) { (void)c; g_idles++; g_clock += SEQ_TICKS_PER_S / 1000; }
 static bool f_aborted(void *c) { (void)c; return g_abort_after && g_ncalls >= (unsigned)g_abort_after; }
 static int f_wire(void *c, const char *name, char *out, size_t cap)
 {
@@ -121,7 +122,7 @@ static size_t g_plen;
 
 static void reset(void)
 {
-    g_ncalls = 0; g_clock = 0x1000; g_fail_verb = NULL; g_gate_refuse = NULL; g_abort_after = 0;
+    g_ncalls = 0; g_idles = 0; g_clock = 0x1000; g_fail_verb = NULL; g_gate_refuse = NULL; g_abort_after = 0;
 }
 
 static void compile(const char *src)
@@ -982,6 +983,101 @@ static void test_safety(void)
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 
+/* review finding 1: a dense stretch (a loop with 1 ms periods, a polled wait every 100 us) gives the CPU away every
+   20 ms (the network task and the watchdog run), wherever no timed step is close */
+static void test_yield(void)
+{
+    seq_run_t r;
+    if (run_src("def f(bp):\n    for i in range(400):\n        bp.ping()\n        sleep(1 * ms)\n", &r) == 0) {
+        const double span = g_ncalls ? us(g_calls[0].at, g_calls[g_ncalls - 1].at) : 0;
+        CHECK(g_ncalls == 400 && !r.failed, "loop: %u calls", g_ncalls);
+        CHECK(g_idles >= 15 && r.yields >= 15, "loop: %u idle calls, %u yields over %.0f us", g_idles, (unsigned)r.yields, span);
+        CHECK(strstr(r.result, "\"yields\":"), "loop: yields in timing: %s", r.result);
+        seq_run_free(&r);
+    }
+    if (run_src("def f(bp):\n    bp.wait_for(bp.gpio(3).read() == 0, timeout=300 * ms, every=1 * ms)\n    bp.ping()\n", &r) == 0) {
+        CHECK(g_idles >= 8, "polled wait: %u idle calls in 300 ms", g_idles);
+        seq_run_free(&r);
+    }
+}
+
+/* review finding 2: leaving the body inside a deadline (return, a failed check, an abort) must not leave it armed: it
+   expired in finally and jumped back, finally ran twice */
+static void test_leave_body(void)
+{
+    static const char *const srcs[] = {
+        "def f(bp):\n    try:\n        with deadline(5 * ms):\n            bp.ping()\n            return\n    finally:\n"
+        "        bp.gpio(1).low()\n        sleep(10 * ms)\n        bp.gpio(2).low()\n",
+        "def f(bp):\n    try:\n        with deadline(5 * ms):\n            bp.ping()\n            check(False, \"no\")\n    finally:\n"
+        "        bp.gpio(1).low()\n        sleep(10 * ms)\n        bp.gpio(2).low()\n",
+        "def f(bp):\n    try:\n        with deadline(5 * ms):\n            bp.ping()\n            bp.ping()\n            sleep(1 * ms)\n    finally:\n"
+        "        bp.gpio(1).low()\n        sleep(10 * ms)\n        bp.gpio(2).low()\n",
+    };
+    for (unsigned k = 0; k < 3; k++) {
+        seq_run_t r;
+        reset();
+        if (k == 2) g_abort_after = 1;
+        seq_err_t e;
+        compile(srcs[k]);
+        if (seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) != 0) { CHECK(0, "leave %u: %s", k, e.msg); continue; }
+        g_abort_after = k == 2 ? 1 : 0;
+        seq_run_sync(&r);
+        unsigned lows = 0;
+        for (unsigned i = 0; i < g_ncalls; i++) if (strstr(g_calls[i].json, "\"gpio\"") && strstr(g_calls[i].json, "\"la\":1,")) lows++;
+        if (lows != 1) for (unsigned i = 0; i < g_ncalls; i++) printf("  %u %s\n", i, g_calls[i].json);
+        CHECK(lows == 1, "leave %u: finally's first step ran %u times", k, lows);
+        CHECK(!strstr(r.result, "\"category\":\"deadline\""), "leave %u: no deadline category: %s", k, r.result);
+        seq_run_free(&r);
+    }
+}
+
+/* review 11: a best-effort step that takes 3 s: the next step's lateness saturates, never wraps negative */
+static void test_late_saturates(void)
+{
+    seq_run_t r;
+    reset();
+    g_read_cost = 3ull * SEQ_TICKS_PER_S;
+    if (run_src("def f(bp):\n    v = bp.gpio(3).read()\n    sleep(1 * ms)\n    bp.gpio(1).high()\n    sleep(1 * ms)\n    bp.ping()\n", &r) == 0) {
+        for (unsigned i = 0; i < r.nsteps; i++)
+            CHECK(r.res[i].late_ns >= 0, "step %u: late_ns %ld (wrapped)", i, (long)r.res[i].late_ns);
+        CHECK(!strstr(r.result, "\"late_us\":-"), "no negative lateness: %s", r.result);
+        seq_run_free(&r);
+    }
+    g_read_cost = 0;
+}
+
+/* review 14: a deadline bounds a UART wait inside it: the block ends at 5 ms, no wait_timeout */
+static void test_deadline_wait(void)
+{
+    seq_run_t r;
+    g_uart_rx = "nothing here";
+    g_uart_ends = 0;
+    if (run_src("def f(bp):\n    with deadline(5 * ms):\n        bp.uart.wait_for(b\"OK\", timeout=200 * ms, rx=3, tx=4, baud=115200)\n    bp.gpio(1).high()\n", &r) == 0) {
+        CHECK(!r.failed && g_ncalls == 1 && !g_uart_armed && g_uart_ends == 1, "deadline wait: %u calls, ends %u: %s", g_ncalls, g_uart_ends, r.result);
+        CHECK(strstr(r.result, "\"expired\":true") && !strstr(r.result, "wait_timeout"), "deadline expired: %s", r.result);
+        const char *g = strstr(r.result, "\"cmd\":\"gpio\"");
+        const char *is = g ? strstr(g, "\"issued_us\":") : NULL;
+        const long at = is ? strtol(is + 12, NULL, 10) : -1;
+        CHECK(at >= 5000 && at < 6500, "the step after the block at %ld us", at);
+        seq_run_free(&r);
+    }
+    g_uart_rx = NULL;
+}
+
+/* review 10: range() near the int32 limit runs its planned count (one pass), no overflow */
+static void test_range_limit(void)
+{
+    seq_run_t r;
+    if (run_src("def f(bp):\n    for i in range(2147483000, 2147483647, 1000):\n        bp.ping()\n", &r) == 0) {
+        CHECK(g_ncalls == 1, "range near INT32_MAX: %u passes", g_ncalls);
+        seq_run_free(&r);
+    }
+    if (run_src("def f(bp):\n    for i in range(-2147483000, -2147483647, -1000):\n        bp.ping()\n", &r) == 0) {
+        CHECK(g_ncalls == 1, "range near INT32_MIN: %u passes", g_ncalls);
+        seq_run_free(&r);
+    }
+}
+
 int main(void)
 {
     test_uart_wait();
@@ -991,6 +1087,11 @@ int main(void)
     test_vars();
     test_flow_capture();
     test_flow_loop();
+    test_yield();
+    test_leave_body();
+    test_late_saturates();
+    test_deadline_wait();
+    test_range_limit();
     test_flow_branch();
     test_flow_wait();
     test_flow_times();

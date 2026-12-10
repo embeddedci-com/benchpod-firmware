@@ -279,6 +279,67 @@ static void test_link(void)
     CHECK(!seq_cmd_running() && g_ncalls == 1, "closed: %u calls", g_ncalls);
 }
 
+static bool utf8_whole(const char *t)
+{
+    const size_t n = strlen(t);
+    if (n && ((uint8_t)t[0] & 0xC0u) == 0x80u) return false;   /* starts inside a character */
+    size_t i = n;
+    while (i > 0 && ((uint8_t)t[i - 1] & 0xC0u) == 0x80u) i--;   /* the last character's start */
+    if (i == 0) return n == 0;
+    const uint8_t b = (uint8_t)t[i - 1];
+    const size_t want = b < 0x80u ? 1u : b >= 0xF0u ? 4u : b >= 0xE0u ? 3u : 2u;
+    return n - (i - 1) == want;
+}
+
+/* review C6: a result slice never splits a UTF-8 character; and the program hash (review 3) */
+static void test_utf8_and_hash(void)
+{
+    int rc;
+    unsigned split = 0, chunks = 0;
+    for (unsigned k = 0; k < 4; k++) {
+        static char src[1600];
+        size_t o = (size_t)snprintf(src, sizeof(src), "def f(bp):\n    bp.ping()\n");
+        for (unsigned c = 0; c < 10; c++) {   /* checks' messages: 10 x 60 bytes of two-byte characters, shifted by k */
+            o += (size_t)snprintf(src + o, sizeof(src) - o, "    check(1 == 1, \"%.*s", (int)k, "xxx");
+            for (unsigned j = 0; j < 30; j++) o += (size_t)snprintf(src + o, sizeof(src) - o, "\xc3\xa9");
+            o += (size_t)snprintf(src + o, sizeof(src) - o, "\")\n");
+        }
+        upload(src, false, &rc);
+        CHECK(rc == 0, "utf8 compile: %s", g_reply);
+        rc = cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\"}");
+        const char *p = strstr(g_reply, "\"run_id\":");
+        const unsigned id = p ? (unsigned)atoi(p + 9) : 0;
+        for (unsigned off = 0;;) {
+            char q[128], txt[1800], dat[1800], tot[16];
+            snprintf(q, sizeof(q), "{\"cmd\":\"sequence\",\"op\":\"result\",\"run_id\":%u,\"offset\":%u}", id, off);
+            if (cmd(1, q) != 0 || !bp_json_object(g_reply, "data", dat, sizeof(dat)) || !bp_json_get(dat, "data", txt, sizeof(txt)) ||
+                !bp_json_get(dat, "total", tot, sizeof(tot))) { CHECK(0, "utf8 result: %s", g_reply); break; }
+            chunks++;
+            if (!utf8_whole(txt)) split++;
+            const size_t n = strlen(txt);
+            off += (unsigned)n;
+            if (off >= (unsigned)atoi(tot) || n == 0) break;
+        }
+    }
+    CHECK(chunks >= 8 && split == 0, "utf8: %u of %u chunks split a character", split, chunks);
+
+    /* the hash: compile answers it, a run naming it runs, another one (another client's program meanwhile) does not */
+    upload("def f(bp):\n    bp.ping()\n", false, &rc);
+    char h[24] = "", dat[1800];
+    CHECK(rc == 0 && bp_json_object(g_reply, "data", dat, sizeof(dat)) && bp_json_get(dat, "prog_hash", h, sizeof(h)) && strlen(h) == 16,
+          "prog_hash: %s", g_reply);
+    char q[160];
+    snprintf(q, sizeof(q), "{\"cmd\":\"sequence\",\"op\":\"run\",\"prog_hash\":\"%s\"}", h);
+    CHECK(cmd(1, q) == 0, "run with its hash: %s", g_reply);
+    upload("def f(bp):\n    bp.gpio(1).high()\n", false, &rc);
+    CHECK(cmd(1, q) < 0 && g_fail.kind == SEQ_X_NO_PROGRAM, "run with an older program's hash: seq_no_program");
+    CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"run\"}") == 0, "run without a hash: %s", g_reply);
+    upload("def f(bp):\n    bp.ping()\n", true, &rc);
+    char h2[24] = "";
+    CHECK(rc == 0 && bp_json_object(g_reply, "data", dat, sizeof(dat)) && bp_json_get(dat, "prog_hash", h2, sizeof(h2)) && !strcmp(h, h2),
+          "same source, same hash: %s / %s", h, h2);
+}
+
 int main(void)
 {
     g_clock = 0x1000;
@@ -286,6 +347,7 @@ int main(void)
     test_errors();
     test_async();
     test_link();
+    test_utf8_and_hash();
     seq_cmd_reset(&k_ports);
     CHECK(g_live == 0, "leak %u", g_live);
     if (fails) { printf("test_seq_cmd: %d FAILED\n", fails); return 1; }

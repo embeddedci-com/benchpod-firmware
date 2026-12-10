@@ -261,7 +261,7 @@ static int dyn_req(const seq_run_t *r, const seq_pstep_t *st, char *out, size_t 
         unsigned q = 0;
         seq_dyn_t d;
         for (; q < n; q++) { memcpy(&d, r->pool + st->dyn - 1u + 4u + q * sizeof(seq_dyn_t), sizeof(d)); if (d.pos == p) break; }
-        if (o + 24u >= cap) return -1;
+        if (o + 28u >= cap) return -1;   /* dyn_num writes up to 26 characters (sign, 15 digits, point, 9 decimals) */
         if (q < n) {
             double v;
             if (deval(r, d.expr, 0, &v) != SEQ_EV_OK) return -1;
@@ -309,7 +309,7 @@ static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t issued)
     const seq_pstep_t *st = &r->steps[i];
     seq_sres_t *rs = &r->res[i];
     rs->late_us = late_us;
-    rs->late_ns = late_us * 1000;
+    rs->late_ns = late_us > 2147483 ? INT32_MAX : late_us < -2147483 ? -INT32_MAX : late_us * 1000;   /* past 2.1 s: saturated */
     rs->issued_us = to_us(issued - r->t0);
     rs->ran = 1;
     if (st->kind == SQ_K_CALL) {
@@ -367,7 +367,7 @@ static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t issued)
 #define POST_GAP_TICKS ((uint64_t)SEQ_POST_GAP_NS * SEQ_TICKS_PER_S / 1000000000ull)
 /* 4 ns a tick: a shift, not a 64-bit division (it runs between hard steps) */
 static uint64_t ns_ticks(uint32_t ns) { return ns / (uint32_t)(1000000000ull / SEQ_TICKS_PER_S); }
-static int32_t ticks_ns(uint64_t t) { return (int32_t)(t * 1000000000ull / SEQ_TICKS_PER_S); }
+static int32_t ticks_ns(uint64_t t) { const uint32_t k = 1000000000u / (uint32_t)SEQ_TICKS_PER_S; return t > (uint64_t)INT32_MAX / k ? INT32_MAX : (int32_t)(t * k); }   /* saturated past 2.1 s */
 /* ticks to us: a 32-bit division when it fits (the hard steps' path), else the 64-bit one */
 static int32_t sto_us(int64_t t)
 {
@@ -558,24 +558,30 @@ SEQ_COLD static int hard_edge(seq_run_t *r, uint64_t *tick, uint32_t *ts)
    (which grows with the distance from the anchor) let it pass. */
 static int64_t h_q_at(const seq_run_t *r, uint64_t tick);
 #define HARD_REFRESH_TICKS (SEQ_TICKS_PER_S / 50u)   /* 20 ms */
-SEQ_COLD static void hard_refresh(seq_run_t *r)
+/* A sync edge now: the anchor and the ratio. 0 when it moved; the old anchor stays when not. */
+SEQ_COLD static int hard_reanchor(seq_run_t *r)
 {
-    if (!r->hard_ok || !r->nhard) return;
-    if (now_ext(r) - r->hl_tick < HARD_REFRESH_TICKS) return;
     uint64_t tk;
     uint32_t t16;
-    if (hard_edge(r, &tk, &t16) != 0) return;   /* the old anchor stays */
+    if (hard_edge(r, &tk, &t16) != 0) return -1;
     const int64_t pred = (h_q_at(r, tk) + 32768) >> 16;
     const int64_t ts = pred + (int16_t)(uint16_t)(t16 - (uint32_t)pred);
     const double dt = (double)(tk - r->hs_tick), dc = (double)(ts - r->hs_ts);
-    if (dt <= 0 || dc <= 0) return;
+    if (dt <= 0 || dc <= 0) return -1;
     const double k = dc / dt;
-    if (!(k > HK_NOM * 0.999 && k < HK_NOM * 1.001)) return;
+    if (!(k > HK_NOM * 0.999 && k < HK_NOM * 1.001)) return -1;
     r->hk = k;
     r->h_kq = (uint64_t)(k * 281474976710656.0 + 0.5);
     r->h_rq = (uint64_t)(4294967296.0 / k + 0.5);
     r->hl_tick = tk;
     r->hl_ts = ts;
+    return 0;
+}
+SEQ_COLD static void hard_refresh(seq_run_t *r)
+{
+    if (!r->hard_ok || (!r->nhard && r->cap.state == SEQ_CAPS_OFF)) return;
+    if (now_ext(r) - r->hl_tick < HARD_REFRESH_TICKS) return;
+    (void)hard_reanchor(r);
 }
 
 /* Before t0: nothing armed, the sync edges. hard_ok false: the hard steps run bounded (SEQ_HR_FALLBACK). */
@@ -585,7 +591,8 @@ SEQ_COLD static void hard_sync(seq_run_t *r)
     r->h_arm_max = r->h_stat_max = r->h_prep_max = r->h_post = r->h_check_max = 0;
     r->h_slack_min = r->h_gap_min = UINT32_MAX;
     r->h_prev_end = 0;
-    if ((!r->nhard && !r->nwait && r->start_la <= 0) || !r->h.hard_arm) return;
+    /* a captured run too: the capture runs on the FPGA's clock, the result's ppm lets the SDK match its times */
+    if ((!r->nhard && !r->nwait && r->start_la <= 0 && r->cap.state != SEQ_CAPS_ARMED) || !r->h.hard_arm) return;
     uint64_t t0k, t1k;
     uint32_t ts0, ts1;
     if (r->h.hard_arm(r->h.ctx, NULL) != 0 || hard_edge(r, &t0k, &ts0) != 0) return;
@@ -735,7 +742,7 @@ static uint64_t h_tick_at(const seq_run_t *r, int64_t q)
 SEQ_COLD static int wait_begin(seq_run_t *r, int la, uint8_t edge, uint32_t to_us, bool armed, uint64_t set_at)
 {
     if (!armed && (!r->h.hard_edge || r->h.hard_edge(r->h.ctx, (uint8_t)((la - 1) | (edge << 4))) != 0)) return -1;
-    r->w_set = armed ? set_at : now_ext(r);
+    r->w_set = r->w_poll = armed ? set_at : now_ext(r);
     r->w_dl = r->w_set + (uint64_t)to_us * (SEQ_TICKS_PER_S / 1000000u);
     r->wslow = to_us > SEQ_WAIT_SPIN_MAX_US;
     return 0;
@@ -848,12 +855,24 @@ SEQ_COLD static int wait_poll(seq_run_t *r)
     if (sr == 0 && (b[0] & SEQ_HS_EDGE)) {
         uint64_t tick = s1;
         int64_t ts = 0, eq = 0;
-        const bool exact = r->hard_ok;
-        if (exact) {   /* the edge is before the read's end: the timestamp nearest below it (2.7 ms of counter) */
-            const int64_t ref = ((h_q_at(r, s1) + 32768) >> 16) + 64;
-            ts = ref - (int64_t)(uint16_t)((uint32_t)ref - h_ts16(b));
+        /* exact only when the poll before this one was less than a counter period (2.73 ms) ago: else the edge
+           may be older than the 16-bit timestamp tells */
+        bool exact = r->hard_ok && s1 - r->w_poll < ns_ticks(SEQ_WAIT_POLL_GAP_NS);
+        if (exact) {
+            /* a sync edge right now, and the edge's timestamp back from it (less than a period before it): the
+               anchor of a long wait is old, its prediction off by the ratio's error times the wait (3 ppm over 60 s:
+               4320 clocks), and an unwrap against it lost a period */
+            const uint32_t e16 = h_ts16(b);
+            if (hard_reanchor(r) == 0) ts = r->hl_ts - (int64_t)(uint16_t)((uint32_t)r->hl_ts - e16);
+            else {   /* no sync edge: the timestamp nearest below the read's end, on the old anchor */
+                const int64_t ref = ((h_q_at(r, s1) + 32768) >> 16) + 64;
+                ts = ref - (int64_t)(uint16_t)((uint32_t)ref - e16);
+            }
             eq = (ts << 16) - (int64_t)SEQ_EDGE_SYNC_HCLK * 32768;
             tick = h_tick_at(r, eq);
+        } else if (r->hard_ok) {   /* seen at the read: the FPGA counter there, for the hard steps after it */
+            eq = h_q_at(r, s1);
+            ts = eq >> 16;
         }
         wait_end(r);
         /* seen later than the detection budget (a step before the wait ran on after the edge, a busy pod): the steps
@@ -884,6 +903,7 @@ SEQ_COLD static int wait_poll(seq_run_t *r)
         r->next++;
         return 1;
     }
+    r->w_poll = s1;
     if (sr == 0 && s1 <= r->w_dl) return r->wslow ? 0 : 1;
     /* the timeout (or the status read failed): a wait_timeout / start_timeout fault, the body stops, finally runs */
     wait_end(r);
@@ -971,7 +991,11 @@ SEQ_COLD static int cap_start(seq_run_t *r, uint64_t now)
 static void occ_close(seq_run_t *r, unsigned i);
 static void finish(seq_run_t *r)
 {
-    if (r->hard_ok) seq_hard_k_cache = r->hk = (double)r->h_kq / 281474976710656.0;
+    if (r->hard_ok) {
+        r->hk = (double)r->h_kq / 281474976710656.0;
+        /* the next run's ratio: only one measured over 100 ms or more (one clock in 2.4 million: 0.4 ppm) */
+        if (r->hl_tick - r->hs_tick >= SEQ_TICKS_PER_S / 10u) seq_hard_k_cache = r->hk;
+    }
     posts(r);
     uart_end_now(r);
     mark_reset(r);
@@ -1097,7 +1121,11 @@ SEQ_COLD static void dl_expire(seq_run_t *r, uint64_t now)
     shift_t0(r, (int64_t)(now - (r->t0 + r->steps[end].t)));
     jump_to(r, end + 1u);
     reanchor(r, now_ext(r));
-    if (ds->flags & SQ_SF_FAULT) { faultm(r, d, (ds->flags & SQ_SF_WAIT) ? SEQ_FM_WAIT_POLL : SEQ_FM_DEADLINE); r->fcat = SEQ_FC_DEADLINE; }
+    if (ds->flags & SQ_SF_FAULT) {
+        const bool first = !r->failed;   /* the run's category: only when this is its first fault */
+        faultm(r, d, (ds->flags & SQ_SF_WAIT) ? SEQ_FM_WAIT_POLL : SEQ_FM_DEADLINE);
+        if (first) r->fcat = SEQ_FC_DEADLINE;
+    }
 }
 
 /* Run the flow step at r->next. */
@@ -1139,9 +1167,9 @@ SEQ_COLD static void flow_step(seq_run_t *r, const seq_pstep_t *st)
         break;
     case SQ_K_LOOP_END: {
         const seq_pstep_t *l = &r->steps[st->tgt - 1u];
-        const int32_t v = r->lv[st->slot] + l->inc;
+        const int64_t v = (int64_t)r->lv[st->slot] + l->inc;   /* 64 bits: range() near the int32 limit ends, never wraps */
         take = (st->flags & SQ_SF_WHILE) || (l->inc > 0 ? v < l->hi : v > l->hi);
-        if (take) { r->lv[st->slot] = v; r->lc[st->slot]++; }
+        if (take) { r->lv[st->slot] = (int32_t)v; r->lc[st->slot]++; }
         else r->lc[st->slot] = 0;
         break;
     }
@@ -1406,18 +1434,18 @@ SEQ_COLD static int pre_item(seq_run_t *r, uint64_t now, uint64_t start, bool st
     uint64_t item = start;
     if (r->mon_on) { const uint64_t m = mon_next(r); if (m < item) item = m; }
     if (r->md_min < item) item = r->md_min;
-    if (item > now + SEQ_SPIN_TICKS) return 1;
+    /* an async run gives the worker its whole loop (I2C polls, queued commands) and a tick: only that far ahead */
+    if (item > now + SEQ_SPIN_TICKS + (r->bg ? ns_ticks(SEQ_ASYNC_LOOP_NS) : 0u)) return 1;
     if (item < start && item <= now) {   /* a sample or a timer before the step */
         if (r->md_min <= now) { md_expire(r, now); return 2; }
         const int k = mon_pick(r, now, start > now ? start - now : 0u);
         if (k >= 0) { mon_sample(r, (unsigned)k); return 2; }
         item = start;   /* no room: it slips past the step */
     }
-    /* an async run with commands queued: the worker takes them (the step is beyond the spin range; a sample may slip) */
-    if (start > now + SEQ_SPIN_TICKS && item > now + ns_ticks(SEQ_WAKE_MIN_NS) && r->h.work_waiting && r->h.work_waiting(r->h.ctx)) return 1;
     if (r->h.sleep_until && r->async < 0 && (!step || item + ns_ticks(SEQ_WAKE_STEP_NS) <= start) && item > now + ns_ticks(SEQ_WAKE_MIN_NS)) {
         if (next_window(r, now) > POST_GAP_TICKS) posts(r);
         r->h.sleep_until(r->h.ctx, (uint32_t)(item - ns_ticks(SEQ_WAKE_EARLY_NS)));
+        r->pump_in = 0;   /* the other tasks ran */
         return 2;
     }
     if (item < start) { while (now_ext(r) < item) { } return 2; }   /* a sample or a timer just ahead of the step */
@@ -1451,6 +1479,7 @@ SEQ_COLD static int sec_end(seq_run_t *r)
         while (r->pend > r->next && r->steps[r->pend - 1u].sec == SQ_SEC_MON) r->pend--;
         r->t0 = r->tb = r->t0b = now_ext(r) + r->lead[1];
         r->link_seen = r->t0b;
+        r->pump_in = 0;   /* hard_sync's 10 ms went to idle calls */
         if (r->hard_ok) {   /* t0 on the FPGA counter (Q16; the double for the result) */
             r->ht0_q = (r->hl_ts << 16) + (int64_t)mulq32(r->t0 - r->hl_tick, r->h_kq);
             r->ht0 = (double)r->ht0_q / 65536.0;
@@ -1463,7 +1492,13 @@ SEQ_COLD static int sec_end(seq_run_t *r)
     }
     if (r->phase == 1u) {
         if (r->aborted || r->timed_out) cap_stop(r, SEQ_CAPE_ABORTED, true);
+        /* leaving the body, by its end, return, a fault, abort, timeout or a trip: everything the body had armed */
         if (r->wst || ((r->nwait || r->start_la > 0) && r->failed)) wait_end(r);   /* the latch off */
+        if (r->cap.state != SEQ_CAPS_OFF) hard_refresh(r);   /* a captured run's ppm over the whole body */
+        r->wst = 0;
+        r->w_pre = 0;
+        r->dmask = 0;   /* a deadline left armed would expire in finally and jump back (finally ran twice) */
+        dl_update(r);
         mark_reset(r);
         r->body_end = now_ext(r);
         mon_stop(r, r->body_end);
@@ -1517,6 +1552,7 @@ SEQ_HOT int seq_pump(seq_run_t *r)
         while (r->pend < r->nsteps && r->steps[r->pend].sec == SQ_SEC_SETUP) r->pend++;
         for (unsigned k = 0; k < r->nmon; k++) r->mon[k].first_viol = -1;
     }
+    r->pump_in = 0;   /* set at the first step check: no extra clock read */
     for (;;) {
         if (r->phase >= SEQ_PH_DONE) return SEQ_PUMP_DONE;
         if (!r->aborted && r->h.aborted && r->h.aborted(r->h.ctx)) {
@@ -1557,6 +1593,14 @@ SEQ_HOT int seq_pump(seq_run_t *r)
             continue;
         }
         uint64_t now = now_ext(r);
+        /* a dense stretch (a loop, a polled wait, monitors): after 20 ms one tick for the network and the watchdog,
+           where no timed step's window is close and no transfer or edge wait runs */
+        if (!r->pump_in) r->pump_in = now;
+        else if (now - r->pump_in > ns_ticks(SEQ_YIELD_NS) && r->async < 0 && !r->wst && next_window(r, now) > SEQ_SPIN_TICKS) {
+            r->yields++;
+            posts(r);
+            return SEQ_PUMP_PENDING;
+        }
         if (r->phase == 1u && r->cap.state == SEQ_CAPS_ARMED) {   /* the capture's start, before the trigger and the steps */
             if (cap_start(r, now) == 1) return SEQ_PUMP_PENDING;
             continue;
@@ -1567,6 +1611,15 @@ SEQ_HOT int seq_pump(seq_run_t *r)
             r->trig_done = true;
             if (run_split(r, r->trig_frame, target, &r->trig_res) == 0) r->trig_post = true;
             else faultm(r, r->next, SEQ_FM_TRIGGER);
+            continue;
+        }
+        if (r->wst == 2u && r->dmask && now >= r->dl_min) {   /* a deadline around a wait bounds it: the block ends */
+            seq_sres_t *ws = &r->res[r->next];
+            ws->ran = 1;
+            ws->issued_us = sto_us((int64_t)(r->w_set - r->t0));
+            ws->end_us = sto_us((int64_t)(now - r->t0));
+            wait_end(r);
+            dl_expire(r, now);
             continue;
         }
         if (r->wst) {   /* a wait: poll its latch */

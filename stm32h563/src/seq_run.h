@@ -280,6 +280,9 @@ typedef struct {
 #define SEQ_SAFE_SLEEP_MAX_MS 100u       /* safe_state's sleeps together */
 #define SEQ_WAKE_MIN_NS      80000u      /* the executor sleeps (the wake timer) when its next item is further away */
 #define SEQ_WAKE_EARLY_NS    50000u      /* and wakes this long before it */
+#define SEQ_YIELD_NS         20000000u   /* the executor spins at most this long, then yields one tick (network, watchdog) */
+#define SEQ_WAIT_POLL_GAP_NS 2500000u   /* an edge wait's polls further apart: its timestamp is not exact */
+#define SEQ_ASYNC_LOOP_NS    3000000u   /* async: the worker's loop and tick may take this long between two pumps */
 #define SEQ_WAKE_STEP_NS     500000u     /* never closer to a step than this: the last stretch is spun (the code stays cached) */
 #define SEQ_MON_GPIO_NS      15000u      /* a GPIO monitor sample's executor time (the read frame, the guard, the check) */
 #define SEQ_MON_ADC_NS       100000u     /* an ADC monitor sample's (the arm, the burst, the read back) */
@@ -424,11 +427,15 @@ typedef struct seq_run {
     uint16_t    nwait;                /* wait_for steps */
     uint8_t     wst;                  /* 0 none, 1 start_on's edge, 2 a wait_for step's (r->next) */
     bool        uend;                 /* a UART wait ended: the UART and its pins still to put back (off the timed path) */
+    bool        bg;                   /* an async run: pumped by the worker's loop (seq_cmd sets it) */
+    uint64_t    pump_in;              /* when seq_pump was entered (the executor's last yield) */
+    uint32_t    yields;               /* SEQ_YIELD_NS: the executor gave the CPU away in a dense stretch */
     bool        wslow;                /* the wait idles between polls (its timeout is over SEQ_WAIT_SPIN_MAX_US) */
     uint64_t    w_set, w_dl;          /* the latch was set at; the wait times out at */
     uint64_t    u_last, u_spin0;      /* a UART/CAN wait: the last poll that read bytes; when its polling without a break began */
     uint8_t     uwin[SEQ_UART_PAT_MAX];   /* bp.uart.wait_for: the last bytes received (un of them) */
     uint8_t     un;
+    uint64_t    w_poll;               /* the edge wait's last status read (a gap over a counter period: not exact) */
     uint64_t    w_pre;                /* the step before the wait set the latch at this tick (0: the wait sets it) */
     int8_t      start_la;             /* start_on's pin (0: none) */
     uint8_t     start_edge;           /* SEQ_EDGE_* */
