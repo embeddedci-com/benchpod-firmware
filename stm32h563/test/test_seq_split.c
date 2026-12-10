@@ -2567,6 +2567,18 @@ static void test_safety_bench(void)
     CHECK(g_clock - c0 >= 100u * (SEQ_TICKS_PER_S / 1000u), "the body holds its last sleep: %.1f ms", (double)(g_clock - c0) / (SEQ_TICKS_PER_S / 1000u));
     seq_run_free(&r);
 
+    /* bench 5d (86373bc0): power_on(max_duration=50 ms), sleep(100 ms) in a try, finally reads and switches off */
+    CHECK(prep(&r, "def f(bp, rail=\"5v\"):\n    try:\n        bp.power_on(rail, max_duration=50 * ms)\n        sleep(100 * ms)\n"
+                   "    finally:\n        sleep(50 * ms)\n        bp.power_status()\n        bp.power_off(rail)\n", NULL, &e) == 0, "prepare 5d: %s", e.msg);
+    {
+        const unsigned i0 = g_i2cn;
+        seq_run_sync(&r);
+        const char *res5 = r.result ? r.result : "";
+        CHECK(r.res[0].ran == 1 && g_i2cn > i0 && strstr(res5, "\"cat\":\"max_duration\"") && !strstr(res5, "did not end in time"),
+              "5d: the power write ends in time, the timer expires: %s", res5);
+    }
+    seq_run_free(&r);
+
     seq_hooks_t h = k_pod;
     h.pin_before = h_pin_before13;
     static const char *kmd = "def f(bp):\n    bp.gpio(13).high(max_duration=2 * ms)\n    sleep(5 * ms)\n    bp.gpio(4).high()\n";
@@ -2597,15 +2609,19 @@ static void test_safety_bench(void)
           "ADC monitor + capture: %d %s | %s | %s", e.code, e.bp, e.msg, e.fix);
     seq_run_free(&r);
 
-    /* an ADC monitor: one read before t0, its result dropped (bench c5679357: the run's first read-back took 87 us more) */
+    /* an ADC monitor is one (its every from 500 us, its cost; mon_check never matched the verb before) */
     CHECK(prep(&r, "def f(bp):\n    with setup():\n        bp.dac_output(\"cal1\", 1.0)\n    sleep(25 * ms)\n"
                    "    with monitor(bp.adc_read(\"cal1\") < 1.5, every=500 * us):\n        sleep(5 * ms)\n", NULL, &e) == 0, "prepare adc mon: %s", e.msg);
     {
         const unsigned c0 = g_cap_execs;
         seq_run_sync(&r);
-        CHECK(r.nmon == 1 && r.mon[0].adc && r.mon[0].samples >= 8 && g_cap_execs - c0 == r.mon[0].samples + 1u,
+        CHECK(r.nmon == 1 && r.mon[0].adc && r.mon[0].samples >= 8 && g_cap_execs - c0 == r.mon[0].samples,
               "adc monitor: %u samples, %u captures: %s", r.mon[0].samples, g_cap_execs - c0, r.result ? r.result : "");
     }
+    seq_run_free(&r);
+    CHECK(prep(&r, "def f(bp):\n    with setup():\n        bp.dac_output(\"cal1\", 1.0)\n    sleep(25 * ms)\n"
+                   "    with monitor(bp.adc_read(\"cal1\") < 1.5, every=100 * us):\n        sleep(5 * ms)\n", NULL, &e) != 0 && strstr(e.msg, "500 us"),
+          "an ADC monitor every 100 us: %s", e.msg);
     seq_run_free(&r);
 
     /* a DAC level's reset (bench 5e: the handler was 745 us late): bounded when no body step moves the path */

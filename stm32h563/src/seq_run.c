@@ -1499,7 +1499,12 @@ SEQ_COLD static int pre_item(seq_run_t *r, uint64_t now, uint64_t start, bool st
     if (r->mon_on) { const uint64_t m = mon_next(r); if (m < item) item = m; }
     if (r->md_min < item) item = r->md_min;
     /* an async run gives the worker its whole loop (I2C polls, queued commands) and a tick: only that far ahead */
-    if (item > now + SEQ_SPIN_TICKS + (r->bg ? ns_ticks(SEQ_ASYNC_LOOP_NS) : 0u)) return 1;
+    if (item > now + SEQ_SPIN_TICKS + (r->bg ? ns_ticks(SEQ_ASYNC_LOOP_NS) : 0u)) {
+        /* an I2C power write still running is fed here, not once per worker tick: its second byte and its end came
+           1 ms apart and passed the 2 ms bound (bench 5d, 86373bc0: "the I2C transfer did not end in time") */
+        if (r->async >= 0) { async_poll(r, false); return 2; }
+        return 1;
+    }
     if (item < start && item <= now) {   /* a sample or a timer before the step */
         if (r->md_min <= now) { md_expire(r, now); return 2; }
         const int k = mon_pick(r, now, start > now ? start - now : 0u);
@@ -1515,29 +1520,6 @@ SEQ_COLD static int pre_item(seq_run_t *r, uint64_t now, uint64_t start, bool st
     }
     if (item < start) { while (now_ext(r) < item) { } return 2; }   /* a sample or a timer just ahead of the step */
     return 0;
-}
-
-/* Before t0: one read of each ADC monitor, its result dropped. The run's first ADC read took 87 us more than the
-   later ones in its read-back (bench, c5679357: read_ns 87112 against 1484), the first sample's reaction with it. */
-SEQ_COLD static void mon_prime(seq_run_t *r)
-{
-    for (unsigned k = 0; k < r->nmon; k++) {
-        const seq_mon_t *m = &r->mon[k];
-        if (!m->adc) continue;
-        for (unsigned j = 0; j < m->nrd; j++) {
-            const seq_pstep_t *st = &r->steps[m->rd[j]];
-            const seq_frame_t *f = frame_at(r, st->frame);
-            seq_sres_t rs = r->res[m->rd[j]];
-            if ((f->flags & SEQ_FF_PRE) && (!r->h.split_pre || r->h.split_pre(r->h.ctx, f, false) != 0)) continue;
-            if (run_split(r, st->frame, now_ext(r), &rs) != 0) {
-                if (f->flags & SEQ_FF_PRE) r->h.split_pre(r->h.ctx, f, true);
-                continue;
-            }
-            char why[8];
-            double v;
-            if (r->h.split_post) (void)r->h.split_post(r->h.ctx, f, &v, why, sizeof(why));
-        }
-    }
 }
 
 /* A section's end (or a failed setup): the next section's start, or the run's end. -1: go on; else seq_pump's return.
@@ -1560,7 +1542,6 @@ SEQ_COLD static int sec_end(seq_run_t *r)
             if (rc == 0) { post_one(r, r->pre_frame, r->next); r->mark_dirty = true; }
             else faultm(r, r->next, SEQ_FM_MARK);
         }
-        if (go && !r->failed) mon_prime(r);
         cap_arm(r, go && !r->failed);
         if (go && !r->failed) hard_sync(r);
         r->phase = 1;
