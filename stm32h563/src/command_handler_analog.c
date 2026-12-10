@@ -286,7 +286,10 @@ void handle_adc_read(int conn_id, const char *json) {
         heavy_release(conn_id); send_error(conn_id, "route failed"); return;
     }
     if (want && !range_apply(conn_id, want_r)) { heavy_release(conn_id); return; }
-    sleep_ms(20);    /* let the G6K relays (~4ms) + front-end RC settle (yields to FreeRTOS) */
+    /* the G6K relays (~4 ms) and the front-end RC settle after a route change: only what is left of it (a read
+       on an unchanged route, or after a DAC level change on it, does not wait). Yields to FreeRTOS. */
+    const uint32_t settle = analog_path_settle_ms();
+    if (settle) sleep_ms(settle);
     uint16_t s16[16] = {0};
     int rc = adc_capture_psram(s16, 16, 0.0f);
     heavy_release(conn_id);

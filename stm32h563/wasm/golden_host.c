@@ -219,6 +219,13 @@ static void plan_cases(void) {
     c_plan_o("def f(bp):\n    bp.gpio(3).high()\n    sleep(1 * ms)\n    bp.gpio(3).low()\n", NULL, NULL, "{\"require\":\"hard\"}");
     c_plan_o("def f(bp):\n    bp.gpio(3).high()\n    bp.gpio(3).low()\n    sleep(1 * ms)\n    bp.gpio(4).high()\n", NULL, NULL, NULL);
     c_plan_o("def f(bp):\n    bp.gpio.pulse(5, 100 * us, 3)\n    bp.gpio.pulse(5, 100 * us)\n", NULL, NULL, NULL);
+    /* phase 5: control flow */
+    c_plan_o("def f(bp):\n    for i in range(20):\n        bp.gpio(13).high()\n        sleep(5 * us)\n        bp.gpio(13).low()\n        sleep(10 * ms)\n", NULL, NULL, NULL);
+    c_plan_o("def f(bp):\n    if bp.adc_read(\"ext\") > 1.5:\n        bp.gpio(3).high()\n    else:\n        sleep(1 * ms)\n        bp.gpio(4).high()\n    sleep(2 * ms)\n    bp.gpio(5).high()\n", NULL, NULL, NULL);
+    c_plan_o("def f(bp):\n    if bp.adc_read(\"ext\") > 1.5:\n        bp.gpio(3).high()\n", NULL, NULL, "{\"require\":\"bounded\"}");
+    c_plan_o("def f(bp):\n    with deadline(20 * ms):\n        while bp.gpio(6).read() == 0:\n            sleep(100 * us)\n    bp.gpio(13).high()\n", NULL, NULL, NULL);
+    c_plan_o("def f(bp):\n    bp.wait_for(bp.adc_read(\"ext\") > 1.2, timeout=50 * ms)\n    bp.gpio(13).high()\n", NULL, NULL, NULL);
+    c_plan_o("def f(bp):\n    for i in range(3):\n        bp.gpio(i + 1).high()\n", NULL, NULL, NULL);
     c_plan_o("def f(bp):\n    bp.dac_output(\"5v\", 1.0)\n    sleep(1 * ms)\n    bp.analog_path(\"3v3\")\n    sleep(1 * ms)\n    bp.dac_output(\"5v\", 2.0)\n    bp.dac_output(\"5v\")\n", NULL, NULL, NULL);
     /* phase 4 waits: wait_for (the reaction time, at() from the edge), start_on, the refusals */
     static const char *const wt =

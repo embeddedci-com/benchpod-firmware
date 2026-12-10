@@ -7,7 +7,8 @@
  * static state; internal code starts one operation at a time through XIP_PROG_FN_CALL
  * (prog_xip_call in prog_job.c).
  *
- * The sensor definition compiler (sensor_def_compile.c and sensor_def_expr.c, linked into
+ * The sensor definition compiler (sensor_def_compile.c and sensor_def_expr.c) and the stimulus
+ * compiler (sensor_stim_cc.c), linked into
  * .xip_prog by name) is in this image too: it runs only when a definition is uploaded
  * (sensor_port_compile in sensor_port.c, inside a session on the hw worker). It keeps no static
  * state (its working memory is the caller's work buffer) and reaches the JSON reader, the VM and
@@ -51,10 +52,18 @@ static int sd_compile_entry(void *ctx)
     return sd_compile(a->json, a->json_len, a->prog, a->prog_cap, a->work, a->work_cap, a->prog_len, a->err);
 }
 
+/* sd_stim_compile with its arguments in one struct; its own return value. */
+static int stim_compile_entry(void *ctx)
+{
+    sd_stim_compile_args_t *a = (sd_stim_compile_args_t *)ctx;
+    return sd_stim_compile(a->json, a->json_len, a->prog, a->prog_cap, a->prog_len, a->err);
+}
+
 __attribute__((section(".xip_prog.table"), used))
 const xip_table_t xip_prog_table = {
     XIP_TABLE_MAGIC, XIP_PROG_ABI, XIP_PROG_FN_COUNT,
     { [XIP_PROG_FN_SELFTEST] = (const void *)selftest,
       [XIP_PROG_FN_CALL] = (const void *)dispatch,
-      [XIP_PROG_FN_SD_COMPILE] = (const void *)sd_compile_entry },
+      [XIP_PROG_FN_SD_COMPILE] = (const void *)sd_compile_entry,
+      [XIP_PROG_FN_STIM_COMPILE] = (const void *)stim_compile_entry },
 };

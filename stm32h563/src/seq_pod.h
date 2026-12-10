@@ -19,6 +19,8 @@ int  seq_pod_wire(const char *name, char *out, size_t cap);
 /* The post operations of a frame (SEQ_PO_*): what the handler records after its write. 0, or <0 with why
    (the pin table refused: the wire is put back to what the table says). */
 int  seq_pod_post(const seq_frame_t *f, double *value, char *why, size_t wc);
+/* SEQ_FF_READ: the 14 pins' levels the last read frame got (bit la - 1), split_exec's to the post. */
+extern volatile uint16_t seq_pod_levels;
 /* SEQ_FF_PRE: an adc_read's capture armed before its window (0, -1 the ADC is busy); undo releases it. */
 int  seq_pod_pre(const seq_frame_t *f, bool undo);
 

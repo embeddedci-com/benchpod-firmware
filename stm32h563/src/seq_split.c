@@ -11,11 +11,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-const char *seq_res_name(unsigned res)
-{
-    static const char *const k[SEQ_RES__N] = { "", "fpga", "stepper", "power_i2c", "can1", "can2", "uart", "adc", "bus" };
-    return res < SEQ_RES__N ? k[res] : "";
-}
 
 /* The split verbs. late_max_ns: phase 0 measured 0.2 us start jitter masked; 2 us is the bench target. */
 static const seq_split_def_t k_split[] = {
@@ -65,8 +60,9 @@ void seq_frame_cost(const seq_frame_t *f, uint32_t bit_ns, uint32_t *lat_ns, uin
                 o += 1u + n;
                 continue;
             }
+            if (k == 0 && (f->flags & SEQ_FF_READ)) lat = t + SEQ_FPGA_SETUP_NS + 8u * bit_ns + SEQ_FPGA_DECODE_NS;   /* latched at the opcode */
             t += SEQ_FPGA_SETUP_NS + 8u * n * bit_ns;
-            if (k == f->eff) lat = t + (f->b[o + 1u] == CMD_GPIO_STEP ? SEQ_FPGA_STEP_DECODE_NS : SEQ_FPGA_DECODE_NS) + (uint32_t)f->extra_us * 1000u + ((f->flags & SEQ_FF_DAC) ? SEQ_DAC_UPDATE_NS : 0u);
+            if (k == f->eff && !(f->flags & SEQ_FF_READ)) lat = t + (f->b[o + 1u] == CMD_GPIO_STEP ? SEQ_FPGA_STEP_DECODE_NS : SEQ_FPGA_DECODE_NS) + (uint32_t)f->extra_us * 1000u + ((f->flags & SEQ_FF_DAC) ? SEQ_DAC_UPDATE_NS : 0u);
             t += SEQ_FPGA_TAIL_NS + SEQ_FPGA_GAP_NS;
         }
         o += 1u + n;
@@ -77,7 +73,7 @@ void seq_frame_cost(const seq_frame_t *f, uint32_t bit_ns, uint32_t *lat_ns, uin
 
 bool seq_hard_fits(const seq_frame_t *f)
 {
-    if (f->kind != SEQ_FK_FPGA || f->len == 0u || f->len + 1u > SEQ_HARD_BUF) return false;
+    if (f->kind != SEQ_FK_FPGA || (f->flags & SEQ_FF_READ) || f->len == 0u || f->len + 1u > SEQ_HARD_BUF) return false;
     for (unsigned o = 0; o < f->len;) {   /* every frame 1..63 bytes (a 0 length would end the replay) */
         const unsigned n = f->b[o];
         if (n == 0u || n > 63u) return false;
@@ -325,6 +321,12 @@ int seq_split_static(const char *json, seq_frame_t *f, unsigned gw_version)
     if (!strcmp(verb, "adc_read")) return split_adc(json, f, gw_version);
     if (!strcmp(verb, "spi_xfer") || !strcmp(verb, "i2c_xfer")) return split_bus(json, f, verb[0] == 's');
     if (!strncmp(verb, "sensor_fault", 12)) return split_sensor(json, f, verb[12] != '\0');
+    if (!strcmp(json, "{\"cmd\":\"gpio\"}")) {   /* gpio.read: GPIO_GET, the reply the value (the step picks its pin's bit) */
+        static const uint8_t fr[3] = { CMD_GPIO_GET, 0, 0 };
+        static const uint8_t po[SEQ_PO_READ_LEN] = { SEQ_PO_READ };
+        f->flags |= SEQ_FF_READ | SEQ_FF_VALUE;
+        return seq_frame_add(f, fr, 3) && seq_frame_post(f, po, sizeof(po)) ? 1 : 0;
+    }
     const long la = get_int(json, "la");
     if (la < 1 || la > 14) return 0;              /* lists, "all", names: best effort */
     if (!strcmp(verb, "gpio")) {

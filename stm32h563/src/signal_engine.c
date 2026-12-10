@@ -3955,6 +3955,8 @@ static void uart_tx_clear(void) {
     s_utx_head = s_utx_count = s_utx_dropped = 0;
 }
 
+bool fpga_uart_armed(void) { return uart_armed_local; }
+
 void fpga_uart_disable(void) {
     spi_cmd_write(CMD_UART_DISABLE, NULL, 0);
     uart_armed_local = false;

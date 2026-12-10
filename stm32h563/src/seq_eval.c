@@ -72,10 +72,21 @@ static int eval_at(const seq_env_t *env, uint16_t expr, unsigned depth, seq_val_
 
     while (ip < end && *ip != SQ_OP_END) {
         const unsigned op = *ip++;
-        if (op == SQ_OP_K || op == SQ_OP_P || op == SQ_OP_L || op == SQ_OP_RES) {
+        if (op == SQ_OP_K || op == SQ_OP_P || op == SQ_OP_L || op == SQ_OP_RES || op == SQ_OP_I || op == SQ_OP_V) {
             if (sp >= EV_STACK) return bad_type(err, cap, "expression is too complex");
             seq_val_t *v = &st[sp++];
-            if (op == SQ_OP_K) {
+            if (op == SQ_OP_V) {   /* a variable: known while the run goes */
+                const unsigned slot = *ip++;
+                if (!env->vars || slot >= SQ_VARS_MAX) return SEQ_EV_DEFER;
+                if (!((env->vset >> slot) & 1u)) return bad_type(err, cap, "a name used before it was assigned on this path");
+                memset(v, 0, sizeof(*v));
+                v->t = SQ_TY_NUM; v->num = env->vars[slot];
+            } else if (op == SQ_OP_I) {   /* a for loop's variable: known while the run goes */
+                const unsigned slot = *ip++;
+                if (!env->loop || slot >= SQ_NEST_MAX) return SEQ_EV_DEFER;
+                memset(v, 0, sizeof(*v));
+                v->t = SQ_TY_NUM; v->num = (double)env->loop[slot];
+            } else if (op == SQ_OP_K) {
                 seq_const_val(env->prog, sq_u16(ip), v); ip += 2;
             } else if (op == SQ_OP_P) {
                 const unsigned i = *ip++;
@@ -96,12 +107,16 @@ static int eval_at(const seq_env_t *env, uint16_t expr, unsigned depth, seq_val_
             }
             continue;
         }
-        if (op == SQ_OP_NEG || op == SQ_OP_NOT || op == SQ_OP_ABS || (op == SQ_OP_ROUND && ip[0] == 1u)) {
+        if (op == SQ_OP_NEG || op == SQ_OP_NOT || op == SQ_OP_ABS || op == SQ_OP_BINV || (op == SQ_OP_ROUND && ip[0] == 1u)) {
             if (op == SQ_OP_ROUND) ip++;
             if (sp < 1u) return bad_type(err, cap, "internal error: stack underflow");
             seq_val_t *a = &st[sp - 1u];
             if (op == SQ_OP_NOT) { a->num = seq_truthy(a) ? 0.0 : 1.0; a->t = SQ_TY_NUM; continue; }
             if (a->t != SQ_TY_NUM) return bad_type(err, cap, "a number is needed here");
+            if (op == SQ_OP_BINV) {
+                if (sq_bitop(op, a->num, 0.0, &a->num) != 0) return bad_type(err, cap, "~ needs a whole number");
+                continue;
+            }
             a->num = op == SQ_OP_NEG ? -a->num : op == SQ_OP_ABS ? (a->num < 0 ? -a->num : a->num) : dround_even(a->num);
             continue;
         }
@@ -165,6 +180,9 @@ static int eval_at(const seq_env_t *env, uint16_t expr, unsigned depth, seq_val_
         case SQ_OP_LE: r = x <= y; break;
         case SQ_OP_GT: r = x > y; break;
         case SQ_OP_GE: r = x >= y; break;
+        case SQ_OP_BAND: case SQ_OP_BOR: case SQ_OP_BXOR: case SQ_OP_SHL: case SQ_OP_SHR:
+            if (sq_bitop(op, x, y, &r) != 0) return bad_type(err, cap, "bit operators need whole numbers (shifts 0..63)");
+            break;
         default: return bad_type(err, cap, "internal error: unknown operator");
         }
         if (r != r || r > 1.0e308 || r < -1.0e308) return bad_type(err, cap, "the result is not a finite number");

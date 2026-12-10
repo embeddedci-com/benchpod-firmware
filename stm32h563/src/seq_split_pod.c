@@ -19,6 +19,7 @@
 #include "la_io.h"
 #include "la_rate.h"
 #include "board_caps.h"
+#include "gw_caps.h"
 #include "bp_errors.h"
 #include "bp_json.h"
 #include "cmd_opcodes.h"
@@ -190,6 +191,17 @@ static int prep_step(const char *json, uint64_t t, bool reaped, seq_frame_t *f, 
     return SEQ_SPLIT_BOUNDED;
 }
 
+/* The analog path before the run, and when it last moved: a route set less than 20 ms before prepare still
+   settles at the body's start (t0 comes later still: the plan errs on the safe side). */
+static void path_known(void)
+{
+    if (s.path != -3) return;
+    s.path = (int8_t)analog_path_get();
+    s.ch = (int8_t)dac_quad_channel();
+    const uint32_t left = analog_path_settle_ms();
+    if (left) s.path_t = ((int64_t)left - (int64_t)ADC_ROUTE_SETTLE_MS) * (int64_t)(SEQ_TICKS_PER_S / 1000u);
+}
+
 /* dac_out with a level (handle_dac_out -> dac_set_constant16 -> dac_quad_hold): one DAC_CTRL frame when the
    path is already routed (the handler's analog_path_set changes nothing then), no stream plays and the board
    has the DAC8554. Any other dac_out runs best effort: it moves relays over I2C first. */
@@ -201,7 +213,7 @@ static int prep_dac(const char *json, uint64_t t, seq_frame_t *f, char *code, si
     if (analog_path_from_name(name, &p) != 0) return refuse("unknown path", code, cc, why, wc);
     const int ch = p == ANALOG_PATH_DAC_3V3 ? 0 : (p == ANALOG_PATH_DAC_5V || p == ANALOG_PATH_CAL1) ? 1 : p == ANALOG_PATH_DAC_12V ? 2 : -1;
     if (ch < 0 && p != ANALOG_PATH_OFF) return refuse("path must be 3v3|5v|12v|cal1|off", code, cc, why, wc);
-    if (s.path == -3) { s.path = (int8_t)analog_path_get(); s.ch = (int8_t)dac_quad_channel(); }
+    path_known();
     const bool routed = s.path == (int8_t)p && s.ch == (int8_t)dac_quad_path_channel(p);
     const bool idle = s.dac_idle;
     if (s.path != (int8_t)p) s.path_t = (int64_t)t;
@@ -242,7 +254,7 @@ static int prep_adc(const char *json, uint64_t t, seq_frame_t *f, char *why, siz
     analog_path_t p;
     if (!bp_json_get(json, "source", name, sizeof(name)) || !strcmp(name, "null")) strcpy(name, "ext");
     if (analog_path_from_name(name, &p) != 0) return best(why, wc, "unknown source");
-    if (s.path == -3) { s.path = (int8_t)analog_path_get(); s.ch = (int8_t)dac_quad_channel(); }
+    path_known();
     if (s.path != (int8_t)p) return best(why, wc, "the step routes the input first (relays over I2C, then 20 ms to settle)");
     if ((int64_t)t - s.path_t < (int64_t)((uint64_t)SEQ_ADC_SETTLE_NS * SEQ_TICKS_PER_S / 1000000000ull))
         return best(why, wc, "the input was routed less than 20 ms before");
@@ -397,6 +409,7 @@ int seq_pod_split_prep(void *ctx, const char *json, uint8_t sec, uint64_t t, seq
         snprintf(why, wc, "the I/O voltage is not set");
         return SEQ_SPLIT_REFUSE;
     }
+    if (!strcmp(json, "{\"cmd\":\"gpio\"}")) return gw_caps()->gpio_get ? SEQ_SPLIT_BOUNDED : best(why, wc, "the gateware has no GPIO_GET");   /* gpio.read */
     const bool chained = (sec & SEQ_SEC_CHAINED) != 0;
     sec &= (uint8_t)~SEQ_SEC_CHAINED;
     t += s.shift;

@@ -48,6 +48,8 @@ enum { SEQ_FK_NONE = 0, SEQ_FK_FPGA, SEQ_FK_I2C, SEQ_FK_CAN };
 #define SEQ_FF_ASYNC    0x04u   /* the transfer goes on after the masked window: the executor polls it to its end */
 #define SEQ_FF_PRE      0x08u   /* the pod prepares the hardware before the window, unmasked (split_pre: adc_read) */
 #define SEQ_FF_VALUE    0x10u   /* the post operations give the step's value (adc_read's "mv") */
+#define SEQ_FF_READ     0x20u   /* frame 0 is a read [n][op][0...]: full duplex, the reply kept for SEQ_PO_READ (gpio.read: GPIO_GET,
+                                   the levels latched at the opcode's decode) */
 /* the CAN head's flags: ext, rtr, fd (and whether the request gave it: else the bus decides), brs */
 #define SEQ_CAN_EXT     0x01u
 #define SEQ_CAN_RTR     0x02u
@@ -60,7 +62,12 @@ enum { SEQ_FK_NONE = 0, SEQ_FK_FPGA, SEQ_FK_I2C, SEQ_FK_CAN };
    I2C, CAN, UART, ADC, the LA bus master) take the names already listed here. */
 enum { SEQ_RES_NONE = 0, SEQ_RES_FPGA, SEQ_RES_STEPPER, SEQ_RES_POWER_I2C, SEQ_RES_CAN1, SEQ_RES_CAN2, SEQ_RES_UART,
        SEQ_RES_ADC, SEQ_RES_BUS, SEQ_RES__N };
-const char *seq_res_name(unsigned res);
+/* Inline: the result (the compiler's image) and prepare (the planner's) both name them. */
+static inline const char *seq_res_name(unsigned res)
+{
+    static const char *const k[SEQ_RES__N] = { "", "fpga", "stepper", "power_i2c", "can1", "can2", "uart", "adc", "bus" };
+    return res < SEQ_RES__N ? k[res] : "";
+}
 
 /* Post operations, [op][bytes...]:
    GPIO  [mask lo][mask hi][mode: 0 keep, 1 + la_gpio_mode_t][level: 0 keep, 1 + level]  the gpio request
@@ -72,8 +79,9 @@ const char *seq_res_name(unsigned res);
    SPI   [n]                                                                              the transfer waited for, read back, CS released (spi.xfer)
    I2C   [nw]                                                                             the write waited for, the bus recovered on a failure (i2c.write)
    SENSOR [slot][type][duration us x4 LE]                                                 the sensor manager's faults as the handler leaves them (sensor.fault, type 0: fault_clear)
+   READ  (none)                                                                           the read's reply (SEQ_FF_READ) is the value: the 14 pins' levels
    GPIO mask hi bit 7 and STEP flags bit 7: the plan put an ended step train away before this step. */
-enum { SEQ_PO_GPIO = 1, SEQ_PO_STEP, SEQ_PO_LEVEL, SEQ_PO_DAC, SEQ_PO_POWER, SEQ_PO_ADC, SEQ_PO_SPI, SEQ_PO_I2C, SEQ_PO_SENSOR };
+enum { SEQ_PO_GPIO = 1, SEQ_PO_STEP, SEQ_PO_LEVEL, SEQ_PO_DAC, SEQ_PO_POWER, SEQ_PO_ADC, SEQ_PO_SPI, SEQ_PO_I2C, SEQ_PO_SENSOR, SEQ_PO_READ };
 #define SEQ_PO_GPIO_LEN   5u
 #define SEQ_PO_STEP_LEN   8u
 #define SEQ_PO_LEVEL_LEN  3u
@@ -82,6 +90,7 @@ enum { SEQ_PO_GPIO = 1, SEQ_PO_STEP, SEQ_PO_LEVEL, SEQ_PO_DAC, SEQ_PO_POWER, SEQ
 #define SEQ_PO_ADC_LEN    2u
 #define SEQ_PO_BUS_LEN    2u   /* SPI, I2C */
 #define SEQ_PO_SENSOR_LEN 7u
+#define SEQ_PO_READ_LEN   1u
 
 /* Levels of a step (seq_pstep_t.level). */
 enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1, SEQ_LV_HARD = 2 };
@@ -140,6 +149,8 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1, SEQ_LV_HARD = 2 };
    arm of a GPIO_SET at /64 (so a gpio step there still runs hard). A step planned closer moves there (the result
    marks it), and every later step moves with it until the next at(). */
 #define SEQ_WAIT_SPIN_MAX_US     100000u
+#define SEQ_UART_END_GAP_NS      3000000u   /* a UART wait's teardown (pins, the pull-up over I2C: about 1.5 ms) runs in a
+                                               gap this long before the next timed step, or before a best-effort one */
 #define SEQ_WAIT_REACT_NS        60000u     /* the reaction of a polled wait: 2 status reads 26 us, a hard GPIO_SET 24 */
 #define SEQ_WAIT_SLOW_NS         2000000u   /* the slow wait's extra detection time (the idle between polls) */
 #define SEQ_WAIT_CPU_NS          2000u      /* the executor from the status read to the next step's work */
@@ -149,6 +160,10 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1, SEQ_LV_HARD = 2 };
 #define SEQ_EDGE_RISING  1u
 #define SEQ_EDGE_FALLING 2u
 #define SEQ_EDGE_EITHER  3u
+#define SEQ_EDGE_UART    4u    /* not an edge: bp.uart.wait_for (bytes on the soft UART, seq_hooks_t.uart) */
+#define SEQ_UART_PAT_MAX 32u   /* bytes of its pattern */
+#define SEQ_EDGE_CAN     5u    /* not an edge: bp.can.wait_for (a received CAN frame, seq_hooks_t.can) */
+#define SEQ_UART_DETECT_NS 200000u   /* from the last byte's stop bit to the executor seeing it (FIFO polls) */
 /* the latch's detection time (from the edge to the end of the status read that sees it) and the reaction (to the
    earliest step after it) of a wait with this timeout */
 uint32_t seq_wait_detect_ns(uint32_t timeout_us, uint32_t bit_ns);

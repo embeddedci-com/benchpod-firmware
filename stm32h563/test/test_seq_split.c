@@ -183,6 +183,8 @@ static int  g_qch = DAC_QUAD_B, g_hold_ready, g_note_ch = -9, g_status_reads;
 static uint16_t g_note_code;
 static adc_range_t g_range = ADC_RANGE_NORMAL;
 analog_path_t analog_path_get(void) { return g_path; }
+static uint32_t g_settle_left;   /* analog_path_settle_ms: the route moved this long less than 20 ms before */
+uint32_t analog_path_settle_ms(void) { return g_settle_left; }
 int  dac_quad_channel(void) { return g_qch; }
 int  dac_quad_hold_ready(bool idle_known) { if (!idle_known) g_status_reads++; return (g_hold_ready == 3 && idle_known) ? 0 : g_hold_ready; }
 void dac_quad_hold_note(int ch, uint16_t code) { g_note_ch = ch; g_note_code = code; }
@@ -368,7 +370,27 @@ static int h_wire(void *c, const char *name, char *out, size_t cap)
 {
     (void)c;
     if (!strcmp(name, "TRIG")) { snprintf(out, cap, "LA1"); return 0; }
+    if (!strcmp(name, "uart_rx")) { snprintf(out, cap, "LA3"); return 0; }
+    if (!strcmp(name, "uart_tx")) { snprintf(out, cap, "LA4"); return 0; }
+    if (!strcmp(name, "uart_baud")) { snprintf(out, cap, "115200"); return 0; }
     return -1;
+}
+/* a fake soft UART: "APP_OK" once the clock passes g_uart_at (0: never) */
+static uint64_t g_uart_at;
+static bool g_uart_sent;
+static unsigned g_uart_ends;
+static bool g_uart_on;
+#define UART_END_COST (1400u * (SEQ_TICKS_PER_S / 1000000u))   /* the pod: pins and the pull-up over I2C, about 1.4 ms */
+static int h_uart(void *c, int op, unsigned rx, unsigned tx, uint32_t baud, uint8_t *buf, size_t cap)
+{
+    (void)c; (void)rx; (void)tx; (void)baud;
+    if (op == SEQ_UART_BEGIN) { CHECK(!g_uart_on, "armed twice"); g_uart_on = true; g_uart_sent = false; return 0; }
+    if (op == SEQ_UART_END) { if (g_uart_on) { g_uart_ends++; g_clock += UART_END_COST; } g_uart_on = false; return 0; }
+    if (op != SEQ_UART_READ) return 0;
+    if (!g_uart_at || g_clock < g_uart_at || g_uart_sent || cap < 6) return 0;
+    g_uart_sent = true;
+    memcpy(buf, "APP_OK", 6);
+    return 6;
 }
 static void *h_alloc(size_t n) { g_alloc_live++; return calloc(1, n); }
 static void h_free(void *p) { if (p) g_alloc_live--; free(p); }
@@ -392,12 +414,15 @@ static int h_split_poll(void *c, bool stop)
     return g_async_rc;
 }
 static void edge_cfg(uint8_t cfg);
+static uint16_t g_levels;   /* what a read frame (GPIO_GET) answers; g_reads counts them */
+static unsigned g_reads;
 static int h_split_exec(void *c, const seq_frame_t *f)
 {
     (void)c;
     if (g_execs < 8) g_posts_at_exec[g_execs] = g_posts_seen;
     g_execs++;
     unsigned o0 = 0;
+    if (f->flags & SEQ_FF_READ) { CHECK(f->b[0] == 3u && f->b[1] == CMD_GPIO_GET, "read frame"); seq_pod_levels = g_levels; g_reads++; o0 = 4u; }
     if (f->kind != SEQ_FK_FPGA) {   /* the head: an I2C write starts (the bytes go out as the poll feeds them) */
         if (g_head_fail) return -2;
         memcpy(g_head, f->b, 1u + f->b[0]);
@@ -433,7 +458,7 @@ static bool     g_is_armed;
 static uint8_t  g_hcount, g_hflags;
 static uint32_t g_ts_apply;
 static unsigned g_unarmed_edges, g_applies;
-static uint64_t g_edge_clock[16];       /* the ticks of the applies */
+static uint64_t g_edge_clock[64];       /* the ticks of the applies */
 static uint32_t fpga_at(uint64_t tick) { return (uint32_t)(g_fpga_off + (uint64_t)((double)tick * 0.096 * (1.0 + g_ppm * 1e-6))) & 0xFFFFu; }
 static bool h_hard_avail(void *c) { (void)c; return g_hard; }
 /* the edge latch (STROBE_EDGE 0x48): g_edge_delay ticks after the latch is set, the pin's edge comes (0 never); the
@@ -487,7 +512,7 @@ static int h_hard_wait(void *c, uint32_t at)
     g_ts_apply = (fpga_at(g_fire) + (uint32_t)g_skew_clk) & 0xFFFFu;
     g_skew_clk = 0;
     if (g_hard_defer) { g_hflags |= SEQ_HS_DEFERRED; g_hard_defer = false; }
-    if (g_applies < 16u) g_edge_clock[g_applies] = g_fire;
+    if (g_applies < 64u) g_edge_clock[g_applies] = g_fire;
     g_applies++;
     for (unsigned o = 0; o < g_armed.len; o += 1u + g_armed.b[o]) {
         wire(g_armed.b + o + 1, g_armed.b[o]);
@@ -518,7 +543,7 @@ static const seq_hooks_t k_pod = {
     .release = h_free, .result = h_result, .split_prep = seq_pod_split_prep, .split_session = seq_pod_split_session,
     .link_bit_ns = h_bit, .mask = h_mask, .unmask = h_unmask, .split_exec = h_split_exec, .split_post = h_split_post, .split_poll = h_split_poll, .split_pre = h_split_pre,
     .hard_avail = h_hard_avail, .hard_arm = h_hard_arm, .hard_fire = h_hard_fire, .hard_wait = h_hard_wait, .hard_status = h_hard_status,
-    .hard_edge = h_hard_edge, .wait_pin = h_wait_pin,
+    .hard_edge = h_hard_edge, .wait_pin = h_wait_pin, .uart = h_uart,
 };
 
 static _Alignas(8) uint8_t g_work[SEQ_CC_WORK + 64];
@@ -1033,6 +1058,20 @@ static void test_adc(void)
     CHECK(prep(&r, one, NULL, &e) == 0 && r.steps[0].level == SEQ_LV_BEST_EFFORT, "unrouted: %u", r.steps[0].level);
     seq_run_sync(&r);
     CHECK(r.result && strstr(r.result, "\"value\":2.6"), "best effort: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* routed 5 ms before the run (15 ms left to settle): a read 10 ms into the body runs best effort, 16 ms in bounded */
+    g_path = ANALOG_PATH_ADC_EXT; g_settle_left = 15;
+    CHECK(prep(&r, "def f(bp):\n    sleep(10 * ms)\n    v = bp.adc_read(\"ext\")\n", NULL, &e) == 0 && r.steps[1].level == SEQ_LV_BEST_EFFORT,
+          "10 ms after a fresh route: %u", r.steps[1].level);
+    seq_run_free(&r);
+    CHECK(prep(&r, "def f(bp):\n    sleep(16 * ms)\n    v = bp.adc_read(\"ext\")\n", NULL, &e) == 0 && r.steps[1].level == SEQ_LV_BOUNDED,
+          "16 ms after a fresh route: %u", r.steps[1].level);
+    seq_run_free(&r);
+    g_settle_left = 0;
+    /* a level change on the route it has is no route change: the read right after it stays bounded */
+    g_path = ANALOG_PATH_CAL1; g_qch = DAC_QUAD_B;
+    CHECK(prep(&r, "def f(bp):\n    bp.dac_output(\"cal1\", 2.0)\n    sleep(1 * ms)\n    v = bp.adc_read(\"cal1\")\n", NULL, &e) == 0 &&
+          r.steps[0].level == SEQ_LV_BOUNDED && r.steps[2].level == SEQ_LV_BOUNDED, "level change: %u %u %s", r.steps[0].level, r.steps[2].level, e.msg);
     seq_run_free(&r);
     /* routed in the program: bounded only 20 ms after */
     g_path = ANALOG_PATH_DAC_5V; g_qch = DAC_QUAD_B;
@@ -1781,6 +1820,76 @@ static void test_cap_run(void)
 
 
 /* ---- waits (phase 4): wait_for and start_on on the fake latch ---- */
+/* The hard steps after a UART wait: armed on the time the bytes were seen and applied by the strobe; the fast
+   reaction even with a long timeout (the wait's time is when the executor saw them). */
+static void test_uart_wait_hard(void)
+{
+    printf("  uart wait: the hard steps after it applied, the fast reaction\n");
+    seq_run_t r; seq_err_t e;
+    static const char *k =
+        "def f(bp):\n"
+        "    with setup():\n"
+        "        bp.gpio(5).low()\n"
+        "    try:\n"
+        "        bp.power_on(\"5v\")\n"
+        "        bp.power_status()\n"
+        "        bp.uart.wait_for(b\"APP_OK\", timeout=5 * s)\n"
+        "        bp.gpio(5).high()\n"
+        "        sleep(100 * us)\n"
+        "        bp.gpio(5).low()\n"
+        "    finally:\n"
+        "        bp.gpio(5).input()\n"
+        "        bp.power_off(\"5v\")\n";
+    hard_reset();
+    seq_hard_k_cache = 0.096 * (1 + 38.8e-6);   /* the cached ratio 0.2 ppm off the FPGA's: 0.47 us over the 2.35 s wait */
+    CHECK(prep(&r, k, NULL, &e) == 0, "prepare: %s", e.msg);
+    unsigned w = 0;
+    while (w < r.nsteps && !(r.steps[w].xf & SEQ_XF_WAIT)) w++;
+    CHECK(w + 3 < r.nsteps && r.steps[w].wedge == SEQ_EDGE_UART, "the wait step %u", w);
+    if (w + 3 >= r.nsteps) { seq_run_free(&r); return; }
+    const int64_t react = (int64_t)(r.steps[w + 1].t - r.steps[w].t) * 4;
+    CHECK(react >= (int64_t)SEQ_WAIT_REACT_NS && react < (int64_t)SEQ_WAIT_REACT_NS + 20000, "reaction %lld ns", (long long)react);
+    CHECK(r.steps[w + 1].level == SEQ_LV_HARD && r.steps[w + 3].level == SEQ_LV_HARD, "hard after the wait: %u %u", r.steps[w + 1].level, r.steps[w + 3].level);
+    g_uart_at = g_clock + 2350u * (SEQ_TICKS_PER_S / 1000u);   /* 2.35 s */
+    g_uart_ends = 0; g_uart_on = false;
+    seq_run_sync(&r);
+    const char *res = r.result ? r.result : "";
+    CHECK(!r.failed && r.res[w].ran == 1, "the wait met: %s", res);
+    for (unsigned i = w + 1; i < r.nsteps; i++)
+        if (r.steps[i].kind == SQ_K_CALL && r.steps[i].sec == SQ_SEC_BODY) {
+            CHECK(r.res[i].hard == SEQ_HR_APPLIED && r.res[i].ran == 1, "step %u: hard %u (%s)", i, r.res[i].hard, res);
+            CHECK(r.res[i].late_ns >= -60 && r.res[i].late_ns <= 60, "step %u: late %ld ns (the time base after the wait)", i, (long)r.res[i].late_ns);
+        }
+    CHECK(!strstr(res, "guarantee_broken") && !strstr(res, "not applied") && !strstr(res, "\"cat\":\"timing\""), "result: %s", res);
+    CHECK(g_uart_ends == 1 && !g_uart_on, "the UART put back once, after the steps: %u", g_uart_ends);
+    seq_run_free(&r);
+    /* bounded steps (no strobe), a best-effort one, then a second UART wait: the teardown never on a bounded step's path */
+    static const char *k2 =
+        "def f(bp):\n"
+        "    bp.uart.wait_for(b\"APP_OK\", timeout=5 * s)\n"
+        "    bp.gpio(5).high()\n"
+        "    sleep(100 * us)\n"
+        "    bp.gpio(5).low()\n"
+        "    sleep(10 * ms)\n"
+        "    bp.gpio(6).high()\n"
+        "    bp.uart.wait_for(b\"APP_OK\", timeout=5 * s)\n"
+        "    bp.gpio(6).low()\n";
+    hard_reset();
+    g_hard = false;
+    CHECK(prep(&r, k2, NULL, &e) == 0, "prepare 2: %s", e.msg);
+    g_uart_at = g_clock + 100u * (SEQ_TICKS_PER_S / 1000u);
+    g_uart_ends = 0; g_uart_on = false;
+    seq_run_sync(&r);
+    res = r.result ? r.result : "";
+    CHECK(!r.failed && !strstr(res, "\"cat\":\"timing\""), "bounded after the waits: %s", res);
+    for (unsigned i = 0; i < r.nsteps; i++)
+        if (r.steps[i].kind == SQ_K_CALL && r.steps[i].level == SEQ_LV_BOUNDED && r.res[i].ran)
+            CHECK(r.res[i].late_ns <= 2000, "step %u late %ld ns", i, (long)r.res[i].late_ns);
+    CHECK(g_uart_ends == 2 && !g_uart_on, "two waits, two teardowns: %u", g_uart_ends);
+    g_uart_at = 0;
+    seq_run_free(&r);
+}
+
 static void test_wait(void)
 {
     printf("  wait: wait_for, start_on, timeouts, refusals\n");
@@ -1969,6 +2078,128 @@ static void test_wait(void)
     hard_reset();
 }
 
+/* gpio.read in the body: a bounded GPIO_GET, the pin's bit the value; polled at 100 us in a while loop. */
+static void test_read(void)
+{
+    printf("  gpio.read: bounded GPIO_GET, polled in a loop\n");
+    seq_run_t r; seq_err_t e;
+    const char *src = "def f(bp):\n    bp.gpio(3).high()\n    with deadline(2 * ms):\n        while bp.gpio(1).read() == 0:\n            sleep(100 * us)\n"
+                      "    v = bp.gpio(2).read()\n    check(v == 1, \"LA2\")\n    bp.gpio(3).low()\n";
+    g_levels = 0x2u; g_reads = 0;   /* LA2 high, LA1 low: the loop runs to the deadline */
+    if (prep(&r, src, NULL, &e) == 0) {
+        for (unsigned i = 0; i < r.nsteps; i++)
+            if (r.steps[i].kind == SQ_K_CALL) CHECK(r.steps[i].level != SEQ_LV_BEST_EFFORT, "step %u level %u", i, r.steps[i].level);
+        seq_run_sync(&r);
+        CHECK(!r.failed && g_reads >= 17 && g_reads <= 22, "reads %u failed %d: %.400s", g_reads, r.failed, r.result ? r.result : "");
+        CHECK(r.result && strstr(r.result, "\"expired\":true") && !strstr(r.result, "\"unsplit\":true"), "result: %.600s", r.result ? r.result : "");
+        seq_run_free(&r);
+    } else CHECK(0, "prepare: %s", e.msg);
+    g_levels = 0x1u; g_reads = 0;   /* LA1 high: the first read ends the loop; LA2 low fails the check */
+    if (prep(&r, src, NULL, &e) == 0) {
+        seq_run_sync(&r);
+        CHECK(g_reads == 2 && r.failed && r.result && strstr(r.result, "\"cat\":\"check\""), "reads %u: %.400s", g_reads, r.result ? r.result : "");
+        seq_run_free(&r);
+    } else CHECK(0, "prepare: %s", e.msg);
+    seq_frame_t f;
+    CHECK(seq_split_static("{\"cmd\":\"gpio\"}", &f, 0) == 1 && (f.flags & SEQ_FF_READ) && !seq_hard_fits(&f), "static read frame");
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
+
+/* A loop of N iterations against its unrolled form, the FPGA 39 ppm fast: the same applies at the same FPGA
+   times (the back edge moves the FPGA's t0 by the plan, at the nominal ratio, not by sequence-clock time). */
+static void loop_applies(const char *src, uint64_t *out, unsigned *n, const char **lv)
+{
+    seq_run_t r; seq_err_t e;
+    hard_reset();
+    seq_hard_k_cache = 0.096 * (1 + 39e-6);
+    CHECK(prep(&r, src, NULL, &e) == 0, "loop drift prepare: %s", e.msg);
+    seq_run_sync(&r);
+    const char *res = r.result ? r.result : "";
+    CHECK(!r.failed && !strstr(res, "guarantee_broken"), "loop drift run: %s", res);
+    *lv = strstr(res, "\"level\":\"bounded\"") ? "bounded" : "hard";
+    *n = g_applies < 64u ? g_applies : 64u;
+    for (unsigned i = 0; i < *n; i++) out[i] = g_edge_clock[i];
+    seq_run_free(&r);
+}
+static void test_loop_drift(void)
+{
+    printf("  loop drift: a loop lands where its unrolled form does\n");
+    static char ku[4096];
+    size_t o = (size_t)snprintf(ku, sizeof(ku), "def f(bp):\n");
+    for (int k = 0; k < 8; k++)
+        o += (size_t)snprintf(ku + o, sizeof(ku) - o, "    bp.gpio(3).high()\n    sleep(50 * us)\n    bp.gpio(3).low()\n    sleep(10 * ms - 50 * us)\n");
+    static const char *kl = "def f(bp):\n    for i in range(8):\n        bp.gpio(3).high()\n        sleep(50 * us)\n"
+                            "        bp.gpio(3).low()\n        sleep(10 * ms - 50 * us)\n";
+    uint64_t a[64], b[64];
+    unsigned na = 0, nb = 0;
+    const char *la = "", *lb = "";
+    loop_applies(ku, a, &na, &la);
+    loop_applies(kl, b, &nb, &lb);
+    CHECK(na == 16u && nb == 16u, "applies: unrolled %u (%s), loop %u (%s)", na, la, nb, lb);
+    for (unsigned i = 1; i < na && i < nb; i++) {
+        const int64_t d = (int64_t)(b[i] - b[0]) - (int64_t)(a[i] - a[0]);
+        CHECK(d >= -1 && d <= 1, "apply %u: loop %lld ticks from the unrolled form", i, (long long)d);
+    }
+    /* the FPGA's period: 10 ms at 24 MHz, 240000 clocks (the sequence clock's 2.5M ticks less 39 ppm) */
+    if (nb >= 16u) {
+        const double clk = (double)(b[14] - b[0]) * 0.096 * (1 + 39e-6);
+        CHECK(clk > 7.0 * 240000.0 - 2.0 && clk < 7.0 * 240000.0 + 2.0, "7 periods: %.1f FPGA clocks", clk);
+    }
+}
+
+/* A bounded adc_read in a loop: every pass's value read back (the post operations after a jump), and the bounded
+   steps after the decisions on time. */
+static void test_loop_reads(void)
+{
+    printf("  loop reads: a bounded adc_read every pass, the steps after decisions on time\n");
+    seq_run_t r; seq_err_t e;
+    hard_reset();
+    g_path = ANALOG_PATH_ADC_EXT; g_adc_armed = g_adc_posts = 0; g_adc_mv = 1250;
+    g_pre_cost = 23u * (SEQ_TICKS_PER_S / 1000000u);
+    static const char *k =
+        "def f(bp):\n"
+        "    sleep(25 * ms)\n"
+        "    with deadline(3 * ms):\n"
+        "        while bp.adc_read(\"ext\") < 5.0:\n"
+        "            sleep(200 * us)\n"
+        "    bp.gpio(3).high()\n"
+        "    bp.wait_for(bp.adc_read(\"ext\") > 1.0, timeout=5 * ms)\n"
+        "    bp.gpio(3).low()\n";
+    CHECK(prep(&r, k, NULL, &e) == 0, "prepare: %s", e.msg);
+    unsigned rd = 0;
+    for (unsigned i = 0; i < r.nsteps; i++) if (r.steps[i].kind == SQ_K_CALL && r.steps[i].res == SEQ_RES_ADC) { rd++; CHECK(r.steps[i].level == SEQ_LV_BOUNDED, "read %u level %u", i, r.steps[i].level); }
+    CHECK(rd == 2, "two read steps: %u", rd);
+    seq_run_sync(&r);
+    const char *res = r.result ? r.result : "";
+    unsigned n = 0, good = 0;
+    for (const char *p = strstr(res, "\"cmd\":\"adc_read\""); p; p = strstr(p + 1, "\"cmd\":\"adc_read\"")) {
+        n++;
+        const char *v = strstr(p, "\"data\":{\"value\":");
+        const char *nx = strstr(p + 1, "\"cmd\":");
+        if (v && (!nx || v < nx) && strtod(v + 16, NULL) == 1.25) good++;
+    }
+    CHECK(n >= 8 && good == n, "every pass read 1.25: %u of %u", good, n);
+    CHECK(g_adc_posts == (int)n && g_adc_armed == 0, "posts %d for %u reads, armed %d", g_adc_posts, n, g_adc_armed);
+    CHECK(!strstr(res, "\"cat\":\"timing\"") && !strstr(res, "guarantee_broken"), "the bounded steps on time: %s", res);
+    for (unsigned i = 0; i < r.nsteps; i++)
+        if (r.steps[i].kind == SQ_K_CALL && r.steps[i].level == SEQ_LV_BOUNDED && r.res[i].ran)
+            CHECK(r.res[i].late_ns <= 2000, "step %u late %ld ns", i, (long)r.res[i].late_ns);
+    seq_run_free(&r);
+    /* the read-backs take 40 us each (the gpio's post must not eat the next read's lead):, the bounded steps stay on time */
+    g_post_cost = 40u * (SEQ_TICKS_PER_S / 1000000u);
+    CHECK(prep(&r, k, NULL, &e) == 0, "prepare 2: %s", e.msg);
+    seq_run_sync(&r);
+    res = r.result ? r.result : "";
+    CHECK(!strstr(res, "\"cat\":\"timing\"") && strstr(res, "\"value\":0}") == NULL, "slow posts: %s", res);
+    for (unsigned i = 0; i < r.nsteps; i++)
+        if (r.steps[i].kind == SQ_K_CALL && r.steps[i].level == SEQ_LV_BOUNDED && r.res[i].ran)
+            CHECK(r.res[i].late_ns <= 2000, "slow posts: step %u late %ld ns", i, (long)r.res[i].late_ns);
+    g_post_cost = 0;
+    g_pre_cost = 0;
+    seq_run_free(&r);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1990,6 +2221,10 @@ int main(void)
     test_cap_run();
     test_hard();
     test_wait();
+    test_loop_drift();
+    test_loop_reads();
+    test_uart_wait_hard();
+    test_read();
     if (fails) { printf("test_seq_split: %d of %d checks FAILED\n", fails, checks); return 1; }
     printf("test_seq_split: all %d checks passed\n", checks);
     return 0;

@@ -297,6 +297,13 @@ int sd_analog_eval(sd_inst_t *in, double input, double *out);
 
 int sd_stim_compile(const char *json, size_t json_len, void *prog, size_t prog_cap,
                     size_t *prog_len, sd_err_t *err);
+/* sd_stim_compile's arguments in one struct, for the prog XIP image (xip_prog_mod.c). */
+typedef struct {
+    const char *json;  size_t json_len;
+    void       *prog;  size_t prog_cap;
+    size_t     *prog_len;
+    sd_err_t   *err;
+} sd_stim_compile_args_t;
 
 typedef struct {
     const uint8_t *prog;

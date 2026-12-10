@@ -1336,7 +1336,9 @@ capabilities frame has the range as `current_out_min_ua` / `current_out_max_ua`.
 #### `adc_read` — route a source **and** return a calibrated reading
 
 `source` is `ext` (default) / `cal1` / `cal2` / `current_in`. The firmware routes the
-source, waits ~20 ms for the relays to settle, averages a short 16-sample burst,
+source, waits for the relays to settle (what is left of 20 ms since the route last changed: no
+wait when the source was already routed that long, also after a `dac_out` level change on it),
+averages a short 16-sample burst,
 applies that source's ADC calibration, and returns millivolts plus the raw 16-bit
 count and the burst's peak-to-peak spread in counts (`span`). The front-SMA input
 is high-impedance (~1 MΩ); its ÷12 divider is in the shared analog front end and
@@ -3843,16 +3845,16 @@ the other fields, in a command of at most 1152 bytes, which is what the SDK send
 One upload (a definition or a stimulus) is in flight at a time: a chunk at offset 0 starts a new
 one and drops the old. An upload idle for 60 s is dropped.
 
-The definition compiler runs from the pod's W25Q (the `xip_prog` blob, `blob-xip_prog.bin`, made by
+The definition and stimulus compilers run from the pod's W25Q (the `xip_prog` blob, `blob-xip_prog.bin`, made by
 the same build as the firmware and installed with the other blobs; see [`xip`](#xip--code-that-runs-from-the-w25q)),
-for the time of the compile only. So `sensor_define` (and `dry_run`, which compiles too) needs two
+for the time of the compile only. So `sensor_define` and `sensor_stimulus` (and `dry_run`, which compiles too) need two
 things, and answers before the upload when it lacks them (on the chunk at offset 0) or after the last
 chunk when the situation changed meanwhile: no capture, upload, update or flash may be running
 (`BP0048`, `storage_bus_busy`; try again when it ends, the upload is dropped and starts again at
 offset 0), and the pod must hold the `xip_prog` image of its firmware (`BP0083`, `xip_unavailable`:
 install the blobs with `benchpod install-blobs`). Every emulated sensor is a definition, the library
-ones included, so a pod without the blob cannot start one; `sensor_stimulus` (a stimulus compiles
-in the firmware itself), a running sensor, `sensor_set` and the captures do not need it.
+ones included, so a pod without the blob cannot start one; a running sensor or stimulus, `sensor_set`
+and the captures do not need it.
 
 Replies: `{"status":"ok","data":{"instance":"env","received":768}}` for a chunk, and for the last:
 
@@ -3877,7 +3879,7 @@ Errors:
 | not base64 / too long | `"data_b64 is not base64"`, `"data_b64 too long: at most 1240 characters per chunk"` |
 | the definition does not compile | `"invalid definition: registers[4].s16be: unknown name 'ax' at 17"` (format.md section 10) |
 | a capture, upload, update or flash is running | `BP0048` (`storage_bus_busy`): `"busy: a capture, upload or update is using the PSRAM bus; try again when it ends"` (or the words of what holds the bus) |
-| the `xip_prog` blob is missing or from another build | `BP0083` (`xip_unavailable`): `"... sensor_define needs the xip_prog blob, which is missing or from another build: install the blobs (benchpod install-blobs)"` |
+| the `xip_prog` blob is missing or from another build | `BP0083` (`xip_unavailable`): `"... sensor_define and sensor_stimulus need the xip_prog blob, which is missing or from another build: install the blobs (benchpod install-blobs)"` |
 | the heap is short | `"out of memory: compiling needs N bytes, M free"` |
 | 8 instances defined | `"8 instances are defined already: sensor_stop one first"` |
 
@@ -4140,8 +4142,10 @@ def boot(bp, hold=5 * ms):
 Supported: calls on `bp` (the list below), `sleep(seconds)`, `at(seconds)`, `check(condition, "message")`,
 `fail("message")`, `name = expression` (numbers, text, bytes, lists of numbers, `+ - * / // % **`,
 comparisons, `and or not`, `abs min max round`, the units `s ms us ns V mV A mA uA Hz kHz MHz`),
-`return`, `pass`, a docstring, and the layout `with setup():` then `try:` / `finally:`. Everything else
-(imports, branches, loops, classes) is refused with `BP0099` (`seq_not_supported_yet`).
+`return`, `pass`, a docstring, the layout `with setup():` then `try:` / `finally:`, and control flow
+(`if`, `for`, `while` inside `with deadline(...)`, `break`, `continue`, bit operators `& | ^ ~ << >>`:
+[Control flow](#control-flow)). Everything else (imports, classes, functions inside the sequence) is
+refused with `BP0099` (`seq_not_supported_yet`).
 
 ### `sequence` — compile, run, read
 
@@ -4176,7 +4180,9 @@ The result:
 
 `status` is `done`, `failed` or `aborted`. Times are microseconds since the start of the step's section
 (the body, or `finally`); setup steps have none. A fault in setup skips the body but still runs `finally` (setup may have changed state); a fault in
-the body stops it and runs `finally`. `late_us` is how late a step started after its planned time.
+the body stops it and runs `finally`. `late_us` is how late a step started after its planned time. A read's step
+carries `data`: `{"value":...}` for a read bound to a variable, and the command's own `data` object
+for a call that returns a reply (`bp.power_status()`, each pass of a loop its own; at most 2 KB of them a run).
 
 Errors: `BP0097` (`seq_compile_error`, with `line`, `col`, `message`, `fix`), `BP0098`
 (`seq_unknown_builtin`), `BP0099` (`seq_not_supported_yet`), `BP0100` (`seq_bad_argument`, with `step` and
@@ -4212,7 +4218,7 @@ I/O voltage) makes later steps on it best effort. `setup()` and `finally` steps 
 | `can.write` (`can_write`) | at most 32 data bytes | `can1` |
 | `spi.xfer` (`spi_xfer`) | at most 12 bytes; CS not held by an earlier transfer (`cs:"hold"` before the run); an SPI session open (before the run, or `spi.start` earlier in the program) | `bus` |
 | `i2c.write` (`i2c_xfer` without `read`) | 1 to 6 bytes; an I2C session open (before the run, or `i2c.start` earlier in the program) | `bus` |
-| `adc_read` | no `range`; the source has been routed for 20 ms: before the run (an earlier `adc_read` of the same source, for example) or by an earlier step (`dac_output("cal1")` for `cal1`), with no other analog command in between | `adc` |
+| `adc_read` | no `range`; the source has been routed for 20 ms: before the run (an earlier `adc_read` of the same source, for example) or by an earlier step (`dac_output("cal1")` for `cal1`; a level change on the same route is no route change), with no other analog command in between. A route set in `setup()` counts from t0 | `adc` |
 | `sensor.fault` (`sensor_fault`) with `no_response` or `bus_stuck`, `sensor.fault_clear` | an I2C or SPI sensor emulation running before the run (`bus_stuck`: I2C only); no other fault on it (or one with a duration); no stimulus switching its faults; no other sensor step or `fpga_image` earlier in the program, and no earlier fault with a duration on that sensor | `fpga` |
 
 The write is the same bytes the command writes: one frame per pin, about 8.4 us per pin at the FPGA link's
@@ -4443,11 +4449,123 @@ with a run's capture; `wait_for` works with a capture, whose window grows by the
 has waits: a longer window is truncated (`capture.error` says where it ends), since the edge usually comes
 long before the timeout).
 
+### Control flow
+
+A sequence can decide on the pod (program format 2, firmware with the feature `sequence_flow`):
+
+```python
+def ramp_check(bp, n=20):
+    try:
+        for i in range(n):                         # bounds known before the run
+            bp.gpio("LA13").pulse(5 * us, 1)
+            sleep(10 * ms)                         # the period: 10 ms, kept by the loop
+        if bp.adc_read("ext") > 1.5:               # the read runs as its own step first
+            bp.dac_output("3v3", 1.0)
+        elif bp.gpio("READY").read() == 0:
+            fail("not ready")
+        else:
+            return 0
+        with deadline(50 * ms, fault=True):        # while runs only inside a deadline
+            while bp.gpio("BUSY").read() == 1:
+                sleep(100 * us)
+        bp.wait_for(bp.adc_read("ext") > 1.2, timeout=20 * ms, every=200 * us)
+        return 1
+    finally:
+        bp.dac_output("3v3", 0)
+```
+
+- **if / elif / else** on any expression. A read of the pod inside a condition (`bp.adc_read(...)`,
+  `bp.gpio(pin).read()`, any call that returns a value) runs as its own step just before the decision,
+  also when `and` / `or` would not need it.
+- **for** runs over `range(stop)` or `range(start, stop[, step])` with whole numbers known before the run
+  (parameters and constants); the loops of a run make at most **10000** iterations in all (nested ones
+  multiplied), and nest at most 4 deep. The loop variable is a number in expressions and checks.
+- **while** runs only inside `with deadline(T):` so every sequence ends in a known time. When the
+  deadline runs out the run goes on after the block; with `fault=True` it is a `deadline` fault (the body
+  stops, `finally` runs). Deadlines nest at most 4 deep. `T` counts from the block's place on the
+  timeline (after a `sleep()` before it, from the sleep's end). A step that started before the deadline
+  finishes; when it was a read whose result ends the `while` loop (or meets a polled wait), the loop
+  ends by its condition and the block is not expired.
+- **break** and **continue** work in both loops (not across a `with deadline` block). **return** may
+  appear anywhere in the body or `finally`; it ends that section (`finally` still runs after the body).
+- **Polled waits.** `bp.wait_for(condition, timeout=T, every=E)` reads until the condition is true,
+  every `E` (default 100 us when the condition reads the ADC, 10 us otherwise); `timeout` is required and
+  its expiry is a `wait_timeout` fault. The edge form `bp.wait_for(rising(pin), timeout=...)` is unchanged.
+  The result's `{"cmd":"wait_for"}` entry of a wait that was met has `measured_us`: the time of the read that
+  met it, from t0.
+- **UART waits.** `bp.uart.wait_for(b"APP_OK", timeout=2 * s)` arms the pod's UART when the step's time
+  comes (its FIFO emptied: only bytes received after that count) and waits until the last bytes received
+  are the pattern (1 to 32 bytes). `rx`, `tx` and `baud` default to the wiring's `uart_rx`, `uart_tx` and
+  `uart_baud`. The steps after it count from when the pod saw the bytes, like after an edge: its result entry
+  (`"cmd":"uart.wait_for"`, `"edge":"uart"`) has `measured_us` (that time, to about 0.2 ms: the pod polls
+  the UART's FIFO) and `waited_us`. The first step after it comes at least 60 us after that time, whatever
+  the timeout (the time is already when the pod saw the bytes, so there is no 2.06 ms for a long timeout), and
+  hard steps after it run hard. A timeout is a `wait_timeout` fault. A UART session (`uart_proxy_start`)
+  holding the UART refuses the run (`seq_wait_unavailable`, reason `uart`). The wait claims the UART's pins and holds RX
+  high with its pull-up, as `uart_proxy_start` does; it puts them back off the timed path (about 1.5 ms, the
+  pull-up over I2C): in the first gap of 3 ms or more before a timed step, before a best-effort step or
+  another UART wait, or at the end of its section.
+- **CAN waits.** `bp.can.wait_for(0x123, timeout=50 * ms, data=b"\x01", ext=False)` waits for a received
+  frame with that id (29 bits with `ext=True`) whose data starts with `data` (any data without it). CAN must
+  be started (`bp.can.start` in `setup()`, or `can_start` before the run), else the step faults. When the
+  step's time comes the frames already received are dropped, and the frames the wait reads are consumed
+  (a later `can_read` sees the ones after the match). The steps after it count from when the pod saw the
+  frame: its result entry (`"cmd":"can.wait_for"`, `"edge":"can"`) has `measured_us` (to about 0.2 ms) and
+  `waited_us`; the reaction is 60 us, as after a UART wait. A timeout is a `wait_timeout` fault.
+- **Names that change.** A name assigned inside a block, or assigned before a block and again inside
+  it, is a variable: the pod sets it when it gets to the assignment (it takes no time of its own), so a
+  counter carries from one iteration to the next and the code after the block sees the value of the
+  path that ran (`n = n + 1` in a loop, `x = 2` in one arm of an `if`). A variable holds a number. Using
+  one that no path assigned yet is a fault when the step runs. At most 16 such names.
+- **Arguments computed during the run.** A number argument may use the loop variable, a variable or a read
+  result (`bp.gpio(13).pulse(i * us)`, `bp.dac_output("3v3", volts=v)`): the pod writes the request just
+  before the step runs, so that step runs `best_effort` (`require="bounded"` refuses it). Pins, text,
+  bytes and lists, and the arguments of `bp.wait_for` and `trigger_out`, must be known before the run.
+- Not yet: `at()` cannot follow or sit inside a block (use `sleep()`), and `sleep()` takes a time known
+  before the run.
+
+**Time.** Flow steps take no time on the plan. Every jump (the next iteration, the end of an `if` arm, a
+`break`) moves the timeline so the step it lands on keeps its planned time from the jump: the loop above
+pulses every 10 ms with no drift (a loop's steps land where its unrolled form's would, `hard` ones on the
+FPGA's clock), and `sleep()` after an `if` counts from the end of the arm that ran. Entering a `for` loop
+over a range known to be non-empty is no decision: its first pass is planned like straight-line code. The
+pod decides once the steps before the decision are done; a step planned less than **20 us** after that
+moves later and says `"after_decision":true` (on the first pass, or on a jump). `require="bounded"` and
+`require="hard"` refuse a program with such a step (`seq_level_not_met`): put a `sleep(20 * us)` before
+it. A step that is the first after a decision runs `hard` only when its arm fits after the decision on
+every path. A body with control flow holds until its last `sleep()`. When a deadline runs out, the steps
+after its block keep their offsets from the moment it ran out.
+
+When a decision itself comes late (a slow read before it, a best-effort step that ran long), the pod
+moves the timeline so the next step still gets the time it needs before it runs, instead of running it
+late: that step's `late_us` stays small and its `planned_us` moves. The result's `timing` then has
+`late_decisions` (how many times) and `late_decision_max_us` (the largest move). A
+`bp.gpio(pin).read()` runs `bounded` (one FPGA read in the masked window, a few us) on gateware that
+reads all pins at once, so a polled read every 100 us keeps its period.
+
+**Results.** With control flow, `steps` lists every occurrence of a step: `i` is the step's index in the
+program, `iter` the iteration numbers of the loops around it (outermost first; a `while` loop counts
+its passes from 0 like a `for`), and `planned_us`, `issued_us`, `end_us` and `late_us` are on the run's
+own timeline, from the body's t0: the planned time is the one of that occurrence, so `late_us` is
+measured against it. `anchor_us` (only when not 0) is how far jumps and late decisions moved the
+timeline before that occurrence: its offset in the program is `planned_us - anchor_us`. The first 128 occurrences are listed in the order they finished, then each
+step's last one. Past 128, `steps_truncated` has `dropped` and per step that ran more than once `count`,
+`faults`, `late_min_ns`, `late_max_ns`, `late_mean_ns`. When the listed occurrences would not fit in the
+reply, the last ones are left out and `steps_cut` says how many. A step in a branch that was not taken is not
+listed. A deadline block or a polled wait is listed as `{"cmd":"deadline"}` or `{"cmd":"wait_for"}` with
+`waited_us` and `expired`. Faults: `deadline` (a deadline with `fault=True` ran out), `wait_timeout`
+(a polled wait timed out). `seq_plan` lists the flow steps in `flow` (`kind`, `target`, a loop's `range`,
+a deadline's `timeout_us`) and each step's `loops` (the loops around it).
+
 ### Capture during a run
 
 The run option `capture` records LA channels, and the ADC if asked, while the sequence runs: from `pre_us`
 before t0 to `post_us` after the body's last step, on the same clock as the steps. The result tells where t0
-falls in the samples, so a step's `effect_us` can be found in them.
+falls in the samples, so a step's `effect_us` can be found in them. With control flow the window covers the
+body's longest path: every iteration of a `for` loop, and a `with deadline(T):` block for its whole `T` (a
+`while` loop inside it may run that long). Without a `rate_hz` the rate then stays at 1 MS/s or faster, as
+for a body with waits: when the window is longer than the memory holds, the capture is cut short
+(`capture.error`) rather than slowed down.
 
 ```json
 {"cmd":"sequence","op":"run","capture":{"la":[1,2,6],"rate_hz":12000000,"pre_us":100,"post_us":1000,
@@ -4520,7 +4638,7 @@ The result's `capture` object:
 |-------|---------|
 | `la_rate_hz`, `adc_rate_hz` | the rates the capture ran at (24 MHz over a whole divider); `null` for a stream not captured |
 | `la_samples`, `adc_samples` | the samples kept, what `capture_read` sends |
-| `la_t0_sample`, `adc_t0_sample` | where t0 falls in each stream: a sample index with a fraction. A step whose `effect_us` is `e` is at sample `la_t0_sample + e * la_rate_hz / 1e6` |
+| `la_t0_sample`, `adc_t0_sample` | where t0 falls in each stream: a sample index with a fraction. A step whose `effect_us` is `e` is at sample `la_t0_sample + e * la_rate_hz / 1e6 * (1 + ppm / 1e6)`, with `ppm` from `timing.fpga.ppm`: the captures run on the FPGA's clock, the result's times on the sequence clock, tens of ppm apart (about 90 us after a 2 s wait). Without hard steps (no `timing.fpga`) leave the factor out |
 | `pre_us` | how long before t0 LA sample 0 was planned (raised from the request when the start write needed the room) |
 | `start_us`, `stop_us` | the start (the capture command's edge) and the last kept sample, from t0 |
 | `t0_uncertainty_ns` | how well t0 is placed in the samples, see below |

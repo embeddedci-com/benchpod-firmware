@@ -10,6 +10,8 @@
 
 #include <stdio.h>
 
+volatile uint16_t seq_pod_levels;
+
 /* By the frame's tail: an adc_read arms its capture; a bus write checks its session is still there (the
    executor ran the earlier steps' tails first, so the engine is idle). */
 int seq_pod_pre(const seq_frame_t *f, bool undo)
@@ -68,6 +70,9 @@ int seq_pod_post(const seq_frame_t *f, double *value, char *why, size_t wc)
             const uint32_t us = (uint32_t)p[3] | ((uint32_t)p[4] << 8) | ((uint32_t)p[5] << 16) | ((uint32_t)p[6] << 24);
             if (sm_seq_fault_post(p[1], p[2], us) != 0) { snprintf(why, wc, "the sensor emulation stopped before its fault was recorded"); return -1; }
             p += SEQ_PO_SENSOR_LEN;
+        } else if (p[0] == SEQ_PO_READ) {
+            if (value) *value = (double)seq_pod_levels;
+            p += SEQ_PO_READ_LEN;
         } else if (p[0] == SEQ_PO_DAC && p + SEQ_PO_DAC_LEN <= end) {
             dac_quad_hold_note(p[1], (uint16_t)(p[2] | (p[3] << 8)));
             p += SEQ_PO_DAC_LEN;

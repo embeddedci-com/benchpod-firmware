@@ -47,6 +47,12 @@ int sensor_port_compile(const char *json, size_t json_len, void *prog, size_t pr
     (void)err; (void)cap;
     return sd_compile(json, json_len, prog, prog_cap, work, work_cap, prog_len, se);
 }
+int sensor_port_stim_compile(const char *json, size_t json_len, void *prog, size_t prog_cap, size_t *prog_len,
+                             sd_err_t *se, char *err, size_t cap)
+{
+    (void)err; (void)cap;
+    return sd_stim_compile(json, json_len, prog, prog_cap, prog_len, se);
+}
 #else
 /* Why no session: the busy answers are BP0048 (what holds the bus, bus_busy_reason's words), a
    missing or foreign xip_prog blob BP0083 with the install-the-blobs fix. */
@@ -58,7 +64,7 @@ static void compile_refused(xip_err_t xe, char *err, size_t cap)
                  "busy: a capture, upload or flash is using the sample buffer; try again when it ends",
                  "a capture or upload is running"));
     } else if (xe == XIP_ERR_SLOT || xe == XIP_ERR_NO_IMAGE) {
-        bp_note_xip_unavailable(err, cap, "sensor_define needs the xip_prog blob, which is missing or "
+        bp_note_xip_unavailable(err, cap, "sensor_define and sensor_stimulus need the xip_prog blob, which is missing or "
                                 "from another build: install the blobs (benchpod install-blobs)");
     } else {
         bp_note_xip_unavailable(err, cap, xip_img_err_text(XIP_IMG_PROG, xe));
@@ -85,6 +91,19 @@ int sensor_port_compile(const char *json, size_t json_len, void *prog, size_t pr
     if (xe != XIP_OK) { compile_refused(xe, err, cap); return SM_COMPILE_REFUSED; }
     sd_compile_args_t a = { json, json_len, prog, prog_cap, work, work_cap, prog_len, se };
     int rc = xip_session_call_ctx(XIP_PROG_FN_SD_COMPILE, &a);
+    xip_session_end();
+    return rc;
+}
+
+int sensor_port_stim_compile(const char *json, size_t json_len, void *prog, size_t prog_cap, size_t *prog_len,
+                             sd_err_t *se, char *err, size_t cap)
+{
+    if (!hw_worker_is_current()) { snprintf(err, cap, "internal error: sensor_stimulus off the hw worker"); return SM_COMPILE_REFUSED; }
+    if (sensor_port_compile_ready(err, cap) != 0) return SM_COMPILE_REFUSED;
+    xip_err_t xe = xip_session_begin(XIP_IMG_PROG);
+    if (xe != XIP_OK) { compile_refused(xe, err, cap); return SM_COMPILE_REFUSED; }
+    sd_stim_compile_args_t a = { json, json_len, prog, prog_cap, prog_len, se };
+    int rc = xip_session_call_ctx(XIP_PROG_FN_STIM_COMPILE, &a);
     xip_session_end();
     return rc;
 }

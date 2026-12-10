@@ -1,6 +1,6 @@
 /* ============================================================================
- * seq_cap.c: the run's own capture (seq_cap.h): the option, the plan and its JSON. Platform-free; on the
- * pod it is in the seqp image (prepare and the result), and the WASM planner and the host tests link it.
+ * seq_cap.c: the run's own capture (seq_cap.h): the option and the plan (its JSON: seq_cap_json.c). Platform-free;
+ * on the pod it is in the seqp image (prepare), and the WASM planner and the host tests link it.
  * ========================================================================== */
 #include "seq_cap.h"
 #include "seq_prog.h"     /* seq_fmt_num */
@@ -154,21 +154,10 @@ int seq_cap_parse(const char *json, seq_cap_t *c, char names[][SEQ_CAP_NAME_MAX]
 
 /* ---- time ---- */
 
-#define CLK_NS (1e9 / (double)SEQ_CAP_CLK_HZ)   /* 41.67 ns */
+#define CLK_NS SEQ_CAP_CLK_NS
 
 static uint32_t first_div(const seq_cap_t *c) { return c->la_div ? c->la_div : c->adc_div; }
 
-/* Sample 0 of the first stream (the LA, else the ADC) is pre_ns before t0, moved by late_ns with the start
-   write; the other's sample 0 is (its period - the first's) clocks after that (both start on the same edge). */
-double seq_cap_sample_ns(const seq_cap_t *c, int32_t late_ns, uint32_t div, uint32_t i)
-{
-    return -(double)c->pre_ns + (double)late_ns + ((double)div - (double)first_div(c) + (double)i * (double)div) * CLK_NS;
-}
-
-double seq_cap_t0_sample(const seq_cap_t *c, int32_t late_ns, uint32_t div)
-{
-    return div ? -seq_cap_sample_ns(c, late_ns, div, 0) / (CLK_NS * (double)div) : 0.0;
-}
 
 /* The start edge: sample 0 of a stream with period div is the pin (div - 3) clocks after it. */
 static int64_t start_for(const seq_cap_t *c)
@@ -309,75 +298,3 @@ int seq_cap_plan(seq_cap_t *c, const seq_cap_facts_t *f, int64_t first_win_ns, u
     return 0;
 }
 
-/* ---- JSON ---- */
-
-static void num(bp_emit_t *e, const char *key, double v)
-{
-    char nb[32];
-    seq_fmt_num(v, nb, sizeof(nb));
-    bp_emit(e, ",\"%s\":%s", key, nb);
-}
-
-static double us_of(int64_t ns) { return (double)ns / 1000.0; }
-
-void seq_cap_json(const seq_cap_t *c, bp_emit_t *e, bool result, int64_t body_last_end_ns)
-{
-    static const char *const srcs[] = { NULL, "ext", "cal1", "cal2", "current_in" };
-    static const char *const why[] = { NULL, "memory", "late", "overflow", "not_written", "timeout", "aborted", "arm", "start", "skipped" };
-    /* the start: planned, or where the write really put it (late_ns moves every sample with it) */
-    const int32_t late = result ? c->late_ns : 0;
-    const bool ran = !result || c->state == SEQ_CAPS_DONE;
-    const uint32_t la_n = !ran ? 0u : result ? c->la_got : c->la_n, adc_n = !ran ? 0u : result ? c->adc_got : c->adc_n;
-    int err = c->err;
-    double stop = (double)(c->start_ns + late);
-    if (c->la_div && la_n) { const double s = seq_cap_sample_ns(c, late, c->la_div, la_n - 1u); if (s > stop) stop = s; }
-    if (c->adc_div && adc_n) { const double s = seq_cap_sample_ns(c, late, c->adc_div, adc_n - 1u); if (s > stop) stop = s; }
-    if (result && err == SEQ_CAPE_NONE && ran && body_last_end_ns >= 0) {
-        /* late: the capture ended before the body's last step did. A stop a few us short of post_us (the plan's
-           end against the real one) is neither an error nor truncation. */
-        const double need = (double)body_last_end_ns;
-        if ((c->la_div && (!la_n || seq_cap_sample_ns(c, late, c->la_div, la_n - 1u) < need)) ||
-            (c->adc_div && (!adc_n || seq_cap_sample_ns(c, late, c->adc_div, adc_n - 1u) < need))) err = SEQ_CAPE_LATE;
-    }
-    bp_emit_raw(e, "{\"la\":[");
-    for (unsigned la = 1, first = 1; la <= 14u; la++)
-        if (c->la_mask & (1u << (la - 1u))) { bp_emit(e, "%s%u", first ? "" : ",", la); first = 0; }
-    bp_emit_raw(e, "]");
-    if (c->la_div) { num(e, "la_rate_hz", (double)SEQ_CAP_CLK_HZ / c->la_div); bp_emit(e, ",\"la_samples\":%lu", (unsigned long)la_n); num(e, "la_t0_sample", seq_cap_t0_sample(c, late, c->la_div)); }
-    else bp_emit_raw(e, ",\"la_rate_hz\":null,\"la_samples\":0,\"la_t0_sample\":null");
-    if (c->adc_div) { num(e, "adc_rate_hz", (double)SEQ_CAP_CLK_HZ / c->adc_div); bp_emit(e, ",\"adc_samples\":%lu", (unsigned long)adc_n); num(e, "adc_t0_sample", seq_cap_t0_sample(c, late, c->adc_div)); }
-    else bp_emit_raw(e, ",\"adc_rate_hz\":null,\"adc_samples\":0,\"adc_t0_sample\":null");
-    if (c->adc_on) {
-        bp_emit(e, ",\"adc_source\":%s%s%s", srcs[c->adc_src] ? "\"" : "", srcs[c->adc_src] ? srcs[c->adc_src] : "null", srcs[c->adc_src] ? "\"" : "");
-        if (result) bp_emit(e, ",\"adc_range\":\"%s\"", c->adc_range ? "low" : "normal");
-    }
-    num(e, "pre_us", us_of((int64_t)c->pre_ns));
-    bp_emit(e, ",\"post_us\":%lu", (unsigned long)c->post_us);
-    num(e, "start_us", us_of(c->start_ns + late));
-    num(e, "stop_us", (double)(int64_t)(stop + (stop < 0 ? -0.5 : 0.5)) / 1000.0);
-    if (!result) bp_emit(e, ",\"la_window_samples\":%lu,\"adc_window_samples\":%lu", (unsigned long)c->la_want, (unsigned long)c->adc_want);
-    else bp_emit(e, ",\"t0_uncertainty_ns\":%u", SEQ_CAP_T0_UNC_NS);
-    bp_emit(e, ",\"truncated\":%s,\"error\":", err ? "true" : "false");
-    if (!err) { bp_emit_raw(e, "null}"); return; }
-    char m[160];
-    switch (err) {
-    case SEQ_CAPE_MEMORY:
-        snprintf(m, sizeof(m), "the sample memory at this rate ends the capture %ld us after t0, before the window's end at %ld us",
-                 (long)(stop / 1000.0), (long)((c->body_end_ns + 999) / 1000 + (int64_t)c->post_us));
-        break;
-    case SEQ_CAPE_LATE:
-        snprintf(m, sizeof(m), "the body ran past the capture: its last step ended %ld us after t0, the capture at %ld us (post_us was %lu)",
-                 (long)(body_last_end_ns / 1000), (long)(stop / 1000.0), (unsigned long)c->post_us);
-        break;
-    case SEQ_CAPE_OVERFLOW: snprintf(m, sizeof(m), "the PSRAM could not keep up and the capture overflowed: nothing was kept; lower a rate"); break;
-    case SEQ_CAPE_NOT_WRITTEN: snprintf(m, sizeof(m), "the iCE40 did not write the ADC region (run cap-selftest): nothing was kept"); break;
-    case SEQ_CAPE_TIMEOUT: snprintf(m, sizeof(m), "the capture did not finish in time: nothing was kept"); break;
-    case SEQ_CAPE_ABORTED: snprintf(m, sizeof(m), "the run was aborted or timed out: the capture holds the samples up to then"); break;
-    case SEQ_CAPE_ARM: snprintf(m, sizeof(m), "the capture could not be armed at the run's start (the PSRAM bus was busy)"); break;
-    case SEQ_CAPE_START: snprintf(m, sizeof(m), "the capture's start write timed out: nothing was captured"); break;
-    default: snprintf(m, sizeof(m), "the body did not run (setup failed or the run was aborted): nothing was captured"); break;
-    }
-    bp_emit(e, "{\"reason\":\"%s\",\"message\":", why[err < 10 ? err : 9]);
-    bp_emit_jstr(e, m);
-    bp_emit_raw(e, "}}");
-}

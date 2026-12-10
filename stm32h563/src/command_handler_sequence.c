@@ -20,6 +20,7 @@
 #include "gw_caps.h"
 #include "cmd_opcodes.h"
 #include "la_pins.h"          /* p_wait_pin */
+#include "signal_engine.h"    /* p_uart: the soft UART */
 
 #include <stdio.h>
 #include <string.h>
@@ -77,6 +78,12 @@ static int p_split_exec(void *c, const seq_frame_t *f)
         if (f->len < 7u || can_seq_tx(f->b + 1, f->b[0]) != 0) return -2;
         o = 1u + f->b[0];
     } else if (f->kind != SEQ_FK_FPGA) return -2;
+    else if ((f->flags & SEQ_FF_READ) && f->len >= 4u && f->b[0] == 3u) {   /* gpio.read: GPIO_GET, full duplex */
+        uint8_t rx[2];
+        if (fpga_strobe_xfer(f->b[1], NULL, 2u, rx) != 0) return -1;
+        seq_pod_levels = (uint16_t)((rx[0] | ((unsigned)rx[1] << 8)) & 0x3FFFu);
+        o = 4u;
+    }
     return o < f->len ? fpga_seq_write(f->b + o, f->len - o) : 0;
 }
 static int p_split_poll(void *c, bool stop) { (void)c; return i2c_bus_seq_poll(stop); }
@@ -107,6 +114,55 @@ static int p_hard_status(void *c, uint8_t st[4]) { (void)c; return fpga_strobe_x
 static int p_hard_edge(void *c, uint8_t cfg) { (void)c; return fpga_strobe_xfer(CMD_STROBE_EDGE, &cfg, 1u, NULL); }
 static int p_wait_pin(void *c, unsigned la) { (void)c; return la_fn_drives(la_pins_fn(la), la_pins_gpio(la)) ? 1 : 0; }
 
+/* bp.uart.wait_for: the soft UART, armed for the wait unless a UART session holds it. As a UART session opens it:
+   the pins claimed and RX held high by its pull-up (the DUT's TX floats until its firmware sets the UART up). */
+static bool s_seq_uart;
+static uart_pins_t s_seq_upins;
+static int p_uart(void *c, int op, unsigned rx, unsigned tx, uint32_t baud, uint8_t *buf, size_t cap)
+{
+    (void)c;
+    switch (op) {
+    case SEQ_UART_CHECK: return fpga_uart_armed() ? -1 : 0;
+    case SEQ_UART_BEGIN: {
+        static char err[LA_PINS_ERR_MAX];
+        if (!uart_pins_claim(&s_seq_upins, rx, tx, 0, false, err, sizeof(err))) {
+            LOG_W("[seq] uart.wait_for: %s\n", err);
+            return -1;
+        }
+        uart_pins_hold_rx(&s_seq_upins);
+        if (fpga_uart_config(rx, tx, baud, true) != 0) { uart_pins_release(&s_seq_upins); return -1; }
+        s_seq_uart = true;
+        return 0;
+    }
+    case SEQ_UART_READ: return (int)fpga_uart_read(buf, cap);
+    default:
+        if (s_seq_uart) fpga_uart_disable();
+        s_seq_uart = false;
+        uart_pins_release(&s_seq_upins);
+        return 0;
+    }
+}
+
+/* bp.can.wait_for: the CAN receive ring (the frames before the wait dropped). */
+static int p_can(void *c, int op, uint8_t *buf, size_t cap)
+{
+    (void)c;
+    can_frame_t f;
+    if (op == SEQ_UART_BEGIN) {
+        can_status_t st;
+        (void)can_get_status(&st);
+        if (!st.enabled) return -1;
+        while (can_rx_pop(&f, 1) > 0) { }
+        return 0;
+    }
+    if (op != SEQ_UART_READ || can_rx_pop(&f, 1) <= 0 || cap < 6u + f.dlc) return 0;
+    memcpy(buf, &f.id, 4);   /* little endian */
+    buf[4] = f.ext ? 1u : 0u;
+    buf[5] = f.dlc;
+    memcpy(buf + 6, f.data, f.dlc);
+    return 6 + f.dlc;
+}
+
 static const seq_ports_t k_ports = {
     .compile = seq_port_compile, .prepare = seq_port_prepare, .result = seq_port_result, .exec = p_exec, .gate = p_gate, .ticks = p_ticks,
     .idle = p_idle, .alloc = p_alloc, .release = p_free, .clock_acquire = p_clock_acquire, .clock_release = p_clock_release,
@@ -115,7 +171,7 @@ static const seq_ports_t k_ports = {
     .link_bit_ns = p_link_bit_ns, .mask = p_mask, .unmask = p_unmask, .split_exec = p_split_exec, .split_post = p_split_post,
     .split_poll = p_split_poll, .split_pre = p_split_pre, .cap_facts = p_cap_facts, .cap = p_cap,
     .hard_avail = p_hard_avail, .hard_arm = p_hard_arm, .hard_fire = p_hard_fire, .hard_wait = p_hard_wait, .hard_status = p_hard_status,
-    .hard_edge = p_hard_edge, .wait_pin = p_wait_pin,
+    .hard_edge = p_hard_edge, .wait_pin = p_wait_pin, .uart = p_uart, .can = p_can,
 };
 
 void seq_poll(void) { seq_cmd_poll(&k_ports); }

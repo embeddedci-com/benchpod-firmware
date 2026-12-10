@@ -86,9 +86,8 @@ static void test_errors(void)
 {
     bad("import time\ndef f(bp): pass\n", SEQ_E_NOT_YET, "`import` is not supported in sequences yet", 1);
     bad("def f(bp):\n    time.sleep(1)\n", SEQ_E_SYNTAX, "time.sleep runs on the PC; use sleep(1 * ms) here", 2);
-    bad("def f(bp):\n    while True:\n        pass\n", SEQ_E_NOT_YET, "`while` is not supported in sequences yet", 2);
-    bad("def f(bp):\n    for i in x:\n        pass\n", SEQ_E_NOT_YET, "`for` is not supported in sequences yet", 2);
-    bad("def f(bp):\n    if 1:\n        pass\n", SEQ_E_NOT_YET, "`if` is not supported in sequences yet", 2);
+    bad("def f(bp):\n    while True:\n        pass\n", SEQ_E_SYNTAX, "`while` runs only inside `with deadline(T):`", 2);
+    bad("def f(bp):\n    for i in x:\n        pass\n", SEQ_E_NOT_YET, "a for loop runs over range(...) only", 2);
     bad("def f(bp):\n    f = lambda: 1\n", SEQ_E_NOT_YET, "`lambda` is not supported in sequences yet", 2);
     bad("class A:\n    pass\n", SEQ_E_NOT_YET, "`class` is not supported in sequences yet", 1);
     bad("def f(bp):\n    def g(): pass\n", SEQ_E_NOT_YET, "`def` inside a sequence is not supported yet", 2);
@@ -210,8 +209,78 @@ static void test_fuzz(void)
     }
 }
 
+/* Step i of the last program: kind, id, flags (and the record offset). */
+static const uint8_t *step_rec(unsigned i)
+{
+    unsigned off = SQ_HDR_SIZE, k = 0;
+    while (off < g_len) {
+        const uint8_t *r = g_out + off;
+        if (r[2] == SQ_REC_STEP && k++ == i) return r;
+        off += sq_u16(r);
+    }
+    return NULL;
+}
+static void want_step(unsigned i, int kind, int id, int flags)
+{
+    const uint8_t *r = step_rec(i);
+    CHECK(r != NULL, "no step %u", i);
+    if (!r) return;
+    CHECK(r[5] == kind, "step %u kind %u want %d", i, r[5], kind);
+    if (id >= 0) CHECK(sq_u16(r + 6) == id, "step %u id %u want %d", i, sq_u16(r + 6), id);
+    if (flags >= 0) CHECK(r[13] == flags, "step %u flags %#x want %#x", i, r[13], flags);
+}
+
+static void test_flow(void)
+{
+    /* if / elif / else: BRANCH to the next arm, JUMP to the end */
+    good("def f(bp, x=1):\n    if x > 1:\n        bp.gpio(1).high()\n    elif x > 0:\n        bp.gpio(2).high()\n    else:\n        bp.gpio(3).high()\n    bp.ping()\n", 8);
+    want_step(0, SQ_K_BRANCH, 3, 0); want_step(1, SQ_K_CALL, -1, -1); want_step(2, SQ_K_JUMP, 7, 0);
+    want_step(3, SQ_K_BRANCH, 6, 0); want_step(5, SQ_K_JUMP, 7, 0); want_step(6, SQ_K_CALL, -1, -1);
+    good("def f(bp):\n    if True:\n        pass\n", 1);
+    want_step(0, SQ_K_BRANCH, 1, 0);
+    /* a read in the condition becomes a step before the branch */
+    good("def f(bp):\n    if bp.adc_read(\"ext\") > 1.5 and bp.gpio(6).read() == 1:\n        bp.gpio(1).high()\n", 4);
+    want_step(0, SQ_K_CALL, -1, SQ_SF_RESULT); want_step(1, SQ_K_CALL, -1, SQ_SF_RESULT); want_step(2, SQ_K_BRANCH, 4, 0);
+    /* nesting depth 4 */
+    good("def f(bp, a=1):\n    if a:\n        if a:\n            if a:\n                if a:\n                    bp.ping()\n", 5);
+    /* for: LOOP (slot 0) .. LOOP_END back; the variable in an expression; break and continue */
+    good("def f(bp):\n    for i in range(20):\n        bp.gpio(13).pulse(5 * us, 1)\n        sleep(10 * ms)\n", 4);
+    want_step(0, SQ_K_LOOP, 4, 0); want_step(3, SQ_K_LOOP_END, 0, 0);
+    good("def f(bp):\n    for i in range(2, 10, 2):\n        for j in range(3):\n            check(i * j < 100, \"x\")\n            if j == 1:\n                continue\n            if i == 8:\n                break\n", 9);
+    want_step(1, SQ_K_LOOP, 8, 0x10); want_step(4, SQ_K_JUMP, 7, 0); want_step(6, SQ_K_JUMP, 8, 0); want_step(7, SQ_K_LOOP_END, 1, 0x10);
+    want_step(8, SQ_K_LOOP_END, 0, 0);
+    /* while inside a deadline: LOOP (WHILE, its slot counts), the read, BRANCH out, the body, LOOP_END back */
+    good("def f(bp):\n    with deadline(50 * ms, fault=True):\n        while bp.gpio(6).read() == 0:\n            sleep(100 * us)\n    bp.ping()\n", 8);
+    want_step(0, SQ_K_DEADLINE, 6, SQ_SF_FAULT); want_step(1, SQ_K_LOOP, 6, SQ_SF_WHILE); want_step(2, SQ_K_CALL, -1, SQ_SF_RESULT);
+    want_step(3, SQ_K_BRANCH, 6, 0); want_step(5, SQ_K_LOOP_END, 1, SQ_SF_WHILE); want_step(6, SQ_K_DEADLINE_END, 0, 0);
+    /* continue goes to the LOOP_END, break past it */
+    good("def f(bp):\n    with deadline(5 * ms):\n        while True:\n            if bp.gpio(1).read():\n                continue\n            break\n", 9);
+    want_step(1, SQ_K_LOOP, 8, SQ_SF_WHILE); want_step(5, SQ_K_JUMP, 7, 0); want_step(6, SQ_K_JUMP, 8, 0); want_step(7, SQ_K_LOOP_END, 1, SQ_SF_WHILE);
+    /* a polled wait */
+    good("def f(bp):\n    bp.wait_for(bp.adc_read(\"ext\") > 1.2, timeout=20 * ms)\n    bp.gpio(1).high()\n", 7);
+    want_step(0, SQ_K_DEADLINE, 5, SQ_SF_WAIT | SQ_SF_FAULT); want_step(2, SQ_K_BRANCH, 5, 0); want_step(3, SQ_K_SLEEP, -1, SQ_SF_POLL);
+    want_step(4, SQ_K_JUMP, 1, SQ_SF_BACK);
+    good("def f(bp):\n    bp.wait_for(not bp.gpio(6).read(), 5 * ms, 20 * us)\n", 6);
+    /* return anywhere */
+    good("def f(bp, x=1):\n    if x:\n        return 1\n    return 2\n", 3);
+    /* bit operators */
+    good("def f(bp, x=6):\n    check((x & 2) == 2 and (x | 1) == 7 and (x ^ 4) == 2 and (x << 2) == 24 and (x >> 1) == 3 and ~x == -7, \"bits\")\n", 1);
+
+    bad("def f(bp):\n    v = bp.adc_read(\"ext\")\n    for i in range(v):\n        pass\n", SEQ_E_NOT_YET, "known before the run", 3);
+    bad("def f(bp):\n    break\n", SEQ_E_SYNTAX, "only allowed inside a loop", 2);
+    bad("def f(bp):\n    with deadline(1 * ms):\n        for i in range(3):\n            pass\n    for i in range(3):\n        with deadline(1 * ms):\n            break\n", SEQ_E_NOT_YET, "cannot leave a `with deadline` block", 7);
+    bad("def f(bp):\n    else:\n        pass\n", SEQ_E_SYNTAX, "without an `if`", 2);
+    bad("def f(bp, x=1):\n    if x:\n        y = \"LA5\"\n    bp.gpio(1).set(y)\n", SEQ_E_NOT_YET, "only a number", 3);
+    bad("def f(bp):\n    for i in range(3):\n        pass\n    bp.gpio(1).set(i)\n", SEQ_E_SYNTAX, "a loop that has ended", 4);
+    bad("def f(bp, x=1):\n    if x:\n        pass\n    at(5 * ms)\n", SEQ_E_NOT_YET, "at() cannot follow", 4);
+    bad("def f(bp):\n    bp.wait_for(bp.gpio(6).read() == 1)\n", SEQ_E_BAD_ARG, "needs timeout=", 2);
+    bad("def f(bp):\n    with deadline(1 * ms):\n        with deadline(1 * ms):\n            with deadline(1 * ms):\n                with deadline(1 * ms):\n                    with deadline(1 * ms):\n                        pass\n", SEQ_E_SYNTAX, "nest too deeply", 6);
+    bad("def f(bp):\n    with setup():\n        with deadline(1 * ms):\n            pass\n", SEQ_E_SYNTAX, "timed body only", 3);
+}
+
 int main(void)
 {
+    test_flow();
     test_good();
     test_errors();
     test_limits();

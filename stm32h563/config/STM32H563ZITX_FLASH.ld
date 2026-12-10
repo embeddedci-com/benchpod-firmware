@@ -69,7 +69,7 @@ MEMORY
   /* The second image (src/xip_image.h): the pin programmers, slot "xip_prog", W25Q 0x240000 */
   XIP_PROG    (rx)    : ORIGIN = 0x90241000,   LENGTH = 252K
   /* The sequence images, both in slot "xip_seq" (W25Q 0x500000, 252 KB of data): the compiler at
-     the start of the slot's data, the planner (prepare, result) 64 KB further (XIP_SEQ_PART_OFF) */
+     the start of the slot's data, the planner (prepare) 64 KB further (XIP_SEQ_PART_OFF) */
   XIP_SEQ     (rx)    : ORIGIN = 0x90501000,   LENGTH = 64K
   XIP_SEQP    (rx)    : ORIGIN = 0x90511000,   LENGTH = 188K
 }
@@ -138,8 +138,9 @@ SECTIONS
     *prog_tpi.o(.text .text* .rodata .rodata*)
     *prog_pdi.o(.text .text* .rodata .rodata*)
     *prog_sbw.o(.text .text* .rodata .rodata*)
-    *sensor_def_compile.o(.text .text* .rodata .rodata*)   /* XIP_PROG_SENSOR_COMPILE (the EMC test build drops these two lines) */
+    *sensor_def_compile.o(.text .text* .rodata .rodata*)   /* XIP_PROG_SENSOR_COMPILE (the EMC test build drops these lines) */
     *sensor_def_expr.o(.text .text* .rodata .rodata*)      /* XIP_PROG_SENSOR_COMPILE */
+    *sensor_stim_cc.o(.text .text* .rodata .rodata*)       /* XIP_PROG_SENSOR_COMPILE */
     . = ALIGN(4);
     __xip_prog_end = .;
   } >XIP_PROG
@@ -158,6 +159,8 @@ SECTIONS
     *seq_compile.o(.text .text* .rodata .rodata*)
     *seq_lex.o(.text .text* .rodata .rodata*)
     *seq_eval_cc.o(.text .text* .rodata .rodata*)
+    *seq_result.o(.text .text* .rodata .rodata*)
+    *seq_cap_json.o(.text .text* .rodata .rodata*)
     . = ALIGN(4);
     __xip_seq_end = .;
   } >XIP_SEQ
@@ -168,7 +171,6 @@ SECTIONS
     KEEP(*(.xip_seqp.table))
     *xip_seqp_mod.o(.text .text* .rodata .rodata*)
     *seq_prep.o(.text .text* .rodata .rodata*)
-    *seq_result.o(.text .text* .rodata .rodata*)
     *seq_eval.o(.text .text* .rodata .rodata*)
     *seq_split.o(.text .text* .rodata .rodata*)
     *seq_split_pod.o(.text .text* .rodata .rodata*)

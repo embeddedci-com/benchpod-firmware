@@ -257,6 +257,11 @@ int  sensor_port_compile(const char *json, size_t n, void *prog, size_t prog_cap
     g_fpga.compiles++;
     return sd_compile(json, n, prog, prog_cap, work, work_cap, prog_len, se);
 }
+int  sensor_port_stim_compile(const char *json, size_t n, void *prog, size_t prog_cap, size_t *prog_len,
+                              sd_err_t *se, char *err, size_t cap) {
+    if (sensor_port_compile_ready(err, cap) != 0) return SM_COMPILE_REFUSED;
+    return sd_stim_compile(json, n, prog, prog_cap, prog_len, se);
+}
 int  sensor_port_image(void) { return g_fpga.image; }
 int  sensor_port_load_emulation(char *err, size_t cap) {
     if (g_fpga.load_rc) { snprintf(err, cap, "the emulation image is not installed"); return -1; }

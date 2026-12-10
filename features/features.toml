@@ -63,7 +63,7 @@
 # features/features.json (hosts) and stm32h563/src/bp_features.h (firmware).
 
 schema = 1
-revision = 34
+revision = 35
 api = 2
 min_client_api = 2
 floor = "3.9.2"
@@ -1173,3 +1173,10 @@ firmware = "next"
 dated = "code"
 docs = "API.md#waiting-for-an-edge"
 note = "Timed sequences, phase 4 waits: with gateware 70 or later, bp.wait_for(rising(pin), timeout=...) (also falling, edge) waits in the body for an edge on an LA input, latched by the FPGA (its timestamp, 2 to 3 FPGA clocks after the pin). The steps after it keep their offsets from the edge, hard where they fit; the first one comes at least the reaction time after it (60 us, plus 2 ms for a timeout over 100 ms). The wait's result: measured_us, waited_us, fpga_ts. A timeout is a wait_timeout fault (the body stops, finally runs). The run option start_on {la, edge} with start_timeout_ms makes t0 an external edge (result t0_source, t0_edge_fpga_ts; a timeout is a start_timeout fault and nothing in the body runs). A wait that cannot run is refused: seq_wait_unavailable (gateware, a pin the pod drives, start_on with trigger_out or a capture)."
+
+[features.sequence_flow]
+rev = 35
+firmware = "next"
+dated = "code"
+docs = "API.md#control-flow"
+note = "Timed sequences, phase 5a: program format 2. if/elif/else on any expression (a read inside a condition runs as its own step first), for i in range(...) with bounds known before the run (at most 10000 iterations in a run), while only inside with deadline(T) (fault=True makes expiry a deadline fault), break, continue, return anywhere, bit operators, and the polled bp.wait_for(condition, timeout=, every=) (every: 100 us for an ADC read, 10 us otherwise; expiry is a wait_timeout fault). A jump keeps the planned times from the jump: a loop with a 10 ms sleep has a 10 ms period. A step less than 20 us after a decision moves later (after_decision); require=bounded or hard refuses that. The result lists every occurrence (i is the static step, iter the loop iterations) up to 128, then each step's last one, and steps_truncated with per-step counts; a branch not taken leaves its steps out (steps_cut when they do not fit). Times are from the body's first t0; anchor_us says how far jumps and late decisions moved it, and a decision that came late moves t0 instead of making the next step late (timing.late_decisions). Names assigned in a block (or before one and again in it) are variables set as the pod reaches them; a number argument may use a loop variable, a variable or a read result (that step runs best effort). bp.gpio(pin).read() runs bounded. bp.uart.wait_for(pattern, timeout=) waits for bytes on the pod's UART, bp.can.wait_for(id, timeout=, data=, ext=) for a received CAN frame. A met polled wait reports measured_us. A capture covers the body's longest path (loops, deadlines). seq_plan reports the flow steps."

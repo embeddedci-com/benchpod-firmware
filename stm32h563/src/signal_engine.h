@@ -864,6 +864,8 @@ int fpga_uart_config_de(unsigned rx_ch, unsigned tx_ch, unsigned de_ch, bool de_
 
 /* Disarm the UART and release the TX channel to high-Z. */
 void fpga_uart_disable(void);
+/* A soft UART session is armed (a uart_proxy session, a sequence's bp.uart.wait_for). */
+bool fpga_uart_armed(void);
 
 /* Queue `len` bytes for the DUT: they wait in a 4 KB firmware ring and move into the FPGA's
    256-byte TX FIFO whenever it is empty (fpga_uart_tx_pump).  Returns 0 on success. */
