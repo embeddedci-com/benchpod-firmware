@@ -5299,8 +5299,40 @@ for any run. A lost link, `abort`, the run's `timeout_s` and `max_misses` trip a
 queue is dropped, then `safe_state` and `finally`. `clock`, `tl_push`, `tl_poll` and `tl_close` are
 answered between the run's steps, like `status`.
 
-Not on a timeline: `capture`, `start_on`, `trigger_out`, `mark_steps`, monitors and tasks (`BP0099`).
-Feature `sequence_timeline` (rev 43).
+Not on a timeline: `capture`, `start_on`, `trigger_out`, `mark_steps` (`BP0099`). Monitors and tasks: see
+the next section (rev 44; firmware with rev 43 only refuses them, `BP0099`). Feature `sequence_timeline` (rev 43).
+
+#### A guard: monitors and tasks on a timeline
+
+A timeline's program may have monitors and tasks (the SDK builds them from its `guard=` function). Monitors
+start at the body's start and sample on their own schedule until the queue has drained at `tl_close` (or a trip);
+a queued command comes first when both are due, so a dense timeline shows up as monitor slip. Tasks start when
+the timeline opens and run next to the queued commands. At a drained `tl_close`, a task still running is cancelled
+(`end: "cancelled"`), or waited for with `join=True`; then `finally` runs.
+
+A queued command that uses a pin or a resource (a bus, the DAC path, the ADC, a rail, the stepper) that a running
+task's steps use is refused at push with `seq_resource_shared` (`BP0114`), with the task's step:
+
+```json
+{"n":1,"code":"BP0114","name":"seq_resource_shared","message":"command 1 uses LA8, which task \"hb\" also uses (step 3, line 4); the task runs next to every command","task":"hb","resource":"LA8","line":4}
+```
+
+A command's time is not checked against a task step's: when they meet, the later one runs late (a `timing`
+fault).
+
+A monitor with `on_fail: "safe_state"` or `"abort"` trips the run: the queue is dropped (`skipped`), the tasks are
+cancelled, then `safe_state` (for `"safe_state"`) and `finally`. The timeline stops with reason `monitor`
+(`tl_push` answers `BP0118`). With `on_fail: "fault"` it stops when `stop_on` has `monitor` (reason
+`fault monitor`), else the run goes on. A monitor's or a task's fault goes out once, through `tl_poll`'s
+`faults`, with `line` (the program's), `m` (the monitor's index) or `task`, and no `n`:
+
+```json
+{"o":2,"cat":"monitor","line":5,"m":0,"code":"","message":"a monitor's condition was not met"}
+```
+
+`cat` is `monitor`, or for a task's step `step_error`, `check`, `fail`, `wait_timeout` or `deadline`. The run's
+result leaves these out of its `faults` (it has the rest: `safe_state` and `finally` steps, `connection`), and
+has `monitors`, `safe_state` and `tasks` as for any run. Feature `sequence_timeline_guard` (rev 44).
 
 ### Commands a sequence can call
 

@@ -1842,7 +1842,8 @@ SEQ_COLD static void mon_sample(seq_run_t *r, unsigned k)
     m->tripped = 1;
     m->first_viol = (int64_t)(b0 - r->t0b);
     for (unsigned j = 0; j < m->nrd; j++) m->first_value[j] = (float)val[j];
-    if (m->on_fail == SQ_MON_FAULT) { r->mon_fault = true; return; }   /* the body goes on */
+    /* the body goes on, unless a timeline stops on monitor faults (stop_on: the queue is dropped, then finally) */
+    if (m->on_fail == SQ_MON_FAULT && !(r->tl && (r->tl->stop & (1u << SEQ_TLC_MONITOR)))) { r->mon_fault = true; return; }
     faultm(r, m->step, SEQ_FM_MONITOR);
     r->fcat = SEQ_FC_MONITOR;
     if (m->on_fail == SQ_MON_SAFE) { seq_trip(r, SEQ_TRIP_MONITOR); r->trip_mon = (uint8_t)k; }
@@ -1895,7 +1896,8 @@ SEQ_COLD static void cur_xchg(seq_run_t *r, unsigned to, uint64_t at)
     (void)cur_best(r);
     const uint64_t now = now_ext(r);
     /* back late, after another cursor's step: the step it waited for */
-    if (to != from && c->at && c->at + ns_ticks(SEQ_TASK_LATE_NS) < now && c->at != UINT64_MAX && last < r->nsteps && r->steps[last].kind == SQ_K_CALL)
+    if (to != from && c->at && c->at + ns_ticks(SEQ_TASK_LATE_NS) < now && c->at != UINT64_MAX && last < r->nsteps && r->next <= r->nsteps &&
+        r->steps[last].kind == SQ_K_CALL)   /* not a timeline's item (its slot is past coll) */
         tk->coll[r->next] = (uint16_t)(last + 1u);
 }
 
@@ -2057,7 +2059,8 @@ SEQ_COLD static bool mon_serve(seq_run_t *r, uint64_t until)
     if (!r->h.serve || !r->mon_on || now - r->y_serve_at < ns_ticks(SEQ_SERVE_EVERY_NS)) return false;
     const uint32_t e0 = serve_est(serve_head(r));
     const uint64_t est = e0 ? e0 : ns_ticks(SEQ_SERVE_EST0_NS);
-    if (until < now + est + ns_ticks(SEQ_YIELD_MON_NS)) return false;
+    /* a timeline's pushes cannot wait for the run's end: served anyway, the samples slip (max_slip) */
+    if (until < now + est + ns_ticks(SEQ_YIELD_MON_NS) && !r->tl) return false;
     serve_timed(r);
     return true;
 }
@@ -2417,12 +2420,16 @@ SEQ_COLD static void tl_retire(seq_run_t *r, seq_tl_t *tl)
 }
 
 /* The body of a timeline, where the program's would end: 1 an item to run (r->next on its slot) or a command was
-   answered (look again), 2 nothing queued (the caller returns pending), 0 the body ends (closing and nothing queued,
-   or stopping: the queue is dropped). */
+   answered (look again), 2 nothing queued (the caller returns pending), 3 nothing queued and a guard's monitors or
+   tasks run (the body holds to end_t, then looks again), 0 the body ends (closing and nothing queued, or stopping:
+   the queue is dropped). */
 SEQ_COLD static int tl_body(seq_run_t *r)
 {
     seq_tl_t *tl = r->tl;
-    if (tl->busy) tl_retire(r, tl);
+    if (tl->busy) {
+        if (r->res[tl->base + (tl->tail & (tl->depth - 1u))].ran) tl_retire(r, tl);
+        else tl->busy = 0;   /* taken, not run (a trip while a task had the executor): dropped below */
+    }
     if (r->failed || r->aborted || r->trip) {
         tl->skipped += tl->head - tl->tail;
         tl->tail = tl->head;
@@ -2431,7 +2438,9 @@ SEQ_COLD static int tl_body(seq_run_t *r)
     if (tl->tail == tl->head) {
         if (tl->state != SEQ_TL_OPEN) return 0;
         posts(r);
-        return 2;
+        if (!r->mon_on && !r->tk) return 2;
+        r->end_t[SEQ_PH_BODY] = now_ext(r) + ns_ticks(SEQ_TL_IDLE_NS) - r->t0;
+        return 3;
     }
     const unsigned i = tl->base + (tl->tail & (tl->depth - 1u));
     seq_pstep_t *st = &r->steps[i];
@@ -2487,10 +2496,11 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
         if (r->phase == 1u && r->timeout_ticks && !r->failed && (int64_t)(now_ext(r) - r->tb) > (int64_t)r->timeout_ticks) pump_trip(r, false);
         if (r->h.link) link_check(r, now_ext(r));
         async_poll(r, false);
-        if (r->tl && r->phase == SEQ_PH_BODY && r->next >= r->pend) {   /* a timeline: its next item, or idle */
+        /* a timeline: its next item, or idle (the body's cursor; any cursor when the run stops: the queue is dropped) */
+        if (r->tl && r->phase == SEQ_PH_BODY && ((r->next >= r->pend && !r->ci) || r->failed || r->aborted || r->trip)) {
             const int tb = tl_body(r);
             if (tb == 2) return SEQ_PUMP_PENDING;
-            if (tb) continue;
+            if (tb == 1) continue;
         }
         const bool stop = (r->failed || r->aborted) && r->phase < 2u;
         if (r->phase == SEQ_PH_BODY && !stop && (r->mon_on || r->md_min != UINT64_MAX)) {   /* the monitors' samples and the timers, between the steps */
@@ -2513,6 +2523,7 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
                 while (now_ext(r) < e) { }
             }
         }
+        if (at_end && !stop && r->tl && r->phase == SEQ_PH_BODY && !r->ci && r->tl->state == SEQ_TL_OPEN) continue;   /* held: look again */
         if (at_end || stop) {
             const int rc = sec_end(r);
             if (rc >= 0) return rc;

@@ -745,6 +745,8 @@ int seq_prep_x(seq_run_t *r, seq_err_t *err);
 #define seq_fm_text seq_fm_text_xt
 #endif
 const char *seq_fm_text(unsigned id);
+/* The run's first fault's message (m: room for the texts it builds) */
+const char *seq_fault_text(const seq_run_t *r, char *m, size_t cap);
 /* seq_result.c (xip_seq on the pod): not called by seq_run.c except through seq_hooks_t.result. */
 typedef struct { const seq_run_t *r; char *out; size_t cap; size_t n; } seq_result_args_t;
 

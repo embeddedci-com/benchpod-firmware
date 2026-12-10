@@ -5,6 +5,7 @@
  * ========================================================================== */
 #include "seq_run.h"
 #include "seq_builtins.h"
+#include "seq_tl.h"
 #include "bp_json.h"
 
 #include <stdio.h>
@@ -72,7 +73,7 @@ static void wait_json(bp_emit_t *e, const seq_pstep_t *st, const seq_sres_t *rs,
 #include "seq_fm_text.h"   /* seq_fm_text (the seqt image has its own copy, seq_fm_t.c) */
 
 /* The fault's text: the executor's own (fault_id) or its fault_msg. */
-static const char *fault_text(const seq_run_t *r, char *m, size_t cap)
+const char *seq_fault_text(const seq_run_t *r, char *m, size_t cap)
 {
     const unsigned id = r->fault_id;
     const bool start = id == SEQ_FM_START_STATUS || id == SEQ_FM_START_EDGE;
@@ -208,7 +209,7 @@ static void safety_faults(const seq_run_t *r, bp_emit_t *e)
         const seq_mon_t *m = &r->mon[k];
         const seq_pstep_t *ms = &r->steps[m->step];
         const size_t mark = bp_emit_len(e);
-        if (m->tripped && m->on_fail == SQ_MON_FAULT) {
+        if (m->tripped && m->on_fail == SQ_MON_FAULT && !r->tl) {   /* a timeline's went out through tl_poll */
             bp_emit(e, "%s{\"cat\":\"monitor\",\"step\":%u,\"line\":%u,\"code\":\"\",\"monitor\":%u,\"message\":", e->buf[bp_emit_len(e) - 1] != '[' ? "," : "",
                     m->step, ms->line, k);
             char t[96];
@@ -469,7 +470,7 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
         bp_emit_raw(&e, "]}");
     }
     bp_emit_raw(&e, ",\"faults\":[");
-    if (r->failed) {
+    if (r->failed && !(r->tl && seq_tl_polled(r))) {   /* a timeline's item, monitor and task faults went out through tl_poll */
         const seq_pstep_t *fs = &r->steps[r->fault_step < r->nsteps ? r->fault_step : 0];
         static const char *const fc[] = { [SEQ_FC_MONITOR] = "monitor", [SEQ_FC_CONNECTION] = "connection", [SEQ_FC_MAX_DURATION] = "max_duration",
                                           [SEQ_FC_TIMING] = "timing" };
@@ -481,7 +482,7 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
         bp_emit_jstr(&e, r->fault_code);
         bp_emit_raw(&e, ",\"message\":");
         char fm[sizeof(r->fault_msg)];
-        bp_emit_jstr(&e, fault_text(r, fm, sizeof(fm)));
+        bp_emit_jstr(&e, seq_fault_text(r, fm, sizeof(fm)));
         if (r->fcat == SEQ_FC_TIMING) bp_emit_raw(&e, ",\"max_misses_exceeded\":true");
         if (r->fcat == SEQ_FC_MONITOR) bp_emit(&e, ",\"monitor\":%u", (unsigned)r->steps[r->fault_step].id);
         bp_emit_raw(&e, "}");
