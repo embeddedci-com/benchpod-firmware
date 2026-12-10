@@ -878,11 +878,13 @@ SEQ_COLD static int wait_poll(seq_run_t *r)
            may be older than the 16-bit timestamp tells */
         bool exact = r->hard_ok && s1 - r->w_poll < ns_ticks(SEQ_WAIT_POLL_GAP_NS);
         if (exact) {
-            /* a sync edge right now, and the edge's timestamp back from it (less than a period before it): the
-               anchor of a long wait is old, its prediction off by the ratio's error times the wait (3 ppm over 60 s:
-               4320 clocks), and an unwrap against it lost a period */
+            /* after a long wait, a sync edge right now, and the edge's timestamp back from it (less than a period
+               before it): the anchor of a long wait is old, its prediction off by the ratio's error times the wait
+               (3 ppm over 60 s: 4320 clocks), and an unwrap against it lost a period. Not after a short one (an anchor
+               under 20 ms old is off by a clock or two): the sync edge and its math took 22 us between the edge seen
+               and the step after it, which then ran 22 us past its bound (bench, wait A) */
             const uint32_t e16 = h_ts16(b);
-            if (hard_reanchor(r) == 0) ts = r->hl_ts - (int64_t)(uint16_t)((uint32_t)r->hl_ts - e16);
+            if (s1 - r->hl_tick > HARD_REFRESH_TICKS && hard_reanchor(r) == 0) ts = r->hl_ts - (int64_t)(uint16_t)((uint32_t)r->hl_ts - e16);
             else {   /* no sync edge: the timestamp nearest below the read's end, on the old anchor */
                 const int64_t ref = ((h_q_at(r, s1) + 32768) >> 16) + 64;
                 ts = ref - (int64_t)(uint16_t)((uint32_t)ref - e16);

@@ -2082,6 +2082,9 @@ static void test_wait(void)
     CHECK(r.steps[3].level == SEQ_LV_HARD && r.steps[5].level == SEQ_LV_HARD && r.steps[7].level == SEQ_LV_HARD, "hard after the wait");
     g_edge_delay = 1234567u;   /* 4.9 ms after the latch */
     seq_run_sync(&r);
+    /* bench wait A: an anchor under 20 ms old at the edge, no sync edge between the edge seen and the step after it
+       (it took 22 us, the step ran past its bound) */
+    CHECK(g_unarmed_edges == 1, "a short wait: %u sync edges (the start's only)", g_unarmed_edges);
     const char *res = r.result ? r.result : "";
     CHECK(!r.failed && r.res[2].ran == 1 && r.res[2].hard == SEQ_HR_APPLIED, "the wait ran: %s", res);
     CHECK(g_edge_writes == 2 && g_ecfg == 0, "the latch set, then off (%u writes, cfg %02x)", g_edge_writes, g_ecfg);
