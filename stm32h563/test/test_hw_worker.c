@@ -356,8 +356,21 @@ static void test_seq_link(void) {
     hw_worker_submit_bytes(3, (const uint8_t *)"p", 1);
     hw_worker_submit_bytes(2, (const uint8_t *)"x", 1);
     hw_worker_submit_bytes(3, (const uint8_t *)"p", 1);
-    CHECK(hw_worker_serve_light(1) == (2 | 15 << 4) && s_ev_n == 2 && ev_find("bytes2:p") == 0 && ev_find("bytes3:p") == 1, "serve: %d events", s_ev_n);
+    /* the 'x' (short, another connection) is held back: the ping behind it is answered; it goes first afterwards */
+    CHECK(hw_worker_serve_light(1) == (2 | 12 << 4) && s_ev_n == 3 && ev_find("bytes2:p") == 0 && ev_find("bytes3:p") == 1,
+          "serve: %d events", s_ev_n);
+    CHECK(hw_worker_work_waiting(), "the held command counts as waiting");
+    ev_reset();
     drain();
+    CHECK(s_ev_n == 1 && ev_find("bytes2:x") == 0 && !hw_worker_work_waiting(), "the held command ran first: %d events", s_ev_n);
+    /* its connection's next item waits behind it (the order on a connection), and so does everything after that */
+    ev_reset();
+    hw_worker_submit_bytes(2, (const uint8_t *)"x", 1);
+    hw_worker_submit_bytes(2, (const uint8_t *)"p", 1);
+    hw_worker_submit_bytes(3, (const uint8_t *)"p", 1);
+    CHECK(hw_worker_serve_light(1) == (2 | 15 << 4) && s_ev_n == 0, "the held connection's ping: %d events", s_ev_n);
+    drain();
+    CHECK(s_ev_n == 3 && ev_find("bytes2:x") == 0 && ev_find("bytes2:p") == 1 && ev_find("bytes3:p") == 2, "in order: %d", s_ev_n);
     ev_reset();
     hw_worker_submit_bytes(1, (const uint8_t *)"p", 1);   /* the run's own connection waits for the run */
     CHECK(hw_worker_serve_light(1) == (2 | 14 << 4) && s_ev_n == 0, "the run's own connection was served");

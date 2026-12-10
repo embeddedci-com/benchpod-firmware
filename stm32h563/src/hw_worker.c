@@ -214,20 +214,38 @@ static void submit_teardown(uint8_t kind, uint8_t bit, int conn_id) {
 void hw_worker_submit_closed(int conn_id)       { seq_link_lost(conn_id); submit_teardown(WK_CLOSED, PEND_CLOSED, conn_id); }
 void hw_worker_submit_tunnel_reset(int conn_id) { submit_teardown(WK_TUNNEL_RESET, PEND_RESET, conn_id); }
 
-bool hw_worker_work_waiting(void) { return s_q && uxQueueMessagesWaiting(s_q) != 0; }
+/* One short command of another connection taken off the queue's head while a sequence runs, so the pings behind it
+   get answered (bench 9: a status at the head held every ping for the whole run). It goes first when the worker is
+   back (next_work), ahead of everything still queued, as it was. Small: a longer command keeps its place. */
+#define HW_HOLD_MAX 128u
+static struct { bool on; int16_t conn_id; uint16_t len; uint8_t data[HW_HOLD_MAX + 1u]; } s_hold;
+
+bool hw_worker_work_waiting(void) { return s_hold.on || (s_q && uxQueueMessagesWaiting(s_q) != 0); }
 
 int hw_worker_serve_light(int skip_conn) {
     static cmd_work_t w;   /* the worker's task only; the loop's own item is not in use while a sequence runs */
     int rc = 0;
     for (int n = 0; n < 4; n++) {
-        if (!s_q || xQueuePeek(s_q, &w, 0) != pdTRUE) return rc;
-        if (w.kind != WK_BYTES || w.conn_id == skip_conn || !command_handler_light(w.conn_id, w.data, w.len))
-            return 2 | (int)(w.kind == WK_BYTES ? (w.conn_id == skip_conn ? 14u : 15u) : (w.kind & 0x0Fu)) << 4;
-        if (xQueueReceive(s_q, &w, 0) != pdTRUE) return rc;
-        command_handler_process(w.conn_id, w.data, w.len);
-        rc = 1;
+        if (!s_q || xQueuePeek(s_q, &w, 0) != pdTRUE) break;
+        const bool other = w.kind == WK_BYTES && w.conn_id != skip_conn && !(s_hold.on && w.conn_id == s_hold.conn_id);
+        if (other && command_handler_light(w.conn_id, w.data, w.len)) {
+            if (xQueueReceive(s_q, &w, 0) != pdTRUE) break;
+            command_handler_process(w.conn_id, w.data, w.len);
+            rc = 1;
+            continue;
+        }
+        if (other && !s_hold.on && w.len <= HW_HOLD_MAX) {   /* held back: the order on its connection stays */
+            if (xQueueReceive(s_q, &w, 0) != pdTRUE) break;
+            s_hold.on = true; s_hold.conn_id = w.conn_id; s_hold.len = w.len;
+            memcpy(s_hold.data, w.data, w.len);
+            s_hold.data[w.len] = 0;
+            n--;   /* it answered nothing */
+            continue;
+        }
+        return 2 | (int)(w.kind == WK_BYTES ? (w.conn_id == skip_conn ? 14u : 15u) : (w.kind & 0x0Fu)) << 4;
     }
-    return hw_worker_work_waiting() ? 2 | 13 << 4 : rc;
+    if (s_hold.on) return 2 | 12 << 4;   /* the held command waits for the run's end */
+    return s_q && uxQueueMessagesWaiting(s_q) != 0 ? 2 | 13 << 4 : rc;
 }
 
 bool hw_worker_conn_busy(int conn_id) {
@@ -241,7 +259,7 @@ static void teardown_done(int conn_id, uint8_t bit) {
 
 /* Worker: apply parked teardowns once the queue holds nothing that was submitted before them. */
 static void apply_parked_teardowns(void) {
-    if (uxQueueMessagesWaiting(s_q) != 0) return;
+    if (s_hold.on || uxQueueMessagesWaiting(s_q) != 0) return;
     for (int id = 0; id < HW_PEND_IDS; id++) {
         if (!s_parked[id]) continue;
         taskENTER_CRITICAL();
@@ -419,6 +437,12 @@ static void handle_work(cmd_work_t *w) {
 /* The next work item, or false when there is none or the head is a cloud command whose
    reply slot is still full (the net task empties it within a poll; it keeps its place). */
 static bool next_work(cmd_work_t *w) {
+    if (s_hold.on) {   /* serve_light's held command: it was ahead of everything queued */
+        w->kind = WK_BYTES; w->conn_id = s_hold.conn_id; w->len = s_hold.len; w->u32 = 0; w->req_id[0] = 0;
+        memcpy(w->data, s_hold.data, (size_t)s_hold.len + 1u);
+        s_hold.on = false;
+        return true;
+    }
     if (xQueuePeek(s_q, w, 0) != pdTRUE) return false;
     if (w->kind == WK_CLOUD && w->u32 == s_cloud_gen && s_cloud_ready) return false;
     return xQueueReceive(s_q, w, 0) == pdTRUE;
