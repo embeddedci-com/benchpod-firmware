@@ -214,6 +214,7 @@ SECTIONS
     *seq_eval_t.o(.text .text* .rodata .rodata*)
     *seq_frame_t.o(.text .text* .rodata .rodata*)
     *seq_fm_t.o(.text .text* .rodata .rodata*)
+    *seq_split_pod_t.o(.text .text* .rodata .rodata*)
     *(.xip_seqt.text*)
     . = ALIGN(4);
     __xip_seqt_end = .;

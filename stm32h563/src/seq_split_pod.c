@@ -39,8 +39,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The table at the start of prepare, and the step train the plan has running. */
-static struct {
+/* The table at the start of prepare, and the step train the plan has running. Resident RAM, one for both copies:
+   prepare's (the seqp image) and a timeline's (seq_split_pod_x.c, the seqx image), which never run at once. */
+typedef struct {
     la_pins_snap_t snap;
     bool     train;          /* a split train is running in the plan */
     uint8_t  la, dir_la, flags;
@@ -58,12 +59,17 @@ static struct {
     bool     cs_held;        /* spi: CS held by an earlier spi.xfer(cs="hold") */
     int8_t   sens[SM_MAX_INST];   /* sensor faults: each instance's bus faults in the plan (SM_SEQ_*), -1 not read yet */
     int8_t   before[LA_PINS_COUNT + 1u];   /* each pin before the run: its level when a driven GPIO output, else -1 */
-} s;
+} seq_pod_plan_t;
+#if defined(SEQ_SPLIT_POD_X)
+extern seq_pod_plan_t seq_pod_plan;
+#else
+seq_pod_plan_t seq_pod_plan;
+#endif
 
 int seq_pod_pin_before(void *ctx, unsigned la)
 {
     (void)ctx;
-    return la >= 1u && la <= LA_PINS_COUNT ? s.before[la] : -1;
+    return la >= 1u && la <= LA_PINS_COUNT ? seq_pod_plan.before[la] : -1;
 }
 
 void seq_pod_split_session(void *ctx, bool begin)
@@ -71,21 +77,21 @@ void seq_pod_split_session(void *ctx, bool begin)
     (void)ctx;
     if (begin) {
         la_step_settle();     /* a train that ended but was not polled yet: as la_step_begin does */
-        la_pins_snap_save(&s.snap);
+        la_pins_snap_save(&seq_pod_plan.snap);
         for (unsigned p = 1; p <= LA_PINS_COUNT; p++)
-            s.before[p] = (int8_t)(la_pins_fn(p) == LA_FN_GPIO && la_pins_gpio(p) == LA_GPIO_OUTPUT ? (int)la_pins_level(p) : -1);
+            seq_pod_plan.before[p] = (int8_t)(la_pins_fn(p) == LA_FN_GPIO && la_pins_gpio(p) == LA_GPIO_OUTPUT ? (int)la_pins_level(p) : -1);
         la_pins_mute(true);
-        s.train = false;
-        s.shift = 0;
-        s.path = s.ch = -3;
-        s.dac_idle = false;
-        s.pwr_out = -1;
-        s.pwr_bad = false;
-        s.path_t = INT64_MIN / 2;
-        s.spi = s.i2c = -1;
-        memset(s.sens, -1, sizeof(s.sens));
+        seq_pod_plan.train = false;
+        seq_pod_plan.shift = 0;
+        seq_pod_plan.path = seq_pod_plan.ch = -3;
+        seq_pod_plan.dac_idle = false;
+        seq_pod_plan.pwr_out = -1;
+        seq_pod_plan.pwr_bad = false;
+        seq_pod_plan.path_t = INT64_MIN / 2;
+        seq_pod_plan.spi = seq_pod_plan.i2c = -1;
+        memset(seq_pod_plan.sens, -1, sizeof(seq_pod_plan.sens));
     } else {
-        la_pins_snap_restore(&s.snap);
+        la_pins_snap_restore(&seq_pod_plan.snap);
         la_pins_mute(false);
     }
 }
@@ -107,14 +113,14 @@ static int best(char *why, size_t wc, const char *m) { snprintf(why, wc, "%s", m
 static bool reap_now(void);
 static bool reap(uint8_t sec, uint64_t t)
 {
-    if (!s.train || sec != SQ_SEC_BODY || t < s.end_t) return false;
+    if (!seq_pod_plan.train || sec != SQ_SEC_BODY || t < seq_pod_plan.end_t) return false;
     return reap_now();
 }
 static bool reap_now(void)
 {
-    if ((s.flags & 1u) && la_pins_fn(s.la) == LA_FN_STEP) la_pins_release(s.la);
-    if ((s.flags & 2u) && la_pins_fn(s.dir_la) == LA_FN_STEP_DIR) la_pins_release(s.dir_la);
-    s.train = false;
+    if ((seq_pod_plan.flags & 1u) && la_pins_fn(seq_pod_plan.la) == LA_FN_STEP) la_pins_release(seq_pod_plan.la);
+    if ((seq_pod_plan.flags & 2u) && la_pins_fn(seq_pod_plan.dir_la) == LA_FN_STEP_DIR) la_pins_release(seq_pod_plan.dir_la);
+    seq_pod_plan.train = false;
     return true;
 }
 
@@ -168,7 +174,7 @@ static int prep_step(const char *json, uint64_t t, bool reaped, seq_frame_t *f, 
     /* trigger_out may pulse 1 us (the stepper's shortest half-phase); the la_step command keeps its 4 us floor */
     if (trig ? (steps != 1u || us < 1u || us > LA_STEP_MAX_DELAY_US) : !la_step_args_ok(steps, us, err, sizeof(err)))
         return refuse(trig ? "trigger_out: pulse must be 1 us to 65.535 ms" : err, code, cc, why, wc);
-    if (!s.train && la_step_running()) return best(why, wc, "a step train started before the run may still be running");
+    if (!seq_pod_plan.train && la_step_running()) return best(why, wc, "a step train started before the run may still be running");
     char pol[8] = "";
     const bool low = bp_json_get(json, "polarity", pol, sizeof(pol)) && !strcmp(pol, "low");
     if (low && !(la_pins_fn(la) == LA_FN_GPIO && la_pins_gpio(la) == LA_GPIO_OUTPUT && la_pins_level(la) == 1))
@@ -198,9 +204,9 @@ static int prep_step(const char *json, uint64_t t, bool reaped, seq_frame_t *f, 
     uint8_t p = (uint8_t)la, d = (uint8_t)dir_la;
     if (plan.claim_step) la_pins_claim(LA_FN_STEP, LA_GPIO_NONE, 0, &p, 1);
     if (plan.claim_dir) la_pins_claim(LA_FN_STEP_DIR, LA_GPIO_NONE, 0, &d, 1);
-    s.train = true;
-    s.la = p; s.dir_la = d; s.flags = fl;
-    s.end_t = t + train_ns * SEQ_TICKS_PER_S / 1000000000ull - (uint64_t)f->extra_us * (SEQ_TICKS_PER_S / 1000000ull);
+    seq_pod_plan.train = true;
+    seq_pod_plan.la = p; seq_pod_plan.dir_la = d; seq_pod_plan.flags = fl;
+    seq_pod_plan.end_t = t + train_ns * SEQ_TICKS_PER_S / 1000000000ull - (uint64_t)f->extra_us * (SEQ_TICKS_PER_S / 1000000ull);
     return SEQ_SPLIT_BOUNDED;
 }
 
@@ -208,11 +214,11 @@ static int prep_step(const char *json, uint64_t t, bool reaped, seq_frame_t *f, 
    settles at the body's start (t0 comes later still: the plan errs on the safe side). */
 static void path_known(void)
 {
-    if (s.path != -3) return;
-    s.path = (int8_t)analog_path_get();
-    s.ch = (int8_t)dac_quad_channel();
+    if (seq_pod_plan.path != -3) return;
+    seq_pod_plan.path = (int8_t)analog_path_get();
+    seq_pod_plan.ch = (int8_t)dac_quad_channel();
     const uint32_t left = analog_path_settle_ms();
-    if (left) s.path_t = ((int64_t)left - (int64_t)ADC_ROUTE_SETTLE_MS) * (int64_t)(SEQ_TICKS_PER_S / 1000u);
+    if (left) seq_pod_plan.path_t = ((int64_t)left - (int64_t)ADC_ROUTE_SETTLE_MS) * (int64_t)(SEQ_TICKS_PER_S / 1000u);
 }
 
 /* dac_out with a level (handle_dac_out -> dac_set_constant16 -> dac_quad_hold): one DAC_CTRL frame when the
@@ -227,14 +233,14 @@ static int prep_dac(const char *json, uint64_t t, seq_frame_t *f, char *code, si
     const int ch = p == ANALOG_PATH_DAC_3V3 ? 0 : (p == ANALOG_PATH_DAC_5V || p == ANALOG_PATH_CAL1) ? 1 : p == ANALOG_PATH_DAC_12V ? 2 : -1;
     if (ch < 0 && p != ANALOG_PATH_OFF) return refuse("path must be 3v3|5v|12v|cal1|off", code, cc, why, wc);
     path_known();
-    const bool routed = s.path == (int8_t)p && s.ch == (int8_t)dac_quad_path_channel(p);
-    const bool idle = s.dac_idle;
-    if (s.path != (int8_t)p) s.path_t = (int64_t)t;
-    s.path = (int8_t)p;                       /* after the step, whatever its level */
-    s.ch = (int8_t)dac_quad_path_channel(p);
+    const bool routed = seq_pod_plan.path == (int8_t)p && seq_pod_plan.ch == (int8_t)dac_quad_path_channel(p);
+    const bool idle = seq_pod_plan.dac_idle;
+    if (seq_pod_plan.path != (int8_t)p) seq_pod_plan.path_t = (int64_t)t;
+    seq_pod_plan.path = (int8_t)p;                       /* after the step, whatever its level */
+    seq_pod_plan.ch = (int8_t)dac_quad_path_channel(p);
     const bool has_v = ch >= 0 && bp_json_get(json, "v", vs, sizeof(vs)) && vs[0] && strcmp(vs, "null");
     if (!has_v) return best(why, wc, "dac_output without a level only routes the output");
-    s.dac_idle = true;                        /* dac_quad_hold stops a stream first */
+    seq_pod_plan.dac_idle = true;                        /* dac_quad_hold stops a stream first */
     switch (dac_quad_hold_ready(idle)) {
     case 0: break;
     case 1: return best(why, wc, "this analog module or gateware sets a level as a one-sample waveform");
@@ -297,8 +303,8 @@ static int prep_adc(const char *json, uint64_t t, seq_frame_t *f, char *why, siz
     if (!bp_json_get(json, "source", name, sizeof(name)) || !strcmp(name, "null")) strcpy(name, "ext");
     if (analog_path_from_name(name, &p) != 0) return best(why, wc, "unknown source");
     path_known();
-    if (s.path != (int8_t)p) return best(why, wc, "the step routes the input first (relays over I2C, then 20 ms to settle)");
-    if ((int64_t)t - s.path_t < (int64_t)((uint64_t)SEQ_ADC_SETTLE_NS * SEQ_TICKS_PER_S / 1000000000ull))
+    if (seq_pod_plan.path != (int8_t)p) return best(why, wc, "the step routes the input first (relays over I2C, then 20 ms to settle)");
+    if ((int64_t)t - seq_pod_plan.path_t < (int64_t)((uint64_t)SEQ_ADC_SETTLE_NS * SEQ_TICKS_PER_S / 1000000000ull))
         return best(why, wc, "the input was routed less than 20 ms before");
     uint8_t fr[12];
     const unsigned n = adc_seq_frame(fr);
@@ -322,22 +328,22 @@ static int prep_adc(const char *json, uint64_t t, seq_frame_t *f, char *why, siz
    i2c.write: bounded with the session open and, for SPI, CS not held by an earlier spi.xfer(cs="hold"). */
 static void bus_known(void)
 {
-    if (s.spi < 0) { s.spi = fpga_spi_armed() ? 1 : 0; s.i2c = fpga_i2c_armed() ? 1 : 0; s.cs_held = spi_seq_cs_held(); }
+    if (seq_pod_plan.spi < 0) { seq_pod_plan.spi = fpga_spi_armed() ? 1 : 0; seq_pod_plan.i2c = fpga_i2c_armed() ? 1 : 0; seq_pod_plan.cs_held = spi_seq_cs_held(); }
 }
 static int prep_bus(const char *verb, const char *json, seq_frame_t *f, char *why, size_t wc)
 {
     bus_known();
-    if (!strcmp(verb, "spi_start") || !strcmp(verb, "i2c_start")) { s.spi = verb[0] == 's'; s.i2c = !s.spi; s.cs_held = false; return SEQ_SPLIT_BEST; }
-    if (strcmp(verb, "spi_xfer") && strcmp(verb, "i2c_xfer")) { s.spi = s.i2c = 0; s.cs_held = false; return SEQ_SPLIT_BEST; }   /* stops, fpga_image */
+    if (!strcmp(verb, "spi_start") || !strcmp(verb, "i2c_start")) { seq_pod_plan.spi = verb[0] == 's'; seq_pod_plan.i2c = !seq_pod_plan.spi; seq_pod_plan.cs_held = false; return SEQ_SPLIT_BEST; }
+    if (strcmp(verb, "spi_xfer") && strcmp(verb, "i2c_xfer")) { seq_pod_plan.spi = seq_pod_plan.i2c = 0; seq_pod_plan.cs_held = false; return SEQ_SPLIT_BEST; }   /* stops, fpga_image */
     const bool spi = verb[0] == 's';
     if (spi) {
         char cs[12] = "release";
         (void)bp_json_get(json, "cs", cs, sizeof(cs));
-        const bool held = s.cs_held;
-        s.cs_held = s.spi && !strcmp(cs, "hold");
-        if (!s.spi) return best(why, wc, "no SPI session in the plan");
+        const bool held = seq_pod_plan.cs_held;
+        seq_pod_plan.cs_held = seq_pod_plan.spi && !strcmp(cs, "hold");
+        if (!seq_pod_plan.spi) return best(why, wc, "no SPI session in the plan");
         if (held) return best(why, wc, "CS is held by an earlier spi.xfer");
-    } else if (!s.i2c) return best(why, wc, "no I2C session in the plan");
+    } else if (!seq_pod_plan.i2c) return best(why, wc, "no I2C session in the plan");
     if (!f->len) return SEQ_SPLIT_BEST;   /* only followed (the static split ran it best effort) */
     /* the feed frame: [n][SWD_FEED][count][0][bytes] */
     const uint8_t *fd = spi ? f->b + 3 : f->b;
@@ -367,21 +373,21 @@ static int prep_power(const char *json, seq_frame_t *f, char *why, size_t wc)
     if (!bp_json_get(json, "supply", sup, sizeof(sup)) || supply_resolve(sup, NULL, false, &sp) != SUPPLY_REQ_OK || supply_is_j1(sp) ||
         !bp_json_get(json, "enabled", en, sizeof(en)) || (strcmp(en, "true") && strcmp(en, "false")))
         return best(why, wc, "only the 5v and external supplies run bounded");
-    if (bp_json_get(json, "delay_ms", dl, sizeof(dl)) && strtoul(dl, NULL, 0) > 0) s.pwr_bad = true;   /* lands at a time of its own */
-    if (s.pwr_bad || target_power_pending(1) || target_power_pending(2)) {
-        s.pwr_bad = true;
+    if (bp_json_get(json, "delay_ms", dl, sizeof(dl)) && strtoul(dl, NULL, 0) > 0) seq_pod_plan.pwr_bad = true;   /* lands at a time of its own */
+    if (seq_pod_plan.pwr_bad || target_power_pending(1) || target_power_pending(2)) {
+        seq_pod_plan.pwr_bad = true;
         return best(why, wc, "a delayed power change is pending");
     }
     const int efuse = supply_efuse(sp);
-    if (s.pwr_out < 0) {
+    if (seq_pod_plan.pwr_out < 0) {
         uint8_t out = 0;
         if (tca9554_read_reg(I2C_ADDR_TCA9554_PWR, 0x01u, &out) != 0) return best(why, wc, "the power expander did not answer");
-        s.pwr_out = out;
+        seq_pod_plan.pwr_out = out;
     }
     const uint8_t bit = efuse == 1 ? 0x80u : 0x01u;
     const bool on = !strcmp(en, "true");
-    s.pwr_out = (int16_t)(on ? (s.pwr_out | bit) : (s.pwr_out & (uint8_t)~bit));
-    f->b[3] = (uint8_t)s.pwr_out;
+    seq_pod_plan.pwr_out = (int16_t)(on ? (seq_pod_plan.pwr_out | bit) : (seq_pod_plan.pwr_out & (uint8_t)~bit));
+    f->b[3] = (uint8_t)seq_pod_plan.pwr_out;
     const uint8_t po[SEQ_PO_POWER_LEN] = { SEQ_PO_POWER, (uint8_t)efuse, on ? 1u : 0u };
     return seq_frame_post(f, po, sizeof(po)) ? SEQ_SPLIT_BOUNDED : best(why, wc, "the frame does not fit");
 }
@@ -393,14 +399,18 @@ static int prep_power(const char *json, seq_frame_t *f, char *why, size_t wc)
    one) ends at the manager's poll, so the plan stops following that instance after it. */
 static int prep_sensor(const char *verb, const char *json, seq_frame_t *f, char *code, size_t cc, char *why, size_t wc)
 {
+#if defined(SEQ_SPLIT_POD_X)
+    (void)verb; (void)json; (void)f; (void)code; (void)cc;
+    return best(why, wc, "sensor faults run best effort on a timeline");
+#else
     char inst[SM_NAME_MAX + 2] = "", ty[16] = "", ds[24] = "";
     const bool clear = verb[12] != '\0';
     uint8_t slot = 0, st = 0;
     bool i2c = false;
     if (!bp_json_get(json, "instance", inst, sizeof(inst)) || sm_seq_fault_state(inst, &slot, &st, &i2c) != 0)
         return best(why, wc, "not a running I2C or SPI sensor emulation");
-    if (s.sens[slot] >= 0) st = (uint8_t)s.sens[slot];
-    s.sens[slot] = SM_SEQ_OTHER;   /* unless the step below is bounded */
+    if (seq_pod_plan.sens[slot] >= 0) st = (uint8_t)seq_pod_plan.sens[slot];
+    seq_pod_plan.sens[slot] = SM_SEQ_OTHER;   /* unless the step below is bounded */
     uint8_t type = SD_FAULT_NONE;
     double dur = -1.0;
     if (!clear) {
@@ -419,7 +429,7 @@ static int prep_sensor(const char *verb, const char *json, seq_frame_t *f, char 
     uint8_t fr[9];
     const unsigned n = sm_seq_config_frame(slot, nst, fr);
     if (!n) return best(why, wc, "the emulation has no config write");
-    s.sens[slot] = dur >= 0 || type == SD_FAULT_BUS_STUCK ? (int8_t)SM_SEQ_OTHER : (int8_t)nst;
+    seq_pod_plan.sens[slot] = dur >= 0 || type == SD_FAULT_BUS_STUCK ? (int8_t)SM_SEQ_OTHER : (int8_t)nst;
     const uint32_t dus = dur > 0 ? (uint32_t)(dur * 1e6 + 0.5) : 0u;
     const uint8_t fl = f->flags;
     memset(f, 0, sizeof(*f));
@@ -429,6 +439,7 @@ static int prep_sensor(const char *verb, const char *json, seq_frame_t *f, char 
     (void)seq_frame_add(f, fr, n);
     const uint8_t po[SEQ_PO_SENSOR_LEN] = { SEQ_PO_SENSOR, slot, type, (uint8_t)dus, (uint8_t)(dus >> 8), (uint8_t)(dus >> 16), (uint8_t)(dus >> 24) };
     return seq_frame_post(f, po, sizeof(po)) ? SEQ_SPLIT_BOUNDED : best(why, wc, "the frame does not fit");
+#endif
 }
 
 int seq_pod_split_prep(void *ctx, const char *json, uint8_t sec, uint64_t t, seq_frame_t *f, char *code, size_t cc,
@@ -440,21 +451,21 @@ int seq_pod_split_prep(void *ctx, const char *json, uint8_t sec, uint64_t t, seq
         la_pins_snap_t k;
         la_pins_snap_save(&k);
         path_known();
-        const int8_t path = s.path, ch = s.ch;
-        const bool idle = s.dac_idle;
-        const int64_t path_t = s.path_t;
+        const int8_t path = seq_pod_plan.path, ch = seq_pod_plan.ch;
+        const bool idle = seq_pod_plan.dac_idle;
+        const int64_t path_t = seq_pod_plan.path_t;
         analog_path_t p;
         char name[16];
         if ((sec & SEQ_SEC_MD) && bp_json_get(json, "path", name, sizeof(name)) && analog_path_from_name(name, &p) == 0) {
-            s.path = (int8_t)p;   /* the step that set the level routed it */
-            s.ch = (int8_t)dac_quad_path_channel(p);
-            s.dac_idle = true;
+            seq_pod_plan.path = (int8_t)p;   /* the step that set the level routed it */
+            seq_pod_plan.ch = (int8_t)dac_quad_path_channel(p);
+            seq_pod_plan.dac_idle = true;
         }
         s.alone = true;
         const int rc = seq_pod_split_prep(ctx, json, (uint8_t)(sec & ~(SEQ_SEC_ALONE | SEQ_SEC_MD)), t, f, code, cc, why, wc);
         s.alone = false;
         la_pins_snap_restore(&k);
-        s.path = path; s.ch = ch; s.dac_idle = idle; s.path_t = path_t;
+        seq_pod_plan.path = path; seq_pod_plan.ch = ch; seq_pod_plan.dac_idle = idle; seq_pod_plan.path_t = path_t;
         return rc;
     }
     char verb[24];
@@ -476,15 +487,41 @@ int seq_pod_split_prep(void *ctx, const char *json, uint8_t sec, uint64_t t, seq
     if (!strcmp(json, "{\"cmd\":\"gpio\"}")) return gw_caps()->gpio_get ? SEQ_SPLIT_BOUNDED : best(why, wc, "the gateware has no GPIO_GET");   /* gpio.read */
     const bool chained = (sec & SEQ_SEC_CHAINED) != 0;
     sec &= (uint8_t)~SEQ_SEC_CHAINED;
-    t += s.shift;
+    t += seq_pod_plan.shift;
     bool reaped;
-    if (chained && s.train && !strcmp(verb, "la_step")) {
+    if (chained && seq_pod_plan.train && !strcmp(verb, "la_step")) {
         /* schedule() starts it after the train before it (+ the guard): that train has ended */
-        const uint64_t start = s.end_t + (uint64_t)SEQ_GUARD_NS * SEQ_TICKS_PER_S / 1000000000ull;
-        if (start > t) { s.shift += start - t; t = start; }
+        const uint64_t start = seq_pod_plan.end_t + (uint64_t)SEQ_GUARD_NS * SEQ_TICKS_PER_S / 1000000000ull;
+        if (start > t) { seq_pod_plan.shift += start - t; t = start; }
         reaped = reap_now();
     } else reaped = reap(sec, t);
     if (!strcmp(verb, "gpio")) return prep_gpio(json, reaped, f, code, cc, why, wc);
     if (!strcmp(verb, "la_step")) return prep_step(json, t, reaped, f, code, cc, why, wc);
     return SEQ_SPLIT_BEST;
 }
+
+#if defined(SEQ_SPLIT_POD_X)
+/* A timeline's plan around a push (seq_tl.h SEQ_TL_PLAN_*): the plan after the queued items is kept in the
+   timeline (the pin table as planned and this plan state), the live table restored after each push. */
+_Static_assert(sizeof(seq_pod_plan_t) + sizeof(la_pins_snap_t) <= SEQ_TL_PLAN_BYTES, "seq_tl_t.plan is too small");
+void seq_pod_tl_plan(seq_tl_t *tl, int op)
+{
+    if (op == SEQ_TL_PLAN_END) {
+        la_pins_snap_t k;
+        la_pins_snap_save(&k);   /* the table as planned */
+        memcpy(tl->plan, &seq_pod_plan, sizeof(seq_pod_plan));
+        memcpy(tl->plan + sizeof(seq_pod_plan), &k, sizeof(k));
+        tl->plan_valid = true;
+        seq_pod_split_session(NULL, false);
+        return;
+    }
+    seq_pod_split_session(NULL, true);   /* the live table saved, the plan reset */
+    if (op == SEQ_TL_PLAN_BEGIN && tl->plan_valid) {   /* go on from the queued items' plan */
+        la_pins_snap_t live = seq_pod_plan.snap, k;
+        memcpy(&seq_pod_plan, tl->plan, sizeof(seq_pod_plan));
+        memcpy(&k, tl->plan + sizeof(seq_pod_plan), sizeof(k));
+        seq_pod_plan.snap = live;
+        la_pins_snap_restore(&k);
+    }
+}
+#endif
