@@ -154,7 +154,8 @@ def gen_h(t):
          "enum { SEQ_RET_NONE = 0, SEQ_RET_VALUE, SEQ_RET_REPLY };",
          "enum { SEQ_PT_INT = 0, SEQ_PT_STR, SEQ_PT_BOOL, SEQ_PT_ARG };", "",
          "typedef struct { const char *name; uint8_t cls, nargs; uint16_t a0; } seq_bname_t;   /* the compiler */",
-         "typedef struct { const char *name; uint8_t kind, flags; double num; const char *str; } seq_bargc_t;",
+         "typedef struct { const char *name; uint8_t kind, flags, def; } seq_bargc_t;   /* def: 1 + its k_seq_argd entry, 0 none */",
+         "typedef struct { double num; const char *str; } seq_bargd_t;                 /* a default (prepare) */",
          "typedef struct { const char *verb; uint8_t ret; int8_t value_bit; uint8_t npairs, pad; uint16_t p0;",
          "                 const char *value_key; double value_scale; } seq_bdef_t;           /* prepare */",
          "typedef struct { int32_t scale; const char *const *vals; const char *wiring; } seq_bargr_t;",
@@ -177,6 +178,7 @@ def gen_h(t):
     o.append("")
     o.append("static const seq_bargc_t k_seq_argc[%d] __attribute__((unused)) = {" % max(a0, 1))
     argr = []
+    argd = []
     for bi, b in enumerate(bl):
         for ai, a in enumerate(b["args"]):
             kind = {"pin": "PIN", "int": "INT", "number": "NUM", "bool": "BOOL", "string": "STR",
@@ -199,8 +201,17 @@ def gen_h(t):
                 dn = num(d)
             elif isinstance(d, str):
                 ds = cstr(d)
-            o.append("    { %s, SEQ_K_%s, %s, %s, %s }," % (cstr(a["name"]), kind, "|".join(flags) or "0", dn, ds))
+            di = 0
+            if dn != "0.0" or ds != "0":
+                argd.append((dn, ds))
+                di = len(argd)
+            o.append("    { %s, SEQ_K_%s, %s, %d }," % (cstr(a["name"]), kind, "|".join(flags) or "0", di))
             argr.append((a.get("scale", 0), vals_names.get((bi, ai), "0"), cstr(a["wiring"]) if "wiring" in a else "0"))
+    o.append("};")
+    o.append("")
+    o.append("static const seq_bargd_t k_seq_argd[%d] __attribute__((unused)) = {" % max(len(argd), 1))
+    for dn, ds in argd or [("0.0", "0")]:
+        o.append("    { %s, %s }," % (dn, ds))
     o.append("};")
     o.append("")
     o.append("static const seq_bargr_t k_seq_argr[%d] __attribute__((unused)) = {" % max(a0, 1))

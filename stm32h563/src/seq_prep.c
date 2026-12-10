@@ -204,8 +204,9 @@ static int build_call(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, se
             if (rc != SEQ_EV_OK) return perr(e, SEQ_E_BAD_ARG, st, (int)idx, step_txt, ": ", et, "check the argument's expression");
             have[k] = 1;
         } else if (ac->flags & SEQ_AF_DEF) {
-            if (ac->kind == SEQ_K_STR) { av[k].t = SQ_TY_STR; av[k].p = (const uint8_t *)ac->str; av[k].n = (uint16_t)strlen(ac->str); }
-            else { av[k].t = SQ_TY_NUM; av[k].num = ac->num; }
+            const char *ds = ac->def && k_seq_argd[ac->def - 1u].str ? k_seq_argd[ac->def - 1u].str : "";
+            if (ac->kind == SEQ_K_STR) { av[k].t = SQ_TY_STR; av[k].p = (const uint8_t *)ds; av[k].n = (uint16_t)strlen(ds); }
+            else { av[k].t = SQ_TY_NUM; av[k].num = ac->def ? k_seq_argd[ac->def - 1u].num : 0.0; }
             have[k] = 1;
         } else if (ar->wiring) {
             char w[40];
