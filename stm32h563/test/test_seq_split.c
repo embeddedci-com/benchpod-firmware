@@ -1806,6 +1806,7 @@ static void test_hard(void)
         g_hl_run = &r; g_hl_even = 0; g_hl_last = r.hl_tick;
         seq_run_sync(&r);
         g_hl_run = NULL;
+        CHECK(g_unarmed_edges >= 20u, "7c: a fresh anchor before each pass's high: %u sync edges", g_unarmed_edges);
         CHECK(g_applies == 40u && g_hl_even == 0 && r.misses == 0 && strstr(r.result ? r.result : "", "\"lead_min_ns\":") && !strstr(r.result ? r.result : "", "guarantee_broken"),
               "7c: %u applies, %u ratio updates right after a high, misses %u: %s", g_applies, g_hl_even, r.misses, r.result ? r.result : "");
     }
@@ -2116,7 +2117,13 @@ static void test_wait(void)
     seq_run_sync(&r);
     /* bench wait A: an anchor under 20 ms old at the edge, no sync edge between the edge seen and the step after it
        (it took 22 us, the step ran past its bound) */
-    CHECK(g_unarmed_edges == 1, "a short wait: %u sync edges (the start's only)", g_unarmed_edges);
+    {   /* (a sync edge may come later, at least 1.5 ms before a hard step: the fresh anchor of loop7c) */
+        bool between = false;
+        for (unsigned k = 2; k <= g_unarmed_edges && k < 16u; k++)
+            if (g_sync_clock[k] >= g_edge_last && g_sync_clock[k] <= g_edge_last + (SEQ_WAIT_REACT_NS + 20000u) / 4u) between = true;
+        CHECK(!between && g_unarmed_edges <= 2, "a short wait: %u sync edges, one between the edge and the step after it %d",
+              g_unarmed_edges, between);
+    }
     const char *res = r.result ? r.result : "";
     CHECK(!r.failed && r.res[2].ran == 1 && r.res[2].hard == SEQ_HR_APPLIED, "the wait ran: %s", res);
     CHECK(g_edge_writes == 2 && g_ecfg == 0, "the latch set, then off (%u writes, cfg %02x)", g_edge_writes, g_ecfg);

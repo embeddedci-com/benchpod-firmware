@@ -4372,7 +4372,9 @@ the edge on its own 24 MHz counter. Nothing is masked; the CPU is not involved a
 A step stays `bounded` when its arm does not fit: the arm (about 8.3 us plus 2 us per frame byte, at the
 3.9 MHz link, with room for one interrupt) and the status read after it (about 15 us) need the FPGA link free,
 so the step before must be done before the arm starts (with 3.3 us before it for the pod to compute the edge's
-time), and the status read done before the next step's own write. `gpio` steps 41 us or more apart all run hard; closer ones alternate hard and bounded, or stay bounded. A step on
+time), and the status read done before the next step's own write. `gpio` steps 41 us or more apart all run hard; closer ones alternate hard and bounded, or stay bounded. In a loop,
+keep hard steps 45 us or more apart: at 41 us an iteration's second step now and then misses its edge (about 2 in
+20 iterations on the bench) and runs bounded, `guarantee_broken`. A step on
 I2C (power) or CAN, and `setup()` and `finally` steps, are never hard. On older gateware every step stays
 bounded.
 

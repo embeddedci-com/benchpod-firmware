@@ -584,10 +584,15 @@ SEQ_COLD static int hard_reanchor(seq_run_t *r)
     r->hl_ts = ts;
     return 0;
 }
-SEQ_COLD static void hard_refresh(seq_run_t *r)
+/* A hard step within HARD_NEAR_TICKS gets an anchor at most HARD_FRESH_TICKS old: after a loop's 10 ms sleep the
+   high's edge was 98 to 112 ns off its plan on iterations 2 and 3 (bench loop7c, off_plan), the ratio's error over
+   the distance from the anchor while its base was still short. */
+#define HARD_NEAR_TICKS  (SEQ_TICKS_PER_S * 6u / 1000u)   /* 6 ms: an async run pauses up to 4.5 ms before a step */
+#define HARD_FRESH_TICKS (SEQ_TICKS_PER_S / 500u)    /* 2 ms */
+SEQ_COLD static void hard_refresh(seq_run_t *r, uint64_t to_hard)
 {
     if (!r->hard_ok || (!r->nhard && r->cap.state == SEQ_CAPS_OFF)) return;
-    if (now_ext(r) - r->hl_tick < HARD_REFRESH_TICKS) return;
+    if (now_ext(r) - r->hl_tick < (to_hard < HARD_NEAR_TICKS ? HARD_FRESH_TICKS : HARD_REFRESH_TICKS)) return;
     (void)hard_reanchor(r);
 }
 
@@ -840,7 +845,7 @@ SEQ_COLD static int uart_poll(seq_run_t *r)
     const unsigned pl = pat[0];
     bool hit = false;
     int n = 0;
-    hard_refresh(r);
+    hard_refresh(r, UINT64_MAX);
     if (st->wedge == SEQ_EDGE_CAN) {   /* pat: id (4), ext, data; a frame: id (4), ext, length, data */
         for (unsigned k = 0; k < 8u && !hit && (n = r->h.can(r->h.ctx, SEQ_UART_READ, b, sizeof(b))) > 0; k++)
             hit = !memcmp(b, pat + 1, 5) && b[5] >= pl - 5u && !memcmp(b + 6, pat + 6, pl - 5u);
@@ -1585,7 +1590,7 @@ SEQ_COLD static int sec_end(seq_run_t *r)
         if (r->aborted || r->timed_out) cap_stop(r, SEQ_CAPE_ABORTED, true);
         /* leaving the body, by its end, return, a fault, abort, timeout or a trip: everything the body had armed */
         if (r->wst || ((r->nwait || r->start_la > 0) && r->failed)) wait_end(r);   /* the latch off */
-        if (r->cap.state != SEQ_CAPS_OFF) hard_refresh(r);   /* a captured run's ppm over the whole body */
+        if (r->cap.state != SEQ_CAPS_OFF) hard_refresh(r, UINT64_MAX);   /* a captured run's ppm over the whole body */
         r->wst = 0;
         r->w_pre = 0;
         r->dmask = 0;   /* a deadline left armed would expire in finally and jump back (finally ran twice) */
@@ -1777,7 +1782,7 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
         if (pi == 1) {
             if (r->async >= 0) continue;   /* never sleep (or let the worker's other jobs at I2C1) while a transfer runs */
             if (r->uend && start - now > ns_ticks(SEQ_UART_END_GAP_NS)) uart_end_now(r);
-            if (r->phase == 1u) hard_refresh(r);   /* a long sleep: the hard steps' anchor kept fresh (every 20 ms) */
+            if (r->phase == 1u) hard_refresh(r, hard_run ? start - now : UINT64_MAX);   /* a long sleep: the anchor kept fresh */
             posts(r);
             return SEQ_PUMP_PENDING;
         }
