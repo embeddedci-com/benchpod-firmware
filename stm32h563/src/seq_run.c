@@ -1510,26 +1510,35 @@ SEQ_COLD static int serve_count(seq_run_t *r, int rc)
     return rc & 3;
 }
 
-/* Between monitor samples: the queued pings (and sequence status) of other connections, when the next sample (or
-   timer) is far enough for what a serve took (bench 9: served only at the 20 ms yields, pings 130 ms apart; one serve
-   with a 347 us gap). The estimate is the longest recent serve; while none fits it eases off by a quarter every 250 ms
-   (a ping still answered before its client gives up, at the cost of one longer gap). */
-#define SEQ_SERVE_EVERY_NS 1000000u
-#define SEQ_SERVE_EST0_NS  20000u
-SEQ_COLD static bool mon_serve(seq_run_t *r, uint64_t now, uint64_t until)
+/* A serve, timed: its longest time in this run, and the estimate a monitor's idle time is checked against, from the
+   serves that did something (an empty queue costs nothing). The estimate outlives the run: a serve that does not fit
+   is never tried, so a run with a tight monitor could not learn it. */
+#define SEQ_SERVE_EST0_NS  100000u   /* before the first serve that did something */
+static uint32_t s_serve_est;
+SEQ_COLD static void serve_timed(seq_run_t *r)
 {
-    if (!r->h.serve || !r->mon_on || now - r->y_serve_at < ns_ticks(SEQ_SERVE_EVERY_NS)) return false;
-    if (!r->y_serve_est) r->y_serve_est = (uint32_t)ns_ticks(SEQ_SERVE_EST0_NS);
-    if (until < now + r->y_serve_est + ns_ticks(SEQ_YIELD_MON_NS)) {
-        if (now - r->y_serve_at > ns_ticks(250u * SEQ_SERVE_EVERY_NS)) { r->y_serve_est -= r->y_serve_est / 4u; r->y_serve_at = now; }
-        return false;
-    }
-    serve_count(r, r->h.serve(r->h.ctx));
+    const uint64_t t = now_ext(r);
+    const int rc = r->h.serve(r->h.ctx);
     const uint64_t e = now_ext(r);
-    const uint32_t d = (uint32_t)(e - now);
-    if (d > r->y_serve_max) r->y_serve_max = d;
-    r->y_serve_est = d > r->y_serve_est ? d : r->y_serve_est - (r->y_serve_est - d) / 4u;
+    serve_count(r, rc);
     r->y_serve_at = e;
+    if (!(rc & 3)) return;
+    const uint32_t d = (uint32_t)(e - t);
+    if (d > r->y_serve_max) r->y_serve_max = d;
+    s_serve_est = d > s_serve_est ? d : s_serve_est - (s_serve_est - d) / 4u;
+}
+
+/* Between monitor samples: the queued pings (and sequence status) of other connections, at most one a millisecond,
+   and only where the estimate fits before the next sample (or timer). Bench 9 (c469af28): an answer took 326 us; it
+   never fits a 100 us monitor, so the pings wait for a long sleep or the run's end. */
+#define SEQ_SERVE_EVERY_NS 1000000u
+SEQ_COLD static bool mon_serve(seq_run_t *r, uint64_t until)
+{
+    const uint64_t now = now_ext(r);
+    if (!r->h.serve || !r->mon_on || now - r->y_serve_at < ns_ticks(SEQ_SERVE_EVERY_NS)) return false;
+    const uint64_t est = s_serve_est ? s_serve_est : ns_ticks(SEQ_SERVE_EST0_NS);
+    if (until < now + est + ns_ticks(SEQ_YIELD_MON_NS)) return false;
+    serve_timed(r);
     return true;
 }
 
@@ -1554,7 +1563,7 @@ SEQ_COLD static int pre_item(seq_run_t *r, uint64_t now, uint64_t start, bool st
         if (r->async >= 0) { async_poll(r, false); return 2; }
         return 1;
     }
-    if (item < start && start > now + SEQ_SPIN_TICKS && mon_serve(r, now, item)) return 2;   /* pings, between samples */
+    if (item < start && start > now + SEQ_SPIN_TICKS && mon_serve(r, item)) return 2;   /* pings, between samples */
     if (item < start && item <= now) {   /* a sample or a timer before the step */
         if (r->md_min <= now) { md_expire(r, now); return 2; }
         const int k = mon_pick(r, now, start > now ? start - now : 0u);
@@ -1729,7 +1738,7 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
                 uint64_t m = mon_next(r);
                 if (r->md_min < m) m = r->md_min;
                 r->y_serve_at = 0;   /* the yield always tries (if it fits) */
-                (void)mon_serve(r, now, m);
+                (void)mon_serve(r, m);
                 now = now_ext(r);
                 if (m > now + SEQ_SPIN_TICKS) m = now + SEQ_SPIN_TICKS;
                 if (m > now + ns_ticks(SEQ_YIELD_MON_NS)) {
@@ -1896,7 +1905,7 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
 SEQ_PATH_TEXT void seq_run_sync(seq_run_t *r)
 {
     while (seq_pump(r) != SEQ_PUMP_DONE) {
-        if (r->h.serve) serve_count(r, r->h.serve(r->h.ctx));   /* pings from other connections, during the run */
+        if (r->h.serve) serve_timed(r);   /* pings from other connections, during the run */
         r->h.idle(r->h.ctx);
     }
 }

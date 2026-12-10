@@ -2712,9 +2712,20 @@ static void test_safety(void)
         h.serve = h_serve;
         static const char *k9 = "def f(bp):\n    monitor(bp.gpio(13).read() == 0, every=100 * us)\n    for i in range(10):\n"
                                 "        bp.gpio(6).high()\n        sleep(5 * ms)\n        bp.gpio(6).low()\n        sleep(5 * ms)\n";
-        for (int pass = 0; pass < 4; pass++) {
+        /* the answer's cost is learned where a serve costs no sample its cadence (a sleep of a run without monitors) */
+        {
+            g_serve_rc = 1; g_serve_cost = 10u * (SEQ_TICKS_PER_S / 1000000u); g_serves = 0;
+            board();
+            CHECK(compile("def f(bp):\n    bp.gpio(6).high()\n    sleep(5 * ms)\n    bp.gpio(6).low()\n") &&
+                  seq_prepare(&r, &h, g_prog, g_plen, NULL, NULL, &e) == 0, "prepare learn: %s", e.msg);
+            seq_run_sync(&r);
+            CHECK(g_serves >= 1u && r.y_serve_max >= g_serve_cost && r.y_serve_max < g_serve_cost + 100u, "learn: %u serves, %u ticks", g_serves, (unsigned)r.y_serve_max);
+            seq_run_free(&r);
+        }
+        for (int pass = 0; pass < 5; pass++) {
             g_serves = 0; g_serve_rc = pass == 1 ? 2 : 1;
-            /* pass 2: a serve takes 25 us, it fits between samples; pass 3: 90 us, it never fits (no gap over 2x every) */
+            /* pass 2: a serve takes 25 us, it fits between samples; pass 3: 90 us, tried once (the estimate was 25 us),
+               then never; pass 4: the estimate is 90 us, an answer is never tried (the pings wait for the run's end) */
             g_serve_cost = pass == 2 ? 25u * (SEQ_TICKS_PER_S / 1000000u) : pass == 3 ? 90u * (SEQ_TICKS_PER_S / 1000000u) : 0;
             const uint64_t lat = g_wake_lat;
             g_wake_lat = 5u * (SEQ_TICKS_PER_S / 1000000u);
@@ -2737,9 +2748,10 @@ static void test_safety(void)
             else if (pass == 1)
                 CHECK(r.y_tick == 0 && r.y_mon == r.yields && r.y_busy >= r.yields, "k9 busy: tick %u mon_sleep %u busy %u",
                       (unsigned)r.y_tick, (unsigned)r.y_mon, (unsigned)r.y_busy);
-            else CHECK(g_serves <= 1u, "k9 3: a 90 us serve tried %u times", g_serves);
+            else if (pass == 3) CHECK(g_serves <= 1u, "k9 3: a 90 us serve tried %u times", g_serves);
+            else CHECK(g_serves == 0u && r.y_served == 0u, "k9 4: tried %u times with a 90 us estimate", g_serves);
             /* other work waiting too (bench 9 after d434e818: 6 tick yields, 2 ms gaps): never a tick with monitors */
-            CHECK(r.yields >= 3 && (pass == 3 || g_serves >= r.yields) && r.mon[0].max_gap <= 2u * r.mon[0].every + (pass == 3 ? 23000u : 0u),
+            CHECK(r.yields >= 3 && (pass >= 3 || g_serves >= r.yields) && r.mon[0].max_gap <= 2u * r.mon[0].every + (pass == 3 ? 23000u : 0u),
                   "k9 %d: yields %u serves %u max gap %.1f us", pass, (unsigned)r.yields, g_serves, (double)r.mon[0].max_gap / 250.0);
             seq_run_free(&r);
         }

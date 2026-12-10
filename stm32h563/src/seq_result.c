@@ -511,6 +511,8 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
                         (unsigned long)r->y_tick, (unsigned long)r->y_mon, (unsigned long)r->y_served, (unsigned long)r->y_busy,
                         (unsigned)r->y_busy_kind);
                 if (r->y_serve_max) bp_emit(&e, ",\"serve_max_ns\":%lu", (unsigned long)r->y_serve_max * NS_TICK);
+                if (r->y_parts[2]) bp_emit(&e, ",\"serve_parts_ns\":[%lu,%lu,%lu]", (unsigned long)r->y_parts[0],
+                                           (unsigned long)r->y_parts[1], (unsigned long)r->y_parts[2]);
                 if (r->y_head[0]) { bp_emit_raw(&e, ",\"head\":"); bp_emit_jstr(&e, r->y_head); }
                 bp_emit_raw(&e, "}");
             }

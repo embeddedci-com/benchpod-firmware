@@ -393,7 +393,14 @@ static void test_seq_link(void) {
     drain();
     hw_worker_submit_bytes(2, (const uint8_t *)"p", 1);
     CHECK(hw_worker_serve_light(1) == 1 && !hw_worker_work_waiting(), "serve one ping");
+    {
+        uint32_t p[3];
+        hw_worker_serve_parts(p);
+        CHECK(p[0] == 100u && p[1] == 100u && p[2] == 100u, "the answer's parts %u %u %u ns", p[0], p[1], p[2]);
+    }
 }
+
+uint32_t seq_clock_ticks(void) { static uint32_t t; return t += 25u; }   /* 100 ns a read */
 
 int main(void) {
     hw_worker_init();

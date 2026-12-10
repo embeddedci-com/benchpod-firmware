@@ -66,6 +66,7 @@ typedef struct {
     void (*sleep_until)(uint32_t at);
     int  (*serve)(int skip_conn);
     const char *(*busy_head)(void);   /* the last command serve could not answer, its first bytes (timing.yield.head) */
+    void (*serve_parts)(uint32_t out[3]);   /* the last answer's parts in ns (timing.yield.serve_parts_ns) */
     uint32_t (*misses)(bool clear);   /* seq_hooks_t.misses */
 } seq_ports_t;
 

@@ -258,17 +258,27 @@ const char *hw_worker_busy_head(void) { return s_busy_head; }
 
 bool hw_worker_work_waiting(void) { return hold_any() || (s_q && uxQueueMessagesWaiting(s_q) != 0); }
 
+/* The last answer's parts in sequence-clock ticks (4 ns): before it (the queue's head looked at, items set aside),
+   taking it off the queue, handling it (timing.yield.serve_parts_ns). */
+uint32_t seq_clock_ticks(void);
+static uint32_t s_parts[3];
+void hw_worker_serve_parts(uint32_t out[3]) { for (int i = 0; i < 3; i++) out[i] = s_parts[i] * 4u; }
+
 int hw_worker_serve_light(int skip_conn) {
     static cmd_work_t w;   /* the worker's task only; the loop's own item is not in use while a sequence runs */
     int rc = 0;
+    const uint32_t t0 = seq_clock_ticks();
     /* one answer a call: the executor calls it between monitor samples where it fits (seq_run.c mon_serve) */
     for (int n = 0, k = 0; n < 1 && k < HW_WORK_QUEUE_DEPTH; k++) {
         if (!s_q || xQueuePeek(s_q, &w, 0) != pdTRUE) break;
         const bool other = w.kind == WK_BYTES && w.conn_id != skip_conn;
         const bool behind = other && hold_has(w.conn_id);
         if (other && !behind && command_handler_light(w.conn_id, w.data, w.len)) {
+            const uint32_t t1 = seq_clock_ticks();
             if (xQueueReceive(s_q, &w, 0) != pdTRUE) break;
+            const uint32_t t2 = seq_clock_ticks();
             command_handler_process(w.conn_id, w.data, w.len);
+            s_parts[0] = t1 - t0; s_parts[1] = t2 - t1; s_parts[2] = seq_clock_ticks() - t2;
             rc = 1;
             n++;
             continue;

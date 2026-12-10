@@ -4716,14 +4716,17 @@ New top-level members (each only when the program uses it):
   how often the pod gave the network and the watchdog a tick in a stretch of steps closer than 1.5 ms (one
   every 20 ms, where no timed step is near). With a monitor running, the yield never gives a tick away: it
   answers queued pings (and `sequence` `status` or `abort`) and sleeps only to the next sample, other commands waiting or not, so the samples keep their cadence (the wake slips them by tens of us).
-  Between samples the pod answers one queued ping at a time, at most one a millisecond, where it fits before the
-  next sample (by the longest answer so far; while none fits, it tries again after 250 ms).
+  Between samples the pod answers one queued ping at a time, at most one a millisecond, and only where an answer
+  fits before the next sample: the monitor's timing comes first. An answer takes about 330 us (bench), so with a
+  monitor `every` under about 400 us the pings wait for a gap of 1.5 ms or more with no sample, or for the run's end.
+  The pod learns an answer's time from the answers it gives where no sample is near (100 us until the first).
   `yield` says how they went: `tick` (a tick given away), `mon_sleep` (a sleep to the next sample), `served`
   (pings, and `sequence` `status` or `abort`, answered during the run), `busy` (other commands were waiting; a sync run
   answers them after its end; short commands of other connections wait aside, in order, so the pings behind
   them are still answered) and `busy_kind` (the last of those: 15 a command other than ping, 14 one on a sync run's own
   connection, 13 more pings than one answer, 12 commands waiting aside, 1 a console line, 2 a cloud command, 3 a
-  connection's close, 4 to 10 a tunnel reset or an update step), `serve_max_ns` (the longest answer between samples) and `head` (diagnostics: the first bytes of the
+  connection's close, 4 to 10 a tunnel reset or an update step), `serve_max_ns` (the longest answer during the run), `serve_parts_ns` (diagnostics, the slowest answer's parts: before it,
+  taking it off the queue, handling it) and `head` (diagnostics: the first bytes of the
   last command of another connection that waited, non-printable bytes and quotes as `.`).
 
 An `async` run keeps the sync timing: the pod leaves its other work (polls, queued commands) only when the

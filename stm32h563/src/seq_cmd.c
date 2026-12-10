@@ -64,6 +64,12 @@ static int h_serve(void *c)
     (void)c;
     if (!s.live) return 2;
     const int rc = s.ports->serve(s.active ? -1 : s.conn);
+    if ((rc & 3) == 1 && s.ports->serve_parts) {   /* the slowest answer's parts */
+        uint32_t p[3];
+        s.ports->serve_parts(p);
+        uint32_t *q = s.run.y_parts;
+        if (p[0] + p[1] + p[2] > q[0] + q[1] + q[2]) memcpy(q, p, sizeof(p));
+    }
     if ((rc & 3) == 2 && s.ports->busy_head) {
         const char *hd = s.ports->busy_head();
         if (hd && hd[0]) snprintf(s.run.y_head, sizeof(s.run.y_head), "%s", hd);

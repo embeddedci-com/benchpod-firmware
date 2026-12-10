@@ -76,6 +76,8 @@ bool hw_worker_work_waiting(void);
    are not pings, 14 the run's own connection's bytes, 13 more than it handles in one call, 12 short commands of
    other connections it held back so the pings behind them get answered (they run first afterwards) (timing.yield). */
 int hw_worker_serve_light(int skip_conn);
+/* The last answer's parts (ns): before it, taking it off the queue, handling it. */
+void hw_worker_serve_parts(uint32_t out[3]);
 /* The first bytes (printable, at most 32) of the last command of another connection a run could not answer between its
    steps (timing.yield.head): diagnostics. */
 const char *hw_worker_busy_head(void);
