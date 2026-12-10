@@ -464,6 +464,25 @@ static void test_client_api(void) {
     CHECK(!client_ok("{\"cmd\":\"lease_acquire\",\"ttl_s\":60}", min, &sent), "lease_acquire ran");
 }
 
+/* A running sequence's step (seq_step) was checked as its origin at prepare: its origin's connection may be gone
+   (unpaired-looking), a lease or a new tunnel's lower tier may be in force, and it still runs. The device gates stay. */
+static void test_seq_step(void) {
+    cmd_gate_ctx_t c = open_ctx(POLICY_SRC_LAN);
+    c.lan_pairing = true; c.lan_paired = false; c.usb_link = false;   /* the origin's link is gone */
+    c.lan_policy = POD_LAN_LOCKED; c.lease_active = true; c.lease_left_s = 60;
+    const char *wr = "{\"cmd\":\"gpio_write\",\"la\":13,\"value\":0}";
+    CHECK(gate(wr, &c) != NULL, "not a step: refused");
+    c.seq_step = true;
+    CHECK(gate(wr, &c) == NULL, "a step runs: %s", s_why);
+    cmd_gate_ctx_t t = open_ctx(POLICY_SRC_CLOUD);
+    t.tunnel_max_tier = 0; t.seq_step = true;
+    CHECK(gate(wr, &t) == NULL, "a step past a tunnel's new tier runs: %s", s_why);
+    c.skip_hw = true;
+    CHECK(gate(wr, &c) != NULL, "safe mode still refuses a step");
+    c.skip_hw = false; c.has_analog = false;
+    CHECK(gate("{\"cmd\":\"dac_out\",\"value\":1}", &c) != NULL, "the digital board still refuses an analog step");
+}
+
 int main(void) {
     test_open_pod_passes();
     test_locked_lan();
@@ -478,6 +497,7 @@ int main(void) {
     test_lists_name_real_verbs();
     test_scpi_line_writes();
     test_client_api();
+    test_seq_step();
     if (failures) { printf("test_cmd_gate: %d FAILED\n", failures); return 1; }
     printf("test_cmd_gate: all passed\n");
     return 0;

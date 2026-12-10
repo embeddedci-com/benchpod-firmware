@@ -48,7 +48,9 @@ const char *cmd_gate_check(const cmd_desc_t *d, const char *cmd, const char *jso
                            const cmd_gate_ctx_t *ctx, char *why, size_t why_cap) {
     /* Pairing (docs/design/lan-pairing.md): on the external LAN an unpaired computer gets only
        the reads that say what the pod is and how to pair. USB (the console, the USB link) and the
-       cloud never need pairing. */
+       cloud never need pairing. A running sequence's steps were checked as their origin when it
+       was prepared (seq_step): only the device checks below apply to them. */
+    if (ctx->seq_step) goto device;
     if (ctx->src == POLICY_SRC_LAN && !ctx->usb_link && ctx->lan_pairing && !ctx->lan_paired &&
         !cmd_has(d, CMD_F_UNPAIRED)) {
         return bp_note_lan_not_paired(why, why_cap, cmd);
@@ -70,7 +72,7 @@ const char *cmd_gate_check(const cmd_desc_t *d, const char *cmd, const char *jso
     if (ctx->tunnel_max_tier >= 0 && (int)tier > ctx->tunnel_max_tier) {
         return bp_note_role_required(why, why_cap, cmd);
     }
-
+device:
     return cmd_gate_device_row(d, json, ctx->skip_hw, ctx->has_analog, ctx->module_off);
 }
 

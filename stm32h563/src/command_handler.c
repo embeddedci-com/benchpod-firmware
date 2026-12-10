@@ -400,6 +400,7 @@ const char *command_handler_device_gate(const char *verb, const char *json) {
 /* While a timed sequence (seq_cmd.h) runs, nothing else drives the pod: a command from anywhere but the
    sequence itself gets seq_running. status, ping and sequence still answer (abort, status, result). */
 static bool s_seq_exec;   /* the sequence's own command is being dispatched */
+static bool s_seq_step;   /* ... and it runs (command_handler_seq_exec), not only checked (_seq_gate) */
 static bool seq_blocks(const char *cmd) {
     if (s_seq_exec || !seq_cmd_running()) return false;
     return strcmp(cmd, "sequence") && strcmp(cmd, "status") && strcmp(cmd, "ping");
@@ -437,6 +438,7 @@ static bool dispatch_gate(int conn_id, const char *cmd, const cmd_desc_t *d, con
             .skip_hw = boot_guard_skip_hw(),
             .has_analog = board_caps()->analog.present,
             .module_off = module_is_off(),
+            .seq_step = s_seq_step,
         };
         if (g.src == POLICY_SRC_LAN) {
             g.lease_active = lease_gate_active(HAL_GetTick(), &g.lease_left_s);
@@ -449,8 +451,10 @@ static bool dispatch_gate(int conn_id, const char *cmd, const cmd_desc_t *d, con
         /* Each refusal is noted with its code (BP0025, BP0040, ...): send_error sends it. */
         if (refused) { send_error(conn_id, refused); return false; }
     }
-    /* The pod's own lease (lease_local.h): on every transport, only its owners drive the pod. */
-    if (!command_handler_lease_gate(conn_id, d, buf)) return false;
+    /* The pod's own lease (lease_local.h): on every transport, only its owners drive the pod. A
+       running sequence's step was checked as its origin at prepare; that origin's connection may
+       be gone (and with it the ownership) by the time its finally runs. */
+    if (!s_seq_step && !command_handler_lease_gate(conn_id, d, buf)) return false;
 
     /* A digital board and an analog module that disagree on the flat cable's DAC pins
        (dac_link.h): nothing drives the DAC. signal_engine blocks the frames too. */
@@ -549,9 +553,9 @@ static void sink_error(const char *reply, char *code, size_t ccap, char *why, si
 
 void command_handler_seq_exec(int conn_id, const char *json, char *reply, size_t cap) {
     sink_begin(conn_id, reply, cap);
-    s_seq_exec = true;
+    s_seq_exec = s_seq_step = true;
     dispatch_line(conn_id, json);
-    s_seq_exec = false;
+    s_seq_exec = s_seq_step = false;
     sink_end();
 }
 

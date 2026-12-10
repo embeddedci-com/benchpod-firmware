@@ -8,6 +8,8 @@
 
 #include "seq_cmd.h"
 #include "b64url.h"
+#include "cmd_gate.h"
+#include "bp_json.h"
 
 static int fails;
 #define CHECK(cond, ...) do { if (!(cond)) { printf("FAIL %s:%d: ", __func__, __LINE__); \
@@ -358,6 +360,107 @@ static void test_utf8_and_hash(void)
           "same source, same hash: %s / %s", h, h2);
 }
 
+/* The origin's connection drops mid-run (bench 2026-12-10): the steps then run as a connection that is gone, which on the
+   LAN looks unpaired (BP0081), so safe_state and finally were refused and pins stayed driven. These ports gate each step
+   the way dispatch_gate does (cmd_gate_check with the live connection's state); a step of a running sequence is a
+   seq_step, checked as its origin at prepare only. */
+static struct { bool alive, usb, paired; int tunnel_tier; } g_oc;   /* the origin connection, as net_server sees it */
+static bool g_step_flag;          /* what command_handler_seq_exec sets (false = the old firmware) */
+static char g_ran[1024];          /* the steps that ran, in order */
+static unsigned g_refused;
+static cmd_gate_ctx_t origin_ctx(bool seq_step)
+{
+    cmd_gate_ctx_t c = { .src = g_oc.tunnel_tier >= 0 ? POLICY_SRC_CLOUD : POLICY_SRC_LAN, .lan_policy = POD_LAN_OPEN,
+                         .usb_link = g_oc.alive && g_oc.usb, .lan_pairing = true, .lan_paired = g_oc.alive && g_oc.paired,
+                         .tunnel_max_tier = g_oc.tunnel_tier, .has_analog = true, .seq_step = seq_step };
+    return c;
+}
+static const char *gate_line(const char *json, bool seq_step, char *why, size_t wc)
+{
+    char verb[32] = "";
+    bp_json_get(json, "cmd", verb, sizeof(verb));
+    const cmd_desc_t *d = cmd_find(verb);
+    const cmd_gate_ctx_t c = origin_ctx(seq_step);
+    return cmd_gate_check(d, verb, json, cmd_tier_of(d, json), &c, why, wc);
+}
+static void g_exec(int conn, const char *json, char *reply, size_t cap)
+{
+    (void)conn; g_clock += 2500;
+    char why[160];
+    const char *no = gate_line(json, g_step_flag, why, sizeof(why));
+    if (no) { g_refused++; snprintf(reply, cap, "{\"status\":\"error\",\"message\":\"%s\"}\n", no); return; }
+    strncat(g_ran, json, sizeof(g_ran) - strlen(g_ran) - 2); strcat(g_ran, "|");
+    snprintf(reply, cap, "{\"status\":\"ok\"}\n");
+}
+static bool g_gate(int conn, const char *verb, const char *json, char *code, size_t cc, char *why, size_t wc)
+{
+    (void)conn; (void)verb;
+    const char *no = gate_line(json, false, why, wc);   /* prepare: the full check, as the live origin */
+    if (no) { snprintf(code, cc, "%.6s", no); return false; }
+    return true;
+}
+static int g_drop_after;
+static void g_idle(void) { g_clock += SEQ_TICKS_PER_S / 1000; if (g_drop_after > 0 && --g_drop_after == 0) { g_oc.alive = false; seq_link_lost(3); } }
+static const seq_ports_t k_gports = { .compile = p_compile, .prepare = seq_prepare, .result = p_result, .exec = g_exec, .gate = g_gate, .ticks = p_ticks,
+                                      .idle = g_idle, .serve = p_serve, .wire = p_wire, .alloc = p_alloc, .release = p_free };
+static const char *k_drop_src =
+    "def f(bp):\n"
+    "    with safe_state():\n"
+    "        bp.gpio(3).low()\n"
+    "    try:\n"
+    "        bp.gpio(13).high()\n"
+    "        sleep(1)\n"
+    "        bp.gpio(2).high()\n"
+    "    finally:\n"
+    "        bp.gpio(13).low()\n";
+
+/* One sync run whose origin drops after 300 ms: what ran, and how many steps were refused. */
+static void drop_run(const char *what, bool usb, bool paired, int tunnel_tier, bool fixed)
+{
+    int rc;
+    upload(k_drop_src, false, &rc);
+    CHECK(rc == 0, "%s: compile: %s", what, g_reply);
+    g_oc.alive = true; g_oc.usb = usb; g_oc.paired = paired; g_oc.tunnel_tier = tunnel_tier;
+    g_step_flag = fixed; g_ran[0] = '\0'; g_refused = 0; g_drop_after = 300;
+    bp_emit_t e;
+    bp_emit_init(&e, g_reply, sizeof(g_reply));
+    rc = seq_cmd(&k_gports, 3, "{\"cmd\":\"sequence\",\"op\":\"run\"}", &e, &g_fail);
+    const char *p = strstr(g_reply, "\"run_id\":");
+    if (p) g_run_id = (unsigned)atoi(p + 9);
+    g_drop_after = 0;
+    CHECK(rc == 0, "%s: run: %s", what, g_reply);
+}
+
+static void test_origin_drop(void)
+{
+    const struct { const char *what; bool usb, paired; int tunnel; } k[] = {
+        { "usb net", true, false, -1 }, { "paired LAN", false, true, -1 }, { "cloud tunnel", false, false, 3 },
+    };
+    for (unsigned i = 0; i < 2; i++) {   /* the bug as it was on the USB link: safe_state and finally refused */
+        drop_run(k[i].what, k[i].usb, k[i].paired, k[i].tunnel, false);
+        CHECK(g_refused >= 2 && strstr(g_ran, "\"la\":13") && !strstr(g_ran, "\"la\":3"), "%s, old: %u refused, ran %s", k[i].what, g_refused, g_ran);
+    }
+    for (unsigned i = 0; i < 3; i++) {
+        drop_run(k[i].what, k[i].usb, k[i].paired, k[i].tunnel, true);
+        const char *res = last_result();
+        CHECK(g_refused == 0, "%s: %u steps refused (ran %s)", k[i].what, g_refused, g_ran);
+        const char *a = strstr(g_ran, "\"la\":13"), *b = strstr(g_ran, "\"la\":3,"), *c = a ? strstr(a + 1, "\"la\":13") : NULL;
+        CHECK(a && b && c && a < b && b < c, "%s: high, safe_state, then finally: %s", k[i].what, g_ran);
+        CHECK(!strstr(g_ran, "\"la\":2,"), "%s: the body stopped at the drop: %s", k[i].what, g_ran);
+        CHECK(strstr(res, "\"lost\":\"closed\"") && strstr(res, "\"safe_state\":{\"reason\":\"link\""), "%s: result %s", k[i].what, res);
+    }
+    /* prepare still checks the live origin: an unpaired LAN computer cannot start the run */
+    {
+        int rc;
+        upload(k_drop_src, false, &rc);
+        g_oc.alive = true; g_oc.usb = false; g_oc.paired = false; g_oc.tunnel_tier = -1; g_step_flag = true; g_ran[0] = '\0';
+        bp_emit_t e;
+        bp_emit_init(&e, g_reply, sizeof(g_reply));
+        rc = seq_cmd(&k_gports, 3, "{\"cmd\":\"sequence\",\"op\":\"run\"}", &e, &g_fail);
+        CHECK(rc < 0 && !strcmp(g_fail.err.bp, "BP0081") && !g_ran[0], "unpaired: refused at prepare, nothing ran: %s %s", g_fail.err.bp, g_fail.err.msg);
+    }
+}
+
 int main(void)
 {
     g_clock = 0x1000;
@@ -365,6 +468,7 @@ int main(void)
     test_errors();
     test_async();
     test_link();
+    test_origin_drop();
     test_utf8_and_hash();
     seq_cmd_reset(&k_ports);
     CHECK(g_live == 0, "leak %u", g_live);
