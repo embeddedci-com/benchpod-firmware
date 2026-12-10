@@ -172,7 +172,10 @@ static int p_can(void *c, int op, uint8_t *buf, size_t cap)
     return 6 + f.dlc;
 }
 
-static const seq_ports_t k_ports = {
+/* In RAM, not const: the executor calls through it in its spin loops (seq_cmd.c h_ticks: s.ports->ticks), and a
+   flash read of the table took a cache line that the hard steps' code needs (timing.fpga.cache_misses 43 to 51
+   between two steps 41 us apart, bench b0573c21). */
+static seq_ports_t k_ports = {
     .compile = seq_port_compile, .prepare = seq_port_prepare, .result = seq_port_result, .exec = p_exec, .gate = p_gate, .ticks = p_ticks,
     .idle = p_idle, .alloc = p_alloc, .release = p_free, .clock_acquire = p_clock_acquire, .clock_release = p_clock_release,
     .before_body = p_before_body,

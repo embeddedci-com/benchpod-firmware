@@ -369,10 +369,12 @@ static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t issued)
 /* 4 ns a tick: a shift, not a 64-bit division (it runs between hard steps) */
 SEQ_PATH_TEXT static uint64_t ns_ticks(uint32_t ns) { return ns / (uint32_t)(1000000000ull / SEQ_TICKS_PER_S); }
 static int32_t ticks_ns(uint64_t t) { const uint32_t k = 1000000000u / (uint32_t)SEQ_TICKS_PER_S; return t > (uint64_t)INT32_MAX / k ? INT32_MAX : (int32_t)(t * k); }   /* saturated past 2.1 s */
-/* ticks to us: a 32-bit division when it fits (the hard steps' path), else the 64-bit one */
+/* ticks to us: a 32-bit division when it fits (the hard steps' path, a step's issued_us a tick before t0 too),
+   else the 64-bit one (a libgcc call off the cached path) */
 SEQ_PATH_TEXT static int32_t sto_us(int64_t t)
 {
     if (t >= 0 && t <= 0xFFFFFFFFll) return (int32_t)((uint32_t)t / (uint32_t)(SEQ_TICKS_PER_S / 1000000u));
+    if (t < 0 && t >= -0xFFFFFFFFll) return -(int32_t)((uint32_t)-t / (uint32_t)(SEQ_TICKS_PER_S / 1000000u));
     return (int32_t)(t * 1000000ll / (int64_t)SEQ_TICKS_PER_S);
 }
 SEQ_PATH_TEXT static const seq_frame_t *frame_at(const seq_run_t *r, uint16_t off) { return (const seq_frame_t *)(const void *)(r->pool + off); }
@@ -1756,7 +1758,7 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
         while (now < due) now = now_ext(r);
         const int64_t late = (int64_t)(now - (r->phase == 0u ? now : due));
         mark_now(r, r->next);
-        run_step(r, r->next, (int32_t)(late * 1000000ll / (int64_t)SEQ_TICKS_PER_S), now);
+        run_step(r, r->next, sto_us(late), now);
         if (r->phase >= SEQ_PH_BODY) step_done(r, st, r->next, now_ext(r), start);
         r->next++;
         if (st->kind == SQ_K_RETURN && r->phase >= 1u) {   /* return ends its section */
