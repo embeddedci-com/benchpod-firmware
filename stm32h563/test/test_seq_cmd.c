@@ -33,8 +33,9 @@ static void p_exec(int conn, const char *json, char *reply, size_t cap)
     (void)json; g_last_conn = conn; g_ncalls++; g_clock += 2500;
     snprintf(reply, cap, strstr(json, "adc_read") ? "{\"status\":\"ok\",\"data\":{\"mv\":1500}}\n" : "{\"status\":\"ok\"}\n");
 }
+static unsigned g_gates;
 static bool p_gate(int conn, const char *verb, const char *json, char *code, size_t cc, char *why, size_t wc)
-{ (void)conn; (void)json; if (!strcmp(verb, "dac_out")) { snprintf(code, cc, "BP0031"); snprintf(why, wc, "limits"); return false; } return true; }
+{ (void)conn; (void)json; g_gates++; if (!strcmp(verb, "dac_out")) { snprintf(code, cc, "BP0031"); snprintf(why, wc, "limits"); return false; } return true; }
 static uint32_t p_ticks(void) { g_clock += 1000; return (uint32_t)g_clock; }
 static int g_close_after, g_close_conn;   /* the net task's close, during a sync run's idle calls */
 static void p_idle(void) { g_clock += SEQ_TICKS_PER_S / 1000; if (g_close_after > 0 && --g_close_after == 0) seq_link_lost(g_close_conn); }
@@ -652,7 +653,10 @@ static void test_timeline(void)
             o += snprintf(o, (size_t)(items + sizeof(items) - o), "%s{\"n\":%u,\"t_ns\":%llu,\"bi\":\"gpio.high\",\"req\":{\"cmd\":\"gpio\",\"la\":2,\"mode\":\"output\",\"level\":1}}",
                          k ? "," : "", n, (unsigned long long)tl_at(100 + n));
         }
+        g_gates = 0;
         CHECK(tl_push(items) == 0 && strstr(g_reply, b ? "\"free\":0" : "\"free\":8"), "fill %d: %s", b, g_reply);
+        /* eight times the same request: read and gated once (the pod's planning time is mostly that) */
+        CHECK(g_gates == 1 && strstr(g_reply, "\"gate_us\":") && strstr(g_reply, "\"split_us\":"), "fill %d: %u gate calls, %s", b, g_gates, g_reply);
     }
     CHECK(tl_push(item(0, 17, tl_at(200), "gpio.low", "{\"cmd\":\"gpio\",\"la\":2,\"mode\":\"output\",\"level\":0}")) < 0 &&
           g_fail.err.code == SEQ_E_TL_FULL && g_fail.err.step == 0, "full: %d", g_fail.err.code);

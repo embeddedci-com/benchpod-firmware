@@ -75,7 +75,8 @@ static const char *skip_val(const char *p)
     return p > s ? p : NULL;
 }
 /* The next member of an object from p (after '{' or a member): its key and value. NULL at the end or malformed. */
-static const char *member(const char *p, const char **k, size_t *kn, const char **v, const char **ve)
+/* The key of the next member from p (after '{' or a member) and the start of its value, or NULL. */
+static const char *key_at(const char *p, const char **k, size_t *kn)
 {
     p = skip_ws(p);
     if (*p == ',') p = skip_ws(p + 1);
@@ -85,18 +86,23 @@ static const char *member(const char *p, const char **k, size_t *kn, const char 
     if (*p != '"') return NULL;
     *kn = (size_t)(p - *k);
     p = skip_ws(p + 1);
-    if (*p != ':') return NULL;
-    *v = skip_ws(p + 1);
+    return *p == ':' ? skip_ws(p + 1) : NULL;
+}
+static const char *member(const char *p, const char **k, size_t *kn, const char **v, const char **ve)
+{
+    if ((*v = key_at(p, k, kn)) == NULL) return NULL;
     *ve = skip_val(*v);
     return *ve;
 }
-/* The value of `key` in the outermost object at json, or NULL (its end in *ve). */
+/* The value of `key` in the outermost object at json, or NULL (its end in *ve; ve NULL: not looked for). */
 static const char *top(const char *json, const char *key, const char **ve)
 {
     const char *p = skip_ws(json), *k, *v;
     size_t kn, n = strlen(key);
     if (*p != '{') return NULL;
-    for (p++; (p = member(p, &k, &kn, &v, ve)) != NULL;) if (kn == n && !memcmp(k, key, n)) return v;
+    for (p++; (v = key_at(p, &k, &kn)) != NULL; )
+        if (kn == n && !memcmp(k, key, n)) { if (ve) *ve = skip_val(v); return v; }
+        else if ((p = skip_val(v)) == NULL) return NULL;
     return NULL;
 }
 /* A value without its blanks (outside strings) into o[cap]: its length, 0 when it does not fit. */
@@ -120,6 +126,21 @@ static size_t compact(const char *v, const char *ve, char *o, size_t cap)
 static size_t req_form(const char *v, const char *ve, char *o, size_t cap, char *verb, size_t vcap)
 {
     if (*v != '{') return 0;
+    if (!strncmp(v, "{\"cmd\":\"", 8) && (size_t)(ve - v) < cap) {   /* already in that form (the SDK's): as it is */
+        const char *p = v + 8, *q;
+        for (q = p; q < ve && *q != '"' && *q != '\\'; q++) {}
+        bool str = false, ok = *q == '"' && (size_t)(q - p) < vcap && q > p;
+        for (const char *c = v; ok && c < ve; c++) {
+            if (str) { if (*c == '\\') c++; else if (*c == '"') str = false; }
+            else if (*c == '"') str = true;
+            else if (*c == ' ' || *c == '\t' || *c == '\r' || *c == '\n') ok = false;
+        }
+        if (ok) {
+            memcpy(verb, p, (size_t)(q - p)); verb[q - p] = 0;
+            memcpy(o, v, (size_t)(ve - v)); o[ve - v] = 0;
+            return (size_t)(ve - v);
+        }
+    }
     const char *k, *mv, *me, *p = v + 1;
     size_t kn;
     verb[0] = 0;
@@ -210,6 +231,56 @@ static int ring_alloc(seq_tl_t *tl, size_t n)
     return (int)at;
 }
 
+/* What a request plans to by itself (a pure function of the request and its built-in): kept for the last two
+   requests, so an item that repeats one (a pin toggled high, low, high) does not read it again. Planning is mostly
+   reading JSON, which is slow on the pod. */
+#define MEMO_REQ 64u
+typedef struct {
+    uint8_t len;                  /* the request's length, 0: empty */
+    uint8_t bi;
+    uint8_t st;                   /* seq_split_static's answer */
+    uint16_t pins;                /* seq_req_pins */
+    const seq_split_def_t *d;
+    uint32_t gated;               /* the push (tl->pushes) whose gate passed it: not asked again in that push */
+    seq_frame_t f;                /* seq_split_static's frame */
+    char req[MEMO_REQ];
+} memo_t;
+_Static_assert(2u * sizeof(memo_t) <= SEQ_TL_MEMO_BYTES, "seq_tl_t.memo is too small");
+/* The request's entry (bi, req: req_form's), or NULL when it does not match its built-in (*bad says why). */
+static memo_t *memo_of(seq_tl_t *tl, unsigned bi, const char *req, size_t rl, const char *verb, const char **bad)
+{
+    memo_t *m = (memo_t *)(void *)tl->memo;
+    for (unsigned i = 0; i < 2u; i++)
+        if (m[i].len && m[i].len == rl && m[i].bi == bi && !memcmp(m[i].req, req, rl)) return &m[i];
+    if ((*bad = req_matches(bi, req, verb)) != NULL) return NULL;
+    memo_t *e = &m[tl->memo_next++ & 1u];
+    e->len = rl < MEMO_REQ ? (uint8_t)rl : 0u;   /* a longer request is planned from here, not kept */
+    e->gated = 0;
+    e->bi = (uint8_t)bi;
+    e->pins = seq_req_pins(req);
+    e->d = seq_split_def(verb);
+    e->st = (uint8_t)(seq_split_static(req, &e->f, 0) != 0);
+    if (e->len) memcpy(e->req, req, rl);
+    return e;
+}
+
+/* An item's request exactly as one kept (the SDK sends them in req_form's form): that entry, its request in o and its
+   verb in verb; NULL otherwise. */
+static memo_t *memo_raw(seq_tl_t *tl, unsigned bi, const char *v, const char *ve, char *o, char *verb, size_t vcap)
+{
+    memo_t *m = (memo_t *)(void *)tl->memo;
+    const size_t n = (size_t)(ve - v);
+    for (unsigned i = 0; i < 2u; i++) {
+        if (!m[i].len || m[i].len != n || m[i].bi != bi || memcmp(m[i].req, v, n)) continue;
+        size_t k = 0;   /* {"cmd":"<verb>" */
+        while (m[i].req[8 + k] != '"' && k + 1u < vcap) { verb[k] = m[i].req[8 + k]; k++; }
+        verb[k] = 0;
+        memcpy(o, v, n); o[n] = 0;
+        return &m[i];
+    }
+    return NULL;
+}
+
 static void set_timing(seq_pstep_t *st, const seq_frame_t *f, uint32_t bit_ns)
 {
     uint32_t lat, ex;
@@ -222,7 +293,7 @@ static void set_timing(seq_pstep_t *st, const seq_frame_t *f, uint32_t bit_ns)
 /* One item into slot k: its step (request, frame, level). 0, or a refusal: code (the gate's or the split's BP code,
    else BP0100's name in name) and why. */
 static int plan_item(seq_run_t *r, seq_tl_t *tl, unsigned k, unsigned bi, const char *req, size_t rlen, const char *verb,
-                     uint64_t tick, char *code, size_t cc, char *why, size_t wc)
+                     memo_t *mo, uint64_t tick, char *code, size_t cc, char *why, size_t wc)
 {
     seq_pstep_t *st = &r->steps[tl->base + k];
     seq_sres_t *rs = &r->res[tl->base + k];
@@ -240,13 +311,19 @@ static int plan_item(seq_run_t *r, seq_tl_t *tl, unsigned k, unsigned bi, const 
     st->ret = bd->ret;
     st->t = tick;   /* from the epoch until the executor takes it (seq_run.c tl_body) */
     code[0] = why[0] = 0;
-    if (r->h.gate && !r->h.gate(r->h.ctx, verb, req, code, cc, why, wc)) return -1;
+    const uint32_t g0 = r->h.ticks ? r->h.ticks(r->h.ctx) : 0u;
+    /* the gate reads the pod's state, which no item of this push changes: the same request passes again */
+    const bool gated = !r->h.gate || mo->gated == tl->pushes || r->h.gate(r->h.ctx, verb, req, code, cc, why, wc);
+    if (gated) mo->gated = tl->pushes;
+    const uint32_t g1 = r->h.ticks ? r->h.ticks(r->h.ctx) : 0u;
+    tl->gate_t += g1 - g0;
+    if (!gated) return -1;
     /* the request, then the reply key ("key\0" "1": the raw value, no scale), then the frame */
     const size_t kn = bd->ret == SEQ_RET_VALUE && bd->value_key ? strlen(bd->value_key) + 3u : 0u;
     seq_frame_t f;
     memset(&f, 0, sizeof(f));
-    const uint16_t pins = seq_req_pins(req);
-    const seq_split_def_t *d = seq_split_def(verb);
+    const uint16_t pins = mo->pins;
+    const seq_split_def_t *d = mo->d;
     int lv = SEQ_SPLIT_BEST;
     if (!d && r->h.split_prep) {   /* the bus sessions the pod's split follows (spi.xfer, i2c.write after them) */
         static const char *const sess[] = { "spi_start", "i2c_start", "spi_stop", "i2c_stop", "fpga_image", 0 };
@@ -257,14 +334,18 @@ static int plan_item(seq_run_t *r, seq_tl_t *tl, unsigned k, unsigned bi, const 
     const bool rd = !strcmp(req, "{\"cmd\":\"gpio\"}");
     /* a read that returns the reply object runs its handler (the data is the reply) */
     if (d && bd->ret != SEQ_RET_REPLY && (rd || !(relies(verb, pins) & tl->unknown))) {
-        if (!seq_split_static(req, &f, 0)) {
+        f = mo->f;
+        if (!mo->st) {
             if (r->h.split_prep && (!strcmp(verb, "dac_out") || !strcmp(verb, "target_power") || !strcmp(verb, "spi_xfer") || !strcmp(verb, "i2c_xfer"))) {
                 memset(&f, 0, sizeof(f));
                 (void)r->h.split_prep(r->h.ctx, req, SQ_SEC_BODY, st->t, &f, code, cc, why, wc);
             }
             code[0] = why[0] = 0;
             lv = SEQ_SPLIT_BEST;
-        } else lv = r->h.split_prep ? r->h.split_prep(r->h.ctx, req, SQ_SEC_BODY, st->t, &f, code, cc, why, wc) : SEQ_SPLIT_BEST;
+        } else {
+            lv = r->h.split_prep ? r->h.split_prep(r->h.ctx, req, SQ_SEC_BODY, st->t, &f, code, cc, why, wc) : SEQ_SPLIT_BEST;
+            tl->split_t += (r->h.ticks ? r->h.ticks(r->h.ctx) : 0u) - g1;
+        }
         if (lv == SEQ_SPLIT_REFUSE) return -1;
         code[0] = why[0] = 0;
     }
@@ -276,10 +357,9 @@ static int plan_item(seq_run_t *r, seq_tl_t *tl, unsigned k, unsigned bi, const 
         set_timing(st, &f, r->h.link_bit_ns ? r->h.link_bit_ns(r->h.ctx) : r->prep_bit_ns);
     } else {
         tl->unknown |= touches(verb, pins);
-        seq_frame_t g;
-        if (d && seq_split_static(req, &g, 0) && g.res != SEQ_RES_FPGA) {
-            st->res = !strcmp(verb, "la_step") ? (uint8_t)SEQ_RES_STEPPER : g.res;
-            st->dur_us = (g.dur_ns + 999u) / 1000u;
+        if (d && mo->st && mo->f.res != SEQ_RES_FPGA) {
+            st->res = !strcmp(verb, "la_step") ? (uint8_t)SEQ_RES_STEPPER : mo->f.res;
+            st->dur_us = (mo->f.dur_ns + 999u) / 1000u;
         }
     }
     const size_t fn = lv == SEQ_SPLIT_BOUNDED ? offsetof(seq_frame_t, b) + f.len + f.plen : 0u;
@@ -426,13 +506,15 @@ static void stop_on(seq_run_t *r, seq_tl_t *tl, unsigned cat, unsigned step, con
 
 /* The pod's own numbers for an op: its XIP session's begin (us) and reuse, the op's time, the serve estimate and how
    many queued commands the run answered between its steps. */
-static void pod_stats(const seq_tl_args_t *a, uint32_t t0)
+static void pod_stats(const seq_tl_args_t *a, uint32_t t0, bool push)
 {
     const seq_run_t *r = a->r;
     const uint32_t op = r->h.ticks ? r->h.ticks(r->h.ctx) - t0 : 0u, us = SEQ_TICKS_PER_S / 1000000u;
-    bp_emit(a->e, ",\"pod\":{\"xip_us\":%lu,\"reused\":%s,\"op_us\":%lu,\"srv_est_us\":%lu,\"served\":%lu}",
+    bp_emit(a->e, ",\"pod\":{\"xip_us\":%lu,\"reused\":%s,\"op_us\":%lu,\"srv_est_us\":%lu,\"served\":%lu",
             (unsigned long)a->xip_us, a->xip_reused ? "true" : "false", (unsigned long)(op / us),
             (unsigned long)(seq_serve_est / us), (unsigned long)r->y_served);
+    if (push) bp_emit(a->e, ",\"gate_us\":%lu,\"split_us\":%lu", (unsigned long)(r->tl->gate_t / us), (unsigned long)(r->tl->split_t / us));
+    bp_emit_raw(a->e, "}");
 }
 
 static int op_push(seq_tl_args_t *a)
@@ -442,26 +524,36 @@ static int op_push(seq_tl_args_t *a)
     seq_tl_t *tl = r->tl;
     char rb[24];
     if (!tl_running(r) || tl->state != SEQ_TL_OPEN) return fail(a, SEQ_E_TL_STOPPED, tl_reason(r, rb, sizeof(rb)), 0, 0);
-    const char *ie, *items = top(a->json, "items", &ie);
+    const char *items = top(a->json, "items", NULL);
     if (!items || *items != '[') return fail(a, SEQ_E_OPTS, "items must be a list of {n, t_ns, bi, req}", 0, 0);
-    /* the whole push first: numbering, times and room (refused whole, nothing queued) */
+    /* the whole push first: numbering, times and room (refused whole, nothing queued). Each item is read here once:
+       the plan below works from these (the pod's planning time is mostly reading JSON) */
     unsigned cnt = 0, fresh = 0;
+    struct { const char *p, *e, *bi, *bie, *rq, *rqe; uint32_t n; uint64_t tk; bool md; } it[SEQ_TL_BATCH];
     {
         uint32_t want = tl->last_n + 1u;
         uint64_t last = tl->last_tick;
         const char *p = skip_ws(items + 1);
         while (*p == '{') {
-            const char *e = skip_val(p);
-            if (!e || e > ie) return fail(a, SEQ_E_OPTS, "items: a malformed item", 0, 0);
+            if (cnt == SEQ_TL_BATCH) return fail(a, SEQ_E_OPTS, "at most 8 items in one push", 0, 0);
             char nb[24];
-            const char *nv = NULL, *ne = NULL, *tv = NULL, *te = NULL;
-            {   /* n and t_ns of this item (top level of the item) */
-                const char *k, *mv, *me, *q = p + 1;
+            const char *nv = NULL, *ne = NULL, *tv = NULL, *te = NULL, *e = p + 1;
+            it[cnt].bi = it[cnt].rq = NULL;
+            it[cnt].md = false;
+            {   /* the members of this item (top level of the item), then its end */
+                const char *k, *mv, *me, *q;
                 size_t kn;
-                while ((q = member(q, &k, &kn, &mv, &me)) != NULL && q <= e) {
+                while ((q = member(e, &k, &kn, &mv, &me)) != NULL) {
+                    e = q;
                     if (kn == 1 && *k == 'n') { nv = mv; ne = me; }
                     else if (kn == 4 && !memcmp(k, "t_ns", 4)) { tv = mv; te = me; }
+                    else if (kn == 2 && !memcmp(k, "bi", 2)) { it[cnt].bi = mv; it[cnt].bie = me; }
+                    else if (kn == 3 && !memcmp(k, "req", 3)) { it[cnt].rq = mv; it[cnt].rqe = me; }
+                    else if (kn == 5 && !memcmp(k, "md_us", 5)) it[cnt].md = me - mv != 4 || memcmp(mv, "null", 4);
                 }
+                e = skip_ws(e);
+                if (*e != '}') return fail(a, SEQ_E_OPTS, "items: a malformed item", 0, 0);
+                e++;
             }
             if (!nv || !tv || (size_t)(ne - nv) >= sizeof(nb) || (size_t)(te - tv) >= sizeof(nb))
                 return fail(a, SEQ_E_OPTS, "each item needs n and t_ns", 0, 0);
@@ -469,6 +561,7 @@ static int op_push(seq_tl_args_t *a)
             const uint32_t n = (uint32_t)strtoul(nb, NULL, 10);
             memcpy(nb, tv, (size_t)(te - tv)); nb[te - tv] = 0;
             const uint64_t t_ns = dec(nb);
+            it[cnt].p = p; it[cnt].e = e; it[cnt].n = n; it[cnt].tk = t_ns / NS_TICK;
             if (n >= want) {
                 if (n != want) return fail(a, SEQ_E_TL_GAP, "", (int32_t)n, (int32_t)want);
                 if (t_ns % NS_TICK) return fail(a, SEQ_E_OPTS, "t_ns must be a multiple of 4", 0, 0);
@@ -483,7 +576,6 @@ static int op_push(seq_tl_args_t *a)
             if (*p == ',') p = skip_ws(p + 1);
         }
         if (*p != ']') return fail(a, SEQ_E_OPTS, "items must be a list of objects", 0, 0);
-        if (cnt > SEQ_TL_BATCH) return fail(a, SEQ_E_OPTS, "at most 8 items in one push", 0, 0);
         const uint32_t free_ = tl->depth - (tl->head - tl->tail);
         if (fresh > free_) return fail(a, SEQ_E_TL_FULL, "", (int32_t)free_, 0);
     }
@@ -493,55 +585,45 @@ static int op_push(seq_tl_args_t *a)
     if (a->plan) a->plan(tl, resync ? SEQ_TL_PLAN_RESYNC : SEQ_TL_PLAN_BEGIN);
     const uint64_t now_tick = a->now_us > a->epoch_us ? (a->now_us - a->epoch_us) * (SEQ_TICKS_PER_S / 1000000u) : 0u;
     const uint32_t p0 = r->h.ticks ? r->h.ticks(r->h.ctx) : 0u;   /* the plan's time (plan_us) */
+    tl->gate_t = tl->split_t = 0;
+    if (++tl->pushes == 0) tl->pushes = 1;   /* 0: no push (memo_t.gated) */
     bp_emit_raw(a->e, "\"refused\":[");
     bool first = true;
-    const char *p = skip_ws(items + 1);
-    char req[SEQ_PLAN_REQ_MAX], item[SEQ_PLAN_REQ_MAX + 160u];
-    while (*p == '{') {
-        const char *e = skip_val(p);
-        const size_t il = (size_t)(e - p);
-        char name[32] = "", verb[24], nb[24], code[8] = "", why[SEQ_MSG_MAX] = "";
+    char req[SEQ_PLAN_REQ_MAX];
+    for (unsigned ii = 0; ii < cnt; ii++) {
+        const size_t il = (size_t)(it[ii].e - it[ii].p);
+        char name[32] = "", verb[24], code[8] = "", why[SEQ_MSG_MAX] = "";
         const char *nm = NULL;   /* a refusal's name when it has no code of its own */
-        uint32_t n = 0;
-        uint64_t tk = 0;
+        const uint32_t n = it[ii].n;
+        const uint64_t tk = it[ii].tk;
         size_t rl = 0;
         int bi = -1;
-        if (il < sizeof(item)) {
-            memcpy(item, p, il); item[il] = 0;
-            if (bp_json_get(item, "n", nb, sizeof(nb))) n = (uint32_t)strtoul(nb, NULL, 10);
-            if (bp_json_get(item, "t_ns", nb, sizeof(nb))) tk = dec(nb) / NS_TICK;
-        } else {
-            const char *k, *mv, *me, *q = p + 1;
-            size_t kn;
-            while ((q = member(q, &k, &kn, &mv, &me)) != NULL && q <= e)
-                if (kn == 1 && *k == 'n' && (size_t)(me - mv) < sizeof(nb)) { memcpy(nb, mv, (size_t)(me - mv)); nb[me - mv] = 0; n = (uint32_t)strtoul(nb, NULL, 10); }
-        }
-        p = skip_ws(e);
-        if (*p == ',') p = skip_ws(p + 1);
+        memo_t *mo = NULL;
         if (n <= tl->last_n) { tl->dup++; continue; }   /* a resent push: already processed */
         tl->last_n = n;
-        if (il >= sizeof(item)) { nm = "seq_bad_argument"; snprintf(why, sizeof(why), "the item is over %u bytes", SEQ_PLAN_REQ_MAX); goto refuse; }
+        if (il >= SEQ_PLAN_REQ_MAX + 160u) { nm = "seq_bad_argument"; snprintf(why, sizeof(why), "the item is over %u bytes", SEQ_PLAN_REQ_MAX); goto refuse; }
         {
-            const char *rv, *re;
-            if (!bp_json_get(item, "bi", name, sizeof(name)) || (bi = builtin_of(name)) < 0) {
+            const char *rv = it[ii].rq, *re = it[ii].rqe, *bv = it[ii].bi;
+            if (bv && *bv == '"' && (size_t)(it[ii].bie - bv - 2) < sizeof(name)) { memcpy(name, bv + 1, (size_t)(it[ii].bie - bv - 2)); name[it[ii].bie - bv - 2] = 0; }
+            if (!bv || (bi = builtin_of(name)) < 0) {
                 nm = "seq_unknown_builtin"; snprintf(why, sizeof(why), "unknown built-in \"%.24s\"", name); goto refuse;
             }
             if (k_seq_names[bi].cls == SEQ_C_S || k_seq_names[bi].cls == SEQ_C_W) {
                 nm = "seq_step_not_timed"; snprintf(why, sizeof(why), "%s cannot run on a timeline", name); goto refuse;
             }
-            if (bp_json_get(item, "md_us", nb, sizeof(nb)) && strcmp(nb, "null")) {
+            if (it[ii].md) {
                 nm = "seq_not_supported_yet"; snprintf(why, sizeof(why), "max_duration on a timeline item is not supported yet"); goto refuse;
             }
-            rv = top(item, "req", &re);
-            if (!rv || !(rl = req_form(rv, re, req, sizeof(req), verb, sizeof(verb)))) {
+            if (rv && (mo = memo_raw(tl, (unsigned)bi, rv, re, req, verb, sizeof(verb))) != NULL) rl = mo->len;   /* as one before */
+            else if (!rv || !(rl = req_form(rv, re, req, sizeof(req), verb, sizeof(verb)))) {
                 nm = "seq_bad_argument"; snprintf(why, sizeof(why), "req must be the command's JSON object (cmd first), at most %u bytes", SEQ_PLAN_REQ_MAX); goto refuse;
             }
-            const char *bad = req_matches((unsigned)bi, req, verb);
-            if (bad) { nm = "seq_bad_argument"; snprintf(why, sizeof(why), "%s: %s", name, bad); goto refuse; }
+            const char *bad = NULL;
+            if (!mo && (mo = memo_of(tl, (unsigned)bi, req, rl, verb, &bad)) == NULL) { nm = "seq_bad_argument"; snprintf(why, sizeof(why), "%s: %s", name, bad); goto refuse; }
         }
         {
             const unsigned k = tl->head & (tl->depth - 1u);
-            const int rc = plan_item(r, tl, k, (unsigned)bi, req, rl, verb, tk, code, sizeof(code), why, sizeof(why));
+            const int rc = plan_item(r, tl, k, (unsigned)bi, req, rl, verb, mo, tk, code, sizeof(code), why, sizeof(why));
             if (rc != 0) { if (!code[0]) nm = rc == -2 ? "seq_too_long" : "seq_bad_argument"; goto refuse; }
             tl->n[k] = n;
             tl->last_tick = tk;
@@ -584,7 +666,7 @@ static int op_push(seq_tl_args_t *a)
     bp_emit(a->e, "],\"acc\":%lu,\"free\":%u,\"now_us\":%s,\"state\":\"%s\",\"plan_us\":%lu", (unsigned long)tl->last_n,
             (unsigned)(tl->depth - (tl->head - tl->tail)), u64s(a->now_us, b1), tl_state(r), (unsigned long)(pt / (SEQ_TICKS_PER_S / 1000000u)));
     if (!tl_running(r)) { bp_emit_raw(a->e, ",\"reason\":"); bp_emit_jstr(a->e, tl_reason(r, rb, sizeof(rb))); }
-    pod_stats(a, t0);
+    pod_stats(a, t0, true);
     return 0;
 }
 
@@ -697,7 +779,7 @@ static int op_poll(seq_tl_args_t *a)
     bp_emit(a->e, "],\"more\":%s,\"state\":\"%s\",\"reason\":", more ? "true" : "false", tl_state(r));
     bp_emit_jstr(a->e, tl_reason(r, rb, sizeof(rb)));
     bp_emit(a->e, ",\"lost\":%lu,\"skipped\":%lu", (unsigned long)tl->lost, (unsigned long)tl->skipped);
-    pod_stats(a, t0);
+    pod_stats(a, t0, false);
     return 0;
 }
 

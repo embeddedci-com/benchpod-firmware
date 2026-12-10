@@ -30,6 +30,7 @@ struct seq_run;
 #define SEQ_TL_DEPTH      32u     /* slots (a power of two); 16 when the heap is short at open */
 #define SEQ_TL_BATCH      8u      /* items in one push */
 #define SEQ_TL_LOW        8u      /* this few queued: a push is answered before the next item even where it does not fit */
+#define SEQ_TL_MEMO_BYTES 296u   /* what the last two requests planned to that is the request's alone (seq_tl.c) */
 #define SEQ_TL_POOL       6144u   /* the queued items' requests and frames */
 #define SEQ_TL_OUTBOX     2048u
 #define SEQ_TL_HEAP_32    40960u  /* free heap at open for 32 slots */
@@ -82,6 +83,8 @@ typedef struct seq_tl {
     uint32_t done_n;              /* the last n that ran */
     uint32_t skipped;             /* queued items dropped by a stop */
     uint32_t dup, late_arrivals, refused;
+    uint32_t gate_t, split_t;     /* this push: ticks in the gate and in the split (the pod's numbers in the reply) */
+    uint32_t pushes;              /* pushes planned */
     uint32_t late_slots;          /* slots (1 << k) whose item arrived late: that fault is sent, its run's lateness is not again */
     uint64_t last_tick;           /* the last item's time (ticks from the epoch) */
     uint32_t n[SEQ_TL_DEPTH];
@@ -94,6 +97,8 @@ typedef struct seq_tl {
     uint16_t unknown;             /* pins (and the analog and sensor state) the plan cannot follow until the ring empties */
     bool     plan_valid;          /* plan holds the pin table after the queued items */
     uint8_t  plan[64];            /* that table (la_pins_snap_t on the pod) */
+    uint8_t  memo_next;
+    _Alignas(8) uint8_t memo[SEQ_TL_MEMO_BYTES];
     uint8_t  ob[SEQ_TL_OUTBOX];
 } seq_tl_t;
 
