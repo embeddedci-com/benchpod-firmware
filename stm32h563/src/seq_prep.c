@@ -1442,7 +1442,8 @@ static int mon_check(seq_run_t *r, const double *every, seq_err_t *e)
             const seq_pstep_t *rs = &r->steps[m->rd[j]];
             if (m->rd[j] >= r->nsteps || rs->sec != SQ_SEC_MON || rs->kind != SQ_K_CALL) return flow_bad(e, &r->steps[m->step], m->step);
             const char *q = r->pool + rs->req_off;
-            if (strncmp(q, "{\"cmd\":\"adc_read\"", 18)) continue;
+            static const char k_adc[] = "{\"cmd\":\"adc_read\"";
+            if (strncmp(q, k_adc, sizeof(k_adc) - 1u)) continue;   /* was 18 bytes, the NUL too: never an ADC monitor */
             m->adc = 1;
             if (src && strcmp(src, q))
                 return mon_bad(r, e, m, "adc_source", "the monitors read two ADC sources (the ADC reads one at a time)", "read one source in every monitor");
