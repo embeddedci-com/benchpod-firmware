@@ -165,6 +165,7 @@ enum {
                                (seq_cmd answers a plain error, as before the options moved into prepare) */
     SEQ_E_MONITOR,          /* seq_monitor_unavailable: a monitor (its MON step, `step`) cannot run; `bp` holds the reason
                                (kind, period, load, adc_route, adc_source, count) */
+    SEQ_E_RESOURCE,         /* seq_resource_shared: `step` of `task` and `other` of `otask` use resource `bp` at once */
 };
 #define SEQ_MSG_MAX 144u
 #define SEQ_FIX_MAX 144u
@@ -179,6 +180,8 @@ typedef struct {
     uint8_t  res;                  /* SEQ_E_SCHEDULE: SEQ_RES_* */
     char     msg[SEQ_MSG_MAX];
     char     fix[SEQ_FIX_MAX];
+    char     task[24], otask[24];  /* SEQ_E_RESOURCE: the two cursors ("body", a task's name or "task N") */
+    uint16_t oline;                /* SEQ_E_RESOURCE: the other step's line */
 } seq_err_t;
 
 /* ---- compile ---- */

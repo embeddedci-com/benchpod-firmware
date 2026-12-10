@@ -63,7 +63,7 @@
 # features/features.json (hosts) and stm32h563/src/bp_features.h (firmware).
 
 schema = 1
-revision = 36
+revision = 37
 api = 2
 min_client_api = 2
 floor = "3.9.2"
@@ -1187,3 +1187,11 @@ firmware = "next"
 dated = "code"
 docs = "API.md#safety-safe-state-monitors-link-loss"
 note = "Timed sequences, phase 5b safety: program format 3. with safe_state(): declares a straight-line procedure (calls and sleeps, at most 16 steps and 100 ms) that runs only on a trip (a monitor with on_fail=\"safe_state\", a lost link, abort, the run's timeout, max_duration, max_misses; run option safe_state_on=\"any_fault\" widens it to every fault that stops the body), before finally. monitor(cond, every=, on_fail=, confirm=, name=) checks a GPIO or ADC read condition on its own schedule (GPIO every 50 us or more, ADC 500 us or more, at most 4, at most 40 % of the executor): fault, abort or safe_state. max_duration= on gpio.high/low/set/open_drain, dac_output with a level, power_on and current_out puts the output back to its default when it is held longer (a max_duration fault, then the trip). Run options link_timeout_ms (the run's connection must send a command at least this often), max_misses and miss_ignore (the pod stops the body on timing miss N + 1). A closed connection trips at once, also during a sync run. Result: safe_state, monitors, link, max_duration, timing.misses, timing.load_pct, timing.monitor_ns. Errors seq_monitor_unavailable (BP0115)."
+
+
+[features.sequence_tasks]
+rev = 37
+firmware = "next"
+dated = "code"
+docs = "API.md#tasks"
+note = "Timed sequences, phase 5b tasks: with task(name=, join=): at the top level of the body (at most 3), a block that runs on its own cursor next to the body, from where the body reaches it, on the body's t0 (at() in a task counts from the task's start). join=True: the body's end waits for it; else the body's end cancels it. A fault in any cursor stops all of them, then the trip rules and finally. return in a task ends the task. Concurrent cursors may not share a written LA pin, the stepper, the edge latch, the soft UART, a CAN receive, a DAC path, the analog routing against ADC reads, ADC sources, a power rail, current_out, nRST, a bus engine, a sensor (seq_resource_shared, BP0114; an edge wait on a pin another cursor drives is seq_wait_unavailable reason pin). Steps of two cursors on one anchor are checked as one schedule (seq_schedule_conflict); pairs that may meet only at run time are listed in seq_plan conflicts_possible, and require refuses them (seq_level_not_met). At run time the executor runs the earliest item of all cursors; a step that waited for another cursor's says collided_with. Result: tasks (start_us, end_us, end done/cancelled/failed), task on each task step. Not yet: monitor() inside a task, mark_steps with tasks."

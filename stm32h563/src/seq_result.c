@@ -36,7 +36,7 @@ static int64_t body_last_end(const seq_run_t *r)
     for (unsigned i = 0; i < r->nsteps; i++) {
         const seq_pstep_t *st = &r->steps[i];
         const seq_sres_t *rs = &r->res[i];
-        if (st->sec != SQ_SEC_BODY || st->kind != SQ_K_CALL || !rs->ran) continue;
+        if (!SEQ_TIMED(st->sec) || st->kind != SQ_K_CALL || !rs->ran) continue;
         if (st->xf & SEQ_XF_WAIT) { if (rs->ran == 1 && !r->flow) sh += (int64_t)(rs->value * 1000.0); continue; }
         int64_t e = (int64_t)rs->end_us * 1000;
         const int64_t eff = (int64_t)(st->t * 1000000000ull / SEQ_TICKS_PER_S) + rs->late_ns + (int64_t)st->dur_us * 1000;
@@ -130,7 +130,7 @@ static const char *fault_text(const seq_run_t *r, char *m, size_t cap)
 /* and the safety objects' (monitors, safe_state, link, max_duration) */
 static size_t extra(const seq_run_t *r)
 {
-    return (size_t)r->nmon * 400u + (size_t)r->nmd * 160u + (r->safe0 < r->fin0 ? 320u : 0u) + (r->h.link ? 160u : 0u);
+    return (size_t)r->nmon * 400u + (size_t)r->nmd * 160u + (r->safe0 < r->fin0 ? 320u : 0u) + (r->h.link ? 160u : 0u) + (r->tk ? r->tk->ntask * 120u : 0u);
 }
 static bool fits(const bp_emit_t *e, const seq_run_t *r) { return bp_emit_ok(e) && bp_emit_len(e) + TAIL_RESERVE + extra(r) < e->cap; }
 
@@ -141,7 +141,8 @@ static bool step_json(bp_emit_t *e, const seq_run_t *r, unsigned i, const seq_sr
     const seq_pstep_t *st = &r->steps[i];
     const size_t mark = bp_emit_len(e);
     bp_emit(e, "%s{\"i\":%u,\"line\":%u,", first ? "" : ",", i, st->line);
-    if (rs->anchor_us && st->sec == SQ_SEC_BODY) bp_emit(e, "\"anchor_us\":%ld,", (long)rs->anchor_us);   /* flow: the times below include it */
+    if (st->sec >= SEQ_SEC_T0) bp_emit(e, "\"task\":%u,", st->sec - SEQ_SEC_T0 + 1u);
+    if (rs->anchor_us && SEQ_TIMED(st->sec)) bp_emit(e, "\"anchor_us\":%ld,", (long)rs->anchor_us);   /* flow: the times below include it */
     if (st->nest) {
         bp_emit_raw(e, "\"iter\":[");
         for (unsigned k = 0; k < st->nest && k < SQ_NEST_MAX; k++) bp_emit(e, "%s%u", k ? "," : "", rs->iter[k]);
@@ -175,8 +176,8 @@ static bool step_json(bp_emit_t *e, const seq_run_t *r, unsigned i, const seq_sr
         vb[vn] = '\0';
         bp_emit_jstr(e, vb);
     }
-    bp_emit(e, ",\"sec\":\"%s\"", sec[st->sec < 4 ? st->sec : 2]);
-    const double ssh = st->sec == SQ_SEC_BODY ? sh : st->sec == SQ_SEC_SAFE ? (double)rs->anchor_us : 0.0;
+    bp_emit(e, ",\"sec\":\"%s\"", sec[SEQ_TIMED(st->sec) ? 1 : st->sec < 4 ? st->sec : 2]);
+    const double ssh = SEQ_TIMED(st->sec) ? sh : st->sec == SQ_SEC_SAFE ? (double)rs->anchor_us : 0.0;
     if (st->sec != SQ_SEC_SETUP) bp_emit(e, ",\"planned_us\":%ld", rnd((double)to_us(st->t) + ssh));
     if (rs->ran) {
         if (st->sec != SQ_SEC_SETUP) bp_emit(e, ",\"issued_us\":%ld,\"end_us\":%ld,\"late_us\":%ld", rnd(rs->issued_us + ssh), rnd(rs->end_us + ssh), (long)rs->late_us);
@@ -198,6 +199,10 @@ static bool step_json(bp_emit_t *e, const seq_run_t *r, unsigned i, const seq_sr
             if (rs->hard & SEQ_HR_BROKEN) bp_emit_raw(e, ",\"guarantee_broken\":true");
         }
         if (st->xf & SEQ_XF_TRIGGER) bp_emit_raw(e, ",\"trigger\":true");
+        if (r->tk && r->tk->coll[i]) {   /* it waited for another cursor's step */
+            const unsigned o = r->tk->coll[i] - 1u, os = r->steps[o].sec;
+            bp_emit(e, ",\"collided_with\":{\"task\":%u,\"i\":%u}", os >= SEQ_SEC_T0 ? os - SEQ_SEC_T0 + 1u : 0u, o);
+        }
         if (st->xf & SEQ_XF_CHAIN) bp_emit_raw(e, ",\"chained\":true");
         if (st->xf & SEQ_XF_REACT) bp_emit_raw(e, ",\"after_edge\":true");
         if (st->flags & SEQ_PF_DECIDE) bp_emit_raw(e, ",\"after_decision\":true");
@@ -270,10 +275,25 @@ static void floats(bp_emit_t *e, const char *key, const float *v, unsigned n)
     bp_emit_raw(e, "]");
 }
 
-/* monitors, safe_state, link, max_duration */
+/* monitors, safe_state, link, max_duration; tasks */
 static void safety_json(const seq_run_t *r, bp_emit_t *e)
 {
     const int64_t first = r->safe_first;
+    if (r->tk) {
+        static const char *const k_end[] = { "cancelled", "cancelled", "done", "cancelled", "failed" };
+        bp_emit_raw(e, ",\"tasks\":[");
+        for (unsigned k = 0; k < r->tk->ntask; k++) {
+            const seq_cur_t *c = &r->tk->c[k + 1u];
+            const seq_pstep_t *ts = &r->steps[r->tk->task_step[k]];
+            bp_emit(e, "%s{\"task\":%u,\"name\":", k ? "," : "", k + 1u);
+            if (ts->expr != SQ_NONE) bp_emit_jstr(e, str_at(r, ts->expr)); else bp_emit_raw(e, "null");
+            bp_emit(e, ",\"line\":%u", ts->line);
+            emit_tick(e, "start_us", r, c->t_start);
+            emit_tick(e, "end_us", r, c->t_end);
+            bp_emit(e, ",\"end\":\"%s\"}", k_end[c->state <= SEQ_CS_FAILED ? c->state : 0]);
+        }
+        bp_emit_raw(e, "]");
+    }
     if (r->nmon) {
         bp_emit_raw(e, ",\"monitors\":[");
         for (unsigned k = 0; k < r->nmon; k++) {
@@ -365,7 +385,7 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
         if (r->start_ok == 1u) { char q[24]; bp_emit(&e, ",\"t0_edge_fpga_ts\":%s", fmt_i64(r->start_ts, q, sizeof(q))); }
     } else bp_emit_raw(&e, ",\"t0_source\":\"timer\"");
     int ret = -1;
-    for (unsigned i = 0; i < r->nsteps; i++) if (r->steps[i].kind == SQ_K_RETURN && r->res[i].ran) ret = (int)i;
+    for (unsigned i = 0; i < r->nsteps; i++) if (r->steps[i].kind == SQ_K_RETURN && r->res[i].ran && r->steps[i].sec < SEQ_SEC_T0) ret = (int)i;   /* a task's ends it, no value */
     bp_emit_raw(&e, ",\"value\":");
     if (ret >= 0 && r->steps[ret].expr != SQ_NONE) {
         const seq_env_t env = { r->prog, r->params, r->locals, r->nlocals, r->res_fn, (void *)r, NULL, r->vval, r->vset };
@@ -442,7 +462,7 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
     for (unsigned i = 0; i < r->nsteps; i++) {
         const seq_pstep_t *st = &r->steps[i];
         const seq_sres_t *rs = &r->res[i];
-        if (st->level == SEQ_LV_BEST_EFFORT || st->sec != SQ_SEC_BODY || !rs->ran) continue;
+        if (st->level == SEQ_LV_BEST_EFFORT || !SEQ_TIMED(st->sec) || !rs->ran) continue;
         nb++;
         if (st->level == SEQ_LV_HARD) nh++;
         if (max_step < 0 || rs->late_ns > max_late) { max_late = rs->late_ns; max_step = (int)i; }

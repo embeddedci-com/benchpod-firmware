@@ -268,6 +268,12 @@ static void plan_cases(void) {
            "        bp.gpio(3).low()\n    finally:\n        bp.power_off(\"3v3\")\n", NULL, "{\"ESTOP\":\"LA13\"}");
     c_plan("def f(bp):\n    monitor(bp.gpio(13).read() == 0, every=20 * us)\n    sleep(1 * ms)\n", NULL, NULL);
     c_plan("def f(bp):\n    monitor(bp.gpio(13).read() == 0, every=50 * us)\n    monitor(bp.gpio(12).read() == 0, every=50 * us)\n    sleep(1 * ms)\n", NULL, NULL);
+    /* tasks (phase 5b): each step's task, the tasks' starts and ends, the pairs that may meet at run time, BP0114 */
+    c_plan("def f(bp):\n    bp.gpio(1).high()\n    with task(name=\"blink\", join=True):\n        for i in range(4):\n            bp.gpio(2).high()\n"
+           "            sleep(1 * ms)\n            bp.gpio(2).low()\n            sleep(1 * ms)\n    with task(name=\"ack\"):\n"
+           "        bp.wait_for(bp.gpio(5).read() == 1, timeout=20 * ms)\n        bp.gpio(6).high()\n    sleep(3 * ms)\n    bp.gpio(1).low()\n", NULL, NULL);
+    c_plan("def f(bp):\n    with task(name=\"a\"):\n        bp.gpio(1).high()\n    bp.gpio(1).low()\n", NULL, NULL);
+    c_plan("def f(bp):\n    with task(name=\"a\"):\n        bp.power_on(\"3v3\")\n    with task(name=\"b\"):\n        bp.power_off(\"3v3\")\n", NULL, NULL);
 }
 
 static void seq_cases(void) {

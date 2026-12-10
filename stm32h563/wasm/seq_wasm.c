@@ -73,6 +73,7 @@ static const char *code_name(int c)
     case SEQ_E_CAPTURE: return "seq_capture_unavailable";
     case SEQ_E_WAIT: return "seq_wait_unavailable";
     case SEQ_E_MONITOR: return "seq_monitor_unavailable";
+    case SEQ_E_RESOURCE: return "seq_resource_shared";
     default: return "seq_compile_error";
     }
 }
@@ -205,6 +206,10 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
         put(",\"message\":"); putj(err.msg); put(",\"fix\":"); putj(err.fix);
         if (rc == SEQ_E_LEVEL) { put(",\"level\":"); putj(err.other == SEQ_LV_HARD ? "hard" : err.other == SEQ_LV_BOUNDED ? "bounded" : "best_effort"); put(",\"required\":"); putj(err.res == SEQ_REQ_HARD ? "hard" : "bounded"); }
         if (rc == SEQ_E_CAPTURE || rc == SEQ_E_WAIT || rc == SEQ_E_MONITOR) { put(",\"reason\":"); putj(err.bp); }
+        if (rc == SEQ_E_RESOURCE) {
+            put(",\"task\":"); putj(err.task); put(",\"resource\":"); putj(err.bp); put(",\"other\":"); putn((unsigned long)err.other);
+            put(",\"other_task\":"); putj(err.otask); put(",\"other_line\":"); putn(err.oline);
+        }
         if (rc == SEQ_E_SCHEDULE) { put(",\"other\":"); put(err.other < 0 ? "-1" : ""); if (err.other >= 0) putn((unsigned long)err.other); put(",\"resource\":"); putj(err.bp); }
         put("}");
         return sdw_out_finish();
@@ -215,7 +220,7 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
     uint64_t end_ticks = 0;
     for (unsigned i = 0; i < r.nsteps; i++) {
         const seq_pstep_t *st = &r.steps[i];
-        if ((st->sec == SQ_SEC_BODY || st->sec == SQ_SEC_FINALLY) && st->t > end_ticks) end_ticks = st->t;
+        if ((SEQ_TIMED(st->sec) || st->sec == SQ_SEC_FINALLY) && st->t > end_ticks) end_ticks = st->t;
         if (st->kind != SQ_K_CALL || st->sec == SQ_SEC_MON) continue;   /* a monitor's reads: in monitors */
         const seq_bname_t *bn = &k_seq_names[st->bi];
         const char *req = r.pool + st->req_off;
@@ -225,11 +230,13 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
         verb[vn] = '\0';
         if (!first) put(",");
         first = false;
-        put("{\"i\":"); putn(i); put(",\"line\":"); putn(st->line); put(",\"builtin\":");
+        put("{\"i\":"); putn(i); put(",\"line\":"); putn(st->line);
+        if (st->sec >= SEQ_SEC_T0) { put(",\"task\":"); putn(st->sec - SEQ_SEC_T0 + 1u); }
+        put(",\"builtin\":");
         putj(bn->name);
         put(",\"cmd\":"); putj(verb);
         put(",\"class\":\""); { char c[2] = { "FBPRWS"[bn->cls < 6 ? bn->cls : 0], 0 }; put(c); }
-        put("\",\"section\":"); putj(sec[st->sec < 4 ? st->sec : 2]);
+        put("\",\"section\":"); putj(sec[SEQ_TIMED(st->sec) ? 1 : st->sec < 4 ? st->sec : 2]);
         put(",\"planned_us\":"); putn((unsigned long)(st->sec == SQ_SEC_SETUP ? 0 : st->t * 1000000ull / SEQ_TICKS_PER_S));
         if (st->sec == SQ_SEC_SAFE) {   /* from the trip, as soon as possible */
             put(",\"level\":"); putj(st->level != SEQ_LV_BEST_EFFORT ? "bounded" : "best_effort");
@@ -240,7 +247,7 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
             static const char *const en[] = { "rising", "rising", "falling", "edge" };
             put(",\"level\":\"wait\",\"wait\":{\"la\":"); putn((unsigned long)st->pin); put(",\"edge\":"); putj(en[st->wedge & 3u]);
             put(",\"timeout_us\":"); putn(st->dur_us); put("}");
-        } else if (st->sec == SQ_SEC_BODY) {
+        } else if (SEQ_TIMED(st->sec)) {
             const bool bnd = st->level != SEQ_LV_BEST_EFFORT;
             put(",\"level\":"); putj(st->level == SEQ_LV_HARD ? "hard" : bnd ? "bounded" : "best_effort");
             if (st->res) { put(",\"resource\":"); putj(seq_res_name(st->res)); }
@@ -253,6 +260,7 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
             if (st->xf & SEQ_XF_REACT) put(",\"after_edge\":true");
             if (st->flags & SEQ_PF_DECIDE) put(",\"after_decision\":true");
             if (st->conflict >= 0) { put(",\"conflict_with\":"); putn((unsigned long)st->conflict); }
+            if (st->sf & SEQ_S5_FLOAT) put(",\"anchored\":false");   /* tasks: after a wait or a decision, its time moves at run time */
         }
         if (st->nest) { put(",\"loops\":"); putn(st->nest); }
         put(",\"request\":");
@@ -305,6 +313,27 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
             put(m->whole ? ",\"scope\":\"body\"}" : ",\"scope\":\"block\"}");
         }
         put("],\"monitor_load_pct\":"); putn(load / 10000u);
+    }
+    if (r.tk) {   /* tasks: each one's start and its planned end (the longest path), the pairs that may meet at run time */
+        put(",\"tasks\":[");
+        for (unsigned k = 0; k < r.tk->ntask; k++) {
+            const seq_pstep_t *ts = &r.steps[r.tk->task_step[k]];
+            if (k) put(",");
+            put("{\"task\":"); putn(k + 1u); put(",\"name\":");
+            if (ts->expr != SQ_NONE) putj((const char *)r.prog + ts->expr + 4u); else put("null");
+            put(",\"line\":"); putn(ts->line); put(",\"join\":"); put((ts->flags & SQ_SF_JOIN) ? "true" : "false");
+            put(",\"start_us\":"); putn((unsigned long)(ts->t * 1000000ull / SEQ_TICKS_PER_S));
+            put(",\"end_us\":"); putn((unsigned long)(r.steps[r.tk->end_step[k]].t * 1000000ull / SEQ_TICKS_PER_S));
+            put(",\"anchored\":"); put((ts->sf & SEQ_S5_FLOAT) ? "false}" : "true}");
+        }
+        put("],\"conflicts_possible\":[");
+        for (unsigned k = 0; k < r.tk->ncp; k++) {
+            const unsigned a = r.tk->cp[k][0], b = r.tk->cp[k][1];
+            if (k) put(",");
+            put("{\"i\":"); putn(a); put(",\"task\":"); putn(r.steps[a].sec >= SEQ_SEC_T0 ? r.steps[a].sec - SEQ_SEC_T0 + 1u : 0u);
+            put(",\"other\":"); putn(b); put(",\"other_task\":"); putn(r.steps[b].sec - SEQ_SEC_T0 + 1u); put("}");
+        }
+        put("]");
     }
     if (r.nmd) {   /* max_duration: the outputs with a timer, their default (the reset request) */
         put(",\"max_duration\":[");

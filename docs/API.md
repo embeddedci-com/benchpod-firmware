@@ -4854,6 +4854,68 @@ for the result, after the capture ended; nothing in between uses the W25Q.
 the whole window needs), for the newest gateware and no DAC waveform; the pod's own plan can lower the rate
 or the depth.
 
+### Tasks
+
+A task runs a block of the body on its own cursor, next to the body, with its own times:
+
+```python
+def heartbeat_and_boot(bp):
+    bp.gpio("RESET").high()
+    with task(name="heartbeat", join=True):
+        for i in range(20):
+            bp.gpio("HB").high()
+            sleep(500 * us)
+            bp.gpio("HB").low()
+            sleep(500 * us)
+    bp.wait_for(bp.gpio("READY").read() == 1, timeout=50 * ms)
+    bp.gpio("START").pulse(100 * us)
+```
+
+**`with task(name="...", join=False):`** goes at the top level of the body (not in a loop, a branch or
+another block), at most 3 a sequence. `name` (1 to 23 characters) names it in the result and in errors.
+The task starts when the body reaches it; its times count from the body's t0 at that point, and `at()` in a
+task counts from the task's start. The body goes on with the statement after the block at once. A task
+holds what the body may hold (calls, sleeps, flow, waits), except `monitor()` (not yet) and `return` with a
+value: `return` ends the task. Variables are shared with the body.
+
+A task ends at its last step (`end: "done"`), or when the body ends: `join=True` makes the body's end (its
+last step or a `return`) wait for the task; a task without it still running then is cancelled (`end:
+"cancelled"`, the step that was next does not run). A fault in the body or a task (a failed check, a wait
+timeout, a deadline fault, a step error) stops every cursor (`end: "failed"` for the task that faulted),
+then the trip rules and `finally` run as without tasks. `mark_steps` cannot run with tasks yet.
+
+The pod runs, among the body, the tasks and the monitors, the item that is due first (ties: the body, then
+the tasks in source order). A cursor in a wait is parked: its polls run between the other cursors' steps.
+Each cursor keeps its own t0: a wait or a late decision in a task moves only that task's later steps.
+
+What two cursors may not share while both run (a task runs alongside the body's steps after it and
+alongside the other tasks), checked before anything runs: `BP0114` (`seq_resource_shared`, with `step`,
+`task`, `resource`, `other`, `other_task`, `other_line`).
+
+| Resource (`resource`) | Rule |
+|---|---|
+| an LA pin it writes (`LA5`) | one cursor writes it; others may read it. An edge wait on a pin another cursor drives is `BP0113` (`seq_wait_unavailable`, `reason` `pin`) |
+| `stepper`, `edge_latch`, `soft_uart`, `can_receive` | one cursor (`pulse`/`la_step`, an edge `wait_for`, `uart.wait_for`, `can.wait_for`) |
+| `dac_path` | one cursor a DAC path (`dac_output`, `dac_stop` stops them all) |
+| `routing`, `adc` | analog routing (`dac_output` without a level, `analog_path`, `adc_range`) not next to another cursor's `adc_read`; concurrent `adc_read`s use one source |
+| `power_rail`, `current_out`, `nrst` | one cursor a rail, `current_out`, nRST |
+| `spi`, `i2c`, `can`, `sensor` | one cursor the bus engine or the sensor calls (`can.write` from any cursor) |
+
+Steps of two cursors with fixed times (no wait or decision before them in their cursor, nor before the
+task in the body) are checked as one schedule: two bounded writes too close are `BP0110`
+(`seq_schedule_conflict`) naming both steps and both cursors; `allow_overlap` runs them. A hard step that
+would land where another cursor's step is planned runs bounded. A for loop counts with its first pass
+here; its later passes, and steps after a wait or a decision, meet only at run time: `seq_plan` lists
+the pairs that may (`conflicts_possible`), and `require` refuses them (`BP0111`, "may meet step N of
+task X at run time"). At run time the later one waits; its result says `collided_with: {"task": 0,
+"i": 12}` (task 0 is the body).
+
+Result: a task's steps have `"task": N` (1 to 3, in source order) and `"sec": "body"`; times stay from the
+body's first t0. `tasks` lists each task: `{"task":1,"name":"heartbeat","line":3,"start_us":12,
+"end_us":20040,"end":"done"}`. `seq_plan` adds `task` to the steps, `tasks` (`start_us`, `end_us` of
+the planned path, `join`, `anchored`) and `conflicts_possible` (`i`, `task`, `other`, `other_task`).
+Feature `sequence_tasks` (rev 37).
+
 ### Commands a sequence can call
 
 The table is `stm32h563/seq/builtins.toml`; `seq/builtins.json` is the same for the SDKs. A call becomes

@@ -246,6 +246,12 @@ typedef struct {
 #define SEQ_S5_MISS_IGNORE 0x01u      /* miss_ignore: its timing misses do not count for max_misses */
 #define SEQ_S5_MD_START    0x02u      /* starts (or restarts) its output's max_duration timer */
 #define SEQ_S5_MD_CLEAR    0x04u      /* puts its output back to its default: the timer stops */
+#define SEQ_S5_FLOAT       0x08u      /* tasks: its time is not fixed on the body's t0 (a wait or a decision before it in its
+                                         cursor, or in the body before its task) */
+/* Tasks (phase 5b): in prepare and the run a task's steps carry section SEQ_SEC_T0 + the task's index (the program's
+   section 4), so a pass over one section walks one cursor's steps. */
+#define SEQ_SEC_T0         6u
+#define SEQ_TIMED(sec)     ((sec) == SQ_SEC_BODY || (sec) >= SEQ_SEC_T0)
 #define SEQ_XF_TRIGGER  0x01u         /* a trigger_out step */
 #define SEQ_XF_MARK     0x02u         /* carries the mark_steps toggle */
 #define SEQ_SEC_CHAINED 0x80u       /* split_prep's sec: chained (see split_prep) */
@@ -362,6 +368,44 @@ typedef struct {
 #define SEQ_HR_BROKEN    0x02u        /* guarantee_broken: off the plan by more than SEQ_HARD_TOL_NS, or not applied as armed */
 #define SEQ_HR_FALLBACK  0x04u        /* the arm or the sync failed: the frame ran bounded at its time */
 
+/* A cursor's state (tasks, phase 5b): in seq_run_t for the running one, saved in seq_cur_t by the others (one memcpy). */
+#define SEQ_CUR_FIELDS \
+    uint64_t t0;                      /* extended tick count at the section's start */ \
+    uint64_t dl[SQ_NEST_MAX], dls[SQ_NEST_MAX];   /* the deadlines by slot: expiry and start (ticks) */ \
+    uint64_t dl_min;                  /* the first expiry among them */ \
+    uint64_t w_set, w_dl;             /* the latch was set at; the wait times out at */ \
+    uint64_t u_last, u_spin0;         /* a UART/CAN wait: the last poll that read bytes; when its polling without a break began */ \
+    uint64_t w_poll;                  /* the edge wait's last status read (a gap over a counter period: not exact) */ \
+    uint64_t w_sync;                  /* the edge wait's last sync edge (the anchor kept fresh between polls), 0 none */ \
+    uint64_t w_pre;                   /* the step before the wait set the latch at this tick (0: the wait sets it) */ \
+    int32_t  lv[SQ_NEST_MAX];         /* the for loops' variables by slot */ \
+    uint16_t lc[SQ_NEST_MAX];         /* and their iteration numbers */ \
+    uint16_t dl_step[SQ_NEST_MAX]; \
+    uint16_t next; \
+    uint16_t pend;                    /* the end of the running phase's steps (its section's range) */ \
+    uint16_t post_next;               /* the first step whose post operations have not run */ \
+    uint16_t ent;                     /* 1 + the step whose occurrence was entered last */ \
+    uint8_t  dmask;                   /* the deadlines that run */ \
+    uint8_t  wst;                     /* 0 none, 1 start_on's edge, 2 a wait_for step's (r->next) */ \
+    bool     wslow;                   /* the wait idles between polls (its timeout is over SEQ_WAIT_SPIN_MAX_US) */
+enum { SEQ_CS_IDLE = 0, SEQ_CS_RUN, SEQ_CS_DONE, SEQ_CS_CANCELLED, SEQ_CS_FAILED };
+typedef struct {
+    struct { SEQ_CUR_FIELDS } s;
+    uint64_t end, at;                 /* end: its logical end (end_t); at: when it wants the executor next (its next item's
+                                         start), UINT64_MAX while the body waits for joined tasks */
+    uint64_t t_start, t_end;          /* ticks */
+    uint8_t  state;                   /* SEQ_CS_* */
+} seq_cur_t;
+#define SEQ_CP_MAX 8u                 /* conflicts_possible kept (the plan's) */
+typedef struct {
+    seq_cur_t c[1u + SQ_TASK_MAX];    /* [0] the body, [k] task k (1..3) */
+    uint16_t  task_step[SQ_TASK_MAX]; /* each task's TASK step (in the body) */
+    uint16_t  end_step[SQ_TASK_MAX];  /* and its TASK_END (its range's end) */
+    uint8_t   ntask, ncp;
+    uint16_t  cp[SEQ_CP_MAX][2];      /* conflicts_possible: pairs of steps of two cursors that may meet at run time */
+    uint16_t  coll[];                 /* per step: 1 + the step of another cursor it waited for (collided_with), 0 none */
+} seq_tasks_t;
+
 typedef struct seq_run {
     seq_hooks_t h;
     uint8_t    *prog;                 /* the program (copy) */
@@ -379,8 +423,7 @@ typedef struct seq_run {
     uint16_t    rdata_len;
     /* execution */
     uint8_t     phase;                /* SEQ_PH_*: 0 setup, 1 body, 2 finally, 3 safe_state, 4 done */
-    uint16_t    next;
-    uint64_t    t0;                   /* extended tick count at the section's start */
+    struct { SEQ_CUR_FIELDS };        /* the running cursor's (tasks: the others' in tk->c) */
     uint32_t    last_ticks;
     uint64_t    hi;
     uint16_t    body_t0_idx;
@@ -410,7 +453,6 @@ typedef struct seq_run {
     seq_sres_t  trig_res;
     bool        trig_done;
     int8_t      trig_la, mark_la;
-    uint16_t    post_next;            /* the first step whose post operations have not run */
     bool        trig_post;            /* the trigger's post operations are pending */
     bool        mark_dirty;           /* the mark pin was driven: put it back low when the body ends */
     uint32_t    post_max_ns;          /* the longest run of post operations between two steps (result: timing.max_post_ns) */
@@ -443,7 +485,6 @@ typedef struct seq_run {
        (and ht0_q) to put the steps after it on its edge. */
     uint64_t    tb;
     uint16_t    nwait;                /* wait_for steps */
-    uint8_t     wst;                  /* 0 none, 1 start_on's edge, 2 a wait_for step's (r->next) */
     bool        uend;                 /* a UART wait ended: the UART and its pins still to put back (off the timed path) */
     bool        bg;                   /* an async run: pumped by the worker's loop (seq_cmd sets it) */
     uint64_t    pump_in;              /* when seq_pump was entered (the executor's last yield) */
@@ -459,14 +500,8 @@ typedef struct seq_run {
     bool        cold;                 /* other code ran since the executor last did: warm before the next hard step */
     uint8_t     y_busy_kind;
     char        y_head[33];           /* the last command a serve could not answer, its first bytes (timing.yield.head) */
-    bool        wslow;                /* the wait idles between polls (its timeout is over SEQ_WAIT_SPIN_MAX_US) */
-    uint64_t    w_set, w_dl;          /* the latch was set at; the wait times out at */
-    uint64_t    u_last, u_spin0;      /* a UART/CAN wait: the last poll that read bytes; when its polling without a break began */
     uint8_t     uwin[SEQ_UART_PAT_MAX];   /* bp.uart.wait_for: the last bytes received (un of them) */
     uint8_t     un;
-    uint64_t    w_poll;               /* the edge wait's last status read (a gap over a counter period: not exact) */
-    uint64_t    w_sync;               /* the edge wait's last sync edge (the anchor kept fresh between polls), 0 none */
-    uint64_t    w_pre;                /* the step before the wait set the latch at this tick (0: the wait sets it) */
     int8_t      start_la;             /* start_on's pin (0: none) */
     uint8_t     start_edge;           /* SEQ_EDGE_* */
     uint32_t    start_to_us;
@@ -478,16 +513,9 @@ typedef struct seq_run {
     uint8_t     fcat;                 /* SEQ_FC_*: the fault's category when it is a wait's */
     /* phase 5: control flow. A jump moves t0 by its dj: the steps after it keep their planned times from the jump. */
     bool        flow;                 /* the program has flow steps */
-    int32_t     lv[SQ_NEST_MAX];      /* the for loops' variables by slot */
-    uint16_t    lc[SQ_NEST_MAX];      /* and their iteration numbers */
     double      vval[SQ_VARS_MAX];    /* the variables (SET steps) by slot */
     uint16_t    vset;                 /* which of them are set */
-    uint64_t    dl[SQ_NEST_MAX], dls[SQ_NEST_MAX];   /* the deadlines by slot: expiry and start (ticks) */
-    uint16_t    dl_step[SQ_NEST_MAX];
-    uint8_t     dmask;                /* the deadlines that run */
-    uint64_t    dl_min;               /* the first expiry among them */
     uint64_t    end_t[4];             /* a section's logical end (flow programs hold the section until it) */
-    uint16_t    ent;                  /* 1 + the step whose occurrence was entered last */
     uint64_t    t0b;                  /* the body's first t0 (start_on's edge, if any): the result's times are from it */
     uint32_t    dec_late_n;           /* decisions later than SEQ_DECIDE_NS / 2 (t0 moved by it) and the latest, in ns */
     uint32_t    dec_late_max_ns;
@@ -518,8 +546,11 @@ typedef struct seq_run {
     seq_md_t    md[SEQ_MD_MAX];
     uint8_t     nmd;
     uint64_t    md_min;               /* the first expiry of a running timer, UINT64_MAX none */
-    uint16_t    pend;                 /* the end of the running phase's steps (its section's range) */
     bool        mon_fault;            /* a monitor with on_fail="fault" tripped: the run failed, the body went on */
+    /* phase 5b: tasks */
+    seq_tasks_t *tk;                  /* NULL: no tasks */
+    uint64_t    c_min;                /* the earliest `at` of the other running cursors, UINT64_MAX none */
+    uint8_t     ci;                   /* the running cursor: 0 the body, k task k */
 } seq_run_t;
 enum { SEQ_PH_SETUP = 0, SEQ_PH_BODY, SEQ_PH_FINALLY, SEQ_PH_SAFE, SEQ_PH_DONE };
 enum { SEQ_FC_NONE = 0, SEQ_FC_WAIT, SEQ_FC_START, SEQ_FC_DEADLINE, SEQ_FC_MONITOR, SEQ_FC_CONNECTION, SEQ_FC_MAX_DURATION, SEQ_FC_TIMING };

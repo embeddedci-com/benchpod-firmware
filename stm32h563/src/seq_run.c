@@ -40,7 +40,8 @@ void seq_run_free(seq_run_t *r)
 {
     if (!r->h.release) return;
     r->h.release(r->prog); r->h.release(r->pool); r->h.release(r->steps); r->h.release(r->res); r->h.release(r->reply); r->h.release(r->result);
-    r->h.release(r->ostat); r->h.release(r->occ); r->h.release(r->rdata); r->ostat = NULL; r->occ = NULL; r->rdata = NULL;
+    r->h.release(r->ostat); r->h.release(r->occ); r->h.release(r->rdata); r->h.release(r->tk); r->ostat = NULL; r->occ = NULL; r->rdata = NULL;
+    r->tk = NULL;
     r->reply = NULL; r->prog = NULL; r->pool = NULL; r->steps = NULL; r->res = NULL; r->result = NULL;
 }
 
@@ -806,7 +807,7 @@ SEQ_COLD static void wait_end(seq_run_t *r)
 
 /* A UART wait's teardown (the UART off, its pins and RX's pull-up put back: I2C writes, about 1.5 ms), deferred from
    its end to a gap in the plan, a best-effort step, the next UART wait or the section's end. */
-SEQ_PATH_TEXT static void uart_end_now(seq_run_t *r)
+SEQ_COLD static void uart_end_now(seq_run_t *r)
 {
     if (!r->uend) return;
     r->uend = false;
@@ -1153,9 +1154,8 @@ SEQ_COLD static void reanchor(seq_run_t *r, uint64_t now)
 {
     unsigned c = r->next;
     /* a block's end decides nothing: the step after a met wait or a loop that ended by its condition counts too */
-    while (c < r->nsteps && r->steps[c].sec == SQ_SEC_BODY && r->steps[c].kind != SQ_K_CALL &&
-           (!SQ_K_FLOW(r->steps[c].kind) || r->steps[c].kind == SQ_K_DEADLINE_END)) c++;
-    if (c >= r->nsteps || r->steps[c].sec != SQ_SEC_BODY || r->steps[c].kind != SQ_K_CALL) return;
+    while (c < r->pend && r->steps[c].kind != SQ_K_CALL && (!SQ_K_FLOW(r->steps[c].kind) || r->steps[c].kind == SQ_K_DEADLINE_END)) c++;
+    if (c >= r->pend || r->steps[c].kind != SQ_K_CALL) return;
     const seq_pstep_t *cs = &r->steps[c];
     uint32_t own = 0;
     if (cs->level != SEQ_LV_BEST_EFFORT && cs->frame != SQ_NONE) {
@@ -1480,8 +1480,120 @@ SEQ_COLD static void mon_sample(seq_run_t *r, unsigned k)
 }
 
 /* A MON step (at its time: the scope's start) or MON_END (the scope's end). */
+
+/* ---- tasks (phase 5b): one executor, a cursor per task. The running cursor's state is in seq_run_t's fields (the
+   step path is the body's, unchanged); a cursor that gives the executor away keeps them in tk->c. Cold: a switch
+   happens between steps, never inside a window. ---- */
+#define SEQ_TASK_ROOM_NS 50000u   /* a cursor keeps the executor this long before its step (the warm before a hard one) */
+#define SEQ_TASK_LATE_NS 20000u   /* a cursor back this late: its step waited for another's (collided_with) */
+
+/* The earliest of the other running cursors (ties: the lower index). */
+SEQ_COLD static unsigned cur_best(seq_run_t *r)
+{
+    unsigned b = r->ci;
+    r->c_min = UINT64_MAX;
+    for (unsigned k = 0; k <= r->tk->ntask; k++) {
+        const seq_cur_t *c = &r->tk->c[k];
+        if (k == r->ci || c->state != SEQ_CS_RUN || c->at >= r->c_min) continue;
+        r->c_min = c->at;
+        b = k;
+    }
+    return b;
+}
+
+/* The executor to cursor `to`; this one wants it back at `at`. */
+SEQ_COLD static void cur_xchg(seq_run_t *r, unsigned to, uint64_t at)
+{
+    seq_tasks_t *tk = r->tk;
+    seq_cur_t *c = &tk->c[r->ci];
+    const unsigned from = r->ci, last = r->next - 1u;
+    memcpy(&c->s, &r->t0, sizeof(c->s));
+    c->end = r->end_t[1];
+    c->at = r->dmask && r->dl_min < at ? r->dl_min : at;   /* a deadline of its own that expires first */
+    c = &tk->c[to];
+    memcpy(&r->t0, &c->s, sizeof(c->s));
+    r->end_t[1] = c->end;
+    r->ci = (uint8_t)to;
+    r->cold = true;
+    (void)cur_best(r);
+    const uint64_t now = now_ext(r);
+    /* back late, after another cursor's step: the step it waited for */
+    if (to != from && c->at && c->at + ns_ticks(SEQ_TASK_LATE_NS) < now && c->at != UINT64_MAX && last < r->nsteps && r->steps[last].kind == SQ_K_CALL)
+        tk->coll[r->next] = (uint16_t)(last + 1u);
+}
+
+/* Before an item at `start`: another cursor's comes first (ties: the body, then the tasks in order). Its posts run
+   when there is room before it. start 0: a wait polls; another cursor's item within the spin range takes the
+   executor, this one polls again when it comes back (SEQ_TASK_ROOM_NS before that one's next step at the latest). */
+SEQ_COLD static bool cur_yield(seq_run_t *r, uint64_t start)
+{
+    const uint64_t now = now_ext(r);
+    uint64_t at = start;
+    if (!start) { start = now + SEQ_SPIN_TICKS; at = now + ns_ticks(SEQ_TASK_ROOM_NS); }
+    const unsigned b = cur_best(r);
+    if (b == r->ci || r->c_min > start || (r->c_min == start && b > r->ci)) return false;
+    if (r->c_min > now + POST_GAP_TICKS) posts(r);
+    cur_xchg(r, b, at);
+    return true;
+}
+
+/* The body reached a TASK step: the task's cursor starts, on the body's t0 (its steps' times are on it). */
+SEQ_COLD static void task_start(seq_run_t *r, const seq_pstep_t *st)
+{
+    seq_tasks_t *tk = r->tk;
+    unsigned k = 0;
+    while (k + 1u < tk->ntask && tk->task_step[k] != r->next) k++;
+    seq_cur_t *c = &tk->c[k + 1u];
+    memset(c, 0, sizeof(*c));
+    c->s.next = c->s.post_next = st->id;
+    c->s.pend = tk->end_step[k];
+    c->s.t0 = r->t0;
+    c->end = r->steps[c->s.pend].t;
+    c->s.dl_min = UINT64_MAX;
+    c->state = SEQ_CS_RUN;
+    c->t_start = now_ext(r);
+    r->c_min = 0;
+}
+
+/* A joined task still runs */
+SEQ_COLD static bool cur_joined(const seq_run_t *r)
+{
+    for (unsigned k = 0; k < r->tk->ntask; k++)
+        if (r->tk->c[k + 1u].state == SEQ_CS_RUN && (r->steps[r->tk->task_step[k]].flags & SQ_SF_JOIN)) return true;
+    return false;
+}
+
+/* A cursor's range ended (sec_end, the body's phase). true: another cursor runs (go on); false: the body ends, the
+   tasks still running are stopped (their waits ended), the body's state is back. */
+SEQ_COLD static bool cur_end(seq_run_t *r)
+{
+    seq_tasks_t *tk = r->tk;
+    const uint64_t now = now_ext(r);
+    const bool stop = r->failed || r->aborted;
+    if (!stop && r->ci) {   /* a task is done: the body comes back once no joined task runs */
+        tk->c[r->ci].state = SEQ_CS_DONE;
+        tk->c[r->ci].t_end = now;
+        if (tk->c[0].at == UINT64_MAX && !cur_joined(r)) tk->c[0].at = 0;
+        cur_xchg(r, cur_best(r), 0);
+        return true;
+    }
+    if (!stop && cur_joined(r)) { cur_xchg(r, cur_best(r), UINT64_MAX); return true; }   /* the body waits for them */
+    const unsigned fl = r->fault_step < r->nsteps && r->steps[r->fault_step].sec >= SEQ_SEC_T0 ? r->steps[r->fault_step].sec - SEQ_SEC_T0 + 1u : 0u;
+    for (unsigned k = 1; k <= tk->ntask; k++) {
+        if (tk->c[k].state != SEQ_CS_RUN) continue;
+        cur_xchg(r, k, 0);
+        if (r->wst) wait_end(r);
+        posts(r);
+        tk->c[k].state = stop && k == fl ? SEQ_CS_FAILED : SEQ_CS_CANCELLED;
+        tk->c[k].t_end = now;
+    }
+    cur_xchg(r, 0, 0);
+    return false;
+}
+
 SEQ_COLD static void mon_step(seq_run_t *r, const seq_pstep_t *st)
 {
+    if (st->kind == SQ_K_TASK) { task_start(r, st); return; }
     seq_mon_t *m = &r->mon[st->id < SEQ_MON_MAX ? st->id : 0];
     const uint64_t now = now_ext(r), at = r->t0 + st->t > now ? r->t0 + st->t : now;
     if (st->kind == SQ_K_MON_END) { if (at < m->end) m->end = at; return; }
@@ -1585,6 +1697,7 @@ SEQ_COLD static int pre_item(seq_run_t *r, uint64_t now, uint64_t start, bool st
    Not on the timed path (the body's t0 is set at its end): small. */
 SEQ_COLD static int sec_end(seq_run_t *r)
 {
+    if (r->phase == SEQ_PH_BODY && r->tk && cur_end(r)) return -1;
     /* a failed or aborted setup skips the body; finally still runs (setup may have changed state) */
     async_poll(r, true);
     posts(r);
@@ -1605,7 +1718,7 @@ SEQ_COLD static int sec_end(seq_run_t *r)
         if (go && !r->failed) hard_sync(r);
         r->phase = 1;
         r->pend = r->safe0 < r->fin0 ? r->safe0 : r->fin0;
-        while (r->pend > r->next && r->steps[r->pend - 1u].sec == SQ_SEC_MON) r->pend--;
+        while (r->pend > r->next && r->steps[r->pend - 1u].sec != SQ_SEC_BODY) r->pend--;   /* the tasks' ranges, the monitors' reads */
         r->t0 = r->tb = r->t0b = now_ext(r) + r->lead[1];
         r->link_seen = r->t0b;
         r->pump_in = 0;   /* hard_sync's 10 ms went to idle calls */
@@ -1684,6 +1797,7 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
         r->miss_step = -1;
         r->safe_first = -1;
         r->md_min = UINT64_MAX;
+        r->c_min = UINT64_MAX;
         r->pend = 0;
         while (r->pend < r->nsteps && r->steps[r->pend].sec == SQ_SEC_SETUP) r->pend++;
         for (unsigned k = 0; k < r->nmon; k++) r->mon[k].first_viol = -1;
@@ -1716,6 +1830,7 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
         if (at_end && ((r->flow && r->phase >= 1u) || r->phase == SEQ_PH_BODY || r->phase == SEQ_PH_SAFE) && !stop) {   /* hold the section to its end */
             const uint64_t e = r->t0 + r->end_t[r->phase];
             const uint64_t tn = now_ext(r);
+            if (r->c_min <= e && cur_yield(r, e)) continue;
             if (tn < e) {
                 const int pi = r->phase == SEQ_PH_BODY ? pre_item(r, tn, e, false) : e > tn + SEQ_SPIN_TICKS;
                 if (pi == 1) { posts(r); return SEQ_PUMP_PENDING; }
@@ -1781,12 +1896,14 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
             dl_expire(r, now);
             continue;
         }
-        if (r->wst) {   /* a wait: poll its latch */
-            if (!wait_poll(r)) return SEQ_PUMP_PENDING;
+        if (r->wst) {   /* a wait: poll its latch (tasks: another cursor's item comes first) */
+            const int wp = wait_poll(r);
+            if (r->wst && r->c_min != UINT64_MAX && cur_yield(r, 0)) continue;
+            if (!wp) return SEQ_PUMP_PENDING;
             continue;
         }
         const seq_pstep_t *st = &r->steps[r->next];
-        if (st->kind == SQ_K_MON || st->kind == SQ_K_MON_END) { mon_step(r, st); r->next++; continue; }
+        if (st->kind >= SQ_K_TASK) { mon_step(r, st); r->next++; continue; }   /* a monitor's scope, a task's start */
         /* a branch decides itself (a loop's condition met by a read before the deadline); a block that came to its end
            is done */
         if (r->dmask && now >= r->dl_min && st->kind != SQ_K_BRANCH && st->kind != SQ_K_DEADLINE_END) { dl_expire(r, now); continue; }
@@ -1813,6 +1930,7 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
         }
         const uint64_t target = hard_run ? fire : safe ? due : bounded ? due - ns_ticks(hard ? st->bcomp_ns : st->comp_ns) : due;
         const uint64_t start = hard_run ? fire - ns_ticks(st->win_ns) : bounded && !safe ? target - GUARD_TICKS : due;
+        if (r->c_min <= start && cur_yield(r, start)) continue;   /* tasks: another cursor's item first */
         /* no sample or timer to place and the step close: as pre_item would (the hard steps' path, kept short) */
         const bool near = start <= now + SEQ_SPIN_TICKS;
         const int pi = r->phase != SEQ_PH_BODY ? !near : near && !r->mon_on && r->md_min == UINT64_MAX ? 0 : pre_item(r, now, start, true);
@@ -1905,7 +2023,7 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
     }
 }
 
-SEQ_PATH_TEXT void seq_run_sync(seq_run_t *r)
+void seq_run_sync(seq_run_t *r)
 {
     while (seq_pump(r) != SEQ_PUMP_DONE) {
         if (r->h.serve) serve_timed(r);   /* pings from other connections, during the run */
