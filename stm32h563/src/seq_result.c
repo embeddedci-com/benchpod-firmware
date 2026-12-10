@@ -130,14 +130,15 @@ static const char *fault_text(const seq_run_t *r, char *m, size_t cap)
 /* and the safety objects' (monitors, safe_state, link, max_duration) */
 static size_t extra(const seq_run_t *r)
 {
-    return (size_t)r->nmon * 400u + (size_t)r->nmd * 160u + (r->safe0 < r->fin0 ? 320u : 0u) + (r->h.link ? 160u : 0u) + (r->tk ? r->tk->ntask * 120u : 0u);
+    return (size_t)r->nmon * 400u + (size_t)r->nmd * 160u + (r->safe0 < r->fin0 ? 320u : 0u) + (r->h.link ? 160u : 0u) + (r->tk ? r->tk->ntask * 120u : 0u) +
+           (r->fsx ? r->fsx->n * 520u : 0u);
 }
 static bool fits(const bp_emit_t *e, const seq_run_t *r) { return bp_emit_ok(e) && bp_emit_len(e) + TAIL_RESERVE + extra(r) < e->cap; }
 
 /* One occurrence of step i (rs: its outcome) in the steps array. false: no room (nothing written). */
 static bool step_json(bp_emit_t *e, const seq_run_t *r, unsigned i, const seq_sres_t *rs, double sh, bool first)
 {
-    static const char *const sec[] = { "setup", "body", "finally", "safe_state" };
+    static const char *const sec[] = { "setup", "body", "finally", "safe_state", "finally", "finally", "fault_set" };
     const seq_pstep_t *st = &r->steps[i];
     const size_t mark = bp_emit_len(e);
     bp_emit(e, "%s{\"i\":%u,\"line\":%u,", first ? "" : ",", i, st->line);
@@ -176,9 +177,9 @@ static bool step_json(bp_emit_t *e, const seq_run_t *r, unsigned i, const seq_sr
         vb[vn] = '\0';
         bp_emit_jstr(e, vb);
     }
-    bp_emit(e, ",\"sec\":\"%s\"", sec[SEQ_TIMED(st->sec) ? 1 : st->sec < 4 ? st->sec : 2]);
+    bp_emit(e, ",\"sec\":\"%s\"", sec[SEQ_TIMED(st->sec) ? 1 : st->sec <= SQ_SEC_FSET ? st->sec : 2]);
     const double ssh = SEQ_TIMED(st->sec) ? sh : st->sec == SQ_SEC_SAFE ? (double)rs->anchor_us : 0.0;
-    if (st->sec != SQ_SEC_SETUP) bp_emit(e, ",\"planned_us\":%ld", rnd((double)to_us(st->t) + ssh));
+    if (st->sec != SQ_SEC_SETUP && st->sec != SQ_SEC_FSET) bp_emit(e, ",\"planned_us\":%ld", rnd((double)to_us(st->t) + ssh));
     if (rs->ran) {
         if (st->sec != SQ_SEC_SETUP) bp_emit(e, ",\"issued_us\":%ld,\"end_us\":%ld,\"late_us\":%ld", rnd(rs->issued_us + ssh), rnd(rs->end_us + ssh), (long)rs->late_us);
         bp_emit(e, ",\"ok\":%s", rs->ran == 1 ? "true" : "false");
@@ -291,6 +292,25 @@ static void safety_json(const seq_run_t *r, bp_emit_t *e)
             emit_tick(e, "start_us", r, c->t_start);
             emit_tick(e, "end_us", r, c->t_end);
             bp_emit(e, ",\"end\":\"%s\"}", k_end[c->state <= SEQ_CS_FAILED ? c->state : 0]);
+        }
+        bp_emit_raw(e, "]");
+    }
+    if (r->fsx) {   /* phase 5c: each set's switches (the first SEQ_FS_SW; switch_count has them all) */
+        bp_emit_raw(e, ",\"fault_sets\":[");
+        for (unsigned k = 0; k < r->fsx->n; k++) {
+            const seq_fset_t *f = &r->fsx->s[k];
+            bp_emit(e, "%s{\"name\":", k ? "," : "");
+            bp_emit_jstr(e, str_at(r, r->steps[f->fset].expr));
+            bp_emit(e, ",\"line\":%u,\"switches\":[", r->steps[f->fset].line);
+            for (unsigned j = 0; j < f->nsw && j < SEQ_FS_SW; j++) {
+                const seq_fsw_t *w = &f->sw[j];
+                bp_emit(e, "%s{\"on\":%s,\"source\":\"%s\"", j ? "," : "", w->on ? "true" : "false", w->step == SQ_NONE ? "end" : "step");
+                emit_us(e, "t_us", (double)w->t_us);
+                if (w->step != SQ_NONE) bp_emit(e, ",\"step\":%u", w->step);
+                if (w->cur) bp_emit(e, ",\"task\":%u", w->cur);
+                bp_emit_raw(e, "}");
+            }
+            bp_emit(e, "],\"switch_count\":%u,\"noop\":%u}", f->nsw, f->noop);
         }
         bp_emit_raw(e, "]");
     }

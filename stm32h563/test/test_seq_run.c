@@ -631,7 +631,7 @@ static int prep_parts(seq_run_t *r, const seq_hooks_t *h, seq_opts_t *o, seq_err
     o->cap_split = true;
     int rc = seq_prepare(r, h, g_prog, g_plen, NULL, o, e);
     if (rc != SEQ_PREP_MORE) return rc;
-    if ((rc = seq_cap_prep(r, e)) != 0) { seq_run_free(r); return rc; }
+    if ((rc = seq_prep_x(r, e)) != 0) { seq_run_free(r); return rc; }
     return seq_prepare_finish(r, e);
 }
 
@@ -1131,6 +1131,79 @@ static void test_range_limit(void)
 }
 
 /* Tasks (phase 5b): a cursor per task, each on its own times, one executor. */
+/* Fault sets (phase 5c): actions on a step's switch, restores in reverse order (a pin back to setup's state), a switch to
+   the state it is in counted, fault_active during the run, the sets still on switched off before finally; BP0114 for a
+   body step on a set's pin. */
+static const char *k_fset =
+    "def f(bp):\n"
+    "    with setup():\n"
+    "        bp.gpio(6).high()\n"
+    "    with safe_state():\n"
+    "        bp.gpio(3).low()\n"
+    "    with fault_set(\"bad\"):\n"
+    "        bp.gpio(6).low()\n"
+    "        bp.can.fault(256, \"corrupt\", byte=7, xor=1, count=3)\n"
+    "        bp.sensor.fault(\"env\", \"no_response\")\n"
+    "    with fault_set(\"lost\"):\n"
+    "        bp.gpio(7).high()\n"
+    "    try:\n"
+    "        sleep(1 * ms)\n"
+    "        fault_on(\"bad\")\n"
+    "        check(fault_active(\"bad\"), \"on\")\n"
+    "        sleep(1 * ms)\n"
+    "        fault_on(\"bad\")\n"
+    "        fault_off(\"bad\")\n"
+    "        check(not fault_active(\"bad\"), \"off\")\n"
+    "        fault_on(\"lost\")\n"
+    "    finally:\n"
+    "        bp.gpio(4).low()\n";
+
+static void test_fault_sets(void)
+{
+    seq_run_t r; seq_err_t e;
+    reset();
+    CHECK(prep_run(&r, &k_hooks, k_fset, NULL, &e) == 0, "prepare: %s | %s", e.msg, e.fix);
+    CHECK(g_prog[2] == 4u, "version %u", g_prog[2]);
+    CHECK(!strcmp(seq_run_status(&r), "done"), "status %s: %s", seq_run_status(&r), r.result);
+    const unsigned a0 = find_call("\"la\":6,\"mode\":\"output\",\"level\":0", 0), a1 = find_call("\"can_fault\"", 0), a2 = find_call("\"sensor_fault\"", 0);
+    const unsigned o0 = find_call("\"sensor_fault_clear\"", 0), o1 = find_call("\"remove\":true", 0), o2 = find_call("\"la\":6,\"mode\":\"output\",\"level\":1", 1);
+    const unsigned l0 = find_call("\"la\":7,\"mode\":\"output\",\"level\":1", 0), l1 = find_call("\"la\":7,\"mode\":\"off\"", 0), fin = find_call("\"la\":4", 0);
+    CHECK(a0 == 1 && a1 == 2 && a2 == 3, "actions in order: %u %u %u", a0, a1, a2);
+    CHECK(o0 == 4 && o1 == 5 && o2 == 6, "restores in reverse, the pin back to setup's high: %u %u %u", o0, o1, o2);
+    CHECK(l0 == 7 && l1 == 8 && fin == 9 && g_ncalls == 10, "set on at the end: off before finally: %u %u %u of %u", l0, l1, fin, g_ncalls);
+    CHECK(a1 < g_ncalls && strstr(g_calls[a1].json, "\"id\":256") && strstr(g_calls[a1].json, "\"byte\":7") && strstr(g_calls[a1].json, "\"xor\":1"),
+          "can_fault request: %s", a1 < g_ncalls ? g_calls[a1].json : "");
+    CHECK(o1 < g_ncalls && strstr(g_calls[o1].json, "\"id\":256") && strstr(g_calls[o1].json, "\"action\":\"corrupt\""), "remove request: %s",
+          o1 < g_ncalls ? g_calls[o1].json : "");
+    CHECK(r.result && strstr(r.result, "\"fault_sets\":[{\"name\":\"bad\""), "fault_sets: %s", r.result);
+    CHECK(r.result && strstr(r.result, "\"switch_count\":2,\"noop\":1}"), "bad: 2 switches, 1 no-op: %s", r.result);
+    CHECK(r.result && strstr(r.result, "{\"on\":false,\"source\":\"end\""), "lost switched off by the run: %s", r.result);
+    CHECK(r.result && strstr(r.result, "\"sec\":\"fault_set\""), "set steps listed: %s", r.result);
+    seq_run_free(&r);
+
+    /* a trip with a set on: safe_state, then the set off, then finally */
+    reset();
+    g_abort_after = 3;
+    CHECK(prep_run(&r, &k_hooks, k_fset, NULL, &e) == 0, "prepare: %s", e.msg);
+    const unsigned s0 = find_call("\"la\":3", 0), r0 = find_call("\"sensor_fault_clear\"", 0), f0 = find_call("\"la\":4", 0);
+    CHECK(!strcmp(seq_run_status(&r), "aborted") && s0 < r0 && r0 < f0 && f0 != UINT32_MAX, "trip order: safe %u, off %u, finally %u", s0, r0, f0);
+    seq_run_free(&r);
+
+    /* BP0114: the body drives a set's pin */
+    reset();
+    compile("def f(bp):\n    with fault_set(\"x\"):\n        bp.gpio(6).low()\n    try:\n        bp.gpio(6).high()\n        fault_on(\"x\")\n"
+            "    finally:\n        pass\n");
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_RESOURCE && !strcmp(e.bp, "LA6") && e.step == 0, "BP0114: %d %s %s", e.code, e.bp, e.msg);
+    /* reading it is fine; a program without sets stays version 3 */
+    compile("def f(bp):\n    with fault_set(\"x\"):\n        bp.gpio(6).low()\n    try:\n        v = bp.gpio(6).read()\n        fault_on(\"x\")\n"
+            "    finally:\n        pass\n");
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == 0, "a read: %s", e.msg);
+    seq_run_free(&r);
+    compile("def f(bp):\n    bp.gpio(6).low()\n");
+    CHECK(g_prog[2] == 3u, "no sets: version %u", g_prog[2]);
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
 static void test_tasks(void)
 {
     seq_run_t r; seq_err_t e;
@@ -1240,6 +1313,7 @@ static void test_tasks(void)
 int main(void)
 {
     test_tasks();
+    test_fault_sets();
     test_uart_wait();
     test_adc_wait();
     test_can_wait();

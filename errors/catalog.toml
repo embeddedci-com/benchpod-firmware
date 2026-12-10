@@ -1505,3 +1505,16 @@ sdk = "follow the fix in the error: a longer every, fewer monitors, a GPIO or AD
 cli = "change the monitor as the error says (every, the read, or route the ADC source in setup), then run again"
 mcp = "change the monitor as the error says (a longer every, a GPIO or ADC read, or route the ADC source in setup)"
 web = "A monitor of the sequence cannot run as written. Use a longer interval or a GPIO or ADC read."
+
+[BP0116]
+name = "seq_fault_set_unavailable"
+area = "protocol"
+since = "next"
+args = { step = "int", line = "int", reason = "str", detail = "str", fix = "str" }
+message = "Fault set at line {line} cannot run ({reason}): {detail}"
+cause = "A with fault_set(...) block of a timed sequence groups faults that a step switches on and off. reason says why it cannot run: too_many (more than 4 sets, more than 8 actions in one set or 16 in all), action (the block holds something that is not a fault action, or one with no way back: fault sets take bp.gpio(pin) high, low, set, open_drain, input and release, bp.sensor.fault and bp.can.fault), restore (a pin the set cannot put back, for example one a bus or UART uses), latch_in_use (two edge-switched sets armed at once), gateware (an edge-switched set needs gateware 70 or later). Nothing ran."
+[BP0116.fix]
+sdk = "follow the fix in the error: fewer sets or actions, only fault actions in the block, or a pin the set can put back"
+cli = "change the fault set as the error says, then run again"
+mcp = "change the fault set as the error says (fewer actions, only fault actions, a pin it can put back)"
+web = "A fault set of the sequence cannot run as written."

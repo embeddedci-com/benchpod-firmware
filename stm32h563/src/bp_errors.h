@@ -133,9 +133,10 @@ typedef enum {
     BP_E_SEQ_WAIT_UNAVAILABLE = 113,
     BP_E_SEQ_RESOURCE_SHARED = 114,
     BP_E_SEQ_MONITOR_UNAVAILABLE = 115,
+    BP_E_SEQ_FAULT_SET_UNAVAILABLE = 116,
 } bp_errcode_t;
 
-#define BP_E_LAST 115
+#define BP_E_LAST 116
 #define BP_ERR_ARGS_MAX 8   /* the most args one code has */
 
 /* One value sent with a code: key, and either a string (is_str) or an integer. */
@@ -1558,6 +1559,19 @@ static inline const char *bp_note_seq_monitor_unavailable(char *buf, size_t cap,
 static inline const char *bp_tag_seq_monitor_unavailable(const char *text, int32_t step, int32_t line, const char *reason, const char *detail, const char *fix) {
     const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"reason", reason, 0, 1}, {"detail", detail, 0, 1}, {"fix", fix, 0, 1} };
     return bp_err_tag(text, BP_E_SEQ_MONITOR_UNAVAILABLE, a, 5);
+}
+/* BP0116: Fault set at line {line} cannot run ({reason}): {detail} */
+static inline void bp_err_seq_fault_set_unavailable(int conn_id, int32_t step, int32_t line, const char *reason, const char *detail, const char *fix) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"reason", reason, 0, 1}, {"detail", detail, 0, 1}, {"fix", fix, 0, 1} };
+    bp_error_send(conn_id, BP_E_SEQ_FAULT_SET_UNAVAILABLE, a, 5);
+}
+static inline const char *bp_note_seq_fault_set_unavailable(char *buf, size_t cap, int32_t step, int32_t line, const char *reason, const char *detail, const char *fix) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"reason", reason, 0, 1}, {"detail", detail, 0, 1}, {"fix", fix, 0, 1} };
+    return bp_err_note(buf, cap, BP_E_SEQ_FAULT_SET_UNAVAILABLE, a, 5);
+}
+static inline const char *bp_tag_seq_fault_set_unavailable(const char *text, int32_t step, int32_t line, const char *reason, const char *detail, const char *fix) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"reason", reason, 0, 1}, {"detail", detail, 0, 1}, {"fix", fix, 0, 1} };
+    return bp_err_tag(text, BP_E_SEQ_FAULT_SET_UNAVAILABLE, a, 5);
 }
 
 #endif /* BP_ERRORS_H */

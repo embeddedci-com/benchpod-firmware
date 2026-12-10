@@ -6,8 +6,8 @@
 
 #include <stdint.h>
 
-#define SEQ_TABLE_HASH 0xDF4E9A05u
-#define SEQ_NBUILTIN 51u
+#define SEQ_TABLE_HASH 0x09D3C086u
+#define SEQ_NBUILTIN 54u
 
 enum { SEQ_K_PIN = 0, SEQ_K_INT, SEQ_K_NUM, SEQ_K_BOOL, SEQ_K_STR, SEQ_K_BYTES, SEQ_K_LIST, SEQ_K_SEQ };
 #define SEQ_AF_OPT    1u   /* may be left out (and is then left out of the request) */
@@ -40,7 +40,9 @@ static const char *const k_seq_vals_9[] = { "ext", "cal1", "cal2", "current_in",
 static const char *const k_seq_vals_10[] = { "normal", "low", 0 };
 static const char *const k_seq_vals_11[] = { "normal", "low", 0 };
 static const char *const k_seq_vals_12[] = { "normal", "listen", "internal", "external", 0 };
-static const char *const k_seq_vals_13[] = { "pod", "external", 0 };
+static const char *const k_seq_vals_13[] = { "skip", "corrupt", 0 };
+static const char *const k_seq_vals_14[] = { "skip", "corrupt", 0 };
+static const char *const k_seq_vals_15[] = { "pod", "external", 0 };
 
 static const seq_bname_t k_seq_names[SEQ_NBUILTIN] __attribute__((unused)) = {
     { "gpio.high", SEQ_C_F, 2, 0 },
@@ -78,25 +80,28 @@ static const seq_bname_t k_seq_names[SEQ_NBUILTIN] __attribute__((unused)) = {
     { "can.term", SEQ_C_F, 1, 70 },
     { "can.respond", SEQ_C_B, 5, 71 },
     { "can.respond_clear", SEQ_C_B, 0, 76 },
-    { "can.stop", SEQ_C_B, 0, 76 },
-    { "spi.start", SEQ_C_B, 6, 76 },
-    { "spi.stop", SEQ_C_B, 0, 82 },
-    { "spi.xfer", SEQ_C_B, 1, 82 },
-    { "i2c.start", SEQ_C_B, 4, 83 },
-    { "i2c.stop", SEQ_C_B, 0, 87 },
-    { "i2c.write", SEQ_C_B, 2, 87 },
-    { "i2c.read", SEQ_C_R, 2, 89 },
-    { "i2c.write_read", SEQ_C_R, 3, 91 },
-    { "i2c.scan", SEQ_C_R, 0, 94 },
-    { "sensor.fault", SEQ_C_F, 3, 94 },
-    { "sensor.fault_clear", SEQ_C_F, 1, 97 },
-    { "sensor.stop", SEQ_C_F, 1, 98 },
-    { "ping", SEQ_C_R, 0, 99 },
-    { "fpga_image", SEQ_C_S, 1, 99 },
-    { "calibration", SEQ_C_S, 0, 100 },
+    { "can.fault", SEQ_C_B, 8, 76 },
+    { "can.fault_remove", SEQ_C_B, 3, 84 },
+    { "can.fault_clear", SEQ_C_B, 0, 87 },
+    { "can.stop", SEQ_C_B, 0, 87 },
+    { "spi.start", SEQ_C_B, 6, 87 },
+    { "spi.stop", SEQ_C_B, 0, 93 },
+    { "spi.xfer", SEQ_C_B, 1, 93 },
+    { "i2c.start", SEQ_C_B, 4, 94 },
+    { "i2c.stop", SEQ_C_B, 0, 98 },
+    { "i2c.write", SEQ_C_B, 2, 98 },
+    { "i2c.read", SEQ_C_R, 2, 100 },
+    { "i2c.write_read", SEQ_C_R, 3, 102 },
+    { "i2c.scan", SEQ_C_R, 0, 105 },
+    { "sensor.fault", SEQ_C_F, 3, 105 },
+    { "sensor.fault_clear", SEQ_C_F, 1, 108 },
+    { "sensor.stop", SEQ_C_F, 1, 109 },
+    { "ping", SEQ_C_R, 0, 110 },
+    { "fpga_image", SEQ_C_S, 1, 110 },
+    { "calibration", SEQ_C_S, 0, 111 },
 };
 
-static const seq_bargc_t k_seq_argc[100] __attribute__((unused)) = {
+static const seq_bargc_t k_seq_argc[111] __attribute__((unused)) = {
     { "pin", SEQ_K_PIN, 0, 0 },
     { "max_duration", SEQ_K_SEQ, SEQ_AF_OPT, 0 },
     { "pin", SEQ_K_PIN, 0, 0 },
@@ -173,17 +178,28 @@ static const seq_bargc_t k_seq_argc[100] __attribute__((unused)) = {
     { "reply_data", SEQ_K_BYTES, SEQ_AF_OPT, 0 },
     { "match_ext", SEQ_K_BOOL, SEQ_AF_DEF, 0 },
     { "reply_ext", SEQ_K_BOOL, SEQ_AF_DEF, 0 },
+    { "id", SEQ_K_INT, 0, 0 },
+    { "action", SEQ_K_STR, 0, 0 },
+    { "byte", SEQ_K_INT, SEQ_AF_DEF, 0 },
+    { "xor", SEQ_K_INT, SEQ_AF_DEF, 10 },
+    { "count", SEQ_K_INT, SEQ_AF_DEF, 0 },
+    { "every", SEQ_K_INT, SEQ_AF_DEF, 11 },
+    { "ext", SEQ_K_BOOL, SEQ_AF_DEF, 0 },
+    { "mask", SEQ_K_INT, SEQ_AF_OPT, 0 },
+    { "id", SEQ_K_INT, 0, 0 },
+    { "action", SEQ_K_STR, 0, 0 },
+    { "ext", SEQ_K_BOOL, SEQ_AF_DEF, 0 },
     { "sck", SEQ_K_PIN, 0, 0 },
     { "mosi", SEQ_K_PIN, 0, 0 },
     { "miso", SEQ_K_PIN, 0, 0 },
     { "cs", SEQ_K_PIN, 0, 0 },
-    { "clock", SEQ_K_NUM, SEQ_AF_DEF, 10 },
+    { "clock", SEQ_K_NUM, SEQ_AF_DEF, 12 },
     { "mode", SEQ_K_INT, SEQ_AF_DEF, 0 },
     { "tx", SEQ_K_BYTES, SEQ_AF_B64, 0 },
     { "sda", SEQ_K_PIN, 0, 0 },
     { "scl", SEQ_K_PIN, 0, 0 },
-    { "clock", SEQ_K_NUM, SEQ_AF_DEF, 11 },
-    { "pullups", SEQ_K_STR, SEQ_AF_DEF, 12 },
+    { "clock", SEQ_K_NUM, SEQ_AF_DEF, 13 },
+    { "pullups", SEQ_K_STR, SEQ_AF_DEF, 14 },
     { "addr", SEQ_K_INT, 0, 0 },
     { "data", SEQ_K_BYTES, SEQ_AF_B64, 0 },
     { "addr", SEQ_K_INT, 0, 0 },
@@ -199,7 +215,7 @@ static const seq_bargc_t k_seq_argc[100] __attribute__((unused)) = {
     { "image", SEQ_K_INT, 0, 0 },
 };
 
-static const seq_bargd_t k_seq_argd[12] __attribute__((unused)) = {
+static const seq_bargd_t k_seq_argd[14] __attribute__((unused)) = {
     { 1.0, 0 },
     { 1.0, 0 },
     { 0.0, "high" },
@@ -209,12 +225,14 @@ static const seq_bargd_t k_seq_argd[12] __attribute__((unused)) = {
     { 500000.0, 0 },
     { 0.0, "normal" },
     { 8.0, 0 },
+    { 255.0, 0 },
+    { 1.0, 0 },
     { 1000000.0, 0 },
     { 100000.0, 0 },
     { 0.0, "pod" },
 };
 
-static const seq_bargr_t k_seq_argr[100] __attribute__((unused)) = {
+static const seq_bargr_t k_seq_argr[111] __attribute__((unused)) = {
     { 0, 0, 0 },
     { 0, 0, 0 },
     { 0, 0, 0 },
@@ -291,6 +309,17 @@ static const seq_bargr_t k_seq_argr[100] __attribute__((unused)) = {
     { 0, 0, 0 },
     { 0, 0, 0 },
     { 0, 0, 0 },
+    { 0, 0, 0 },
+    { 0, k_seq_vals_13, 0 },
+    { 0, 0, 0 },
+    { 0, 0, 0 },
+    { 0, 0, 0 },
+    { 0, 0, 0 },
+    { 0, 0, 0 },
+    { 0, 0, 0 },
+    { 0, 0, 0 },
+    { 0, k_seq_vals_14, 0 },
+    { 0, 0, 0 },
     { 0, 0, "spi_sclk" },
     { 0, 0, "spi_mosi" },
     { 0, 0, "spi_miso" },
@@ -301,7 +330,7 @@ static const seq_bargr_t k_seq_argr[100] __attribute__((unused)) = {
     { 0, 0, "i2c_sda" },
     { 0, 0, "i2c_scl" },
     { 0, 0, 0 },
-    { 0, k_seq_vals_13, 0 },
+    { 0, k_seq_vals_15, 0 },
     { 0, 0, 0 },
     { 0, 0, 0 },
     { 0, 0, 0 },
@@ -353,25 +382,28 @@ static const seq_bdef_t k_seq_def[SEQ_NBUILTIN] __attribute__((unused)) = {
     { "can_term", SEQ_RET_NONE, -1, 1, 0, 76, 0 },
     { "can_respond", SEQ_RET_NONE, -1, 5, 0, 77, 0 },
     { "can_respond", SEQ_RET_NONE, -1, 1, 0, 82, 0 },
-    { "can_stop", SEQ_RET_NONE, -1, 0, 0, 83, 0 },
-    { "spi_start", SEQ_RET_NONE, -1, 6, 0, 83, 0 },
-    { "spi_stop", SEQ_RET_NONE, -1, 0, 0, 89, 0 },
-    { "spi_xfer", SEQ_RET_REPLY, -1, 2, 0, 89, 0 },
-    { "i2c_start", SEQ_RET_NONE, -1, 4, 0, 91, 0 },
-    { "i2c_stop", SEQ_RET_NONE, -1, 0, 0, 95, 0 },
-    { "i2c_xfer", SEQ_RET_REPLY, -1, 2, 0, 95, 0 },
-    { "i2c_xfer", SEQ_RET_REPLY, -1, 2, 0, 97, 0 },
-    { "i2c_xfer", SEQ_RET_REPLY, -1, 3, 0, 99, 0 },
-    { "i2c_scan", SEQ_RET_REPLY, -1, 0, 0, 102, 0 },
-    { "sensor_fault", SEQ_RET_NONE, -1, 3, 0, 102, 0 },
-    { "sensor_fault_clear", SEQ_RET_NONE, -1, 1, 0, 105, 0 },
-    { "sensor_stop", SEQ_RET_NONE, -1, 1, 0, 106, 0 },
-    { "ping", SEQ_RET_NONE, -1, 0, 0, 107, 0 },
-    { "fpga_image", SEQ_RET_NONE, -1, 1, 0, 107, 0 },
-    { "calibrate", SEQ_RET_REPLY, -1, 0, 0, 108, 0 },
+    { "can_fault", SEQ_RET_NONE, -1, 8, 0, 83, 0 },
+    { "can_fault", SEQ_RET_NONE, -1, 4, 0, 91, 0 },
+    { "can_fault", SEQ_RET_NONE, -1, 1, 0, 95, 0 },
+    { "can_stop", SEQ_RET_NONE, -1, 0, 0, 96, 0 },
+    { "spi_start", SEQ_RET_NONE, -1, 6, 0, 96, 0 },
+    { "spi_stop", SEQ_RET_NONE, -1, 0, 0, 102, 0 },
+    { "spi_xfer", SEQ_RET_REPLY, -1, 2, 0, 102, 0 },
+    { "i2c_start", SEQ_RET_NONE, -1, 4, 0, 104, 0 },
+    { "i2c_stop", SEQ_RET_NONE, -1, 0, 0, 108, 0 },
+    { "i2c_xfer", SEQ_RET_REPLY, -1, 2, 0, 108, 0 },
+    { "i2c_xfer", SEQ_RET_REPLY, -1, 2, 0, 110, 0 },
+    { "i2c_xfer", SEQ_RET_REPLY, -1, 3, 0, 112, 0 },
+    { "i2c_scan", SEQ_RET_REPLY, -1, 0, 0, 115, 0 },
+    { "sensor_fault", SEQ_RET_NONE, -1, 3, 0, 115, 0 },
+    { "sensor_fault_clear", SEQ_RET_NONE, -1, 1, 0, 118, 0 },
+    { "sensor_stop", SEQ_RET_NONE, -1, 1, 0, 119, 0 },
+    { "ping", SEQ_RET_NONE, -1, 0, 0, 120, 0 },
+    { "fpga_image", SEQ_RET_NONE, -1, 1, 0, 120, 0 },
+    { "calibrate", SEQ_RET_REPLY, -1, 0, 0, 121, 0 },
 };
 
-static const seq_bpair_t k_seq_pairs[108] __attribute__((unused)) = {
+static const seq_bpair_t k_seq_pairs[121] __attribute__((unused)) = {
     { "la", SEQ_PT_ARG, 0, { 0 } },
     { "mode", SEQ_PT_STR, 0, { .s = "output" } },
     { "level", SEQ_PT_INT, 0, { .i = 1 } },
@@ -454,6 +486,19 @@ static const seq_bpair_t k_seq_pairs[108] __attribute__((unused)) = {
     { "reply_id", SEQ_PT_ARG, 1, { 0 } },
     { "reply_ext", SEQ_PT_ARG, 4, { 0 } },
     { "reply_data", SEQ_PT_ARG, 2, { 0 } },
+    { "clear", SEQ_PT_BOOL, 0, { .i = 1 } },
+    { "id", SEQ_PT_ARG, 0, { 0 } },
+    { "ext", SEQ_PT_ARG, 6, { 0 } },
+    { "action", SEQ_PT_ARG, 1, { 0 } },
+    { "byte", SEQ_PT_ARG, 2, { 0 } },
+    { "xor", SEQ_PT_ARG, 3, { 0 } },
+    { "count", SEQ_PT_ARG, 4, { 0 } },
+    { "every", SEQ_PT_ARG, 5, { 0 } },
+    { "mask", SEQ_PT_ARG, 7, { 0 } },
+    { "remove", SEQ_PT_BOOL, 0, { .i = 1 } },
+    { "id", SEQ_PT_ARG, 0, { 0 } },
+    { "ext", SEQ_PT_ARG, 2, { 0 } },
+    { "action", SEQ_PT_ARG, 1, { 0 } },
     { "clear", SEQ_PT_BOOL, 0, { .i = 1 } },
     { "sck", SEQ_PT_ARG, 0, { 0 } },
     { "mosi", SEQ_PT_ARG, 1, { 0 } },

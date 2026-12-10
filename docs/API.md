@@ -4778,6 +4778,64 @@ async run may wait that long.
 Fault categories: `monitor`, `safe_state`, `max_duration`, `connection`, and `timing` with
 `monitor_gap` or `max_misses_exceeded`.
 
+### Fault sets
+
+A fault set groups faults that one statement switches on and off together, and the pod puts back what they changed.
+Declare the sets at the top of the function, after `with setup():` and `with safe_state():`, and before the body:
+
+```python
+def brownout_test(bp):
+    with setup():
+        bp.can.start(500_000)
+    with fault_set("bad_link"):           # nothing runs here: the set is only declared
+        bp.gpio("READY").low()
+        bp.sensor.fault("env", "no_response")
+        bp.can.fault(0x100, "skip")
+    try:
+        sleep(10 * ms)
+        fault_on("bad_link")               # all three actions, in this order
+        bp.gpio("RESET").wait_for("rising", timeout=200 * ms)
+        if fault_active("bad_link"):
+            fault_off("bad_link")          # the restores, in reverse order
+    finally:
+        fault_off("bad_link")
+```
+
+A set holds at most 8 actions, the sets 16 together, and a program at most 4 sets, each with a name of 1 to 15
+characters. Its actions are `bp.gpio(pin)` `high`, `low`, `set`, `open_drain`, `input` and
+`release`, `bp.sensor.fault` and `bp.can.fault`, with their usual arguments. `fault_on("name")` runs the set's actions, `fault_off("name")` their restores, in reverse order:
+
+| Action | Restore |
+|--------|---------|
+| a `bp.gpio(pin)` write | the pin back to its state before the run's first write to it: the last write `setup()` made, else as the run found it |
+| `bp.sensor.fault(instance, ...)` | `bp.sensor.fault_clear(instance)` |
+| `bp.can.fault(id, action, ...)` | `bp.can.fault_remove(id, action, ext)`: the rules with that id, ext and action |
+
+`fault_on` and `fault_off` are statements of the body, of a task and of `finally`; `safe_state` may switch a set
+off but not on. Switching a set that is already on (or off) does nothing and counts as a `noop`. Every set still on
+is switched off when the body ends, after `safe_state` when it ran, and before `finally`, so `finally` sees the
+bench without the faults; a set `finally` switches on again is switched off at the run's end.
+`fault_active("name")` is true while the set is on: a condition of `if` and `while` in the body and the tasks.
+
+A set's `bp.gpio` actions and restores run bounded, like the body's GPIO steps. Its `bp.sensor.fault` and
+`bp.can.fault` actions run best effort, as they do in the body: each takes a few hundred microseconds, and a
+`monitor` running meanwhile samples late and reports the gap (a `timing` fault with `monitor_gap`). Monitors stop
+when the body ends, so the switch-off at the body's end and `safe_state` do not count against them.
+
+The body and the tasks must not drive a set's pins themselves: a step that writes one is refused before the run
+with `BP0114` `seq_resource_shared`, as two tasks on one pin are. They may read them. A set that cannot run is
+refused with `BP0116` `seq_fault_set_unavailable` and a reason: `too_many`, `action` (a call that is not a fault
+action, or a wait, condition or assignment in the block), `restore` (a pin the set cannot put back).
+
+New calls: `bp.can.fault(id, action, byte=0, xor=255, count=0, every=1, ext=False, mask=None)`,
+`bp.can.fault_remove(id, action, ext=False)` and `bp.can.fault_clear()` ([`can_fault`](#can_fault--fault-injection)),
+also outside a set, in `setup()` and the body.
+
+**Result.** `fault_sets` (only when the program has sets): per set `name`, `line`, `switches` (the first 8: `on`,
+`source` (`"step"`, or `"end"` for the switch-off at the body's end), `t_us` from t0, `step`, and `task` when a task
+switched it), `switch_count` (all switches) and `noop`. The set's actions and restores are in `steps` with
+`"sec":"fault_set"`, with their times. Programs with sets are format version 4.
+
 ### Capture during a run
 
 The run option `capture` records LA channels, and the ADC if asked, while the sequence runs: from `pre_us`
@@ -4998,6 +5056,9 @@ timed body.
 | `can.status()` | `can_status` | R | reply |
 | `can.term(on)` | `can_term` | F | none |
 | `can.respond(match_id, reply_id, reply_data?, match_ext?, reply_ext?)` | `can_respond` | B | none |
+| `can.fault(id, action, byte?, xor?, count?, every?, ext?, mask?)` | `can_fault` | B | none |
+| `can.fault_remove(id, action, ext?)` | `can_fault` (`"remove":true`) | B | none |
+| `can.fault_clear()` | `can_fault` (`"clear":true`) | B | none |
 | `can.respond_clear()` | `can_respond` | B | none |
 | `can.stop()` | `can_stop` | B | none |
 | `spi.start(sck, mosi, miso, cs, clock?, mode?)` | `spi_start` | B | none |

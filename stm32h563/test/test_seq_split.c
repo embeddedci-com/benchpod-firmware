@@ -2810,6 +2810,23 @@ static void test_safety_bench(void)
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 
+static void test_fset_restore_pins(void)
+{
+    printf("  fault sets: restores put pins back as the run found them\n");
+    seq_run_t r; seq_err_t e;
+    hard_reset();
+    g_hard = false;
+    board();
+    CHECK(prep(&r, "def f(bp):\n    with setup():\n        bp.gpio(13).high()\n    with fault_set(\"bad\"):\n        bp.gpio(13).low()\n"
+                   "    with fault_set(\"lost\"):\n        bp.gpio(6).high()\n    try:\n        fault_on(\"bad\")\n        fault_on(\"lost\")\n"
+                   "        sleep(5 * ms)\n    finally:\n        pass\n", NULL, &e) == 0, "prepare: %s | %s", e.msg, e.fix);
+    seq_run_sync(&r);
+    if (getenv("PEEK")) printf("%s\n", r.result ? r.result : "");
+    CHECK(la_pins_fn(6) == LA_FN_NONE, "LA6 released after the run: fn %d gpio %d level %d", (int)la_pins_fn(6), (int)la_pins_gpio(6), (int)la_pins_level(6));
+    CHECK(la_pins_fn(13) == LA_FN_GPIO && la_pins_level(13) == 1, "LA13 high (setup) after the run");
+    seq_run_free(&r);
+}
+
 static void test_safety(void)
 {
     printf("  safety: monitors, safe_state, max_misses\n");
@@ -3049,6 +3066,7 @@ int main(void)
     test_uart_detect();
     test_read();
     test_safety();
+    test_fset_restore_pins();
     test_wake_steps();
     test_trip_no_yield();
     test_task_hard();

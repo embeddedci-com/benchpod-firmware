@@ -103,6 +103,12 @@ typedef struct {
     uint16_t   task_line[SQ_TASK_MAX], task_col[SQ_TASK_MAX];
     uint8_t    ntask, task_nsyms[SQ_TASK_MAX];
     uint8_t    task_sym[SQ_TASK_MAX][CC_SYMS][5];   /* is_param, idx, ty, defer, gone of each name */
+    /* fault sets (version 4): declared before the body, their blocks parsed after safe_state from their saved places */
+    cc_pos_t   fs_at[SQ_FSET_MAX];
+    char       fs_name[SQ_FSET_MAX][SQ_FSET_NAME + 1u];
+    uint16_t   fs_name_off[SQ_FSET_MAX], fs_line[SQ_FSET_MAX];
+    uint16_t   fs_rec[SQ_FSET_ACTS];   /* the set being parsed: its actions' records (their restores follow) */
+    uint8_t    nfs, fs_nsyms[SQ_FSET_MAX], fs_n, fs_all, fs_in;
 } cc_t;
 
 _Static_assert(sizeof(cc_t) <= SEQ_CC_WORK, "SEQ_CC_WORK is too small for the compiler state");
@@ -399,6 +405,7 @@ static int ex_k(cc_t *cc, const seq_tok_t *t, uint16_t off)
 
 static int parse_or(cc_t *cc, ety_t *ty);
 static int parse_call(cc_t *cc, uint8_t sec, int result, uint8_t *local);
+static int fs_ref(cc_t *cc, unsigned *k);
 
 static int is_arith_ty(uint8_t ty) { return ty == SQ_TY_NUM || ty == SQ_TY_ANY; }
 
@@ -698,6 +705,17 @@ CC_NOINLINE static int parse_leaf(cc_t *cc, ety_t *ty)
     TRY(peek(cc, &nx));
     const int call = nx.k == TK_OP && nx.op == LX_LP;
     cc_sym_t *s = sym_find(cc, name);
+    if (call && !s && !strcmp(name, "fault_active")) {   /* 1 while the set is on: known only during the run */
+        TRY(advance(cc)); TRY(advance(cc));
+        unsigned k;
+        TRY(fs_ref(cc, &k));
+        TRY(expect_op(cc, LX_RP, "`)`"));
+        const uint8_t b[2] = { SQ_OP_FA, (uint8_t)k };
+        TRY(ex_put(cc, &t, 2, b));
+        TRY(ex_push(cc, &t));
+        ty->ty = SQ_TY_NUM; ty->bo = 1; ty->defer = 1;
+        return 0;
+    }
     if (call && !s && (!strcmp(name, "rising") || !strcmp(name, "falling") || !strcmp(name, "edge")))
         return fail_tok(cc, SEQ_E_SYNTAX, &t, "`", name, "()` is an argument of bp.wait_for only",
                         "write bp.wait_for(rising(\"READY\"), timeout=10 * ms)");
@@ -945,6 +963,15 @@ static int emit_step(cc_t *cc, uint8_t sec, uint8_t kind, uint16_t id, uint16_t 
     cc->nsteps++;
     cc->last_rec = off;
     if (sec == SQ_SEC_BODY && kind != SQ_K_MON) cc->body_steps = 1;
+    if (sec == SQ_SEC_FSET && kind == SQ_K_CALL && cc->fs_in) {
+        if (cc->fs_n >= SQ_FSET_ACTS || cc->fs_all >= SQ_FSET_ACTS_ALL) {
+            fail4(cc, SEQ_E_FSET, line, col, "a fault set has at most 8 actions, and the sets 16 together", NULL, NULL, "split the faults over fewer sets, or test them in separate runs");
+            cat(cc->err->bp, sizeof(cc->err->bp), "too_many", NULL, NULL, NULL);
+            return -1;
+        }
+        cc->fs_rec[cc->fs_n++] = off;
+        cc->fs_all++;
+    }
     if (sec == SQ_SEC_SAFE && ++cc->nsafe > SQ_SAFE_STEPS_MAX)
         return fail4(cc, SEQ_E_SYNTAX, line, col, "safe_state has at most 16 steps", NULL, NULL, "keep only what makes the bench safe");
     return 0;
@@ -1170,6 +1197,18 @@ static int parse_call(cc_t *cc, uint8_t sec, int result, uint8_t *local)
                  "read a GPIO pin or the ADC in the condition");
         cat(cc->err->bp, sizeof(cc->err->bp), "kind", NULL, NULL, NULL);
         return -1;
+    }
+    if (sec == SQ_SEC_FSET) {
+        static const char *const fa[] = { "gpio.high", "gpio.low", "gpio.set", "gpio.open_drain", "gpio.input", "gpio.release", "sensor.fault",
+                                          "can.fault", 0 };
+        int found = 0;
+        for (const char *const *o = fa; *o; o++) if (!strcmp(*o, name)) found = 1;
+        if (!found || result) {
+            fail_tok(cc, SEQ_E_FSET, &last, "bp.", name, " is not a fault action",
+                     "a fault set holds bp.gpio(pin) high, low, set, open_drain, input and release, bp.sensor.fault and bp.can.fault");
+            cat(cc->err->bp, sizeof(cc->err->bp), "action", NULL, NULL, NULL);
+            return -1;
+        }
     }
     if (sec == SQ_SEC_SAFE) {
         static const char *const ok[] = { "gpio.high", "gpio.low", "gpio.set", "gpio.open_drain", "gpio.input", "gpio.release", "trigger_out",
@@ -1759,6 +1798,69 @@ static int parse_task(cc_t *cc, uint8_t sec, const seq_tok_t *t)
     return skip_suite(cc);
 }
 
+/* At a fault set's name in quotes (fault_on, fault_off, fault_active): its index. */
+static int fs_ref(cc_t *cc, unsigned *k)
+{
+    const seq_tok_t t = cc->tok;
+    if (t.k != TK_STR) return syntax(cc, "a fault set's name in quotes");
+    const int n = seq_lex_string(&cc->lx, &t, cc->tmp, CC_TMP - 1u);
+    cc->tmp[n < 0 ? 0 : n] = 0;
+    for (unsigned i = 0; i < cc->nfs; i++)
+        if (n >= 0 && !strcmp(cc->fs_name[i], (const char *)cc->tmp)) { *k = i; return advance(cc); }
+    return fail_tok(cc, SEQ_E_SYNTAX, &t, "there is no fault set named \"", (const char *)cc->tmp, "\"",
+                    "declare it before the body: with fault_set(\"name\"): ...");
+}
+
+/* At `with fault_set`: its name (when=, until=, duration= and repeat= come later), the block saved for emit_deferred. */
+static int parse_fset_decl(cc_t *cc)
+{
+    const seq_tok_t t = cc->tok;
+    TRY(advance(cc)); TRY(advance(cc));
+    TRY(expect_op(cc, LX_LP, "`(`"));
+    const seq_tok_t nt = cc->tok;
+    if (nt.k != TK_STR) return syntax(cc, "the fault set's name in quotes");
+    const int n = seq_lex_string(&cc->lx, &nt, cc->tmp, CC_TMP - 1u);
+    if (n < 1 || n > (int)SQ_FSET_NAME) return fail_tok(cc, SEQ_E_SYNTAX, &nt, "a fault set's name has 1 to 15 characters", NULL, NULL, NULL);
+    cc->tmp[n] = 0;
+    if (cc->nfs >= SQ_FSET_MAX) {
+        fail_tok(cc, SEQ_E_FSET, &t, "a sequence has at most 4 fault sets", NULL, NULL, "join faults that switch together into one set");
+        cat(cc->err->bp, sizeof(cc->err->bp), "too_many", NULL, NULL, NULL);
+        return -1;
+    }
+    for (unsigned i = 0; i < cc->nfs; i++)
+        if (!strcmp(cc->fs_name[i], (const char *)cc->tmp)) return fail_tok(cc, SEQ_E_SYNTAX, &nt, "the fault set \"", (const char *)cc->tmp, "\" is declared twice", "give each set its own name");
+    const unsigned k = cc->nfs++;
+    memcpy(cc->fs_name[k], cc->tmp, (size_t)n + 1u);
+    TRY(const_str(cc, cc->tmp, (size_t)n, &cc->fs_name_off[k]));
+    TRY(advance(cc));
+    if (is_op(cc, LX_COMMA)) {
+        TRY(advance(cc));
+        if (!is_op(cc, LX_RP))
+            return fail_tok(cc, SEQ_E_NOT_YET, &cc->tok, "fault_set() takes only its name yet: when=, until=, duration= and repeat= come in a later firmware", NULL, NULL,
+                            "switch the set from the body with fault_on(\"name\") and fault_off(\"name\")");
+    }
+    TRY(expect_op(cc, LX_RP, "`)`"));
+    cc->fs_line[k] = t.line;
+    cc->fs_nsyms[k] = cc->nsyms;
+    pos_save(cc, &cc->fs_at[k]);
+    return skip_suite(cc);
+}
+
+/* A set's restores, in reverse order of its actions: a pin back to its state before the switch-on (gpio.release marked
+   RESTORE: prepare writes that state), a sensor's faults cleared, a CAN rule removed. */
+static int fs_restores(cc_t *cc, uint16_t line, uint16_t col)
+{
+    static const char *const kn[] = { "gpio.release", "sensor.fault_clear", "can.fault_remove" };
+    for (unsigned j = cc->fs_n; j-- > 0;) {
+        const uint8_t *a = cc->out + cc->fs_rec[j];
+        const char *on = k_seq_names[sq_u16(a + 6)].name;
+        const unsigned w = on[0] == 'g' ? 0u : on[0] == 's' ? 1u : 2u;
+        const uint16_t sl[3] = { sq_u16(a + 16), w == 2u ? sq_u16(a + 18) : 0u, w == 2u ? sq_u16(a + 28) : 0u };   /* pin, instance or id; action; ext */
+        TRY(emit_step(cc, SQ_SEC_FSET, SQ_K_CALL, (uint16_t)seq_builtin_find(kn[w]), line, col, w ? 0u : SQ_SF_RESTORE, 0, w == 2u ? 3u : 1u, sl));
+    }
+    return 0;
+}
+
 /* After the body: each task's block (section task, ended by TASK_END), each monitor's condition (its reads in section mon,
    then the MON step's expr), then safe_state. */
 static int emit_deferred(cc_t *cc)
@@ -1805,6 +1907,24 @@ static int emit_deferred(cc_t *cc)
         cc->nsyms = ns;
         cc->lvl = lvl;
     }
+    for (unsigned k = 0; k < cc->nfs; k++) {   /* section 6: FSET, its actions, FSET_OFF, its restores */
+        pos_load(cc, &cc->fs_at[k]);
+        const uint8_t ns = cc->nsyms;
+        cc->nsyms = cc->fs_nsyms[k];
+        TRY(emit_step(cc, SQ_SEC_FSET, SQ_K_FSET, (uint16_t)k, cc->fs_line[k], 1, 0, cc->fs_name_off[k], 0, NULL));
+        cc->fs_n = 0;
+        cc->fs_in = 1;
+        TRY(parse_suite(cc, SQ_SEC_FSET));
+        cc->fs_in = 0;
+        cc->nsyms = ns;
+        if (!cc->fs_n) {
+            fail4(cc, SEQ_E_FSET, cc->fs_line[k], 1, "the fault set \"", cc->fs_name[k], "\" has no action", "put the faults it switches in its block");
+            cat(cc->err->bp, sizeof(cc->err->bp), "action", NULL, NULL, NULL);
+            return -1;
+        }
+        TRY(emit_step(cc, SQ_SEC_FSET, SQ_K_FSET_OFF, (uint16_t)k, cc->fs_line[k], 1, 0, SQ_NONE, 0, NULL));
+        TRY(fs_restores(cc, cc->fs_line[k], 1));
+    }
     pos_load(cc, &here);
     return 0;
 }
@@ -1824,7 +1944,14 @@ static int parse_stmt(cc_t *cc, uint8_t sec)
     TRY(check_unsup(cc));
     char name[SQ_NAME_MAX];
     tok_text(cc, &t, name, sizeof(name));
-    if (sec == SQ_SEC_SAFE && !is_kw(cc, &t, "pass") && !(is_kw(cc, &t, "sleep") && !sym_find(cc, name)) && !(is_kw(cc, &t, cc->pod) && !sym_find(cc, name)))
+    if (sec == SQ_SEC_FSET && !is_kw(cc, &t, "pass") && !(is_kw(cc, &t, cc->pod) && !sym_find(cc, name))) {
+        fail_tok(cc, SEQ_E_FSET, &t, "a fault set's block holds only fault actions on `", cc->pod, "`",
+                 "no waits, conditions or assignments: the set switches its actions on and off together");
+        cat(cc->err->bp, sizeof(cc->err->bp), "action", NULL, NULL, NULL);
+        return -1;
+    }
+    if (sec == SQ_SEC_SAFE && !is_kw(cc, &t, "pass") && !(is_kw(cc, &t, "sleep") && !sym_find(cc, name)) && !(is_kw(cc, &t, cc->pod) && !sym_find(cc, name)) &&
+        !((is_kw(cc, &t, "fault_off") || is_kw(cc, &t, "fault_on")) && !sym_find(cc, name)))
         return fail_tok(cc, SEQ_E_SYNTAX, &t, "safe_state() holds only calls on `", cc->pod, "` and sleep()",
                         "no conditions, loops, waits, checks or assignments: it runs straight through on a trip");
     if (is_kw(cc, &t, "monitor") && !sym_find(cc, name)) {
@@ -1908,6 +2035,24 @@ static int parse_stmt(cc_t *cc, uint8_t sec)
         TRY(peek(cc, &nx));
         if (nx.k == TK_OP && nx.op == LX_DOT)
             return fail_tok(cc, SEQ_E_SYNTAX, &t, "time.sleep runs on the PC; use sleep(1 * ms) here", NULL, NULL, "sleep(...) waits on the pod, on the pod's clock");
+    }
+
+    /* fault_on(name), fault_off(name): a step that switches a fault set */
+    if (!sym_find(cc, name) && (!strcmp(name, "fault_on") || !strcmp(name, "fault_off"))) {
+        seq_tok_t nx;
+        TRY(peek(cc, &nx));
+        if (nx.k == TK_OP && nx.op == LX_LP) {
+            const int on = name[7] == 'n';
+            if (sec == SQ_SEC_SETUP || sec == SQ_SEC_MON || (sec == SQ_SEC_SAFE && on))
+                return fail_tok(cc, SEQ_E_SYNTAX, &t, "`", name, sec == SQ_SEC_SAFE ? "` is not allowed in safe_state(): it must not inject faults" : "` is not allowed in setup()",
+                                "switch sets in the body, a task or finally (safe_state may switch them off)");
+            TRY(advance(cc)); TRY(advance(cc));
+            unsigned k;
+            TRY(fs_ref(cc, &k));
+            TRY(expect_op(cc, LX_RP, "`)`"));
+            TRY(emit_step(cc, sec, SQ_K_FSW, (uint16_t)k, t.line, t.col, on ? SQ_SF_ON : 0u, SQ_NONE, 0, NULL));
+            return expect_nl(cc);
+        }
     }
 
     /* sleep, at, check, fail */
@@ -2121,11 +2266,17 @@ static int parse_function(cc_t *cc)
         cc->safe_nsyms = cc->nsyms;
         TRY(skip_suite(cc));
     }
+    for (;;) {   /* with fault_set(...): blocks */
+        wn.k = 0;
+        if (is_kw(cc, &cc->tok, "with")) TRY(peek(cc, &wn));
+        if (!(wn.k == TK_NAME && wn.len == 9 && !memcmp(cc->lx.src + wn.pos, "fault_set", 9))) break;
+        TRY(parse_fset_decl(cc));
+    }
     if (is_kw(cc, &cc->tok, "with")) {
         TRY(peek(cc, &wn));
         if (wn.k == TK_NAME && ((wn.len == 5 && !memcmp(cc->lx.src + wn.pos, "setup", 5)) || (wn.len == 10 && !memcmp(cc->lx.src + wn.pos, "safe_state", 10))))
-            return fail_tok(cc, SEQ_E_SYNTAX, &cc->tok, "with setup(): comes first, then with safe_state():, each once", NULL, NULL,
-                            "the layout is: with setup(): ... with safe_state(): ... then try: ... finally: ...");
+            return fail_tok(cc, SEQ_E_SYNTAX, &cc->tok, "with setup(): comes first, then with safe_state():, each once, then the fault sets", NULL, NULL,
+                            "the layout is: with setup(): ... with safe_state(): ... with fault_set(...): ... then try: ... finally: ...");
     }
     if (is_kw(cc, &cc->tok, "try")) {
         TRY(advance(cc));
@@ -2180,6 +2331,7 @@ int seq_compile(void *work, size_t work_cap, const char *src, size_t len, int32_
         out[8] = (uint8_t)cc->len; out[9] = (uint8_t)(cc->len >> 8);
         out[10] = (uint8_t)cc->nsteps; out[11] = (uint8_t)(cc->nsteps >> 8);
         out[12] = cc->nparams; out[13] = cc->nlocals;
+        out[2] = cc->nfs ? SQ_VERSION : SQ_VERSION_MIN;   /* without fault sets an older pod still takes it */
         *out_len = cc->len;
         return SEQ_OK;
     }

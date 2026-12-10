@@ -1401,6 +1401,51 @@ static int split_aux(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx, 
     return 0;
 }
 
+/* A fault set's pin restore (gpio.release marked RESTORE): the pin's state before the switch-on. The set owns the pin
+   (no body or task step writes it), so that is the last setup step's gpio write on it, else the state before the run. */
+static int fs_restore(seq_run_t *r, seq_pstep_t *st, unsigned idx)
+{
+    char a[8], b[8], v[24];
+    if (!bp_json_get(r->pool + st->req_off, "la", a, sizeof(a))) return 0;
+    const int la = (int)strtol(a, NULL, 10);
+    for (unsigned i = idx; i-- > 0;) {
+        const seq_pstep_t *p = &r->steps[i];
+        if (p->sec != SQ_SEC_SETUP || p->kind != SQ_K_CALL || p->dyn) continue;
+        const char *pq = r->pool + p->req_off;
+        req_verb(r, p, v, sizeof(v));
+        if (strcmp(v, "gpio") || !bp_json_get(pq, "la", b, sizeof(b)) || (int)strtol(b, NULL, 10) != la || !bp_json_get(pq, "mode", b, sizeof(b))) continue;
+        st->req_off = p->req_off;
+        st->req_len = p->req_len;
+        return 0;
+    }
+    const int pre = r->h.pin_before ? r->h.pin_before(r->h.ctx, (unsigned)la) : -1;
+    if (pre < 0) return 0;   /* released before the run: the release it is */
+    char tq[64];
+    const int n = snprintf(tq, sizeof(tq), "{\"cmd\":\"gpio\",\"la\":%d,\"mode\":\"output\",\"level\":%d}", la, pre);
+    const char *q = pool_put(r, tq, (size_t)n);
+    if (!q) return -1;
+    st->req_off = (uint16_t)(q - r->pool);
+    st->req_len = (uint16_t)n;
+    return 0;
+}
+
+static int lane_of(const seq_pstep_t *st);
+static void lane_name(const seq_run_t *r, int l, char *out, size_t cap);
+
+/* BP0114: a body or task step (w) drives a pin a fault set's action (idx) owns. */
+static int fs_owned(seq_run_t *r, seq_err_t *e, unsigned w, unsigned idx, unsigned la)
+{
+    char m[SEQ_MSG_MAX];
+    snprintf(m, sizeof(m), "step %u (line %u) drives LA%u, which a fault set owns (step %u, line %u)", w, r->steps[w].line, la, idx, r->steps[idx].line);
+    perr(e, SEQ_E_RESOURCE, &r->steps[w], (int)w, m, NULL, NULL, "drive the pin through the set only (fault_on, fault_off), or only read it in the body");
+    snprintf(e->bp, sizeof(e->bp), "LA%u", la);
+    lane_name(r, lane_of(&r->steps[w]), e->task, sizeof(e->task));
+    snprintf(e->otask, sizeof(e->otask), "fault_set");
+    e->other = (int16_t)idx;
+    e->oline = r->steps[idx].line;
+    return e->code;
+}
+
 /* The steps an expression reads (OP_RES, through its locals), into out (at most max). Their count, -1 malformed. */
 static int expr_reads(const seq_run_t *r, uint16_t expr, uint16_t *out, unsigned n, unsigned max, unsigned depth)
 {
@@ -1423,7 +1468,7 @@ static int expr_reads(const seq_run_t *r, uint16_t expr, uint16_t *out, unsigned
             const int k = expr_reads(r, r->locals[li], out, n, max, depth + 1u);
             if (k < 0) return -1;
             n = (unsigned)k;
-        } else if (op == SQ_OP_P || op == SQ_OP_I || op == SQ_OP_V || op == SQ_OP_ROUND || op == SQ_OP_MIN || op == SQ_OP_MAX) ip++;
+        } else if (op == SQ_OP_P || op == SQ_OP_I || op == SQ_OP_V || op == SQ_OP_FA || op == SQ_OP_ROUND || op == SQ_OP_MIN || op == SQ_OP_MAX) ip++;
     }
     return (int)n;
 }
@@ -2123,6 +2168,9 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
     fs.iters = 1;
     uint32_t off = SQ_HDR_SIZE;
     unsigned idx = 0;
+    uint16_t fs_wr[14];   /* fault sets: each pin's first body or task step that drives it (+1), 0 none */
+    memset(fs_wr, 0, sizeof(fs_wr));
+    bool fsets = false;
     while (off + 4u <= r->prog_len && idx <= sq_nsteps(prog)) {
         const uint8_t *rec = rec_at(r, off);
         const uint32_t rl = sq_u16(rec);
@@ -2131,7 +2179,8 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
             seq_pstep_t *st = &r->steps[idx];
             memset(st, 0, sizeof(*st));
             st->sec = rec[4]; st->kind = rec[5]; st->id = sq_u16(rec + 6);
-            if (st->sec > SQ_SEC_MON) { rc = flow_bad(e, st, idx); seq_run_free(r); return rc; }
+            if (st->sec > SQ_SEC_FSET || (st->sec == SQ_SEC_FSET && prog[2] < 4u)) { rc = flow_bad(e, st, idx); seq_run_free(r); return rc; }
+            if (st->kind == SQ_K_FSET) fsets = true;
             if (st->sec == SQ_SEC_TASK) {   /* a task's range: its own section and cursor, from its TASK step's time */
                 const seq_tasks_t *tk = r->tk;
                 if (!tk || lane >= tk->ntask || (!lane_in && r->steps[tk->task_step[lane]].id != idx)) { rc = flow_bad(e, st, idx); seq_run_free(r); return rc; }
@@ -2149,7 +2198,7 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
             st->frame = SQ_NONE;   /* split_step sets it for a call */
             st->conflict = -1;
             /* a monitor's reads: no time of their own */
-            const unsigned s = st->sec >= SEQ_SEC_T0 ? 4u + st->sec - SEQ_SEC_T0 : st->sec <= SQ_SEC_SAFE ? st->sec : SQ_SEC_BODY;
+            const unsigned s = st->sec >= SEQ_SEC_T0 ? 4u + st->sec - SEQ_SEC_T0 : st->sec <= SQ_SEC_SAFE ? st->sec : st->sec == SQ_SEC_FSET ? 0u : SQ_SEC_BODY;
             st->t = cursor[s];
             if (lfloat & (1u << s)) st->sf |= SEQ_S5_FLOAT;
             st->md = -1;
@@ -2163,6 +2212,16 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
                 if (rc) { seq_run_free(r); return rc; }
                 if (r->tk) r->tk->coll[idx] = pins;   /* for the resource check (tasks_check), cleared after it */
                 const seq_bname_t *bn = &k_seq_names[st->bi];
+                if (SEQ_TIMED(st->sec) && bn->cls != SEQ_C_R && bn->cls != SEQ_C_W)
+                    for (unsigned b = 0; b < 14u; b++) if (((pins >> b) & 1u) && !fs_wr[b]) fs_wr[b] = (uint16_t)(idx + 1u);
+                if (st->sec == SQ_SEC_FSET) {   /* a fault set's action or restore: its pins are the set's */
+                    for (unsigned b = 0; b < 14u; b++)
+                        if (((pins >> b) & 1u) && fs_wr[b]) { rc = fs_owned(r, e, fs_wr[b] - 1u, idx, b + 1u); seq_run_free(r); return rc; }
+                    if ((st->flags & SQ_SF_RESTORE) && fs_restore(r, st, idx) != 0) {
+                        rc = perr(e, SEQ_E_TOO_LONG, st, (int)idx, "the program is too large", NULL, NULL, "use fewer commands");
+                        seq_run_free(r); return rc;
+                    }
+                }
                 if (st->dyn && (bn->cls == SEQ_C_W || strstr(r->pool + st->req_off, "\"trigger\":true"))) {
                     rc = perr(e, SEQ_E_BAD_ARG, st, (int)idx, "bp.", bn->name, "'s arguments must be known before the run", "use numbers and parameters");
                     seq_run_free(r); return rc;
@@ -2204,7 +2263,7 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
                     snprintf(e->bp, sizeof(e->bp), "%s", code);
                     seq_run_free(r); return rc;
                 }
-                if (st->sec == SQ_SEC_SAFE || st->sec == SQ_SEC_MON) {
+                if (st->sec == SQ_SEC_SAFE || st->sec == SQ_SEC_MON || st->sec == SQ_SEC_FSET) {
                     uint64_t at = st->t;
                     for (unsigned k = 0; k < r->nmon; k++) for (unsigned j = 0; j < r->mon[k].nrd; j++) if (r->mon[k].rd[j] == idx) at = r->steps[r->mon[k].step].t;
                     if ((rc = split_aux(r, &sp, st, idx, pins, at, e)) != 0) { seq_run_free(r); return rc; }
@@ -2299,12 +2358,12 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
     if (r->tk && (rc = tasks_cross(r, e)) != 0) { seq_run_free(r); return rc; }
     if (r->cap.state && (rc = cap_plan(r, sp.bit_ns, e)) != 0) { seq_run_free(r); return rc; }
     r->prep_bit_ns = sp.bit_ns;
-    if (r->cap.state) {   /* the capture's plan: the seqx image on the pod (seq_run.h SEQ_PREP_MORE) */
+    if (r->cap.state || fsets) {   /* the capture's plan, the fault sets' table: the seqx image on the pod (seq_run.h SEQ_PREP_MORE) */
 #if defined(SEQ_PREP_XIP)
         return SEQ_PREP_MORE;
 #else
         if (r->opts.cap_split) return SEQ_PREP_MORE;
-        if ((rc = seq_cap_prep(r, e)) != 0) { seq_run_free(r); return rc; }
+        if ((rc = seq_prep_x(r, e)) != 0) { seq_run_free(r); return rc; }
 #endif
     }
     return seq_prepare_finish(r, e);

@@ -48,6 +48,9 @@ static struct {
     uint64_t shift;          /* how much later than planned chained trains made the steps after them */
     int8_t   path, ch;       /* dac_out: the analog path and DAC channel in the plan (-3: not read yet) */
     bool     dac_idle;       /* no DAC stream plays (after a dac_out with a level) */
+    bool     alone;          /* planning a step alone: the table it runs on is not the plan's (a fault set's restore after
+                                its action, safe_state after any body step), so a gpio step writes its pin even when the
+                                plan's table already shows that state */
     int16_t  pwr_out;        /* target_power: the power expander's output register in the plan (-1: not read yet) */
     bool     pwr_bad;        /* a delayed change: the plan cannot follow the register */
     int64_t  path_t;         /* ticks: when the plan last moved the analog path (long before t0: before the run) */
@@ -127,6 +130,7 @@ static int prep_gpio(const char *json, bool reaped, seq_frame_t *f, char *code, 
     const bool p0 = board_caps()->la_5v && la_pins_pull_auto(la, io, &s0);
     uint16_t changed = 0, affected = 0;
     if (!la_pins_gpio_apply(&req, la_pull_mask_now(), &changed, &affected, err, sizeof(err))) return refuse(err, code, cc, why, wc);
+    if (s.alone && (req.has_mode || req.has_level)) changed |= (uint16_t)(1u << (la - 1u));
     const bool p1 = board_caps()->la_5v && la_pins_pull_auto(la, io, &s1);
     if (p0 != p1 || s0 != s1) return best(why, wc, "the step changes the pin's pull-up (5 V mode)");
     memset(f, 0, sizeof(*f));
@@ -417,7 +421,9 @@ int seq_pod_split_prep(void *ctx, const char *json, uint8_t sec, uint64_t t, seq
             s.ch = (int8_t)dac_quad_path_channel(p);
             s.dac_idle = true;
         }
+        s.alone = true;
         const int rc = seq_pod_split_prep(ctx, json, (uint8_t)(sec & ~(SEQ_SEC_ALONE | SEQ_SEC_MD)), t, f, code, cc, why, wc);
+        s.alone = false;
         la_pins_snap_restore(&k);
         s.path = path; s.ch = ch; s.dac_idle = idle; s.path_t = path_t;
         return rc;
