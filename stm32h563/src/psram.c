@@ -38,7 +38,7 @@
 #include <string.h>
 #include <stdio.h>
 
-/* The diagnostics (psram_diag, psram_test): -Os, flash for the request ids (2026-12-10). */
+/* Boot (psram_init) and the diagnostics (psram_diag, psram_test): -Os, flash for the request ids (2026-12-10). */
 #if defined(__arm__)
 #define PSRAM_COLD __attribute__((optimize("Os")))
 #else
@@ -360,7 +360,7 @@ int psram_write(uint32_t addr, const uint8_t *buf, uint32_t len)  /* QPI 0x38; b
     return 0;
 }
 
-int psram_init(void)
+PSRAM_COLD int psram_init(void)
 {
     RCC_PeriphCLKInitTypeDef pclk = {0};
     GPIO_InitTypeDef g = {0};

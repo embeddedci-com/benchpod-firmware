@@ -38,9 +38,11 @@ void req_ids_reply(int slot, const uint8_t *buf, size_t n);
    away) is done with ok unknown: a repeat says "ok":null. */
 void req_ids_end(int slot);
 
-/* A line (NUL-terminated) whose req_id is running: the hw worker answers it during a sync run
-   (command_handler_light) so the client learns the run_id at once. */
-bool req_ids_running(const char *json);
+/* A line whose req_id is running: the hw worker answers it during a sync run (command_handler_light)
+   so the client learns the run_id at once. Any length (n bytes, not NUL-terminated, spaces as sent: a
+   sync run's line carries the SDK's wiring and is not copied): the first "req_id" key, a plain string
+   (no backslash) or a number. */
+bool req_ids_running_raw(const uint8_t *p, size_t n);
 
 /* The live sequence run's id, 0 for none (seq_cmd.c; the tests define their own). */
 uint32_t seq_cmd_live_run(void);

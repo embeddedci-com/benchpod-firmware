@@ -23,15 +23,19 @@ static uint8_t   s_next;
 
 void req_ids_reset(void) { memset(s_ent, 0, sizeof(s_ent)); s_next = 0; }
 
+static uint64_t hash(const char *p, size_t n) {
+    uint64_t h = 14695981039346656037ull;
+    while (n--) h = (h ^ (uint8_t)*p++) * 1099511628211ull;
+    return (h | 1u) & ~(uint64_t)0 >> 1;   /* never 0 (empty) or UINT64_MAX (bad) */
+}
+
 /* The id's hash, 0 when the line has none, UINT64_MAX when it is not 1 to 64 characters. */
 static uint64_t id_hash(const char *json) {
     char id[REQ_ID_MAX + 1u];
     const int f = bp_json_get_fit(json, "req_id", id, sizeof(id));
     if (f == 0) return 0;
     if (f < 0 || !id[0]) return UINT64_MAX;
-    uint64_t h = 14695981039346656037ull;
-    for (const char *p = id; *p; p++) h = (h ^ (uint8_t)*p) * 1099511628211ull;
-    return (h | 1u) & ~(uint64_t)0 >> 1;   /* never 0 (empty) or UINT64_MAX (bad) */
+    return hash(id, strlen(id));
 }
 
 static req_ent_t *find(uint64_t h) {
@@ -40,10 +44,24 @@ static req_ent_t *find(uint64_t h) {
     return NULL;
 }
 
-bool req_ids_running(const char *json) {
-    const uint64_t h = id_hash(json);
-    const req_ent_t *e = (h && h != UINT64_MAX) ? find(h) : NULL;
-    return e && e->state == R_RUNNING;
+bool req_ids_running_raw(const uint8_t *p, size_t n) {
+    static const char k[] = "\"req_id\"";
+    for (size_t i = 0; i + sizeof(k) - 1u < n; i++) {
+        if (memcmp(p + i, k, sizeof(k) - 1u)) continue;
+        size_t j = i + sizeof(k) - 1u;
+        while (j < n && (p[j] == ' ' || p[j] == '\t')) j++;
+        if (j >= n || p[j++] != ':') continue;
+        while (j < n && (p[j] == ' ' || p[j] == '\t')) j++;
+        const bool str = j < n && p[j] == '"';
+        j += str;
+        size_t e = j;
+        while (e < n && e - j <= REQ_ID_MAX &&
+               (str ? (p[e] != '"' && p[e] != '\\') : (p[e] >= '0' && p[e] <= '9'))) e++;
+        if (e == j || e - j > REQ_ID_MAX || e >= n || (str && p[e] != '"')) return false;   /* escapes: not light */
+        const req_ent_t *en = find(hash((const char *)p + j, e - j));
+        return en && en->state == R_RUNNING;
+    }
+    return false;
 }
 
 int req_ids_begin(const char *json, bool record, int *slot, char *reply, size_t *len) {

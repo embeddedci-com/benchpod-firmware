@@ -12,6 +12,8 @@ static int failures;
 static uint32_t g_live;
 uint32_t seq_cmd_live_run(void) { return g_live; }
 
+static bool req_ids_running(const char *j) { return req_ids_running_raw((const uint8_t *)j, strlen(j)); }
+
 static char g_rep[REQ_REPLY_MAX];
 static size_t g_len;
 
@@ -135,6 +137,19 @@ static void test_keeps_last_8(void) {
     }
 }
 
+/* The raw check: spaces as sent, a number, escapes and a nested look-alike. */
+static void test_running_raw(void) {
+    req_ids_reset();
+    int slot;
+    CHECK(begin("{\"req_id\":\"ab-1\"}", true, &slot) == 1, "record");
+    CHECK(req_ids_running("{\"cmd\": \"sequence\", \"req_id\" : \"ab-1\"}"), "spaces around the colon");
+    CHECK(!req_ids_running("{\"req_id\":\"ab-1"), "no closing quote");
+    CHECK(!req_ids_running("{\"req_id\":\"ab\\-1\"}"), "an escape is not light");
+    CHECK(!req_ids_running("{\"req_id\":\"ab-12\"}") && !req_ids_running("{\"req_id\":\"\"}"), "another or empty id");
+    CHECK(begin("{\"req_id\":77}", true, &slot) == 1, "record a number");
+    CHECK(req_ids_running("{\"req_id\": 77,\"cmd\":\"x\"}") && !req_ids_running("{\"req_id\":\"77x\"}"), "a number");
+}
+
 int main(void) {
     test_no_id();
     test_bad_id();
@@ -145,6 +160,7 @@ int main(void) {
     test_reads_not_recorded();
     test_numeric_id();
     test_keeps_last_8();
+    test_running_raw();
     if (failures) { printf("test_req_ids: %d FAILED\n", failures); return 1; }
     printf("test_req_ids: all passed\n");
     return 0;

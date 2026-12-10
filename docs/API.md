@@ -182,7 +182,7 @@ The same id again does not run the command and answers:
 
 | Field | Meaning |
 |-------|---------|
-| `state` | `done`: the first run finished. `running`: it is still running (a sync `sequence` run: the resend is answered during the run, between its steps). |
+| `state` | `done`: the first run finished. `running`: it is still running (a sync `sequence` run: the resend is answered during the run, between its steps; see below). |
 | `ok` | The first run's reply: `true` ok, `false` an error, `null` not known (still running, or it sent no reply). |
 | `run_id` | The `run_id` in the first run's reply (a `sequence` run: read its result with `op:"result"`), or the running sequence's; 0 for none. |
 | `code` | The error code of the first run's error reply, when it had one. |
@@ -193,6 +193,11 @@ id. A T0 command (a read) is not recorded and runs again, `req_id` or not. A `re
 or longer than 64 characters is refused with `BP0006` (`missing_argument`). Ids are compared by a
 64-bit hash. An id older than the last 8 recorded commands is forgotten: a resend that late runs the
 command again, so resend at once.
+
+A resend of a running sync `sequence` run is answered during the run when the pod gets the line
+whole in one piece (one write of the line, up to about 1400 bytes, as the SDK sends it; the line may
+be any length within that and `req_id` may be anywhere in it) and the id is a number or a string
+without a backslash. Otherwise the resend waits for the run's end and then gets `state` `done`.
 
 Pods without the feature ignore `req_id`. For them a client resends only read-only commands; for
 others it reports that the command may have run.

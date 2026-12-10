@@ -153,6 +153,20 @@ static void test_lines(void) {
         CHECK(req_ids_begin("{\"req_id\":\"a1\"}", true, &slot, rep, &n) == 1, "record");
         CHECK(LIGHT(0, "{\"cmd\": \"sequence\", \"op\": \"run\", \"req_id\": \"a1\"}\n"), "the running id is not light");
         CHECK(!LIGHT(0, "{\"cmd\":\"sequence\",\"op\":\"run\",\"req_id\":\"a2\"}\n"), "another id is light");
+        /* the SDK's real run line: over 1 KB (its wiring, options), req_id anywhere, spaces as json.dumps writes */
+        char big[1400];
+        size_t n0 = (size_t)snprintf(big, sizeof(big), "{\"cmd\": \"sequence\", \"op\": \"run\", \"wiring\": {");
+        for (int w = 0; w < 60; w++)
+            n0 += (size_t)snprintf(big + n0, sizeof(big) - n0, "%s\"sig%02d\": \"LA%d\"", w ? ", " : "", w, w % 14 + 1);
+        const size_t cut = n0;
+        n0 += (size_t)snprintf(big + n0, sizeof(big) - n0, "}, \"req_id\": \"a1\", \"prog_hash\": \"0123456789abcdef\"}\n");
+        CHECK(n0 >= 1024u && n0 < sizeof(big), "the long line is %zu bytes", n0);
+        CHECK(LIGHT(0, big), "a long line with the running id is not light");
+        char two[1600];
+        snprintf(two, sizeof(two), "{\"cmd\":\"ping\"}\n%s", big);
+        CHECK(LIGHT(0, two), "a ping, then the long resend");
+        memcpy(big + cut, "}, \"req_id\": \"a2\"", 18);
+        CHECK(!LIGHT(0, big), "a long line with another id is light");
         req_ids_end(slot);
         CHECK(!LIGHT(0, "{\"cmd\":\"sequence\",\"op\":\"run\",\"req_id\":\"a1\"}\n"), "a done id is light (it waits its turn)");
     }
