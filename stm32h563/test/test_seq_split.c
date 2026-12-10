@@ -2709,6 +2709,7 @@ static void test_safety(void)
     CHECK(r.failed || r.mon_fault, "fault: failed");
     CHECK(!strcmp(seq_run_status(&r), "failed") && wire_has(CMD_GPIO_SET, 3, 0) == 1 && wire_has(CMD_GPIO_SET, 6, 1) == 0, "fault: the body went on: %s", r.result);
     CHECK(r.result && strstr(r.result, "\"tripped\":true") && strstr(r.result, "\"cat\":\"monitor\""), "fault result: %s", r.result);
+    CHECK(r.result && strstr(r.result, "\"read_ns\":[") && r.mon[0].rd_max[2] > 0, "the sample's parts (read_ns): %s", r.result);
     seq_run_free(&r);
 
     /* on_fail abort: the body stops, no safe_state, finally runs */

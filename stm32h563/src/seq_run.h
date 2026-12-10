@@ -324,6 +324,7 @@ typedef struct {
     uint32_t samples, violations, slipped, errors;
     uint32_t max_gap, max_slip;       /* ticks */
     uint32_t gaps;                    /* gaps over 2 x every (monitor_gap) */
+    uint32_t rd_max[4];               /* ticks, the most a sample took: the reads' pre (an ADC's arm), write, post, the check */
     int64_t  first_viol;              /* the first confirmed violation's sample (ticks from t0b), -1 none */
     float    first_value[SQ_MON_READS], vmin[SQ_MON_READS], vmax[SQ_MON_READS];
 } seq_mon_t;

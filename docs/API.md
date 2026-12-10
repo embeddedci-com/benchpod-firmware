@@ -4695,8 +4695,10 @@ New top-level members (each only when the program uses it):
 
 - `monitors`: per monitor `m`, `name`, `line`, `every_us`, `on_fail`, `confirm`, `start_us`, `end_us`,
   `samples`, `violations`, `read_errors`, `first_violation_us`, `first_value`, `min`, `max` (one value
-  per read), `max_gap_us`, `slipped`, `max_slip_us`, `tripped`, and `reaction_us` when it tripped
-  `safe_state`.
+  per read), `max_gap_us`, `slipped`, `max_slip_us`, `read_ns` (the most one sample's parts took, in ns:
+  the reads' preparation (an ADC read arms its capture), their writes, their read-back and scaling (an ADC
+  read waits for its samples there), and the condition's check), `tripped`, and `reaction_us` when it
+  tripped `safe_state`.
 - `safe_state`: `null` when it did not run, else `reason`, `monitor`, `trigger_us`, `first_effect_us`,
   `reaction_us`, `ok`, `failed_steps`, `ignored`.
 - `link`: `timeout_ms`, `last_seen_us`, `lost` (`null`, `"closed"` or `"timeout"`), `lost_us`.

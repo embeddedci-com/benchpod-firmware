@@ -1386,31 +1386,42 @@ SEQ_COLD static void mon_sample(seq_run_t *r, unsigned k)
     const uint64_t b0 = now_ext(r);
     bool err = false;
     double val[SQ_MON_READS] = { 0, 0 };
+    uint64_t tp[4] = { 0, 0, 0, 0 };   /* the parts' ticks (the monitor's read_ns) */
     for (unsigned j = 0; j < m->nrd; j++) {
         const unsigned ri = m->rd[j];
         const seq_pstep_t *st = &r->steps[ri];
         seq_sres_t *rs = &r->res[ri];
         const seq_frame_t *f = frame_at(r, st->frame);
         rs->ran = 2;
+        uint64_t t = now_ext(r);
         if (f->flags & SEQ_FF_PRE) {
             if (pre_pending(r, f)) posts(r);
             if (!r->h.split_pre || r->h.split_pre(r->h.ctx, f, false) != 0) { err = true; continue; }
         }
-        if (run_split(r, st->frame, now_ext(r), rs) != 0) {
+        uint64_t t1 = now_ext(r);
+        tp[0] += t1 - t;
+        if (run_split(r, st->frame, t1, rs) != 0) {
             if (f->flags & SEQ_FF_PRE) r->h.split_pre(r->h.ctx, f, true);
             rs->ran = 2; err = true; continue;
         }
+        t = now_ext(r);
+        tp[1] += t - t1;
         char why[8];
         double v = 0;
-        if (r->h.split_post && r->h.split_post(r->h.ctx, f, &v, why, sizeof(why)) != 0) { rs->ran = 2; err = true; continue; }
+        const int pr = r->h.split_post ? r->h.split_post(r->h.ctx, f, &v, why, sizeof(why)) : 0;
+        tp[2] += now_ext(r) - t;
+        if (pr != 0) { rs->ran = 2; err = true; continue; }
         rs->value = val[j] = scaled(r, st, v);
         rs->ran = 1;
         if (m->samples == 0u || val[j] < m->vmin[j]) m->vmin[j] = (float)val[j];
         if (m->samples == 0u || val[j] > m->vmax[j]) m->vmax[j] = (float)val[j];
     }
     double c = 0;
+    const uint64_t bc = now_ext(r);
     const bool viol = err || deval(r, r->steps[m->step].expr, 0, &c) != SEQ_EV_OK || c == 0.0;
     const uint64_t b1 = now_ext(r);
+    tp[3] = b1 - bc;
+    for (unsigned q = 0; q < 4u; q++) if (tp[q] > m->rd_max[q]) m->rd_max[q] = (uint32_t)(tp[q] > 0xFFFFFFFFu ? 0xFFFFFFFFu : tp[q]);
     /* the stats: the slip (from when it was due), the gap since the sample before */
     const uint64_t slip = b0 - m->due;
     if (slip > ns_ticks(5000u)) { m->slipped++; if (slip > m->max_slip) m->max_slip = (uint32_t)(slip > 0xFFFFFFFFu ? 0xFFFFFFFFu : slip); }

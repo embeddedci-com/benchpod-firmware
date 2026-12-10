@@ -293,6 +293,9 @@ static void safety_json(const seq_run_t *r, bp_emit_t *e)
             emit_us(e, "max_gap_us", tk_us(m->max_gap));
             bp_emit(e, ",\"slipped\":%lu", (unsigned long)m->slipped);
             emit_us(e, "max_slip_us", tk_us(m->max_slip));
+            if (m->samples)
+                bp_emit(e, ",\"read_ns\":[%lu,%lu,%lu,%lu]", (unsigned long)m->rd_max[0] * 4u, (unsigned long)m->rd_max[1] * 4u,
+                        (unsigned long)m->rd_max[2] * 4u, (unsigned long)m->rd_max[3] * 4u);
             bp_emit(e, ",\"tripped\":%s", m->tripped ? "true" : "false");
             if (m->tripped && m->on_fail == SQ_MON_SAFE && r->trip == SEQ_TRIP_MONITOR && r->trip_mon == k && first >= 0)
                 emit_us(e, "reaction_us", tk_us(first - m->first_viol));
