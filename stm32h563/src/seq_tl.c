@@ -480,6 +480,7 @@ static int op_push(seq_tl_args_t *a)
     if (resync) tl->unknown = 0;
     if (a->plan) a->plan(tl, resync ? SEQ_TL_PLAN_RESYNC : SEQ_TL_PLAN_BEGIN);
     const uint64_t now_tick = a->now_us > a->epoch_us ? (a->now_us - a->epoch_us) * (SEQ_TICKS_PER_S / 1000000u) : 0u;
+    const uint32_t p0 = r->h.ticks ? r->h.ticks(r->h.ctx) : 0u;   /* the plan's time (plan_us) */
     bp_emit_raw(a->e, "\"refused\":[");
     bool first = true;
     const char *p = skip_ws(items + 1);
@@ -539,6 +540,7 @@ static int op_push(seq_tl_args_t *a)
             if (now_tick + lead > tk) {
                 const int64_t late_us = now_tick > tk ? (int64_t)(now_tick - tk) / (int64_t)(SEQ_TICKS_PER_S / 1000000u) : 0;
                 tl->late_arrivals++;
+                tl->late_slots |= 1u << k;   /* its late_arrival is its timing fault: not again when it runs */
                 put_fault(tl, n, SEQ_TLC_TIMING, SEQ_TLF_LATE_ARR, late_us > INT32_MAX ? INT32_MAX : (int32_t)late_us, "", NULL);
                 if (tl->stop & (1u << SEQ_TLC_TIMING)) stop_on(r, tl, SEQ_TLC_TIMING, tl->base + k, "a command arrived after its time (stop_on timing)");
             }
@@ -566,8 +568,9 @@ static int op_push(seq_tl_args_t *a)
     }
     if (a->plan) a->plan(tl, SEQ_TL_PLAN_END);
     char b1[24];
-    bp_emit(a->e, "],\"acc\":%lu,\"free\":%u,\"now_us\":%s,\"state\":\"%s\"", (unsigned long)tl->last_n,
-            (unsigned)(tl->depth - (tl->head - tl->tail)), u64s(a->now_us, b1), tl_state(r));
+    const uint32_t pt = r->h.ticks ? r->h.ticks(r->h.ctx) - p0 : 0u;
+    bp_emit(a->e, "],\"acc\":%lu,\"free\":%u,\"now_us\":%s,\"state\":\"%s\",\"plan_us\":%lu", (unsigned long)tl->last_n,
+            (unsigned)(tl->depth - (tl->head - tl->tail)), u64s(a->now_us, b1), tl_state(r), (unsigned long)(pt / (SEQ_TICKS_PER_S / 1000000u)));
     if (!tl_running(r)) { bp_emit_raw(a->e, ",\"reason\":"); bp_emit_jstr(a->e, tl_reason(r, rb, sizeof(rb))); }
     return 0;
 }

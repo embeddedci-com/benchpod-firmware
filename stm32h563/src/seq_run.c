@@ -2356,7 +2356,8 @@ SEQ_COLD static void tl_retire(seq_run_t *r, seq_tl_t *tl)
     tl->prd = tl->pend[k];
     tl->done_n = tl->n[k];
     const bool ok = rs->ran == 1, mine = r->failed && r->fault_step == i;
-    const bool miss = ok && (rs->hard & SEQ_HR_MISS);   /* step_done's */
+    const bool miss = ok && (rs->hard & SEQ_HR_MISS) && !(tl->late_slots & (1u << k));   /* step_done's; a late arrival's is sent */
+    tl->late_slots &= ~(1u << k);
     seq_tlr_t h;
     memset(&h, 0, sizeof(h));
     h.kind = SEQ_TLR_ITEM;
@@ -2411,9 +2412,9 @@ SEQ_COLD static int tl_body(seq_run_t *r)
     seq_pstep_t *st = &r->steps[i];
     const uint64_t at = st->t;   /* queued: ticks from the epoch (the clock's zero) */
     if (r->h.serve) {   /* a queued command (the next push) where it fits before the item, else at the next gap */
-        const uint64_t now = now_ext(r), m = ns_ticks(SEQ_TL_SERVE_NS * 4u);
+        const uint64_t now = now_ext(r), m = ns_ticks(SEQ_TL_SERVE_NS);
         const uint32_t y = r->y_served;
-        if (at > now + (s_serve_est > m ? s_serve_est : m) + ns_ticks(SEQ_TL_SERVE_NS) && at < now + SEQ_SPIN_TICKS + ns_ticks(SEQ_ASYNC_LOOP_NS)) {
+        if (at > now + (s_serve_est > m ? s_serve_est : m) + ns_ticks(SEQ_TL_SERVE_NS / 2u) && at < now + SEQ_SPIN_TICKS + ns_ticks(SEQ_ASYNC_LOOP_NS)) {
             serve_timed(r);
             if (r->y_served != y) return 1;
         }

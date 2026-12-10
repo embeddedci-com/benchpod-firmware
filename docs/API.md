@@ -5239,18 +5239,19 @@ below that).
 ```
 
 ```json
-{"status":"ok","data":{"refused":[],"acc":2,"free":30,"now_us":81241020,"state":"open"}}
+{"status":"ok","data":{"refused":[],"acc":2,"free":30,"now_us":81241020,"state":"open","plan_us":310}}
 ```
 
 `n` numbers the commands from 1 without gaps; `t_ns` is a multiple of 4 and never decreases; `bi` names the
 built-in (the table below) and `req` is its command, as the built-in sends it. Each command is checked when
 it arrives (the built-in, its constant members, the gates): a refused one is listed in `refused`
 (`{"n","code","name","message"}`), counts as a `step_error`, and does not run. A push sent again is
-ignored (`acc` says the last `n` taken). Refused whole, nothing queued: a skipped `n` (`BP0119`
+ignored (`acc` says the last `n` taken). `plan_us` is the pod's time to check and plan the push. The pod
+answers a push between two queued commands only where it fits, so a push of fewer commands fits closer ones. Refused whole, nothing queued: a skipped `n` (`BP0119`
 `seq_timeline_gap`, with `n`, `expected`), more new commands than `free` (`BP0120` `seq_timeline_full`),
 a decreasing `t_ns` (`BP0102`), a push after the timeline stopped (`BP0118` `seq_timeline_stopped`, with
 `reason`). A command whose time has passed when it arrives runs at once: a `timing` fault with
-`late_arrival`. Setup-only built-ins (`set_la_voltage`, waits) cannot be queued (`BP0101`). The commands
+`late_arrival` (its only fault for running late). Setup-only built-ins (`set_la_voltage`, waits) cannot be queued (`BP0101`). The commands
 run best effort.
 
 **`tl_poll`** `{"run_id":12,"ack":0}` returns what happened after record `ack` (the highest `o` read so far)
