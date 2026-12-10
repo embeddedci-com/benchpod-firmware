@@ -39,7 +39,7 @@ void seq_run_free(seq_run_t *r)
 {
     if (!r->h.release) return;
     r->h.release(r->prog); r->h.release(r->pool); r->h.release(r->steps); r->h.release(r->res); r->h.release(r->reply); r->h.release(r->result);
-    r->h.release(r->ostat); r->h.release(r->occ); r->ostat = NULL; r->occ = NULL;
+    r->h.release(r->ostat); r->h.release(r->occ); r->h.release(r->rdata); r->ostat = NULL; r->occ = NULL; r->rdata = NULL;
     r->reply = NULL; r->prog = NULL; r->pool = NULL; r->steps = NULL; r->res = NULL; r->result = NULL;
 }
 
@@ -267,6 +267,32 @@ static int dyn_req(const seq_run_t *r, const seq_pstep_t *st, char *out, size_t 
     return 0;
 }
 
+/* A reply step's data object, kept for the result (as the command returns it): its offset + 1 in fpga_ts (a best-effort
+   call has no other use for it). Left out when the store is full. */
+static void keep_data(seq_run_t *r, seq_sres_t *rs, const char *reply)
+{
+    const char *d = strstr(reply, "\"data\":{");
+    if (!d) return;
+    d += 7;
+    size_t n = 0;
+    int depth = 0;
+    bool str = false;
+    for (;; n++) {
+        const char c = d[n];
+        if (!c) return;
+        if (str) { if (c == '\\' && d[n + 1]) n++; else if (c == '"') str = false; continue; }
+        if (c == '"') str = true;
+        else if (c == '{' || c == '[') depth++;
+        else if ((c == '}' || c == ']') && --depth == 0) { n++; break; }
+    }
+    if (!r->rdata && r->h.alloc) r->rdata = r->h.alloc(SEQ_RDATA_MAX);
+    if (!r->rdata || r->rdata_len + n + 1u > SEQ_RDATA_MAX) return;
+    memcpy(r->rdata + r->rdata_len, d, n);
+    r->rdata[r->rdata_len + n] = '\0';
+    rs->fpga_ts = (int64_t)r->rdata_len + 1;
+    r->rdata_len = (uint16_t)(r->rdata_len + n + 1u);
+}
+
 /* A best-effort step (the whole handler at its time) or a check: not the masked path, small. */
 #if defined(__GNUC__) && !defined(__clang__)
 __attribute__((noinline, optimize("Os")))
@@ -308,7 +334,10 @@ static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t issued)
                 rs->ran = 2;
                 faultm(r, i, SEQ_FM_NO_VALUE);
             }
-        } else if (st->ret == SEQ_RET_REPLY) rs->value = 1.0;
+        } else if (st->ret == SEQ_RET_REPLY) {
+            rs->value = 1.0;
+            keep_data(r, rs, reply);
+        }
     } else if (st->kind == SQ_K_CHECK) {
         double v = 0;
         int er;

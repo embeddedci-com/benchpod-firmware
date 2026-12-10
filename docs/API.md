@@ -4180,7 +4180,9 @@ The result:
 
 `status` is `done`, `failed` or `aborted`. Times are microseconds since the start of the step's section
 (the body, or `finally`); setup steps have none. A fault in setup skips the body but still runs `finally` (setup may have changed state); a fault in
-the body stops it and runs `finally`. `late_us` is how late a step started after its planned time.
+the body stops it and runs `finally`. `late_us` is how late a step started after its planned time. A read's step
+carries `data`: `{"value":...}` for a read bound to a variable, and the command's own `data` object
+for a call that returns a reply (`bp.power_status()`, each pass of a loop its own; at most 2 KB of them a run).
 
 Errors: `BP0097` (`seq_compile_error`, with `line`, `col`, `message`, `fix`), `BP0098`
 (`seq_unknown_builtin`), `BP0099` (`seq_not_supported_yet`), `BP0100` (`seq_bad_argument`, with `step` and

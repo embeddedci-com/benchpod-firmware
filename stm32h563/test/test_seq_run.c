@@ -40,6 +40,7 @@ static void f_exec(void *c, const char *json, char *reply, size_t cap)
     if (g_fail_verb && strstr(json, g_fail_verb)) snprintf(reply, cap, "{\"status\":\"error\",\"code\":\"BP0012\",\"message\":\"nope\"}\n");
     else if (strstr(json, "\"adc_read\"")) snprintf(reply, cap, "{\"status\":\"ok\",\"data\":{\"mv\":%s}}\n", !g_adc_at ? "3300.0" : g_clock < g_adc_at ? "500.0" : "2000.0");
     else if (strstr(json, "\"mode\":\"input\"") || !strcmp(json, "{\"cmd\":\"gpio\"}")) snprintf(reply, cap, "{\"status\":\"ok\",\"data\":{\"levels\":4}}\n");
+    else if (strstr(json, "\"power_status\"")) snprintf(reply, cap, "{\"status\":\"ok\",\"data\":{\"internal\":{\"ok\":true,\"bus_mv\":4902,\"current_ua\":%u},\"note\":\"a}b\"}}\n", 100u + g_ncalls);
     else snprintf(reply, cap, "{\"status\":\"ok\"}\n");
 }
 static bool f_gate(void *c, const char *verb, const char *json, char *code, size_t cc, char *why, size_t wc)
@@ -765,6 +766,19 @@ static void test_adc_wait(void)
 
 /* bp.can.wait_for: a frame from before is dropped, one with another id or other data is not it, the matching one is;
    the steps after it count from when the pod saw it; a timeout; CAN not started. */
+/* A step that returns a reply (power_status): its data object in the result, every occurrence its own. */
+static void test_reply_data(void)
+{
+    seq_run_t r;
+    const char *src = "def f(bp):\n    bp.power_status()\n    for i in range(2):\n        p = bp.power_status()\n        sleep(1 * ms)\n";
+    if (run_src(src, &r) == 0) {
+        CHECK(!r.failed && strstr(r.result, "\"data\":{\"internal\":{\"ok\":true,\"bus_mv\":4902,\"current_ua\":101},\"note\":\"a}b\"}"),
+              "reply data: %s", r.result);
+        CHECK(strstr(r.result, "\"current_ua\":102}") && strstr(r.result, "\"current_ua\":103}"), "each pass its own: %s", r.result);
+        seq_run_free(&r);
+    }
+}
+
 static void test_can_wait(void)
 {
     seq_run_t r;
@@ -809,6 +823,7 @@ int main(void)
     test_uart_wait();
     test_adc_wait();
     test_can_wait();
+    test_reply_data();
     test_vars();
     test_flow_capture();
     test_flow_loop();

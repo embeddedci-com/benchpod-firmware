@@ -25,6 +25,7 @@
 #define SEQ_SPIN_TICKS    375000ull
 #define SEQ_REPLY_MAX     1792u
 #define SEQ_RESULT_MAX    (24u * 1024u)
+#define SEQ_RDATA_MAX     2048u   /* the reply steps' data objects, for the result; a step's: fpga_ts = its offset + 1 */
 #define SEQ_POOL_MAX      (24u * 1024u)
 
 /* Standard or URL base64, padding optional. 0 ok, -1 malformed or out too small. */
@@ -279,6 +280,8 @@ typedef struct seq_run {
     uint32_t    pool_len, pool_cap;
     seq_sres_t *res;
     char       *reply;                /* one reply of a command (SEQ_REPLY_MAX) */
+    char       *rdata;                /* the data objects of the steps that return a reply (SEQ_RDATA_MAX, on the first) */
+    uint16_t    rdata_len;
     /* execution */
     uint8_t     phase;                /* 0 setup, 1 body, 2 finally, 3 done */
     uint16_t    next;

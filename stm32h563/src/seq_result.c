@@ -171,7 +171,8 @@ static bool step_json(bp_emit_t *e, const seq_run_t *r, unsigned i, const seq_sr
     if (rs->ran) {
         if (st->sec != SQ_SEC_SETUP) bp_emit(e, ",\"issued_us\":%ld,\"end_us\":%ld,\"late_us\":%ld", rnd(rs->issued_us + ssh), rnd(rs->end_us + ssh), (long)rs->late_us);
         bp_emit(e, ",\"ok\":%s", rs->ran == 1 ? "true" : "false");
-        if (st->flags & SQ_SF_RESULT && rs->ran == 1) { char nb[40]; seq_fmt_num(rs->value, nb, sizeof(nb)); bp_emit(e, ",\"data\":{\"value\":%s}", nb); }
+        if (st->ret == SEQ_RET_REPLY && rs->ran == 1 && rs->fpga_ts > 0 && r->rdata) bp_emit(e, ",\"data\":%s", r->rdata + rs->fpga_ts - 1);
+        else if (st->flags & SQ_SF_RESULT && rs->ran == 1) { char nb[40]; seq_fmt_num(rs->value, nb, sizeof(nb)); bp_emit(e, ",\"data\":{\"value\":%s}", nb); }
     } else bp_emit_raw(e, ",\"ok\":false,\"ran\":false");
     const bool bnd = st->level != SEQ_LV_BEST_EFFORT;
     if (st->sec != SQ_SEC_SETUP) {
