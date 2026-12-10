@@ -762,6 +762,7 @@ SEQ_COLD static int wait_begin(seq_run_t *r, int la, uint8_t edge, uint32_t to_u
 {
     if (!armed && (!r->h.hard_edge || r->h.hard_edge(r->h.ctx, (uint8_t)((la - 1) | (edge << 4))) != 0)) return -1;
     r->w_set = r->w_poll = armed ? set_at : now_ext(r);
+    r->w_sync = 0;
     r->w_dl = r->w_set + (uint64_t)to_us * (SEQ_TICKS_PER_S / 1000000u);
     r->wslow = to_us > SEQ_WAIT_SPIN_MAX_US;
     return 0;
@@ -877,7 +878,15 @@ SEQ_COLD static int wait_poll(seq_run_t *r)
         /* exact only when the poll before this one was less than a counter period (2.73 ms) ago: else the edge
            may be older than the 16-bit timestamp tells */
         bool exact = r->hard_ok && s1 - r->w_poll < ns_ticks(SEQ_WAIT_POLL_GAP_NS);
-        if (exact) {
+        /* the edge came between the last poll and the poll's sync edge (a few us): the sync edge's timestamp
+           replaced the edge's. The edge is at the sync edge, give or take those us: not exact */
+        const bool over = exact && r->w_sync && r->w_sync == r->hl_tick && h_ts16(b) == ((uint32_t)r->hl_ts & 0xFFFFu);
+        if (over) {
+            exact = false;
+            tick = r->hl_tick;
+            eq = r->hl_ts << 16;
+            ts = r->hl_ts;
+        } else if (exact) {
             /* after a long wait, a sync edge right now, and the edge's timestamp back from it (less than a period
                before it): the anchor of a long wait is old, its prediction off by the ratio's error times the wait
                (3 ppm over 60 s: 4320 clocks), and an unwrap against it lost a period. Not after a short one (an anchor
@@ -925,7 +934,12 @@ SEQ_COLD static int wait_poll(seq_run_t *r)
         return 1;
     }
     r->w_poll = s1;
-    if (sr == 0 && s1 <= r->w_dl) return r->wslow ? 0 : 1;
+    if (sr == 0 && s1 <= r->w_dl) {
+        /* the hard steps' anchor kept fresh while the wait runs (every 20 ms, between polls): at the edge, the sync
+           edge an old anchor needs (above) would sit between the edge seen and the step after it (22 us) */
+        if (r->hard_ok && s1 - r->hl_tick > HARD_REFRESH_TICKS && hard_reanchor(r) == 0) r->w_sync = r->hl_tick;
+        return r->wslow ? 0 : 1;
+    }
     /* the timeout (or the status read failed): a wait_timeout / start_timeout fault, the body stops, finally runs */
     wait_end(r);
     if (!start) { r->res[i].ran = 2; r->res[i].issued_us = sto_us((int64_t)(r->w_set - r->t0)); r->res[i].end_us = sto_us((int64_t)(s1 - r->t0)); }

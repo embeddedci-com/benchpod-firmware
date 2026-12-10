@@ -492,6 +492,7 @@ static bool     g_is_armed;
 static uint8_t  g_hcount, g_hflags;
 static uint32_t g_ts_apply;
 static unsigned g_unarmed_edges, g_applies;
+static uint64_t g_sync_clock[16];   /* the sync edges' ticks, from index 1 */
 static uint64_t g_edge_clock[64];       /* the ticks of the applies */
 static uint32_t fpga_at(uint64_t tick) { return (uint32_t)(g_fpga_off + (uint64_t)((double)tick * 0.096 * (1.0 + g_ppm * 1e-6))) & 0xFFFFu; }
 static bool h_hard_avail(void *c) { (void)c; return g_hard; }
@@ -541,7 +542,12 @@ static int h_hard_wait(void *c, uint32_t at)
 {
     (void)c; (void)at;
     if (g_clock < g_fire) g_clock = g_fire + 10u;
-    if (!g_is_armed) { g_hflags |= SEQ_HS_UNARMED; g_ts_apply = fpga_at(g_fire); g_unarmed_edges++; return 1; }
+    if (!g_is_armed) {   /* a latched edge before the sync edge: its timestamp is replaced (PROTOCOL.md 0x49) */
+        edge_check();
+        g_hflags |= SEQ_HS_UNARMED; g_ts_apply = fpga_at(g_fire); g_unarmed_edges++;
+        if (g_unarmed_edges < 16u) g_sync_clock[g_unarmed_edges] = g_fire;
+        return 1;
+    }
     g_is_armed = false;
     g_hcount = (uint8_t)((g_hcount + 1u) & 0x0Fu);
     g_ts_apply = (fpga_at(g_fire) + (uint32_t)g_skew_clk) & 0xFFFFu;
@@ -2112,6 +2118,51 @@ static void test_wait(void)
     }
     CHECK(strstr(res, "\"t0_source\":\"timer\"") && !strstr(res, "guarantee_broken"), "result: %s", res);
     seq_run_free(&r);
+
+    /* a 100 ms wait (spun) whose edge comes after 61 ms: the anchor kept fresh between the polls (a sync edge every
+       20 ms), none between the edge seen and the step after it; an edge in the few us between a poll and its sync
+       edge (whose timestamp replaces the edge's) is taken at the sync edge, not exact */
+    static const char *k_wl =
+        "def f(bp):\n"
+        "    bp.gpio(3).high()\n"                                  /* 0 */
+        "    bp.wait_for(rising(6), timeout=100 * ms)\n"           /* 1 */
+        "    bp.gpio(3).low()\n"                                   /* 2 */
+        "    sleep(100 * us)\n"                                    /* 3 */
+        "    bp.gpio(4).high()\n";                                 /* 4 */
+    {
+        uint64_t sync3 = 0, set = 0;
+        for (int pass = 0; pass < 2; pass++) {
+            hard_reset();
+            seq_hard_k_cache = 0.096 * (1 + 39e-6);
+            CHECK(prep(&r, k_wl, NULL, &e) == 0, "prepare long: %s", e.msg);
+            g_edge_delay = 61u * SEQ_TICKS_PER_S / 1000u;
+            seq_run_sync(&r);
+            const char *rl = r.result ? r.result : "";
+            CHECK(!r.failed && r.res[1].ran == 1 && r.res[1].hard == SEQ_HR_APPLIED, "long wait %d: %s", pass, rl);
+            CHECK(g_unarmed_edges >= 3 && g_unarmed_edges <= 5, "long wait %d: %u sync edges (the start's, then every 20 ms)", pass, g_unarmed_edges);
+            for (unsigned i = 2; i < 5; i += 2)
+                CHECK(r.res[i].hard == SEQ_HR_APPLIED && r.res[i].late_ns > -1000 && r.res[i].late_ns < 1000, "long wait step %u: hard %u late %d ns",
+                      i, r.res[i].hard, (int)r.res[i].late_ns);
+            CHECK(!strstr(rl, "guarantee_broken") && !strstr(rl, "\"cat\":\"timing\""), "long wait %d: %s", pass, rl);
+            if (pass == 0) { sync3 = g_unarmed_edges >= 3 ? g_sync_clock[3] : 0; set = g_edge_last - g_edge_delay; }   /* the latch's tick */
+            seq_run_free(&r);
+        }
+        /* the overwrite: the edge just before the third sync edge (after the poll that came before it) */
+        CHECK(sync3 > set, "the third sync edge after the latch");
+        hard_reset();
+        seq_hard_k_cache = 0.096 * (1 + 39e-6);
+        CHECK(prep(&r, k_wl, NULL, &e) == 0, "prepare over 2: %s", e.msg);
+        g_edge_delay = sync3 - 200u - set;   /* 0.8 us before it */
+        seq_run_sync(&r);
+        const char *ro = r.result ? r.result : "";
+        CHECK(!r.failed && r.res[1].ran == 1 && r.res[1].hard == 0, "over: the wait ran, not exact (hard %u): %s", r.res[1].hard, ro);
+        {
+            const double d = (double)(int16_t)(uint16_t)((uint32_t)r.res[1].fpga_ts - fpga_at(sync3));
+            CHECK(d > -3.0 && d < 3.0, "over: the edge at the sync edge (%+.1f clocks)", d);
+        }
+        CHECK(r.res[2].hard == SEQ_HR_APPLIED && r.res[2].late_ns < 2000, "over: the step after it: hard %u late %d", r.res[2].hard, (int)r.res[2].late_ns);
+        seq_run_free(&r);
+    }
 
     /* the timeout: wait_timeout, the steps after it do not run, finally does */
     hard_reset();

@@ -456,6 +456,7 @@ typedef struct seq_run {
     uint8_t     uwin[SEQ_UART_PAT_MAX];   /* bp.uart.wait_for: the last bytes received (un of them) */
     uint8_t     un;
     uint64_t    w_poll;               /* the edge wait's last status read (a gap over a counter period: not exact) */
+    uint64_t    w_sync;               /* the edge wait's last sync edge (the anchor kept fresh between polls), 0 none */
     uint64_t    w_pre;                /* the step before the wait set the latch at this tick (0: the wait sets it) */
     int8_t      start_la;             /* start_on's pin (0: none) */
     uint8_t     start_edge;           /* SEQ_EDGE_* */
