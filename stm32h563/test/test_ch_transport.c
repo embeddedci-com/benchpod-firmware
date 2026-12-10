@@ -138,7 +138,10 @@ static void test_lines(void) {
     CHECK(!LIGHT(0, "ng\"}\n"), "light after a partial line");
     feed(0, "ng\"}\n");
     reset_conn(2);
-    CHECK(!LIGHT(2, "{\"cmd\":\"ping\"}\n"), "light before the protocol is known");
+    /* a new connection's first line (bench 9: its first ping waited for the whole run): JSON by its first byte */
+    CHECK(LIGHT(2, " {\"cmd\":\"ping\"}\n") && !LIGHT(2, "*IDN?\n") && !LIGHT(2, "{\"cmd\":\"status\"}\n"),
+          "a new connection's ping");
+    CHECK(conn_proto(2) == PROTO_UNKNOWN, "the light check set the protocol");
 #undef LIGHT
 }
 

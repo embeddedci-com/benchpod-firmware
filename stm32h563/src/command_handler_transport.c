@@ -116,9 +116,14 @@ static void proto_refuse(int conn_id, proto_t p) {
 }
 
 bool command_handler_light(int conn_id, const uint8_t *buf, size_t len) {
-    if (conn_id < 0 || conn_id >= CH_MAX_CONN || proto[conn_id] != PROTO_JSON || line_asm[conn_id].len ||
-        line_asm[conn_id].discarding || !len || buf[len - 1u] != '\n')
+    if (conn_id < 0 || conn_id >= CH_MAX_CONN || line_asm[conn_id].len || line_asm[conn_id].discarding || !len ||
+        buf[len - 1u] != '\n')
         return false;
+    if (proto[conn_id] != PROTO_JSON) {   /* a new connection's first bytes (bench 9: its first ping waited for the run) */
+        size_t k = 0;
+        while (k < len && (buf[k] == ' ' || buf[k] == '\t')) k++;
+        if (proto[conn_id] != PROTO_UNKNOWN || k == len || buf[k] != '{' || !proto_served(conn_id, PROTO_JSON)) return false;
+    }
     /* a ping, or a timed sequence's status or abort (the run's client polls it, bench 9: an async run's status
        polls held every ping behind them) */
     static const char k_ping[] = "\"cmd\":\"ping\"", k_seq[] = "\"cmd\":\"sequence\"";
