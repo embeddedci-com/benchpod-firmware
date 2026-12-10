@@ -46,6 +46,11 @@ typedef struct {
     bool             skip_hw;          /* boot_guard_skip_hw(): safe mode */
     bool             has_analog;       /* board_caps()->analog.present */
     bool             module_off;       /* module_is_off(): the analog module is switched off */
+    bool             seq_step;         /* a step of a running sequence (seq_cmd.h): it passed checks
+                                          1-3 as its origin when the run was prepared, so only 4-5
+                                          apply. The origin's connection may be gone by then (a
+                                          dropped link trips the run): its safe_state and finally
+                                          steps must still run */
 } cmd_gate_ctx_t;
 
 /* A cloud job holding the pod is refused as lease_busy (BP0025) with this holder and the cloud
