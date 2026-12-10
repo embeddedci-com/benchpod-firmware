@@ -4842,13 +4842,41 @@ with fault_set("stuck_low", when=bp.adc_read("ext") > 1.5, until=bp.gpio("ACK").
 (at most two) with comparisons, `and`, `or`. Each is a monitor: together with the `monitor()` statements a program
 has at most 4, within the same load budget, and they sample while the body runs. A switch from a condition comes one
 sample period (or `confirm` periods) after the condition starts to hold, plus the switch itself; `duration` is timed by the
-executor and counts during the body. Edge conditions (`rising(pin)`), CAN frames and `repeat=True` come later
-(`BP0099`).
+executor and counts during the body. CAN frames (`can_frame(...)`) and `repeat=True` come later (`BP0099`).
+
+`when` and `until` may also be an edge on an LA pin, `rising(pin)`, `falling(pin)` or `edge(pin)` (either), with
+gateware 71 or later:
+
+```python
+with fault_set("glitch", when=rising("ACK"), duration=200 * us):
+    bp.gpio("READY").low()
+```
+
+The gateware runs the set's bounded actions itself on the edge (the FPGA's edge latch replays them, like a hard
+step), so the switch comes a few FPGA clocks after the edge whatever the MCU is doing; the set's other actions
+(`bp.sensor.fault`, `bp.can.fault`) run when the executor sees the latch, within about 50 us. `until` on an edge
+replays the restores the same way. The switch's `t_us` is the edge's FPGA timestamp. The pin may be one a set or the
+body drives (a loopback), but not the run's `trigger_out` or `mark_steps` pin. `every` and `confirm` do not apply to
+an edge.
+
+The pod has one edge latch and one arm buffer, and a set switched by an edge holds both for the whole body:
+
+* a program has at most one such set (`BP0116`, reason `latch_in_use`);
+* no step of the run runs hard: `require="hard"` is refused with `BP0110` `seq_schedule_conflict`, resource
+  `latch_in_use`, and the body's steps run bounded;
+* `bp.wait_for` on an edge and the run's `start_on` are refused with `BP0113` `seq_wait_unavailable`, reason
+  `latch_in_use`.
+
+The body's bounded FPGA steps still run while the latch is armed. An edge that comes while one of them holds the
+FPGA's link is latched and replayed right after it, a few microseconds late; the switch then says
+`"deferred":true` with `"level":"bounded"` (else `"level":"hard"`), and its `t_us` is still the edge's.
+Older gateware refuses an edge-switched set with `BP0116` reason `gateware`.
 
 The body and the tasks must not drive a set's pins themselves: a step that writes one is refused before the run
 with `BP0114` `seq_resource_shared`, as two tasks on one pin are. They may read them. A set that cannot run is
 refused with `BP0116` `seq_fault_set_unavailable` and a reason: `too_many`, `action` (a call that is not a fault
-action, or a wait, condition or assignment in the block), `restore` (a pin the set cannot put back).
+action, or a wait, condition or assignment in the block), `restore` (a pin the set cannot put back),
+`latch_in_use` (a second set switched by an edge) or `gateware` (an edge-switched set on gateware older than 71).
 
 New calls: `bp.can.fault(id, action, byte=0, xor=255, count=0, every=1, ext=False, mask=None)`,
 `bp.can.fault_remove(id, action, ext=False)` and `bp.can.fault_clear()` ([`can_fault`](#can_fault--fault-injection)),
@@ -4857,12 +4885,15 @@ also outside a set, in `setup()` and the body.
 **Result.** `fault_sets` (only when the program has sets): per set `name`, `line`, `duration_us` (with `duration`),
 `switches` (the first 8: `on`, `source` (`"step"`, `"when"`, `"until"`, `"duration"`, or `"end"` for the switch-off at
 the body's end), `t_us` from t0, `step`, `task` when a task switched it, and `took_us`, how long the switch's
-actions or restores took), `switch_count` (all switches) and
+actions or restores took; a switch from an edge adds `"edge":true`, `level` and, when a bounded step held the link,
+`"deferred":true`), `switch_count` (all switches) and
 `noop`. A `when` or `until` is listed in `monitors` with `"on_fail":"fault_set"`, `"switch":"when"` or `"until"`, the
 set's name, and `first_violation_us` the sample that first switched it. A sample that may switch its set waits until
 the switch also fits before the next timed step's window. A set's GPIO actions and restores run bounded also on a
 pin the body reads. The set's actions and restores are in `steps` with
 `"sec":"fault_set"`, with their times. Programs with sets are format version 4.
+
+Feature `sequence_faults` (rev 39).
 
 ### Capture during a run
 

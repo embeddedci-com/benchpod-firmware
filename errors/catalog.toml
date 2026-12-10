@@ -1434,7 +1434,7 @@ area = "protocol"
 since = "next"
 args = { step = "int", line = "int", other = "int", resource = "str", detail = "str" }
 message = "Step {step} (line {line}) collides with step {other} on {resource}: {detail}"
-cause = "Two timed steps need the same resource at the same time: two bounded steps closer than their writes take on the FPGA link, a step train that starts while another still runs, or one write that would hold interrupts off longer than 60 us. Step -1 is the trigger_out pulse at t0. Nothing ran."
+cause = "Two timed steps need the same resource at the same time: two bounded steps closer than their writes take on the FPGA link, a step train that starts while another still runs, or one write that would hold interrupts off longer than 60 us. Step -1 is the trigger_out pulse at t0. Resource latch_in_use: require=\"hard\" in a run with a fault set switched by an edge, which holds the arm buffer for the whole body (its steps run bounded). Nothing ran."
 [BP0110.fix]
 sdk = "leave more time between the two steps, move one to another resource, or pass allow_overlap=True to run them anyway (the result then marks the pair)"
 cli = "leave more time between the two steps, or run with --allow-overlap"
@@ -1473,7 +1473,7 @@ area = "protocol"
 since = "next"
 args = { step = "int", line = "int", reason = "str", detail = "str", fix = "str" }
 message = "Step {step} (line {line}) cannot wait for its edge ({reason}): {detail}"
-cause = "A bp.wait_for step, or the run's start_on option (step -1), waits for an edge on an LA pin with the FPGA's edge latch. reason says why it cannot: gateware (older than version 70, no edge latch), pin (the pod drives the pin: an output, a bus or an emulation on it, or the run's trigger_out or mark_steps pin), trigger_out (start_on with trigger_out: t0 is the external edge), capture (start_on with a run's capture), uart (bp.uart.wait_for: a UART session holds the pod's UART; close it first). Nothing ran."
+cause = "A bp.wait_for step, or the run's start_on option (step -1), waits for an edge on an LA pin with the FPGA's edge latch. reason says why it cannot: gateware (older than version 70, no edge latch), pin (the pod drives the pin: an output, a bus or an emulation on it, or the run's trigger_out or mark_steps pin), trigger_out (start_on with trigger_out: t0 is the external edge), capture (start_on with a run's capture), uart (bp.uart.wait_for: a UART session holds the pod's UART; close it first), latch_in_use (a fault set switched by an edge holds the edge latch for the whole body). Nothing ran."
 [BP0113.fix]
 sdk = "follow the fix in the error: make the pin an input, drop trigger_out or the capture, or update the pod's firmware"
 cli = "make the pin an input, drop trigger_out or the capture, or update the pod's firmware, then run again"
@@ -1512,7 +1512,7 @@ area = "protocol"
 since = "next"
 args = { step = "int", line = "int", reason = "str", detail = "str", fix = "str" }
 message = "Fault set at line {line} cannot run ({reason}): {detail}"
-cause = "A with fault_set(...) block of a timed sequence groups faults that a step switches on and off. reason says why it cannot run: too_many (more than 4 sets, more than 8 actions in one set or 16 in all), action (the block holds something that is not a fault action, or one with no way back: fault sets take bp.gpio(pin) high, low, set, open_drain, input and release, bp.sensor.fault and bp.can.fault), restore (a pin the set cannot put back, for example one a bus or UART uses), latch_in_use (two edge-switched sets armed at once), gateware (an edge-switched set needs gateware 70 or later). Nothing ran."
+cause = "A with fault_set(...) block of a timed sequence groups faults that a step switches on and off. reason says why it cannot run: too_many (more than 4 sets, more than 8 actions in one set or 16 in all), action (the block holds something that is not a fault action, or one with no way back: fault sets take bp.gpio(pin) high, low, set, open_drain, input and release, bp.sensor.fault and bp.can.fault), restore (a pin the set cannot put back, for example one a bus or UART uses), latch_in_use (a second set switched by an edge: the pod has one edge latch), gateware (a set switched by an edge needs gateware 71 or later). Nothing ran."
 [BP0116.fix]
 sdk = "follow the fix in the error: fewer sets or actions, only fault actions in the block, or a pin the set can put back"
 cli = "change the fault set as the error says, then run again"
