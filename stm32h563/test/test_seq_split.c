@@ -2825,6 +2825,8 @@ static void test_fset_restore_pins(void)
     CHECK(la_pins_fn(6) == LA_FN_NONE, "LA6 released after the run: fn %d gpio %d level %d", (int)la_pins_fn(6), (int)la_pins_gpio(6), (int)la_pins_level(6));
     CHECK(la_pins_fn(13) == LA_FN_GPIO && la_pins_level(13) == 1, "LA13 high (setup) after the run");
     seq_run_free(&r);
+}
+
 /* 5c-1c: a fault set's when= and until= (sampled reads, as monitors) and duration=. */
 static void test_fset_conditions(void)
 {
