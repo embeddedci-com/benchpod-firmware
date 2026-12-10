@@ -82,6 +82,9 @@
  *                       reads in section 5), args every (seconds), confirm (1..16), name (STR or 0xFFFF); flags: on_fail
  *                       (SQ_SF_ON_FAIL: 0 fault, 1 abort, 2 safe_state), WHOLE (the statement form: until the body ends)
  *            kind MON_END: id = the monitor's index (the `with` form's end)
+ *            kind TASK (body, top level): id = the task's first step (in section 4), expr = its name (STR or 0xFFFF),
+ *                       flags JOIN (the body's end waits for it)
+ *            kind TASK_END (the last step of a task's range): id = the task's index (0..2)
  *            A CALL's argument of kind `seq` (max_duration) is the executor's, not the command's: prepare takes it out.
  * ========================================================================== */
 #ifndef SEQ_PROG_H
@@ -108,6 +111,8 @@ enum { SQ_K_CALL = 1, SQ_K_SLEEP, SQ_K_AT, SQ_K_CHECK, SQ_K_FAIL, SQ_K_RETURN,
        SQ_K_TASK, SQ_K_TASK_END, SQ_K_MON, SQ_K_MON_END };
 #define SQ_SF_ON_FAIL(f)  ((f) & 3u)   /* MON: 0 fault, 1 abort, 2 safe_state */
 #define SQ_SF_WHOLE       0x04u  /* MON: the statement form (watches until the body ends) */
+#define SQ_SF_JOIN        0x01u  /* TASK: the body's end waits until the task is done */
+#define SQ_TASK_MAX       3u     /* tasks of a program (with the body, 4 cursors) */
 enum { SQ_MON_FAULT = 0, SQ_MON_ABORT, SQ_MON_SAFE };
 #define SQ_MON_MAX        4u     /* monitors of a program */
 #define SQ_MON_READS      2u     /* reads in one monitor's condition */
@@ -160,6 +165,7 @@ enum {
                                (seq_cmd answers a plain error, as before the options moved into prepare) */
     SEQ_E_MONITOR,          /* seq_monitor_unavailable: a monitor (its MON step, `step`) cannot run; `bp` holds the reason
                                (kind, period, load, adc_route, adc_source, count) */
+    SEQ_E_RESOURCE,         /* seq_resource_shared: `step` of `task` and `other` of `otask` use resource `bp` at once */
 };
 #define SEQ_MSG_MAX 144u
 #define SEQ_FIX_MAX 144u
@@ -174,12 +180,14 @@ typedef struct {
     uint8_t  res;                  /* SEQ_E_SCHEDULE: SEQ_RES_* */
     char     msg[SEQ_MSG_MAX];
     char     fix[SEQ_FIX_MAX];
+    char     task[24], otask[24];  /* SEQ_E_RESOURCE: the two cursors ("body", a task's name or "task N") */
+    uint16_t oline;                /* SEQ_E_RESOURCE: the other step's line */
 } seq_err_t;
 
 /* ---- compile ---- */
 
 /* Work memory the compiler needs (the caller supplies it: no heap, no globals in the compiler). */
-#define SEQ_CC_WORK 6144u
+#define SEQ_CC_WORK 7168u
 
 /* Compile `src` into out. 0 or SEQ_E_*; err is filled on failure. `line_offset` is added to every
    reported line (the SDK passes the user's file line of the source's first line, minus 1). */

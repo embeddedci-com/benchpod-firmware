@@ -1078,8 +1078,116 @@ static void test_range_limit(void)
     }
 }
 
+/* Tasks (phase 5b): a cursor per task, each on its own times, one executor. */
+static void test_tasks(void)
+{
+    seq_run_t r; seq_err_t e;
+    const char *src =
+        "def f(bp):\n"
+        "    bp.gpio(1).high()\n"
+        "    with task(name=\"blink\", join=True):\n"
+        "        sleep(5 * ms)\n"
+        "        bp.gpio(2).high()\n"
+        "        sleep(10 * ms)\n"
+        "        bp.gpio(2).low()\n"
+        "    sleep(10 * ms)\n"
+        "    bp.gpio(1).low()\n";
+    if (run_src(src, &r) == 0) {
+        CHECK(!r.failed && g_ncalls == 4, "join: %u calls failed %d: %s", g_ncalls, r.failed, r.result);
+        if (g_ncalls == 4) {
+            CHECK(strstr(g_calls[1].json, "\"la\":2") && strstr(g_calls[2].json, "\"la\":1") && strstr(g_calls[3].json, "\"la\":2"), "order");
+            CHECK(us(g_calls[0].at, g_calls[1].at) > 4990 && us(g_calls[0].at, g_calls[1].at) < 5100, "task high at %.1f us", us(g_calls[0].at, g_calls[1].at));
+            CHECK(us(g_calls[0].at, g_calls[2].at) > 9990 && us(g_calls[0].at, g_calls[2].at) < 10100, "body low at %.1f us", us(g_calls[0].at, g_calls[2].at));
+            CHECK(us(g_calls[0].at, g_calls[3].at) > 14990 && us(g_calls[0].at, g_calls[3].at) < 15100, "task low at %.1f us", us(g_calls[0].at, g_calls[3].at));
+        }
+        if (getenv("PEEK")) printf("%s\n", r.result);
+        CHECK(r.tk && r.tk->c[1].state == SEQ_CS_DONE, "task state %d", r.tk ? r.tk->c[1].state : -1);
+        CHECK(strstr(r.result, "\"tasks\":[{\"task\":1,\"name\":\"blink\"") && strstr(r.result, "\"end\":\"done\""), "tasks: %s", r.result);
+        CHECK(strstr(r.result, "\"task\":1,\"cmd\":\"gpio\"") || strstr(r.result, "\"task\":1,"), "step task: %s", r.result);
+        seq_run_free(&r);
+    }
+    /* not joined: the body's end stops it */
+    char buf[512];
+    snprintf(buf, sizeof(buf), "%s", src);
+    char *j = strstr(buf, ", join=True");
+    memmove(j, j + 11, strlen(j + 11) + 1);
+    if (run_src(buf, &r) == 0) {
+        CHECK(!r.failed && g_ncalls == 3, "cancelled: %u calls: %s", g_ncalls, r.result);
+        CHECK(r.tk && r.tk->c[1].state == SEQ_CS_CANCELLED, "task state %d", r.tk ? r.tk->c[1].state : -1);
+        CHECK(strstr(r.result, "\"end\":\"cancelled\""), "cancelled: %s", r.result);
+        seq_run_free(&r);
+    }
+    /* a polled wait in a task: its polls between the body's steps, which keep their times */
+    if (run_src("def f(bp):\n"
+                "    with task(name=\"w\", join=True):\n"
+                "        bp.wait_for(bp.gpio(1).read() == 1, timeout=3 * ms, every=500 * us)\n"
+                "    for i in range(4):\n"
+                "        bp.gpio(2).high()\n"
+                "        sleep(1 * ms)\n", &r) == 0) {
+        unsigned nb = 0, nr = 0;
+        uint64_t t0 = 0;
+        for (unsigned k = 0; k < g_ncalls; k++) {
+            if (strstr(g_calls[k].json, "\"la\":2")) {
+                if (!nb) t0 = g_calls[k].at;
+                else { const double d = us(t0, g_calls[k].at); CHECK(d > 1000.0 * nb - 80 && d < 1000.0 * nb + 30, "body step %u at %.1f us", nb, d); }
+                nb++;
+            } else nr++;
+        }
+        CHECK(nb == 4 && nr >= 5 && nr <= 8, "body %u reads %u", nb, nr);
+        CHECK(r.failed && strstr(r.result, "\"cat\":\"wait_timeout\""), "the task's wait timed out: %s", r.result);
+        CHECK(r.tk && r.tk->c[1].state == SEQ_CS_FAILED, "task failed %d", r.tk ? r.tk->c[1].state : -1);
+        seq_run_free(&r);
+    }
+    /* the same time in two cursors: the body first, the task's step waits for it (collided_with) */
+    g_read_cost = 25000;   /* 100 us */
+    if (run_src("def f(bp):\n    with task(name=\"a\", join=True):\n        sleep(5 * ms)\n        bp.gpio(2).high()\n"
+                "    sleep(5 * ms)\n    v = bp.gpio(1).read()\n", &r) == 0) {
+        CHECK(!r.failed && g_ncalls == 2 && !strcmp(g_calls[0].json, "{\"cmd\":\"gpio\"}") && strstr(g_calls[1].json, "\"la\":2"), "collision order: %u", g_ncalls);
+        CHECK(strstr(r.result, "\"collided_with\":{\"task\":0,\"i\":"), "collided_with: %s", r.result);
+        seq_run_free(&r);
+    }
+    g_read_cost = 0;
+    /* return in a task ends the task, not the body */
+    if (run_src("def f(bp):\n    with task(name=\"a\", join=True):\n        bp.gpio(2).high()\n        if bp.gpio(2).read() == 0:\n            return\n        bp.gpio(2).low()\n"
+                "    sleep(1 * ms)\n    bp.gpio(1).high()\n    return 7\n", &r) == 0) {
+        CHECK(!r.failed && g_ncalls == 3 && !strstr(r.result, "\"line\":6,") && strstr(r.result, "\"value\":7") && strstr(r.result, "\"end\":\"done\""), "return: %u %s", g_ncalls, r.result);
+        seq_run_free(&r);
+    }
+    /* three tasks and the body, each on its period */
+    if (run_src("def f(bp):\n"
+                "    with task(name=\"t1\"):\n        for i in range(5):\n            bp.gpio(2).high()\n            sleep(2 * ms)\n"
+                "    with task(name=\"t2\"):\n        for i in range(3):\n            bp.gpio(3).high()\n            sleep(3 * ms)\n"
+                "    with task(name=\"t3\", join=True):\n        sleep(500 * us)\n        bp.gpio(4).high()\n"
+                "    for i in range(10):\n        bp.gpio(1).high()\n        sleep(1 * ms)\n", &r) == 0) {
+        unsigned n[5] = { 0 };
+        for (unsigned k = 0; k < g_ncalls; k++) for (unsigned p = 1; p <= 4; p++) { char q[12]; snprintf(q, sizeof(q), "\"la\":%u,", p); if (strstr(g_calls[k].json, q)) n[p]++; }
+        CHECK(!r.failed && n[1] == 10 && n[2] == 5 && n[3] == 3 && n[4] == 1, "counts %u %u %u %u: %s", n[1], n[2], n[3], n[4], r.result);
+        seq_run_free(&r);
+    }
+    /* a task's deadline expires while the body has the executor's next item */
+    if (run_src("def f(bp):\n    with task(name=\"d\", join=True):\n        with deadline(2 * ms):\n            sleep(10 * ms)\n            bp.gpio(2).high()\n"
+                "        bp.gpio(3).high()\n    sleep(5 * ms)\n    bp.gpio(1).high()\n", &r) == 0) {
+        CHECK(!r.failed && g_ncalls == 2 && strstr(g_calls[0].json, "\"la\":3") && strstr(g_calls[1].json, "\"la\":1"), "deadline in a task: %u %s", g_ncalls, r.result);
+        if (g_ncalls == 2) CHECK(us(g_calls[0].at, g_calls[1].at) > 2900 && us(g_calls[0].at, g_calls[1].at) < 3100, "the task's step at 2 ms: %.1f us before the body's", us(g_calls[0].at, g_calls[1].at));
+        seq_run_free(&r);
+    }
+    /* BP0114: two cursors drive one pin */
+    compile("def f(bp):\n    with task(name=\"a\"):\n        bp.gpio(1).high()\n    bp.gpio(1).low()\n");
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_RESOURCE && !strcmp(e.bp, "LA1") && !strcmp(e.task, "a") &&
+          !strcmp(e.otask, "body") && e.oline == 4, "shared pin: %d %s | %s %s", e.code, e.msg, e.task, e.otask);
+    /* before the task's start the body may use it */
+    compile("def f(bp):\n    bp.gpio(1).low()\n    with task(name=\"a\"):\n        bp.gpio(1).high()\n    bp.gpio(2).low()\n");
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == 0, "before the task: %s", e.msg);
+    seq_run_free(&r);
+    compile("def f(bp):\n    with task(name=\"a\"):\n        bp.power_on()\n    with task(name=\"b\"):\n        bp.power_off()\n");
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_RESOURCE && !strcmp(e.task, "b") && !strcmp(e.otask, "a"),
+          "shared rail: %d %s", e.code, e.msg);
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
 int main(void)
 {
+    test_tasks();
     test_uart_wait();
     test_adc_wait();
     test_can_wait();

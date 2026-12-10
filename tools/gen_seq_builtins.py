@@ -154,11 +154,13 @@ def gen_h(t):
          "enum { SEQ_RET_NONE = 0, SEQ_RET_VALUE, SEQ_RET_REPLY };",
          "enum { SEQ_PT_INT = 0, SEQ_PT_STR, SEQ_PT_BOOL, SEQ_PT_ARG };", "",
          "typedef struct { const char *name; uint8_t cls, nargs; uint16_t a0; } seq_bname_t;   /* the compiler */",
-         "typedef struct { const char *name; uint8_t kind, flags; double num; const char *str; } seq_bargc_t;",
-         "typedef struct { const char *verb; uint8_t ret; int8_t value_bit; uint8_t npairs, pad; uint16_t p0;",
-         "                 const char *value_key; double value_scale; } seq_bdef_t;           /* prepare */",
+         "typedef struct { const char *name; uint8_t kind, flags, def; } seq_bargc_t;   /* def: 1 + its k_seq_argd entry, 0 none */",
+         "typedef struct { double num; const char *str; } seq_bargd_t;                 /* a default (prepare) */",
+         "/* milli: the value is in thousandths (value_scale 0.001), else as is (1.0) */",
+         "typedef struct { const char *verb; uint8_t ret; int8_t value_bit; uint8_t npairs, milli; uint16_t p0;",
+         "                 const char *value_key; } seq_bdef_t;                          /* prepare */",
          "typedef struct { int32_t scale; const char *const *vals; const char *wiring; } seq_bargr_t;",
-         "typedef struct { const char *key; uint8_t t, arg; int32_t i; const char *s; } seq_bpair_t;", ""]
+         "typedef struct { const char *key; uint8_t t, arg; union { int32_t i; const char *s; } v; } seq_bpair_t;", ""]
     # value lists
     vals_names = {}
     for bi, b in enumerate(bl):
@@ -177,6 +179,7 @@ def gen_h(t):
     o.append("")
     o.append("static const seq_bargc_t k_seq_argc[%d] __attribute__((unused)) = {" % max(a0, 1))
     argr = []
+    argd = []
     for bi, b in enumerate(bl):
         for ai, a in enumerate(b["args"]):
             kind = {"pin": "PIN", "int": "INT", "number": "NUM", "bool": "BOOL", "string": "STR",
@@ -199,8 +202,17 @@ def gen_h(t):
                 dn = num(d)
             elif isinstance(d, str):
                 ds = cstr(d)
-            o.append("    { %s, SEQ_K_%s, %s, %s, %s }," % (cstr(a["name"]), kind, "|".join(flags) or "0", dn, ds))
+            di = 0
+            if dn != "0.0" or ds != "0":
+                argd.append((dn, ds))
+                di = len(argd)
+            o.append("    { %s, SEQ_K_%s, %s, %d }," % (cstr(a["name"]), kind, "|".join(flags) or "0", di))
             argr.append((a.get("scale", 0), vals_names.get((bi, ai), "0"), cstr(a["wiring"]) if "wiring" in a else "0"))
+    o.append("};")
+    o.append("")
+    o.append("static const seq_bargd_t k_seq_argd[%d] __attribute__((unused)) = {" % max(len(argd), 1))
+    for dn, ds in argd or [("0.0", "0")]:
+        o.append("    { %s, %s }," % (dn, ds))
     o.append("};")
     o.append("")
     o.append("static const seq_bargr_t k_seq_argr[%d] __attribute__((unused)) = {" % max(a0, 1))
@@ -215,18 +227,21 @@ def gen_h(t):
         names = [a["name"] for a in b["args"]]
         vb = names.index(b["value_bit"]) if b.get("value_bit") else -1
         req = b["request"]
-        o.append("    { %s, SEQ_RET_%s, %d, %d, 0, %d, %s, %s }," % (
-            cstr(b["verb"]), b["returns"].upper(), vb, len(req), p0,
-            cstr(b["value_key"]) if "value_key" in b else "0", num(b.get("value_scale", 1.0))))
+        sc = b.get("value_scale", 1.0)
+        if sc not in (1.0, 0.001):
+            sys.exit("value_scale %r: only 1.0 and 0.001 are supported (seq_bdef_t.milli)" % sc)
+        o.append("    { %s, SEQ_RET_%s, %d, %d, %d, %d, %s }," % (
+            cstr(b["verb"]), b["returns"].upper(), vb, len(req), 1 if sc == 0.001 else 0, p0,
+            cstr(b["value_key"]) if "value_key" in b else "0"))
         for k, v in req.items():
             if isinstance(v, str) and v.startswith("$"):
-                pairs.append("    { %s, SEQ_PT_ARG, %d, 0, 0 }," % (cstr(k), names.index(v[1:])))
+                pairs.append("    { %s, SEQ_PT_ARG, %d, { 0 } }," % (cstr(k), names.index(v[1:])))
             elif isinstance(v, bool):
-                pairs.append("    { %s, SEQ_PT_BOOL, 0, %d, 0 }," % (cstr(k), 1 if v else 0))
+                pairs.append("    { %s, SEQ_PT_BOOL, 0, { .i = %d } }," % (cstr(k), 1 if v else 0))
             elif isinstance(v, int):
-                pairs.append("    { %s, SEQ_PT_INT, 0, %d, 0 }," % (cstr(k), v))
+                pairs.append("    { %s, SEQ_PT_INT, 0, { .i = %d } }," % (cstr(k), v))
             else:
-                pairs.append("    { %s, SEQ_PT_STR, 0, 0, %s }," % (cstr(k), cstr(v)))
+                pairs.append("    { %s, SEQ_PT_STR, 0, { .s = %s } }," % (cstr(k), cstr(v)))
         p0 += len(req)
     o.append("};")
     o.append("")

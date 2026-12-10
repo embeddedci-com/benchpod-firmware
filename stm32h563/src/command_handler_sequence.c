@@ -191,10 +191,11 @@ void seq_poll(void) { seq_cmd_poll(&k_ports); }
 
 /* A seq_err_t's BP code and args, from a table (one bp_err_seq_* call each took more internal flash): the same
    keys, order and values as those functions (errors/catalog.toml). */
-enum { SA_STEP = 1, SA_LINE, SA_COL, SA_OTHER, SA_MSG, SA_FIX, SA_BP, SA_NONE, SA_LEVEL, SA_REQ, SA_STEPMSG };
-enum { SK_STEP, SK_LINE, SK_COL, SK_OTHER, SK_MESSAGE, SK_NAME, SK_DETAIL, SK_FIX, SK_GATE, SK_RESOURCE, SK_LEVEL, SK_REQUIRED, SK_REASON };
+enum { SA_STEP = 1, SA_LINE, SA_COL, SA_OTHER, SA_OLINE, SA_MSG, SA_FIX, SA_BP, SA_NONE, SA_LEVEL, SA_REQ, SA_STEPMSG, SA_TASK, SA_OTASK };
+enum { SK_STEP, SK_LINE, SK_COL, SK_OTHER, SK_MESSAGE, SK_NAME, SK_DETAIL, SK_FIX, SK_GATE, SK_RESOURCE, SK_LEVEL, SK_REQUIRED, SK_REASON,
+       SK_TASK, SK_OTHER_TASK, SK_OTHER_LINE };
 static const char *const k_sa_keys[] = { "step", "line", "col", "other", "message", "name", "detail", "fix", "gate_code", "resource",
-                                         "level", "required", "reason" };
+                                         "level", "required", "reason", "task", "other_task", "other_line" };
 #define SA(k, v) (uint8_t)((SK_##k) << 4 | (SA_##v))
 static const struct { uint8_t e, bp, a[BP_ERR_ARGS_MAX]; } k_sa[] = {
     { SEQ_E_SYNTAX, BP_E_SEQ_COMPILE_ERROR, { SA(LINE, LINE), SA(COL, COL), SA(MESSAGE, MSG), SA(FIX, FIX) } },
@@ -207,6 +208,8 @@ static const struct { uint8_t e, bp, a[BP_ERR_ARGS_MAX]; } k_sa[] = {
     { SEQ_E_CAPTURE, BP_E_SEQ_CAPTURE_UNAVAILABLE, { SA(REASON, BP), SA(DETAIL, MSG), SA(FIX, FIX) } },
     { SEQ_E_WAIT, BP_E_SEQ_WAIT_UNAVAILABLE, { SA(STEP, STEP), SA(LINE, LINE), SA(REASON, BP), SA(DETAIL, MSG), SA(FIX, FIX) } },
     { SEQ_E_MONITOR, BP_E_SEQ_MONITOR_UNAVAILABLE, { SA(STEP, STEP), SA(LINE, LINE), SA(REASON, BP), SA(DETAIL, MSG), SA(FIX, FIX) } },
+    { SEQ_E_RESOURCE, BP_E_SEQ_RESOURCE_SHARED, { SA(STEP, STEP), SA(LINE, LINE), SA(TASK, TASK), SA(RESOURCE, BP), SA(OTHER, OTHER), SA(OTHER_TASK, OTASK),
+                                                  SA(OTHER_LINE, OLINE), SA(FIX, FIX) } },
     { SEQ_E_TOO_MANY_STEPS, BP_E_SEQ_TOO_MANY_STEPS, { SA(DETAIL, MSG) } },
     { SEQ_E_NOT_TIMED, BP_E_SEQ_STEP_NOT_TIMED, { SA(STEP, STEP), SA(LINE, LINE), SA(NAME, MSG) } },
     { SEQ_E_TIME_BACKWARDS, BP_E_SEQ_TIME_BACKWARDS, { SA(STEP, STEP), SA(LINE, LINE), SA(DETAIL, MSG) } },
@@ -238,7 +241,7 @@ static void send_fail(int conn_id, const seq_fail_t *f)
         x->key = k_sa_keys[k_sa[t].a[n] >> 4];
         x->is_str = v >= SA_MSG;
         x->s = NULL;
-        x->i = v == SA_STEP ? e->step : v == SA_LINE ? e->line : v == SA_COL ? e->col : v == SA_OTHER ? e->other : 0;
+        x->i = v == SA_STEP ? e->step : v == SA_LINE ? e->line : v == SA_COL ? e->col : v == SA_OTHER ? e->other : v == SA_OLINE ? e->oline : 0;
         switch (v) {
         case SA_MSG: x->s = e->msg; break;
         case SA_FIX: x->s = e->fix; break;
@@ -246,6 +249,8 @@ static void send_fail(int conn_id, const seq_fail_t *f)
         case SA_NONE: x->s = ""; break;
         case SA_LEVEL: x->s = e->other == SEQ_LV_BOUNDED ? "bounded" : "best_effort"; break;
         case SA_REQ: x->s = e->res == SEQ_REQ_HARD ? "hard" : "bounded"; break;
+        case SA_TASK: x->s = e->task; break;
+        case SA_OTASK: x->s = e->otask; break;
         case SA_STEPMSG: snprintf(m, sizeof(m), "%s%s%s", e->msg, e->bp[0] ? " " : "", e->bp); x->s = m; break;
         default: break;
         }

@@ -471,8 +471,47 @@ static void test_safety(void)
     bad("def f(bp):\n    bp.gpio(1).high(max_duration=\"x\")\n", SEQ_E_BAD_ARG, "a time in seconds", 2);
 }
 
+static unsigned step_id(unsigned i) { const uint8_t *r = step_rec(i); return r ? (unsigned)(r[6] | r[7] << 8) : 0xFFFFu; }
+
+static void test_tasks(void)
+{
+    /* body: TASK, ping; task range: gpio, sleep, gpio, TASK_END; then a second task */
+    good("def f(bp):\n    with task(name=\"hb\", join=True):\n        bp.gpio(1).high()\n        sleep(1 * ms)\n        bp.gpio(1).low()\n"
+         "    with task():\n        at(2 * ms)\n        bp.gpio(2).high()\n    bp.ping()\n", 10);
+    want_step(0, SQ_K_TASK, -1, SQ_SF_JOIN); CHECK(step_sec(0) == SQ_SEC_BODY && step_id(0) == 3, "task 0 at %u", step_id(0));
+    want_step(1, SQ_K_TASK, -1, 0); CHECK(step_id(1) == 7, "task 1 at %u", step_id(1));
+    want_step(2, SQ_K_CALL, -1, -1); CHECK(step_sec(2) == SQ_SEC_BODY, "ping in body");
+    CHECK(step_sec(3) == SQ_SEC_TASK && step_sec(6) == SQ_SEC_TASK, "task secs");
+    want_step(6, SQ_K_TASK_END, 0, 0); want_step(7, SQ_K_AT, -1, -1); want_step(9, SQ_K_TASK_END, 1, 0);
+    /* order: body, tasks, monitor reads, safe_state, finally */
+    good("def f(bp):\n    with safe_state():\n        bp.gpio(3).low()\n    try:\n        monitor(bp.gpio(5).read() == 0)\n"
+         "        with task(\"t\"):\n            bp.wait_for(rising(6), timeout=1 * ms)\n            return\n        sleep(1 * ms)\n    finally:\n        bp.ping()\n", 9);
+    CHECK(step_sec(4) == SQ_SEC_TASK && step_sec(5) == SQ_SEC_TASK && step_sec(6) == SQ_SEC_MON && step_sec(7) == SQ_SEC_SAFE &&
+          step_sec(8) == SQ_SEC_FINALLY, "order");
+    want_step(5, SQ_K_TASK_END, 0, 0);
+    /* names: a task sees the names bound before it, not the body's later ones; one it assigns that exists is shared */
+    good("def f(bp, p=1):\n    n = 2\n    with task():\n        n = 3\n        bp.gpio(p).set(n)\n    bp.gpio(4).set(n)\n", 6);
+    bad("def f(bp):\n    with task():\n        bp.gpio(1).set(x)\n    x = 1\n", SEQ_E_SYNTAX, "x", 3);
+    bad("def f(bp):\n    with task():\n        x = 1\n    bp.gpio(1).set(x)\n", SEQ_E_SYNTAX, "x", 4);
+    /* flow inside a task; at() after flow refused there too */
+    good("def f(bp):\n    with task():\n        for i in range(3):\n            bp.gpio(1).high()\n            sleep(1 * ms)\n    sleep(5 * ms)\n", 7);
+    bad("def f(bp):\n    with task():\n        if True:\n            pass\n        at(1 * ms)\n", SEQ_E_NOT_YET, "at() cannot follow", 5);
+    /* placement */
+    bad("def f(bp):\n    for i in range(2):\n        with task():\n            pass\n", SEQ_E_SYNTAX, "top level of the body", 3);
+    CHECK(strstr(g_err.fix, "move the task to the top level of the body") != NULL, "fix: %s", g_err.fix);
+    bad("def f(bp):\n    with setup():\n        with task():\n            pass\n", SEQ_E_SYNTAX, "top level of the body", 3);
+    bad("def f(bp):\n    with task():\n        with task():\n            pass\n", SEQ_E_SYNTAX, "top level of the body", 3);
+    bad("def f(bp):\n    with deadline(1 * ms):\n        with task():\n            pass\n", SEQ_E_SYNTAX, "top level of the body", 3);
+    bad("def f(bp):\n    with task():\n        pass\n    with task():\n        pass\n    with task():\n        pass\n    with task():\n        pass\n",
+        SEQ_E_SYNTAX, "at most 3 tasks", 8);
+    bad("def f(bp):\n    with task():\n        return 1\n", SEQ_E_SYNTAX, "no value", 3);
+    bad("def f(bp):\n    with task(join=1):\n        pass\n", SEQ_E_SYNTAX, "task() takes", 2);
+    bad("def f(bp):\n    with task():\n        with monitor(bp.gpio(1).read() == 0):\n            pass\n", SEQ_E_NOT_YET, "monitor inside a task", 3);
+}
+
 int main(void)
 {
+    test_tasks();
     test_safety();
     test_flow();
     test_good();

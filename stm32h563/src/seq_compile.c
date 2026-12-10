@@ -52,6 +52,8 @@ typedef struct { char name[24]; uint16_t expr; uint8_t ty, defer, edge; uint16_t
 typedef struct { uint8_t ty, defer, bo, lg, mf; uint16_t lgl, lgc; } ety_t;
 /* A place in the source: the lexer and the tokens it had read (a block parsed later: safe_state, a monitor's condition). */
 typedef struct { seq_lex_t lx; seq_tok_t tok, nxt; uint8_t have; } cc_pos_t;
+/* The timed sections: the body and the tasks' ranges. */
+#define CC_TIMED(sec) ((sec) == SQ_SEC_BODY || (sec) == SQ_SEC_TASK)
 
 typedef struct {
     seq_lex_t  lx;
@@ -95,6 +97,12 @@ typedef struct {
     uint16_t   mon_rec[SQ_MON_MAX];  /* its MON record */
     uint8_t    nmon, mon_depth;
     uint8_t    body_steps;      /* a body step other than MON was emitted: monitor() statements come first */
+    /* tasks (5b): parsed after the body, from their saved places, with the names as they were there */
+    cc_pos_t   task_at[SQ_TASK_MAX];
+    uint16_t   task_rec[SQ_TASK_MAX];
+    uint16_t   task_line[SQ_TASK_MAX], task_col[SQ_TASK_MAX];
+    uint8_t    ntask, task_nsyms[SQ_TASK_MAX];
+    uint8_t    task_sym[SQ_TASK_MAX][CC_SYMS][5];   /* is_param, idx, ty, defer, gone of each name */
 } cc_t;
 
 _Static_assert(sizeof(cc_t) <= SEQ_CC_WORK, "SEQ_CC_WORK is too small for the compiler state");
@@ -1155,7 +1163,7 @@ static int parse_call(cc_t *cc, uint8_t sec, int result, uint8_t *local)
             return fail_tok(cc, SEQ_E_SYNTAX, &at, "rising(), falling() and edge() are arguments of bp.wait_for only", NULL, NULL,
                             "write bp.wait_for(rising(\"READY\"), timeout=10 * ms)");
         }
-    if (b->cls == SEQ_C_W && sec != SQ_SEC_BODY)
+    if (b->cls == SEQ_C_W && !CC_TIMED(sec))
         return fail_tok(cc, SEQ_E_SYNTAX, &last, "bp.", name, " waits in the timed body only, not in setup() or finally", "move it into the try: block");
     if (sec == SQ_SEC_MON && strcmp(name, "gpio.read") && strcmp(name, "adc_read")) {
         fail_tok(cc, SEQ_E_MONITOR, &last, "a monitor's condition can read bp.gpio(pin).read() and bp.adc_read(source) only, not bp.", name, NULL,
@@ -1211,7 +1219,7 @@ static int parse_call(cc_t *cc, uint8_t sec, int result, uint8_t *local)
             while (ai < cc->nargs && cc->args[ai].expr != slot[k]) ai++;
             seq_tok_t at = { 0 };
             at.line = ai < cc->nargs ? cc->args[ai].line : last.line; at.col = ai < cc->nargs ? cc->args[ai].col : last.col;
-            if (sec != SQ_SEC_BODY)
+            if (!CC_TIMED(sec))
                 return fail_tok(cc, SEQ_E_SYNTAX, &at, ac->name, "= is for the timed body only, not setup(), safe_state() or finally", NULL,
                                 "set the output without it there");
             if (ai < cc->nargs && cc->args[ai].defer)
@@ -1543,7 +1551,7 @@ static int is_poll_wait(cc_t *cc)
 static int parse_poll_wait(cc_t *cc, uint8_t sec)
 {
     const seq_tok_t t = cc->tok;
-    if (sec != SQ_SEC_BODY) return fail_tok(cc, SEQ_E_SYNTAX, &t, "bp.wait_for waits in the timed body only, not in setup() or finally", NULL, NULL, "move it into the try: block");
+    if (!CC_TIMED(sec)) return fail_tok(cc, SEQ_E_SYNTAX, &t, "bp.wait_for waits in the timed body only, not in setup() or finally", NULL, NULL, "move it into the try: block");
     if (cc->dls >= SQ_NEST_MAX) return fail_tok(cc, SEQ_E_SYNTAX, &t, "deadlines nest too deeply (at most 4)", NULL, NULL, "flatten them");
     TRY(advance(cc)); TRY(advance(cc)); TRY(advance(cc)); TRY(advance(cc));   /* bp . wait_for ( */
     const uint8_t slot = cc->dls;
@@ -1650,6 +1658,8 @@ static int mon_fail(cc_t *cc, const seq_tok_t *t, const char *reason, const char
 /* At `monitor`: monitor(cond, every=, on_fail=, confirm=, name=), its MON step (the condition is emitted after the body). */
 static int parse_monitor(cc_t *cc, uint8_t sec, const seq_tok_t *t, int whole)
 {
+    if (sec == SQ_SEC_TASK)
+        return fail_tok(cc, SEQ_E_NOT_YET, t, "a monitor inside a task is not supported yet", NULL, NULL, "put the monitor in the body: it watches while the tasks run");
     if (sec != SQ_SEC_BODY)
         return fail_tok(cc, SEQ_E_SYNTAX, t, "monitor() watches the timed body only, not setup(), safe_state() or finally", NULL, NULL, "move it into the try: block");
     if (cc->nmon >= SQ_MON_MAX) return mon_fail(cc, t, "count", "a sequence has at most 4 monitors", NULL, "combine conditions with and/or");
@@ -1708,11 +1718,72 @@ static int parse_monitor(cc_t *cc, uint8_t sec, const seq_tok_t *t, int whole)
     return 0;
 }
 
-/* After the body: each monitor's condition (its reads in section mon, then the MON step's expr), then safe_state. */
+/* At `with task(name=..., join=...):`, at the top level of the body: its TASK step. The block is parsed after the body
+   (emit_deferred), with the names as they are here; a name it assigns that exists here becomes a variable first (shared). */
+static int parse_task(cc_t *cc, uint8_t sec, const seq_tok_t *t)
+{
+    if (sec != SQ_SEC_BODY || cc->lvl || cc->nfl || cc->mon_depth)
+        return fail_tok(cc, SEQ_E_SYNTAX, t, "a task goes at the top level of the body, not in setup(), finally, safe_state(), a block or another task",
+                        NULL, NULL, "move the task to the top level of the body");
+    if (cc->ntask >= SQ_TASK_MAX) return fail_tok(cc, SEQ_E_SYNTAX, t, "a sequence has at most 3 tasks", NULL, NULL, "combine two tasks into one");
+    TRY(prescan_block(cc));
+    TRY(advance(cc)); TRY(advance(cc));   /* with task */
+    TRY(expect_op(cc, LX_LP, "`(`"));
+    uint16_t name = SQ_NONE;
+    uint8_t join = 0;
+    for (unsigned pos = 0; !is_op(cc, LX_RP); pos++) {
+        if (pos) { TRY(expect_op(cc, LX_COMMA, "`,` or `)`")); if (is_op(cc, LX_RP)) break; }
+        char an[8] = "";
+        seq_tok_t nx;
+        if (cc->tok.k == TK_NAME && peek(cc, &nx) == 0 && nx.k == TK_OP && nx.op == LX_ASSIGN) {
+            tok_text(cc, &cc->tok, an, sizeof(an));
+            TRY(advance(cc)); TRY(advance(cc));
+        } else cat(an, sizeof(an), pos ? "join" : "name", NULL, NULL, NULL);
+        const seq_tok_t at = cc->tok;
+        if (!strcmp(an, "name") && at.k == TK_STR) {
+            const int n = seq_lex_string(&cc->lx, &at, cc->tmp, CC_TMP - 1u);
+            if (n < 1 || n > 23) return fail_tok(cc, SEQ_E_SYNTAX, &at, "a task's name has 1 to 23 characters", NULL, NULL, NULL);
+            TRY(const_str(cc, cc->tmp, (size_t)n, &name));
+        } else if (!strcmp(an, "join") && (is_kw(cc, &at, "True") || is_kw(cc, &at, "False"))) join = is_kw(cc, &at, "True");
+        else return fail_tok(cc, SEQ_E_SYNTAX, &at, "task() takes name=\"...\" and join=True or False", NULL, NULL, "with task(name=\"heartbeat\", join=False):");
+        TRY(advance(cc));
+    }
+    TRY(advance(cc));
+    TRY(emit_step(cc, sec, SQ_K_TASK, 0, t->line, t->col, join ? SQ_SF_JOIN : 0u, name, 0, NULL));
+    const unsigned k = cc->ntask++;
+    cc->task_rec[k] = cc->last_rec;
+    cc->task_line[k] = t->line; cc->task_col[k] = t->col;
+    cc->task_nsyms[k] = cc->nsyms;
+    for (unsigned i = 0; i < cc->nsyms; i++) memcpy(cc->task_sym[k][i], &cc->syms[i].is_param, 4), cc->task_sym[k][i][4] = cc->syms[i].gone;
+    pos_save(cc, &cc->task_at[k]);
+    return skip_suite(cc);
+}
+
+/* After the body: each task's block (section task, ended by TASK_END), each monitor's condition (its reads in section mon,
+   then the MON step's expr), then safe_state. */
 static int emit_deferred(cc_t *cc)
 {
     cc_pos_t here;
     pos_save(cc, &here);
+    const uint8_t ns = cc->nsyms, flowed = cc->flowed;
+    for (unsigned k = 0; k < cc->ntask; k++) {
+        /* the names as they were at the task: the ones bound later are hidden (their first letter kept aside) */
+        uint8_t keep[CC_SYMS][5], first[CC_SYMS];
+        for (unsigned i = 0; i < ns; i++) {
+            memcpy(keep[i], &cc->syms[i].is_param, 4); keep[i][4] = cc->syms[i].gone;
+            first[i] = (uint8_t)cc->syms[i].name[0];
+            if (i < cc->task_nsyms[k]) { memcpy(&cc->syms[i].is_param, cc->task_sym[k][i], 4); cc->syms[i].gone = cc->task_sym[k][i][4]; }
+            else cc->syms[i].name[0] = '\0';
+        }
+        pos_load(cc, &cc->task_at[k]);
+        set_id(cc, cc->task_rec[k], cc->nsteps);
+        cc->flowed = 0;
+        TRY(parse_suite(cc, SQ_SEC_TASK));
+        TRY(emit_step(cc, SQ_SEC_TASK, SQ_K_TASK_END, (uint16_t)k, cc->task_line[k], cc->task_col[k], 0, SQ_NONE, 0, NULL));
+        cc->nsyms = ns;
+        for (unsigned i = 0; i < ns; i++) { memcpy(&cc->syms[i].is_param, keep[i], 4); cc->syms[i].gone = keep[i][4]; cc->syms[i].name[0] = (char)first[i]; }
+    }
+    cc->flowed = flowed;
     for (unsigned k = 0; k < cc->nmon; k++) {
         pos_load(cc, &cc->mon_at[k]);
         const seq_tok_t t = cc->tok;
@@ -1778,12 +1849,13 @@ static int parse_stmt(cc_t *cc, uint8_t sec)
         seq_tok_t nx;
         TRY(peek(cc, &nx));
         if (nx.k == TK_NAME && nx.len == 8 && !memcmp(cc->lx.src + nx.pos, "deadline", 8)) {
-            if (sec != SQ_SEC_BODY) return fail_tok(cc, SEQ_E_SYNTAX, &t, "`with deadline` is for the timed body only", NULL, NULL, "move it into the try: block");
+            if (!CC_TIMED(sec)) return fail_tok(cc, SEQ_E_SYNTAX, &t, "`with deadline` is for the timed body only", NULL, NULL, "move it into the try: block");
             cc->flowed = 1;
             TRY(prescan_block(cc));
             TRY(advance(cc)); TRY(advance(cc));
             return parse_deadline(cc, sec, &t);
         }
+        if (nx.k == TK_NAME && nx.len == 4 && !memcmp(cc->lx.src + nx.pos, "task", 4) && !sym_find(cc, "task")) return parse_task(cc, sec, &t);
         if (nx.k == TK_NAME && nx.len == 7 && !memcmp(cc->lx.src + nx.pos, "monitor", 7) && !sym_find(cc, "monitor")) {
             TRY(advance(cc));
             const seq_tok_t mt = cc->tok;
@@ -1800,12 +1872,14 @@ static int parse_stmt(cc_t *cc, uint8_t sec)
     }
     if (is_kw(cc, &t, "with") || is_kw(cc, &t, "try") || is_kw(cc, &t, "finally"))
         return fail_tok(cc, SEQ_E_SYNTAX, &t, "`", name, "` is only allowed at the top of the function",
-                        "the layout is: with setup(): ... with safe_state(): ... then try: ... finally: ... (with deadline() and with monitor() go in the body)");
+                        "the layout is: with setup(): ... with safe_state(): ... then try: ... finally: ... (with deadline(), with monitor() and with task() go in the body)");
     if (is_kw(cc, &t, "pass")) { TRY(advance(cc)); return expect_nl(cc); }
 
     if (is_kw(cc, &t, "return")) {
         if (sec == SQ_SEC_SETUP) return fail_tok(cc, SEQ_E_SYNTAX, &t, "`return` is not allowed in setup()", NULL, NULL, "return from the body or from finally");
         TRY(advance(cc));
+        if (sec == SQ_SEC_TASK && cc->tok.k != TK_NL && cc->tok.k != TK_DEDENT && cc->tok.k != TK_EOF)
+            return fail_tok(cc, SEQ_E_SYNTAX, &t, "`return` in a task ends the task; it has no value", NULL, NULL, "write a bare return, or return the value from the body");
         uint16_t expr;
         if (cc->tok.k == TK_NL || cc->tok.k == TK_DEDENT || cc->tok.k == TK_EOF) {
             /* a bare return: nothing to return */
