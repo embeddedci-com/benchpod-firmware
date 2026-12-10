@@ -26,6 +26,14 @@ int can_fault_remove(can_fault_tab_t *t, unsigned slot)
     return 0;
 }
 
+int can_fault_remove_match(can_fault_tab_t *t, uint32_t id, bool ext, uint8_t action)
+{
+    int n = 0;
+    for (unsigned i = 0; i < CAN_FAULT_MAX; i++)
+        if (t->r[i].action == action && t->r[i].id == id && t->r[i].ext == ext) n += can_fault_remove(t, i) == 0;
+    return n;
+}
+
 int can_fault_tx(can_fault_tab_t *t, const can_frame_t *f, can_frame_t *out)
 {
     if (!t->n) return 0;

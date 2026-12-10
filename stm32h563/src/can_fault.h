@@ -41,8 +41,11 @@ typedef struct can_fault_tab_s {
    the rule is invalid (action, byte over 63, every 0). */
 int  can_fault_add(can_fault_tab_t *t, const can_fault_rule_t *rule);
 void can_fault_clear(can_fault_tab_t *t);
-/* Remove the rule in `slot` (a fault set's switch-off). 0, or -1 for a free or bad slot. */
+/* Remove the rule in `slot`. 0, or -1 for a free or bad slot. */
 int  can_fault_remove(can_fault_tab_t *t, unsigned slot);
+/* Remove the rules with this id, ext and action (a fault set's switch-off: what its switch-on added,
+   known before the run). The number removed. */
+int  can_fault_remove_match(can_fault_tab_t *t, uint32_t id, bool ext, uint8_t action);
 
 /* The TX path: `f` is about to be queued. Counts the match on every matching rule; the first rule
    that applies decides. Returns 0 (send `f` as it is), 1 (do not send it), 2 (send *out, a copy

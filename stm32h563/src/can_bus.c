@@ -447,7 +447,8 @@ int can_fault_ctl(const can_fault_rule_t *add, int slot)
 {
     bool was = can_irq_mask();
     int rc = 0;
-    if (add) rc = can_fault_add(&s_faults, add);
+    if (add && slot == -2) rc = can_fault_remove_match(&s_faults, add->id, add->ext, add->action);
+    else if (add) rc = can_fault_add(&s_faults, add);
     else if (slot >= 0) rc = can_fault_remove(&s_faults, (unsigned)slot);
     else can_fault_clear(&s_faults);
     can_irq_restore(was);

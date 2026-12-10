@@ -5510,7 +5510,8 @@ wrong reply (an end-to-end check, a timeout). Up to 4 rules.
 The CAN controller computes the CRC, so a corrupted frame has a valid CRC and a wrong payload, as a
 DUT's end-to-end check sees it. Each rule counts `matched` (matching frames) and `applied` (frames
 skipped or corrupted); the first rule that applies to a frame decides. `"remove":N` removes the rule
-in slot N (the `rule` that `can_status` lists). Rules stay over `can_start`; `can_stop` and
+in slot N (the `rule` that `can_status` lists); `"remove":true` with `id`, `ext` and `action` removes
+the rules with those. Rules stay over `can_start`; `can_stop` and
 `"clear":true` remove them all.
 
 Reply: the number of rules, `{"rules":1}`. [`can_status`](#can_status--state-and-counters) lists them:

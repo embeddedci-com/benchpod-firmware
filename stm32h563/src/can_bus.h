@@ -138,8 +138,9 @@ int  can_responder_count(void);       /* active rule count */
 /* ---- Frame faults (can_fault.h, the can_fault verb) -----------------------
  * Rules on the frames the pod sends: responder replies, can_tx, can_seq_tx. They survive
  * can_configure; can_stop's handler clears them.  can_fault_ctl(rule, -1) adds one (the slot, -1
- * full, -2 invalid), can_fault_ctl(NULL, slot) removes one (-1: a free slot), can_fault_ctl(NULL,
- * -1) clears them all.  can_fault_tab: the table, to read the
+ * full, -2 invalid), can_fault_ctl(rule, -2) removes the rules with its id, ext and action (the
+ * number removed), can_fault_ctl(NULL, slot) removes one (-1: a free slot), can_fault_ctl(NULL, -1)
+ * clears them all.  can_fault_tab: the table, to read the
  * rules and counters (word reads, no lock).  can_tx_fault: what the last can_tx did to its frame
  * (0 sent as is, 1 skipped, 2 corrupted). */
 struct can_fault_rule_s;

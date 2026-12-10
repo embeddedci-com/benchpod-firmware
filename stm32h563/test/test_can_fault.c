@@ -93,6 +93,12 @@ static void test_limits(void)
     CHECK(can_fault_remove(&t, 2) == -1 && can_fault_remove(&t, CAN_FAULT_MAX) == -1, "a free or bad slot");
     CHECK(can_fault_add(&t, &r) == 2, "the free slot is reused");
     can_fault_clear(&t);
+    can_fault_rule_t c = rule(1, CAN_FAULT_CORRUPT), x = rule(1, CAN_FAULT_SKIP);
+    x.ext = true;
+    can_fault_add(&t, &r); can_fault_add(&t, &c); can_fault_add(&t, &x); can_fault_add(&t, &r);
+    CHECK(can_fault_remove_match(&t, 1, false, CAN_FAULT_SKIP) == 2 && t.n == 2 && t.r[1].action == CAN_FAULT_CORRUPT && t.r[2].ext,
+          "remove by match: both std skips, not the corrupt or the ext one");
+    can_fault_clear(&t);
     r.action = 0;   CHECK(can_fault_add(&t, &r) == -2, "no action");
     r.action = CAN_FAULT_CORRUPT; r.byte = 64; CHECK(can_fault_add(&t, &r) == -2, "byte 64");
     r.byte = 0; r.every = 0; CHECK(can_fault_add(&t, &r) == -2, "every 0");
