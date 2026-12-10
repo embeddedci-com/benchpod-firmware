@@ -1444,6 +1444,14 @@ SEQ_COLD static void mon_stop(seq_run_t *r, uint64_t now)
     r->mon_on = 0;
 }
 
+/* serve's answer (0 none, 1 answered, 2 | kind << 4 other work waits): the counters; 2 or not */
+SEQ_COLD static int serve_count(seq_run_t *r, int rc)
+{
+    if ((rc & 3) == 1) r->y_served++;
+    else if ((rc & 3) == 2) { r->y_busy++; r->y_busy_kind = (uint8_t)(rc >> 4); return 2; }
+    return rc & 3;
+}
+
 /* Before an item at `start` (a step's window, or with step false the hold to a section's end): the samples and timers
    due first, the wake timer for a gap. 0: start is close (spin as before), 1: further than the spin range
    (SEQ_PUMP_PENDING), 2: something ran or the executor slept (look again).
@@ -1469,6 +1477,7 @@ SEQ_PATH_TEXT SEQ_COLD static int pre_item(seq_run_t *r, uint64_t now, uint64_t 
         if (next_window(r, now) > POST_GAP_TICKS) posts(r);
         r->h.sleep_until(r->h.ctx, (uint32_t)(item - ns_ticks(SEQ_WAKE_EARLY_NS)));
         r->pump_in = 0;   /* the other tasks ran */
+        r->cold = true;
         return 2;
     }
     if (item < start) { while (now_ext(r) < item) { } return 2; }   /* a sample or a timer just ahead of the step */
@@ -1567,6 +1576,7 @@ SEQ_PATH_TEXT SEQ_COLD static void step_done(seq_run_t *r, const seq_pstep_t *st
 
 SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
 {
+    r->cold = true;   /* the worker's loop (async) or a tick (sync) ran other code since the last pump */
     if (r->phase == 0 && r->next == 0 && r->started_ticks == 0) {
         r->started_ticks = now_ext(r);
         r->t0 = r->started_ticks;
@@ -1626,16 +1636,19 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
             r->yields++;
             /* monitors keep their cadence (a tick's yield was a 1 to 2.4 ms gap, bench): the pings answered here, the
                other tasks get the time to the next sample, which slips by the wake's latency (tens of us) at most */
-            if (r->mon_on && r->h.sleep_until && r->h.serve && r->h.serve(r->h.ctx) != 2) {
+            if (r->mon_on && r->h.sleep_until && r->h.serve && serve_count(r, r->h.serve(r->h.ctx)) != 2) {
                 uint64_t m = mon_next(r);
                 if (r->md_min < m) m = r->md_min;
                 if (m > now + SEQ_SPIN_TICKS) m = now + SEQ_SPIN_TICKS;
                 if (m > now + ns_ticks(SEQ_YIELD_MON_NS)) {
                     r->h.sleep_until(r->h.ctx, (uint32_t)m);
+                    r->y_mon++;
+                    r->cold = true;
                     r->pump_in = 0;
                     continue;
                 }
             }
+            r->y_tick++;
             posts(r);
             return SEQ_PUMP_PENDING;
         }
@@ -1703,6 +1716,10 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
             return SEQ_PUMP_PENDING;
         }
         if (pi == 2) continue;
+        if (hard_run && r->cold) {   /* bench 7c: an async run's first hard steps after the worker's loop missed */
+            r->cold = false;
+            if (r->h.warm && start > now_ext(r) + ns_ticks(SEQ_WARM_NS)) { r->h.warm(r->h.ctx); r->warms++; }
+        }
         if ((st->xf & (SEQ_XF_LATCH | SEQ_XF_PRELATCH)) && !r->w_pre && r->phase == 1u) {   /* a wait follows: its latch first */
             const seq_pstep_t *w = &r->steps[r->next + 1u];
             while (now_ext(r) + ns_ticks(SEQ_WAIT_LATCH_LEAD_NS) < start) { }   /* just before the step's own work */
@@ -1773,7 +1790,7 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
 SEQ_PATH_TEXT void seq_run_sync(seq_run_t *r)
 {
     while (seq_pump(r) != SEQ_PUMP_DONE) {
-        if (r->h.serve) (void)r->h.serve(r->h.ctx);   /* pings from other connections, during the run */
+        if (r->h.serve) serve_count(r, r->h.serve(r->h.ctx));   /* pings from other connections, during the run */
         r->h.idle(r->h.ctx);
     }
 }

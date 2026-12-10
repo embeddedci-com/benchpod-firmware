@@ -221,12 +221,13 @@ int hw_worker_serve_light(int skip_conn) {
     int rc = 0;
     for (int n = 0; n < 4; n++) {
         if (!s_q || xQueuePeek(s_q, &w, 0) != pdTRUE) return rc;
-        if (w.kind != WK_BYTES || w.conn_id == skip_conn || !command_handler_light(w.conn_id, w.data, w.len)) return 2;
+        if (w.kind != WK_BYTES || w.conn_id == skip_conn || !command_handler_light(w.conn_id, w.data, w.len))
+            return 2 | (int)(w.kind == WK_BYTES ? (w.conn_id == skip_conn ? 14u : 15u) : (w.kind & 0x0Fu)) << 4;
         if (xQueueReceive(s_q, &w, 0) != pdTRUE) return rc;
         command_handler_process(w.conn_id, w.data, w.len);
         rc = 1;
     }
-    return hw_worker_work_waiting() ? 2 : rc;
+    return hw_worker_work_waiting() ? 2 | 13 << 4 : rc;
 }
 
 bool hw_worker_conn_busy(int conn_id) {

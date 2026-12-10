@@ -34,6 +34,7 @@ typedef struct {
     void (*clock_release)(void);
     /* seq_hooks_t.before_body; NULL: nothing. */
     void (*before_body)(void);
+    void (*warm)(void);   /* seq_hooks_t.warm; NULL: nothing */
     /* Split steps (seq_hooks_t, phase 2); NULL: every step runs best effort. split_prep is set inside the
        xip_seq image on the pod (resident code may not refer to it); the host tests set it here. */
     int  (*split_prep)(void *ctx, const char *json, uint8_t sec, uint64_t t, seq_frame_t *f, char *code, size_t ccap,

@@ -502,6 +502,10 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
                     (unsigned long)(r->mon_busy * NS_TICK > 0xFFFFFFFFull ? 0xFFFFFFFFul : (unsigned long)(r->mon_busy * NS_TICK)));
             if (r->opts.max_misses1) bp_emit(&e, ",\"max_misses\":%lu", (unsigned long)r->opts.max_misses1 - 1ul);
             if (r->yields) bp_emit(&e, ",\"yields\":%lu", (unsigned long)r->yields);
+            if (r->yields || r->y_served || r->y_busy)
+                bp_emit(&e, ",\"yield\":{\"tick\":%lu,\"mon_sleep\":%lu,\"served\":%lu,\"busy\":%lu,\"busy_kind\":%u}",
+                        (unsigned long)r->y_tick, (unsigned long)r->y_mon, (unsigned long)r->y_served, (unsigned long)r->y_busy,
+                        (unsigned)r->y_busy_kind);
         }
         if (r->dec_late_n) {   /* flow: decisions that came late (t0 moved by them; see anchor_us) */
             char d[24];
@@ -521,6 +525,7 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
             if (r->h_check_max) bp_emit(&e, ",\"check_ns\":%lu", (unsigned long)r->h_check_max * NS_TICK);
             if (r->h_gap_min != UINT32_MAX) bp_emit(&e, ",\"gap_ns\":%lu", (unsigned long)r->h_gap_min * NS_TICK);
             if (r->h.misses) bp_emit(&e, ",\"cache_misses\":%lu", (unsigned long)r->h_miss_max);
+            if (r->h.warm) bp_emit(&e, ",\"warms\":%lu", (unsigned long)r->warms);
             bp_emit_raw(&e, "}");
         } else if (r->nhard || r->nwait || r->start_la > 0) bp_emit_raw(&e, ",\"fpga\":null");   /* no sync (it failed, or the body did not run) */
         bp_emit_raw(&e, "}");

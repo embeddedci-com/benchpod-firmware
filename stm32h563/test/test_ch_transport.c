@@ -123,7 +123,8 @@ static void test_lines(void) {
 
     /* what a running sequence may answer between its steps: whole ping lines, nothing buffered before them */
 #define LIGHT(c, t) command_handler_light(c, (const uint8_t *)(t), strlen(t))
-    CHECK(LIGHT(0, "{\"cmd\":\"ping\"}\n") && LIGHT(0, "{\"cmd\":\"ping\",\"id\":3}\r\n{\"cmd\":\"ping\"}\n"), "pings not light");
+    CHECK(LIGHT(0, "{\"cmd\":\"ping\"}\n") && LIGHT(0, "{\"cmd\":\"ping\",\"id\":3}\r\n{\"cmd\":\"ping\"}\n") &&
+          LIGHT(0, "{\"cmd\": \"ping\"}\n"), "pings not light");
     CHECK(!LIGHT(0, "{\"cmd\":\"ping\"}") && !LIGHT(0, "{\"cmd\":\"ping\"}\n{\"cmd\":\"status\"}\n") &&
           !LIGHT(0, "{\"cmd\":\"gpio_write\"}\n") && !LIGHT(0, "{\"x\":1}\n") && !LIGHT(6, "{\"cmd\":\"ping\"}\n"),
           "light: a partial line, another verb, no verb or the cloud conn");

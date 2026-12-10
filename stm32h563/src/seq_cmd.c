@@ -54,6 +54,7 @@ SEQ_PATH_TEXT static uint32_t h_ticks(void *c) { (void)c; return s.ports->ticks(
 static void h_idle(void *c) { (void)c; s.ports->idle(); }
 SEQ_PATH_TEXT static bool h_aborted(void *c) { (void)c; return s.abort; }
 static void h_before_body(void *c) { (void)c; if (s.ports->before_body) s.ports->before_body(); }
+static void h_warm(void *c) { (void)c; s.ports->warm(); }
 SEQ_PATH_TEXT static int h_link(void *c, uint32_t *seen) { (void)c; *seen = s.seen; return s.lost ? 1 : 0; }
 static void h_sleep_until(void *c, uint32_t at) { (void)c; s.ports->sleep_until(at); }
 static int h_serve(void *c) { (void)c; return s.live ? s.ports->serve(s.conn) : 2; }
@@ -239,7 +240,7 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
     s.seen = 0;
     const seq_ports_t *p = s.ports;
     const seq_hooks_t h = { .exec = h_exec, .gate = h_gate, .ticks = h_ticks, .idle = h_idle, .aborted = h_aborted, .wire = h_wire,
-                            .alloc = h_alloc, .release = h_release, .result = h_result, .before_body = h_before_body,
+                            .alloc = h_alloc, .release = h_release, .result = h_result, .before_body = h_before_body, .warm = p->warm ? h_warm : NULL,
                             .split_prep = p->split_prep, .split_session = p->split_session, .link_bit_ns = p->link_bit_ns,
                             .mask = p->mask, .unmask = p->unmask, .split_exec = p->split_exec, .split_post = p->split_post,
                             .split_poll = p->split_poll, .split_pre = p->split_pre, .cap_facts = p->cap_facts, .cap = p->cap,

@@ -4385,14 +4385,16 @@ long sleep or a UART or CAN wait.
 Result fields of a hard step: `level:"hard"`, `late_ns` from the FPGA timestamp (the edge against the plan),
 `effect_us` (the plan plus `late_ns`), `fpga_ts` (the effect on the FPGA counter, in 24 MHz clocks, on the same
 scale as `timing.fpga.t0_ts`), `masked_ns: 0`. The run's `timing` adds `hard_steps` and
-`"fpga":{"clk_hz":24000000,"t0_ts":N,"ppm":39.2,"arm_ns":N,"status_ns":N,"slack_ns":N,"prep_ns":N,"check_ns":N,"gap_ns":N,"cache_misses":N}`
+`"fpga":{"clk_hz":24000000,"t0_ts":N,"ppm":39.2,"arm_ns":N,"status_ns":N,"slack_ns":N,"prep_ns":N,"check_ns":N,"gap_ns":N,"cache_misses":N,"warms":N}`
 (`null` when the sync edges failed and the hard steps ran bounded). The six after `ppm` are the executor's own times
 over the hard steps: the longest arm (with the timer set up), the longest status read, the least time left
 between an arm's end and its edge, the longest preparation of a step (its edge's time, and the previous step's
 checks), the longest of those checks alone, and the least time between a hard step's status read and the next
 hard step's arm. `cache_misses` is the most instruction cache misses between a hard step's status read and the
 next hard step's arm, over hard steps less than 100 us apart (0 when there are none): the executor's code for
-hard steps is kept together so that it stays cached from one step to the next. `bounded_steps` counts the
+hard steps is kept together so that it stays cached from one step to the next. `warms` counts how often the pod
+read that code into the cache before a hard step because other work ran since (an async run's other jobs, a pause
+of a sync run, the wait to a monitor sample), when the step was at least 40 us away. `bounded_steps` counts the
 bounded ones only.
 
 A hard step whose timestamp is off its plan by more than 84 ns (one FPGA clock plus the counter's sync, plus the
@@ -4704,6 +4706,11 @@ New top-level members (each only when the program uses it):
   how often the pod gave the network and the watchdog a tick in a stretch of steps closer than 1.5 ms (one
   every 20 ms, where no timed step is near). With a monitor running, the yield answers queued pings and
   sleeps only to the next sample, so the samples keep their cadence (the wake slips them by tens of us).
+  `yield` says how they went: `tick` (a tick given away), `mon_sleep` (a sleep to the next sample), `served`
+  (pings from other connections answered during the run), `busy` (other commands were waiting; a sync run
+  answers them after its end) and `busy_kind` (the last of those: 15 a command other than ping, 14 one on the
+  run's own connection, 13 more pings than one pause answers, 1 a console line, 2 a cloud command, 3 a
+  connection's close, 4 to 10 a tunnel reset or an update step).
 
 An `async` run keeps the sync timing: the pod leaves its other work (polls, queued commands) only when the
 next timed step, monitor sample or `max_duration` timer is more than 4.5 ms away. A command sent during an

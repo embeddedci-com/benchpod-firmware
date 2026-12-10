@@ -62,6 +62,10 @@ typedef struct {
        first such step would do lazily and slowly (the profile's I/O voltage, 2 to 4 ms after a boot), so
        it does not make the first timed step late. NULL: nothing. */
     void (*before_body)(void *ctx);
+    /* The hard steps' code into the instruction cache (seq_clock_warm): before a hard step when other code ran since
+       the executor last did (the worker's loop between an async run's pumps, a sync run's tick, the wake timer).
+       NULL: nothing. */
+    void (*warm)(void *ctx);
 
     /* ---- split steps (phase 2; any may be NULL: every step then runs best effort) ---- */
     /* Prepare only, never during the run: the pod's split of one step (seq_split_pod.c), called in program
@@ -287,6 +291,7 @@ typedef struct {
 #define SEQ_WAKE_MIN_NS      80000u      /* the executor sleeps (the wake timer) when its next item is further away */
 #define SEQ_WAKE_EARLY_NS    50000u      /* and wakes this long before it */
 #define SEQ_YIELD_NS         20000000u   /* the executor spins at most this long, then yields one tick (network, watchdog) */
+#define SEQ_WARM_NS          40000u      /* the warm hook (about 16 us: 6 KB of lines from flash) only this far before a hard step */
 #define SEQ_YIELD_MON_NS     20000u      /* with monitors: the yield sleeps to the next sample instead, when it is this far */
 #define SEQ_WAIT_POLL_GAP_NS 2500000u   /* an edge wait's polls further apart: its timestamp is not exact */
 #define SEQ_ASYNC_LOOP_NS    3000000u   /* async: the worker's loop and tick may take this long between two pumps */
@@ -438,6 +443,13 @@ typedef struct seq_run {
     bool        bg;                   /* an async run: pumped by the worker's loop (seq_cmd sets it) */
     uint64_t    pump_in;              /* when seq_pump was entered (the executor's last yield) */
     uint32_t    yields;               /* SEQ_YIELD_NS: the executor gave the CPU away in a dense stretch */
+    /* which way the yields and a sync run's pauses went (timing.yield, for the bench): a tick given away, a sleep to
+       the next monitor sample, serve calls that answered pings, serve calls that found other work (and that work's
+       kind, hw_worker.c WK_*) */
+    uint32_t    y_tick, y_mon, y_served, y_busy;
+    uint32_t    warms;                /* the warm hook ran (timing.fpga.warms) */
+    bool        cold;                 /* other code ran since the executor last did: warm before the next hard step */
+    uint8_t     y_busy_kind;
     bool        wslow;                /* the wait idles between polls (its timeout is over SEQ_WAIT_SPIN_MAX_US) */
     uint64_t    w_set, w_dl;          /* the latch was set at; the wait times out at */
     uint64_t    u_last, u_spin0;      /* a UART/CAN wait: the last poll that read bytes; when its polling without a break began */

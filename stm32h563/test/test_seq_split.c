@@ -591,6 +591,8 @@ static void h_sleep_until(void *c, uint32_t at)
     g_wake_clock = g_clock;
 }
 
+static unsigned g_warms;
+static void h_warm(void *c) { (void)c; g_warms++; g_clock += 16u * (SEQ_TICKS_PER_S / 1000000u); }
 static unsigned g_serves;
 static int g_serve_rc = 1;
 static int h_serve(void *c) { (void)c; g_serves++; return g_serve_rc; }
@@ -1759,6 +1761,23 @@ static void test_hard(void)
               "no cached ratio, 41 us apart: %u applied: %s", g_applies, res);
         seq_run_free(&r);
     }
+    /* bench 7c: the hard path back into the cache before a hard step when other code ran (here: the pump's entry and the
+       wake timer's sleep 3 ms ahead), only with room for it (16 us); not between steps 41 us apart */
+    {
+        seq_hooks_t h = k_pod;
+        h.warm = h_warm;
+        hard_reset();
+        g_warms = 0;
+        board();
+        g_clock = 0x1000; g_wn = 0;
+        CHECK(compile("def f(bp):\n    sleep(3 * ms)\n    bp.gpio(3).high()\n    sleep(41 * us)\n    bp.gpio(3).low()\n    sleep(41 * us)\n"
+                      "    bp.gpio(3).high()\n") && seq_prepare(&r, &h, g_prog, g_plen, NULL, NULL, &e) == 0, "prepare warm: %s", e.msg);
+        seq_run_sync(&r);
+        res = r.result ? r.result : "";
+        CHECK(g_warms >= 1 && g_warms <= 2 && strstr(res, "\"warms\":") && strstr(res, "\"hard_steps\":3") && !strstr(res, "guarantee_broken") &&
+              !strstr(res, "ran_bounded"), "warm: %u: %s", g_warms, res);
+        seq_run_free(&r);
+    }
     hard_reset();
     seq_hard_k_cache = 0.096 * (1 + 39e-6);
     static const char *k50 = "def f(bp):\n    bp.gpio(3).high()\n    sleep(50 * us)\n    bp.gpio(3).low()\n    sleep(50 * us)\n"
@@ -2593,6 +2612,9 @@ static void test_safety(void)
             g_read_cost = 0;
             g_wake_lat = lat;
             res = r.result ? r.result : "";
+            if (!pass) CHECK(strstr(res, "\"yield\":{\"tick\":0,\"mon_sleep\":") && r.y_mon == r.yields && r.y_served == r.yields,
+                             "k9 yield counters: %s", strstr(res, "\"yield\"") ? strstr(res, "\"yield\"") : res);
+            else CHECK(r.y_tick == r.yields && r.y_busy >= r.yields, "k9 busy: tick %u busy %u", (unsigned)r.y_tick, (unsigned)r.y_busy);
             if (!pass) CHECK(r.yields >= 3 && g_serves >= r.yields && r.mon[0].max_gap < 2u * r.mon[0].every,
                              "k9: yields %u serves %u max gap %.1f us", (unsigned)r.yields, g_serves, (double)r.mon[0].max_gap / 250.0);
             else CHECK(r.yields >= 3 && r.mon[0].max_gap > 2u * r.mon[0].every, "k9: other work waits: the tick's yield (gap %.1f us)",

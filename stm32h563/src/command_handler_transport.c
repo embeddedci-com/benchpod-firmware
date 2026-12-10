@@ -122,16 +122,21 @@ bool command_handler_light(int conn_id, const uint8_t *buf, size_t len) {
     static const char k_ping[] = "\"cmd\":\"ping\"";
     const size_t kn = sizeof(k_ping) - 1u;
     size_t i = 0;
-    while (i < len) {   /* every line names the ping verb, and only once */
-        size_t e = i;
-        while (buf[e] != '\n') e++;
-        unsigned found = 0;
-        for (size_t k = i; k + kn <= e; k++) {
-            if (!memcmp(buf + k, k_ping, kn)) found++;
-            else if (!memcmp(buf + k, "\"cmd\"", 5)) return false;
+    while (i < len) {   /* every line names the ping verb, and only once (spaces anywhere: json.dumps writes ": ") */
+        char l[96];
+        size_t n = 0;
+        for (; buf[i] != '\n'; i++) {
+            if (buf[i] == ' ' || buf[i] == '\t' || buf[i] == '\r') continue;
+            if (n + 1u >= sizeof(l)) return false;
+            l[n++] = (char)buf[i];
         }
-        if (found != 1u && e > i) return false;
-        i = e + 1u;
+        i++;
+        unsigned found = 0;
+        for (size_t k = 0; k + kn <= n; k++) {
+            if (!memcmp(l + k, k_ping, kn)) found++;
+            else if (!memcmp(l + k, "\"cmd\"", 5)) return false;
+        }
+        if (found != 1u && n) return false;
     }
     return true;
 }

@@ -72,7 +72,8 @@ bool hw_worker_work_waiting(void);
 
 /* From inside a running timed sequence (the worker's own task): handle queued pings from connections other than
    `skip_conn` (command_handler_light), at most a few. 0: the queue is empty, 1: it handled some and nothing else
-   waits, 2: other work waits (the worker loop must run it). */
+   waits, 2 | kind << 4: other work waits (the worker loop must run it); kind is the head's WK_* kind, 15 bytes that
+   are not pings, 14 the run's own connection's bytes, 13 more than it handles in one call (timing.yield). */
 int hw_worker_serve_light(int skip_conn);
 
 /* Cloud command.requests the pod takes at once (one running, the rest waiting); the next one is
