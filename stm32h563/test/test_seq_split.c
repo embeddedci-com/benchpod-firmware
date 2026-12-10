@@ -516,6 +516,7 @@ static void edge_check(void)
 {
     if (g_ecfg && !g_ehit && g_edge_at && g_edge_at <= g_clock) { g_ehit = true; g_ts_apply = (fpga_at(g_edge_at) + 2u) & 0xFFFFu; }
 }
+static uint64_t g_stat_clock, g_arm_gap_min = UINT64_MAX;   /* the least time from a status read to the next arm */
 static const seq_run_t *g_hl_run;   /* set: h_hard_arm notes which apply the ratio update followed (bench 7c) */
 static unsigned g_hl_even;
 static uint64_t g_hl_last;
@@ -527,6 +528,7 @@ static int h_hard_arm(void *c, const seq_frame_t *f)
     }
     (void)c;
     if (f && g_slept && g_clock - g_wake_clock < 100000u) g_step_after_sleep++;
+    if (f && g_stat_clock && g_applies && g_clock - g_stat_clock < g_arm_gap_min) {   /* after the run's sync edges */ g_arm_gap_min = g_clock - g_stat_clock; }
     if (g_arm_fail && f) return -1;
     /* the link as the bench measured it (b2c82039, arm_ns 15.8 us with the timer's 0.46 us): 15.3 us for the
        6 bytes of a GPIO_SET arm, where the model says 13.1 us */
@@ -572,6 +574,7 @@ static int h_hard_wait(void *c, uint32_t at)
 static int h_hard_status(void *c, uint8_t st[4])
 {
     (void)c;
+    g_stat_clock = g_clock;
     g_clock += (SEQ_FPGA_SETUP_NS + 5u * 8u * 256u + 400u + 150u) / 4u;   /* the bench: 12.7 us */
     edge_check();
     st[0] = (uint8_t)(g_hflags | (g_is_armed ? SEQ_HS_ARMED : 0u) | (g_ehit ? SEQ_HS_EDGE : 0u));
@@ -2613,6 +2616,92 @@ static void test_trip_no_yield(void)
     }
 }
 
+/* Bench 59b9eef0 (tasks): the body's hard steps while a task waits on an edge (4a); a task's hard loop with a monitor
+   (5a); a task's 45 us loop and a body step inside it (6). */
+static const char *k_t4 =
+    "def f(bp):\n    with setup():\n        bp.gpio(13).low()\n        bp.gpio(6).low()\n    try:\n"
+    "        with task(name=\"ack\", join=True):\n            bp.wait_for(rising(5), timeout=30 * ms)\n            bp.gpio(6).high()\n"
+    "        for i in range(20):\n            bp.gpio(13).high()\n            sleep(1 * ms)\n            bp.gpio(13).low()\n            sleep(1 * ms)\n"
+    "    finally:\n        bp.gpio(6).low()\n";
+static const char *k_t5 =
+    "def f(bp):\n    with setup():\n        bp.gpio(13).low()\n        bp.gpio(8).low()\n        bp.gpio(6).low()\n"
+    "    with safe_state():\n        bp.gpio(6).high()\n    try:\n"
+    "        monitor(bp.gpio(13).read() == 0, every=100 * us, on_fail=\"fault\", name=\"m\")\n"
+    "        with task(name=\"hb\"):\n            for i in range(50):\n                bp.gpio(8).high()\n                sleep(500 * us)\n"
+    "                bp.gpio(8).low()\n                sleep(500 * us)\n"
+    "        sleep(60 * ms)\n        bp.gpio(13).high()\n        sleep(1 * ms)\n"
+    "    finally:\n        bp.gpio(13).low()\n        bp.gpio(8).low()\n";
+static const char *k_t6 =
+    "def f(bp):\n    with setup():\n        bp.gpio(8).low()\n        bp.gpio(6).low()\n    try:\n"
+    "        with task(name=\"fast\", join=True):\n            for i in range(100):\n                bp.gpio(8).high()\n                sleep(45 * us)\n"
+    "                bp.gpio(8).low()\n                sleep(45 * us)\n"
+    "        sleep(2 * ms)\n        bp.gpio(6).high()\n        sleep(10 * ms)\n"
+    "    finally:\n        bp.gpio(6).low()\n";
+static unsigned g_tr_misses;
+static void task_run(const char *src)
+{
+    seq_run_t r; seq_err_t e;
+    hard_reset();
+    g_levels = 0; g_reads = 0; g_lv_from = 0;
+    seq_hooks_t h = k_pod;
+    h.warm = h_warm;
+    board();
+    g_clock = 0x1000; g_wn = 0; g_masked = g_unmasked = g_execs = 0; g_exec_extra = 0;
+    g_tr_misses = UINT32_MAX;
+    CHECK(compile(src) && seq_prepare(&r, &h, g_prog, g_plen, NULL, NULL, &e) == 0, "prepare: %s", e.msg);
+    seq_run_sync(&r);
+    g_tr_misses = r.misses;
+    seq_run_free(&r);
+}
+static void test_task_hard(void)
+{
+    printf("  tasks and hard steps (bench 59b9eef0 A, B, C)\n");
+    task_run(k_t4);
+    CHECK(g_tr_misses == 0, "4a: %u misses", g_tr_misses);
+    /* the polls against the body's steps at every alignment: never a miss */
+    for (unsigned us = 950; us <= 1050; us += 7) {
+        char src[700], hp[16];
+        snprintf(hp, sizeof(hp), "%u * us", us);
+        const char *p = strstr(k_t4, "1 * ms"), *q = strstr(p + 1, "1 * ms");
+        snprintf(src, sizeof(src), "%.*s%s%.*s%s%s", (int)(p - k_t4), k_t4, hp, (int)(q - p - 6), p + 6, hp, q + 6);
+        g_arm_gap_min = UINT64_MAX; g_stat_clock = 0;
+        task_run(src);
+        CHECK(g_tr_misses == 0, "4a at %u us: %u misses", us, g_tr_misses);
+        /* the wait's polls (a status read each) keep away from the body's arms */
+        CHECK(g_arm_gap_min > 150u * (SEQ_TICKS_PER_S / 1000000u), "4a at %u us: a poll %.1f us before an arm", us, (double)g_arm_gap_min / 250.0);
+    }
+    for (unsigned rc_us = 0; rc_us <= 40; rc_us += 5) {   /* the monitor's read frame: 0 to 40 us */
+        g_read_cost = rc_us * (SEQ_TICKS_PER_S / 1000000u);
+        task_run(k_t5);
+        g_read_cost = 0;
+        CHECK(g_tr_misses == 0, "5a (read %u us): %u misses", rc_us, g_tr_misses);
+    }
+    /* 6: the task's loop passes meet the body's step at 2 ms as hard steps (their arms): none of them hard (as bounded
+       steps they keep apart);
+       require="hard" refuses, naming the other task */
+    {
+        seq_run_t r; seq_err_t e;
+        hard_reset();
+        CHECK(prep(&r, k_t6, NULL, &e) == 0, "prepare 6: %s", e.msg);
+        unsigned nh = 0;
+        for (unsigned i = 0; i < r.nsteps; i++) if (r.steps[i].level == SEQ_LV_HARD) nh++;
+        CHECK(nh == 0, "6: %u hard steps", nh);
+        seq_run_sync(&r);
+        CHECK(r.misses == 0, "6: %u misses", r.misses);
+        seq_run_free(&r);
+        CHECK(prep_json(&r, k_t6, "{\"require\":\"hard\"}", &e) == SEQ_E_LEVEL && strstr(e.msg, "another task"), "6 require: %d %s", e.code, e.msg);
+        /* the body's step between the passes (the loop ends at 9 ms, the step at 10 ms): the loop stays hard */
+        char src[700];
+        const char *p = strstr(k_t6, "sleep(2 * ms)");
+        snprintf(src, sizeof(src), "%.*ssleep(10 * ms)%s", (int)(p - k_t6), k_t6, p + 13);
+        CHECK(prep(&r, src, NULL, &e) == 0, "prepare 6 late: %s", e.msg);
+        nh = 0;
+        for (unsigned i = 0; i < r.nsteps; i++) if (r.steps[i].level == SEQ_LV_HARD) nh++;
+        CHECK(nh == 3, "6 late: %u hard steps", nh);
+        seq_run_free(&r);
+    }
+}
+
 static int h_pin_before13(void *c, unsigned la) { (void)c; return la == 13u ? 0 : -1; }   /* LA13 an output, low, before the run */
 
 /* Bench 181e34ef: a body's last sleep held nothing (power_on(max_duration=50 ms) then sleep(100 ms) ended at 7.8 ms, the
@@ -2951,6 +3040,7 @@ int main(void)
     test_safety();
     test_wake_steps();
     test_trip_no_yield();
+    test_task_hard();
     test_safety_bench();
     test_async_timing();
     if (fails) { printf("test_seq_split: %d of %d checks FAILED\n", fails, checks); return 1; }

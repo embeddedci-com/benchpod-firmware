@@ -578,6 +578,8 @@ $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS))): CFLAGS += -Os
 # (seq_run.c is -Os too, but its deadline loop and step dispatch are -O2 by attribute).
 SEQ_OS_OBJS := seq_run seq_result seq_cmd seq_eval seq_eval_cc xip_seq_mod xip_seqp_mod command_handler_sequence seq_port seq_prep seq_compile seq_lex seq_split seq_split_pod seq_pod seq_pod_wire seq_cap seq_cap_json
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(SEQ_OS_OBJS))): CFLAGS += -Os
+# the planner (.xip_seqp, 64 KB): no scalar replacement of aggregates and less inlining, 110 B (it runs before t0)
+$(BUILD_DIR)/seq_prep.o: CFLAGS += -fno-ipa-sra -finline-limit=8
 # More cold code at -Os (2026-11-30): per command, per connection or at boot, none on a data path.
 #   cloud_extras/caps/caps_hw.c (cloud setup and capability reports), lan_tls_resume.c, tls13_hs_free.c,
 #   usb_host.c, usb_host_desc.c, usb_host_reply.c (USB host command setup and the device report),

@@ -1484,6 +1484,7 @@ SEQ_COLD static void mon_sample(seq_run_t *r, unsigned k)
 /* ---- tasks (phase 5b): one executor, a cursor per task. The running cursor's state is in seq_run_t's fields (the
    step path is the body's, unchanged); a cursor that gives the executor away keeps them in tk->c. Cold: a switch
    happens between steps, never inside a window. ---- */
+#define SEQ_TASK_POLL_NS 200000u  /* a parked wait's poll before another cursor's step: its room (status, a sync edge, the switches, warm) */
 #define SEQ_TASK_ROOM_NS 50000u   /* a cursor keeps the executor this long before its step (the warm before a hard one) */
 #define SEQ_TASK_LATE_NS 20000u   /* a cursor back this late: its step waited for another's (collided_with) */
 
@@ -1528,10 +1529,15 @@ SEQ_COLD static void cur_xchg(seq_run_t *r, unsigned to, uint64_t at)
 SEQ_COLD static bool cur_yield(seq_run_t *r, uint64_t start)
 {
     const uint64_t now = now_ext(r);
+    const bool step = start != 0;
     uint64_t at = start;
     if (!start) { start = now + SEQ_SPIN_TICKS; at = now + ns_ticks(SEQ_TASK_ROOM_NS); }
     const unsigned b = cur_best(r);
     if (b == r->ci || r->c_min > start || (r->c_min == start && b > r->ci)) return false;
+    /* a parked wait polls at its time, and only with room before this cursor's step (its status read, a sync edge
+       every 20 ms, the switches and the warm): it polled on every switch and pushed a hard step past its edge
+       (bench 59b9eef0 4a: 2 misses, 44 us late). pre_item waits for its time. */
+    if (r->tk->c[b].s.wst && (r->c_min > now || (step && r->c_min + ns_ticks(SEQ_TASK_POLL_NS) > start))) return false;
     if (r->c_min > now + POST_GAP_TICKS) posts(r);
     cur_xchg(r, b, at);
     return true;
@@ -1668,6 +1674,7 @@ SEQ_COLD static int pre_item(seq_run_t *r, uint64_t now, uint64_t start, bool st
     uint64_t item = start;
     if (r->mon_on) { const uint64_t m = mon_next(r); if (m < item) item = m; }
     if (r->md_min < item) item = r->md_min;
+    if (r->c_min < item) item = r->c_min;   /* tasks: a parked wait's poll */
     /* an async run gives the worker its whole loop (I2C polls, queued commands) and a tick: only that far ahead */
     if (item > now + SEQ_SPIN_TICKS + (r->bg ? ns_ticks(SEQ_ASYNC_LOOP_NS) : 0u)) {
         /* an I2C power write still running is fed here, not once per worker tick: its second byte and its end came
@@ -1678,6 +1685,7 @@ SEQ_COLD static int pre_item(seq_run_t *r, uint64_t now, uint64_t start, bool st
     if (item < start && start > now + SEQ_SPIN_TICKS && mon_serve(r, item)) return 2;   /* pings, between samples */
     if (item < start && item <= now) {   /* a sample or a timer before the step */
         if (r->md_min <= now) { md_expire(r, now); return 2; }
+        if (r->c_min <= now && cur_yield(r, start)) return 2;
         const int k = mon_pick(r, now, start > now ? start - now : 0u);
         if (k >= 0) { mon_sample(r, (unsigned)k); return 2; }
         item = start;   /* no room: it slips past the step */
@@ -1933,7 +1941,7 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
         if (r->c_min <= start && cur_yield(r, start)) continue;   /* tasks: another cursor's item first */
         /* no sample or timer to place and the step close: as pre_item would (the hard steps' path, kept short) */
         const bool near = start <= now + SEQ_SPIN_TICKS;
-        const int pi = r->phase != SEQ_PH_BODY ? !near : near && !r->mon_on && r->md_min == UINT64_MAX ? 0 : pre_item(r, now, start, true);
+        const int pi = r->phase != SEQ_PH_BODY ? !near : near && !r->mon_on && (r->md_min & r->c_min) == UINT64_MAX ? 0 : pre_item(r, now, start, true);
         if (pi == 1) {
             if (r->async >= 0) continue;   /* never sleep (or let the worker's other jobs at I2C1) while a transfer runs */
             if (r->uend && start - now > ns_ticks(SEQ_UART_END_GAP_NS)) uart_end_now(r);

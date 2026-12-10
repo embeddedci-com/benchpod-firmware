@@ -932,6 +932,8 @@ static int schedule(seq_run_t *r, seq_err_t *e)
     return rc;
 }
 
+static bool cross_busy(const seq_run_t *r, unsigned i, int64_t a, int64_t b);
+static bool busy_of(const seq_run_t *r, const seq_pstep_t *st, int64_t *a, int64_t *b);
 /* require="bounded" (before schedule) / "hard" (after hard_pass): the first body step below the level.
    SEQ_E_LEVEL: e->other is the step's level (SEQ_LV_*), e->res the required one (SEQ_REQ_*). */
 static int require_check(seq_run_t *r, seq_err_t *e, bool after)
@@ -953,7 +955,10 @@ static int require_check(seq_run_t *r, seq_err_t *e, bool after)
             snprintf(m, sizeof(m), "step %u (bp.%.20s) writes no FPGA frame that can be armed", i, k_seq_names[st->bi].name);
             fix = "use require=\"bounded\"";
         } else if (st->level == SEQ_LV_BOUNDED) {
-            snprintf(m, sizeof(m), "step %u (bp.%.20s) is too close to the step before or after it to be armed in between", i, k_seq_names[st->bi].name);
+            int64_t a, b;
+            const bool x = r->tk && busy_of(r, st, &a, &b) && cross_busy(r, i, a - 45000, b + 15000);   /* as its hard window */
+            snprintf(m, sizeof(m), "step %u (bp.%.20s) is too close to the step before or after it%s to be armed in between", i, k_seq_names[st->bi].name,
+                     x ? " (or another task's)" : "");
             fix = "leave more time around it (the arm takes about 40 us), or use require=\"bounded\"";
         } else snprintf(m, sizeof(m), "step %u (bp.%.20s) would run best effort", i, k_seq_names[st->bi].name);
         perr(e, SEQ_E_LEVEL, st, (int)i, m, NULL, NULL, fix);
@@ -999,7 +1004,6 @@ static int64_t hard_start(const seq_run_t *r, const seq_pstep_t *st)
     if (st->level == SEQ_LV_BOUNDED && st->frame != SQ_NONE) return t - st->comp_ns - SEQ_GUARD_NS - pre_ns(r, st);
     return t;
 }
-static bool cross_busy(const seq_run_t *r, unsigned i, int64_t a, int64_t b);
 static void hard_sec(seq_run_t *r, uint32_t bit_ns, uint8_t sec)
 {
     int64_t prev_end = INT64_MIN;
@@ -1938,14 +1942,46 @@ static bool busy_of(const seq_run_t *r, const seq_pstep_t *st, int64_t *a, int64
     return true;
 }
 
-/* An anchored step i (on the body's t0) and [a, b): another cursor's anchored step is planned there. */
+/* A step's passes: n, p ns apart (the for loop around it; loops around that one widen its last pass by w). */
+typedef struct { int64_t p, w; uint32_t n; } pass_t;
+static __attribute__((noinline)) pass_t passes(const seq_run_t *r, unsigned i)
+{
+    pass_t ps = { 0, 0, 1 };
+    for (unsigned j = i; j-- > 0;) {
+        const seq_pstep_t *s = &r->steps[j];
+        if (s->kind == SQ_K_LOOP_END) { j = s->id; continue; }   /* a loop before the step: skipped */
+        if (s->kind != SQ_K_LOOP || s->tgt <= i || (s->flags & SQ_SF_WHILE)) continue;
+        /* range() is known to run (lo < hi, or > for a negative step) and to stay under SQ_LOOP_MAX: 32 bits */
+        const uint32_t span = s->inc > 0 ? (uint32_t)s->hi - (uint32_t)s->lo : (uint32_t)s->lo - (uint32_t)s->hi, st = s->inc > 0 ? (uint32_t)s->inc : 0u - (uint32_t)s->inc;
+        const int64_t cnt = span ? (span - 1u) / st + 1u : 1u, per = r->steps[s->tgt - 1u].dj * (int64_t)(1000000000u / SEQ_TICKS_PER_S);
+        if (ps.n > 1u || ps.w) { ps.w += (int64_t)(ps.n - 1u) * ps.p + (cnt - 1) * per; ps.n = 1; ps.p = 0; }
+        else { ps.n = (uint32_t)cnt; ps.p = per; }
+    }
+    return ps;
+}
+
+/* Two steps' windows [a, b) and [x, y) over all their passes: one pass of each meets */
+static __attribute__((noinline)) bool meet(int64_t a, int64_t b, pass_t u, int64_t x, int64_t y, pass_t v)
+{
+    const int64_t q = v.p > 0 ? v.p : 1;
+    b += u.w; y += v.w;
+    for (uint32_t k = 0; k < u.n; k++, a += u.p, b += u.p) {
+        const int64_t lo = a < y ? 0 : (a - y) / q + 1;   /* the first pass of v that ends after a */
+        if (lo < (int64_t)v.n && x + lo * q < b) return true;
+    }
+    return false;
+}
+
+/* An anchored step i (on the body's t0) and [a, b): another cursor's anchored step is planned there, in any pass of a
+   loop around either (bench 59b9eef0 6: a task's 45 us loop and a body step 2 ms in, both promoted, 5 misses) */
 static bool cross_busy(const seq_run_t *r, unsigned i, int64_t a, int64_t b)
 {
     if (r->steps[i].sf & SEQ_S5_FLOAT) return false;
+    const pass_t u = passes(r, i);
     for (unsigned j = 0; j < r->nsteps; j++) {
         int64_t x, y;
         if (r->steps[j].sf & SEQ_S5_FLOAT || !concurrent(r, i, j) || !busy_of(r, &r->steps[j], &x, &y)) continue;
-        if (x < b && a < y) return true;
+        if (meet(a, b, u, x, y, passes(r, j))) return true;
     }
     return false;
 }
@@ -1983,8 +2019,10 @@ static int tasks_possible(seq_run_t *r, seq_err_t *e)
         for (unsigned j = 0; j < r->nsteps; j++) {
             int64_t x, y;
             const seq_pstep_t *si = &r->steps[i], *sj = &r->steps[j];
-            if ((lane_of(sj) > 0 && j > i) || !((si->sf | sj->sf) & SEQ_S5_FLOAT) || !concurrent(r, i, j) || !busy_of(r, sj, &x, &y)) continue;
-            if (!(x < ((si->sf & SEQ_S5_FLOAT) ? INT64_MAX : b) && a < ((sj->sf & SEQ_S5_FLOAT) ? INT64_MAX : y))) continue;
+            if ((lane_of(sj) > 0 && j > i) || !concurrent(r, i, j) || !busy_of(r, sj, &x, &y)) continue;
+            if (!((si->sf | sj->sf) & SEQ_S5_FLOAT)) {   /* both anchored: a later pass of a loop (the first: tasks_cross) */
+                if ((x < b && a < y) || !meet(a, b, passes(r, i), x, y, passes(r, j))) continue;
+            } else if (!(x < ((si->sf & SEQ_S5_FLOAT) ? INT64_MAX : b) && a < ((sj->sf & SEQ_S5_FLOAT) ? INT64_MAX : y))) continue;
             if (r->opts.require != SEQ_REQ_NONE) {
                 char m[SEQ_MSG_MAX], n[24];
                 lane_name(r, lane_of(sj), n, sizeof(n));
