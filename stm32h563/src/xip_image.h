@@ -9,11 +9,15 @@
  *   image   section     slot       code
  *   usb     .xip        xip        the USB flash protocols, the ESP32 ROM loader and the LAN TLS
  *                                  certificate writer (src/xip_mod_*.c, lan_cert.h)
- *   seq     .xip_seq    xip_seq    the timed-sequence compiler and a run's result (xip_seq_mod.c, seq_compile.c,
- *                                  seq_lex.c, seq_eval_cc.c, seq_result.c, seq_cap_json.c)
+ *   seq     .xip_seq    xip_seq    the timed-sequence compiler (xip_seq_mod.c, seq_compile.c, seq_lex.c,
+ *                                  seq_eval_cc.c)
  *   seqp    .xip_seqp   xip_seq    the timed-sequence planner: prepare (xip_seqp_mod.c, seq_prep.c,
- *                                  seq_split.c, seq_split_pod.c, seq_cap.c, seq_eval.c),
+ *                                  seq_split.c, seq_split_pod.c, seq_frame.c, seq_cap.c, seq_eval.c),
  *                                  at XIP_SEQ_PART_OFF in the same slot
+ *   seqx    .xip_seqx   xip_seq    the sequences' third part: a run's result (seq_result.c, seq_cap_json.c) and
+ *                                  the capture's plan (seq_cap_plan.c), with its own copies of the evaluator
+ *                                  and the frame helpers (seq_eval_x.c, seq_frame_x.c); later the 5c planner
+ *                                  pass and the timeline mode. At XIP_SEQX_PART_OFF in the same slot
  *   prog    .xip_prog   xip_prog   the pin programmers of prog_flash (xip_prog_mod.c, prog_<proto>.c) and
  *                                  the sensor definition compiler (sensor_def_compile.c, sensor_def_expr.c)
  *
@@ -44,7 +48,7 @@
  * XIP code may call internal functions freely: the linker adds long-branch veneers.
  * Internal code may hold the address of an XIP table and of the image's start; that is all.
  *
- * Parts: one slot may hold several images (xip_seq holds seq and seqp). Each image has an offset in
+ * Parts: one slot may hold several images (xip_seq holds seq, seqp and seqx). Each image has an offset in
  * the slot's data and a hash of its own bytes (part); the slot's blob (expected: what the manifest,
  * OTA, signing and xip_keep see) is the images back to back, each padded to its offset. A session
  * loads (or maps) only its image's part, so each part has the whole 64 KB window to itself.
@@ -54,16 +58,19 @@
 #include <stdbool.h>
 #include "blob_store.h"
 
-typedef enum { XIP_IMG_USB = 0, XIP_IMG_PROG, XIP_IMG_SEQ, XIP_IMG_SEQP, XIP_IMG_COUNT } xip_img_t;
+typedef enum { XIP_IMG_USB = 0, XIP_IMG_PROG, XIP_IMG_SEQ, XIP_IMG_SEQP, XIP_IMG_SEQX, XIP_IMG_COUNT } xip_img_t;
 
 #define XIP_TABLE_MAGIC  0x50495842u   /* "BXIP" */
 #define XIP_ABI          4u            /* the usb image: bump when its table's entries change meaning */
 #define XIP_PROG_ABI     3u            /* the prog image */
-#define XIP_SEQ_ABI      3u            /* the seq image (2: prepare and result moved to seqp; 3: the result back) */
-#define XIP_SEQP_ABI     2u            /* the seqp image (2: the result moved to seq) */
+#define XIP_SEQ_ABI      4u            /* the seq image (2: prepare and result moved to seqp; 3: the result back; 4: the result to seqx) */
+#define XIP_SEQP_ABI     3u            /* the seqp image (2: the result moved to seq; 3: prepare in two parts, FINISH) */
+#define XIP_SEQX_ABI     1u            /* the seqx image */
 /* Where the seqp image starts in the xip_seq slot's data: the seq image may take up to this much
    (the linker script asserts it; the mapped build links seqp at 0x90501000 + this). */
 #define XIP_SEQ_PART_OFF 0x10000u
+/* And the seqx image: seqp may take up to 64 KB too. */
+#define XIP_SEQX_PART_OFF 0x20000u
 
 /* The usb image's entries, by index. */
 enum {
@@ -91,15 +98,23 @@ enum {
 enum {
     XIP_SEQ_FN_SELFTEST = 0,   /* uint32_t (*)(uint32_t seed) */
     XIP_SEQ_FN_COMPILE,        /* int (*)(seq_compile_args_t *): seq_compile (seq_prog.h) */
-    XIP_SEQ_FN_RESULT,         /* int (*)(seq_result_args_t *): seq_result_json (seq_run.h), after the last step */
     XIP_SEQ_FN_COUNT
 };
 
-/* The seqp image's entries: the planner (seq_prep.c and the split) and the result. */
+/* The seqp image's entries: the planner (seq_prep.c and the split). */
 enum {
     XIP_SEQP_FN_SELFTEST = 0,  /* uint32_t (*)(uint32_t seed) */
-    XIP_SEQP_FN_PREPARE,       /* int (*)(seq_prepare_args_t *): seq_prepare (seq_run.h), before t0 only */
+    XIP_SEQP_FN_PREPARE,       /* int (*)(seq_prepare_args_t *): seq_prepare (seq_run.h), before t0 only; SEQ_PREP_MORE */
+    XIP_SEQP_FN_FINISH,        /* int (*)(seq_prepare_args_t *): seq_prepare_finish, after XIP_SEQX_FN_PREPARE_X */
     XIP_SEQP_FN_COUNT
+};
+
+/* The seqx image's entries: prepare's middle part and the result. */
+enum {
+    XIP_SEQX_FN_SELFTEST = 0,  /* uint32_t (*)(uint32_t seed) */
+    XIP_SEQX_FN_PREPARE_X,     /* int (*)(seq_prepare_args_t *): seq_cap_prep (seq_run.h), between prepare's parts */
+    XIP_SEQX_FN_RESULT,        /* int (*)(seq_result_args_t *): seq_result_json (seq_run.h), after the last step */
+    XIP_SEQX_FN_COUNT
 };
 
 typedef uint32_t (*xip_fn_u32_t)(uint32_t);
@@ -123,7 +138,7 @@ typedef struct {
 
 /* What the firmware knows about an image (xip_image.c). */
 typedef struct {
-    const char        *name;       /* "usb", "prog", "seq", "seqp" */
+    const char        *name;       /* "usb", "prog", "seq", "seqp", "seqx" */
     blob_id_t          blob;       /* the slot that holds it: BLOB_XIP, BLOB_XIP_PROG, BLOB_XIP_SEQ */
     const xip_table_t *table;      /* where it is linked: its table (also its first byte) */
     const uint8_t     *region_end; /* the most it may take */
@@ -145,10 +160,11 @@ bool xip_supported(void);
 
 /* The tables (the first bytes of each image) and where the regions end. In RAM builds both images
    start at the same address. */
-extern const xip_table_t xip_table, xip_prog_table, xip_seq_table, xip_seqp_table;
+extern const xip_table_t xip_table, xip_prog_table, xip_seq_table, xip_seqp_table, xip_seqx_table;
 extern const uint8_t __xip_start[], __xip_end[], __xip_region_end[];
 extern const uint8_t __xip_prog_start[], __xip_prog_end[], __xip_prog_region_end[];
 extern const uint8_t __xip_seq_start[], __xip_seq_end[], __xip_seq_region_end[];
 extern const uint8_t __xip_seqp_start[], __xip_seqp_end[], __xip_seqp_region_end[];
+extern const uint8_t __xip_seqx_start[], __xip_seqx_end[], __xip_seqx_region_end[];
 
 #endif /* XIP_IMAGE_H */

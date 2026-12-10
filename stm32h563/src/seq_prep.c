@@ -1187,19 +1187,15 @@ static int cap_plan(seq_run_t *r, uint32_t bit_ns, seq_err_t *e)
        slow enough for the longest path */
     if (waits || r->flow) c->auto_div_max = SEQ_CAP_WAIT_DIV_MAX;
     seq_cap_facts_t f = { 0, true, 0 };
-    char why[SEQ_MSG_MAX] = "", reason[12] = "";
+    char why[SEQ_MSG_MAX] = "";
     if (r->h.cap_facts && r->h.cap_facts(r->h.ctx, &f, why, sizeof(why)) != 0)
         return cap_refuse(e, NULL, -1, "engine", why, "stop the capture, DAC stream or loop that uses the capture engine, then run again");
     if (r->h.exec && !r->h.cap)
         return cap_refuse(e, NULL, -1, "board", "capture: this pod cannot capture during a run", "run without capture");
-    seq_frame_t fr;
-    if (seq_cap_plan(c, &f, first, bit_ns, &fr, reason, sizeof(reason), why, sizeof(why)) != 0)
-        return cap_refuse(e, NULL, -1, reason, why, !strcmp(reason, "rate") ? "lower the rate" :
-                          !strcmp(reason, "memory") ? "lower the rate, pre_us or post_us" :
-                          !strcmp(reason, "bandwidth") ? "lower a rate, or stop the DAC waveform" :
-                          !strcmp(reason, "gateware") ? "update the pod's firmware and gateware" : "capture the LA only, or switch the analog module on");
-    if ((c->frame = frame_store(r, &fr)) == SQ_NONE)
-        return perr(e, SEQ_E_TOO_MANY_STEPS, NULL, -1, "the pod is out of memory", NULL, NULL, "try again");
+    /* the plan itself: seq_cap_prep (seq_cap_plan.c; the seqx image on the pod) */
+    c->x_first = first;
+    c->x_bit = bit_ns;
+    c->x_f = f;
     return 0;
 }
 
@@ -2302,7 +2298,23 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
     if ((rc = require_check(r, e, false)) != 0 || (rc = schedule(r, e)) != 0 || (rc = require_decide(r, e)) != 0) { seq_run_free(r); return rc; }
     if (r->tk && (rc = tasks_cross(r, e)) != 0) { seq_run_free(r); return rc; }
     if (r->cap.state && (rc = cap_plan(r, sp.bit_ns, e)) != 0) { seq_run_free(r); return rc; }
-    hard_pass(r, sp.bit_ns);
+    r->prep_bit_ns = sp.bit_ns;
+    if (r->cap.state) {   /* the capture's plan: the seqx image on the pod (seq_run.h SEQ_PREP_MORE) */
+#if defined(SEQ_PREP_XIP)
+        return SEQ_PREP_MORE;
+#else
+        if (r->opts.cap_split) return SEQ_PREP_MORE;
+        if ((rc = seq_cap_prep(r, e)) != 0) { seq_run_free(r); return rc; }
+#endif
+    }
+    return seq_prepare_finish(r, e);
+}
+
+/* Prepare's last part: after the capture's plan, which moves the body's first windows (hard_sec, leads). */
+int seq_prepare_finish(seq_run_t *r, seq_err_t *e)
+{
+    int rc;
+    hard_pass(r, r->prep_bit_ns);
     if ((rc = require_check(r, e, true)) != 0) { seq_run_free(r); return rc; }
     if (r->tk && (rc = tasks_possible(r, e)) != 0) { seq_run_free(r); return rc; }
     r->hard_ok = r->nhard != 0 || r->nwait != 0 || r->start_la > 0;   /* the executor's: the sync edges have not run yet */

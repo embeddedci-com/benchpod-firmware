@@ -223,6 +223,12 @@ static inline uint32_t sq_hash(const uint8_t *p)    { return sq_u32(p + 4); }
 #define seq_fmt_num   seq_fmt_num_cc
 #define seq_const_val seq_const_val_cc
 #define seq_truthy    seq_truthy_cc
+#elif defined(SEQ_EVAL_X)
+/* And the seqx image (seq_eval_x.c): the result writer (seq_result.c, seq_cap_json.c). */
+#define seq_eval      seq_eval_x
+#define seq_fmt_num   seq_fmt_num_x
+#define seq_const_val seq_const_val_x
+#define seq_truthy    seq_truthy_x
 #endif
 typedef struct {
     uint8_t        t;        /* SQ_TY_NUM, _STR, _BYTES, _LIST, SQ_TY_NONE (left out) */

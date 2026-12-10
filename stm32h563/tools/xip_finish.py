@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""After the link: extract the W25Q images (.xip, .xip_prog, .xip_seq and .xip_seqp, src/xip_image.h), patch
+"""After the link: extract the W25Q images (.xip, .xip_prog, .xip_seq, .xip_seqp and .xip_seqx, src/xip_image.h), patch
 each one's length and SHA-256 into the firmware (.xip_hash, .xip_prog_hash, ...), and publish them as blobs.
 
-A slot may hold several images (parts): xip_seq holds .xip_seq at offset 0 and .xip_seqp at
-XIP_SEQ_PART_OFF (64 KB). The blob is the parts back to back, each padded with 0xFF to its offset;
-each part's own length and hash go into its record (.xip_seqc_hash, .xip_seqp_hash), the blob's into
+A slot may hold several images (parts): xip_seq holds .xip_seq at offset 0, .xip_seqp at
+XIP_SEQ_PART_OFF (64 KB) and .xip_seqx at XIP_SEQX_PART_OFF (128 KB). The blob is the parts back to back,
+each padded with 0xFF to its offset; each part's own length and hash go into its record (.xip_seqc_hash,
+.xip_seqp_hash, .xip_seqx_hash), the blob's into
 the slot's (.xip_seq_hash), which the manifest, OTA, signing and xip_keep use.
 
   usage: xip_finish.py build/bench_pod_stm32.elf build/blobs
@@ -25,13 +26,15 @@ import tempfile
 OBJCOPY = os.environ.get("OBJCOPY", "arm-none-eabi-objcopy")
 MAGIC = 0x48504958  # "XIPH", xip_hash_t.magic
 
-SEQ_PART_OFF = 0x10000   # XIP_SEQ_PART_OFF in src/xip_image.h
+SEQ_PART_OFF = 0x10000    # XIP_SEQ_PART_OFF in src/xip_image.h
+SEQX_PART_OFF = 0x20000   # XIP_SEQX_PART_OFF
 
 # (blob name = slot name, the blob's hash section, its parts: (image section, the part's hash section or
 # None when the part is the whole blob, offset in the blob))
 IMAGES = (("xip", ".xip_hash", ((".xip", None, 0),)),
           ("xip_prog", ".xip_prog_hash", ((".xip_prog", None, 0),)),
-          ("xip_seq", ".xip_seq_hash", ((".xip_seq", ".xip_seqc_hash", 0), (".xip_seqp", ".xip_seqp_hash", SEQ_PART_OFF))))
+          ("xip_seq", ".xip_seq_hash", ((".xip_seq", ".xip_seqc_hash", 0), (".xip_seqp", ".xip_seqp_hash", SEQ_PART_OFF),
+                                            (".xip_seqx", ".xip_seqx_hash", SEQX_PART_OFF))))
 
 
 def section_bin(elf, section):

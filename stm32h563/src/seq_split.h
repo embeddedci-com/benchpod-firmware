@@ -18,6 +18,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if defined(SEQ_EVAL_X)
+/* The seqx image's copies (seq_frame_x.c): one W25Q image never calls into another (xip_image.h). */
+#define seq_frame_cost  seq_frame_cost_x
+#define seq_is_i2c_feed seq_is_i2c_feed_x
+#define seq_frame_add   seq_frame_add_x
+#endif
+
 #define SEQ_FRAME_MAX 48u
 
 /* One prepared step. b[0..len) holds frames, each [n][n bytes]. FPGA kind: every frame is an SPI frame to the

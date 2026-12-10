@@ -187,6 +187,7 @@ typedef struct {
     uint32_t max_misses1;             /* 0 off, else max_misses + 1 (0..65535): the body stops at timing miss max_misses + 1 */
     bool     safe_any;                /* safe_state_on="any_fault": every fault that stops the body trips */
     const char *miss_ignore;          /* prepare only: the miss_ignore list's JSON text (static step indices), NULL none */
+    bool     cap_split;               /* stop at the capture's plan (SEQ_PREP_MORE): the parts as on the pod (tests) */
 } seq_opts_t;
 enum { SEQ_REQ_NONE = 0, SEQ_REQ_BOUNDED, SEQ_REQ_HARD };
 
@@ -462,6 +463,7 @@ typedef struct seq_run {
     uint64_t    async_dl;             /* ticks: it is stopped (a fault) when not done by then */
     /* phase 3 */
     seq_cap_t   cap;                  /* the run's capture (state SEQ_CAPS_OFF: none) */
+    uint32_t    prep_bit_ns;          /* prepare: the FPGA link (its last part reads it) */
     uint64_t    cap_dl;               /* ticks: the capture must have ended by then */
     /* phase 4: hard timing. The FPGA counter against the sequence clock: hk FPGA clocks a tick, from the sync edge
        (hs_*) and the latest apply (hl_*); ht0 the body's t0 on the FPGA counter. */
@@ -575,6 +577,13 @@ extern double seq_hard_k_cache;
 int seq_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t len, const char *args_json,
                 const seq_opts_t *opts, seq_err_t *err);
 void seq_run_free(seq_run_t *r);
+/* Prepare in parts (the pod: one W25Q image at a time). A run with a capture: seq_prepare with opts->cap_split (or
+   built with SEQ_PREP_XIP: the seqp image) stops after the schedule with SEQ_PREP_MORE; then seq_cap_prep (the
+   seqx image: the capture's plan; on an error the caller frees the run), then seq_prepare_finish (seqp again: the
+   hard steps, the leads; frees the run on an error). Without them (host, WASM) seq_prepare does all of it. */
+#define SEQ_PREP_MORE 99
+int seq_cap_prep(seq_run_t *r, seq_err_t *err);
+int seq_prepare_finish(seq_run_t *r, seq_err_t *err);
 
 /* seq_result.c (xip_seq on the pod): not called by seq_run.c except through seq_hooks_t.result. */
 typedef struct { const seq_run_t *r; char *out; size_t cap; size_t n; } seq_result_args_t;

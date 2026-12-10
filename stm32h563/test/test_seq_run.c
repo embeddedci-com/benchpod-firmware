@@ -624,6 +624,58 @@ static void test_flow_capture(void)
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 
+/* Prepare in parts, as on the pod (seq_run.h SEQ_PREP_MORE: seqp, then the capture's plan in seqx, then seqp
+   again): the same plan as in one call, and a refusal of the plan frees everything. */
+static int prep_parts(seq_run_t *r, const seq_hooks_t *h, seq_opts_t *o, seq_err_t *e)
+{
+    o->cap_split = true;
+    int rc = seq_prepare(r, h, g_prog, g_plen, NULL, o, e);
+    if (rc != SEQ_PREP_MORE) return rc;
+    if ((rc = seq_cap_prep(r, e)) != 0) { seq_run_free(r); return rc; }
+    return seq_prepare_finish(r, e);
+}
+
+static void test_cap_parts(void)
+{
+    static const char src[] = "def f(bp):\n    bp.gpio(13).high()\n    sleep(1 * ms)\n    bp.gpio(13).low()\n    sleep(2 * ms)\n    bp.ping()\n";
+    seq_hooks_t h = k_hooks;
+    h.cap = f_cap;
+    seq_run_t a, b;
+    seq_err_t e;
+    seq_opts_t o;
+    memset(&o, 0, sizeof(o));
+    o.run_json = "{\"capture\":{\"la\":[1,2],\"pre_us\":50}}";
+    reset();
+    compile(src);
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    CHECK(seq_prepare(&a, &h, g_prog, g_plen, NULL, &o, &e) == 0, "one call: %s", e.msg);
+    seq_opts_t o2 = o;
+    memset(&e, 0, sizeof(e));
+    CHECK(prep_parts(&b, &h, &o2, &e) == 0, "in parts: %s", e.msg);
+    CHECK(a.cap.state == SEQ_CAPS_PLANNED && b.cap.state == SEQ_CAPS_PLANNED, "planned %u %u", a.cap.state, b.cap.state);
+    CHECK(a.cap.start_ns == b.cap.start_ns && a.cap.pre_ns == b.cap.pre_ns && a.cap.la_div == b.cap.la_div &&
+          a.cap.la_n == b.cap.la_n && a.cap.back_ns == b.cap.back_ns && a.cap.comp_ns == b.cap.comp_ns && a.cap.frame == b.cap.frame,
+          "the plans differ: start %lld/%lld n %u/%u", (long long)a.cap.start_ns, (long long)b.cap.start_ns, a.cap.la_n, b.cap.la_n);
+    CHECK(a.nsteps == b.nsteps && !memcmp(a.steps, b.steps, a.nsteps * sizeof(a.steps[0])), "the steps differ (hard pass, leads)");
+    CHECK(a.pool_len == b.pool_len && !memcmp(a.pool, b.pool, a.pool_len), "the pools differ (the start frame)");
+    seq_run_free(&a);
+    seq_run_free(&b);
+    /* the plan refuses (the LA faster than it runs): the error of the middle part, nothing left */
+    o.run_json = "{\"capture\":{\"la\":[1],\"rate_hz\":900000000}}";
+    seq_opts_t o3 = o;
+    memset(&e, 0, sizeof(e));
+    CHECK(prep_parts(&b, &h, &o3, &e) == SEQ_E_CAPTURE && !strcmp(e.bp, "rate"), "refusal: %d %s (%s)", e.code, e.bp, e.msg);
+    /* no capture: one part */
+    seq_opts_t o4;
+    memset(&o4, 0, sizeof(o4));
+    o4.cap_split = true;
+    memset(&e, 0, sizeof(e));
+    CHECK(seq_prepare(&b, &h, g_prog, g_plen, NULL, &o4, &e) == 0, "no capture: %s", e.msg);
+    seq_run_free(&b);
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
 /* Names that change in blocks (variables) and call arguments computed during the run. */
 static void test_vars(void)
 {
@@ -1194,6 +1246,7 @@ int main(void)
     test_reply_data();
     test_vars();
     test_flow_capture();
+    test_cap_parts();
     test_flow_loop();
     test_yield();
     test_leave_body();
