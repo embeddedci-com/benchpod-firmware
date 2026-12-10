@@ -21,6 +21,7 @@ typedef struct {
 } seq_tok_t;
 
 #define SEQ_LEX_INDENTS 16u
+#define SEQ_LEX_NAME_MAX 31u        /* the longest name (SQ_NAME_MAX - 1): a longer one is an error, never cut */
 
 typedef struct {
     const char *src;
@@ -29,6 +30,7 @@ typedef struct {
     uint16_t    indent[SEQ_LEX_INDENTS];
     uint8_t     depth;              /* indent stack depth (indent[0] is column 0) */
     uint8_t     paren;              /* open brackets */
+    uint16_t    paren_line, paren_col;   /* of the outermost open bracket */
     uint8_t     pending_dedent;
     uint8_t     at_line_start;
     uint8_t     nl_emitted;         /* the last token was NL (or nothing yet) */

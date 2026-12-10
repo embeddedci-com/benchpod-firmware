@@ -121,9 +121,14 @@ void seq_lex_next(seq_lex_t *lx, seq_tok_t *t)
     const int c = peekc(lx, 0);
     t->line = lx->line; t->col = lx->col; t->pos = lx->pos;
     if (c < 0) {
+        if (lx->paren) {   /* the end of the source inside a bracket: an error, not another NL (it looped forever) */
+            fail(lx, t, "this bracket is never closed");
+            lx->err_line = t->line = lx->paren_line; lx->err_col = t->col = lx->paren_col;
+            return;
+        }
         if (!lx->nl_emitted) { lx->nl_emitted = 1; lx->at_line_start = 1; t->k = TK_NL; return; }
         lx->at_line_start = 1;
-        seq_lex_next(lx, t);
+        seq_lex_next(lx, t);   /* paren is 0: the indent branch above ends it (DEDENT or EOF), one level deep */
         return;
     }
     lx->nl_emitted = 0;
@@ -158,6 +163,11 @@ void seq_lex_next(seq_lex_t *lx, seq_tok_t *t)
     if (is_id0(c)) {
         while (is_id0(peekc(lx, 0)) || is_dig(peekc(lx, 0))) adv(lx);
         t->k = TK_NAME; t->len = lx->pos - t->pos;
+        if (t->len > SEQ_LEX_NAME_MAX) {   /* cut, two long names with the same start would be one */
+            lx->err = "this name is too long: at most 31 characters";
+            lx->err_line = t->line; lx->err_col = t->col;
+            t->k = TK_ERR;
+        }
         return;
     }
 
@@ -177,6 +187,7 @@ void seq_lex_next(seq_lex_t *lx, seq_tok_t *t)
                 v = v * 16.0 + h; digits++; adv(lx);
             }
             if (!digits || is_id0(peekc(lx, 0))) { fail(lx, t, "this is not a valid number"); return; }
+            if (!(v <= 1.0e308)) { fail(lx, t, "this number is too large"); return; }
             t->k = TK_NUM; t->num = v; t->len = lx->pos - t->pos;
             return;
         }
@@ -193,10 +204,12 @@ void seq_lex_next(seq_lex_t *lx, seq_tok_t *t)
             }
         }
         if (is_id0(peekc(lx, 0))) { fail(lx, t, "this is not a valid number (write the unit as `* ms`)"); return; }
+        if (n >= sizeof(buf) - 1u) { fail(lx, t, "this number has too many digits: at most 46 characters"); return; }   /* it was cut */
         buf[n] = '\0';
         size_t used = 0;
         double v = sd_parse_number(buf, n, &used);
         if (used != n) { fail(lx, t, "this is not a valid number"); return; }
+        if (!(v <= 1.0e308)) { fail(lx, t, "this number is too large"); return; }   /* 1e400 parses as infinity */
         t->k = TK_NUM; t->num = v; t->len = lx->pos - t->pos;
         return;
     }
@@ -206,9 +219,13 @@ void seq_lex_next(seq_lex_t *lx, seq_tok_t *t)
     const int d = peekc(lx, 1);
     uint32_t n = 1;
     switch (c) {
-    case '(': t->op = LX_LP; lx->paren++; break;
+    case '(': case '[':
+        t->op = c == '(' ? LX_LP : LX_LB;
+        if (lx->paren == 0u) { lx->paren_line = lx->line; lx->paren_col = lx->col; }
+        if (lx->paren == 255u) { fail(lx, t, "brackets nest too deeply"); return; }   /* the counter would wrap */
+        lx->paren++;
+        break;
     case ')': t->op = LX_RP; if (lx->paren) lx->paren--; break;
-    case '[': t->op = LX_LB; lx->paren++; break;
     case ']': t->op = LX_RB; if (lx->paren) lx->paren--; break;
     case '{': case '}': t->op = LX_OTHER; break;
     case ',': t->op = LX_COMMA; break;
