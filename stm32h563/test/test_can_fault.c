@@ -89,6 +89,9 @@ static void test_limits(void)
     can_fault_rule_t r = rule(1, CAN_FAULT_SKIP);
     for (unsigned i = 0; i < CAN_FAULT_MAX; i++) CHECK(can_fault_add(&t, &r) == (int)i, "slot %u", i);
     CHECK(can_fault_add(&t, &r) == -1 && t.n == CAN_FAULT_MAX, "full");
+    CHECK(can_fault_remove(&t, 2) == 0 && t.n == CAN_FAULT_MAX - 1 && !t.r[2].action, "remove slot 2");
+    CHECK(can_fault_remove(&t, 2) == -1 && can_fault_remove(&t, CAN_FAULT_MAX) == -1, "a free or bad slot");
+    CHECK(can_fault_add(&t, &r) == 2, "the free slot is reused");
     can_fault_clear(&t);
     r.action = 0;   CHECK(can_fault_add(&t, &r) == -2, "no action");
     r.action = CAN_FAULT_CORRUPT; r.byte = 64; CHECK(can_fault_add(&t, &r) == -2, "byte 64");

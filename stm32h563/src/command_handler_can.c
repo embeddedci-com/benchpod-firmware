@@ -238,12 +238,15 @@ static void can_fault_json(char *out, size_t cap) {
 
 /* can_fault — skip or corrupt frames the pod sends (responder replies, can_write, sequence
    can.write steps).  {"cmd":"can_fault","id":256,"ext":false,"mask":2047,"action":"corrupt",
-   "byte":7,"xor":1,"count":3,"every":1}; {"cmd":"can_fault","clear":true}.  Up to 4 rules;
+   "byte":7,"xor":1,"count":3,"every":1}; {"cmd":"can_fault","remove":0}; {"cmd":"can_fault","clear":true}.  Up to 4 rules;
    can_status lists them with their counters, can_stop clears them. */
 void handle_can_fault(int conn_id, const char *json) {
     char v[16];
-    if (json_flag(json, "clear")) (void)can_fault_ctl(NULL);
-    else {
+    if (json_flag(json, "clear")) (void)can_fault_ctl(NULL, -1);
+    else if (json_get_value(json, "remove", v, sizeof(v))) {
+        const int slot = atoi(v);
+        if (slot < 0 || can_fault_ctl(NULL, slot) != 0) { send_error(conn_id, "no fault rule in that slot"); return; }
+    } else {
         can_fault_rule_t r = { .mask = 0xFFFFFFFFu, .every = 1u };
         static const char k_num[4][6] = { "byte", "xor", "count", "every" };
         long n[4] = { 0, 0xFF, 0, 1 };
@@ -268,7 +271,7 @@ void handle_can_fault(int conn_id, const char *json) {
             return;
         }
         r.byte = (uint8_t)n[0]; r.xor_ = (uint8_t)n[1]; r.count = (uint32_t)n[2]; r.every = (uint32_t)n[3];
-        if (can_fault_ctl(&r) < 0) { send_error(conn_id, "fault table full (4 rules): clear it first"); return; }
+        if (can_fault_ctl(&r, -1) < 0) { send_error(conn_id, "fault table full (4 rules): clear it first"); return; }
     }
     char payload[16];
     snprintf(payload, sizeof(payload), "{\"rules\":%u}", can_fault_tab()->n);
@@ -330,6 +333,6 @@ void handle_can_stop(int conn_id, const char *json) {
     (void)json;
     can_disable();
     can_set_term(false);
-    (void)can_fault_ctl(NULL);   /* a fault rule left behind would surprise the next user */
+    (void)can_fault_ctl(NULL, -1);   /* a fault rule left behind would surprise the next user */
     send_ok_str(conn_id, "{\"enabled\":false,\"term\":false}");
 }

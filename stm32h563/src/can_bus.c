@@ -443,11 +443,12 @@ int can_tx_fault(void) { return s_write_fault; }
 
 /* ---- frame faults (can_fault.h) ------------------------------------------ */
 
-int can_fault_ctl(const can_fault_rule_t *add)
+int can_fault_ctl(const can_fault_rule_t *add, int slot)
 {
     bool was = can_irq_mask();
     int rc = 0;
     if (add) rc = can_fault_add(&s_faults, add);
+    else if (slot >= 0) rc = can_fault_remove(&s_faults, (unsigned)slot);
     else can_fault_clear(&s_faults);
     can_irq_restore(was);
     return rc;

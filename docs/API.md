@@ -5494,6 +5494,7 @@ wrong reply (an end-to-end check, a timeout). Up to 4 rules.
 ```json
 {"cmd":"can_fault","id":256,"ext":false,"action":"corrupt","byte":7,"xor":1,"count":3}
 {"cmd":"can_fault","id":256,"action":"skip","every":2}
+{"cmd":"can_fault","remove":0}
 {"cmd":"can_fault","clear":true}
 ```
 
@@ -5508,13 +5509,14 @@ wrong reply (an end-to-end check, a timeout). Up to 4 rules.
 
 The CAN controller computes the CRC, so a corrupted frame has a valid CRC and a wrong payload, as a
 DUT's end-to-end check sees it. Each rule counts `matched` (matching frames) and `applied` (frames
-skipped or corrupted); the first rule that applies to a frame decides. Rules stay over `can_start`;
-`can_stop` and `"clear":true` remove them.
+skipped or corrupted); the first rule that applies to a frame decides. `"remove":N` removes the rule
+in slot N (the `rule` that `can_status` lists). Rules stay over `can_start`; `can_stop` and
+`"clear":true` remove them all.
 
 Reply: the number of rules, `{"rules":1}`. [`can_status`](#can_status--state-and-counters) lists them:
 `"faults":[{"rule":0,"id":256,"action":"corrupt","matched":4,"applied":3}]`. Errors: `"action must be
 skip or corrupt"`, `"missing id"`, `"byte must be 0 to 63, xor 1 to 255, count 0 or more, every 1 or
-more"`, `"fault table full (4 rules): clear it first"`.
+more"`, `"fault table full (4 rules): clear it first"`, `"no fault rule in that slot"`.
 
 ### `can_stop` — turn CAN off
 

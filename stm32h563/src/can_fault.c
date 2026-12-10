@@ -18,6 +18,14 @@ int can_fault_add(can_fault_tab_t *t, const can_fault_rule_t *rule)
 
 void can_fault_clear(can_fault_tab_t *t) { memset(t, 0, sizeof(*t)); }
 
+int can_fault_remove(can_fault_tab_t *t, unsigned slot)
+{
+    if (slot >= CAN_FAULT_MAX || !t->r[slot].action) return -1;
+    memset(&t->r[slot], 0, sizeof(t->r[slot]));
+    t->n--;
+    return 0;
+}
+
 int can_fault_tx(can_fault_tab_t *t, const can_frame_t *f, can_frame_t *out)
 {
     if (!t->n) return 0;
