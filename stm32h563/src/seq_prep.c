@@ -583,7 +583,9 @@ static int split_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx,
         for (unsigned la = 1; la <= 14u && r->h.pin_before; la++) if (r->h.pin_before(r->h.ctx, la) >= 0) sp->out_ok |= (uint16_t)(1u << (la - 1u));
     }
     if (st->sec == SQ_SEC_SETUP) { if (out_write(st, req)) sp->out_ok |= pins; else sp->out_ok &= (uint16_t)~touches(verb, pins); }
-    if (timed) { sp->body_pins |= pins; if (!out_write(st, req)) sp->body_mode |= pins; }
+    /* a read (gpio.read) leaves the pin as it is: a fault set or safe_state may still write it bounded (bench #356 7-9:
+       the body's read of the set's pin made the set's GPIO action best effort, 125 us a switch) */
+    if (timed && strcmp(req, "{\"cmd\":\"gpio\"}")) { sp->body_pins |= pins; if (!out_write(st, req)) sp->body_mode |= pins; }
     if (timed && !sp->body_seen) { int rc = body_start(r, sp, e); if (rc) return rc; }
     if (timed && r->mark_la > 0 && (pins & (1u << (r->mark_la - 1)))) {
         char m[SEQ_MSG_MAX];

@@ -2863,6 +2863,24 @@ static void test_fset_conditions(void)
     if (getenv("PEEK")) printf("%s\n", res);
     CHECK(!r.failed && r.fsx && r.fsx->s[0].nsw == 2 && r.fsx->s[0].sw[1].src == SEQ_FSS_UNTIL && r.fsx->s[1].nsw == 0, "until: %s", res);
     seq_run_free(&r);
+    /* bench #356 7-9: the body reads the set's pin; the set's GPIO action stays bounded (a read leaves the pin as it is) */
+    CHECK(prep(&r, "def f(bp):\n    with setup():\n        bp.gpio(13).low()\n        bp.gpio(6).high()\n"
+                   "    with fault_set(\"hi\", when=bp.gpio(13).read() == 1, every=100 * us):\n        bp.gpio(6).low()\n"
+                   "    try:\n        a = bp.gpio(6).read()\n        sleep(1 * ms)\n    finally:\n        b = bp.gpio(6).read()\n", NULL, &e) == 0, "prepare read: %s", e.msg);
+    for (unsigned i = 0; i < r.nsteps; i++)
+        if (r.steps[i].sec == SQ_SEC_FSET && r.steps[i].kind == SQ_K_CALL) CHECK(r.steps[i].level == SEQ_LV_BOUNDED, "set step %u level %u", i, r.steps[i].level);
+    CHECK(r.nmon == 1 && r.mon[0].sw_ns < 50000u, "the switch's room %u ns", r.nmon ? r.mon[0].sw_ns : 0);
+    seq_run_free(&r);
+    /* a best-effort body step of 300 us next to a 100 us monitor: the planned step is no monitor gap */
+    g_levels = 0; g_reads = 0;
+    CHECK(prep(&r, "def f(bp):\n    try:\n        monitor(bp.gpio(13).read() == 0, every=100 * us, on_fail=\"fault\")\n        sleep(1 * ms)\n"
+                   "        bp.ping()\n        sleep(1 * ms)\n    finally:\n        pass\n", NULL, &e) == 0, "prepare gap: %s", e.msg);
+    g_exec_cost = 75000u;
+    seq_run_sync(&r);
+    g_exec_cost = 2500u;
+    res = r.result ? r.result : "";
+    CHECK(!r.failed && r.mon[0].gaps == 0 && !strstr(res, "monitor_gap"), "no gap for the planned step: %s", res);
+    seq_run_free(&r);
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 

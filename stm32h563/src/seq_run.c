@@ -549,6 +549,7 @@ SEQ_COLD static void fs_switch(seq_run_t *r, unsigned k, bool on, unsigned at, u
             else faultm(r, i, SEQ_FM_FPGA);
         } else run_step(r, i, 0, now_ext(r));
     }
+    if (!r->in_step) r->hold += (uint32_t)(now_ext(r) - s0);   /* a step's switch counts in the step's */
     if (wi < SEQ_FS_SW) { const int32_t u = sto_us((int64_t)(now_ext(r) - s0)); f->sw[wi].took_us = (uint16_t)(u > 0xFFFF ? 0xFFFF : u < 0 ? 0 : u); }
 }
 
@@ -1535,21 +1536,20 @@ SEQ_COLD static void mon_sample(seq_run_t *r, unsigned k)
     const uint64_t slip = b0 - m->due;
     if (slip > ns_ticks(5000u)) { m->slipped++; if (slip > m->max_slip) m->max_slip = (uint32_t)(slip > 0xFFFFFFFFu ? 0xFFFFFFFFu : slip); }
     if (m->samples) {
-        const uint64_t gap = b0 - m->last;
+        const uint64_t held = (uint32_t)(r->hold - m->hold0), raw = b0 - m->last;
+        const uint64_t gap = raw > held ? raw - held : 0;   /* the steps' and switches' time is planned: not a miss */
         if (gap > m->max_gap) { m->max_gap = (uint32_t)(gap > 0xFFFFFFFFu ? 0xFFFFFFFFu : gap); m->max_gap_at = sto_us((int64_t)(m->last - r->t0b)); }
         if (gap > 2ull * m->every) m->gaps++;
     }
     m->samples++;
     if (err) m->errors++;
     m->last = b0;
+    m->hold0 = r->hold;
     while (m->due <= b1) m->due += m->every;   /* on its grid: the ones missed meanwhile are gone (the gap shows it) */
     r->busy += b1 - b0;
     r->mon_busy += b1 - b0;
     if (!viol) { m->run = 0; return; }
-    if (sw) {   /* its own switch is no gap: the samples go on from its end (the switch's took_us says how long) */
-        if (mon_switch(r, m, b0, val)) m->last = now_ext(r);
-        return;
-    }
+    if (sw) { (void)mon_switch(r, m, b0, val); return; }   /* its switch's time is the run's hold (fs_switch) */
     m->violations++;
     if (++m->run < m->confirm || m->tripped) return;
     m->tripped = 1;
@@ -2043,6 +2043,7 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
             return SEQ_PUMP_PENDING;
         }
         if (pi == 2) continue;
+        const uint64_t hold_at = now_ext(r);   /* from here the executor is the step's: no sample before it */
         const bool warm = hard_run && r->cold && r->h.warm;   /* bench 7c: an async run's hard step after the worker's loop missed */
         if (hard_run) r->cold = false;
         if ((st->xf & (SEQ_XF_LATCH | SEQ_XF_PRELATCH)) && !r->w_pre && r->phase == 1u) {   /* a wait follows: its latch first */
@@ -2106,14 +2107,18 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
             if (rc != 0) faultm(r, r->next, rc != -2 ? SEQ_FM_FPGA : f->kind == SEQ_FK_CAN ? SEQ_FM_CAN : SEQ_FM_I2C_BUSY);
             if (r->trig_step == (int16_t)r->next) r->trig_done = true;
             step_done(r, st, r->next, hard_run ? fire + ns_ticks(st->comp_ns) : target + ns_ticks(st->comp_ns), start);
+            r->hold += (uint32_t)(now_ext(r) - hold_at);
             r->next++;
             continue;
         }
         while (now < due) now = now_ext(r);
         const int64_t late = (int64_t)(now - (r->phase == 0u ? now : due));
         mark_now(r, r->next);
+        r->in_step = true;
         run_step(r, r->next, sto_us(late), now);
+        r->in_step = false;
         if (r->phase >= SEQ_PH_BODY) step_done(r, st, r->next, now_ext(r), start);
+        r->hold += (uint32_t)(now_ext(r) - hold_at);
         r->next++;
         if (st->kind == SQ_K_RETURN && r->phase >= 1u) {   /* return ends its section */
             unsigned e = r->next;

@@ -333,6 +333,7 @@ typedef struct {
     uint8_t  tripped;                 /* its confirmed violation acted (fault, abort, safe_state) */
     uint64_t due, start, end;         /* ticks: the next sample, the scope (end UINT64_MAX: to the body's end) */
     uint64_t last;                    /* the last sample's tick */
+    uint32_t hold0;                   /* the run's hold (ticks) at the last sample */
     uint32_t samples, violations, slipped, errors;
     uint32_t max_gap, max_slip;       /* ticks */
     int32_t  max_gap_at;              /* us from t0: the sample that began the longest gap */
@@ -579,6 +580,9 @@ typedef struct seq_run {
     seq_md_t    md[SEQ_MD_MAX];
     uint8_t     nmd;
     uint64_t    md_min;               /* the first expiry of a running timer, UINT64_MAX none */
+    uint32_t    hold;                 /* ticks the executor gave the timed steps and the fault set switches (from where it went
+                                         for a step to its end): a monitor's gap over them is planned, not a miss */
+    bool        in_step;
     bool        mon_fault;            /* a monitor with on_fail="fault" tripped: the run failed, the body went on */
     /* phase 5b: tasks */
     seq_tasks_t *tk;                  /* NULL: no tasks */
