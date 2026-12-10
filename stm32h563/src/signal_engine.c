@@ -2398,9 +2398,14 @@ static int s_rd_last_rc;
 void signal_engine_psram_read_stats(uint32_t *retried, uint32_t *failed, int *last_rc) {
     *retried = s_rd_retried; *failed = s_rd_failed; *last_rc = s_rd_last_rc;
 }
-static int psram_read_settled(uint32_t addr, uint8_t *buf, uint32_t len) {
+/* The settle before each attempt: a tick's sleep (the other tasks run), or with seq 20 us spun on the sequence clock
+   (a timed sequence's adc_read: the sleep was 0.6 ms of an ADC monitor's 0.6 ms reaction, bench 2026-12-09). */
+#define SEQ_ADC_READ_SETTLE_TICKS 5000u   /* 20 us at 250 MHz */
+static void seq_spin(uint32_t ticks);
+static int psram_read_settled(uint32_t addr, uint8_t *buf, uint32_t len, bool seq) {
     for (int attempt = 0; attempt < 3; attempt++) {
-        sleep_ms(1);
+        if (seq) seq_spin(SEQ_ADC_READ_SETTLE_TICKS);
+        else sleep_ms(1);
         psram_bus_acquire();
         int rc = psram_read(addr, buf, len);
         psram_bus_release();
@@ -2416,7 +2421,7 @@ static int psram_read_settled(uint32_t addr, uint8_t *buf, uint32_t len) {
     return -1;
 }
 
-int adc_capture_psram_poll(uint16_t *out16, size_t samples) {
+static int adc_poll(uint16_t *out16, size_t samples, bool seq) {
     uint8_t st = 0;
     fpga_status_read(&st);
     if (st & STATUS_CAP_DONE) {
@@ -2438,7 +2443,7 @@ int adc_capture_psram_poll(uint16_t *out16, size_t samples) {
            transaction races the hand-off and the OCTOSPI transfer errors. */
         /* Take the bus back and read the samples out of PSRAM (QPI, GPIO-CS,
            settle + retry), then hand it back so the iCE40 owns it again at idle. */
-        int rc = psram_read_settled(s_adc_cap_base, (uint8_t *)out16, (uint32_t)(samples * 2u));
+        int rc = psram_read_settled(s_adc_cap_base, (uint8_t *)out16, (uint32_t)(samples * 2u), seq);
         if (rc != 0) { LOG_E("[sig] PSRAM read-back failed\n"); return -1; }
         /* No-write detector: if the sentinel survived, the iCE40 never wrote. */
         if (samples >= 4 &&
@@ -2457,6 +2462,8 @@ int adc_capture_psram_poll(uint16_t *out16, size_t samples) {
     }
     return 0;
 }
+int adc_capture_psram_poll(uint16_t *out16, size_t samples) { return adc_poll(out16, samples, false); }
+int adc_capture_seq_poll(uint16_t *out16, size_t samples) { return adc_poll(out16, samples, true); }
 
 int adc_capture_psram(uint16_t *out16, size_t samples, float sample_rate_hz) {
     if (!out16) return -1;
@@ -2828,9 +2835,9 @@ int fpga_dual_capture_poll(uint16_t *out_adc, uint16_t adc_count,
         uint32_t spin = 0; while (!busy_read() && spin < 100000u) spin++;   /* writer flush */
         int rc = 0;
         if (adc_count && out_adc)
-            rc |= psram_read_settled(s_adc_cap_base, (uint8_t *)out_adc, (uint32_t)adc_count * 2u);
+            rc |= psram_read_settled(s_adc_cap_base, (uint8_t *)out_adc, (uint32_t)adc_count * 2u, false);
         if (la_count && out_la)
-            rc |= psram_read_settled(s_la_cap_base,  (uint8_t *)out_la,  (uint32_t)la_count  * 2u);
+            rc |= psram_read_settled(s_la_cap_base,  (uint8_t *)out_la,  (uint32_t)la_count  * 2u, false);
         if (rc != 0) { LOG_E("[sig] capture PSRAM read-back failed\n"); return -1; }
         return 1;
     }

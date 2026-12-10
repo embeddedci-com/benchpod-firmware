@@ -254,7 +254,7 @@ void adc_read_seq_undo(void) { heavy_release(ADC_SEQ_CONN); }
 int adc_read_seq_post(int path, double *mv, char *why, size_t wc) {
     uint16_t s16[ADC_SEQ_SAMPLES];
     int rc;
-    while ((rc = adc_capture_psram_poll(s16, ADC_SEQ_SAMPLES)) == 0) { }
+    while ((rc = adc_capture_seq_poll(s16, ADC_SEQ_SAMPLES)) == 0) { }
     heavy_release(ADC_SEQ_CONN);
     if (rc < 0) { snprintf(why, wc, "adc read failed"); return -1; }
     cal_lin_t c;
