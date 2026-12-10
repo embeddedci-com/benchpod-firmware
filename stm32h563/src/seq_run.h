@@ -599,16 +599,14 @@ extern double seq_hard_k_cache;
 int seq_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t len, const char *args_json,
                 const seq_opts_t *opts, seq_err_t *err);
 void seq_run_free(seq_run_t *r);
-/* Prepare in parts (the pod: one W25Q image at a time). A run with a capture: seq_prepare with opts->cap_split (or
-   built with SEQ_PREP_XIP: the seqp image) stops after the schedule with SEQ_PREP_MORE; then seq_cap_prep (the
-   seqx image: the capture's plan; on an error the caller frees the run), then seq_prepare_finish (seqp again: the
-   hard steps, the leads; frees the run on an error). Without them (host, WASM) seq_prepare does all of it. */
+/* Prepare in parts (the pod: one W25Q image at a time). seq_prepare with opts->cap_split (or built with SEQ_PREP_XIP:
+   the seqp image) stops after the schedule with SEQ_PREP_MORE; then seq_prep_x (seq_prep_end.c, the seqx image: the
+   checks across tasks, the capture's window and plan, the fault sets' table, the hard steps, the leads; on an error
+   the caller frees the run). Without them (host, WASM) seq_prepare does all of it. */
 #define SEQ_PREP_MORE 99
 int seq_cap_prep(seq_run_t *r, seq_err_t *err);
-/* The seqx pass (the image on the pod): the fault sets' table (seq_fset.c), then the capture's plan. */
-int seq_fs_prep(seq_run_t *r, seq_err_t *err);
+int seq_fs_prep(seq_run_t *r, seq_err_t *err);   /* the fault sets' table (seq_fset.c) */
 int seq_prep_x(seq_run_t *r, seq_err_t *err);
-int seq_prepare_finish(seq_run_t *r, seq_err_t *err);
 
 /* seq_result.c (xip_seq on the pod): not called by seq_run.c except through seq_hooks_t.result. */
 typedef struct { const seq_run_t *r; char *out; size_t cap; size_t n; } seq_result_args_t;

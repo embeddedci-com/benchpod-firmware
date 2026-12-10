@@ -64,8 +64,8 @@ typedef enum { XIP_IMG_USB = 0, XIP_IMG_PROG, XIP_IMG_SEQ, XIP_IMG_SEQP, XIP_IMG
 #define XIP_ABI          4u            /* the usb image: bump when its table's entries change meaning */
 #define XIP_PROG_ABI     4u            /* the prog image */
 #define XIP_SEQ_ABI      4u            /* the seq image (2: prepare and result moved to seqp; 3: the result back; 4: the result to seqx) */
-#define XIP_SEQP_ABI     3u            /* the seqp image (2: the result moved to seq; 3: prepare in two parts, FINISH) */
-#define XIP_SEQX_ABI     1u            /* the seqx image */
+#define XIP_SEQP_ABI     4u            /* the seqp image (2: the result moved to seq; 3: prepare in two parts; 4: the rest in seqx) */
+#define XIP_SEQX_ABI     2u            /* the seqx image (2: prepare after the schedule, seq_prep_end.c) */
 /* Where the seqp image starts in the xip_seq slot's data: the seq image may take up to this much
    (the linker script asserts it; the mapped build links seqp at 0x90501000 + this). */
 #define XIP_SEQ_PART_OFF 0x10000u
@@ -105,14 +105,13 @@ enum {
 enum {
     XIP_SEQP_FN_SELFTEST = 0,  /* uint32_t (*)(uint32_t seed) */
     XIP_SEQP_FN_PREPARE,       /* int (*)(seq_prepare_args_t *): seq_prepare (seq_run.h), before t0 only; SEQ_PREP_MORE */
-    XIP_SEQP_FN_FINISH,        /* int (*)(seq_prepare_args_t *): seq_prepare_finish, after XIP_SEQX_FN_PREPARE_X */
     XIP_SEQP_FN_COUNT
 };
 
-/* The seqx image's entries: prepare's middle part and the result. */
+/* The seqx image's entries: prepare after the schedule and the result. */
 enum {
     XIP_SEQX_FN_SELFTEST = 0,  /* uint32_t (*)(uint32_t seed) */
-    XIP_SEQX_FN_PREPARE_X,     /* int (*)(seq_prepare_args_t *): seq_cap_prep (seq_run.h), between prepare's parts */
+    XIP_SEQX_FN_PREPARE_X,     /* int (*)(seq_prepare_args_t *): seq_prep_x (seq_run.h), after XIP_SEQP_FN_PREPARE */
     XIP_SEQX_FN_RESULT,        /* int (*)(seq_result_args_t *): seq_result_json (seq_run.h), after the last step */
     XIP_SEQX_FN_COUNT
 };

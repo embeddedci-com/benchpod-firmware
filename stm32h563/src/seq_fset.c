@@ -49,10 +49,3 @@ bad:
     snprintf(e->fix, sizeof(e->fix), "compile the sequence again");
     return e->code;
 }
-
-int seq_prep_x(seq_run_t *r, seq_err_t *e)
-{
-    int rc = seq_fs_prep(r, e);
-    if (rc == 0 && r->cap.state) rc = seq_cap_prep(r, e);
-    return rc;
-}

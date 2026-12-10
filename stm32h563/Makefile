@@ -180,7 +180,7 @@ C_SOURCES := \
   src/sensor_cmd.c \
   src/req_ids.c src/command_handler_sequence.c src/seq_cmd.c src/seq_run.c src/seq_clock.c src/seq_port.c \
   src/seq_compile.c src/seq_lex.c src/seq_prep.c src/seq_result.c src/seq_eval.c \
-  src/seq_split.c src/seq_split_pod.c src/seq_pod.c src/seq_pod_wire.c src/seq_frame.c src/seq_cap.c src/seq_cap_plan.c src/seq_fset.c \
+  src/seq_split.c src/seq_split_pod.c src/seq_pod.c src/seq_pod_wire.c src/seq_frame.c src/seq_cap.c src/seq_cap_plan.c src/seq_fset.c src/seq_prep_end.c \
   src/seq_cap_json.c \
   src/sensor_mgr.c \
   src/sensor_port.c \
@@ -578,7 +578,7 @@ COLD_OS_OBJS := console adc_cal dac_limits ota wifi_bridge wifi_bridge_net wifi_
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS))): CFLAGS += -Os
 # The sequence verb layer, evaluator and glue (2026-12-08): per command, never inside the timed loop
 # (seq_run.c is -Os too, but its deadline loop and step dispatch are -O2 by attribute).
-SEQ_OS_OBJS := seq_run seq_result seq_cmd seq_eval seq_eval_cc seq_eval_x xip_seq_mod xip_seqp_mod xip_seqx_mod command_handler_sequence seq_port seq_prep seq_compile seq_lex seq_split seq_split_pod seq_pod seq_pod_wire seq_frame seq_frame_x seq_cap seq_cap_plan seq_fset seq_cap_json
+SEQ_OS_OBJS := seq_run seq_result seq_cmd seq_eval seq_eval_cc seq_eval_x xip_seq_mod xip_seqp_mod xip_seqx_mod command_handler_sequence seq_port seq_prep seq_compile seq_lex seq_split seq_split_pod seq_pod seq_pod_wire seq_frame seq_frame_x seq_cap seq_cap_plan seq_fset seq_prep_end seq_cap_json
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(SEQ_OS_OBJS))): CFLAGS += -Os
 # the planner (.xip_seqp, 64 KB): no scalar replacement of aggregates and less inlining, 110 B (it runs before t0)
 $(BUILD_DIR)/seq_prep.o: CFLAGS += -fno-ipa-sra -finline-limit=8
@@ -645,7 +645,7 @@ $(BUILD_DIR)/prog_tpi.o $(BUILD_DIR)/prog_pdi.o $(BUILD_DIR)/prog_sbw.o: CFLAGS 
 $(BUILD_DIR)/seq_compile.o $(BUILD_DIR)/seq_eval_cc.o: CFLAGS += -DSEQ_EVAL_CC=1
 # The third part (.xip_seqx: the result, the capture's plan) has its own copies of the evaluator and the frame
 # helpers (seq_eval_x.c, seq_frame_x.c), renamed by SEQ_EVAL_X (seq_prog.h, seq_split.h).
-$(BUILD_DIR)/xip_seqx_mod.o $(BUILD_DIR)/seq_result.o $(BUILD_DIR)/seq_cap_json.o $(BUILD_DIR)/seq_cap_plan.o $(BUILD_DIR)/seq_fset.o $(BUILD_DIR)/seq_eval_x.o $(BUILD_DIR)/seq_frame_x.o: CFLAGS += -DSEQ_EVAL_X=1
+$(BUILD_DIR)/xip_seqx_mod.o $(BUILD_DIR)/seq_result.o $(BUILD_DIR)/seq_cap_json.o $(BUILD_DIR)/seq_cap_plan.o $(BUILD_DIR)/seq_fset.o $(BUILD_DIR)/seq_prep_end.o $(BUILD_DIR)/seq_eval_x.o $(BUILD_DIR)/seq_frame_x.o: CFLAGS += -DSEQ_EVAL_X=1
 # The planner stops before the capture's plan (in .xip_seqx), so it never calls into the third part.
 $(BUILD_DIR)/seq_prep.o: CFLAGS += -DSEQ_PREP_XIP=1
 

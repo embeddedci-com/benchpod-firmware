@@ -71,13 +71,11 @@ int seq_port_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, si
     seq_prepare_args_t a = { r, h, prog, len, args_json, err, 0, opts };
     int rc = xip_call(XIP_IMG_SEQP, XIP_SEQP_FN_PREPARE, &a, err);
     if (rc == SEQ_PORT_NO_BLOB || a.rc != SEQ_PREP_MORE) return rc == SEQ_PORT_NO_BLOB ? rc : a.rc;
-    /* a run with a capture (seq_run.h): its plan in the seqx image, then prepare's last part in seqp again */
+    /* the rest after the schedule in the seqx image (seq_run.h SEQ_PREP_MORE) */
     a.rc = 0;
     rc = xip_call(XIP_IMG_SEQX, XIP_SEQX_FN_PREPARE_X, &a, err);
     if (rc == SEQ_PORT_NO_BLOB || a.rc != 0) { seq_run_free(r); return rc == SEQ_PORT_NO_BLOB ? rc : a.rc; }
-    rc = xip_call(XIP_IMG_SEQP, XIP_SEQP_FN_FINISH, &a, err);   /* frees the run on an error */
-    if (rc == SEQ_PORT_NO_BLOB) seq_run_free(r);
-    return rc == SEQ_PORT_NO_BLOB ? rc : a.rc;
+    return 0;
 }
 
 size_t seq_port_result(const seq_run_t *r, char *out, size_t cap)

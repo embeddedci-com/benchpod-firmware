@@ -624,15 +624,15 @@ static void test_flow_capture(void)
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 
-/* Prepare in parts, as on the pod (seq_run.h SEQ_PREP_MORE: seqp, then the capture's plan in seqx, then seqp
-   again): the same plan as in one call, and a refusal of the plan frees everything. */
+/* Prepare in parts, as on the pod (seq_run.h SEQ_PREP_MORE: seqp up to the schedule, then the rest in seqx): the
+   same plan as in one call, and a refusal of the plan frees everything. */
 static int prep_parts(seq_run_t *r, const seq_hooks_t *h, seq_opts_t *o, seq_err_t *e)
 {
     o->cap_split = true;
     int rc = seq_prepare(r, h, g_prog, g_plen, NULL, o, e);
     if (rc != SEQ_PREP_MORE) return rc;
-    if ((rc = seq_prep_x(r, e)) != 0) { seq_run_free(r); return rc; }
-    return seq_prepare_finish(r, e);
+    if ((rc = seq_prep_x(r, e)) != 0) seq_run_free(r);
+    return rc;
 }
 
 static void test_cap_parts(void)
@@ -666,12 +666,12 @@ static void test_cap_parts(void)
     seq_opts_t o3 = o;
     memset(&e, 0, sizeof(e));
     CHECK(prep_parts(&b, &h, &o3, &e) == SEQ_E_CAPTURE && !strcmp(e.bp, "rate"), "refusal: %d %s (%s)", e.code, e.bp, e.msg);
-    /* no capture: one part */
+    /* no capture: still two parts (the checks after the schedule are in seqx) */
     seq_opts_t o4;
     memset(&o4, 0, sizeof(o4));
     o4.cap_split = true;
     memset(&e, 0, sizeof(e));
-    CHECK(seq_prepare(&b, &h, g_prog, g_plen, NULL, &o4, &e) == 0, "no capture: %s", e.msg);
+    CHECK(seq_prepare(&b, &h, g_prog, g_plen, NULL, &o4, &e) == SEQ_PREP_MORE && seq_prep_x(&b, &e) == 0, "no capture: %s", e.msg);
     seq_run_free(&b);
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
