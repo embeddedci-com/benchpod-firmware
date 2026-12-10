@@ -1739,10 +1739,8 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
             return SEQ_PUMP_PENDING;
         }
         if (pi == 2) continue;
-        if (hard_run && r->cold) {   /* bench 7c: an async run's first hard steps after the worker's loop missed */
-            r->cold = false;
-            if (r->h.warm && start > now_ext(r) + ns_ticks(SEQ_WARM_NS)) { r->h.warm(r->h.ctx); r->warms++; }
-        }
+        const bool warm = hard_run && r->cold && r->h.warm;   /* bench 7c: an async run's hard step after the worker's loop missed */
+        if (hard_run) r->cold = false;
         if ((st->xf & (SEQ_XF_LATCH | SEQ_XF_PRELATCH)) && !r->w_pre && r->phase == 1u) {   /* a wait follows: its latch first */
             const seq_pstep_t *w = &r->steps[r->next + 1u];
             while (now_ext(r) + ns_ticks(SEQ_WAIT_LATCH_LEAD_NS) < start) { }   /* just before the step's own work */
@@ -1781,6 +1779,13 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
             }
             int rc;
             if (hard_run) {
+                /* the hard path back into the cache right before the step, after the posts and the spin (an async
+                   run resumes up to SEQ_ASYNC_LOOP_NS ahead: a warm there was gone again by the step, bench 7c) */
+                if (warm && start > now_ext(r) + ns_ticks(SEQ_WARM_NS)) {
+                    while (now_ext(r) + ns_ticks(SEQ_WARM_NS) < start) { }
+                    r->h.warm(r->h.ctx);
+                    r->warms++;
+                }
                 while (now_ext(r) < start) { }
                 rc = run_hard(r, r->next, fire);   /* the tick computed before the window: no float math inside it */
             } else {

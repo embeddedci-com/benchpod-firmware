@@ -598,7 +598,8 @@ static void h_sleep_until(void *c, uint32_t at)
 }
 
 static unsigned g_warms;
-static void h_warm(void *c) { (void)c; g_warms++; g_clock += 16u * (SEQ_TICKS_PER_S / 1000000u); }
+static uint64_t g_warm_end;   /* the clock after the last warm */
+static void h_warm(void *c) { (void)c; g_warms++; g_clock += 16u * (SEQ_TICKS_PER_S / 1000000u); g_warm_end = g_clock; }
 static unsigned g_serves;
 static int g_serve_rc = 1;
 static int h_serve(void *c) { (void)c; g_serves++; return g_serve_rc; }
@@ -1782,6 +1783,9 @@ static void test_hard(void)
         res = r.result ? r.result : "";
         CHECK(g_warms >= 1 && g_warms <= 2 && strstr(res, "\"warms\":") && strstr(res, "\"hard_steps\":3") && !strstr(res, "guarantee_broken") &&
               !strstr(res, "ran_bounded"), "warm: %u: %s", g_warms, res);
+        /* right before the step (bench 7c: an async run warmed 4.5 ms ahead, then spun and posted: no help) */
+        CHECK(g_applies >= 1 && g_edge_clock[0] > g_warm_end && g_edge_clock[0] - g_warm_end < (SEQ_WARM_NS + 20000u) / 4u,
+              "warm: %.1f us before the edge", (double)(g_edge_clock[0] - g_warm_end) / 250.0);
         seq_run_free(&r);
     }
     hard_reset();
