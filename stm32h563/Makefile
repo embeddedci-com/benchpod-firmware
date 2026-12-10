@@ -604,6 +604,13 @@ COLD_OS_OBJS3 := stm32h5xx_hal_pka pka_ecc stm32h5xx_hal_rcc eth_diag \
                  utils lexer expression units minimal ieee488 error fifo \
                  stm32h5xx_hal_flash stm32h5xx_hal_flash_ex stm32h5xx_hal main la_pull pull_exp dap_id command_handler_prog esp_dut_flash
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS3))): CFLAGS += -Os
+# And (2026-12-10, 5c-0: internal flash for the 5c executor): the Wi-Fi bridge's control-channel codec and its
+# HMAC (bwp*, hmac_sha256: hello, status, settings; wifi_bridge*.c around them is -Os already), the rail
+# profile sampler (power_profile: paced by its I2C reads), the XSPI HAL (PSRAM and W25Q transfer setup; the
+# data moves by DMA or memory-mapped), the cloud client (bound by TLS and the link) and the SCPI server (per
+# command): 3.7 KB.
+COLD_OS_OBJS4 := bwp hmac_sha256 bwp_crypto bwp_id power_profile stm32h5xx_hal_xspi cloud_client scpi_server
+$(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS4))): CFLAGS += -Os
 $(BUILD_DIR)/mbedtls/lms.o $(BUILD_DIR)/mbedtls/lmots.o: CFLAGS += -Os
 # monocypher (Ed25519 verify of a firmware image, X25519 for the pairing): once per update or session.
 $(BUILD_DIR)/monocypher.o $(BUILD_DIR)/monocypher-ed25519.o: CFLAGS += -Os
