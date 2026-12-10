@@ -217,7 +217,14 @@ SECTIONS
 
   .text :
   {
-    . = ALIGN(4);
+    /* the hard steps' path in one block (seq_clock.h: SEQ_PATH_TEXT), then the libgcc float conversions it calls */
+    . = ALIGN(16);
+    __seq_path_start = .;
+    *(.text.seq_path)
+    *libgcc.a:_arm_addsubsf3.o(.text .text*)
+    *libgcc.a:_fixsfdi.o(.text .text*)
+    . = ALIGN(16);
+    __seq_path_end = .;
     *(.text)           /* .text sections (code) */
     *(.text*)          /* .text* sections (code) */
     *(.glue_7)         /* glue arm to thumb code */

@@ -67,6 +67,20 @@ void hw_worker_submit_tunnel_reset(int conn_id);
 /* A close/reset for this id is still on its way to the worker (queued or parked because the
    queue was full).  The net task must not reuse the slot, and drops its leftover output. */
 bool hw_worker_conn_busy(int conn_id);
+/* Items wait in the worker's queue (a timed sequence hands the worker back between monitor samples). */
+bool hw_worker_work_waiting(void);
+
+/* From inside a running timed sequence (the worker's own task): handle queued pings (and sequence status/abort) from connections
+   other than `skip_conn` (-1: none; command_handler_light), one a call. 0: the queue is empty, 1: it handled some and nothing else
+   waits, 2 | kind << 4: other work waits (the worker loop must run it); kind is the head's WK_* kind, 15 bytes that
+   are not pings, 14 the run's own connection's bytes, 13 more than it handles in one call, 12 short commands of
+   other connections it held back so the pings behind them get answered (they run first afterwards) (timing.yield). */
+int hw_worker_serve_light(int skip_conn);
+/* The last answer's parts (ns): before it, taking it off the queue, handling it. */
+void hw_worker_serve_parts(uint32_t out[3]);
+/* The first bytes (printable, at most 32) of the last command of another connection a run could not answer between its
+   steps (timing.yield.head): diagnostics. */
+const char *hw_worker_busy_head(void);
 
 /* Cloud command.requests the pod takes at once (one running, the rest waiting); the next one is
    answered "device busy". */

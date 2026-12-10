@@ -155,6 +155,9 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1, SEQ_LV_HARD = 2 };
 #define SEQ_UART_END_GAP_NS      3000000u   /* a UART wait's teardown (pins, the pull-up over I2C: about 1.5 ms) runs in a
                                                gap this long before the next timed step, or before a best-effort one */
 #define SEQ_WAIT_REACT_NS        60000u     /* the reaction of a polled wait: 2 status reads 26 us, a hard GPIO_SET 24 */
+/* a GPIO monitor's reaction, from the violating sample to safe_state's first bounded GPIO write on the wire (bench
+   30a9f1, 181e34ef, 20 runs: 43.7 to 43.9 us; the detection after the pin's edge 29 to 34 us at every=100 us) */
+#define SEQ_MON_REACT_NS         50000u
 #define SEQ_WAIT_SLOW_NS         2000000u   /* the slow wait's extra detection time (the idle between polls) */
 #define SEQ_WAIT_CPU_NS          2000u      /* the executor from the status read to the next step's work */
 #define SEQ_WAIT_LATCH_LEAD_NS   6000u      /* a step right before a wait: its latch is written this long before the step */

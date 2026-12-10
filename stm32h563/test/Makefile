@@ -261,7 +261,7 @@ build/test_seq_run: $(SEQ_RUN_SRCS)
 
 build/test_seq_cmd: $(SEQ_CMD_SRCS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -O1 -g -ffp-contract=off $(SANITIZE) $(SEQ_CMD_SRCS) -lm -o $@
+	$(CC) $(CFLAGS) -DSEQ_CMD_TEST -O1 -g -ffp-contract=off $(SANITIZE) $(SEQ_CMD_SRCS) -lm -o $@
 
 build/test_dap: $(DAP_SRCS) mocks/mock_swd_ll.h mocks/mock_jtag_ll.h
 	@mkdir -p build

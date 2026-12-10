@@ -34,6 +34,7 @@ typedef struct {
     void (*clock_release)(void);
     /* seq_hooks_t.before_body; NULL: nothing. */
     void (*before_body)(void);
+    void (*warm)(void);   /* seq_hooks_t.warm; NULL: nothing */
     /* Split steps (seq_hooks_t, phase 2); NULL: every step runs best effort. split_prep is set inside the
        xip_seq image on the pod (resident code may not refer to it); the host tests set it here. */
     int  (*split_prep)(void *ctx, const char *json, uint8_t sec, uint64_t t, seq_frame_t *f, char *code, size_t ccap,
@@ -60,6 +61,13 @@ typedef struct {
     int  (*wait_pin)(void *ctx, unsigned la);
     int  (*uart)(void *ctx, int op, unsigned rx, unsigned tx, uint32_t baud, uint8_t *buf, size_t cap);
     int  (*can)(void *ctx, int op, uint8_t *buf, size_t cap);
+    /* Phase 5b: the wake timer (seq_hooks_t.sleep_until), and the queued pings other connections sent
+       (seq_hooks_t.serve; skip_conn is the run's own). NULL: spin, none. */
+    void (*sleep_until)(uint32_t at);
+    int  (*serve)(int skip_conn);
+    const char *(*busy_head)(void);   /* the last command serve could not answer, its first bytes (timing.yield.head) */
+    void (*serve_parts)(uint32_t out[3]);   /* the last answer's parts in ns (timing.yield.serve_parts_ns) */
+    uint32_t (*misses)(bool clear);   /* seq_hooks_t.misses */
 } seq_ports_t;
 
 #define SEQ_PORT_NO_BLOB   100
@@ -81,8 +89,12 @@ int seq_cmd(const seq_ports_t *ports, int conn, const char *json, bp_emit_t *e, 
 bool seq_cmd_running(void);
 /* One step of the async run; the hw worker calls it every loop. */
 void seq_cmd_poll(const seq_ports_t *ports);
-/* A connection closed: abort the run it started. */
+/* A connection closed (from the worker's queue): the run it started trips (reason link). */
 void seq_cmd_conn_closed(int conn);
+/* The net task, at once (no queue: a sync run holds the worker): the connection closed (its FIN, reset or error), and a
+   command came on it (the run's heartbeat, link_timeout_ms; CH_CLOUD_CONN for the cloud's). Any task. */
+void seq_link_lost(int conn);
+void seq_link_seen(int conn);
 /* Free everything (tests). */
 void seq_cmd_reset(const seq_ports_t *ports);
 

@@ -80,41 +80,51 @@ static void psram_dma_done(void) { HAL_GPIO_WritePin(PSRAM_CS_PORT, PSRAM_CS_PIN
 #define CS_HIGH()  HAL_GPIO_WritePin(PSRAM_CS_PORT, PSRAM_CS_PIN, GPIO_PIN_SET)
 
 /* ---- pin setup -------------------------------------------------------- */
+/* One pin's mode in its registers, as HAL_GPIO_Init sets them for these modes (no EXTI): mode 1 output push-pull, 2 AF
+   push-pull, 3 analog; no pull. Register writes instead of HAL_GPIO_Init (its per-pin loop over 16 positions and
+   the EXTI checks): every bus hand-over switches 12 pins, and a timed sequence's ADC read-back (an ADC monitor's
+   sample) does two (bench: the monitor's reaction 195 us). */
+static void pin_mode(GPIO_TypeDef *p, uint16_t pin, uint32_t mode, uint32_t speed, uint32_t af)
+{
+    const uint32_t n = (uint32_t)__builtin_ctz(pin), s2 = 2u * n;
+    if (mode != 3u) {
+        p->OSPEEDR = (p->OSPEEDR & ~(3u << s2)) | (speed << s2);
+        p->OTYPER &= ~(1u << n);
+    }
+    if (mode == 2u) {
+        const uint32_t i = n >> 3, s4 = (n & 7u) * 4u;
+        p->AFR[i] = (p->AFR[i] & ~(0xFu << s4)) | (af << s4);
+    }
+    p->PUPDR &= ~(3u << s2);
+    p->MODER = (p->MODER & ~(3u << s2)) | (mode << s2);
+}
+
 static void octospi_pins(int af)   /* SCLK + IO0..3 as AF (drive) or analog (Hi-Z) */
 {
-    GPIO_InitTypeDef g = {0};
-    g.Pull = GPIO_NOPULL;
-    g.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
-    if (af) { g.Mode = GPIO_MODE_AF_PP; g.Alternate = PSRAM_AF_CLK; }
-    else      g.Mode = GPIO_MODE_ANALOG;
-    g.Pin = XSPI_SCLK_PIN; HAL_GPIO_Init(XSPI_SCLK_PORT, &g);
-    if (af) g.Alternate = PSRAM_AF_IO;
-    g.Pin = XSPI_IO0_PIN; HAL_GPIO_Init(XSPI_IO0_PORT, &g);
-    g.Pin = XSPI_IO1_PIN; HAL_GPIO_Init(XSPI_IO1_PORT, &g);
-    g.Pin = XSPI_IO2_PIN; HAL_GPIO_Init(XSPI_IO2_PORT, &g);
-    g.Pin = XSPI_IO3_PIN; HAL_GPIO_Init(XSPI_IO3_PORT, &g);
+    const uint32_t m = af ? 2u : 3u, sp = 3u /* very high */;
+    pin_mode(XSPI_SCLK_PORT, XSPI_SCLK_PIN, m, sp, PSRAM_AF_CLK);
+    pin_mode(XSPI_IO0_PORT, XSPI_IO0_PIN, m, sp, PSRAM_AF_IO);
+    pin_mode(XSPI_IO1_PORT, XSPI_IO1_PIN, m, sp, PSRAM_AF_IO);
+    pin_mode(XSPI_IO2_PORT, XSPI_IO2_PIN, m, sp, PSRAM_AF_IO);
+    pin_mode(XSPI_IO3_PORT, XSPI_IO3_PIN, m, sp, PSRAM_AF_IO);
 }
 
 /* The pins alone: the STM32 drives the bus (PG0 high, OCTOSPI AF, PSRAM CS driven high). */
 static void pins_to_stm32(void)
 {
-    GPIO_InitTypeDef g = {0};
     HAL_GPIO_WritePin(ICE_FLASH_OWN_PORT, ICE_FLASH_OWN_PIN, GPIO_PIN_SET);  /* PG0=1 */
     octospi_pins(1);
     /* PSRAM CS as a driven GPIO, idle high (deselected). */
-    g.Mode = GPIO_MODE_OUTPUT_PP; g.Pull = GPIO_NOPULL; g.Speed = GPIO_SPEED_FREQ_HIGH;
     CS_HIGH();
-    g.Pin = PSRAM_CS_PIN; HAL_GPIO_Init(PSRAM_CS_PORT, &g);
+    pin_mode(PSRAM_CS_PORT, PSRAM_CS_PIN, 1u, 2u /* high */, 0u);
     CS_HIGH();
 }
 
 /* The pins alone: tristate the STM32 side and drop PG0 so the iCE40 drives. */
 static void pins_to_ice40(void)
 {
-    GPIO_InitTypeDef g = {0};
     octospi_pins(0);                                   /* SCLK/IO -> Hi-Z */
-    g.Mode = GPIO_MODE_ANALOG; g.Pull = GPIO_NOPULL;
-    g.Pin = PSRAM_CS_PIN; HAL_GPIO_Init(PSRAM_CS_PORT, &g);  /* PSRAM CS -> Hi-Z */
+    pin_mode(PSRAM_CS_PORT, PSRAM_CS_PIN, 3u, 0u, 0u); /* PSRAM CS -> Hi-Z */
     HAL_GPIO_WritePin(ICE_FLASH_OWN_PORT, ICE_FLASH_OWN_PIN, GPIO_PIN_RESET); /* PG0=0 */
 }
 

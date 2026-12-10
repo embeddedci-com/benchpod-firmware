@@ -471,6 +471,8 @@ int adc_capture_psram_start(size_t samples, float sample_rate_hz);
 #define ADC_SEQ_SAMPLES 16u
 unsigned adc_seq_frame(uint8_t out[12]);
 void     adc_seq_arm(void);
+/* adc_capture_psram_poll for a timed sequence's read: its settle spun on the sequence clock (20 us), not a sleep. */
+int      adc_capture_seq_poll(uint16_t *out16, size_t samples);
 int measure_psram_start(const char *waveform, float freq, uint8_t amplitude,
                         uint8_t offset, size_t samples, float sample_rate_hz);
 int adc_capture_psram_poll(uint16_t *out16, size_t samples);

@@ -54,7 +54,14 @@ static struct {
     int8_t   spi, i2c;       /* the bus engine's session in the plan: -1 not read yet, 0 none, 1 open */
     bool     cs_held;        /* spi: CS held by an earlier spi.xfer(cs="hold") */
     int8_t   sens[SM_MAX_INST];   /* sensor faults: each instance's bus faults in the plan (SM_SEQ_*), -1 not read yet */
+    int8_t   before[LA_PINS_COUNT + 1u];   /* each pin before the run: its level when a driven GPIO output, else -1 */
 } s;
+
+int seq_pod_pin_before(void *ctx, unsigned la)
+{
+    (void)ctx;
+    return la >= 1u && la <= LA_PINS_COUNT ? s.before[la] : -1;
+}
 
 void seq_pod_split_session(void *ctx, bool begin)
 {
@@ -62,6 +69,8 @@ void seq_pod_split_session(void *ctx, bool begin)
     if (begin) {
         la_step_settle();     /* a train that ended but was not polled yet: as la_step_begin does */
         la_pins_snap_save(&s.snap);
+        for (unsigned p = 1; p <= LA_PINS_COUNT; p++)
+            s.before[p] = (int8_t)(la_pins_fn(p) == LA_FN_GPIO && la_pins_gpio(p) == LA_GPIO_OUTPUT ? (int)la_pins_level(p) : -1);
         la_pins_mute(true);
         s.train = false;
         s.shift = 0;
@@ -394,6 +403,25 @@ int seq_pod_split_prep(void *ctx, const char *json, uint8_t sec, uint64_t t, seq
 {
     (void)ctx;
     code[0] = why[0] = '\0';
+    if (sec & SEQ_SEC_ALONE) {   /* the pin table and the analog path as they were after it */
+        la_pins_snap_t k;
+        la_pins_snap_save(&k);
+        path_known();
+        const int8_t path = s.path, ch = s.ch;
+        const bool idle = s.dac_idle;
+        const int64_t path_t = s.path_t;
+        analog_path_t p;
+        char name[16];
+        if ((sec & SEQ_SEC_MD) && bp_json_get(json, "path", name, sizeof(name)) && analog_path_from_name(name, &p) == 0) {
+            s.path = (int8_t)p;   /* the step that set the level routed it */
+            s.ch = (int8_t)dac_quad_path_channel(p);
+            s.dac_idle = true;
+        }
+        const int rc = seq_pod_split_prep(ctx, json, (uint8_t)(sec & ~(SEQ_SEC_ALONE | SEQ_SEC_MD)), t, f, code, cc, why, wc);
+        la_pins_snap_restore(&k);
+        s.path = path; s.ch = ch; s.dac_idle = idle; s.path_t = path_t;
+        return rc;
+    }
     char verb[24];
     if (!bp_json_get(json, "cmd", verb, sizeof(verb))) return SEQ_SPLIT_BEST;
     if (!strcmp(verb, "dac_out")) return prep_dac(json, t, f, code, cc, why, wc);

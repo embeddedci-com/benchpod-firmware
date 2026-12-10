@@ -62,6 +62,10 @@ typedef struct {
        first such step would do lazily and slowly (the profile's I/O voltage, 2 to 4 ms after a boot), so
        it does not make the first timed step late. NULL: nothing. */
     void (*before_body)(void *ctx);
+    /* The hard steps' code into the instruction cache (seq_clock_warm): before a hard step when other code ran since
+       the executor last did (the worker's loop between an async run's pumps, a sync run's tick, the wake timer).
+       NULL: nothing. */
+    void (*warm)(void *ctx);
 
     /* ---- split steps (phase 2; any may be NULL: every step then runs best effort) ---- */
     /* Prepare only, never during the run: the pod's split of one step (seq_split_pod.c), called in program
@@ -126,6 +130,24 @@ typedef struct {
        dropped), else <0. READ: the next frame received, into buf as id (4 bytes, little endian), ext, length, data;
        its size, or 0 none. NULL: the wait faults. */
     int  (*can)(void *ctx, int op, uint8_t *buf, size_t cap);
+
+    /* ---- safety (phase 5b) ---- */
+    /* The run's connection: 1 when it closed (the net task saw its FIN, reset or error), else 0; *seen the count of
+       commands received on it so far (the heartbeat: it changes when one comes). NULL: never lost, no heartbeat. */
+    int  (*link)(void *ctx, uint32_t *seen);
+    /* The wake timer: block until the counter reaches `at` (32 bits, at most SEQ_SPIN_TICKS ahead), letting the other tasks
+       run; it may return early. NULL: the executor spins. */
+    void (*sleep_until)(void *ctx, uint32_t at);
+    /* Prepare only: an LA pin's state before the run (before setup): 0 or 1 the level of a driven output, -1 anything else
+       (released). Set by the planner image around prepare (seq_pod_pin_before). NULL: released. */
+    int  (*pin_before)(void *ctx, unsigned la);
+    /* Queued commands the executor can answer itself (pings from other connections): at a dense stretch's yield and
+       between a sync run's pumps. 0: none waited, 1: answered, 2: other commands wait (the yield goes back to the
+       worker). With monitors running, a yield with nothing else waiting only sleeps to the next sample. NULL: 2. */
+    int  (*serve)(void *ctx);
+    /* The instruction cache's misses since the last clear (clear: start again). The executor clears it after a hard
+       step's status read and reads it at the next arm (timing.fpga.cache_misses). NULL: not reported. */
+    uint32_t (*misses)(void *ctx, bool clear);
 } seq_hooks_t;
 enum { SEQ_UART_CHECK = 0, SEQ_UART_BEGIN, SEQ_UART_READ, SEQ_UART_END };
 
@@ -160,6 +182,11 @@ typedef struct {
     const char *run_json;
     char    *wiring;
     size_t   wiring_cap;
+    /* phase 5b */
+    uint32_t link_timeout_ms;         /* 0 off, 200..600000: the run's connection must send a command at least this often */
+    uint32_t max_misses1;             /* 0 off, else max_misses + 1 (0..65535): the body stops at timing miss max_misses + 1 */
+    bool     safe_any;                /* safe_state_on="any_fault": every fault that stops the body trips */
+    const char *miss_ignore;          /* prepare only: the miss_ignore list's JSON text (static step indices), NULL none */
 } seq_opts_t;
 enum { SEQ_REQ_NONE = 0, SEQ_REQ_BOUNDED, SEQ_REQ_HARD };
 
@@ -211,10 +238,21 @@ typedef struct {
     uint16_t dyn;                     /* CALL: 1 + the pool offset of its run-time arguments (a count byte, then
                                          seq_dyn_t from +4); 0 none */
     uint64_t dec;                     /* prepare only: a flow step's decision time (ticks; the steps before it are done) */
+    /* phase 5b */
+    uint8_t  sf;                      /* SEQ_S5_* */
+    int8_t   md;                      /* max_duration: the output's entry (seq_md_t) the step writes, -1 none */
+    uint32_t md_us;                   /* a CALL's max_duration (us, 0 none) */
 } seq_pstep_t;
+#define SEQ_S5_MISS_IGNORE 0x01u      /* miss_ignore: its timing misses do not count for max_misses */
+#define SEQ_S5_MD_START    0x02u      /* starts (or restarts) its output's max_duration timer */
+#define SEQ_S5_MD_CLEAR    0x04u      /* puts its output back to its default: the timer stops */
 #define SEQ_XF_TRIGGER  0x01u         /* a trigger_out step */
 #define SEQ_XF_MARK     0x02u         /* carries the mark_steps toggle */
 #define SEQ_SEC_CHAINED 0x80u       /* split_prep's sec: chained (see split_prep) */
+#define SEQ_SEC_ALONE   0x40u       /* split_prep's sec: plan it on the state now and keep none of its effect (safe_state's
+                                       steps, a monitor's reads: they may never run, or run any number of times) */
+#define SEQ_SEC_MD      0x20u       /* split_prep's sec (with ALONE): a max_duration reset, run only after the step that set the
+                                       output: a dac_out finds its path routed and the DAC holding a level */
 #define SEQ_XF_CHAIN    0x04u         /* no sleep/at before it: moved to run right after the previous step's resource is free */
 #define SEQ_XF_WAIT     0x08u         /* bp.wait_for: the executor waits for the edge; the steps after it are on its time */
 #define SEQ_XF_REACT    0x10u         /* moved to the reaction time after a wait's (or start_on's) edge */
@@ -246,6 +284,63 @@ typedef struct {
                                          a wait: its edge */
     uint16_t iter[SQ_NEST_MAX];       /* the loops' iteration numbers when it ran (outermost first) */
 } seq_sres_t;
+/* ---- safety (phase 5b) ---- */
+#define SEQ_MON_MAX          SQ_MON_MAX
+#define SEQ_MD_MAX           8u          /* outputs with a max_duration timer */
+#define SEQ_SAFE_SLEEP_MAX_MS 100u       /* safe_state's sleeps together */
+#define SEQ_WAKE_MIN_NS      80000u      /* the executor sleeps (the wake timer) when its next item is further away */
+#define SEQ_WAKE_EARLY_NS    50000u      /* and wakes this long before it */
+#define SEQ_YIELD_NS         20000000u   /* the executor spins at most this long, then yields one tick (network, watchdog) */
+#define SEQ_WARM_NS          40000u      /* the warm hook (about 16 us: 6 KB of lines from flash) only this far before a hard step */
+#define SEQ_YIELD_MON_NS     20000u      /* with monitors: the yield sleeps to the next sample instead, when it is this far */
+#define SEQ_WAIT_POLL_GAP_NS 2500000u   /* an edge wait's polls further apart: its timestamp is not exact */
+#define SEQ_ASYNC_LOOP_NS    3000000u   /* async: the worker's loop and tick may take this long between two pumps */
+#define SEQ_WAKE_STEP_NS     500000u     /* never closer to a step than this: the last stretch is spun (the code stays cached) */
+#define SEQ_MON_GPIO_NS      15000u      /* a GPIO monitor sample's executor time (the read frame, the guard, the check) */
+#define SEQ_MON_ADC_NS       100000u     /* an ADC monitor sample's (the arm, the burst, the read back) */
+#define SEQ_MON_LOAD_PCT     40u         /* the monitors together, of the executor */
+#define SEQ_MON_COLD_NS      10000u      /* a sample's room before a timed step's window: the step's code runs cold after it
+                                            (bench: a hard step's prep 9.9 us after samples, 3.2 us without) */
+#define SEQ_LINK_TIMEOUT_MIN_MS 200u
+#define SEQ_LINK_TIMEOUT_MAX_MS 600000u
+/* Why the body stopped on an emergency: what runs safe_state (seq_run_t.trip). */
+enum { SEQ_TRIP_NONE = 0, SEQ_TRIP_MONITOR, SEQ_TRIP_LINK, SEQ_TRIP_ABORT, SEQ_TRIP_TIMEOUT, SEQ_TRIP_MAX_DURATION,
+       SEQ_TRIP_MAX_MISSES, SEQ_TRIP_FAULT };
+/* A monitor: its plan (prepare) and its run. */
+typedef struct {
+    uint16_t step;                    /* its MON step */
+    uint16_t rd[SQ_MON_READS];        /* its reads (section mon) */
+    uint8_t  nrd, on_fail, confirm, whole;
+    uint8_t  adc;                     /* reads the ADC */
+    uint16_t name;                    /* STR offset or SQ_NONE */
+    uint32_t every;                   /* ticks */
+    uint32_t cost_ns;
+    /* the run */
+    uint8_t  state;                   /* 0 not started, 1 sampling, 2 ended */
+    uint8_t  run;                     /* violating samples in a row */
+    uint8_t  tripped;                 /* its confirmed violation acted (fault, abort, safe_state) */
+    uint64_t due, start, end;         /* ticks: the next sample, the scope (end UINT64_MAX: to the body's end) */
+    uint64_t last;                    /* the last sample's tick */
+    uint32_t samples, violations, slipped, errors;
+    uint32_t max_gap, max_slip;       /* ticks */
+    uint32_t gaps;                    /* gaps over 2 x every (monitor_gap) */
+    uint32_t rd_max[4];               /* ticks, the most a sample took: the reads' pre (an ADC's arm), write, post, the check */
+    int64_t  first_viol;              /* the first confirmed violation's sample (ticks from t0b), -1 none */
+    float    first_value[SQ_MON_READS], vmin[SQ_MON_READS], vmax[SQ_MON_READS];
+} seq_mon_t;
+/* An output with a max_duration timer. */
+typedef struct {
+    uint8_t  kind;                    /* SEQ_MDK_* */
+    uint8_t  id;                      /* the LA pin, the DAC path, the rail */
+    uint16_t reset;                   /* pool offset of the reset request (its default), NUL-terminated */
+    uint16_t frame;                   /* its bounded frame (a GPIO level the body only writes levels to), SQ_NONE: the request */
+    uint16_t step;                    /* the step that (re)started the timer last */
+    uint8_t  active, expired, at_end;
+    uint32_t limit_us;
+    uint64_t set, expiry, reset_at;   /* ticks */
+} seq_md_t;
+enum { SEQ_MDK_GPIO = 1, SEQ_MDK_DAC, SEQ_MDK_RAIL, SEQ_MDK_CURRENT };
+
 /* A static step's occurrences over the run (programs with control flow). */
 typedef struct {
     uint32_t n;                       /* occurrences */
@@ -283,7 +378,7 @@ typedef struct seq_run {
     char       *rdata;                /* the data objects of the steps that return a reply (SEQ_RDATA_MAX, on the first) */
     uint16_t    rdata_len;
     /* execution */
-    uint8_t     phase;                /* 0 setup, 1 body, 2 finally, 3 done */
+    uint8_t     phase;                /* SEQ_PH_*: 0 setup, 1 body, 2 finally, 3 safe_state, 4 done */
     uint16_t    next;
     uint64_t    t0;                   /* extended tick count at the section's start */
     uint32_t    last_ticks;
@@ -332,12 +427,17 @@ typedef struct seq_run {
     double      hk, ht0;              /* for the result and the cache: the run itself uses the integers below */
     uint64_t    h_kq, h_rq;           /* FPGA clocks a tick (Q48), ticks an FPGA clock (Q32) */
     int64_t     ht0_q;                /* ht0, Q16 clocks */
-    uint64_t    hs_tick, hl_tick;
-    int64_t     hs_ts, hl_ts;
+    uint64_t    hs_tick, hl_tick, ha_tick;   /* ha: the last apply (finish() measures the ratio up to it) */
+    int64_t     hs_ts, hl_ts, ha_ts;
     /* the executor's own times over the hard steps (ticks; timing.fpga): the longest arm (link + set up of the
        compare), the longest status read, the least time left between the fire's set up and its edge, the least
        time between the previous step's end and this step's arm start; UINT32_MAX none yet */
     uint32_t    h_arm_max, h_stat_max, h_slack_min, h_gap_min, h_prep_max, h_post, h_check_max;
+    uint32_t    h_miss_max;   /* the most instruction cache misses from a status read to the next arm, steps < 100 us apart */
+    uint16_t    h_br[4];      /* guarantee_broken hard steps by cause: off the plan, the status's flags, not applied, arm/status failed */
+    uint32_t    h_br_off_ns;  /* the most a broken step was off its plan (ns) */
+    uint32_t    h_lead_min;   /* the least time from reaching a hard step (its spin, warm and arm still ahead) to its edge */
+    uint16_t    h_lead_step;  /* that step */
     uint64_t    h_prev_end;
     /* phase 4: waits (wait_for, start_on). tb the body's start (the run's timeout counts from it); a wait moves t0
        (and ht0_q) to put the steps after it on its edge. */
@@ -345,11 +445,27 @@ typedef struct seq_run {
     uint16_t    nwait;                /* wait_for steps */
     uint8_t     wst;                  /* 0 none, 1 start_on's edge, 2 a wait_for step's (r->next) */
     bool        uend;                 /* a UART wait ended: the UART and its pins still to put back (off the timed path) */
+    bool        bg;                   /* an async run: pumped by the worker's loop (seq_cmd sets it) */
+    uint64_t    pump_in;              /* when seq_pump was entered (the executor's last yield) */
+    uint32_t    yields;               /* SEQ_YIELD_NS: the executor gave the CPU away in a dense stretch */
+    /* which way the yields and a sync run's pauses went (timing.yield, for the bench): a tick given away, a sleep to
+       the next monitor sample, serve calls that answered pings, serve calls that found other work (and that work's
+       kind, hw_worker.c WK_*) */
+    uint32_t    y_tick, y_mon, y_served, y_busy;
+    uint64_t    y_serve_at;           /* the last serve between monitor samples (they come at most every SEQ_SERVE_EVERY_NS) */
+    uint32_t    y_serve_max;          /* a serve's longest time (ticks) */
+    uint32_t    y_parts[3];           /* the slowest answer's parts (ns): before it, taking it off the queue, handling it */
+    uint32_t    warms;                /* the warm hook ran (timing.fpga.warms) */
+    bool        cold;                 /* other code ran since the executor last did: warm before the next hard step */
+    uint8_t     y_busy_kind;
+    char        y_head[33];           /* the last command a serve could not answer, its first bytes (timing.yield.head) */
     bool        wslow;                /* the wait idles between polls (its timeout is over SEQ_WAIT_SPIN_MAX_US) */
     uint64_t    w_set, w_dl;          /* the latch was set at; the wait times out at */
     uint64_t    u_last, u_spin0;      /* a UART/CAN wait: the last poll that read bytes; when its polling without a break began */
     uint8_t     uwin[SEQ_UART_PAT_MAX];   /* bp.uart.wait_for: the last bytes received (un of them) */
     uint8_t     un;
+    uint64_t    w_poll;               /* the edge wait's last status read (a gap over a counter period: not exact) */
+    uint64_t    w_sync;               /* the edge wait's last sync edge (the anchor kept fresh between polls), 0 none */
     uint64_t    w_pre;                /* the step before the wait set the latch at this tick (0: the wait sets it) */
     int8_t      start_la;             /* start_on's pin (0: none) */
     uint8_t     start_edge;           /* SEQ_EDGE_* */
@@ -370,7 +486,7 @@ typedef struct seq_run {
     uint16_t    dl_step[SQ_NEST_MAX];
     uint8_t     dmask;                /* the deadlines that run */
     uint64_t    dl_min;               /* the first expiry among them */
-    uint64_t    end_t[3];             /* a section's logical end (flow programs hold the section until it) */
+    uint64_t    end_t[4];             /* a section's logical end (flow programs hold the section until it) */
     uint16_t    ent;                  /* 1 + the step whose occurrence was entered last */
     uint64_t    t0b;                  /* the body's first t0 (start_on's edge, if any): the result's times are from it */
     uint32_t    dec_late_n;           /* decisions later than SEQ_DECIDE_NS / 2 (t0 moved by it) and the latest, in ns */
@@ -379,15 +495,42 @@ typedef struct seq_run {
     seq_occ_t  *occ;                  /* the kept occurrences */
     uint16_t    nocc;
     uint32_t    occ_dropped;          /* occurrences not kept (only counted in ostat) */
+    /* phase 5b: safety */
+    uint16_t    safe0, fin0;          /* the first step of safe_state and of finally (nsteps when none) */
+    uint8_t     trip;                 /* SEQ_TRIP_*: the body stopped on an emergency */
+    uint8_t     trip_mon;             /* the monitor that tripped */
+    uint8_t     safe_ran;             /* 1 safe_state ran (it had steps), 2 it was done */
+    uint16_t    trip_ignored;         /* trips during safe_state or finally */
+    uint64_t    trip_tick;            /* when */
+    int64_t     safe_first;           /* safe_state's first effect (ticks), -1 none */
+    uint8_t     safe_fail;            /* safe_state steps that failed */
+    uint8_t     link_lost;            /* 0, 1 closed, 2 the heartbeat ran out */
+    uint32_t    link_n;               /* the link hook's count last seen */
+    uint64_t    link_seen, link_lost_at;   /* ticks */
+    uint32_t    misses;               /* timing misses that count (max_misses) */
+    int16_t     miss_step;            /* the step whose miss exceeded max_misses, -1 none */
+    uint64_t    busy;                 /* ticks the executor was busy in the body (windows, arms, posts, samples): load_pct */
+    uint64_t    mon_busy;             /* of it the monitors' samples */
+    uint64_t    body_end;             /* ticks: when the body ended (load_pct) */
+    seq_mon_t   mon[SEQ_MON_MAX];
+    uint8_t     nmon;
+    uint8_t     mon_on;               /* monitors sampling */
+    seq_md_t    md[SEQ_MD_MAX];
+    uint8_t     nmd;
+    uint64_t    md_min;               /* the first expiry of a running timer, UINT64_MAX none */
+    uint16_t    pend;                 /* the end of the running phase's steps (its section's range) */
+    bool        mon_fault;            /* a monitor with on_fail="fault" tripped: the run failed, the body went on */
 } seq_run_t;
-enum { SEQ_FC_NONE = 0, SEQ_FC_WAIT, SEQ_FC_START, SEQ_FC_DEADLINE };
+enum { SEQ_PH_SETUP = 0, SEQ_PH_BODY, SEQ_PH_FINALLY, SEQ_PH_SAFE, SEQ_PH_DONE };
+enum { SEQ_FC_NONE = 0, SEQ_FC_WAIT, SEQ_FC_START, SEQ_FC_DEADLINE, SEQ_FC_MONITOR, SEQ_FC_CONNECTION, SEQ_FC_MAX_DURATION, SEQ_FC_TIMING };
 /* seq_run_t.fault_id: the executor's own fault texts, written by the result (seq_result.c, in the seqp image) */
 enum { SEQ_FM_NONE = 0, SEQ_FM_REFUSED, SEQ_FM_NO_VALUE, SEQ_FM_CHECK_EVAL, SEQ_FM_CHECK, SEQ_FM_FAIL, SEQ_FM_PIN_TABLE,
        SEQ_FM_I2C_LATE, SEQ_FM_I2C_FAIL, SEQ_FM_MARK, SEQ_FM_ABORTED, SEQ_FM_TIMEOUT, SEQ_FM_START_LATCH, SEQ_FM_TRIGGER,
        SEQ_FM_WAIT_DRIVES, SEQ_FM_WAIT_LATCH, SEQ_FM_ENGINE, SEQ_FM_FPGA, SEQ_FM_CAN, SEQ_FM_I2C_BUSY, SEQ_FM_WAIT_STATUS,
        SEQ_FM_WAIT_EDGE, SEQ_FM_START_STATUS, SEQ_FM_START_EDGE, SEQ_FM_BRANCH_EVAL, SEQ_FM_DEADLINE, SEQ_FM_WAIT_POLL,
        SEQ_FM_SET_EVAL, SEQ_FM_ARG_EVAL, SEQ_FM_UART_ARM, SEQ_FM_UART_READ, SEQ_FM_UART_TIMEOUT, SEQ_FM_CAN_ARM,
-       SEQ_FM_CAN_TIMEOUT };
+       SEQ_FM_CAN_TIMEOUT, SEQ_FM_MONITOR, SEQ_FM_LINK_CLOSED, SEQ_FM_LINK_TIMEOUT, SEQ_FM_MAX_DURATION, SEQ_FM_MAX_MISSES };
+#define SEQ_FM_LAST SEQ_FM_MAX_MISSES
 
 /* The FPGA clocks per sequence-clock tick last measured (a run without a cached ratio measures it with two sync
    edges 10 ms apart before t0). 0: none. Host tests reset it. */

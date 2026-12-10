@@ -72,6 +72,7 @@ static SPI_HandleTypeDef hspi_ice;
 #include "la_rate.h"                    /* la_psram_plan — deep-LA rate/divider (host-tested) */
 #include "dac_rearm.h"                  /* stop-before-rearm sequencing (host-tested) */
 #include "bp_log.h"
+#include "seq_clock.h"                   /* SEQ_PATH_TEXT: the strobe in the hard steps' block */
 
 /* ---- SPI1 DMA transfer backend ------------------------------------------
    Big capture read-backs (fpga_read_capture, up to SIGNAL_BUF_SIZE) and waveform
@@ -89,10 +90,11 @@ static DMA_HandleTypeDef hdma_ice_tx, hdma_ice_rx;
 static dma_waiter_t      s_ice_waiter;
 static bool              s_ice_dma_ok;   /* DMA channels inited OK */
 
-/* Reads clock 0x00 on MOSI while the FPGA shifts out its response; a const
-   zero buffer in flash is the DMA TX source (no RAM cost, MOSI byte-identical to
-   the old per-byte loop). */
-static const uint8_t s_ice_tx_zero[SIGNAL_BUF_SIZE];
+/* Reads clock 0x00 on MOSI while the FPGA shifts out its response. A DMA read sends one
+   zero byte over and over (the TX channel's source address held fixed for that transfer);
+   a blocking read sends this buffer in chunks. MOSI is byte-identical to the old per-byte
+   loop. */
+static const uint8_t s_ice_tx_zero[ICE_SPI_DMA_MIN];
 
 static int  ice_start_txrx(void *c, const uint8_t *tx, uint8_t *rx, size_t n) {
     (void)c; dma_wait_arm(&s_ice_waiter);
@@ -134,10 +136,25 @@ static int spi_write_blocking(SPI_HandleTypeDef *p, const uint8_t *src, size_t n
 }
 static int spi_read_blocking(SPI_HandleTypeDef *p, uint8_t tx, uint8_t *dst, size_t n)
 {
-    /* Every caller reads with tx==0x00; use the flash zero buffer as the TX
-       source so the read is one block transfer (DMA when worthwhile). */
-    if (tx == 0x00 && n <= sizeof(s_ice_tx_zero)) {
-        return xfer_txrx(&s_ice_xfer, s_ice_tx_zero, dst, n);
+    /* Every caller reads with tx==0x00: one DMA transfer from a fixed zero byte when
+       worthwhile, else blocking transfers of the zero buffer. */
+    if (tx == 0x00) {
+#if ICE_SPI_USE_DMA
+        if (n >= ICE_SPI_DMA_MIN && ice_dma_ready(NULL)) {
+            CLEAR_BIT(hdma_ice_tx.Instance->CTR1, DMA_CTR1_SINC);   /* DMA_Init is the only other writer */
+            const bool started = ice_start_txrx(NULL, s_ice_tx_zero, dst, n) == 0;
+            int rc = XFER_ERR;
+            if (started) { rc = ice_wait(NULL, SPI_TIMEOUT_MS); if (rc != XFER_OK) ice_abort(NULL); }
+            SET_BIT(hdma_ice_tx.Instance->CTR1, DMA_CTR1_SINC);
+            if (started) return rc;
+        }
+#endif
+        for (size_t o = 0; o < n; o += sizeof(s_ice_tx_zero)) {
+            const size_t k = n - o < sizeof(s_ice_tx_zero) ? n - o : sizeof(s_ice_tx_zero);
+            const int rc = ice_block_txrx(NULL, s_ice_tx_zero, dst + o, k, SPI_TIMEOUT_MS);
+            if (rc != XFER_OK) return rc;
+        }
+        return XFER_OK;
     }
     for (size_t i = 0; i < n; i++) {   /* non-zero fill / oversized: rare path */
         uint8_t out = tx, in = 0;
@@ -2381,9 +2398,15 @@ static int s_rd_last_rc;
 void signal_engine_psram_read_stats(uint32_t *retried, uint32_t *failed, int *last_rc) {
     *retried = s_rd_retried; *failed = s_rd_failed; *last_rc = s_rd_last_rc;
 }
-static int psram_read_settled(uint32_t addr, uint8_t *buf, uint32_t len) {
+/* The settle before each attempt: a tick's sleep (the other tasks run), or with seq 20 us spun on the sequence clock
+   (a timed sequence's adc_read: the sleep was 0.6 ms of an ADC monitor's 0.6 ms reaction, bench 2026-12-09). */
+#define SEQ_ADC_READ_SETTLE_TICKS 1250u   /* 5 us at 250 MHz (CAP_DONE comes after the writer's drain; a read that
+                                             races the hand-off is retried, 3 attempts) */
+static void seq_spin(uint32_t ticks);
+static int psram_read_settled(uint32_t addr, uint8_t *buf, uint32_t len, bool seq) {
     for (int attempt = 0; attempt < 3; attempt++) {
-        sleep_ms(1);
+        if (seq) seq_spin(SEQ_ADC_READ_SETTLE_TICKS);
+        else sleep_ms(1);
         psram_bus_acquire();
         int rc = psram_read(addr, buf, len);
         psram_bus_release();
@@ -2399,7 +2422,7 @@ static int psram_read_settled(uint32_t addr, uint8_t *buf, uint32_t len) {
     return -1;
 }
 
-int adc_capture_psram_poll(uint16_t *out16, size_t samples) {
+static int adc_poll(uint16_t *out16, size_t samples, bool seq) {
     uint8_t st = 0;
     fpga_status_read(&st);
     if (st & STATUS_CAP_DONE) {
@@ -2421,7 +2444,7 @@ int adc_capture_psram_poll(uint16_t *out16, size_t samples) {
            transaction races the hand-off and the OCTOSPI transfer errors. */
         /* Take the bus back and read the samples out of PSRAM (QPI, GPIO-CS,
            settle + retry), then hand it back so the iCE40 owns it again at idle. */
-        int rc = psram_read_settled(s_adc_cap_base, (uint8_t *)out16, (uint32_t)(samples * 2u));
+        int rc = psram_read_settled(s_adc_cap_base, (uint8_t *)out16, (uint32_t)(samples * 2u), seq);
         if (rc != 0) { LOG_E("[sig] PSRAM read-back failed\n"); return -1; }
         /* No-write detector: if the sentinel survived, the iCE40 never wrote. */
         if (samples >= 4 &&
@@ -2440,6 +2463,8 @@ int adc_capture_psram_poll(uint16_t *out16, size_t samples) {
     }
     return 0;
 }
+int adc_capture_psram_poll(uint16_t *out16, size_t samples) { return adc_poll(out16, samples, false); }
+int adc_capture_seq_poll(uint16_t *out16, size_t samples) { return adc_poll(out16, samples, true); }
 
 int adc_capture_psram(uint16_t *out16, size_t samples, float sample_rate_hz) {
     if (!out16) return -1;
@@ -2811,9 +2836,9 @@ int fpga_dual_capture_poll(uint16_t *out_adc, uint16_t adc_count,
         uint32_t spin = 0; while (!busy_read() && spin < 100000u) spin++;   /* writer flush */
         int rc = 0;
         if (adc_count && out_adc)
-            rc |= psram_read_settled(s_adc_cap_base, (uint8_t *)out_adc, (uint32_t)adc_count * 2u);
+            rc |= psram_read_settled(s_adc_cap_base, (uint8_t *)out_adc, (uint32_t)adc_count * 2u, false);
         if (la_count && out_la)
-            rc |= psram_read_settled(s_la_cap_base,  (uint8_t *)out_la,  (uint32_t)la_count  * 2u);
+            rc |= psram_read_settled(s_la_cap_base,  (uint8_t *)out_la,  (uint32_t)la_count  * 2u, false);
         if (rc != 0) { LOG_E("[sig] capture PSRAM read-back failed\n"); return -1; }
         return 1;
     }
@@ -3039,7 +3064,7 @@ int fpga_la_step(unsigned channel, uint32_t steps, uint32_t delay_us) {
 #define SEQ_W_EOT_BASE_TICKS 1000u
 #define SEQ_W_EOT_BYTE_TICKS 1100u
 
-static void seq_spin(uint32_t ticks) { const uint32_t t0 = TIM5->CNT; while (TIM5->CNT - t0 < ticks) { } }
+SEQ_PATH_TEXT static void seq_spin(uint32_t ticks) { const uint32_t t0 = TIM5->CNT; while (TIM5->CNT - t0 < ticks) { } }
 
 #ifndef BENCHPOD_RELEASE
 volatile uint32_t fpga_seq_w_stamp[3];
@@ -3129,7 +3154,7 @@ int fpga_strobe_init(void) {
 
 /* The edge at TIM5 tick `at` (32 bits): the compare's DMA request writes BSRR. -1 when `at` is less than
    min_ahead ticks away (a compare in the past would fire only after the counter wraps, 17 s later). */
-int fpga_strobe_fire(uint32_t at, uint32_t min_ahead) {
+SEQ_PATH_TEXT int fpga_strobe_fire(uint32_t at, uint32_t min_ahead) {
     if (!s_strobe_ready) return -1;
     DMA_Channel_TypeDef *ch = STROBE_DMA_CH;
     TIM5->DIER &= ~TIM_DIER_CC1DE;
@@ -3153,7 +3178,7 @@ int fpga_strobe_fire(uint32_t at, uint32_t min_ahead) {
 
 /* After the edge's tick: 1 the DMA wrote the line (it is put low again), 0 not yet, -1 it did not and the tick
    is more than late_ticks ago (the channel is stopped). */
-int fpga_strobe_done(uint32_t at, uint32_t late_ticks) {
+SEQ_PATH_TEXT int fpga_strobe_done(uint32_t at, uint32_t late_ticks) {
     DMA_Channel_TypeDef *ch = STROBE_DMA_CH;
     if (ch->CSR & DMA_CSR_TCF) {
         TIM5->DIER &= ~TIM_DIER_CC1DE;
@@ -3172,7 +3197,7 @@ int fpga_strobe_done(uint32_t at, uint32_t late_ticks) {
 /* One full-duplex frame [op][tx...] with rx[i] = the byte the FPGA sent during tx[i] (the status bytes during
    STROBE_ARM's payload and STROBE_STATUS's padding). Direct register access like fpga_seq_write, interrupts
    on or off; every wait bounded on TIM5. 0, or -1 (SPI busy, or the frame did not finish). */
-int fpga_strobe_xfer(uint8_t op, const uint8_t *tx, unsigned n, uint8_t *rx) {
+SEQ_PATH_TEXT int fpga_strobe_xfer(uint8_t op, const uint8_t *tx, unsigned n, uint8_t *rx) {
     SPI_TypeDef *spi = ICE_SPI;
     if ((spi->CR1 & SPI_CR1_SPE) || n > 80u) return -1;
     spi->CFG2 &= ~SPI_CFG2_COMM;                                  /* full duplex */

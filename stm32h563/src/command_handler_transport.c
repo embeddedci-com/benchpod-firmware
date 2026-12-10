@@ -115,6 +115,45 @@ static void proto_refuse(int conn_id, proto_t p) {
     at_close_connection(conn_id);
 }
 
+bool command_handler_light(int conn_id, const uint8_t *buf, size_t len) {
+    if (conn_id < 0 || conn_id >= CH_MAX_CONN || line_asm[conn_id].len || line_asm[conn_id].discarding || !len ||
+        buf[len - 1u] != '\n')
+        return false;
+    if (proto[conn_id] != PROTO_JSON) {   /* a new connection's first bytes (bench 9: its first ping waited for the run) */
+        size_t k = 0;
+        while (k < len && (buf[k] == ' ' || buf[k] == '\t')) k++;
+        if (proto[conn_id] != PROTO_UNKNOWN || k == len || buf[k] != '{' || !proto_served(conn_id, PROTO_JSON)) return false;
+    }
+    /* a ping, or a timed sequence's status or abort (the run's client polls it, bench 9: an async run's status
+       polls held every ping behind them) */
+    static const char k_ping[] = "\"cmd\":\"ping\"", k_seq[] = "\"cmd\":\"sequence\"";
+    static const char k_st[] = "\"op\":\"status\"", k_ab[] = "\"op\":\"abort\"";
+    size_t i = 0;
+    while (i < len) {   /* every line names one light verb, once (spaces anywhere: json.dumps writes ": ") */
+        char l[160];   /* a sequence status with the SDK's lease is over 100 */
+        size_t n = 0;
+        for (; buf[i] != '\n'; i++) {
+            if (buf[i] == ' ' || buf[i] == '\t' || buf[i] == '\r') continue;
+            if (n + 1u >= sizeof(l)) return false;
+            l[n++] = (char)buf[i];
+        }
+        i++;
+        unsigned ping = 0, seq = 0, cmd = 0, op = 0, opl = 0;
+        for (size_t k = 0; k < n; k++) {
+            const char *q = l + k;
+            const size_t left = n - k;
+            if (left >= sizeof(k_ping) - 1u && !memcmp(q, k_ping, sizeof(k_ping) - 1u)) ping++;
+            if (left >= sizeof(k_seq) - 1u && !memcmp(q, k_seq, sizeof(k_seq) - 1u)) seq++;
+            if (left >= 5u && !memcmp(q, "\"cmd\"", 5)) cmd++;
+            if (left >= 4u && !memcmp(q, "\"op\"", 4)) op++;
+            if ((left >= sizeof(k_st) - 1u && !memcmp(q, k_st, sizeof(k_st) - 1u)) ||
+                (left >= sizeof(k_ab) - 1u && !memcmp(q, k_ab, sizeof(k_ab) - 1u))) opl++;
+        }
+        if (n && !(cmd == 1u && (ping == 1u || (seq == 1u && op == 1u && opl == 1u)))) return false;
+    }
+    return true;
+}
+
 void command_handler_process(int conn_id, const uint8_t *json_buf, size_t len) {
     /* conn_id outside the buffered set (console/cloud-command pseudo-conns or an unexpected id) —
        best-effort one-shot parse without per-connection buffering. The cloud tunnel IS buffered so

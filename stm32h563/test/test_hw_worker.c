@@ -69,12 +69,18 @@ void command_handler_process(int conn_id, const uint8_t *buf, size_t len) {
     snprintf(tag, sizeof(tag), "bytes%d:%c", conn_id, buf[0]);
     if (s_ev_n < EV_MAX) strcpy(s_ev[s_ev_n++], tag);
 }
+/* the light check (command_handler_transport.c): here a ping is any item starting with 'p' */
+bool command_handler_light(int conn_id, const uint8_t *buf, size_t len) { (void)conn_id; return len && buf[0] == 'p'; }
 void command_handler_conn_closed(int conn_id)  { ev("closed%d", conn_id); }
 void command_handler_tunnel_reset(int conn_id) { ev("reset%d", conn_id); }
 size_t command_handler_dispatch_cloud(const char *json, char *out, size_t cap) {
     return (size_t)snprintf(out, cap, "{\"echo\":%s}", json);
 }
 void console_run_line(const char *line) { (void)line; ev("console%d", 0); }
+/* a timed sequence's link (seq_cmd.c): the worker reports closes at once and every request it takes */
+static int s_link_lost = -2, s_link_seen = -2, s_link_seen_n;
+void seq_link_lost(int conn_id) { s_link_lost = conn_id; }
+void seq_link_seen(int conn_id) { s_link_seen = conn_id; s_link_seen_n++; }
 void command_handler_poll(void) {}
 void signal_engine_poll(void) {}
 void target_power_poll(void) {}
@@ -330,6 +336,72 @@ static void test_reserve(void) {
     drain();
 }
 
+/* Link loss and the heartbeat of a timed sequence: a close reaches seq_cmd before the queue runs it; requests count. */
+static void test_seq_link(void) {
+    ev_reset();
+    drain();
+    s_link_lost = -2; s_link_seen_n = 0;
+    CHECK(!hw_worker_work_waiting(), "work waiting with an empty queue");
+    CHECK(hw_worker_submit_bytes(2, (const uint8_t *)"x", 1), "bytes refused");
+    CHECK(s_link_seen == 2 && s_link_seen_n == 1, "heartbeat: conn %d n %d", s_link_seen, s_link_seen_n);
+    CHECK(hw_worker_work_waiting(), "no work waiting after a submit");
+    hw_worker_submit_closed(2);
+    CHECK(s_link_lost == 2, "link lost not reported at once: %d", s_link_lost);
+    drain();
+    CHECK(!hw_worker_work_waiting(), "work waiting after the drain");
+    /* a running sequence answers queued pings from other connections, in order, and stops at anything else */
+    ev_reset();
+    CHECK(hw_worker_serve_light(1) == 0, "serve with an empty queue");
+    hw_worker_submit_bytes(2, (const uint8_t *)"p", 1);
+    hw_worker_submit_bytes(3, (const uint8_t *)"p", 1);
+    hw_worker_submit_bytes(2, (const uint8_t *)"x", 1);
+    hw_worker_submit_bytes(3, (const uint8_t *)"p", 1);
+    /* the 'x' (short, another connection) is held back: the ping behind it is answered; it goes first afterwards */
+    CHECK(hw_worker_serve_light(1) == (2 | 13 << 4) && ev_find("bytes2:p") == 0 && ev_find("bytes3:p") < 0, "one a call: %d events", s_ev_n);
+    CHECK(hw_worker_serve_light(1) == (2 | 13 << 4) && ev_find("bytes3:p") >= 0, "the second ping: %d events", s_ev_n);
+    CHECK(hw_worker_serve_light(1) == (2 | 12 << 4) && s_ev_n == 3 && ev_find("bytes2:p") == 0 && ev_find("bytes3:p") == 1,
+          "serve: %d events", s_ev_n);
+    CHECK(hw_worker_work_waiting(), "the held command counts as waiting");
+    ev_reset();
+    drain();
+    CHECK(s_ev_n == 1 && ev_find("bytes2:x") == 0 && !hw_worker_work_waiting(), "the held command ran first: %d events", s_ev_n);
+    /* its connection's next items are held behind it (the order on a connection); other connections' pings pass */
+    ev_reset();
+    hw_worker_submit_bytes(2, (const uint8_t *)"x", 1);
+    hw_worker_submit_bytes(2, (const uint8_t *)"p", 1);
+    hw_worker_submit_bytes(2, (const uint8_t *)"y", 1);
+    hw_worker_submit_bytes(3, (const uint8_t *)"p", 1);
+    CHECK(hw_worker_serve_light(1) == (2 | 12 << 4) && s_ev_n == 1 && ev_find("bytes3:p") == 0, "the held connection's ping: %d events", s_ev_n);
+    CHECK(!strcmp(hw_worker_busy_head(), "x"), "busy head %s", hw_worker_busy_head());
+    ev_reset();
+    drain();
+    CHECK(s_ev_n == 3 && ev_find("bytes2:x") == 0 && ev_find("bytes2:p") == 1 && ev_find("bytes2:y") == 2, "in order: %d", s_ev_n);
+    /* a long command keeps its place: the pings behind it wait */
+    {
+        static uint8_t big[300];
+        memset(big, 'z', sizeof(big));
+        ev_reset();
+        hw_worker_submit_bytes(2, big, sizeof(big));
+        hw_worker_submit_bytes(3, (const uint8_t *)"p", 1);
+        CHECK(hw_worker_serve_light(1) == (2 | 15 << 4) && s_ev_n == 0, "a long command was passed: %d events", s_ev_n);
+        drain();
+        CHECK(s_ev_n == 2 && ev_find("bytes2:z") == 0 && ev_find("bytes3:p") == 1, "long, in order: %d", s_ev_n);
+    }
+    ev_reset();
+    hw_worker_submit_bytes(1, (const uint8_t *)"p", 1);   /* the run's own connection waits for the run */
+    CHECK(hw_worker_serve_light(1) == (2 | 14 << 4) && s_ev_n == 0, "the run's own connection was served");
+    drain();
+    hw_worker_submit_bytes(2, (const uint8_t *)"p", 1);
+    CHECK(hw_worker_serve_light(1) == 1 && !hw_worker_work_waiting(), "serve one ping");
+    {
+        uint32_t p[3];
+        hw_worker_serve_parts(p);
+        CHECK(p[0] == 100u && p[1] == 100u && p[2] == 100u, "the answer's parts %u %u %u ns", p[0], p[1], p[2]);
+    }
+}
+
+uint32_t seq_clock_ticks(void) { static uint32_t t; return t += 25u; }   /* 100 ns a read */
+
 int main(void) {
     hw_worker_init();
     CHECK(s_q != NULL, "queue not created");
@@ -343,6 +415,7 @@ int main(void) {
     test_cloud_drop_queued();
     test_can_accept();
     test_reserve();
+    test_seq_link();
     if (failures) { printf("test_hw_worker: %d FAILED\n", failures); return 1; }
     printf("test_hw_worker: all passed\n");
     return 0;

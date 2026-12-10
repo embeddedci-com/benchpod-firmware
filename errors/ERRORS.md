@@ -119,3 +119,5 @@ The public page is https://embeddedci.com/docs/errors (one anchor per code). Rul
 | BP0111 | `seq_level_not_met` | protocol | next | Step {step} (line {line}) would run {level}, the program requires {required}: {detail} |
 | BP0112 | `seq_capture_unavailable` | protocol | next | The run's capture cannot be armed ({reason}): {detail} |
 | BP0113 | `seq_wait_unavailable` | protocol | next | Step {step} (line {line}) cannot wait for its edge ({reason}): {detail} |
+| BP0114 | `seq_resource_shared` | protocol | next | Step {step} (line {line}) of {task} uses {resource}, which {other_task} also uses (step {other}, line {other_line}) |
+| BP0115 | `seq_monitor_unavailable` | protocol | next | Monitor at line {line} cannot run ({reason}): {detail} |
