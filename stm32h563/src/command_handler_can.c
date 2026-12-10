@@ -11,6 +11,7 @@
 #include "at_driver.h"
 #include "can_bus.h"
 #include "can_timing.h"
+#include "can_fault.h"
 #include "bp_json.h"
 
 #include <string.h>
@@ -119,10 +120,13 @@ void handle_can_write(int conn_id, const char *json) {
     }
     can_status_t st; can_get_status(&st);
     const bool brs = f.fd && f.brs && st.data_bitrate > st.bitrate;
-    char payload[96];
-    snprintf(payload, sizeof(payload), "{\"id\":%lu,\"ext\":%s,\"dlc\":%u,\"fd\":%s,\"brs\":%s}",
-             (unsigned long)f.id, f.ext ? "true" : "false", (unsigned)len,
-             f.fd ? "true" : "false", brs ? "true" : "false");
+    const int faulted = can_tx_fault();   /* a can_fault rule took it */
+    char payload[120];
+    int n = snprintf(payload, sizeof(payload), "{\"id\":%lu,\"ext\":%s,\"dlc\":%u,\"fd\":%s,\"brs\":%s",
+                     (unsigned long)f.id, f.ext ? "true" : "false", (unsigned)len,
+                     f.fd ? "true" : "false", brs ? "true" : "false");
+    if (faulted) n += snprintf(payload + n, sizeof(payload) - (size_t)n, ",\"faulted\":\"%s\"", can_fault_names[faulted]);
+    snprintf(payload + n, sizeof(payload) - (size_t)n, "}");
     send_ok_str(conn_id, payload);
 }
 
@@ -188,16 +192,18 @@ void handle_can_read(int conn_id, const char *json) {
     }
 }
 
+static void can_fault_json(char *out, size_t cap);
+
 void handle_can_status(int conn_id, const char *json) {
     (void)json;
     can_status_t s; can_get_status(&s);
-    char resp[400];
+    char resp[760];
     snprintf(resp, sizeof(resp),
              "{\"status\":\"ok\",\"data\":{"
              "\"enabled\":%s,\"mode\":\"%s\",\"bitrate\":%lu,\"data_bitrate\":%lu,\"fd\":%s,\"term\":%s,"
              "\"tec\":%u,\"rec\":%u,\"bus_off\":%s,\"error_passive\":%s,"
              "\"rx_pending\":%lu,\"rx_overflow\":%lu,"
-             "\"responder_rules\":%lu,\"responder_hits\":%lu,\"bus_off_recoveries\":%lu}}\n",
+             "\"responder_rules\":%lu,\"responder_hits\":%lu,\"bus_off_recoveries\":%lu,\"faults\":[",
              s.enabled ? "true" : "false", can_mode_name(s.mode),
              (unsigned long)s.bitrate, (unsigned long)s.data_bitrate,
              s.data_bitrate ? "true" : "false", s.term ? "true" : "false",
@@ -206,9 +212,73 @@ void handle_can_status(int conn_id, const char *json) {
              (unsigned long)s.rx_pending, (unsigned long)s.rx_overflow,
              (unsigned long)s.responder_rules, (unsigned long)s.responder_hits,
              (unsigned long)s.bus_off_recoveries);
+    size_t n = strlen(resp);
+    can_fault_json(resp + n, sizeof(resp) - n);
+    n += strlen(resp + n);
+    snprintf(resp + n, sizeof(resp) - n, "]}}\n");
     if (at_send_data(conn_id, (const uint8_t *)resp, strlen(resp)) != 0) {
         at_close_connection(conn_id);
     }
+}
+
+/* The fault rules as JSON objects, comma-separated (can_status). */
+static void can_fault_json(char *out, size_t cap) {
+    const can_fault_tab_t *t = can_fault_tab();
+    size_t n = 0;
+    out[0] = '\0';
+    for (unsigned i = 0; i < CAN_FAULT_MAX && n < cap; i++) {
+        const can_fault_rule_t *r = &t->r[i];
+        if (!r->action) continue;
+        n += (size_t)snprintf(out + n, cap - n, "%s{\"rule\":%u,\"id\":%lu,\"action\":\"%s\",\"matched\":%lu,\"applied\":%lu}",
+                              n ? "," : "", i, (unsigned long)r->id, can_fault_names[r->action],
+                              (unsigned long)r->matched, (unsigned long)r->applied);
+    }
+    if (n >= cap) out[0] = '\0';
+}
+
+/* can_fault — skip or corrupt frames the pod sends (responder replies, can_write, sequence
+   can.write steps).  {"cmd":"can_fault","id":256,"ext":false,"mask":2047,"action":"corrupt",
+   "byte":7,"xor":1,"count":3,"every":1}; {"cmd":"can_fault","remove":0} (a slot);
+   {"cmd":"can_fault","remove":true,"id":256,"action":"corrupt"} (the rules with that id, ext and action);
+   {"cmd":"can_fault","clear":true}.  Up to 4 rules;
+   can_status lists them with their counters, can_stop clears them. */
+void handle_can_fault(int conn_id, const char *json) {
+    char v[16];
+    if (json_flag(json, "clear")) (void)can_fault_ctl(NULL, -1);
+    else if (json_get_value(json, "remove", v, sizeof(v)) && strcmp(v, "true")) {
+        const int slot = atoi(v);
+        if (slot < 0 || can_fault_ctl(NULL, slot) != 0) { send_error(conn_id, "no fault rule in that slot"); return; }
+    } else {
+        can_fault_rule_t r = { .mask = 0xFFFFFFFFu, .every = 1u };
+        static const char k_num[4][6] = { "byte", "xor", "count", "every" };
+        long n[4] = { 0, 0xFF, 0, 1 };
+        for (unsigned i = 0; i < 4; i++) {
+            if (!json_get_value(json, k_num[i], v, sizeof(v))) continue;
+            char *end = NULL;
+            n[i] = strtol(v, &end, 0);
+            if (end == v || *end) n[i] = -1;
+        }
+        if (!json_get_value(json, "action", v, sizeof(v)) ||
+            !(r.action = !strcmp(v, can_fault_names[CAN_FAULT_SKIP]) ? CAN_FAULT_SKIP
+                         : !strcmp(v, can_fault_names[CAN_FAULT_CORRUPT]) ? CAN_FAULT_CORRUPT : 0)) {
+            send_error(conn_id, "action must be skip or corrupt");
+            return;
+        }
+        if (!json_get_value(json, "id", v, sizeof(v))) { send_error(conn_id, "missing id"); return; }
+        r.id  = (uint32_t)strtoul(v, NULL, 0);
+        r.ext = json_flag(json, "ext");
+        if (json_get_value(json, "mask", v, sizeof(v))) r.mask = (uint32_t)strtoul(v, NULL, 0);
+        if (n[0] < 0 || n[0] > 63 || n[1] < 1 || n[1] > 255 || n[2] < 0 || n[3] < 1) {
+            send_error(conn_id, "byte must be 0 to 63, xor 1 to 255, count 0 or more, every 1 or more");
+            return;
+        }
+        r.byte = (uint8_t)n[0]; r.xor_ = (uint8_t)n[1]; r.count = (uint32_t)n[2]; r.every = (uint32_t)n[3];
+        if (json_flag(json, "remove")) (void)can_fault_ctl(&r, -2);   /* "remove":true: the rules like this one */
+        else if (can_fault_ctl(&r, -1) < 0) { send_error(conn_id, "fault table full (4 rules): clear it first"); return; }
+    }
+    char payload[16];
+    snprintf(payload, sizeof(payload), "{\"rules\":%u}", can_fault_tab()->n);
+    send_ok_str(conn_id, payload);
 }
 
 /* can_respond — autonomous ECU simulation. Add a rule so the firmware auto-
@@ -266,5 +336,6 @@ void handle_can_stop(int conn_id, const char *json) {
     (void)json;
     can_disable();
     can_set_term(false);
+    (void)can_fault_ctl(NULL, -1);   /* a fault rule left behind would surprise the next user */
     send_ok_str(conn_id, "{\"enabled\":false,\"term\":false}");
 }

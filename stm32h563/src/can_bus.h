@@ -135,6 +135,20 @@ int  can_responder_add(uint32_t match_id, bool match_ext, const can_frame_t *rep
 void can_responder_clear(void);       /* remove all rules */
 int  can_responder_count(void);       /* active rule count */
 
+/* ---- Frame faults (can_fault.h, the can_fault verb) -----------------------
+ * Rules on the frames the pod sends: responder replies, can_tx, can_seq_tx. They survive
+ * can_configure; can_stop's handler clears them.  can_fault_ctl(rule, -1) adds one (the slot, -1
+ * full, -2 invalid), can_fault_ctl(rule, -2) removes the rules with its id, ext and action (the
+ * number removed), can_fault_ctl(NULL, slot) removes one (-1: a free slot), can_fault_ctl(NULL, -1)
+ * clears them all.  can_fault_tab: the table, to read the
+ * rules and counters (word reads, no lock).  can_tx_fault: what the last can_tx did to its frame
+ * (0 sent as is, 1 skipped, 2 corrupted). */
+struct can_fault_rule_s;
+struct can_fault_tab_s;
+int  can_fault_ctl(const struct can_fault_rule_s *add, int slot);
+const struct can_fault_tab_s *can_fault_tab(void);
+int  can_tx_fault(void);
+
 /* ---- Bus-off recovery -----------------------------------------------------
  * On bus-off (TEC > 255) the FDCAN core sets PSR.BO and CCCR.INIT and stops.
  * It stays that way until software clears CCCR.INIT (RM0481 FDCAN "Bus-off

@@ -412,6 +412,7 @@ void handle_can_write(int conn_id, const char *json);
 void handle_can_read(int conn_id, const char *json);
 void handle_can_status(int conn_id, const char *json);
 void handle_can_respond(int conn_id, const char *json);
+void handle_can_fault(int conn_id, const char *json);
 void handle_can_term(int conn_id, const char *json);
 void handle_can_stop(int conn_id, const char *json);
 
