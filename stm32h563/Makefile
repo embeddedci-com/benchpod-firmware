@@ -593,7 +593,9 @@ COLD_OS_OBJS2 := cloud_extras cloud_caps cloud_caps_hw lan_tls_resume tls13_hs_f
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS2))): CFLAGS += -Os
 # And (2026-12-10, flash for the sequence work): the PKA (a TLS handshake's ECDSA/ECDH, under 1 ms of its
 # 150 ms), the RCC setup (boot and clock switches) and the Ethernet diagnostics (a command).
-COLD_OS_OBJS3 := stm32h5xx_hal_pka pka_ecc stm32h5xx_hal_rcc eth_diag
+# Then (2026-12-10) the rest of the SCPI parser library (parser.c is above): per SCPI command, like parser.c.
+COLD_OS_OBJS3 := stm32h5xx_hal_pka pka_ecc stm32h5xx_hal_rcc eth_diag \
+                 utils lexer expression units minimal ieee488 error fifo
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS3))): CFLAGS += -Os
 $(BUILD_DIR)/mbedtls/lms.o $(BUILD_DIR)/mbedtls/lmots.o: CFLAGS += -Os
 # monocypher (Ed25519 verify of a firmware image, X25519 for the pairing): once per update or session.
