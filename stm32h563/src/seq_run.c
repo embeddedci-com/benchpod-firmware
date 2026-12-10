@@ -596,6 +596,7 @@ SEQ_COLD static void hard_sync(seq_run_t *r)
     r->h_arm_max = r->h_stat_max = r->h_prep_max = r->h_post = r->h_check_max = r->h_miss_max = 0;
     r->h_slack_min = r->h_gap_min = UINT32_MAX;
     r->h_prev_end = 0;
+    r->ha_tick = 0;
     /* a captured run too: the capture runs on the FPGA's clock, the result's ppm lets the SDK match its times */
     if ((!r->nhard && !r->nwait && r->start_la <= 0 && r->cap.state != SEQ_CAPS_ARMED) || !r->h.hard_arm) return;
     uint64_t t0k, t1k;
@@ -706,6 +707,8 @@ SEQ_PATH_TEXT SEQ_COLD static int run_hard(seq_run_t *r, unsigned i, uint64_t fi
     rs->fpga_ts = ts + (st->lat_hclk + 1u) / 2u;
     rs->hard = SEQ_HR_APPLIED;
     rs->ran = 1;
+    r->ha_tick = fire;
+    r->ha_ts = ts;
     /* the ratio's uncertainty: 2 clocks over the base it was measured on, carried over the distance since
        (8 * dt / base ns); off when |late| - tol is more, compared without a division */
     const uint64_t base = r->hl_tick - r->hs_tick > HARD_SPAN_TICKS ? r->hl_tick - r->hs_tick : HARD_SPAN_TICKS;
@@ -1007,6 +1010,12 @@ static void finish(seq_run_t *r)
 {
     if (r->hard_ok) {
         r->hk = (double)r->h_kq / 281474976710656.0;
+        /* the ratio over the whole base, from the sync edge to the last apply (the run refines it only as the base
+           doubles, off the 41 us path): the result's ppm and the next run's cache */
+        if (r->ha_tick > r->hl_tick && r->ha_ts > r->hs_ts) {
+            const double k = (double)(r->ha_ts - r->hs_ts) / (double)(r->ha_tick - r->hs_tick);
+            if (k > HK_NOM * 0.999 && k < HK_NOM * 1.001) { r->hk = k; r->hl_tick = r->ha_tick; r->hl_ts = r->ha_ts; }
+        }
         /* the next run's ratio: only one measured over 100 ms or more (one clock in 2.4 million: 0.4 ppm) */
         if (r->hl_tick - r->hs_tick >= SEQ_TICKS_PER_S / 10u) seq_hard_k_cache = r->hk;
     }

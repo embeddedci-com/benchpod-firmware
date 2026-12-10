@@ -421,8 +421,8 @@ typedef struct seq_run {
     double      hk, ht0;              /* for the result and the cache: the run itself uses the integers below */
     uint64_t    h_kq, h_rq;           /* FPGA clocks a tick (Q48), ticks an FPGA clock (Q32) */
     int64_t     ht0_q;                /* ht0, Q16 clocks */
-    uint64_t    hs_tick, hl_tick;
-    int64_t     hs_ts, hl_ts;
+    uint64_t    hs_tick, hl_tick, ha_tick;   /* ha: the last apply (finish() measures the ratio up to it) */
+    int64_t     hs_ts, hl_ts, ha_ts;
     /* the executor's own times over the hard steps (ticks; timing.fpga): the longest arm (link + set up of the
        compare), the longest status read, the least time left between the fire's set up and its edge, the least
        time between the previous step's end and this step's arm start; UINT32_MAX none yet */
