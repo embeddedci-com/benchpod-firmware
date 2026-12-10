@@ -3,8 +3,8 @@
  * The seqp image is the planner of timed sequences: prepare (seq_prep.c, the static split seq_split.c
  * and the pod's split seq_split_pod.c), the evaluator (seq_eval.c) and the capture's plan (seq_cap.c), linked
  * into .xip_seqp by name. It sits in the xip_seq slot after the compiler (XIP_SEQ_PART_OFF) and runs
- * in its own session for prepare, before t0. A run with a capture is prepared in three sessions: this image
- * (PREPARE, SEQ_PREP_MORE), the seqx image (the capture's plan), this image again (FINISH). The result is the
+ * in its own session for prepare, before t0. A run is prepared in two sessions: this image (PREPARE, up to
+ * the schedule, SEQ_PREP_MORE), then the seqx image (seq_prep_end.c: the rest). The result is the
  * seqx image (xip_seqx_mod.c). The body runs from internal flash with the image gone (the pool is free for the
  * steps that use it). */
 #include "xip_image.h"
@@ -43,18 +43,9 @@ static int prepare_entry(void *ctx)
     return a->rc;
 }
 
-/* Prepare's last part, after the seqx image planned the capture (seq_run.h). */
-static int finish_entry(void *ctx)
-{
-    seq_prepare_args_t *a = (seq_prepare_args_t *)ctx;
-    a->rc = seq_prepare_finish(a->r, a->err);
-    return a->rc;
-}
-
 __attribute__((section(".xip_seqp.table"), used))
 const xip_table_t xip_seqp_table = {
     XIP_TABLE_MAGIC, XIP_SEQP_ABI, XIP_SEQP_FN_COUNT,
     { [XIP_SEQP_FN_SELFTEST] = (const void *)selftest,
-      [XIP_SEQP_FN_PREPARE] = (const void *)prepare_entry,
-      [XIP_SEQP_FN_FINISH] = (const void *)finish_entry },
+      [XIP_SEQP_FN_PREPARE] = (const void *)prepare_entry },
 };

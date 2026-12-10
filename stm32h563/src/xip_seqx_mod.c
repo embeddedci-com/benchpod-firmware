@@ -1,7 +1,7 @@
 /* xip_seqx_mod.c — runs from the W25Q (xip_image.h): the seqx image's table and dispatch.
  *
  * The seqx image is the third part of the timed sequences, in the xip_seq slot at XIP_SEQX_PART_OFF: a run's
- * result (seq_result.c, seq_cap_json.c) and the capture's plan between prepare's two parts (seq_cap_plan.c),
+ * result (seq_result.c, seq_cap_json.c) and prepare after the schedule (seq_prep_end.c, seq_fset.c, seq_cap_plan.c),
  * linked into .xip_seqx by name and built with SEQ_EVAL_X: its own copies of the evaluator and the frame helpers
  * (seq_eval_x.c, seq_frame_x.c). It keeps no static state; the run's heap holds everything. */
 #include "xip_image.h"
@@ -22,7 +22,7 @@ static uint32_t selftest(uint32_t seed)
     return h;
 }
 
-/* Prepare's middle part (seq_run.h SEQ_PREP_MORE): the fault sets' table, the capture's plan. */
+/* Prepare after the schedule (seq_prep_end.c, seq_run.h SEQ_PREP_MORE). */
 static int prepare_x_entry(void *ctx)
 {
     seq_prepare_args_t *a = (seq_prepare_args_t *)ctx;
