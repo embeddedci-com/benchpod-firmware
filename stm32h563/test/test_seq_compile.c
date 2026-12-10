@@ -473,6 +473,45 @@ static void test_safety(void)
 
 static unsigned step_id(unsigned i) { const uint8_t *r = step_rec(i); return r ? (unsigned)(r[6] | r[7] << 8) : 0xFFFFu; }
 
+static void test_fault_sets(void)
+{
+    /* body: FSW on, sleep, FSW off; section 6: FSET, the actions, FSET_OFF, the restores in reverse order */
+    good("def f(bp):\n    with fault_set(\"bad\"):\n        bp.gpio(6).low()\n        bp.can.fault(256, \"skip\")\n    try:\n        fault_on(\"bad\")\n"
+         "        sleep(1 * ms)\n        if fault_active(\"bad\"):\n            fault_off(\"bad\")\n    finally:\n        fault_off(\"bad\")\n", 11);
+    CHECK(g_out[2] == 4u, "version %u", g_out[2]);
+    want_step(0, SQ_K_FSW, 0, SQ_SF_ON);
+    CHECK(step_sec(4) == SQ_SEC_FSET && step_sec(9) == SQ_SEC_FSET, "secs %d %d", step_sec(4), step_sec(9));
+    want_step(4, SQ_K_FSET, 0, 0); want_step(5, SQ_K_CALL, -1, 0); want_step(6, SQ_K_CALL, -1, 0); want_step(7, SQ_K_FSET_OFF, 0, 0);
+    want_step(8, SQ_K_CALL, -1, 0); want_step(9, SQ_K_CALL, -1, SQ_SF_RESTORE);
+    CHECK(!strcmp(k_seq_names[step_id(8)].name, "can.fault_remove") && !strcmp(k_seq_names[step_id(9)].name, "gpio.release"), "restores %s %s",
+          k_seq_names[step_id(8)].name, k_seq_names[step_id(9)].name);
+    want_step(10, SQ_K_FSW, 0, 0); CHECK(step_sec(10) == SQ_SEC_FINALLY, "finally");
+    /* safe_state may switch a set off; a task may switch one */
+    good("def f(bp):\n    with safe_state():\n        fault_off(\"x\")\n    with fault_set(\"x\"):\n        bp.sensor.fault(\"env\", \"no_response\")\n"
+         "    with task():\n        fault_on(\"x\")\n    sleep(1 * ms)\n", 9);
+    /* errors */
+    bad("def f(bp):\n    with fault_set(\"x\"):\n        bp.ping()\n    sleep(1 * ms)\n", SEQ_E_FSET, "not a fault action", 3);
+    CHECK(!strcmp(g_err.bp, "action"), "reason %s", g_err.bp);
+    bad("def f(bp):\n    with fault_set(\"x\"):\n        sleep(1 * ms)\n", SEQ_E_FSET, "only fault actions", 3);
+    bad("def f(bp):\n    with fault_set(\"x\"):\n        pass\n    sleep(1 * ms)\n", SEQ_E_FSET, "has no action", 2);
+    bad("def f(bp):\n    with fault_set(\"x\"):\n        bp.gpio(1).low(max_duration=1 * ms)\n", SEQ_E_SYNTAX, "timed body only", 3);
+    bad("def f(bp):\n    with fault_set(\"x\", when=bp.gpio(1).read() == 1):\n        bp.gpio(2).low()\n", SEQ_E_NOT_YET, "takes only its name", 2);
+    bad("def f(bp):\n    with fault_set(\"x\"):\n        bp.gpio(2).low()\n    with fault_set(\"x\"):\n        bp.gpio(3).low()\n", SEQ_E_SYNTAX, "declared twice", 4);
+    bad("def f(bp):\n    with fault_set(\"a_name_too_long_\"):\n        bp.gpio(2).low()\n", SEQ_E_SYNTAX, "1 to 15 characters", 2);
+    bad("def f(bp):\n    fault_on(\"y\")\n", SEQ_E_SYNTAX, "no fault set named \"y\"", 2);
+    bad("def f(bp):\n    with safe_state():\n        fault_on(\"x\")\n    with fault_set(\"x\"):\n        bp.gpio(2).low()\n", SEQ_E_SYNTAX, "must not inject", 3);
+    bad("def f(bp):\n    with fault_set(\"x\"):\n        bp.gpio(2).low()\n    with setup():\n        pass\n", SEQ_E_SYNTAX, "comes first", 4);
+    bad("def f(bp):\n    sleep(1 * ms)\n    with fault_set(\"x\"):\n        bp.gpio(2).low()\n", SEQ_E_SYNTAX, "only allowed at the top", 3);
+    bad("def f(bp):\n    with fault_set(\"a\"):\n        bp.gpio(1).low()\n    with fault_set(\"b\"):\n        bp.gpio(2).low()\n    with fault_set(\"c\"):\n"
+        "        bp.gpio(3).low()\n    with fault_set(\"d\"):\n        bp.gpio(4).low()\n    with fault_set(\"e\"):\n        bp.gpio(5).low()\n", SEQ_E_FSET, "at most 4 fault sets", 10);
+    CHECK(!strcmp(g_err.bp, "too_many"), "reason %s", g_err.bp);
+    {
+        char src[1024] = "def f(bp):\n    with fault_set(\"a\"):\n";
+        for (int i = 0; i < 9; i++) snprintf(src + strlen(src), sizeof(src) - strlen(src), "        bp.gpio(%d).low()\n", i + 1);
+        bad(src, SEQ_E_FSET, "at most 8 actions", 11);
+    }
+}
+
 static void test_tasks(void)
 {
     /* body: TASK, ping; task range: gpio, sleep, gpio, TASK_END; then a second task */
@@ -512,6 +551,7 @@ static void test_tasks(void)
 int main(void)
 {
     test_tasks();
+    test_fault_sets();
     test_safety();
     test_flow();
     test_good();

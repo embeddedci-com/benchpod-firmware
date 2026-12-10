@@ -192,6 +192,7 @@ SECTIONS
     *seq_result.o(.text .text* .rodata .rodata*)
     *seq_cap_json.o(.text .text* .rodata .rodata*)
     *seq_cap_plan.o(.text .text* .rodata .rodata*)
+    *seq_fset.o(.text .text* .rodata .rodata*)
     *seq_eval_x.o(.text .text* .rodata .rodata*)
     *seq_frame_x.o(.text .text* .rodata .rodata*)
     *(.xip_seqx.text*)

@@ -40,7 +40,7 @@ void seq_run_free(seq_run_t *r)
 {
     if (!r->h.release) return;
     r->h.release(r->prog); r->h.release(r->pool); r->h.release(r->steps); r->h.release(r->res); r->h.release(r->reply); r->h.release(r->result);
-    r->h.release(r->ostat); r->h.release(r->occ); r->h.release(r->rdata); r->h.release(r->tk); r->ostat = NULL; r->occ = NULL; r->rdata = NULL;
+    r->h.release(r->ostat); r->h.release(r->occ); r->h.release(r->rdata); r->h.release(r->tk); r->h.release(r->fsx); r->fsx = NULL; r->ostat = NULL; r->occ = NULL; r->rdata = NULL;
     r->tk = NULL;
     r->reply = NULL; r->prog = NULL; r->pool = NULL; r->steps = NULL; r->res = NULL; r->result = NULL;
 }
@@ -121,6 +121,12 @@ static int deval(const seq_run_t *r, uint16_t expr, unsigned depth, double *out)
     if (depth > 8u || rec[2] != SQ_REC_EXPR) return SEQ_EV_ERR;
     while (ip < end && *ip != SQ_OP_END) {
         const unsigned op = *ip++;
+        if (op == SQ_OP_FA) {   /* 1 while the fault set is on */
+            const unsigned k = *ip++;
+            if (sp >= 16u) return SEQ_EV_ERR;
+            st[sp++] = r->fsx && ((r->fsx->on >> (k & 7u)) & 1u) ? 1.0 : 0.0;
+            continue;
+        }
         if (op == SQ_OP_K || op == SQ_OP_P || op == SQ_OP_L || op == SQ_OP_RES || op == SQ_OP_I || op == SQ_OP_V) {
             if (sp >= 16u) return SEQ_EV_ERR;
             double *v = &st[sp++];
@@ -306,6 +312,7 @@ static void keep_data(seq_run_t *r, seq_sres_t *rs, const char *reply)
 #if defined(__GNUC__) && !defined(__clang__)
 __attribute__((noinline, optimize("Os")))
 #endif
+static void fs_switch(seq_run_t *r, unsigned k, bool on, unsigned at);
 static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t issued)
 {
     const seq_pstep_t *st = &r->steps[i];
@@ -360,7 +367,7 @@ static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t issued)
     } else if (st->kind == SQ_K_FAIL) {
         rs->ran = 2;
         faultm(r, i, SEQ_FM_FAIL);
-    }
+    } else if (st->kind == SQ_K_FSW) fs_switch(r, st->id, (st->flags & SQ_SF_ON) != 0u, i);
 }
 
 /* ---- split steps ---- */
@@ -506,6 +513,41 @@ static void mark_now(seq_run_t *r, unsigned i)
     (void)r->h.split_exec(r->h.ctx, frame_at(r, st->frame));
     if (r->h.unmask) r->h.unmask(r->h.ctx, m);
     post_one(r, st->frame, i);
+}
+
+/* ---- fault sets (phase 5c) ---- */
+
+/* Set k on or off (at: the FSW step, SQ_NONE the run's own switch-off): its actions or its restores, at once, in order;
+   one with a frame (planned bounded) on its frame, the others through their handlers. Already in that state: counted. */
+SEQ_COLD static void fs_switch(seq_run_t *r, unsigned k, bool on, unsigned at)
+{
+    seq_fsets_t *x = r->fsx;
+    if (!x || k >= x->n) return;
+    seq_fset_t *f = &x->s[k];
+    if ((((x->on >> k) & 1u) != 0u) == on) { f->noop++; return; }
+    x->on = (uint8_t)(on ? x->on | (1u << k) : x->on & ~(1u << k));
+    if (f->nsw < SEQ_FS_SW) {
+        seq_fsw_t *w = &f->sw[f->nsw];
+        w->t_us = sto_us((int64_t)(now_ext(r) - r->t0b));
+        w->step = (uint16_t)at;
+        w->on = on;
+        w->cur = r->ci;
+    }
+    f->nsw++;
+    posts(r);
+    for (unsigned i = (on ? f->fset : f->off0) + 1u, e = on ? f->off0 : f->end; i < e; i++) {
+        const seq_pstep_t *st = &r->steps[i];
+        if (st->frame != SQ_NONE && st->level == SEQ_LV_BOUNDED && r->h.split_exec) {
+            if (run_split(r, st->frame, now_ext(r), &r->res[i]) == 0) post_one(r, st->frame, i);
+            else faultm(r, i, SEQ_FM_FPGA);
+        } else run_step(r, i, 0, now_ext(r));
+    }
+}
+
+/* The sets still on switch off: after safe_state, before finally, at the run's end. */
+SEQ_COLD static void fs_all_off(seq_run_t *r)
+{
+    for (unsigned k = 0; r->fsx && r->fsx->on && k < r->fsx->n; k++) if ((r->fsx->on >> k) & 1u) fs_switch(r, k, false, SQ_NONE);
 }
 
 /* ---- the run's capture (phase 3) ---- */
@@ -1760,9 +1802,10 @@ SEQ_COLD static int sec_end(seq_run_t *r)
         mark_reset(r);
         r->body_end = now_ext(r);
         mon_stop(r, r->body_end);
+        if (!safe) fs_all_off(r);
         r->phase = safe ? SEQ_PH_SAFE : SEQ_PH_FINALLY;
         r->next = r->post_next = safe ? r->safe0 : r->fin0;
-        r->pend = safe ? r->fin0 : r->nsteps;
+        r->pend = safe ? (r->fsx ? r->fsx->safe_end : r->fin0) : r->nsteps;
         r->t0 = now_ext(r);
         if (safe) r->safe_ran = 1;
         /* the yield's 20 ms count from here: a trip's safe_state never gives a tick away first (bench: a trip 20 ms
@@ -1772,6 +1815,7 @@ SEQ_COLD static int sec_end(seq_run_t *r)
     }
     if (r->phase == SEQ_PH_SAFE) {
         r->safe_ran = 2;
+        fs_all_off(r);
         r->phase = SEQ_PH_FINALLY;
         r->next = r->post_next = r->fin0;
         r->pend = r->nsteps;
@@ -1780,6 +1824,7 @@ SEQ_COLD static int sec_end(seq_run_t *r)
     }
     if (cap_wait(r)) return SEQ_PUMP_PENDING;
     for (unsigned k = 0; k < r->nmd; k++) if (r->md[k].active) { r->md[k].at_end = 1; md_reset(r, &r->md[k]); }   /* never outlives the run */
+    fs_all_off(r);   /* a set finally switched on */
     finish(r);
     return SEQ_PUMP_DONE;
 }
@@ -1919,7 +1964,7 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
             continue;
         }
         const seq_pstep_t *st = &r->steps[r->next];
-        if (st->kind >= SQ_K_TASK) { mon_step(r, st); r->next++; continue; }   /* a monitor's scope, a task's start */
+        if (st->kind >= SQ_K_TASK && st->kind <= SQ_K_MON_END) { mon_step(r, st); r->next++; continue; }   /* a monitor's scope, a task's start */
         /* a branch decides itself (a loop's condition met by a read before the deadline); a block that came to its end
            is done */
         if (r->dmask && now >= r->dl_min && st->kind != SQ_K_BRANCH && st->kind != SQ_K_DEADLINE_END) { dl_expire(r, now); continue; }
@@ -1970,7 +2015,7 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
            them first (its handler reads the table, it may use the bus a transfer is still on), anything else
            defers them while a window is close */
         /* a check reads the values the post operations give (a bounded adc_read) */
-        const bool needs = !bounded && (st->kind == SQ_K_CALL || st->kind == SQ_K_CHECK);
+        const bool needs = !bounded && (st->kind == SQ_K_CALL || st->kind == SQ_K_CHECK || st->kind == SQ_K_FSW);
         if (needs) { async_poll(r, true); uart_end_now(r); }
         if (needs || next_window(r, now) > POST_GAP_TICKS) posts(r);
         if (st->xf & SEQ_XF_WAIT) {   /* its time: set the latch (the step before may have), then poll */

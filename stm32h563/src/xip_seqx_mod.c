@@ -22,11 +22,11 @@ static uint32_t selftest(uint32_t seed)
     return h;
 }
 
-/* Prepare's middle part (seq_run.h SEQ_PREP_MORE): the capture's plan. */
+/* Prepare's middle part (seq_run.h SEQ_PREP_MORE): the fault sets' table, the capture's plan. */
 static int prepare_x_entry(void *ctx)
 {
     seq_prepare_args_t *a = (seq_prepare_args_t *)ctx;
-    a->rc = seq_cap_prep(a->r, a->err);
+    a->rc = seq_prep_x(a->r, a->err);
     return a->rc;
 }
 

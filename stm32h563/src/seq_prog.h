@@ -86,6 +86,17 @@
  *                       flags JOIN (the body's end waits for it)
  *            kind TASK_END (the last step of a task's range): id = the task's index (0..2)
  *            A CALL's argument of kind `seq` (max_duration) is the executor's, not the command's: prepare takes it out.
+ *
+ * ---- fault sets (version 4, phase 5c) ----
+ * A program that declares a fault set is version 4 (one without stays version 3, so an older pod still takes it).
+ * Section 6 holds each set's two step lists, after safe_state: FSET, its actions (CALL steps, straight line), FSET_OFF,
+ * the restores the compiler wrote for them (CALL steps; a pin's restore is gpio.release with flags RESTORE: prepare
+ * makes it the pin's state before the switch-on). Program order: setup, body, the tasks, the monitors' reads,
+ * safe_state, the fault sets, finally.
+ *            kind FSET (section 6): id = the set's index (0..3), expr = its name (STR)
+ *            kind FSET_OFF (section 6): id = the set's index: the restores follow
+ *            kind FSW (body, a task, finally, safe_state): id = the set's index, flags ON: switch it on, else off
+ *            EXPR op (version 4): OP_FA u8 set: 1 while the set is on (known only during the run)
  * ========================================================================== */
 #ifndef SEQ_PROG_H
 #define SEQ_PROG_H
@@ -93,7 +104,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SQ_VERSION        3u
+#define SQ_VERSION        4u        /* the newest; a program without fault sets is version 3 */
+#define SQ_VERSION_MIN    3u
 #define SQ_PROG_MAX       16384u    /* bytes of one program */
 #define SQ_SRC_MAX        16384u    /* bytes of source */
 #define SQ_STEPS_MAX      512u
@@ -105,13 +117,19 @@
 
 enum { SQ_REC_PARAM = 1, SQ_REC_NUM, SQ_REC_STR, SQ_REC_BYTES, SQ_REC_LIST, SQ_REC_EXPR, SQ_REC_LOCAL,
        SQ_REC_STEP };
-enum { SQ_SEC_SETUP = 0, SQ_SEC_BODY = 1, SQ_SEC_FINALLY = 2, SQ_SEC_SAFE = 3, SQ_SEC_TASK = 4, SQ_SEC_MON = 5 };
+enum { SQ_SEC_SETUP = 0, SQ_SEC_BODY = 1, SQ_SEC_FINALLY = 2, SQ_SEC_SAFE = 3, SQ_SEC_TASK = 4, SQ_SEC_MON = 5, SQ_SEC_FSET = 6 };
 enum { SQ_K_CALL = 1, SQ_K_SLEEP, SQ_K_AT, SQ_K_CHECK, SQ_K_FAIL, SQ_K_RETURN,
        SQ_K_JUMP, SQ_K_BRANCH, SQ_K_LOOP, SQ_K_LOOP_END, SQ_K_DEADLINE, SQ_K_DEADLINE_END, SQ_K_SET,
-       SQ_K_TASK, SQ_K_TASK_END, SQ_K_MON, SQ_K_MON_END };
+       SQ_K_TASK, SQ_K_TASK_END, SQ_K_MON, SQ_K_MON_END, SQ_K_FSET, SQ_K_FSET_OFF, SQ_K_FSW };
 #define SQ_SF_ON_FAIL(f)  ((f) & 3u)   /* MON: 0 fault, 1 abort, 2 safe_state */
 #define SQ_SF_WHOLE       0x04u  /* MON: the statement form (watches until the body ends) */
 #define SQ_SF_JOIN        0x01u  /* TASK: the body's end waits until the task is done */
+#define SQ_SF_ON          0x01u  /* FSW: switch on (else off) */
+#define SQ_SF_RESTORE     0x02u  /* CALL gpio.release in a set's restores: the pin's state before the switch-on */
+#define SQ_FSET_MAX       4u     /* fault sets of a program */
+#define SQ_FSET_ACTS      8u     /* actions of one set */
+#define SQ_FSET_ACTS_ALL  16u    /* actions of all sets */
+#define SQ_FSET_NAME      15u    /* characters of a set's name */
 #define SQ_TASK_MAX       3u     /* tasks of a program (with the body, 4 cursors) */
 enum { SQ_MON_FAULT = 0, SQ_MON_ABORT, SQ_MON_SAFE };
 #define SQ_MON_MAX        4u     /* monitors of a program */
@@ -141,6 +159,7 @@ enum {
     SQ_OP_EQ, SQ_OP_NE, SQ_OP_LT, SQ_OP_LE, SQ_OP_GT, SQ_OP_GE, SQ_OP_AND, SQ_OP_OR,
     SQ_OP_ABS, SQ_OP_ROUND, SQ_OP_MIN, SQ_OP_MAX,
     SQ_OP_I, SQ_OP_BAND, SQ_OP_BOR, SQ_OP_BXOR, SQ_OP_SHL, SQ_OP_SHR, SQ_OP_BINV, SQ_OP_V,
+    SQ_OP_FA,
 };
 
 /* ---- errors ---- */
@@ -166,6 +185,8 @@ enum {
     SEQ_E_MONITOR,          /* seq_monitor_unavailable: a monitor (its MON step, `step`) cannot run; `bp` holds the reason
                                (kind, period, load, adc_route, adc_source, count) */
     SEQ_E_RESOURCE,         /* seq_resource_shared: `step` of `task` and `other` of `otask` use resource `bp` at once */
+    SEQ_E_FSET,             /* seq_fault_set_unavailable: a fault set (its FSET step, `step`) cannot run; `bp` holds the reason
+                               (too_many, action, latch_in_use, gateware, restore) */
 };
 #define SEQ_MSG_MAX 144u
 #define SEQ_FIX_MAX 144u
@@ -208,7 +229,7 @@ static inline uint32_t sq_u32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 static inline int sq_valid(const uint8_t *p, size_t n) {
-    return n >= SQ_HDR_SIZE && p[0] == 'S' && p[1] == 'Q' && p[2] == SQ_VERSION && sq_u16(p + 8) == n;
+    return n >= SQ_HDR_SIZE && p[0] == 'S' && p[1] == 'Q' && p[2] >= SQ_VERSION_MIN && p[2] <= SQ_VERSION && sq_u16(p + 8) == n;
 }
 static inline uint16_t sq_nsteps(const uint8_t *p)  { return sq_u16(p + 10); }
 static inline uint8_t  sq_nparams(const uint8_t *p) { return p[12]; }

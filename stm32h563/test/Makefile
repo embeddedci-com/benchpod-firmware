@@ -31,8 +31,8 @@ SENSORMGR_SRCS := test_sensor_mgr.c fake_fpga_emu.c $(SENSORDEF_CORE) ../src/sen
 SENSORDEF_FUZZ_SRCS := test_sensor_def_fuzz.c $(SENSORDEF_CORE)
 SEQ_CORE := ../src/seq_compile.c ../src/seq_lex.c ../src/seq_eval.c ../src/sensor_def_math.c
 SEQ_COMPILE_SRCS := test_seq_compile.c $(SEQ_CORE)
-SEQ_RUN_SRCS := test_seq_run.c ../src/seq_run.c ../src/seq_prep.c ../src/seq_result.c ../src/seq_split.c ../src/seq_frame.c ../src/seq_cap.c ../src/seq_cap_plan.c ../src/seq_cap_json.c ../src/la_rate.c ../src/psram_alloc.c $(SEQ_CORE) ../src/bp_json.c ../src/b64url.c
-SEQ_CMD_SRCS := test_seq_cmd.c ../src/cmd_gate.c ../src/cmd_tier.c ../src/bp_errors.c ../src/seq_cmd.c ../src/seq_run.c ../src/seq_prep.c ../src/seq_result.c ../src/seq_split.c ../src/seq_frame.c ../src/seq_cap.c ../src/seq_cap_plan.c ../src/seq_cap_json.c ../src/la_rate.c ../src/psram_alloc.c $(SEQ_CORE) ../src/bp_json.c ../src/b64url.c
+SEQ_RUN_SRCS := test_seq_run.c ../src/seq_run.c ../src/seq_prep.c ../src/seq_result.c ../src/seq_split.c ../src/seq_frame.c ../src/seq_cap.c ../src/seq_cap_plan.c ../src/seq_fset.c ../src/seq_cap_json.c ../src/la_rate.c ../src/psram_alloc.c $(SEQ_CORE) ../src/bp_json.c ../src/b64url.c
+SEQ_CMD_SRCS := test_seq_cmd.c ../src/cmd_gate.c ../src/cmd_tier.c ../src/bp_errors.c ../src/seq_cmd.c ../src/seq_run.c ../src/seq_prep.c ../src/seq_result.c ../src/seq_split.c ../src/seq_frame.c ../src/seq_cap.c ../src/seq_cap_plan.c ../src/seq_fset.c ../src/seq_cap_json.c ../src/la_rate.c ../src/psram_alloc.c $(SEQ_CORE) ../src/bp_json.c ../src/b64url.c
 SANITIZE := -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all
 DAP_SRCS      := test_dap.c ../src/dap.c ../src/dap_jtag.c mocks/mock_swd_ll.c mocks/mock_jtag_ll.c
 DAPJ_SRCS     := test_dap_jtag.c ../src/dap.c ../src/dap_jtag.c mocks/mock_swd_ll.c mocks/mock_jtag_ll.c
@@ -189,7 +189,7 @@ CHCAPTURE_SRCS := test_ch_capture.c ../src/gw_caps.c ../src/command_handler_capt
 CHPINS_SRCS := test_ch_pins.c ../src/gw_caps.c ../src/command_handler_pins.c ../src/la_pull.c ../src/la_pull_auto.c ../src/pull_tca9554.c ../src/la_pins.c ../src/board_caps.c \
                ../src/bp_json.c ../src/pull_exp.c ../src/pull_exp_logic.c ../src/bp_errors.c
 # Timed sequences, phase 2: split steps on the real pin handlers (shim_pull as test_ch_pins).
-SEQSPLIT_SRCS := test_seq_split.c ../src/seq_split_pod.c ../src/seq_pod.c ../src/seq_split.c ../src/seq_frame.c ../src/seq_prep.c ../src/seq_run.c ../src/seq_result.c ../src/seq_cap.c ../src/seq_cap_plan.c ../src/seq_cap_json.c ../src/psram_alloc.c \
+SEQSPLIT_SRCS := test_seq_split.c ../src/seq_split_pod.c ../src/seq_pod.c ../src/seq_split.c ../src/seq_frame.c ../src/seq_prep.c ../src/seq_run.c ../src/seq_result.c ../src/seq_cap.c ../src/seq_cap_plan.c ../src/seq_fset.c ../src/seq_cap_json.c ../src/psram_alloc.c \
                  $(SEQ_CORE) ../src/b64url.c ../src/la_rate.c \
                  ../src/gw_caps.c ../src/command_handler_pins.c ../src/la_pull.c ../src/la_pull_auto.c ../src/pull_tca9554.c ../src/la_pins.c ../src/board_caps.c \
                  ../src/bp_json.c ../src/pull_exp.c ../src/pull_exp_logic.c ../src/bp_errors.c \

@@ -251,7 +251,7 @@ typedef struct {
                                          cursor, or in the body before its task) */
 /* Tasks (phase 5b): in prepare and the run a task's steps carry section SEQ_SEC_T0 + the task's index (the program's
    section 4), so a pass over one section walks one cursor's steps. */
-#define SEQ_SEC_T0         6u
+#define SEQ_SEC_T0         7u   /* after the program's sections (SQ_SEC_FSET is 6) */
 #define SEQ_TIMED(sec)     ((sec) == SQ_SEC_BODY || (sec) >= SEQ_SEC_T0)
 #define SEQ_XF_TRIGGER  0x01u         /* a trigger_out step */
 #define SEQ_XF_MARK     0x02u         /* carries the mark_steps toggle */
@@ -409,6 +409,26 @@ typedef struct {
     uint16_t  coll[];                 /* per step: 1 + the step of another cursor it waited for (collided_with), 0 none */
 } seq_tasks_t;
 
+/* Fault sets (phase 5c, program section 6): each set's step lists and its switches. On the run's heap, allocated by
+   seq_fs_prep (the seqx pass) when the program has sets. */
+#define SEQ_FS_SW 8u                  /* switches kept per set for the result (the rest counted) */
+typedef struct {
+    int32_t  t_us;                    /* from the body's first t0 */
+    uint16_t step;                    /* the FSW step, SQ_NONE: the run switched it off (after safe_state, before finally, at the end) */
+    uint8_t  on;
+    uint8_t  cur;                     /* the cursor that switched it: 0 the body, k task k */
+} seq_fsw_t;
+typedef struct {
+    uint16_t fset, off0, end;         /* its FSET step (the actions follow), its FSET_OFF (the restores follow), past them */
+    uint16_t nsw, noop;               /* switches, switches to the state it was in */
+    seq_fsw_t sw[SEQ_FS_SW];
+} seq_fset_t;
+typedef struct {
+    uint8_t    n, on;                 /* the sets, the ones on (bit k) */
+    uint16_t   safe_end;              /* where safe_state's steps end (the first FSET step) */
+    seq_fset_t s[SQ_FSET_MAX];
+} seq_fsets_t;
+
 typedef struct seq_run {
     seq_hooks_t h;
     uint8_t    *prog;                 /* the program (copy) */
@@ -555,6 +575,8 @@ typedef struct seq_run {
     seq_tasks_t *tk;                  /* NULL: no tasks */
     uint64_t    c_min;                /* the earliest `at` of the other running cursors, UINT64_MAX none */
     uint8_t     ci;                   /* the running cursor: 0 the body, k task k */
+    /* phase 5c: fault sets */
+    seq_fsets_t *fsx;                 /* NULL: none */
 } seq_run_t;
 enum { SEQ_PH_SETUP = 0, SEQ_PH_BODY, SEQ_PH_FINALLY, SEQ_PH_SAFE, SEQ_PH_DONE };
 enum { SEQ_FC_NONE = 0, SEQ_FC_WAIT, SEQ_FC_START, SEQ_FC_DEADLINE, SEQ_FC_MONITOR, SEQ_FC_CONNECTION, SEQ_FC_MAX_DURATION, SEQ_FC_TIMING };
@@ -583,6 +605,9 @@ void seq_run_free(seq_run_t *r);
    hard steps, the leads; frees the run on an error). Without them (host, WASM) seq_prepare does all of it. */
 #define SEQ_PREP_MORE 99
 int seq_cap_prep(seq_run_t *r, seq_err_t *err);
+/* The seqx pass (the image on the pod): the fault sets' table (seq_fset.c), then the capture's plan. */
+int seq_fs_prep(seq_run_t *r, seq_err_t *err);
+int seq_prep_x(seq_run_t *r, seq_err_t *err);
 int seq_prepare_finish(seq_run_t *r, seq_err_t *err);
 
 /* seq_result.c (xip_seq on the pod): not called by seq_run.c except through seq_hooks_t.result. */
