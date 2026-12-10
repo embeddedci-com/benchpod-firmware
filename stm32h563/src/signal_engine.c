@@ -2400,7 +2400,8 @@ void signal_engine_psram_read_stats(uint32_t *retried, uint32_t *failed, int *la
 }
 /* The settle before each attempt: a tick's sleep (the other tasks run), or with seq 20 us spun on the sequence clock
    (a timed sequence's adc_read: the sleep was 0.6 ms of an ADC monitor's 0.6 ms reaction, bench 2026-12-09). */
-#define SEQ_ADC_READ_SETTLE_TICKS 5000u   /* 20 us at 250 MHz */
+#define SEQ_ADC_READ_SETTLE_TICKS 1250u   /* 5 us at 250 MHz (CAP_DONE comes after the writer's drain; a read that
+                                             races the hand-off is retried, 3 attempts) */
 static void seq_spin(uint32_t ticks);
 static int psram_read_settled(uint32_t addr, uint8_t *buf, uint32_t len, bool seq) {
     for (int attempt = 0; attempt < 3; attempt++) {
