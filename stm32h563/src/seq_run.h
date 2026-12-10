@@ -280,9 +280,12 @@ typedef struct {
 #define SEQ_SAFE_SLEEP_MAX_MS 100u       /* safe_state's sleeps together */
 #define SEQ_WAKE_MIN_NS      80000u      /* the executor sleeps (the wake timer) when its next item is further away */
 #define SEQ_WAKE_EARLY_NS    50000u      /* and wakes this long before it */
+#define SEQ_WAKE_STEP_NS     500000u     /* never closer to a step than this: the last stretch is spun (the code stays cached) */
 #define SEQ_MON_GPIO_NS      15000u      /* a GPIO monitor sample's executor time (the read frame, the guard, the check) */
 #define SEQ_MON_ADC_NS       100000u     /* an ADC monitor sample's (the arm, the burst, the read back) */
 #define SEQ_MON_LOAD_PCT     40u         /* the monitors together, of the executor */
+#define SEQ_MON_COLD_NS      10000u      /* a sample's room before a timed step's window: the step's code runs cold after it
+                                            (bench: a hard step's prep 9.9 us after samples, 3.2 us without) */
 #define SEQ_LINK_TIMEOUT_MIN_MS 200u
 #define SEQ_LINK_TIMEOUT_MAX_MS 600000u
 /* Why the body stopped on an emergency: what runs safe_state (seq_run_t.trip). */
@@ -314,6 +317,7 @@ typedef struct {
     uint8_t  kind;                    /* SEQ_MDK_* */
     uint8_t  id;                      /* the LA pin, the DAC path, the rail */
     uint16_t reset;                   /* pool offset of the reset request (its default), NUL-terminated */
+    uint16_t frame;                   /* its bounded frame (a GPIO level the body only writes levels to), SQ_NONE: the request */
     uint16_t step;                    /* the step that (re)started the timer last */
     uint8_t  active, expired, at_end;
     uint32_t limit_us;

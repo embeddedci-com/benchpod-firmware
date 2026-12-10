@@ -343,6 +343,9 @@ static void test_frames(void)
 
 /* ---- full runs: prepare + executor on the pod's hooks ----------------------------------- */
 static uint64_t g_clock;
+static bool g_slept;   /* a wake-timer sleep less than 400 us ago: no step may run (SEQ_WAKE_STEP_NS) */
+static uint64_t g_wake_clock;
+static unsigned g_step_after_sleep;
 static uint64_t g_cap_exec_clock;   /* when the capture's start write ran */
 static unsigned g_masked, g_unmasked, g_execs, g_alloc_live;
 static uint32_t g_exec_extra;
@@ -361,7 +364,14 @@ static bool h_gate(void *c, const char *verb, const char *json, char *code, size
 static uint32_t h_ticks(void *c) { (void)c; g_clock += 25; return (uint32_t)g_clock; }
 /* seq_run.c's CPU_COST: the target's time for the float math (several us of software doubles from XIP), so a
    computation inside the arm's window shows up as a late arm here as it did on the bench (b2c82039). */
-void seq_host_cost(uint32_t ns) { g_clock += (uint64_t)ns * 250u / 1000u; }
+/* after a wake-timer sleep the other tasks have run: the executor's code is out of the cache. The bench: a hard step's
+   checks (CPU_COST 700) 5.5 us instead of 2.1 us, once (g_cold, set by the sleep) */
+static bool g_cold;
+void seq_host_cost(uint32_t ns)
+{
+    if (g_cold && ns == 700u) { g_cold = false; ns += 3400u; }
+    g_clock += (uint64_t)ns * 250u / 1000u;
+}
 static uint64_t g_idle_ticks = SEQ_TICKS_PER_S / 10000;   /* the worker's sleep (the pod: a 1 ms tick) */
 static void h_idle(void *c) { (void)c; g_clock += g_idle_ticks; }
 static uint64_t g_loop_cost;          /* ticks the executor's loop costs per pass (abort check) */
@@ -435,6 +445,7 @@ static uint64_t g_exec_clock[64];   /* the ticks of the bounded writes (FPGA fra
 static int h_split_exec(void *c, const seq_frame_t *f)
 {
     (void)c;
+    if (!(f->flags & SEQ_FF_READ) && g_slept && g_clock - g_wake_clock < 100000u) g_step_after_sleep++;
     if (g_execs < 64 && f->kind == SEQ_FK_FPGA) g_exec_clock[g_execs] = g_clock;
     if (g_execs < 8) g_posts_at_exec[g_execs] = g_posts_seen;
     g_execs++;
@@ -504,6 +515,7 @@ static void edge_check(void)
 static int h_hard_arm(void *c, const seq_frame_t *f)
 {
     (void)c;
+    if (f && g_slept && g_clock - g_wake_clock < 100000u) g_step_after_sleep++;
     if (g_arm_fail && f) return -1;
     /* the link as the bench measured it (b2c82039, arm_ns 15.8 us with the timer's 0.46 us): 15.3 us for the
        6 bytes of a GPIO_SET arm, where the model says 13.1 us */
@@ -559,12 +571,27 @@ static void hard_reset(void)
     g_unarmed_edges = g_applies = 0; seq_hard_k_cache = 0;
 }
 
+/* the wake timer (phase 5b): the clock jumps to `at`, plus the RTOS's wake latency (the IRQ, the semaphore, the switch) */
+static uint64_t g_wake_lat = 10000u;   /* 40 us: a late wake (an interrupt-masked stretch in another task) */
+static unsigned g_sleeps;
+static void h_sleep_until(void *c, uint32_t at)
+{
+    (void)c;
+    const int32_t d = (int32_t)(at - (uint32_t)g_clock);
+    if (d > 0) g_clock += (uint64_t)d;
+    g_clock += g_wake_lat;
+    g_sleeps++;
+    g_cold = true;
+    g_slept = true;
+    g_wake_clock = g_clock;
+}
+
 static const seq_hooks_t k_pod = {
     .exec = h_exec, .gate = h_gate, .ticks = h_ticks, .idle = h_idle, .aborted = h_aborted, .wire = h_wire, .alloc = h_alloc,
     .release = h_free, .result = h_result, .split_prep = seq_pod_split_prep, .split_session = seq_pod_split_session,
     .link_bit_ns = h_bit, .mask = h_mask, .unmask = h_unmask, .split_exec = h_split_exec, .split_post = h_split_post, .split_poll = h_split_poll, .split_pre = h_split_pre,
     .hard_avail = h_hard_avail, .hard_arm = h_hard_arm, .hard_fire = h_hard_fire, .hard_wait = h_hard_wait, .hard_status = h_hard_status,
-    .hard_edge = h_hard_edge, .wait_pin = h_wait_pin, .uart = h_uart,
+    .hard_edge = h_hard_edge, .wait_pin = h_wait_pin, .uart = h_uart, .sleep_until = h_sleep_until,
 };
 
 static _Alignas(8) uint8_t g_work[SEQ_CC_WORK + 64];
@@ -2313,6 +2340,95 @@ static int prep_json(seq_run_t *r, const char *src, const char *json, seq_err_t 
     return prep(r, src, json ? &o : NULL, e);
 }
 
+
+/* The wake timer sleeps toward monitor samples and timers only: a hard step right after a sleep ran on cold code, and
+   the next hard step 41 us later lost its slack (bench 181e34ef: not applied by the strobe, 12.8 us late). */
+static void test_wake_steps(void)
+{
+    printf("  the wake timer: never within 0.5 ms of a step; tight hard pairs keep their slack\n");
+    seq_run_t r; seq_err_t e;
+    static const char *k_h1 =
+        "def f(bp):\n    sleep(2 * ms)\n    bp.gpio(13).high()\n    sleep(41 * us)\n    bp.gpio(13).low()\n    sleep(41 * us)\n"
+        "    bp.gpio(13).high()\n    sleep(41 * us)\n    bp.gpio(13).low()\n";
+    for (int pass = 0; pass < 2; pass++) {
+        hard_reset();
+        seq_hard_k_cache = pass ? 0.096 * (1 + 39e-6) : 0;
+        g_sleeps = g_step_after_sleep = 0; g_slept = g_cold = false;
+        CHECK(prep(&r, k_h1, NULL, &e) == 0, "prepare: %s", e.msg);
+        seq_run_sync(&r);
+        const char *res = r.result ? r.result : "";
+        CHECK(!strstr(res, "guarantee_broken") && strstr(res, "\"hard_steps\":4"), "pass %d: %s", pass, res);
+        CHECK(g_applies == 4, "pass %d: applies %u", pass, g_applies);
+        CHECK(g_sleeps == 0 && g_step_after_sleep == 0, "pass %d: no sleep toward a step (%u sleeps)", pass, g_sleeps);
+        seq_run_free(&r);
+    }
+    /* with a monitor: the executor sleeps between its samples, a step never follows a sleep directly */
+    hard_reset();
+    g_sleeps = g_step_after_sleep = 0; g_slept = g_cold = false;
+    g_levels = 0;
+    CHECK(prep(&r, "def f(bp):\n    with safe_state():\n        bp.gpio(6).high()\n"
+                   "    with monitor(lambda: bp.gpio(5).read() == 0, every=200 * us, on_fail=\"safe_state\"):\n"
+                   "        sleep(3 * ms)\n        bp.gpio(13).high()\n        sleep(41 * us)\n        bp.gpio(13).low()\n"
+                   "        sleep(2 * ms)\n        bp.gpio(13).high()\n        sleep(41 * us)\n        bp.gpio(13).low()\n", NULL, &e) == 0,
+          "prepare monitor: %s", e.msg);
+    seq_run_sync(&r);
+    const char *res = r.result ? r.result : "";
+    CHECK(g_sleeps > 5, "the executor slept between samples: %u", g_sleeps);
+    CHECK(g_step_after_sleep == 0, "a step right after a sleep: %u", g_step_after_sleep);
+    CHECK(!strstr(res, "guarantee_broken") && strstr(res, "\"hard_steps\":4"), "monitor: %s", res);
+    seq_run_free(&r);
+}
+
+static int h_pin_before13(void *c, unsigned la) { (void)c; return la == 13u ? 0 : -1; }   /* LA13 an output, low, before the run */
+
+/* Bench 181e34ef: a body's last sleep held nothing (power_on(max_duration=50 ms) then sleep(100 ms) ended at 7.8 ms, the
+   timer reset at the run's end); a GPIO's max_duration reset went through the handler (123 us late); an ADC monitor
+   with an LA-only capture was refused as if it were a body step. */
+static void test_safety_bench(void)
+{
+    printf("  safety (bench 181e34ef): the body's last sleep, a bounded GPIO reset, an ADC monitor and a capture\n");
+    seq_run_t r; seq_err_t e;
+    hard_reset();
+    g_hard = false;
+    CHECK(prep(&r, "def f(bp):\n    try:\n        bp.gpio(3).high()\n        sleep(100 * ms)\n    finally:\n        bp.gpio(3).low()\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    uint64_t c0 = g_clock;
+    seq_run_sync(&r);
+    CHECK(g_clock - c0 >= 100u * (SEQ_TICKS_PER_S / 1000u), "the body holds its last sleep: %.1f ms", (double)(g_clock - c0) / (SEQ_TICKS_PER_S / 1000u));
+    seq_run_free(&r);
+
+    seq_hooks_t h = k_pod;
+    h.pin_before = h_pin_before13;
+    static const char *kmd = "def f(bp):\n    bp.gpio(13).high(max_duration=2 * ms)\n    sleep(5 * ms)\n    bp.gpio(4).high()\n";
+    board();
+    g_clock = 0x1000; g_wn = 0; g_masked = g_unmasked = g_execs = 0; g_exec_extra = 0;
+    CHECK(compile(kmd) && seq_prepare(&r, &h, g_prog, g_plen, NULL, NULL, &e) == 0, "prepare md: %s", e.msg);
+    CHECK(r.nmd == 1 && r.md[0].frame != SQ_NONE, "the GPIO reset is a bounded frame (%u)", r.md[0].frame);
+    const unsigned m0 = g_masked;
+    seq_run_sync(&r);
+    const char *res = r.result ? r.result : "";
+    CHECK(r.md[0].expired == 1 && wire_has(CMD_GPIO_SET, 13, 0) == 1 && wire_has(CMD_GPIO_SET, 4, 1) == 0, "md: expired %u, reset %u: %s",
+          r.md[0].expired, wire_has(CMD_GPIO_SET, 13, 0), res);
+    CHECK(g_masked > m0 + 1u, "the reset ran masked (bounded)");
+    CHECK(r.md[0].reset_at - r.md[0].expiry < 15u * (SEQ_TICKS_PER_S / 1000000u), "reset %.1f us after the expiry",
+          (double)(r.md[0].reset_at - r.md[0].expiry) / (SEQ_TICKS_PER_S / 1000000u));
+    CHECK(strstr(res, "\"cat\":\"max_duration\"") && strstr(res, "\"reset_ok\":true"), "md result: %s", res);
+    seq_run_free(&r);
+    /* ... a pin the body also makes an input: the request, best effort */
+    board();
+    CHECK(compile("def f(bp):\n    bp.gpio(13).high(max_duration=2 * ms)\n    sleep(1 * ms)\n    bp.gpio(13).input()\n    sleep(5 * ms)\n") &&
+          seq_prepare(&r, &h, g_prog, g_plen, NULL, NULL, &e) == 0, "prepare md 2: %s", e.msg);
+    CHECK(r.nmd == 1 && r.md[0].frame == SQ_NONE, "a pin the body reconfigures: the request");
+    seq_run_free(&r);
+
+    /* an ADC monitor and the run's capture (LA only): refused at prepare, saying it is the monitor */
+    CHECK(prep_cap(&r, "def f(bp):\n    sleep(25 * ms)\n    with monitor(bp.adc_read(\"ext\") < 1.5, every=500 * us):\n        sleep(5 * ms)\n",
+                   "{\"la\":[3]}", &e, &h) == SEQ_E_CAPTURE && !strcmp(e.bp, "engine") && strstr(e.msg, "monitor") && strstr(e.fix, "without the run's capture"),
+          "ADC monitor + capture: %d %s | %s | %s", e.code, e.bp, e.msg, e.fix);
+    seq_run_free(&r);
+    g_hard = true;
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
 static void test_safety(void)
 {
     printf("  safety: monitors, safe_state, max_misses\n");
@@ -2458,6 +2574,8 @@ int main(void)
     test_uart_detect();
     test_read();
     test_safety();
+    test_wake_steps();
+    test_safety_bench();
     if (fails) { printf("test_seq_split: %d of %d checks FAILED\n", fails, checks); return 1; }
     printf("test_seq_split: all %d checks passed\n", checks);
     return 0;

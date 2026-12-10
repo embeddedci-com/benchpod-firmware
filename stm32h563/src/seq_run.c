@@ -1238,6 +1238,16 @@ SEQ_COLD static void md_step(seq_run_t *r, const seq_pstep_t *st, unsigned i, ui
 SEQ_COLD static void md_reset(seq_run_t *r, seq_md_t *m)
 {
     m->active = 0;
+    if (m->frame != SQ_NONE && r->phase == SEQ_PH_BODY && r->h.split_exec) {   /* bounded: at once, then its table update */
+        seq_sres_t rs;
+        memset(&rs, 0, sizeof(rs));
+        const int rc = run_split(r, m->frame, now_ext(r), &rs);
+        m->reset_at = now_ext(r);
+        if (rc == 0) post_one(r, m->frame, m->step);
+        m->expired |= rc == 0 ? 0u : 2u;
+        md_update(r);
+        return;
+    }
     r->reply[0] = '\0';
     r->h.exec(r->h.ctx, r->pool + m->reset, r->reply, SEQ_REPLY_MAX);
     m->reset_at = now_ext(r);
@@ -1293,7 +1303,7 @@ SEQ_COLD static int mon_pick(seq_run_t *r, uint64_t now, uint64_t nw)
     if (mon_next(r) > now) return -1;
     for (unsigned k = 0; k < r->nmon; k++) {
         const seq_mon_t *m = &r->mon[k];
-        if (m->state == 1u && m->due <= now && nw > ns_ticks(m->cost_ns) + GUARD_TICKS) return (int)k;
+        if (m->state == 1u && m->due <= now && nw > ns_ticks(m->cost_ns + SEQ_MON_COLD_NS) + GUARD_TICKS) return (int)k;
     }
     return -1;
 }
@@ -1383,10 +1393,15 @@ SEQ_COLD static void mon_stop(seq_run_t *r, uint64_t now)
     r->mon_on = 0;
 }
 
-/* Before an item at `start` (a step's window, the hold to a section's end): the samples and timers due first, the
-   wake timer for a gap. 0: start is close (spin as before), 1: further than the spin range (SEQ_PUMP_PENDING),
-   2: something ran or the executor slept (look again). */
-SEQ_COLD static int pre_item(seq_run_t *r, uint64_t now, uint64_t start)
+/* Before an item at `start` (a step's window, or with step false the hold to a section's end): the samples and timers
+   due first, the wake timer for a gap. 0: start is close (spin as before), 1: further than the spin range
+   (SEQ_PUMP_PENDING), 2: something ran or the executor slept (look again).
+   The wake timer sleeps toward a sample or a timer at least SEQ_WAKE_STEP_NS before a step, never toward the step:
+   the other tasks running up to the step leave the executor's code out of the cache, and a hard step's checks then
+   took 5.5 us instead of 2.1 us (bench), which ate the 2.7 us slack of the next hard step 41 us later (its edge came
+   before the arm: not applied, 12.8 us late). The last stretch to a step is spun (samples on the way), as before
+   the wake timer. */
+SEQ_COLD static int pre_item(seq_run_t *r, uint64_t now, uint64_t start, bool step)
 {
     uint64_t item = start;
     if (r->mon_on) { const uint64_t m = mon_next(r); if (m < item) item = m; }
@@ -1400,7 +1415,7 @@ SEQ_COLD static int pre_item(seq_run_t *r, uint64_t now, uint64_t start)
     }
     /* an async run with commands queued: the worker takes them (the step is beyond the spin range; a sample may slip) */
     if (start > now + SEQ_SPIN_TICKS && item > now + ns_ticks(SEQ_WAKE_MIN_NS) && r->h.work_waiting && r->h.work_waiting(r->h.ctx)) return 1;
-    if (r->h.sleep_until && r->async < 0 && item > now + ns_ticks(SEQ_WAKE_MIN_NS)) {
+    if (r->h.sleep_until && r->async < 0 && (!step || item + ns_ticks(SEQ_WAKE_STEP_NS) <= start) && item > now + ns_ticks(SEQ_WAKE_MIN_NS)) {
         if (next_window(r, now) > POST_GAP_TICKS) posts(r);
         r->h.sleep_until(r->h.ctx, (uint32_t)(item - ns_ticks(SEQ_WAKE_EARLY_NS)));
         return 2;
@@ -1526,11 +1541,11 @@ SEQ_HOT int seq_pump(seq_run_t *r)
             }
         }
         const bool at_end = r->next >= r->pend;
-        if (at_end && ((r->flow && r->phase >= 1u) || r->phase == SEQ_PH_SAFE) && !stop) {   /* hold the section to its end */
+        if (at_end && ((r->flow && r->phase >= 1u) || r->phase == SEQ_PH_BODY || r->phase == SEQ_PH_SAFE) && !stop) {   /* hold the section to its end */
             const uint64_t e = r->t0 + r->end_t[r->phase];
             const uint64_t tn = now_ext(r);
             if (tn < e) {
-                const int pi = r->phase == SEQ_PH_BODY ? pre_item(r, tn, e) : e > tn + SEQ_SPIN_TICKS;
+                const int pi = r->phase == SEQ_PH_BODY ? pre_item(r, tn, e, false) : e > tn + SEQ_SPIN_TICKS;
                 if (pi == 1) { posts(r); return SEQ_PUMP_PENDING; }
                 if (pi == 2) continue;
                 while (now_ext(r) < e) { }
@@ -1586,7 +1601,7 @@ SEQ_HOT int seq_pump(seq_run_t *r)
         }
         const uint64_t target = hard_run ? fire : safe ? due : bounded ? due - ns_ticks(hard ? st->bcomp_ns : st->comp_ns) : due;
         const uint64_t start = hard_run ? fire - ns_ticks(st->win_ns) : bounded && !safe ? target - GUARD_TICKS : due;
-        const int pi = r->phase == SEQ_PH_BODY ? pre_item(r, now, start) : start > now + SEQ_SPIN_TICKS;
+        const int pi = r->phase == SEQ_PH_BODY ? pre_item(r, now, start, true) : start > now + SEQ_SPIN_TICKS;
         if (pi == 1) {
             if (r->async >= 0) continue;   /* never sleep (or let the worker's other jobs at I2C1) while a transfer runs */
             if (r->uend && start - now > ns_ticks(SEQ_UART_END_GAP_NS)) uart_end_now(r);

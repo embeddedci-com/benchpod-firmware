@@ -55,8 +55,7 @@ void seq_clock_sleep_until(uint32_t at)
 void TIM5_IRQHandler(void)
 {
     if (!(TIM5->DIER & TIM_DIER_CC3IE) || !(TIM5->SR & TIM_SR_CC3IF)) return;
-    TIM5->SR = ~TIM_SR_CC3IF;
-    TIM5->DIER &= ~TIM_DIER_CC3IE;
+    TIM5->SR = ~TIM_SR_CC3IF;   /* rc_w0: only CC3IF; DIER stays the task's alone (the strobe sets CC1DE there) */
     BaseType_t woke = pdFALSE;
     if (s_wake) (void)xSemaphoreGiveFromISR(s_wake, &woke);
     portYIELD_FROM_ISR(woke);

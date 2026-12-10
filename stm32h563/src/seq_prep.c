@@ -1123,6 +1123,10 @@ static int cap_plan(seq_run_t *r, uint32_t bit_ns, seq_err_t *e)
         req_verb(r, st, verb, sizeof(verb));
         if (!strcmp(verb, "adc_read") || !strcmp(verb, "adc_range")) {
             char m[SEQ_MSG_MAX];
+            if (st->sec == SQ_SEC_MON) {   /* an ADC monitor samples on the same engine: it cannot share the run with a capture */
+                snprintf(m, sizeof(m), "capture: the monitor's bp.%.20s (step %u) needs the capture engine the run's capture holds, an LA-only capture too", k_seq_names[st->bi].name, i);
+                return cap_refuse(e, st, (int)i, "engine", m, "run the ADC monitor without the run's capture (its result has the samples' stats and the reaction), or monitor a GPIO");
+            }
             snprintf(m, sizeof(m), "capture: step %u (bp.%.20s) needs the capture engine the run's capture holds", i, k_seq_names[st->bi].name);
             return cap_refuse(e, st, (int)i, "engine", m, "read the ADC from the capture's samples, or move the step into setup()");
         }
@@ -1519,7 +1523,7 @@ static int md_output(seq_run_t *r, const seq_pstep_t *st, uint8_t *kind, uint8_t
 
 /* max_duration: an entry per output a step with max_duration writes; every body step that writes one of them starts its timer
    (with max_duration) or stops it (back at the default). A write with a run-time value only starts one. */
-static int md_prep(seq_run_t *r, seq_err_t *e)
+static int md_prep(seq_run_t *r, const seq_sp_t *sp, seq_err_t *e)
 {
     for (int pass = 0; pass < 2; pass++)
         for (unsigned i = 0; i < r->nsteps; i++) {
@@ -1543,6 +1547,16 @@ static int md_prep(seq_run_t *r, seq_err_t *e)
                 if (!p) return perr(e, SEQ_E_TOO_LONG, st, (int)i, "the program is too large", NULL, NULL, "use fewer commands");
                 memset(&r->md[k], 0, sizeof(r->md[k]));
                 r->md[k].kind = kind; r->md[k].id = id; r->md[k].reset = (uint16_t)(p - r->pool);
+                r->md[k].frame = SQ_NONE;
+                /* a GPIO back to its output level, on a pin the body only writes levels to: the same frame wherever the
+                   timer runs out, bounded (the request through the handler was 123 us late on the bench) */
+                const uint16_t pin = kind == SEQ_MDK_GPIO ? (uint16_t)(1u << (id - 1u)) : 0u;
+                if (pin && strstr(reset, "\"level\"") && !(pin & sp->body_mode) && (pin & sp->out_ok)) {
+                    seq_frame_t f;
+                    char code[8], why[SEQ_MSG_MAX];
+                    if (split_try(r, reset, (uint8_t)(SQ_SEC_BODY | SEQ_SEC_ALONE), 0, &f, code, sizeof(code), why, sizeof(why)) == SEQ_SPLIT_BOUNDED)
+                        r->md[k].frame = frame_store(r, &f);
+                }
                 r->nmd++;
             }
             if (pass == 0) { st->md = (int8_t)k; st->sf |= SEQ_S5_MD_START; }
@@ -1898,11 +1912,12 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
     if (r->safe0 == SQ_NONE) r->safe0 = r->nsteps;
     if (r->fin0 == SQ_NONE) r->fin0 = r->nsteps;
     r->end_t[SQ_SEC_SAFE] = cursor[SQ_SEC_SAFE];   /* safe_state holds until its last sleep ends */
+    r->end_t[SQ_SEC_BODY] = cursor[SQ_SEC_BODY];   /* the body too (a last sleep holds it: power_on(max_duration=...) then a sleep) */
     if (cursor[3] > secs_to_ticks(SEQ_SAFE_SLEEP_MAX_MS / 1000.0)) {
         rc = perr(e, SEQ_E_BAD_ARG, &r->steps[r->safe0], (int)r->safe0, "safe_state sleeps at most 100 ms in total", NULL, NULL, "shorten its sleeps");
         seq_run_free(r); return rc;
     }
-    if ((rc = mon_check(r, every, e)) != 0 || (rc = md_prep(r, e)) != 0 || (rc = miss_prep(r, r->opts.miss_ignore, e)) != 0) { seq_run_free(r); return rc; }
+    if ((rc = mon_check(r, every, e)) != 0 || (rc = md_prep(r, &sp, e)) != 0 || (rc = miss_prep(r, r->opts.miss_ignore, e)) != 0) { seq_run_free(r); return rc; }
     r->opts.miss_ignore = NULL;   /* the caller's text */
     if (r->flow && (rc = flow_check(r, &fs, cursor, e)) != 0) { seq_run_free(r); return rc; }
     if (!sp.body_seen && (rc = body_start(r, &sp, e)) != 0) { seq_run_free(r); return rc; }

@@ -4644,14 +4644,25 @@ monitor acts on `on_fail`: `"fault"` (default: a `monitor` fault, the body goes 
 `timing` fault `monitor_gap` (a warning). Refusals before anything runs: `BP0115`
 (`seq_monitor_unavailable`), `reason` `kind` (a read other than the two above), `period`, `load`,
 `adc_route` (the ADC source must be routed in `setup()`, 20 ms before the monitor starts), `adc_source`
-(the monitors read two ADC sources) or `count`.
+(the monitors read two ADC sources) or `count`. An ADC monitor samples on the capture engine, so a run
+with one cannot have the run option `capture`, not even an LA-only one: `BP0112`, `reason` `engine`,
+naming the monitor. Its result entry has the samples' `min`, `max` and the reaction instead.
+
+Reaction: from the violating sample to `safe_state`'s first bounded GPIO write on the wire, 44 us
+measured (50 us bound); from a pin's edge, at most `every` plus `max_slip_us` more.
 
 **`max_duration=`** on `gpio` high, low, set and open_drain, `dac_output` with a level, `power_on` and
 `current_out` (body only, known before the run) limits how long that output stays away from its default:
 a pin's state before the run, 0 V, off, 0 A. The step starts (or restarts) the output's timer; a later
 write of the default stops it. When the timer runs out the pod puts the output back to its default at
 once, records a `max_duration` fault and runs `safe_state` and `finally`. An output still timed when the
-run ends is put back too (`at_run_end`). At most 8 outputs.
+run ends is put back too (`at_run_end`). At most 8 outputs. A pin that was an output before the run and
+that the body only writes levels to is put back with a bounded write (within about 10 us of the expiry);
+other outputs go through their command (a pin's mode change, the DAC, a rail over I2C: about 0.1 to 1 ms
+late, `late_us`).
+
+A body's last `sleep()` holds the run: `power_on(..., max_duration=50 * ms)` then `sleep(100 * ms)` keeps
+the rail on (and its timer running) for the 100 ms, as the same lines with a step after them would.
 
 **Link loss.** A run whose connection closes trips at once (reason `link`, a `connection` fault), sync or
 async. With `link_timeout_ms` (200 to 600000, 0 off) any command received on the run's connection keeps
