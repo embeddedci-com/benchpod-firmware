@@ -1744,6 +1744,21 @@ static void test_hard(void)
         CHECK(prep(&r, k39, NULL, &e) == 0 && r.nhard < 3, "40 us: %u hard %s", r.nhard, e.msg);
         seq_run_free(&r);
     }
+    /* bench b0573c21: a first run after a boot (no cached ratio: the sync edges 10 ms apart) with steps 41 us apart from
+       t0. The refinement ran after every apply (each one past the 10 ms span) and every second step lost its edge. */
+    {
+        static const char *k8 = "def f(bp):\n    bp.gpio(3).high()\n    sleep(41 * us)\n    bp.gpio(3).low()\n    sleep(41 * us)\n"
+                                "    bp.gpio(3).high()\n    sleep(41 * us)\n    bp.gpio(3).low()\n    sleep(41 * us)\n"
+                                "    bp.gpio(3).high()\n    sleep(41 * us)\n    bp.gpio(3).low()\n    sleep(41 * us)\n"
+                                "    bp.gpio(3).high()\n    sleep(41 * us)\n    bp.gpio(3).low()\n";
+        hard_reset();
+        CHECK(prep(&r, k8, NULL, &e) == 0 && r.nhard == 8, "41 us x8: %u hard %s", r.nhard, e.msg);
+        seq_run_sync(&r);
+        res = r.result ? r.result : "";
+        CHECK(strstr(res, "\"hard_steps\":8") && !strstr(res, "guarantee_broken") && !strstr(res, "ran_bounded") && g_applies == 8,
+              "no cached ratio, 41 us apart: %u applied: %s", g_applies, res);
+        seq_run_free(&r);
+    }
     hard_reset();
     seq_hard_k_cache = 0.096 * (1 + 39e-6);
     static const char *k50 = "def f(bp):\n    bp.gpio(3).high()\n    sleep(50 * us)\n    bp.gpio(3).low()\n    sleep(50 * us)\n"

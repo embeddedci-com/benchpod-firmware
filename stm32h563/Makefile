@@ -591,6 +591,10 @@ COLD_OS_OBJS2 := cloud_extras cloud_caps cloud_caps_hw lan_tls_resume tls13_hs_f
                  usb_host_reply wifi_scan esp_part_table module_link sys_health die_health vdd_sag net_evict \
                  bp_json bp_errors command_handler dns igmp ip4_frag icmp altcp_alloc
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS2))): CFLAGS += -Os
+# And (2026-12-10, flash for the sequence work): the PKA (a TLS handshake's ECDSA/ECDH, under 1 ms of its
+# 150 ms), the RCC setup (boot and clock switches) and the Ethernet diagnostics (a command).
+COLD_OS_OBJS3 := stm32h5xx_hal_pka pka_ecc stm32h5xx_hal_rcc eth_diag
+$(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS3))): CFLAGS += -Os
 $(BUILD_DIR)/mbedtls/lms.o $(BUILD_DIR)/mbedtls/lmots.o: CFLAGS += -Os
 # monocypher (Ed25519 verify of a firmware image, X25519 for the pairing): once per update or session.
 $(BUILD_DIR)/monocypher.o $(BUILD_DIR)/monocypher-ed25519.o: CFLAGS += -Os

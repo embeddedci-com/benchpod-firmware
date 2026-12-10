@@ -538,6 +538,10 @@ SEQ_PATH_TEXT static uint64_t mulq32(uint64_t a, uint64_t b)
     return ((ah * bh) << 32) + al * bh + ah * bl + ((al * bl) >> 32);
 }
 
+/* Saturating conversions for the refinement (hardware VCVT; the host's casts are undefined past the range) */
+SEQ_PATH_TEXT static int32_t i_sat(int64_t v) { return v > INT32_MAX ? INT32_MAX : v < -INT32_MAX ? -INT32_MAX : (int32_t)v; }
+SEQ_PATH_TEXT static int32_t f2i_sat(float v) { return v >= 2147483520.0f ? INT32_MAX : v <= -2147483520.0f ? -INT32_MAX : (int32_t)v; }
+
 /* One unarmed edge at a known tick: the tick and its timestamp (raw). 0 or -1. */
 SEQ_COLD static int hard_edge(seq_run_t *r, uint64_t *tick, uint32_t *ts)
 {
@@ -696,7 +700,7 @@ SEQ_PATH_TEXT SEQ_COLD static int run_hard(seq_run_t *r, unsigned i, uint64_t fi
     if (lq > (1ll << 30)) lq = 1ll << 30;
     if (lq < -(1ll << 30)) lq = -(1ll << 30);
     /* ns = clocks * 1e9 / 24e6 = Q16 * 0.000635783: * 2730667 >> 32 (0.4 ppm) */
-    const int64_t lns = (lq * 2730667ll) / 4294967296ll;
+    const int64_t lns = (lq * 2730667ll) >> 32;   /* a shift: the 64-bit division was a libgcc call off the cached path */
     rs->late_ns = (int32_t)lns;
     rs->late_us = (rs->late_ns + 500) / 1000;
     rs->fpga_ts = ts + (st->lat_hclk + 1u) / 2u;
@@ -709,16 +713,20 @@ SEQ_PATH_TEXT SEQ_COLD static int run_hard(seq_run_t *r, unsigned i, uint64_t fi
     const uint64_t over = al > SEQ_HARD_TOL_NS ? (al - SEQ_HARD_TOL_NS > (1u << 20) ? (1u << 20) : al - SEQ_HARD_TOL_NS) : 0u;
     if (over * base > 8ull * (fire - r->hl_tick) || (b[0] & (SEQ_HS_DEFERRED | SEQ_HS_COLLISION | SEQ_HS_REPLACED)))
         rs->hard |= SEQ_HR_BROKEN;
-    else if (fire - r->hs_tick > HARD_SPAN_TICKS) {
-        /* a longer base: the ratio from the sync edge to this apply. One Newton step each way on the fixed-point
-           ratios; the corrections (ppm of them) in hardware single precision. */
+    else if (fire - r->hs_tick > HARD_SPAN_TICKS && fire - r->hs_tick >= 2u * (r->hl_tick - r->hs_tick)) {
+        /* a longer base, once it has doubled: the ratio from the sync edge to this apply. One Newton step each way on
+           the fixed-point ratios; the corrections (ppm of them) in hardware single precision, no libgcc conversion.
+           Not at every apply: with no cached ratio (the sync edges 10 ms apart, so every step was past the span) it ran
+           after each one and the next step 41 us later found its edge gone (bench, b0573c21: every second step). */
         const uint64_t dt = fire - r->hs_tick;
         const int64_t dc = ts - r->hs_ts;
         if (dc > 0) {
+            CPU_COST(500u);
             const int64_t et = (int64_t)(dt << 16) - (int64_t)mulq32((uint64_t)dc << 16, r->h_rq);   /* Q16 ticks */
             const int64_t ec = ((int64_t)dc << 16) - (int64_t)mulq32(dt, r->h_kq);                  /* Q16 clocks */
-            r->h_rq += (int64_t)((float)et * (65536.0f / (float)dc));
-            r->h_kq += (int64_t)((float)ec * (4294967296.0f / (float)dt));
+            const float fdt = (float)(uint32_t)(dt >> 8) * 256.0f, fdc = (float)(uint32_t)((uint64_t)dc >> 8) * 256.0f;
+            r->h_rq += f2i_sat((float)i_sat(et >> 8) * (16777216.0f / fdc));
+            r->h_kq += f2i_sat((float)i_sat(ec >> 8) * (1099511627776.0f / fdt));
             r->hl_tick = fire;
             r->hl_ts = ts;
         }
