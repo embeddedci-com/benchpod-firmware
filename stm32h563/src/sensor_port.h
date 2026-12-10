@@ -24,13 +24,27 @@ size_t   sensor_port_heap_free(void);    /* for the out-of-memory message */
    refusal sensor_define would give after the upload: asked before the first chunk). */
 #define SM_COMPILE_REFUSED (-1000)   /* sensor_port_compile: no compile ran, err holds the reason */
 int  sensor_port_compile_ready(char *err, size_t cap);
-/* sd_compile's own result (SD_OK, or SD_E_* with *se filled), or SM_COMPILE_REFUSED with err set. */
-int  sensor_port_compile(const char *json, size_t json_len, void *prog, size_t prog_cap, void *work,
-                         size_t work_cap, size_t *prog_len, sd_err_t *se, char *err, size_t cap);
-
-/* The stimulus compiler (sd_stim_compile), the same way: SM_COMPILE_REFUSED with err set, or its result. */
-int  sensor_port_stim_compile(const char *json, size_t json_len, void *prog, size_t prog_cap, size_t *prog_len,
-                              sd_err_t *se, char *err, size_t cap);
+/* sensor_define and sensor_stimulus after their upload (sensor_def_up.c, in the prog image with the compilers): compile,
+   the program at its own size (sensor_port_alloc), the instance (or the stimulus) initialized, the reply's fields
+   written to e. 1 ok, -1 with err set. */
+typedef struct {
+    const char *json;  size_t json_len;
+    const char *inst;  bool dry_run;
+    sd_inst_t  *in;                 /* the caller's: initialized on success, its program in prog */
+    bp_emit_t  *e;     char *err;  size_t cap;
+    uint8_t    *prog;  size_t plen; /* out */
+} sd_define_args_t;
+typedef struct {
+    const char *json;  size_t json_len;
+    bool        dry_run;
+    bp_emit_t  *e;     char *err;  size_t cap;
+    uint8_t    *prog;  size_t plen; /* out: NULL on a dry run */
+} sd_stim_define_args_t;
+int  sd_define_up(sd_define_args_t *a);
+int  sd_stim_define_up(sd_stim_define_args_t *a);
+/* Those in an XIP session on the pod: their result, or SM_COMPILE_REFUSED with err set (no compile ran). */
+int  sensor_port_define(sd_define_args_t *a);
+int  sensor_port_stim_define(sd_stim_define_args_t *a);
 
 /* The running gateware image: 0 loop, 1 deep, 2 emulation, -1 unknown. */
 int  sensor_port_image(void);

@@ -8,6 +8,7 @@
  * SCLDEL=5) — conservative for bring-up; can be raised to 400 kHz once proven.
  */
 #include "i2c_bus.h"
+#include "clk_sel.h"
 #include "tca9554.h"
 #include "stm32h5xx_hal.h"
 #include "board_pins.h"
@@ -215,7 +216,7 @@ int i2c_bus_init_on(i2c_bus_id_t bus)
         pclk.PeriphClockSelection = RCC_PERIPHCLK_I2C1;
         pclk.I2c1ClockSelection = RCC_I2C1CLKSOURCE_HSI;
     }
-    if (HAL_RCCEx_PeriphCLKConfig(&pclk) != HAL_OK) {
+    if (clk_sel(&pclk) != HAL_OK) {
         LOG_E("[i2c] ERROR: %s kernel clock config failed\n", b->name);
         return -1;
     }

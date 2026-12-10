@@ -13,6 +13,7 @@
  * The SLIP protocol and the write sequence are in esp_rom_job.c.
  */
 #include "esp_rom_flash.h"
+#include "clk_sel.h"
 #include "esp_rom_job.h"
 #include "esp_rom_run.h"
 #include "esp_part_table.h"
@@ -91,7 +92,7 @@ static void uart_init(uint32_t baud)
     RCC_PeriphCLKInitTypeDef p = {0};
     p.PeriphClockSelection = RCC_PERIPHCLK_USART1;
     p.Usart1ClockSelection = RCC_USART1CLKSOURCE_PCLK2;
-    HAL_RCCEx_PeriphCLKConfig(&p);
+    clk_sel(&p);
 
     GPIO_InitTypeDef g = {0};
     g.Mode = GPIO_MODE_AF_PP; g.Pull = GPIO_NOPULL;

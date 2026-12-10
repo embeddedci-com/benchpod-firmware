@@ -62,7 +62,7 @@ typedef enum { XIP_IMG_USB = 0, XIP_IMG_PROG, XIP_IMG_SEQ, XIP_IMG_SEQP, XIP_IMG
 
 #define XIP_TABLE_MAGIC  0x50495842u   /* "BXIP" */
 #define XIP_ABI          4u            /* the usb image: bump when its table's entries change meaning */
-#define XIP_PROG_ABI     3u            /* the prog image */
+#define XIP_PROG_ABI     4u            /* the prog image */
 #define XIP_SEQ_ABI      4u            /* the seq image (2: prepare and result moved to seqp; 3: the result back; 4: the result to seqx) */
 #define XIP_SEQP_ABI     3u            /* the seqp image (2: the result moved to seq; 3: prepare in two parts, FINISH) */
 #define XIP_SEQX_ABI     1u            /* the seqx image */
@@ -89,8 +89,8 @@ enum {
 enum {
     XIP_PROG_FN_SELFTEST = 0,  /* uint32_t (*)(uint32_t seed) */
     XIP_PROG_FN_CALL,          /* int (*)(prog_ctx_t *ctx, unsigned proto, unsigned op): prog_flash.h */
-    XIP_PROG_FN_SD_COMPILE,    /* int (*)(sd_compile_args_t *): sd_compile, the sensor definition compiler (sensor_def.h) */
-    XIP_PROG_FN_STIM_COMPILE,  /* int (*)(sd_stim_compile_args_t *): sd_stim_compile, the stimulus compiler (sensor_def.h) */
+    XIP_PROG_FN_SD_COMPILE,    /* int (*)(sd_define_args_t *): sd_define_up, sensor_define after its upload (sensor_port.h) */
+    XIP_PROG_FN_STIM_COMPILE,  /* int (*)(sd_stim_define_args_t *): sd_stim_define_up, sensor_stimulus after its upload */
     XIP_PROG_FN_COUNT
 };
 

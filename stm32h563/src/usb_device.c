@@ -23,6 +23,7 @@
  * uncached. See the UID read note in board_uid.h.
  */
 #include "pod_policy.h"
+#include "clk_sel.h"
 #include "usb_device.h"
 #if defined(BENCHPOD_USB_HOST)
 #include "usb_host.h"
@@ -61,7 +62,7 @@ static void usb_hw_init(void)
     /* USB kernel clock = HSI48. */
     pclk.PeriphClockSelection = RCC_PERIPHCLK_USB;
     pclk.UsbClockSelection = RCC_USBCLKSOURCE_HSI48;
-    HAL_RCCEx_PeriphCLKConfig(&pclk);
+    clk_sel(&pclk);
 
     /* Trim HSI48 to USB SOF via the clock-recovery system. */
     __HAL_RCC_CRS_CLK_ENABLE();
@@ -113,7 +114,7 @@ static bool usb_clock_host(void)
     pclk.PLL3.PLL3VCOSEL      = RCC_PLL3_VCORANGE_WIDE;   /* 192..836 MHz (480) */
     pclk.PLL3.PLL3FRACN       = 0;
     pclk.PLL3.PLL3ClockOut    = RCC_PLL3_DIVQ;
-    return HAL_RCCEx_PeriphCLKConfig(&pclk) == HAL_OK;
+    return clk_sel(&pclk) == HAL_OK;
 }
 
 /* Back to HSI48 (the CRS kept its settings and trims again once the host's SOF arrives),
@@ -123,7 +124,7 @@ static void usb_clock_device(void)
     RCC_PeriphCLKInitTypeDef pclk = {0};
     pclk.PeriphClockSelection = RCC_PERIPHCLK_USB;
     pclk.UsbClockSelection    = RCC_USBCLKSOURCE_HSI48;
-    HAL_RCCEx_PeriphCLKConfig(&pclk);
+    clk_sel(&pclk);
     __HAL_RCC_PLL3_DISABLE();
 }
 

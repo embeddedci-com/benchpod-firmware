@@ -23,6 +23,7 @@
  * APS6404L datasheet.
  */
 #include "psram.h"
+#include "clk_sel.h"
 #include "board_pins.h"
 #include "ice40_flash.h"
 #include "pico_compat.h"
@@ -382,7 +383,7 @@ PSRAM_COLD int psram_init(void)
     /* OCTOSPI1 kernel clock = HCLK (250 MHz). */
     pclk.PeriphClockSelection = RCC_PERIPHCLK_OSPI;
     pclk.OspiClockSelection = RCC_OSPICLKSOURCE_HCLK;
-    HAL_RCCEx_PeriphCLKConfig(&pclk);
+    clk_sel(&pclk);
     __HAL_RCC_OSPI1_CLK_ENABLE();
 
     hxspi.Instance = OCTOSPI1;

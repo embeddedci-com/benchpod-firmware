@@ -6,6 +6,7 @@
  * RNG kernel clock = HSI48 (enabled here if not already on for USB).
  */
 #include "rng.h"
+#include "clk_sel.h"
 #include "pico/rand.h"
 #include "stm32h5xx_hal.h"
 
@@ -47,7 +48,7 @@ static void rng_init(void)
 
     pclk.PeriphClockSelection = RCC_PERIPHCLK_RNG;
     pclk.RngClockSelection = RCC_RNGCLKSOURCE_HSI48;
-    (void)HAL_RCCEx_PeriphCLKConfig(&pclk);
+    (void)clk_sel(&pclk);
 
     __HAL_RCC_RNG_CLK_ENABLE();
     hrng.Instance = RNG;

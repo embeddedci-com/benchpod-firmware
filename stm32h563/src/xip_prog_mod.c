@@ -7,15 +7,15 @@
  * static state; internal code starts one operation at a time through XIP_PROG_FN_CALL
  * (prog_xip_call in prog_job.c).
  *
- * The sensor definition compiler (sensor_def_compile.c and sensor_def_expr.c) and the stimulus
- * compiler (sensor_stim_cc.c), linked into
- * .xip_prog by name) is in this image too: it runs only when a definition is uploaded
- * (sensor_port_compile in sensor_port.c, inside a session on the hw worker). It keeps no static
+ * The sensor definition compiler (sensor_def_compile.c and sensor_def_expr.c), the stimulus
+ * compiler (sensor_stim_cc.c) and what runs after an upload (sensor_def_up.c: the program kept, the
+ * instance initialized, the reply), linked into .xip_prog by name, are in this image too: they run only when
+ * a definition is uploaded (sensor_port_define in sensor_port.c, inside a session on the hw worker). It keeps no static
  * state (its working memory is the caller's work buffer) and reaches the JSON reader, the VM and
  * the instance code, which stay in internal flash, as ordinary calls. */
 #include "xip_image.h"
 #include "prog_flash.h"
-#include "sensor_def.h"
+#include "sensor_port.h"
 
 #include <stdint.h>
 
@@ -45,19 +45,9 @@ static int dispatch(prog_ctx_t *ctx, unsigned proto, unsigned op)
     }
 }
 
-/* sd_compile with its arguments in one struct; its own return value (SD_OK or SD_E_*). */
-static int sd_compile_entry(void *ctx)
-{
-    sd_compile_args_t *a = (sd_compile_args_t *)ctx;
-    return sd_compile(a->json, a->json_len, a->prog, a->prog_cap, a->work, a->work_cap, a->prog_len, a->err);
-}
-
-/* sd_stim_compile with its arguments in one struct; its own return value. */
-static int stim_compile_entry(void *ctx)
-{
-    sd_stim_compile_args_t *a = (sd_stim_compile_args_t *)ctx;
-    return sd_stim_compile(a->json, a->json_len, a->prog, a->prog_cap, a->prog_len, a->err);
-}
+/* sensor_define and sensor_stimulus after the upload (sensor_def_up.c): compile, initialize, the reply. */
+static int sd_compile_entry(void *ctx) { return sd_define_up((sd_define_args_t *)ctx); }
+static int stim_compile_entry(void *ctx) { return sd_stim_define_up((sd_stim_define_args_t *)ctx); }
 
 __attribute__((section(".xip_prog.table"), used))
 const xip_table_t xip_prog_table = {

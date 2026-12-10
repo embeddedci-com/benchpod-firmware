@@ -8,6 +8,7 @@
  * taps (R178/R179) settles comfortably inside that window.
  */
 #include "mcu_adc.h"
+#include "clk_sel.h"
 #include "stm32h5xx_hal.h"
 #include "board_pins.h"
 #include "bp_log.h"
@@ -54,7 +55,7 @@ int mcu_adc_init(void)
     RCC_PeriphCLKInitTypeDef pclk = {0};
     pclk.PeriphClockSelection = RCC_PERIPHCLK_ADCDAC;
     pclk.AdcDacClockSelection = RCC_ADCDACCLKSOURCE_HSI;
-    if (HAL_RCCEx_PeriphCLKConfig(&pclk) != HAL_OK) return -1;
+    if (clk_sel(&pclk) != HAL_OK) return -1;
 
     __HAL_RCC_ADC_CLK_ENABLE();
 
