@@ -1828,6 +1828,7 @@ static void test_uart_wait_hard(void)
     seq_run_t r; seq_err_t e;
     static const char *k =
         "def f(bp):\n"
+        "    bp.power_status()\n"
         "    bp.uart.wait_for(b\"APP_OK\", timeout=5 * s)\n"
         "    bp.gpio(5).high()\n"
         "    sleep(100 * us)\n"

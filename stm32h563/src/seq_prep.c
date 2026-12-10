@@ -964,7 +964,8 @@ static void hard_pass(seq_run_t *r, uint32_t bit_ns)
         const int64_t pe = st->dec && t - ns_of(st->dec - 1u) > prev_end ? t - ns_of(st->dec - 1u) : prev_end;   /* every path to it */
         if (st->xf & SEQ_XF_WAIT) {   /* the steps after it start once its edge is seen */
             const int64_t d = t + wait_det(st, bit_ns);
-            if (d > prev_end) prev_end = d;
+            /* a UART or CAN wait starts after the steps before it are done (a transfer too): its match is the time */
+            if (d > prev_end || st->wedge >= SEQ_EDGE_UART) prev_end = d;
             continue;
         }
         const seq_frame_t *f = st->frame != SQ_NONE ? (const seq_frame_t *)(const void *)(r->pool + st->frame) : NULL;

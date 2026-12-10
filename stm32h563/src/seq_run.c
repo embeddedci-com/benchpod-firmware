@@ -737,6 +737,7 @@ SEQ_COLD static void uart_begin(seq_run_t *r, const seq_pstep_t *st)
     r->un = 0;
     const bool can = st->wedge == SEQ_EDGE_CAN;
     if (!can) uart_end_now(r);   /* an earlier UART wait's */
+    async_poll(r, true);         /* the steps after it are planned from its match alone: no transfer runs on */
     if (can ? r->h.can && r->h.can(r->h.ctx, SEQ_UART_BEGIN, NULL, 0) == 0
             : r->h.uart && r->h.uart(r->h.ctx, SEQ_UART_BEGIN, (unsigned)st->pin, (unsigned)st->lo, (uint32_t)st->hi, NULL, 0) == 0) {
         r->w_set = now_ext(r);
