@@ -596,9 +596,11 @@ $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS2))): CFLAGS += -Os
 # Then (2026-12-10) the rest of the SCPI parser library (parser.c is above): per SCPI command, like parser.c; the
 # flash programming HAL (updates), the HAL's init, main.c (boot), the pull setup (la_pull, pull_exp: per command,
 # I2C bound), the DAP's target identification and the pin programmers' command layer.
+# Then (2026-12-10, flash for sequence tasks) esp_dut_flash.c -0.4 KB: the ESP32 DUT flash's glue and state
+# machine, stepped by the hw worker at the UART's pace (115200 to 921600 baud); the protocol is unchanged.
 COLD_OS_OBJS3 := stm32h5xx_hal_pka pka_ecc stm32h5xx_hal_rcc eth_diag \
                  utils lexer expression units minimal ieee488 error fifo \
-                 stm32h5xx_hal_flash stm32h5xx_hal_flash_ex stm32h5xx_hal main la_pull pull_exp dap_id command_handler_prog
+                 stm32h5xx_hal_flash stm32h5xx_hal_flash_ex stm32h5xx_hal main la_pull pull_exp dap_id command_handler_prog esp_dut_flash
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS3))): CFLAGS += -Os
 $(BUILD_DIR)/mbedtls/lms.o $(BUILD_DIR)/mbedtls/lmots.o: CFLAGS += -Os
 # monocypher (Ed25519 verify of a firmware image, X25519 for the pairing): once per update or session.
