@@ -387,7 +387,16 @@ typedef struct {
     uint8_t  mark_level;
     uint32_t bit_ns;
     uint16_t body_pins;        /* pins a body step names (phase 5b: a safe_state step on another pin runs bounded) */
+    uint16_t body_mode;        /* pins a body step does more to than write an output level */
+    uint16_t out_ok;           /* pins that are outputs when the body starts (before the run or set in setup) */
+    bool     out_init;
 } seq_sp_t;
+
+/* A gpio write of an output level (its frame is the same whatever level the pin had: a safe_state step on such a pin) */
+static bool out_write(const seq_pstep_t *st, const char *req)
+{
+    return !st->dyn && !strncmp(req, "{\"cmd\":\"gpio\",\"la\":", 19) && strstr(req, "\"mode\":\"output\"") != NULL;
+}
 
 static void req_verb(const seq_run_t *r, const seq_pstep_t *st, char *out, size_t cap)
 {
@@ -585,7 +594,12 @@ static int split_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx,
     st->conflict = -1;
     st->frame = SQ_NONE;
     if (trig) st->xf |= SEQ_XF_TRIGGER;
-    if (timed) sp->body_pins |= pins;
+    if (!sp->out_init) {   /* the outputs before the run (the pod's table, through the planner image) */
+        sp->out_init = true;
+        for (unsigned la = 1; la <= 14u && r->h.pin_before; la++) if (r->h.pin_before(r->h.ctx, la) >= 0) sp->out_ok |= (uint16_t)(1u << (la - 1u));
+    }
+    if (st->sec == SQ_SEC_SETUP) { if (out_write(st, req)) sp->out_ok |= pins; else sp->out_ok &= (uint16_t)~touches(verb, pins); }
+    if (timed) { sp->body_pins |= pins; if (!out_write(st, req)) sp->body_mode |= pins; }
     if (timed && !sp->body_seen) { int rc = body_start(r, sp, e); if (rc) return rc; }
     if (timed && r->mark_la > 0 && (pins & (1u << (r->mark_la - 1)))) {
         char m[SEQ_MSG_MAX];
@@ -1308,7 +1322,9 @@ static int split_aux(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx, 
     const bool rd = !strcmp(req, "{\"cmd\":\"gpio\"}");
     const bool mon = st->sec == SQ_SEC_MON;
     const seq_split_def_t *d = st->dyn ? NULL : seq_split_def(verb);
-    if (!mon && (strcmp(verb, "gpio") || rd || (pins & (sp->body_pins | sp->unknown)))) d = NULL;
+    /* a safe gpio step: on a pin the body leaves alone, or one that stays an output the body only writes levels to */
+    const bool level_only = out_write(st, req) && !(pins & sp->body_mode) && (pins & sp->out_ok) == pins;
+    if (!mon && (strcmp(verb, "gpio") || rd || (pins & sp->unknown) || ((pins & sp->body_pins) && !level_only))) d = NULL;
     if (mon && !rd && (relies(verb, pins) & sp->unknown)) d = NULL;
     st->conflict = -1;
     st->frame = SQ_NONE;

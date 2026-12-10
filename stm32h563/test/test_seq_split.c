@@ -2412,9 +2412,19 @@ static void test_safety(void)
     CHECK(r.miss_step < 0 && wire_has(CMD_GPIO_SET, 4, 1) == 1, "miss_ignore: stopped at %d", r.miss_step);
     seq_run_free(&r);
 
-    /* the safe step is best effort when the body drives its pin */
+    /* the safe step is best effort when the body may change what its frame depends on: a pin not yet an output when
+       the body starts, a pin the body makes an input */
     CHECK(prep(&r, "def f(bp):\n    with safe_state():\n        bp.gpio(3).low()\n    bp.gpio(3).high()\n    sleep(1 * ms)\n", NULL, &e) == 0, "prepare: %s", e.msg);
     CHECK(r.steps[r.safe0].level == SEQ_LV_BEST_EFFORT, "safe on a body pin: level %u", r.steps[r.safe0].level);
+    seq_run_free(&r);
+    CHECK(prep(&r, "def f(bp):\n    with setup():\n        bp.gpio(3).low()\n    with safe_state():\n        bp.gpio(3).low()\n    bp.gpio(3).high()\n    sleep(1 * ms)\n"
+               "    bp.gpio(3).input()\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    CHECK(r.steps[r.safe0].level == SEQ_LV_BEST_EFFORT, "safe on a pin the body makes an input: level %u", r.steps[r.safe0].level);
+    seq_run_free(&r);
+    /* ... and bounded on an output (set in setup) the body only writes levels to */
+    CHECK(prep(&r, "def f(bp):\n    with setup():\n        bp.gpio(6).low()\n    with safe_state():\n        bp.gpio(6).high()\n    bp.gpio(6).low()\n    sleep(1 * ms)\n"
+               "    bp.gpio(6).high()\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    CHECK(r.steps[r.safe0].level == SEQ_LV_BOUNDED, "safe on an output the body writes: level %u", r.steps[r.safe0].level);
     seq_run_free(&r);
     g_hard = true;
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
