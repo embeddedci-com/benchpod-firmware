@@ -251,16 +251,14 @@ int  sensor_port_compile_ready(char *err, size_t cap) {
     snprintf(err, cap, "%s", g_fpga.compile_refuse);
     return -1;
 }
-int  sensor_port_compile(const char *json, size_t n, void *prog, size_t prog_cap, void *work, size_t work_cap,
-                         size_t *prog_len, sd_err_t *se, char *err, size_t cap) {
-    if (sensor_port_compile_ready(err, cap) != 0) return SM_COMPILE_REFUSED;
+int  sensor_port_define(sd_define_args_t *a) {
+    if (sensor_port_compile_ready(a->err, a->cap) != 0) return SM_COMPILE_REFUSED;
     g_fpga.compiles++;
-    return sd_compile(json, n, prog, prog_cap, work, work_cap, prog_len, se);
+    return sd_define_up(a);
 }
-int  sensor_port_stim_compile(const char *json, size_t n, void *prog, size_t prog_cap, size_t *prog_len,
-                              sd_err_t *se, char *err, size_t cap) {
-    if (sensor_port_compile_ready(err, cap) != 0) return SM_COMPILE_REFUSED;
-    return sd_stim_compile(json, n, prog, prog_cap, prog_len, se);
+int  sensor_port_stim_define(sd_stim_define_args_t *a) {
+    if (sensor_port_compile_ready(a->err, a->cap) != 0) return SM_COMPILE_REFUSED;
+    return sd_stim_define_up(a);
 }
 int  sensor_port_image(void) { return g_fpga.image; }
 int  sensor_port_load_emulation(char *err, size_t cap) {

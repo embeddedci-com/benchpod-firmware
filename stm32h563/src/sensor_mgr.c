@@ -844,26 +844,6 @@ SM_COLD static int upload_chunk(bool stim, const char *inst, uint32_t offset, ui
     return 1;
 }
 
-static void emit_params(bp_emit_t *e, sd_inst_t *in) {
-    unsigned np = sd_n_params(in);
-    bp_emit_raw(e, ",\"params\":[");
-    for (unsigned i = 0; i < np; i++) {
-        sd_param_info_t pi;
-        if (sd_param_info(in, i, &pi) != SD_OK) continue;
-        /* the reply must stay whole: cut the list (and say so) before it would not fit */
-        if (e->cap - e->len < 160u) { bp_emit_raw(e, "],\"params_cut\":true"); return; }
-        bp_emit_raw(e, i ? ",{\"key\":" : "{\"key\":");
-        emit_strn(e, pi.key, pi.key_len);
-        bp_emit_raw(e, ",\"unit\":");
-        emit_strn(e, pi.unit ? pi.unit : "", pi.unit ? pi.unit_len : 0);
-        bp_emit_raw(e, ",\"min\":"); emit_num(e, pi.min);
-        bp_emit_raw(e, ",\"max\":"); emit_num(e, pi.max);
-        bp_emit_raw(e, ",\"default\":"); emit_num(e, pi.def);
-        bp_emit_raw(e, "}");
-    }
-    bp_emit_raw(e, "]");
-}
-
 SM_COLD int sm_define_chunk(const char *inst, uint32_t offset, uint32_t total, const uint8_t *data, size_t n,
                     bool dry_run, bp_emit_t *e, char *err, size_t cap) {
     la_pins_set_owner_namer(sm_slot_name);
@@ -874,89 +854,21 @@ SM_COLD int sm_define_chunk(const char *inst, uint32_t offset, uint32_t total, c
     int rc = upload_chunk(false, inst, offset, total, data, n, SD_JSON_MAX, err, cap);
     if (rc <= 0) return rc;
 
-    /* compile: the program and the compiler's scratch only for this call */
-    void *prog = sensor_port_alloc(SD_PROG_MAX);
-    void *work = sensor_port_alloc(SD_COMPILE_WORK);
+    /* compile, the instance and the reply: the prog XIP image on the pod (sensor_def_up.c) */
     sd_inst_t *in = sensor_port_alloc(sizeof(sd_inst_t));
-    if (!prog || !work || !in) {
-        sensor_port_free(prog); sensor_port_free(work); sensor_port_free(in);
+    if (!in) {
         seterr(err, cap, "out of memory: compiling needs %lu bytes, %lu free",
                (unsigned long)(SD_PROG_MAX + SD_COMPILE_WORK + sizeof(sd_inst_t)), (unsigned long)sensor_port_heap_free());
         upload_drop();
         return -1;
     }
-    size_t plen = 0;
-    sd_err_t se;
-    rc = sensor_port_compile((const char *)s_up.buf, total, prog, SD_PROG_MAX, work, SD_COMPILE_WORK, &plen, &se,
-                             err, cap);
-    sensor_port_free(work);
+    sd_define_args_t a = { (const char *)s_up.buf, total, inst, dry_run, in, e, err, cap, NULL, 0 };
+    rc = sensor_port_define(&a);
     upload_drop();
-    if (rc == SM_COMPILE_REFUSED) {   /* no compile ran (a capture started meanwhile, ...): err says why */
-        sensor_port_free(prog); sensor_port_free(in);
-        return -1;
-    }
-    if (rc != SD_OK) {
-        char m[160];
-        sd_err_format(&se, m, sizeof(m));
-        seterr(err, cap, "invalid definition: %s", m);
-        sensor_port_free(prog); sensor_port_free(in);
-        return -1;
-    }
-    /* the program at its own size */
-    uint8_t *p = sensor_port_alloc(plen);
-    if (!p) {
-        seterr(err, cap, "out of memory: the program needs %lu bytes", (unsigned long)plen);
-        sensor_port_free(prog); sensor_port_free(in);
-        return -1;
-    }
-    memcpy(p, prog, plen);
-    sensor_port_free(prog);
-    if (sd_inst_init(in, p, plen, &se) != SD_OK) {
-        char m[160];
-        sd_err_format(&se, m, sizeof(m));
-        seterr(err, cap, "invalid definition: %s", m);
-        sensor_port_free(p); sensor_port_free(in);
-        return -1;
-    }
-    sd_kind_t kind = sd_kind(in);
-
-    /* the reply */
-    size_t nl = 0, ll = 0;
-    const char *nm = sd_name(in, &nl), *lb = sd_label(in, &ll);
-    bp_emit_raw(e, "\"instance\":");
-    bp_emit_jstr(e, inst);
-    bp_emit(e, ",\"kind\":\"%s\",\"name\":", kind_name(kind));
-    emit_strn(e, nm, nl);
-    bp_emit_raw(e, ",\"label\":");
-    emit_strn(e, lb, ll);
-    bp_emit(e, ",\"program_bytes\":%lu", (unsigned long)plen);
-    if (dry_run) bp_emit_raw(e, ",\"dry_run\":true");
-    if (kind == SD_KIND_I2C || kind == SD_KIND_SPI) {
-        sd_bus_info_t bi;
-        if (sd_bus_info(in, &bi) == SD_OK && kind == SD_KIND_I2C) {
-            bp_emit(e, ",\"i2c\":{\"address\":\"0x%02X\",\"alt_addresses\":[", bi.address);
-            for (unsigned k = 0; k < bi.n_alt; k++) bp_emit(e, "%s\"0x%02X\"", k ? "," : "", bi.alt[k]);
-            bp_emit_raw(e, "]}");
-        } else if (kind == SD_KIND_SPI) {
-            bp_emit(e, ",\"spi\":{\"mode\":%u}", bi.spi_mode);
-        }
-    } else if (kind == SD_KIND_UART) {
-        sd_uart_info_t ui;
-        if (sd_uart_info(in, &ui) == SD_OK)
-            bp_emit(e, ",\"uart\":{\"baud\":%lu,\"format\":\"%u%c%u\"}", (unsigned long)ui.baud, ui.data_bits,
-                    ui.parity ? ui.parity : 'N', ui.stop_bits);
-    } else if (kind == SD_KIND_ANALOG) {
-        sd_analog_info_t ai;
-        if (sd_analog_info(in, &ai) == SD_OK) {
-            bp_emit(e, ",\"analog\":{\"output\":\"%s\",\"min\":", ai.current ? "current" : "voltage");
-            emit_num(e, ai.min);
-            bp_emit_raw(e, ",\"max\":");
-            emit_num(e, ai.max);
-            bp_emit_raw(e, "}");
-        }
-    }
-    emit_params(e, in);
-
+    if (rc != 1) { sensor_port_free(in); return -1; }   /* refused (a capture started meanwhile, ...) or invalid: err says why */
+    uint8_t *p = a.prog;
+    const size_t plen = a.plen;
+    const sd_kind_t kind = sd_kind(in);
     if (dry_run) { sensor_port_free(p); sensor_port_free(in); return 1; }
 
     /* keep it: a running instance of that name is replaced */
@@ -993,39 +905,13 @@ SM_COLD int sm_stim_chunk(uint32_t offset, uint32_t total, const uint8_t *data, 
     if (offset == 0 && sensor_port_compile_ready(err, cap) != 0) return -1;   /* the compiler runs from xip_prog */
     int rc = upload_chunk(true, "", offset, total, data, n, SD_JSON_MAX, err, cap);
     if (rc <= 0) return rc;
-    void *prog = sensor_port_alloc(SD_STIM_MAX);
-    if (!prog) { upload_drop(); seterr(err, cap, "out of memory: compiling needs %u bytes", SD_STIM_MAX); return -1; }
-    size_t plen = 0;
-    sd_err_t se;
-    rc = sensor_port_stim_compile((const char *)s_up.buf, total, prog, SD_STIM_MAX, &plen, &se, err, cap);
+    sd_stim_define_args_t a = { (const char *)s_up.buf, total, dry_run, e, err, cap, NULL, 0 };
+    rc = sensor_port_stim_define(&a);   /* compile and the reply: the prog XIP image on the pod */
     upload_drop();
-    if (rc == SM_COMPILE_REFUSED) { sensor_port_free(prog); return -1; }   /* no compile ran: err says why */
-    if (rc != SD_OK) {
-        char m[160];
-        sd_err_format(&se, m, sizeof(m));
-        seterr(err, cap, "invalid stimulus: %s", m);
-        sensor_port_free(prog);
-        return -1;
-    }
-    sd_stim_t st;
-    if (sd_stim_init(&st, prog, plen) != SD_OK) { sensor_port_free(prog); seterr(err, cap, "invalid stimulus"); return -1; }
-    bp_emit(e, "\"program_bytes\":%lu,\"signals\":[", (unsigned long)plen);
-    unsigned ns = sd_stim_n_signals(&st);
-    for (unsigned i = 0; i < ns; i++) {
-        const char *ip, *pp;
-        size_t il, pl;
-        if (sd_stim_signal(&st, i, &ip, &il, &pp, &pl) != SD_OK) continue;
-        char sig[72];
-        snprintf(sig, sizeof(sig), "%.*s%s%.*s", (int)il, ip ? ip : "", il ? "." : "", (int)pl, pp);
-        if (i) bp_emit_raw(e, ",");
-        bp_emit_jstr(e, sig);
-    }
-    bp_emit(e, "],\"faults\":%u,\"duration_s\":", sd_stim_n_faults(&st));
-    emit_num(e, sd_stim_duration_s(&st));
-    bp_emit(e, ",\"repeat\":%s", sd_stim_repeats(&st) ? "true" : "false");
-    if (dry_run) { bp_emit_raw(e, ",\"dry_run\":true"); sensor_port_free(prog); return 1; }
-    uint8_t *p = sensor_port_alloc(plen);
-    if (p) { memcpy(p, prog, plen); sensor_port_free(prog); } else p = prog;
+    if (rc != 1) return -1;
+    if (dry_run) return 1;
+    uint8_t *p = a.prog;
+    const size_t plen = a.plen;
     sensor_port_free(s_stim.prog);
     memset(&s_stim, 0, sizeof(s_stim));
     s_stim.prog = p;

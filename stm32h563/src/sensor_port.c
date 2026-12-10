@@ -41,18 +41,8 @@ size_t   sensor_port_heap_free(void) { return sys_health_heap_free(); }
    XIP_PROG_SENSOR_COMPILE lines are dropped, Makefile) and defines its emi_uart sensor itself
    with no XIP session: it runs on boards that cannot map the W25Q. */
 int sensor_port_compile_ready(char *err, size_t cap) { (void)err; (void)cap; return 0; }
-int sensor_port_compile(const char *json, size_t json_len, void *prog, size_t prog_cap, void *work,
-                        size_t work_cap, size_t *prog_len, sd_err_t *se, char *err, size_t cap)
-{
-    (void)err; (void)cap;
-    return sd_compile(json, json_len, prog, prog_cap, work, work_cap, prog_len, se);
-}
-int sensor_port_stim_compile(const char *json, size_t json_len, void *prog, size_t prog_cap, size_t *prog_len,
-                             sd_err_t *se, char *err, size_t cap)
-{
-    (void)err; (void)cap;
-    return sd_stim_compile(json, json_len, prog, prog_cap, prog_len, se);
-}
+int sensor_port_define(sd_define_args_t *a) { return sd_define_up(a); }
+int sensor_port_stim_define(sd_stim_define_args_t *a) { return sd_stim_define_up(a); }
 #else
 /* Why no session: the busy answers are BP0048 (what holds the bus, bus_busy_reason's words), a
    missing or foreign xip_prog blob BP0083 with the install-the-blobs fix. */
@@ -80,33 +70,21 @@ int sensor_port_compile_ready(char *err, size_t cap)
     return 0;
 }
 
-int sensor_port_compile(const char *json, size_t json_len, void *prog, size_t prog_cap, void *work,
-                        size_t work_cap, size_t *prog_len, sd_err_t *se, char *err, size_t cap)
+/* One XIP session at a time, on the hw worker only (xip_session.h): every sensor command runs there
+   (command_handler_sensors.c). */
+static int prog_call(unsigned fn, void *ctx, const char *verb, char *err, size_t cap)
 {
-    /* One XIP session at a time, on the hw worker only (xip_session.h): every sensor command runs
-       there (command_handler_sensors.c). */
-    if (!hw_worker_is_current()) { snprintf(err, cap, "internal error: sensor_define off the hw worker"); return SM_COMPILE_REFUSED; }
+    if (!hw_worker_is_current()) { snprintf(err, cap, "internal error: %s off the hw worker", verb); return SM_COMPILE_REFUSED; }
     if (sensor_port_compile_ready(err, cap) != 0) return SM_COMPILE_REFUSED;
     xip_err_t xe = xip_session_begin(XIP_IMG_PROG);
     if (xe != XIP_OK) { compile_refused(xe, err, cap); return SM_COMPILE_REFUSED; }
-    sd_compile_args_t a = { json, json_len, prog, prog_cap, work, work_cap, prog_len, se };
-    int rc = xip_session_call_ctx(XIP_PROG_FN_SD_COMPILE, &a);
+    const int rc = xip_session_call_ctx(fn, ctx);
     xip_session_end();
     return rc;
 }
 
-int sensor_port_stim_compile(const char *json, size_t json_len, void *prog, size_t prog_cap, size_t *prog_len,
-                             sd_err_t *se, char *err, size_t cap)
-{
-    if (!hw_worker_is_current()) { snprintf(err, cap, "internal error: sensor_stimulus off the hw worker"); return SM_COMPILE_REFUSED; }
-    if (sensor_port_compile_ready(err, cap) != 0) return SM_COMPILE_REFUSED;
-    xip_err_t xe = xip_session_begin(XIP_IMG_PROG);
-    if (xe != XIP_OK) { compile_refused(xe, err, cap); return SM_COMPILE_REFUSED; }
-    sd_stim_compile_args_t a = { json, json_len, prog, prog_cap, prog_len, se };
-    int rc = xip_session_call_ctx(XIP_PROG_FN_STIM_COMPILE, &a);
-    xip_session_end();
-    return rc;
-}
+int sensor_port_define(sd_define_args_t *a) { return prog_call(XIP_PROG_FN_SD_COMPILE, a, "sensor_define", a->err, a->cap); }
+int sensor_port_stim_define(sd_stim_define_args_t *a) { return prog_call(XIP_PROG_FN_STIM_COMPILE, a, "sensor_stimulus", a->err, a->cap); }
 #endif
 
 int sensor_port_image(void) { return signal_engine_image_kind(); }

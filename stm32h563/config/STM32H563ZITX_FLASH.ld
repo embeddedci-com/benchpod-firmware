@@ -143,6 +143,7 @@ SECTIONS
     *sensor_def_compile.o(.text .text* .rodata .rodata*)   /* XIP_PROG_SENSOR_COMPILE (the EMC test build drops these lines) */
     *sensor_def_expr.o(.text .text* .rodata .rodata*)      /* XIP_PROG_SENSOR_COMPILE */
     *sensor_stim_cc.o(.text .text* .rodata .rodata*)       /* XIP_PROG_SENSOR_COMPILE */
+    *sensor_def_up.o(.text .text* .rodata .rodata*)        /* XIP_PROG_SENSOR_COMPILE */
     . = ALIGN(4);
     __xip_prog_end = .;
   } >XIP_PROG

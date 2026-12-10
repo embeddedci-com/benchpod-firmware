@@ -26,7 +26,7 @@ SENSORDEF_CORE := ../src/sensor_def_json.c ../src/sensor_def_math.c ../src/senso
 SENSORDEF_SRCS := test_sensor_def.c $(SENSORDEF_CORE) ref/sensor_bmp280.c ref/sensor_sht4x.c \
                   ref/sensor_mpu6050.c ref/gps_nmea.c
 # The sensor manager and its commands end to end against a fake emulation gateware.
-SENSORMGR_SRCS := test_sensor_mgr.c fake_fpga_emu.c $(SENSORDEF_CORE) ../src/sensor_mgr.c ../src/sensor_cmd.c \
+SENSORMGR_SRCS := test_sensor_mgr.c fake_fpga_emu.c $(SENSORDEF_CORE) ../src/sensor_def_up.c ../src/sensor_mgr.c ../src/sensor_cmd.c \
                   ../src/la_pins.c ../src/la_pull.c fake_pull.c ../src/pull_exp_logic.c ../src/board_caps.c ../src/bp_json.c ../src/bp_errors.c
 SENSORDEF_FUZZ_SRCS := test_sensor_def_fuzz.c $(SENSORDEF_CORE)
 SEQ_CORE := ../src/seq_compile.c ../src/seq_lex.c ../src/seq_eval.c ../src/sensor_def_math.c
