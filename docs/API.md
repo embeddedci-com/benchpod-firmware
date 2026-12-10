@@ -4638,7 +4638,7 @@ The result's `capture` object:
 |-------|---------|
 | `la_rate_hz`, `adc_rate_hz` | the rates the capture ran at (24 MHz over a whole divider); `null` for a stream not captured |
 | `la_samples`, `adc_samples` | the samples kept, what `capture_read` sends |
-| `la_t0_sample`, `adc_t0_sample` | where t0 falls in each stream: a sample index with a fraction. A step whose `effect_us` is `e` is at sample `la_t0_sample + e * la_rate_hz / 1e6` |
+| `la_t0_sample`, `adc_t0_sample` | where t0 falls in each stream: a sample index with a fraction. A step whose `effect_us` is `e` is at sample `la_t0_sample + e * la_rate_hz / 1e6 * (1 + ppm / 1e6)`, with `ppm` from `timing.fpga.ppm`: the captures run on the FPGA's clock, the result's times on the sequence clock, tens of ppm apart (about 90 us after a 2 s wait). Without hard steps (no `timing.fpga`) leave the factor out |
 | `pre_us` | how long before t0 LA sample 0 was planned (raised from the request when the start write needed the room) |
 | `start_us`, `stop_us` | the start (the capture command's edge) and the last kept sample, from t0 |
 | `t0_uncertainty_ns` | how well t0 is placed in the samples, see below |

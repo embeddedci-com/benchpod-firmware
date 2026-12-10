@@ -551,6 +551,31 @@ SEQ_COLD static int hard_edge(seq_run_t *r, uint64_t *tick, uint32_t *ts)
     return 0;
 }
 
+/* During a UART or CAN wait (seconds, no FPGA timestamp to re-anchor on): a sync edge every HARD_REFRESH_TICKS keeps
+   the hard steps' time base fresh, the anchor and the ratio over the base since the first sync edge. Without it the
+   ratio's error (0.1 ppm) over a 2 s wait put the first hard step after it 0.3 us off its plan. */
+static int64_t h_q_at(const seq_run_t *r, uint64_t tick);
+#define HARD_REFRESH_TICKS (SEQ_TICKS_PER_S / 50u)   /* 20 ms */
+SEQ_COLD static void hard_refresh(seq_run_t *r)
+{
+    if (!r->hard_ok || !r->nhard) return;
+    if (now_ext(r) - r->hl_tick < HARD_REFRESH_TICKS) return;
+    uint64_t tk;
+    uint32_t t16;
+    if (hard_edge(r, &tk, &t16) != 0) return;   /* the old anchor stays */
+    const int64_t pred = (h_q_at(r, tk) + 32768) >> 16;
+    const int64_t ts = pred + (int16_t)(uint16_t)(t16 - (uint32_t)pred);
+    const double dt = (double)(tk - r->hs_tick), dc = (double)(ts - r->hs_ts);
+    if (dt <= 0 || dc <= 0) return;
+    const double k = dc / dt;
+    if (!(k > HK_NOM * 0.999 && k < HK_NOM * 1.001)) return;
+    r->hk = k;
+    r->h_kq = (uint64_t)(k * 281474976710656.0 + 0.5);
+    r->h_rq = (uint64_t)(4294967296.0 / k + 0.5);
+    r->hl_tick = tk;
+    r->hl_ts = ts;
+}
+
 /* Before t0: nothing armed, the sync edges. hard_ok false: the hard steps run bounded (SEQ_HR_FALLBACK). */
 SEQ_COLD static void hard_sync(seq_run_t *r)
 {
@@ -761,6 +786,7 @@ SEQ_COLD static int uart_poll(seq_run_t *r)
     const unsigned pl = pat[0];
     bool hit = false;
     int n = 0;
+    hard_refresh(r);
     if (st->wedge == SEQ_EDGE_CAN) {   /* pat: id (4), ext, data; a frame: id (4), ext, length, data */
         for (unsigned k = 0; k < 8u && !hit && (n = r->h.can(r->h.ctx, SEQ_UART_READ, b, sizeof(b))) > 0; k++)
             hit = !memcmp(b, pat + 1, 5) && b[5] >= pl - 5u && !memcmp(b + 6, pat + 6, pl - 5u);
@@ -780,7 +806,9 @@ SEQ_COLD static int uart_poll(seq_run_t *r)
         const int64_t shift = (int64_t)(s1 - (r->t0 + st->t));
         rs->ran = 1;
         rs->value = (double)shift / (double)(SEQ_TICKS_PER_S / 1000000u);
-        shift_t0(r, shift, false);   /* the hard steps after it too (their strobe ticks count from ht0) */
+        r->t0 += (uint64_t)shift;
+        /* the hard steps' t0 on the FPGA counter: the match's tick there, from the anchor hard_refresh kept fresh */
+        if (r->hard_ok) r->ht0_q = h_q_at(r, s1) - (int64_t)mulq32(st->t, KNOM_Q48);
         r->next++;
         return 1;
     }

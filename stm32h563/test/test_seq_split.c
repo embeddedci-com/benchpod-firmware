@@ -1828,13 +1828,20 @@ static void test_uart_wait_hard(void)
     seq_run_t r; seq_err_t e;
     static const char *k =
         "def f(bp):\n"
-        "    bp.power_status()\n"
-        "    bp.uart.wait_for(b\"APP_OK\", timeout=5 * s)\n"
-        "    bp.gpio(5).high()\n"
-        "    sleep(100 * us)\n"
-        "    bp.gpio(5).low()\n";
+        "    with setup():\n"
+        "        bp.gpio(5).low()\n"
+        "    try:\n"
+        "        bp.power_on(\"5v\")\n"
+        "        bp.power_status()\n"
+        "        bp.uart.wait_for(b\"APP_OK\", timeout=5 * s)\n"
+        "        bp.gpio(5).high()\n"
+        "        sleep(100 * us)\n"
+        "        bp.gpio(5).low()\n"
+        "    finally:\n"
+        "        bp.gpio(5).input()\n"
+        "        bp.power_off(\"5v\")\n";
     hard_reset();
-    seq_hard_k_cache = 0.096 * (1 + 39e-6);
+    seq_hard_k_cache = 0.096 * (1 + 38.8e-6);   /* the cached ratio 0.2 ppm off the FPGA's: 0.47 us over the 2.35 s wait */
     CHECK(prep(&r, k, NULL, &e) == 0, "prepare: %s", e.msg);
     unsigned w = 0;
     while (w < r.nsteps && !(r.steps[w].xf & SEQ_XF_WAIT)) w++;
@@ -1849,7 +1856,10 @@ static void test_uart_wait_hard(void)
     const char *res = r.result ? r.result : "";
     CHECK(!r.failed && r.res[w].ran == 1, "the wait met: %s", res);
     for (unsigned i = w + 1; i < r.nsteps; i++)
-        if (r.steps[i].kind == SQ_K_CALL) CHECK(r.res[i].hard == SEQ_HR_APPLIED && r.res[i].ran == 1, "step %u: hard %u (%s)", i, r.res[i].hard, res);
+        if (r.steps[i].kind == SQ_K_CALL && r.steps[i].sec == SQ_SEC_BODY) {
+            CHECK(r.res[i].hard == SEQ_HR_APPLIED && r.res[i].ran == 1, "step %u: hard %u (%s)", i, r.res[i].hard, res);
+            CHECK(r.res[i].late_ns >= -60 && r.res[i].late_ns <= 60, "step %u: late %ld ns (the time base after the wait)", i, (long)r.res[i].late_ns);
+        }
     CHECK(!strstr(res, "guarantee_broken") && !strstr(res, "not applied") && !strstr(res, "\"cat\":\"timing\""), "result: %s", res);
     CHECK(g_uart_ends == 1 && !g_uart_on, "the UART put back once, after the steps: %u", g_uart_ends);
     seq_run_free(&r);
