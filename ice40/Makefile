@@ -294,24 +294,23 @@ $(OUT).bin: $(OUT).asc
 # different netlist (USE_DEEP_REPLAY), so each needs its OWN placing+clk48 seed.
 # NOTE: keep these assignments free of trailing comments — the value is compared against the
 # seed actually used, and make would keep the trailing whitespace in it.
-# v70 seeds (hard timing, strobe_apply): swept 1-48 in both toolchains (local Yosys 0.65 + nextpnr
-# 0.10, and CI run 48375830899).  Each pin is a seed that passes the four gates in both (clk48 >=
-# 50 MHz, clk >= 25.5 MHz, clk -> clk48 <= 15 ns, clk48 -> clk <= 15 ns).
+# v71 seeds (edge-switched replay keeps the edge's timestamp, BUSY shows the latch): swept 1-96 in
+# both toolchains (local Yosys 0.65 + nextpnr 0.10, and CI runs 48669413755 + 48672310243).  Each pin
+# is a seed that passes the four gates in both (clk48 >= 50 MHz, clk >= 25.5 MHz, clk -> clk48 <=
+# 15 ns, clk48 -> clk <= 15 ns).
 # Per-version notes: ../docs/design/ice40-seed-history.md.
 # Still run SDK e2e test_la_sample_rate_matches_the_host_clock on hardware before pinning a new seed.
-# Loop image: seed 40, the only seed of 1..48 that passes every gate in both toolchains (local 12
-# of 48 ok, CI 16 of 48: the image is at ~88% of the logic cells; CI could not place the first pin,
-# 13).  Local: clk48 55.24 MHz, clk 27.52 MHz, clk -> clk48 14.62 ns, clk48 -> clk 5.68 ns.
-# CI: 52.28 / 26.92 / 13.62 / 8.93.  (v69: 47.)
-SEED_LOOP ?= 40
-SEED_LOOP_FALLBACK ?= 44 18 13 42
-# Deep image: seed 28 (local 20 of 48 ok, CI 25 of 48; the first pin, 26, failed CI's clk -> clk48
-# gate at 15.71 ns).  Local: 55.35 / 27.31 / 13.71 / 5.58.  CI: 62.20 / 27.70 / 13.99 / 5.58.
-# (v69: 36.)
-SEED_DEEP ?= 28
-SEED_DEEP_FALLBACK ?= 17 15 33 25
-# Emulation image (USE_EMULATION): seed 24 (local 48 of 48 ok, CI 48 of 48).  Local: 62.66 /
-# 28.08 / 12.14 / 6.85.  CI: 57.52 / 28.57 / 12.79 / 10.01.  (v69: 24.)
+# Loop image: seed 59 (1..48: no seed good in both; 49..96: local 9 of 48 ok, CI 7 of 48, three
+# in both: 58, 59, 94).  Local: clk48 56.95 MHz, clk 26.80 MHz, clk -> clk48 13.00 ns, clk48 -> clk
+# 8.08 ns.  CI: 51.06 / 27.14 / 12.79 / 8.64.  (v70: 40.)
+SEED_LOOP ?= 59
+SEED_LOOP_FALLBACK ?= 58 94
+# Deep image: seed 34 (1..48: local 16 ok, CI 18 ok, 7 in both; the best clk48 in both).  Local:
+# 57.67 / 27.84 / 14.56 / 5.68.  CI: 53.98 / 28.67 / 13.32 / 4.39.  (v70: 28.)
+SEED_DEEP ?= 34
+SEED_DEEP_FALLBACK ?= 16 20 26
+# Emulation image (USE_EMULATION): seed 24 (local 47 of 48 ok, CI 47 of 48).  Local: 62.26 /
+# 27.33 / 10.85 / 6.98.  CI: 65.95 / 29.28 / 12.46 / 6.12.  (v70: 24.)
 SEED_EMU ?= 24
 SEED_EMU_FALLBACK ?= 25 18 34 14
 MULTI = $(OUT)_multi.bin
