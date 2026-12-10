@@ -4817,6 +4817,11 @@ is switched off when the body ends, after `safe_state` when it ran, and before `
 bench without the faults; a set `finally` switches on again is switched off at the run's end.
 `fault_active("name")` is true while the set is on: a condition of `if` and `while` in the body and the tasks.
 
+A set's `bp.gpio` actions and restores run bounded, like the body's GPIO steps. Its `bp.sensor.fault` and
+`bp.can.fault` actions run best effort, as they do in the body: each takes a few hundred microseconds, and a
+`monitor` running meanwhile samples late and reports the gap (a `timing` fault with `monitor_gap`). Monitors stop
+when the body ends, so the switch-off at the body's end and `safe_state` do not count against them.
+
 The body and the tasks must not drive a set's pins themselves: a step that writes one is refused before the run
 with `BP0114` `seq_resource_shared`, as two tasks on one pin are. They may read them. A set that cannot run is
 refused with `BP0116` `seq_fault_set_unavailable` and a reason: `too_many`, `action` (a call that is not a fault
