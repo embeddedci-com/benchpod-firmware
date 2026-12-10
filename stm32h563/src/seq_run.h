@@ -344,6 +344,7 @@ typedef struct seq_run {
     uint64_t    tb;
     uint16_t    nwait;                /* wait_for steps */
     uint8_t     wst;                  /* 0 none, 1 start_on's edge, 2 a wait_for step's (r->next) */
+    bool        uend;                 /* a UART wait ended: the UART and its pins still to put back (off the timed path) */
     bool        wslow;                /* the wait idles between polls (its timeout is over SEQ_WAIT_SPIN_MAX_US) */
     uint64_t    w_set, w_dl;          /* the latch was set at; the wait times out at */
     uint8_t     uwin[SEQ_UART_PAT_MAX];   /* bp.uart.wait_for: the last bytes received (un of them) */

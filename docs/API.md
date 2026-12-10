@@ -4501,8 +4501,10 @@ def ramp_check(bp, n=20):
   the UART's FIFO) and `waited_us`. The first step after it comes at least 60 us after that time, whatever
   the timeout (the time is already when the pod saw the bytes, so there is no 2.06 ms for a long timeout), and
   hard steps after it run hard. A timeout is a `wait_timeout` fault. A UART session (`uart_proxy_start`)
-  holding the UART refuses the run (`seq_wait_unavailable`, reason `uart`); the wait disarms the UART when it
-  ends.
+  holding the UART refuses the run (`seq_wait_unavailable`, reason `uart`). The wait claims the UART's pins and holds RX
+  high with its pull-up, as `uart_proxy_start` does; it puts them back off the timed path (about 1.5 ms, the
+  pull-up over I2C): in the first gap of 3 ms or more before a timed step, before a best-effort step or
+  another UART wait, or at the end of its section.
 - **CAN waits.** `bp.can.wait_for(0x123, timeout=50 * ms, data=b"\x01", ext=False)` waits for a received
   frame with that id (29 bits with `ext=True`) whose data starts with `data` (any data without it). CAN must
   be started (`bp.can.start` in `setup()`, or `can_start` before the run), else the step faults. When the

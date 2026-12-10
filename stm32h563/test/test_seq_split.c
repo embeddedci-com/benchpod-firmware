@@ -378,10 +378,14 @@ static int h_wire(void *c, const char *name, char *out, size_t cap)
 /* a fake soft UART: "APP_OK" once the clock passes g_uart_at (0: never) */
 static uint64_t g_uart_at;
 static bool g_uart_sent;
+static unsigned g_uart_ends;
+static bool g_uart_on;
+#define UART_END_COST (1400u * (SEQ_TICKS_PER_S / 1000000u))   /* the pod: pins and the pull-up over I2C, about 1.4 ms */
 static int h_uart(void *c, int op, unsigned rx, unsigned tx, uint32_t baud, uint8_t *buf, size_t cap)
 {
     (void)c; (void)rx; (void)tx; (void)baud;
-    if (op == SEQ_UART_BEGIN) { g_uart_sent = false; return 0; }
+    if (op == SEQ_UART_BEGIN) { CHECK(!g_uart_on, "armed twice"); g_uart_on = true; g_uart_sent = false; return 0; }
+    if (op == SEQ_UART_END) { if (g_uart_on) { g_uart_ends++; g_clock += UART_END_COST; } g_uart_on = false; return 0; }
     if (op != SEQ_UART_READ) return 0;
     if (!g_uart_at || g_clock < g_uart_at || g_uart_sent || cap < 6) return 0;
     g_uart_sent = true;
@@ -1839,12 +1843,38 @@ static void test_uart_wait_hard(void)
     CHECK(react >= (int64_t)SEQ_WAIT_REACT_NS && react < (int64_t)SEQ_WAIT_REACT_NS + 20000, "reaction %lld ns", (long long)react);
     CHECK(r.steps[w + 1].level == SEQ_LV_HARD && r.steps[w + 3].level == SEQ_LV_HARD, "hard after the wait: %u %u", r.steps[w + 1].level, r.steps[w + 3].level);
     g_uart_at = g_clock + 2350u * (SEQ_TICKS_PER_S / 1000u);   /* 2.35 s */
+    g_uart_ends = 0; g_uart_on = false;
     seq_run_sync(&r);
     const char *res = r.result ? r.result : "";
     CHECK(!r.failed && r.res[w].ran == 1, "the wait met: %s", res);
     for (unsigned i = w + 1; i < r.nsteps; i++)
         if (r.steps[i].kind == SQ_K_CALL) CHECK(r.res[i].hard == SEQ_HR_APPLIED && r.res[i].ran == 1, "step %u: hard %u (%s)", i, r.res[i].hard, res);
-    CHECK(!strstr(res, "guarantee_broken") && !strstr(res, "not applied"), "result: %s", res);
+    CHECK(!strstr(res, "guarantee_broken") && !strstr(res, "not applied") && !strstr(res, "\"cat\":\"timing\""), "result: %s", res);
+    CHECK(g_uart_ends == 1 && !g_uart_on, "the UART put back once, after the steps: %u", g_uart_ends);
+    seq_run_free(&r);
+    /* bounded steps (no strobe), a best-effort one, then a second UART wait: the teardown never on a bounded step's path */
+    static const char *k2 =
+        "def f(bp):\n"
+        "    bp.uart.wait_for(b\"APP_OK\", timeout=5 * s)\n"
+        "    bp.gpio(5).high()\n"
+        "    sleep(100 * us)\n"
+        "    bp.gpio(5).low()\n"
+        "    sleep(10 * ms)\n"
+        "    bp.gpio(6).high()\n"
+        "    bp.uart.wait_for(b\"APP_OK\", timeout=5 * s)\n"
+        "    bp.gpio(6).low()\n";
+    hard_reset();
+    g_hard = false;
+    CHECK(prep(&r, k2, NULL, &e) == 0, "prepare 2: %s", e.msg);
+    g_uart_at = g_clock + 100u * (SEQ_TICKS_PER_S / 1000u);
+    g_uart_ends = 0; g_uart_on = false;
+    seq_run_sync(&r);
+    res = r.result ? r.result : "";
+    CHECK(!r.failed && !strstr(res, "\"cat\":\"timing\""), "bounded after the waits: %s", res);
+    for (unsigned i = 0; i < r.nsteps; i++)
+        if (r.steps[i].kind == SQ_K_CALL && r.steps[i].level == SEQ_LV_BOUNDED && r.res[i].ran)
+            CHECK(r.res[i].late_ns <= 2000, "step %u late %ld ns", i, (long)r.res[i].late_ns);
+    CHECK(g_uart_ends == 2 && !g_uart_on, "two waits, two teardowns: %u", g_uart_ends);
     g_uart_at = 0;
     seq_run_free(&r);
 }

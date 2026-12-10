@@ -717,9 +717,18 @@ SEQ_COLD static int wait_begin(seq_run_t *r, int la, uint8_t edge, uint32_t to_u
 SEQ_COLD static void wait_end(seq_run_t *r)
 {
     const uint8_t w = r->wst == 2u && r->next < r->nsteps ? r->steps[r->next].wedge : 0u;
-    if (w == SEQ_EDGE_UART) { if (r->h.uart) (void)r->h.uart(r->h.ctx, SEQ_UART_END, 0, 0, 0, NULL, 0); }
+    if (w == SEQ_EDGE_UART) r->uend = true;   /* not here: the steps after it run 60 us later (uart_end_now) */
     else if (w != SEQ_EDGE_CAN && r->h.hard_edge) (void)r->h.hard_edge(r->h.ctx, 0);
     r->wst = 0;
+}
+
+/* A UART wait's teardown (the UART off, its pins and RX's pull-up put back: I2C writes, about 1.5 ms), deferred from
+   its end to a gap in the plan, a best-effort step, the next UART wait or the section's end. */
+static void uart_end_now(seq_run_t *r)
+{
+    if (!r->uend) return;
+    r->uend = false;
+    if (r->h.uart) (void)r->h.uart(r->h.ctx, SEQ_UART_END, 0, 0, 0, NULL, 0);
 }
 
 /* bp.uart.wait_for at its time: the UART armed, its FIFO empty. bp.can.wait_for: CAN started, its ring emptied. */
@@ -727,6 +736,7 @@ SEQ_COLD static void uart_begin(seq_run_t *r, const seq_pstep_t *st)
 {
     r->un = 0;
     const bool can = st->wedge == SEQ_EDGE_CAN;
+    if (!can) uart_end_now(r);   /* an earlier UART wait's */
     if (can ? r->h.can && r->h.can(r->h.ctx, SEQ_UART_BEGIN, NULL, 0) == 0
             : r->h.uart && r->h.uart(r->h.ctx, SEQ_UART_BEGIN, (unsigned)st->pin, (unsigned)st->lo, (uint32_t)st->hi, NULL, 0) == 0) {
         r->w_set = now_ext(r);
@@ -922,6 +932,7 @@ static void finish(seq_run_t *r)
 {
     if (r->hard_ok) seq_hard_k_cache = r->hk = (double)r->h_kq / 281474976710656.0;
     posts(r);
+    uart_end_now(r);
     mark_reset(r);
     if (r->ostat) for (unsigned i = 0; i < r->nsteps; i++) occ_close(r, i);
     r->phase = 3;
@@ -1144,6 +1155,7 @@ SEQ_COLD static int sec_end(seq_run_t *r)
     /* a failed or aborted setup skips the body; finally still runs (setup may have changed state) */
     async_poll(r, true);
     posts(r);
+    uart_end_now(r);
     if (r->phase == 0u) {
         const bool go = !r->failed && !r->aborted;
         if (r->uses_la && r->h.before_body && go) r->h.before_body(r->h.ctx);
@@ -1258,6 +1270,7 @@ SEQ_HOT int seq_pump(seq_run_t *r)
         const uint64_t start = hard_run ? fire - ns_ticks(st->win_ns) : bounded ? target - GUARD_TICKS : due;
         if (start > now + SEQ_SPIN_TICKS) {
             if (r->async >= 0) continue;   /* never sleep (or let the worker's other jobs at I2C1) while a transfer runs */
+            if (r->uend && start - now > ns_ticks(SEQ_UART_END_GAP_NS)) uart_end_now(r);
             posts(r);
             return SEQ_PUMP_PENDING;
         }
@@ -1272,7 +1285,7 @@ SEQ_HOT int seq_pump(seq_run_t *r)
            defers them while a window is close */
         /* a check reads the values the post operations give (a bounded adc_read) */
         const bool needs = !bounded && (st->kind == SQ_K_CALL || st->kind == SQ_K_CHECK);
-        if (needs) async_poll(r, true);
+        if (needs) { async_poll(r, true); uart_end_now(r); }
         if (needs || next_window(r, now) > POST_GAP_TICKS) posts(r);
         if (st->xf & SEQ_XF_WAIT) {   /* its time: set the latch (the step before may have), then poll */
             while (now < due) now = now_ext(r);
