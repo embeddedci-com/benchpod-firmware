@@ -191,6 +191,35 @@ static void test_errors(void)
     CHECK(cmd(1, "{\"cmd\":\"sequence\",\"op\":\"compile\",\"offset\":0,\"total\":99999,\"data_b64\":\"AAAA\"}") < 0 && g_fail.err.code == SEQ_E_TOO_MANY_STEPS, "too big");
 }
 
+
+/* The last run's result JSON (its chunks reassembled); run_id from the run's reply (g_run_id). */
+static unsigned g_run_id;
+static int run_async(int conn, const char *json)
+{
+    const int rc = cmd(conn, json);
+    const char *p = strstr(g_reply, "\"run_id\":");
+    if (p) g_run_id = (unsigned)atoi(p + 9);
+    return rc;
+}
+static const char *last_result(void)
+{
+    static char all[8192];
+    size_t have = 0;
+    for (unsigned off = 0;;) {
+        char q[128], txt[1800], dat[1800], tot[16];
+        snprintf(q, sizeof(q), "{\"cmd\":\"sequence\",\"op\":\"result\",\"run_id\":%u,\"offset\":%u}", g_run_id, off);
+        if (cmd(1, q) != 0 || !bp_json_object(g_reply, "data", dat, sizeof(dat)) || !bp_json_get(dat, "data", txt, sizeof(txt)) ||
+            !bp_json_get(dat, "total", tot, sizeof(tot))) break;
+        const size_t n = strlen(txt);
+        if (have + n >= sizeof(all)) break;
+        memcpy(all + have, txt, n);
+        have += n; off += (unsigned)n;
+        if (have >= (size_t)atoi(tot) || n == 0) break;
+    }
+    all[have] = '\0';
+    return all;
+}
+
 static void test_async(void)
 {
     int rc;
@@ -213,10 +242,41 @@ static void test_async(void)
     for (int i = 0; i < 20 && seq_cmd_running(); i++) { seq_cmd_poll(&k_ports); p_idle(); }
     CHECK(!seq_cmd_running() && g_ncalls == 2, "high and low ran, ping did not: %u", g_ncalls);
     /* a lost connection aborts too */
-    CHECK(cmd(3, "{\"cmd\":\"sequence\",\"op\":\"run\",\"async\":true}") == 0, "start 2");
+    CHECK(run_async(3, "{\"cmd\":\"sequence\",\"op\":\"run\",\"async\":true}") == 0, "start 2");
     seq_cmd_conn_closed(3);
     for (int i = 0; i < 20 && seq_cmd_running(); i++) { seq_cmd_poll(&k_ports); p_idle(); }
     CHECK(!seq_cmd_running(), "connection lost ends the run");
+    const char *res = last_result();
+    CHECK(strstr(res, "\"lost\":\"closed\"") && strstr(res, "\"cat\":\"connection\""), "closed: %s", res);
+}
+
+/* The worker's calls (hw_worker.c): a close on the run's connection trips it at once, another connection's does not;
+   every command received on it is the heartbeat link_timeout_ms watches. */
+static void test_link(void)
+{
+    int rc;
+    upload("def f(bp):\n    bp.gpio(1).high()\n    sleep(1)\n    bp.gpio(1).low()\n", false, &rc);
+    g_ncalls = 0;
+    CHECK(run_async(3, "{\"cmd\":\"sequence\",\"op\":\"run\",\"async\":true,\"link_timeout_ms\":200}") == 0, "start: %s", g_reply);
+    seq_link_lost(4);
+    for (int i = 0; i < 3000 && seq_cmd_running(); i++) { seq_cmd_poll(&k_ports); p_idle(); if (i % 50 == 0) seq_link_seen(3); }
+    CHECK(!seq_cmd_running() && g_ncalls == 2, "heartbeat: the body ran to its end: %u", g_ncalls);
+    const char *res = last_result();
+    CHECK(strstr(res, "\"status\":\"done\"") && strstr(res, "\"lost\":null"), "heartbeat result: %s", res);
+    /* no heartbeat: lost after 200 ms */
+    g_ncalls = 0;
+    CHECK(run_async(3, "{\"cmd\":\"sequence\",\"op\":\"run\",\"async\":true,\"link_timeout_ms\":200}") == 0, "start 2");
+    for (int i = 0; i < 3000 && seq_cmd_running(); i++) { seq_cmd_poll(&k_ports); p_idle(); }
+    CHECK(!seq_cmd_running() && g_ncalls == 1, "timeout: %u calls", g_ncalls);
+    res = last_result();
+    CHECK(strstr(res, "\"lost\":\"timeout\"") && strstr(res, "\"cat\":\"connection\""), "timeout result: %s", res);
+    /* the worker's close (seq_link_lost) */
+    g_ncalls = 0;
+    CHECK(cmd(3, "{\"cmd\":\"sequence\",\"op\":\"run\",\"async\":true}") == 0, "start 3");
+    for (int i = 0; i < 5; i++) { seq_cmd_poll(&k_ports); p_idle(); }
+    seq_link_lost(3);
+    for (int i = 0; i < 20 && seq_cmd_running(); i++) { seq_cmd_poll(&k_ports); p_idle(); }
+    CHECK(!seq_cmd_running() && g_ncalls == 1, "closed: %u calls", g_ncalls);
 }
 
 int main(void)
@@ -225,6 +285,7 @@ int main(void)
     test_flow();
     test_errors();
     test_async();
+    test_link();
     seq_cmd_reset(&k_ports);
     CHECK(g_live == 0, "leak %u", g_live);
     if (fails) { printf("test_seq_cmd: %d FAILED\n", fails); return 1; }

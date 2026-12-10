@@ -73,6 +73,16 @@
  *            kind SET: id = a variable's slot (0..15), expr = its new value (a number). A name assigned inside a block,
  *                       or before a block and again inside it, is a variable: the pod sets it when it gets to the step
  *                       (no time of its own). EXPR op OP_V u8 slot reads it (known only during the run).
+ *
+ * ---- safety (version 3) ----
+ * Sections 3 safe_state (straight-line calls and sleeps, run only on a trip), 4 a task's range (phase 5b tasks), 5 a
+ * monitor's reads (CALL steps with RESULT, never walked: the executor runs them on the monitor's schedule). Program
+ * order: setup, body, the tasks, the monitors' reads, safe_state, finally.
+ *            kind MON (body, at the scope's start): id = the monitor's index, expr = its condition (OP_RES refers to its
+ *                       reads in section 5), args every (seconds), confirm (1..16), name (STR or 0xFFFF); flags: on_fail
+ *                       (SQ_SF_ON_FAIL: 0 fault, 1 abort, 2 safe_state), WHOLE (the statement form: until the body ends)
+ *            kind MON_END: id = the monitor's index (the `with` form's end)
+ *            A CALL's argument of kind `seq` (max_duration) is the executor's, not the command's: prepare takes it out.
  * ========================================================================== */
 #ifndef SEQ_PROG_H
 #define SEQ_PROG_H
@@ -80,7 +90,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SQ_VERSION        2u
+#define SQ_VERSION        3u
 #define SQ_PROG_MAX       16384u    /* bytes of one program */
 #define SQ_SRC_MAX        16384u    /* bytes of source */
 #define SQ_STEPS_MAX      512u
@@ -92,9 +102,16 @@
 
 enum { SQ_REC_PARAM = 1, SQ_REC_NUM, SQ_REC_STR, SQ_REC_BYTES, SQ_REC_LIST, SQ_REC_EXPR, SQ_REC_LOCAL,
        SQ_REC_STEP };
-enum { SQ_SEC_SETUP = 0, SQ_SEC_BODY = 1, SQ_SEC_FINALLY = 2 };
+enum { SQ_SEC_SETUP = 0, SQ_SEC_BODY = 1, SQ_SEC_FINALLY = 2, SQ_SEC_SAFE = 3, SQ_SEC_TASK = 4, SQ_SEC_MON = 5 };
 enum { SQ_K_CALL = 1, SQ_K_SLEEP, SQ_K_AT, SQ_K_CHECK, SQ_K_FAIL, SQ_K_RETURN,
-       SQ_K_JUMP, SQ_K_BRANCH, SQ_K_LOOP, SQ_K_LOOP_END, SQ_K_DEADLINE, SQ_K_DEADLINE_END, SQ_K_SET };
+       SQ_K_JUMP, SQ_K_BRANCH, SQ_K_LOOP, SQ_K_LOOP_END, SQ_K_DEADLINE, SQ_K_DEADLINE_END, SQ_K_SET,
+       SQ_K_TASK, SQ_K_TASK_END, SQ_K_MON, SQ_K_MON_END };
+#define SQ_SF_ON_FAIL(f)  ((f) & 3u)   /* MON: 0 fault, 1 abort, 2 safe_state */
+#define SQ_SF_WHOLE       0x04u  /* MON: the statement form (watches until the body ends) */
+enum { SQ_MON_FAULT = 0, SQ_MON_ABORT, SQ_MON_SAFE };
+#define SQ_MON_MAX        4u     /* monitors of a program */
+#define SQ_MON_READS      2u     /* reads in one monitor's condition */
+#define SQ_SAFE_STEPS_MAX 16u    /* steps of safe_state */
 #define SQ_K_FLOW(k)      ((k) >= SQ_K_JUMP && (k) <= SQ_K_DEADLINE_END)
 #define SQ_VARS_MAX       16u    /* variables (SET) of a program */
 #define SQ_SF_BACK        0x02u  /* JUMP: a while loop's back edge */
@@ -141,6 +158,8 @@ enum {
                                reason (gateware, pin, capture, trigger_out) */
     SEQ_E_OPTS,             /* prepare from a run request (seq_opts_t.run_json): an option is malformed; msg says which
                                (seq_cmd answers a plain error, as before the options moved into prepare) */
+    SEQ_E_MONITOR,          /* seq_monitor_unavailable: a monitor (its MON step, `step`) cannot run; `bp` holds the reason
+                               (kind, period, load, adc_route, adc_source, count) */
 };
 #define SEQ_MSG_MAX 144u
 #define SEQ_FIX_MAX 144u
@@ -150,7 +169,7 @@ typedef struct {
     int16_t  step;                 /* prepare: the step index, -1 when none */
     char     bp[12];               /* prepare: a handler's own code ("BP0012"), "" when none; SEQ_E_SCHEDULE: the resource;
                                       SEQ_E_CAPTURE: the reason (rate, memory, engine, gateware, board, bandwidth);
-                                      SEQ_E_WAIT: the reason */
+                                      SEQ_E_WAIT, SEQ_E_MONITOR: the reason */
     int16_t  other;                /* SEQ_E_SCHEDULE: the other step */
     uint8_t  res;                  /* SEQ_E_SCHEDULE: SEQ_RES_* */
     char     msg[SEQ_MSG_MAX];

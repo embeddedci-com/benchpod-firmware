@@ -75,6 +75,10 @@ size_t command_handler_dispatch_cloud(const char *json, char *out, size_t cap) {
     return (size_t)snprintf(out, cap, "{\"echo\":%s}", json);
 }
 void console_run_line(const char *line) { (void)line; ev("console%d", 0); }
+/* a timed sequence's link (seq_cmd.c): the worker reports closes at once and every request it takes */
+static int s_link_lost = -2, s_link_seen = -2, s_link_seen_n;
+void seq_link_lost(int conn_id) { s_link_lost = conn_id; }
+void seq_link_seen(int conn_id) { s_link_seen = conn_id; s_link_seen_n++; }
 void command_handler_poll(void) {}
 void signal_engine_poll(void) {}
 void target_power_poll(void) {}
@@ -330,6 +334,21 @@ static void test_reserve(void) {
     drain();
 }
 
+/* Link loss and the heartbeat of a timed sequence: a close reaches seq_cmd before the queue runs it; requests count. */
+static void test_seq_link(void) {
+    ev_reset();
+    drain();
+    s_link_lost = -2; s_link_seen_n = 0;
+    CHECK(!hw_worker_work_waiting(), "work waiting with an empty queue");
+    CHECK(hw_worker_submit_bytes(2, (const uint8_t *)"x", 1), "bytes refused");
+    CHECK(s_link_seen == 2 && s_link_seen_n == 1, "heartbeat: conn %d n %d", s_link_seen, s_link_seen_n);
+    CHECK(hw_worker_work_waiting(), "no work waiting after a submit");
+    hw_worker_submit_closed(2);
+    CHECK(s_link_lost == 2, "link lost not reported at once: %d", s_link_lost);
+    drain();
+    CHECK(!hw_worker_work_waiting(), "work waiting after the drain");
+}
+
 int main(void) {
     hw_worker_init();
     CHECK(s_q != NULL, "queue not created");
@@ -343,6 +362,7 @@ int main(void) {
     test_cloud_drop_queued();
     test_can_accept();
     test_reserve();
+    test_seq_link();
     if (failures) { printf("test_hw_worker: %d FAILED\n", failures); return 1; }
     printf("test_hw_worker: all passed\n");
     return 0;

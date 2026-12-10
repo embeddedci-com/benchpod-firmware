@@ -173,6 +173,17 @@ static int build_call(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, se
         have[k] = 0; dyn[k] = 0;
         memset(&av[k], 0, sizeof(av[k]));
         const uint16_t ex = k < nargs ? sq_u16(rec + 16 + 2u * k) : SQ_NONE;
+        if (ac->kind == SEQ_K_SEQ) {   /* max_duration: the executor's (seconds, known before the run), not in the request */
+            if (ex == SQ_NONE) continue;
+            char et[96];
+            seq_val_t md;
+            if (seq_eval(env, ex, &md, et, sizeof(et)) != SEQ_EV_OK || md.t != SQ_TY_NUM || !(md.num > 0.0 && md.num <= (double)SEQ_MAX_RUN_S))
+                return perr(e, SEQ_E_BAD_ARG, st, (int)idx, step_txt, ": max_duration must be a time above 0, known before the run", NULL,
+                            "use units: max_duration=20 * ms");
+            const double us = md.num * 1e6 + 0.5;
+            st->md_us = us < 1.0 ? 1u : (uint32_t)us;
+            continue;
+        }
         if (ex != SQ_NONE) {
             char et[96];
             int rc = seq_eval(env, ex, &av[k], et, sizeof(et));
@@ -375,6 +386,7 @@ typedef struct {
     bool     body_seen;        /* the mark pin's start and the trigger are planned */
     uint8_t  mark_level;
     uint32_t bit_ns;
+    uint16_t body_pins;        /* pins a body step names (phase 5b: a safe_state step on another pin runs bounded) */
 } seq_sp_t;
 
 static void req_verb(const seq_run_t *r, const seq_pstep_t *st, char *out, size_t cap)
@@ -573,6 +585,7 @@ static int split_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx,
     st->conflict = -1;
     st->frame = SQ_NONE;
     if (trig) st->xf |= SEQ_XF_TRIGGER;
+    if (timed) sp->body_pins |= pins;
     if (timed && !sp->body_seen) { int rc = body_start(r, sp, e); if (rc) return rc; }
     if (timed && r->mark_la > 0 && (pins & (1u << (r->mark_la - 1)))) {
         char m[SEQ_MSG_MAX];
@@ -1277,6 +1290,271 @@ static int wait_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx, 
 /* ---- prepare ---- */
 
 
+
+/* ---- safety (phase 5b) ---- */
+
+static int opt_bad(seq_err_t *e, const char *msg);
+static int flow_bad(seq_err_t *e, const seq_pstep_t *st, unsigned idx);
+
+/* safe_state's steps and the monitors' reads: off the body's timeline. A monitor's read runs bounded (its frame at each
+   sample; t: its scope's start, what an ADC read's routing is checked against). A safe_state gpio step runs bounded when no
+   body step names its pin and nothing made it unknown (its frame is then the same wherever the trip comes); the rest
+   best effort (the handler at its turn). */
+static int split_aux(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx, uint16_t pins, uint64_t t, seq_err_t *e)
+{
+    char verb[24], code[8], why[SEQ_MSG_MAX];
+    req_verb(r, st, verb, sizeof(verb));
+    const char *req = r->pool + st->req_off;
+    const bool rd = !strcmp(req, "{\"cmd\":\"gpio\"}");
+    const bool mon = st->sec == SQ_SEC_MON;
+    const seq_split_def_t *d = st->dyn ? NULL : seq_split_def(verb);
+    if (!mon && (strcmp(verb, "gpio") || rd || (pins & (sp->body_pins | sp->unknown)))) d = NULL;
+    if (mon && !rd && (relies(verb, pins) & sp->unknown)) d = NULL;
+    st->conflict = -1;
+    st->frame = SQ_NONE;
+    seq_frame_t f;
+    int lv = SEQ_SPLIT_BEST;
+    why[0] = code[0] = '\0';
+    if (d) lv = split_try(r, req, (uint8_t)(st->sec | SEQ_SEC_ALONE), t, &f, code, sizeof(code), why, sizeof(why));
+    if (lv == SEQ_SPLIT_REFUSE) {
+        char m[SEQ_MSG_MAX];
+        snprintf(m, sizeof(m), "step %u (bp.%.20s) would be refused: %.80s", idx, k_seq_names[st->bi].name, why);
+        perr(e, SEQ_E_STEP, st, (int)idx, m, NULL, NULL, "fix the cause or run the sequence another way; nothing ran");
+        snprintf(e->bp, sizeof(e->bp), "%s", code);
+        return e->code;
+    }
+    if (lv != SEQ_SPLIT_BOUNDED && !d && !mon && seq_split_def(verb)) sp->unknown |= touches(verb, pins);
+    if (lv != SEQ_SPLIT_BOUNDED) {
+        if (!mon) return 0;
+        const seq_pstep_t *ms = NULL;
+        for (unsigned k = 0; k < r->nmon; k++) for (unsigned j = 0; j < r->mon[k].nrd; j++) if (r->mon[k].rd[j] == idx) ms = &r->steps[r->mon[k].step];
+        char m[SEQ_MSG_MAX];
+        snprintf(m, sizeof(m), "its read bp.%.20s cannot run bounded: %.90s", k_seq_names[st->bi].name, why[0] ? why : "the pod cannot follow its state");
+        perr(e, SEQ_E_MONITOR, ms, ms ? (int)(ms - r->steps) : (int)idx, m, NULL, NULL,
+             rd ? "update the gateware (GPIO_GET)" : "route the ADC source in setup(), at least 20 ms before the monitor starts");
+        snprintf(e->bp, sizeof(e->bp), "%s", rd ? "kind" : "adc_route");
+        return e->code;
+    }
+    st->level = SEQ_LV_BOUNDED;
+    st->late_max_100ns = (uint8_t)(d->late_max_ns / 100u);
+    st->res = f.res;
+    st->dur_us = (f.dur_ns + 999u) / 1000u;
+    set_timing(st, &f, sp->bit_ns);
+    if ((st->frame = frame_store(r, &f)) == SQ_NONE)
+        return perr(e, SEQ_E_TOO_LONG, st, (int)idx, "the program is too large", NULL, NULL, "use fewer commands");
+    return 0;
+}
+
+/* The steps an expression reads (OP_RES, through its locals), into out (at most max). Their count, -1 malformed. */
+static int expr_reads(const seq_run_t *r, uint16_t expr, uint16_t *out, unsigned n, unsigned max, unsigned depth)
+{
+    if (expr == SQ_NONE || depth > 8u || expr + 4u > r->prog_len) return -1;
+    const uint8_t *rec = r->prog + expr;
+    if (rec[2] != SQ_REC_EXPR) return -1;
+    const uint8_t *ip = rec + 4, *end = rec + sq_u16(rec);
+    while (ip < end && *ip != SQ_OP_END) {
+        const unsigned op = *ip++;
+        if (op == SQ_OP_K) ip += 2;
+        else if (op == SQ_OP_RES) {
+            const uint16_t s = sq_u16(ip);
+            ip += 2;
+            unsigned j = 0;
+            while (j < n && out[j] != s) j++;
+            if (j == n) { if (n >= max) return -1; out[n++] = s; }
+        } else if (op == SQ_OP_L) {
+            const unsigned li = *ip++;
+            if (li >= r->nlocals) return -1;
+            const int k = expr_reads(r, r->locals[li], out, n, max, depth + 1u);
+            if (k < 0) return -1;
+            n = (unsigned)k;
+        } else if (op == SQ_OP_P || op == SQ_OP_I || op == SQ_OP_V || op == SQ_OP_ROUND || op == SQ_OP_MIN || op == SQ_OP_MAX) ip++;
+    }
+    return (int)n;
+}
+
+static int mon_bad(seq_run_t *r, seq_err_t *e, const seq_mon_t *m, const char *reason, const char *m1, const char *fix)
+{
+    const seq_pstep_t *st = &r->steps[m->step];
+    perr(e, SEQ_E_MONITOR, st, (int)m->step, m1, NULL, NULL, fix);
+    snprintf(e->bp, sizeof(e->bp), "%s", reason);
+    return e->code;
+}
+
+/* A MON step: the monitor's entry (its reads, confirm, on_fail, name); every is settled once its reads are known. */
+static int mon_prep(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, seq_pstep_t *st, unsigned idx, double *every, seq_err_t *e)
+{
+    if (st->id != r->nmon || r->nmon >= SEQ_MON_MAX || rec[12] < 3u) return flow_bad(e, st, idx);
+    seq_mon_t *m = &r->mon[r->nmon++];
+    memset(m, 0, sizeof(*m));
+    m->step = (uint16_t)idx;
+    m->on_fail = (uint8_t)SQ_SF_ON_FAIL(st->flags);
+    m->whole = (st->flags & SQ_SF_WHOLE) != 0;
+    m->first_viol = -1;
+    m->name = sq_u16(rec + 20);
+    *every = -1.0;
+    m->confirm = 1;
+    seq_val_t v;
+    char et[64];
+    const uint16_t ev = sq_u16(rec + 16), cf = sq_u16(rec + 18);
+    if (ev != SQ_NONE) {
+        if (seq_eval(env, ev, &v, et, sizeof(et)) != SEQ_EV_OK || v.t != SQ_TY_NUM) return mon_bad(r, e, m, "period", "every must be a time", "every=100 * us");
+        *every = v.num;
+    }
+    if (cf != SQ_NONE) {
+        if (seq_eval(env, cf, &v, et, sizeof(et)) != SEQ_EV_OK || v.t != SQ_TY_NUM || v.num != floor(v.num) || v.num < 1.0 || v.num > 16.0)
+            return perr(e, SEQ_E_BAD_ARG, st, (int)idx, "monitor: confirm must be a whole number 1 to 16", NULL, NULL, "confirm=2");
+        m->confirm = (uint8_t)v.num;
+    }
+    const int n = expr_reads(r, st->expr, m->rd, 0, SQ_MON_READS, 0);
+    if (n <= 0) return n < 0 ? flow_bad(e, st, idx) : mon_bad(r, e, m, "kind", "a monitor's condition needs a read", "monitor(bp.gpio(\"ESTOP\").read() == 1, every=100 * us)");
+    m->nrd = (uint8_t)n;
+    return 0;
+}
+
+/* After the steps: each monitor's kind, every, cost; the ADC source; the load. */
+static int mon_check(seq_run_t *r, const double *every, seq_err_t *e)
+{
+    uint64_t load_ppm = 0;
+    const char *src = NULL;
+    for (unsigned k = 0; k < r->nmon; k++) {
+        seq_mon_t *m = &r->mon[k];
+        for (unsigned j = 0; j < m->nrd; j++) {
+            const seq_pstep_t *rs = &r->steps[m->rd[j]];
+            if (m->rd[j] >= r->nsteps || rs->sec != SQ_SEC_MON || rs->kind != SQ_K_CALL) return flow_bad(e, &r->steps[m->step], m->step);
+            const char *q = r->pool + rs->req_off;
+            if (strncmp(q, "{\"cmd\":\"adc_read\"", 18)) continue;
+            m->adc = 1;
+            if (src && strcmp(src, q))
+                return mon_bad(r, e, m, "adc_source", "the monitors read two ADC sources (the ADC reads one at a time)", "read one source in every monitor");
+            src = q;
+        }
+        const double mn = m->adc ? 500e-6 : 50e-6, df = m->adc ? 1e-3 : 100e-6;
+        const double ev = every[k] < 0 ? df : every[k];
+        if (ev < mn - 1e-12 || ev > 10.0) {
+            char d[SEQ_MSG_MAX];
+            snprintf(d, sizeof(d), "every must be %s to 10 s for %s read", m->adc ? "500 us" : "50 us", m->adc ? "an ADC" : "a GPIO");
+            return mon_bad(r, e, m, "period", d, m->adc ? "every=1 * ms" : "every=100 * us");
+        }
+        m->every = (uint32_t)secs_to_ticks(ev);
+        m->cost_ns = m->adc ? SEQ_MON_ADC_NS : SEQ_MON_GPIO_NS;
+        load_ppm += (uint64_t)m->cost_ns * 1000000ull / (uint64_t)(ev * 1e9);
+    }
+    if (load_ppm > SEQ_MON_LOAD_PCT * 10000ull) {
+        char d[SEQ_MSG_MAX];
+        snprintf(d, sizeof(d), "the monitors would take %lu %% of the executor (at most %u %%)", (unsigned long)(load_ppm / 10000u), SEQ_MON_LOAD_PCT);
+        return mon_bad(r, e, &r->mon[0], "load", d, "sample less often (a longer every) or use fewer monitors");
+    }
+    return 0;
+}
+
+/* The output a body CALL writes (max_duration): its kind and id, whether the request puts it at its default, and the
+   request that does (reset, cap bytes). 0 none. */
+static int md_output(seq_run_t *r, const seq_pstep_t *st, uint8_t *kind, uint8_t *id, bool *dflt, char *reset, size_t cap)
+{
+    const char *q = r->pool + st->req_off;
+    char verb[24], a[16], b[16];
+    req_verb(r, st, verb, sizeof(verb));
+    if (!strcmp(verb, "gpio")) {
+        if (!bp_json_get(q, "la", a, sizeof(a)) || !bp_json_get(q, "mode", b, sizeof(b))) return 0;
+        const int la = (int)strtol(a, NULL, 10);
+        if (la < 1 || la > 14) return 0;
+        const int pre = r->h.pin_before ? r->h.pin_before(r->h.ctx, (unsigned)la) : -1;
+        char lv[8] = "";
+        (void)bp_json_get(q, "level", lv, sizeof(lv));
+        *kind = SEQ_MDK_GPIO; *id = (uint8_t)la;
+        if (!strcmp(b, "output")) *dflt = pre >= 0 && lv[0] && (int)strtol(lv, NULL, 10) == pre;
+        else if (!strcmp(b, "off") || !strcmp(b, "input")) *dflt = pre < 0;
+        else *dflt = false;   /* open_drain */
+        if (pre >= 0) snprintf(reset, cap, "{\"cmd\":\"gpio\",\"la\":%d,\"mode\":\"output\",\"level\":%d}", la, pre);
+        else snprintf(reset, cap, "{\"cmd\":\"gpio\",\"la\":%d,\"mode\":\"off\"}", la);
+        return 1;
+    }
+    if (!strcmp(verb, "dac_out")) {
+        static const char *const paths[] = { "3v3", "5v", "12v", "cal1", 0 };
+        if (!bp_json_get(q, "path", a, sizeof(a))) return 0;
+        unsigned k = 0;
+        while (paths[k] && strcmp(paths[k], a)) k++;
+        if (!paths[k] || !bp_json_get(q, "v", b, sizeof(b))) return 0;
+        *kind = SEQ_MDK_DAC; *id = (uint8_t)k;
+        *dflt = strtod(b, NULL) == 0.0;
+        snprintf(reset, cap, "{\"cmd\":\"dac_out\",\"path\":\"%s\",\"v\":0}", a);
+        return 1;
+    }
+    if (!strcmp(verb, "target_power")) {
+        static const char *const rails[] = { "5v", "external", "3v3", "1v8", 0 };
+        if (!bp_json_get(q, "supply", a, sizeof(a)) || !bp_json_get(q, "enabled", b, sizeof(b))) return 0;
+        unsigned k = 0;
+        while (rails[k] && strcmp(rails[k], a)) k++;
+        if (!rails[k]) return 0;
+        *kind = SEQ_MDK_RAIL; *id = (uint8_t)k;
+        *dflt = !strcmp(b, "false");
+        snprintf(reset, cap, "{\"cmd\":\"target_power\",\"supply\":\"%s\",\"enabled\":false}", a);
+        return 1;
+    }
+    if (!strcmp(verb, "current_out")) {
+        if (!bp_json_get(q, "ua", a, sizeof(a))) return 0;
+        *kind = SEQ_MDK_CURRENT; *id = 0;
+        *dflt = strtod(a, NULL) == 0.0;
+        snprintf(reset, cap, "{\"cmd\":\"current_out\",\"ua\":0}");
+        return 1;
+    }
+    return 0;
+}
+
+/* max_duration: an entry per output a step with max_duration writes; every body step that writes one of them starts its timer
+   (with max_duration) or stops it (back at the default). A write with a run-time value only starts one. */
+static int md_prep(seq_run_t *r, seq_err_t *e)
+{
+    for (int pass = 0; pass < 2; pass++)
+        for (unsigned i = 0; i < r->nsteps; i++) {
+            seq_pstep_t *st = &r->steps[i];
+            if (pass == 0) st->md = -1;
+            if (st->sec != SQ_SEC_BODY || st->kind != SQ_K_CALL || (pass == 0 && !st->md_us)) continue;
+            uint8_t kind = 0, id = 0;
+            bool dflt = false;
+            char reset[96];
+            if (!md_output(r, st, &kind, &id, &dflt, reset, sizeof(reset))) {
+                if (pass == 0) return perr(e, SEQ_E_BAD_ARG, st, (int)i, "max_duration: the step sets no output it can put back", NULL, NULL,
+                                           "use it on gpio high/low/set/open_drain, dac_output with a level, power_on or current_out");
+                continue;
+            }
+            unsigned k = 0;
+            while (k < r->nmd && !(r->md[k].kind == kind && r->md[k].id == id)) k++;
+            if (k == r->nmd) {
+                if (pass == 1) continue;
+                if (r->nmd >= SEQ_MD_MAX) return perr(e, SEQ_E_BAD_ARG, st, (int)i, "max_duration: at most 8 outputs have a limit", NULL, NULL, "limit fewer outputs");
+                char *p = pool_put(r, reset, strlen(reset));
+                if (!p) return perr(e, SEQ_E_TOO_LONG, st, (int)i, "the program is too large", NULL, NULL, "use fewer commands");
+                memset(&r->md[k], 0, sizeof(r->md[k]));
+                r->md[k].kind = kind; r->md[k].id = id; r->md[k].reset = (uint16_t)(p - r->pool);
+                r->nmd++;
+            }
+            if (pass == 0) { st->md = (int8_t)k; st->sf |= SEQ_S5_MD_START; }
+            else if (!st->md_us && dflt && !st->dyn) { st->md = (int8_t)k; st->sf |= SEQ_S5_MD_CLEAR; }
+        }
+    r->md_min = UINT64_MAX;
+    return 0;
+}
+
+/* miss_ignore: [i, ...] (static step indices) */
+static int miss_prep(seq_run_t *r, const char *txt, seq_err_t *e)
+{
+    if (!txt) return 0;
+    const char *p = strchr(txt, ':') + 1;
+    while (*p == ' ') p++;
+    if (!strncmp(p, "null", 4)) return 0;
+    if (*p++ != '[') { opt_bad(e, "miss_ignore must be a list of step indices"); return SEQ_E_OPTS; }
+    for (;;) {
+        while (*p == ' ' || *p == ',') p++;
+        if (*p == ']') return 0;
+        char *end;
+        const long i = strtol(p, &end, 10);
+        if (end == p || i < 0 || i >= (long)r->nsteps) { opt_bad(e, "miss_ignore: every entry is a step index of the program"); return SEQ_E_OPTS; }
+        r->steps[i].sf |= SEQ_S5_MISS_IGNORE;
+        p = end;
+    }
+}
+
 /* ---- control flow (phase 5) ---- */
 
 typedef struct {
@@ -1393,7 +1671,7 @@ static int flow_check(seq_run_t *r, const flow_st_t *fs, const uint64_t *cursor,
     r->occ = r->h.alloc(sizeof(seq_occ_t) * SEQ_OCC_MAX);
     if (!r->ostat || !r->occ) return perr(e, SEQ_E_TOO_MANY_STEPS, NULL, -1, "the pod is out of memory", NULL, NULL, "try again");
     memset(r->ostat, 0, sizeof(seq_ostat_t) * (r->nsteps + 1u));
-    for (unsigned s = 0; s < 3u; s++) r->end_t[s] = cursor[s];
+    for (unsigned s = 0; s < 4u; s++) r->end_t[s] = cursor[s];
     return 0;
 }
 
@@ -1465,7 +1743,9 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
     }
     const seq_env_t env = { r->prog, r->params, r->locals, r->nlocals, NULL, NULL, NULL, NULL, 0 };
 
-    uint64_t cursor[3] = { 0, 0, 0 }, anchor[3] = { 0, 0, 0 };   /* anchor: where at() counts from (the last wait) */
+    uint64_t cursor[4] = { 0, 0, 0, 0 }, anchor[4] = { 0, 0, 0, 0 };   /* anchor: where at() counts from (the last wait); [3] safe_state */
+    double every[SEQ_MON_MAX];
+    r->safe0 = r->fin0 = SQ_NONE;
     flow_st_t fs;
     memset(&fs, 0, sizeof(fs));
     fs.iters = 1;
@@ -1485,8 +1765,12 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
             st->nest = fs.n;
             st->frame = SQ_NONE;   /* split_step sets it for a call */
             st->conflict = -1;
-            const unsigned s = st->sec < 3u ? st->sec : 2u;
+            const unsigned s = st->sec <= SQ_SEC_SAFE ? st->sec : SQ_SEC_BODY;   /* a monitor's reads: no time of their own */
             st->t = cursor[s];
+            st->md = -1;
+            if (st->sec == SQ_SEC_SAFE && r->safe0 == SQ_NONE) r->safe0 = (uint16_t)idx;
+            if (st->sec == SQ_SEC_FINALLY && r->fin0 == SQ_NONE) r->fin0 = (uint16_t)idx;
+            if (st->sec > SQ_SEC_MON || st->sec == SQ_SEC_TASK) { rc = perr(e, SEQ_E_NOT_YET, st, (int)idx, "tasks are not supported by this firmware yet", NULL, NULL, "update the pod's firmware"); seq_run_free(r); return rc; }
             char et[96];
             if (st->kind == SQ_K_CALL) {
                 st->bi = (uint8_t)st->id;
@@ -1534,7 +1818,15 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
                     snprintf(e->bp, sizeof(e->bp), "%s", code);
                     seq_run_free(r); return rc;
                 }
-                if ((rc = split_step(r, &sp, st, idx, pins, e)) != 0) { seq_run_free(r); return rc; }
+                if (st->sec == SQ_SEC_SAFE || st->sec == SQ_SEC_MON) {
+                    uint64_t at = st->t;
+                    for (unsigned k = 0; k < r->nmon; k++) for (unsigned j = 0; j < r->mon[k].nrd; j++) if (r->mon[k].rd[j] == idx) at = r->steps[r->mon[k].step].t;
+                    if ((rc = split_aux(r, &sp, st, idx, pins, at, e)) != 0) { seq_run_free(r); return rc; }
+                } else if ((rc = split_step(r, &sp, st, idx, pins, e)) != 0) { seq_run_free(r); return rc; }
+            } else if (st->kind == SQ_K_MON) {
+                if ((rc = mon_prep(r, &env, rec, st, idx, &every[r->nmon], e)) != 0) { seq_run_free(r); return rc; }
+            } else if (st->kind == SQ_K_MON_END || st->kind == SQ_K_TASK || st->kind == SQ_K_TASK_END) {
+                if (st->kind != SQ_K_MON_END || st->id >= r->nmon) { rc = flow_bad(e, st, idx); seq_run_free(r); return rc; }
             } else if (SQ_K_FLOW(st->kind)) {
                 if ((rc = flow_prep(r, &env, rec, st, idx, &fs, e)) != 0) { seq_run_free(r); return rc; }
             } else if (st->kind == SQ_K_SET) {   /* a variable: set during the run (its value is checked then) */
@@ -1587,6 +1879,15 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
     }
     r->nsteps = (uint16_t)idx;
     r->run_id = 0;
+    if (r->safe0 == SQ_NONE) r->safe0 = r->nsteps;
+    if (r->fin0 == SQ_NONE) r->fin0 = r->nsteps;
+    r->end_t[SQ_SEC_SAFE] = cursor[SQ_SEC_SAFE];   /* safe_state holds until its last sleep ends */
+    if (cursor[3] > secs_to_ticks(SEQ_SAFE_SLEEP_MAX_MS / 1000.0)) {
+        rc = perr(e, SEQ_E_BAD_ARG, &r->steps[r->safe0], (int)r->safe0, "safe_state sleeps at most 100 ms in total", NULL, NULL, "shorten its sleeps");
+        seq_run_free(r); return rc;
+    }
+    if ((rc = mon_check(r, every, e)) != 0 || (rc = md_prep(r, e)) != 0 || (rc = miss_prep(r, r->opts.miss_ignore, e)) != 0) { seq_run_free(r); return rc; }
+    r->opts.miss_ignore = NULL;   /* the caller's text */
     if (r->flow && (rc = flow_check(r, &fs, cursor, e)) != 0) { seq_run_free(r); return rc; }
     if (!sp.body_seen && (rc = body_start(r, &sp, e)) != 0) { seq_run_free(r); return rc; }
     if ((rc = require_check(r, e, false)) != 0 || (rc = schedule(r, e)) != 0 || (rc = require_decide(r, e)) != 0) { seq_run_free(r); return rc; }
@@ -1648,6 +1949,23 @@ static int run_opts(const char *json, seq_opts_t *o, char *args, size_t acap, bo
     if (bp_json_object(json, "capture", capture, ccap)) o->capture = capture;
     else if (bp_json_get(json, "capture", v, sizeof(v)) ? strcmp(v, "null") != 0 : strstr(json, "\"capture\":") != NULL)
         return opt_bad(e, "capture must be an object of at most 191 bytes");
+    /* phase 5b: the link's heartbeat, max_misses, miss_ignore (read by prepare), safe_state_on */
+    if (bp_json_get(json, "link_timeout_ms", v, sizeof(v)) && strcmp(v, "null")) {
+        const double ms = strtod(v, NULL);
+        if (!(ms == 0.0 || (ms >= SEQ_LINK_TIMEOUT_MIN_MS && ms <= SEQ_LINK_TIMEOUT_MAX_MS)) || ms != floor(ms))
+            return opt_bad(e, "link_timeout_ms must be 0 (off) or 200 to 600000");
+        o->link_timeout_ms = (uint32_t)ms;
+    }
+    if (bp_json_get(json, "max_misses", v, sizeof(v)) && strcmp(v, "null")) {
+        const double n = strtod(v, NULL);
+        if (!(n >= 0.0 && n <= 65535.0) || n != floor(n)) return opt_bad(e, "max_misses must be 0 to 65535");
+        o->max_misses1 = (uint32_t)n + 1u;
+    }
+    o->miss_ignore = strstr(json, "\"miss_ignore\":");
+    if (bp_json_get(json, "safe_state_on", v, sizeof(v)) && strcmp(v, "null")) {
+        if (!strcmp(v, "any_fault")) o->safe_any = true;
+        else if (strcmp(v, "emergency")) return opt_bad(e, "safe_state_on must be \"emergency\" or \"any_fault\"");
+    }
     double to = 60.0;
     if (bp_json_get(json, "timeout_s", v, sizeof(v))) to = strtod(v, NULL);
     if (to <= 0.0 || to > 600.0) to = 60.0;

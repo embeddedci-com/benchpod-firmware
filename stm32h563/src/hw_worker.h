@@ -67,6 +67,8 @@ void hw_worker_submit_tunnel_reset(int conn_id);
 /* A close/reset for this id is still on its way to the worker (queued or parked because the
    queue was full).  The net task must not reuse the slot, and drops its leftover output. */
 bool hw_worker_conn_busy(int conn_id);
+/* Items wait in the worker's queue (a timed sequence hands the worker back between monitor samples). */
+bool hw_worker_work_waiting(void);
 
 /* Cloud command.requests the pod takes at once (one running, the rest waiting); the next one is
    answered "device busy". */

@@ -19,7 +19,8 @@
 #              wiring   the wiring profile key used when the call omits the arg (rail, uart_rx, ...)
 #              bool01   a bool sent as 0 or 1 instead of false or true
 #            kinds: pin (an LA channel: 1..14, "LA5" or a wiring name), int, number, bool, string,
-#            bytes (bytes literal or list of 0..255), list (list of numbers)
+#            bytes (bytes literal or list of 0..255), list (list of numbers), seq (the executor's, not the
+#            command's: max_duration, seconds known before the run; optional and never in the request)
 #   request  the JSON members of the command; "$name" takes the arg, anything else is a constant
 #   class    F FPGA register, B bounded bus transfer, P power and slow I/O, R read, W wait or event,
 #            S setup only (refused in the timed body and in finally)
@@ -33,7 +34,7 @@
 [[builtin]]
 name = "gpio.high"
 verb = "gpio"
-args = [{ name = "pin", kind = "pin" }]
+args = [{ name = "pin", kind = "pin" }, { name = "max_duration", kind = "seq", optional = true }]
 request = { la = "$pin", mode = "output", level = 1 }
 class = "F"
 returns = "none"
@@ -42,7 +43,7 @@ sdk = "BenchPod.gpio(pin).high"
 [[builtin]]
 name = "gpio.low"
 verb = "gpio"
-args = [{ name = "pin", kind = "pin" }]
+args = [{ name = "pin", kind = "pin" }, { name = "max_duration", kind = "seq", optional = true }]
 request = { la = "$pin", mode = "output", level = 0 }
 class = "F"
 returns = "none"
@@ -51,7 +52,7 @@ sdk = "BenchPod.gpio(pin).low"
 [[builtin]]
 name = "gpio.set"
 verb = "gpio"
-args = [{ name = "pin", kind = "pin" }, { name = "level", kind = "int" }]
+args = [{ name = "pin", kind = "pin" }, { name = "level", kind = "int" }, { name = "max_duration", kind = "seq", optional = true }]
 request = { la = "$pin", mode = "output", level = "$level" }
 class = "F"
 returns = "none"
@@ -60,7 +61,7 @@ sdk = "BenchPod.gpio(pin).set"
 [[builtin]]
 name = "gpio.open_drain"
 verb = "gpio"
-args = [{ name = "pin", kind = "pin" }, { name = "level", kind = "int", default = 1 }]
+args = [{ name = "pin", kind = "pin" }, { name = "level", kind = "int", default = 1 }, { name = "max_duration", kind = "seq", optional = true }]
 request = { la = "$pin", mode = "open_drain", level = "$level" }
 class = "F"
 returns = "none"
@@ -184,7 +185,7 @@ sdk = "BenchPod.set_la_voltage"
 [[builtin]]
 name = "power_on"
 verb = "target_power"
-args = [{ name = "rail", kind = "string", values = ["5v", "external", "3v3", "1v8"], wiring = "supply" }, { name = "delay", kind = "number", scale = 1000, optional = true }]
+args = [{ name = "rail", kind = "string", values = ["5v", "external", "3v3", "1v8"], wiring = "supply" }, { name = "delay", kind = "number", scale = 1000, optional = true }, { name = "max_duration", kind = "seq", optional = true }]
 request = { supply = "$rail", enabled = true, delay_ms = "$delay" }
 class = "P"
 returns = "none"
@@ -249,7 +250,7 @@ sdk = "BenchPod.analog_path"
 [[builtin]]
 name = "dac_output"
 verb = "dac_out"
-args = [{ name = "path", kind = "string", values = ["3v3", "5v", "12v", "cal1", "off"] }, { name = "volts", kind = "number", optional = true }]
+args = [{ name = "path", kind = "string", values = ["3v3", "5v", "12v", "cal1", "off"] }, { name = "volts", kind = "number", optional = true }, { name = "max_duration", kind = "seq", optional = true }]
 request = { path = "$path", v = "$volts" }
 class = "F"
 returns = "none"
@@ -267,7 +268,7 @@ sdk = "BenchPod.dac_stop"
 [[builtin]]
 name = "current_out"
 verb = "current_out"
-args = [{ name = "current", kind = "number", scale = 1000000 }]
+args = [{ name = "current", kind = "number", scale = 1000000 }, { name = "max_duration", kind = "seq", optional = true }]
 request = { ua = "$current" }
 class = "F"
 returns = "none"

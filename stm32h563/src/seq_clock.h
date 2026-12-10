@@ -12,5 +12,9 @@ uint32_t seq_clock_ticks(void);
 /* The refclk measurement's turn: false while a sequence runs. */
 bool     seq_clock_refclk_begin(void);
 void     seq_clock_refclk_end(void);
+/* The wake timer (timed sequences, phase 5b): block the calling task until TIM5 reaches `at` (compare channel 3, its
+   interrupt gives a semaphore), at most 3 ms; at once when `at` has passed. CC1 is the strobe's DMA, CC2 the reference
+   clock measurement's (never during a run). Only while a sequence holds the clock. */
+void     seq_clock_sleep_until(uint32_t at);
 
 #endif

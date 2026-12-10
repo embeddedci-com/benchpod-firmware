@@ -21,6 +21,7 @@
 #include "cmd_opcodes.h"
 #include "la_pins.h"          /* p_wait_pin */
 #include "signal_engine.h"    /* p_uart: the soft UART */
+#include "hw_worker.h"        /* hw_worker_work_waiting */
 
 #include <stdio.h>
 #include <string.h>
@@ -37,6 +38,13 @@ static void p_idle(void)
 {
     watchdog_heartbeat(WD_TASK_WORKER, "worker");
     vTaskDelay(pdMS_TO_TICKS(1));
+}
+/* The wake timer (phase 5b): the gaps between the executor's items go to the other tasks. A monitor scope can keep
+   the executor inside seq_pump for the whole body: the watchdog hears from it here. */
+static void p_sleep_until(uint32_t at)
+{
+    watchdog_heartbeat(WD_TASK_WORKER, "worker");
+    seq_clock_sleep_until(at);
 }
 static void *p_alloc(size_t n) { return pvPortMalloc(n); }
 static void p_free(void *p) { vPortFree(p); }
@@ -172,6 +180,7 @@ static const seq_ports_t k_ports = {
     .split_poll = p_split_poll, .split_pre = p_split_pre, .cap_facts = p_cap_facts, .cap = p_cap,
     .hard_avail = p_hard_avail, .hard_arm = p_hard_arm, .hard_fire = p_hard_fire, .hard_wait = p_hard_wait, .hard_status = p_hard_status,
     .hard_edge = p_hard_edge, .wait_pin = p_wait_pin, .uart = p_uart, .can = p_can,
+    .sleep_until = p_sleep_until, .work_waiting = hw_worker_work_waiting,
 };
 
 void seq_poll(void) { seq_cmd_poll(&k_ports); }
@@ -193,6 +202,7 @@ static const struct { uint8_t e, bp, a[BP_ERR_ARGS_MAX]; } k_sa[] = {
     { SEQ_E_LEVEL, BP_E_SEQ_LEVEL_NOT_MET, { SA(STEP, STEP), SA(LINE, LINE), SA(LEVEL, LEVEL), SA(REQUIRED, REQ), SA(DETAIL, MSG) } },
     { SEQ_E_CAPTURE, BP_E_SEQ_CAPTURE_UNAVAILABLE, { SA(REASON, BP), SA(DETAIL, MSG), SA(FIX, FIX) } },
     { SEQ_E_WAIT, BP_E_SEQ_WAIT_UNAVAILABLE, { SA(STEP, STEP), SA(LINE, LINE), SA(REASON, BP), SA(DETAIL, MSG), SA(FIX, FIX) } },
+    { SEQ_E_MONITOR, BP_E_SEQ_MONITOR_UNAVAILABLE, { SA(STEP, STEP), SA(LINE, LINE), SA(REASON, BP), SA(DETAIL, MSG), SA(FIX, FIX) } },
     { SEQ_E_TOO_MANY_STEPS, BP_E_SEQ_TOO_MANY_STEPS, { SA(DETAIL, MSG) } },
     { SEQ_E_NOT_TIMED, BP_E_SEQ_STEP_NOT_TIMED, { SA(STEP, STEP), SA(LINE, LINE), SA(NAME, MSG) } },
     { SEQ_E_TIME_BACKWARDS, BP_E_SEQ_TIME_BACKWARDS, { SA(STEP, STEP), SA(LINE, LINE), SA(DETAIL, MSG) } },

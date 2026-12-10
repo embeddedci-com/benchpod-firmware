@@ -412,8 +412,68 @@ static void test_flow(void)
     bad("def f(bp):\n    with setup():\n        with deadline(1 * ms):\n            pass\n", SEQ_E_SYNTAX, "timed body only", 3);
 }
 
+
+static int step_sec(unsigned i) { const uint8_t *r = step_rec(i); return r ? r[4] : -1; }
+
+static void test_safety(void)
+{
+    /* safe_state and a whole-body monitor: setup, MON, body, the read (sec mon), safe, finally */
+    good("def f(bp):\n    with setup():\n        bp.gpio(\"LA6\").low()\n    with safe_state():\n        bp.gpio(\"LA6\").high()\n        sleep(1 * ms)\n"
+         "    try:\n        monitor(bp.gpio(\"LA13\").read() == 0, every=100 * us, on_fail=\"safe_state\", name=\"estop\")\n"
+         "        sleep(3 * ms)\n        bp.gpio(\"LA13\").high(max_duration=2 * ms)\n    finally:\n        bp.gpio(\"LA13\").low()\n", 8);
+    want_step(0, SQ_K_CALL, -1, -1); CHECK(step_sec(0) == SQ_SEC_SETUP, "sec0");
+    want_step(1, SQ_K_MON, 0, SQ_MON_SAFE | SQ_SF_WHOLE); CHECK(step_sec(1) == SQ_SEC_BODY, "sec1");
+    want_step(2, SQ_K_SLEEP, -1, -1); want_step(3, SQ_K_CALL, -1, -1);
+    want_step(4, SQ_K_CALL, -1, SQ_SF_RESULT); CHECK(step_sec(4) == SQ_SEC_MON, "sec4 %d", step_sec(4));
+    CHECK(step_sec(5) == SQ_SEC_SAFE && step_sec(6) == SQ_SEC_SAFE, "safe secs");
+    want_step(6, SQ_K_SLEEP, -1, -1);
+    CHECK(step_sec(7) == SQ_SEC_FINALLY, "fin sec");
+    /* the with form: MON .. MON_END; lambda; two reads; nesting */
+    good("def f(bp):\n    with monitor(lambda: bp.gpio(1).read() == 0 and bp.gpio(2).read() == 1, every=50 * us, on_fail=\"abort\", confirm=2):\n"
+         "        with monitor(bp.adc_read(\"cal1\") < 1.5, every=1 * ms):\n            sleep(1 * ms)\n    bp.ping()\n", 9);
+    want_step(0, SQ_K_MON, 0, SQ_MON_ABORT); want_step(1, SQ_K_MON, 1, SQ_MON_FAULT); want_step(3, SQ_K_MON_END, 1, 0);
+    want_step(4, SQ_K_MON_END, 0, 0);
+    CHECK(step_sec(6) == SQ_SEC_MON && step_sec(7) == SQ_SEC_MON && step_sec(8) == SQ_SEC_MON, "mon reads");
+    /* without try: the deferred parts follow the body */
+    good("def f(bp):\n    with safe_state():\n        bp.power_off(\"5v\")\n    monitor(bp.gpio(1).read() == 0)\n    sleep(1 * ms)\n", 4);
+    CHECK(step_sec(3) == SQ_SEC_SAFE, "safe last");
+    /* a safe_state block sees the params and setup's names, not the body's */
+    good("def f(bp, p=\"LA6\"):\n    with safe_state():\n        bp.gpio(p).high()\n        pass\n    bp.ping()\n", 2);
+    bad("def f(bp):\n    with safe_state():\n        bp.gpio(x).high()\n    x = 3\n    bp.ping()\n", SEQ_E_SYNTAX, "x", 3);
+
+    /* errors */
+    bad("def f(bp):\n    with safe_state():\n        v = bp.adc_read(\"ext\")\n", SEQ_E_SYNTAX, "safe_state() holds only calls", 3);
+    bad("def f(bp):\n    with safe_state():\n        if True:\n            pass\n", SEQ_E_SYNTAX, "safe_state() holds only calls", 3);
+    bad("def f(bp):\n    with safe_state():\n        bp.ping()\n", SEQ_E_SYNTAX, "not allowed in safe_state()", 3);
+    bad("def f(bp):\n    with safe_state():\n        bp.dac_output(\"cal1\")\n", SEQ_E_SYNTAX, "needs a level", 3);
+    bad("def f(bp):\n    with safe_state():\n        bp.gpio(1).high(max_duration=1 * ms)\n", SEQ_E_SYNTAX, "timed body only", 3);
+    bad("def f(bp):\n    with safe_state():\n        pass\n    with setup():\n        pass\n", SEQ_E_SYNTAX, "comes first", 4);
+    bad("def f(bp):\n    with safe_state():\n" "        bp.gpio(1).high()\n" "        bp.gpio(1).high()\n" "        bp.gpio(1).high()\n" "        bp.gpio(1).high()\n"
+        "        bp.gpio(1).high()\n" "        bp.gpio(1).high()\n" "        bp.gpio(1).high()\n" "        bp.gpio(1).high()\n" "        bp.gpio(1).high()\n"
+        "        bp.gpio(1).high()\n" "        bp.gpio(1).high()\n" "        bp.gpio(1).high()\n" "        bp.gpio(1).high()\n" "        bp.gpio(1).high()\n"
+        "        bp.gpio(1).high()\n" "        bp.gpio(1).high()\n" "        bp.gpio(1).high()\n", SEQ_E_SYNTAX, "at most 16 steps", 19);
+    bad("def f(bp):\n    monitor(bp.gpio(1).read() == 0, on_fail=\"safe_state\")\n", SEQ_E_SYNTAX, "needs a with safe_state()", 2);
+    bad("def f(bp):\n    monitor(bp.power_status() == 0)\n", SEQ_E_MONITOR, "can read bp.gpio", 2);
+    CHECK(!strcmp(g_err.bp, "kind"), "reason kind: %s", g_err.bp);
+    bad("def f(bp):\n    monitor(1 == 1)\n", SEQ_E_MONITOR, "needs a read", 2);
+    bad("def f(bp):\n    monitor(bp.gpio(1).read() + bp.gpio(2).read() + bp.gpio(3).read() > 0)\n", SEQ_E_MONITOR, "at most two", 2);
+    bad("def f(bp):\n    monitor(bp.gpio(1).read() == 0)\n    monitor(bp.gpio(1).read() == 0)\n    monitor(bp.gpio(1).read() == 0)\n"
+        "    monitor(bp.gpio(1).read() == 0)\n    monitor(bp.gpio(1).read() == 0)\n", SEQ_E_MONITOR, "at most 4 monitors", 6);
+    CHECK(!strcmp(g_err.bp, "count"), "reason count");
+    bad("def f(bp):\n    sleep(1 * ms)\n    monitor(bp.gpio(1).read() == 0)\n", SEQ_E_SYNTAX, "must come first", 3);
+    bad("def f(bp):\n    for i in range(3):\n        with monitor(bp.gpio(1).read() == 0):\n            pass\n", SEQ_E_SYNTAX, "top level of the body", 3);
+    bad("def f(bp):\n    with setup():\n        monitor(bp.gpio(1).read() == 0)\n", SEQ_E_SYNTAX, "timed body only", 3);
+    bad("def f(bp):\n    monitor(bp.gpio(1).read() == 0, on_fail=\"stop\")\n", SEQ_E_SYNTAX, "on_fail must be", 2);
+    bad("def f(bp):\n    monitor(bp.gpio(1).read() == 0, period=1)\n", SEQ_E_SYNTAX, "no argument `period`", 2);
+    bad("def f(bp):\n    v = bp.adc_read(\"ext\")\n    monitor(bp.gpio(1).read() == 0, every=v)\n", SEQ_E_SYNTAX, "", 3);
+    bad("def f(bp):\n    with setup():\n        bp.gpio(1).high(max_duration=1 * ms)\n", SEQ_E_SYNTAX, "timed body only", 3);
+    bad("def f(bp):\n    v = bp.adc_read(\"ext\")\n    bp.gpio(1).high(max_duration=v)\n", SEQ_E_SYNTAX, "known before the run", 3);
+    bad("def f(bp):\n    bp.gpio(1).high(max_duration=\"x\")\n", SEQ_E_BAD_ARG, "a time in seconds", 2);
+}
+
 int main(void)
 {
+    test_safety();
     test_flow();
     test_good();
     test_errors();

@@ -21,6 +21,7 @@
 #include "esp_dut_flash.h"
 #include "prog_flash.h"
 #include "seq_port.h"
+#include "seq_cmd.h"                    /* seq_link_lost, seq_link_seen: a timed sequence's link */
 #if defined(BENCHPOD_USB_HOST)
 #include "usb_flash.h"
 #include "usb_serial.h"
@@ -147,6 +148,7 @@ static volatile uint8_t s_parked[HW_PEND_IDS];
 bool hw_worker_submit_bytes(int conn_id, const uint8_t *buf, size_t len) {
     /* Not ahead of a parked teardown for this id: it would run first (see s_parked). */
     if (conn_id >= 0 && conn_id < HW_PEND_IDS && s_parked[conn_id]) return false;
+    seq_link_seen(conn_id);   /* a timed sequence's heartbeat (link_timeout_ms) */
     return submit(WK_BYTES, conn_id, buf, len, NULL, 0);
 }
 
@@ -183,6 +185,7 @@ void hw_worker_unreserve(size_t segs) {
 
 bool hw_worker_submit_bytes_reserved(int conn_id, const uint8_t *buf, size_t len) {
     if (conn_id >= 0 && conn_id < HW_PEND_IDS && s_parked[conn_id]) return false;
+    seq_link_seen(conn_id);
     return submit_r(WK_BYTES, conn_id, buf, len, NULL, 0, 0, true);
 }
 
@@ -207,8 +210,11 @@ static void submit_teardown(uint8_t kind, uint8_t bit, int conn_id) {
     taskENTER_CRITICAL(); s_parked[conn_id] |= bit; taskEXIT_CRITICAL();
 }
 
-void hw_worker_submit_closed(int conn_id)       { submit_teardown(WK_CLOSED, PEND_CLOSED, conn_id); }
+/* A close reaches a running timed sequence at once (a sync run holds the worker: the queue waits for it). */
+void hw_worker_submit_closed(int conn_id)       { seq_link_lost(conn_id); submit_teardown(WK_CLOSED, PEND_CLOSED, conn_id); }
 void hw_worker_submit_tunnel_reset(int conn_id) { submit_teardown(WK_TUNNEL_RESET, PEND_RESET, conn_id); }
+
+bool hw_worker_work_waiting(void) { return s_q && uxQueueMessagesWaiting(s_q) != 0; }
 
 bool hw_worker_conn_busy(int conn_id) {
     return conn_id >= 0 && conn_id < HW_PEND_IDS && s_inflight[conn_id] != 0;
@@ -237,6 +243,7 @@ static uint32_t cloud_inflight(void) { return s_cloud_sub - s_cloud_taken - s_cl
 
 bool hw_worker_submit_cloud(const char *req_id, const char *command_json) {
     if (cloud_inflight() >= HW_CLOUD_QUEUE_MAX) return false;
+    seq_link_seen(CH_CLOUD_CONN);   /* a cloud run's heartbeat: a WebSocket drop is not a close */
     s_cloud_sub++;   /* before the send: the worker may finish it at once */
     if (!submit_u(WK_CLOUD, -1, (const uint8_t *)command_json,
                   strlen(command_json), req_id, s_cloud_gen, 0)) {

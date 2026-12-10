@@ -429,6 +429,8 @@ static int h_split_poll(void *c, bool stop)
 static void edge_cfg(uint8_t cfg);
 static uint16_t g_levels;   /* what a read frame (GPIO_GET) answers; g_reads counts them */
 static unsigned g_reads;
+static uint64_t g_lv_from, g_lv_until = UINT64_MAX;   /* the reads answer g_lv_alt in [from, until) (0: never) */
+static uint16_t g_lv_alt;
 static uint64_t g_exec_clock[64];   /* the ticks of the bounded writes (FPGA frames) */
 static int h_split_exec(void *c, const seq_frame_t *f)
 {
@@ -437,7 +439,11 @@ static int h_split_exec(void *c, const seq_frame_t *f)
     if (g_execs < 8) g_posts_at_exec[g_execs] = g_posts_seen;
     g_execs++;
     unsigned o0 = 0;
-    if (f->flags & SEQ_FF_READ) { CHECK(f->b[0] == 3u && f->b[1] == CMD_GPIO_GET, "read frame"); seq_pod_levels = g_levels; g_reads++; o0 = 4u; }
+    if (f->flags & SEQ_FF_READ) {
+        CHECK(f->b[0] == 3u && f->b[1] == CMD_GPIO_GET, "read frame");
+        seq_pod_levels = g_lv_from && g_clock >= g_lv_from && g_clock < g_lv_until ? g_lv_alt : g_levels;
+        g_reads++; o0 = 4u;
+    }
     if (f->kind != SEQ_FK_FPGA) {   /* the head: an I2C write starts (the bytes go out as the poll feeds them) */
         if (g_head_fail) return -2;
         memcpy(g_head, f->b, 1u + f->b[0]);
@@ -2290,6 +2296,130 @@ static void test_loop_reads(void)
     seq_run_free(&r);
 }
 
+
+/* ---- safety (phase 5b): monitors, max_misses, the bounded safe step ---- */
+/* GPIO_SET of LA `la` to `lv` on the wire: how often */
+static unsigned wire_has(uint8_t cmd_, uint8_t la, uint8_t lv)
+{
+    unsigned n = 0;
+    for (unsigned o = 0; o + 3u < g_wn; o += 1u + g_wire[o]) if (g_wire[o + 1] == cmd_ && g_wire[o + 2] == la - 1u && g_wire[o + 3] == lv) n++;
+    return n;
+}
+static int prep_json(seq_run_t *r, const char *src, const char *json, seq_err_t *e)
+{
+    seq_opts_t o;
+    memset(&o, 0, sizeof(o));
+    o.run_json = json;
+    return prep(r, src, json ? &o : NULL, e);
+}
+
+static void test_safety(void)
+{
+    printf("  safety: monitors, safe_state, max_misses\n");
+    seq_run_t r; seq_err_t e;
+    hard_reset();
+    g_hard = false;
+    static const char *k =
+        "def f(bp):\n"
+        "    with safe_state():\n"
+        "        bp.gpio(6).high()\n"
+        "    try:\n"
+        "        monitor(bp.gpio(13).read() == 0, every=100 * us, on_fail=\"%s\", confirm=%d, name=\"estop\")\n"
+        "        bp.gpio(3).high()\n"
+        "        sleep(5 * ms)\n"
+        "        bp.gpio(3).low()\n"
+        "    finally:\n"
+        "        bp.gpio(4).low()\n";
+    char src[600];
+
+    /* no violation: about 50 samples on the grid, the body on time, nothing tripped */
+    snprintf(src, sizeof(src), k, "safe_state", 1);
+    g_levels = 0; g_lv_from = 0; g_reads = 0;
+    CHECK(prep(&r, src, NULL, &e) == 0, "prepare: %s | %s", e.msg, e.fix);
+    CHECK(r.nmon == 1 && r.steps[r.safe0].level == SEQ_LV_BOUNDED, "nmon %u, the safe step level %u", r.nmon, r.steps[r.safe0].level);
+    seq_run_sync(&r);
+    const char *res = r.result ? r.result : "";
+    CHECK(!r.failed && r.mon[0].samples >= 45 && r.mon[0].samples <= 52, "samples %lu: %s", (unsigned long)r.mon[0].samples, res);
+    CHECK(r.mon[0].max_gap < 2u * r.mon[0].every, "max gap %lu ticks", (unsigned long)r.mon[0].max_gap);
+    CHECK(strstr(res, "\"monitors\":[{\"m\":0,\"name\":\"estop\"") && strstr(res, "\"tripped\":false") && strstr(res, "\"safe_state\":null"), "result: %s", res);
+    CHECK(wire_has(CMD_GPIO_SET, 6, 1) == 0 && wire_has(CMD_GPIO_SET, 3, 0) == 1, "safe ran without a trip");
+    seq_run_free(&r);
+
+    /* LA13 goes high 2 ms into the body: the trip, safe_state bounded (LA6 high), the body's low never runs, finally */
+    g_lv_from = 0x1000 + 2 * (SEQ_TICKS_PER_S / 1000u); g_lv_until = UINT64_MAX; g_lv_alt = 1u << 12;
+    CHECK(prep(&r, src, NULL, &e) == 0, "prepare: %s", e.msg);
+    seq_run_sync(&r);
+    res = r.result ? r.result : "";
+    CHECK(r.failed && r.mon[0].tripped && wire_has(CMD_GPIO_SET, 6, 1) == 1 && wire_has(CMD_GPIO_SET, 3, 0) == 0 && wire_has(CMD_GPIO_SET, 4, 0) == 1,
+          "trip: tripped %d safe %u body low %u finally %u", r.mon[0].tripped, wire_has(CMD_GPIO_SET, 6, 1), wire_has(CMD_GPIO_SET, 3, 0), wire_has(CMD_GPIO_SET, 4, 0));
+    CHECK(strstr(res, "\"cat\":\"monitor\"") && strstr(res, "\"safe_state\":{\"reason\":\"monitor\",\"monitor\":0"), "trip result: %s", res);
+    const char *rx = strstr(res, "\"reaction_us\":");
+    CHECK(rx && strtod(rx + 14, NULL) >= 0.0 && strtod(rx + 14, NULL) < 100.0, "reaction: %s", rx ? rx : "(none)");
+    CHECK(r.mon[0].first_viol >= 2000 * (int64_t)(SEQ_TICKS_PER_S / 1000000u) - 2000 && r.mon[0].first_viol < 2200 * (int64_t)(SEQ_TICKS_PER_S / 1000000u),
+          "first violation at %lld ticks", (long long)r.mon[0].first_viol);
+    seq_run_free(&r);
+
+    /* on_fail fault: the body goes on, the run fails */
+    snprintf(src, sizeof(src), k, "fault", 1);
+    CHECK(prep(&r, src, NULL, &e) == 0, "prepare: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(r.failed || r.mon_fault, "fault: failed");
+    CHECK(!strcmp(seq_run_status(&r), "failed") && wire_has(CMD_GPIO_SET, 3, 0) == 1 && wire_has(CMD_GPIO_SET, 6, 1) == 0, "fault: the body went on: %s", r.result);
+    CHECK(r.result && strstr(r.result, "\"tripped\":true") && strstr(r.result, "\"cat\":\"monitor\""), "fault result: %s", r.result);
+    seq_run_free(&r);
+
+    /* on_fail abort: the body stops, no safe_state, finally runs */
+    snprintf(src, sizeof(src), k, "abort", 1);
+    CHECK(prep(&r, src, NULL, &e) == 0, "prepare: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(wire_has(CMD_GPIO_SET, 3, 0) == 0 && wire_has(CMD_GPIO_SET, 6, 1) == 0 && wire_has(CMD_GPIO_SET, 4, 0) == 1, "abort: body stopped, finally ran");
+    seq_run_free(&r);
+
+    /* confirm=3: a 150 us glitch (at most two samples) does not trip */
+    snprintf(src, sizeof(src), k, "safe_state", 3);
+    g_lv_until = g_lv_from + 150 * (SEQ_TICKS_PER_S / 1000000u);
+    CHECK(prep(&r, src, NULL, &e) == 0, "prepare: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(!r.mon[0].tripped && r.mon[0].violations >= 1 && r.mon[0].violations <= 2 && wire_has(CMD_GPIO_SET, 3, 0) == 1,
+          "confirm: tripped %d violations %lu", r.mon[0].tripped, (unsigned long)r.mon[0].violations);
+    seq_run_free(&r);
+    g_lv_from = 0; g_lv_until = UINT64_MAX;
+
+    /* BP0115: every below the read's minimum; the load */
+    CHECK(prep(&r, "def f(bp):\n    monitor(bp.gpio(13).read() == 0, every=10 * us)\n    sleep(1 * ms)\n", NULL, &e) == SEQ_E_MONITOR && !strcmp(e.bp, "period"),
+          "period: %d %s", e.code, e.bp);
+    seq_run_free(&r);
+    CHECK(prep(&r, "def f(bp):\n    monitor(bp.gpio(13).read() == 0, every=50 * us)\n    monitor(bp.gpio(12).read() == 0, every=50 * us)\n    sleep(1 * ms)\n",
+               NULL, &e) == SEQ_E_MONITOR && !strcmp(e.bp, "load"), "load: %d %s %s", e.code, e.bp, e.msg);
+    seq_run_free(&r);
+
+    /* max_misses: every bounded step 100 us late; the second miss stops the body (max_misses=1) */
+    static const char *km = "def f(bp):\n    bp.gpio(3).high()\n    sleep(1 * ms)\n    bp.gpio(3).low()\n    sleep(1 * ms)\n    bp.gpio(3).high()\n"
+                             "    sleep(1 * ms)\n    bp.gpio(4).high()\n";
+    g_exec_extra = 0;
+    CHECK(prep_json(&r, km, "{\"max_misses\":1}", &e) == 0, "prepare: %s", e.msg);
+    g_exec_extra = 1500u * (SEQ_TICKS_PER_S / 1000000u);
+    seq_run_sync(&r);
+    g_exec_extra = 0;
+    CHECK(r.misses == 2 && r.miss_step == 4 && wire_has(CMD_GPIO_SET, 4, 1) == 0, "max_misses: %lu misses at %d", (unsigned long)r.misses, r.miss_step);
+    CHECK(r.result && strstr(r.result, "\"max_misses_exceeded\":true"), "max_misses result: %s", r.result);
+    seq_run_free(&r);
+    /* ... the same with the steps in miss_ignore: the body runs to its end */
+    CHECK(prep_json(&r, km, "{\"max_misses\":1,\"miss_ignore\":[0,2,4]}", &e) == 0, "prepare: %s", e.msg);
+    g_exec_extra = 1500u * (SEQ_TICKS_PER_S / 1000000u);
+    seq_run_sync(&r);
+    g_exec_extra = 0;
+    CHECK(r.miss_step < 0 && wire_has(CMD_GPIO_SET, 4, 1) == 1, "miss_ignore: stopped at %d", r.miss_step);
+    seq_run_free(&r);
+
+    /* the safe step is best effort when the body drives its pin */
+    CHECK(prep(&r, "def f(bp):\n    with safe_state():\n        bp.gpio(3).low()\n    bp.gpio(3).high()\n    sleep(1 * ms)\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    CHECK(r.steps[r.safe0].level == SEQ_LV_BEST_EFFORT, "safe on a body pin: level %u", r.steps[r.safe0].level);
+    seq_run_free(&r);
+    g_hard = true;
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -2317,6 +2447,7 @@ int main(void)
     test_uart_wait_hard();
     test_uart_detect();
     test_read();
+    test_safety();
     if (fails) { printf("test_seq_split: %d of %d checks FAILED\n", fails, checks); return 1; }
     printf("test_seq_split: all %d checks passed\n", checks);
     return 0;

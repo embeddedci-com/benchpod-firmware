@@ -818,6 +818,170 @@ static void test_can_wait(void)
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 
+
+/* ---- safety (phase 5b) ---- */
+static unsigned g_link_close_after;    /* the link closes once this many calls ran (0 = never) */
+static uint32_t g_link_seen;
+static bool g_link_beat;               /* a command comes every 100 ms */
+static int f_link(void *c, uint32_t *seen)
+{
+    (void)c;
+    *seen = g_link_beat ? (uint32_t)(g_clock / (SEQ_TICKS_PER_S / 10u)) : g_link_seen;
+    return g_link_close_after && g_ncalls >= g_link_close_after;
+}
+static int f_pin_before(void *c, unsigned la) { (void)c; return la == 2u ? 0 : -1; }   /* LA2 was low before the run */
+
+static unsigned find_call(const char *needle, unsigned from)
+{
+    for (unsigned i = from; i < g_ncalls; i++) if (strstr(g_calls[i].json, needle)) return i;
+    return UINT32_MAX;
+}
+
+static int prep_run(seq_run_t *r, const seq_hooks_t *h, const char *src, const char *run_json, seq_err_t *e)
+{
+    seq_opts_t o;
+    memset(&o, 0, sizeof(o));
+    o.run_json = run_json;
+    compile(src);
+    const int rc = seq_prepare(r, h, g_prog, g_plen, NULL, run_json ? &o : NULL, e);
+    if (rc == 0) seq_run_sync(r);
+    return rc;
+}
+
+static const char *k_safe =
+    "def f(bp):\n"
+    "    with safe_state():\n"
+    "        bp.gpio(3).high()\n"
+    "        bp.power_off()\n"
+    "    try:\n"
+    "        bp.gpio(1).high()\n"
+    "        sleep(2 * ms)\n"
+    "        bp.gpio(1).low()\n"
+    "        sleep(20 * ms)\n"
+    "        check(1 > 2, \"late\")\n"
+    "    finally:\n"
+    "        bp.gpio(4).low()\n";
+
+static void test_safety(void)
+{
+    seq_run_t r; seq_err_t e;
+    seq_hooks_t h = k_hooks;
+    h.link = f_link;
+    g_link_close_after = 0; g_link_seen = 0;
+
+    /* abort: the body stops, safe_state runs (both steps, in order), then finally */
+    reset();
+    g_abort_after = 2;
+    CHECK(prep_run(&r, &h, k_safe, NULL, &e) == 0, "prepare: %s", e.msg);
+    CHECK(!strcmp(seq_run_status(&r), "aborted"), "status %s", seq_run_status(&r));
+    unsigned a = find_call("\"la\":3", 0), b = find_call("\"target_power\"", 0), c = find_call("\"la\":4", 0);
+    CHECK(a == 2 && b == 3 && c == 4 && g_ncalls == 5, "safe then finally: %u %u %u of %u", a, b, c, g_ncalls);
+    CHECK(r.result && strstr(r.result, "\"safe_state\":{\"reason\":\"abort\""), "safe_state reason: %s", r.result);
+    CHECK(r.result && strstr(r.result, "\"ok\":true,\"failed_steps\":0"), "safe ok: %s", r.result);
+    seq_run_free(&r);
+
+    /* a failed check: no safe_state (emergencies only), finally runs */
+    reset();
+    CHECK(prep_run(&r, &h, k_safe, NULL, &e) == 0, "prepare");
+    CHECK(!strcmp(seq_run_status(&r), "failed"), "status %s", seq_run_status(&r));
+    CHECK(find_call("\"la\":3", 0) == UINT32_MAX && find_call("\"la\":4", 0) != UINT32_MAX, "safe_state ran on a check");
+    CHECK(r.result && strstr(r.result, "\"safe_state\":null"), "safe_state null: %s", r.result);
+    seq_run_free(&r);
+
+    /* safe_state_on any_fault: the failed check trips */
+    reset();
+    CHECK(prep_run(&r, &h, k_safe, "{\"safe_state_on\":\"any_fault\"}", &e) == 0, "prepare: %s", e.msg);
+    CHECK(find_call("\"la\":3", 0) != UINT32_MAX, "any_fault: safe_state did not run");
+    CHECK(r.result && strstr(r.result, "\"reason\":\"fault\""), "reason fault: %s", r.result);
+    seq_run_free(&r);
+
+    /* timeout: a trip */
+    reset();
+    CHECK(prep_run(&r, &h, k_safe, "{\"timeout_s\":0.005}", &e) == 0, "prepare: %s", e.msg);
+    CHECK(find_call("\"la\":3", 0) != UINT32_MAX, "timeout: safe_state did not run");
+    CHECK(r.result && strstr(r.result, "\"reason\":\"timeout\""), "reason timeout: %s", r.result);
+    seq_run_free(&r);
+
+    /* the link closes after the first call: connection fault, safe_state, the link object */
+    reset();
+    g_link_close_after = 1;
+    CHECK(prep_run(&r, &h, k_safe, NULL, &e) == 0, "prepare");
+    g_link_close_after = 0;
+    CHECK(find_call("\"la\":3", 0) == 1, "link: safe_state at %u", find_call("\"la\":3", 0));
+    CHECK(r.result && strstr(r.result, "\"cat\":\"connection\"") && strstr(r.result, "\"lost\":\"closed\"") && strstr(r.result, "\"reason\":\"link\""),
+          "link result: %s", r.result);
+    seq_run_free(&r);
+
+    /* link_timeout_ms: no command for 200 ms in a 1 s body */
+    reset();
+    CHECK(prep_run(&r, &h, "def f(bp):\n    with safe_state():\n        bp.gpio(3).high()\n    bp.gpio(1).high()\n    sleep(1)\n    bp.gpio(1).low()\n",
+                   "{\"link_timeout_ms\":200}", &e) == 0, "prepare: %s", e.msg);
+    CHECK(r.result && strstr(r.result, "\"lost\":\"timeout\"") && strstr(r.result, "\"reason\":\"link\""), "link timeout: %s", r.result);
+    CHECK(find_call("\"level\":0", 0) == UINT32_MAX, "the body went on after the link timed out");
+    seq_run_free(&r);
+    /* ... and a heartbeat keeps it alive */
+    reset();
+    g_link_beat = true;
+    CHECK(prep_run(&r, &h, "def f(bp):\n    bp.gpio(1).high()\n    sleep(1)\n    bp.gpio(1).low()\n", "{\"link_timeout_ms\":200}", &e) == 0, "prepare");
+    g_link_beat = false;
+    CHECK(!strcmp(seq_run_status(&r), "done") && g_ncalls == 2, "heartbeat: %s", r.result);
+    CHECK(r.result && strstr(r.result, "\"lost\":null"), "heartbeat link: %s", r.result);
+    seq_run_free(&r);
+
+    /* a second emergency during safe_state is counted, not acted on; a failed safe step: the others still run */
+    reset();
+    g_abort_after = 1;
+    g_fail_verb = "target_power";
+    CHECK(prep_run(&r, &h, k_safe, NULL, &e) == 0, "prepare");
+    CHECK(find_call("\"la\":3", 0) != UINT32_MAX && find_call("\"la\":4", 0) != UINT32_MAX, "safe + finally after a failed safe step");
+    CHECK(r.result && strstr(r.result, "\"ok\":false,\"failed_steps\":1"), "safe failure counted: %s", r.result);
+    seq_run_free(&r);
+
+    /* max_duration: expiry resets the pin (released before the run: off), faults and trips */
+    reset();
+    CHECK(prep_run(&r, &h, "def f(bp):\n    with safe_state():\n        bp.gpio(3).high()\n    bp.gpio(1).high(max_duration=2 * ms)\n    sleep(10 * ms)\n    bp.gpio(1).low()\n",
+                   NULL, &e) == 0, "prepare: %s", e.msg);
+    a = find_call("\"la\":1,\"mode\":\"off\"", 0);
+    CHECK(a == 1, "reset at %u", a);
+    if (a == 1) CHECK(us(g_calls[0].at, g_calls[1].at) > 1990 && us(g_calls[0].at, g_calls[1].at) < 2300, "reset after %.1f us", us(g_calls[0].at, g_calls[1].at));
+    CHECK(r.result && strstr(r.result, "\"cat\":\"max_duration\"") && strstr(r.result, "\"expired\":true") && strstr(r.result, "\"reason\":\"max_duration\""),
+          "max_duration result: %s", r.result);
+    seq_run_free(&r);
+    /* cleared in time by a write of the pin's state before the run (pin_before) */
+    reset();
+    h.pin_before = f_pin_before;
+    CHECK(prep_run(&r, &h, "def f(bp):\n    bp.gpio(2).high(max_duration=2 * ms)\n    sleep(1 * ms)\n    bp.gpio(2).low()\n    sleep(5 * ms)\n    bp.ping()\n",
+                   NULL, &e) == 0, "prepare: %s", e.msg);
+    h.pin_before = NULL;
+    CHECK(!strcmp(seq_run_status(&r), "done") && g_ncalls == 3, "cleared: %s, %u calls", seq_run_status(&r), g_ncalls);
+    CHECK(r.result && strstr(r.result, "\"expired\":false,\"at_run_end\":false"), "cleared result: %s", r.result);
+    seq_run_free(&r);
+    /* refreshed by a second write with max_duration; then the run's end resets it */
+    reset();
+    CHECK(prep_run(&r, &h, "def f(bp):\n    bp.gpio(1).high(max_duration=3 * ms)\n    sleep(2 * ms)\n    bp.gpio(1).high(max_duration=3 * ms)\n    sleep(2 * ms)\n",
+                   NULL, &e) == 0, "prepare: %s", e.msg);
+    CHECK(!strcmp(seq_run_status(&r), "done"), "refresh: %s", r.result);
+    CHECK(g_ncalls == 3 && strstr(g_calls[2].json, "\"mode\":\"off\""), "run end reset: %u", g_ncalls);
+    CHECK(r.result && strstr(r.result, "\"at_run_end\":true"), "at_run_end: %s", r.result);
+    seq_run_free(&r);
+
+    /* prepare refusals */
+    reset();
+    CHECK(prep_run(&r, &h, k_safe, "{\"link_timeout_ms\":100}", &e) == SEQ_E_OPTS && strstr(e.msg, "link_timeout_ms"), "link_timeout_ms 100: %s", e.msg);
+    seq_run_free(&r);
+    CHECK(prep_run(&r, &h, k_safe, "{\"max_misses\":-1}", &e) == SEQ_E_OPTS, "max_misses -1");
+    seq_run_free(&r);
+    CHECK(prep_run(&r, &h, k_safe, "{\"safe_state_on\":\"always\"}", &e) == SEQ_E_OPTS, "safe_state_on");
+    seq_run_free(&r);
+    CHECK(prep_run(&r, &h, k_safe, "{\"miss_ignore\":[99]}", &e) == SEQ_E_OPTS, "miss_ignore index");
+    seq_run_free(&r);
+    CHECK(prep_run(&r, &h, k_safe, "{\"miss_ignore\":[1, 2]}", &e) == 0, "miss_ignore ok: %s", e.msg);
+    seq_run_free(&r);
+    CHECK(prep_run(&r, &h, "def f(bp):\n    with safe_state():\n        sleep(200 * ms)\n    bp.ping()\n", NULL, &e) != 0, "a long safe_state sleep must be refused");
+    seq_run_free(&r);
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
 int main(void)
 {
     test_uart_wait();
@@ -840,6 +1004,7 @@ int main(void)
     test_deferred_checks();
     test_bytes_args();
     test_before_body();
+    test_safety();
     if (fails) { printf("test_seq_run: %d FAILED\n", fails); return 1; }
     printf("test_seq_run: all checks passed\n");
     return 0;

@@ -1479,3 +1479,29 @@ sdk = "follow the fix in the error: make the pin an input, drop trigger_out or t
 cli = "make the pin an input, drop trigger_out or the capture, or update the pod's firmware, then run again"
 mcp = "follow the fix in the error (the pin, trigger_out, the capture or the firmware), then run again"
 web = "The sequence cannot wait for that edge. Make the pin an input, or update the pod."
+
+[BP0114]
+name = "seq_resource_shared"
+area = "protocol"
+since = "next"
+args = { step = "int", line = "int", task = "str", resource = "str", other = "int", other_task = "str", other_line = "int", fix = "str" }
+message = "Step {step} (line {line}) of {task} uses {resource}, which {other_task} also uses (step {other}, line {other_line})"
+cause = "A timed sequence runs tasks next to its body (with task()). Two of them use the same resource (an LA pin, a bus, the DAC, the stepper, the UART or CAN receiver), so their steps could change it in an order the program does not fix. Nothing ran."
+[BP0114.fix]
+sdk = "move both steps into one task (or into the body), or end the task before the other uses the resource"
+cli = "move both steps into one task, or end the task before the other uses the resource, then run again"
+mcp = "move both steps into one task, or end the task before the other one uses the resource"
+web = "Two parts of the sequence use the same pin or bus at the same time. Move them into one task."
+
+[BP0115]
+name = "seq_monitor_unavailable"
+area = "protocol"
+since = "next"
+args = { step = "int", line = "int", reason = "str", detail = "str", fix = "str" }
+message = "Monitor at line {line} cannot run ({reason}): {detail}"
+cause = "A monitor() of a timed sequence checks a condition on its own schedule during the body. reason says why it cannot run: kind (its condition reads something other than bp.gpio(pin).read() or bp.adc_read(source), or more than two values), period (every is below the read's minimum: 50 us for a GPIO read, 500 us for an ADC read, or above 10 s), load (the monitors together would take more than 40 % of the executor), adc_route (the ADC source is not routed 20 ms before the monitor starts), adc_source (the monitors read two ADC sources), count (more than 4 monitors). Nothing ran."
+[BP0115.fix]
+sdk = "follow the fix in the error: a longer every, fewer monitors, a GPIO or ADC read, or route the ADC source earlier (in setup)"
+cli = "change the monitor as the error says (every, the read, or route the ADC source in setup), then run again"
+mcp = "change the monitor as the error says (a longer every, a GPIO or ADC read, or route the ADC source in setup)"
+web = "A monitor of the sequence cannot run as written. Use a longer interval or a GPIO or ADC read."

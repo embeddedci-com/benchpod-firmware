@@ -99,11 +99,16 @@ static const char *fault_text(const seq_run_t *r, char *m, size_t cap)
         [SEQ_FM_CAN_ARM] = "bp.can.wait_for: CAN is not started (bp.can.start before the wait)",
         [SEQ_FM_CAN_TIMEOUT] = "bp.can.wait_for: the frame did not come within the timeout",
         [SEQ_FM_ARG_EVAL] = "an argument could not be evaluated (a name not assigned on this path, or a failed read)",
+        [SEQ_FM_MONITOR] = "a monitor's condition was not met",
+        [SEQ_FM_LINK_CLOSED] = "the run's connection closed",
+        [SEQ_FM_LINK_TIMEOUT] = "no command came on the run's connection within link_timeout_ms",
+        [SEQ_FM_MAX_DURATION] = "an output was held past its max_duration",
+        [SEQ_FM_MAX_MISSES] = "more timing misses than max_misses",
     };
     const unsigned id = r->fault_id;
     const bool start = id == SEQ_FM_START_STATUS || id == SEQ_FM_START_EDGE;
     const seq_pstep_t *st = r->fault_step < r->nsteps ? &r->steps[r->fault_step] : NULL;
-    if (id == SEQ_FM_NONE || id > SEQ_FM_CAN_TIMEOUT) return r->fault_msg;
+    if (id == SEQ_FM_NONE || id > SEQ_FM_LAST) return r->fault_msg;
     if (id < sizeof(k) / sizeof(k[0]) && k[id]) snprintf(m, cap, "%s", k[id]);
     else if (id == SEQ_FM_WAIT_STATUS || id == SEQ_FM_START_STATUS)
         snprintf(m, cap, "%s: the FPGA's edge latch did not answer", start ? "start_on" : "bp.wait_for");
@@ -122,12 +127,17 @@ static const char *fault_text(const seq_run_t *r, char *m, size_t cap)
 
 /* The room the result keeps after the steps array (the truncation counts, the faults, timing, the capture). */
 #define TAIL_RESERVE 3072u
-static bool fits(const bp_emit_t *e) { return bp_emit_ok(e) && bp_emit_len(e) + TAIL_RESERVE < e->cap; }
+/* and the safety objects' (monitors, safe_state, link, max_duration) */
+static size_t extra(const seq_run_t *r)
+{
+    return (size_t)r->nmon * 400u + (size_t)r->nmd * 160u + (r->safe0 < r->fin0 ? 320u : 0u) + (r->h.link ? 160u : 0u);
+}
+static bool fits(const bp_emit_t *e, const seq_run_t *r) { return bp_emit_ok(e) && bp_emit_len(e) + TAIL_RESERVE + extra(r) < e->cap; }
 
 /* One occurrence of step i (rs: its outcome) in the steps array. false: no room (nothing written). */
 static bool step_json(bp_emit_t *e, const seq_run_t *r, unsigned i, const seq_sres_t *rs, double sh, bool first)
 {
-    static const char *const sec[] = { "setup", "body", "finally" };
+    static const char *const sec[] = { "setup", "body", "finally", "safe_state" };
     const seq_pstep_t *st = &r->steps[i];
     const size_t mark = bp_emit_len(e);
     bp_emit(e, "%s{\"i\":%u,\"line\":%u,", first ? "" : ",", i, st->line);
@@ -145,7 +155,7 @@ static bool step_json(bp_emit_t *e, const seq_run_t *r, unsigned i, const seq_sr
         /* a polled wait that was met: its last read's time (from the body's first t0) */
         if ((st->flags & SQ_SF_WAIT) && rs->ran == 1 && !(rs->hard & 0x80u) && rs->fpga_ts >= 0) bp_emit(e, ",\"measured_us\":%ld", (long)rs->fpga_ts);
         bp_emit_raw(e, "}");
-        if (!fits(e)) { bp_emit_rewind(e, mark); return false; }
+        if (!fits(e, r)) { bp_emit_rewind(e, mark); return false; }
         return true;
     }
     bp_emit_raw(e, "\"cmd\":");
@@ -154,7 +164,7 @@ static bool step_json(bp_emit_t *e, const seq_run_t *r, unsigned i, const seq_sr
                                                   : "\"wait_for\",\"sec\":\"body\"");
         wait_json(e, st, rs, sh);
         bp_emit_raw(e, "}");
-        if (!fits(e)) { bp_emit_rewind(e, mark); return false; }
+        if (!fits(e, r)) { bp_emit_rewind(e, mark); return false; }
         return true;
     }
     {   /* the request begins {"cmd":"<verb>" */
@@ -165,8 +175,8 @@ static bool step_json(bp_emit_t *e, const seq_run_t *r, unsigned i, const seq_sr
         vb[vn] = '\0';
         bp_emit_jstr(e, vb);
     }
-    bp_emit(e, ",\"sec\":\"%s\"", sec[st->sec < 3 ? st->sec : 2]);
-    const double ssh = st->sec == SQ_SEC_BODY ? sh : 0.0;
+    bp_emit(e, ",\"sec\":\"%s\"", sec[st->sec < 4 ? st->sec : 2]);
+    const double ssh = st->sec == SQ_SEC_BODY ? sh : st->sec == SQ_SEC_SAFE ? (double)rs->anchor_us : 0.0;
     if (st->sec != SQ_SEC_SETUP) bp_emit(e, ",\"planned_us\":%ld", rnd((double)to_us(st->t) + ssh));
     if (rs->ran) {
         if (st->sec != SQ_SEC_SETUP) bp_emit(e, ",\"issued_us\":%ld,\"end_us\":%ld,\"late_us\":%ld", rnd(rs->issued_us + ssh), rnd(rs->end_us + ssh), (long)rs->late_us);
@@ -194,15 +204,154 @@ static bool step_json(bp_emit_t *e, const seq_run_t *r, unsigned i, const seq_sr
         if (st->conflict >= 0) bp_emit(e, ",\"conflict_with\":%d", st->conflict);
     }
     bp_emit_raw(e, bnd ? "}" : ",\"unsplit\":true}");
-    if (!fits(e)) { bp_emit_rewind(e, mark); return false; }
+    if (!fits(e, r)) { bp_emit_rewind(e, mark); return false; }
     return true;
+}
+
+
+/* ---- safety (phase 5b) ---- */
+
+static double tk_us(int64_t t) { return (double)t * 1e6 / (double)SEQ_TICKS_PER_S; }
+static void emit_us(bp_emit_t *e, const char *key, double us)
+{
+    char b[24];
+    seq_fmt_num((double)rnd(us * 10.0) / 10.0, b, sizeof(b));
+    bp_emit(e, ",\"%s\":%s", key, b);
+}
+static void emit_tick(bp_emit_t *e, const char *key, const seq_run_t *r, uint64_t t)
+{
+    if (t && t != UINT64_MAX) emit_us(e, key, tk_us((int64_t)(t - r->t0b)));
+    else bp_emit(e, ",\"%s\":null", key);
+}
+static const char *const k_onf[] = { "fault", "abort", "safe_state" };
+static const char *const k_trip[] = { "", "monitor", "link", "abort", "timeout", "max_duration", "max_misses", "fault" };
+
+/* The faults besides the run's first: a monitor with on_fail="fault", a safe_state step that failed, a monitor's gap. */
+static void safety_faults(const seq_run_t *r, bp_emit_t *e)
+{
+    for (unsigned k = 0; k < r->nmon; k++) {
+        const seq_mon_t *m = &r->mon[k];
+        const seq_pstep_t *ms = &r->steps[m->step];
+        const size_t mark = bp_emit_len(e);
+        if (m->tripped && m->on_fail == SQ_MON_FAULT) {
+            bp_emit(e, "%s{\"cat\":\"monitor\",\"step\":%u,\"line\":%u,\"code\":\"\",\"monitor\":%u,\"message\":", e->buf[bp_emit_len(e) - 1] != '[' ? "," : "",
+                    m->step, ms->line, k);
+            char t[96];
+            snprintf(t, sizeof(t), "monitor %s%s%s(line %u): its condition was not met", m->name != SQ_NONE ? "\"" : "", m->name != SQ_NONE ? str_at(r, m->name) : "",
+                     m->name != SQ_NONE ? "\" " : "", ms->line);
+            bp_emit_jstr(e, t);
+            bp_emit_raw(e, "}");
+        }
+        if (m->gaps) {
+            char t[96], a[24];
+            seq_fmt_num(tk_us(m->max_gap), a, sizeof(a));
+            snprintf(t, sizeof(t), "monitor %u: %lu gaps between samples over 2 x every (the longest %s us)", k, (unsigned long)m->gaps, a);
+            bp_emit(e, "%s{\"cat\":\"timing\",\"step\":%u,\"line\":%u,\"code\":\"\",\"monitor_gap\":true,\"message\":", e->buf[bp_emit_len(e) - 1] != '[' ? "," : "",
+                    m->step, ms->line);
+            bp_emit_jstr(e, t);
+            bp_emit_raw(e, "}");
+        }
+        if (!bp_emit_ok(e)) { bp_emit_rewind(e, mark); return; }
+    }
+    for (unsigned i = r->safe0; i < r->fin0 && i < r->nsteps; i++) {
+        if (r->res[i].ran != 2) continue;
+        const size_t mark = bp_emit_len(e);
+        bp_emit(e, "%s{\"cat\":\"safe_state\",\"step\":%u,\"line\":%u,\"code\":", e->buf[bp_emit_len(e) - 1] != '[' ? "," : "", i, r->steps[i].line);
+        bp_emit_jstr(e, r->res[i].code);
+        bp_emit_raw(e, ",\"message\":\"a safe_state step failed; the ones after it still ran\"}");
+        if (!bp_emit_ok(e)) { bp_emit_rewind(e, mark); return; }
+    }
+}
+
+static void floats(bp_emit_t *e, const char *key, const float *v, unsigned n)
+{
+    bp_emit(e, ",\"%s\":[", key);
+    for (unsigned j = 0; j < n; j++) { char b[24]; seq_fmt_num((double)v[j], b, sizeof(b)); bp_emit(e, "%s%s", j ? "," : "", b); }
+    bp_emit_raw(e, "]");
+}
+
+/* monitors, safe_state, link, max_duration */
+static void safety_json(const seq_run_t *r, bp_emit_t *e)
+{
+    const int64_t first = r->safe_first;
+    if (r->nmon) {
+        bp_emit_raw(e, ",\"monitors\":[");
+        for (unsigned k = 0; k < r->nmon; k++) {
+            const seq_mon_t *m = &r->mon[k];
+            bp_emit(e, "%s{\"m\":%u,\"name\":", k ? "," : "", k);
+            if (m->name != SQ_NONE) bp_emit_jstr(e, str_at(r, m->name)); else bp_emit_raw(e, "null");
+            bp_emit(e, ",\"line\":%u", r->steps[m->step].line);
+            emit_us(e, "every_us", tk_us(m->every));
+            bp_emit(e, ",\"on_fail\":\"%s\",\"confirm\":%u", k_onf[m->on_fail < 3u ? m->on_fail : 0], m->confirm);
+            emit_tick(e, "start_us", r, m->state ? m->start : 0);
+            emit_tick(e, "end_us", r, m->state ? m->end : 0);
+            bp_emit(e, ",\"samples\":%lu,\"violations\":%lu", (unsigned long)m->samples, (unsigned long)m->violations);
+            if (m->errors) bp_emit(e, ",\"read_errors\":%lu", (unsigned long)m->errors);
+            if (m->first_viol >= 0) { emit_us(e, "first_violation_us", tk_us(m->first_viol)); floats(e, "first_value", m->first_value, m->nrd); }
+            else bp_emit_raw(e, ",\"first_violation_us\":null");
+            if (m->samples) { floats(e, "min", m->vmin, m->nrd); floats(e, "max", m->vmax, m->nrd); }
+            emit_us(e, "max_gap_us", tk_us(m->max_gap));
+            bp_emit(e, ",\"slipped\":%lu", (unsigned long)m->slipped);
+            emit_us(e, "max_slip_us", tk_us(m->max_slip));
+            bp_emit(e, ",\"tripped\":%s", m->tripped ? "true" : "false");
+            if (m->tripped && m->on_fail == SQ_MON_SAFE && r->trip == SEQ_TRIP_MONITOR && r->trip_mon == k && first >= 0)
+                emit_us(e, "reaction_us", tk_us(first - m->first_viol));
+            bp_emit_raw(e, "}");
+        }
+        bp_emit_raw(e, "]");
+    }
+    if (r->safe0 < r->fin0) {
+        bp_emit_raw(e, ",\"safe_state\":");
+        if (!r->safe_ran) bp_emit(e, "null");
+        else {
+            bp_emit(e, "{\"reason\":\"%s\"", k_trip[r->trip < 8u ? r->trip : 0]);
+            if (r->trip == SEQ_TRIP_MONITOR) bp_emit(e, ",\"monitor\":%u", r->trip_mon);
+            const int64_t trig = r->trip == SEQ_TRIP_MONITOR ? r->mon[r->trip_mon].first_viol : (int64_t)(r->trip_tick - r->t0b);
+            emit_us(e, "trigger_us", tk_us(trig));
+            if (first >= 0) { emit_us(e, "first_effect_us", tk_us(first)); emit_us(e, "reaction_us", tk_us(first - trig)); }
+            else bp_emit_raw(e, ",\"first_effect_us\":null");
+            bp_emit(e, ",\"ok\":%s,\"failed_steps\":%u,\"ignored\":%u}", r->safe_fail ? "false" : "true", r->safe_fail, r->trip_ignored);
+        }
+    }
+    if (r->h.link) {
+        bp_emit(e, ",\"link\":{\"timeout_ms\":%lu", (unsigned long)r->opts.link_timeout_ms);
+        if (r->link_seen > r->t0b) emit_us(e, "last_seen_us", tk_us((int64_t)(r->link_seen - r->t0b)));
+        else bp_emit_raw(e, ",\"last_seen_us\":null");
+        bp_emit(e, ",\"lost\":%s", r->link_lost == 1u ? "\"closed\"" : r->link_lost == 2u ? "\"timeout\"" : "null");
+        if (r->link_lost) emit_us(e, "lost_us", tk_us((int64_t)(r->link_lost_at - r->t0b)));
+        bp_emit_raw(e, "}");
+    }
+    if (r->nmd) {
+        static const char *const dac[] = { "3v3", "5v", "12v", "cal1" }, *const rail[] = { "5v", "external", "3v3", "1v8" };
+        bp_emit_raw(e, ",\"max_duration\":[");
+        bool f = true;
+        for (unsigned k = 0; k < r->nmd; k++) {
+            const seq_md_t *m = &r->md[k];
+            if (!m->set) continue;   /* never started */
+            bp_emit(e, "%s{\"i\":%u,\"line\":%u,\"output\":", f ? "" : ",", m->step, r->steps[m->step].line);
+            f = false;
+            char o[24];
+            if (m->kind == SEQ_MDK_GPIO) snprintf(o, sizeof(o), "LA%u", m->id);
+            else if (m->kind == SEQ_MDK_DAC) snprintf(o, sizeof(o), "dac:%s", dac[m->id & 3u]);
+            else if (m->kind == SEQ_MDK_RAIL) snprintf(o, sizeof(o), "rail:%s", rail[m->id & 3u]);
+            else snprintf(o, sizeof(o), "current_out");
+            bp_emit_jstr(e, o);
+            bp_emit(e, ",\"limit_us\":%lu", (unsigned long)m->limit_us);
+            emit_tick(e, "set_us", r, m->set);
+            emit_tick(e, "reset_us", r, m->reset_at);
+            if (m->expired & 1u) emit_us(e, "late_us", tk_us((int64_t)(m->reset_at - m->expiry)));
+            bp_emit(e, ",\"expired\":%s,\"at_run_end\":%s,\"reset_ok\":%s}", (m->expired & 1u) ? "true" : "false", m->at_end ? "true" : "false",
+                    (m->expired & 2u) ? "false" : "true");
+        }
+        bp_emit_raw(e, "]");
+    }
 }
 
 size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
 {
     bp_emit_t e;
     bp_emit_init(&e, out, cap);
-    bp_emit(&e, "{\"ok\":%s,\"run_id\":%lu,\"status\":\"%s\",\"t0_clock\":\"tim5\"", r->failed ? "false" : "true", (unsigned long)r->run_id,
+    bp_emit(&e, "{\"ok\":%s,\"run_id\":%lu,\"status\":\"%s\",\"t0_clock\":\"tim5\"", r->failed || r->mon_fault ? "false" : "true", (unsigned long)r->run_id,
             seq_run_status(r));
     if (r->start_la > 0) {   /* t0 is start_on's edge: on the FPGA counter (exact), or the tick the executor saw it */
         bp_emit(&e, ",\"t0_source\":\"start_on\",\"start_on\":{\"la\":%d,\"edge\":\"%s\",\"timeout_us\":%lu,\"seen\":%s", r->start_la,
@@ -234,14 +383,14 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
         }
         for (unsigned i = 0; i < r->nsteps; i++) {
             const seq_pstep_t *st = &r->steps[i];
-            if ((st->kind != SQ_K_CALL && st->kind != SQ_K_DEADLINE) || !r->res[i].ran) continue;
+            if ((st->kind != SQ_K_CALL && st->kind != SQ_K_DEADLINE) || !r->res[i].ran || st->sec == SQ_SEC_MON) continue;
             if (cut || !step_json(&e, r, i, &r->res[i], (double)r->res[i].anchor_us, first)) { cut++; continue; }
             first = false;
         }
     } else for (unsigned i = 0; i < r->nsteps; i++) {
         const seq_pstep_t *st = &r->steps[i];
         const seq_sres_t *rs = &r->res[i];
-        if (st->kind != SQ_K_CALL) continue;
+        if (st->kind != SQ_K_CALL || st->sec == SQ_SEC_MON) continue;
         if (cut || !step_json(&e, r, i, rs, sh, first)) { cut++; continue; }
         if ((st->xf & SEQ_XF_WAIT) && rs->ran == 1) sh += rs->value;
         first = false;
@@ -266,16 +415,22 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
     bp_emit_raw(&e, ",\"faults\":[");
     if (r->failed) {
         const seq_pstep_t *fs = &r->steps[r->fault_step < r->nsteps ? r->fault_step : 0];
+        static const char *const fc[] = { [SEQ_FC_MONITOR] = "monitor", [SEQ_FC_CONNECTION] = "connection", [SEQ_FC_MAX_DURATION] = "max_duration",
+                                          [SEQ_FC_TIMING] = "timing" };
         const char *cat = r->aborted ? "abort" : r->timed_out ? "timeout" : r->fcat == SEQ_FC_WAIT ? "wait_timeout" : r->fcat == SEQ_FC_START ? "start_timeout" :
                           r->fcat == SEQ_FC_DEADLINE ? (r->fault_id == SEQ_FM_WAIT_POLL ? "wait_timeout" : "deadline") :
+                          r->fcat >= SEQ_FC_MONITOR && r->fcat <= SEQ_FC_TIMING ? fc[r->fcat] :
                           r->fault_code[0] ? "step_error" : (r->nsteps && fs->kind == SQ_K_CHECK) ? "check" : "fail";
         bp_emit(&e, "{\"cat\":\"%s\",\"step\":%u,\"line\":%u,\"code\":", cat, r->fault_step, r->nsteps ? fs->line : 0);
         bp_emit_jstr(&e, r->fault_code);
         bp_emit_raw(&e, ",\"message\":");
         char fm[sizeof(r->fault_msg)];
         bp_emit_jstr(&e, fault_text(r, fm, sizeof(fm)));
+        if (r->fcat == SEQ_FC_TIMING) bp_emit_raw(&e, ",\"max_misses_exceeded\":true");
+        if (r->fcat == SEQ_FC_MONITOR) bp_emit(&e, ",\"monitor\":%u", (unsigned)r->steps[r->fault_step].id);
         bp_emit_raw(&e, "}");
     }
+    safety_faults(r, &e);
     /* timing: a bounded step later than its class bound (a warning: ok and status stay) */
     unsigned nb = 0, nh = 0;
     int32_t max_late = 0;
@@ -339,6 +494,14 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
         seq_fmt_num((double)max_late / 1000.0, a, sizeof(a));
         bp_emit(&e, ",\"timing\":{\"bounded_steps\":%u,\"hard_steps\":%u,\"max_late_us\":%s,\"max_late_step\":%d,\"max_masked_ns\":%lu,\"max_post_ns\":%lu", nb - nh, nh,
                 a, max_step, (unsigned long)max_masked, (unsigned long)r->post_max_ns);
+        {   /* run health (phase 5b): the misses that count for max_misses, the executor's busy share of the body */
+            const uint64_t span = r->body_end > r->t0b ? r->body_end - r->t0b : 0u;
+            char lp[24];
+            seq_fmt_num(span ? (double)((r->busy * 10000u + span / 2u) / span) / 100.0 : 0.0, lp, sizeof(lp));
+            bp_emit(&e, ",\"misses\":%lu,\"load_pct\":%s,\"monitor_ns\":%lu", (unsigned long)r->misses, lp,
+                    (unsigned long)(r->mon_busy * NS_TICK > 0xFFFFFFFFull ? 0xFFFFFFFFul : (unsigned long)(r->mon_busy * NS_TICK)));
+            if (r->opts.max_misses1) bp_emit(&e, ",\"max_misses\":%lu", (unsigned long)r->opts.max_misses1 - 1ul);
+        }
         if (r->dec_late_n) {   /* flow: decisions that came late (t0 moved by them; see anchor_us) */
             char d[24];
             seq_fmt_num((double)r->dec_late_max_ns / 1000.0, d, sizeof(d));
@@ -379,6 +542,7 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
         bp_emit_raw(&e, "}");
     }
     if (r->mark_la > 0) bp_emit(&e, ",\"mark_steps\":{\"la\":%d}", r->mark_la);
+    safety_json(r, &e);
     if (r->cap.state) {
         bp_emit_raw(&e, ",\"capture\":");
         seq_cap_json(&r->cap, &e, true, body_end);

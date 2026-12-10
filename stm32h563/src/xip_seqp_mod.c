@@ -32,10 +32,12 @@ static int prepare_entry(void *ctx)
     h.split_prep = seq_pod_split_prep;
     h.split_session = seq_pod_split_session;
     h.wire_profile = seq_pod_wire;
+    h.pin_before = seq_pod_pin_before;
     a->rc = seq_prepare(a->r, &h, a->prog, a->len, a->args_json, a->opts, a->err);
     a->r->h.split_prep = NULL;      /* this image's addresses: never called after prepare */
     a->r->h.split_session = NULL;
     a->r->h.wire_profile = NULL;
+    a->r->h.pin_before = NULL;
     return a->rc;
 }
 

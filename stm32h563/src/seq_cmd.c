@@ -25,6 +25,9 @@ static struct {
     char       wiring[512];
     const seq_ports_t *ports;
     volatile bool abort;
+    volatile bool live;           /* a run (sync or async) is between prepare and its end: the link flags count */
+    volatile bool lost;           /* its connection closed */
+    volatile uint32_t seen;       /* commands received on it */
 } s;
 
 static void src_drop(void)
@@ -36,7 +39,7 @@ static void src_drop(void)
 static void run_drop(void)
 {
     if (s.have_run) seq_run_free(&s.run);
-    s.have_run = false; s.active = false;
+    s.have_run = false; s.active = false; s.live = false;
 }
 
 bool seq_cmd_running(void) { return s.active; }
@@ -49,6 +52,12 @@ static uint32_t h_ticks(void *c) { (void)c; return s.ports->ticks(); }
 static void h_idle(void *c) { (void)c; s.ports->idle(); }
 static bool h_aborted(void *c) { (void)c; return s.abort; }
 static void h_before_body(void *c) { (void)c; if (s.ports->before_body) s.ports->before_body(); }
+static int h_link(void *c, uint32_t *seen) { (void)c; *seen = s.seen; return s.lost ? 1 : 0; }
+static void h_sleep_until(void *c, uint32_t at) { (void)c; s.ports->sleep_until(at); }
+static bool h_work_waiting(void *c) { (void)c; return s.active && s.ports->work_waiting(); }
+
+void seq_link_lost(int conn) { if (s.live && s.conn == conn) s.lost = true; }
+void seq_link_seen(int conn) { if (s.live && s.conn == conn) s.seen++; }
 static int h_wire(void *c, const char *name, char *out, size_t cap)
 {
     (void)c;
@@ -188,6 +197,8 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
     if (s.ports->clock_acquire && !s.ports->clock_acquire()) { f->kind = SEQ_X_BUSY; return -1; }
     s.conn = conn;
     s.abort = false;
+    s.lost = false;
+    s.seen = 0;
     const seq_ports_t *p = s.ports;
     const seq_hooks_t h = { .exec = h_exec, .gate = h_gate, .ticks = h_ticks, .idle = h_idle, .aborted = h_aborted, .wire = h_wire,
                             .alloc = h_alloc, .release = h_release, .result = h_result, .before_body = h_before_body,
@@ -195,7 +206,9 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
                             .mask = p->mask, .unmask = p->unmask, .split_exec = p->split_exec, .split_post = p->split_post,
                             .split_poll = p->split_poll, .split_pre = p->split_pre, .cap_facts = p->cap_facts, .cap = p->cap,
                             .hard_avail = p->hard_avail, .hard_arm = p->hard_arm, .hard_fire = p->hard_fire, .hard_wait = p->hard_wait,
-                            .hard_status = p->hard_status, .hard_edge = p->hard_edge, .wait_pin = p->wait_pin, .uart = p->uart, .can = p->can };
+                            .hard_status = p->hard_status, .hard_edge = p->hard_edge, .wait_pin = p->wait_pin, .uart = p->uart, .can = p->can,
+                            .link = h_link, .sleep_until = p->sleep_until ? h_sleep_until : NULL,
+                            .work_waiting = p->work_waiting ? h_work_waiting : NULL };
     seq_err_t err;
     const int prc = s.ports->prepare(&s.run, &h, s.prog, s.prog_len, NULL, &o, &err);
     if (prc != 0) {
@@ -207,6 +220,7 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
         return -1;
     }
     s.have_run = true;
+    s.live = true;
     s.run.run_id = ++s.next_id;
     s.result_id = s.run.run_id;
     const bool async = bp_json_flag(json, "async");
@@ -218,6 +232,7 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
         return 0;
     }
     seq_run_sync(&s.run);
+    s.live = false;
     if (s.ports->clock_release) s.ports->clock_release();
     bp_emit(e, "\"run_id\":%lu,\"status\":\"%s\",", (unsigned long)s.run.run_id, seq_run_status(&s.run));
     if (!s.run.result) { bp_emit_raw(e, "\"total\":0,\"offset\":0,\"data\":\"\""); }
@@ -282,12 +297,12 @@ void seq_cmd_poll(const seq_ports_t *ports)
 {
     if (!s.active) return;
     s.ports = ports;
-    if (seq_pump(&s.run) == SEQ_PUMP_DONE) { s.active = false; if (ports->clock_release) ports->clock_release(); }
+    if (seq_pump(&s.run) == SEQ_PUMP_DONE) { s.active = false; s.live = false; if (ports->clock_release) ports->clock_release(); }
 }
 
 void seq_cmd_conn_closed(int conn)
 {
-    if (s.active && s.conn == conn) s.abort = true;
+    if (s.active && s.conn == conn) s.lost = true;   /* the run trips (link: safe_state, then finally) */
 }
 
 void seq_cmd_reset(const seq_ports_t *ports)

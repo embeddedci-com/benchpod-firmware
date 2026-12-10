@@ -131,10 +131,12 @@ typedef enum {
     BP_E_SEQ_LEVEL_NOT_MET = 111,
     BP_E_SEQ_CAPTURE_UNAVAILABLE = 112,
     BP_E_SEQ_WAIT_UNAVAILABLE = 113,
+    BP_E_SEQ_RESOURCE_SHARED = 114,
+    BP_E_SEQ_MONITOR_UNAVAILABLE = 115,
 } bp_errcode_t;
 
-#define BP_E_LAST 113
-#define BP_ERR_ARGS_MAX 5   /* the most args one code has */
+#define BP_E_LAST 115
+#define BP_ERR_ARGS_MAX 8   /* the most args one code has */
 
 /* One value sent with a code: key, and either a string (is_str) or an integer. */
 typedef struct { const char *key; const char *s; int32_t i; uint8_t is_str; } bp_err_arg_t;
@@ -1530,6 +1532,32 @@ static inline const char *bp_note_seq_wait_unavailable(char *buf, size_t cap, in
 static inline const char *bp_tag_seq_wait_unavailable(const char *text, int32_t step, int32_t line, const char *reason, const char *detail, const char *fix) {
     const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"reason", reason, 0, 1}, {"detail", detail, 0, 1}, {"fix", fix, 0, 1} };
     return bp_err_tag(text, BP_E_SEQ_WAIT_UNAVAILABLE, a, 5);
+}
+/* BP0114: Step {step} (line {line}) of {task} uses {resource}, which {other_task} also uses (step {other}, line {other_line}) */
+static inline void bp_err_seq_resource_shared(int conn_id, int32_t step, int32_t line, const char *task, const char *resource, int32_t other, const char *other_task, int32_t other_line, const char *fix) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"task", task, 0, 1}, {"resource", resource, 0, 1}, {"other", 0, other, 0}, {"other_task", other_task, 0, 1}, {"other_line", 0, other_line, 0}, {"fix", fix, 0, 1} };
+    bp_error_send(conn_id, BP_E_SEQ_RESOURCE_SHARED, a, 8);
+}
+static inline const char *bp_note_seq_resource_shared(char *buf, size_t cap, int32_t step, int32_t line, const char *task, const char *resource, int32_t other, const char *other_task, int32_t other_line, const char *fix) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"task", task, 0, 1}, {"resource", resource, 0, 1}, {"other", 0, other, 0}, {"other_task", other_task, 0, 1}, {"other_line", 0, other_line, 0}, {"fix", fix, 0, 1} };
+    return bp_err_note(buf, cap, BP_E_SEQ_RESOURCE_SHARED, a, 8);
+}
+static inline const char *bp_tag_seq_resource_shared(const char *text, int32_t step, int32_t line, const char *task, const char *resource, int32_t other, const char *other_task, int32_t other_line, const char *fix) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"task", task, 0, 1}, {"resource", resource, 0, 1}, {"other", 0, other, 0}, {"other_task", other_task, 0, 1}, {"other_line", 0, other_line, 0}, {"fix", fix, 0, 1} };
+    return bp_err_tag(text, BP_E_SEQ_RESOURCE_SHARED, a, 8);
+}
+/* BP0115: Monitor at line {line} cannot run ({reason}): {detail} */
+static inline void bp_err_seq_monitor_unavailable(int conn_id, int32_t step, int32_t line, const char *reason, const char *detail, const char *fix) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"reason", reason, 0, 1}, {"detail", detail, 0, 1}, {"fix", fix, 0, 1} };
+    bp_error_send(conn_id, BP_E_SEQ_MONITOR_UNAVAILABLE, a, 5);
+}
+static inline const char *bp_note_seq_monitor_unavailable(char *buf, size_t cap, int32_t step, int32_t line, const char *reason, const char *detail, const char *fix) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"reason", reason, 0, 1}, {"detail", detail, 0, 1}, {"fix", fix, 0, 1} };
+    return bp_err_note(buf, cap, BP_E_SEQ_MONITOR_UNAVAILABLE, a, 5);
+}
+static inline const char *bp_tag_seq_monitor_unavailable(const char *text, int32_t step, int32_t line, const char *reason, const char *detail, const char *fix) {
+    const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"reason", reason, 0, 1}, {"detail", detail, 0, 1}, {"fix", fix, 0, 1} };
+    return bp_err_tag(text, BP_E_SEQ_MONITOR_UNAVAILABLE, a, 5);
 }
 
 #endif /* BP_ERRORS_H */
