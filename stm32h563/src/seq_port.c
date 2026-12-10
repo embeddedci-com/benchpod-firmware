@@ -33,7 +33,7 @@ int seq_port_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, si
 size_t seq_port_result(const seq_run_t *r, char *out, size_t cap) { (void)r; (void)out; (void)cap; return 0; }
 #else
 /* One XIP session on the hw worker (xip_session.h): image `img`'s entry `fn` with `ctx` (the compiler is the
-   seq image, prepare and the result the seqp image). SEQ_PORT_NO_BLOB when it cannot run (err->msg, if err,
+   seq image, prepare the seqp image, the capture's plan and the result the seqx image). SEQ_PORT_NO_BLOB when it cannot run (err->msg, if err,
    says why), else the entry's return value. */
 static int xip_call(xip_img_t img, unsigned fn, void *ctx, seq_err_t *err)
 {
@@ -69,13 +69,20 @@ int seq_port_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, si
                      const seq_opts_t *opts, seq_err_t *err)
 {
     seq_prepare_args_t a = { r, h, prog, len, args_json, err, 0, opts };
-    const int rc = xip_call(XIP_IMG_SEQP, XIP_SEQP_FN_PREPARE, &a, err);
+    int rc = xip_call(XIP_IMG_SEQP, XIP_SEQP_FN_PREPARE, &a, err);
+    if (rc == SEQ_PORT_NO_BLOB || a.rc != SEQ_PREP_MORE) return rc == SEQ_PORT_NO_BLOB ? rc : a.rc;
+    /* a run with a capture (seq_run.h): its plan in the seqx image, then prepare's last part in seqp again */
+    a.rc = 0;
+    rc = xip_call(XIP_IMG_SEQX, XIP_SEQX_FN_PREPARE_X, &a, err);
+    if (rc == SEQ_PORT_NO_BLOB || a.rc != 0) { seq_run_free(r); return rc == SEQ_PORT_NO_BLOB ? rc : a.rc; }
+    rc = xip_call(XIP_IMG_SEQP, XIP_SEQP_FN_FINISH, &a, err);   /* frees the run on an error */
+    if (rc == SEQ_PORT_NO_BLOB) seq_run_free(r);
     return rc == SEQ_PORT_NO_BLOB ? rc : a.rc;
 }
 
 size_t seq_port_result(const seq_run_t *r, char *out, size_t cap)
 {
     seq_result_args_t a = { r, out, cap, 0 };
-    return xip_call(XIP_IMG_SEQ, XIP_SEQ_FN_RESULT, &a, NULL) == SEQ_PORT_NO_BLOB ? 0 : a.n;
+    return xip_call(XIP_IMG_SEQX, XIP_SEQX_FN_RESULT, &a, NULL) == SEQ_PORT_NO_BLOB ? 0 : a.n;
 }
 #endif

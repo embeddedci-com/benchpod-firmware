@@ -62,6 +62,14 @@ enum { SEQ_CAP_ARM = 1, SEQ_CAP_STARTED, SEQ_CAP_POLL, SEQ_CAP_STOP };
 /* adc.source: 0 as routed, else the source the pod routes before the arm. */
 enum { SEQ_CAP_SRC_NONE = 0, SEQ_CAP_SRC_EXT, SEQ_CAP_SRC_CAL1, SEQ_CAP_SRC_CAL2, SEQ_CAP_SRC_CURRENT_IN };
 
+/* What only the pod knows (seq_hooks_t.cap_facts); the planner without one assumes the newest gateware, an
+   analog board and no resident DAC waveform. */
+typedef struct {
+    uint8_t  gw;                  /* running gateware (0: the newest) */
+    bool     adc;                 /* the ADC can capture (analog board, module on) */
+    uint32_t dac_bytes;           /* PSRAM a resident deep-DAC waveform holds */
+} seq_cap_facts_t;
+
 typedef struct {
     uint8_t  state, err;          /* SEQ_CAPS_*, SEQ_CAPE_* */
     uint8_t  adc_src;             /* SEQ_CAP_SRC_* */
@@ -87,15 +95,12 @@ typedef struct {
     uint64_t issued;              /* executor: extended ticks of the start write's issue */
     int32_t  late_ns;             /* executor: the write started this late (the edge moved with it) */
     uint32_t masked_ns;
+    /* prepare to the plan (seq_cap_prep, the seqx image on the pod): the earliest body window, the link, the facts */
+    int64_t  x_first;
+    uint32_t x_bit;
+    seq_cap_facts_t x_f;
 } seq_cap_t;
 
-/* What only the pod knows (seq_hooks_t.cap_facts); the planner without one assumes the newest gateware, an
-   analog board and no resident DAC waveform. */
-typedef struct {
-    uint8_t  gw;                  /* running gateware (0: the newest) */
-    bool     adc;                 /* the ADC can capture (analog board, module on) */
-    uint32_t dac_bytes;           /* PSRAM a resident deep-DAC waveform holds */
-} seq_cap_facts_t;
 
 /* The `capture` run option (a JSON object) into c (state PLANNED). LA channels given as 1..14 or "LA5" go
    into c->la_mask; any other text (a wiring name) into names[*nnames] for the caller to resolve. 0, or -1
@@ -115,7 +120,8 @@ int seq_cap_plan(seq_cap_t *c, const seq_cap_facts_t *f, int64_t first_win_ns, u
    sample), and where t0 falls in that stream: a sample index with a fraction. */
 /* Sample 0 of the first stream (the LA, else the ADC) is pre_ns before t0, moved by late_ns with the start
    write; the other's sample 0 is (its period - the first's) clocks after that (both start on the same edge).
-   Inline: the result (seq_cap_json.c) is in the compiler's image, the plan (seq_cap.c) in the planner's. */
+   Inline: on the pod the result (seq_cap_json.c) and the plan (seq_cap_plan.c) are in the seqx image, the executor
+   in internal flash. */
 #define SEQ_CAP_CLK_NS (1e9 / (double)SEQ_CAP_CLK_HZ)   /* 41.67 ns */
 static inline double seq_cap_sample_ns(const seq_cap_t *c, int32_t late_ns, uint32_t div, uint32_t i)
 {

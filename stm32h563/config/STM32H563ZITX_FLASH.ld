@@ -68,10 +68,12 @@ MEMORY
   XIP         (rx)    : ORIGIN = 0x90201000,   LENGTH = 252K
   /* The second image (src/xip_image.h): the pin programmers, slot "xip_prog", W25Q 0x240000 */
   XIP_PROG    (rx)    : ORIGIN = 0x90241000,   LENGTH = 252K
-  /* The sequence images, both in slot "xip_seq" (W25Q 0x500000, 252 KB of data): the compiler at
-     the start of the slot's data, the planner (prepare) 64 KB further (XIP_SEQ_PART_OFF) */
+  /* The sequence images, all three in slot "xip_seq" (W25Q 0x500000, 252 KB of data): the compiler at
+     the start of the slot's data, the planner (prepare) 64 KB further (XIP_SEQ_PART_OFF), the third part
+     (result, the capture's plan) 128 KB in (XIP_SEQX_PART_OFF) */
   XIP_SEQ     (rx)    : ORIGIN = 0x90501000,   LENGTH = 64K
-  XIP_SEQP    (rx)    : ORIGIN = 0x90511000,   LENGTH = 188K
+  XIP_SEQP    (rx)    : ORIGIN = 0x90511000,   LENGTH = 64K
+  XIP_SEQX    (rx)    : ORIGIN = 0x90521000,   LENGTH = 124K
 }
 
 /* main.c icache_init() makes 0x080E0000 and up non-cacheable (the persistence records and
@@ -146,11 +148,12 @@ SECTIONS
   } >XIP_PROG
   __xip_prog_region_end = ORIGIN(XIP_PROG) + LENGTH(XIP_PROG);
 
-  /* The third and fourth W25Q images, the timed sequences, linked like the second (see above), their
-     load addresses the mapped build's. Both live in the one xip_seq slot (xip_image.h): the
-     compiler first, the planner XIP_SEQ_PART_OFF (64 KB) into the slot's data. Each session loads
-     one of them, so neither may refer to the other (seq_eval_cc.o is the compiler's own copy of the
-     evaluator). */
+  /* The third, fourth and fifth W25Q images, the timed sequences, linked like the second (see above), their
+     load addresses the mapped build's. All live in the one xip_seq slot (xip_image.h): the compiler
+     first, the planner XIP_SEQ_PART_OFF (64 KB) and the third part XIP_SEQX_PART_OFF (128 KB) into the
+     slot's data. Each session loads one of them, so none may refer to another (seq_eval_cc.o and
+     seq_eval_x.o are the compiler's and the third part's own copies of the evaluator, seq_frame_x.o the
+     third part's of the frame helpers). */
   .xip_seq : AT(0x90501000)
   {
     __xip_seq_start = .;
@@ -159,8 +162,6 @@ SECTIONS
     *seq_compile.o(.text .text* .rodata .rodata*)
     *seq_lex.o(.text .text* .rodata .rodata*)
     *seq_eval_cc.o(.text .text* .rodata .rodata*)
-    *seq_result.o(.text .text* .rodata .rodata*)
-    *seq_cap_json.o(.text .text* .rodata .rodata*)
     . = ALIGN(4);
     __xip_seq_end = .;
   } >XIP_SEQ
@@ -175,13 +176,31 @@ SECTIONS
     *seq_split.o(.text .text* .rodata .rodata*)
     *seq_split_pod.o(.text .text* .rodata .rodata*)
     *seq_pod_wire.o(.text .text* .rodata .rodata*)
+    *seq_frame.o(.text .text* .rodata .rodata*)
     *seq_cap.o(.text .text* .rodata .rodata*)
     *(.xip_seqp.text*)
     . = ALIGN(4);
     __xip_seqp_end = .;
   } >XIP_SEQP
   __xip_seqp_region_end = ORIGIN(XIP_SEQP) + LENGTH(XIP_SEQP);
+  .xip_seqx : AT(0x90521000)
+  {
+    __xip_seqx_start = .;
+    KEEP(*(.xip_seqx.table))
+    *xip_seqx_mod.o(.text .text* .rodata .rodata*)
+    *seq_result.o(.text .text* .rodata .rodata*)
+    *seq_cap_json.o(.text .text* .rodata .rodata*)
+    *seq_cap_plan.o(.text .text* .rodata .rodata*)
+    *seq_eval_x.o(.text .text* .rodata .rodata*)
+    *seq_frame_x.o(.text .text* .rodata .rodata*)
+    *(.xip_seqx.text*)
+    . = ALIGN(4);
+    __xip_seqx_end = .;
+  } >XIP_SEQX
+  __xip_seqx_region_end = ORIGIN(XIP_SEQX) + LENGTH(XIP_SEQX);
   ASSERT(SIZEOF(.xip_seq) <= 0x10000, "the sequence compiler image is over 64 KB: it would overlap the planner in the xip_seq slot")
+  ASSERT(SIZEOF(.xip_seqp) <= 0x10000, "the sequence planner image is over 64 KB: it would overlap the third part in the xip_seq slot")
+  ASSERT(SIZEOF(.xip_seqx) <= 0x10000, "the sequences' third part is over 64 KB: it would not fit a session's window")
 
   /* XIP_RAM=1 builds (the Makefile fills this in): adc_pool (src/adc_pool.h) at its own fixed
      region, the end of RAM, and both W25Q images linked at that same address (the XIP and
@@ -213,6 +232,11 @@ SECTIONS
   {
     . = ALIGN(4);
     KEEP(*(.xip_seqp_hash))
+  } >FLASH
+  .xip_seqx_hash :
+  {
+    . = ALIGN(4);
+    KEEP(*(.xip_seqx_hash))
   } >FLASH
 
   .text :
