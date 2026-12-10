@@ -268,6 +268,7 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
                             .split_poll = p->split_poll, .split_pre = p->split_pre, .cap_facts = p->cap_facts, .cap = p->cap,
                             .hard_avail = p->hard_avail, .hard_arm = p->hard_arm, .hard_fire = p->hard_fire, .hard_wait = p->hard_wait,
                             .hard_status = p->hard_status, .hard_edge = p->hard_edge, .wait_pin = p->wait_pin, .uart = p->uart, .can = p->can,
+                            .fs_edge_avail = p->fs_edge_avail, .fs_edge_hit = p->fs_edge_hit,
                             .link = h_link, .sleep_until = p->sleep_until ? h_sleep_until : NULL,
                             .serve = p->serve ? h_serve : NULL, .misses = p->misses ? h_misses : NULL };
     seq_err_t err;

@@ -634,6 +634,7 @@ size_t fpga_swd_feed_exact(const uint8_t *in, size_t len,
 #define SWD_QUEUE_MIN_GW    45u
 #define BUS_MASTERS_SPLIT_MIN_GW 65u  /* v65: the emulation image has no bus masters (FPGA_FEATURE_BUS_MASTERS) */
 #define STROBE_MIN_GW       70u   /* v70: STROBE_ARM / STROBE_STATUS / STROBE_EDGE, FPGA_FEATURE_STROBE */
+#define STROBE_EDGE_BUSY_MIN_GW 71u   /* v71: STROBE_EDGE bit 6 keeps the edge's timestamp, BUSY shows the latch */
 
 /* ---- SWD transfer queue (gateware >= SWD_QUEUE_MIN_GW; the SWD engine must be armed) ----
    See swd_ll_batch() for the layer on top. */

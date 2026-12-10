@@ -45,4 +45,6 @@ int  fpga_strobe_init(void);
 int  fpga_strobe_fire(uint32_t at, uint32_t min_ahead);
 int  fpga_strobe_done(uint32_t at, uint32_t late_ticks);
 int  fpga_strobe_xfer(uint8_t op, const uint8_t *tx, unsigned n, uint8_t *rx);
+/* The BUSY line (PG1) as it is: gateware v71 shows the edge latch there while STROBE_EDGE bit 6 is set (high = fired). */
+bool signal_engine_busy_line(void);
 #endif

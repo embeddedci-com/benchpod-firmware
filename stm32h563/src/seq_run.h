@@ -119,6 +119,11 @@ typedef struct {
     /* Waits (phase 4, wait_for and start_on): STROBE_EDGE with this byte (seq_split.h; 0 turns the latch off); 0 or
        <0. NULL: a wait is refused. */
     int  (*hard_edge)(void *ctx, uint8_t cfg);
+    /* Fault sets switched by an edge (gateware v71: STROBE_EDGE bit 6 replays the armed frames on the edge, and BUSY
+       shows the latch). avail (prepare): the gateware has it. hit: the latch fired (BUSY high while bit 6 is set): a GPIO
+       read, no SPI frame (one would defer the replay). NULL: edge sets are refused. */
+    bool (*fs_edge_avail)(void *ctx);
+    int  (*fs_edge_hit)(void *ctx);
     /* Prepare only: does the pod drive this LA pin now (an output, a bus or an emulation that drives it)? 1 yes, 0 no.
        Called in program order, so the steps before it count (split_prep follows them). NULL: not checked. */
     int  (*wait_pin)(void *ctx, unsigned la);
@@ -235,7 +240,8 @@ typedef struct {
     uint8_t  slot;                    /* LOOP, LOOP_END, DEADLINE, DEADLINE_END: the slot */
     uint8_t  nest;                    /* the loops around the step (its result's iter has this many entries) */
     int64_t  dj;                      /* ticks t0 moves by when the jump is taken (DEADLINE: its length in ticks) */
-    int32_t  lo, hi, inc;             /* LOOP: range(lo, hi, inc) */
+    int32_t  lo, hi, inc;             /* LOOP: range(lo, hi, inc). FSET with an edge condition: lo the LA pin of when=, hi
+                                         of until= (0 none), wedge the edges (SQ_FS_EDGE_* in bits 1:0 and 3:2) */
     uint16_t dyn;                     /* CALL: 1 + the pool offset of its run-time arguments (a count byte, then
                                          seq_dyn_t from +4); 0 none */
     uint64_t dec;                     /* prepare only: a flow step's decision time (ticks; the steps before it are done) */
@@ -424,8 +430,13 @@ typedef struct {
     uint8_t  cur;                     /* the cursor that switched it: 0 the body, k task k */
     uint8_t  src;                     /* SEQ_FSS_*: what switched it */
     uint16_t took_us;                 /* the switch's own time: its actions or restores and the posts before them */
+    uint8_t  edge;                    /* an edge's switch: SEQ_FSE_* */
+    uint16_t t_ns;                    /* t_us's fraction (ns): an edge's time is the FPGA's */
 } seq_fsw_t;
 enum { SEQ_FSS_STEP = 0, SEQ_FSS_END, SEQ_FSS_WHEN, SEQ_FSS_UNTIL, SEQ_FSS_DURATION };
+#define SEQ_FSE_EDGE     0x01u        /* the gateware switched it on the edge (t_us: the edge's FPGA timestamp) */
+#define SEQ_FSE_DEFERRED 0x02u        /* the replay waited for an SPI frame of the MCU's (STROBE_STATUS deferred) */
+#define SEQ_FSE_LATE     0x04u        /* the executor saw the latch only after the set's state changed (not replayed) */
 typedef struct {
     uint16_t fset, off0, end;         /* its FSET step (the actions follow), its FSET_OFF (the restores follow), past them */
     uint16_t nsw, noop;               /* switches, switches to the state it was in */
@@ -433,10 +444,22 @@ typedef struct {
     uint64_t off_due;                 /* the duration's switch-off (ticks, UINT64_MAX none) */
     seq_fsw_t sw[SEQ_FS_SW];
 } seq_fset_t;
+/* The edge set (seq_run_t.fs_edge): its arm images, the actions' FPGA frames (on) and the restores' (off, with until= an
+   edge), each [n][bytes]... at most SEQ_HARD_BUF - 1 bytes; the steps they cover (bit j: the list's j-th step) run
+   only their table updates after the edge. The other steps run from the executor when it sees the latch. */
+#define SEQ_FS_EDGE_POLL_NS 50000u    /* the executor reads BUSY (the latch) this often while the set is armed */
+enum { SEQ_FSA_OFF = 0, SEQ_FSA_ON, SEQ_FSA_OFF_LIST };   /* armed: nothing, the on image (when=), the off image (until=) */
 typedef struct {
     uint8_t    n, on;                 /* the sets, the ones on (bit k) */
     uint16_t   safe_end;              /* where safe_state's steps end (the first FSET step) */
     seq_fset_t s[SQ_FSET_MAX];
+    uint8_t    eimg[2][SEQ_HARD_BUF], elen[2], ecov[2];
+    uint8_t    ecfg[2];               /* STROBE_EDGE's byte for when= and until= (bit 6 set; 0 none) */
+    uint8_t    armed, fired;          /* SEQ_FSA_*; when= fired once (it switches once) */
+    uint64_t   epoll;                 /* the next latch poll (ticks, UINT64_MAX none) */
+    uint64_t   etick;                 /* fs_switch from the latch: the edge's tick, its SEQ_FSE_* and the steps the replay ran */
+    uint8_t    eflags, ecur;
+    uint8_t    stop;                  /* the body ended: never armed again */
 } seq_fsets_t;
 
 typedef struct seq_run {
@@ -499,6 +522,8 @@ typedef struct seq_run {
        (hs_*) and the latest apply (hl_*); ht0 the body's t0 on the FPGA counter. */
     uint16_t    nhard;                /* hard steps planned */
     bool        hard_ok;              /* the sync edges worked: hard steps run hard */
+    int8_t      fs_edge;              /* the fault set switched by an edge (-1 none): the latch and the arm buffer are its
+                                         for the whole body */
     uint8_t     hcount;               /* the gateware's apply count (4 bits) after the last read */
     double      hk, ht0;              /* for the result and the cache: the run itself uses the integers below */
     uint64_t    h_kq, h_rq;           /* FPGA clocks a tick (Q48), ticks an FPGA clock (Q32) */

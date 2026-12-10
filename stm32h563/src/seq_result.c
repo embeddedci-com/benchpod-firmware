@@ -308,7 +308,9 @@ static void safety_json(const seq_run_t *r, bp_emit_t *e)
                 const seq_fsw_t *w = &f->sw[j];
                 static const char *const src[] = { "step", "end", "when", "until", "duration" };
                 bp_emit(e, "%s{\"on\":%s,\"source\":\"%s\"", j ? "," : "", w->on ? "true" : "false", src[w->src <= SEQ_FSS_DURATION ? w->src : 0]);
-                emit_us(e, "t_us", (double)w->t_us);
+                emit_us(e, "t_us", (double)w->t_us + (w->edge ? w->t_ns / 1000.0 : 0.0));
+                if (w->edge) bp_emit(e, ",\"edge\":true,\"level\":\"%s\"%s", (w->edge & SEQ_FSE_DEFERRED) ? "bounded" : "hard",
+                                     (w->edge & SEQ_FSE_DEFERRED) ? ",\"deferred\":true" : "");
                 if (w->step != SQ_NONE) bp_emit(e, ",\"step\":%u", w->step);
                 bp_emit(e, ",\"took_us\":%u", w->took_us);
                 if (w->cur) bp_emit(e, ",\"task\":%u", w->cur);

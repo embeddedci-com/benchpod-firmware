@@ -41,6 +41,25 @@ int seq_fs_prep(seq_run_t *r, seq_err_t *e)
         fs->s[k].end = (uint16_t)(i + 1u);
     }
     if (k + 1 != (int)n) goto bad;
+    fs->epoll = UINT64_MAX;
+    if (r->fs_edge >= 0) {   /* the edge set's arm images */
+        const seq_fset_t *f = &fs->s[r->fs_edge];
+        const seq_pstep_t *fst = &r->steps[f->fset];
+        for (unsigned d = 0; d < 2u; d++) {
+            const unsigned ek = (fst->wedge >> (2u * d)) & 3u, la = (unsigned)(d ? fst->hi : fst->lo);
+            if (!ek) continue;
+            fs->ecfg[d] = (uint8_t)((la - 1u) | (ek << 4) | 0x40u);
+            const unsigned a = d ? f->off0 + 1u : f->fset + 1u, b = d ? f->end : f->off0;
+            for (unsigned i = a, j = 0; i < b; i++, j++) {
+                const seq_pstep_t *st = &r->steps[i];
+                const seq_frame_t *fr = st->frame != SQ_NONE ? (const seq_frame_t *)(const void *)(r->pool + st->frame) : NULL;
+                if (st->level != SEQ_LV_BOUNDED || !fr || !seq_hard_fits(fr) || (fr->flags & SEQ_FF_ASYNC) || fs->elen[d] + fr->len + 1u > SEQ_HARD_BUF) continue;
+                memcpy(fs->eimg[d] + fs->elen[d], fr->b, fr->len);
+                fs->elen[d] = (uint8_t)(fs->elen[d] + fr->len);
+                fs->ecov[d] |= (uint8_t)(1u << j);
+            }
+        }
+    }
     for (unsigned j = 0; j < n; j++) if (fs->s[j].off0 == fs->s[j].fset) goto bad;
     for (unsigned i = 0; i < r->nsteps; i++)
         if (r->steps[i].kind == SQ_K_FSW && (r->steps[i].id >= n || r->steps[i].sec == SQ_SEC_FSET || r->steps[i].sec == SQ_SEC_SETUP)) goto bad;

@@ -494,6 +494,48 @@ static int wait_refuse(seq_err_t *e, const seq_pstep_t *st, int step, const char
     return e->code;
 }
 
+/* A fault set's when= or until= on an edge (gateware v71): the pins, the latch rules. The latch and the arm buffer
+   are the set's for the whole body: no edge wait there (BP0113 latch_in_use), and the steps run bounded at most
+   (seqx: no hard pass; require="hard" is BP0110 latch_in_use). The pod's own output is allowed: the set reacts to it. */
+static int fs_edges(seq_run_t *r, seq_sp_t *sp, const seq_env_t *env, const uint8_t *rec, seq_pstep_t *st, unsigned idx, seq_err_t *e)
+{
+    (void)sp;
+    char m[SEQ_MSG_MAX], et[64];
+    st->wedge = (uint8_t)(rec[13] & 0x0Fu);
+    if (!st->wedge) return 0;
+    if (!(r->h.fs_edge_avail ? r->h.fs_edge_avail(r->h.ctx) && r->h.fs_edge_hit && r->h.hard_arm && r->h.hard_edge && r->h.hard_status : r->opts.hard_plan)) {
+        perr(e, SEQ_E_FSET, st, (int)idx, "a fault set switched by an edge needs gateware version 71 or later", NULL, NULL, "update the pod's firmware, or use a sampled condition");
+        snprintf(e->bp, sizeof(e->bp), "gateware");
+        return e->code;
+    }
+    for (unsigned j = 0; j < 2u; j++) {
+        if (!((st->wedge >> (2u * j)) & 3u)) continue;
+        seq_val_t v;
+        long la = 0;
+        if (seq_eval(env, sq_u16(rec + 18u + 2u * j), &v, et, sizeof(et)) != SEQ_EV_OK || pin_value(r, &v, &la) != 0)
+            return perr(e, SEQ_E_BAD_ARG, st, (int)idx, j ? "fault_set: until='s edge needs an LA pin (1 to 14)" : "fault_set: when='s edge needs an LA pin (1 to 14)",
+                        NULL, NULL, "name the pin in the wiring profile, or pass its LA number");
+        if (la == r->mark_la || la == r->trig_la) {
+            snprintf(m, sizeof(m), "fault_set: LA%ld is the %s pin", la, la == r->mark_la ? "mark_steps" : "trigger_out");
+            perr(e, SEQ_E_FSET, st, (int)idx, m, NULL, NULL, "switch the set on another pin");
+            snprintf(e->bp, sizeof(e->bp), "action");
+            return e->code;
+        }
+        if (j) st->hi = (int32_t)la; else st->lo = (int32_t)la;
+    }
+    if (r->start_la > 0)
+        return wait_refuse(e, NULL, -1, "latch_in_use", "start_on: the edge latch is the fault set's, switched by an edge", "start the run without start_on, or switch the set with a sampled condition");
+    for (unsigned i = 0; i < idx; i++) {   /* the body's and the tasks' edge waits */
+        const seq_pstep_t *w = &r->steps[i];
+        if (!SEQ_TIMED(w->sec) || !(w->xf & SEQ_XF_WAIT) || w->wedge < SEQ_EDGE_RISING || w->wedge > SEQ_EDGE_EITHER) continue;
+        snprintf(m, sizeof(m), "step %u (bp.wait_for): the edge latch is the fault set's, switched by an edge, for the whole body", i);
+        return wait_refuse(e, w, (int)i, "latch_in_use", m, "wait on a sampled condition, or switch the set with a sampled condition");
+    }
+    r->fs_edge = (int8_t)st->id;
+    r->uses_la = true;
+    return 0;
+}
+
 /* The pin a wait watches: not the pod's own output here (mark_steps, trigger_out, a step before it that drives it). */
 static int wait_pin_check(seq_run_t *r, const seq_sp_t *sp, const seq_pstep_t *st, int step, int la, const char *what, seq_err_t *e)
 {
@@ -1757,14 +1799,17 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
                 } else if ((rc = split_step(r, &sp, st, idx, pins, e)) != 0) { seq_run_free(r); return rc; }
             } else if (st->kind == SQ_K_MON) {
                 if ((rc = mon_prep(r, &env, rec, st, idx, &every[r->nmon], e)) != 0) { seq_run_free(r); return rc; }
-            } else if (st->kind == SQ_K_FSET && rec[12] >= 1u) {   /* duration=: kept in dur_us (seq_fs_prep takes it) */
+            } else if (st->kind == SQ_K_FSET && rec[12] >= 1u) {
+                if (rec[12] >= 3u && (rc = fs_edges(r, &sp, &env, rec, st, idx, e)) != 0) { seq_run_free(r); return rc; }
                 seq_val_t v;
+                if (sq_u16(rec + 16) == SQ_NONE) goto fset_done;   /* duration=: kept in dur_us (seq_fs_prep takes it) */
                 if (seq_eval(&env, sq_u16(rec + 16), &v, et, sizeof(et)) != SEQ_EV_OK || v.t != SQ_TY_NUM || !(v.num > 0) || v.num > (double)SEQ_MAX_RUN_S) {
                     rc = perr(e, SEQ_E_BAD_ARG, st, (int)idx, "fault_set: duration must be a time above 0, at most an hour", NULL, NULL, "use units: duration=5 * ms");
                     seq_run_free(r); return rc;
                 }
                 st->dur_us = (uint32_t)(v.num * 1e6 + 0.5);
                 if (!st->dur_us) st->dur_us = 1;
+            fset_done:;
             } else if (st->kind == SQ_K_MON_END) {
                 if (st->id >= r->nmon) { rc = flow_bad(e, st, idx); seq_run_free(r); return rc; }
             } else if (st->kind == SQ_K_TASK || st->kind == SQ_K_TASK_END) {   /* checked by tasks_alloc; the float at its start */
@@ -1943,6 +1988,7 @@ int seq_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t 
     e->step = -1;
     e->other = -1;
     r->pre_frame = r->trig_frame = SQ_NONE;
+    r->fs_edge = -1;
     r->trig_step = -1;
     r->async = -1;
     if (opts) r->opts = *opts;

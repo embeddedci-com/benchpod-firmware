@@ -40,6 +40,7 @@ gw_caps_t gw_caps_for(uint8_t v, uint8_t f)
     c.jtag                = c.jtag_gw && (f & FPGA_FEATURE_JTAG) != 0;
     c.bus_masters         = v < BUS_MASTERS_SPLIT_MIN_GW || (f & FPGA_FEATURE_BUS_MASTERS) != 0;
     c.strobe              = v >= STROBE_MIN_GW && (f & FPGA_FEATURE_STROBE) != 0;
+    c.strobe_edge_busy    = c.strobe && v >= STROBE_EDGE_BUSY_MIN_GW;
     return c;
 }
 

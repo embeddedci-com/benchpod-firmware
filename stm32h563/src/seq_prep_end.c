@@ -32,6 +32,15 @@ static int require_check(seq_run_t *r, seq_err_t *e, bool after)
         char m[SEQ_MSG_MAX];
         const char *fix = "use a command that runs bounded, or drop require";
         if (!hard) snprintf(m, sizeof(m), "step %u (bp.%.20s) would run best effort", i, k_seq_names[st->bi].name);
+        else if (r->fs_edge >= 0) {   /* the arm buffer and the latch are the edge set's for the whole body */
+            snprintf(m, sizeof(m), "step %u (bp.%.20s): the arm buffer is the fault set \"%.15s\"'s, switched by an edge", i, k_seq_names[st->bi].name,
+                     r->fsx ? str_at(r, r->steps[r->fsx->s[r->fs_edge].fset].expr) : "");
+            perr(e, SEQ_E_SCHEDULE, st, (int)i, m, NULL, NULL, "use require=\"bounded\", or switch the set with a sampled condition");
+            snprintf(e->bp, sizeof(e->bp), "latch_in_use");
+            e->other = -1;
+            e->res = SEQ_RES_FPGA;
+            return e->code;
+        }
         else if (!r->hard_ok) { snprintf(m, sizeof(m), "step %u (bp.%.20s): the gateware has no hard timing (version 70 or later)", i, k_seq_names[st->bi].name); fix = "update the gateware, or use require=\"bounded\""; }
         else if (st->level == SEQ_LV_BOUNDED && st->frame != SQ_NONE && !seq_hard_fits((const seq_frame_t *)(const void *)(r->pool + st->frame))) {
             snprintf(m, sizeof(m), "step %u (bp.%.20s) writes no FPGA frame that can be armed", i, k_seq_names[st->bi].name);
@@ -488,10 +497,10 @@ int seq_prep_x(seq_run_t *r, seq_err_t *e)
     if (r->cap.state && (rc = cap_plan(r, r->prep_bit_ns, e)) != 0) return rc;
     if ((rc = seq_fs_prep(r, e)) != 0) return rc;
     if (r->cap.state && (rc = seq_cap_prep(r, e)) != 0) return rc;
-    hard_pass(r, r->prep_bit_ns);
+    if (r->fs_edge < 0) hard_pass(r, r->prep_bit_ns);   /* an edge set holds the arm buffer: the steps stay bounded */
     if ((rc = require_check(r, e, true)) != 0) return rc;
     if (r->tk && (rc = tasks_possible(r, e)) != 0) return rc;
-    r->hard_ok = r->nhard != 0 || r->nwait != 0 || r->start_la > 0;   /* the executor's: the sync edges have not run yet */
+    r->hard_ok = r->nhard != 0 || r->nwait != 0 || r->start_la > 0 || r->fs_edge >= 0;   /* the executor's: the sync edges have not run yet */
     leads(r);
     return 0;
 }

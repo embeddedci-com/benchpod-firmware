@@ -172,6 +172,8 @@ static inline bool busy_read(void)
 {
     return HAL_GPIO_ReadPin(ICE_BUSY_PORT, ICE_BUSY_PIN) == GPIO_PIN_SET;
 }
+/* The BUSY line as it is (gateware v71: the edge latch while STROBE_EDGE bit 6 is set, high once it fired) */
+bool signal_engine_busy_line(void) { return busy_read(); }
 
 /* ---- SPI command opcodes (single source: tools/gen_protocol.py) ---- */
 #include "cmd_opcodes.h"

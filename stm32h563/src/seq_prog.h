@@ -95,7 +95,9 @@
  * the restores the compiler wrote for them (CALL steps; a pin's restore is gpio.release with flags RESTORE: prepare
  * makes it the pin's state before the switch-on). Program order: setup, body, the tasks, the monitors' reads,
  * safe_state, the fault sets, finally.
- *            kind FSET (section 6): id = the set's index (0..3), expr = its name (STR)
+ *            kind FSET (section 6): id = the set's index (0..3), expr = its name (STR); args: duration= (NUM, SQ_NONE
+ *              none), then with an edge condition the pins of when= and until= (SQ_NONE none); flags: when='s edge
+ *              (SQ_FS_EDGE_*) in bits 1:0, until='s in bits 3:2
  *            kind FSET_OFF (section 6): id = the set's index: the restores follow
  *            kind FSW (body, a task, finally, safe_state): id = the set's index, flags ON: switch it on, else off
  *            EXPR op (version 4): OP_FA u8 set: 1 while the set is on (known only during the run)
@@ -132,6 +134,7 @@ enum { SQ_K_CALL = 1, SQ_K_SLEEP, SQ_K_AT, SQ_K_CHECK, SQ_K_FAIL, SQ_K_RETURN,
 #define SQ_FSET_ACTS      8u     /* actions of one set */
 #define SQ_FSET_ACTS_ALL  16u    /* actions of all sets */
 #define SQ_FSET_NAME      15u    /* characters of a set's name */
+enum { SQ_FS_EDGE_NONE = 0, SQ_FS_EDGE_RISING, SQ_FS_EDGE_FALLING, SQ_FS_EDGE_EITHER };   /* FSET flags: when= bits 1:0, until= 3:2 */
 #define SQ_TASK_MAX       3u     /* tasks of a program (with the body, 4 cursors) */
 enum { SQ_MON_FAULT = 0, SQ_MON_ABORT, SQ_MON_SAFE, SQ_MON_SWITCH };   /* SWITCH: a fault set's when= or until= (5c) */
 #define SQ_SF_WHEN        0x08u  /* MON with SWITCH: the set's when= (switch on), else its until= (off); the set in SQ_SF_SLOT */
@@ -197,7 +200,7 @@ typedef struct {
     int      code;                 /* SEQ_E_* */
     uint16_t line, col;            /* 1-based, in the user's file (line_offset added) */
     int16_t  step;                 /* prepare: the step index, -1 when none */
-    char     bp[12];               /* prepare: a handler's own code ("BP0012"), "" when none; SEQ_E_SCHEDULE: the resource;
+    char     bp[16];               /* prepare: a handler's own code ("BP0012"), "" when none; SEQ_E_SCHEDULE: the resource;
                                       SEQ_E_CAPTURE: the reason (rate, memory, engine, gateware, board, bandwidth);
                                       SEQ_E_WAIT, SEQ_E_MONITOR: the reason */
     int16_t  other;                /* SEQ_E_SCHEDULE: the other step */
