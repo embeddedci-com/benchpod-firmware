@@ -443,6 +443,7 @@ static uint64_t g_lv_from, g_lv_until = UINT64_MAX;   /* the reads answer g_lv_a
 static uint16_t g_lv_alt;
 static uint64_t g_exec_clock[64];   /* the ticks of the bounded writes (FPGA frames) */
 static uint64_t g_read_cost;   /* ticks a monitor's read frame takes beyond the window */
+static unsigned g_cap_execs;   /* capture commands written (an ADC read's frame) */
 static int h_split_exec(void *c, const seq_frame_t *f)
 {
     (void)c;
@@ -464,7 +465,7 @@ static int h_split_exec(void *c, const seq_frame_t *f)
         if (f->flags & SEQ_FF_ASYNC) { g_async_left = g_async_polls; g_async_on = true; }
     }
     for (unsigned o = o0; o < f->len; o += 1u + f->b[o]) {
-        if (f->b[o + 1] == CMD_CAPTURE) g_cap_exec_clock = g_clock;
+        if (f->b[o + 1] == CMD_CAPTURE) { g_cap_exec_clock = g_clock; g_cap_execs++; }
         if (f->b[o + 1] == 0x48u) edge_cfg(f->b[o + 2]);
         wire(f->b + o + 1, f->b[o]);
         if (f->b[o + 1] == CMD_GPIO_STEP) g_busy = true;
@@ -2594,6 +2595,17 @@ static void test_safety_bench(void)
     CHECK(prep_cap(&r, "def f(bp):\n    sleep(25 * ms)\n    with monitor(bp.adc_read(\"ext\") < 1.5, every=500 * us):\n        sleep(5 * ms)\n",
                    "{\"la\":[3]}", &e, &h) == SEQ_E_CAPTURE && !strcmp(e.bp, "engine") && strstr(e.msg, "monitor") && strstr(e.fix, "without the run's capture"),
           "ADC monitor + capture: %d %s | %s | %s", e.code, e.bp, e.msg, e.fix);
+    seq_run_free(&r);
+
+    /* an ADC monitor: one read before t0, its result dropped (bench c5679357: the run's first read-back took 87 us more) */
+    CHECK(prep(&r, "def f(bp):\n    with setup():\n        bp.dac_output(\"cal1\", 1.0)\n    sleep(25 * ms)\n"
+                   "    with monitor(bp.adc_read(\"cal1\") < 1.5, every=500 * us):\n        sleep(5 * ms)\n", NULL, &e) == 0, "prepare adc mon: %s", e.msg);
+    {
+        const unsigned c0 = g_cap_execs;
+        seq_run_sync(&r);
+        CHECK(r.nmon == 1 && r.mon[0].adc && r.mon[0].samples >= 8 && g_cap_execs - c0 == r.mon[0].samples + 1u,
+              "adc monitor: %u samples, %u captures: %s", r.mon[0].samples, g_cap_execs - c0, r.result ? r.result : "");
+    }
     seq_run_free(&r);
 
     /* a DAC level's reset (bench 5e: the handler was 745 us late): bounded when no body step moves the path */

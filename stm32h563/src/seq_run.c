@@ -1517,6 +1517,29 @@ SEQ_COLD static int pre_item(seq_run_t *r, uint64_t now, uint64_t start, bool st
     return 0;
 }
 
+/* Before t0: one read of each ADC monitor, its result dropped. The run's first ADC read took 87 us more than the
+   later ones in its read-back (bench, c5679357: read_ns 87112 against 1484), the first sample's reaction with it. */
+SEQ_COLD static void mon_prime(seq_run_t *r)
+{
+    for (unsigned k = 0; k < r->nmon; k++) {
+        const seq_mon_t *m = &r->mon[k];
+        if (!m->adc) continue;
+        for (unsigned j = 0; j < m->nrd; j++) {
+            const seq_pstep_t *st = &r->steps[m->rd[j]];
+            const seq_frame_t *f = frame_at(r, st->frame);
+            seq_sres_t rs = r->res[m->rd[j]];
+            if ((f->flags & SEQ_FF_PRE) && (!r->h.split_pre || r->h.split_pre(r->h.ctx, f, false) != 0)) continue;
+            if (run_split(r, st->frame, now_ext(r), &rs) != 0) {
+                if (f->flags & SEQ_FF_PRE) r->h.split_pre(r->h.ctx, f, true);
+                continue;
+            }
+            char why[8];
+            double v;
+            if (r->h.split_post) (void)r->h.split_post(r->h.ctx, f, &v, why, sizeof(why));
+        }
+    }
+}
+
 /* A section's end (or a failed setup): the next section's start, or the run's end. -1: go on; else seq_pump's return.
    Not on the timed path (the body's t0 is set at its end): small. */
 SEQ_COLD static int sec_end(seq_run_t *r)
@@ -1537,6 +1560,7 @@ SEQ_COLD static int sec_end(seq_run_t *r)
             if (rc == 0) { post_one(r, r->pre_frame, r->next); r->mark_dirty = true; }
             else faultm(r, r->next, SEQ_FM_MARK);
         }
+        if (go && !r->failed) mon_prime(r);
         cap_arm(r, go && !r->failed);
         if (go && !r->failed) hard_sync(r);
         r->phase = 1;

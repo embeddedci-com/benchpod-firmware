@@ -4657,7 +4657,8 @@ with one cannot have the run option `capture`, not even an LA-only one: `BP0112`
 naming the monitor. Its result entry has the samples' `min`, `max` and the reaction instead.
 
 Reaction: from the violating sample to `safe_state`'s first bounded GPIO write on the wire, 44 us
-measured (50 us bound) for a GPIO monitor, plus the read (the table) for an ADC one; from a pin's edge or
+measured (50 us bound) for a GPIO monitor; for an ADC monitor 200 us (165 us measured: its read, a
+16-sample burst through the capture engine and the PSRAM, comes first); from a pin's edge or
 the input's change, at most `every` plus `max_slip_us` more.
 
 **`max_duration=`** on `gpio` high, low, set and open_drain, `dac_output` with a level, `power_on` and
