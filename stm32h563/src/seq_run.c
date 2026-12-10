@@ -1484,9 +1484,13 @@ SEQ_COLD static void mon_sample(seq_run_t *r, unsigned k)
 /* ---- tasks (phase 5b): one executor, a cursor per task. The running cursor's state is in seq_run_t's fields (the
    step path is the body's, unchanged); a cursor that gives the executor away keeps them in tk->c. Cold: a switch
    happens between steps, never inside a window. ---- */
+#ifdef SEQ_HOST_COST
+uint32_t seq_host_xchg_ns;   /* host tests: what a cursor switch (or a task's start) costs on the pod (cold code) */
+#define SEQ_TASK_XCHG_COST_NS seq_host_xchg_ns
+#endif
 #define SEQ_TASK_POLL_NS 200000u  /* a parked wait's poll before another cursor's step: its room (status, a sync edge, the switches, warm) */
 #define SEQ_TASK_ROOM_NS 50000u   /* a cursor keeps the executor this long before its step (the warm before a hard one) */
-#define SEQ_TASK_LATE_NS 20000u   /* a cursor back this late: its step waited for another's (collided_with) */
+#define SEQ_TASK_LATE_NS 2000u    /* a cursor back this late: its step waited for another's (collided_with) */
 
 /* The earliest of the other running cursors (ties: the lower index). */
 SEQ_COLD static unsigned cur_best(seq_run_t *r)
@@ -1507,7 +1511,10 @@ SEQ_COLD static void cur_xchg(seq_run_t *r, unsigned to, uint64_t at)
 {
     seq_tasks_t *tk = r->tk;
     seq_cur_t *c = &tk->c[r->ci];
-    const unsigned from = r->ci, last = r->next - 1u;
+    const unsigned from = r->ci;
+    unsigned last = r->next - 1u;
+    while (last && last < r->nsteps && (r->steps[last].kind == SQ_K_SLEEP || r->steps[last].kind == SQ_K_AT)) last--;   /* its last call */
+    CPU_COST(SEQ_TASK_XCHG_COST_NS);
     memcpy(&c->s, &r->t0, sizeof(c->s));
     c->end = r->end_t[1];
     c->at = r->dmask && r->dl_min < at ? r->dl_min : at;   /* a deadline of its own that expires first */
@@ -1550,6 +1557,7 @@ SEQ_COLD static void task_start(seq_run_t *r, const seq_pstep_t *st)
     unsigned k = 0;
     while (k + 1u < tk->ntask && tk->task_step[k] != r->next) k++;
     seq_cur_t *c = &tk->c[k + 1u];
+    CPU_COST(SEQ_TASK_XCHG_COST_NS);
     memset(c, 0, sizeof(*c));
     c->s.next = c->s.post_next = st->id;
     c->s.pend = tk->end_step[k];

@@ -1068,11 +1068,15 @@ static void hard_pass(seq_run_t *r, uint32_t bit_ns)
 static void leads(seq_run_t *r)
 {
     int64_t need = r->trig_frame != SQ_NONE && r->trig_step < 0 ? (int64_t)r->trig_comp_ns + SEQ_GUARD_NS : 0;
+    bool tk = false;
     for (unsigned i = 0; i < r->nsteps; i++) {
         const seq_pstep_t *st = &r->steps[i];
+        tk |= st->kind == SQ_K_TASK;
         if (!SEQ_TIMED(st->sec) || st->level == SEQ_LV_BEST_EFFORT) continue;
-        const int64_t n = st->level == SEQ_LV_HARD ? (int64_t)st->comp_ns + st->win_ns + SEQ_HARD_PREP_NS - ns_of(st->t)
-                                                   : (int64_t)st->comp_ns + SEQ_GUARD_NS + pre_ns(r, st) - ns_of(st->t);
+        /* after a TASK step (its start and two switches, cold code on the pod: bench 6138bb8d 4a/5a, the first hard
+           step at t0 reached after its edge) */
+        const int64_t n = (st->level == SEQ_LV_HARD ? (int64_t)st->comp_ns + st->win_ns + SEQ_HARD_PREP_NS - ns_of(st->t)
+                                                    : (int64_t)st->comp_ns + SEQ_GUARD_NS + pre_ns(r, st) - ns_of(st->t)) + (tk ? SEQ_TASK_START_NS : 0);
         if (n > need) need = n;
     }
     if (r->cap.state == SEQ_CAPS_PLANNED) {   /* the capture's start window, before the others */
@@ -1939,6 +1943,7 @@ static bool busy_of(const seq_run_t *r, const seq_pstep_t *st, int64_t *a, int64
         *a = t - st->comp_ns - SEQ_GUARD_NS - pre_ns(r, st);
         *b = t - st->comp_ns - SEQ_GUARD_NS + st->win_ns + SEQ_CHAIN_MARGIN_NS;
     }
+    *b += SEQ_TASK_SWITCH_NS;   /* the switch to the other cursor after it (bench 6138bb8d 6: 4 us apart, 8.8 us late) */
     return true;
 }
 

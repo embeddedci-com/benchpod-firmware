@@ -296,6 +296,8 @@ typedef struct {
 #define SEQ_SAFE_SLEEP_MAX_MS 100u       /* safe_state's sleeps together */
 #define SEQ_WAKE_MIN_NS      80000u      /* the executor sleeps (the wake timer) when its next item is further away */
 #define SEQ_WAKE_EARLY_NS    50000u      /* and wakes this long before it */
+#define SEQ_TASK_START_NS    80000u      /* tasks: t0's extra lead for a TASK step before the first timed steps (its start, switches) */
+#define SEQ_TASK_SWITCH_NS   25000u      /* tasks: a switch between cursors (cold code), after another cursor's step */
 #define SEQ_YIELD_NS         20000000u   /* the executor spins at most this long, then yields one tick (network, watchdog) */
 #define SEQ_WARM_NS          40000u      /* the warm hook (about 16 us: 6 KB of lines from flash) only this far before a hard step */
 #define SEQ_YIELD_MON_NS     20000u      /* with monitors: the yield sleeps to the next sample instead, when it is this far */

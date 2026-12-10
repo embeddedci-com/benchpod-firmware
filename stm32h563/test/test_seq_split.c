@@ -2637,6 +2637,7 @@ static const char *k_t6 =
     "                bp.gpio(8).low()\n                sleep(45 * us)\n"
     "        sleep(2 * ms)\n        bp.gpio(6).high()\n        sleep(10 * ms)\n"
     "    finally:\n        bp.gpio(6).low()\n";
+extern uint32_t seq_host_xchg_ns;
 static unsigned g_tr_misses;
 static void task_run(const char *src)
 {
@@ -2656,8 +2657,11 @@ static void task_run(const char *src)
 static void test_task_hard(void)
 {
     printf("  tasks and hard steps (bench 59b9eef0 A, B, C)\n");
+    /* a cursor switch (and a task's start) on the pod: cold code, about 10 us (bench 6138bb8d: 4a, 5a, 6) */
+    for (unsigned xc = 0; xc <= 20000u; xc += 5000u) {
+    seq_host_xchg_ns = xc;
     task_run(k_t4);
-    CHECK(g_tr_misses == 0, "4a: %u misses", g_tr_misses);
+    CHECK(g_tr_misses == 0, "4a (switch %u ns): %u misses", xc, g_tr_misses);
     /* the polls against the body's steps at every alignment: never a miss */
     for (unsigned us = 950; us <= 1050; us += 7) {
         char src[700], hp[16];
@@ -2674,7 +2678,7 @@ static void test_task_hard(void)
         g_read_cost = rc_us * (SEQ_TICKS_PER_S / 1000000u);
         task_run(k_t5);
         g_read_cost = 0;
-        CHECK(g_tr_misses == 0, "5a (read %u us): %u misses", rc_us, g_tr_misses);
+        CHECK(g_tr_misses == 0, "5a (read %u us, switch %u ns): %u misses", rc_us, xc, g_tr_misses);
     }
     /* 6: the task's loop passes meet the body's step at 2 ms as hard steps (their arms): none of them hard (as bounded
        steps they keep apart);
@@ -2686,8 +2690,13 @@ static void test_task_hard(void)
         unsigned nh = 0;
         for (unsigned i = 0; i < r.nsteps; i++) if (r.steps[i].level == SEQ_LV_HARD) nh++;
         CHECK(nh == 0, "6: %u hard steps", nh);
+        CHECK(r.tk && r.tk->ncp > 0, "6: the plan lists the passes that meet the body's step (%u)", r.tk ? r.tk->ncp : 0u);
         seq_run_sync(&r);
-        CHECK(r.misses == 0, "6: %u misses", r.misses);
+        /* a switch slower than the 9 us between the body's step and the loop's next: those run late, marked */
+        unsigned bad = 0;
+        for (unsigned i = 0; i < r.nsteps; i++)
+            if (r.steps[i].kind == SQ_K_CALL && r.res[i].ran && r.res[i].late_us > 2 && !(r.tk && r.tk->coll[i])) bad++;
+        CHECK(bad == 0 && (r.misses == 0 || seq_host_xchg_ns > 9000u), "6: %u misses, %u late without collided_with", r.misses, bad);
         seq_run_free(&r);
         CHECK(prep_json(&r, k_t6, "{\"require\":\"hard\"}", &e) == SEQ_E_LEVEL && strstr(e.msg, "another task"), "6 require: %d %s", e.code, e.msg);
         /* the body's step between the passes (the loop ends at 9 ms, the step at 10 ms): the loop stays hard */
@@ -2700,6 +2709,8 @@ static void test_task_hard(void)
         CHECK(nh == 3, "6 late: %u hard steps", nh);
         seq_run_free(&r);
     }
+    }
+    seq_host_xchg_ns = 0;
 }
 
 static int h_pin_before13(void *c, unsigned la) { (void)c; return la == 13u ? 0 : -1; }   /* LA13 an output, low, before the run */
