@@ -119,10 +119,12 @@ bool command_handler_light(int conn_id, const uint8_t *buf, size_t len) {
     if (conn_id < 0 || conn_id >= CH_MAX_CONN || proto[conn_id] != PROTO_JSON || line_asm[conn_id].len ||
         line_asm[conn_id].discarding || !len || buf[len - 1u] != '\n')
         return false;
-    static const char k_ping[] = "\"cmd\":\"ping\"";
-    const size_t kn = sizeof(k_ping) - 1u;
+    /* a ping, or a timed sequence's status or abort (the run's client polls it, bench 9: an async run's status
+       polls held every ping behind them) */
+    static const char k_ping[] = "\"cmd\":\"ping\"", k_seq[] = "\"cmd\":\"sequence\"";
+    static const char k_st[] = "\"op\":\"status\"", k_ab[] = "\"op\":\"abort\"";
     size_t i = 0;
-    while (i < len) {   /* every line names the ping verb, and only once (spaces anywhere: json.dumps writes ": ") */
+    while (i < len) {   /* every line names one light verb, once (spaces anywhere: json.dumps writes ": ") */
         char l[96];
         size_t n = 0;
         for (; buf[i] != '\n'; i++) {
@@ -131,12 +133,18 @@ bool command_handler_light(int conn_id, const uint8_t *buf, size_t len) {
             l[n++] = (char)buf[i];
         }
         i++;
-        unsigned found = 0;
-        for (size_t k = 0; k + kn <= n; k++) {
-            if (!memcmp(l + k, k_ping, kn)) found++;
-            else if (!memcmp(l + k, "\"cmd\"", 5)) return false;
+        unsigned ping = 0, seq = 0, cmd = 0, op = 0, opl = 0;
+        for (size_t k = 0; k < n; k++) {
+            const char *q = l + k;
+            const size_t left = n - k;
+            if (left >= sizeof(k_ping) - 1u && !memcmp(q, k_ping, sizeof(k_ping) - 1u)) ping++;
+            if (left >= sizeof(k_seq) - 1u && !memcmp(q, k_seq, sizeof(k_seq) - 1u)) seq++;
+            if (left >= 5u && !memcmp(q, "\"cmd\"", 5)) cmd++;
+            if (left >= 4u && !memcmp(q, "\"op\"", 4)) op++;
+            if ((left >= sizeof(k_st) - 1u && !memcmp(q, k_st, sizeof(k_st) - 1u)) ||
+                (left >= sizeof(k_ab) - 1u && !memcmp(q, k_ab, sizeof(k_ab) - 1u))) opl++;
         }
-        if (found != 1u && n) return false;
+        if (n && !(cmd == 1u && (ping == 1u || (seq == 1u && op == 1u && opl == 1u)))) return false;
     }
     return true;
 }

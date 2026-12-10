@@ -10,8 +10,9 @@
    back via at_send_data(conn_id, ...). */
 void command_handler_process(int conn_id, const uint8_t *json_buf, size_t len);
 
-/* Are these bytes whole JSON lines on a TCP connection, each a ping (nothing buffered before them)? A running timed
-   sequence answers those between its steps (hw_worker_serve_light): a ping changes nothing on the pod. */
+/* Are these bytes whole JSON lines on a TCP connection, each a ping or a sequence status or abort (nothing buffered
+   before them)? A running timed sequence answers those between its steps (hw_worker_serve_light): they change nothing
+   on the pod but the run's abort flag. */
 bool command_handler_light(int conn_id, const uint8_t *buf, size_t len);
 
 /* Reserved, unused pseudo-connection id. It was the serial console's JSON mode, which is gone:

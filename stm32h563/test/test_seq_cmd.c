@@ -39,6 +39,7 @@ static int p_wire(const char *n, char *o, size_t c) { if (!strcmp(n, "WAKE")) { 
 static void *p_alloc(size_t n) { g_live++; return calloc(1, n); }
 static void p_free(void *p) { if (p) g_live--; free(p); }
 static size_t p_result(const seq_run_t *r, char *out, size_t cap) { return seq_result_json(r, out, cap); }
+int (*seq_cmd_serve_hook(void))(void *);   /* seq_cmd.c, built with SEQ_CMD_TEST */
 static unsigned g_serves; static int g_serve_skip = -1;
 static int p_serve(int skip) { g_serves++; g_serve_skip = skip; return 0; }
 static const seq_ports_t k_ports = { .compile = p_compile, .prepare = seq_prepare, .result = p_result, .exec = p_exec, .gate = p_gate, .ticks = p_ticks,
@@ -277,6 +278,10 @@ static void test_link(void)
     g_ncalls = 0;
     CHECK(cmd(3, "{\"cmd\":\"sequence\",\"op\":\"run\",\"async\":true}") == 0, "start 3");
     for (int i = 0; i < 5; i++) { seq_cmd_poll(&k_ports); p_idle(); }
+    /* an async run: its own connection's status polls are served too (bench 9: busy_kind 14) */
+    g_serves = 0; g_serve_skip = 99;
+    CHECK(seq_cmd_running() && seq_cmd_serve_hook() && seq_cmd_serve_hook()(NULL) == 0 && g_serve_skip == -1,
+          "async: the run's own connection skipped (%u, skip %d)", g_serves, g_serve_skip);
     seq_link_lost(3);
     for (int i = 0; i < 20 && seq_cmd_running(); i++) { seq_cmd_poll(&k_ports); p_idle(); }
     CHECK(!seq_cmd_running() && g_ncalls == 1, "closed: %u calls", g_ncalls);

@@ -70,8 +70,8 @@ bool hw_worker_conn_busy(int conn_id);
 /* Items wait in the worker's queue (a timed sequence hands the worker back between monitor samples). */
 bool hw_worker_work_waiting(void);
 
-/* From inside a running timed sequence (the worker's own task): handle queued pings from connections other than
-   `skip_conn` (command_handler_light), at most a few. 0: the queue is empty, 1: it handled some and nothing else
+/* From inside a running timed sequence (the worker's own task): handle queued pings (and sequence status/abort) from connections
+   other than `skip_conn` (-1: none; command_handler_light), at most a few. 0: the queue is empty, 1: it handled some and nothing else
    waits, 2 | kind << 4: other work waits (the worker loop must run it); kind is the head's WK_* kind, 15 bytes that
    are not pings, 14 the run's own connection's bytes, 13 more than it handles in one call, 12 the one short command
    of another connection it held back so the pings behind it get answered (it runs first afterwards) (timing.yield). */

@@ -57,7 +57,12 @@ static void h_before_body(void *c) { (void)c; if (s.ports->before_body) s.ports-
 static void h_warm(void *c) { (void)c; s.ports->warm(); }
 SEQ_PATH_TEXT static int h_link(void *c, uint32_t *seen) { (void)c; *seen = s.seen; return s.lost ? 1 : 0; }
 static void h_sleep_until(void *c, uint32_t at) { (void)c; s.ports->sleep_until(at); }
-static int h_serve(void *c) { (void)c; return s.live ? s.ports->serve(s.conn) : 2; }
+/* A sync run's own connection waits for the run's reply (nothing of it is answered before); an async run's client polls
+   its status on it (bench 9: busy_kind 14, every ping behind the polls) */
+static int h_serve(void *c) { (void)c; return s.live ? s.ports->serve(s.active ? -1 : s.conn) : 2; }
+#ifdef SEQ_CMD_TEST
+int (*seq_cmd_serve_hook(void))(void *) { return h_serve; }
+#endif
 SEQ_PATH_TEXT static uint32_t h_misses(void *c, bool clear) { (void)c; return s.ports->misses(clear); }
 
 void seq_link_lost(int conn) { if (s.live && s.conn == conn) s.lost = true; }
