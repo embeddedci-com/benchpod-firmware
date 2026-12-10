@@ -87,6 +87,8 @@ int seq_cmd(const seq_ports_t *ports, int conn, const char *json, bp_emit_t *e, 
 
 /* An async run is in progress: other commands get seq_running (except status, ping and sequence). */
 bool seq_cmd_running(void);
+/* The run going on now (sync or async), 0 for none: a resent run's request id reports it (req_ids.h). */
+uint32_t seq_cmd_live_run(void);
 /* One step of the async run; the hw worker calls it every loop. */
 void seq_cmd_poll(const seq_ports_t *ports);
 /* A connection closed (from the worker's queue): the run it started trips (reason link). */

@@ -177,7 +177,7 @@ C_SOURCES := \
   src/scpi_server.c \
   src/command_handler_sensors.c \
   src/sensor_cmd.c \
-  src/command_handler_sequence.c src/seq_cmd.c src/seq_run.c src/seq_clock.c src/seq_port.c \
+  src/req_ids.c src/command_handler_sequence.c src/seq_cmd.c src/seq_run.c src/seq_clock.c src/seq_port.c \
   src/seq_compile.c src/seq_lex.c src/seq_prep.c src/seq_result.c src/seq_eval.c \
   src/seq_split.c src/seq_split_pod.c src/seq_pod.c src/seq_pod_wire.c src/seq_cap.c src/seq_cap_json.c \
   src/sensor_mgr.c \
@@ -584,14 +584,14 @@ $(BUILD_DIR)/seq_prep.o: CFLAGS += -fno-ipa-sra -finline-limit=8
 #   cloud_extras/caps/caps_hw.c (cloud setup and capability reports), lan_tls_resume.c, tls13_hs_free.c,
 #   usb_host.c, usb_host_desc.c, usb_host_reply.c (USB host command setup and the device report),
 #   wifi_scan.c, esp_part_table.c, module_link.c, sys_health.c, die_health.c, vdd_sag.c, net_evict.c,
-#   bp_json.c (command parsing), bp_errors.c (error replies), command_handler.c (the dispatcher and
+#   bp_json.c (command parsing), bp_errors.c (error replies), req_ids.c (per command), command_handler.c (the dispatcher and
 #   reply wrappers), lwIP dns.c, igmp.c, ip4_frag.c, icmp.c, altcp_alloc.c.
 # Not here on purpose (data paths or timing): command_handler_{capture,dap,uart,transport,bus_send}.c,
 # sensor_mgr.c and sensor_def_{vm,regs,inst}.c (the sensor engine answers a bus in real time),
 # usb_flash.c, msc_host.c, usb_msc.c, power_profile.c, hw_worker.c, lwIP tcp/ip/pbuf.
 COLD_OS_OBJS2 := cloud_extras cloud_caps cloud_caps_hw lan_tls_resume tls13_hs_free usb_host usb_host_desc \
                  usb_host_reply wifi_scan esp_part_table module_link sys_health die_health vdd_sag net_evict \
-                 bp_json bp_errors command_handler dns igmp ip4_frag icmp altcp_alloc
+                 bp_json bp_errors command_handler req_ids dns igmp ip4_frag icmp altcp_alloc
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS2))): CFLAGS += -Os
 # And (2026-12-10, flash for the sequence work): the PKA (a TLS handshake's ECDSA/ECDH, under 1 ms of its
 # 150 ms), the RCC setup (boot and clock switches) and the Ethernet diagnostics (a command).

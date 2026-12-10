@@ -47,6 +47,7 @@
 #include "usb_flash.h"
 #endif
 #include "status_led.h"
+#include "req_ids.h"      /* request ids: a resent command never runs twice */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -482,12 +483,36 @@ static bool dispatch_gate(int conn_id, const char *cmd, const cmd_desc_t *d, con
     return true;
 }
 
+/* The request id of the command being handled (req_ids.h): its first reply line is its outcome.
+   -1: none (a sequence's own steps never count: the `sequence` command that carries them does). */
+static int s_req_slot = -1, s_req_conn;
+
+void command_handler_req_reply(int conn_id, const uint8_t *buf, size_t len) {
+    if (s_req_slot >= 0 && conn_id == s_req_conn) req_ids_reply(s_req_slot, buf, len);
+}
+
 static void dispatch_row(int conn_id, const char *cmd, const cmd_desc_t *d, const char *buf) {
     if (!dispatch_gate(conn_id, cmd, d, buf)) return;
+    /* After the gates: a client that may not run the command does not learn its outcome either. */
+    const int was = s_req_slot, was_conn = s_req_conn;
+    int slot = -1;
+    if (!s_seq_exec && d) {
+        char rep[REQ_REPLY_MAX];
+        size_t n = 0;
+        const int r = req_ids_begin(buf, cmd_tier_of(d, buf) != CMD_TIER_T0, &slot, rep, &n);
+        if (r < 0) { bp_err_missing_argument(conn_id, "req_id of 1 to 64 characters"); return; }
+        if (r == 2) {
+            if (at_send_data(conn_id, (const uint8_t *)rep, n) != 0) at_close_connection(conn_id);
+            return;
+        }
+    }
+    s_req_slot = slot; s_req_conn = conn_id;
     /* The status LED flashes for a command that drives the pod, not for the polled reads. */
     status_led_note_command(d && !cmd_has(d, CMD_F_NOISY) && !cmd_tier_light_of(d, buf));
     if (d && d->fn) d->fn(conn_id, buf);
     else bp_err_unknown_command(conn_id, cmd);
+    req_ids_end(slot);
+    s_req_slot = was; s_req_conn = was_conn;
 }
 
 void dispatch_line(int conn_id, const char *buf);

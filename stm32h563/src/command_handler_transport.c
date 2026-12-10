@@ -21,6 +21,7 @@
 #include "pod_policy.h"     /* pod_policy_scpi / pod_policy_https_only */
 #include "at_driver.h"      /* at_send_data / at_close_connection */
 #include "stm32h5xx_hal.h"  /* HAL_GetTick */
+#include "req_ids.h"        /* a resend of the running command is light */
 
 #include <stdio.h>
 #include <string.h>
@@ -149,7 +150,10 @@ bool command_handler_light(int conn_id, const uint8_t *buf, size_t len) {
             if ((left >= sizeof(k_st) - 1u && !memcmp(q, k_st, sizeof(k_st) - 1u)) ||
                 (left >= sizeof(k_ab) - 1u && !memcmp(q, k_ab, sizeof(k_ab) - 1u))) opl++;
         }
-        if (n && !(cmd == 1u && (ping == 1u || (seq == 1u && op == 1u && opl == 1u)))) return false;
+        if (n && !(cmd == 1u && (ping == 1u || (seq == 1u && op == 1u && opl == 1u)))) {
+            l[n] = '\0';   /* or a resend of the running command (req_ids.h): it answers "running" with the run_id */
+            if (!req_ids_running(l)) return false;
+        }
     }
     return true;
 }
