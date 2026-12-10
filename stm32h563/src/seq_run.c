@@ -1085,7 +1085,9 @@ static void dl_update(seq_run_t *r)
 }
 
 /* A step's occurrence ended: its counts, and a copy while there is room. */
-SEQ_COLD static void occ_close(seq_run_t *r, unsigned i)
+/* occ_close and occ_enter in the hard steps' block: in a loop they run between two hard steps 41 us apart (bench 7c:
+   cache_misses 43, prep 5.6 us instead of 2.4, the second step of every pass missed) */
+SEQ_PATH_TEXT SEQ_COLD static void occ_close(seq_run_t *r, unsigned i)
 {
     seq_sres_t *rs = &r->res[i];
     if (!rs->ran || !r->ostat) return;
@@ -1098,7 +1100,7 @@ SEQ_COLD static void occ_close(seq_run_t *r, unsigned i)
 }
 
 /* The executor comes to step i: the occurrence before (the same step, an iteration ago) is complete. */
-SEQ_COLD static void occ_enter(seq_run_t *r, unsigned i)
+SEQ_PATH_TEXT SEQ_COLD static void occ_enter(seq_run_t *r, unsigned i)
 {
     seq_sres_t *rs = &r->res[i];
     const uint8_t k = r->steps[i].kind;
@@ -1107,7 +1109,10 @@ SEQ_COLD static void occ_enter(seq_run_t *r, unsigned i)
         if (r->occ && r->nocc < SEQ_OCC_MAX) { r->occ[r->nocc].r = *rs; r->occ[r->nocc].step = (uint16_t)i; r->nocc++; }
         else r->occ_dropped++;
     }
-    if (rs->ran) memset(rs, 0, sizeof(*rs));
+    if (rs->ran) {   /* not memset: libc, outside the block (the barrier keeps the compiler from making it one) */
+        uint32_t *w = (uint32_t *)(void *)rs;
+        for (unsigned k = 0; k < sizeof(*rs) / 4u; k++) { w[k] = 0; __asm__ volatile("" ::: "memory"); }
+    }
     for (unsigned k = 0; k < SQ_NEST_MAX; k++) rs->iter[k] = r->lc[k];
     if (r->phase == 1u) rs->anchor_us = sto_us((int64_t)(r->t0 - r->t0b));
 }
@@ -1486,8 +1491,9 @@ SEQ_COLD static int serve_count(seq_run_t *r, int rc)
    the other tasks running up to the step leave the executor's code out of the cache, and a hard step's checks then
    took 5.5 us instead of 2.1 us (bench), which ate the 2.7 us slack of the next hard step 41 us later (its edge came
    before the arm: not applied, 12.8 us late). The last stretch to a step is spun (samples on the way), as before
-   the wake timer. */
-SEQ_PATH_TEXT SEQ_COLD static int pre_item(seq_run_t *r, uint64_t now, uint64_t start, bool step)
+   the wake timer. Not in the hard steps' block: a step 41 us after the one before skips it (near), and the block
+   needs the room (occ_enter). */
+SEQ_COLD static int pre_item(seq_run_t *r, uint64_t now, uint64_t start, bool step)
 {
     uint64_t item = start;
     if (r->mon_on) { const uint64_t m = mon_next(r); if (m < item) item = m; }
