@@ -249,9 +249,9 @@ static void safety_faults(const seq_run_t *r, bp_emit_t *e)
             bp_emit_raw(e, "}");
         }
         if (m->gaps) {
-            char t[112], a[24];
+            char t[144], a[24];
             seq_fmt_num(tk_us(m->max_gap), a, sizeof(a));
-            snprintf(t, sizeof(t), "monitor %u: %lu gaps between samples over 2 x every, besides the steps (the longest %s us, from %ld us)", k, (unsigned long)m->gaps, a, (long)m->max_gap_at);
+            snprintf(t, sizeof(t), "monitor %u: %lu gaps between samples over 2 x every, besides the steps (the longest %.16s us, from %ld us)", k, (unsigned long)m->gaps, a, (long)m->max_gap_at);
             bp_emit(e, "%s{\"cat\":\"timing\",\"step\":%u,\"line\":%u,\"code\":\"\",\"monitor_gap\":true,\"message\":", e->buf[bp_emit_len(e) - 1] != '[' ? "," : "",
                     m->step, ms->line);
             bp_emit_jstr(e, t);
