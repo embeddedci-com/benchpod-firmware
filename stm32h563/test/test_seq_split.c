@@ -2579,6 +2579,40 @@ static void test_wake_steps(void)
     seq_run_free(&r);
 }
 
+/* Bench (ss_base.py, 2026-12-10): a monitor's trip 20 ms into the body reacted in 948 us instead of 44 us. The executor
+   had spun 20 ms (samples 100 us apart leave no room to sleep), and the yield's tick (SEQ_YIELD_NS) came between the
+   trip and safe_state's first write. A trip's safe_state never waits for the yield. */
+static void test_trip_no_yield(void)
+{
+    printf("  a trip's safe_state: never behind the executor's yield (violation at 3, 20, 50 ms)\n");
+    seq_run_t r; seq_err_t e;
+    static const unsigned k_d[] = { 3, 20, 50, 19, 21 };
+    for (unsigned k = 0; k < sizeof(k_d) / sizeof(k_d[0]); k++) {
+        char src[400];
+        snprintf(src, sizeof(src), "def f(bp):\n    with safe_state():\n        bp.gpio(6).high()\n"
+                 "    monitor(bp.gpio(13).read() == 0, every=100 * us, on_fail=\"safe_state\")\n    sleep(%u * ms)\n    bp.gpio(4).high()\n    sleep(20 * ms)\n", k_d[k]);
+        uint64_t t0b = 0;
+        for (int pass = 0; pass < 2; pass++) {   /* pass 0 learns where t0 is (the run is deterministic), pass 1 trips */
+            g_levels = 0; g_reads = 0;
+            CHECK(prep(&r, src, NULL, &e) == 0, "prepare: %s", e.msg);
+            g_lv_from = pass ? t0b + (uint64_t)k_d[k] * (SEQ_TICKS_PER_S / 1000u) : 0; g_lv_alt = 1u << 12; g_lv_until = UINT64_MAX;
+            g_read_cost = 30u * (SEQ_TICKS_PER_S / 1000000u);   /* no 80 us left between two samples: no sleep */
+            const uint64_t it = g_idle_ticks;
+            g_idle_ticks = SEQ_TICKS_PER_S / 1000u;   /* the tick a yield gives away */
+            seq_run_sync(&r);
+            g_idle_ticks = it; g_read_cost = 0; g_lv_from = 0;
+            t0b = r.t0b;
+            if (pass) {
+                const double us_ = (double)(r.safe_first - r.mon[0].first_viol) * 1e6 / (double)SEQ_TICKS_PER_S;
+                CHECK(r.trip == SEQ_TRIP_MONITOR && r.safe_first >= 0 && r.mon[0].first_viol >= 0, "%u ms: trip %u", k_d[k], r.trip);
+                CHECK(us_ < 400.0, "%u ms: safe_state's write %.1f us after the violating sample", k_d[k], us_);
+            }
+            if (pass == 0) seq_run_free(&r);
+        }
+        seq_run_free(&r);
+    }
+}
+
 static int h_pin_before13(void *c, unsigned la) { (void)c; return la == 13u ? 0 : -1; }   /* LA13 an output, low, before the run */
 
 /* Bench 181e34ef: a body's last sleep held nothing (power_on(max_duration=50 ms) then sleep(100 ms) ended at 7.8 ms, the
@@ -2916,6 +2950,7 @@ int main(void)
     test_read();
     test_safety();
     test_wake_steps();
+    test_trip_no_yield();
     test_safety_bench();
     test_async_timing();
     if (fails) { printf("test_seq_split: %d of %d checks FAILED\n", fails, checks); return 1; }

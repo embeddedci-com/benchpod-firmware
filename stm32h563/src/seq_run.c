@@ -1636,6 +1636,9 @@ SEQ_COLD static int sec_end(seq_run_t *r)
         r->pend = safe ? r->fin0 : r->nsteps;
         r->t0 = now_ext(r);
         if (safe) r->safe_ran = 1;
+        /* the yield's 20 ms count from here: a trip's safe_state never gives a tick away first (bench: a trip 20 ms
+           into a spun body reacted in 948 us instead of 44 us) */
+        r->pump_in = 0;
         return -1;
     }
     if (r->phase == SEQ_PH_SAFE) {
