@@ -4144,8 +4144,24 @@ Supported: calls on `bp` (the list below), `sleep(seconds)`, `at(seconds)`, `che
 comparisons, `and or not`, `abs min max round`, the units `s ms us ns V mV A mA uA Hz kHz MHz`),
 `return`, `pass`, a docstring, the layout `with setup():` then `try:` / `finally:`, and control flow
 (`if`, `for`, `while` inside `with deadline(...)`, `break`, `continue`, bit operators `& | ^ ~ << >>`:
-[Control flow](#control-flow)). Everything else (imports, classes, functions inside the sequence) is
-refused with `BP0099` (`seq_not_supported_yet`).
+[Control flow](#control-flow)). Python the pod does not run yet (imports, classes, functions inside the
+sequence) is refused with `BP0099` (`seq_not_supported_yet`); a typo, and forms that are not part of the
+language here (`x += 1`, a conditional expression, chained comparisons), get `BP0097` (`seq_compile_error`).
+Both name the line and give a fix.
+
+`and` and `or` give `True` or `False` (1 or 0), and both sides are evaluated, also when the left side
+already decides. Where Python would give one of the operands instead (`d or 5 * ms` is `5 * ms` when `d` is
+0), the expression is refused with `BP0099`: use `and` and `or` as conditions (`if`, `while`, `check`,
+`not`) or between comparisons (`v > 1 and v < 3`), and pick a value with an `if` statement. A division or
+modulo on the right of `and` or `or` by a value that can be 0 is refused too (`n != 0 and 10 / n > 1` would
+fail when `n` is 0): test the divisor in an `if` first.
+
+The compiler runs on the pod, on a fixed stack, so a sequence has limits: 16 KB of source, 512 steps, 16
+parameters, 40 names, 64 assignments and reads, text up to 500 bytes, names up to 31 characters, numbers
+up to 46 characters, 12 `elif` arms, loops and deadlines 4 deep each, at most 5 blocks (`if`, `for`,
+`while`, `with deadline`) inside each other, and expressions about 8 brackets deep (signs, `not`, calls and
+operators waiting for their right side count too). Past a limit the compile answers `BP0097`, or `BP0104`
+for steps and size.
 
 ### `sequence` — compile, run, read
 

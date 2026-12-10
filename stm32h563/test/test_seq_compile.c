@@ -185,6 +185,84 @@ static void test_eval(void)
     CHECK(pi == 8, "param records %u", pi);
 }
 
+/* Findings of the 2026-12-09 review (private-docs/command-sequences/review-fable-2026-12-09.md). */
+static void test_review(void)
+{
+    /* C1: the end of the source inside a bracket is an error at the bracket (it looped forever) */
+    bad("def f(bp, a=1):\n    if a:\n        x = (1\n", SEQ_E_SYNTAX, "this bracket is never closed", 3);
+    CHECK(g_err.col == 13, "col %d", g_err.col);
+    bad("@on_pod(", SEQ_E_SYNTAX, "never closed", 1);
+    bad("def f(bp):\n    bp.gpio(1).pulse(5 * us,\n", SEQ_E_SYNTAX, "never closed", 2);
+    bad("def f(bp):\n    with deadline(5 * ms):\n        while bp.gpio(6).read() == [0:\n            pass\n", SEQ_E_SYNTAX, "", 0);
+    bad("def f(bp", SEQ_E_SYNTAX, "never closed", 1);
+
+    /* C2: expressions and blocks nest within what the hw worker's stack holds (CC_NEST, CC_BLOCKS) */
+    good("def f(bp, a=1):\n    x = ((((((((a))))))))\n    return x\n", 1);
+    bad("def f(bp, a=1):\n    x = (((((((((a)))))))))\n    return x\n", SEQ_E_SYNTAX, "nests too deeply", 2);
+    bad("def f(bp):\n    x = ((((((((((((((((((((1))))))))))))))))))))\n", SEQ_E_SYNTAX, "nests too deeply", 2);
+    good("def f(bp, a=1):\n    check(not not not not not not not not not not not not a, \"x\")\n", 1);
+    bad("def f(bp, a=1):\n    check(not not not not not not not not not not not not not not not not a, \"x\")\n", SEQ_E_SYNTAX, "nests too deeply", 2);
+    bad("def f(bp, a=1):\n    x = - - - - - - - - - - - - - - - - - - - - - - a\n", SEQ_E_SYNTAX, "nests too deeply", 2);
+    bad("def f(bp):\n    x = 2 ** 2 ** 2 ** 2 ** 2 ** 2 ** 2 ** 2 ** 2 ** 2 ** 2 ** 2 ** 2 ** 2 ** 2 ** 2 ** 2 ** 2 ** 2 ** 2 ** 2 ** 2\n", SEQ_E_SYNTAX, "", 2);
+    good("def f(bp, a=1):\n    x = abs(min(a, max(a, round(a, 2))))\n    return x\n", 1);
+    good("def f(bp, a=1):\n    x = abs(abs(abs(abs(abs(a)))))\n    return x\n", 1);
+    bad("def f(bp, a=1):\n    x = abs(abs(abs(abs(abs(abs(a))))))\n", SEQ_E_SYNTAX, "nests too deeply", 2);
+    good("def f(bp, a=1, b=2, c=3, d=4):\n    check(a or b and c == d | a ^ b & c << d + a * -b ** c, \"x\")\n", 1);
+    /* a read's arguments count on from where the read is */
+    good("def f(bp):\n    x = 2 * (bp.adc_read(\"ext\") + 1)\n    return x\n", 2);
+    bad("def f(bp):\n    x = ((bp.gpio((((1)))).read()))\n", SEQ_E_SYNTAX, "nests too deeply", 2);
+    /* blocks: 5 inside each other */
+    good("def f(bp, a=1):\n    if a:\n        if a:\n            if a:\n                if a:\n                    if a:\n                        bp.ping()\n", 6);
+    bad("def f(bp, a=1):\n    if a:\n        if a:\n            if a:\n                if a:\n                    if a:\n                        if a:\n                            bp.ping()\n",
+        SEQ_E_SYNTAX, "blocks nest too deeply", 7);
+    /* a list in a list, a read in a list */
+    bad("def f(bp):\n    bp.can.write(1, [1, [2]])\n", SEQ_E_SYNTAX, "a list literal holds numbers", 2);
+    bad("def f(bp):\n    x = [bp.adc_read(\"ext\")]\n", SEQ_E_SYNTAX, "not reads", 2);
+
+    /* C5: and / or give 0 or 1 and evaluate both sides. Where Python's value (an operand) would differ, refused. */
+    bad("def f(bp, d=0):\n    sleep(d or 5 * ms)\n", SEQ_E_NOT_YET, "the value of `or` is used here", 2);
+    CHECK(g_err.col == 13, "col %d", g_err.col);
+    bad("def f(bp, d=0):\n    x = d and 5\n", SEQ_E_NOT_YET, "the value of `and` is used here", 2);
+    bad("def f(bp, d=0):\n    return d or 1\n", SEQ_E_NOT_YET, "`or`", 2);
+    bad("def f(bp, d=0, e=1):\n    check((d or e) == 1, \"x\")\n", SEQ_E_NOT_YET, "`or`", 2);
+    bad("def f(bp, d=0, e=1):\n    x = (d or e) + 1\n", SEQ_E_NOT_YET, "`or`", 2);
+    bad("def f(bp, p=0 or 5):\n    pass\n", SEQ_E_NOT_YET, "`or`", 1);
+    bad("def f(bp):\n    bp.can.write(1, [0 or 5])\n", SEQ_E_NOT_YET, "`or`", 2);
+    bad("def f(bp, d=0, e=1):\n    x = d > 0 or e\n", SEQ_E_NOT_YET, "`or`", 2);
+    /* the same as Python: only the truth is used, or every value is 0 or 1 (`a and b` with b in 0/1) */
+    good("def f(bp, d=0, e=1):\n    if d or e:\n        bp.ping()\n", 2);
+    good("def f(bp, d=0, e=1):\n    check(d and e, \"x\")\n    check(not (d or e) or True, \"y\")\n", 2);
+    good("def f(bp, d=0, e=1):\n    x = d > 0 and e < 2\n    y = d > 0 or e < 2 or False\n    z = d and e > 0\n    return x + y + z\n", 1);
+    good("def f(bp, d=0, e=1):\n    with deadline(1 * ms):\n        while d or e:\n            sleep(10 * us)\n", 6);
+    /* no short circuit: a division on the right of and/or that can fail is refused (by a non-zero constant is fine) */
+    bad("def f(bp, n=0):\n    check(n != 0 and 10 / n > 1, \"x\")\n", SEQ_E_NOT_YET, "no short circuit", 2);
+    bad("def f(bp, n=0):\n    if n == 0 or 10 % n == 1:\n        pass\n", SEQ_E_NOT_YET, "the right side of `or`", 2);
+    bad("def f(bp, n=0, m=1):\n    check(m > 1 or (n > 0 and abs(1 // n) > 0), \"x\")\n", SEQ_E_NOT_YET, "no short circuit", 2);
+    good("def f(bp, n=0):\n    check(n != 0 and n / 2 > 1, \"x\")\n    check(10 / n > 1 and n != 0, \"y\")\n", 2);
+
+    /* smaller ones: the found text in the message, numbers cut or infinite, names cut, docstrings, reads with more after them */
+    bad("def f(bp):\n    x = 1 +\n", SEQ_E_SYNTAX, "expected a value, found the end of the line", 2);
+    CHECK(strstr(g_err.fix, "typo") != NULL, "fix [%s]", g_err.fix);
+    bad("def f(bp):\n    x = 1234567890123456789012345678901234567890123456789012\n", SEQ_E_SYNTAX, "too many digits", 2);
+    good("def f(bp):\n    x = 1234567890123456789012345678901234567890123456\n    return x\n", 1);
+    bad("def f(bp):\n    x = 1e400\n", SEQ_E_SYNTAX, "too large", 2);
+    bad("def f(bp):\n    x = 0x" "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff" "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\n", SEQ_E_SYNTAX, "too large", 2);
+    bad("def f(bp, a_very_long_parameter_name_number1=1, a_very_long_parameter_name_number2=2):\n    pass\n", SEQ_E_SYNTAX, "at most 31 characters", 1);
+    good("def f(bp, a_parameter_name_of_31_chars_xy=1):\n    return a_parameter_name_of_31_chars_xy\n", 1);
+    good("def f(bp):\n    \"\"\"Wait \\d ms, then pulse.\"\"\"\n    \"another \\q string statement\"\n    bp.ping()\n", 1);
+    {
+        static char doc[1200];
+        size_t n = (size_t)snprintf(doc, sizeof(doc), "def f(bp):\n    \"\"\"");
+        for (int i = 0; i < 70; i++) n += (size_t)snprintf(doc + n, sizeof(doc) - n, "docstring ");
+        snprintf(doc + n, sizeof(doc) - n, "\"\"\"\n    bp.ping()\n");
+        good(doc, 1);
+    }
+    good("def f(bp):\n    v = bp.adc_read(\"ext\") * 2\n    check(v > 1, \"low\")\n    return v\n", 3);
+    good("def f(bp):\n    return bp.adc_read(\"ext\") > 1\n", 2);
+    good("def f(bp):\n    v = bp.gpio(6).read() == 1\n    return v\n", 2);
+    good("def f(bp):\n    v = bp.adc_read(\"ext\")\n    return v\n", 2);
+}
+
 /* Truncated and mutated sources must never crash or overrun. */
 static uint64_t rng = 0x9E3779B97F4A7C15ull;
 static uint32_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return (uint32_t)(rng >> 16); }
@@ -206,6 +284,62 @@ static void test_fuzz(void)
         int rc = seq_compile(g_work, sizeof(g_work), buf, len, 0, g_out, sizeof(g_out), &g_len, &g_err);
         if (rc == 0) CHECK(sq_valid(g_out, g_len), "valid program expected");
         else CHECK(g_err.msg[0] != '\0' && g_err.line >= 1, "error without message (code %d)", rc);
+    }
+}
+
+/* The same with sources that have blocks, polled waits, reads in expressions and lists (C1: an unclosed bracket in
+   a block hung the compiler, and test_fuzz's source had no block). Each source is truncated and mutated. */
+static const char *const k_flow[] = {
+    "def f(bp, n=3, d=0):\n"
+    "    with setup():\n"
+    "        bp.power_on(\"3v3\")\n"
+    "    try:\n"
+    "        for i in range(n):\n"
+    "            if i % 2 == 0 and d < 1:\n"
+    "                bp.gpio(1).pulse(5 * us, 1)\n"
+    "            elif abs(i - n) > 1:\n"
+    "                continue\n"
+    "            else:\n"
+    "                bp.can.write(0x123, [1, 2, 3 * 4])\n"
+    "        with deadline(50 * ms, fault=True):\n"
+    "            while bp.gpio(6).read() == 0:\n"
+    "                sleep(100 * us)\n"
+    "        bp.wait_for(bp.adc_read(\"ext\") > 1.2, timeout=20 * ms)\n"
+    "        v = 2 * (bp.adc_read(\"ext\") + 1)\n"
+    "        check(not (v > 3.6 or v < 1.0), \"rail\")\n"
+    "        return v\n"
+    "    finally:\n"
+    "        bp.power_off(\"3v3\")\n",
+    "@on_pod\n"
+    "def g(bp, x=6):\n"
+    "    \"\"\"Doc.\"\"\"\n"
+    "    if (x & 2) == 2:\n"
+    "        if x > 1:\n"
+    "            y = min(x, max(1, -x ** 2))\n"
+    "            bp.dac_output(\"3v3\", y * mV)\n"
+    "    bp.wait_for(rising(\"READY\"), timeout=10 * ms)\n",
+};
+
+static void test_fuzz_flow(void)
+{
+    char buf[1024];
+    static const char junk[] = "()[]:=,.\"'\\\n\t #@*+-/%<>!0123456789abcxyzbp";
+    for (unsigned si = 0; si < sizeof(k_flow) / sizeof(k_flow[0]); si++) {
+        const size_t base = strlen(k_flow[si]);
+        good(k_flow[si], si == 0 ? 27u : 5u);   /* the corpus itself compiles */
+        for (unsigned it = 0; it < 6000; it++) {
+            memcpy(buf, k_flow[si], base);
+            size_t len = base;
+            const unsigned mode = rnd() % 3;
+            if (mode == 0) len = rnd() % (base + 1);
+            else {
+                for (unsigned k = 0, m = 1 + rnd() % 4; k < m; k++) buf[rnd() % len] = junk[rnd() % (sizeof(junk) - 1)];
+                if (mode == 2) len = rnd() % (base + 1);
+            }
+            int rc = seq_compile(g_work, sizeof(g_work), buf, len, 0, g_out, sizeof(g_out), &g_len, &g_err);
+            if (rc == 0) CHECK(sq_valid(g_out, g_len), "valid program expected");
+            else CHECK(g_err.msg[0] != '\0' && g_err.line >= 1, "error without message (code %d)", rc);
+        }
     }
 }
 
@@ -287,6 +421,8 @@ int main(void)
     test_line_offset();
     test_eval();
     test_fuzz();
+    test_review();
+    test_fuzz_flow();
     if (fails) { printf("test_seq_compile: %d FAILED\n", fails); return 1; }
     printf("test_seq_compile: all checks passed\n");
     return 0;
