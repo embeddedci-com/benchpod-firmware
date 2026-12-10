@@ -4840,7 +4840,7 @@ with fault_set("stuck_low", when=bp.adc_read("ext") > 1.5, until=bp.gpio("ACK").
 `when` and `until` take the conditions a monitor takes: reads of `bp.gpio(pin).read()` and `bp.adc_read(source)`
 (at most two) with comparisons, `and`, `or`. Each is a monitor: together with the `monitor()` statements a program
 has at most 4, within the same load budget, and they sample while the body runs. A switch from a condition comes one
-sample period (or `confirm` periods) plus about 50 us after the condition starts to hold; `duration` is timed by the
+sample period (or `confirm` periods) after the condition starts to hold, plus the switch itself; `duration` is timed by the
 executor and counts during the body. Edge conditions (`rising(pin)`), CAN frames and `repeat=True` come later
 (`BP0099`).
 
