@@ -1521,6 +1521,23 @@ static int md_output(seq_run_t *r, const seq_pstep_t *st, uint8_t *kind, uint8_t
     return 0;
 }
 
+/* A DAC's max_duration reset runs bounded when no body step moves the analog path elsewhere: every body step on the
+   path (a dac_out, an ADC or current step, a waveform) is a dac_out to the same path. */
+static bool md_dac_alone(const seq_run_t *r, const char *path)
+{
+    for (unsigned i = 0; i < r->nsteps; i++) {
+        const seq_pstep_t *st = &r->steps[i];
+        if (st->sec != SQ_SEC_BODY || st->kind != SQ_K_CALL) continue;
+        char v[24], p[16];
+        req_verb(r, st, v, sizeof(v));
+        if (!strcmp(v, "dac_out")) {
+            if (!bp_json_get(r->pool + st->req_off, "path", p, sizeof(p)) || strcmp(p, path)) return false;
+        } else if (!strncmp(v, "dac_", 4) || !strncmp(v, "adc_", 4) || !strcmp(v, "current_out") || !strcmp(v, "analog_path") ||
+                   !strcmp(v, "generate") || !strcmp(v, "measure") || !strncmp(v, "capture", 7)) return false;
+    }
+    return true;
+}
+
 /* max_duration: an entry per output a step with max_duration writes; every body step that writes one of them starts its timer
    (with max_duration) or stops it (back at the default). A write with a run-time value only starts one. */
 static int md_prep(seq_run_t *r, const seq_sp_t *sp, seq_err_t *e)
@@ -1551,10 +1568,14 @@ static int md_prep(seq_run_t *r, const seq_sp_t *sp, seq_err_t *e)
                 /* a GPIO back to its output level, on a pin the body only writes levels to: the same frame wherever the
                    timer runs out, bounded (the request through the handler was 123 us late on the bench) */
                 const uint16_t pin = kind == SEQ_MDK_GPIO ? (uint16_t)(1u << (id - 1u)) : 0u;
-                if (pin && strstr(reset, "\"level\"") && !(pin & sp->body_mode) && (pin & sp->out_ok)) {
+                /* a DAC level back to 0 V the same way, on a path no body step moves (the handler was 745 us late) */
+                char dp[16];
+                const bool dac = kind == SEQ_MDK_DAC && bp_json_get(reset, "path", dp, sizeof(dp)) && md_dac_alone(r, dp);
+                if ((pin && strstr(reset, "\"level\"") && !(pin & sp->body_mode) && (pin & sp->out_ok)) || dac) {
                     seq_frame_t f;
                     char code[8], why[SEQ_MSG_MAX];
-                    if (split_try(r, reset, (uint8_t)(SQ_SEC_BODY | SEQ_SEC_ALONE), 0, &f, code, sizeof(code), why, sizeof(why)) == SEQ_SPLIT_BOUNDED)
+                    const uint8_t sec = (uint8_t)(SQ_SEC_BODY | SEQ_SEC_ALONE | (dac ? SEQ_SEC_MD : 0u));
+                    if (split_try(r, reset, sec, 0, &f, code, sizeof(code), why, sizeof(why)) == SEQ_SPLIT_BOUNDED)
                         r->md[k].frame = frame_store(r, &f);
                 }
                 r->nmd++;

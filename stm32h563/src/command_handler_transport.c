@@ -115,6 +115,27 @@ static void proto_refuse(int conn_id, proto_t p) {
     at_close_connection(conn_id);
 }
 
+bool command_handler_light(int conn_id, const uint8_t *buf, size_t len) {
+    if (conn_id < 0 || conn_id >= CH_MAX_CONN || proto[conn_id] != PROTO_JSON || line_asm[conn_id].len ||
+        line_asm[conn_id].discarding || !len || buf[len - 1u] != '\n')
+        return false;
+    static const char k_ping[] = "\"cmd\":\"ping\"";
+    const size_t kn = sizeof(k_ping) - 1u;
+    size_t i = 0;
+    while (i < len) {   /* every line names the ping verb, and only once */
+        size_t e = i;
+        while (buf[e] != '\n') e++;
+        unsigned found = 0;
+        for (size_t k = i; k + kn <= e; k++) {
+            if (!memcmp(buf + k, k_ping, kn)) found++;
+            else if (!memcmp(buf + k, "\"cmd\"", 5)) return false;
+        }
+        if (found != 1u && e > i) return false;
+        i = e + 1u;
+    }
+    return true;
+}
+
 void command_handler_process(int conn_id, const uint8_t *json_buf, size_t len) {
     /* conn_id outside the buffered set (console/cloud-command pseudo-conns or an unexpected id) —
        best-effort one-shot parse without per-connection buffering. The cloud tunnel IS buffered so

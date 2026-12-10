@@ -137,9 +137,10 @@ typedef struct {
     /* Prepare only: an LA pin's state before the run (before setup): 0 or 1 the level of a driven output, -1 anything else
        (released). Set by the planner image around prepare (seq_pod_pin_before). NULL: released. */
     int  (*pin_before)(void *ctx, unsigned la);
-    /* Commands wait for the worker: an async run returns SEQ_PUMP_PENDING between monitor samples when its next step
-       is further than the spin range (the samples slip; the gap is in the result). NULL: never. */
-    bool (*work_waiting)(void *ctx);
+    /* Queued commands the executor can answer itself (pings from other connections): at a dense stretch's yield and
+       between a sync run's pumps. 0: none waited, 1: answered, 2: other commands wait (the yield goes back to the
+       worker). With monitors running, a yield with nothing else waiting only sleeps to the next sample. NULL: 2. */
+    int  (*serve)(void *ctx);
     /* The instruction cache's misses since the last clear (clear: start again). The executor clears it after a hard
        step's status read and reads it at the next arm (timing.fpga.cache_misses). NULL: not reported. */
     uint32_t (*misses)(void *ctx, bool clear);
@@ -246,6 +247,8 @@ typedef struct {
 #define SEQ_SEC_CHAINED 0x80u       /* split_prep's sec: chained (see split_prep) */
 #define SEQ_SEC_ALONE   0x40u       /* split_prep's sec: plan it on the state now and keep none of its effect (safe_state's
                                        steps, a monitor's reads: they may never run, or run any number of times) */
+#define SEQ_SEC_MD      0x20u       /* split_prep's sec (with ALONE): a max_duration reset, run only after the step that set the
+                                       output: a dac_out finds its path routed and the DAC holding a level */
 #define SEQ_XF_CHAIN    0x04u         /* no sleep/at before it: moved to run right after the previous step's resource is free */
 #define SEQ_XF_WAIT     0x08u         /* bp.wait_for: the executor waits for the edge; the steps after it are on its time */
 #define SEQ_XF_REACT    0x10u         /* moved to the reaction time after a wait's (or start_on's) edge */
@@ -284,6 +287,7 @@ typedef struct {
 #define SEQ_WAKE_MIN_NS      80000u      /* the executor sleeps (the wake timer) when its next item is further away */
 #define SEQ_WAKE_EARLY_NS    50000u      /* and wakes this long before it */
 #define SEQ_YIELD_NS         20000000u   /* the executor spins at most this long, then yields one tick (network, watchdog) */
+#define SEQ_YIELD_MON_NS     20000u      /* with monitors: the yield sleeps to the next sample instead, when it is this far */
 #define SEQ_WAIT_POLL_GAP_NS 2500000u   /* an edge wait's polls further apart: its timestamp is not exact */
 #define SEQ_ASYNC_LOOP_NS    3000000u   /* async: the worker's loop and tick may take this long between two pumps */
 #define SEQ_WAKE_STEP_NS     500000u     /* never closer to a step than this: the last stretch is spun (the code stays cached) */

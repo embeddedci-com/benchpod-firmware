@@ -10,6 +10,10 @@
    back via at_send_data(conn_id, ...). */
 void command_handler_process(int conn_id, const uint8_t *json_buf, size_t len);
 
+/* Are these bytes whole JSON lines on a TCP connection, each a ping (nothing buffered before them)? A running timed
+   sequence answers those between its steps (hw_worker_serve_light): a ping changes nothing on the pod. */
+bool command_handler_light(int conn_id, const uint8_t *buf, size_t len);
+
 /* Reserved, unused pseudo-connection id. It was the serial console's JSON mode, which is gone:
    the USB console runs its own text commands and never reaches the JSON handlers, so nothing
    routes replies for it any more. Kept so the ids after it stay where they are. */

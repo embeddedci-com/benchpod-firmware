@@ -70,6 +70,11 @@ bool hw_worker_conn_busy(int conn_id);
 /* Items wait in the worker's queue (a timed sequence hands the worker back between monitor samples). */
 bool hw_worker_work_waiting(void);
 
+/* From inside a running timed sequence (the worker's own task): handle queued pings from connections other than
+   `skip_conn` (command_handler_light), at most a few. 0: the queue is empty, 1: it handled some and nothing else
+   waits, 2: other work waits (the worker loop must run it). */
+int hw_worker_serve_light(int skip_conn);
+
 /* Cloud command.requests the pod takes at once (one running, the rest waiting); the next one is
    answered "device busy". */
 #define HW_CLOUD_QUEUE_MAX 3

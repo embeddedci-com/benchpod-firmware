@@ -120,6 +120,19 @@ static void test_lines(void) {
     CHECK(strcmp(g_log[1], "json0:{\"cmd\":\"status\"}") == 0, "second line: %s", g_log[1]);
     feed(0, ":\"x\"}\n\n\n");
     CHECK(g_nlog == 3 && strcmp(g_log[2], "json0:{\"cmd\":\"x\"}") == 0, "tail line / empty lines");
+
+    /* what a running sequence may answer between its steps: whole ping lines, nothing buffered before them */
+#define LIGHT(c, t) command_handler_light(c, (const uint8_t *)(t), strlen(t))
+    CHECK(LIGHT(0, "{\"cmd\":\"ping\"}\n") && LIGHT(0, "{\"cmd\":\"ping\",\"id\":3}\r\n{\"cmd\":\"ping\"}\n"), "pings not light");
+    CHECK(!LIGHT(0, "{\"cmd\":\"ping\"}") && !LIGHT(0, "{\"cmd\":\"ping\"}\n{\"cmd\":\"status\"}\n") &&
+          !LIGHT(0, "{\"cmd\":\"gpio_write\"}\n") && !LIGHT(0, "{\"x\":1}\n") && !LIGHT(6, "{\"cmd\":\"ping\"}\n"),
+          "light: a partial line, another verb, no verb or the cloud conn");
+    feed(0, "{\"cmd\":\"pi");
+    CHECK(!LIGHT(0, "ng\"}\n"), "light after a partial line");
+    feed(0, "ng\"}\n");
+    reset_conn(2);
+    CHECK(!LIGHT(2, "{\"cmd\":\"ping\"}\n"), "light before the protocol is known");
+#undef LIGHT
 }
 
 static void test_detection(void) {

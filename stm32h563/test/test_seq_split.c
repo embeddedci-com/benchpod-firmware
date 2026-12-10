@@ -442,6 +442,7 @@ static unsigned g_reads;
 static uint64_t g_lv_from, g_lv_until = UINT64_MAX;   /* the reads answer g_lv_alt in [from, until) (0: never) */
 static uint16_t g_lv_alt;
 static uint64_t g_exec_clock[64];   /* the ticks of the bounded writes (FPGA frames) */
+static uint64_t g_read_cost;   /* ticks a monitor's read frame takes beyond the window */
 static int h_split_exec(void *c, const seq_frame_t *f)
 {
     (void)c;
@@ -454,6 +455,7 @@ static int h_split_exec(void *c, const seq_frame_t *f)
         CHECK(f->b[0] == 3u && f->b[1] == CMD_GPIO_GET, "read frame");
         seq_pod_levels = g_lv_from && g_clock >= g_lv_from && g_clock < g_lv_until ? g_lv_alt : g_levels;
         g_reads++; o0 = 4u;
+        g_clock += g_read_cost;
     }
     if (f->kind != SEQ_FK_FPGA) {   /* the head: an I2C write starts (the bytes go out as the poll feeds them) */
         if (g_head_fail) return -2;
@@ -588,6 +590,10 @@ static void h_sleep_until(void *c, uint32_t at)
     g_slept = true;
     g_wake_clock = g_clock;
 }
+
+static unsigned g_serves;
+static int g_serve_rc = 1;
+static int h_serve(void *c) { (void)c; g_serves++; return g_serve_rc; }
 
 static uint32_t h_misses(void *c, bool clear) { (void)c; if (clear) g_miss_clears++; return g_miss_val; }
 
@@ -2497,6 +2503,26 @@ static void test_safety_bench(void)
                    "{\"la\":[3]}", &e, &h) == SEQ_E_CAPTURE && !strcmp(e.bp, "engine") && strstr(e.msg, "monitor") && strstr(e.fix, "without the run's capture"),
           "ADC monitor + capture: %d %s | %s | %s", e.code, e.bp, e.msg, e.fix);
     seq_run_free(&r);
+
+    /* a DAC level's reset (bench 5e: the handler was 745 us late): bounded when no body step moves the path */
+    CHECK(prep(&r, "def f(bp):\n    try:\n        bp.dac_output(\"cal1\", 2.0, max_duration=5 * ms)\n        sleep(30 * ms)\n"
+                   "    finally:\n        bp.dac_output(\"off\")\n", NULL, &e) == 0, "prepare dac md: %s", e.msg);
+    CHECK(r.nmd == 1 && r.md[0].frame != SQ_NONE, "the DAC reset is a bounded frame (%u)", r.md[0].frame);
+    {
+        const unsigned m1 = g_masked, x1 = g_execs;
+        seq_run_sync(&r);
+        res = r.result ? r.result : "";
+        CHECK(r.md[0].expired == 1 && g_masked > m1, "dac md: expired %u, masked %u: %s", r.md[0].expired, g_masked - m1, res);
+        CHECK(r.md[0].reset_at - r.md[0].expiry < 15u * (SEQ_TICKS_PER_S / 1000000u), "dac reset %.1f us after the expiry",
+              (double)(r.md[0].reset_at - r.md[0].expiry) / (SEQ_TICKS_PER_S / 1000000u));
+        CHECK(strstr(res, "\"output\":\"dac:cal1\"") && strstr(res, "\"reset_ok\":true"), "dac md result: %s", res);
+        (void)x1;
+    }
+    seq_run_free(&r);
+    CHECK(prep(&r, "def f(bp):\n    bp.dac_output(\"cal1\", 2.0, max_duration=5 * ms)\n    sleep(10 * ms)\n    bp.dac_output(\"5v\", 1.0)\n"
+                   "    sleep(30 * ms)\n", NULL, &e) == 0, "prepare dac md 2: %s", e.msg);
+    CHECK(r.nmd == 1 && r.md[0].frame == SQ_NONE, "a body that moves the DAC's path: the request (%u)", r.md[0].frame);
+    seq_run_free(&r);
     g_hard = true;
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
@@ -2529,6 +2555,40 @@ static void test_safety(void)
     const char *res = r.result ? r.result : "";
     CHECK(!r.failed && r.mon[0].samples >= 45 && r.mon[0].samples <= 52, "samples %lu: %s", (unsigned long)r.mon[0].samples, res);
     CHECK(r.mon[0].max_gap < 2u * r.mon[0].every, "max gap %lu ticks", (unsigned long)r.mon[0].max_gap);
+    seq_run_free(&r);
+    /* bench item 9: samples with no room to sleep between them; the yield (every 20 ms) answers the pings and sleeps
+       to the next sample instead of giving a tick away (a 1 to 2.4 ms gap) */
+    {
+        seq_hooks_t h = k_pod;
+        h.serve = h_serve;
+        static const char *k9 = "def f(bp):\n    monitor(bp.gpio(13).read() == 0, every=100 * us)\n    for i in range(10):\n"
+                                "        bp.gpio(6).high()\n        sleep(5 * ms)\n        bp.gpio(6).low()\n        sleep(5 * ms)\n";
+        for (int pass = 0; pass < 2; pass++) {
+            g_serves = 0; g_serve_rc = pass ? 2 : 1;
+            const uint64_t lat = g_wake_lat;
+            g_wake_lat = 5u * (SEQ_TICKS_PER_S / 1000000u);
+            board();
+            g_clock = 0x1000; g_wn = 0;
+            CHECK(compile(k9) && seq_prepare(&r, &h, g_prog, g_plen, NULL, NULL, &e) == 0, "prepare k9: %s", e.msg);
+            g_read_cost = 30u * (SEQ_TICKS_PER_S / 1000000u);   /* no 80 us left between two samples */
+            const uint64_t it = g_idle_ticks;
+            g_idle_ticks = SEQ_TICKS_PER_S / 1000u;   /* the tick the yield gives away */
+            seq_run_sync(&r);
+            g_idle_ticks = it;
+            g_read_cost = 0;
+            g_wake_lat = lat;
+            res = r.result ? r.result : "";
+            if (!pass) CHECK(r.yields >= 3 && g_serves >= r.yields && r.mon[0].max_gap < 2u * r.mon[0].every,
+                             "k9: yields %u serves %u max gap %.1f us", (unsigned)r.yields, g_serves, (double)r.mon[0].max_gap / 250.0);
+            else CHECK(r.yields >= 3 && r.mon[0].max_gap > 2u * r.mon[0].every, "k9: other work waits: the tick's yield (gap %.1f us)",
+                       (double)r.mon[0].max_gap / 250.0);
+            seq_run_free(&r);
+        }
+    }
+    snprintf(src, sizeof(src), k, "safe_state", 1);
+    CHECK(prep(&r, src, NULL, &e) == 0, "prepare again: %s", e.msg);
+    seq_run_sync(&r);
+    res = r.result ? r.result : "";
     CHECK(strstr(res, "\"monitors\":[{\"m\":0,\"name\":\"estop\"") && strstr(res, "\"tripped\":false") && strstr(res, "\"safe_state\":null"), "result: %s", res);
     CHECK(wire_has(CMD_GPIO_SET, 6, 1) == 0 && wire_has(CMD_GPIO_SET, 3, 0) == 1, "safe ran without a trip");
     seq_run_free(&r);

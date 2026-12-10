@@ -33,13 +33,16 @@ static void p_exec(int conn, const char *json, char *reply, size_t cap)
 static bool p_gate(int conn, const char *verb, const char *json, char *code, size_t cc, char *why, size_t wc)
 { (void)conn; (void)json; if (!strcmp(verb, "dac_out")) { snprintf(code, cc, "BP0031"); snprintf(why, wc, "limits"); return false; } return true; }
 static uint32_t p_ticks(void) { g_clock += 1000; return (uint32_t)g_clock; }
-static void p_idle(void) { g_clock += SEQ_TICKS_PER_S / 1000; }
+static int g_close_after, g_close_conn;   /* the net task's close, during a sync run's idle calls */
+static void p_idle(void) { g_clock += SEQ_TICKS_PER_S / 1000; if (g_close_after > 0 && --g_close_after == 0) seq_link_lost(g_close_conn); }
 static int p_wire(const char *n, char *o, size_t c) { if (!strcmp(n, "WAKE")) { snprintf(o, c, "3"); return 0; } return -1; }
 static void *p_alloc(size_t n) { g_live++; return calloc(1, n); }
 static void p_free(void *p) { if (p) g_live--; free(p); }
 static size_t p_result(const seq_run_t *r, char *out, size_t cap) { return seq_result_json(r, out, cap); }
+static unsigned g_serves; static int g_serve_skip = -1;
+static int p_serve(int skip) { g_serves++; g_serve_skip = skip; return 0; }
 static const seq_ports_t k_ports = { .compile = p_compile, .prepare = seq_prepare, .result = p_result, .exec = p_exec, .gate = p_gate, .ticks = p_ticks,
-                                     .idle = p_idle, .wire = p_wire, .alloc = p_alloc, .release = p_free };
+                                     .idle = p_idle, .serve = p_serve, .wire = p_wire, .alloc = p_alloc, .release = p_free };
 
 static char g_reply[2048];
 static seq_fail_t g_fail;
@@ -277,6 +280,16 @@ static void test_link(void)
     seq_link_lost(3);
     for (int i = 0; i < 20 && seq_cmd_running(); i++) { seq_cmd_poll(&k_ports); p_idle(); }
     CHECK(!seq_cmd_running() && g_ncalls == 1, "closed: %u calls", g_ncalls);
+    /* a sync run (bench 4c): the close comes while the worker runs it (the net task, between its idle calls) */
+    g_ncalls = 0;
+    g_close_after = 300; g_close_conn = 3; g_serves = 0;
+    CHECK(run_async(3, "{\"cmd\":\"sequence\",\"op\":\"run\"}") == 0, "sync run: %s", g_reply);
+    g_close_after = 0;
+    res = last_result();
+    CHECK(g_ncalls == 1 && strstr(res, "\"lost\":\"closed\"") && strstr(res, "\"cat\":\"connection\""), "sync closed (%u calls): %s", g_ncalls, res);
+    const char *lu = strstr(res, "\"lost_us\":");
+    CHECK(lu && atof(lu + 10) > 250e3 && atof(lu + 10) < 350e3, "sync: lost at once: %s", lu ? lu : res);
+    CHECK(g_serves >= 250 && g_serve_skip == 3, "sync: pings from other connections served between pumps (%u, skip %d)", g_serves, g_serve_skip);
 }
 
 static bool utf8_whole(const char *t)

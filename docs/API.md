@@ -4183,7 +4183,8 @@ the pod answers `BP0108` (`seq_blob_missing`). `run` checks every step against t
 command would meet (tier, leases, board, DAC limits, sensor conflicts) **before anything moves**; a
 refusal names the step and its line and nothing ran. Each step then runs through the command's normal
 handler as the connection that started the run. While an `async` run is active every other command except
-`sequence`, `status` and `ping` answers `BP0105` (`seq_running`). If the connection that started an async
+`sequence`, `status` and `ping` answers `BP0105` (`seq_running`). During any run (sync too) the pod
+answers `ping` from other connections between the steps. If the connection that started an async
 run closes, the run aborts and `finally` runs.
 
 The result:
@@ -4654,7 +4655,8 @@ with one cannot have the run option `capture`, not even an LA-only one: `BP0112`
 naming the monitor. Its result entry has the samples' `min`, `max` and the reaction instead.
 
 Reaction: from the violating sample to `safe_state`'s first bounded GPIO write on the wire, 44 us
-measured (50 us bound); from a pin's edge, at most `every` plus `max_slip_us` more.
+measured (50 us bound) for a GPIO monitor, plus the read (the table) for an ADC one; from a pin's edge or
+the input's change, at most `every` plus `max_slip_us` more.
 
 **`max_duration=`** on `gpio` high, low, set and open_drain, `dac_output` with a level, `power_on` and
 `current_out` (body only, known before the run) limits how long that output stays away from its default:
@@ -4662,9 +4664,12 @@ a pin's state before the run, 0 V, off, 0 A. The step starts (or restarts) the o
 write of the default stops it. When the timer runs out the pod puts the output back to its default at
 once, records a `max_duration` fault and runs `safe_state` and `finally`. An output still timed when the
 run ends is put back too (`at_run_end`). At most 8 outputs. A pin that was an output before the run and
-that the body only writes levels to is put back with a bounded write (within about 10 us of the expiry);
-other outputs go through their command (a pin's mode change, the DAC, a rail over I2C: about 0.1 to 1 ms
-late, `late_us`).
+that the body only writes levels to is put back with a bounded write (within about 10 us of the expiry),
+and so is a DAC level when no other body step uses the analog path (every step on it is a `dac_output` to
+the same path). Other outputs go through their command (a pin's mode change, the DAC, a rail over I2C:
+about 0.1 to 1.3 ms late, `late_us`). A rail's `reset_ok` says the switch turned off; the rail itself
+takes milliseconds to fall, and the pod's current monitor converts about every 3 ms, so a
+`power_status` right after the reset (in `finally`) can still read the old voltage: wait 10 ms first.
 
 A body's last `sleep()` holds the run: `power_on(..., max_duration=50 * ms)` then `sleep(100 * ms)` keeps
 the rail on (and its timer running) for the 100 ms, as the same lines with a step after them would.
@@ -4697,7 +4702,8 @@ New top-level members (each only when the program uses it):
   `current_out`), `limit_us`, `set_us`, `reset_us`, `late_us`, `expired`, `at_run_end`, `reset_ok`.
 - `timing` gains `misses`, `max_misses`, `load_pct` (the pod's busy share of the body), `monitor_ns`, and `yields`:
   how often the pod gave the network and the watchdog a tick in a stretch of steps closer than 1.5 ms (one
-  every 20 ms, where no timed step is near).
+  every 20 ms, where no timed step is near). With a monitor running, the yield answers queued pings and
+  sleeps only to the next sample, so the samples keep their cadence (the wake slips them by tens of us).
 
 An `async` run keeps the sync timing: the pod leaves its other work (polls, queued commands) only when the
 next timed step, monitor sample or `max_duration` timer is more than 4.5 ms away. A command sent during an

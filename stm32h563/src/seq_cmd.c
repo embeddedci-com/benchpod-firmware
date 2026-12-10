@@ -56,7 +56,7 @@ SEQ_PATH_TEXT static bool h_aborted(void *c) { (void)c; return s.abort; }
 static void h_before_body(void *c) { (void)c; if (s.ports->before_body) s.ports->before_body(); }
 SEQ_PATH_TEXT static int h_link(void *c, uint32_t *seen) { (void)c; *seen = s.seen; return s.lost ? 1 : 0; }
 static void h_sleep_until(void *c, uint32_t at) { (void)c; s.ports->sleep_until(at); }
-static bool h_work_waiting(void *c) { (void)c; return s.active && s.ports->work_waiting(); }
+static int h_serve(void *c) { (void)c; return s.live ? s.ports->serve(s.conn) : 2; }
 SEQ_PATH_TEXT static uint32_t h_misses(void *c, bool clear) { (void)c; return s.ports->misses(clear); }
 
 void seq_link_lost(int conn) { if (s.live && s.conn == conn) s.lost = true; }
@@ -246,7 +246,7 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
                             .hard_avail = p->hard_avail, .hard_arm = p->hard_arm, .hard_fire = p->hard_fire, .hard_wait = p->hard_wait,
                             .hard_status = p->hard_status, .hard_edge = p->hard_edge, .wait_pin = p->wait_pin, .uart = p->uart, .can = p->can,
                             .link = h_link, .sleep_until = p->sleep_until ? h_sleep_until : NULL,
-                            .work_waiting = p->work_waiting ? h_work_waiting : NULL, .misses = p->misses ? h_misses : NULL };
+                            .serve = p->serve ? h_serve : NULL, .misses = p->misses ? h_misses : NULL };
     seq_err_t err;
     const int prc = s.ports->prepare(&s.run, &h, s.prog, s.prog_len, NULL, &o, &err);
     if (prc != 0) {

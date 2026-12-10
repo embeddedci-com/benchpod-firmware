@@ -69,6 +69,8 @@ void command_handler_process(int conn_id, const uint8_t *buf, size_t len) {
     snprintf(tag, sizeof(tag), "bytes%d:%c", conn_id, buf[0]);
     if (s_ev_n < EV_MAX) strcpy(s_ev[s_ev_n++], tag);
 }
+/* the light check (command_handler_transport.c): here a ping is any item starting with 'p' */
+bool command_handler_light(int conn_id, const uint8_t *buf, size_t len) { (void)conn_id; return len && buf[0] == 'p'; }
 void command_handler_conn_closed(int conn_id)  { ev("closed%d", conn_id); }
 void command_handler_tunnel_reset(int conn_id) { ev("reset%d", conn_id); }
 size_t command_handler_dispatch_cloud(const char *json, char *out, size_t cap) {
@@ -347,6 +349,21 @@ static void test_seq_link(void) {
     CHECK(s_link_lost == 2, "link lost not reported at once: %d", s_link_lost);
     drain();
     CHECK(!hw_worker_work_waiting(), "work waiting after the drain");
+    /* a running sequence answers queued pings from other connections, in order, and stops at anything else */
+    ev_reset();
+    CHECK(hw_worker_serve_light(1) == 0, "serve with an empty queue");
+    hw_worker_submit_bytes(2, (const uint8_t *)"p", 1);
+    hw_worker_submit_bytes(3, (const uint8_t *)"p", 1);
+    hw_worker_submit_bytes(2, (const uint8_t *)"x", 1);
+    hw_worker_submit_bytes(3, (const uint8_t *)"p", 1);
+    CHECK(hw_worker_serve_light(1) == 2 && s_ev_n == 2 && ev_find("bytes2:p") == 0 && ev_find("bytes3:p") == 1, "serve: %d events", s_ev_n);
+    drain();
+    ev_reset();
+    hw_worker_submit_bytes(1, (const uint8_t *)"p", 1);   /* the run's own connection waits for the run */
+    CHECK(hw_worker_serve_light(1) == 2 && s_ev_n == 0, "the run's own connection was served");
+    drain();
+    hw_worker_submit_bytes(2, (const uint8_t *)"p", 1);
+    CHECK(hw_worker_serve_light(1) == 1 && !hw_worker_work_waiting(), "serve one ping");
 }
 
 int main(void) {

@@ -1605,6 +1605,18 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
         if (!r->pump_in) r->pump_in = now;
         else if (now - r->pump_in > ns_ticks(SEQ_YIELD_NS) && r->async < 0 && !r->wst && next_window(r, now) > SEQ_SPIN_TICKS) {
             r->yields++;
+            /* monitors keep their cadence (a tick's yield was a 1 to 2.4 ms gap, bench): the pings answered here, the
+               other tasks get the time to the next sample, which slips by the wake's latency (tens of us) at most */
+            if (r->mon_on && r->h.sleep_until && r->h.serve && r->h.serve(r->h.ctx) != 2) {
+                uint64_t m = mon_next(r);
+                if (r->md_min < m) m = r->md_min;
+                if (m > now + SEQ_SPIN_TICKS) m = now + SEQ_SPIN_TICKS;
+                if (m > now + ns_ticks(SEQ_YIELD_MON_NS)) {
+                    r->h.sleep_until(r->h.ctx, (uint32_t)m);
+                    r->pump_in = 0;
+                    continue;
+                }
+            }
             posts(r);
             return SEQ_PUMP_PENDING;
         }
@@ -1741,7 +1753,10 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
 
 SEQ_PATH_TEXT void seq_run_sync(seq_run_t *r)
 {
-    while (seq_pump(r) != SEQ_PUMP_DONE) r->h.idle(r->h.ctx);
+    while (seq_pump(r) != SEQ_PUMP_DONE) {
+        if (r->h.serve) (void)r->h.serve(r->h.ctx);   /* pings from other connections, during the run */
+        r->h.idle(r->h.ctx);
+    }
 }
 
 const char *seq_run_status(const seq_run_t *r) { return r->aborted ? "aborted" : r->failed || r->mon_fault ? "failed" : "done"; }

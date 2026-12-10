@@ -403,11 +403,23 @@ int seq_pod_split_prep(void *ctx, const char *json, uint8_t sec, uint64_t t, seq
 {
     (void)ctx;
     code[0] = why[0] = '\0';
-    if (sec & SEQ_SEC_ALONE) {   /* the pin table as it was after it */
+    if (sec & SEQ_SEC_ALONE) {   /* the pin table and the analog path as they were after it */
         la_pins_snap_t k;
         la_pins_snap_save(&k);
-        const int rc = seq_pod_split_prep(ctx, json, (uint8_t)(sec & ~SEQ_SEC_ALONE), t, f, code, cc, why, wc);
+        path_known();
+        const int8_t path = s.path, ch = s.ch;
+        const bool idle = s.dac_idle;
+        const int64_t path_t = s.path_t;
+        analog_path_t p;
+        char name[16];
+        if ((sec & SEQ_SEC_MD) && bp_json_get(json, "path", name, sizeof(name)) && analog_path_from_name(name, &p) == 0) {
+            s.path = (int8_t)p;   /* the step that set the level routed it */
+            s.ch = (int8_t)dac_quad_path_channel(p);
+            s.dac_idle = true;
+        }
+        const int rc = seq_pod_split_prep(ctx, json, (uint8_t)(sec & ~(SEQ_SEC_ALONE | SEQ_SEC_MD)), t, f, code, cc, why, wc);
         la_pins_snap_restore(&k);
+        s.path = path; s.ch = ch; s.dac_idle = idle; s.path_t = path_t;
         return rc;
     }
     char verb[24];

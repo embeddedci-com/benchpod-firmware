@@ -21,7 +21,7 @@
 #include "cmd_opcodes.h"
 #include "la_pins.h"          /* p_wait_pin */
 #include "signal_engine.h"    /* p_uart: the soft UART */
-#include "hw_worker.h"        /* hw_worker_work_waiting */
+#include "hw_worker.h"        /* hw_worker_serve_light */
 
 #include <stdio.h>
 #include <string.h>
@@ -181,7 +181,7 @@ static const seq_ports_t k_ports = {
     .split_poll = p_split_poll, .split_pre = p_split_pre, .cap_facts = p_cap_facts, .cap = p_cap,
     .hard_avail = p_hard_avail, .hard_arm = p_hard_arm, .hard_fire = p_hard_fire, .hard_wait = p_hard_wait, .hard_status = p_hard_status,
     .hard_edge = p_hard_edge, .wait_pin = p_wait_pin, .uart = p_uart, .can = p_can,
-    .sleep_until = p_sleep_until, .work_waiting = hw_worker_work_waiting, .misses = seq_clock_misses,
+    .sleep_until = p_sleep_until, .serve = hw_worker_serve_light, .misses = seq_clock_misses,
 };
 
 void seq_poll(void) { seq_cmd_poll(&k_ports); }

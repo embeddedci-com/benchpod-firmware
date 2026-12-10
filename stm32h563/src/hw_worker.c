@@ -216,6 +216,19 @@ void hw_worker_submit_tunnel_reset(int conn_id) { submit_teardown(WK_TUNNEL_RESE
 
 bool hw_worker_work_waiting(void) { return s_q && uxQueueMessagesWaiting(s_q) != 0; }
 
+int hw_worker_serve_light(int skip_conn) {
+    static cmd_work_t w;   /* the worker's task only; the loop's own item is not in use while a sequence runs */
+    int rc = 0;
+    for (int n = 0; n < 4; n++) {
+        if (!s_q || xQueuePeek(s_q, &w, 0) != pdTRUE) return rc;
+        if (w.kind != WK_BYTES || w.conn_id == skip_conn || !command_handler_light(w.conn_id, w.data, w.len)) return 2;
+        if (xQueueReceive(s_q, &w, 0) != pdTRUE) return rc;
+        command_handler_process(w.conn_id, w.data, w.len);
+        rc = 1;
+    }
+    return hw_worker_work_waiting() ? 2 : rc;
+}
+
 bool hw_worker_conn_busy(int conn_id) {
     return conn_id >= 0 && conn_id < HW_PEND_IDS && s_inflight[conn_id] != 0;
 }

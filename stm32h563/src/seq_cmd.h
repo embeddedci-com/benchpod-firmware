@@ -60,10 +60,10 @@ typedef struct {
     int  (*wait_pin)(void *ctx, unsigned la);
     int  (*uart)(void *ctx, int op, unsigned rx, unsigned tx, uint32_t baud, uint8_t *buf, size_t cap);
     int  (*can)(void *ctx, int op, uint8_t *buf, size_t cap);
-    /* Phase 5b: the wake timer (seq_hooks_t.sleep_until), and whether the worker has commands waiting (an async run
-       hands it back between monitor samples when its next step is far). NULL: spin, never. */
+    /* Phase 5b: the wake timer (seq_hooks_t.sleep_until), and the queued pings other connections sent
+       (seq_hooks_t.serve; skip_conn is the run's own). NULL: spin, none. */
     void (*sleep_until)(uint32_t at);
-    bool (*work_waiting)(void);
+    int  (*serve)(int skip_conn);
     uint32_t (*misses)(bool clear);   /* seq_hooks_t.misses */
 } seq_ports_t;
 
