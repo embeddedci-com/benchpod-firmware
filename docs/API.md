@@ -161,6 +161,42 @@ on every command:
 {"cmd":"la_pins","client_api":1,"client":"sdk 3.0.6"}\n
 ```
 
+### Request ids
+
+A third field goes with any command: `req_id`, the client's own id for this command (a string of 1
+to 64 characters, or a number), unique per command. It makes a resend safe: when a connection drops
+before the reply came, the client sends the same line again, with the same `req_id`, on a new
+connection or another transport, and the command never runs twice. Pods that have it announce the
+`request_ids` feature (features rev 38).
+
+The pod keeps the last 8 ids of commands above tier T0 (the ones that change something: outputs,
+power, flashing, sessions, `sequence`), on every transport (LAN, USB, the cloud command channel and
+tunnels), after the gates (a command its caller may not run is refused as before and not recorded).
+The same id again does not run the command and answers:
+
+```
+{"status":"ok","data":{"repeat":true,"state":"done","ok":true,"run_id":17}}\n
+{"status":"ok","data":{"repeat":true,"state":"done","ok":false,"run_id":0,"code":"BP0005"}}\n
+{"status":"ok","data":{"repeat":true,"state":"running","ok":null,"run_id":17}}\n
+```
+
+| Field | Meaning |
+|-------|---------|
+| `state` | `done`: the first run finished. `running`: it is still running (a sync `sequence` run: the resend is answered during the run, between its steps). |
+| `ok` | The first run's reply: `true` ok, `false` an error, `null` not known (still running, or it sent no reply). |
+| `run_id` | The `run_id` in the first run's reply (a `sequence` run: read its result with `op:"result"`), or the running sequence's; 0 for none. |
+| `code` | The error code of the first run's error reply, when it had one. |
+
+The first reply's data is not kept: read the state again with the command's read form (a
+`sequence` result by its `run_id`). An error outcome is final for that id: to try again, send a new
+id. A T0 command (a read) is not recorded and runs again, `req_id` or not. A `req_id` that is empty
+or longer than 64 characters is refused with `BP0006` (`missing_argument`). Ids are compared by a
+64-bit hash. An id older than the last 8 recorded commands is forgotten: a resend that late runs the
+command again, so resend at once.
+
+Pods without the feature ignore `req_id`. For them a client resends only read-only commands; for
+others it reports that the command may have run.
+
 ---
 
 ## Response Format
