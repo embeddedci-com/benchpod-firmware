@@ -72,6 +72,7 @@ static const char *code_name(int c)
     case SEQ_E_LEVEL: return "seq_level_not_met";
     case SEQ_E_CAPTURE: return "seq_capture_unavailable";
     case SEQ_E_WAIT: return "seq_wait_unavailable";
+    case SEQ_E_MONITOR: return "seq_monitor_unavailable";
     default: return "seq_compile_error";
     }
 }
@@ -126,7 +127,11 @@ EXPORT("seq_compile") uint32_t seqw_compile(const char *src, uint32_t len, int32
  * step moves with it until the next at). level is what the step's command runs at
  * from its request alone, with the same schedule check as the pod; the pod may still run a step best effort
  * (its pin state before the run decides, for example a pull-up change in 5 V mode). effect_us (bounded steps):
- * when the change reaches the pin (the planned time to 0.1 us; the pod starts the write that much earlier). */
+ * when the change reaches the pin (the planned time to 0.1 us; the pod starts the write that much earlier).
+ * Safety (phase 5b): safe_state's steps have "section":"safe_state" and their level (they run from the trip, as soon as
+ * possible); a step with max_duration has "max_duration_us"; "monitors" lists each monitor (read kind, every_us,
+ * cost_us, load_pct, on_fail, confirm, scope: "body" or "block") with "monitor_load_pct" in total (the pod refuses over
+ * 40); "max_duration" lists each timed output's reset request (its default). A monitor's reads are not in "steps". */
 static char g_args[4096], g_wiring[4096], g_opts[512];
 
 static void *plan_alloc(size_t n) { void *p = sdw_alloc((uint32_t)n); if (p) memset(p, 0, n); return p; }
@@ -199,19 +204,19 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
         put(",\"line\":"); putn(err.line); put(",\"col\":"); putn(err.col);
         put(",\"message\":"); putj(err.msg); put(",\"fix\":"); putj(err.fix);
         if (rc == SEQ_E_LEVEL) { put(",\"level\":"); putj(err.other == SEQ_LV_HARD ? "hard" : err.other == SEQ_LV_BOUNDED ? "bounded" : "best_effort"); put(",\"required\":"); putj(err.res == SEQ_REQ_HARD ? "hard" : "bounded"); }
-        if (rc == SEQ_E_CAPTURE || rc == SEQ_E_WAIT) { put(",\"reason\":"); putj(err.bp); }
+        if (rc == SEQ_E_CAPTURE || rc == SEQ_E_WAIT || rc == SEQ_E_MONITOR) { put(",\"reason\":"); putj(err.bp); }
         if (rc == SEQ_E_SCHEDULE) { put(",\"other\":"); put(err.other < 0 ? "-1" : ""); if (err.other >= 0) putn((unsigned long)err.other); put(",\"resource\":"); putj(err.bp); }
         put("}");
         return sdw_out_finish();
     }
-    static const char *const sec[] = { "setup", "body", "finally" };
+    static const char *const sec[] = { "setup", "body", "finally", "safe_state" };
     put("{\"ok\":true,\"steps\":[");
     bool first = true;
     uint64_t end_ticks = 0;
     for (unsigned i = 0; i < r.nsteps; i++) {
         const seq_pstep_t *st = &r.steps[i];
-        if (st->sec != SQ_SEC_SETUP && st->t > end_ticks) end_ticks = st->t;
-        if (st->kind != SQ_K_CALL) continue;
+        if ((st->sec == SQ_SEC_BODY || st->sec == SQ_SEC_FINALLY) && st->t > end_ticks) end_ticks = st->t;
+        if (st->kind != SQ_K_CALL || st->sec == SQ_SEC_MON) continue;   /* a monitor's reads: in monitors */
         const seq_bname_t *bn = &k_seq_names[st->bi];
         const char *req = r.pool + st->req_off;
         char verb[24];
@@ -224,8 +229,13 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
         putj(bn->name);
         put(",\"cmd\":"); putj(verb);
         put(",\"class\":\""); { char c[2] = { "FBPRWS"[bn->cls < 6 ? bn->cls : 0], 0 }; put(c); }
-        put("\",\"section\":"); putj(sec[st->sec < 3 ? st->sec : 2]);
+        put("\",\"section\":"); putj(sec[st->sec < 4 ? st->sec : 2]);
         put(",\"planned_us\":"); putn((unsigned long)(st->sec == SQ_SEC_SETUP ? 0 : st->t * 1000000ull / SEQ_TICKS_PER_S));
+        if (st->sec == SQ_SEC_SAFE) {   /* from the trip, as soon as possible */
+            put(",\"level\":"); putj(st->level != SEQ_LV_BEST_EFFORT ? "bounded" : "best_effort");
+            if (st->res) { put(",\"resource\":"); putj(seq_res_name(st->res)); }
+        }
+        if (st->md_us && (st->sf & SEQ_S5_MD_START)) { put(",\"max_duration_us\":"); putn((unsigned long)st->md_us); }
         if (st->xf & SEQ_XF_WAIT) {
             static const char *const en[] = { "rising", "rising", "falling", "edge" };
             put(",\"level\":\"wait\",\"wait\":{\"la\":"); putn((unsigned long)st->pin); put(",\"edge\":"); putj(en[st->wedge & 3u]);
@@ -273,6 +283,34 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
                 if (st->flags & SQ_SF_FAULT) put(",\"fault\":true");
             }
             put("}");
+        }
+        put("]");
+    }
+    if (r.nmon) {   /* the monitors: their schedule, their share of the executor */
+        static const char *const onf[] = { "fault", "abort", "safe_state" };
+        unsigned long load = 0;
+        put(",\"monitors\":[");
+        for (unsigned k = 0; k < r.nmon; k++) {
+            const seq_mon_t *m = &r.mon[k];
+            const unsigned long every_us = (unsigned long)((uint64_t)m->every * 1000000ull / SEQ_TICKS_PER_S);
+            const unsigned long ppm = every_us ? (unsigned long)((uint64_t)m->cost_ns * 1000ull / every_us) : 0u;   /* cost / every, ppm */
+            load += ppm;
+            if (k) put(",");
+            put("{\"m\":"); putn(k); put(",\"line\":"); putn(r.steps[m->step].line);
+            put(",\"name\":"); if (m->name != SQ_NONE) putj((const char *)r.prog + m->name + 4u); else put("null");
+            put(",\"read\":"); putj(m->adc ? "adc" : "gpio");
+            put(",\"every_us\":"); putn(every_us); put(",\"cost_us\":"); putn(m->cost_ns / 1000u);
+            put(",\"load_pct\":"); putn(ppm / 10000u);
+            put(",\"on_fail\":"); putj(onf[m->on_fail < 3u ? m->on_fail : 0]); put(",\"confirm\":"); putn(m->confirm);
+            put(m->whole ? ",\"scope\":\"body\"}" : ",\"scope\":\"block\"}");
+        }
+        put("],\"monitor_load_pct\":"); putn(load / 10000u);
+    }
+    if (r.nmd) {   /* max_duration: the outputs with a timer, their default (the reset request) */
+        put(",\"max_duration\":[");
+        for (unsigned k = 0; k < r.nmd; k++) {
+            if (k) put(",");
+            put("{\"reset\":"); put(r.pool + r.md[k].reset); put("}");
         }
         put("]");
     }

@@ -261,6 +261,13 @@ static void plan_cases(void) {
     /* sensor faults: no_response / bus_stuck and the clear are one config write (bounded candidates), others best effort */
     c_plan("def f(bp):\n    bp.sensor.fault(\"imu\", \"no_response\")\n    sleep(5 * ms)\n    bp.sensor.fault_clear(\"imu\")\n"
            "    sleep(1 * ms)\n    bp.sensor.fault(\"imu\", \"bus_stuck\", 0.5)\n    bp.sensor.fault(\"imu\", \"stuck\")\n", NULL, NULL);
+    /* safety (phase 5b): safe_state steps and their levels, a monitor's schedule and load, max_duration outputs */
+    c_plan("def f(bp):\n    with setup():\n        bp.power_on(\"3v3\")\n    with safe_state():\n        bp.gpio(6).low()\n        bp.gpio(3).low()\n        bp.power_off(\"3v3\")\n"
+           "    try:\n        monitor(bp.gpio(\"ESTOP\").read() == 0, every=100 * us, on_fail=\"safe_state\", name=\"estop\")\n"
+           "        bp.gpio(3).high(max_duration=2 * ms)\n        with monitor(bp.adc_read(\"ext\") < 3.6, every=1 * ms, confirm=2):\n            sleep(5 * ms)\n"
+           "        bp.gpio(3).low()\n    finally:\n        bp.power_off(\"3v3\")\n", NULL, "{\"ESTOP\":\"LA13\"}");
+    c_plan("def f(bp):\n    monitor(bp.gpio(13).read() == 0, every=20 * us)\n    sleep(1 * ms)\n", NULL, NULL);
+    c_plan("def f(bp):\n    monitor(bp.gpio(13).read() == 0, every=50 * us)\n    monitor(bp.gpio(12).read() == 0, every=50 * us)\n    sleep(1 * ms)\n", NULL, NULL);
 }
 
 static void seq_cases(void) {

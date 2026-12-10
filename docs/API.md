@@ -4170,10 +4170,10 @@ Tier T1. One command with an `op`:
 | `op` | Fields | Reply |
 |------|--------|-------|
 | `compile` | `offset`, `total`, `data_b64` (up to 1240 characters per chunk, standard or URL base64), `line_offset`, `dry_run` | `received`, and on the last chunk `compiled`, `prog_bytes`, `steps`, `params` (`name`, `required`) |
-| `run` | `args` (object), `wiring` (object: name to `"LA5"` or `"3v3"`), `timeout_s` (default 60, up to 600), `async`, the timing options `trigger_out`, `mark_steps`, `require`, `allow_overlap` ([Timing levels](#timing-levels)), `capture` ([Capture during a run](#capture-during-a-run)), and `start_on`, `start_timeout_ms` ([Waiting for an edge](#waiting-for-an-edge)) | sync: `run_id`, `status`, and the first slice of the result (`total`, `offset`, `data`); async: `started`, `run_id`, `status:"running"` |
+| `run` | `args` (object), `wiring` (object: name to `"LA5"` or `"3v3"`), `timeout_s` (default 60, up to 600), `async`, the timing options `trigger_out`, `mark_steps`, `require`, `allow_overlap` ([Timing levels](#timing-levels)), `capture` ([Capture during a run](#capture-during-a-run)), `start_on`, `start_timeout_ms` ([Waiting for an edge](#waiting-for-an-edge)), and `link_timeout_ms`, `max_misses`, `miss_ignore`, `safe_state_on` ([Safety](#safety-safe-state-monitors-link-loss)) | sync: `run_id`, `status`, and the first slice of the result (`total`, `offset`, `data`); async: `started`, `run_id`, `status:"running"` |
 | `status` | `run_id` | `program`, `running`, `done`, `run_id`, `steps`, `step`, `status` |
 | `result` | `run_id`, `offset` | `run_id`, `status`, `total`, `offset`, `data`: a slice of the result JSON text; `offset` and `total` are bytes of that text |
-| `abort` | `run_id` | `aborted`: the body stops, `finally` runs |
+| `abort` | `run_id` | `aborted`: the body stops, `safe_state` runs (when the program has one), then `finally` |
 
 The source is at most 16 KB. A bytes value in `args` is sent as `{"b64": "..."}`. Reported line numbers
 include `line_offset`, so they match the file the sequence came from.
@@ -4207,7 +4207,8 @@ Errors: `BP0097` (`seq_compile_error`, with `line`, `col`, `message`, `fix`), `B
 (`seq_table_mismatch`), `BP0108` (`seq_blob_missing`), `BP0109` (`seq_result_gone`), `BP0110`
 (`seq_schedule_conflict`, with `step`, `line`, `other`, `resource`), `BP0111` (`seq_level_not_met`, with
 `step`, `line`, `level`, `required`, `detail`), `BP0112` (`seq_capture_unavailable`, with `reason`, `detail`,
-`fix`), `BP0113` (`seq_wait_unavailable`, with `step`, `line`, `reason`, `detail`, `fix`). When a step would be refused by its own command, `BP0100` carries
+`fix`), `BP0113` (`seq_wait_unavailable`, with `step`, `line`, `reason`, `detail`, `fix`), `BP0115`
+(`seq_monitor_unavailable`, with `step`, `line`, `reason`, `detail`, `fix`). When a step would be refused by its own command, `BP0100` carries
 that refusal's code in `gate_code` (for example `BP0031` for a pin in use).
 
 ### Timing levels
@@ -4578,6 +4579,110 @@ listed. A deadline block or a polled wait is listed as `{"cmd":"deadline"}` or `
 `waited_us` and `expired`. Faults: `deadline` (a deadline with `fault=True` ran out), `wait_timeout`
 (a polled wait timed out). `seq_plan` lists the flow steps in `flow` (`kind`, `target`, a loop's `range`,
 a deadline's `timeout_us`) and each step's `loops` (the loops around it).
+
+### Safety: safe state, monitors, link loss
+
+A sequence can watch the DUT while its body runs and put the bench into a safe state when something goes
+wrong, without waiting for the host:
+
+```python
+def charge(bp):
+    with setup():
+        bp.power_on("5v")
+    with safe_state():                  # runs on an emergency, before finally
+        bp.gpio("CHG_EN").low()
+        bp.power_off("5v")
+    try:
+        monitor(bp.gpio("ESTOP").read() == 0, every=100 * us, on_fail="safe_state", name="estop")
+        bp.gpio("CHG_EN").high(max_duration=50 * ms)
+        sleep(40 * ms)
+        bp.gpio("CHG_EN").low()
+    finally:
+        bp.power_off("5v")
+```
+
+**`with safe_state():`** comes after `with setup():` and before the body. It holds at most 16 calls and
+`sleep()`s (at most 100 ms of sleep in all), no reads, checks or flow. Allowed calls: `gpio` high, low,
+set, open_drain, input and release, `trigger_out`, `dac_output` with a level, `dac_stop`, `power_off`,
+`current_out`, `set_reset`, `can.write` and the `sensor` fault and stop calls. It runs only on an
+emergency during the body, then `finally` runs:
+
+| `safe_state.reason` | Trigger |
+|---|---|
+| `monitor` | a monitor with `on_fail="safe_state"` |
+| `link` | the run's connection closed, or `link_timeout_ms` passed without a command on it |
+| `abort` | the `abort` op |
+| `timeout` | the run's `timeout_s` |
+| `max_duration` | an output held past its `max_duration` |
+| `max_misses` | more timing misses than `max_misses` |
+| `fault` | any other fault that stops the body, with the run option `safe_state_on: "any_fault"` |
+
+By default (`safe_state_on: "emergency"`) a failed `check()`, `fail()`, a step error or a wait timeout
+stops the body and runs `finally` only. Its steps start as soon as possible, one after the other. A step
+runs `bounded` when the body never changes its pin, else best effort. When a step fails, the others
+still run and the result has a `safe_state` fault. A second emergency during `safe_state` or `finally`
+is only counted (`ignored`). Without a `safe_state` block, an emergency stops the body and runs
+`finally`.
+
+**`monitor(condition, every=..., on_fail=..., confirm=..., name=...)`** checks a condition on its own
+schedule while the body runs: as the body's first statement it watches the whole body, as `with
+monitor(...):` (at the top level of the body) only that block. The condition reads at most two values,
+each `bp.gpio(pin).read()` or `bp.adc_read(source)`, with constants, comparisons and `and`, `or`, `not`
+around them (`lambda: ...` is accepted too). At most 4 monitors a run.
+
+| Read | `every` | Default | Time it takes the pod |
+|---|---|---|---|
+| GPIO | 50 us to 10 s | 100 us | 15 us |
+| ADC | 500 us to 10 s | 1 ms | 100 us |
+
+The monitors together may take at most 40 % of the pod's time. Timed steps come first: a sample due
+during a step's window runs right after it (`slipped`, `max_slip_us`). A sample violates when the
+condition is false or its read fails; after `confirm` violations in a row (1 to 16, default 1) the
+monitor acts on `on_fail`: `"fault"` (default: a `monitor` fault, the body goes on and the run fails),
+`"abort"` (the body stops, `finally` runs) or `"safe_state"` (the body stops, `safe_state` then
+`finally`; needs a `with safe_state():` block). A gap between two samples longer than twice `every` is a
+`timing` fault `monitor_gap` (a warning). Refusals before anything runs: `BP0115`
+(`seq_monitor_unavailable`), `reason` `kind` (a read other than the two above), `period`, `load`,
+`adc_route` (the ADC source must be routed in `setup()`, 20 ms before the monitor starts), `adc_source`
+(the monitors read two ADC sources) or `count`.
+
+**`max_duration=`** on `gpio` high, low, set and open_drain, `dac_output` with a level, `power_on` and
+`current_out` (body only, known before the run) limits how long that output stays away from its default:
+a pin's state before the run, 0 V, off, 0 A. The step starts (or restarts) the output's timer; a later
+write of the default stops it. When the timer runs out the pod puts the output back to its default at
+once, records a `max_duration` fault and runs `safe_state` and `finally`. An output still timed when the
+run ends is put back too (`at_run_end`). At most 8 outputs.
+
+**Link loss.** A run whose connection closes trips at once (reason `link`, a `connection` fault), sync or
+async. With `link_timeout_ms` (200 to 600000, 0 off) any command received on the run's connection keeps
+it alive (an SDK's `status` polls); none for that long trips it too. Over the cloud a WebSocket drop is
+not a close: only `link_timeout_ms` catches it.
+
+Run options:
+
+| Field | Value | Effect |
+|-------|-------|--------|
+| `link_timeout_ms` | 0, or 200 to 600000 | trip when no command arrives on the run's connection for this long |
+| `max_misses` | 0 to 65535 | timing miss `max_misses` + 1 (a bounded step late past its bound, a hard step off its plan) stops the body: that fault has `max_misses_exceeded`, then the trip |
+| `miss_ignore` | a list of step indices | these steps' misses do not count |
+| `safe_state_on` | `"emergency"` (default) or `"any_fault"` | with `any_fault`, every fault that stops the body runs `safe_state` |
+
+**Results.** Steps of `safe_state` are in `steps` with `"sec":"safe_state"`, times from the body's t0.
+New top-level members (each only when the program uses it):
+
+- `monitors`: per monitor `m`, `name`, `line`, `every_us`, `on_fail`, `confirm`, `start_us`, `end_us`,
+  `samples`, `violations`, `read_errors`, `first_violation_us`, `first_value`, `min`, `max` (one value
+  per read), `max_gap_us`, `slipped`, `max_slip_us`, `tripped`, and `reaction_us` when it tripped
+  `safe_state`.
+- `safe_state`: `null` when it did not run, else `reason`, `monitor`, `trigger_us`, `first_effect_us`,
+  `reaction_us`, `ok`, `failed_steps`, `ignored`.
+- `link`: `timeout_ms`, `last_seen_us`, `lost` (`null`, `"closed"` or `"timeout"`), `lost_us`.
+- `max_duration`: per output that was set `i`, `line`, `output` (`LA13`, `dac:cal1`, `rail:5v`,
+  `current_out`), `limit_us`, `set_us`, `reset_us`, `late_us`, `expired`, `at_run_end`, `reset_ok`.
+- `timing` gains `misses`, `max_misses`, `load_pct` (the pod's busy share of the body) and `monitor_ns`.
+
+Fault categories: `monitor`, `safe_state`, `max_duration`, `connection`, and `timing` with
+`monitor_gap` or `max_misses_exceeded`.
 
 ### Capture during a run
 
