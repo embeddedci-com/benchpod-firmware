@@ -89,10 +89,11 @@ static DMA_HandleTypeDef hdma_ice_tx, hdma_ice_rx;
 static dma_waiter_t      s_ice_waiter;
 static bool              s_ice_dma_ok;   /* DMA channels inited OK */
 
-/* Reads clock 0x00 on MOSI while the FPGA shifts out its response; a const
-   zero buffer in flash is the DMA TX source (no RAM cost, MOSI byte-identical to
-   the old per-byte loop). */
-static const uint8_t s_ice_tx_zero[SIGNAL_BUF_SIZE];
+/* Reads clock 0x00 on MOSI while the FPGA shifts out its response. A DMA read sends one
+   zero byte over and over (the TX channel's source address held fixed for that transfer);
+   a blocking read sends this buffer in chunks. MOSI is byte-identical to the old per-byte
+   loop. */
+static const uint8_t s_ice_tx_zero[ICE_SPI_DMA_MIN];
 
 static int  ice_start_txrx(void *c, const uint8_t *tx, uint8_t *rx, size_t n) {
     (void)c; dma_wait_arm(&s_ice_waiter);
@@ -134,10 +135,25 @@ static int spi_write_blocking(SPI_HandleTypeDef *p, const uint8_t *src, size_t n
 }
 static int spi_read_blocking(SPI_HandleTypeDef *p, uint8_t tx, uint8_t *dst, size_t n)
 {
-    /* Every caller reads with tx==0x00; use the flash zero buffer as the TX
-       source so the read is one block transfer (DMA when worthwhile). */
-    if (tx == 0x00 && n <= sizeof(s_ice_tx_zero)) {
-        return xfer_txrx(&s_ice_xfer, s_ice_tx_zero, dst, n);
+    /* Every caller reads with tx==0x00: one DMA transfer from a fixed zero byte when
+       worthwhile, else blocking transfers of the zero buffer. */
+    if (tx == 0x00) {
+#if ICE_SPI_USE_DMA
+        if (n >= ICE_SPI_DMA_MIN && ice_dma_ready(NULL)) {
+            CLEAR_BIT(hdma_ice_tx.Instance->CTR1, DMA_CTR1_SINC);   /* DMA_Init is the only other writer */
+            const bool started = ice_start_txrx(NULL, s_ice_tx_zero, dst, n) == 0;
+            int rc = XFER_ERR;
+            if (started) { rc = ice_wait(NULL, SPI_TIMEOUT_MS); if (rc != XFER_OK) ice_abort(NULL); }
+            SET_BIT(hdma_ice_tx.Instance->CTR1, DMA_CTR1_SINC);
+            if (started) return rc;
+        }
+#endif
+        for (size_t o = 0; o < n; o += sizeof(s_ice_tx_zero)) {
+            const size_t k = n - o < sizeof(s_ice_tx_zero) ? n - o : sizeof(s_ice_tx_zero);
+            const int rc = ice_block_txrx(NULL, s_ice_tx_zero, dst + o, k, SPI_TIMEOUT_MS);
+            if (rc != XFER_OK) return rc;
+        }
+        return XFER_OK;
     }
     for (size_t i = 0; i < n; i++) {   /* non-zero fill / oversized: rare path */
         uint8_t out = tx, in = 0;
