@@ -297,9 +297,9 @@ static int build_call(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, se
         bp_emit_raw(&em, ",");
         bp_emit_jstr(&em, pr->key);
         bp_emit_raw(&em, ":");
-        if (pr->t == SEQ_PT_INT) bp_emit(&em, "%ld", (long)pr->i);
-        else if (pr->t == SEQ_PT_BOOL) bp_emit_raw(&em, pr->i ? "true" : "false");
-        else if (pr->t == SEQ_PT_STR) bp_emit_jstr(&em, pr->s);
+        if (pr->t == SEQ_PT_INT) bp_emit(&em, "%ld", (long)pr->v.i);
+        else if (pr->t == SEQ_PT_BOOL) bp_emit_raw(&em, pr->v.i ? "true" : "false");
+        else if (pr->t == SEQ_PT_STR) bp_emit_jstr(&em, pr->v.s);
         else {
             const seq_bargc_t *ac = &k_seq_argc[bn->a0 + pr->arg];
             const seq_bargr_t *ar = &k_seq_argr[bn->a0 + pr->arg];
@@ -356,7 +356,7 @@ static int build_call(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, se
         char *q = r->pool + r->pool_len + (uint32_t)em.len + 1u;
         const size_t room = r->pool_cap - (r->pool_len + (uint32_t)em.len + 1u);
         char sb[40];
-        seq_fmt_num(bd->value_scale, sb, sizeof(sb));
+        seq_fmt_num(bd->milli ? 0.001 : 1.0, sb, sizeof(sb));
         const int kn = snprintf(q, room, "%s%c%s", bd->value_key, '\0', sb);
         if (kn < 0 || (size_t)kn + 1u >= room) return perr(e, SEQ_E_TOO_LONG, st, (int)idx, step_txt, ": the program is too large", NULL, "use fewer or shorter commands");
         st->key_off = (uint16_t)(r->pool_len + (uint32_t)em.len + 1u);
