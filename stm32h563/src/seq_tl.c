@@ -424,9 +424,21 @@ static void stop_on(seq_run_t *r, seq_tl_t *tl, unsigned cat, unsigned step, con
     snprintf(r->fault_msg, sizeof(r->fault_msg), "%.95s", msg);
 }
 
+/* The pod's own numbers for an op: its XIP session's begin (us) and reuse, the op's time, the serve estimate and how
+   many queued commands the run answered between its steps. */
+static void pod_stats(const seq_tl_args_t *a, uint32_t t0)
+{
+    const seq_run_t *r = a->r;
+    const uint32_t op = r->h.ticks ? r->h.ticks(r->h.ctx) - t0 : 0u, us = SEQ_TICKS_PER_S / 1000000u;
+    bp_emit(a->e, ",\"pod\":{\"xip_us\":%lu,\"reused\":%s,\"op_us\":%lu,\"srv_est_us\":%lu,\"served\":%lu}",
+            (unsigned long)a->xip_us, a->xip_reused ? "true" : "false", (unsigned long)(op / us),
+            (unsigned long)(seq_serve_est / us), (unsigned long)r->y_served);
+}
+
 static int op_push(seq_tl_args_t *a)
 {
     seq_run_t *r = a->r;
+    const uint32_t t0 = r->h.ticks ? r->h.ticks(r->h.ctx) : 0u;
     seq_tl_t *tl = r->tl;
     char rb[24];
     if (!tl_running(r) || tl->state != SEQ_TL_OPEN) return fail(a, SEQ_E_TL_STOPPED, tl_reason(r, rb, sizeof(rb)), 0, 0);
@@ -572,6 +584,7 @@ static int op_push(seq_tl_args_t *a)
     bp_emit(a->e, "],\"acc\":%lu,\"free\":%u,\"now_us\":%s,\"state\":\"%s\",\"plan_us\":%lu", (unsigned long)tl->last_n,
             (unsigned)(tl->depth - (tl->head - tl->tail)), u64s(a->now_us, b1), tl_state(r), (unsigned long)(pt / (SEQ_TICKS_PER_S / 1000000u)));
     if (!tl_running(r)) { bp_emit_raw(a->e, ",\"reason\":"); bp_emit_jstr(a->e, tl_reason(r, rb, sizeof(rb))); }
+    pod_stats(a, t0);
     return 0;
 }
 
@@ -641,6 +654,7 @@ static void emit_rec(seq_tl_args_t *a, const seq_tlr_t *h, const char *text, boo
 static int op_poll(seq_tl_args_t *a)
 {
     seq_run_t *r = a->r;
+    const uint32_t t0 = r->h.ticks ? r->h.ticks(r->h.ctx) : 0u;
     seq_tl_t *tl = r->tl;
     char nb[24];
     if (!bp_json_get(a->json, "ack", nb, sizeof(nb))) return fail(a, SEQ_E_OPTS, "ack required (the last o read, 0 at first)", 0, 0);
@@ -683,6 +697,7 @@ static int op_poll(seq_tl_args_t *a)
     bp_emit(a->e, "],\"more\":%s,\"state\":\"%s\",\"reason\":", more ? "true" : "false", tl_state(r));
     bp_emit_jstr(a->e, tl_reason(r, rb, sizeof(rb)));
     bp_emit(a->e, ",\"lost\":%lu,\"skipped\":%lu", (unsigned long)tl->lost, (unsigned long)tl->skipped);
+    pod_stats(a, t0);
     return 0;
 }
 

@@ -29,6 +29,7 @@ struct seq_run;
 
 #define SEQ_TL_DEPTH      32u     /* slots (a power of two); 16 when the heap is short at open */
 #define SEQ_TL_BATCH      8u      /* items in one push */
+#define SEQ_TL_LOW        8u      /* this few queued: a push is answered before the next item even where it does not fit */
 #define SEQ_TL_POOL       6144u   /* the queued items' requests and frames */
 #define SEQ_TL_OUTBOX     2048u
 #define SEQ_TL_HEAP_32    40960u  /* free heap at open for 32 slots */
@@ -119,6 +120,10 @@ typedef struct seq_tl_args {
     char        msg[96];
     /* out (close): 1 the caller aborts the run (drain false) */
     int         rc;
+    /* the pod's XIP session for this op (xip_seqx_mod.c; 0 in host tests): its begin, us, and whether it reused
+       the image in RAM. Sent in push and poll replies ("pod") with the op's time and the serve estimate. */
+    uint32_t    xip_us;
+    bool        xip_reused;
 } seq_tl_args_t;
 
 /* seq_tl.c */

@@ -5246,7 +5246,10 @@ below that).
 built-in (the table below) and `req` is its command, as the built-in sends it. Each command is checked when
 it arrives (the built-in, its constant members, the gates): a refused one is listed in `refused`
 (`{"n","code","name","message"}`), counts as a `step_error`, and does not run. A push sent again is
-ignored (`acc` says the last `n` taken). `plan_us` is the pod's time to check and plan the push. The pod
+ignored (`acc` says the last `n` taken). `plan_us` is the pod's time to check and plan the push. `tl_push` and `tl_poll` replies also have
+`pod`: `{"xip_us","reused","op_us","srv_est_us","served"}` (the op's code session start and whether it reused
+the code in RAM, the op's time, the pod's estimate for answering a command between queued ones, and how many it
+answered so far), for diagnosing a timeline that falls behind. The pod
 answers a push between two queued commands only where it fits, so a push of fewer commands fits closer ones. Refused whole, nothing queued: a skipped `n` (`BP0119`
 `seq_timeline_gap`, with `n`, `expected`), more new commands than `free` (`BP0120` `seq_timeline_full`),
 a decreasing `t_ns` (`BP0102`), a push after the timeline stopped (`BP0118` `seq_timeline_stopped`, with

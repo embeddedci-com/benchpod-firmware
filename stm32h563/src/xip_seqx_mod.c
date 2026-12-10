@@ -8,6 +8,7 @@
 #include "seq_prog.h"
 #include "seq_run.h"
 #include "seq_tl.h"
+#include "xip_session.h"
 
 #include <stdint.h>
 
@@ -45,6 +46,8 @@ static int tl_entry(void *ctx)
 {
     seq_tl_args_t *a = (seq_tl_args_t *)ctx;
     a->plan = NULL;
+    a->xip_us = xip_session_last_begin_us();
+    a->xip_reused = xip_session_last_reused();
     return seq_tl_op(a);
 }
 

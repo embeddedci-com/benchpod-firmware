@@ -2009,7 +2009,7 @@ SEQ_COLD static int serve_count(seq_run_t *r, int rc)
    serves that did something (an empty queue costs nothing). The estimate outlives the run: a serve that does not fit
    is never tried, so a run with a tight monitor could not learn it. */
 #define SEQ_SERVE_EST0_NS  100000u   /* before the first serve that did something */
-static uint32_t s_serve_est;
+uint32_t seq_serve_est;   /* ticks: how long answering a queued command takes (the longest lately); in tl replies */
 SEQ_COLD static void serve_timed(seq_run_t *r)
 {
     const uint64_t t = now_ext(r);
@@ -2020,7 +2020,7 @@ SEQ_COLD static void serve_timed(seq_run_t *r)
     if (!(rc & 3)) return;
     const uint32_t d = (uint32_t)(e - t);
     if (d > r->y_serve_max) r->y_serve_max = d;
-    s_serve_est = d > s_serve_est ? d : s_serve_est - (s_serve_est - d) / 4u;
+    seq_serve_est = d > seq_serve_est ? d : seq_serve_est - (seq_serve_est - d) / 4u;
 }
 
 /* Between monitor samples: the queued pings (and sequence status) of other connections, at most one a millisecond,
@@ -2031,7 +2031,7 @@ SEQ_COLD static bool mon_serve(seq_run_t *r, uint64_t until)
 {
     const uint64_t now = now_ext(r);
     if (!r->h.serve || !r->mon_on || now - r->y_serve_at < ns_ticks(SEQ_SERVE_EVERY_NS)) return false;
-    const uint64_t est = s_serve_est ? s_serve_est : ns_ticks(SEQ_SERVE_EST0_NS);
+    const uint64_t est = seq_serve_est ? seq_serve_est : ns_ticks(SEQ_SERVE_EST0_NS);
     if (until < now + est + ns_ticks(SEQ_YIELD_MON_NS)) return false;
     serve_timed(r);
     return true;
@@ -2414,7 +2414,11 @@ SEQ_COLD static int tl_body(seq_run_t *r)
     if (r->h.serve) {   /* a queued command (the next push) where it fits before the item, else at the next gap */
         const uint64_t now = now_ext(r), m = ns_ticks(SEQ_TL_SERVE_NS);
         const uint32_t y = r->y_served;
-        if (at > now + (s_serve_est > m ? s_serve_est : m) + ns_ticks(SEQ_TL_SERVE_NS / 2u) && at < now + SEQ_SPIN_TICKS + ns_ticks(SEQ_ASYNC_LOOP_NS)) {
+        /* or, with few commands left, where it does not fit: without the next push they would all arrive late (bench
+           #357: once behind, no gap fit, the pushes waited for the 20 ms yield and the host never caught up) */
+        const bool fits = at > now + (seq_serve_est > m ? seq_serve_est : m) + ns_ticks(SEQ_TL_SERVE_NS / 2u);
+        const bool low = tl->head - tl->tail <= SEQ_TL_LOW && at > now + m;
+        if ((fits || low) && at < now + SEQ_SPIN_TICKS + ns_ticks(SEQ_ASYNC_LOOP_NS)) {
             serve_timed(r);
             if (r->y_served != y) return 1;
         }
