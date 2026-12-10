@@ -120,6 +120,7 @@ C_SOURCES := \
   src/can_bus.c \
   src/can_timing.c \
   src/can_ring.c \
+  src/can_fault.c \
   src/console_io.c \
   src/bp_log.c \
   src/log_level.c \
@@ -610,7 +611,10 @@ $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS3))): CFLAGS += -Os
 # profile sampler (power_profile: paced by its I2C reads), the XSPI HAL (PSRAM and W25Q transfer setup; the
 # data moves by DMA or memory-mapped), the cloud client (bound by TLS and the link) and the SCPI server (per
 # command): 3.7 KB.
-COLD_OS_OBJS4 := bwp hmac_sha256 bwp_crypto bwp_id power_profile stm32h5xx_hal_xspi cloud_client scpi_server
+# And (5c-1a, can_fault): the CAN command handlers (per command; the RX interrupt and the TX path are in can_bus.c,
+# which stays -O2) and the fault table (one short loop on the TX path, only while rules exist).
+COLD_OS_OBJS4 := bwp hmac_sha256 bwp_crypto bwp_id power_profile stm32h5xx_hal_xspi cloud_client scpi_server \
+                 command_handler_can can_fault
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS4))): CFLAGS += -Os
 $(BUILD_DIR)/mbedtls/lms.o $(BUILD_DIR)/mbedtls/lmots.o: CFLAGS += -Os
 # monocypher (Ed25519 verify of a firmware image, X25519 for the pairing): once per update or session.

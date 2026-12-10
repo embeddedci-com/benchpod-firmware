@@ -108,6 +108,7 @@
     "can_write": "T1",
     "can_term": "T1",
     "can_respond": "T1",
+    "can_fault": "T1",
     "can_stop": "T1",
     "speedtest": "T1",
     "fpga_image": "T1",
@@ -500,6 +501,10 @@
     },
     {
       "line": "{\"cmd\":\"can_respond\"}",
+      "tier": "T1"
+    },
+    {
+      "line": "{\"cmd\":\"can_fault\"}",
       "tier": "T1"
     },
     {

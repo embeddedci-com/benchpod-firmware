@@ -359,6 +359,7 @@ Commands that send several packets or switch the connection to raw bytes need a 
 | `can_status` | T0 | CAN state and error counters | object | no |
 | `can_term` | T1 | Switch the 120 Ω CAN termination | object | no |
 | `can_respond` | T1 | Add or clear an automatic CAN reply rule | object | no |
+| `can_fault` | T1 | Skip or corrupt frames the pod sends (fault injection), or clear the rules | object | no |
 | `can_stop` | T1 | Turn CAN off and its termination (`can_disable` up to 3.10.13) | object | no |
 | `identity_public` | T0 | Get the device Ed25519 public key | object | no |
 | `identity_pop` | T0 | Sign a nonce (proof of possession) | object | no |
@@ -5437,7 +5438,8 @@ keeps an FD frame's data phase at `bitrate`. CAN FD payloads are 0 to 8, 12, 16,
 classic, as CAN FD has none.
 
 Reply: `{"id":291,"ext":false,"dlc":3,"fd":false,"brs":false}`, where `dlc` is the number of data
-bytes sent (after padding). Errors: `"missing id"`, `"can not enabled"`, `"bus off"`, `"tx failed
+bytes sent (after padding). A frame a [`can_fault`](#can_fault--fault-injection) rule skipped or corrupted adds
+`"faulted":"skip"` or `"faulted":"corrupt"`. Errors: `"missing id"`, `"can not enabled"`, `"bus off"`, `"tx failed
 (fifo full?)"`, `"data is longer than 64 bytes"`, `"more than 8 data bytes needs CAN FD (can_start
 with data_bitrate)"`, `"more than 8 data bytes needs an FD frame"`, `"rtr needs a classic frame (CAN
 FD has no remote frames)"`.
@@ -5458,7 +5460,8 @@ frames.
 
 ### `can_status` — state and counters
 
-Reply: `{"enabled":true,"mode":"normal","bitrate":500000,"data_bitrate":0,"fd":false,"term":true,"tec":0,"rec":0,"bus_off":false,"error_passive":false,"rx_pending":0,"rx_overflow":0,"responder_rules":0,"responder_hits":0,"bus_off_recoveries":0}`.
+Reply: `{"enabled":true,"mode":"normal","bitrate":500000,"data_bitrate":0,"fd":false,"term":true,"tec":0,"rec":0,"bus_off":false,"error_passive":false,"rx_pending":0,"rx_overflow":0,"responder_rules":0,"responder_hits":0,"bus_off_recoveries":0,"faults":[]}`.
+`faults` lists the [`can_fault`](#can_fault--fault-injection) rules with their counters.
 
 ### `can_term` — termination
 
@@ -5482,9 +5485,41 @@ Reply: `{"rule":0,"rules":1}`, or `{"rules":0}` after a clear. Errors: `"missing
 `"missing reply_id"`, `"responder table full"`, `"invalid reply frame"`, and the `can_write` data
 errors.
 
+### `can_fault` — fault injection
+
+Skips or corrupts frames the pod sends: automatic replies ([`can_respond`](#can_respond--automatic-replies)),
+`can_write`, and `can.write` steps of timed sequences. Use it to test how a DUT handles a missing or
+wrong reply (an end-to-end check, a timeout). Up to 4 rules.
+
+```json
+{"cmd":"can_fault","id":256,"ext":false,"action":"corrupt","byte":7,"xor":1,"count":3}
+{"cmd":"can_fault","id":256,"action":"skip","every":2}
+{"cmd":"can_fault","clear":true}
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `action` | (required to add) | `skip`: the frame is not sent. `corrupt`: data byte `byte` is XORed with `xor` before sending |
+| `id`, `ext` | (required), `false` | the frames the rule applies to |
+| `mask` | all bits | a frame matches when its id and `id` agree on the bits of `mask` |
+| `byte`, `xor` | 0, 255 | `corrupt` only: the data byte (0 to 63) and the bits to flip (1 to 255). A shorter frame or a remote frame is sent as it is |
+| `count` | 0 | apply to this many frames, then the rule is spent (0: no limit) |
+| `every` | 1 | apply to every Nth matching frame (2: the 2nd, 4th, ...) |
+
+The CAN controller computes the CRC, so a corrupted frame has a valid CRC and a wrong payload, as a
+DUT's end-to-end check sees it. Each rule counts `matched` (matching frames) and `applied` (frames
+skipped or corrupted); the first rule that applies to a frame decides. Rules stay over `can_start`;
+`can_stop` and `"clear":true` remove them.
+
+Reply: the number of rules, `{"rules":1}`. [`can_status`](#can_status--state-and-counters) lists them:
+`"faults":[{"rule":0,"id":256,"action":"corrupt","matched":4,"applied":3}]`. Errors: `"action must be
+skip or corrupt"`, `"missing id"`, `"byte must be 0 to 63, xor 1 to 255, count 0 or more, every 1 or
+more"`, `"fault table full (4 rules): clear it first"`.
+
 ### `can_stop` — turn CAN off
 
-Stops CAN and switches the 120 Ω termination off, so a closed bus leaves nothing on the wire.
+Stops CAN, switches the 120 Ω termination off and removes the `can_fault` rules, so a closed bus
+leaves nothing on the wire.
 Reply `{"enabled":false,"term":false}`. Before firmware 3.10.6 the termination stayed as it was
 and the reply was `{"enabled":false}`; send `can_term` with `"on":false` as well for those.
 `can_term` still switches the termination on with CAN off when you want it.

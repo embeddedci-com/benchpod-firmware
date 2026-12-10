@@ -12,6 +12,7 @@
 #include "can_bus.h"
 #include "can_timing.h"
 #include "can_ring.h"
+#include "can_fault.h"
 #include "board_pins.h"
 #include "stm32h5xx_hal.h"
 #include "bp_log.h"
@@ -45,6 +46,12 @@ typedef struct {
 } can_rule_t;
 static can_rule_t        s_rules[CAN_RESPONDER_MAX];
 static volatile uint32_t s_resp_hits;
+
+/* Frame faults on what the pod sends (can_fault.h): read in can_tx_raw (task side with the IRQ
+   masked, or the RX ISR), changed with the IRQ masked. s_tx_fault: what can_tx_raw did to the
+   last frame it handled (0, CAN_FAULT_SKIP, CAN_FAULT_CORRUPT). */
+static can_fault_tab_t   s_faults;
+static uint8_t           s_tx_fault, s_write_fault;
 
 /* Bus-off recovery (see can_bus.h).  Counted from the ISR and the task paths;
    logged from task context only. */
@@ -385,6 +392,13 @@ static int can_tx_raw(const can_frame_t *f)
     h.TxEventFifoControl  = FDCAN_NO_TX_EVENTS;
     h.MessageMarker       = 0;
 
+    s_tx_fault = 0;
+    can_frame_t c;
+    if (s_faults.n) {   /* nothing to do without rules */
+        const int a = can_fault_tx(&s_faults, f, &c);
+        if (a == 1) { s_tx_fault = CAN_FAULT_SKIP; return 0; }   /* "sent" as far as the caller knows */
+        if (a == 2) { s_tx_fault = CAN_FAULT_CORRUPT; f = &c; }
+    }
     if (HAL_FDCAN_GetTxFifoFreeLevel(&hfdcan) == 0) return -1;
     if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan, &h, (uint8_t *)f->data) != HAL_OK) return -1;
     return 0;
@@ -408,6 +422,7 @@ int can_tx(const can_frame_t *in)
        task side checks the free level and adds its frame. */
     bool was = can_irq_mask();
     int rc = can_tx_raw(f);
+    s_write_fault = s_tx_fault;
     can_irq_restore(was);
     if (rc == -2) return -4;
     return (rc == 0) ? 0 : -3;
@@ -423,6 +438,22 @@ int can_seq_tx(const uint8_t *h, unsigned n)
     const int rc = can_tx_raw(&f);
     return rc == 0 ? 0 : rc == -2 ? -4 : -3;
 }
+
+int can_tx_fault(void) { return s_write_fault; }
+
+/* ---- frame faults (can_fault.h) ------------------------------------------ */
+
+int can_fault_ctl(const can_fault_rule_t *add)
+{
+    bool was = can_irq_mask();
+    int rc = 0;
+    if (add) rc = can_fault_add(&s_faults, add);
+    else can_fault_clear(&s_faults);
+    can_irq_restore(was);
+    return rc;
+}
+
+const can_fault_tab_t *can_fault_tab(void) { return &s_faults; }
 
 /* ---- receive (ISR producer / can_rx_pop consumer) ------------------------ */
 
