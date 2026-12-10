@@ -77,6 +77,9 @@ bool command_handler_seq_gate(int conn_id, const char *verb, const char *json, c
 /* at_send_data / at_send_avail: the reply of that connection is being caught. */
 bool command_handler_sink_take(int conn_id, const uint8_t *buf, size_t len);
 bool command_handler_sink_on(int conn_id);
+/* at_send_data: a reply line, before it is sent. The first one of a command with a request id is its
+   outcome (req_ids.h). */
+void command_handler_req_reply(int conn_id, const uint8_t *buf, size_t len);
 
 /* Call from main loop: sends pending stream chunks after async ADC DMA
    completes.  Must run in main-loop context (not IRQ) because it calls

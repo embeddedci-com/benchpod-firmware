@@ -63,7 +63,7 @@
 # features/features.json (hosts) and stm32h563/src/bp_features.h (firmware).
 
 schema = 1
-revision = 37
+revision = 38
 api = 2
 min_client_api = 2
 floor = "3.9.2"
@@ -1195,3 +1195,11 @@ firmware = "next"
 dated = "code"
 docs = "API.md#tasks"
 note = "Timed sequences, phase 5b tasks: with task(name=, join=): at the top level of the body (at most 3), a block that runs on its own cursor next to the body, from where the body reaches it, on the body's t0 (at() in a task counts from the task's start). join=True: the body's end waits for it; else the body's end cancels it. A fault in any cursor stops all of them, then the trip rules and finally. return in a task ends the task. Concurrent cursors may not share a written LA pin, the stepper, the edge latch, the soft UART, a CAN receive, a DAC path, the analog routing against ADC reads, ADC sources, a power rail, current_out, nRST, a bus engine, a sensor (seq_resource_shared, BP0114; an edge wait on a pin another cursor drives is seq_wait_unavailable reason pin). Steps of two cursors on one anchor are checked as one schedule (seq_schedule_conflict); pairs that may meet only at run time are listed in seq_plan conflicts_possible, and require refuses them (seq_level_not_met). At run time the executor runs the earliest item of all cursors; a step that waited for another cursor's says collided_with. Result: tasks (start_us, end_us, end done/cancelled/failed), task on each task step. Not yet: monitor() inside a task, mark_steps with tasks."
+
+
+[features.request_ids]
+rev = 38
+firmware = "next"
+dated = "code"
+docs = "API.md#request-ids"
+note = "Request ids for safe resends: any command may carry req_id (1 to 64 characters or a number, the client's own, unique per command). The pod keeps the last 8 ids of commands above tier T0 with their outcome, on every transport (LAN, USB, cloud channel and tunnels): the same id again never runs the command twice and answers {\"repeat\":true,\"state\":\"done\" or \"running\",\"ok\":true, false or null,\"run_id\":N} (code BPxxxx when the first run failed with one); the first reply's data is not kept (a run's result is read by run_id). A resend of a running sync sequence run is answered during the run with its run_id. T0 commands (reads) run again. A req_id that is empty or longer than 64 characters is refused (missing_argument, BP0006). Clients resend any command on a dropped connection only on pods with this feature."

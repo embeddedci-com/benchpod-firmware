@@ -21,6 +21,7 @@
 #include "pod_policy.h"     /* pod_policy_scpi / pod_policy_https_only */
 #include "at_driver.h"      /* at_send_data / at_close_connection */
 #include "stm32h5xx_hal.h"  /* HAL_GetTick */
+#include "req_ids.h"        /* a resend of the running command is light */
 
 #include <stdio.h>
 #include <string.h>
@@ -132,12 +133,17 @@ bool command_handler_light(int conn_id, const uint8_t *buf, size_t len) {
     while (i < len) {   /* every line names one light verb, once (spaces anywhere: json.dumps writes ": ") */
         char l[160];   /* a sequence status with the SDK's lease is over 100 */
         size_t n = 0;
+        const size_t start = i;
+        bool big = false;
         for (; buf[i] != '\n'; i++) {
             if (buf[i] == ' ' || buf[i] == '\t' || buf[i] == '\r') continue;
-            if (n + 1u >= sizeof(l)) return false;
-            l[n++] = (char)buf[i];
+            if (n + 1u >= sizeof(l)) big = true;
+            else l[n++] = (char)buf[i];
         }
         i++;
+        /* or a resend of the running command (req_ids.h): it answers "running" with the run_id. A sync
+           run's line is long (the SDK's carries its wiring): the raw line, not the copy. */
+        if (big) { if (!req_ids_running_raw(buf + start, i - 1u - start)) return false; continue; }
         unsigned ping = 0, seq = 0, cmd = 0, op = 0, opl = 0;
         for (size_t k = 0; k < n; k++) {
             const char *q = l + k;
@@ -149,7 +155,9 @@ bool command_handler_light(int conn_id, const uint8_t *buf, size_t len) {
             if ((left >= sizeof(k_st) - 1u && !memcmp(q, k_st, sizeof(k_st) - 1u)) ||
                 (left >= sizeof(k_ab) - 1u && !memcmp(q, k_ab, sizeof(k_ab) - 1u))) opl++;
         }
-        if (n && !(cmd == 1u && (ping == 1u || (seq == 1u && op == 1u && opl == 1u)))) return false;
+        if (n && !(cmd == 1u && (ping == 1u || (seq == 1u && op == 1u && opl == 1u))) &&
+            !req_ids_running_raw((const uint8_t *)l, n))
+            return false;
     }
     return true;
 }

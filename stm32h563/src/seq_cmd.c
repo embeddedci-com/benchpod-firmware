@@ -45,6 +45,7 @@ static void run_drop(void)
 }
 
 bool seq_cmd_running(void) { return s.active; }
+uint32_t seq_cmd_live_run(void) { return s.live ? s.run.run_id : 0; }
 
 /* ---- hooks of the run ---- */
 static void h_exec(void *c, const char *json, char *reply, size_t cap) { (void)c; s.ports->exec(s.conn, json, reply, cap); }
