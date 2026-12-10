@@ -38,6 +38,13 @@
 #include <string.h>
 #include <stdio.h>
 
+/* The diagnostics (psram_diag, psram_test): -Os, flash for the request ids (2026-12-10). */
+#if defined(__arm__)
+#define PSRAM_COLD __attribute__((optimize("Os")))
+#else
+#define PSRAM_COLD
+#endif
+
 #define PSRAM_AF_CLK   GPIO_AF9_OCTOSPI1
 #define PSRAM_AF_IO    GPIO_AF10_OCTOSPI1
 /* Read data phase is DMA (fast FIFO drain), so a big burst clears in ~20 us of
@@ -495,7 +502,7 @@ static int rd(GPIO_TypeDef *port, uint16_t pin)
 /* Sample the shared quad bus + PSRAM CS as plain GPIO inputs with the given
    pull, then report the levels.  With a pull-down, any line that still reads 1
    is being ACTIVELY DRIVEN high (by the iCE40, or the PSRAM if selected). */
-static void diag_sample_bus(const char *when, uint32_t pull)
+PSRAM_COLD static void diag_sample_bus(const char *when, uint32_t pull)
 {
     GPIO_InitTypeDef g = {0};
     g.Mode = GPIO_MODE_INPUT; g.Pull = pull; g.Speed = GPIO_SPEED_FREQ_LOW;
@@ -534,7 +541,7 @@ static void hold_ice40_reset(void)
    - flash-id OK, CE pin reads 0 => the CS pin/trace to the CE net is open.
    - flash-id OK, CE pin reads 1, ID still 0xFF => CE reaches the CS pin but the PSRAM
      never answers: R16/CE-to-U7 open, U7 power, or a dead/cold-joint U7. */
-int psram_diag(void)
+PSRAM_COLD int psram_diag(void)
 {
     GPIO_InitTypeDef g = {0};
     uint8_t fid[3] = {0};
@@ -599,7 +606,7 @@ int psram_diag(void)
     return rc;
 }
 
-int psram_test(void)
+PSRAM_COLD int psram_test(void)
 {
     uint8_t wbuf[256], rbuf[256];
     for (int i = 0; i < 256; i++) wbuf[i] = (uint8_t)(i ^ 0xA5);

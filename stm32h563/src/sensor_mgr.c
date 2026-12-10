@@ -25,6 +25,14 @@
 #include <stdio.h>
 #include <string.h>
 
+/* The command side (define, start, set, status, stimulus upload and start): per command, not the bus
+   answers (sm_poll and the register paths stay -O2). -Os here is flash for the request ids (2026-12-10). */
+#if defined(__arm__) && !defined(SM_NO_COLD)
+#define SM_COLD __attribute__((optimize("Os")))
+#else
+#define SM_COLD
+#endif
+
 #define STATUS_PERIOD_US   2000u     /* write-log watch per target */
 #define TICK_PERIOD_US     100000u   /* time-driven rebuild (expressions of t, states) */
 #define CATCHUP_MAX_US     50000u    /* a timer this far behind restarts instead of bursting */
@@ -159,7 +167,7 @@ static void u64_dec(unsigned long long v, char *out, size_t cap, unsigned min_di
 
 /* A double as JSON: integers as integers, else up to 6 decimals, trailing zeros cut
    (newlib-nano printf has neither %f nor %lld). NaN/inf become null. */
-static void emit_num(bp_emit_t *e, double v) {
+SM_COLD static void emit_num(bp_emit_t *e, double v) {
     if (!(v == v) || v > 9.0e15 || v < -9.0e15) { bp_emit_raw(e, "null"); return; }
     bool neg = v < 0;
     double a = neg ? -v : v;
@@ -805,7 +813,7 @@ void sm_reset(void) {
 uint32_t sm_upload_received(void) { return s_up.got; }
 
 /* 0 = taken, 1 = complete (s_up.buf holds total bytes), <0 = error. */
-static int upload_chunk(bool stim, const char *inst, uint32_t offset, uint32_t total, const uint8_t *data,
+SM_COLD static int upload_chunk(bool stim, const char *inst, uint32_t offset, uint32_t total, const uint8_t *data,
                         size_t n, uint32_t max, char *err, size_t cap) {
     if (total == 0 || total > max) { seterr(err, cap, "total must be 1..%lu bytes", (unsigned long)max); return -1; }
     if (offset == 0) {
@@ -856,7 +864,7 @@ static void emit_params(bp_emit_t *e, sd_inst_t *in) {
     bp_emit_raw(e, "]");
 }
 
-int sm_define_chunk(const char *inst, uint32_t offset, uint32_t total, const uint8_t *data, size_t n,
+SM_COLD int sm_define_chunk(const char *inst, uint32_t offset, uint32_t total, const uint8_t *data, size_t n,
                     bool dry_run, bp_emit_t *e, char *err, size_t cap) {
     la_pins_set_owner_namer(sm_slot_name);
     if (!name_ok(inst)) { seterr(err, cap, "instance must be 1..%u characters of a-z, 0-9 and _", SM_NAME_MAX); return -1; }
@@ -980,7 +988,7 @@ int sm_define_chunk(const char *inst, uint32_t offset, uint32_t total, const uin
     return 1;
 }
 
-int sm_stim_chunk(uint32_t offset, uint32_t total, const uint8_t *data, size_t n, bool dry_run,
+SM_COLD int sm_stim_chunk(uint32_t offset, uint32_t total, const uint8_t *data, size_t n, bool dry_run,
                   bp_emit_t *e, char *err, size_t cap) {
     if (offset == 0 && sensor_port_compile_ready(err, cap) != 0) return -1;   /* the compiler runs from xip_prog */
     int rc = upload_chunk(true, "", offset, total, data, n, SD_JSON_MAX, err, cap);
@@ -1045,7 +1053,7 @@ static int take_target(sd_kind_t k) {
     return -1;
 }
 
-static int apply_values(sm_inst_t *s, unsigned n, const char *const keys[], const double vals[], char *err, size_t cap) {
+SM_COLD static int apply_values(sm_inst_t *s, unsigned n, const char *const keys[], const double vals[], char *err, size_t cap) {
     int idx[SD_MAX_PARAMS];
     if (n > SD_MAX_PARAMS) { seterr(err, cap, "at most %u values", SD_MAX_PARAMS); return -1; }
     for (unsigned k = 0; k < n; k++) {
@@ -1079,7 +1087,7 @@ static bool dac_used_by_us(void) {
     return false;
 }
 
-int sm_start(const char *inst, const sm_start_req_t *req, bp_emit_t *e, char *err, size_t cap) {
+SM_COLD int sm_start(const char *inst, const sm_start_req_t *req, bp_emit_t *e, char *err, size_t cap) {
     la_pins_set_owner_namer(sm_slot_name);
     int slot = inst ? find_slot(inst) : -1;
     if (slot < 0) { bp_note_sensor_instance_unknown(err, cap, inst ? inst : ""); return -1; }
@@ -1271,7 +1279,7 @@ static void bus_faults_changed_cfg(sm_inst_t *s, bool config) {
 }
 static void bus_faults_changed(sm_inst_t *s) { bus_faults_changed_cfg(s, true); }
 
-static int fault_add_cfg(sm_inst_t *s, const sd_fault_t *f, bool stim, uint8_t stim_idx, bool config, char *err, size_t cap) {
+SM_COLD static int fault_add_cfg(sm_inst_t *s, const sd_fault_t *f, bool stim, uint8_t stim_idx, bool config, char *err, size_t cap) {
     if (!sd_fault_allowed(f->type, s->kind)) {
         seterr(err, cap, "fault %s does not apply to a%s %s sensor", sd_fault_name(f->type),
                s->kind == SD_KIND_I2C || s->kind == SD_KIND_ANALOG ? "n" : "", kind_name(s->kind));
@@ -1389,7 +1397,7 @@ static int only_running(void) {
     return found;
 }
 
-int sm_stim_start(double at_s, char *err, size_t cap) {
+SM_COLD int sm_stim_start(double at_s, char *err, size_t cap) {
     if (!s_stim.prog) { seterr(err, cap, "no stimulus: sensor_stimulus it first"); return -1; }
     if (!(at_s >= 0)) at_s = 0;
     unsigned ns = sd_stim_n_signals(&s_stim.st);
@@ -1736,7 +1744,7 @@ static void emit_inst(bp_emit_t *e, const sm_inst_t *s) {
     bp_emit_raw(e, "}");
 }
 
-int sm_status(const char *inst, unsigned first, bp_emit_t *e, char *err, size_t cap) {
+SM_COLD int sm_status(const char *inst, unsigned first, bp_emit_t *e, char *err, size_t cap) {
     int img = sensor_port_image();
     bp_emit(e, "\"image\":\"%s\",\"stimulus\":{\"loaded\":%s,\"running\":%s",
             img == 2 ? "emulation" : img == 1 ? "deep" : img == 0 ? "loop" : "unknown",

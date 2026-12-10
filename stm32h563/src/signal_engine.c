@@ -182,6 +182,14 @@ static inline bool busy_read(void)
 #include "hw_worker.h"      /* hw_worker_is_current: SPI1 is the worker's */
 #include "ice40_switch.h"   /* skip a switch to the running image; switch counters */
 
+/* Boot, gateware update, the PSRAM self-test and the UART pin setup (per command): -Os, flash for the
+   request ids (2026-12-10). The data paths stay -O2. */
+#if defined(__arm__)
+#define SE_COLD __attribute__((optimize("Os")))
+#else
+#define SE_COLD
+#endif
+
 /* spi_cmd_write refused a DAC command: the boards disagree on the DAC pinout (dac_link.h). */
 #define SE_ERR_DAC_PINOUT (-20)
 #define SE_ERR_MODULE_OFF (-21)   /* the analog module is off (module_is_off) */
@@ -864,7 +872,7 @@ int signal_engine_capture_selftest_at(bp_log_level_t lv, int n, int *bad_idx) {
     return rc;
 }
 
-static int capture_selftest_print(int n, int *bad_idx) {
+SE_COLD static int capture_selftest_print(int n, int *bad_idx) {
     static uint16_t buf[256];
     if (n < 4)   n = 4;
     if (n > 256) n = 256;
@@ -958,7 +966,7 @@ void signal_engine_psram_report_wedge(void) {
 static char s_ice40_boot_note[128] = "self-test passed";
 const char *ice40_boot_note(void) { return s_ice40_boot_note; }
 
-void psram_boot_selftest_with_recovery(void) {
+SE_COLD void psram_boot_selftest_with_recovery(void) {
     /* Runs on the hw worker task (boot_deferred_hw_init), after USB is up. */
     const bool configured = ice40_is_configured() != 0;
     /* Only a power-on resets the iCE40 with the STM32. After any other reset (`reboot`, an OTA,
@@ -1031,7 +1039,7 @@ void psram_boot_selftest_with_recovery(void) {
    reset) and answers v0. Load image 0 into it. Its blobs usually arrive after the firmware
    (flash-self installs them once the firmware boots), so the gw0 install brings it up without a
    reboot. */
-void signal_engine_gateware_update(void) {
+SE_COLD void signal_engine_gateware_update(void) {
     /* Not configured at boot: first just reload it from its flash (no write). After an ESD hit or
        a recovery reset its image is usually fine; only a flash that does not configure it (a new
        board's blank flash, a damaged image) is written below. */
@@ -1111,7 +1119,7 @@ void signal_engine_gateware_update(void) {
     }
 }
 
-void psram_boot_selftest(void) {
+SE_COLD void psram_boot_selftest(void) {
     printf("[psram-selftest] === PSRAM datapath self-test ===\n");
     /* Test 1 needs the STM32 to own the bus (psram_test does raw psram_write/read).
        At idle the bus is released to the iCE40, so acquire around it. */
@@ -1364,7 +1372,7 @@ int adc_probe_one(uint8_t *out_value) {
    signal_engine_init() returns. */
 #define INIT_PING_ATTEMPTS  60
 
-void signal_engine_init(void) {
+SE_COLD void signal_engine_init(void) {
     GPIO_InitTypeDef gp = {0};
 
     /* GPIO clocks for SPI1 (PA5/PA6/PB5), CS (PB10), BUSY (PG1). */
@@ -3901,7 +3909,7 @@ int fpga_uart_config_frame(unsigned rx_ch, unsigned tx_ch, uint32_t baud, uint8_
     return fpga_uart_config_de(rx_ch, tx_ch, 0, false, baud, frame, enable);
 }
 
-int fpga_uart_config_de(unsigned rx_ch, unsigned tx_ch, unsigned de_ch, bool de_active_low,
+SE_COLD int fpga_uart_config_de(unsigned rx_ch, unsigned tx_ch, unsigned de_ch, bool de_active_low,
                         uint32_t baud, uint8_t frame, bool enable) {
     if (enable && uart_armed_local) return -2;   /* already in use */
     frame &= UART_FRAME_MASK;
