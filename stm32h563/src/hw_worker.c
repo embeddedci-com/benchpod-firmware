@@ -261,7 +261,8 @@ bool hw_worker_work_waiting(void) { return hold_any() || (s_q && uxQueueMessages
 int hw_worker_serve_light(int skip_conn) {
     static cmd_work_t w;   /* the worker's task only; the loop's own item is not in use while a sequence runs */
     int rc = 0;
-    for (int n = 0, k = 0; n < 4 && k < HW_WORK_QUEUE_DEPTH; k++) {
+    /* one answer a call: the executor calls it between monitor samples where it fits (seq_run.c mon_serve) */
+    for (int n = 0, k = 0; n < 1 && k < HW_WORK_QUEUE_DEPTH; k++) {
         if (!s_q || xQueuePeek(s_q, &w, 0) != pdTRUE) break;
         const bool other = w.kind == WK_BYTES && w.conn_id != skip_conn;
         const bool behind = other && hold_has(w.conn_id);

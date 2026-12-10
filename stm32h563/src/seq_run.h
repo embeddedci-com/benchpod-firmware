@@ -452,6 +452,8 @@ typedef struct seq_run {
        the next monitor sample, serve calls that answered pings, serve calls that found other work (and that work's
        kind, hw_worker.c WK_*) */
     uint32_t    y_tick, y_mon, y_served, y_busy;
+    uint64_t    y_serve_at;           /* the last serve between monitor samples (they come at most every SEQ_SERVE_EVERY_NS) */
+    uint32_t    y_serve_est, y_serve_max;   /* a serve's expected and longest time (ticks): it only runs where it fits */
     uint32_t    warms;                /* the warm hook ran (timing.fpga.warms) */
     bool        cold;                 /* other code ran since the executor last did: warm before the next hard step */
     uint8_t     y_busy_kind;

@@ -1510,6 +1510,29 @@ SEQ_COLD static int serve_count(seq_run_t *r, int rc)
     return rc & 3;
 }
 
+/* Between monitor samples: the queued pings (and sequence status) of other connections, when the next sample (or
+   timer) is far enough for what a serve took (bench 9: served only at the 20 ms yields, pings 130 ms apart; one serve
+   with a 347 us gap). The estimate is the longest recent serve; while none fits it eases off by a quarter every 250 ms
+   (a ping still answered before its client gives up, at the cost of one longer gap). */
+#define SEQ_SERVE_EVERY_NS 1000000u
+#define SEQ_SERVE_EST0_NS  20000u
+SEQ_COLD static bool mon_serve(seq_run_t *r, uint64_t now, uint64_t until)
+{
+    if (!r->h.serve || !r->mon_on || now - r->y_serve_at < ns_ticks(SEQ_SERVE_EVERY_NS)) return false;
+    if (!r->y_serve_est) r->y_serve_est = (uint32_t)ns_ticks(SEQ_SERVE_EST0_NS);
+    if (until < now + r->y_serve_est + ns_ticks(SEQ_YIELD_MON_NS)) {
+        if (now - r->y_serve_at > ns_ticks(250u * SEQ_SERVE_EVERY_NS)) { r->y_serve_est -= r->y_serve_est / 4u; r->y_serve_at = now; }
+        return false;
+    }
+    serve_count(r, r->h.serve(r->h.ctx));
+    const uint64_t e = now_ext(r);
+    const uint32_t d = (uint32_t)(e - now);
+    if (d > r->y_serve_max) r->y_serve_max = d;
+    r->y_serve_est = d > r->y_serve_est ? d : r->y_serve_est - (r->y_serve_est - d) / 4u;
+    r->y_serve_at = e;
+    return true;
+}
+
 /* Before an item at `start` (a step's window, or with step false the hold to a section's end): the samples and timers
    due first, the wake timer for a gap. 0: start is close (spin as before), 1: further than the spin range
    (SEQ_PUMP_PENDING), 2: something ran or the executor slept (look again).
@@ -1531,6 +1554,7 @@ SEQ_COLD static int pre_item(seq_run_t *r, uint64_t now, uint64_t start, bool st
         if (r->async >= 0) { async_poll(r, false); return 2; }
         return 1;
     }
+    if (item < start && start > now + SEQ_SPIN_TICKS && mon_serve(r, now, item)) return 2;   /* pings, between samples */
     if (item < start && item <= now) {   /* a sample or a timer before the step */
         if (r->md_min <= now) { md_expire(r, now); return 2; }
         const int k = mon_pick(r, now, start > now ? start - now : 0u);
@@ -1702,9 +1726,10 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
             if (r->mon_on && r->h.sleep_until) {
                 /* never a tick with monitors, other work waiting or not (bench 9: 6 tick yields, 2 ms gaps each): the
                    worker runs nothing but this run's pings until it ends, and the sleep gives the other tasks the CPU */
-                if (r->h.serve) serve_count(r, r->h.serve(r->h.ctx));
                 uint64_t m = mon_next(r);
                 if (r->md_min < m) m = r->md_min;
+                r->y_serve_at = 0;   /* the yield always tries (if it fits) */
+                (void)mon_serve(r, now, m);
                 now = now_ext(r);
                 if (m > now + SEQ_SPIN_TICKS) m = now + SEQ_SPIN_TICKS;
                 if (m > now + ns_ticks(SEQ_YIELD_MON_NS)) {

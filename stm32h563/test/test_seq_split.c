@@ -610,7 +610,8 @@ static uint64_t g_warm_end;   /* the clock after the last warm */
 static void h_warm(void *c) { (void)c; g_warms++; g_clock += 16u * (SEQ_TICKS_PER_S / 1000000u); g_warm_end = g_clock; }
 static unsigned g_serves;
 static int g_serve_rc = 1;
-static int h_serve(void *c) { (void)c; g_serves++; return g_serve_rc; }
+static uint64_t g_serve_cost;   /* ticks a serve takes */
+static int h_serve(void *c) { (void)c; g_serves++; g_clock += g_serve_cost; return g_serve_rc; }
 
 static uint32_t h_misses(void *c, bool clear) { (void)c; if (clear) g_miss_clears++; return g_miss_val; }
 
@@ -2711,8 +2712,10 @@ static void test_safety(void)
         h.serve = h_serve;
         static const char *k9 = "def f(bp):\n    monitor(bp.gpio(13).read() == 0, every=100 * us)\n    for i in range(10):\n"
                                 "        bp.gpio(6).high()\n        sleep(5 * ms)\n        bp.gpio(6).low()\n        sleep(5 * ms)\n";
-        for (int pass = 0; pass < 2; pass++) {
-            g_serves = 0; g_serve_rc = pass ? 2 : 1;
+        for (int pass = 0; pass < 4; pass++) {
+            g_serves = 0; g_serve_rc = pass == 1 ? 2 : 1;
+            /* pass 2: a serve takes 25 us, it fits between samples; pass 3: 90 us, it never fits (no gap over 2x every) */
+            g_serve_cost = pass == 2 ? 25u * (SEQ_TICKS_PER_S / 1000000u) : pass == 3 ? 90u * (SEQ_TICKS_PER_S / 1000000u) : 0;
             const uint64_t lat = g_wake_lat;
             g_wake_lat = 5u * (SEQ_TICKS_PER_S / 1000000u);
             board();
@@ -2726,12 +2729,17 @@ static void test_safety(void)
             g_read_cost = 0;
             g_wake_lat = lat;
             res = r.result ? r.result : "";
-            if (!pass) CHECK(strstr(res, "\"yield\":{\"tick\":0,\"mon_sleep\":") && r.y_mon == r.yields && r.y_served == r.yields,
-                             "k9 yield counters: %s", strstr(res, "\"yield\"") ? strstr(res, "\"yield\"") : res);
-            else CHECK(r.y_tick == 0 && r.y_mon == r.yields && r.y_busy >= r.yields, "k9 busy: tick %u mon_sleep %u busy %u",
-                       (unsigned)r.y_tick, (unsigned)r.y_mon, (unsigned)r.y_busy);
+            g_serve_cost = 0;
+            /* bench 9 (f7337f34): pings served only at the 20 ms yields (17 in 2 s); now between samples, at most one a ms */
+            if (pass == 0 || pass == 2)
+                CHECK(strstr(res, "\"yield\":{\"tick\":0,\"mon_sleep\":") && r.y_mon == r.yields && r.y_served >= 60u && r.y_served <= 110u,
+                      "k9 %d yield counters: %s", pass, strstr(res, "\"yield\"") ? strstr(res, "\"yield\"") : res);
+            else if (pass == 1)
+                CHECK(r.y_tick == 0 && r.y_mon == r.yields && r.y_busy >= r.yields, "k9 busy: tick %u mon_sleep %u busy %u",
+                      (unsigned)r.y_tick, (unsigned)r.y_mon, (unsigned)r.y_busy);
+            else CHECK(g_serves <= 1u, "k9 3: a 90 us serve tried %u times", g_serves);
             /* other work waiting too (bench 9 after d434e818: 6 tick yields, 2 ms gaps): never a tick with monitors */
-            CHECK(r.yields >= 3 && g_serves >= r.yields && r.mon[0].max_gap < 2u * r.mon[0].every,
+            CHECK(r.yields >= 3 && (pass == 3 || g_serves >= r.yields) && r.mon[0].max_gap <= 2u * r.mon[0].every + (pass == 3 ? 23000u : 0u),
                   "k9 %d: yields %u serves %u max gap %.1f us", pass, (unsigned)r.yields, g_serves, (double)r.mon[0].max_gap / 250.0);
             seq_run_free(&r);
         }
