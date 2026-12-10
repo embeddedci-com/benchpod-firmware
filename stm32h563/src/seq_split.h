@@ -149,6 +149,9 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1, SEQ_LV_HARD = 2 };
    arm of a GPIO_SET at /64 (so a gpio step there still runs hard). A step planned closer moves there (the result
    marks it), and every later step moves with it until the next at(). */
 #define SEQ_WAIT_SPIN_MAX_US     100000u
+#define SEQ_UART_LINGER_NS       300000u    /* a UART/CAN wait polls without a break while bytes arrive and this long
+                                               after the last ones (the worker's sleep between polls is a 1 ms tick) */
+#define SEQ_UART_SPIN_MAX_NS     20000000u  /* at most this long without a break: the network and the watchdog run */
 #define SEQ_UART_END_GAP_NS      3000000u   /* a UART wait's teardown (pins, the pull-up over I2C: about 1.5 ms) runs in a
                                                gap this long before the next timed step, or before a best-effort one */
 #define SEQ_WAIT_REACT_NS        60000u     /* the reaction of a polled wait: 2 status reads 26 us, a hard GPIO_SET 24 */

@@ -509,8 +509,8 @@ _Static_assert(1000000000ull % SEQ_TICKS_PER_S == 0, "NS_PER_TICK");
 /* ---- hard timing (phase 4): arm before the deadline, the timer + DMA strobe at it, the FPGA's timestamp ----
    The FPGA counter (24 MHz, 16 bits, extended here) against the sequence clock: an unarmed strobe edge at a known tick before
    t0 (and a second one 10 ms later when no ratio is cached) gives hk, FPGA clocks a tick; every apply refines it
-   over a longer base. The plan is on the FPGA counter from t0 (ht0), so the drift between the two clocks is
-   corrected: each strobe edge is placed at plan + t0 on the FPGA counter, minus the frame's replay latency. */
+   over a longer base. Each strobe edge goes where the FPGA counter is when the sequence clock reaches t0 + plan (at the
+   measured ratio, minus the frame's replay latency): the run has one time base, the sequence clock's. */
 double seq_hard_k_cache;
 #define HK_NOM ((double)SEQ_HARD_CLK_HZ / (double)SEQ_TICKS_PER_S)
 #define HARD_LEAD_TICKS 1000u      /* a sync edge: 4 us after it is set up */
@@ -527,8 +527,6 @@ static int64_t h_unwrap(double pred, uint32_t raw)
 /* The run-time math of hard steps is integer (and single-precision float, in hardware): the M33 has no double
    FPU, and the soft-float version took 24-28 us a step on the bench (prep_ns, a10dce28). Clocks are Q16
    fixed point; h_kq FPGA clocks a tick in Q48, h_rq ticks an FPGA clock in Q32. */
-_Static_assert(SEQ_HARD_CLK_HZ == 24000000u && SEQ_TICKS_PER_S == 250000000u, "KNOM_Q48: 12/125");
-#define KNOM_Q48 ((12ull << 48) / 125u)
 /* (a * b) >> 32 from 32-bit halves (four UMULLs); the result must fit 64 bits */
 static uint64_t mulq32(uint64_t a, uint64_t b)
 {
@@ -551,9 +549,10 @@ SEQ_COLD static int hard_edge(seq_run_t *r, uint64_t *tick, uint32_t *ts)
     return 0;
 }
 
-/* During a UART or CAN wait (seconds, no FPGA timestamp to re-anchor on): a sync edge every HARD_REFRESH_TICKS keeps
-   the hard steps' time base fresh, the anchor and the ratio over the base since the first sync edge. Without it the
-   ratio's error (0.1 ppm) over a 2 s wait put the first hard step after it 0.3 us off its plan. */
+/* During a UART or CAN wait and a long sleep (no apply to re-anchor on): a sync edge every HARD_REFRESH_TICKS keeps the
+   hard steps' time base fresh, the anchor and the ratio over the base since the first sync edge. Without it the
+   ratio's error (0.1 ppm) over a 2 s wait put the first hard step after it 0.3 us off its plan, and the tolerance
+   (which grows with the distance from the anchor) let it pass. */
 static int64_t h_q_at(const seq_run_t *r, uint64_t tick);
 #define HARD_REFRESH_TICKS (SEQ_TICKS_PER_S / 50u)   /* 20 ms */
 SEQ_COLD static void hard_refresh(seq_run_t *r)
@@ -616,11 +615,13 @@ void seq_host_cost(uint32_t ns);
 #define CPU_COST(ns) ((void)0)
 #endif
 
-/* A hard step's planned edge on the FPGA counter, Q16 clocks: t0 there plus the plan at the nominal ratio, minus the
-   frame's replay latency (half clocks). */
+static int64_t h_q_at(const seq_run_t *r, uint64_t tick);
+/* A hard step's planned edge on the FPGA counter, Q16 clocks: its time on the sequence clock (t0 plus the plan, as for
+   every other step) there, at the measured ratio from the latest anchor, minus the frame's replay latency (half
+   clocks). One time base for the run: a hard step lands where a bounded one at the same time would. */
 static int64_t hard_plan_q(const seq_run_t *r, const seq_pstep_t *st)
 {
-    return r->ht0_q + (int64_t)mulq32(st->t, KNOM_Q48) - (int64_t)st->lat_hclk * 32768;
+    return h_q_at(r, r->t0 + st->t) - (int64_t)st->lat_hclk * 32768;
 }
 /* Its strobe tick: from the latest anchor (the sync edge or an apply) at the measured ratio. */
 static uint64_t hard_fire_at(const seq_run_t *r, const seq_pstep_t *st)
@@ -712,7 +713,7 @@ SEQ_COLD static int run_hard(seq_run_t *r, unsigned i, uint64_t fire)
 }
 
 /* ---- waits (phase 4): an edge on an LA pin, latched by the FPGA (STROBE_EDGE), seen by polling STROBE_STATUS ----
-   The steps after the wait keep their offsets from its edge: t0 (and ht0_q, the hard steps' plan on the FPGA counter)
+   The steps after the wait keep their offsets from its edge: t0 (on the sequence clock: the hard steps follow it)
    move by the edge's time against the wait's planned time. start_on is the same wait before the body: t0 is its edge. */
 /* The FPGA counter at a tick (Q16 clocks), and back, from the latest anchor at the measured ratio. */
 static int64_t h_q_at(const seq_run_t *r, uint64_t tick)
@@ -760,6 +761,8 @@ static void uart_end_now(seq_run_t *r)
 SEQ_COLD static void uart_begin(seq_run_t *r, const seq_pstep_t *st)
 {
     r->un = 0;
+    r->u_last = 0;
+    r->u_spin0 = now_ext(r);
     const bool can = st->wedge == SEQ_EDGE_CAN;
     if (!can) uart_end_now(r);   /* an earlier UART wait's */
     async_poll(r, true);         /* the steps after it are planned from its match alone: no transfer runs on */
@@ -772,7 +775,7 @@ SEQ_COLD static void uart_begin(seq_run_t *r, const seq_pstep_t *st)
     } else { r->res[r->next].ran = 2; faultm(r, r->next, can ? SEQ_FM_CAN_ARM : SEQ_FM_UART_ARM); r->next++; }
 }
 
-static void shift_t0(seq_run_t *r, int64_t d, bool plan);
+static void shift_t0(seq_run_t *r, int64_t d);
 /* One poll of bp.uart.wait_for: the bytes since, matched against its pattern (the last bytes received). As wait_poll.
    bp.can.wait_for: the frames received since (8 a poll), the first with its id, ext and leading data. */
 SEQ_COLD static int uart_poll(seq_run_t *r)
@@ -808,11 +811,18 @@ SEQ_COLD static int uart_poll(seq_run_t *r)
         rs->value = (double)shift / (double)(SEQ_TICKS_PER_S / 1000000u);
         r->t0 += (uint64_t)shift;
         /* the hard steps' t0 on the FPGA counter: the match's tick there, from the anchor hard_refresh kept fresh */
-        if (r->hard_ok) r->ht0_q = h_q_at(r, s1) - (int64_t)mulq32(st->t, KNOM_Q48);
         r->next++;
         return 1;
     }
-    if (n >= 0 && s1 <= r->w_dl) return r->wslow ? 0 : 1;
+    if (n >= 0 && s1 <= r->w_dl) {
+        /* a long wait sleeps a tick (up to 1 ms) between polls, except while bytes arrive and SEQ_UART_LINGER_NS after
+           them: a pattern inside or at the end of a burst is seen within one read, not a tick later */
+        if (n > 0) r->u_last = s1;
+        const bool burst = r->u_last && s1 - r->u_last < ns_ticks(SEQ_UART_LINGER_NS);
+        if (!r->wslow || (burst && s1 - r->u_spin0 < ns_ticks(SEQ_UART_SPIN_MAX_NS))) return 1;
+        r->u_spin0 = s1;   /* a spell without a break counts from here (the sleep's start) */
+        return 0;
+    }
     wait_end(r);
     rs->ran = 2;
     faultm(r, i, n < 0 ? SEQ_FM_UART_READ : st->wedge == SEQ_EDGE_CAN ? SEQ_FM_CAN_TIMEOUT : SEQ_FM_UART_TIMEOUT);
@@ -868,7 +878,6 @@ SEQ_COLD static int wait_poll(seq_run_t *r)
         rs->value = (double)shift / (double)(SEQ_TICKS_PER_S / 1000000u);
         rs->late_ns = ticks_ns(lateseen);
         r->t0 += (uint64_t)shift;
-        if (exact) r->ht0_q = eq + (int64_t)mulq32(lateseen, r->h_kq) - (int64_t)mulq32(st->t, KNOM_Q48);
         r->next++;
         return 1;
     }
@@ -994,16 +1003,11 @@ SEQ_COLD static void jump_to(seq_run_t *r, unsigned tgt)
     r->post_next = (uint16_t)tgt;
 }
 
-/* t0 (and the FPGA's t0) moves by d ticks: the steps after a jump keep their planned times from it. A planned move (a
-   jump's dj: a loop's back edge, an arm skipped) is plan time, so the FPGA's t0 moves at the nominal ratio like the plan
-   (hard_plan_q): a loop of N iterations lands where its unrolled form does. A measured move (a decision that came late,
-   a deadline's expiry) is sequence-clock time: the measured ratio. */
-SEQ_COLD static void shift_t0(seq_run_t *r, int64_t d, bool plan)
+/* t0 moves by d ticks: the steps after a jump keep their planned times from it. Every time is on the sequence clock
+   (the hard steps' too, hard_plan_q), so a loop of N iterations lands where its unrolled form does. */
+SEQ_COLD static void shift_t0(seq_run_t *r, int64_t d)
 {
     r->t0 += (uint64_t)d;
-    if (!r->hard_ok) return;
-    const uint64_t k = plan ? KNOM_Q48 : r->h_kq;
-    r->ht0_q += d >= 0 ? (int64_t)mulq32((uint64_t)d, k) : -(int64_t)mulq32((uint64_t)-d, k);
 }
 
 static void dl_update(seq_run_t *r)
@@ -1066,7 +1070,7 @@ SEQ_COLD static void reanchor(seq_run_t *r, uint64_t now)
     const uint64_t due = r->t0 + cs->t;
     if (due >= need) return;
     const uint64_t d = need - due;
-    shift_t0(r, (int64_t)d, false);
+    shift_t0(r, (int64_t)d);
     r->dec_late_n++;
     if ((uint32_t)ticks_ns(d) > r->dec_late_max_ns) r->dec_late_max_ns = (uint32_t)ticks_ns(d);
 }
@@ -1087,7 +1091,7 @@ SEQ_COLD static void dl_expire(seq_run_t *r, uint64_t now)
     rs->ran = (ds->flags & SQ_SF_FAULT) ? 2u : 1u;
     rs->hard = 0x80u;   /* expired */
     const unsigned end = ds->tgt;
-    shift_t0(r, (int64_t)(now - (r->t0 + r->steps[end].t)), false);
+    shift_t0(r, (int64_t)(now - (r->t0 + r->steps[end].t)));
     jump_to(r, end + 1u);
     reanchor(r, now_ext(r));
     if (ds->flags & SQ_SF_FAULT) { faultm(r, d, (ds->flags & SQ_SF_WAIT) ? SEQ_FM_WAIT_POLL : SEQ_FM_DEADLINE); r->fcat = SEQ_FC_DEADLINE; }
@@ -1172,7 +1176,7 @@ SEQ_COLD static void flow_step(seq_run_t *r, const seq_pstep_t *st)
     }
     default: break;
     }
-    if (take) { shift_t0(r, st->dj, true); jump_to(r, st->tgt); }
+    if (take) { shift_t0(r, st->dj); jump_to(r, st->tgt); }
     else r->next++;
     reanchor(r, now_ext(r));
 }
@@ -1300,6 +1304,7 @@ SEQ_HOT int seq_pump(seq_run_t *r)
         if (start > now + SEQ_SPIN_TICKS) {
             if (r->async >= 0) continue;   /* never sleep (or let the worker's other jobs at I2C1) while a transfer runs */
             if (r->uend && start - now > ns_ticks(SEQ_UART_END_GAP_NS)) uart_end_now(r);
+            if (r->phase == 1u) hard_refresh(r);   /* a long sleep: the hard steps' anchor kept fresh (every 20 ms) */
             posts(r);
             return SEQ_PUMP_PENDING;
         }
@@ -1363,7 +1368,7 @@ SEQ_HOT int seq_pump(seq_run_t *r)
             unsigned e = r->next;
             while (e < r->nsteps && r->steps[e].sec == st->sec) e++;
             jump_to(r, e);
-            if (r->flow) shift_t0(r, (int64_t)(now - (r->t0 + r->end_t[r->phase])), false);
+            if (r->flow) shift_t0(r, (int64_t)(now - (r->t0 + r->end_t[r->phase])));
         }
     }
 }

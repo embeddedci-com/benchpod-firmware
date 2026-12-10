@@ -4359,8 +4359,10 @@ bounded.
 
 Before t0 the pod sends one or two unarmed edges (10 ms apart, the first run after a boot; one later, with the
 ratio it measured kept) to measure the FPGA clock against the sequence clock, then places every edge on the
-FPGA counter: the plan is kept on the FPGA's clock from t0, so the drift between the two clocks (tens of ppm)
-does not add up over a long body. Each apply refines the ratio.
+FPGA counter where the sequence clock reaches the step's time: one time base for the run, so hard and bounded
+steps land on the same clock (the one every time in the result is on) and the drift between the two clocks
+(tens of ppm) does not show. Each apply refines the ratio, and so does an unarmed edge every 20 ms during a
+long sleep or a UART or CAN wait.
 
 Result fields of a hard step: `level:"hard"`, `late_ns` from the FPGA timestamp (the edge against the plan),
 `effect_us` (the plan plus `late_ns`), `fpga_ts` (the effect on the FPGA counter, in 24 MHz clocks, on the same
@@ -4403,7 +4405,7 @@ def handshake(bp):
 `bp.wait_for(pin, edge="rising", timeout=...)` is the same call without the edge form. The timeout is
 required (above 0, at most 600 s). The FPGA latches the first matching edge after the wait starts and
 timestamps it on its 24 MHz counter (2 to 3 clocks after the pin, the input's synchronizer); the pod polls
-for it. Every step after the wait keeps its planned offset from the edge, on the FPGA's clock, and runs
+for it. Every step after the wait keeps its planned offset from the edge (on the sequence clock), and runs
 `hard` where it fits ([Hard timing](#hard-timing)), so a step 100 us after the edge happens 100 us after
 the edge within the hard bound, however long the wait took.
 
@@ -4497,21 +4499,26 @@ def ramp_check(bp, n=20):
   comes (its FIFO emptied: only bytes received after that count) and waits until the last bytes received
   are the pattern (1 to 32 bytes). `rx`, `tx` and `baud` default to the wiring's `uart_rx`, `uart_tx` and
   `uart_baud`. The steps after it count from when the pod saw the bytes, like after an edge: its result entry
-  (`"cmd":"uart.wait_for"`, `"edge":"uart"`) has `measured_us` (that time, to about 0.2 ms: the pod polls
-  the UART's FIFO) and `waited_us`. The first step after it comes at least 60 us after that time, whatever
+  (`"cmd":"uart.wait_for"`, `"edge":"uart"`) has `measured_us` (when the pod read the last byte of the pattern) and `waited_us`. The first step after it comes at least 60 us after that time, whatever
   the timeout (the time is already when the pod saw the bytes, so there is no 2.06 ms for a long timeout), and
   hard steps after it run hard. A timeout is a `wait_timeout` fault. A UART session (`uart_proxy_start`)
   holding the UART refuses the run (`seq_wait_unavailable`, reason `uart`). The wait claims the UART's pins and holds RX
   high with its pull-up, as `uart_proxy_start` does; it puts them back off the timed path (about 1.5 ms, the
   pull-up over I2C): in the first gap of 3 ms or more before a timed step, before a best-effort step or
   another UART wait, or at the end of its section.
+- **UART and CAN detection.** The pod reads the UART's FIFO (the CAN ring) between its other work. A wait
+  with a timeout over 100 ms sleeps one scheduler tick (up to 1 ms) between reads, except while bytes (frames)
+  arrive and for 0.3 ms after the last ones: a pattern within or at the end of a stream of bytes is seen within
+  about 0.1 ms of its last stop bit. A pattern whose bytes all arrive during one sleep, after a silence, is seen
+  up to 1 ms after its last byte. Waits with a timeout of 100 ms or less read without a break. At most 20 ms of
+  reading go without a sleep (the network and the watchdog run).
 - **CAN waits.** `bp.can.wait_for(0x123, timeout=50 * ms, data=b"\x01", ext=False)` waits for a received
   frame with that id (29 bits with `ext=True`) whose data starts with `data` (any data without it). CAN must
   be started (`bp.can.start` in `setup()`, or `can_start` before the run), else the step faults. When the
   step's time comes the frames already received are dropped, and the frames the wait reads are consumed
   (a later `can_read` sees the ones after the match). The steps after it count from when the pod saw the
-  frame: its result entry (`"cmd":"can.wait_for"`, `"edge":"can"`) has `measured_us` (to about 0.2 ms) and
-  `waited_us`; the reaction is 60 us, as after a UART wait. A timeout is a `wait_timeout` fault.
+  frame: its result entry (`"cmd":"can.wait_for"`, `"edge":"can"`) has `measured_us` and `waited_us`;
+  the reaction is 60 us, and the detection as for a UART wait. A timeout is a `wait_timeout` fault.
 - **Names that change.** A name assigned inside a block, or assigned before a block and again inside
   it, is a variable: the pod sets it when it gets to the assignment (it takes no time of its own), so a
   counter carries from one iteration to the next and the code after the block sees the value of the
@@ -4526,8 +4533,7 @@ def ramp_check(bp, n=20):
 
 **Time.** Flow steps take no time on the plan. Every jump (the next iteration, the end of an `if` arm, a
 `break`) moves the timeline so the step it lands on keeps its planned time from the jump: the loop above
-pulses every 10 ms with no drift (a loop's steps land where its unrolled form's would, `hard` ones on the
-FPGA's clock), and `sleep()` after an `if` counts from the end of the arm that ran. Entering a `for` loop
+pulses every 10 ms with no drift (a loop's steps land where its unrolled form's would, `hard` ones too), and `sleep()` after an `if` counts from the end of the arm that ran. Entering a `for` loop
 over a range known to be non-empty is no decision: its first pass is planned like straight-line code. The
 pod decides once the steps before the decision are done; a step planned less than **20 us** after that
 moves later and says `"after_decision":true` (on the first pass, or on a jump). `require="bounded"` and
@@ -4638,7 +4644,7 @@ The result's `capture` object:
 |-------|---------|
 | `la_rate_hz`, `adc_rate_hz` | the rates the capture ran at (24 MHz over a whole divider); `null` for a stream not captured |
 | `la_samples`, `adc_samples` | the samples kept, what `capture_read` sends |
-| `la_t0_sample`, `adc_t0_sample` | where t0 falls in each stream: a sample index with a fraction. A step whose `effect_us` is `e` is at sample `la_t0_sample + e * la_rate_hz / 1e6 * (1 + ppm / 1e6)`, with `ppm` from `timing.fpga.ppm`: the captures run on the FPGA's clock, the result's times on the sequence clock, tens of ppm apart (about 90 us after a 2 s wait). Without hard steps (no `timing.fpga`) leave the factor out |
+| `la_t0_sample`, `adc_t0_sample` | where t0 falls in each stream: a sample index with a fraction. A step whose `effect_us` is `e` (hard or bounded) is at sample `la_t0_sample + e * la_rate_hz / 1e6 * (1 + ppm / 1e6)`, with `ppm` from `timing.fpga.ppm`: the captures run on the FPGA's clock, the result's times on the sequence clock, tens of ppm apart (about 90 us after a 2 s wait). Without hard steps (no `timing.fpga`) leave the factor out |
 | `pre_us` | how long before t0 LA sample 0 was planned (raised from the request when the start write needed the room) |
 | `start_us`, `stop_us` | the start (the capture command's edge) and the last kept sample, from t0 |
 | `t0_uncertainty_ns` | how well t0 is placed in the samples, see below |

@@ -362,7 +362,8 @@ static uint32_t h_ticks(void *c) { (void)c; g_clock += 25; return (uint32_t)g_cl
 /* seq_run.c's CPU_COST: the target's time for the float math (several us of software doubles from XIP), so a
    computation inside the arm's window shows up as a late arm here as it did on the bench (b2c82039). */
 void seq_host_cost(uint32_t ns) { g_clock += (uint64_t)ns * 250u / 1000u; }
-static void h_idle(void *c) { (void)c; g_clock += SEQ_TICKS_PER_S / 10000; }
+static uint64_t g_idle_ticks = SEQ_TICKS_PER_S / 10000;   /* the worker's sleep (the pod: a 1 ms tick) */
+static void h_idle(void *c) { (void)c; g_clock += g_idle_ticks; }
 static uint64_t g_loop_cost;          /* ticks the executor's loop costs per pass (abort check) */
 static uint64_t g_abort_at;           /* the run is aborted from this clock on (0 never) */
 static bool h_aborted(void *c) { (void)c; g_clock += g_loop_cost; return g_abort_at && g_clock >= g_abort_at; }
@@ -378,6 +379,10 @@ static int h_wire(void *c, const char *name, char *out, size_t cap)
 /* a fake soft UART: "APP_OK" once the clock passes g_uart_at (0: never) */
 static uint64_t g_uart_at;
 static bool g_uart_sent;
+static const char *g_ustream;   /* a stream of bytes at 115200 baud from g_uart_at (NULL: "APP_OK" at once) */
+static size_t g_ulen, g_upos;
+static uint64_t g_uread_at[400];   /* the clock at the end of the read that returned byte k */
+#define UART_BYTE_TICKS (10u * SEQ_TICKS_PER_S / 115200u)   /* 86.8 us */
 static unsigned g_uart_ends;
 static bool g_uart_on;
 #define UART_END_COST (1400u * (SEQ_TICKS_PER_S / 1000000u))   /* the pod: pins and the pull-up over I2C, about 1.4 ms */
@@ -387,6 +392,14 @@ static int h_uart(void *c, int op, unsigned rx, unsigned tx, uint32_t baud, uint
     if (op == SEQ_UART_BEGIN) { CHECK(!g_uart_on, "armed twice"); g_uart_on = true; g_uart_sent = false; return 0; }
     if (op == SEQ_UART_END) { if (g_uart_on) { g_uart_ends++; g_clock += UART_END_COST; } g_uart_on = false; return 0; }
     if (op != SEQ_UART_READ) return 0;
+    if (g_ustream) {   /* a stream: byte k's stop bit ends at g_uart_at + (k + 1) byte times */
+        size_t n = 0;
+        const size_t p0 = g_upos;
+        while (n < cap && g_upos < g_ulen && g_clock >= g_uart_at + (uint64_t)(g_upos + 1u) * UART_BYTE_TICKS) buf[n++] = (uint8_t)g_ustream[g_upos++];
+        g_clock += 5000u;   /* the read: 20 us */
+        for (size_t q = p0; q < g_upos && q < 400u; q++) g_uread_at[q] = g_clock;
+        return (int)n;
+    }
     if (!g_uart_at || g_clock < g_uart_at || g_uart_sent || cap < 6) return 0;
     g_uart_sent = true;
     memcpy(buf, "APP_OK", 6);
@@ -416,9 +429,11 @@ static int h_split_poll(void *c, bool stop)
 static void edge_cfg(uint8_t cfg);
 static uint16_t g_levels;   /* what a read frame (GPIO_GET) answers; g_reads counts them */
 static unsigned g_reads;
+static uint64_t g_exec_clock[64];   /* the ticks of the bounded writes (FPGA frames) */
 static int h_split_exec(void *c, const seq_frame_t *f)
 {
     (void)c;
+    if (g_execs < 64 && f->kind == SEQ_FK_FPGA) g_exec_clock[g_execs] = g_clock;
     if (g_execs < 8) g_posts_at_exec[g_execs] = g_posts_seen;
     g_execs++;
     unsigned o0 = 0;
@@ -1591,8 +1606,8 @@ static void test_hard(void)
         if (r.steps[i].kind != SQ_K_CALL) continue;
         CHECK(r.res[i].hard == SEQ_HR_APPLIED && r.res[i].ran == 1, "step %u: hard %u ran %u", i, r.res[i].hard, r.res[i].ran);
         CHECK(r.res[i].late_ns >= -(int32_t)SEQ_HARD_TOL_NS && r.res[i].late_ns <= (int32_t)SEQ_HARD_TOL_NS, "step %u late %ld", i, (long)r.res[i].late_ns);
-        /* the effect on the FPGA counter: t0 + the plan at 24 MHz (the drift corrected), within a clock */
-        const double want_clk = r.ht0 + (double)r.steps[i].t * 0.096;
+        /* the effect on the FPGA counter: t0 + the plan on the sequence clock, at the FPGA's ratio, within a clock */
+        const double want_clk = r.ht0 + (double)r.steps[i].t * 0.096 * (1 + g_ppm * 1e-6);
         const double d = (double)r.res[i].fpga_ts - want_clk;
         CHECK(d > -1.5 && d < 1.5, "step %u: fpga_ts %lld, plan %.1f", i, (long long)r.res[i].fpga_ts, want_clk);
     }
@@ -1890,6 +1905,47 @@ static void test_uart_wait_hard(void)
     seq_run_free(&r);
 }
 
+/* A UART wait polls without a break while bytes arrive: APP_OK at the end of a 280-byte burst, with the worker's 1 ms
+   sleep between polls and the hard steps' sync edges every 20 ms, is seen within 0.35 ms of its last stop bit. */
+static void test_uart_detect(void)
+{
+    printf("  uart wait: detection within 0.35 ms of the last byte\n");
+    static char stream[400];
+    size_t n = 0;
+    for (; n < 280; n++) stream[n] = (char)('a' + n % 26);
+    memcpy(stream + n, "APP_OK\r\nmore text after it\r\n", 30); n += 30;
+    static const char *k =
+        "def f(bp):\n"
+        "    bp.gpio(5).high()\n"
+        "    bp.uart.wait_for(b\"APP_OK\", timeout=5 * s)\n"
+        "    bp.gpio(5).low()\n";
+    long worst = 0;
+    for (unsigned ph = 0; ph < 12; ph++) {
+        seq_run_t r; seq_err_t e;
+        hard_reset();
+        seq_hard_k_cache = 0.096 * (1 + 39e-6);
+        g_idle_ticks = SEQ_TICKS_PER_S / 1000u;
+        CHECK(prep(&r, k, NULL, &e) == 0, "prepare: %s", e.msg);
+        g_ustream = stream; g_ulen = n; g_upos = 0;
+        g_uart_at = g_clock + 1234567u + ph * 21013u;   /* about 5 ms in, a different phase against the ticks each pass */
+        g_uart_on = false;
+        seq_run_sync(&r);
+        unsigned w = 0;
+        while (w < r.nsteps && !(r.steps[w].xf & SEQ_XF_WAIT)) w++;
+        CHECK(!r.failed && w < r.nsteps && r.res[w].ran == 1, "pass %u: met (%s)", ph, r.result ? r.result : "");
+        /* the 'K' (byte 285) ends at g_uart_at + 286 byte times; the match was seen at t0's move (s1) */
+        const uint64_t kend = g_uart_at + 286u * UART_BYTE_TICKS;
+        const uint64_t seen = g_uread_at[285];
+        const long d = (long)((int64_t)(seen - kend) * 4 / 1000);
+        if (d > worst) worst = d;
+        CHECK(d >= 0 && d <= 350, "pass %u: seen %ld us after the 'K'", ph, d);
+        seq_run_free(&r);
+    }
+    printf("    worst %ld us\n", worst);
+    g_ustream = NULL; g_uart_at = 0;
+    g_idle_ticks = SEQ_TICKS_PER_S / 10000;
+}
+
 static void test_wait(void)
 {
     printf("  wait: wait_for, start_on, timeouts, refusals\n");
@@ -1932,12 +1988,12 @@ static void test_wait(void)
     CHECK(!r.failed && r.res[2].ran == 1 && r.res[2].hard == SEQ_HR_APPLIED, "the wait ran: %s", res);
     CHECK(g_edge_writes == 2 && g_ecfg == 0, "the latch set, then off (%u writes, cfg %02x)", g_edge_writes, g_ecfg);
     {
-        /* the steps after it on the edge: the plan offset at 24 MHz from the edge's timestamp, within a clock */
+        /* the steps after it on the edge: the plan offset (sequence clock, at the FPGA's ratio) from the edge's timestamp */
         const double base = (double)r.res[2].fpga_ts - 2.0 - 2.5;   /* the edge, without the synchronizer */
         for (unsigned i = 3; i < 8; i++) {
             if (r.steps[i].kind != SQ_K_CALL) continue;
             CHECK(r.res[i].hard == SEQ_HR_APPLIED && r.res[i].ran == 1, "step %u: hard %u", i, r.res[i].hard);
-            const double want = base + 2.0 + (double)(r.steps[i].t - r.steps[2].t) * 0.096;
+            const double want = base + 2.0 + (double)(r.steps[i].t - r.steps[2].t) * 0.096 * (1 + g_ppm * 1e-6);
             const double d = (double)r.res[i].fpga_ts - want;
             CHECK(d > -1.5 && d < 1.5, "step %u: fpga_ts %lld want %.1f", i, (long long)r.res[i].fpga_ts, want);
         }
@@ -2141,10 +2197,44 @@ static void test_loop_drift(void)
         const int64_t d = (int64_t)(b[i] - b[0]) - (int64_t)(a[i] - a[0]);
         CHECK(d >= -1 && d <= 1, "apply %u: loop %lld ticks from the unrolled form", i, (long long)d);
     }
-    /* the FPGA's period: 10 ms at 24 MHz, 240000 clocks (the sequence clock's 2.5M ticks less 39 ppm) */
+    /* one time base: 10 ms on the sequence clock (2.5M ticks), the FPGA's 39 ppm fast clock corrected */
     if (nb >= 16u) {
-        const double clk = (double)(b[14] - b[0]) * 0.096 * (1 + 39e-6);
-        CHECK(clk > 7.0 * 240000.0 - 2.0 && clk < 7.0 * 240000.0 + 2.0, "7 periods: %.1f FPGA clocks", clk);
+        const int64_t d = (int64_t)(b[14] - b[0]) - 7 * 2500000;
+        CHECK(d >= -2 && d <= 2, "7 periods: %lld ticks off 70 ms on the sequence clock", (long long)d);
+    }
+}
+
+/* Hard and bounded steps on one clock: 20 pulses 10 ms apart, hard (the strobe at the FPGA's 39 ppm fast clock) and
+   bounded (no strobe): every edge at its plan on the sequence clock, both runs alike. */
+static void test_one_timebase(void)
+{
+    printf("  one time base: hard and bounded steps on the sequence clock\n");
+    static const char *k = "def f(bp):\n    for i in range(20):\n        bp.gpio(3).high()\n        sleep(10 * ms)\n";
+    seq_run_t r; seq_err_t e;
+    uint64_t hard[64], bnd[64];
+    unsigned nh = 0, nbd = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        hard_reset();
+        seq_hard_k_cache = 0;   /* measured: two sync edges */
+        g_hard = pass == 0;
+        g_execs = 0;
+        CHECK(prep(&r, k, NULL, &e) == 0, "prepare: %s", e.msg);
+        seq_run_sync(&r);
+        const char *res = r.result ? r.result : "";
+        CHECK(!r.failed && !strstr(res, "guarantee_broken") && !strstr(res, "\"cat\":\"timing\""), "pass %d: %s", pass, res);
+        if (pass == 0) { nh = g_applies < 64u ? g_applies : 64u; for (unsigned i = 0; i < nh; i++) hard[i] = g_edge_clock[i]; }
+        else { nbd = g_execs < 64u ? g_execs : 64u; for (unsigned i = 0; i < nbd; i++) bnd[i] = g_exec_clock[i]; }
+        seq_run_free(&r);
+    }
+    g_hard = true;
+    CHECK(nh == 20u && nbd >= 20u, "hard applies %u, bounded writes %u", nh, nbd);
+    for (unsigned i = 1; i < nh && i < 20u; i++) {
+        const int64_t dh = (int64_t)(hard[i] - hard[0]) - (int64_t)i * 2500000;
+        CHECK(dh >= -2 && dh <= 2, "hard %u: %lld ticks off its plan", i, (long long)dh);
+    }
+    for (unsigned i = 1; i < nbd && i < 20u; i++) {
+        const int64_t db = (int64_t)(bnd[i] - bnd[0]) - (int64_t)i * 2500000;
+        CHECK(db >= -40 && db <= 40, "bounded %u: %lld ticks off its plan (the fake clock steps)", i, (long long)db);
     }
 }
 
@@ -2222,8 +2312,10 @@ int main(void)
     test_hard();
     test_wait();
     test_loop_drift();
+    test_one_timebase();
     test_loop_reads();
     test_uart_wait_hard();
+    test_uart_detect();
     test_read();
     if (fails) { printf("test_seq_split: %d of %d checks FAILED\n", fails, checks); return 1; }
     printf("test_seq_split: all %d checks passed\n", checks);
