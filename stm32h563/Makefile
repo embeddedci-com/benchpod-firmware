@@ -64,6 +64,7 @@ SENSOR_DEF_SRCS := src/sensor_def_json.c src/sensor_def_math.c src/sensor_def_vm
 
 C_SOURCES := \
   src/main.c \
+  src/bp_strtod.c \
   src/recovery.c \
   src/system_stm32h5xx.c \
   src/stm32h5xx_it.c \
