@@ -686,6 +686,17 @@ static int64_t pre_ns(const seq_run_t *r, const seq_pstep_t *st)
 }
 
 
+/* A wait's detection and reaction after its time. A UART or CAN wait's time is when the executor saw the bytes (no
+   edge before it to catch up with, slow polls or not): the executor's few us, then the fast reaction. */
+static int64_t wait_det(const seq_pstep_t *st, uint32_t bit_ns)
+{
+    return st->wedge >= SEQ_EDGE_UART ? (int64_t)SEQ_WAIT_CPU_NS : (int64_t)seq_wait_detect_ns(st->dur_us, bit_ns);
+}
+static int64_t wait_react(const seq_pstep_t *st)
+{
+    return st->wedge >= SEQ_EDGE_UART ? (int64_t)SEQ_WAIT_REACT_NS : (int64_t)seq_wait_react_ns(st->dur_us);
+}
+
 /* A for loop over a range known to be non-empty: its entry is no decision (it never jumps), so the first iteration is
    planned like straight-line code, as its unrolled form. */
 static bool loop_enters(const seq_pstep_t *st)
@@ -778,8 +789,8 @@ static int schedule(seq_run_t *r, seq_err_t *e)
         }
         if (st->kind != SQ_K_CALL) continue;
         if (st->xf & SEQ_XF_WAIT) {
-            react_at = ns_of(st->t) + seq_wait_react_ns(st->dur_us);
-            det_at = ns_of(st->t) + seq_wait_detect_ns(st->dur_us, r->h.link_bit_ns ? r->h.link_bit_ns(r->h.ctx) : 0u);
+            react_at = ns_of(st->t) + wait_react(st);
+            det_at = ns_of(st->t) + wait_det(st, r->h.link_bit_ns ? r->h.link_bit_ns(r->h.ctx) : 0u);
             if (det_at > done) done = det_at;
             decide = false;
             gap = true;
@@ -952,7 +963,7 @@ static void hard_pass(seq_run_t *r, uint32_t bit_ns)
         const int64_t t = ns_of(st->t);
         const int64_t pe = st->dec && t - ns_of(st->dec - 1u) > prev_end ? t - ns_of(st->dec - 1u) : prev_end;   /* every path to it */
         if (st->xf & SEQ_XF_WAIT) {   /* the steps after it start once its edge is seen */
-            const int64_t d = t + seq_wait_detect_ns(st->dur_us, bit_ns);
+            const int64_t d = t + wait_det(st, bit_ns);
             if (d > prev_end) prev_end = d;
             continue;
         }

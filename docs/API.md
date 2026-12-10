@@ -4498,7 +4498,9 @@ def ramp_check(bp, n=20):
   are the pattern (1 to 32 bytes). `rx`, `tx` and `baud` default to the wiring's `uart_rx`, `uart_tx` and
   `uart_baud`. The steps after it count from when the pod saw the bytes, like after an edge: its result entry
   (`"cmd":"uart.wait_for"`, `"edge":"uart"`) has `measured_us` (that time, to about 0.2 ms: the pod polls
-  the UART's FIFO) and `waited_us`. A timeout is a `wait_timeout` fault. A UART session (`uart_proxy_start`)
+  the UART's FIFO) and `waited_us`. The first step after it comes at least 60 us after that time, whatever
+  the timeout (the time is already when the pod saw the bytes, so there is no 2.06 ms for a long timeout), and
+  hard steps after it run hard. A timeout is a `wait_timeout` fault. A UART session (`uart_proxy_start`)
   holding the UART refuses the run (`seq_wait_unavailable`, reason `uart`); the wait disarms the UART when it
   ends.
 - **CAN waits.** `bp.can.wait_for(0x123, timeout=50 * ms, data=b"\x01", ext=False)` waits for a received
@@ -4507,7 +4509,7 @@ def ramp_check(bp, n=20):
   step's time comes the frames already received are dropped, and the frames the wait reads are consumed
   (a later `can_read` sees the ones after the match). The steps after it count from when the pod saw the
   frame: its result entry (`"cmd":"can.wait_for"`, `"edge":"can"`) has `measured_us` (to about 0.2 ms) and
-  `waited_us`. A timeout is a `wait_timeout` fault.
+  `waited_us`; the reaction is 60 us, as after a UART wait. A timeout is a `wait_timeout` fault.
 - **Names that change.** A name assigned inside a block, or assigned before a block and again inside
   it, is a variable: the pod sets it when it gets to the assignment (it takes no time of its own), so a
   counter carries from one iteration to the next and the code after the block sees the value of the

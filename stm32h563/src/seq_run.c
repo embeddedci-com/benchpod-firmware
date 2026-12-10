@@ -736,6 +736,7 @@ SEQ_COLD static void uart_begin(seq_run_t *r, const seq_pstep_t *st)
     } else { r->res[r->next].ran = 2; faultm(r, r->next, can ? SEQ_FM_CAN_ARM : SEQ_FM_UART_ARM); r->next++; }
 }
 
+static void shift_t0(seq_run_t *r, int64_t d, bool plan);
 /* One poll of bp.uart.wait_for: the bytes since, matched against its pattern (the last bytes received). As wait_poll.
    bp.can.wait_for: the frames received since (8 a poll), the first with its id, ext and leading data. */
 SEQ_COLD static int uart_poll(seq_run_t *r)
@@ -768,7 +769,7 @@ SEQ_COLD static int uart_poll(seq_run_t *r)
         const int64_t shift = (int64_t)(s1 - (r->t0 + st->t));
         rs->ran = 1;
         rs->value = (double)shift / (double)(SEQ_TICKS_PER_S / 1000000u);
-        r->t0 += (uint64_t)shift;
+        shift_t0(r, shift, false);   /* the hard steps after it too (their strobe ticks count from ht0) */
         r->next++;
         return 1;
     }

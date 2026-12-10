@@ -370,7 +370,23 @@ static int h_wire(void *c, const char *name, char *out, size_t cap)
 {
     (void)c;
     if (!strcmp(name, "TRIG")) { snprintf(out, cap, "LA1"); return 0; }
+    if (!strcmp(name, "uart_rx")) { snprintf(out, cap, "LA3"); return 0; }
+    if (!strcmp(name, "uart_tx")) { snprintf(out, cap, "LA4"); return 0; }
+    if (!strcmp(name, "uart_baud")) { snprintf(out, cap, "115200"); return 0; }
     return -1;
+}
+/* a fake soft UART: "APP_OK" once the clock passes g_uart_at (0: never) */
+static uint64_t g_uart_at;
+static bool g_uart_sent;
+static int h_uart(void *c, int op, unsigned rx, unsigned tx, uint32_t baud, uint8_t *buf, size_t cap)
+{
+    (void)c; (void)rx; (void)tx; (void)baud;
+    if (op == SEQ_UART_BEGIN) { g_uart_sent = false; return 0; }
+    if (op != SEQ_UART_READ) return 0;
+    if (!g_uart_at || g_clock < g_uart_at || g_uart_sent || cap < 6) return 0;
+    g_uart_sent = true;
+    memcpy(buf, "APP_OK", 6);
+    return 6;
 }
 static void *h_alloc(size_t n) { g_alloc_live++; return calloc(1, n); }
 static void h_free(void *p) { if (p) g_alloc_live--; free(p); }
@@ -523,7 +539,7 @@ static const seq_hooks_t k_pod = {
     .release = h_free, .result = h_result, .split_prep = seq_pod_split_prep, .split_session = seq_pod_split_session,
     .link_bit_ns = h_bit, .mask = h_mask, .unmask = h_unmask, .split_exec = h_split_exec, .split_post = h_split_post, .split_poll = h_split_poll, .split_pre = h_split_pre,
     .hard_avail = h_hard_avail, .hard_arm = h_hard_arm, .hard_fire = h_hard_fire, .hard_wait = h_hard_wait, .hard_status = h_hard_status,
-    .hard_edge = h_hard_edge, .wait_pin = h_wait_pin,
+    .hard_edge = h_hard_edge, .wait_pin = h_wait_pin, .uart = h_uart,
 };
 
 static _Alignas(8) uint8_t g_work[SEQ_CC_WORK + 64];
@@ -1800,6 +1816,39 @@ static void test_cap_run(void)
 
 
 /* ---- waits (phase 4): wait_for and start_on on the fake latch ---- */
+/* The hard steps after a UART wait: armed on the time the bytes were seen and applied by the strobe; the fast
+   reaction even with a long timeout (the wait's time is when the executor saw them). */
+static void test_uart_wait_hard(void)
+{
+    printf("  uart wait: the hard steps after it applied, the fast reaction\n");
+    seq_run_t r; seq_err_t e;
+    static const char *k =
+        "def f(bp):\n"
+        "    bp.uart.wait_for(b\"APP_OK\", timeout=5 * s)\n"
+        "    bp.gpio(5).high()\n"
+        "    sleep(100 * us)\n"
+        "    bp.gpio(5).low()\n";
+    hard_reset();
+    seq_hard_k_cache = 0.096 * (1 + 39e-6);
+    CHECK(prep(&r, k, NULL, &e) == 0, "prepare: %s", e.msg);
+    unsigned w = 0;
+    while (w < r.nsteps && !(r.steps[w].xf & SEQ_XF_WAIT)) w++;
+    CHECK(w + 3 < r.nsteps && r.steps[w].wedge == SEQ_EDGE_UART, "the wait step %u", w);
+    if (w + 3 >= r.nsteps) { seq_run_free(&r); return; }
+    const int64_t react = (int64_t)(r.steps[w + 1].t - r.steps[w].t) * 4;
+    CHECK(react >= (int64_t)SEQ_WAIT_REACT_NS && react < (int64_t)SEQ_WAIT_REACT_NS + 20000, "reaction %lld ns", (long long)react);
+    CHECK(r.steps[w + 1].level == SEQ_LV_HARD && r.steps[w + 3].level == SEQ_LV_HARD, "hard after the wait: %u %u", r.steps[w + 1].level, r.steps[w + 3].level);
+    g_uart_at = g_clock + 2350u * (SEQ_TICKS_PER_S / 1000u);   /* 2.35 s */
+    seq_run_sync(&r);
+    const char *res = r.result ? r.result : "";
+    CHECK(!r.failed && r.res[w].ran == 1, "the wait met: %s", res);
+    for (unsigned i = w + 1; i < r.nsteps; i++)
+        if (r.steps[i].kind == SQ_K_CALL) CHECK(r.res[i].hard == SEQ_HR_APPLIED && r.res[i].ran == 1, "step %u: hard %u (%s)", i, r.res[i].hard, res);
+    CHECK(!strstr(res, "guarantee_broken") && !strstr(res, "not applied"), "result: %s", res);
+    g_uart_at = 0;
+    seq_run_free(&r);
+}
+
 static void test_wait(void)
 {
     printf("  wait: wait_for, start_on, timeouts, refusals\n");
@@ -2133,6 +2182,7 @@ int main(void)
     test_wait();
     test_loop_drift();
     test_loop_reads();
+    test_uart_wait_hard();
     test_read();
     if (fails) { printf("test_seq_split: %d of %d checks FAILED\n", fails, checks); return 1; }
     printf("test_seq_split: all %d checks passed\n", checks);
