@@ -825,6 +825,11 @@ module top (
         .psram_io0(psram_io0), .psram_io1(psram_io1), .psram_io2(psram_io2), .psram_io3(psram_io3));
 
     // ---- shared signal-engine control plane (v2: 14 LA channels; GATEWARE_VERSION below) ----
+    // GATEWARE_VERSION 71 = v70 + EDGE-SWITCHED REPLAY FIXES (timed sequences 5c, fault sets switched by an
+    // edge with STROBE_EDGE bit 6): a replay the edge latch started and the STM32's chip select deferred
+    // keeps the edge's timestamp (v70 overwrote it with the replay start); while bit 6 is set, BUSY (PG1)
+    // is the edge latch (high = fired) instead of the capture/LA busy, so the firmware polls a GPIO and
+    // no SPI frame defers the replay.  STROBE_EDGE without bit 6, or 0, gives BUSY back.
     // GATEWARE_VERSION 70 = v69 + HARD TIMING (timed sequences, phase 4): the spare MCU-FPGA line
     // mcu_strobe (pin 48, STM32 PF15) replays the frames armed with STROBE_ARM (0x4A) into cmd_dispatch
     // on its rising edge; STROBE_STATUS (0x49) returns the timestamps of the apply, the last CAPTURE
@@ -1359,12 +1364,14 @@ module top (
 `else
     wire mcu_strobe_i = (mcu_strobe === 1'b1);   // benches that leave the pin unconnected
 `endif
-    engine_block #(.N(14), .GATEWARE_VERSION(8'd70), .FEATURES(IMG_FEATURES)) engines_i (
+    wire strobe_edge_sel, strobe_edge_hit;   // v71: BUSY shows the edge latch (see the busy assign)
+    engine_block #(.N(14), .GATEWARE_VERSION(8'd71), .FEATURES(IMG_FEATURES)) engines_i (
         .clk(clk), .rst(rst),
         .sck(sck), .mosi(mosi), .miso(miso), .csn(csn),
         .la(la), .mcu_strobe(mcu_strobe_i),
         .led_ctrl(led_ctrl),
         .i2c_la_busy(i2c_la_busy),
+        .strobe_edge_sel(strobe_edge_sel), .strobe_edge_hit(strobe_edge_hit),
         .wave_rclk(clk48), .wave_raddr(wave_raddr), .wave_rdata(wave_rdata),
         .dac_start(dac_start), .dac_stop(dac_stop_pulse),
         .dac_cotrig(dac_cotrig),
@@ -1393,8 +1400,9 @@ module top (
         .la_cap_divider(la_cap_divider), .la_sample(la_sample), .la_levels(la_levels)
     );
 
-    // BUSY (active low): any capture in flight or LA busy.
-    assign busy = ~(cap_busy_w | i2c_la_busy | la_busy);
+    // BUSY (active low): any capture in flight or LA busy.  v71: while STROBE_EDGE's bit 6 is set (a
+    // fault set armed on an edge), BUSY is the edge latch instead: high once it fired.
+    assign busy = strobe_edge_sel ? strobe_edge_hit : ~(cap_busy_w | i2c_la_busy | la_busy);
 
     // ---- Status LEDs on the iCE40 dedicated RGB-driver pads (SB_RGBA_DRV) ----
     localparam [7:0] LED_DUTY = 8'd8;         // ~3% duty — dim
