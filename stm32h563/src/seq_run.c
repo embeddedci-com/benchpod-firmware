@@ -1649,24 +1649,31 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
            where no timed step's window is close and no transfer or edge wait runs */
         if (!r->pump_in) r->pump_in = now;
         else if (now - r->pump_in > ns_ticks(SEQ_YIELD_NS) && r->async < 0 && !r->wst && next_window(r, now) > SEQ_SPIN_TICKS) {
-            r->yields++;
             /* monitors keep their cadence (a tick's yield was a 1 to 2.4 ms gap, bench): the pings answered here, the
                other tasks get the time to the next sample, which slips by the wake's latency (tens of us) at most */
-            if (r->mon_on && r->h.sleep_until && r->h.serve && serve_count(r, r->h.serve(r->h.ctx)) != 2) {
+            if (r->mon_on && r->h.sleep_until) {
+                /* never a tick with monitors, other work waiting or not (bench 9: 6 tick yields, 2 ms gaps each): the
+                   worker runs nothing but this run's pings until it ends, and the sleep gives the other tasks the CPU */
+                if (r->h.serve) serve_count(r, r->h.serve(r->h.ctx));
                 uint64_t m = mon_next(r);
                 if (r->md_min < m) m = r->md_min;
+                now = now_ext(r);
                 if (m > now + SEQ_SPIN_TICKS) m = now + SEQ_SPIN_TICKS;
                 if (m > now + ns_ticks(SEQ_YIELD_MON_NS)) {
                     r->h.sleep_until(r->h.ctx, (uint32_t)m);
+                    r->yields++;
                     r->y_mon++;
                     r->cold = true;
                     r->pump_in = 0;
                     continue;
                 }
+                /* a sample just ahead: it first, the yield on a later pass */
+            } else {
+                r->yields++;
+                r->y_tick++;
+                posts(r);
+                return SEQ_PUMP_PENDING;
             }
-            r->y_tick++;
-            posts(r);
-            return SEQ_PUMP_PENDING;
         }
         if (r->phase == 1u && r->cap.state == SEQ_CAPS_ARMED) {   /* the capture's start, before the trigger and the steps */
             if (cap_start(r, now) == 1) return SEQ_PUMP_PENDING;

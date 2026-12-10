@@ -2645,7 +2645,7 @@ static void test_safety(void)
     CHECK(r.mon[0].max_gap < 2u * r.mon[0].every, "max gap %lu ticks", (unsigned long)r.mon[0].max_gap);
     seq_run_free(&r);
     /* bench item 9: samples with no room to sleep between them; the yield (every 20 ms) answers the pings and sleeps
-       to the next sample instead of giving a tick away (a 1 to 2.4 ms gap) */
+       to the next sample instead of giving a tick away (a 1 to 2.4 ms gap), other work waiting (pass 1) or not */
     {
         seq_hooks_t h = k_pod;
         h.serve = h_serve;
@@ -2668,11 +2668,11 @@ static void test_safety(void)
             res = r.result ? r.result : "";
             if (!pass) CHECK(strstr(res, "\"yield\":{\"tick\":0,\"mon_sleep\":") && r.y_mon == r.yields && r.y_served == r.yields,
                              "k9 yield counters: %s", strstr(res, "\"yield\"") ? strstr(res, "\"yield\"") : res);
-            else CHECK(r.y_tick == r.yields && r.y_busy >= r.yields, "k9 busy: tick %u busy %u", (unsigned)r.y_tick, (unsigned)r.y_busy);
-            if (!pass) CHECK(r.yields >= 3 && g_serves >= r.yields && r.mon[0].max_gap < 2u * r.mon[0].every,
-                             "k9: yields %u serves %u max gap %.1f us", (unsigned)r.yields, g_serves, (double)r.mon[0].max_gap / 250.0);
-            else CHECK(r.yields >= 3 && r.mon[0].max_gap > 2u * r.mon[0].every, "k9: other work waits: the tick's yield (gap %.1f us)",
-                       (double)r.mon[0].max_gap / 250.0);
+            else CHECK(r.y_tick == 0 && r.y_mon == r.yields && r.y_busy >= r.yields, "k9 busy: tick %u mon_sleep %u busy %u",
+                       (unsigned)r.y_tick, (unsigned)r.y_mon, (unsigned)r.y_busy);
+            /* other work waiting too (bench 9 after d434e818: 6 tick yields, 2 ms gaps): never a tick with monitors */
+            CHECK(r.yields >= 3 && g_serves >= r.yields && r.mon[0].max_gap < 2u * r.mon[0].every,
+                  "k9 %d: yields %u serves %u max gap %.1f us", pass, (unsigned)r.yields, g_serves, (double)r.mon[0].max_gap / 250.0);
             seq_run_free(&r);
         }
     }
