@@ -363,14 +363,28 @@ static void test_seq_link(void) {
     ev_reset();
     drain();
     CHECK(s_ev_n == 1 && ev_find("bytes2:x") == 0 && !hw_worker_work_waiting(), "the held command ran first: %d events", s_ev_n);
-    /* its connection's next item waits behind it (the order on a connection), and so does everything after that */
+    /* its connection's next items are held behind it (the order on a connection); other connections' pings pass */
     ev_reset();
     hw_worker_submit_bytes(2, (const uint8_t *)"x", 1);
     hw_worker_submit_bytes(2, (const uint8_t *)"p", 1);
+    hw_worker_submit_bytes(2, (const uint8_t *)"y", 1);
     hw_worker_submit_bytes(3, (const uint8_t *)"p", 1);
-    CHECK(hw_worker_serve_light(1) == (2 | 15 << 4) && s_ev_n == 0, "the held connection's ping: %d events", s_ev_n);
+    CHECK(hw_worker_serve_light(1) == (2 | 12 << 4) && s_ev_n == 1 && ev_find("bytes3:p") == 0, "the held connection's ping: %d events", s_ev_n);
+    CHECK(!strcmp(hw_worker_busy_head(), "x"), "busy head %s", hw_worker_busy_head());
+    ev_reset();
     drain();
-    CHECK(s_ev_n == 3 && ev_find("bytes2:x") == 0 && ev_find("bytes2:p") == 1 && ev_find("bytes3:p") == 2, "in order: %d", s_ev_n);
+    CHECK(s_ev_n == 3 && ev_find("bytes2:x") == 0 && ev_find("bytes2:p") == 1 && ev_find("bytes2:y") == 2, "in order: %d", s_ev_n);
+    /* a long command keeps its place: the pings behind it wait */
+    {
+        static uint8_t big[300];
+        memset(big, 'z', sizeof(big));
+        ev_reset();
+        hw_worker_submit_bytes(2, big, sizeof(big));
+        hw_worker_submit_bytes(3, (const uint8_t *)"p", 1);
+        CHECK(hw_worker_serve_light(1) == (2 | 15 << 4) && s_ev_n == 0, "a long command was passed: %d events", s_ev_n);
+        drain();
+        CHECK(s_ev_n == 2 && ev_find("bytes2:z") == 0 && ev_find("bytes3:p") == 1, "long, in order: %d", s_ev_n);
+    }
     ev_reset();
     hw_worker_submit_bytes(1, (const uint8_t *)"p", 1);   /* the run's own connection waits for the run */
     CHECK(hw_worker_serve_light(1) == (2 | 14 << 4) && s_ev_n == 0, "the run's own connection was served");

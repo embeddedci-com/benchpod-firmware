@@ -59,7 +59,17 @@ SEQ_PATH_TEXT static int h_link(void *c, uint32_t *seen) { (void)c; *seen = s.se
 static void h_sleep_until(void *c, uint32_t at) { (void)c; s.ports->sleep_until(at); }
 /* A sync run's own connection waits for the run's reply (nothing of it is answered before); an async run's client polls
    its status on it (bench 9: busy_kind 14, every ping behind the polls) */
-static int h_serve(void *c) { (void)c; return s.live ? s.ports->serve(s.active ? -1 : s.conn) : 2; }
+static int h_serve(void *c)
+{
+    (void)c;
+    if (!s.live) return 2;
+    const int rc = s.ports->serve(s.active ? -1 : s.conn);
+    if ((rc & 3) == 2 && s.ports->busy_head) {
+        const char *hd = s.ports->busy_head();
+        if (hd && hd[0]) snprintf(s.run.y_head, sizeof(s.run.y_head), "%s", hd);
+    }
+    return rc;
+}
 #ifdef SEQ_CMD_TEST
 int (*seq_cmd_serve_hook(void))(void *) { return h_serve; }
 #endif

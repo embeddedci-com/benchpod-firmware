@@ -130,7 +130,7 @@ bool command_handler_light(int conn_id, const uint8_t *buf, size_t len) {
     static const char k_st[] = "\"op\":\"status\"", k_ab[] = "\"op\":\"abort\"";
     size_t i = 0;
     while (i < len) {   /* every line names one light verb, once (spaces anywhere: json.dumps writes ": ") */
-        char l[96];
+        char l[160];   /* a sequence status with the SDK's lease is over 100 */
         size_t n = 0;
         for (; buf[i] != '\n'; i++) {
             if (buf[i] == ' ' || buf[i] == '\t' || buf[i] == '\r') continue;

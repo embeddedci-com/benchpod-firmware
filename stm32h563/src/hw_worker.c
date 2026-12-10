@@ -214,37 +214,72 @@ static void submit_teardown(uint8_t kind, uint8_t bit, int conn_id) {
 void hw_worker_submit_closed(int conn_id)       { seq_link_lost(conn_id); submit_teardown(WK_CLOSED, PEND_CLOSED, conn_id); }
 void hw_worker_submit_tunnel_reset(int conn_id) { submit_teardown(WK_TUNNEL_RESET, PEND_RESET, conn_id); }
 
-/* One short command of another connection taken off the queue's head while a sequence runs, so the pings behind it
-   get answered (bench 9: a status at the head held every ping for the whole run). It goes first when the worker is
-   back (next_work), ahead of everything still queued, as it was. Small: a longer command keeps its place. */
-#define HW_HOLD_MAX 128u
-static struct { bool on; int16_t conn_id; uint16_t len; uint8_t data[HW_HOLD_MAX + 1u]; } s_hold;
+/* Commands of other connections taken off the queue's head while a sequence runs, so the pings behind them get
+   answered (bench 9: a status, then the SDK's own commands, held every ping for the whole run). Kept in order, short
+   ones only (a longer one keeps its place and stops the serving); a later item of a connection with one held is held
+   too, so each connection's order stays. They go first when the worker is back (next_work), as they were. Entries:
+   [conn_id lo][conn_id hi][len lo][len hi][bytes]. */
+#define HW_HOLD_BYTES 384u
+#define HW_HOLD_MAX   200u
+static struct { uint16_t rd, wr; uint8_t buf[HW_HOLD_BYTES]; } s_hold;
+static char s_busy_head[33];   /* the first bytes of the last command a run could not answer (timing.yield.head) */
 
-bool hw_worker_work_waiting(void) { return s_hold.on || (s_q && uxQueueMessagesWaiting(s_q) != 0); }
+static bool hold_any(void) { return s_hold.rd != s_hold.wr; }
+static bool hold_has(int conn_id) {
+    for (uint16_t o = s_hold.rd; o < s_hold.wr; o = (uint16_t)(o + 4u + (s_hold.buf[o + 2] | s_hold.buf[o + 3] << 8)))
+        if ((int16_t)(s_hold.buf[o] | s_hold.buf[o + 1] << 8) == conn_id) return true;
+    return false;
+}
+static bool hold_put(const cmd_work_t *w) {
+    if (w->len > HW_HOLD_MAX || s_hold.wr + 4u + w->len > HW_HOLD_BYTES) return false;
+    uint8_t *p = s_hold.buf + s_hold.wr;
+    p[0] = (uint8_t)w->conn_id; p[1] = (uint8_t)((uint16_t)w->conn_id >> 8); p[2] = (uint8_t)w->len; p[3] = (uint8_t)(w->len >> 8);
+    memcpy(p + 4, w->data, w->len);
+    s_hold.wr = (uint16_t)(s_hold.wr + 4u + w->len);
+    return true;
+}
+static bool hold_take(cmd_work_t *w) {
+    if (!hold_any()) return false;
+    const uint8_t *p = s_hold.buf + s_hold.rd;
+    w->kind = WK_BYTES; w->conn_id = (int16_t)(p[0] | p[1] << 8); w->len = (uint16_t)(p[2] | p[3] << 8); w->u32 = 0; w->req_id[0] = 0;
+    memcpy(w->data, p + 4, w->len);
+    w->data[w->len] = 0;
+    s_hold.rd = (uint16_t)(s_hold.rd + 4u + w->len);
+    if (s_hold.rd == s_hold.wr) s_hold.rd = s_hold.wr = 0;
+    return true;
+}
+static void note_head(const cmd_work_t *w) {
+    size_t n = 0;
+    for (size_t i = 0; i < w->len && n < sizeof(s_busy_head) - 1u; i++)
+        s_busy_head[n++] = w->data[i] >= 0x20 && w->data[i] < 0x7F && w->data[i] != '"' && w->data[i] != '\\' ? (char)w->data[i] : '.';
+    s_busy_head[n] = 0;
+}
+const char *hw_worker_busy_head(void) { return s_busy_head; }
+
+bool hw_worker_work_waiting(void) { return hold_any() || (s_q && uxQueueMessagesWaiting(s_q) != 0); }
 
 int hw_worker_serve_light(int skip_conn) {
     static cmd_work_t w;   /* the worker's task only; the loop's own item is not in use while a sequence runs */
     int rc = 0;
-    for (int n = 0; n < 4; n++) {
+    for (int n = 0, k = 0; n < 4 && k < HW_WORK_QUEUE_DEPTH; k++) {
         if (!s_q || xQueuePeek(s_q, &w, 0) != pdTRUE) break;
-        const bool other = w.kind == WK_BYTES && w.conn_id != skip_conn && !(s_hold.on && w.conn_id == s_hold.conn_id);
-        if (other && command_handler_light(w.conn_id, w.data, w.len)) {
+        const bool other = w.kind == WK_BYTES && w.conn_id != skip_conn;
+        const bool behind = other && hold_has(w.conn_id);
+        if (other && !behind && command_handler_light(w.conn_id, w.data, w.len)) {
             if (xQueueReceive(s_q, &w, 0) != pdTRUE) break;
             command_handler_process(w.conn_id, w.data, w.len);
             rc = 1;
+            n++;
             continue;
         }
-        if (other && !s_hold.on && w.len <= HW_HOLD_MAX) {   /* held back: the order on its connection stays */
-            if (xQueueReceive(s_q, &w, 0) != pdTRUE) break;
-            s_hold.on = true; s_hold.conn_id = w.conn_id; s_hold.len = w.len;
-            memcpy(s_hold.data, w.data, w.len);
-            s_hold.data[w.len] = 0;
-            n--;   /* it answered nothing */
+        if (other && !behind) note_head(&w);
+        if (other && hold_put(&w)) {   /* held: the order on its connection stays */
+            (void)xQueueReceive(s_q, &w, 0);
             continue;
         }
         return 2 | (int)(w.kind == WK_BYTES ? (w.conn_id == skip_conn ? 14u : 15u) : (w.kind & 0x0Fu)) << 4;
     }
-    if (s_hold.on) return 2 | 12 << 4;   /* the held command waits for the run's end */
+    if (hold_any()) return 2 | 12 << 4;   /* held commands wait for the run's end */
     return s_q && uxQueueMessagesWaiting(s_q) != 0 ? 2 | 13 << 4 : rc;
 }
 
@@ -259,7 +294,7 @@ static void teardown_done(int conn_id, uint8_t bit) {
 
 /* Worker: apply parked teardowns once the queue holds nothing that was submitted before them. */
 static void apply_parked_teardowns(void) {
-    if (s_hold.on || uxQueueMessagesWaiting(s_q) != 0) return;
+    if (hold_any() || uxQueueMessagesWaiting(s_q) != 0) return;
     for (int id = 0; id < HW_PEND_IDS; id++) {
         if (!s_parked[id]) continue;
         taskENTER_CRITICAL();
@@ -437,12 +472,7 @@ static void handle_work(cmd_work_t *w) {
 /* The next work item, or false when there is none or the head is a cloud command whose
    reply slot is still full (the net task empties it within a poll; it keeps its place). */
 static bool next_work(cmd_work_t *w) {
-    if (s_hold.on) {   /* serve_light's held command: it was ahead of everything queued */
-        w->kind = WK_BYTES; w->conn_id = s_hold.conn_id; w->len = s_hold.len; w->u32 = 0; w->req_id[0] = 0;
-        memcpy(w->data, s_hold.data, (size_t)s_hold.len + 1u);
-        s_hold.on = false;
-        return true;
-    }
+    if (hold_take(w)) return true;   /* serve_light's held commands: they were ahead of everything queued */
     if (xQueuePeek(s_q, w, 0) != pdTRUE) return false;
     if (w->kind == WK_CLOUD && w->u32 == s_cloud_gen && s_cloud_ready) return false;
     return xQueueReceive(s_q, w, 0) == pdTRUE;

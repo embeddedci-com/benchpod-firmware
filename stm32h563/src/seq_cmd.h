@@ -65,6 +65,7 @@ typedef struct {
        (seq_hooks_t.serve; skip_conn is the run's own). NULL: spin, none. */
     void (*sleep_until)(uint32_t at);
     int  (*serve)(int skip_conn);
+    const char *(*busy_head)(void);   /* the last command serve could not answer, its first bytes (timing.yield.head) */
     uint32_t (*misses)(bool clear);   /* seq_hooks_t.misses */
 } seq_ports_t;
 

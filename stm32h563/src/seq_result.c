@@ -506,9 +506,13 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
             if (r->opts.max_misses1) bp_emit(&e, ",\"max_misses\":%lu", (unsigned long)r->opts.max_misses1 - 1ul);
             if (r->yields) bp_emit(&e, ",\"yields\":%lu", (unsigned long)r->yields);
             if (r->yields || r->y_served || r->y_busy)
-                bp_emit(&e, ",\"yield\":{\"tick\":%lu,\"mon_sleep\":%lu,\"served\":%lu,\"busy\":%lu,\"busy_kind\":%u}",
+            {
+                bp_emit(&e, ",\"yield\":{\"tick\":%lu,\"mon_sleep\":%lu,\"served\":%lu,\"busy\":%lu,\"busy_kind\":%u",
                         (unsigned long)r->y_tick, (unsigned long)r->y_mon, (unsigned long)r->y_served, (unsigned long)r->y_busy,
                         (unsigned)r->y_busy_kind);
+                if (r->y_head[0]) { bp_emit_raw(&e, ",\"head\":"); bp_emit_jstr(&e, r->y_head); }
+                bp_emit_raw(&e, "}");
+            }
         }
         if (r->dec_late_n) {   /* flow: decisions that came late (t0 moved by them; see anchor_us) */
             char d[24];

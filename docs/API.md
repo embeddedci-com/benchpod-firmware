@@ -4716,10 +4716,11 @@ New top-level members (each only when the program uses it):
   answers queued pings (and `sequence` `status` or `abort`) and sleeps only to the next sample, other commands waiting or not, so the samples keep their cadence (the wake slips them by tens of us).
   `yield` says how they went: `tick` (a tick given away), `mon_sleep` (a sleep to the next sample), `served`
   (pings, and `sequence` `status` or `abort`, answered during the run), `busy` (other commands were waiting; a sync run
-  answers them after its end; one short command of another connection waits aside, so the pings behind it
-  are still answered) and `busy_kind` (the last of those: 15 a command other than ping, 14 one on a sync run's own
-  connection, 13 more pings than one pause answers, 12 the command waiting aside, 1 a console line, 2 a cloud command, 3 a
-  connection's close, 4 to 10 a tunnel reset or an update step).
+  answers them after its end; short commands of other connections wait aside, in order, so the pings behind
+  them are still answered) and `busy_kind` (the last of those: 15 a command other than ping, 14 one on a sync run's own
+  connection, 13 more pings than one pause answers, 12 commands waiting aside, 1 a console line, 2 a cloud command, 3 a
+  connection's close, 4 to 10 a tunnel reset or an update step) and `head` (diagnostics: the first bytes of the
+  last command of another connection that waited, non-printable bytes and quotes as `.`).
 
 An `async` run keeps the sync timing: the pod leaves its other work (polls, queued commands) only when the
 next timed step, monitor sample or `max_duration` timer is more than 4.5 ms away. A command sent during an

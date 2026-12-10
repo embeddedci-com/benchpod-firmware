@@ -455,6 +455,7 @@ typedef struct seq_run {
     uint32_t    warms;                /* the warm hook ran (timing.fpga.warms) */
     bool        cold;                 /* other code ran since the executor last did: warm before the next hard step */
     uint8_t     y_busy_kind;
+    char        y_head[33];           /* the last command a serve could not answer, its first bytes (timing.yield.head) */
     bool        wslow;                /* the wait idles between polls (its timeout is over SEQ_WAIT_SPIN_MAX_US) */
     uint64_t    w_set, w_dl;          /* the latch was set at; the wait times out at */
     uint64_t    u_last, u_spin0;      /* a UART/CAN wait: the last poll that read bytes; when its polling without a break began */
