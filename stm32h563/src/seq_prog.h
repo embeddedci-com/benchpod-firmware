@@ -223,6 +223,12 @@ enum {
     SEQ_E_STIM,             /* seq_stimulus_unavailable: a stimulus (its STIM step, `step`) cannot run; `bp` holds the reason
                                (target, too_many, segments, stim_loaded) */
 };
+/* timeline mode (seq_tl.h), apart from the list above so the two grow independently */
+enum {
+    SEQ_E_TL_STOPPED = 40,  /* seq_timeline_stopped: msg the reason */
+    SEQ_E_TL_GAP,           /* seq_timeline_gap: step the n, other the expected one */
+    SEQ_E_TL_FULL,          /* seq_timeline_full: step the free slots */
+};
 #define SEQ_MSG_MAX 144u
 #define SEQ_FIX_MAX 144u
 typedef struct {

@@ -69,8 +69,8 @@ static void wait_json(bp_emit_t *e, const seq_pstep_t *st, const seq_sres_t *rs,
     if (rs->hard & SEQ_HR_APPLIED) { char q[24]; bp_emit(e, ",\"fpga_ts\":%s", fmt_i64(rs->fpga_ts, q, sizeof(q))); }
     else bp_emit_raw(e, ",\"edge_from_poll\":true");
 }
-/* The fault's text: the executor's own (fault_id) written here, in the XIP image; as long as fault_msg holds. */
-static const char *fault_text(const seq_run_t *r, char *m, size_t cap)
+/* The executor's own fault texts (fault_id), written here, in the XIP image: the plain ones ("" for the others). */
+const char *seq_fm_text(unsigned id)
 {
     static const char *const k[] = {
         [SEQ_FM_REFUSED] = "the command was refused",
@@ -105,11 +105,17 @@ static const char *fault_text(const seq_run_t *r, char *m, size_t cap)
         [SEQ_FM_MAX_DURATION] = "an output was held past its max_duration",
         [SEQ_FM_MAX_MISSES] = "more timing misses than max_misses",
     };
+    return id < sizeof(k) / sizeof(k[0]) && k[id] ? k[id] : "";
+}
+
+/* The fault's text: the executor's own (fault_id) or its fault_msg. */
+static const char *fault_text(const seq_run_t *r, char *m, size_t cap)
+{
     const unsigned id = r->fault_id;
     const bool start = id == SEQ_FM_START_STATUS || id == SEQ_FM_START_EDGE;
     const seq_pstep_t *st = r->fault_step < r->nsteps ? &r->steps[r->fault_step] : NULL;
     if (id == SEQ_FM_NONE || id > SEQ_FM_LAST) return r->fault_msg;
-    if (id < sizeof(k) / sizeof(k[0]) && k[id]) snprintf(m, cap, "%s", k[id]);
+    if (seq_fm_text(id)[0]) snprintf(m, cap, "%s", seq_fm_text(id));
     else if (id == SEQ_FM_WAIT_STATUS || id == SEQ_FM_START_STATUS)
         snprintf(m, cap, "%s: the FPGA's edge latch did not answer", start ? "start_on" : "bp.wait_for");
     else if (!start && !st) m[0] = '\0';

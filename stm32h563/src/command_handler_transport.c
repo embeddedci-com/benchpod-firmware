@@ -143,6 +143,12 @@ bool command_handler_light(int conn_id, const uint8_t *buf, size_t len) {
         i++;
         /* or a resend of the running command (req_ids.h): it answers "running" with the run_id. A sync
            run's line is long (the SDK's carries its wiring): the raw line, not the copy. */
+        /* a timeline's ops (seq_tl.h: clock, tl_push, tl_poll, tl_close) as the SDK sends them, cmd and op first: a push
+           is long and its items have their own "cmd" (the copy holds its first 159 characters) */
+        static const char k_tl[] = "{\"cmd\":\"sequence\",\"op\":\"";
+        if (n > sizeof(k_tl) + 5u && !memcmp(l, k_tl, sizeof(k_tl) - 1u) &&
+            (!memcmp(l + sizeof(k_tl) - 1u, "tl_", 3) || !memcmp(l + sizeof(k_tl) - 1u, "clock\"", 6)))
+            continue;
         if (big) { if (!req_ids_running_raw(buf + start, i - 1u - start)) return false; continue; }
         unsigned ping = 0, seq = 0, cmd = 0, op = 0, opl = 0;
         for (size_t k = 0; k < n; k++) {

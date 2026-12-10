@@ -12,6 +12,8 @@
 #include "bp_json.h"
 #include "seq_run.h"
 
+struct seq_tl_args;
+
 typedef struct {
     /* The compiler (the xip_seq image on the pod). 0, SEQ_E_* (err filled), or SEQ_PORT_NO_BLOB with
        err.msg saying why the image cannot run. */
@@ -78,6 +80,13 @@ typedef struct {
     const char *(*busy_head)(void);   /* the last command serve could not answer, its first bytes (timing.yield.head) */
     void (*serve_parts)(uint32_t out[3]);   /* the last answer's parts in ns (timing.yield.serve_parts_ns) */
     uint32_t (*misses)(bool clear);   /* seq_hooks_t.misses */
+    /* Timelines (phase 6): the uptime clock (us), its value at the sequence clock's zero (seq_clock_acquire), the free
+       heap, and the timeline ops (seq_tl_op; the seqx image on the pod: SEQ_PORT_NO_BLOB with a->msg when it cannot
+       run). NULL: no timelines (clock answers 0). */
+    uint64_t (*now_us)(void);
+    uint64_t (*epoch_us)(void);
+    uint32_t (*heap_free)(void);
+    int (*tl)(struct seq_tl_args *a);
 } seq_ports_t;
 
 #define SEQ_PORT_NO_BLOB   100

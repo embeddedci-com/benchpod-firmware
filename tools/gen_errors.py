@@ -34,6 +34,9 @@ OUT_MD = os.path.join(REPO, "errors", "ERRORS.md")
 SURFACES = ("sdk", "cli", "mcp", "web")
 ARG_TYPES = ("int", "str")
 CODE_RE = re.compile(r"^BP\d{4}$")
+# Codes another open branch has taken (they land with its code) and that a later code may skip for now. The
+# branch that adds them removes them here. BP0116, BP0117: timed sequences 5c.
+RESERVED = {116, 117}
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 ARG_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 FIELD_RE = re.compile(r"\{([a-z0-9_]+)\}")
@@ -57,6 +60,8 @@ def validate(cat):
         if not CODE_RE.match(code):
             errors.append(f"{where}: codes look like BP0001")
             continue
+        while expected in RESERVED and int(code[2:]) != expected:
+            expected += 1
         if int(code[2:]) != expected:
             errors.append(f"{where}: codes must be in order without gaps (expected BP{expected:04d}); "
                           "never renumber: add new codes at the end")

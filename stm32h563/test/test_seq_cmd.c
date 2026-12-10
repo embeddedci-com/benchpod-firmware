@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "seq_cmd.h"
+#include "seq_tl.h"
 #include "b64url.h"
 #include "cmd_gate.h"
 #include "bp_json.h"
@@ -44,8 +45,15 @@ static size_t p_result(const seq_run_t *r, char *out, size_t cap) { return seq_r
 int (*seq_cmd_serve_hook(void))(void *);   /* seq_cmd.c, built with SEQ_CMD_TEST */
 static unsigned g_serves; static int g_serve_skip = -1;
 static int p_serve(int skip) { g_serves++; g_serve_skip = skip; return 0; }
+/* timelines: the uptime clock is the fake tick count (the sequence clock's zero is 0 us) */
+static uint64_t p_now_us(void) { return (uint32_t)g_clock / (uint32_t)(SEQ_TICKS_PER_S / 1000000u); }
+static uint64_t p_epoch_us(void) { return 0; }
+static uint32_t g_heap = 65536;
+static uint32_t p_heap(void) { return g_heap; }
+static int p_tl(seq_tl_args_t *a) { return seq_tl_op(a); }
 static const seq_ports_t k_ports = { .compile = p_compile, .prepare = seq_prepare, .result = p_result, .exec = p_exec, .gate = p_gate, .ticks = p_ticks,
-                                     .idle = p_idle, .serve = p_serve, .wire = p_wire, .alloc = p_alloc, .release = p_free };
+                                     .idle = p_idle, .serve = p_serve, .wire = p_wire, .alloc = p_alloc, .release = p_free,
+                                     .now_us = p_now_us, .epoch_us = p_epoch_us, .heap_free = p_heap, .tl = p_tl };
 
 static char g_reply[2048];
 static seq_fail_t g_fail;
@@ -461,6 +469,223 @@ static void test_origin_drop(void)
     }
 }
 
+/* ---- timelines (seq_tl.h) ---- */
+
+static char g_tl_ran[512];   /* the commands the timeline's items ran, in order */
+static void tl_exec(int conn, const char *json, char *reply, size_t cap)
+{
+    (void)conn; g_ncalls++; g_clock += 2500;
+    if (strlen(g_tl_ran) + strlen(json) + 2 < sizeof(g_tl_ran)) { strcat(g_tl_ran, json); strcat(g_tl_ran, "\n"); }
+    if (strstr(json, "\"cmd\":\"ping\"")) snprintf(reply, cap, "{\"status\":\"error\",\"code\":\"BP0031\",\"message\":\"refused here\"}\n");
+    else snprintf(reply, cap, strstr(json, "adc_read") ? "{\"status\":\"ok\",\"data\":{\"source\":\"ext\",\"mv\":1500,\"uv\":1500123}}\n" : "{\"status\":\"ok\"}\n");
+}
+static const seq_ports_t k_tports = { .compile = p_compile, .prepare = seq_prepare, .result = p_result, .exec = tl_exec, .gate = p_gate, .ticks = p_ticks,
+                                      .idle = p_idle, .serve = p_serve, .wire = p_wire, .alloc = p_alloc, .release = p_free,
+                                      .now_us = p_now_us, .epoch_us = p_epoch_us, .heap_free = p_heap, .tl = p_tl };
+static int tcmd(const char *json)
+{
+    bp_emit_t e;
+    bp_emit_init(&e, g_reply, sizeof(g_reply));
+    seq_link_seen(3);
+    return seq_cmd(&k_tports, 3, json, &e, &g_fail);
+}
+/* the pod's time (us) and ns after the epoch, plus ms */
+static uint64_t tl_at(double ms) { return (uint64_t)((int64_t)p_now_us() * 1000 + (int64_t)(ms * 1e6)) / 4u * 4u; }
+static void tl_pump(int loops)
+{
+    for (int i = 0; i < loops && seq_cmd_running(); i++) { seq_link_seen(3); seq_cmd_poll(&k_tports); p_idle(); }
+}
+static int tl_push(const char *items)
+{
+    char q[1600];
+    snprintf(q, sizeof(q), "{\"cmd\":\"sequence\",\"op\":\"tl_push\",\"run_id\":%u,\"items\":[%s]}", g_run_id, items);
+    return tcmd(q);
+}
+static int tl_poll(unsigned ack)
+{
+    char q[128];
+    snprintf(q, sizeof(q), "{\"cmd\":\"sequence\",\"op\":\"tl_poll\",\"run_id\":%u,\"ack\":%u}", g_run_id, ack);
+    return tcmd(q);
+}
+static int tl_open_r(const char *report, const char *extra)
+{
+    char q[400];
+    snprintf(q, sizeof(q), "{\"cmd\":\"sequence\",\"op\":\"run\",\"async\":true,\"timeout_s\":600,\"link_timeout_ms\":2000,"
+             "\"timeline\":{\"lead_us\":50000,\"report\":\"%s\"}%s}", report, extra);
+    bp_emit_t e;
+    bp_emit_init(&e, g_reply, sizeof(g_reply));
+    const int rc = seq_cmd(&k_tports, 3, q, &e, &g_fail);
+    const char *p = strstr(g_reply, "\"run_id\":");
+    if (rc == 0 && p) g_run_id = (unsigned)atoi(p + 9);
+    return rc;
+}
+static int tl_open(const char *extra) { return tl_open_r("faults", extra); }
+static char g_item[4][220];
+static const char *item(int k, unsigned n, uint64_t t_ns, const char *bi, const char *req)
+{
+    snprintf(g_item[k], sizeof(g_item[k]), "{\"n\": %u, \"t_ns\": %llu, \"bi\": \"%s\", \"req\": %s}", n, (unsigned long long)t_ns, bi, req);
+    return g_item[k];
+}
+
+static void test_timeline(void)
+{
+    int rc;
+    g_clock = 0x1000;
+    /* the clock op: any time */
+    CHECK(tcmd("{\"cmd\":\"sequence\",\"op\":\"clock\"}") == 0 && strstr(g_reply, "\"now_us\":") && strstr(g_reply, "\"run_id\":0"), "clock: %s", g_reply);
+    seq_cmd_reset(&k_tports);
+    /* the SDK's wrapper: finally around an open body */
+    upload("@on_pod\ndef timeline_block(bp):\n    try:\n        pass\n    finally:\n        bp.gpio(1).low()\n", false, &rc);
+    CHECK(rc == 0, "compile: %s", g_reply);
+    /* refusals at open */
+    CHECK(tcmd("{\"cmd\":\"sequence\",\"op\":\"run\",\"timeline\":{},\"link_timeout_ms\":2000}") < 0 && g_fail.kind == SEQ_X_BAD &&
+          strstr(g_fail.msg, "async"), "sync timeline: %d %s", g_fail.kind, g_fail.msg);
+    CHECK(tcmd("{\"cmd\":\"sequence\",\"op\":\"run\",\"async\":true,\"timeline\":{}}") < 0 && strstr(g_fail.msg, "link_timeout_ms"), "no link timeout: %s", g_fail.msg);
+    g_heap = 20000;
+    CHECK(tl_open("") < 0 && g_fail.kind == SEQ_X_ERR && g_fail.err.code == SEQ_E_TOO_LONG, "short heap: %d", g_fail.kind);
+    CHECK(!seq_cmd_running(), "not running after a refused open");
+    g_heap = 65536;
+    /* open */
+    CHECK(tl_open(",\"stop_on\":[\"step_error\"]") == 0 && strstr(g_reply, "\"timeline\":{\"epoch_us\":0,") && strstr(g_reply, "\"depth\":32") &&
+          strstr(g_reply, "\"batch_max\":8") && seq_cmd_running(), "open: %s", g_reply);
+    CHECK(tcmd("{\"cmd\":\"sequence\",\"op\":\"clock\"}") == 0 && strstr(g_reply, "\"run_id\":") && !strstr(g_reply, "\"run_id\":0"), "clock in a run: %s", g_reply);
+    tl_pump(3);
+    /* three items, blanks as json.dumps writes them, cmd not first in one */
+    g_tl_ran[0] = 0;
+    char items[1200];
+    snprintf(items, sizeof(items), "%s, %s,%s", item(0, 1, tl_at(10), "gpio.high", "{\"cmd\": \"gpio\", \"la\": 2, \"mode\": \"output\", \"level\": 1}"),
+             item(1, 2, tl_at(20), "adc_read", "{\"source\": \"ext\", \"cmd\": \"adc_read\"}"),
+             item(2, 3, tl_at(30), "gpio.low", "{\"cmd\":\"gpio\",\"la\":2,\"mode\":\"output\",\"level\":0}"));
+    CHECK(tl_push(items) == 0 && strstr(g_reply, "\"refused\":[]") && strstr(g_reply, "\"acc\":3") && strstr(g_reply, "\"free\":29") &&
+          strstr(g_reply, "\"state\":\"open\""), "push: %s", g_reply);
+    /* resent: ignored; a gap: refused whole */
+    CHECK(tl_push(items) == 0 && strstr(g_reply, "\"acc\":3") && strstr(g_reply, "\"free\":29"), "dup: %s", g_reply);
+    CHECK(tl_push(item(0, 5, tl_at(40), "gpio.high", "{\"cmd\":\"gpio\",\"la\":2,\"mode\":\"output\",\"level\":1}")) < 0 &&
+          g_fail.kind == SEQ_X_ERR && g_fail.err.code == SEQ_E_TL_GAP && g_fail.err.step == 5 && g_fail.err.other == 4, "gap: %d", g_fail.err.code);
+    CHECK(tl_push(item(0, 4, 4, "gpio.high", "{\"cmd\":\"gpio\",\"la\":2,\"mode\":\"output\",\"level\":1}")) < 0 &&
+          g_fail.err.code == SEQ_E_TIME_BACKWARDS, "backwards: %d", g_fail.err.code);
+    CHECK(tl_push(item(0, 4, 6, "gpio.high", "{}")) < 0 && strstr(g_fail.msg, "multiple of 4"), "t_ns: %s", g_fail.msg);
+    tl_pump(60);
+    CHECK(!strcmp(g_tl_ran, "{\"cmd\":\"gpio\",\"la\":2,\"mode\":\"output\",\"level\":1}\n{\"cmd\":\"adc_read\",\"source\":\"ext\"}\n"
+                            "{\"cmd\":\"gpio\",\"la\":2,\"mode\":\"output\",\"level\":0}\n"), "ran: %s", g_tl_ran);
+    CHECK(tl_poll(0) == 0 && strstr(g_reply, "\"done\":3") && strstr(g_reply, "\"faults\":[]") && strstr(g_reply, "\"state\":\"open\"") &&
+          strstr(g_reply, "\"n\":2,\"ok\":true") && strstr(g_reply, "\"data\":{\"source\":\"ext\",\"mv\":1500,\"uv\":1500123}") &&
+          strstr(g_reply, "\"level\":\"best_effort\"") && !strstr(g_reply, "\"n\":1,"), "poll: %s", g_reply);
+    {   /* the read ran at its time: issued_ns from the epoch, late_ns small */
+        const char *is = strstr(g_reply, "\"issued_ns\":"), *ln = strstr(g_reply, "\"late_ns\":");
+        CHECK(is && ln && atof(ln + 10) >= 0 && atof(ln + 10) < 100e3, "late: %s", g_reply);
+    }
+    CHECK(tl_poll(1) == 0 && strstr(g_reply, "\"out\":[]"), "acked: %s", g_reply);
+    /* late arrival: queued, runs at once, a timing fault with late_arrival */
+    g_tl_ran[0] = 0;
+    CHECK(tl_push(item(0, 4, tl_at(-5), "gpio.high", "{\"cmd\":\"gpio\",\"la\":2,\"mode\":\"output\",\"level\":1}")) == 0 && strstr(g_reply, "\"acc\":4"),
+          "late push: %s", g_reply);
+    tl_pump(5);
+    CHECK(tl_poll(1) == 0 && strstr(g_reply, "\"cat\":\"timing\",\"n\":4") && strstr(g_reply, "\"late_arrival\":true") && strstr(g_reply, "\"late_us\":") &&
+          strstr(g_reply, "\"done\":4"), "late arrival: %s", g_reply);
+    CHECK(strlen(g_tl_ran) > 0, "the late item ran");
+    /* a setup-only command and an unknown built-in: refused (step_error), and stop_on step_error stops the timeline */
+    snprintf(items, sizeof(items), "%s,%s", item(0, 5, tl_at(10), "set_la_voltage", "{\"cmd\":\"la_voltage\",\"mv\":3300}"),
+             item(1, 6, tl_at(20), "gpio.high", "{\"cmd\":\"gpio\",\"la\":2,\"mode\":\"output\",\"level\":0}"));
+    CHECK(tl_push(items) == 0 && strstr(g_reply, "{\"n\":5,\"code\":\"BP0101\",\"name\":\"seq_step_not_timed\"") &&
+          strstr(g_reply, "{\"n\":6,\"code\":\"BP0100\"") && strstr(g_reply, "\"state\":\"stopped\"") && strstr(g_reply, "\"reason\":\"fault step_error\""),
+          "refused: %s", g_reply);
+    CHECK(tl_push(item(0, 7, tl_at(30), "gpio.low", "{\"cmd\":\"gpio\",\"la\":2,\"mode\":\"output\",\"level\":0}")) < 0 &&
+          g_fail.err.code == SEQ_E_TL_STOPPED && !strcmp(g_fail.err.msg, "fault step_error"), "stopped: %d %s", g_fail.err.code, g_fail.err.msg);
+    g_tl_ran[0] = 0;
+    tl_pump(50);
+    CHECK(!seq_cmd_running() && !strcmp(g_tl_ran, "{\"cmd\":\"gpio\",\"la\":1,\"mode\":\"output\",\"level\":0}\n"), "finally ran: %s", g_tl_ran);
+    CHECK(tl_poll(0) == 0 && strstr(g_reply, "\"state\":\"stopped\""), "poll after the end: %s", g_reply);
+    const char *res = last_result();
+    CHECK(strstr(res, "\"status\":\"failed\"") && strstr(res, "\"sec\":\"finally\""), "result: %s", res);
+
+    /* report all, a failing item that does not stop it, then close with drain */
+    CHECK(tl_open(",\"stop_on\":[\"timing\"]") == 0, "open 2: %s", g_reply);
+    tl_pump(3);
+    g_tl_ran[0] = 0;
+    snprintf(items, sizeof(items), "%s,%s,%s", item(0, 1, tl_at(10), "gpio.high", "{\"cmd\":\"gpio\",\"la\":2,\"mode\":\"output\",\"level\":1}"),
+             item(1, 2, tl_at(15), "ping", "{\"cmd\":\"ping\"}"),
+             item(2, 3, tl_at(20), "gpio.low", "{\"cmd\":\"gpio\",\"la\":2,\"mode\":\"output\",\"level\":0}"));
+    rc = tl_push(items);
+    CHECK(rc == 0 && strstr(g_reply, "\"refused\":[]") && strstr(g_reply, "\"acc\":3"), "push 2: %s", g_reply);
+    CHECK(tcmd("{\"cmd\":\"sequence\",\"op\":\"tl_close\",\"run_id\":0,\"drain\":true}") < 0 && g_fail.kind == SEQ_X_NO_PROGRAM, "close: wrong run");
+    char q[128];
+    snprintf(q, sizeof(q), "{\"cmd\":\"sequence\",\"op\":\"tl_close\",\"run_id\":%u,\"drain\":true}", g_run_id);
+    CHECK(tcmd(q) == 0 && strstr(g_reply, "\"closing\":true"), "close drain: %s", g_reply);
+    CHECK(tl_push(item(0, 4, tl_at(30), "gpio.low", "{\"cmd\":\"gpio\",\"la\":2,\"mode\":\"output\",\"level\":0}")) < 0 &&
+          g_fail.err.code == SEQ_E_TL_STOPPED && !strcmp(g_fail.err.msg, "closed"), "push after close: %s", g_fail.err.msg);
+    tl_pump(100);
+    CHECK(!seq_cmd_running(), "drained and ended");
+    CHECK(tl_poll(0) == 0 && strstr(g_reply, "\"done\":3") && strstr(g_reply, "\"cat\":\"step_error\",\"n\":2,\"code\":\"BP0031\",\"message\":\"refused here\"") &&
+          strstr(g_reply, "\"n\":2,\"ok\":false") && strstr(g_reply, "\"state\":\"done\"") && strstr(g_reply, "\"reason\":\"closed\""), "drained: %s", g_reply);
+    res = last_result();
+    CHECK(strstr(res, "\"status\":\"done\""), "result 2: %s", res);
+
+    /* close without drain: the queue is dropped, finally runs, aborted */
+    CHECK(tl_open("") == 0, "open 3: %s", g_reply);
+    tl_pump(3);
+    snprintf(items, sizeof(items), "%s", item(0, 1, tl_at(500), "gpio.high", "{\"cmd\":\"gpio\",\"la\":2,\"mode\":\"output\",\"level\":1}"));
+    CHECK(tl_push(items) == 0, "push 3");
+    snprintf(q, sizeof(q), "{\"cmd\":\"sequence\",\"op\":\"tl_close\",\"run_id\":%u,\"drain\":false}", g_run_id);
+    g_tl_ran[0] = 0;
+    CHECK(tcmd(q) == 0, "close now");
+    tl_pump(50);
+    CHECK(!seq_cmd_running() && !strstr(g_tl_ran, "\"level\":1"), "dropped: %s", g_tl_ran);
+    CHECK(tl_poll(0) == 0 && strstr(g_reply, "\"state\":\"stopped\"") && strstr(g_reply, "\"reason\":\"abort\"") && strstr(g_reply, "\"skipped\":1"),
+          "aborted: %s", g_reply);
+
+    /* the link: silent past link_timeout_ms trips it */
+    CHECK(tl_open("") == 0, "open 4");
+    for (int i = 0; i < 3000 && seq_cmd_running(); i++) { seq_cmd_poll(&k_tports); p_idle(); }
+    CHECK(!seq_cmd_running() && tl_poll(0) == 0 && strstr(g_reply, "\"reason\":\"link\""), "link: %s", g_reply);
+
+    /* depth 16 on a short heap, a full ring, the outbox with report all */
+    g_heap = 30000;
+    CHECK(tl_open_r("all", "") == 0 && strstr(g_reply, "\"depth\":16"), "open 5: %s", g_reply);
+    g_heap = 65536;
+    tl_pump(3);
+    unsigned n = 0;
+    for (int b = 0; b < 2; b++) {
+        char *o = items;
+        for (int k = 0; k < 8; k++) {
+            n++;
+            o += snprintf(o, (size_t)(items + sizeof(items) - o), "%s{\"n\":%u,\"t_ns\":%llu,\"bi\":\"gpio.high\",\"req\":{\"cmd\":\"gpio\",\"la\":2,\"mode\":\"output\",\"level\":1}}",
+                         k ? "," : "", n, (unsigned long long)tl_at(100 + n));
+        }
+        CHECK(tl_push(items) == 0 && strstr(g_reply, b ? "\"free\":0" : "\"free\":8"), "fill %d: %s", b, g_reply);
+    }
+    CHECK(tl_push(item(0, 17, tl_at(200), "gpio.low", "{\"cmd\":\"gpio\",\"la\":2,\"mode\":\"output\",\"level\":0}")) < 0 &&
+          g_fail.err.code == SEQ_E_TL_FULL && g_fail.err.step == 0, "full: %d", g_fail.err.code);
+    tl_pump(300);
+    {   /* paged: the reply's room cuts both lists at one o; ack the highest seen, poll again */
+        unsigned ack = 0, seen = 0;
+        for (int k = 0; k < 10; k++) {
+            CHECK(tl_poll(ack) == 0 && strstr(g_reply, "\"done\":16"), "report all: %s", g_reply);
+            for (const char *o = strstr(g_reply, "{\"o\":"); o; o = strstr(o + 1, "{\"o\":")) { const unsigned v = (unsigned)atoi(o + 5); if (v > ack) ack = v; seen++; }
+            if (!strstr(g_reply, "\"more\":true")) break;
+        }
+        CHECK(ack == 16 && seen == 16, "paged: ack %u seen %u", ack, seen);
+    }
+    /* more than the outbox holds, never read: counted as lost, the run goes on */
+    for (int b = 0; b < 6; b++) {
+        char *o = items;
+        for (int k = 0; k < 8; k++) {
+            n++;
+            o += snprintf(o, (size_t)(items + sizeof(items) - o), "%s{\"n\":%u,\"t_ns\":%llu,\"bi\":\"gpio.high\",\"req\":{\"cmd\":\"gpio\",\"la\":2,\"mode\":\"output\",\"level\":1}}",
+                         k ? "," : "", n, (unsigned long long)tl_at(5 + k));
+        }
+        CHECK(tl_push(items) == 0, "more %d: %s", b, g_reply);
+        tl_pump(30);
+    }
+    CHECK(seq_cmd_running() && tl_poll(0) == 0 && strstr(g_reply, "\"lost\":") && !strstr(g_reply, "\"lost\":0") && strstr(g_reply, "\"more\":true"),
+          "lost: %s", g_reply);
+    snprintf(q, sizeof(q), "{\"cmd\":\"sequence\",\"op\":\"tl_close\",\"run_id\":%u,\"drain\":true}", g_run_id);
+    CHECK(tcmd(q) == 0, "close 5");
+    tl_pump(100);
+    CHECK(!seq_cmd_running(), "ended 5");
+    seq_cmd_reset(&k_tports);
+}
+
 int main(void)
 {
     g_clock = 0x1000;
@@ -470,6 +695,7 @@ int main(void)
     test_link();
     test_origin_drop();
     test_utf8_and_hash();
+    test_timeline();
     seq_cmd_reset(&k_ports);
     CHECK(g_live == 0, "leak %u", g_live);
     if (fails) { printf("test_seq_cmd: %d FAILED\n", fails); return 1; }

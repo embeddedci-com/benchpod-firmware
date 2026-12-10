@@ -118,6 +118,7 @@ enum {
     XIP_SEQX_FN_SELFTEST = 0,  /* uint32_t (*)(uint32_t seed) */
     XIP_SEQX_FN_PREPARE_X,     /* int (*)(seq_prepare_args_t *): seq_prep_x (seq_run.h), after XIP_SEQP_FN_PREPARE */
     XIP_SEQX_FN_RESULT,        /* int (*)(seq_result_args_t *): seq_result_json (seq_run.h), after the last step */
+    XIP_SEQX_FN_TL,            /* int (*)(seq_tl_args_t *): seq_tl_op (seq_tl.h), a timeline's open, push, poll, close */
     XIP_SEQX_FN_COUNT
 };
 

@@ -7,6 +7,7 @@
 #include "xip_image.h"
 #include "seq_prog.h"
 #include "seq_run.h"
+#include "seq_tl.h"
 
 #include <stdint.h>
 
@@ -38,10 +39,20 @@ static int result_entry(void *ctx)
     return 0;
 }
 
+/* A timeline's op (seq_tl.c). Its items plan best effort here: the pod's split (the bounded level) is the seqp
+   image's, r->h.split_prep is NULL after prepare. */
+static int tl_entry(void *ctx)
+{
+    seq_tl_args_t *a = (seq_tl_args_t *)ctx;
+    a->plan = NULL;
+    return seq_tl_op(a);
+}
+
 __attribute__((section(".xip_seqx.table"), used))
 const xip_table_t xip_seqx_table = {
     XIP_TABLE_MAGIC, XIP_SEQX_ABI, XIP_SEQX_FN_COUNT,
     { [XIP_SEQX_FN_SELFTEST] = (const void *)selftest,
       [XIP_SEQX_FN_PREPARE_X] = (const void *)prepare_x_entry,
-      [XIP_SEQX_FN_RESULT] = (const void *)result_entry },
+      [XIP_SEQX_FN_RESULT] = (const void *)result_entry,
+      [XIP_SEQX_FN_TL] = (const void *)tl_entry },
 };

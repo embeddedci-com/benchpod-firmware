@@ -8,6 +8,8 @@
 
 bool     seq_clock_acquire(void);
 void     seq_clock_release(void);
+/* The uptime clock (time_us_64) at the sequence clock's zero, the last acquire (a timeline's epoch_us). */
+uint64_t seq_clock_epoch_us(void);
 uint32_t seq_clock_ticks(void);
 /* The refclk measurement's turn: false while a sequence runs. */
 bool     seq_clock_refclk_begin(void);

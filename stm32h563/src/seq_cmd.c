@@ -2,6 +2,7 @@
  * seq_cmd.c — see seq_cmd.h.
  * ========================================================================== */
 #include "seq_cmd.h"
+#include "seq_tl.h"
 #include "b64url.h"
 #include "seq_clock.h"   /* SEQ_PATH_TEXT */
 
@@ -222,6 +223,8 @@ static int op_compile(const char *json, bp_emit_t *e, seq_fail_t *f)
 
 /* ---- run ---- */
 
+static int tl_call(int op, const char *json, bp_emit_t *e, seq_fail_t *f);
+
 /* A slice of the result JSON text: offset and total are byte offsets into that text. */
 static void emit_chunk(bp_emit_t *e, uint32_t off)
 {
@@ -288,11 +291,23 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
     s.run.run_id = ++s.next_id;
     s.result_id = s.run.run_id;
     const bool async = bp_json_flag(json, "async");
+    char tb[128];
+    tb[0] = '\0';
+    if (strstr(json, "\"timeline\":")) {   /* a timeline: its ring (the seqx image) */
+        bp_emit_t te;
+        bp_emit_init(&te, tb, sizeof(tb));
+        if (tl_call(SEQ_TL_OP_OPEN, json, &te, f) != 0) {
+            run_drop();
+            if (p->clock_release) p->clock_release();
+            return -1;
+        }
+    }
     begin_ok(e);
     if (async) {
         s.active = true;
         s.run.bg = true;
         bp_emit(e, "\"started\":true,\"run_id\":%lu,\"status\":\"running\"", (unsigned long)s.run.run_id);
+        bp_emit_raw(e, tb);
         end_ok(e);
         return 0;
     }
@@ -344,18 +359,63 @@ static int op_abort(bp_emit_t *e)
     return 0;
 }
 
+/* ---- timelines (seq_tl.h): clock, tl_push, tl_poll, tl_close ---- */
+
+/* A timeline op in the seqx image (seq_tl_op; op SEQ_TL_OP_NAMED: tl_push, tl_poll or tl_close by the json's op),
+   its refusal into f. */
+static int tl_call(int op, const char *json, bp_emit_t *e, seq_fail_t *f)
+{
+    seq_tl_args_t a;
+    memset(&a, 0, sizeof(a));
+    a.r = &s.run; a.op = op; a.json = json; a.e = e;
+    a.now_us = s.ports->now_us ? s.ports->now_us() : 0u;
+    a.epoch_us = s.ports->epoch_us ? s.ports->epoch_us() : 0u;
+    a.heap_free = s.ports->heap_free ? s.ports->heap_free() : 0u;
+    const int rc = s.ports->tl ? s.ports->tl(&a) : 0;
+    if (rc == 0 && s.ports->tl) {
+        if (a.rc == 1) s.abort = true;   /* tl_close without drain: the queue is dropped, then finally */
+        return 0;
+    }
+    if (rc == SEQ_PORT_NO_BLOB) f->kind = SEQ_X_BLOB;
+    else if (!s.ports->tl || a.code == SEQ_E_OPTS) return bad(f, s.ports->tl ? a.msg : "this firmware has no timelines");
+    else { f->kind = SEQ_X_ERR; f->err.code = a.code; f->err.step = (int16_t)a.a; f->err.other = (int16_t)a.b; }
+    snprintf(f->err.msg, sizeof(f->err.msg), "%s", a.msg);
+    return -1;
+}
+
+static int op_tl(const char *json, bool clock, bp_emit_t *e, seq_fail_t *f)
+{
+    uint32_t id = 0;
+    bool p;
+    begin_ok(e);
+    if (clock) {   /* the uptime clock (the host's clock samples): any time, between a run's steps too */
+        const uint64_t us = s.ports->now_us ? s.ports->now_us() : 0u;
+        const unsigned long hi = (unsigned long)(us / 1000000u), lo = (unsigned long)(us % 1000000u);   /* no %llu */
+        if (hi) bp_emit(e, "\"now_us\":%lu%06lu", hi, lo);
+        else bp_emit(e, "\"now_us\":%lu", lo);
+        bp_emit(e, ",\"run_id\":%lu", (unsigned long)seq_cmd_live_run());
+    } else {
+        if (!get_u32(json, "run_id", &id, &p) || !p) return bad(f, "run_id required");
+        if (!s.have_run || id != s.run.run_id || !s.run.tl) { f->kind = SEQ_X_NO_PROGRAM; return -1; }
+        if (tl_call(SEQ_TL_OP_NAMED, json, e, f) != 0) return -1;
+    }
+    end_ok(e);
+    return 0;
+}
+
 int seq_cmd(const seq_ports_t *ports, int conn, const char *json, bp_emit_t *e, seq_fail_t *fail)
 {
     memset(fail, 0, sizeof(*fail));
     s.ports = ports;
     char op[16];
-    if (!bp_json_get(json, "op", op, sizeof(op))) return bad(fail, "op required: compile, run, status, result or abort");
+    if (!bp_json_get(json, "op", op, sizeof(op))) return bad(fail, "op required: compile, run, status, result, abort, clock or tl_*");
     if (!strcmp(op, "compile")) return op_compile(json, e, fail);
     if (!strcmp(op, "run")) return op_run(conn, json, e, fail);
     if (!strcmp(op, "status")) return op_status(e);
     if (!strcmp(op, "result")) return op_result(json, e, fail);
     if (!strcmp(op, "abort")) return op_abort(e);
-    return bad(fail, "op must be compile, run, status, result or abort");
+    if (!strcmp(op, "clock") || !strncmp(op, "tl_", 3)) return op_tl(json, op[0] == 'c', e, fail);
+    return bad(fail, "op must be compile, run, status, result, abort, clock, tl_push, tl_poll or tl_close");
 }
 
 void seq_cmd_poll(const seq_ports_t *ports)

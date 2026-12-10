@@ -135,9 +135,12 @@ typedef enum {
     BP_E_SEQ_MONITOR_UNAVAILABLE = 115,
     BP_E_SEQ_FAULT_SET_UNAVAILABLE = 116,
     BP_E_SEQ_STIMULUS_UNAVAILABLE = 117,
+    BP_E_SEQ_TIMELINE_STOPPED = 118,
+    BP_E_SEQ_TIMELINE_GAP = 119,
+    BP_E_SEQ_TIMELINE_FULL = 120,
 } bp_errcode_t;
 
-#define BP_E_LAST 117
+#define BP_E_LAST 120
 #define BP_ERR_ARGS_MAX 8   /* the most args one code has */
 
 /* One value sent with a code: key, and either a string (is_str) or an integer. */
@@ -1586,6 +1589,45 @@ static inline const char *bp_note_seq_stimulus_unavailable(char *buf, size_t cap
 static inline const char *bp_tag_seq_stimulus_unavailable(const char *text, int32_t step, int32_t line, const char *reason, const char *detail, const char *fix) {
     const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"reason", reason, 0, 1}, {"detail", detail, 0, 1}, {"fix", fix, 0, 1} };
     return bp_err_tag(text, BP_E_SEQ_STIMULUS_UNAVAILABLE, a, 5);
+}
+/* BP0118: The timeline stopped ({reason}): it takes no more commands */
+static inline void bp_err_seq_timeline_stopped(int conn_id, const char *reason) {
+    const bp_err_arg_t a[] = { {"reason", reason, 0, 1} };
+    bp_error_send(conn_id, BP_E_SEQ_TIMELINE_STOPPED, a, 1);
+}
+static inline const char *bp_note_seq_timeline_stopped(char *buf, size_t cap, const char *reason) {
+    const bp_err_arg_t a[] = { {"reason", reason, 0, 1} };
+    return bp_err_note(buf, cap, BP_E_SEQ_TIMELINE_STOPPED, a, 1);
+}
+static inline const char *bp_tag_seq_timeline_stopped(const char *text, const char *reason) {
+    const bp_err_arg_t a[] = { {"reason", reason, 0, 1} };
+    return bp_err_tag(text, BP_E_SEQ_TIMELINE_STOPPED, a, 1);
+}
+/* BP0119: Timeline command {n} is not the next one (expected {expected}) */
+static inline void bp_err_seq_timeline_gap(int conn_id, int32_t n, int32_t expected) {
+    const bp_err_arg_t a[] = { {"n", 0, n, 0}, {"expected", 0, expected, 0} };
+    bp_error_send(conn_id, BP_E_SEQ_TIMELINE_GAP, a, 2);
+}
+static inline const char *bp_note_seq_timeline_gap(char *buf, size_t cap, int32_t n, int32_t expected) {
+    const bp_err_arg_t a[] = { {"n", 0, n, 0}, {"expected", 0, expected, 0} };
+    return bp_err_note(buf, cap, BP_E_SEQ_TIMELINE_GAP, a, 2);
+}
+static inline const char *bp_tag_seq_timeline_gap(const char *text, int32_t n, int32_t expected) {
+    const bp_err_arg_t a[] = { {"n", 0, n, 0}, {"expected", 0, expected, 0} };
+    return bp_err_tag(text, BP_E_SEQ_TIMELINE_GAP, a, 2);
+}
+/* BP0120: The timeline's queue has {free} free slots, fewer than the push has commands */
+static inline void bp_err_seq_timeline_full(int conn_id, int32_t free) {
+    const bp_err_arg_t a[] = { {"free", 0, free, 0} };
+    bp_error_send(conn_id, BP_E_SEQ_TIMELINE_FULL, a, 1);
+}
+static inline const char *bp_note_seq_timeline_full(char *buf, size_t cap, int32_t free) {
+    const bp_err_arg_t a[] = { {"free", 0, free, 0} };
+    return bp_err_note(buf, cap, BP_E_SEQ_TIMELINE_FULL, a, 1);
+}
+static inline const char *bp_tag_seq_timeline_full(const char *text, int32_t free) {
+    const bp_err_arg_t a[] = { {"free", 0, free, 0} };
+    return bp_err_tag(text, BP_E_SEQ_TIMELINE_FULL, a, 1);
 }
 
 #endif /* BP_ERRORS_H */

@@ -694,6 +694,8 @@ typedef struct seq_run {
     /* phase 5c: fault sets */
     seq_fsets_t *fsx;                 /* NULL: none */
     seq_stims_t *stx;                 /* NULL: none */
+    /* phase 6: a timeline's ring (seq_tl.h), NULL: a program's own body */
+    struct seq_tl *tl;
 } seq_run_t;
 enum { SEQ_PH_SETUP = 0, SEQ_PH_BODY, SEQ_PH_FINALLY, SEQ_PH_SAFE, SEQ_PH_DONE };
 enum { SEQ_FC_NONE = 0, SEQ_FC_WAIT, SEQ_FC_START, SEQ_FC_DEADLINE, SEQ_FC_MONITOR, SEQ_FC_CONNECTION, SEQ_FC_MAX_DURATION, SEQ_FC_TIMING };
@@ -726,6 +728,8 @@ int seq_fs_prep(seq_run_t *r, seq_err_t *err);   /* the fault sets' table (seq_f
 int seq_stim_prep(seq_run_t *r, seq_err_t *err); /* the stimuli and the sensor tick (seq_stim.c) */
 int seq_prep_x(seq_run_t *r, seq_err_t *err);
 
+/* seq_result.c (the seqx image on the pod): an executor fault's plain text (SEQ_FM_*), "" when it has none. */
+const char *seq_fm_text(unsigned id);
 /* seq_result.c (xip_seq on the pod): not called by seq_run.c except through seq_hooks_t.result. */
 typedef struct { const seq_run_t *r; char *out; size_t cap; size_t n; } seq_result_args_t;
 

@@ -3,8 +3,10 @@
 #include "stm32h5xx_hal.h"
 #include "FreeRTOS.h"
 #include "semphr.h"
+#include "pico_compat.h"   /* time_us_64 */
 
-static volatile uint8_t s_owner;   /* 0 free, 1 a sequence, 2 the refclk measurement */
+static volatile uint8_t s_owner;
+static uint64_t s_epoch_us;   /* 0 free, 1 a sequence, 2 the refclk measurement */
 
 static bool take(uint8_t who) { return __sync_bool_compare_and_swap(&s_owner, 0, who); }
 
@@ -18,9 +20,19 @@ bool seq_clock_acquire(void)
     TIM5->SMCR = 0;                 /* internal clock */
     TIM5->EGR = TIM_EGR_UG;
     TIM5->CNT = 0;
+    /* started on the uptime clock's tick (TIM2, 1 us, the same timer clock): its zero is the timeline's epoch_us,
+       to the tick (seq_tl.h) */
+    const uint32_t pm = __get_PRIMASK();
+    __disable_irq();
+    const uint32_t us = TIM2->CNT;
+    while (TIM2->CNT == us) { }
     TIM5->CR1 = TIM_CR1_CEN;
+    s_epoch_us = time_us_64();
+    __set_PRIMASK(pm);
     return true;
 }
+
+uint64_t seq_clock_epoch_us(void) { return s_epoch_us; }
 
 void seq_clock_release(void)
 {

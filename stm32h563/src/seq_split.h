@@ -23,12 +23,19 @@
 #define seq_frame_cost  seq_frame_cost_x
 #define seq_is_i2c_feed seq_is_i2c_feed_x
 #define seq_frame_add   seq_frame_add_x
-#define seq_hard_fits      seq_hard_fits_x
-#define seq_hard_lat_hclk  seq_hard_lat_hclk_x
-#define seq_hard_arm_ns    seq_hard_arm_ns_x
-#define seq_wait_detect_ns seq_wait_detect_ns_x
-#define seq_wait_react_ns  seq_wait_react_ns_x
-#define seq_hard_status_ns seq_hard_status_ns_x
+/* and of the static split (seq_split_x.c): a timeline's items are planned there (seq_tl.c) */
+#define seq_split_def       seq_split_def_x
+#define seq_hard_fits       seq_hard_fits_x
+#define seq_hard_lat_hclk   seq_hard_lat_hclk_x
+#define seq_hard_arm_ns     seq_hard_arm_ns_x
+#define seq_wait_detect_ns  seq_wait_detect_ns_x
+#define seq_wait_react_ns   seq_wait_react_ns_x
+#define seq_hard_status_ns  seq_hard_status_ns_x
+#define seq_frame_post      seq_frame_post_x
+#define seq_step_wire       seq_step_wire_x
+#define seq_req_pins        seq_req_pins_x
+#define seq_split_static    seq_split_static_x
+#define seq_trigger_rewrite seq_trigger_rewrite_x
 #endif
 
 #define SEQ_FRAME_MAX 48u

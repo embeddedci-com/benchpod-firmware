@@ -199,6 +199,8 @@ SECTIONS
     *seq_prep_end.o(.text .text* .rodata .rodata*)
     *seq_eval_x.o(.text .text* .rodata .rodata*)
     *seq_frame_x.o(.text .text* .rodata .rodata*)
+    *seq_tl.o(.text .text* .rodata .rodata*)
+    *seq_split_x.o(.text .text* .rodata .rodata*)
     *(.xip_seqx.text*)
     . = ALIGN(4);
     __xip_seqx_end = .;

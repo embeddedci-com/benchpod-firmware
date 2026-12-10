@@ -3,6 +3,7 @@
  * the xip_seq image, this is the small part that has to run while commands are running.
  * ========================================================================== */
 #include "seq_run.h"
+#include "seq_tl.h"
 #include "seq_clock.h"   /* SEQ_PATH_TEXT */
 #include "seq_builtins.h"
 #include "bp_json.h"
@@ -40,8 +41,8 @@ void seq_run_free(seq_run_t *r)
 {
     if (!r->h.release) return;
     r->h.release(r->prog); r->h.release(r->pool); r->h.release(r->steps); r->h.release(r->res); r->h.release(r->reply); r->h.release(r->result);
-    r->h.release(r->ostat); r->h.release(r->occ); r->h.release(r->rdata); r->h.release(r->tk); r->h.release(r->fsx); r->fsx = NULL; r->h.release(r->stx); r->stx = NULL; r->ostat = NULL; r->occ = NULL; r->rdata = NULL;
-    r->tk = NULL;
+    r->h.release(r->ostat); r->h.release(r->occ); r->h.release(r->rdata); r->h.release(r->tk); r->h.release(r->fsx); r->fsx = NULL; r->h.release(r->stx); r->h.release(r->tl); r->stx = NULL; r->ostat = NULL; r->occ = NULL; r->rdata = NULL;
+    r->tk = NULL; r->tl = NULL;
     r->reply = NULL; r->prog = NULL; r->pool = NULL; r->steps = NULL; r->res = NULL; r->result = NULL;
 }
 
@@ -290,22 +291,30 @@ static int dyn_req(const seq_run_t *r, const seq_pstep_t *st, char *out, size_t 
 
 /* A reply step's data object, kept for the result (as the command returns it): its offset + 1 in fpga_ts (a best-effort
    call has no other use for it). Left out when the store is full. */
-static void keep_data(seq_run_t *r, seq_sres_t *rs, const char *reply)
+/* The reply's data object: its start in *d and its length, 0 none. */
+static size_t data_obj(const char *reply, const char **out)
 {
     const char *d = strstr(reply, "\"data\":{");
-    if (!d) return;
+    if (!d) return 0;
     d += 7;
+    *out = d;
     size_t n = 0;
     int depth = 0;
     bool str = false;
     for (;; n++) {
         const char c = d[n];
-        if (!c) return;
+        if (!c) return 0;
         if (str) { if (c == '\\' && d[n + 1]) n++; else if (c == '"') str = false; continue; }
         if (c == '"') str = true;
         else if (c == '{' || c == '[') depth++;
-        else if ((c == '}' || c == ']') && --depth == 0) { n++; break; }
+        else if ((c == '}' || c == ']') && --depth == 0) return n + 1u;
     }
+}
+static void keep_data(seq_run_t *r, seq_sres_t *rs, const char *reply)
+{
+    const char *d = NULL;
+    const size_t n = data_obj(reply, &d);
+    if (!n) return;
     if (!r->rdata && r->h.alloc) r->rdata = r->h.alloc(SEQ_RDATA_MAX);
     if (!r->rdata || r->rdata_len + n + 1u > SEQ_RDATA_MAX) return;
     memcpy(r->rdata + r->rdata_len, d, n);
@@ -360,7 +369,7 @@ static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t issued)
             }
         } else if (st->ret == SEQ_RET_REPLY) {
             rs->value = 1.0;
-            keep_data(r, rs, reply);
+            if (i < r->nsteps) keep_data(r, rs, reply);   /* a timeline's item: its outbox record has it */
         }
     } else if (st->kind == SQ_K_CHECK) {
         double v = 0;
@@ -2307,6 +2316,129 @@ SEQ_COLD static void pump_rest(seq_run_t *r, uint64_t now, uint64_t start, bool 
     posts(r);
 }
 
+
+/* ---- timeline mode (seq_tl.h): the ring in the body ---- */
+
+bool seq_tl_put(seq_tl_t *tl, seq_tlr_t *h, const char *text)
+{
+    const size_t tn = text ? strlen(text) + 1u : 0u;
+    const size_t len = (sizeof(*h) + tn + 7u) & ~(size_t)7u;
+    size_t at = tl->ob_wr;
+    if (at >= tl->ob_rd) {   /* [rd, wr) used: after wr, else from 0 up to rd (never onto it: rd == wr is empty) */
+        if (at + len > SEQ_TL_OUTBOX) {
+            if (len >= tl->ob_rd) { tl->lost++; return false; }
+            if (at < SEQ_TL_OUTBOX) { const uint16_t k = (uint16_t)(SEQ_TL_OUTBOX - at); memcpy(tl->ob + at, &k, 2); tl->ob[at + 2u] = SEQ_TLR_SKIP; }
+            at = 0;
+        }
+    } else if (at + len >= tl->ob_rd) { tl->lost++; return false; }
+    h->len = (uint16_t)len;
+    h->o = ++tl->o_next;
+    memcpy(tl->ob + at, h, sizeof(*h));
+    if (tn) memcpy(tl->ob + at + sizeof(*h), text, tn);
+    tl->ob_wr = (uint16_t)(at + len);
+    return true;
+}
+
+/* The item that ran (the slot at tail): its posts, its outcome into the outbox, its slot free. A failure the
+   timeline does not stop on is the item's own (the run goes on). */
+SEQ_COLD static void tl_retire(seq_run_t *r, seq_tl_t *tl)
+{
+    const unsigned k = tl->tail & (tl->depth - 1u), i = tl->base + k;
+    const seq_pstep_t *st = &r->steps[i];
+    const seq_sres_t *rs = &r->res[i];
+    async_poll(r, true);
+    posts(r);
+    tl->busy = 0;
+    tl->tail++;
+    tl->prd = tl->pend[k];
+    tl->done_n = tl->n[k];
+    const bool ok = rs->ran == 1, mine = r->failed && r->fault_step == i;
+    const bool miss = ok && st->level != SEQ_LV_BEST_EFFORT &&
+                      ((rs->hard & SEQ_HR_BROKEN) || (st->level != SEQ_LV_HARD && rs->late_ns > (int32_t)st->late_max_100ns * 100));
+    seq_tlr_t h;
+    memset(&h, 0, sizeof(h));
+    h.n = tl->n[k];
+    {
+        const char *c = rs->code[0] || !mine ? rs->code : r->fault_code;
+        for (unsigned j = 0; j + 1u < sizeof(h.code) && c[j]; j++) h.code[j] = c[j];
+    }
+    const char *txt = NULL;
+    if (!ok || miss) {   /* the fault, then its out record */
+        h.kind = SEQ_TLR_FAULT;
+        h.cat = ok ? SEQ_TLC_TIMING : SEQ_TLC_STEP_ERROR;
+        h.late = rs->late_ns / 1000;
+        if (rs->hard & SEQ_HR_BROKEN) h.flags = SEQ_TLF_BROKEN;
+        if (!ok) {
+            h.fm = mine ? r->fault_id : SEQ_FM_REFUSED;
+            if (mine && !r->fault_id && r->fault_msg[0]) { h.flags = SEQ_TLF_MSG; txt = r->fault_msg; }
+        }
+        (void)seq_tl_put(tl, &h, txt);
+        txt = NULL;
+    }
+    if (!ok || st->ret != SEQ_RET_NONE || tl->report_all) {
+        h.kind = SEQ_TLR_OUT;
+        h.cat = st->level;
+        h.fm = 0;
+        h.flags = ok ? SEQ_TLF_OK : 0u;
+        h.late = rs->late_ns;
+        h.issued_ns = (int64_t)(r->t0 + st->t) * 4 + rs->late_ns;   /* 4 ns a tick */
+        char *d = NULL, c = 0;
+        size_t n = 0;
+        if (ok && st->ret != SEQ_RET_NONE) {
+            if (st->level != SEQ_LV_BEST_EFFORT) { h.flags |= SEQ_TLF_VALUE; h.value = rs->value; h.bi = st->bi; }
+            else if ((n = data_obj(r->reply, (const char **)&d)) != 0 && n < SEQ_TL_OUTBOX / 2u) {
+                h.flags |= SEQ_TLF_DATA;
+                c = d[n];   /* the data object's text: the reply goes on after it */
+                d[n] = 0;
+                txt = d;
+            }
+        }
+        (void)seq_tl_put(tl, &h, txt);
+        if (txt) d[n] = c;
+    }
+    /* stop_on: the item's category stops the timeline; else its failure is not the run's */
+    const unsigned cat = ok ? SEQ_TLC_TIMING : SEQ_TLC_STEP_ERROR;
+    if ((!ok || miss) && (tl->stop & (1u << cat))) {
+        if (!tl->stop_cat) tl->stop_cat = (uint8_t)(cat + 1u);
+        if (!r->failed) { fault_as(r, i, h.code, NULL, SEQ_FM_NONE); if (ok) r->fcat = SEQ_FC_TIMING; }
+    } else if (mine) r->failed = false;
+}
+
+/* The body of a timeline, where the program's would end: 1 an item to run (r->next on its slot) or a command was
+   answered (look again), 2 nothing queued (the caller returns pending), 0 the body ends (closing and nothing queued,
+   or stopping: the queue is dropped). */
+SEQ_COLD static int tl_body(seq_run_t *r)
+{
+    seq_tl_t *tl = r->tl;
+    if (tl->busy) tl_retire(r, tl);
+    if (r->failed || r->aborted || r->trip) {
+        tl->skipped += tl->head - tl->tail;
+        tl->tail = tl->head;
+        return 0;
+    }
+    if (tl->tail == tl->head) {
+        if (tl->state != SEQ_TL_OPEN) return 0;
+        posts(r);
+        return 2;
+    }
+    const unsigned i = tl->base + (tl->tail & (tl->depth - 1u));
+    seq_pstep_t *st = &r->steps[i];
+    const uint64_t at = st->t;   /* queued: ticks from the epoch (the clock's zero) */
+    if (r->h.serve) {   /* a queued command (the next push) where it fits before the item, else at the next gap */
+        const uint64_t now = now_ext(r), m = ns_ticks(SEQ_TL_SERVE_NS * 4u);
+        const uint32_t y = r->y_served;
+        if (at > now + (s_serve_est > m ? s_serve_est : m) + ns_ticks(SEQ_TL_SERVE_NS) && at < now + SEQ_SPIN_TICKS + ns_ticks(SEQ_ASYNC_LOOP_NS)) {
+            serve_timed(r);
+            if (r->y_served != y) return 1;
+        }
+    }
+    st->t = at > r->t0 ? at - r->t0 : 0u;   /* from the body's t0, as the executor has them */
+    tl->busy = 1;
+    r->next = r->post_next = (uint16_t)i;
+    r->pend = (uint16_t)(i + 1u);
+    return 1;
+}
+
 SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
 {
     r->cold = true;   /* the worker's loop (async) or a tick (sync) ran other code since the last pump */
@@ -2318,6 +2450,11 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
         if (r->phase == 1u && r->timeout_ticks && !r->failed && (int64_t)(now_ext(r) - r->tb) > (int64_t)r->timeout_ticks) pump_trip(r, false);
         if (r->h.link) link_check(r, now_ext(r));
         async_poll(r, false);
+        if (r->tl && r->phase == SEQ_PH_BODY && r->next >= r->pend) {   /* a timeline: its next item, or idle */
+            const int tb = tl_body(r);
+            if (tb == 2) return SEQ_PUMP_PENDING;
+            if (tb) continue;
+        }
         const bool stop = (r->failed || r->aborted) && r->phase < 2u;
         if (r->phase == SEQ_PH_BODY && !stop && (r->mon_on || r->md_min != UINT64_MAX)) {   /* the monitors' samples and the timers, between the steps */
             const uint64_t tn = now_ext(r);
