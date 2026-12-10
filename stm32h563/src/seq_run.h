@@ -413,6 +413,7 @@ typedef struct {
 #define SEQ_HR_APPLIED   0x01u        /* the strobe applied the armed frames */
 #define SEQ_HR_BROKEN    0x02u        /* guarantee_broken: off the plan by more than SEQ_HARD_TOL_NS, or not applied as armed */
 #define SEQ_HR_FALLBACK  0x04u        /* the arm or the sync failed: the frame ran bounded at its time */
+#define SEQ_HR_MISS      0x08u        /* a timeline item off its level's bound (a miss, step_done) */
 
 /* A cursor's state (tasks, phase 5b): in seq_run_t for the running one, saved in seq_cur_t by the others (one memcpy). */
 #define SEQ_CUR_FIELDS \

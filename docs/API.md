@@ -5258,15 +5258,15 @@ and frees what is acked:
 
 ```json
 {"status":"ok","data":{"now_us":81266001,"done":2,
- "out":[{"o":1,"n":2,"ok":true,"issued_ns":25001200,"late_ns":1200,"level":"best_effort",
+ "out":[{"o":3,"n":2,"ok":true,"issued_ns":25001200,"late_ns":1200,"level":"best_effort",
          "data":{"source":"ext","mv":1500.2,"uv":1500213}}],
  "faults":[],"more":false,"state":"open","reason":"","lost":0,"skipped":0}}
 ```
 
 `done` is the last `n` that ran. `out` has reads (their reply's `data`), failed commands (`ok` false,
 `code`) and, with `report: "all"`, every command. `faults`: `{"o","cat","n","code","message"}`, with
-`late_us` (and `late_arrival` or `guarantee_broken`) for `timing`. Both lists end at the same `o`; `more`
-says the reply was full. `lost` counts records dropped because the host did not poll (the run goes on),
+`late_us` (and `late_arrival` or `guarantee_broken`) for `timing`. `o` increases across both lists but
+skips numbers; ack the highest one read. `more` says the reply was full. `lost` counts records dropped because the host did not poll (the run goes on),
 `skipped` the queued commands a stop dropped. `state`: `open`, `stopped` (a fault, a trip or
 `tl_close` without drain) or `done`; `reason`: `fault <cat>`, `link`, `abort`, `timeout`, `monitor`,
 `max_misses`, `closed`.

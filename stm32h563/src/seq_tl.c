@@ -596,12 +596,13 @@ static unsigned first_rec(const seq_tl_t *tl)
 static const char *const k_lv[] = { "best_effort", "bounded", "hard" };
 static const char *const k_cat[] = { "step_error", "timing", "monitor" };
 
-static void emit_rec(seq_tl_args_t *a, const seq_tlr_t *h, const char *text, bool *first)
+/* A record's out (out) or its fault (!out): an item's (SEQ_TLR_ITEM) or a push's fault (SEQ_TLR_FAULT). */
+static void emit_rec(seq_tl_args_t *a, const seq_tlr_t *h, const char *text, bool out, bool *first)
 {
     bp_emit_t *e = a->e;
     char b1[24];
-    if (h->kind == SEQ_TLR_OUT) {
-        bp_emit(e, "%s{\"o\":%lu,\"n\":%lu,\"ok\":%s,\"issued_ns\":%s,\"late_ns\":%ld,\"level\":\"%s\"", *first ? "" : ",", (unsigned long)h->o,
+    if (out) {
+        bp_emit(e, "%s{\"o\":%lu,\"n\":%lu,\"ok\":%s,\"issued_ns\":%s,\"late_ns\":%ld,\"level\":\"%s\"", *first ? "" : ",", (unsigned long)h->o * 2u + 1u,
                 (unsigned long)h->n, (h->flags & SEQ_TLF_OK) ? "true" : "false", i64s(h->issued_ns, b1), (long)h->late, k_lv[h->cat < 3u ? h->cat : 0]);
         if (h->code[0]) { bp_emit_raw(e, ",\"code\":"); bp_emit_jstr(e, h->code); }
         if (h->flags & SEQ_TLF_DATA) { bp_emit_raw(e, ",\"data\":"); bp_emit_raw(e, text); }
@@ -615,15 +616,18 @@ static void emit_rec(seq_tl_args_t *a, const seq_tlr_t *h, const char *text, boo
         }
         bp_emit_raw(e, "}");
     } else {
-        bp_emit(e, "%s{\"o\":%lu,\"cat\":\"%s\",\"n\":%lu,\"code\":", *first ? "" : ",", (unsigned long)h->o, k_cat[h->cat < SEQ_TLC__N ? h->cat : 0],
+        const bool item = h->kind == SEQ_TLR_ITEM;
+        const unsigned cat = item ? ((h->flags & SEQ_TLF_OK) ? SEQ_TLC_TIMING : SEQ_TLC_STEP_ERROR) : h->cat;
+        const long late = item ? (long)(h->late / 1000) : (long)h->late;
+        bp_emit(e, "%s{\"o\":%lu,\"cat\":\"%s\",\"n\":%lu,\"code\":", *first ? "" : ",", (unsigned long)h->o * 2u, k_cat[cat < SEQ_TLC__N ? cat : 0],
                 (unsigned long)h->n);
         bp_emit_jstr(e, h->code);
         bp_emit_raw(e, ",\"message\":");
         if (h->flags & SEQ_TLF_MSG) bp_emit_jstr(e, text);
         else if (h->fm) bp_emit_jstr(e, seq_fm_text(h->fm));
-        else if (h->cat == SEQ_TLC_TIMING && !(h->flags & SEQ_TLF_LATE_ARR)) bp_emit_jstr(e, "the command ran later than its timing level's bound");
+        else if (cat == SEQ_TLC_TIMING && !(h->flags & SEQ_TLF_LATE_ARR)) bp_emit_jstr(e, "the command ran later than its timing level's bound");
         else bp_emit_jstr(e, "");
-        if (h->cat == SEQ_TLC_TIMING) bp_emit(e, ",\"late_us\":%ld", (long)h->late);
+        if (cat == SEQ_TLC_TIMING) bp_emit(e, ",\"late_us\":%ld", late);
         if (h->flags & SEQ_TLF_LATE_ARR) bp_emit_raw(e, ",\"late_arrival\":true");
         if (h->flags & SEQ_TLF_BROKEN) bp_emit_raw(e, ",\"guarantee_broken\":true");
         bp_emit_raw(e, "}");
@@ -643,7 +647,7 @@ static int op_poll(seq_tl_args_t *a)
         const unsigned at = first_rec(tl);
         if (at == tl->ob_wr) break;
         const seq_tlr_t h = rec_at(tl, at);
-        if (h.o > ack) { tl->ob_rd = (uint16_t)at; break; }
+        if (h.o * 2u + (h.kind == SEQ_TLR_ITEM && (h.flags & SEQ_TLF_OUT) ? 1u : 0u) > ack) { tl->ob_rd = (uint16_t)at; break; }
         tl->ob_rd = (uint16_t)(at + h.len);
     }
     if (tl->ob_rd == tl->ob_wr) tl->ob_rd = tl->ob_wr = 0;
@@ -655,7 +659,8 @@ static int op_poll(seq_tl_args_t *a)
         const seq_tlr_t h = rec_at(tl, at);
         const char *text = (const char *)tl->ob + at + sizeof(seq_tlr_t);
         const size_t tn = (h.flags & (SEQ_TLF_DATA | SEQ_TLF_MSG)) ? strlen(text) : 0u;
-        const size_t need = 170u + ((h.flags & SEQ_TLF_DATA) ? tn : 2u * tn) + (h.fm ? 260u : 0u);
+        const size_t need = (h.kind == SEQ_TLR_ITEM && (h.flags & SEQ_TLF_FAULT) && (h.flags & SEQ_TLF_OUT) ? 340u : 170u) +
+                            ((h.flags & SEQ_TLF_DATA) ? tn : 2u * tn) + (h.fm ? 260u : 0u);
         if (need > budget) { cut = at; more = true; break; }
         budget -= need;
     }
@@ -665,8 +670,9 @@ static int op_poll(seq_tl_args_t *a)
         bool first = true;
         for (at = first_rec(tl); at != tl->ob_wr && at != cut; at = next_rec(tl, at)) {
             const seq_tlr_t h = rec_at(tl, at);
-            if ((h.kind == SEQ_TLR_OUT) != (pass == 0)) continue;
-            emit_rec(a, &h, (const char *)tl->ob + at + sizeof(seq_tlr_t), &first);
+            const bool out = pass == 0;
+            if (out ? !(h.kind == SEQ_TLR_ITEM && (h.flags & SEQ_TLF_OUT)) : (h.kind == SEQ_TLR_ITEM && !(h.flags & SEQ_TLF_FAULT))) continue;
+            emit_rec(a, &h, (const char *)tl->ob + at + sizeof(seq_tlr_t), out, &first);
         }
         if (pass == 0) bp_emit_raw(a->e, "],\"faults\":[");
     }

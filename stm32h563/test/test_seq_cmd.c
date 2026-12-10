@@ -575,7 +575,7 @@ static void test_timeline(void)
         const char *is = strstr(g_reply, "\"issued_ns\":"), *ln = strstr(g_reply, "\"late_ns\":");
         CHECK(is && ln && atof(ln + 10) >= 0 && atof(ln + 10) < 100e3, "late: %s", g_reply);
     }
-    CHECK(tl_poll(1) == 0 && strstr(g_reply, "\"out\":[]"), "acked: %s", g_reply);
+    CHECK(tl_poll(3) == 0 && strstr(g_reply, "\"out\":[]"), "acked: %s", g_reply);   /* an out's o: 2 * record + 1 */
     /* late arrival: queued, runs at once, a timing fault with late_arrival */
     g_tl_ran[0] = 0;
     CHECK(tl_push(item(0, 4, tl_at(-5), "gpio.high", "{\"cmd\":\"gpio\",\"la\":2,\"mode\":\"output\",\"level\":1}")) == 0 && strstr(g_reply, "\"acc\":4"),
@@ -664,7 +664,7 @@ static void test_timeline(void)
             for (const char *o = strstr(g_reply, "{\"o\":"); o; o = strstr(o + 1, "{\"o\":")) { const unsigned v = (unsigned)atoi(o + 5); if (v > ack) ack = v; seen++; }
             if (!strstr(g_reply, "\"more\":true")) break;
         }
-        CHECK(ack == 16 && seen == 16, "paged: ack %u seen %u", ack, seen);
+        CHECK(ack == 33 && seen == 16, "paged: ack %u seen %u", ack, seen);   /* 16 outs, records 1..16: o 3..33 */
     }
     /* more than the outbox holds, never read: counted as lost, the run goes on */
     for (int b = 0; b < 6; b++) {

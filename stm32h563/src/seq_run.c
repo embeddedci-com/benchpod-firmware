@@ -2182,7 +2182,10 @@ SEQ_PATH_TEXT SEQ_COLD static void step_done(seq_run_t *r, const seq_pstep_t *st
     const seq_sres_t *rs = &r->res[i];
     if (st->level != SEQ_LV_BEST_EFFORT && st->frame != SQ_NONE &&
         ((rs->hard & SEQ_HR_BROKEN) || (st->level != SEQ_LV_HARD && rs->late_ns > (int32_t)st->late_max_100ns * 100)))
-        miss_count(r, st, i);   /* a miss */
+    {   /* a miss */
+        if (r->tl) r->res[i].hard |= SEQ_HR_MISS;   /* for tl_retire */
+        miss_count(r, st, i);
+    }
 }
 
 /* ---- seq_pump's rare branches, out of the hard steps' path (.text.seq_path fills the 8 KB ICACHE: each byte here
@@ -2339,8 +2342,8 @@ bool seq_tl_put(seq_tl_t *tl, seq_tlr_t *h, const char *text)
     return true;
 }
 
-/* The item that ran (the slot at tail): its posts, its outcome into the outbox, its slot free. A failure the
-   timeline does not stop on is the item's own (the run goes on). */
+/* The item that ran (the slot at tail): its posts, its outcome into the outbox (one record; seq_tl.c writes it
+   out), its slot free. A failure the timeline does not stop on is the item's own (the run goes on). */
 SEQ_COLD static void tl_retire(seq_run_t *r, seq_tl_t *tl)
 {
     const unsigned k = tl->tail & (tl->depth - 1u), i = tl->base + k;
@@ -2353,53 +2356,36 @@ SEQ_COLD static void tl_retire(seq_run_t *r, seq_tl_t *tl)
     tl->prd = tl->pend[k];
     tl->done_n = tl->n[k];
     const bool ok = rs->ran == 1, mine = r->failed && r->fault_step == i;
-    const bool miss = ok && st->level != SEQ_LV_BEST_EFFORT &&
-                      ((rs->hard & SEQ_HR_BROKEN) || (st->level != SEQ_LV_HARD && rs->late_ns > (int32_t)st->late_max_100ns * 100));
+    const bool miss = ok && (rs->hard & SEQ_HR_MISS);   /* step_done's */
     seq_tlr_t h;
     memset(&h, 0, sizeof(h));
+    h.kind = SEQ_TLR_ITEM;
     h.n = tl->n[k];
-    {
-        const char *c = rs->code[0] || !mine ? rs->code : r->fault_code;
-        for (unsigned j = 0; j + 1u < sizeof(h.code) && c[j]; j++) h.code[j] = c[j];
-    }
-    const char *txt = NULL;
-    if (!ok || miss) {   /* the fault, then its out record */
-        h.kind = SEQ_TLR_FAULT;
-        h.cat = ok ? SEQ_TLC_TIMING : SEQ_TLC_STEP_ERROR;
-        h.late = rs->late_ns / 1000;
-        if (rs->hard & SEQ_HR_BROKEN) h.flags = SEQ_TLF_BROKEN;
-        if (!ok) {
-            h.fm = mine ? r->fault_id : SEQ_FM_REFUSED;
-            if (mine && !r->fault_id && r->fault_msg[0]) { h.flags = SEQ_TLF_MSG; txt = r->fault_msg; }
+    h.cat = st->level;
+    h.late = rs->late_ns;
+    h.issued_ns = (int64_t)(r->t0 + st->t) * 4 + rs->late_ns;   /* 4 ns a tick */
+    h.flags = (uint8_t)((ok ? SEQ_TLF_OK : 0u) | ((rs->hard & SEQ_HR_BROKEN) ? SEQ_TLF_BROKEN : 0u) | (!ok || miss ? SEQ_TLF_FAULT : 0u) |
+                        (!ok || st->ret != SEQ_RET_NONE || tl->report_all ? SEQ_TLF_OUT : 0u));
+    memcpy(h.code, rs->code[0] || !mine ? rs->code : r->fault_code, sizeof(h.code) - 1u);
+    char *txt = NULL, *d = NULL, c = 0;
+    size_t n = 0;
+    if (!ok) {
+        h.fm = mine ? r->fault_id : SEQ_FM_REFUSED;
+        if (mine && !r->fault_id && r->fault_msg[0]) { h.flags |= SEQ_TLF_MSG; txt = r->fault_msg; }
+    } else if (st->ret != SEQ_RET_NONE) {
+        if (st->level != SEQ_LV_BEST_EFFORT) { h.flags |= SEQ_TLF_VALUE; h.value = rs->value; h.bi = st->bi; }
+        else if ((n = data_obj(r->reply, (const char **)&d)) != 0 && n < SEQ_TL_OUTBOX / 2u) {
+            h.flags |= SEQ_TLF_DATA;
+            c = d[n];   /* the data object's text: the reply goes on after it */
+            d[n] = 0;
+            txt = d;
         }
-        (void)seq_tl_put(tl, &h, txt);
-        txt = NULL;
     }
-    if (!ok || st->ret != SEQ_RET_NONE || tl->report_all) {
-        h.kind = SEQ_TLR_OUT;
-        h.cat = st->level;
-        h.fm = 0;
-        h.flags = ok ? SEQ_TLF_OK : 0u;
-        h.late = rs->late_ns;
-        h.issued_ns = (int64_t)(r->t0 + st->t) * 4 + rs->late_ns;   /* 4 ns a tick */
-        char *d = NULL, c = 0;
-        size_t n = 0;
-        if (ok && st->ret != SEQ_RET_NONE) {
-            if (st->level != SEQ_LV_BEST_EFFORT) { h.flags |= SEQ_TLF_VALUE; h.value = rs->value; h.bi = st->bi; }
-            else if ((n = data_obj(r->reply, (const char **)&d)) != 0 && n < SEQ_TL_OUTBOX / 2u) {
-                h.flags |= SEQ_TLF_DATA;
-                c = d[n];   /* the data object's text: the reply goes on after it */
-                d[n] = 0;
-                txt = d;
-            }
-        }
-        (void)seq_tl_put(tl, &h, txt);
-        if (txt) d[n] = c;
-    }
+    if (h.flags & (SEQ_TLF_FAULT | SEQ_TLF_OUT)) (void)seq_tl_put(tl, &h, txt);
+    if (d) d[n] = c;
     /* stop_on: the item's category stops the timeline; else its failure is not the run's */
-    const unsigned cat = ok ? SEQ_TLC_TIMING : SEQ_TLC_STEP_ERROR;
-    if ((!ok || miss) && (tl->stop & (1u << cat))) {
-        if (!tl->stop_cat) tl->stop_cat = (uint8_t)(cat + 1u);
+    if ((h.flags & SEQ_TLF_FAULT) && (tl->stop & (1u << (ok ? SEQ_TLC_TIMING : SEQ_TLC_STEP_ERROR)))) {
+        if (!tl->stop_cat) tl->stop_cat = (uint8_t)((ok ? SEQ_TLC_TIMING : SEQ_TLC_STEP_ERROR) + 1u);
         if (!r->failed) { fault_as(r, i, h.code, NULL, SEQ_FM_NONE); if (ok) r->fcat = SEQ_FC_TIMING; }
     } else if (mine) r->failed = false;
 }

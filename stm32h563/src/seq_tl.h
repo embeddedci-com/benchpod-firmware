@@ -40,25 +40,30 @@ enum { SEQ_TL_OPEN = 0, SEQ_TL_CLOSING };
 /* The fault categories of items (stop_on bits; the outbox's cat) */
 enum { SEQ_TLC_STEP_ERROR = 0, SEQ_TLC_TIMING, SEQ_TLC_MONITOR, SEQ_TLC__N };
 /* Outbox records */
-enum { SEQ_TLR_SKIP = 0, SEQ_TLR_OUT, SEQ_TLR_FAULT };
+/* ITEM: an item that ran, as the executor left it (seq_run.c); the poll writes its fault (SEQ_TLF_FAULT: cat from
+   SEQ_TLF_OK, late_us = late / 1000) and its out (SEQ_TLF_OUT: level = cat). FAULT: a fault the push found. A record's
+   o goes out as 2o (its fault) and 2o + 1 (its out). */
+enum { SEQ_TLR_SKIP = 0, SEQ_TLR_ITEM, SEQ_TLR_FAULT };
 #define SEQ_TLF_OK       0x01u
 #define SEQ_TLF_LATE_ARR 0x02u    /* fault: the item arrived after its time (late_arrival) */
 #define SEQ_TLF_BROKEN   0x04u    /* fault: guarantee_broken */
 #define SEQ_TLF_VALUE    0x08u    /* out: a bounded read's value (value, bi, pin): the poll writes {key: raw} */
 #define SEQ_TLF_DATA     0x10u    /* out: the text after the record is the reply's data object */
 #define SEQ_TLF_MSG      0x20u    /* fault: the text after the record is its message */
+#define SEQ_TLF_FAULT    0x40u    /* item: a fault (failed, or a timing miss) */
+#define SEQ_TLF_OUT      0x80u    /* item: an out (failed, a read, or report all) */
 
 typedef struct {
     uint16_t len;                 /* the whole record with its text, 8-aligned */
     uint8_t  kind;                /* SEQ_TLR_* */
-    uint8_t  cat;                 /* fault: SEQ_TLC_*; out: SEQ_LV_* */
+    uint8_t  cat;                 /* fault: SEQ_TLC_*; item: SEQ_LV_* */
     uint8_t  flags;               /* SEQ_TLF_* */
     uint8_t  fm;                  /* fault: SEQ_FM_* (0: the text) */
     uint8_t  bi;                  /* out with a value: the built-in */
     int8_t   pin;                 /* out with a value: gpio.read's pin */
     uint32_t o, n;
     int64_t  issued_ns;           /* out: from the epoch */
-    int32_t  late;                /* out: late_ns; fault: late_us */
+    int32_t  late;                /* item: late_ns; fault: late_us */
     char     code[8];
     double   value;
 } seq_tlr_t;
