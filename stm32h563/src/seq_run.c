@@ -652,6 +652,20 @@ SEQ_PATH_TEXT static uint64_t hard_fire_at(const seq_run_t *r, const seq_pstep_t
 /* Arm (interrupts on), the strobe at its tick, the status after the replay. A failed arm, or one that ended too
    late for the timer, runs the frame bounded right away (late, SEQ_HR_FALLBACK); an edge not applied as armed,
    or a timestamp off the plan by more than SEQ_HARD_TOL_NS (plus the ratio's uncertainty), breaks the guarantee. */
+/* The next timed step after step i is due within SEQ_HARD_NEAR_NS of `now`: the ratio update after a hard step waits for
+   an apply with room after it (bench 7c: a loop's high, then its low 41 us later, missed on the iterations where the
+   base had doubled, 1 and 3: the update's 1.9 us ate the low's slack). In program order: a loop's back edge ends it. */
+#define SEQ_HARD_NEAR_NS 200000u
+SEQ_PATH_TEXT static bool step_near(const seq_run_t *r, unsigned i, uint64_t now)
+{
+    for (unsigned j = i + 1u; j < r->pend; j++) {
+        const seq_pstep_t *st = &r->steps[j];
+        if (st->level == SEQ_LV_BEST_EFFORT || st->frame == SQ_NONE) continue;
+        return r->t0 + st->t < now + ns_ticks(SEQ_HARD_NEAR_NS);
+    }
+    return false;
+}
+
 SEQ_PATH_TEXT SEQ_COLD static int run_hard(seq_run_t *r, unsigned i, uint64_t fire)
 {
     const seq_pstep_t *st = &r->steps[i];
@@ -718,7 +732,7 @@ SEQ_PATH_TEXT SEQ_COLD static int run_hard(seq_run_t *r, unsigned i, uint64_t fi
     const uint64_t over = al > SEQ_HARD_TOL_NS ? (al - SEQ_HARD_TOL_NS > (1u << 20) ? (1u << 20) : al - SEQ_HARD_TOL_NS) : 0u;
     if (over * base > 8ull * (fire - r->hl_tick) || (b[0] & (SEQ_HS_DEFERRED | SEQ_HS_COLLISION | SEQ_HS_REPLACED)))
         rs->hard |= SEQ_HR_BROKEN;
-    else if (fire - r->hs_tick > HARD_SPAN_TICKS && fire - r->hs_tick >= 2u * (r->hl_tick - r->hs_tick)) {
+    else if (fire - r->hs_tick > HARD_SPAN_TICKS && fire - r->hs_tick >= 2u * (r->hl_tick - r->hs_tick) && !step_near(r, i, end)) {
         /* a longer base, once it has doubled: the ratio from the sync edge to this apply. One Newton step each way on
            the fixed-point ratios; the corrections (ppm of them) in hardware single precision, no libgcc conversion.
            Not at every apply: with no cached ratio (the sync edges 10 ms apart, so every step was past the span) it ran

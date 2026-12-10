@@ -516,8 +516,15 @@ static void edge_check(void)
 {
     if (g_ecfg && !g_ehit && g_edge_at && g_edge_at <= g_clock) { g_ehit = true; g_ts_apply = (fpga_at(g_edge_at) + 2u) & 0xFFFFu; }
 }
+static const seq_run_t *g_hl_run;   /* set: h_hard_arm notes which apply the ratio update followed (bench 7c) */
+static unsigned g_hl_even;
+static uint64_t g_hl_last;
 static int h_hard_arm(void *c, const seq_frame_t *f)
 {
+    if (g_hl_run && f && g_hl_run->hl_tick != g_hl_last) {
+        g_hl_last = g_hl_run->hl_tick;
+        for (unsigned j = 0; j < g_applies && j < 64u; j++) if (g_edge_clock[j] == g_hl_last && !(j & 1u)) g_hl_even++;
+    }
     (void)c;
     if (f && g_slept && g_clock - g_wake_clock < 100000u) g_step_after_sleep++;
     if (g_arm_fail && f) return -1;
@@ -1789,6 +1796,20 @@ static void test_hard(void)
               "warm: %.1f us before the edge", (double)(g_edge_clock[0] - g_warm_end) / 250.0);
         seq_run_free(&r);
     }
+    /* bench 7c: a loop's high, its low 41 us later, then 10 ms: the ratio update (base doubled) after the low, never
+       after the high (it ate the low's slack on iterations 1 and 3) */
+    hard_reset();
+    seq_hard_k_cache = 0.096 * (1 + 39e-6);
+    CHECK(prep(&r, "def f(bp):\n    for i in range(20):\n        bp.gpio(3).high()\n        sleep(41 * us)\n        bp.gpio(3).low()\n"
+                   "        sleep(10 * ms)\n", NULL, &e) == 0, "7c: %s", e.msg);
+    {
+        g_hl_run = &r; g_hl_even = 0; g_hl_last = r.hl_tick;
+        seq_run_sync(&r);
+        g_hl_run = NULL;
+        CHECK(g_applies == 40u && g_hl_even == 0 && r.misses == 0 && !strstr(r.result ? r.result : "", "guarantee_broken"),
+              "7c: %u applies, %u ratio updates right after a high, misses %u: %s", g_applies, g_hl_even, r.misses, r.result ? r.result : "");
+    }
+    seq_run_free(&r);
     hard_reset();
     seq_hard_k_cache = 0.096 * (1 + 39e-6);
     static const char *k50 = "def f(bp):\n    bp.gpio(3).high()\n    sleep(50 * us)\n    bp.gpio(3).low()\n    sleep(50 * us)\n"
