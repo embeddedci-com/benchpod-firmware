@@ -572,6 +572,32 @@ mux. The replayed byte and the mux select now come from fabric flops of their ow
 loop pass count from 1 in 31 to 12 in 48. The next loop change will likely need logic cells back
 from somewhere else.
 
+## v71
+
+Edge-switched replay (STROBE_EDGE bit 6) keeps the edge's timestamp when the MCU's chip select deferred
+it, and BUSY shows the latch while bit 6 is set (fault sets switched by an edge, timed sequences 5c).
+Swept 1..48 in both toolchains (local Homebrew yosys 0.65 + nextpnr 0.10, CI run 48669413755), and the
+loop image also 49..96 (CI run 48672310243): in 1..48 no loop seed passed in both.
+
+| image | local | CI | ok in both |
+|-------|-------|----|------------|
+| loop 1..48  | 9/48  | 9/48  | 0 |
+| loop 49..96 | 9/48  | 7/48  | 3 (58, 59, 94) |
+| deep 1..48  | 16/48 | 18/48 | 7 (4, 16, 20, 22, 26, 29, 34) |
+| emu 1..48   | 47/48 | 47/48 | 46 |
+
+| image | seed | toolchain | clk48 MHz | clk MHz | clk -> clk48 ns | clk48 -> clk ns |
+|-------|------|-----------|-----------|---------|-----------------|-----------------|
+| loop  | 59   | local | 56.95 | 26.80 | 13.00 | 8.08 |
+| loop  | 59   | CI    | 51.06 | 27.14 | 12.79 | 8.64 |
+| deep  | 34   | local | 57.67 | 27.84 | 14.56 | 5.68 |
+| deep  | 34   | CI    | 53.98 | 28.67 | 13.32 | 4.39 |
+| emu   | 24   | local | 62.26 | 27.33 | 10.85 | 6.98 |
+| emu   | 24   | CI    | 65.95 | 29.28 | 12.46 | 6.12 |
+
+The loop image stays near 88% of the logic cells; the two extra BUSY mux inputs cost one sweep's worth
+of good seeds.
+
 ## nextpnr `--opt-timing` trial (2026-11-25, on gateware v68, not adopted)
 
 Question: does `--opt-timing` raise the seed pass rate enough to adopt it? Seeds 1..32 per image,
