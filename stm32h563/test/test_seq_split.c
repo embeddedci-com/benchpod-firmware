@@ -2837,6 +2837,7 @@ static void test_fset_conditions(void)
     g_levels = 0; g_reads = 0;
     CHECK(prep(&r, "def f(bp):\n    with fault_set(\"hi\", when=bp.gpio(13).read() == 1, duration=2 * ms, every=100 * us):\n        bp.gpio(6).low()\n"
                    "    try:\n        sleep(10 * ms)\n    finally:\n        pass\n", NULL, &e) == 0, "prepare when: %s | %s", e.msg, e.fix);
+    CHECK(r.nmon == 1 && r.mon[0].sw_ns >= SEQ_GUARD_NS + SEQ_FS_POST_NS && r.mon[0].sw_ns < SEQ_FS_BEST_NS, "the switch's room: %u ns", r.nmon ? r.mon[0].sw_ns : 0);
     g_lv_from = g_clock + 3u * (SEQ_TICKS_PER_S / 1000u); g_lv_alt = 1u << 12; g_lv_until = UINT64_MAX;
     seq_run_sync(&r);
     g_lv_from = 0;
@@ -2846,6 +2847,7 @@ static void test_fset_conditions(void)
     CHECK(!r.failed && f && f->nsw == 2 && f->sw[0].on && f->sw[0].src == SEQ_FSS_WHEN && f->sw[1].src == SEQ_FSS_DURATION, "switches: %s", res);
     if (f && f->nsw == 2) CHECK(f->sw[1].t_us - f->sw[0].t_us >= 1990 && f->sw[1].t_us - f->sw[0].t_us < 2150, "on for %ld us", (long)(f->sw[1].t_us - f->sw[0].t_us));
     CHECK(r.mon[0].state == 2u && r.mon[0].samples < 45u, "when= samples until it switched: %lu", (unsigned long)r.mon[0].samples);
+    CHECK(strstr(res, "\"took_us\":"), "the switch's own time in the result: %s", res);
     CHECK(strstr(res, "\"source\":\"when\"") && strstr(res, "\"source\":\"duration\"") && strstr(res, "\"duration_us\":2000") &&
           strstr(res, "\"on_fail\":\"fault_set\",\"confirm\":1,\"switch\":\"when\""), "result: %s", res);
     seq_run_free(&r);

@@ -307,6 +307,8 @@ typedef struct {
 #define SEQ_WAKE_STEP_NS     500000u     /* never closer to a step than this: the last stretch is spun (the code stays cached) */
 #define SEQ_MON_GPIO_NS      15000u      /* a GPIO monitor sample's executor time (the read frame, the guard, the check) */
 #define SEQ_MON_ADC_NS       100000u     /* an ADC monitor sample's (the arm, the burst, the read back) */
+#define SEQ_FS_POST_NS       5000u       /* a fault set's bounded action: its table update after the frame */
+#define SEQ_FS_BEST_NS       300000u     /* a fault set's best-effort action (bp.sensor.fault, bp.can.fault): its handler */
 #define SEQ_MON_LOAD_PCT     40u         /* the monitors together, of the executor */
 #define SEQ_MON_COLD_NS      10000u      /* a sample's room before a timed step's window: the step's code runs cold after it
                                             (bench: a hard step's prep 9.9 us after samples, 3.2 us without) */
@@ -324,6 +326,7 @@ typedef struct {
     uint16_t name;                    /* STR offset or SQ_NONE */
     uint32_t every;                   /* ticks */
     uint32_t cost_ns;
+    uint32_t sw_ns;                   /* a fault set's when=/until=: the switch a sample may run (its actions or restores) */
     /* the run */
     uint8_t  state;                   /* 0 not started, 1 sampling, 2 ended */
     uint8_t  run;                     /* violating samples in a row */
@@ -332,6 +335,7 @@ typedef struct {
     uint64_t last;                    /* the last sample's tick */
     uint32_t samples, violations, slipped, errors;
     uint32_t max_gap, max_slip;       /* ticks */
+    int32_t  max_gap_at;              /* us from t0: the sample that began the longest gap */
     uint32_t gaps;                    /* gaps over 2 x every (monitor_gap) */
     uint32_t rd_max[4];               /* ticks, the most a sample took: the reads' pre (an ADC's arm), write, post, the check */
     int64_t  first_viol;              /* the first confirmed violation's sample (ticks from t0b), -1 none */
@@ -418,6 +422,7 @@ typedef struct {
     uint8_t  on;
     uint8_t  cur;                     /* the cursor that switched it: 0 the body, k task k */
     uint8_t  src;                     /* SEQ_FSS_*: what switched it */
+    uint16_t took_us;                 /* the switch's own time: its actions or restores and the posts before them */
 } seq_fsw_t;
 enum { SEQ_FSS_STEP = 0, SEQ_FSS_END, SEQ_FSS_WHEN, SEQ_FSS_UNTIL, SEQ_FSS_DURATION };
 typedef struct {

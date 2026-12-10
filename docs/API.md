@@ -4855,9 +4855,12 @@ also outside a set, in `setup()` and the body.
 
 **Result.** `fault_sets` (only when the program has sets): per set `name`, `line`, `duration_us` (with `duration`),
 `switches` (the first 8: `on`, `source` (`"step"`, `"when"`, `"until"`, `"duration"`, or `"end"` for the switch-off at
-the body's end), `t_us` from t0, `step`, and `task` when a task switched it), `switch_count` (all switches) and
+the body's end), `t_us` from t0, `step`, `task` when a task switched it, and `took_us`, how long the switch's
+actions or restores took), `switch_count` (all switches) and
 `noop`. A `when` or `until` is listed in `monitors` with `"on_fail":"fault_set"`, `"switch":"when"` or `"until"`, the
-set's name, and `first_violation_us` the sample that first switched it. The set's actions and restores are in `steps` with
+set's name, and `first_violation_us` the sample that first switched it. A sample that may switch its set waits until
+the switch also fits before the next timed step's window, and the time its own switch takes is not counted as a gap
+between its samples (`max_gap_at_us`, in every monitor, says where the longest gap began). The set's actions and restores are in `steps` with
 `"sec":"fault_set"`, with their times. Programs with sets are format version 4.
 
 ### Capture during a run

@@ -249,9 +249,9 @@ static void safety_faults(const seq_run_t *r, bp_emit_t *e)
             bp_emit_raw(e, "}");
         }
         if (m->gaps) {
-            char t[96], a[24];
+            char t[112], a[24];
             seq_fmt_num(tk_us(m->max_gap), a, sizeof(a));
-            snprintf(t, sizeof(t), "monitor %u: %lu gaps between samples over 2 x every (the longest %s us)", k, (unsigned long)m->gaps, a);
+            snprintf(t, sizeof(t), "monitor %u: %lu gaps between samples over 2 x every (the longest %s us, from %ld us)", k, (unsigned long)m->gaps, a, (long)m->max_gap_at);
             bp_emit(e, "%s{\"cat\":\"timing\",\"step\":%u,\"line\":%u,\"code\":\"\",\"monitor_gap\":true,\"message\":", e->buf[bp_emit_len(e) - 1] != '[' ? "," : "",
                     m->step, ms->line);
             bp_emit_jstr(e, t);
@@ -310,6 +310,7 @@ static void safety_json(const seq_run_t *r, bp_emit_t *e)
                 bp_emit(e, "%s{\"on\":%s,\"source\":\"%s\"", j ? "," : "", w->on ? "true" : "false", src[w->src <= SEQ_FSS_DURATION ? w->src : 0]);
                 emit_us(e, "t_us", (double)w->t_us);
                 if (w->step != SQ_NONE) bp_emit(e, ",\"step\":%u", w->step);
+                bp_emit(e, ",\"took_us\":%u", w->took_us);
                 if (w->cur) bp_emit(e, ",\"task\":%u", w->cur);
                 bp_emit_raw(e, "}");
             }
@@ -335,6 +336,7 @@ static void safety_json(const seq_run_t *r, bp_emit_t *e)
             else bp_emit_raw(e, ",\"first_violation_us\":null");
             if (m->samples) { floats(e, "min", m->vmin, m->nrd); floats(e, "max", m->vmax, m->nrd); }
             emit_us(e, "max_gap_us", tk_us(m->max_gap));
+            if (m->max_gap) bp_emit(e, ",\"max_gap_at_us\":%ld", (long)m->max_gap_at);
             bp_emit(e, ",\"slipped\":%lu", (unsigned long)m->slipped);
             emit_us(e, "max_slip_us", tk_us(m->max_slip));
             if (m->samples)

@@ -536,6 +536,8 @@ SEQ_COLD static void fs_switch(seq_run_t *r, unsigned k, bool on, unsigned at, u
         w->cur = r->ci;
         w->src = src;
     }
+    const unsigned wi = f->nsw;
+    const uint64_t s0 = now_ext(r);
     f->nsw++;
     f->off_due = on && f->dur ? now_ext(r) + f->dur : UINT64_MAX;
     md_update(r);
@@ -547,6 +549,7 @@ SEQ_COLD static void fs_switch(seq_run_t *r, unsigned k, bool on, unsigned at, u
             else faultm(r, i, SEQ_FM_FPGA);
         } else run_step(r, i, 0, now_ext(r));
     }
+    if (wi < SEQ_FS_SW) { const int32_t u = sto_us((int64_t)(now_ext(r) - s0)); f->sw[wi].took_us = (uint16_t)(u > 0xFFFF ? 0xFFFF : u < 0 ? 0 : u); }
 }
 
 /* The sets still on switch off: after safe_state, before finally, at the run's end. */
@@ -1451,20 +1454,23 @@ SEQ_COLD static int mon_pick(seq_run_t *r, uint64_t now, uint64_t nw)
     if (mon_next(r) > now) return -1;
     for (unsigned k = 0; k < r->nmon; k++) {
         const seq_mon_t *m = &r->mon[k];
-        if (m->state == 1u && m->due <= now && nw > ns_ticks(m->cost_ns + SEQ_MON_COLD_NS) + GUARD_TICKS) return (int)k;
+        /* a when=/until= that may switch its set now: the room holds the switch too */
+        const uint32_t sw = m->on_fail == SQ_MON_SWITCH && r->fsx && (((r->fsx->on >> SQ_SF_SLOT(r->steps[m->step].flags)) & 1u) != 0u) !=
+                            ((r->steps[m->step].flags & SQ_SF_WHEN) != 0u) ? m->sw_ns : 0u;
+        if (m->state == 1u && m->due <= now && nw > ns_ticks(m->cost_ns + sw + SEQ_MON_COLD_NS) + GUARD_TICKS) return (int)k;
     }
     return -1;
 }
 
 /* A fault set's when= (switch on, once) or until= (switch off, each time the set is on) whose condition held `confirm`
    samples in a row. A set already in that state: the samples are not counted toward it. */
-SEQ_COLD static void mon_switch(seq_run_t *r, seq_mon_t *m, uint64_t b0, const double *val)
+SEQ_COLD static bool mon_switch(seq_run_t *r, seq_mon_t *m, uint64_t b0, const double *val)
 {
     const unsigned k = SQ_SF_SLOT(r->steps[m->step].flags);
     const bool on = (r->steps[m->step].flags & SQ_SF_WHEN) != 0u;
-    if (!r->fsx || k >= r->fsx->n || (((r->fsx->on >> k) & 1u) != 0u) == on) { m->run = 0; return; }
+    if (!r->fsx || k >= r->fsx->n || (((r->fsx->on >> k) & 1u) != 0u) == on) { m->run = 0; return false; }
     m->violations++;   /* the condition held while it could switch */
-    if (++m->run < m->confirm) return;
+    if (++m->run < m->confirm) return false;
     m->run = 0;
     if (!m->tripped) {
         m->tripped = 1;
@@ -1473,6 +1479,7 @@ SEQ_COLD static void mon_switch(seq_run_t *r, seq_mon_t *m, uint64_t b0, const d
     }
     fs_switch(r, k, on, SQ_NONE, on ? SEQ_FSS_WHEN : SEQ_FSS_UNTIL);
     if (on && m->state == 1u) { m->state = 2; m->end = b0; r->mon_on--; }   /* when= switches once */
+    return true;
 }
 
 /* One sample: the reads (their bounded frames, now), the condition, the stats; a confirmed violation acts. */
@@ -1529,7 +1536,7 @@ SEQ_COLD static void mon_sample(seq_run_t *r, unsigned k)
     if (slip > ns_ticks(5000u)) { m->slipped++; if (slip > m->max_slip) m->max_slip = (uint32_t)(slip > 0xFFFFFFFFu ? 0xFFFFFFFFu : slip); }
     if (m->samples) {
         const uint64_t gap = b0 - m->last;
-        if (gap > m->max_gap) m->max_gap = (uint32_t)(gap > 0xFFFFFFFFu ? 0xFFFFFFFFu : gap);
+        if (gap > m->max_gap) { m->max_gap = (uint32_t)(gap > 0xFFFFFFFFu ? 0xFFFFFFFFu : gap); m->max_gap_at = sto_us((int64_t)(m->last - r->t0b)); }
         if (gap > 2ull * m->every) m->gaps++;
     }
     m->samples++;
@@ -1539,7 +1546,10 @@ SEQ_COLD static void mon_sample(seq_run_t *r, unsigned k)
     r->busy += b1 - b0;
     r->mon_busy += b1 - b0;
     if (!viol) { m->run = 0; return; }
-    if (sw) { mon_switch(r, m, b0, val); return; }
+    if (sw) {   /* its own switch is no gap: the samples go on from its end (the switch's took_us says how long) */
+        if (mon_switch(r, m, b0, val)) m->last = now_ext(r);
+        return;
+    }
     m->violations++;
     if (++m->run < m->confirm || m->tripped) return;
     m->tripped = 1;
