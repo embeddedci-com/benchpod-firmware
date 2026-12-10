@@ -4384,12 +4384,15 @@ long sleep or a UART or CAN wait.
 Result fields of a hard step: `level:"hard"`, `late_ns` from the FPGA timestamp (the edge against the plan),
 `effect_us` (the plan plus `late_ns`), `fpga_ts` (the effect on the FPGA counter, in 24 MHz clocks, on the same
 scale as `timing.fpga.t0_ts`), `masked_ns: 0`. The run's `timing` adds `hard_steps` and
-`"fpga":{"clk_hz":24000000,"t0_ts":N,"ppm":39.2,"arm_ns":N,"status_ns":N,"slack_ns":N,"prep_ns":N,"check_ns":N,"gap_ns":N}`
-(`null` when the sync edges failed and the hard steps ran bounded). The last six are the executor's own times
+`"fpga":{"clk_hz":24000000,"t0_ts":N,"ppm":39.2,"arm_ns":N,"status_ns":N,"slack_ns":N,"prep_ns":N,"check_ns":N,"gap_ns":N,"cache_misses":N}`
+(`null` when the sync edges failed and the hard steps ran bounded). The six after `ppm` are the executor's own times
 over the hard steps: the longest arm (with the timer set up), the longest status read, the least time left
 between an arm's end and its edge, the longest preparation of a step (its edge's time, and the previous step's
 checks), the longest of those checks alone, and the least time between a hard step's status read and the next
-hard step's arm. `bounded_steps` counts the bounded ones only.
+hard step's arm. `cache_misses` is the most instruction cache misses between a hard step's status read and the
+next hard step's arm, over hard steps less than 100 us apart (0 when there are none): the executor's code for
+hard steps is kept together so that it stays cached from one step to the next. `bounded_steps` counts the
+bounded ones only.
 
 A hard step whose timestamp is off its plan by more than 84 ns (one FPGA clock plus the counter's sync, plus the
 ratio's uncertainty since it was last refined), whose edge came while another frame was on the link

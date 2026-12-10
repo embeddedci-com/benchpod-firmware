@@ -29,7 +29,27 @@ void seq_clock_release(void)
     s_owner = 0;
 }
 
-uint32_t seq_clock_ticks(void) { return TIM5->CNT; }
+SEQ_PATH_TEXT uint32_t seq_clock_ticks(void) { return TIM5->CNT; }
+
+extern const uint32_t __seq_path_start[], __seq_path_end[];   /* the linker script */
+
+void seq_clock_warm(void)
+{
+    uint32_t x = 0;
+    for (const volatile uint32_t *p = __seq_path_start; p < __seq_path_end; p += 4) x += *p;   /* a word per line */
+    (void)x;
+}
+
+SEQ_PATH_TEXT uint32_t seq_clock_misses(bool clear)
+{
+    const bool on = (ICACHE->CR & ICACHE_CR_MISSMEN) != 0;
+    const uint32_t n = on ? ICACHE->MMONR & 0xFFFFu : 0u;
+    if (clear || !on) {   /* the reset bit is held, then released (as HAL_ICACHE_Monitor_Reset) */
+        ICACHE->CR |= ICACHE_CR_MISSMEN | ICACHE_CR_MISSMRST;
+        ICACHE->CR &= ~ICACHE_CR_MISSMRST;
+    }
+    return n;
+}
 
 static SemaphoreHandle_t s_wake;   /* created once, at the first wake (the heap's: no static allocation here) */
 

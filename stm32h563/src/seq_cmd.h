@@ -64,6 +64,7 @@ typedef struct {
        hands it back between monitor samples when its next step is far). NULL: spin, never. */
     void (*sleep_until)(uint32_t at);
     bool (*work_waiting)(void);
+    uint32_t (*misses)(bool clear);   /* seq_hooks_t.misses */
 } seq_ports_t;
 
 #define SEQ_PORT_NO_BLOB   100

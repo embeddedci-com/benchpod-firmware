@@ -140,6 +140,9 @@ typedef struct {
     /* Commands wait for the worker: an async run returns SEQ_PUMP_PENDING between monitor samples when its next step
        is further than the spin range (the samples slip; the gap is in the result). NULL: never. */
     bool (*work_waiting)(void *ctx);
+    /* The instruction cache's misses since the last clear (clear: start again). The executor clears it after a hard
+       step's status read and reads it at the next arm (timing.fpga.cache_misses). NULL: not reported. */
+    uint32_t (*misses)(void *ctx, bool clear);
 } seq_hooks_t;
 enum { SEQ_UART_CHECK = 0, SEQ_UART_BEGIN, SEQ_UART_READ, SEQ_UART_END };
 
@@ -420,6 +423,7 @@ typedef struct seq_run {
        compare), the longest status read, the least time left between the fire's set up and its edge, the least
        time between the previous step's end and this step's arm start; UINT32_MAX none yet */
     uint32_t    h_arm_max, h_stat_max, h_slack_min, h_gap_min, h_prep_max, h_post, h_check_max;
+    uint32_t    h_miss_max;   /* the most instruction cache misses from a status read to the next arm, steps < 100 us apart */
     uint64_t    h_prev_end;
     /* phase 4: waits (wait_for, start_on). tb the body's start (the run's timeout counts from it); a wait moves t0
        (and ht0_q) to put the steps after it on its edge. */

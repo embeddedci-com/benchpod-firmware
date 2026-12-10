@@ -3,6 +3,7 @@
  * ========================================================================== */
 #include "seq_cmd.h"
 #include "b64url.h"
+#include "seq_clock.h"   /* SEQ_PATH_TEXT */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,13 +50,14 @@ bool seq_cmd_running(void) { return s.active; }
 static void h_exec(void *c, const char *json, char *reply, size_t cap) { (void)c; s.ports->exec(s.conn, json, reply, cap); }
 static bool h_gate(void *c, const char *verb, const char *json, char *code, size_t cc, char *why, size_t wc)
 { (void)c; return s.ports->gate(s.conn, verb, json, code, cc, why, wc); }
-static uint32_t h_ticks(void *c) { (void)c; return s.ports->ticks(); }
+SEQ_PATH_TEXT static uint32_t h_ticks(void *c) { (void)c; return s.ports->ticks(); }
 static void h_idle(void *c) { (void)c; s.ports->idle(); }
-static bool h_aborted(void *c) { (void)c; return s.abort; }
+SEQ_PATH_TEXT static bool h_aborted(void *c) { (void)c; return s.abort; }
 static void h_before_body(void *c) { (void)c; if (s.ports->before_body) s.ports->before_body(); }
-static int h_link(void *c, uint32_t *seen) { (void)c; *seen = s.seen; return s.lost ? 1 : 0; }
+SEQ_PATH_TEXT static int h_link(void *c, uint32_t *seen) { (void)c; *seen = s.seen; return s.lost ? 1 : 0; }
 static void h_sleep_until(void *c, uint32_t at) { (void)c; s.ports->sleep_until(at); }
 static bool h_work_waiting(void *c) { (void)c; return s.active && s.ports->work_waiting(); }
+SEQ_PATH_TEXT static uint32_t h_misses(void *c, bool clear) { (void)c; return s.ports->misses(clear); }
 
 void seq_link_lost(int conn) { if (s.live && s.conn == conn) s.lost = true; }
 void seq_link_seen(int conn) { if (s.live && s.conn == conn) s.seen++; }
@@ -244,7 +246,7 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
                             .hard_avail = p->hard_avail, .hard_arm = p->hard_arm, .hard_fire = p->hard_fire, .hard_wait = p->hard_wait,
                             .hard_status = p->hard_status, .hard_edge = p->hard_edge, .wait_pin = p->wait_pin, .uart = p->uart, .can = p->can,
                             .link = h_link, .sleep_until = p->sleep_until ? h_sleep_until : NULL,
-                            .work_waiting = p->work_waiting ? h_work_waiting : NULL };
+                            .work_waiting = p->work_waiting ? h_work_waiting : NULL, .misses = p->misses ? h_misses : NULL };
     seq_err_t err;
     const int prc = s.ports->prepare(&s.run, &h, s.prog, s.prog_len, NULL, &o, &err);
     if (prc != 0) {

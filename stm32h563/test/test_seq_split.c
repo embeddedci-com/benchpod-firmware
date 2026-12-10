@@ -564,10 +564,13 @@ static int h_hard_status(void *c, uint8_t st[4])
     g_hflags = 0;
     return 0;
 }
+/* the instruction cache's miss monitor: g_miss_val each read, the clears counted */
+static uint32_t g_miss_val, g_miss_clears;
 static void hard_reset(void)
 {
     g_ecfg = 0; g_ehit = false; g_edge_delay = g_edge_at = 0; g_edge_writes = 0; g_drives = 0;
     g_hard = true; g_skew_clk = 0; g_arm_fail = g_hard_defer = false; g_is_armed = false; g_hflags = 0;
+    g_miss_val = g_miss_clears = 0;
     g_unarmed_edges = g_applies = 0; seq_hard_k_cache = 0;
 }
 
@@ -586,12 +589,14 @@ static void h_sleep_until(void *c, uint32_t at)
     g_wake_clock = g_clock;
 }
 
+static uint32_t h_misses(void *c, bool clear) { (void)c; if (clear) g_miss_clears++; return g_miss_val; }
+
 static const seq_hooks_t k_pod = {
     .exec = h_exec, .gate = h_gate, .ticks = h_ticks, .idle = h_idle, .aborted = h_aborted, .wire = h_wire, .alloc = h_alloc,
     .release = h_free, .result = h_result, .split_prep = seq_pod_split_prep, .split_session = seq_pod_split_session,
     .link_bit_ns = h_bit, .mask = h_mask, .unmask = h_unmask, .split_exec = h_split_exec, .split_post = h_split_post, .split_poll = h_split_poll, .split_pre = h_split_pre,
     .hard_avail = h_hard_avail, .hard_arm = h_hard_arm, .hard_fire = h_hard_fire, .hard_wait = h_hard_wait, .hard_status = h_hard_status,
-    .hard_edge = h_hard_edge, .wait_pin = h_wait_pin, .uart = h_uart, .sleep_until = h_sleep_until,
+    .hard_edge = h_hard_edge, .wait_pin = h_wait_pin, .uart = h_uart, .sleep_until = h_sleep_until, .misses = h_misses,
 };
 
 static _Alignas(8) uint8_t g_work[SEQ_CC_WORK + 64];
@@ -1633,6 +1638,9 @@ static void test_hard(void)
     CHECK(!strstr(res, "guarantee_broken"), "no broken guarantee: %s", res);
     CHECK(strstr(res, "\"hard_steps\":4"), "hard_steps: %s", res);
     CHECK(strstr(res, "\"fpga\":{\"clk_hz\":24000000,\"t0_ts\":"), "timing.fpga: %s", res);
+    /* the cache misses between a status read and the next arm: the monitor cleared at each status read, read at each
+       arm after one (k_prog's steps are 1 ms apart and more: none counted) */
+    CHECK(g_miss_clears == 4 && strstr(res, "\"cache_misses\":0}"), "cache misses: %u clears: %s", g_miss_clears, res);
     const long ppm = json_long(res, "\"ppm\":", NULL);
     CHECK(ppm >= 37 && ppm <= 41, "ppm %ld: %s", ppm, res);
     for (unsigned i = 0; i < r.nsteps; i++) {
@@ -2415,12 +2423,15 @@ static void test_wake_steps(void)
         hard_reset();
         seq_hard_k_cache = pass ? 0.096 * (1 + 39e-6) : 0;
         g_sleeps = g_step_after_sleep = 0; g_slept = g_cold = false;
+        g_miss_val = 9;
         CHECK(prep(&r, k_h1, NULL, &e) == 0, "prepare: %s", e.msg);
         seq_run_sync(&r);
         const char *res = r.result ? r.result : "";
         CHECK(!strstr(res, "guarantee_broken") && strstr(res, "\"hard_steps\":4"), "pass %d: %s", pass, res);
         CHECK(g_applies == 4, "pass %d: applies %u", pass, g_applies);
         CHECK(g_sleeps == 0 && g_step_after_sleep == 0, "pass %d: no sleep toward a step (%u sleeps)", pass, g_sleeps);
+        /* steps 41 us apart: the cache misses before each arm after the first are read (the monitor's 9) */
+        CHECK(g_miss_clears == 4 && strstr(res, "\"cache_misses\":9}"), "pass %d: cache misses: %s", pass, res);
         seq_run_free(&r);
     }
     /* with a monitor: the executor sleeps between its samples, a step never follows a sleep directly */

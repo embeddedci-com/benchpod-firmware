@@ -33,7 +33,7 @@
 static void p_exec(int conn, const char *json, char *reply, size_t cap) { command_handler_seq_exec(conn, json, reply, cap); }
 static bool p_gate(int conn, const char *verb, const char *json, char *code, size_t cc, char *why, size_t wc)
 { return command_handler_seq_gate(conn, verb, json, code, cc, why, wc); }
-static uint32_t p_ticks(void) { return seq_clock_ticks(); }
+SEQ_PATH_TEXT static uint32_t p_ticks(void) { return seq_clock_ticks(); }
 static void p_idle(void)
 {
     watchdog_heartbeat(WD_TASK_WORKER, "worker");
@@ -50,7 +50,8 @@ static void *p_alloc(size_t n) { return pvPortMalloc(n); }
 static void p_free(void *p) { vPortFree(p); }
 /* The profile's I/O voltage, if none is set yet (the first LA step would take it, 2 to 4 ms after a boot).
    A profile without la_mv changes nothing here; that step then refuses as it would outside a sequence. */
-static void p_before_body(void) { (void)la_voltage_from_profile(); }
+/* the hard steps' code into the cache before the body (main's first run after a boot missed step 2 of steps 41 us apart) */
+static void p_before_body(void) { (void)la_voltage_from_profile(); seq_clock_warm(); }
 
 /* The run holds the sequence clock and the hw worker runs at the top task priority (below the timer task):
    phase 0 measured steps up to 185 us late under LAN load at the normal priority, none over 0.2 us at the
@@ -71,8 +72,8 @@ static void p_clock_release(void)
 
 /* Split steps: BASEPRI masks every interrupt the RTOS manages (SysTick included: a window is at most
    60 us, the tick waits); faults and anything above configMAX_SYSCALL_INTERRUPT_PRIORITY stay. */
-static uint32_t p_mask(void *c) { (void)c; return (uint32_t)portSET_INTERRUPT_MASK_FROM_ISR(); }
-static void p_unmask(void *c, uint32_t prev) { (void)c; portCLEAR_INTERRUPT_MASK_FROM_ISR(prev); }
+SEQ_PATH_TEXT static uint32_t p_mask(void *c) { (void)c; return (uint32_t)portSET_INTERRUPT_MASK_FROM_ISR(); }
+SEQ_PATH_TEXT static void p_unmask(void *c, uint32_t prev) { (void)c; portCLEAR_INTERRUPT_MASK_FROM_ISR(prev); }
 /* The frame's head (frame 0 of a non-FPGA kind, seq_split.h), then its FPGA frames. -2: the head did not start,
    -1: an FPGA write timed out. */
 static int p_split_exec(void *c, const seq_frame_t *f)
@@ -103,20 +104,20 @@ static uint32_t p_link_bit_ns(void *c) { (void)c; return fpga_link_div() * 4u; }
 
 /* Hard timing (phase 4): the apply pulse on PF15 (signal_engine.c, gateware v70). */
 static bool p_hard_avail(void *c) { (void)c; return gw_caps()->strobe && fpga_strobe_init() == 0; }
-static int p_hard_arm(void *c, const seq_frame_t *f)
+SEQ_PATH_TEXT static int p_hard_arm(void *c, const seq_frame_t *f)
 {
     (void)c;
     uint8_t b[SEQ_FRAME_MAX + 1u];
     if (!f) return fpga_strobe_xfer(CMD_STROBE_ARM, NULL, 0, NULL);
     if (f->len + 1u > sizeof(b)) return -1;
-    memcpy(b, f->b, f->len);
+    for (unsigned k = 0; k < f->len; k++) b[k] = f->b[k];   /* not memcpy: the copy stays in the path's block */
     b[f->len] = 0;   /* the end of the armed frames */
     return fpga_strobe_xfer(CMD_STROBE_ARM, b, f->len + 1u, NULL);
 }
 /* The compare is checked after the DMA is enabled: only the request enable follows (a few cycles). */
-static int p_hard_fire(void *c, uint32_t at) { (void)c; return fpga_strobe_fire(at, SEQ_HARD_FIRE_AHEAD_TICKS); }
-static int p_hard_wait(void *c, uint32_t at) { (void)c; return fpga_strobe_done(at, 2500u); }
-static int p_hard_status(void *c, uint8_t st[4]) { (void)c; return fpga_strobe_xfer(CMD_STROBE_STATUS, NULL, 4u, st); }
+SEQ_PATH_TEXT static int p_hard_fire(void *c, uint32_t at) { (void)c; return fpga_strobe_fire(at, SEQ_HARD_FIRE_AHEAD_TICKS); }
+SEQ_PATH_TEXT static int p_hard_wait(void *c, uint32_t at) { (void)c; return fpga_strobe_done(at, 2500u); }
+SEQ_PATH_TEXT static int p_hard_status(void *c, uint8_t st[4]) { (void)c; return fpga_strobe_xfer(CMD_STROBE_STATUS, NULL, 4u, st); }
 
 /* Waits (phase 4): the edge latch, and whether the pod drives a pin (its function, or a GPIO output). */
 static int p_hard_edge(void *c, uint8_t cfg) { (void)c; return fpga_strobe_xfer(CMD_STROBE_EDGE, &cfg, 1u, NULL); }
@@ -180,7 +181,7 @@ static const seq_ports_t k_ports = {
     .split_poll = p_split_poll, .split_pre = p_split_pre, .cap_facts = p_cap_facts, .cap = p_cap,
     .hard_avail = p_hard_avail, .hard_arm = p_hard_arm, .hard_fire = p_hard_fire, .hard_wait = p_hard_wait, .hard_status = p_hard_status,
     .hard_edge = p_hard_edge, .wait_pin = p_wait_pin, .uart = p_uart, .can = p_can,
-    .sleep_until = p_sleep_until, .work_waiting = hw_worker_work_waiting,
+    .sleep_until = p_sleep_until, .work_waiting = hw_worker_work_waiting, .misses = seq_clock_misses,
 };
 
 void seq_poll(void) { seq_cmd_poll(&k_ports); }

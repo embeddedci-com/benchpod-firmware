@@ -520,6 +520,7 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
             if (r->h_prep_max) bp_emit(&e, ",\"prep_ns\":%lu", (unsigned long)r->h_prep_max * NS_TICK);
             if (r->h_check_max) bp_emit(&e, ",\"check_ns\":%lu", (unsigned long)r->h_check_max * NS_TICK);
             if (r->h_gap_min != UINT32_MAX) bp_emit(&e, ",\"gap_ns\":%lu", (unsigned long)r->h_gap_min * NS_TICK);
+            if (r->h.misses) bp_emit(&e, ",\"cache_misses\":%lu", (unsigned long)r->h_miss_max);
             bp_emit_raw(&e, "}");
         } else if (r->nhard || r->nwait || r->start_la > 0) bp_emit_raw(&e, ",\"fpga\":null");   /* no sync (it failed, or the body did not run) */
         bp_emit_raw(&e, "}");

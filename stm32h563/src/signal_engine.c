@@ -72,6 +72,7 @@ static SPI_HandleTypeDef hspi_ice;
 #include "la_rate.h"                    /* la_psram_plan — deep-LA rate/divider (host-tested) */
 #include "dac_rearm.h"                  /* stop-before-rearm sequencing (host-tested) */
 #include "bp_log.h"
+#include "seq_clock.h"                   /* SEQ_PATH_TEXT: the strobe in the hard steps' block */
 
 /* ---- SPI1 DMA transfer backend ------------------------------------------
    Big capture read-backs (fpga_read_capture, up to SIGNAL_BUF_SIZE) and waveform
@@ -3055,7 +3056,7 @@ int fpga_la_step(unsigned channel, uint32_t steps, uint32_t delay_us) {
 #define SEQ_W_EOT_BASE_TICKS 1000u
 #define SEQ_W_EOT_BYTE_TICKS 1100u
 
-static void seq_spin(uint32_t ticks) { const uint32_t t0 = TIM5->CNT; while (TIM5->CNT - t0 < ticks) { } }
+SEQ_PATH_TEXT static void seq_spin(uint32_t ticks) { const uint32_t t0 = TIM5->CNT; while (TIM5->CNT - t0 < ticks) { } }
 
 #ifndef BENCHPOD_RELEASE
 volatile uint32_t fpga_seq_w_stamp[3];
@@ -3145,7 +3146,7 @@ int fpga_strobe_init(void) {
 
 /* The edge at TIM5 tick `at` (32 bits): the compare's DMA request writes BSRR. -1 when `at` is less than
    min_ahead ticks away (a compare in the past would fire only after the counter wraps, 17 s later). */
-int fpga_strobe_fire(uint32_t at, uint32_t min_ahead) {
+SEQ_PATH_TEXT int fpga_strobe_fire(uint32_t at, uint32_t min_ahead) {
     if (!s_strobe_ready) return -1;
     DMA_Channel_TypeDef *ch = STROBE_DMA_CH;
     TIM5->DIER &= ~TIM_DIER_CC1DE;
@@ -3169,7 +3170,7 @@ int fpga_strobe_fire(uint32_t at, uint32_t min_ahead) {
 
 /* After the edge's tick: 1 the DMA wrote the line (it is put low again), 0 not yet, -1 it did not and the tick
    is more than late_ticks ago (the channel is stopped). */
-int fpga_strobe_done(uint32_t at, uint32_t late_ticks) {
+SEQ_PATH_TEXT int fpga_strobe_done(uint32_t at, uint32_t late_ticks) {
     DMA_Channel_TypeDef *ch = STROBE_DMA_CH;
     if (ch->CSR & DMA_CSR_TCF) {
         TIM5->DIER &= ~TIM_DIER_CC1DE;
@@ -3188,7 +3189,7 @@ int fpga_strobe_done(uint32_t at, uint32_t late_ticks) {
 /* One full-duplex frame [op][tx...] with rx[i] = the byte the FPGA sent during tx[i] (the status bytes during
    STROBE_ARM's payload and STROBE_STATUS's padding). Direct register access like fpga_seq_write, interrupts
    on or off; every wait bounded on TIM5. 0, or -1 (SPI busy, or the frame did not finish). */
-int fpga_strobe_xfer(uint8_t op, const uint8_t *tx, unsigned n, uint8_t *rx) {
+SEQ_PATH_TEXT int fpga_strobe_xfer(uint8_t op, const uint8_t *tx, unsigned n, uint8_t *rx) {
     SPI_TypeDef *spi = ICE_SPI;
     if ((spi->CR1 & SPI_CR1_SPE) || n > 80u) return -1;
     spi->CFG2 &= ~SPI_CFG2_COMM;                                  /* full duplex */

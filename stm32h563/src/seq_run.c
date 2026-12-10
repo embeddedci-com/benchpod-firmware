@@ -3,6 +3,7 @@
  * the xip_seq image, this is the small part that has to run while commands are running.
  * ========================================================================== */
 #include "seq_run.h"
+#include "seq_clock.h"   /* SEQ_PATH_TEXT */
 #include "seq_builtins.h"
 #include "bp_json.h"
 #include "b64url.h"
@@ -50,7 +51,7 @@ void seq_run_free(seq_run_t *r)
 #pragma GCC push_options
 #pragma GCC optimize ("Os")
 #endif
-static uint64_t now_ext(seq_run_t *r)
+SEQ_PATH_TEXT static uint64_t now_ext(seq_run_t *r)
 {
     const uint32_t t = r->h.ticks(r->h.ctx);
     if (t < r->last_ticks) r->hi += 1ull << 32;
@@ -366,15 +367,15 @@ static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t issued)
 #define GUARD_TICKS ((uint64_t)SEQ_GUARD_NS * SEQ_TICKS_PER_S / 1000000000ull)
 #define POST_GAP_TICKS ((uint64_t)SEQ_POST_GAP_NS * SEQ_TICKS_PER_S / 1000000000ull)
 /* 4 ns a tick: a shift, not a 64-bit division (it runs between hard steps) */
-static uint64_t ns_ticks(uint32_t ns) { return ns / (uint32_t)(1000000000ull / SEQ_TICKS_PER_S); }
+SEQ_PATH_TEXT static uint64_t ns_ticks(uint32_t ns) { return ns / (uint32_t)(1000000000ull / SEQ_TICKS_PER_S); }
 static int32_t ticks_ns(uint64_t t) { const uint32_t k = 1000000000u / (uint32_t)SEQ_TICKS_PER_S; return t > (uint64_t)INT32_MAX / k ? INT32_MAX : (int32_t)(t * k); }   /* saturated past 2.1 s */
 /* ticks to us: a 32-bit division when it fits (the hard steps' path), else the 64-bit one */
-static int32_t sto_us(int64_t t)
+SEQ_PATH_TEXT static int32_t sto_us(int64_t t)
 {
     if (t >= 0 && t <= 0xFFFFFFFFll) return (int32_t)((uint32_t)t / (uint32_t)(SEQ_TICKS_PER_S / 1000000u));
     return (int32_t)(t * 1000000ll / (int64_t)SEQ_TICKS_PER_S);
 }
-static const seq_frame_t *frame_at(const seq_run_t *r, uint16_t off) { return (const seq_frame_t *)(const void *)(r->pool + off); }
+SEQ_PATH_TEXT static const seq_frame_t *frame_at(const seq_run_t *r, uint16_t off) { return (const seq_frame_t *)(const void *)(r->pool + off); }
 
 /* A read's raw number as the result has it (as run_step scales the reply's). */
 SEQ_COLD static double scaled(const seq_run_t *r, const seq_pstep_t *st, double v)
@@ -398,7 +399,7 @@ static void post_one(seq_run_t *r, uint16_t off, unsigned step)
 
 /* A transfer still running after its window (an I2C power write): poll it with interrupts on, once or (wait)
    to its end. Its end is the step's end_us; a failure or the time running out is the step's fault. */
-static void async_poll(seq_run_t *r, bool wait)
+SEQ_PATH_TEXT static void async_poll(seq_run_t *r, bool wait)
 {
     while (r->async >= 0) {
         const bool late = now_ext(r) > r->async_dl;
@@ -447,7 +448,7 @@ static bool pre_pending(const seq_run_t *r, const seq_frame_t *f)
 
 /* The ticks until the next bounded step's masked window opens (from r->next on), UINT64_MAX when none
    is in this section: the post operations wait while that is closer than SEQ_POST_GAP_NS. */
-static uint64_t next_window(const seq_run_t *r, uint64_t now)
+SEQ_PATH_TEXT static uint64_t next_window(const seq_run_t *r, uint64_t now)
 {
     if (r->phase != SEQ_PH_BODY) return UINT64_MAX;
     for (unsigned i = r->next; i < r->pend; i++) {
@@ -519,7 +520,7 @@ double seq_hard_k_cache;
 #define HARD_LEAD_TICKS 1000u      /* a sync edge: 4 us after it is set up */
 #define HARD_SPAN_TICKS (SEQ_TICKS_PER_S / 100u)   /* the two sync edges: 10 ms apart */
 
-static uint32_t h_ts16(const uint8_t *b) { return (uint32_t)b[2] | (uint32_t)b[3] << 8; }
+SEQ_PATH_TEXT static uint32_t h_ts16(const uint8_t *b) { return (uint32_t)b[2] | (uint32_t)b[3] << 8; }
 /* The 16-bit counter value nearest to pred (extended): pred must be within 1.3 ms (32768 clocks). */
 static int64_t h_unwrap(double pred, uint32_t raw)
 {
@@ -531,7 +532,7 @@ static int64_t h_unwrap(double pred, uint32_t raw)
    FPU, and the soft-float version took 24-28 us a step on the bench (prep_ns, a10dce28). Clocks are Q16
    fixed point; h_kq FPGA clocks a tick in Q48, h_rq ticks an FPGA clock in Q32. */
 /* (a * b) >> 32 from 32-bit halves (four UMULLs); the result must fit 64 bits */
-static uint64_t mulq32(uint64_t a, uint64_t b)
+SEQ_PATH_TEXT static uint64_t mulq32(uint64_t a, uint64_t b)
 {
     const uint64_t al = (uint32_t)a, ah = a >> 32, bl = (uint32_t)b, bh = b >> 32;
     return ((ah * bh) << 32) + al * bh + ah * bl + ((al * bl) >> 32);
@@ -588,7 +589,7 @@ SEQ_COLD static void hard_refresh(seq_run_t *r)
 SEQ_COLD static void hard_sync(seq_run_t *r)
 {
     r->hard_ok = false;
-    r->h_arm_max = r->h_stat_max = r->h_prep_max = r->h_post = r->h_check_max = 0;
+    r->h_arm_max = r->h_stat_max = r->h_prep_max = r->h_post = r->h_check_max = r->h_miss_max = 0;
     r->h_slack_min = r->h_gap_min = UINT32_MAX;
     r->h_prev_end = 0;
     /* a captured run too: the capture runs on the FPGA's clock, the result's ppm lets the SDK match its times */
@@ -629,12 +630,12 @@ static int64_t h_q_at(const seq_run_t *r, uint64_t tick);
 /* A hard step's planned edge on the FPGA counter, Q16 clocks: its time on the sequence clock (t0 plus the plan, as for
    every other step) there, at the measured ratio from the latest anchor, minus the frame's replay latency (half
    clocks). One time base for the run: a hard step lands where a bounded one at the same time would. */
-static int64_t hard_plan_q(const seq_run_t *r, const seq_pstep_t *st)
+SEQ_PATH_TEXT static int64_t hard_plan_q(const seq_run_t *r, const seq_pstep_t *st)
 {
     return h_q_at(r, r->t0 + st->t) - (int64_t)st->lat_hclk * 32768;
 }
 /* Its strobe tick: from the latest anchor (the sync edge or an apply) at the measured ratio. */
-static uint64_t hard_fire_at(const seq_run_t *r, const seq_pstep_t *st)
+SEQ_PATH_TEXT static uint64_t hard_fire_at(const seq_run_t *r, const seq_pstep_t *st)
 {
     CPU_COST(300u);
     const int64_t d = hard_plan_q(r, st) - (r->hl_ts << 16);
@@ -644,13 +645,17 @@ static uint64_t hard_fire_at(const seq_run_t *r, const seq_pstep_t *st)
 /* Arm (interrupts on), the strobe at its tick, the status after the replay. A failed arm, or one that ended too
    late for the timer, runs the frame bounded right away (late, SEQ_HR_FALLBACK); an edge not applied as armed,
    or a timestamp off the plan by more than SEQ_HARD_TOL_NS (plus the ratio's uncertainty), breaks the guarantee. */
-SEQ_COLD static int run_hard(seq_run_t *r, unsigned i, uint64_t fire)
+SEQ_PATH_TEXT SEQ_COLD static int run_hard(seq_run_t *r, unsigned i, uint64_t fire)
 {
     const seq_pstep_t *st = &r->steps[i];
     seq_sres_t *rs = &r->res[i];
     rs->hard = 0;
     const uint64_t a0 = now_ext(r);
     if (r->h_prev_end && a0 > r->h_prev_end && a0 - r->h_prev_end < r->h_gap_min) r->h_gap_min = (uint32_t)(a0 - r->h_prev_end);
+    if (r->h.misses && r->h_prev_end && a0 - r->h_prev_end < ns_ticks(100000u)) {
+        const uint32_t m = r->h.misses(r->h.ctx, false);
+        if (m > r->h_miss_max) r->h_miss_max = m;
+    }
     int rc = r->h.hard_arm(r->h.ctx, frame_at(r, st->frame));
     if (rc == 0) rc = r->h.hard_fire(r->h.ctx, (uint32_t)fire);
     const uint64_t a1 = now_ext(r);
@@ -671,6 +676,7 @@ SEQ_COLD static int run_hard(seq_run_t *r, unsigned i, uint64_t fire)
     const uint64_t end = now_ext(r);
     if (end - s0 > r->h_stat_max) r->h_stat_max = (uint32_t)(end - s0);
     r->h_prev_end = end;
+    if (r->h.misses) (void)r->h.misses(r->h.ctx, true);
     rs->masked_ns = 0;
     rs->issued_us = sto_us((int64_t)(fire - r->t0));
     rs->end_us = sto_us((int64_t)(end - r->t0));
@@ -726,7 +732,7 @@ SEQ_COLD static int run_hard(seq_run_t *r, unsigned i, uint64_t fire)
    The steps after the wait keep their offsets from its edge: t0 (on the sequence clock: the hard steps follow it)
    move by the edge's time against the wait's planned time. start_on is the same wait before the body: t0 is its edge. */
 /* The FPGA counter at a tick (Q16 clocks), and back, from the latest anchor at the measured ratio. */
-static int64_t h_q_at(const seq_run_t *r, uint64_t tick)
+SEQ_PATH_TEXT static int64_t h_q_at(const seq_run_t *r, uint64_t tick)
 {
     return tick >= r->hl_tick ? (r->hl_ts << 16) + (int64_t)mulq32(tick - r->hl_tick, r->h_kq)
                               : (r->hl_ts << 16) - (int64_t)mulq32(r->hl_tick - tick, r->h_kq);
@@ -760,7 +766,7 @@ SEQ_COLD static void wait_end(seq_run_t *r)
 
 /* A UART wait's teardown (the UART off, its pins and RX's pull-up put back: I2C writes, about 1.5 ms), deferred from
    its end to a gap in the plan, a best-effort step, the next UART wait or the section's end. */
-static void uart_end_now(seq_run_t *r)
+SEQ_PATH_TEXT static void uart_end_now(seq_run_t *r)
 {
     if (!r->uend) return;
     r->uend = false;
@@ -1225,7 +1231,7 @@ SEQ_COLD static void seq_trip(seq_run_t *r, uint8_t reason)
 }
 
 /* The run's connection: closed (the net task's flag) or silent past link_timeout_ms. */
-SEQ_COLD static void link_check(seq_run_t *r, uint64_t now)
+SEQ_PATH_TEXT SEQ_COLD static void link_check(seq_run_t *r, uint64_t now)
 {
     uint32_t seen = r->link_n;
     const int closed = r->h.link(r->h.ctx, &seen);
@@ -1299,12 +1305,10 @@ SEQ_COLD static void md_expire(seq_run_t *r, uint64_t now)
     }
 }
 
-/* A bounded or hard body step ran: a timing miss counts toward max_misses (not in miss_ignore). */
+/* A bounded or hard body step missed (step_done): it counts toward max_misses (not in miss_ignore). */
 SEQ_COLD static void miss_count(seq_run_t *r, const seq_pstep_t *st, unsigned i)
 {
-    const seq_sres_t *rs = &r->res[i];
-    const bool broken = (rs->hard & SEQ_HR_BROKEN) != 0;
-    if ((st->sf & SEQ_S5_MISS_IGNORE) || !(broken || (st->level != SEQ_LV_HARD && rs->late_ns > (int32_t)st->late_max_100ns * 100))) return;
+    if (st->sf & SEQ_S5_MISS_IGNORE) return;
     if (++r->misses < r->opts.max_misses1 || !r->opts.max_misses1 || r->miss_step >= 0) return;
     r->miss_step = (int16_t)i;
     faultm(r, i, SEQ_FM_MAX_MISSES);
@@ -1429,7 +1433,7 @@ SEQ_COLD static void mon_stop(seq_run_t *r, uint64_t now)
    took 5.5 us instead of 2.1 us (bench), which ate the 2.7 us slack of the next hard step 41 us later (its edge came
    before the arm: not applied, 12.8 us late). The last stretch to a step is spun (samples on the way), as before
    the wake timer. */
-SEQ_COLD static int pre_item(seq_run_t *r, uint64_t now, uint64_t start, bool step)
+SEQ_PATH_TEXT SEQ_COLD static int pre_item(seq_run_t *r, uint64_t now, uint64_t start, bool step)
 {
     uint64_t item = start;
     if (r->mon_on) { const uint64_t m = mon_next(r); if (m < item) item = m; }
@@ -1524,7 +1528,7 @@ SEQ_COLD static int sec_end(seq_run_t *r)
 }
 
 /* A step of the body or safe_state ran (its effect at eff, the executor busy since b0): the run's safety bookkeeping. */
-SEQ_COLD static void step_done(seq_run_t *r, const seq_pstep_t *st, unsigned i, uint64_t eff, uint64_t b0)
+SEQ_PATH_TEXT SEQ_COLD static void step_done(seq_run_t *r, const seq_pstep_t *st, unsigned i, uint64_t eff, uint64_t b0)
 {
     if (r->phase == SEQ_PH_SAFE) {
         r->res[i].anchor_us = sto_us((int64_t)(r->t0 - r->t0b));   /* its times from the body's first t0 */
@@ -1536,10 +1540,13 @@ SEQ_COLD static void step_done(seq_run_t *r, const seq_pstep_t *st, unsigned i, 
     const uint64_t t = now_ext(r);
     r->busy += t > b0 ? t - b0 : 0u;
     if (st->md >= 0) md_step(r, st, i, eff);
-    if (st->level != SEQ_LV_BEST_EFFORT && st->frame != SQ_NONE) miss_count(r, st, i);
+    const seq_sres_t *rs = &r->res[i];
+    if (st->level != SEQ_LV_BEST_EFFORT && st->frame != SQ_NONE &&
+        ((rs->hard & SEQ_HR_BROKEN) || (st->level != SEQ_LV_HARD && rs->late_ns > (int32_t)st->late_max_100ns * 100)))
+        miss_count(r, st, i);   /* a miss */
 }
 
-SEQ_HOT int seq_pump(seq_run_t *r)
+SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
 {
     if (r->phase == 0 && r->next == 0 && r->started_ticks == 0) {
         r->started_ticks = now_ext(r);
@@ -1654,7 +1661,9 @@ SEQ_HOT int seq_pump(seq_run_t *r)
         }
         const uint64_t target = hard_run ? fire : safe ? due : bounded ? due - ns_ticks(hard ? st->bcomp_ns : st->comp_ns) : due;
         const uint64_t start = hard_run ? fire - ns_ticks(st->win_ns) : bounded && !safe ? target - GUARD_TICKS : due;
-        const int pi = r->phase == SEQ_PH_BODY ? pre_item(r, now, start, true) : start > now + SEQ_SPIN_TICKS;
+        /* no sample or timer to place and the step close: as pre_item would (the hard steps' path, kept short) */
+        const bool near = start <= now + SEQ_SPIN_TICKS;
+        const int pi = r->phase != SEQ_PH_BODY ? !near : near && !r->mon_on && r->md_min == UINT64_MAX ? 0 : pre_item(r, now, start, true);
         if (pi == 1) {
             if (r->async >= 0) continue;   /* never sleep (or let the worker's other jobs at I2C1) while a transfer runs */
             if (r->uend && start - now > ns_ticks(SEQ_UART_END_GAP_NS)) uart_end_now(r);
@@ -1730,7 +1739,7 @@ SEQ_HOT int seq_pump(seq_run_t *r)
     }
 }
 
-void seq_run_sync(seq_run_t *r)
+SEQ_PATH_TEXT void seq_run_sync(seq_run_t *r)
 {
     while (seq_pump(r) != SEQ_PUMP_DONE) r->h.idle(r->h.ctx);
 }
