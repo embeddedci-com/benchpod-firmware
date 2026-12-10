@@ -241,7 +241,7 @@ C_SOURCES := \
   src/altcp_bp_proxy.c \
   src/command_handler_policy.c \
   src/command_handler_lease.c \
-  src/rng.c \
+  src/rng.c src/clk_sel.c \
   src/psram.c \
   src/xspi_guard.c \
   src/ice40_flash.c \
@@ -614,7 +614,7 @@ $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS3))): CFLAGS += -Os
 # And (5c-1a, can_fault): the CAN command handlers (per command; the RX interrupt and the TX path are in can_bus.c,
 # which stays -O2) and the fault table (one short loop on the TX path, only while rules exist).
 COLD_OS_OBJS4 := bwp hmac_sha256 bwp_crypto bwp_id power_profile stm32h5xx_hal_xspi cloud_client scpi_server \
-                 command_handler_can can_fault
+                 command_handler_can can_fault clk_sel
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS4))): CFLAGS += -Os
 $(BUILD_DIR)/mbedtls/lms.o $(BUILD_DIR)/mbedtls/lmots.o: CFLAGS += -Os
 # monocypher (Ed25519 verify of a firmware image, X25519 for the pairing): once per update or session.

@@ -10,6 +10,7 @@
  * classic CAN, PLL2Q (80 MHz from HSE) for CAN FD (see can_timing.h).
  */
 #include "can_bus.h"
+#include "clk_sel.h"
 #include "can_timing.h"
 #include "can_ring.h"
 #include "can_fault.h"
@@ -244,7 +245,7 @@ static int can_kernel_clock(bool fd)
         pclk.PLL2.PLL2FRACN       = 0;
         pclk.PLL2.PLL2ClockOut    = RCC_PLL2_DIVQ;
     }
-    return (HAL_RCCEx_PeriphCLKConfig(&pclk) == HAL_OK) ? 0 : -1;
+    return (clk_sel(&pclk) == HAL_OK) ? 0 : -1;
 }
 
 int can_configure(uint32_t bitrate, uint32_t data_bitrate, can_mode_t mode, bool term)

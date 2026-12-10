@@ -14,6 +14,7 @@
  * ========================================================================== */
 
 #include "signal_engine.h"
+#include "clk_sel.h"
 #include "boot_policy.h"
 #include "fpga_emu.h"     /* the emulation image's sensor blocks (sensor_mgr.c drives them) */
 
@@ -1395,7 +1396,7 @@ SE_COLD void signal_engine_init(void) {
         RCC_PeriphCLKInitTypeDef pclk = {0};
         pclk.PeriphClockSelection = RCC_PERIPHCLK_SPI1;
         pclk.Spi1ClockSelection   = RCC_SPI1CLKSOURCE_PLL1Q;
-        HAL_RCCEx_PeriphCLKConfig(&pclk);
+        clk_sel(&pclk);
     }
     __HAL_RCC_SPI1_CLK_ENABLE();
 
