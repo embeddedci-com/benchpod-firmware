@@ -305,8 +305,14 @@ typedef struct {
 #define SEQ_WAIT_POLL_GAP_NS 2500000u   /* an edge wait's polls further apart: its timestamp is not exact */
 #define SEQ_ASYNC_LOOP_NS    3000000u   /* async: the worker's loop and tick may take this long between two pumps */
 #define SEQ_WAKE_STEP_NS     500000u     /* never closer to a step than this: the last stretch is spun (the code stays cached) */
-#define SEQ_MON_GPIO_NS      15000u      /* a GPIO monitor sample's executor time (the read frame, the guard, the check) */
-#define SEQ_MON_ADC_NS       100000u     /* an ADC monitor sample's (the arm, the burst, the read back) */
+#define SEQ_MON_GPIO_NS      20000u      /* a GPIO monitor sample's executor time (the read frame, the guard, the check; bench
+                                            2c262570 7p: read_ns 0.2 + 11.1 + 1.4 + 3.2 us at the most) */
+#define SEQ_MON_ADC_NS       150000u     /* an ADC monitor sample's (the arm, the burst, the read back; bench 9p: read_ns 16.4 +
+                                            27.5 + 84.6 + 3.4 us at the most, 132 us: at 100 us a sample ran 30 us into the room
+                                            of the step after it) */
+#define SEQ_MON_START_NS     50000u      /* monitors: t0's extra lead (their scopes' start and the first sample's check run as
+                                            cold code right before the first timed step: bench 7p/9p, a bounded step at t0 ran
+                                            3.9 us late and a hard one missed its edge, every run) */
 #define SEQ_FS_POST_NS       5000u       /* a fault set's bounded action: its table update after the frame */
 #define SEQ_FS_BEST_NS       300000u     /* a fault set's best-effort action (bp.sensor.fault, bp.can.fault): its handler */
 #define SEQ_MON_LOAD_PCT     40u         /* the monitors together, of the executor */
