@@ -9,7 +9,7 @@
  * the end of r->pool. Everything after "a prepared step is due" is the executor's normal path.
  *
  * Who runs what:
- *  - seq_tl.c (the seqx image on the pod; platform-free, the host tests run it whole): open (the ring, the
+ *  - seq_tl.c (the seqt image on the pod; platform-free, the host tests run it whole): open (the ring, the
  *    options), push (each item checked against its built-in, planned with the split hooks on the plan's own
  *    pin table, queued), poll (the outbox as JSON), close.
  *  - seq_run.c (internal flash): the ring in the executor (seq_tl_exec_*: take the next item, put its outcome in
@@ -102,7 +102,7 @@ typedef struct seq_tl {
     uint8_t  ob[SEQ_TL_OUTBOX];
 } seq_tl_t;
 
-/* The timeline ops, one entry (the seqx image on the pod). */
+/* The timeline ops, one entry (the seqt image on the pod). */
 enum { SEQ_TL_OP_OPEN = 0, SEQ_TL_OP_PUSH, SEQ_TL_OP_POLL, SEQ_TL_OP_CLOSE, SEQ_TL_OP_NAMED /* the json's op */ };
 /* The plan's pin table around a push (seq_tl_args_t.plan): from the live table (the ring is empty), from the plan
    after the queued items, and back (the plan saved, the live table restored). */
@@ -125,7 +125,7 @@ typedef struct seq_tl_args {
     char        msg[96];
     /* out (close): 1 the caller aborts the run (drain false) */
     int         rc;
-    /* the pod's XIP session for this op (xip_seqx_mod.c; 0 in host tests): its begin, us, and whether it reused
+    /* the pod's XIP session for this op (xip_seqt_mod.c; 0 in host tests): its begin, us, and whether it reused
        the image in RAM. Sent in push and poll replies ("pod") with the op's time and the serve estimate. */
     uint32_t    xip_us;
     bool        xip_reused;

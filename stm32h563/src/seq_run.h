@@ -739,7 +739,11 @@ int seq_fs_prep(seq_run_t *r, seq_err_t *err);   /* the fault sets' table (seq_f
 int seq_stim_prep(seq_run_t *r, seq_err_t *err); /* the stimuli and the sensor tick (seq_stim.c) */
 int seq_prep_x(seq_run_t *r, seq_err_t *err);
 
-/* seq_result.c (the seqx image on the pod): an executor fault's plain text (SEQ_FM_*), "" when it has none. */
+/* seq_result.c (the seqx image on the pod; seqt's copy seq_fm_t.c): an executor fault's plain text (SEQ_FM_*), ""
+   when it has none. */
+#if defined(SEQ_EVAL_T)
+#define seq_fm_text seq_fm_text_xt
+#endif
 const char *seq_fm_text(unsigned id);
 /* seq_result.c (xip_seq on the pod): not called by seq_run.c except through seq_hooks_t.result. */
 typedef struct { const seq_run_t *r; char *out; size_t cap; size_t n; } seq_result_args_t;

@@ -291,6 +291,12 @@ static inline uint32_t sq_hash(const uint8_t *p)    { return sq_u32(p + 4); }
 #define seq_fmt_num   seq_fmt_num_x
 #define seq_const_val seq_const_val_x
 #define seq_truthy    seq_truthy_x
+#elif defined(SEQ_EVAL_T)
+/* And the seqt image (seq_eval_t.c): a timeline's ops (seq_tl.c). */
+#define seq_eval      seq_eval_xt
+#define seq_fmt_num   seq_fmt_num_xt
+#define seq_const_val seq_const_val_xt
+#define seq_truthy    seq_truthy_xt
 #endif
 typedef struct {
     uint8_t        t;        /* SQ_TY_NUM, _STR, _BYTES, _LIST, SQ_TY_NONE (left out) */

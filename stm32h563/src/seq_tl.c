@@ -1,6 +1,6 @@
 /* ============================================================================
- * seq_tl.c — timeline mode, the ops (seq_tl.h): open, push, poll, close. In the seqx image on the pod (built with
- * SEQ_EVAL_X: its own copies of the frame helpers and the static split); platform-free, the host tests and the
+ * seq_tl.c — timeline mode, the ops (seq_tl.h): open, push, poll, close. In the seqt image on the pod (built with
+ * SEQ_EVAL_T: its own copies of the evaluator, the frame helpers, the static split and the fault texts); platform-free, the host tests and the
  * WASM build run it whole. The executor's side of the ring is in seq_run.c.
  * ========================================================================== */
 #include "seq_tl.h"

@@ -18,7 +18,7 @@
  *                                  the capture's plan (seq_cap_plan.c), with its own copies of the evaluator
  *                                  and the frame helpers (seq_eval_x.c, seq_frame_x.c); later the 5c planner
  *                                  pass. At XIP_SEQX_PART_OFF in the same slot
- *   seqt    .xip_seqt   xip_seq    the sequences' fourth part: a timeline's ops (empty until the timeline mode),
+ *   seqt    .xip_seqt   xip_seq    the sequences' fourth part: a timeline's ops (seq_tl.c, seq_split_t.c),
  *                                  with its own copies of what they share with seqx. At XIP_SEQT_PART_OFF
  *   prog    .xip_prog   xip_prog   the pin programmers of prog_flash (xip_prog_mod.c, prog_<proto>.c) and
  *                                  the sensor definition compiler (sensor_def_compile.c, sensor_def_expr.c)
@@ -68,7 +68,7 @@ typedef enum { XIP_IMG_USB = 0, XIP_IMG_PROG, XIP_IMG_SEQ, XIP_IMG_SEQP, XIP_IMG
 #define XIP_SEQ_ABI      4u            /* the seq image (2: prepare and result moved to seqp; 3: the result back; 4: the result to seqx) */
 #define XIP_SEQP_ABI     4u            /* the seqp image (2: the result moved to seq; 3: prepare in two parts; 4: the rest in seqx) */
 #define XIP_SEQX_ABI     2u            /* the seqx image (2: prepare after the schedule, seq_prep_end.c) */
-#define XIP_SEQT_ABI     1u            /* the seqt image */
+#define XIP_SEQT_ABI     2u            /* the seqt image (2: a timeline's ops) */
 /* Where the seqp image starts in the xip_seq slot's data: the seq image may take up to this much
    (the linker script asserts it; the mapped build links seqp at 0x90501000 + this). */
 #define XIP_SEQ_PART_OFF 0x10000u
@@ -118,13 +118,13 @@ enum {
     XIP_SEQX_FN_SELFTEST = 0,  /* uint32_t (*)(uint32_t seed) */
     XIP_SEQX_FN_PREPARE_X,     /* int (*)(seq_prepare_args_t *): seq_prep_x (seq_run.h), after XIP_SEQP_FN_PREPARE */
     XIP_SEQX_FN_RESULT,        /* int (*)(seq_result_args_t *): seq_result_json (seq_run.h), after the last step */
-    XIP_SEQX_FN_TL,            /* int (*)(seq_tl_args_t *): seq_tl_op (seq_tl.h), a timeline's open, push, poll, close */
     XIP_SEQX_FN_COUNT
 };
 
 /* The seqt image's entries. */
 enum {
     XIP_SEQT_FN_SELFTEST = 0,  /* uint32_t (*)(uint32_t seed) */
+    XIP_SEQT_FN_TL,            /* int (*)(seq_tl_args_t *): seq_tl_op (seq_tl.h), a timeline's open, push, poll, close */
     XIP_SEQT_FN_COUNT
 };
 
