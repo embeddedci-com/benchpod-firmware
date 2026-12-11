@@ -169,7 +169,7 @@ static int prep_gpio(const char *json, bool reaped, seq_frame_t *f, char *code, 
     const bool p0 = board_caps()->la_5v && la_pins_pull_auto(la, io, &s0);
     uint16_t changed = 0, affected = 0;
     if (!la_pins_gpio_apply(&req, la_pull_mask_now(), &changed, &affected, err, sizeof(err))) return refuse(err, code, cc, why, wc);
-    if (s.alone && (req.has_mode || req.has_level)) changed |= (uint16_t)(1u << (la - 1u));
+    if (seq_pod_plan.alone && (req.has_mode || req.has_level)) changed |= (uint16_t)(1u << (la - 1u));
     const bool p1 = board_caps()->la_5v && la_pins_pull_auto(la, io, &s1);
     if (p0 != p1 || s0 != s1) return best(why, wc, "the step changes the pin's pull-up (5 V mode)");
     memset(f, 0, sizeof(*f));
@@ -494,9 +494,9 @@ int seq_pod_split_prep(void *ctx, const char *json, uint8_t sec, uint64_t t, seq
             seq_pod_plan.ch = (int8_t)dac_quad_path_channel(p);
             seq_pod_plan.dac_idle = true;
         }
-        s.alone = true;
+        seq_pod_plan.alone = true;
         const int rc = seq_pod_split_prep(ctx, json, (uint8_t)(sec & ~(SEQ_SEC_ALONE | SEQ_SEC_MD)), t, f, code, cc, why, wc);
-        s.alone = false;
+        seq_pod_plan.alone = false;
         la_pins_snap_restore(&k);
         seq_pod_plan.path = path; seq_pod_plan.ch = ch; seq_pod_plan.dac_idle = idle; seq_pod_plan.path_t = path_t;
         return rc;
