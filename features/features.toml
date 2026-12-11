@@ -63,7 +63,7 @@
 # features/features.json (hosts) and stm32h563/src/bp_features.h (firmware).
 
 schema = 1
-revision = 39
+revision = 40
 api = 2
 min_client_api = 2
 floor = "3.9.2"
@@ -1203,6 +1203,13 @@ dated = "code"
 docs = "API.md#fault-sets"
 note = "Timed sequences, phase 5c-1: with fault_set(name, when=, until=, duration=, every=, confirm=) blocks of fault actions (bp.gpio writes, bp.sensor.fault, bp.can.fault) that fault_on/fault_off switch and the pod puts back; when=/until= a sampled GPIO/ADC condition (a monitor) or an edge, rising(pin)/falling(pin)/edge(pin) (gateware 71: the gateware replays the set's FPGA actions on the edge, one set per program); duration= switches it off again. fault_active(name) in conditions. The can_fault verb (bp.can.fault, fault_remove, fault_clear). Result: fault_sets (switches with source step/end/when/until/duration, edge, deferred). Refusals: seq_fault_set_unavailable (BP0116), seq_wait_unavailable latch_in_use (BP0113), seq_schedule_conflict latch_in_use (BP0110). Not yet: can_frame() conditions, repeat=True."
 
+
+[features.sequence_stimulus]
+rev = 40
+firmware = "next"
+dated = "code"
+docs = "API.md#stimulus"
+note = "Timed sequences, phase 5c-2a: stimulus(\"instance.param\", *segments, repeat=, name=) drives an emulated sensor's value from its planned time (segments hold, step, ramp, sine, saw, pulse, noise, data(times, values), seg_repeat), stimulus_stop(target), stimulus_done(target) in conditions; a sensor tick at 100 Hz (an executor item like a monitor sample, 400 us per instance) steps them and runs the sensor manager's update during the run (fault durations, a loaded stimulus). bp.sensor.set(instance, param, value), bp.sensor.stimulus_start(at=0), bp.sensor.stimulus_stop(). sensor_set takes param and value (one param) besides values. Programs with a stimulus are format 5. Result: stimuli (start_us, ticks, late_ticks, stopped end/step/restart/run_end, stop_us, last), sensor_tick. Refusals: seq_stimulus_unavailable (BP0117). Not yet: a stimulus on a DAC output."
 
 [features.request_ids]
 rev = 38

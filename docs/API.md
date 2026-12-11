@@ -4015,6 +4015,8 @@ pin codes (`BP0031` and on).
 Every value is checked before any is applied: a value outside the param's range is refused with
 its range (`"humidity_pct must be 0..100 %"`), an unknown key with `"env has no param 'x'"`.
 Reply: `{"instance":"env","values":{"temperature_c":31.5,"humidity_pct":60}}` (the values as sent).
+One param can also be given as `"param"` and `"value"`:
+`{"cmd":"sensor_set","instance":"env","param":"humidity_pct","value":60}` (a sequence's `bp.sensor.set`).
 The DUT sees the new reading on its next read (I2C/SPI) or next message (UART); an analog output
 moves on the next poll.
 
@@ -5083,6 +5085,74 @@ body's first t0. `tasks` lists each task: `{"task":1,"name":"heartbeat","line":3
 the planned path, `join`, `anchored`) and `conflicts_possible` (`i`, `task`, `other`, `other_task`).
 Feature `sequence_tasks` (rev 37).
 
+<a id="stimulus"></a>
+### Stimulus on an emulated sensor
+
+`stimulus(target, *segments, repeat=False, name=None)` drives a param of a running sensor emulation over time,
+from the step's planned time on. The target is `"instance.param"`, as `sensor_show` lists the params. The
+segments are the ones a loaded stimulus takes (`sensor_stimulus`), as calls:
+
+```python
+def heat(bp):
+    try:
+        stimulus("env.temperature_c", hold(25, 100 * ms), ramp(25, 85, 1.0), name="warm")
+        bp.wait_for(rising("ALERT"), timeout=2.0)
+        stimulus("env.temperature_c", step(25))        # restarts the target: the ramp stops
+        sleep(10 * ms)
+        if stimulus_done("env.temperature_c"):
+            bp.ping()
+    finally:
+        stimulus_stop("env.temperature_c")
+```
+
+| Segment | Arguments |
+|---------|-----------|
+| `hold(value, duration)` | the value for `duration` s |
+| `step(value)` | the value from now on (no duration) |
+| `ramp(start, end, duration)` | linear; `start=None` starts from the value it has |
+| `sine(offset, amplitude, period, phase_deg, duration)` | |
+| `saw(low, high, period, duration)` | |
+| `pulse(low, high, period, duty, duration)` | `duty` 0 to 1 |
+| `noise(mean, sigma, duration, seed=1)` | Gaussian; `mean=None` around the value it has |
+| `data(times, values, interpolate="linear")` | two lists of the same length, times in s from the segment's start, never going back; `interpolate="step"` holds each value |
+| `seg_repeat(count, *segments)` | the segments `count` times (nested up to 4 deep) |
+
+Arguments may be given by name or position and must be known before the run (numbers, parameters, constants; not
+reads). `repeat=True` repeats all segments until the run ends or the target is stopped; else the last value holds.
+At most 4 stimuli in a sequence, 64 segments in a stimulus (a `seg_repeat` and its segments each count) and 256
+data points in all. `data` takes two flat lists because the language has no nested lists.
+
+A new `stimulus()` on a target stops the one running on it. `stimulus_stop(target)` stops it (the value holds); it
+may also be in `finally` and `safe_state()`. `stimulus_done(target)` is 1 once the last stimulus started on the
+target has passed its segments, else 0 (in conditions). `stimulus()` goes in the body or a task.
+
+A sensor tick steps the stimuli: values update at least every 100 ms, faster for cheap sensors. The tick is an
+executor item planned like a monitor's sample, which sets the values and runs the sensor manager's update of every
+running instance (the register images, a fault's duration, a loaded stimulus). A value that did not change (a hold)
+updates nothing. It also runs when the program calls `bp.sensor.stimulus_start` or `bp.sensor.fault` with a duration.
+Its cost is measured on the pod before the run (each running instance's update, steady state) and planned x 1.25 plus
+50 us: tens of us for a simple definition, a few ms for one that solves its raw codes (a BME280's three `solve()`s,
+about 2.5 ms). Its period is the shortest of 10, 20, 25, 50 and 100 ms that keeps the tick at 25 % of the executor
+(`tick_hz` 100, 50, 40, 20 or 10: a BME280 ticks at 50 Hz); a tick longer than 25 ms is refused (`BP0115`
+`seq_monitor_unavailable` reason `load`). The tick's 25 % comes on top of the monitors' 40 %. A monitor waits out a
+whole tick, so the tick must fit in every monitor's `every` with the monitor's own sample (reason `period`). The
+tick's time does not count as a monitor gap, up to its planned cost. The tick starts at t0 and stops at the body's end.
+
+Refusals before the run, `BP0117` `seq_stimulus_unavailable` with a reason: `target` (no running instance of that
+name, or no such param), `segments` (a segment's numbers out of range or not known before the run, more than 64
+segments or 256 points), `too_many` (more than 4 stimuli), `stim_loaded` (a loaded stimulus,
+`sensor_stimulus_start`, drives that param now). A stimulus on a DAC output is not supported yet.
+
+The result has `sensor_tick` (`tick_hz` its rate, `ticks`, `slipped` ticks more than 50 us late, `max_slip_us`, `max_us` the
+longest tick, `planned_us` its planned cost, `errors`)
+and `stimuli`, one per `stimulus()`: `target`, `name`, `step`, `line`, `repeat`, `duration_us` (one pass),
+`start_us`, `ticks`, `late_ticks` (ticks more than a period late), `stopped` (`"end"` it passed its segments,
+`"step"` a `stimulus_stop`, `"restart"` another stimulus on the target, `"run_end"` still running at the body's end),
+`stop_us` and `last` (the last value set); one that never started says `"started":false`. Programs with a stimulus
+are format version 5.
+
+Feature `sequence_stimulus` (rev 40).
+
 ### Commands a sequence can call
 
 The table is `stm32h563/seq/builtins.toml`; `seq/builtins.json` is the same for the SDKs. A call becomes
@@ -5138,6 +5208,9 @@ timed body.
 | `i2c.write_read(addr, data, count)` | `i2c_xfer` | R | reply |
 | `i2c.scan()` | `i2c_scan` | R | reply |
 | `sensor.fault(instance, type, duration?)` | `sensor_fault` | F | none |
+| `sensor.set(instance, param, value)` | `sensor_set` | F | none |
+| `sensor.stimulus_start(at?)` | `sensor_stimulus_start` | F | none |
+| `sensor.stimulus_stop()` | `sensor_stimulus_stop` | F | none |
 | `sensor.fault_clear(instance)` | `sensor_fault_clear` | F | none |
 | `sensor.stop(instance)` | `sensor_stop` | F | none |
 | `ping()` | `ping` | R | none |

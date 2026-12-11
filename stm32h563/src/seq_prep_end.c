@@ -496,6 +496,7 @@ int seq_prep_x(seq_run_t *r, seq_err_t *e)
     if (r->tk && (rc = tasks_cross(r, e)) != 0) return rc;
     if (r->cap.state && (rc = cap_plan(r, r->prep_bit_ns, e)) != 0) return rc;
     if ((rc = seq_fs_prep(r, e)) != 0) return rc;
+    if ((rc = seq_stim_prep(r, e)) != 0) return rc;
     if (r->cap.state && (rc = seq_cap_prep(r, e)) != 0) return rc;
     if (r->fs_edge < 0) hard_pass(r, r->prep_bit_ns);   /* an edge set holds the arm buffer: the steps stay bounded */
     if ((rc = require_check(r, e, true)) != 0) return rc;

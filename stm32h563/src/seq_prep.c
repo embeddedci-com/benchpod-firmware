@@ -1242,7 +1242,7 @@ static int expr_reads(const seq_run_t *r, uint16_t expr, uint16_t *out, unsigned
             const int k = expr_reads(r, r->locals[li], out, n, max, depth + 1u);
             if (k < 0) return -1;
             n = (unsigned)k;
-        } else if (op == SQ_OP_P || op == SQ_OP_I || op == SQ_OP_V || op == SQ_OP_FA || op == SQ_OP_ROUND || op == SQ_OP_MIN || op == SQ_OP_MAX) ip++;
+        } else if (op == SQ_OP_P || op == SQ_OP_I || op == SQ_OP_V || op == SQ_OP_FA || op == SQ_OP_SD || op == SQ_OP_ROUND || op == SQ_OP_MIN || op == SQ_OP_MAX) ip++;
     }
     return (int)n;
 }

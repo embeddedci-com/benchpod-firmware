@@ -225,7 +225,7 @@ void fake_uart_dut_send(const char *s, size_t n) {
 
 /* ---- the pod hooks ---- */
 
-uint64_t sensor_port_now_us(void) { return g_fpga.now_us; }
+uint64_t sensor_port_now_us(void) { return g_fpga.now_us += g_fpga.now_step_us; }
 
 typedef struct { size_t n; long long pad; } hdr_t;
 static size_t s_heap_used;

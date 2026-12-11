@@ -237,7 +237,14 @@ static int cmd_set(const char *json, bp_emit_t *e, char *err, size_t cap) {
     double v[SD_MAX_PARAMS];
     unsigned n = 0;
     char vals[640];
-    if (!bp_json_object(json, "values", vals, sizeof(vals)) || parse_values(vals, kbuf, v, SD_MAX_PARAMS, &n) != 0) {
+    char pv[24];
+    if (bp_json_get(json, "param", kbuf[0], sizeof(kbuf[0])) && bp_json_get(json, "value", pv, sizeof(pv))) {   /* one param: a sequence's bp.sensor.set */
+        char *end;
+        v[0] = strtod(pv, &end);
+        if (end == pv || *end || !(v[0] >= -1e300 && v[0] <= 1e300)) { snprintf(err, cap, "value must be a number"); return -1; }
+        n = 1;
+        snprintf(vals, sizeof(vals), "{\"%s\":%s}", kbuf[0], pv);
+    } else if (!bp_json_object(json, "values", vals, sizeof(vals)) || parse_values(vals, kbuf, v, SD_MAX_PARAMS, &n) != 0) {
         snprintf(err, cap, "values must be {\"param\":number,...} (at most %u)", SD_MAX_PARAMS);
         return -1;
     }

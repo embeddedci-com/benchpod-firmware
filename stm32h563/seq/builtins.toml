@@ -507,6 +507,33 @@ class = "F"
 returns = "none"
 sdk = "BenchPod.sensors.stop"
 
+[[builtin]]
+name = "sensor.set"
+verb = "sensor_set"
+args = [{ name = "instance", kind = "string" }, { name = "param", kind = "string" }, { name = "value", kind = "number" }]
+request = { instance = "$instance", param = "$param", value = "$value" }
+class = "F"
+returns = "none"
+sdk = "BenchPod.sensors.set"
+
+[[builtin]]
+name = "sensor.stimulus_start"
+verb = "sensor_stimulus_start"
+args = [{ name = "at", kind = "number", default = 0 }]
+request = { at_s = "$at" }
+class = "F"
+returns = "none"
+sdk = "BenchPod.sensors.stimulus_start"
+
+[[builtin]]
+name = "sensor.stimulus_stop"
+verb = "sensor_stimulus_stop"
+args = []
+request = {}
+class = "F"
+returns = "none"
+sdk = "BenchPod.sensors.stimulus_stop"
+
 # ---- the rest -------------------------------------------------------------------------------
 
 [[builtin]]

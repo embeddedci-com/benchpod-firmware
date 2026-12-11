@@ -131,7 +131,7 @@ static const char *fault_text(const seq_run_t *r, char *m, size_t cap)
 static size_t extra(const seq_run_t *r)
 {
     return (size_t)r->nmon * 400u + (size_t)r->nmd * 160u + (r->safe0 < r->fin0 ? 320u : 0u) + (r->h.link ? 160u : 0u) + (r->tk ? r->tk->ntask * 120u : 0u) +
-           (r->fsx ? r->fsx->n * 520u : 0u);
+           (r->fsx ? r->fsx->n * 520u : 0u) + (r->stx ? 120u + r->stx->n * 260u : 0u);
 }
 static bool fits(const bp_emit_t *e, const seq_run_t *r) { return bp_emit_ok(e) && bp_emit_len(e) + TAIL_RESERVE + extra(r) < e->cap; }
 
@@ -317,6 +317,32 @@ static void safety_json(const seq_run_t *r, bp_emit_t *e)
                 bp_emit_raw(e, "}");
             }
             bp_emit(e, "],\"switch_count\":%u,\"noop\":%u}", f->nsw, f->noop);
+        }
+        bp_emit_raw(e, "]");
+    }
+    if (r->stx) {   /* phase 5c: the stimuli on emulated sensors, and the tick that stepped them */
+        const seq_stims_t *sx = r->stx;
+        const seq_mon_t *tm = &r->mon[r->nmon];
+        bp_emit(e, ",\"sensor_tick\":{\"tick_hz\":%u,\"ticks\":%lu,\"slipped\":%lu", (unsigned)sx->tick_hz, (unsigned long)tm->samples, (unsigned long)tm->slipped);
+        emit_us(e, "max_slip_us", tk_us(tm->max_slip));
+        emit_us(e, "max_us", tk_us(sx->tick_max));
+        emit_us(e, "planned_us", (double)sx->tick_plan_ns / 1000.0);
+        bp_emit(e, ",\"errors\":%lu},\"stimuli\":[", (unsigned long)tm->errors);
+        for (unsigned k = 0; k < sx->n; k++) {
+            const seq_stim_t *s = &sx->s[k];
+            static const char *const stop[] = { "end", "step", "restart", "run_end" };
+            bp_emit(e, "%s{\"target\":", k ? "," : "");
+            bp_emit_jstr(e, str_at(r, s->tgt_str));
+            if (s->name != SQ_NONE) { bp_emit_raw(e, ",\"name\":"); bp_emit_jstr(e, str_at(r, s->name)); }
+            bp_emit(e, ",\"step\":%u,\"line\":%u,\"repeat\":%s", s->step, r->steps[s->step].line, s->repeat ? "true" : "false");
+            emit_us(e, "duration_us", s->dur * 1e6);
+            if (s->state == SEQ_STS_IDLE) { bp_emit_raw(e, ",\"started\":false}"); continue; }
+            emit_us(e, "start_us", (double)s->start_us);
+            bp_emit(e, ",\"ticks\":%lu,\"late_ticks\":%lu,\"stopped\":\"%s\"", (unsigned long)s->ticks, (unsigned long)s->late,
+                    stop[s->state == SEQ_STS_RUN ? 3u : s->state == SEQ_STS_END ? 0u : s->stop_step == 2u ? 2u : 1u]);
+            if (s->stop_us >= 0) emit_us(e, "stop_us", (double)s->stop_us);
+            if (s->ticks) { char v[32]; seq_fmt_num(s->last, v, sizeof(v)); bp_emit(e, ",\"last\":%s", v); }
+            bp_emit_raw(e, "}");
         }
         bp_emit_raw(e, "]");
     }
