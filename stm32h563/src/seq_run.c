@@ -2423,6 +2423,19 @@ SEQ_COLD static int tl_body(seq_run_t *r)
             if (r->y_served != y) return 1;
         }
     }
+    /* nothing to answer: the other tasks run until shortly before the item, the network among them, which brings the
+       next push. Spinning the whole gap kept it out (bench #357, items 2 ms apart: no push answered between items, the
+       pushes waited for the 20 ms yield and the host fell behind). The last stretch is spun, as before a step. */
+    if (r->h.sleep_until && r->async < 0 && !r->mon_on && !r->tk) {
+        const uint64_t now = now_ext(r), w = ns_ticks(SEQ_WAKE_STEP_NS);
+        if (at > now + w + ns_ticks(SEQ_WAKE_MIN_NS)) {
+            if (next_window(r, now) > POST_GAP_TICKS) posts(r);
+            r->h.sleep_until(r->h.ctx, (uint32_t)(at - w));
+            r->pump_in = 0;
+            r->cold = true;
+            return 1;   /* again: what came in meanwhile is answered first */
+        }
+    }
     st->t = at > r->t0 ? at - r->t0 : 0u;   /* from the body's t0, as the executor has them */
     tl->busy = 1;
     r->next = r->post_next = (uint16_t)i;
