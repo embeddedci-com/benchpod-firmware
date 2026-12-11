@@ -3326,27 +3326,50 @@ static void test_stimulus(void)
     seq_run_sync(&r);
     CHECK(!r.failed && g_ticks_n >= 2, "ticks %u", g_ticks_n);
     seq_run_free(&r);
-    /* the tick's cost is what the pod measures (x 1.5 + 50 us): a BME280's 3 ms update against a 100 us monitor is
-       refused (BP0115 period), never a gap fault; a 2 ms monitor plans around it */
+    /* the tick's cost is what the pod measures (x 1.25 + 50 us), and its period the shortest of 10/20/25/50/100 ms
+       that keeps it at 25 %: a BME280's 3 ms update ticks at 50 Hz, with no monitor or with a slow one; against a
+       100 us monitor it is refused (BP0115 period), never a gap fault */
+    const char *k_plain = "def f(bp):\n    try:\n        stimulus(\"t1.temp\", ramp(20, 30, 100 * ms))\n        sleep(120 * ms)\n"
+                          "    finally:\n        pass\n";
+    g_tick_cost_us = 3000u;
+    g_tick_cost = 750000u;   /* the tick runs 3 ms */
+    g_ticks_n = 0;
+    CHECK(prep(&r, k_plain, NULL, &e) == 0 && r.stx && r.stx->tick_hz == 50 && r.stx->tick_plan_ns == 3800000u, "BME280-like, no monitor: %s | hz %u",
+          e.msg, r.stx ? r.stx->tick_hz : 0u);
+    seq_run_sync(&r);
+    res = r.result ? r.result : "";
+    CHECK(!r.failed && strstr(res, "\"tick_hz\":50") && strstr(res, "\"planned_us\":3800") && g_ticks_n >= 6 && g_ticks_n <= 8,
+          "50 Hz ticks: %u: %s", g_ticks_n, res);
+    seq_run_free(&r);
+    g_tick_cost = 12500u;
+    g_tick_cost_us = 0u;
+    CHECK(prep(&r, k_plain, NULL, &e) == 0 && r.stx && r.stx->tick_hz == 100, "cheap: 100 Hz (%u)", r.stx ? r.stx->tick_hz : 0u);
+    seq_run_free(&r);
+    g_tick_cost_us = 9000u;   /* 11.3 ms: 20 Hz */
+    CHECK(prep(&r, k_plain, NULL, &e) == 0 && r.stx && r.stx->tick_hz == 20, "9 ms: %u Hz", r.stx ? r.stx->tick_hz : 0u);
+    seq_run_free(&r);
+    g_tick_cost_us = 30000u;   /* 37.6 ms: over 25 % even at 10 Hz */
+    CHECK(prep(&r, k_plain, NULL, &e) == SEQ_E_MONITOR && !strcmp(e.bp, "load") && strstr(e.msg, "even every 100 ms"), "too slow: %d %s %s", e.code, e.bp, e.msg);
+    seq_run_free(&r);
     const char *k_mon = "def f(bp):\n    try:\n        with monitor(lambda: bp.gpio(5).read() == 0, every=%s):\n"
                         "            stimulus(\"t1.temp\", ramp(20, 30, 100 * ms))\n            sleep(120 * ms)\n    finally:\n        pass\n";
     char src[512];
     g_tick_cost_us = 3000u;
     snprintf(src, sizeof(src), k_mon, "100 * us");
-    CHECK(prep(&r, src, NULL, &e) == SEQ_E_MONITOR && !strcmp(e.bp, "period") && strstr(e.msg, "sensor tick takes about 4550 us"),
+    CHECK(prep(&r, src, NULL, &e) == SEQ_E_MONITOR && !strcmp(e.bp, "period") && strstr(e.msg, "sensor tick takes about 3800 us"),
           "tick longer than a monitor's every: %d %s %s", e.code, e.bp, e.msg);
     seq_run_free(&r);
     g_tick_cost = 250000u;   /* the tick runs 1 ms */
-    g_tick_cost_us = 700u;   /* planned 1.1 ms */
+    g_tick_cost_us = 700u;   /* planned 925 us */
     snprintf(src, sizeof(src), k_mon, "1200 * us");
-    CHECK(prep(&r, src, NULL, &e) == 0 && r.stx && r.stx->tick_plan_ns == 1100000u, "1.2 ms monitor: %s | %s", e.msg, e.fix);
+    CHECK(prep(&r, src, NULL, &e) == 0 && r.stx && r.stx->tick_plan_ns == 925000u && r.stx->tick_hz == 100, "1.2 ms monitor: %s | %s", e.msg, e.fix);
     seq_run_sync(&r);
     res = r.result ? r.result : "";
     if (getenv("PEEK")) printf("%s\n", res);
-    CHECK(!r.failed && r.mon[0].gaps == 0 && !strstr(res, "monitor_gap") && strstr(res, "\"planned_us\":1100") && r.mon[r.nmon].slipped == 0,
+    CHECK(!r.failed && r.mon[0].gaps == 0 && !strstr(res, "monitor_gap") && strstr(res, "\"planned_us\":925") && r.mon[r.nmon].slipped == 0,
           "the tick's time is planned: gaps %lu slipped %lu: %s", (unsigned long)r.mon[0].gaps, (unsigned long)r.mon[r.nmon].slipped, res);
     seq_run_free(&r);
-    g_tick_cost = 750000u;   /* a tick of 3 ms against the plan's 1.1 ms: the overrun is not hidden */
+    g_tick_cost = 750000u;   /* a tick of 3 ms against the plan's 0.9 ms: the overrun is not hidden */
     CHECK(prep(&r, src, NULL, &e) == 0, "overrun: %s", e.msg);
     seq_run_sync(&r);
     res = r.result ? r.result : "";

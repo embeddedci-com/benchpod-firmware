@@ -5126,22 +5126,24 @@ A new `stimulus()` on a target stops the one running on it. `stimulus_stop(targe
 may also be in `finally` and `safe_state()`. `stimulus_done(target)` is 1 once the last stimulus started on the
 target has passed its segments, else 0 (in conditions). `stimulus()` goes in the body or a task.
 
-A sensor tick steps the stimuli at 100 Hz: an executor item planned like a monitor's sample, which sets the values
-and runs the sensor manager's update of every running instance (the register images, a fault's duration, a loaded
-stimulus). A value that did not change (a hold) updates nothing. It also runs when the program calls
-`bp.sensor.stimulus_start` or `bp.sensor.fault` with a duration. Its cost is measured on the pod before the run: the
-sum of each running instance's longest update, x 1.5, plus 50 us. A definition that solves its raw codes takes a few
-ms (a BME280's three `solve()`s, about 3 ms); a simple one tens of us. A monitor waits out a whole tick, so the tick
-must fit in every monitor's `every` with the monitor's own sample (`BP0115` `seq_monitor_unavailable` reason
-`period`), and monitors and the tick together take at most 40 % of the executor (reason `load`). The tick's time
-does not count as a monitor gap, up to its planned cost. The tick starts at t0 and stops at the body's end.
+A sensor tick steps the stimuli: values update at least every 100 ms, faster for cheap sensors. The tick is an
+executor item planned like a monitor's sample, which sets the values and runs the sensor manager's update of every
+running instance (the register images, a fault's duration, a loaded stimulus). A value that did not change (a hold)
+updates nothing. It also runs when the program calls `bp.sensor.stimulus_start` or `bp.sensor.fault` with a duration.
+Its cost is measured on the pod before the run (each running instance's update, steady state) and planned x 1.25 plus
+50 us: tens of us for a simple definition, a few ms for one that solves its raw codes (a BME280's three `solve()`s,
+about 2.5 ms). Its period is the shortest of 10, 20, 25, 50 and 100 ms that keeps the tick at 25 % of the executor
+(`tick_hz` 100, 50, 40, 20 or 10: a BME280 ticks at 50 Hz); a tick longer than 25 ms is refused (`BP0115`
+`seq_monitor_unavailable` reason `load`). The tick's 25 % comes on top of the monitors' 40 %. A monitor waits out a
+whole tick, so the tick must fit in every monitor's `every` with the monitor's own sample (reason `period`). The
+tick's time does not count as a monitor gap, up to its planned cost. The tick starts at t0 and stops at the body's end.
 
 Refusals before the run, `BP0117` `seq_stimulus_unavailable` with a reason: `target` (no running instance of that
 name, or no such param), `segments` (a segment's numbers out of range or not known before the run, more than 64
 segments or 256 points), `too_many` (more than 4 stimuli), `stim_loaded` (a loaded stimulus,
 `sensor_stimulus_start`, drives that param now). A stimulus on a DAC output is not supported yet.
 
-The result has `sensor_tick` (`tick_hz`, `ticks`, `slipped` ticks more than 50 us late, `max_slip_us`, `max_us` the
+The result has `sensor_tick` (`tick_hz` its rate, `ticks`, `slipped` ticks more than 50 us late, `max_slip_us`, `max_us` the
 longest tick, `planned_us` its planned cost, `errors`)
 and `stimuli`, one per `stimulus()`: `target`, `name`, `step`, `line`, `repeat`, `duration_us` (one pass),
 `start_us`, `ticks`, `late_ticks` (ticks more than a period late), `stopped` (`"end"` it passed its segments,

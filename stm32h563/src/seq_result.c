@@ -323,7 +323,7 @@ static void safety_json(const seq_run_t *r, bp_emit_t *e)
     if (r->stx) {   /* phase 5c: the stimuli on emulated sensors, and the tick that stepped them */
         const seq_stims_t *sx = r->stx;
         const seq_mon_t *tm = &r->mon[r->nmon];
-        bp_emit(e, ",\"sensor_tick\":{\"tick_hz\":%u,\"ticks\":%lu,\"slipped\":%lu", SEQ_TICK_HZ, (unsigned long)tm->samples, (unsigned long)tm->slipped);
+        bp_emit(e, ",\"sensor_tick\":{\"tick_hz\":%u,\"ticks\":%lu,\"slipped\":%lu", (unsigned)sx->tick_hz, (unsigned long)tm->samples, (unsigned long)tm->slipped);
         emit_us(e, "max_slip_us", tk_us(tm->max_slip));
         emit_us(e, "max_us", tk_us(sx->tick_max));
         emit_us(e, "planned_us", (double)sx->tick_plan_ns / 1000.0);

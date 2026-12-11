@@ -280,13 +280,28 @@ int seq_stim_prep(seq_run_t *r, seq_err_t *e)
         m->step = (uint16_t)first;
         m->on_fail = SEQ_MON_TICK;
         m->first_viol = -1;
-        m->every = (uint32_t)(SEQ_TICKS_PER_S / SEQ_TICK_HZ);
         /* the tick's cost: what the pod's sensor updates measure (a BME280's three solve()s are ms), with a margin */
         uint64_t cost = (uint64_t)SEQ_TICK_NS * (r->stx->ninst ? r->stx->ninst : 1u);
         if (r->h.sensor_cost) cost = (uint64_t)r->h.sensor_cost(r->h.ctx) * 10u * SEQ_TICK_MARGIN_PCT + SEQ_TICK_FIXED_NS;
         if (cost > 0xFFFFFFFFu) cost = 0xFFFFFFFFu;
+        /* its period: the shortest of 10/20/25/50/100 ms that keeps the tick at SEQ_TICK_LOAD_PCT of the executor
+           (100 Hz for a cheap sensor, slower for one that solves its raw codes) */
+        static const uint8_t k_ms[] = { 10, 20, 25, 50, 100 };
+        unsigned ms = 0;
+        for (unsigned i = 0; i < sizeof(k_ms) && !ms; i++)
+            if (cost * 100u <= (uint64_t)k_ms[i] * 1000000u * SEQ_TICK_LOAD_PCT) ms = k_ms[i];
+        if (!ms) {
+            char d[SEQ_MSG_MAX];
+            snprintf(d, sizeof(d), "the sensor tick takes about %lu us: more than %u %% of the executor even every 100 ms",
+                     (unsigned long)(cost / 1000u), SEQ_TICK_LOAD_PCT);
+            perr(e, SEQ_E_MONITOR, &r->steps[first], (int)first, d, NULL, NULL, "drive fewer sensor instances, or drive them outside the sequence");
+            snprintf(e->bp, sizeof(e->bp), "load");
+            return e->code;
+        }
+        m->every = (uint32_t)(SEQ_TICKS_PER_S / 1000u * ms);
         m->cost_ns = (uint32_t)cost;
         r->stx->tick_plan_ns = m->cost_ns;
+        r->stx->tick_hz = (uint8_t)(1000u / ms);
         r->ntick = 1;
         /* a monitor waits out a whole tick: one longer than a monitor's period would hide that monitor's samples */
         for (unsigned k = 0; k < r->nmon; k++) {
@@ -300,17 +315,7 @@ int seq_stim_prep(seq_run_t *r, seq_err_t *e)
             snprintf(e->bp, sizeof(e->bp), "period");
             return e->code;
         }
-        uint64_t ppm = 0;
-        for (unsigned k = 0; k <= r->nmon; k++)
-            ppm += (uint64_t)r->mon[k].cost_ns * 1000000ull / ((uint64_t)r->mon[k].every * (1000000000ull / SEQ_TICKS_PER_S));
-        if (ppm > SEQ_MON_LOAD_PCT * 10000ull) {
-            char d[SEQ_MSG_MAX];
-            snprintf(d, sizeof(d), "the monitors and the sensor tick would take %lu %% of the executor (at most %u %%)",
-                     (unsigned long)(ppm / 10000u), SEQ_MON_LOAD_PCT);
-            perr(e, SEQ_E_MONITOR, &r->steps[first], (int)first, d, NULL, NULL, "sample the monitors less often, or drive fewer sensor instances");
-            snprintf(e->bp, sizeof(e->bp), "load");
-            return e->code;
-        }
+        /* the monitors have their own 40 % (prepare checked it); the tick its 25 % on top (its period gives it) */
     }
     return 0;
 table:

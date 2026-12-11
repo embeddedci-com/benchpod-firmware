@@ -332,9 +332,10 @@ typedef struct {
                                             3.9 us late and a hard one missed its edge, every run) */
 #define SEQ_FS_POST_NS       5000u       /* a fault set's bounded action: its table update after the frame */
 #define SEQ_FS_BEST_NS       300000u     /* a fault set's best-effort action (bp.sensor.fault, bp.can.fault): its handler */
-#define SEQ_TICK_HZ          100u        /* the sensor tick (stimuli): its rate */
+#define SEQ_TICK_HZ          100u        /* the sensor tick (stimuli): its fastest rate (and the noise segments' grid) */
 #define SEQ_TICK_NS          400000u     /* and its cost per sensor instance it steps, when the pod cannot measure it */
-#define SEQ_TICK_MARGIN_PCT  150u        /* the measured cost (sensor_cost: the instances' longest updates) x this, */
+#define SEQ_TICK_MARGIN_PCT  125u        /* the measured cost (sensor_cost: the instances' steady-state updates) x this, */
+#define SEQ_TICK_LOAD_PCT    25u         /* the tick's share of the executor, besides the monitors' 40 %: its period (10-100 ms) */
 #define SEQ_TICK_FIXED_NS    50000u      /* plus this (the stimuli's values, the poll's other instances) */
 #define SEQ_TICK_SLIP_NS     50000u      /* a tick later than this slipped (its values are at the tick's own time) */
 #define SEQ_MON_TICK         4u          /* seq_mon_t.on_fail of the sensor tick (after the program's monitors) */
@@ -512,6 +513,7 @@ typedef struct {
     uint8_t    last[SQ_STIM_MAX];     /* by target (seq_stim_t.tgt): 1 + the stimulus started on it last, 0 none */
     uint32_t   tick_max;              /* ticks: the longest tick */
     uint32_t   tick_plan_ns;          /* what prepare planned one tick at */
+    uint8_t    tick_hz;               /* and its rate (100, 50, 40, 20, 10) */
     seq_stim_t s[SQ_STIM_MAX];
 } seq_stims_t;
 bool seq_stim_done(const struct seq_run *r, unsigned k);   /* stimulus_done (seq_run.c) */

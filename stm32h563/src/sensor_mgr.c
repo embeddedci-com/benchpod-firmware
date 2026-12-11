@@ -104,7 +104,6 @@ typedef struct {
     sm_pins_t  pins;
     uint64_t   t0_us;
     sm_fault_t faults[SM_FAULTS];
-    uint32_t   svc_max_us;    /* the longest update of this instance in a poll (a sequence's tick plans with it) */
 } sm_inst_t;
 
 static sm_inst_t *s_slot[SM_MAX_INST];
@@ -1518,19 +1517,24 @@ int sm_seq_param(const char *inst, const char *param, uint8_t *slot, uint8_t *pi
 }
 
 /* Timed sequences: what one sensor tick costs, in us (prepare plans the tick with it). A tick updates every running
-   instance whose update is due, so the sum over them of each one's longest update, measured once more now (a
-   rebuild with the current values, as a poll does). */
+   instance, so the sum of each one's update: the steady state, the shortest of 3 rebuilds with the current values (as
+   a poll does). Not a lifetime maximum: that caught the first, cold rebuild, a burst of the DUT's writes and the other
+   tasks preempting the worker (bench: 6 ms planned for a 3.5 ms tick). */
+#define SM_COST_RUNS 3u
 uint32_t sm_seq_cost_us(void) {
     uint64_t sum = 0;
     for (unsigned i = 0; i < SM_MAX_INST; i++) {
         sm_inst_t *s = s_slot[i];
-        if (!s || !s->running) continue;
-        const uint64_t u0 = sensor_port_now_us();
-        if (is_regs(s)) (void)regs_rebuild(s, u0);
-        else if (s->kind == SD_KIND_ANALOG) { char m[SM_ERR_MAX]; (void)analog_apply(s, false, m, sizeof(m)); }
-        const uint64_t du = sensor_port_now_us() - u0;
-        if (du > s->svc_max_us) s->svc_max_us = (uint32_t)(du > 0xFFFFFFFFu ? 0xFFFFFFFFu : du);
-        sum += s->svc_max_us;
+        if (!s || !s->running || !(is_regs(s) || s->kind == SD_KIND_ANALOG)) continue;
+        uint64_t best = UINT64_MAX;
+        for (unsigned k = 0; k < SM_COST_RUNS; k++) {
+            const uint64_t u0 = sensor_port_now_us();
+            if (is_regs(s)) { s->dirty = true; (void)regs_rebuild(s, u0); }
+            else { char m[SM_ERR_MAX]; (void)analog_apply(s, true, m, sizeof(m)); }
+            const uint64_t du = sensor_port_now_us() - u0;
+            if (du < best) best = du;
+        }
+        sum += best;
     }
     return (uint32_t)(sum > 0xFFFFFFFFu ? 0xFFFFFFFFu : sum);
 }
@@ -1568,10 +1572,7 @@ static void poll_insts(uint64_t now) {
     for (unsigned i = 0; i < SM_MAX_INST; i++) {
         sm_inst_t *s = s_slot[i];
         if (!s || !s->running) continue;
-        const uint64_t u0 = sensor_port_now_us();
         poll_one(s, now);
-        const uint64_t du = sensor_port_now_us() - u0;
-        if (du > s->svc_max_us) s->svc_max_us = (uint32_t)(du > 0xFFFFFFFFu ? 0xFFFFFFFFu : du);
     }
 }
 
