@@ -1888,34 +1888,146 @@ SEQ_PATH_TEXT SEQ_COLD static void step_done(seq_run_t *r, const seq_pstep_t *st
         miss_count(r, st, i);   /* a miss */
 }
 
+/* ---- seq_pump's rare branches, out of the hard steps' path (.text.seq_path fills the 8 KB ICACHE: each byte here
+   is one the cache keeps for the path between two hard steps) ---- */
+
+/* The first pump: the run's start. */
+SEQ_COLD static void pump_init(seq_run_t *r)
+{
+    r->started_ticks = now_ext(r);
+    r->t0 = r->started_ticks;
+    r->link_seen = r->started_ticks;
+    r->miss_step = -1;
+    r->safe_first = -1;
+    r->md_min = UINT64_MAX;
+    r->c_min = UINT64_MAX;
+    r->pend = 0;
+    while (r->pend < r->nsteps && r->steps[r->pend].sec == SQ_SEC_SETUP) r->pend++;
+    for (unsigned k = 0; k < r->nmon; k++) r->mon[k].first_viol = -1;
+}
+
+/* An abort (fm SEQ_FM_ABORTED) or the body's timeout: the fault and the trip. */
+SEQ_COLD static void pump_trip(seq_run_t *r, bool abort)
+{
+    if (abort) r->aborted = true; else r->timed_out = true;
+    faultm(r, r->next < r->nsteps ? r->next : 0, abort ? SEQ_FM_ABORTED : SEQ_FM_TIMEOUT);
+    seq_trip(r, abort ? SEQ_TRIP_ABORT : SEQ_TRIP_TIMEOUT);
+}
+
+/* A dense stretch's yield: 1 the pump returns pending, 2 it goes on (slept), 0 nothing (a sample just ahead). */
+SEQ_COLD static int pump_yield(seq_run_t *r, uint64_t now)
+{
+    /* monitors keep their cadence (a tick's yield was a 1 to 2.4 ms gap, bench): the pings answered here, the
+       other tasks get the time to the next sample, which slips by the wake's latency (tens of us) at most */
+    if (r->mon_on && r->h.sleep_until) {
+        /* never a tick with monitors, other work waiting or not (bench 9: 6 tick yields, 2 ms gaps each): the
+           worker runs nothing but this run's pings until it ends, and the sleep gives the other tasks the CPU */
+        uint64_t m = mon_next(r);
+        if (r->md_min < m) m = r->md_min;
+        r->y_serve_at = 0;   /* the yield always tries (if it fits) */
+        (void)mon_serve(r, m);
+        now = now_ext(r);
+        if (m > now + SEQ_SPIN_TICKS) m = now + SEQ_SPIN_TICKS;
+        if (m > now + ns_ticks(SEQ_YIELD_MON_NS)) {
+            r->h.sleep_until(r->h.ctx, (uint32_t)m);
+            r->yields++;
+            r->y_mon++;
+            r->cold = true;
+            r->pump_in = 0;
+            return 2;
+        }
+        return 0;   /* a sample just ahead: it first, the yield on a later pass */
+    }
+    r->yields++;
+    r->y_tick++;
+    posts(r);
+    return 1;
+}
+
+/* The body's first items: the capture's start, then trigger_out's edge. 1 the pump returns pending, 2 it goes on, 0
+   neither is due. */
+SEQ_COLD static int pump_start(seq_run_t *r, uint64_t now)
+{
+    if (r->cap.state == SEQ_CAPS_ARMED) return cap_start(r, now) == 1 ? 1 : 2;   /* before the trigger and the steps */
+    if (r->trig_done || r->trig_frame == SQ_NONE || r->trig_step >= 0 || !r->h.split_exec) return 0;
+    const uint64_t target = r->t0 - ns_ticks(r->trig_comp_ns);
+    if (target > now + SEQ_SPIN_TICKS) return 1;
+    r->trig_done = true;
+    if (run_split(r, r->trig_frame, target, &r->trig_res) == 0) r->trig_post = true;
+    else faultm(r, r->next, SEQ_FM_TRIGGER);
+    return 2;
+}
+
+/* A deadline around a wait passed: the block ends. */
+SEQ_COLD static void pump_wait_dl(seq_run_t *r, uint64_t now)
+{
+    seq_sres_t *ws = &r->res[r->next];
+    ws->ran = 1;
+    ws->issued_us = sto_us((int64_t)(r->w_set - r->t0));
+    ws->end_us = sto_us((int64_t)(now - r->t0));
+    wait_end(r);
+    dl_expire(r, now);
+}
+
+/* A wait follows the step: its latch first, just before the step's own work. */
+SEQ_COLD static void pump_prelatch(seq_run_t *r, const seq_pstep_t *st, uint64_t start)
+{
+    const seq_pstep_t *w = &r->steps[r->next + 1u];
+    while (now_ext(r) + ns_ticks(SEQ_WAIT_LATCH_LEAD_NS) < start) { }
+    if ((st->xf & SEQ_XF_LATCH) || (r->h.hard_edge && r->h.hard_edge(r->h.ctx, (uint8_t)((w->pin - 1) | (w->wedge << 4))) == 0))
+        r->w_pre = now_ext(r);
+}
+
+/* A wait's step at its time: set the latch (the step before may have), then the pump polls it. */
+SEQ_COLD static void pump_wait_step(seq_run_t *r, const seq_pstep_t *st, uint64_t due)
+{
+    while (now_ext(r) < due) { }
+    if (st->wedge >= SEQ_EDGE_UART) { uart_begin(r, st); return; }
+    if (r->h.wait_pin && r->h.wait_pin(r->h.ctx, (unsigned)st->pin) == 1) {   /* a step before it made the pin an output */
+        r->res[r->next].ran = 2; faultm(r, r->next, SEQ_FM_WAIT_DRIVES); r->next++;
+    } else if (wait_begin(r, st->pin, st->wedge, st->dur_us, r->w_pre != 0, r->w_pre) == 0) r->wst = 2;
+    else { r->res[r->next].ran = 2; faultm(r, r->next, SEQ_FM_WAIT_LATCH); r->next++; }
+    r->w_pre = 0;
+}
+
+/* An earlier capture is read back before this one is armed: false, it could not be (the step faulted). */
+SEQ_COLD static bool pump_pre(seq_run_t *r, const seq_frame_t *f)
+{
+    async_poll(r, true);
+    if (pre_pending(r, f)) posts(r);   /* only then: the other steps' posts (a write's) would eat its lead */
+    if (r->h.split_pre && r->h.split_pre(r->h.ctx, f, false) == 0) return true;
+    r->res[r->next].ran = 2;
+    faultm(r, r->next, SEQ_FM_ENGINE);
+    r->next++;
+    return false;
+}
+
+/* return ends its section. */
+SEQ_COLD static void pump_return(seq_run_t *r, const seq_pstep_t *st, uint64_t now)
+{
+    unsigned e = r->next;
+    while (e < r->nsteps && r->steps[e].sec == st->sec) e++;
+    jump_to(r, e);
+    if (r->flow) shift_t0(r, (int64_t)(now - (r->t0 + r->end_t[r->phase])));
+}
+
+/* The pump sleeps until a step's start: the end of a soft UART's line, the hard anchor kept fresh, the posts. */
+SEQ_COLD static void pump_rest(seq_run_t *r, uint64_t now, uint64_t start, bool hard_run)
+{
+    if (r->uend && start - now > ns_ticks(SEQ_UART_END_GAP_NS)) uart_end_now(r);
+    if (r->phase == 1u) hard_refresh(r, hard_run ? start - now : UINT64_MAX);   /* a long sleep: the anchor kept fresh */
+    posts(r);
+}
+
 SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
 {
     r->cold = true;   /* the worker's loop (async) or a tick (sync) ran other code since the last pump */
-    if (r->phase == 0 && r->next == 0 && r->started_ticks == 0) {
-        r->started_ticks = now_ext(r);
-        r->t0 = r->started_ticks;
-        r->link_seen = r->started_ticks;
-        r->miss_step = -1;
-        r->safe_first = -1;
-        r->md_min = UINT64_MAX;
-        r->c_min = UINT64_MAX;
-        r->pend = 0;
-        while (r->pend < r->nsteps && r->steps[r->pend].sec == SQ_SEC_SETUP) r->pend++;
-        for (unsigned k = 0; k < r->nmon; k++) r->mon[k].first_viol = -1;
-    }
+    if (r->phase == 0 && r->next == 0 && r->started_ticks == 0) pump_init(r);
     r->pump_in = 0;   /* set at the first step check: no extra clock read */
     for (;;) {
         if (r->phase >= SEQ_PH_DONE) return SEQ_PUMP_DONE;
-        if (!r->aborted && r->h.aborted && r->h.aborted(r->h.ctx)) {
-            r->aborted = true;
-            faultm(r, r->next < r->nsteps ? r->next : 0, SEQ_FM_ABORTED);
-            seq_trip(r, SEQ_TRIP_ABORT);
-        }
-        if (r->phase == 1u && r->timeout_ticks && !r->failed && (int64_t)(now_ext(r) - r->tb) > (int64_t)r->timeout_ticks) {
-            r->timed_out = true;
-            faultm(r, r->next < r->nsteps ? r->next : 0, SEQ_FM_TIMEOUT);
-            seq_trip(r, SEQ_TRIP_TIMEOUT);
-        }
+        if (!r->aborted && r->h.aborted && r->h.aborted(r->h.ctx)) pump_trip(r, true);
+        if (r->phase == 1u && r->timeout_ticks && !r->failed && (int64_t)(now_ext(r) - r->tb) > (int64_t)r->timeout_ticks) pump_trip(r, false);
         if (r->h.link) link_check(r, now_ext(r));
         async_poll(r, false);
         const bool stop = (r->failed || r->aborted) && r->phase < 2u;
@@ -1949,54 +2061,16 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
            where no timed step's window is close and no transfer or edge wait runs */
         if (!r->pump_in) r->pump_in = now;
         else if (now - r->pump_in > ns_ticks(SEQ_YIELD_NS) && r->async < 0 && !r->wst && next_window(r, now) > SEQ_SPIN_TICKS) {
-            /* monitors keep their cadence (a tick's yield was a 1 to 2.4 ms gap, bench): the pings answered here, the
-               other tasks get the time to the next sample, which slips by the wake's latency (tens of us) at most */
-            if (r->mon_on && r->h.sleep_until) {
-                /* never a tick with monitors, other work waiting or not (bench 9: 6 tick yields, 2 ms gaps each): the
-                   worker runs nothing but this run's pings until it ends, and the sleep gives the other tasks the CPU */
-                uint64_t m = mon_next(r);
-                if (r->md_min < m) m = r->md_min;
-                r->y_serve_at = 0;   /* the yield always tries (if it fits) */
-                (void)mon_serve(r, m);
-                now = now_ext(r);
-                if (m > now + SEQ_SPIN_TICKS) m = now + SEQ_SPIN_TICKS;
-                if (m > now + ns_ticks(SEQ_YIELD_MON_NS)) {
-                    r->h.sleep_until(r->h.ctx, (uint32_t)m);
-                    r->yields++;
-                    r->y_mon++;
-                    r->cold = true;
-                    r->pump_in = 0;
-                    continue;
-                }
-                /* a sample just ahead: it first, the yield on a later pass */
-            } else {
-                r->yields++;
-                r->y_tick++;
-                posts(r);
-                return SEQ_PUMP_PENDING;
-            }
+            const int y = pump_yield(r, now);
+            if (y == 1) return SEQ_PUMP_PENDING;
+            if (y == 2) continue;
         }
-        if (r->phase == 1u && r->cap.state == SEQ_CAPS_ARMED) {   /* the capture's start, before the trigger and the steps */
-            if (cap_start(r, now) == 1) return SEQ_PUMP_PENDING;
-            continue;
+        if (r->phase == 1u && (r->cap.state == SEQ_CAPS_ARMED || (!r->trig_done && r->trig_frame != SQ_NONE && r->trig_step < 0))) {   /* capture, trigger_out */
+            const int ps = pump_start(r, now);
+            if (ps == 1) return SEQ_PUMP_PENDING;
+            if (ps == 2) continue;
         }
-        if (r->phase == 1u && !r->trig_done && r->trig_frame != SQ_NONE && r->trig_step < 0 && r->h.split_exec) {
-            const uint64_t target = r->t0 - ns_ticks(r->trig_comp_ns);
-            if (target > now + SEQ_SPIN_TICKS) return SEQ_PUMP_PENDING;
-            r->trig_done = true;
-            if (run_split(r, r->trig_frame, target, &r->trig_res) == 0) r->trig_post = true;
-            else faultm(r, r->next, SEQ_FM_TRIGGER);
-            continue;
-        }
-        if (r->wst == 2u && r->dmask && now >= r->dl_min) {   /* a deadline around a wait bounds it: the block ends */
-            seq_sres_t *ws = &r->res[r->next];
-            ws->ran = 1;
-            ws->issued_us = sto_us((int64_t)(r->w_set - r->t0));
-            ws->end_us = sto_us((int64_t)(now - r->t0));
-            wait_end(r);
-            dl_expire(r, now);
-            continue;
-        }
+        if (r->wst == 2u && r->dmask && now >= r->dl_min) { pump_wait_dl(r, now); continue; }   /* a deadline around a wait */
         if (r->wst) {   /* a wait: poll its latch (tasks: another cursor's item comes first) */
             const int wp = wait_poll(r);
             if (r->wst && r->c_min != UINT64_MAX && cur_yield(r, 0)) continue;
@@ -2037,21 +2111,14 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
         const int pi = r->phase != SEQ_PH_BODY ? !near : near && !r->mon_on && (r->md_min & r->c_min) == UINT64_MAX ? 0 : pre_item(r, now, start, true);
         if (pi == 1) {
             if (r->async >= 0) continue;   /* never sleep (or let the worker's other jobs at I2C1) while a transfer runs */
-            if (r->uend && start - now > ns_ticks(SEQ_UART_END_GAP_NS)) uart_end_now(r);
-            if (r->phase == 1u) hard_refresh(r, hard_run ? start - now : UINT64_MAX);   /* a long sleep: the anchor kept fresh */
-            posts(r);
+            pump_rest(r, now, start, hard_run);
             return SEQ_PUMP_PENDING;
         }
         if (pi == 2) continue;
         const uint64_t hold_at = now_ext(r);   /* from here the executor is the step's: no sample before it */
         const bool warm = hard_run && r->cold && r->h.warm;   /* bench 7c: an async run's hard step after the worker's loop missed */
         if (hard_run) r->cold = false;
-        if ((st->xf & (SEQ_XF_LATCH | SEQ_XF_PRELATCH)) && !r->w_pre && r->phase == 1u) {   /* a wait follows: its latch first */
-            const seq_pstep_t *w = &r->steps[r->next + 1u];
-            while (now_ext(r) + ns_ticks(SEQ_WAIT_LATCH_LEAD_NS) < start) { }   /* just before the step's own work */
-            if ((st->xf & SEQ_XF_LATCH) || (r->h.hard_edge && r->h.hard_edge(r->h.ctx, (uint8_t)((w->pin - 1) | (w->wedge << 4))) == 0))
-                r->w_pre = now_ext(r);
-        }
+        if ((st->xf & (SEQ_XF_LATCH | SEQ_XF_PRELATCH)) && !r->w_pre && r->phase == 1u) pump_prelatch(r, st, start);   /* a wait follows */
         /* the post operations (several us each) never run into a masked window: a best-effort call needs
            them first (its handler reads the table, it may use the bus a transfer is still on), anything else
            defers them while a window is close */
@@ -2059,29 +2126,11 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
         const bool needs = !bounded && (st->kind == SQ_K_CALL || st->kind == SQ_K_CHECK || st->kind == SQ_K_FSW);
         if (needs) { async_poll(r, true); uart_end_now(r); }
         if (needs || next_window(r, now) > POST_GAP_TICKS) posts(r);
-        if (st->xf & SEQ_XF_WAIT) {   /* its time: set the latch (the step before may have), then poll */
-            while (now < due) now = now_ext(r);
-            if (st->wedge >= SEQ_EDGE_UART) { uart_begin(r, st); continue; }
-            if (r->h.wait_pin && r->h.wait_pin(r->h.ctx, (unsigned)st->pin) == 1) {   /* a step before it made the pin an output */
-                r->res[r->next].ran = 2; faultm(r, r->next, SEQ_FM_WAIT_DRIVES); r->next++;
-            } else if (wait_begin(r, st->pin, st->wedge, st->dur_us, r->w_pre != 0, r->w_pre) == 0) r->wst = 2;
-            else { r->res[r->next].ran = 2; faultm(r, r->next, SEQ_FM_WAIT_LATCH); r->next++; }
-            r->w_pre = 0;
-            continue;
-        }
+        if (st->xf & SEQ_XF_WAIT) { pump_wait_step(r, st, due); continue; }   /* a wait's step */
         if (bounded) {
             const seq_frame_t *f = frame_at(r, st->frame);
             if (f->flags & SEQ_FF_ASYNC) async_poll(r, true);   /* allow_overlap: the bus must be free */
-            if (f->flags & SEQ_FF_PRE) {   /* an earlier capture is read back before this one is armed */
-                async_poll(r, true);
-                if (pre_pending(r, f)) posts(r);   /* only then: the other steps' posts (a write's) would eat its lead */
-                if (!r->h.split_pre || r->h.split_pre(r->h.ctx, f, false) != 0) {
-                    r->res[r->next].ran = 2;
-                    faultm(r, r->next, SEQ_FM_ENGINE);
-                    r->next++;
-                    continue;
-                }
-            }
+            if ((f->flags & SEQ_FF_PRE) && !pump_pre(r, f)) continue;   /* an earlier capture read back first */
             int rc;
             if (hard_run) {
                 {   /* the lead it has: reaching the step to its edge (bench loop7c: is the step after a sleep reached late?) */
@@ -2120,12 +2169,7 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
         if (r->phase >= SEQ_PH_BODY) step_done(r, st, r->next, now_ext(r), start);
         r->hold += (uint32_t)(now_ext(r) - hold_at);
         r->next++;
-        if (st->kind == SQ_K_RETURN && r->phase >= 1u) {   /* return ends its section */
-            unsigned e = r->next;
-            while (e < r->nsteps && r->steps[e].sec == st->sec) e++;
-            jump_to(r, e);
-            if (r->flow) shift_t0(r, (int64_t)(now - (r->t0 + r->end_t[r->phase])));
-        }
+        if (st->kind == SQ_K_RETURN && r->phase >= 1u) pump_return(r, st, now);   /* return ends its section */
     }
 }
 
