@@ -4151,6 +4151,39 @@ static void test_timeline_guard(void)
     CHECK(g_alloc_live == 0, "leak 2: %u", g_alloc_live);
 }
 
+/* A capture's latch poll (a status read, 12.7 us) never starts within SEQ_CAP_POLL_ROOM_NS of a bounded step's write,
+   whatever its phase against the step: the pump's timer check ran it there (bench: step 3 ran 4.2 us late) */
+static uint64_t g_rm_stat[1024], g_rm_exec[16];
+static unsigned g_rm_ns, g_rm_ne;
+static int rm_status(void *c, uint8_t st[4]) { if (g_rm_ns < 1024u) g_rm_stat[g_rm_ns++] = g_clock; return h_hard_status(c, st); }
+static int rm_exec(void *c, const seq_frame_t *f) { if (g_rm_ne < 16u) g_rm_exec[g_rm_ne++] = g_clock; return h_split_exec(c, f); }
+static void test_cap_poll_room(void)
+{
+    printf("  capture latch poll: never within its room before a bounded step\n");
+    unsigned bad = 0, runs = 0;
+    for (unsigned k = 0; k < 64; k++) {
+        char src[400];
+        snprintf(src, sizeof(src), "def f(bp):\n    try:\n        bp.capture(la=[13, 6], trigger=rising(13), pre=1 * ms, post=2 * ms, timeout=50 * ms)\n"
+                                   "        sleep(%u * us)\n        bp.gpio(13).high()\n        sleep(1 * ms)\n    finally:\n        pass\n", 5000u + k);
+        seq_run_t r; seq_err_t e; seq_hooks_t h;
+        hard_reset();
+        seq_hard_k_cache = 0.096 * (1 + 39e-6);
+        if (prep_cap(&r, src, NULL, &e, &h) != 0) { CHECK(0, "prepare %u: %s", k, e.msg); continue; }
+        h.hard_status = rm_status;
+        h.split_exec = rm_exec;
+        r.h = h;
+        g_edge_delay = 0;   /* no edge: the polls go on to the step */
+        g_rm_ns = g_rm_ne = 0;
+        seq_run_sync(&r);
+        runs++;
+        for (unsigned b = 0; g_rm_ne && b < g_rm_ns; b++)   /* the gpio step's write (the last): no poll in its room */
+            if (g_rm_stat[b] <= g_rm_exec[g_rm_ne - 1u] && g_rm_exec[g_rm_ne - 1u] - g_rm_stat[b] < SEQ_CAP_POLL_ROOM_NS / 4u) { bad++; break; }
+        CHECK(!strstr(r.result ? r.result : "", "\"cat\":\"timing\""), "%u: a timing fault: %s", k, r.result ? r.result : "");
+        seq_run_free(&r);
+    }
+    CHECK(runs == 64 && bad == 0, "a poll in the room before the step in %u of %u runs (%u polls)", bad, runs, g_rm_ns);
+}
+
 /* The 4.1.0 review (H1, H4, M1, M14): run src with an idle hook that counts (1 ms each); the run is left for the caller
    (seq_run_free). */
 static unsigned g_rv_idles;
@@ -4283,6 +4316,7 @@ int main(void)
     test_async_timing();
     test_mon_lead();
     test_review_410();
+    test_cap_poll_room();
     if (fails) { printf("test_seq_split: %d of %d checks FAILED\n", fails, checks); return 1; }
     printf("test_seq_split: all %d checks passed\n", checks);
     return 0;

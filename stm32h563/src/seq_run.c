@@ -2675,7 +2675,12 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
         const bool stop = (r->failed || r->aborted) && r->phase < 2u;
         if (r->phase == SEQ_PH_BODY && !stop && (r->mon_on || r->md_min != UINT64_MAX)) {   /* the monitors' samples and the timers, between the steps */
             const uint64_t tn = now_ext(r);
-            if (r->md_min <= tn) { md_expire(r, tn); continue; }
+            /* a capture's latch poll due within SEQ_CAP_POLL_ROOM_NS of a timed step: pre_item moves it past the step
+               (checked here first, it ran the poll anyway, whenever its time came at the top of a pass) */
+            if (r->md_min <= tn && !(r->cap.sphase == SEQ_CSP_POLL && r->cap.due <= tn && next_window(r, tn) < ns_ticks(SEQ_CAP_POLL_ROOM_NS))) {
+                md_expire(r, tn);
+                continue;
+            }
             if (r->mon_on && !r->wst) {
                 const int k = mon_pick(r, tn, next_window(r, tn));
                 if (k >= 0) { mon_sample(r, (unsigned)k); continue; }
