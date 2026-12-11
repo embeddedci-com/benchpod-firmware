@@ -307,6 +307,8 @@ typedef struct {
 #define SEQ_WAKE_STEP_NS     500000u     /* never closer to a step than this: the last stretch is spun (the code stays cached) */
 #define SEQ_MON_GPIO_NS      15000u      /* a GPIO monitor sample's executor time (the read frame, the guard, the check) */
 #define SEQ_MON_ADC_NS       100000u     /* an ADC monitor sample's (the arm, the burst, the read back) */
+#define SEQ_FS_POST_NS       5000u       /* a fault set's bounded action: its table update after the frame */
+#define SEQ_FS_BEST_NS       300000u     /* a fault set's best-effort action (bp.sensor.fault, bp.can.fault): its handler */
 #define SEQ_MON_LOAD_PCT     40u         /* the monitors together, of the executor */
 #define SEQ_MON_COLD_NS      10000u      /* a sample's room before a timed step's window: the step's code runs cold after it
                                             (bench: a hard step's prep 9.9 us after samples, 3.2 us without) */
@@ -324,14 +326,17 @@ typedef struct {
     uint16_t name;                    /* STR offset or SQ_NONE */
     uint32_t every;                   /* ticks */
     uint32_t cost_ns;
+    uint32_t sw_ns;                   /* a fault set's when=/until=: the switch a sample may run (its actions or restores) */
     /* the run */
     uint8_t  state;                   /* 0 not started, 1 sampling, 2 ended */
     uint8_t  run;                     /* violating samples in a row */
     uint8_t  tripped;                 /* its confirmed violation acted (fault, abort, safe_state) */
     uint64_t due, start, end;         /* ticks: the next sample, the scope (end UINT64_MAX: to the body's end) */
     uint64_t last;                    /* the last sample's tick */
+    uint32_t hold0;                   /* the run's hold (ticks) at the last sample */
     uint32_t samples, violations, slipped, errors;
     uint32_t max_gap, max_slip;       /* ticks */
+    int32_t  max_gap_at;              /* us from t0: the sample that began the longest gap */
     uint32_t gaps;                    /* gaps over 2 x every (monitor_gap) */
     uint32_t rd_max[4];               /* ticks, the most a sample took: the reads' pre (an ADC's arm), write, post, the check */
     int64_t  first_viol;              /* the first confirmed violation's sample (ticks from t0b), -1 none */
@@ -417,10 +422,15 @@ typedef struct {
     uint16_t step;                    /* the FSW step, SQ_NONE: the run switched it off (after safe_state, before finally, at the end) */
     uint8_t  on;
     uint8_t  cur;                     /* the cursor that switched it: 0 the body, k task k */
+    uint8_t  src;                     /* SEQ_FSS_*: what switched it */
+    uint16_t took_us;                 /* the switch's own time: its actions or restores and the posts before them */
 } seq_fsw_t;
+enum { SEQ_FSS_STEP = 0, SEQ_FSS_END, SEQ_FSS_WHEN, SEQ_FSS_UNTIL, SEQ_FSS_DURATION };
 typedef struct {
     uint16_t fset, off0, end;         /* its FSET step (the actions follow), its FSET_OFF (the restores follow), past them */
     uint16_t nsw, noop;               /* switches, switches to the state it was in */
+    uint32_t dur;                     /* duration= (ticks, 0 none): on that long after each switch-on */
+    uint64_t off_due;                 /* the duration's switch-off (ticks, UINT64_MAX none) */
     seq_fsw_t sw[SEQ_FS_SW];
 } seq_fset_t;
 typedef struct {
@@ -570,6 +580,9 @@ typedef struct seq_run {
     seq_md_t    md[SEQ_MD_MAX];
     uint8_t     nmd;
     uint64_t    md_min;               /* the first expiry of a running timer, UINT64_MAX none */
+    uint32_t    hold;                 /* ticks the executor gave the timed steps and the fault set switches (from where it went
+                                         for a step to its end): a monitor's gap over them is planned, not a miss */
+    bool        in_step;
     bool        mon_fault;            /* a monitor with on_fail="fault" tripped: the run failed, the body went on */
     /* phase 5b: tasks */
     seq_tasks_t *tk;                  /* NULL: no tasks */

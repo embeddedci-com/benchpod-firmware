@@ -495,7 +495,15 @@ static void test_fault_sets(void)
     bad("def f(bp):\n    with fault_set(\"x\"):\n        sleep(1 * ms)\n", SEQ_E_FSET, "only fault actions", 3);
     bad("def f(bp):\n    with fault_set(\"x\"):\n        pass\n    sleep(1 * ms)\n", SEQ_E_FSET, "has no action", 2);
     bad("def f(bp):\n    with fault_set(\"x\"):\n        bp.gpio(1).low(max_duration=1 * ms)\n", SEQ_E_SYNTAX, "timed body only", 3);
-    bad("def f(bp):\n    with fault_set(\"x\", when=bp.gpio(1).read() == 1):\n        bp.gpio(2).low()\n", SEQ_E_NOT_YET, "takes only its name", 2);
+    good("def f(bp):\n    with fault_set(\"x\", when=bp.gpio(1).read() == 1, until=bp.adc_read(\"ext\") < 1.0, duration=5 * ms, every=1 * ms, confirm=2):\n"
+         "        bp.gpio(2).low()\n    sleep(1 * ms)\n", 9);
+    bad("def f(bp):\n    with fault_set(\"x\", when=rising(1)):\n        bp.gpio(2).low()\n", SEQ_E_NOT_YET, "switched by rising()", 2);
+    bad("def f(bp):\n    with fault_set(\"x\", when=bp.gpio(1).read() == 1, repeat=True):\n        bp.gpio(2).low()\n", SEQ_E_NOT_YET, "repeat=True", 2);
+    bad("def f(bp):\n    with fault_set(\"x\", every=1 * ms):\n        bp.gpio(2).low()\n", SEQ_E_SYNTAX, "go with when=", 2);
+    bad("def f(bp):\n    with fault_set(\"x\", when=bp.gpio(1).read() == 1, when=bp.gpio(1).read() == 0):\n        bp.gpio(2).low()\n", SEQ_E_SYNTAX, "given twice", 2);
+    bad("def f(bp):\n    with fault_set(\"x\", when=bp.gpio(1).read() == 1, until=bp.gpio(1).read() == 0):\n        bp.gpio(2).low()\n"
+        "    with fault_set(\"y\", when=bp.gpio(3).read() == 1, until=bp.gpio(3).read() == 0):\n        bp.gpio(4).low()\n"
+        "    monitor(bp.gpio(5).read() == 1)\n", SEQ_E_MONITOR, "at most 4 monitors", 6);
     bad("def f(bp):\n    with fault_set(\"x\"):\n        bp.gpio(2).low()\n    with fault_set(\"x\"):\n        bp.gpio(3).low()\n", SEQ_E_SYNTAX, "declared twice", 4);
     bad("def f(bp):\n    with fault_set(\"a_name_too_long_\"):\n        bp.gpio(2).low()\n", SEQ_E_SYNTAX, "1 to 15 characters", 2);
     bad("def f(bp):\n    fault_on(\"y\")\n", SEQ_E_SYNTAX, "no fault set named \"y\"", 2);

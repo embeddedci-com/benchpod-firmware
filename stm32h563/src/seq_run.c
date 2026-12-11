@@ -312,7 +312,8 @@ static void keep_data(seq_run_t *r, seq_sres_t *rs, const char *reply)
 #if defined(__GNUC__) && !defined(__clang__)
 __attribute__((noinline, optimize("Os")))
 #endif
-static void fs_switch(seq_run_t *r, unsigned k, bool on, unsigned at);
+static void fs_switch(seq_run_t *r, unsigned k, bool on, unsigned at, uint8_t src);
+static void md_update(seq_run_t *r);
 static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t issued)
 {
     const seq_pstep_t *st = &r->steps[i];
@@ -367,7 +368,7 @@ static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t issued)
     } else if (st->kind == SQ_K_FAIL) {
         rs->ran = 2;
         faultm(r, i, SEQ_FM_FAIL);
-    } else if (st->kind == SQ_K_FSW) fs_switch(r, st->id, (st->flags & SQ_SF_ON) != 0u, i);
+    } else if (st->kind == SQ_K_FSW) fs_switch(r, st->id, (st->flags & SQ_SF_ON) != 0u, i, SEQ_FSS_STEP);
 }
 
 /* ---- split steps ---- */
@@ -517,9 +518,10 @@ static void mark_now(seq_run_t *r, unsigned i)
 
 /* ---- fault sets (phase 5c) ---- */
 
-/* Set k on or off (at: the FSW step, SQ_NONE the run's own switch-off): its actions or its restores, at once, in order;
-   one with a frame (planned bounded) on its frame, the others through their handlers. Already in that state: counted. */
-SEQ_COLD static void fs_switch(seq_run_t *r, unsigned k, bool on, unsigned at)
+/* Set k on or off (at: the FSW step, else SQ_NONE; src: SEQ_FSS_*): its actions or its restores, at once, in order;
+   one with a frame (planned bounded) on its frame, the others through their handlers. Already in that state: counted.
+   A switch-on starts its duration= (md_expire switches it off). */
+SEQ_COLD static void fs_switch(seq_run_t *r, unsigned k, bool on, unsigned at, uint8_t src)
 {
     seq_fsets_t *x = r->fsx;
     if (!x || k >= x->n) return;
@@ -532,8 +534,13 @@ SEQ_COLD static void fs_switch(seq_run_t *r, unsigned k, bool on, unsigned at)
         w->step = (uint16_t)at;
         w->on = on;
         w->cur = r->ci;
+        w->src = src;
     }
+    const unsigned wi = f->nsw;
+    const uint64_t s0 = now_ext(r);
     f->nsw++;
+    f->off_due = on && f->dur ? now_ext(r) + f->dur : UINT64_MAX;
+    md_update(r);
     posts(r);
     for (unsigned i = (on ? f->fset : f->off0) + 1u, e = on ? f->off0 : f->end; i < e; i++) {
         const seq_pstep_t *st = &r->steps[i];
@@ -542,12 +549,14 @@ SEQ_COLD static void fs_switch(seq_run_t *r, unsigned k, bool on, unsigned at)
             else faultm(r, i, SEQ_FM_FPGA);
         } else run_step(r, i, 0, now_ext(r));
     }
+    if (!r->in_step) r->hold += (uint32_t)(now_ext(r) - s0);   /* a step's switch counts in the step's */
+    if (wi < SEQ_FS_SW) { const int32_t u = sto_us((int64_t)(now_ext(r) - s0)); f->sw[wi].took_us = (uint16_t)(u > 0xFFFF ? 0xFFFF : u < 0 ? 0 : u); }
 }
 
 /* The sets still on switch off: after safe_state, before finally, at the run's end. */
 SEQ_COLD static void fs_all_off(seq_run_t *r)
 {
-    for (unsigned k = 0; r->fsx && r->fsx->on && k < r->fsx->n; k++) if ((r->fsx->on >> k) & 1u) fs_switch(r, k, false, SQ_NONE);
+    for (unsigned k = 0; r->fsx && r->fsx->on && k < r->fsx->n; k++) if ((r->fsx->on >> k) & 1u) fs_switch(r, k, false, SQ_NONE, SEQ_FSS_END);
 }
 
 /* ---- the run's capture (phase 3) ---- */
@@ -1359,6 +1368,7 @@ SEQ_COLD static void md_update(seq_run_t *r)
 {
     r->md_min = UINT64_MAX;
     for (unsigned k = 0; k < r->nmd; k++) if (r->md[k].active && r->md[k].expiry < r->md_min) r->md_min = r->md[k].expiry;
+    for (unsigned k = 0; r->fsx && k < r->fsx->n; k++) if (r->fsx->s[k].off_due < r->md_min) r->md_min = r->fsx->s[k].off_due;   /* duration= */
 }
 
 /* A body step that writes an output with a timer ran (its effect at `eff`): start it or stop it. */
@@ -1400,6 +1410,8 @@ SEQ_COLD static void md_reset(seq_run_t *r, seq_md_t *m)
 /* A timer ran out: the reset now, then (in the body) the max_duration fault and the trip. */
 SEQ_COLD static void md_expire(seq_run_t *r, uint64_t now)
 {
+    for (unsigned k = 0; r->fsx && k < r->fsx->n; k++)
+        if (r->fsx->s[k].off_due <= now) fs_switch(r, k, false, SQ_NONE, SEQ_FSS_DURATION);   /* a fault set's duration= */
     for (unsigned k = 0; k < r->nmd; k++) {
         seq_md_t *m = &r->md[k];
         if (!m->active || m->expiry > now) continue;
@@ -1443,9 +1455,32 @@ SEQ_COLD static int mon_pick(seq_run_t *r, uint64_t now, uint64_t nw)
     if (mon_next(r) > now) return -1;
     for (unsigned k = 0; k < r->nmon; k++) {
         const seq_mon_t *m = &r->mon[k];
-        if (m->state == 1u && m->due <= now && nw > ns_ticks(m->cost_ns + SEQ_MON_COLD_NS) + GUARD_TICKS) return (int)k;
+        /* a when=/until= that may switch its set now: the room holds the switch too */
+        const uint32_t sw = m->on_fail == SQ_MON_SWITCH && r->fsx && (((r->fsx->on >> SQ_SF_SLOT(r->steps[m->step].flags)) & 1u) != 0u) !=
+                            ((r->steps[m->step].flags & SQ_SF_WHEN) != 0u) ? m->sw_ns : 0u;
+        if (m->state == 1u && m->due <= now && nw > ns_ticks(m->cost_ns + sw + SEQ_MON_COLD_NS) + GUARD_TICKS) return (int)k;
     }
     return -1;
+}
+
+/* A fault set's when= (switch on, once) or until= (switch off, each time the set is on) whose condition held `confirm`
+   samples in a row. A set already in that state: the samples are not counted toward it. */
+SEQ_COLD static bool mon_switch(seq_run_t *r, seq_mon_t *m, uint64_t b0, const double *val)
+{
+    const unsigned k = SQ_SF_SLOT(r->steps[m->step].flags);
+    const bool on = (r->steps[m->step].flags & SQ_SF_WHEN) != 0u;
+    if (!r->fsx || k >= r->fsx->n || (((r->fsx->on >> k) & 1u) != 0u) == on) { m->run = 0; return false; }
+    m->violations++;   /* the condition held while it could switch */
+    if (++m->run < m->confirm) return false;
+    m->run = 0;
+    if (!m->tripped) {
+        m->tripped = 1;
+        m->first_viol = (int64_t)(b0 - r->t0b);
+        for (unsigned j = 0; j < m->nrd; j++) m->first_value[j] = (float)val[j];
+    }
+    fs_switch(r, k, on, SQ_NONE, on ? SEQ_FSS_WHEN : SEQ_FSS_UNTIL);
+    if (on && m->state == 1u) { m->state = 2; m->end = b0; r->mon_on--; }   /* when= switches once */
+    return true;
 }
 
 /* One sample: the reads (their bounded frames, now), the condition, the stats; a confirmed violation acts. */
@@ -1491,7 +1526,9 @@ SEQ_COLD static void mon_sample(seq_run_t *r, unsigned k)
     }
     double c = 0;
     const uint64_t bc = now_ext(r);
-    const bool viol = err || deval(r, r->steps[m->step].expr, 0, &c) != SEQ_EV_OK || c == 0.0;
+    const bool sw = m->on_fail == SQ_MON_SWITCH;   /* a fault set's when= or until=: it acts when its condition is true */
+    const int ev = deval(r, r->steps[m->step].expr, 0, &c);
+    const bool viol = sw ? !err && ev == SEQ_EV_OK && c != 0.0 : err || ev != SEQ_EV_OK || c == 0.0;
     const uint64_t b1 = now_ext(r);
     tp[3] = b1 - bc;
     for (unsigned q = 0; q < 4u; q++) if (tp[q] > m->rd_max[q]) m->rd_max[q] = (uint32_t)(tp[q] > 0xFFFFFFFFu ? 0xFFFFFFFFu : tp[q]);
@@ -1499,17 +1536,20 @@ SEQ_COLD static void mon_sample(seq_run_t *r, unsigned k)
     const uint64_t slip = b0 - m->due;
     if (slip > ns_ticks(5000u)) { m->slipped++; if (slip > m->max_slip) m->max_slip = (uint32_t)(slip > 0xFFFFFFFFu ? 0xFFFFFFFFu : slip); }
     if (m->samples) {
-        const uint64_t gap = b0 - m->last;
-        if (gap > m->max_gap) m->max_gap = (uint32_t)(gap > 0xFFFFFFFFu ? 0xFFFFFFFFu : gap);
+        const uint64_t held = (uint32_t)(r->hold - m->hold0), raw = b0 - m->last;
+        const uint64_t gap = raw > held ? raw - held : 0;   /* the steps' and switches' time is planned: not a miss */
+        if (gap > m->max_gap) { m->max_gap = (uint32_t)(gap > 0xFFFFFFFFu ? 0xFFFFFFFFu : gap); m->max_gap_at = sto_us((int64_t)(m->last - r->t0b)); }
         if (gap > 2ull * m->every) m->gaps++;
     }
     m->samples++;
     if (err) m->errors++;
     m->last = b0;
+    m->hold0 = r->hold;
     while (m->due <= b1) m->due += m->every;   /* on its grid: the ones missed meanwhile are gone (the gap shows it) */
     r->busy += b1 - b0;
     r->mon_busy += b1 - b0;
     if (!viol) { m->run = 0; return; }
+    if (sw) { (void)mon_switch(r, m, b0, val); return; }   /* its switch's time is the run's hold (fs_switch) */
     m->violations++;
     if (++m->run < m->confirm || m->tripped) return;
     m->tripped = 1;
@@ -2003,6 +2043,7 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
             return SEQ_PUMP_PENDING;
         }
         if (pi == 2) continue;
+        const uint64_t hold_at = now_ext(r);   /* from here the executor is the step's: no sample before it */
         const bool warm = hard_run && r->cold && r->h.warm;   /* bench 7c: an async run's hard step after the worker's loop missed */
         if (hard_run) r->cold = false;
         if ((st->xf & (SEQ_XF_LATCH | SEQ_XF_PRELATCH)) && !r->w_pre && r->phase == 1u) {   /* a wait follows: its latch first */
@@ -2066,14 +2107,18 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
             if (rc != 0) faultm(r, r->next, rc != -2 ? SEQ_FM_FPGA : f->kind == SEQ_FK_CAN ? SEQ_FM_CAN : SEQ_FM_I2C_BUSY);
             if (r->trig_step == (int16_t)r->next) r->trig_done = true;
             step_done(r, st, r->next, hard_run ? fire + ns_ticks(st->comp_ns) : target + ns_ticks(st->comp_ns), start);
+            r->hold += (uint32_t)(now_ext(r) - hold_at);
             r->next++;
             continue;
         }
         while (now < due) now = now_ext(r);
         const int64_t late = (int64_t)(now - (r->phase == 0u ? now : due));
         mark_now(r, r->next);
+        r->in_step = true;
         run_step(r, r->next, sto_us(late), now);
+        r->in_step = false;
         if (r->phase >= SEQ_PH_BODY) step_done(r, st, r->next, now_ext(r), start);
+        r->hold += (uint32_t)(now_ext(r) - hold_at);
         r->next++;
         if (st->kind == SQ_K_RETURN && r->phase >= 1u) {   /* return ends its section */
             unsigned e = r->next;

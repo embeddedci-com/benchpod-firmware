@@ -32,6 +32,8 @@ int seq_fs_prep(seq_run_t *r, seq_err_t *e)
             if (st->id != (unsigned)(k + 1) || st->id >= n) goto bad;
             k = st->id;
             fs->s[k].fset = fs->s[k].off0 = (uint16_t)i;
+            fs->s[k].dur = (uint32_t)((uint64_t)st->dur_us * SEQ_TICKS_PER_S / 1000000u);
+            fs->s[k].off_due = UINT64_MAX;
         } else if (st->kind == SQ_K_FSET_OFF) {
             if (k < 0 || st->id != (unsigned)k) goto bad;
             fs->s[k].off0 = (uint16_t)i;
@@ -42,6 +44,21 @@ int seq_fs_prep(seq_run_t *r, seq_err_t *e)
     for (unsigned j = 0; j < n; j++) if (fs->s[j].off0 == fs->s[j].fset) goto bad;
     for (unsigned i = 0; i < r->nsteps; i++)
         if (r->steps[i].kind == SQ_K_FSW && (r->steps[i].id >= n || r->steps[i].sec == SQ_SEC_FSET || r->steps[i].sec == SQ_SEC_SETUP)) goto bad;
+    /* a when=/until= sample may switch its set: the executor gives it room for the switch too (bench 7/9: a switch
+       right before a step's window made the step late, and a hard one ran bounded) */
+    for (unsigned j = 0; j < r->nmon; j++) {
+        seq_mon_t *m = &r->mon[j];
+        if (m->on_fail != SQ_MON_SWITCH) continue;
+        const unsigned flags = r->steps[m->step].flags, s = SQ_SF_SLOT(flags);
+        if (s >= n) goto bad;
+        const bool on = (flags & SQ_SF_WHEN) != 0u;
+        uint64_t ns = 0;
+        for (unsigned i = (on ? fs->s[s].fset : fs->s[s].off0) + 1u, end = on ? fs->s[s].off0 : fs->s[s].end; i < end; i++) {
+            const seq_pstep_t *st = &r->steps[i];
+            ns += st->frame != SQ_NONE && st->level == SEQ_LV_BOUNDED ? (uint64_t)st->comp_ns + SEQ_GUARD_NS + SEQ_FS_POST_NS : SEQ_FS_BEST_NS;
+        }
+        m->sw_ns = (uint32_t)(ns > 0xFFFFFFFFu ? 0xFFFFFFFFu : ns);
+    }
     return 0;
 bad:
     e->code = SEQ_E_TABLE;

@@ -80,7 +80,9 @@
  * order: setup, body, the tasks, the monitors' reads, safe_state, finally.
  *            kind MON (body, at the scope's start): id = the monitor's index, expr = its condition (OP_RES refers to its
  *                       reads in section 5), args every (seconds), confirm (1..16), name (STR or 0xFFFF); flags: on_fail
- *                       (SQ_SF_ON_FAIL: 0 fault, 1 abort, 2 safe_state), WHOLE (the statement form: until the body ends)
+ *                       (SQ_SF_ON_FAIL: 0 fault, 1 abort, 2 safe_state, 3 switch a fault set: its when= with WHEN, else
+ *                       its until=, the set in SQ_SF_SLOT; it acts when the condition is true), WHOLE (the statement
+ *                       form: until the body ends)
  *            kind MON_END: id = the monitor's index (the `with` form's end)
  *            kind TASK (body, top level): id = the task's first step (in section 4), expr = its name (STR or 0xFFFF),
  *                       flags JOIN (the body's end waits for it)
@@ -131,7 +133,8 @@ enum { SQ_K_CALL = 1, SQ_K_SLEEP, SQ_K_AT, SQ_K_CHECK, SQ_K_FAIL, SQ_K_RETURN,
 #define SQ_FSET_ACTS_ALL  16u    /* actions of all sets */
 #define SQ_FSET_NAME      15u    /* characters of a set's name */
 #define SQ_TASK_MAX       3u     /* tasks of a program (with the body, 4 cursors) */
-enum { SQ_MON_FAULT = 0, SQ_MON_ABORT, SQ_MON_SAFE };
+enum { SQ_MON_FAULT = 0, SQ_MON_ABORT, SQ_MON_SAFE, SQ_MON_SWITCH };   /* SWITCH: a fault set's when= or until= (5c) */
+#define SQ_SF_WHEN        0x08u  /* MON with SWITCH: the set's when= (switch on), else its until= (off); the set in SQ_SF_SLOT */
 #define SQ_MON_MAX        4u     /* monitors of a program */
 #define SQ_MON_READS      2u     /* reads in one monitor's condition */
 #define SQ_SAFE_STEPS_MAX 16u    /* steps of safe_state */

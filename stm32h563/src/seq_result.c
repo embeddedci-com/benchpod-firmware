@@ -229,7 +229,7 @@ static void emit_tick(bp_emit_t *e, const char *key, const seq_run_t *r, uint64_
     if (t && t != UINT64_MAX) emit_us(e, key, tk_us((int64_t)(t - r->t0b)));
     else bp_emit(e, ",\"%s\":null", key);
 }
-static const char *const k_onf[] = { "fault", "abort", "safe_state" };
+static const char *const k_onf[] = { "fault", "abort", "safe_state", "fault_set" };
 static const char *const k_trip[] = { "", "monitor", "link", "abort", "timeout", "max_duration", "max_misses", "fault" };
 
 /* The faults besides the run's first: a monitor with on_fail="fault", a safe_state step that failed, a monitor's gap. */
@@ -249,9 +249,9 @@ static void safety_faults(const seq_run_t *r, bp_emit_t *e)
             bp_emit_raw(e, "}");
         }
         if (m->gaps) {
-            char t[96], a[24];
+            char t[144], a[24];
             seq_fmt_num(tk_us(m->max_gap), a, sizeof(a));
-            snprintf(t, sizeof(t), "monitor %u: %lu gaps between samples over 2 x every (the longest %s us)", k, (unsigned long)m->gaps, a);
+            snprintf(t, sizeof(t), "monitor %u: %lu gaps between samples over 2 x every, besides the steps (the longest %.16s us, from %ld us)", k, (unsigned long)m->gaps, a, (long)m->max_gap_at);
             bp_emit(e, "%s{\"cat\":\"timing\",\"step\":%u,\"line\":%u,\"code\":\"\",\"monitor_gap\":true,\"message\":", e->buf[bp_emit_len(e) - 1] != '[' ? "," : "",
                     m->step, ms->line);
             bp_emit_jstr(e, t);
@@ -301,12 +301,16 @@ static void safety_json(const seq_run_t *r, bp_emit_t *e)
             const seq_fset_t *f = &r->fsx->s[k];
             bp_emit(e, "%s{\"name\":", k ? "," : "");
             bp_emit_jstr(e, str_at(r, r->steps[f->fset].expr));
-            bp_emit(e, ",\"line\":%u,\"switches\":[", r->steps[f->fset].line);
+            bp_emit(e, ",\"line\":%u", r->steps[f->fset].line);
+            if (f->dur) emit_us(e, "duration_us", tk_us(f->dur));
+            bp_emit_raw(e, ",\"switches\":[");
             for (unsigned j = 0; j < f->nsw && j < SEQ_FS_SW; j++) {
                 const seq_fsw_t *w = &f->sw[j];
-                bp_emit(e, "%s{\"on\":%s,\"source\":\"%s\"", j ? "," : "", w->on ? "true" : "false", w->step == SQ_NONE ? "end" : "step");
+                static const char *const src[] = { "step", "end", "when", "until", "duration" };
+                bp_emit(e, "%s{\"on\":%s,\"source\":\"%s\"", j ? "," : "", w->on ? "true" : "false", src[w->src <= SEQ_FSS_DURATION ? w->src : 0]);
                 emit_us(e, "t_us", (double)w->t_us);
                 if (w->step != SQ_NONE) bp_emit(e, ",\"step\":%u", w->step);
+                bp_emit(e, ",\"took_us\":%u", w->took_us);
                 if (w->cur) bp_emit(e, ",\"task\":%u", w->cur);
                 bp_emit_raw(e, "}");
             }
@@ -322,7 +326,8 @@ static void safety_json(const seq_run_t *r, bp_emit_t *e)
             if (m->name != SQ_NONE) bp_emit_jstr(e, str_at(r, m->name)); else bp_emit_raw(e, "null");
             bp_emit(e, ",\"line\":%u", r->steps[m->step].line);
             emit_us(e, "every_us", tk_us(m->every));
-            bp_emit(e, ",\"on_fail\":\"%s\",\"confirm\":%u", k_onf[m->on_fail < 3u ? m->on_fail : 0], m->confirm);
+            bp_emit(e, ",\"on_fail\":\"%s\",\"confirm\":%u", k_onf[m->on_fail < 4u ? m->on_fail : 0], m->confirm);
+            if (m->on_fail == SQ_MON_SWITCH) bp_emit(e, ",\"switch\":\"%s\"", (r->steps[m->step].flags & SQ_SF_WHEN) ? "when" : "until");
             emit_tick(e, "start_us", r, m->state ? m->start : 0);
             emit_tick(e, "end_us", r, m->state ? m->end : 0);
             bp_emit(e, ",\"samples\":%lu,\"violations\":%lu", (unsigned long)m->samples, (unsigned long)m->violations);
@@ -331,6 +336,7 @@ static void safety_json(const seq_run_t *r, bp_emit_t *e)
             else bp_emit_raw(e, ",\"first_violation_us\":null");
             if (m->samples) { floats(e, "min", m->vmin, m->nrd); floats(e, "max", m->vmax, m->nrd); }
             emit_us(e, "max_gap_us", tk_us(m->max_gap));
+            if (m->max_gap) bp_emit(e, ",\"max_gap_at_us\":%ld", (long)m->max_gap_at);
             bp_emit(e, ",\"slipped\":%lu", (unsigned long)m->slipped);
             emit_us(e, "max_slip_us", tk_us(m->max_slip));
             if (m->samples)

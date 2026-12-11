@@ -4697,7 +4697,8 @@ during a step's window runs right after it (`slipped`, `max_slip_us`). A sample 
 condition is false or its read fails; after `confirm` violations in a row (1 to 16, default 1) the
 monitor acts on `on_fail`: `"fault"` (default: a `monitor` fault, the body goes on and the run fails),
 `"abort"` (the body stops, `finally` runs) or `"safe_state"` (the body stops, `safe_state` then
-`finally`; needs a `with safe_state():` block). A gap between two samples longer than twice `every` is a
+`finally`; needs a `with safe_state():` block). A gap between two samples longer than twice `every`,
+not counting the time the run's own steps and fault set switches took meanwhile (the pod plans around them), is a
 `timing` fault `monitor_gap` (a warning). Refusals before anything runs: `BP0115`
 (`seq_monitor_unavailable`), `reason` `kind` (a read other than the two above), `period`, `load`,
 `adc_route` (the ADC source must be routed in `setup()`, 20 ms before the monitor starts), `adc_source`
@@ -4745,7 +4746,7 @@ New top-level members (each only when the program uses it):
 
 - `monitors`: per monitor `m`, `name`, `line`, `every_us`, `on_fail`, `confirm`, `start_us`, `end_us`,
   `samples`, `violations`, `read_errors`, `first_violation_us`, `first_value`, `min`, `max` (one value
-  per read), `max_gap_us`, `slipped`, `max_slip_us`, `read_ns` (the most one sample's parts took, in ns:
+  per read), `max_gap_us` (without the steps' time, as for `monitor_gap`) and `max_gap_at_us` (where it began), `slipped`, `max_slip_us`, `read_ns` (the most one sample's parts took, in ns:
   the reads' preparation (an ADC read arms its capture), their writes, their read-back and scaling (an ADC
   read waits for its samples there), and the condition's check), `tripped`, and `reaction_us` when it
   tripped `safe_state`.
@@ -4819,8 +4820,30 @@ bench without the faults; a set `finally` switches on again is switched off at t
 
 A set's `bp.gpio` actions and restores run bounded, like the body's GPIO steps. Its `bp.sensor.fault` and
 `bp.can.fault` actions run best effort, as they do in the body: each takes a few hundred microseconds, and a
-`monitor` running meanwhile samples late and reports the gap (a `timing` fault with `monitor_gap`). Monitors stop
+`monitor` running meanwhile samples late (`slipped`); the switch's `took_us` says how long. Monitors stop
 when the body ends, so the switch-off at the body's end and `safe_state` do not count against them.
+
+A set can also switch itself, from conditions the pod samples during the body:
+
+```python
+with fault_set("stuck_low", when=bp.adc_read("ext") > 1.5, until=bp.gpio("ACK").read() == 1,
+               duration=5 * ms, every=500 * us, confirm=2):
+    bp.gpio("READY").low()
+```
+
+| Argument | Meaning |
+|----------|---------|
+| `when` | switches the set on the first time the condition holds (`confirm` samples in a row) while the set is off. It switches once a run; `fault_on` still switches it again |
+| `until` | switches the set off each time the condition holds while the set is on |
+| `duration` | the set switches off this long after each switch-on, from any source (up to an hour) |
+| `every`, `confirm` | the conditions' sample period and the samples in a row that count, as for [`monitor`](#safety-safe-state-monitors-link-loss): GPIO reads every 50 us or more (default 100 us), ADC reads every 500 us or more (default 1 ms), `confirm` 1 to 16 |
+
+`when` and `until` take the conditions a monitor takes: reads of `bp.gpio(pin).read()` and `bp.adc_read(source)`
+(at most two) with comparisons, `and`, `or`. Each is a monitor: together with the `monitor()` statements a program
+has at most 4, within the same load budget, and they sample while the body runs. A switch from a condition comes one
+sample period (or `confirm` periods) after the condition starts to hold, plus the switch itself; `duration` is timed by the
+executor and counts during the body. Edge conditions (`rising(pin)`), CAN frames and `repeat=True` come later
+(`BP0099`).
 
 The body and the tasks must not drive a set's pins themselves: a step that writes one is refused before the run
 with `BP0114` `seq_resource_shared`, as two tasks on one pin are. They may read them. A set that cannot run is
@@ -4831,9 +4854,14 @@ New calls: `bp.can.fault(id, action, byte=0, xor=255, count=0, every=1, ext=Fals
 `bp.can.fault_remove(id, action, ext=False)` and `bp.can.fault_clear()` ([`can_fault`](#can_fault--fault-injection)),
 also outside a set, in `setup()` and the body.
 
-**Result.** `fault_sets` (only when the program has sets): per set `name`, `line`, `switches` (the first 8: `on`,
-`source` (`"step"`, or `"end"` for the switch-off at the body's end), `t_us` from t0, `step`, and `task` when a task
-switched it), `switch_count` (all switches) and `noop`. The set's actions and restores are in `steps` with
+**Result.** `fault_sets` (only when the program has sets): per set `name`, `line`, `duration_us` (with `duration`),
+`switches` (the first 8: `on`, `source` (`"step"`, `"when"`, `"until"`, `"duration"`, or `"end"` for the switch-off at
+the body's end), `t_us` from t0, `step`, `task` when a task switched it, and `took_us`, how long the switch's
+actions or restores took), `switch_count` (all switches) and
+`noop`. A `when` or `until` is listed in `monitors` with `"on_fail":"fault_set"`, `"switch":"when"` or `"until"`, the
+set's name, and `first_violation_us` the sample that first switched it. A sample that may switch its set waits until
+the switch also fits before the next timed step's window. A set's GPIO actions and restores run bounded also on a
+pin the body reads. The set's actions and restores are in `steps` with
 `"sec":"fault_set"`, with their times. Programs with sets are format version 4.
 
 ### Capture during a run
