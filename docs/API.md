@@ -4188,8 +4188,8 @@ Supported: calls on `bp` (the list below), `sleep(seconds)`, `at(seconds)`, `che
 comparisons, `and or not`, `abs min max round`, the units `s ms us ns V mV A mA uA Hz kHz MHz`),
 `return`, `pass`, a docstring, the layout `with setup():` then `try:` / `finally:`, control flow
 (`if`, `for`, `while` inside `with deadline(...)`, `break`, `continue`, bit operators `& | ^ ~ << >>`:
-[Control flow](#control-flow)), and calls of other functions of the source ([Calling
-functions](#calling-functions)). Python the pod does not run yet (imports, classes, a `def` inside a
+[Control flow](#control-flow)), calls of other functions of the source ([Calling
+functions](#calling-functions)), and `print(...)` / `log(...)` ([Printing](#printing)). Python the pod does not run yet (imports, classes, a `def` inside a
 function) is refused with `BP0099` (`seq_not_supported_yet`); a typo, and forms that are not part of the
 language here (`x += 1`, a conditional expression, chained comparisons), get `BP0097` (`seq_compile_error`).
 Both name the line and give a fix.
@@ -4692,6 +4692,44 @@ def boot(bp, n=3):                      # the last function: the sequence
 - Limits: 8 functions in one source, calls 3 deep, and calls count as blocks for the 5 levels of blocks
   inside each other. The steps, names and assignments of every copy count toward the sequence's limits
   (512 steps, 64 assignments).
+
+### Printing
+
+`print(...)` (or `log(...)`, the same) records a line in the run's result, with the time it ran. Feature
+`sequence_print` (rev 46, firmware 4.1.0).
+
+```python
+@on_pod
+def sweep(bp, n=3):
+    for i in range(n):
+        v = bp.adc_read("ext")
+        print("pass", i, "ext", v, "V")
+        sleep(1 * ms)
+```
+
+The result gets `prints` (in the order they ran) and `prints_dropped`:
+
+```json
+"prints":[{"line":5,"sec":"body","t_us":41,"text":"pass 0 ext 3.3 V"},
+          {"line":5,"sec":"body","t_us":1043,"text":"pass 1 ext 3.31 V"}],"prints_dropped":0
+```
+
+- `text` is the values separated by a space, as Python prints them: numbers, text, bytes (`b'\x01'`) and
+  lists of numbers. Numbers are taken when the line runs (a read, a loop variable, a variable); text, bytes and
+  lists are known before the run.
+- `sec` is `setup`, `body`, `finally` or `task` (then `task` is the task's number, from 1). `t_us` is the
+  line's planned time: microseconds since the body's start in the body and in tasks (like the steps' times
+  plus `anchor_us`), since the section's start in `finally`, the time it ran in `setup`.
+- A print is not timed and never delays a step: it runs as soon as the step before it is done, in the time
+  before the next step, and copies its numbers then (loop variables, variables and parameters always). A
+  bounded read's value comes with its post operation, which waits when the next step's window is closer than
+  100 us: a value from such a read is `?` in the text. It goes in `setup()`, the body, a task, a called
+  function and `finally`; not in `safe_state()` or a fault set's block (`BP0097`).
+- Limits: 8 values in one print, 4 of them numbers (`BP0097`); 120 characters of text (cut there); 64 lines a
+  run, the rest counted in `prints_dropped` (also the lines the result had no room for). Without a print
+  that ran, the result has no `prints`.
+- Only positional values: `sep=`, `end=` and `file=` are not supported.
+- A program with a print is format 7; an older pod refuses it (`BP0107`, `seq_table_mismatch`).
 
 ### Safety: safe state, monitors, link loss
 

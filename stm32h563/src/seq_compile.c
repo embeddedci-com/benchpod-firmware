@@ -130,6 +130,7 @@ typedef struct {
     uint16_t   stim_tgt[SQ_STIM_MAX];
     uint8_t    nstim, sg_n, stim_dac;   /* stim_dac: a stimulus on a DAC output was compiled (one per program) */
     uint8_t    ncap;                    /* bp.capture steps (one per program) */
+    uint8_t    nprint;                  /* print() steps were compiled (format 7) */
     uint8_t   *sg;
     /* functions (B1): the table, the one being parsed, the ones on the call stack (bits) and the ones called */
     cc_fn_t    fn[CC_FUNCS];
@@ -2418,7 +2419,7 @@ CC_NOINLINE static int scan_fns(cc_t *cc)
                 return fail_tok(cc, SEQ_E_SYNTAX, &nt, "the function `", nm, "` is defined twice", "rename one of them");
             }
         if (cc->nfn >= CC_FUNCS)
-            return fail_m(cc, SEQ_E_TOO_MANY_STEPS, &nt, "too many functions in one source: at most 8 (the sequence and 7 it calls)",
+            return fail_m(cc, SEQ_E_TOO_MANY_STEPS, &nt, "too many functions: at most 8 in one source",
                             "join small functions, or split the sequence");
         cc->fn[cc->nfn++] = fn;
         if (t.k == TK_EOF || t.k == TK_ERR) return 0;
@@ -2583,8 +2584,6 @@ CC_NOINLINE static int call_params(cc_t *cc, const seq_tok_t *t, unsigned f, uns
 CC_NOINLINE static int inline_call(cc_t *cc, uint8_t sec, unsigned f, uint16_t *ret, ety_t *rty)
 {
     const seq_tok_t t = cc->tok;
-    if (sec == SQ_SEC_FSET)
-        return fail_m(cc, SEQ_E_FSET, &t, "a fault set's block holds fault actions only, not calls", "write the actions in the block");
     if ((cc->fn_act >> f) & 1u) return call_fail(cc, &t, f, CF_SELF, NULL, 0);
     if (cc->inl >= CC_INL || cc->lvl + cc->inl >= CC_BLOCKS)
         return fail_s(cc, &t, "calls nest too deeply: at most 3, and 5 with the blocks around them",
@@ -2660,7 +2659,7 @@ CC_NOINLINE static int parse_return(cc_t *cc, uint8_t sec, const seq_tok_t *t)
 {
     if (cc->inl && cc->lvl != cc->inl_lvl)
         return fail_m(cc, SEQ_E_NOT_YET, t, "`return` inside a block of a called function is not supported yet",
-                        "assign the value in the block and return it at the end of the function");
+                        "assign it in the block, return it at the end");
     if (!cc->inl && sec == SQ_SEC_SETUP) return fail_s(cc, t, "`return` is not allowed in setup()", "return from the body or from finally");
     TRY(advance(cc));
     const int bare = cc->tok.k == TK_NL || cc->tok.k == TK_DEDENT || cc->tok.k == TK_EOF;
@@ -2693,8 +2692,33 @@ CC_NOINLINE static int parse_return(cc_t *cc, uint8_t sec, const seq_tok_t *t)
     TRY(expect_nl(cc));
     if (cc->tok.k != TK_DEDENT && cc->tok.k != TK_EOF)
         return fail_s(cc, &cc->tok, "`return` must be the last statement of its block",
-                        cc->inl ? "move the code before the return" : "move the code before the return, or put the return in an if");
+                        "move the code before the return");
     return 0;
+}
+
+/* print(...) and log(...) (B2): a PRINT step with up to 8 values (EXPR records); the executor keeps the numbers as they
+   are then (at most 4), the result writer formats the rest. Not in safe_state or a fault set (parse_stmt refuses it
+   there). Off parse_stmt's frame. */
+CC_NOINLINE static int parse_print(cc_t *cc, uint8_t sec, const seq_tok_t *t)
+{
+    uint16_t a[8];
+    unsigned n = 0, nn = 0;
+    while (!is_op(cc, LX_RP)) {
+        ety_t ty;
+        uint16_t e;
+        const seq_tok_t at = cc->tok;
+        cc->hoist = 1;
+        TRY(parse_expr(cc, &ty, &e));
+        cc->hoist = 0;
+        if ((is_arith_ty(ty.ty) && ++nn > 4u) || n >= 8u)
+            return fail_s(cc, &at, "print() takes at most 8 values, 4 of them numbers", "split it into two prints");
+        a[n++] = e;
+        if (!is_op(cc, LX_COMMA)) break;
+        TRY(advance(cc));
+    }
+    TRY(expect_op(cc, LX_RP, "`)`"));
+    cc->nprint = 1;
+    return emit_step(cc, sec, SQ_K_PRINT, 0, t->line, t->col, 0, SQ_NONE, n, a);
 }
 
 static int parse_stmt(cc_t *cc, uint8_t sec)
@@ -2712,16 +2736,16 @@ static int parse_stmt(cc_t *cc, uint8_t sec)
     TRY(check_unsup(cc));
     char name[SQ_NAME_MAX];
     tok_text(cc, &t, name, sizeof(name));
-    {   /* a call of another function of the source: its body here */
-        int f;
-        TRY(fn_call_at(cc, &f));
-        if (f >= 0) return call_stmt(cc, sec, (unsigned)f);
-    }
     if (sec == SQ_SEC_FSET && !is_kw(cc, &t, "pass") && !(is_kw(cc, &t, cc->pod) && !sym_find(cc, name))) {
         fail_tok(cc, SEQ_E_FSET, &t, "a fault set's block holds only fault actions on `", cc->pod, "`",
                  "no waits, conditions or assignments: the set switches its actions on and off together");
         cat(cc->err->bp, sizeof(cc->err->bp), "action", NULL, NULL, NULL);
         return -1;
+    }
+    {   /* a call of another function of the source: its body here (not in a fault set: refused above) */
+        int f;
+        TRY(fn_call_at(cc, &f));
+        if (f >= 0) return call_stmt(cc, sec, (unsigned)f);
     }
     if (sec == SQ_SEC_SAFE && !is_kw(cc, &t, "pass") && !(is_kw(cc, &t, "sleep") && !sym_find(cc, name)) && !(is_kw(cc, &t, cc->pod) && !sym_find(cc, name)) &&
         !((is_kw(cc, &t, "fault_off") || is_kw(cc, &t, "fault_on") || is_kw(cc, &t, "stimulus_stop")) && !sym_find(cc, name)))
@@ -2828,13 +2852,15 @@ static int parse_stmt(cc_t *cc, uint8_t sec)
         }
     }
 
-    /* sleep, at, check, fail */
-    if (!sym_find(cc, name) && (!strcmp(name, "sleep") || !strcmp(name, "at") || !strcmp(name, "check") || !strcmp(name, "fail"))) {
+    /* sleep, at, check, fail, print, log */
+    if (!sym_find(cc, name) && (!strcmp(name, "sleep") || !strcmp(name, "at") || !strcmp(name, "check") || !strcmp(name, "fail") ||
+                                !strcmp(name, "print") || !strcmp(name, "log"))) {
         seq_tok_t nx;
         TRY(peek(cc, &nx));
         if (nx.k == TK_OP && nx.op == LX_LP) {
             TRY(advance(cc)); TRY(advance(cc));
-            if (name[0] == 's' || name[0] == 'a') {
+            if (name[0] == 'p' || name[0] == 'l') TRY(parse_print(cc, sec, &t));
+            else if (name[0] == 's' || name[0] == 'a') {
                 if (sec == SQ_SEC_SETUP)
                     return fail_tok(cc, SEQ_E_SYNTAX, &t, "`", name, "` has no effect in setup(): setup steps are not timed", "put timed steps in the body, after setup()");
                 if (name[0] == 'a' && (cc->flowed || cc->lvl))
@@ -3129,7 +3155,7 @@ int seq_compile(void *work, size_t work_cap, const char *src, size_t len, int32_
         out[8] = (uint8_t)cc->len; out[9] = (uint8_t)(cc->len >> 8);
         out[10] = (uint8_t)cc->nsteps; out[11] = (uint8_t)(cc->nsteps >> 8);
         out[12] = cc->nparams; out[13] = cc->nlocals;
-        out[2] = cc->ncap ? SQ_VERSION : cc->nstim ? 5u : cc->nfs ? 4u : SQ_VERSION_MIN;   /* an older pod still takes what it knows */
+        out[2] = cc->nprint ? SQ_VERSION : cc->ncap ? 6u : cc->nstim ? 5u : cc->nfs ? 4u : SQ_VERSION_MIN;   /* an older pod still takes what it knows */
         *out_len = cc->len;
         return SEQ_OK;
     }

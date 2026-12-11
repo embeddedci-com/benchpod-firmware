@@ -651,7 +651,7 @@ static void test_capture(void)
     good("def f(bp):\n    try:\n        bp.gpio(3).high()\n        sleep(10 * ms)\n"
          "        bp.capture(la=[\"ALARM\", \"LA6\", 3], adc=\"cal1\", rate_hz=1_000_000, pre=1 * ms, post=2 * ms)\n"
          "        sleep(5 * ms)\n    finally:\n        pass\n", 4);
-    CHECK(g_out[2] == SQ_VERSION, "a capture step makes a format %u program", g_out[2]);
+    CHECK(g_out[2] == 6u, "a capture step makes a format %u program", g_out[2]);
     want_step(2, SQ_K_CAP, 0, 0);
     const uint8_t *r = cap_rec();
     CHECK(r && sq_u16(r) == SQ_CAP_REC_SIZE, "CAP record");
@@ -768,8 +768,21 @@ static void test_calls(void)
     }
 }
 
+/* B2: print() and log(): a PRINT step with its values, format 7. */
+static void test_prints(void)
+{
+    good("def f(bp, n=2):\n    print(\"a\", n, 1.5)\n    log()\n    for i in range(n):\n        print(i, bp.adc_read(\"ext\"), [1, 2], b\"\\x01\")\n", 6);
+    CHECK(g_out[2] == SQ_VERSION, "a print step makes a format %u program", g_out[2]);
+    good("def f(bp):\n    print(\"a\", \"b\", \"c\", \"d\", 1, 2, 3, 4)\n", 1);
+    bad("def f(bp):\n    print(1, 2, 3, 4, 5)\n", SEQ_E_SYNTAX, "at most 8 values, 4 of them numbers", 2);
+    bad("def f(bp):\n    print(\"a\", \"b\", \"c\", \"d\", \"e\", \"f\", \"g\", \"h\", \"i\")\n", SEQ_E_SYNTAX, "at most 8 values", 2);
+    bad("def f(bp):\n    with safe_state():\n        print(\"x\")\n    try:\n        pass\n    finally:\n        pass\n", SEQ_E_SYNTAX, "safe_state() holds only", 3);
+    bad("def f(bp):\n    print(\"a\" 1)\n", SEQ_E_SYNTAX, "", 2);
+}
+
 int main(void)
 {
+    test_prints();
     test_capture();
     test_calls();
     test_tasks();

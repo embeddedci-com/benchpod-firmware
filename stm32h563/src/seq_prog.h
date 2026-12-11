@@ -118,6 +118,8 @@
  *            kind STIM_STOP (body, a task, finally, safe_state): id = the index of the first stimulus on its target
  *            EXPR op (version 5): OP_SD u8 stimulus: 1 once the last stimulus started on that one's target has ended
  *            (repeat=False, past its segments); known only during the run
+ * Version 7 (4.1.0): kind PRINT (setup, the body, a task, finally): print(...) or log(...), nargs u16 EXPR records
+ *            (up to 8): the executor keeps the first 4 numbers as they are then, the result's prints[] the text.
  * ========================================================================== */
 #ifndef SEQ_PROG_H
 #define SEQ_PROG_H
@@ -125,7 +127,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SQ_VERSION        6u        /* the newest; a program with a capture step; with a stimulus 5; with fault sets 4, else 3 */
+#define SQ_VERSION        7u        /* the newest; a program with a print step; with a capture step 6; with a stimulus 5; with fault sets 4, else 3 */
 #define SQ_VERSION_MIN    3u
 #define SQ_PROG_MAX       16384u    /* bytes of one program */
 #define SQ_SRC_MAX        16384u    /* bytes of source */
@@ -142,7 +144,7 @@ enum { SQ_SEC_SETUP = 0, SQ_SEC_BODY = 1, SQ_SEC_FINALLY = 2, SQ_SEC_SAFE = 3, S
 enum { SQ_K_CALL = 1, SQ_K_SLEEP, SQ_K_AT, SQ_K_CHECK, SQ_K_FAIL, SQ_K_RETURN,
        SQ_K_JUMP, SQ_K_BRANCH, SQ_K_LOOP, SQ_K_LOOP_END, SQ_K_DEADLINE, SQ_K_DEADLINE_END, SQ_K_SET,
        SQ_K_TASK, SQ_K_TASK_END, SQ_K_MON, SQ_K_MON_END, SQ_K_FSET, SQ_K_FSET_OFF, SQ_K_FSW,
-       SQ_K_STIM, SQ_K_STIM_STOP, SQ_K_CAP };
+       SQ_K_STIM, SQ_K_STIM_STOP, SQ_K_CAP, SQ_K_PRINT };
 #define SQ_SF_ON_FAIL(f)  ((f) & 3u)   /* MON: 0 fault, 1 abort, 2 safe_state */
 #define SQ_SF_WHOLE       0x04u  /* MON: the statement form (watches until the body ends) */
 #define SQ_SF_JOIN        0x01u  /* TASK: the body's end waits until the task is done */

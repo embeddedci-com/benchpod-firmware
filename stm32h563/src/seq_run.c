@@ -41,7 +41,7 @@ void seq_run_free(seq_run_t *r)
 {
     if (!r->h.release) return;
     r->h.release(r->prog); r->h.release(r->pool); r->h.release(r->steps); r->h.release(r->res); r->h.release(r->reply); r->h.release(r->result);
-    r->h.release(r->ostat); r->h.release(r->occ); r->h.release(r->rdata); r->h.release(r->tk); r->h.release(r->fsx); r->fsx = NULL; r->h.release(r->stx); r->h.release(r->tl); r->stx = NULL; r->ostat = NULL; r->occ = NULL; r->rdata = NULL;
+    r->h.release(r->ostat); r->h.release(r->occ); r->h.release(r->rdata); r->h.release(r->tk); r->h.release(r->fsx); r->fsx = NULL; r->h.release(r->stx); r->h.release(r->tl); r->h.release(r->prints); r->prints = NULL; r->stx = NULL; r->ostat = NULL; r->occ = NULL; r->rdata = NULL;
     r->tk = NULL; r->tl = NULL;
     r->reply = NULL; r->prog = NULL; r->pool = NULL; r->steps = NULL; r->res = NULL; r->result = NULL;
 }
@@ -65,6 +65,10 @@ static int res_cb(void *ctx, unsigned step, double *out)
 {
     const seq_run_t *r = ctx;
     if (step >= r->nsteps || r->res[step].ran != 1) return -1;
+    if (r->pr_on && step >= r->post_next && r->steps[step].frame != SQ_NONE && r->steps[step].level != SEQ_LV_BEST_EFFORT) {
+        ((seq_run_t *)r)->pr_pend = 1;   /* a print's read whose value comes with its post (not run yet) */
+        return -1;
+    }
     *out = r->res[step].value;
     return 0;
 }
@@ -486,6 +490,34 @@ SEQ_PATH_TEXT static uint64_t next_window(const seq_run_t *r, uint64_t now)
         return w > now ? w - now : 0;
     }
     return UINT64_MAX;
+}
+
+/* print() (4.1.0): not timed, so it never waits for its time and never delays a step. It runs as soon as the step
+   before it is done, in the slack before the next one, records its planned time and copies its numbers (constants,
+   parameters, loop variables, variables, reads: cheap). Only the post operations (several us each: a bounded read's
+   value) wait for a window SEQ_PRINT_ROOM_NS or more away; a value that needs one not run yet is marked (miss, "?" in
+   the text). The buffer is the planner's (seq_prep.c); seq_result.c formats the line. */
+static void print_now(seq_run_t *r, uint64_t now)
+{
+    const unsigned i = r->next++;
+    const seq_pstep_t *st = &r->steps[i];
+    seq_sres_t *rs = &r->res[i];
+    const uint64_t at = r->phase ? r->t0 + st->t : now;
+    rs->ran = 1;
+    rs->issued_us = rs->end_us = to_us(at - r->t0);
+    if (!r->prints || r->nprint >= SEQ_PRINTS_MAX) { if (r->prints_dropped != UINT32_MAX) r->prints_dropped++; return; }
+    seq_print_t *p = &r->prints[r->nprint++];
+    p->t_us = r->phase == 1u ? to_us(at - r->t0b) : rs->issued_us;
+    p->step = (uint16_t)i; p->mask = p->miss = 0;
+    if (next_window(r, now) >= ns_ticks(SEQ_PRINT_ROOM_NS)) posts(r);
+    const uint8_t *rec = r->prog + st->req_off;
+    r->pr_on = 1;
+    for (unsigned k = 0, j = 0; k < rec[12] && j < 4u; k++) {
+        r->pr_pend = 0;
+        if (deval(r, sq_u16(rec + 16 + 2u * k), 0, &p->v[j]) == SEQ_EV_OK) { p->mask |= (uint8_t)(1u << k); j++; }
+        else if (r->pr_pend) p->miss |= (uint8_t)(1u << k);
+    }
+    r->pr_on = 0;
 }
 
 /* Back to low after the body (done, failed or aborted): the next run starts from the same level. */
@@ -2663,6 +2695,7 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
         if (r->dmask && now >= r->dl_min && st->kind != SQ_K_BRANCH && st->kind != SQ_K_DEADLINE_END) { dl_expire(r, now); continue; }
         if (r->flow && r->ent != r->next + 1u) { occ_enter(r, r->next); r->ent = (uint16_t)(r->next + 1u); }
         if (SQ_K_FLOW(st->kind) || st->kind == SQ_K_SET) { flow_step(r, st); continue; }
+        if (st->kind == SQ_K_PRINT) { print_now(r, now); continue; }
         if ((st->kind == SQ_K_SLEEP || st->kind == SQ_K_AT) && r->next + 1u < r->pend) {
             /* no work: the steps after it have their own times (waiting for an at()'s time made a hard step after it
                late); a last at() of its section still holds the run until its time */
