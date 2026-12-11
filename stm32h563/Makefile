@@ -37,8 +37,8 @@ AS      := $(PREFIX)gcc -x assembler-with-cpp
 CP      := $(PREFIX)objcopy
 SZ      := $(PREFIX)size
 NM      := $(PREFIX)nm
-HEX     := $(CP) -O ihex -R .xip -R .xip_prog -R .xip_seq -R .xip_seqp -R .xip_seqx
-BIN     := $(CP) -O binary -S -R .xip -R .xip_prog -R .xip_seq -R .xip_seqp -R .xip_seqx
+HEX     := $(CP) -O ihex -R .xip -R .xip_prog -R .xip_seq -R .xip_seqp -R .xip_seqx -R .xip_seqt
+BIN     := $(CP) -O binary -S -R .xip -R .xip_prog -R .xip_seq -R .xip_seqp -R .xip_seqx -R .xip_seqt
 
 #######################################
 # SDK / library paths
@@ -253,7 +253,7 @@ C_SOURCES := \
   src/xip_image.c \
   src/xip_mod_core.c \
   src/lan_cert_writer.c \
-  src/xip_prog_mod.c src/xip_seq_mod.c src/xip_seqp_mod.c src/seq_eval_cc.c src/xip_seqx_mod.c src/seq_eval_x.c src/seq_frame_x.c \
+  src/xip_prog_mod.c src/xip_seq_mod.c src/xip_seqp_mod.c src/seq_eval_cc.c src/xip_seqx_mod.c src/seq_eval_x.c src/seq_frame_x.c src/xip_seqt_mod.c \
   src/xip_mod_msc_flash.c \
   src/msc_flash_names.c \
   src/xip_mod_ctrl_flash.c \
@@ -582,7 +582,7 @@ COLD_OS_OBJS := console adc_cal dac_limits ota wifi_bridge wifi_bridge_net wifi_
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS))): CFLAGS += -Os
 # The sequence verb layer, evaluator and glue (2026-12-08): per command, never inside the timed loop
 # (seq_run.c is -Os too, but its deadline loop and step dispatch are -O2 by attribute).
-SEQ_OS_OBJS := seq_run seq_result seq_cmd seq_eval seq_eval_cc seq_eval_x xip_seq_mod xip_seqp_mod xip_seqx_mod command_handler_sequence seq_port seq_prep seq_compile seq_lex seq_split seq_split_pod seq_pod seq_pod_wire seq_frame seq_frame_x seq_cap seq_cap_plan seq_fset seq_stim seq_prep_end seq_cap_json
+SEQ_OS_OBJS := seq_run seq_result seq_cmd seq_eval seq_eval_cc seq_eval_x xip_seq_mod xip_seqp_mod xip_seqx_mod xip_seqt_mod command_handler_sequence seq_port seq_prep seq_compile seq_lex seq_split seq_split_pod seq_pod seq_pod_wire seq_frame seq_frame_x seq_cap seq_cap_plan seq_fset seq_stim seq_prep_end seq_cap_json
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(SEQ_OS_OBJS))): CFLAGS += -Os
 # the planner (.xip_seqp, 64 KB): no scalar replacement of aggregates and less inlining, 110 B (it runs before t0)
 $(BUILD_DIR)/seq_prep.o: CFLAGS += -fno-ipa-sra -finline-limit=8
@@ -687,17 +687,18 @@ $(XIP_POOL_LD): Makefile | $(BUILD_DIR)
 	  '  .adc_pool (NOLOAD) : { . = ALIGN(4); KEEP(*(.adc_pool)) } >POOL' \
 	  '  ASSERT(ADDR(.adc_pool) == ORIGIN(POOL), "adc_pool is not at the start of the POOL region")' \
 	  '  ASSERT(SIZEOF(.adc_pool) == LENGTH(POOL), "POOL (XIP_RAM_KB in the Makefile) and ADC_POOL_BYTES differ")' \
-	  '  ASSERT(ORIGIN(XIP) == ORIGIN(POOL) && ORIGIN(XIP_PROG) == ORIGIN(POOL) && ORIGIN(XIP_SEQ) == ORIGIN(POOL) && ORIGIN(XIP_SEQP) == ORIGIN(POOL) && ORIGIN(XIP_SEQX) == ORIGIN(POOL), "the XIP images are not linked at the adc_pool")' \
-	  '  ASSERT(SIZEOF(.xip) <= SIZEOF(.adc_pool) && SIZEOF(.xip_prog) <= SIZEOF(.adc_pool) && SIZEOF(.xip_seq) <= SIZEOF(.adc_pool) && SIZEOF(.xip_seqp) <= SIZEOF(.adc_pool) && SIZEOF(.xip_seqx) <= SIZEOF(.adc_pool), "a W25Q image does not fit the adc_pool it overlays")' > $@
+	  '  ASSERT(ORIGIN(XIP) == ORIGIN(POOL) && ORIGIN(XIP_PROG) == ORIGIN(POOL) && ORIGIN(XIP_SEQ) == ORIGIN(POOL) && ORIGIN(XIP_SEQP) == ORIGIN(POOL) && ORIGIN(XIP_SEQX) == ORIGIN(POOL) && ORIGIN(XIP_SEQT) == ORIGIN(POOL), "the XIP images are not linked at the adc_pool")' \
+	  '  ASSERT(SIZEOF(.xip) <= SIZEOF(.adc_pool) && SIZEOF(.xip_prog) <= SIZEOF(.adc_pool) && SIZEOF(.xip_seq) <= SIZEOF(.adc_pool) && SIZEOF(.xip_seqp) <= SIZEOF(.adc_pool) && SIZEOF(.xip_seqx) <= SIZEOF(.adc_pool) && SIZEOF(.xip_seqt) <= SIZEOF(.adc_pool), "a W25Q image does not fit the adc_pool it overlays")' > $@
 $(XIP_RAM_LD): $(LDSCRIPT) $(XIP_POOL_LD) Makefile | $(BUILD_DIR)
 	@sed -e 's|^  RAM         (xrw)   : ORIGIN = 0x20000000,   LENGTH = 640K|  RAM         (xrw)   : ORIGIN = 0x20000000,   LENGTH = $(XIP_RAM_RAM_KB)K\n  POOL        (rwx)   : ORIGIN = $(XIP_RAM_ORIGIN),   LENGTH = $(XIP_RAM_KB)K|' \
 	     -e 's|^  XIP         (rx)    : ORIGIN = 0x90201000,   LENGTH = 252K|  XIP         (rwx)   : ORIGIN = $(XIP_RAM_ORIGIN),   LENGTH = $(XIP_RAM_KB)K|' \
 	     -e 's|^  XIP_PROG    (rx)    : ORIGIN = 0x90241000,   LENGTH = 252K|  XIP_PROG    (rwx)   : ORIGIN = $(XIP_RAM_ORIGIN),   LENGTH = $(XIP_RAM_KB)K|' \
 	     -e 's|^  XIP_SEQ     (rx)    : ORIGIN = 0x90501000,   LENGTH = 64K|  XIP_SEQ     (rwx)   : ORIGIN = $(XIP_RAM_ORIGIN),   LENGTH = $(XIP_RAM_KB)K|' \
 	     -e 's|^  XIP_SEQP    (rx)    : ORIGIN = 0x90511000,   LENGTH = 64K|  XIP_SEQP    (rwx)   : ORIGIN = $(XIP_RAM_ORIGIN),   LENGTH = $(XIP_RAM_KB)K|' \
-	     -e 's|^  XIP_SEQX    (rx)    : ORIGIN = 0x90521000,   LENGTH = 124K|  XIP_SEQX    (rwx)   : ORIGIN = $(XIP_RAM_ORIGIN),   LENGTH = $(XIP_RAM_KB)K|' \
+	     -e 's|^  XIP_SEQX    (rx)    : ORIGIN = 0x90521000,   LENGTH = 64K|  XIP_SEQX    (rwx)   : ORIGIN = $(XIP_RAM_ORIGIN),   LENGTH = $(XIP_RAM_KB)K|' \
+	     -e 's|^  XIP_SEQT    (rx)    : ORIGIN = 0x90531000,   LENGTH = 60K|  XIP_SEQT    (rwx)   : ORIGIN = $(XIP_RAM_ORIGIN),   LENGTH = $(XIP_RAM_KB)K|' \
 	     -e '/ADC_POOL_SECTION/r $(XIP_POOL_LD)' $< > $@
-	@test "$$(grep -c '$(XIP_RAM_ORIGIN)' $@)" = 6 && grep -q 'LENGTH = $(XIP_RAM_RAM_KB)K' $@ && grep -q '>POOL' $@ || { echo "xip_ram.ld: the linker script's RAM, XIP, XIP_PROG or ADC_POOL_SECTION line changed"; $(RM) $@; exit 1; }
+	@test "$$(grep -c '$(XIP_RAM_ORIGIN)' $@)" = 7 && grep -q 'LENGTH = $(XIP_RAM_RAM_KB)K' $@ && grep -q '>POOL' $@ || { echo "xip_ram.ld: the linker script's RAM, XIP, XIP_PROG or ADC_POOL_SECTION line changed"; $(RM) $@; exit 1; }
 $(BUILD_DIR)/$(TARGET).elf: $(XIP_RAM_LD)
 LDSCRIPT := $(XIP_RAM_LD)
 endif

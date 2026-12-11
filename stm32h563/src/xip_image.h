@@ -17,7 +17,9 @@
  *   seqx    .xip_seqx   xip_seq    the sequences' third part: a run's result (seq_result.c, seq_cap_json.c) and
  *                                  the capture's plan (seq_cap_plan.c), with its own copies of the evaluator
  *                                  and the frame helpers (seq_eval_x.c, seq_frame_x.c); later the 5c planner
- *                                  pass and the timeline mode. At XIP_SEQX_PART_OFF in the same slot
+ *                                  pass. At XIP_SEQX_PART_OFF in the same slot
+ *   seqt    .xip_seqt   xip_seq    the sequences' fourth part: a timeline's ops (empty until the timeline mode),
+ *                                  with its own copies of what they share with seqx. At XIP_SEQT_PART_OFF
  *   prog    .xip_prog   xip_prog   the pin programmers of prog_flash (xip_prog_mod.c, prog_<proto>.c) and
  *                                  the sensor definition compiler (sensor_def_compile.c, sensor_def_expr.c)
  *
@@ -48,7 +50,7 @@
  * XIP code may call internal functions freely: the linker adds long-branch veneers.
  * Internal code may hold the address of an XIP table and of the image's start; that is all.
  *
- * Parts: one slot may hold several images (xip_seq holds seq, seqp and seqx). Each image has an offset in
+ * Parts: one slot may hold several images (xip_seq holds seq, seqp, seqx and seqt). Each image has an offset in
  * the slot's data and a hash of its own bytes (part); the slot's blob (expected: what the manifest,
  * OTA, signing and xip_keep see) is the images back to back, each padded to its offset. A session
  * loads (or maps) only its image's part, so each part has the whole 64 KB window to itself.
@@ -58,7 +60,7 @@
 #include <stdbool.h>
 #include "blob_store.h"
 
-typedef enum { XIP_IMG_USB = 0, XIP_IMG_PROG, XIP_IMG_SEQ, XIP_IMG_SEQP, XIP_IMG_SEQX, XIP_IMG_COUNT } xip_img_t;
+typedef enum { XIP_IMG_USB = 0, XIP_IMG_PROG, XIP_IMG_SEQ, XIP_IMG_SEQP, XIP_IMG_SEQX, XIP_IMG_SEQT, XIP_IMG_COUNT } xip_img_t;
 
 #define XIP_TABLE_MAGIC  0x50495842u   /* "BXIP" */
 #define XIP_ABI          4u            /* the usb image: bump when its table's entries change meaning */
@@ -66,11 +68,14 @@ typedef enum { XIP_IMG_USB = 0, XIP_IMG_PROG, XIP_IMG_SEQ, XIP_IMG_SEQP, XIP_IMG
 #define XIP_SEQ_ABI      4u            /* the seq image (2: prepare and result moved to seqp; 3: the result back; 4: the result to seqx) */
 #define XIP_SEQP_ABI     4u            /* the seqp image (2: the result moved to seq; 3: prepare in two parts; 4: the rest in seqx) */
 #define XIP_SEQX_ABI     2u            /* the seqx image (2: prepare after the schedule, seq_prep_end.c) */
+#define XIP_SEQT_ABI     1u            /* the seqt image */
 /* Where the seqp image starts in the xip_seq slot's data: the seq image may take up to this much
    (the linker script asserts it; the mapped build links seqp at 0x90501000 + this). */
 #define XIP_SEQ_PART_OFF 0x10000u
 /* And the seqx image: seqp may take up to 64 KB too. */
 #define XIP_SEQX_PART_OFF 0x20000u
+/* And the seqt image: seqx may take up to 64 KB; seqt the rest of the slot's 252 KB of data (60 KB). */
+#define XIP_SEQT_PART_OFF 0x30000u
 
 /* The usb image's entries, by index. */
 enum {
@@ -116,6 +121,12 @@ enum {
     XIP_SEQX_FN_COUNT
 };
 
+/* The seqt image's entries. */
+enum {
+    XIP_SEQT_FN_SELFTEST = 0,  /* uint32_t (*)(uint32_t seed) */
+    XIP_SEQT_FN_COUNT
+};
+
 typedef uint32_t (*xip_fn_u32_t)(uint32_t);
 typedef int      (*xip_fn_ctx_t)(void *);
 typedef int      (*xip_fn_ctx2_t)(void *, unsigned, unsigned);
@@ -137,7 +148,7 @@ typedef struct {
 
 /* What the firmware knows about an image (xip_image.c). */
 typedef struct {
-    const char        *name;       /* "usb", "prog", "seq", "seqp", "seqx" */
+    const char        *name;       /* "usb", "prog", "seq", "seqp", "seqx", "seqt" */
     blob_id_t          blob;       /* the slot that holds it: BLOB_XIP, BLOB_XIP_PROG, BLOB_XIP_SEQ */
     const xip_table_t *table;      /* where it is linked: its table (also its first byte) */
     const uint8_t     *region_end; /* the most it may take */
@@ -159,11 +170,12 @@ bool xip_supported(void);
 
 /* The tables (the first bytes of each image) and where the regions end. In RAM builds both images
    start at the same address. */
-extern const xip_table_t xip_table, xip_prog_table, xip_seq_table, xip_seqp_table, xip_seqx_table;
+extern const xip_table_t xip_table, xip_prog_table, xip_seq_table, xip_seqp_table, xip_seqx_table, xip_seqt_table;
 extern const uint8_t __xip_start[], __xip_end[], __xip_region_end[];
 extern const uint8_t __xip_prog_start[], __xip_prog_end[], __xip_prog_region_end[];
 extern const uint8_t __xip_seq_start[], __xip_seq_end[], __xip_seq_region_end[];
 extern const uint8_t __xip_seqp_start[], __xip_seqp_end[], __xip_seqp_region_end[];
 extern const uint8_t __xip_seqx_start[], __xip_seqx_end[], __xip_seqx_region_end[];
+extern const uint8_t __xip_seqt_start[], __xip_seqt_end[], __xip_seqt_region_end[];
 
 #endif /* XIP_IMAGE_H */
