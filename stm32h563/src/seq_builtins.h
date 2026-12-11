@@ -6,8 +6,8 @@
 
 #include <stdint.h>
 
-#define SEQ_TABLE_HASH 0x09D3C086u
-#define SEQ_NBUILTIN 54u
+#define SEQ_TABLE_HASH 0xB4FC2A42u
+#define SEQ_NBUILTIN 57u
 
 enum { SEQ_K_PIN = 0, SEQ_K_INT, SEQ_K_NUM, SEQ_K_BOOL, SEQ_K_STR, SEQ_K_BYTES, SEQ_K_LIST, SEQ_K_SEQ };
 #define SEQ_AF_OPT    1u   /* may be left out (and is then left out of the request) */
@@ -96,12 +96,15 @@ static const seq_bname_t k_seq_names[SEQ_NBUILTIN] __attribute__((unused)) = {
     { "sensor.fault", SEQ_C_F, 3, 105 },
     { "sensor.fault_clear", SEQ_C_F, 1, 108 },
     { "sensor.stop", SEQ_C_F, 1, 109 },
-    { "ping", SEQ_C_R, 0, 110 },
-    { "fpga_image", SEQ_C_S, 1, 110 },
-    { "calibration", SEQ_C_S, 0, 111 },
+    { "sensor.set", SEQ_C_F, 3, 110 },
+    { "sensor.stimulus_start", SEQ_C_F, 1, 113 },
+    { "sensor.stimulus_stop", SEQ_C_F, 0, 114 },
+    { "ping", SEQ_C_R, 0, 114 },
+    { "fpga_image", SEQ_C_S, 1, 114 },
+    { "calibration", SEQ_C_S, 0, 115 },
 };
 
-static const seq_bargc_t k_seq_argc[111] __attribute__((unused)) = {
+static const seq_bargc_t k_seq_argc[115] __attribute__((unused)) = {
     { "pin", SEQ_K_PIN, 0, 0 },
     { "max_duration", SEQ_K_SEQ, SEQ_AF_OPT, 0 },
     { "pin", SEQ_K_PIN, 0, 0 },
@@ -212,6 +215,10 @@ static const seq_bargc_t k_seq_argc[111] __attribute__((unused)) = {
     { "duration", SEQ_K_NUM, SEQ_AF_OPT, 0 },
     { "instance", SEQ_K_STR, 0, 0 },
     { "instance", SEQ_K_STR, 0, 0 },
+    { "instance", SEQ_K_STR, 0, 0 },
+    { "param", SEQ_K_STR, 0, 0 },
+    { "value", SEQ_K_NUM, 0, 0 },
+    { "at", SEQ_K_NUM, SEQ_AF_DEF, 0 },
     { "image", SEQ_K_INT, 0, 0 },
 };
 
@@ -232,7 +239,7 @@ static const seq_bargd_t k_seq_argd[14] __attribute__((unused)) = {
     { 0.0, "pod" },
 };
 
-static const seq_bargr_t k_seq_argr[111] __attribute__((unused)) = {
+static const seq_bargr_t k_seq_argr[115] __attribute__((unused)) = {
     { 0, 0, 0 },
     { 0, 0, 0 },
     { 0, 0, 0 },
@@ -344,6 +351,10 @@ static const seq_bargr_t k_seq_argr[111] __attribute__((unused)) = {
     { 0, 0, 0 },
     { 0, 0, 0 },
     { 0, 0, 0 },
+    { 0, 0, 0 },
+    { 0, 0, 0 },
+    { 0, 0, 0 },
+    { 0, 0, 0 },
 };
 
 static const seq_bdef_t k_seq_def[SEQ_NBUILTIN] __attribute__((unused)) = {
@@ -398,12 +409,15 @@ static const seq_bdef_t k_seq_def[SEQ_NBUILTIN] __attribute__((unused)) = {
     { "sensor_fault", SEQ_RET_NONE, -1, 3, 0, 115, 0 },
     { "sensor_fault_clear", SEQ_RET_NONE, -1, 1, 0, 118, 0 },
     { "sensor_stop", SEQ_RET_NONE, -1, 1, 0, 119, 0 },
-    { "ping", SEQ_RET_NONE, -1, 0, 0, 120, 0 },
-    { "fpga_image", SEQ_RET_NONE, -1, 1, 0, 120, 0 },
-    { "calibrate", SEQ_RET_REPLY, -1, 0, 0, 121, 0 },
+    { "sensor_set", SEQ_RET_NONE, -1, 3, 0, 120, 0 },
+    { "sensor_stimulus_start", SEQ_RET_NONE, -1, 1, 0, 123, 0 },
+    { "sensor_stimulus_stop", SEQ_RET_NONE, -1, 0, 0, 124, 0 },
+    { "ping", SEQ_RET_NONE, -1, 0, 0, 124, 0 },
+    { "fpga_image", SEQ_RET_NONE, -1, 1, 0, 124, 0 },
+    { "calibrate", SEQ_RET_REPLY, -1, 0, 0, 125, 0 },
 };
 
-static const seq_bpair_t k_seq_pairs[121] __attribute__((unused)) = {
+static const seq_bpair_t k_seq_pairs[125] __attribute__((unused)) = {
     { "la", SEQ_PT_ARG, 0, { 0 } },
     { "mode", SEQ_PT_STR, 0, { .s = "output" } },
     { "level", SEQ_PT_INT, 0, { .i = 1 } },
@@ -524,6 +538,10 @@ static const seq_bpair_t k_seq_pairs[121] __attribute__((unused)) = {
     { "duration_s", SEQ_PT_ARG, 2, { 0 } },
     { "instance", SEQ_PT_ARG, 0, { 0 } },
     { "instance", SEQ_PT_ARG, 0, { 0 } },
+    { "instance", SEQ_PT_ARG, 0, { 0 } },
+    { "param", SEQ_PT_ARG, 1, { 0 } },
+    { "value", SEQ_PT_ARG, 2, { 0 } },
+    { "at_s", SEQ_PT_ARG, 0, { 0 } },
     { "image", SEQ_PT_ARG, 0, { 0 } },
 };
 

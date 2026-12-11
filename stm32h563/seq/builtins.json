@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "table_hash": "0x09D3C086",
+ "table_hash": "0xB4FC2A42",
  "builtins": [
   {
    "name": "gpio.high",
@@ -1264,6 +1264,58 @@
    "class": "F",
    "returns": "none",
    "sdk": "BenchPod.sensors.stop"
+  },
+  {
+   "name": "sensor.set",
+   "verb": "sensor_set",
+   "args": [
+    {
+     "name": "instance",
+     "kind": "string"
+    },
+    {
+     "name": "param",
+     "kind": "string"
+    },
+    {
+     "name": "value",
+     "kind": "number"
+    }
+   ],
+   "request": {
+    "instance": "$instance",
+    "param": "$param",
+    "value": "$value"
+   },
+   "class": "F",
+   "returns": "none",
+   "sdk": "BenchPod.sensors.set"
+  },
+  {
+   "name": "sensor.stimulus_start",
+   "verb": "sensor_stimulus_start",
+   "args": [
+    {
+     "name": "at",
+     "kind": "number",
+     "default": 0
+    }
+   ],
+   "request": {
+    "at_s": "$at"
+   },
+   "class": "F",
+   "returns": "none",
+   "sdk": "BenchPod.sensors.stimulus_start"
+  },
+  {
+   "name": "sensor.stimulus_stop",
+   "verb": "sensor_stimulus_stop",
+   "args": [],
+   "request": {},
+   "class": "F",
+   "returns": "none",
+   "sdk": "BenchPod.sensors.stimulus_stop"
   },
   {
    "name": "ping",

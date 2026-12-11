@@ -122,3 +122,4 @@ The public page is https://embeddedci.com/docs/errors (one anchor per code). Rul
 | BP0114 | `seq_resource_shared` | protocol | next | Step {step} (line {line}) of {task} uses {resource}, which {other_task} also uses (step {other}, line {other_line}) |
 | BP0115 | `seq_monitor_unavailable` | protocol | next | Monitor at line {line} cannot run ({reason}): {detail} |
 | BP0116 | `seq_fault_set_unavailable` | protocol | next | Fault set at line {line} cannot run ({reason}): {detail} |
+| BP0117 | `seq_stimulus_unavailable` | protocol | next | Stimulus at line {line} cannot run ({reason}): {detail} |
