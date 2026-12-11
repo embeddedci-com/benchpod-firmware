@@ -486,6 +486,7 @@ typedef struct {
    edge), each [n][bytes]... at most SEQ_HARD_BUF - 1 bytes; the steps they cover (bit j: the list's j-th step) run
    only their table updates after the edge. The other steps run from the executor when it sees the latch. */
 #define SEQ_FS_EDGE_POLL_NS 50000u    /* the executor reads BUSY (the latch) this often while the set is armed */
+#define SEQ_CAP_POLL_ROOM_NS 20000u  /* a capture step's latch poll runs only this far or more before a step's start */
 enum { SEQ_FSA_OFF = 0, SEQ_FSA_ON, SEQ_FSA_OFF_LIST, SEQ_FSA_TIMED };   /* armed: nothing, the on image (when=), the off
    image (until= an edge), the off image for duration='s end (the strobe fires it at off_due) */
 /* duration='s hard end: the executor takes the item this long before off_due, fires the strobe at it, and reads the

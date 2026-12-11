@@ -2074,6 +2074,22 @@ static void test_cap_step(void)
     res = r.result ? r.result : "";
     CHECK(r.failed && strstr(res, "capture_timeout") && strstr(res, "require_trigger"), "require_trigger: %s", res);
     seq_run_free(&r);
+    /* after the body: the stop at edge + post and at the timeout, not at the worker's next tick (bench #367: 0.95 ms
+       late) */
+    for (int k = 0; k < 2; k++) {
+        hard_reset();
+        seq_hard_k_cache = 0.096 * (1 + 39e-6);
+        CHECK(prep_cap(&r, "def f(bp):\n    try:\n        bp.capture(la=[5], trigger=rising(13), post=2 * ms, timeout=30 * ms)\n        sleep(1 * ms)\n    finally:\n        pass\n",
+                       NULL, &e, &h) == 0, "prepare after the body: %s", e.msg);
+        if (k == 0) g_edge_delay = 5000000u;   /* the edge at 20 ms: the stop at 22 ms; else the timeout at 30 ms */
+        const uint64_t idle0 = g_idle_ticks;
+        g_idle_ticks = 250000u;   /* the pod's idle: a 1 ms tick */
+        seq_run_sync(&r);
+        g_idle_ticks = idle0;
+        const double kept_us = (double)g_cap_stop_la * r.cap.la_div / 24.0, want = k == 0 ? 22000.0 : 30000.0;
+        CHECK(g_cap_stops == 1 && kept_us > want - 50 && kept_us < want + 100, "after the body (%s): kept %f us want %f", k ? "timeout" : "edge", kept_us, want);
+        seq_run_free(&r);
+    }
     /* the latch is the program's one: an edge wait after it is refused */
     hard_reset();
     CHECK(prep_cap(&r, "def f(bp):\n    try:\n        bp.capture(la=[5], trigger=rising(13), timeout=10 * ms)\n        bp.wait_for(rising(\"LA6\"), timeout=1 * ms)\n    finally:\n        pass\n",

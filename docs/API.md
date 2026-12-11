@@ -5057,7 +5057,9 @@ def alarm_latency(bp):
 - **Trigger:** it records from `T` with the latch armed. At the edge `E` it stops at `E + post`; the window it
   keeps is `[max(T, E - pre), E + post]` (the samples run from `T`; `window_us` says which part is the window).
   No edge by `T + timeout`: it stops there with `"triggered": false`, a fault only with `require_trigger=True`.
-  The pod polls the latch every 50 us; the edge's time is the FPGA's timestamp (`exact`).
+  The pod polls the latch every 50 us (about 100 us after the body), and a poll due less than 20 us before a
+  step waits until that step has run; the edge's time is the FPGA's timestamp (`exact`). The stop lands within
+  about 0.1 ms of `E + post` (or of the timeout), also after the body has ended.
 - **The start write** is planned like the run option's (masked, about 28 us): at its time between the body's
   windows, earlier when one is in the way, or before t0 (the body's lead) when `T` is near t0.
 - The body's steps go on while it records (they do not wait for it). After `finally` the pod waits for its end,

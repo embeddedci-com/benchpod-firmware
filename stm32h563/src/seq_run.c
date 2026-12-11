@@ -1242,11 +1242,17 @@ SEQ_COLD static int cap_wait(seq_run_t *r)
     if (c->state == SEQ_CAPS_ARMED || c->state == SEQ_CAPS_STEP) { cap_stop(r, SEQ_CAPE_SKIPPED, false); return 0; }
     if (c->state != SEQ_CAPS_STARTED) return 0;
     if (r->aborted) { cap_stop(r, SEQ_CAPE_ABORTED, true); return 0; }
-    if (c->sphase == SEQ_CSP_POLL || c->sphase == SEQ_CSP_STOP) {   /* a capture step's trigger or stop after the body */
+    /* a capture step's trigger or stop after the body: at its time, not at the worker's next tick (bench #367: the
+       stop came 0.95 ms after edge + post). A sync run sleeps to it; an async one only for the last stretch (its
+       stop, or the trigger's timeout) within a worker tick, else the worker's loop runs between (polls a tick apart) */
+    while (c->sphase == SEQ_CSP_POLL || c->sphase == SEQ_CSP_STOP) {
         const uint64_t now = now_ext(r);
         if (now >= c->due) cap_item(r);
-        if (c->state == SEQ_CAPS_STARTED && c->sphase != SEQ_CSP_END) return 1;
         if (c->state != SEQ_CAPS_STARTED) return 0;
+        if (c->sphase == SEQ_CSP_END) break;
+        const uint64_t end = c->sphase == SEQ_CSP_STOP ? c->due : c->tdl;
+        if (!r->h.sleep_until || r->async >= 0 || (r->bg && end > now + ns_ticks(SEQ_ASYNC_LOOP_NS))) return 1;
+        if (c->due > now_ext(r)) r->h.sleep_until(r->h.ctx, (uint32_t)c->due);
     }
     const int rc = r->h.cap(r->h.ctx, SEQ_CAP_POLL, c);
     if (rc == 1) {
@@ -2172,7 +2178,17 @@ SEQ_COLD static int pre_item(seq_run_t *r, uint64_t now, uint64_t start, bool st
     }
     if (item < start && start > now + SEQ_SPIN_TICKS && mon_serve(r, item)) return 2;   /* pings, between samples */
     if (item < start && item <= now) {   /* a sample or a timer before the step */
-        if (r->md_min <= now) { md_expire(r, now); return 2; }
+        if (r->md_min <= now) {
+            /* a capture's latch poll (an FPGA read) right before a step waits for it: it made a bounded step 2.9 us
+               late (bench #367); the step's start is its next time */
+            if (step && r->cap.sphase == SEQ_CSP_POLL && r->cap.due <= now && start < now + ns_ticks(SEQ_CAP_POLL_ROOM_NS)) {
+                r->cap.due = start;
+                md_update(r);
+                return 2;
+            }
+            md_expire(r, now);
+            return 2;
+        }
         if (r->c_min <= now && cur_yield(r, start)) return 2;
         const int k = mon_pick(r, now, start > now ? start - now : 0u);
         if (k >= 0) { mon_sample(r, (unsigned)k); return 2; }
