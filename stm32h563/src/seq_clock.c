@@ -4,6 +4,7 @@
 #include "FreeRTOS.h"
 #include "semphr.h"
 #include "pico_compat.h"   /* time_us_64 */
+extern volatile uint8_t seq_sleep_kick;   /* seq_run.c */
 
 static volatile uint8_t s_owner;
 static uint64_t s_epoch_us;   /* 0 free, 1 a sequence, 2 the refclk measurement */
@@ -82,6 +83,11 @@ void seq_clock_sleep_until(uint32_t at)
     /* passed while it was set up (the flag was cleared after the match): no interrupt will come */
     if ((int32_t)(at - TIM5->CNT) > 0) (void)xSemaphoreTake(s_wake, pdMS_TO_TICKS(3));
     TIM5->DIER &= ~TIM_DIER_CC3IE;
+}
+
+void seq_clock_kick(void)
+{
+    if (s_owner == 1 && seq_sleep_kick && s_wake) (void)xSemaphoreGive(s_wake);
 }
 
 void TIM5_IRQHandler(void)

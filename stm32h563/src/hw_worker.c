@@ -1,4 +1,5 @@
 #include "hw_worker.h"
+#include "seq_clock.h"         /* seq_clock_kick */
 #include "lan_tls.h"
 #include "boot_guard.h"
 #include "command_handler.h"
@@ -108,7 +109,7 @@ static bool queue_send(const cmd_work_t *w, TickType_t wait, bool reserved) {
             if (sent && reserved && s_reserved) s_reserved--;
         }
         taskEXIT_CRITICAL();
-        if (sent) return true;
+        if (sent) { seq_clock_kick(); return true; }
         if (waited >= wait) return false;
         vTaskDelay(1);
     }

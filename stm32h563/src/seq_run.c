@@ -2009,6 +2009,7 @@ SEQ_COLD static int serve_count(seq_run_t *r, int rc)
    serves that did something (an empty queue costs nothing). The estimate outlives the run: a serve that does not fit
    is never tried, so a run with a tight monitor could not learn it. */
 #define SEQ_SERVE_EST0_NS  100000u   /* before the first serve that did something */
+volatile uint8_t seq_sleep_kick;
 uint32_t seq_serve_est;   /* ticks: how long answering a queued command takes (the longest lately); in tl replies */
 SEQ_COLD static void serve_timed(seq_run_t *r)
 {
@@ -2430,7 +2431,9 @@ SEQ_COLD static int tl_body(seq_run_t *r)
         const uint64_t now = now_ext(r), w = ns_ticks(SEQ_WAKE_STEP_NS);
         if (at > now + w + ns_ticks(SEQ_WAKE_MIN_NS)) {
             if (next_window(r, now) > POST_GAP_TICKS) posts(r);
+            seq_sleep_kick = 1;   /* a command queued meanwhile wakes it: answered where it fits, not after the item */
             r->h.sleep_until(r->h.ctx, (uint32_t)(at - w));
+            seq_sleep_kick = 0;
             r->pump_in = 0;
             r->cold = true;
             return 1;   /* again: what came in meanwhile is answered first */
