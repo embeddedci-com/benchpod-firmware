@@ -82,7 +82,23 @@ int strncmp(const char *a, const char *b, size_t n) {
     }
     return 0;
 }
+
+/* compiler-rt's 128-bit multiply: __builtin_mul_overflow on int64 (sensor_def_vm.c) calls it on wasm32. */
+__int128 sdw_multi3(__int128 a, __int128 b);
+__int128 __multi3(__int128 a, __int128 b) { return sdw_multi3(a, b); }
 #endif
+
+/* The low 128 bits of a * b (two's complement: the same for signed and unsigned), from 64-bit products only. */
+__int128 sdw_multi3(__int128 a, __int128 b) {
+    const uint64_t al = (uint64_t)a, ah = (uint64_t)((unsigned __int128)a >> 64);
+    const uint64_t bl = (uint64_t)b, bh = (uint64_t)((unsigned __int128)b >> 64);
+    const uint64_t a0 = al & 0xFFFFFFFFu, a1 = al >> 32, b0 = bl & 0xFFFFFFFFu, b1 = bl >> 32;
+    const uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+    const uint64_t mid = (p00 >> 32) + (p01 & 0xFFFFFFFFu) + (p10 & 0xFFFFFFFFu);
+    const uint64_t lo = (mid << 32) | (p00 & 0xFFFFFFFFu);
+    const uint64_t hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32) + al * bh + ah * bl;
+    return (__int128)(((unsigned __int128)hi << 64) | lo);
+}
 
 typedef union { double f; uint64_t i; } dbits_t;
 

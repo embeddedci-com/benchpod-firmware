@@ -43,12 +43,12 @@ const char *cloud_extras_ca_check(const uint8_t *pem, size_t len);
 void cloud_extras_ca_changed(void);
 /* Remove the company CA. Worker. NULL = done, else why not. */
 const char *cloud_extras_ca_clear(void);
-/* Net task: the PEM for TLS when a company CA is in use: the embedded roots + the company CA,
-   NUL-terminated, freshly allocated into *out; the caller frees it with cloud_extras_free().
-   0 with *out NULL = no company CA (use cloud_ca_pem as it is); -1 = out of memory (retry later,
+/* Net task: the company CA's PEM for TLS when one is in use (the caller adds the built-in roots,
+   cloud_ca.h), NUL-terminated, freshly allocated into *out; the caller frees it with cloud_extras_free().
+   0 with *out NULL = no company CA (the built-in roots alone); -1 = out of memory (retry later,
    and never fall back to the roots alone for it: that would lock out a TLS-inspecting network). */
 int   cloud_extras_ca_pem(char **out, size_t *len_with_nul);
-/* Net task: TLS refused the combined PEM. Parse the company CA again: when it is corrupt it is
+/* Net task: TLS refused the company CA's config. Parse the company CA again: when it is corrupt it is
    dropped (cloud_extras_ca_error says why) and true is returned, so the next connect uses the
    built-in roots; false = it parses (or memory is short), so the refusal was out of memory. */
 bool  cloud_extras_ca_tls_refused(void);

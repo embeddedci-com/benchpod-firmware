@@ -1113,6 +1113,12 @@ altcp_tls_create_config_client(const u8_t *ca, size_t ca_len)
   return altcp_tls_create_config_client_common(ca, ca_len, 0);
 }
 
+/* BenchPod: one more trust anchor (DER) for a client config made with a CA (altcp_tls_bp.h). */
+int altcp_tls_bp_client_add_ca(struct altcp_tls_config *conf, const u8_t *der, size_t len)
+{
+  return mbedtls_x509_crt_parse_der(conf->ca, der, len);
+}
+
 /* BenchPod: narrow a client config's certificate policy (see altcp_tls_bp.h). Only the config's
    own mbedtls_ssl_config is touched; the profile and list are static data of the caller. */
 void altcp_tls_bp_client_restrict(struct altcp_tls_config *conf, const mbedtls_x509_crt_profile *profile,

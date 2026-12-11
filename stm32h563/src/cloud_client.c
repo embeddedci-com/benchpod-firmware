@@ -591,25 +591,25 @@ static bool cl_open(bool tls, uint16_t port) {
                 return false;
             }
             s_conf_company_ca = (ca != NULL);
+            /* The built-in roots are DER, one certificate each (cloud_ca.h): the config is made from
+               the company CA (PEM) or the first root, the other roots are added to it, the fallback
+               ones only after the primary refused a chain. */
+            unsigned i = ca ? 0u : 1u;
+            const unsigned end = !ca && s_ca_fallback ? CLOUD_CA_COUNT : CLOUD_CA_PRIMARY;
             if (ca) {
                 s_tls_conf = altcp_tls_create_config_client((const u8_t *)ca, ca_len);
                 cloud_extras_free(ca);
-            } else if (s_ca_fallback) {
-                /* primary + fallback roots in one buffer: the primary's trailing NUL is dropped,
-                   the fallback's is kept (mbedTLS needs the NUL at the end of a PEM buffer) */
-                size_t plen = cloud_ca_pem_len - 1;
-                size_t all = plen + cloud_ca_fallback_pem_len;
-                uint8_t *buf = pvPortMalloc(all);
-                if (buf) {
-                    memcpy(buf, cloud_ca_pem, plen);
-                    memcpy(buf + plen, cloud_ca_fallback_pem, cloud_ca_fallback_pem_len);
-                    s_tls_conf = altcp_tls_create_config_client(buf, all);
-                    vPortFree(buf);
-                }
-                LOG_I("[cloud] trust anchors: primary + fallback roots\n");
             } else {
-                s_tls_conf = altcp_tls_create_config_client(cloud_ca_pem, cloud_ca_pem_len);
+                s_tls_conf = altcp_tls_create_config_client(cloud_ca_der, cloud_ca_der_len[0]);
+                if (s_ca_fallback) LOG_I("[cloud] trust anchors: primary + fallback roots\n");
             }
+            const u8_t *der = cloud_ca_der;
+            for (unsigned k = 0; k < i; k++) der += cloud_ca_der_len[k];
+            for (; s_tls_conf && i < end; der += cloud_ca_der_len[i++])
+                if (altcp_tls_bp_client_add_ca(s_tls_conf, der, cloud_ca_der_len[i]) != 0) {
+                    altcp_tls_free_config(s_tls_conf);   /* out of memory: as a failed create */
+                    s_tls_conf = NULL;
+                }
             /* The built-in trust alone is ECDSA-only (cloud_tls_policy.h); with a company CA the
                user chose the CA, which may be RSA, so that config keeps mbedTLS's defaults. */
             if (s_tls_conf && cloud_tls_ecdsa_only(s_conf_company_ca))

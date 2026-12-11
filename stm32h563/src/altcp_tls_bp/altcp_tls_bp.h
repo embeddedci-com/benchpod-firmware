@@ -25,6 +25,10 @@ void altcp_tls_bp_set_admit(altcp_tls_bp_admit_fn fn);
    profile and signature algorithms (the list must stay valid as long as the config does), and
    report each certificate of the server's chain to vrfy (mbedtls_ssl_conf_verify; NULL = none).
    Used for the cloud link's ECDSA-only trust (cloud_tls_policy.h). lwIP context. */
+/* One more trust anchor (one DER certificate) for a client config created with a CA
+   (altcp_tls_create_config_client with ca != NULL): 0, or mbedTLS's error. */
+int altcp_tls_bp_client_add_ca(struct altcp_tls_config *conf, const u8_t *der, size_t len);
+
 void altcp_tls_bp_client_restrict(struct altcp_tls_config *conf, const mbedtls_x509_crt_profile *profile,
                                   const uint16_t *sig_algs,
                                   int (*vrfy)(void *, mbedtls_x509_crt *, int, uint32_t *));

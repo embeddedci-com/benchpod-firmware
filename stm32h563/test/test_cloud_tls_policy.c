@@ -25,6 +25,7 @@
 #include "mbedtls/pk.h"
 #include "mbedtls/ssl.h"
 #include "mbedtls/x509_crt.h"
+#include "mbedtls/sha256.h"
 #include "mbedtls/bignum.h"
 #if defined(MBEDTLS_PSA_CRYPTO_C)
 #include "psa/crypto.h"
@@ -153,15 +154,36 @@ static void test_decision(void) {
     CHECK(p->allowed_mds == (MBEDTLS_X509_ID_FLAG(MBEDTLS_MD_SHA256) | MBEDTLS_X509_ID_FLAG(MBEDTLS_MD_SHA384)), "SHA-256/384 only");
 }
 
-/* The embedded roots: all EC, P-256/P-384, each one anchors itself under the profile. */
+/* The embedded roots: all EC, P-256/P-384, each one anchors itself under the profile. They are DER (cloud_ca.h), one
+   after the other; the same certificates the PEM bundle held before (fingerprints as tools/gen_cloud_ca.sh pins them). */
 static void test_builtin_roots(void) {
+    static const struct { const char *cn, *sha256; } want[] = {
+        { "ISRG Root X2", "69729b8e15a86efc177a57afb7171dfc64add28c2fca8cf1507e34453ccb1470" },
+        { "GTS Root R4", "349dfa4058c5e263123b398ae795573c4e1313c83fe68f93556cd5e8031b3c7d" },
+        { "SSL.com TLS ECC Root CA 2022", "c32ffd9f46f936d16c3673990959434b9ad60aafbb9e7cf33654f144cc1ba143" },
+    };
+    CHECK(CLOUD_CA_PRIMARY == 1 && CLOUD_CA_COUNT == 3, "1 primary + 2 fallback roots (got %d + %d)", CLOUD_CA_PRIMARY,
+          CLOUD_CA_COUNT - CLOUD_CA_PRIMARY);
     mbedtls_x509_crt prim, fb;
     mbedtls_x509_crt_init(&prim); mbedtls_x509_crt_init(&fb);
-    CHECK(mbedtls_x509_crt_parse(&prim, cloud_ca_pem, cloud_ca_pem_len) == 0, "primary roots parse");
-    CHECK(mbedtls_x509_crt_parse(&fb, cloud_ca_fallback_pem, cloud_ca_fallback_pem_len) == 0, "fallback roots parse");
+    const unsigned char *der = cloud_ca_der;
+    for (int i = 0; i < CLOUD_CA_COUNT; der += cloud_ca_der_len[i++]) {
+        /* as cloud_client.c loads them: the first with mbedtls_x509_crt_parse (altcp's create), the rest added as DER */
+        int rc = i == 0 ? mbedtls_x509_crt_parse(&prim, der, cloud_ca_der_len[i])
+                        : mbedtls_x509_crt_parse_der(i < CLOUD_CA_PRIMARY ? &prim : &fb, der, cloud_ca_der_len[i]);
+        CHECK(rc == 0, "root %d parses (%d)", i, rc);
+        unsigned char d[32];
+        mbedtls_sha256(der, cloud_ca_der_len[i], d, 0);
+        char hex[65];
+        for (int k = 0; k < 32; k++) snprintf(hex + 2 * k, 3, "%02x", d[k]);
+        CHECK(!strcmp(hex, want[i].sha256), "root %d fingerprint %s", i, hex);
+    }
     int n = 0;
     for (mbedtls_x509_crt *lists[2] = { &prim, &fb }, **l = lists; l < lists + 2; l++)
         for (const mbedtls_x509_crt *c = *l; c && c->raw.len; c = c->next) {
+            char subj[160];
+            mbedtls_x509_dn_gets(subj, sizeof(subj), &c->subject);
+            CHECK(n < 3 && strstr(subj, want[n].cn) != NULL, "root %d subject %s", n, subj);
             n++;
             CHECK(mbedtls_pk_get_type(&c->pk) == MBEDTLS_PK_ECKEY, "root %d is an EC key", n);
             mbedtls_ecp_group_id g = mbedtls_pk_ec(c->pk)->grp.id;
@@ -176,7 +198,7 @@ static void test_builtin_roots(void) {
     int p = 0, f = 0;
     for (const mbedtls_x509_crt *c = &prim; c && c->raw.len; c = c->next) p++;
     for (const mbedtls_x509_crt *c = &fb; c && c->raw.len; c = c->next) f++;
-    CHECK(p == 1 && f == 2, "1 primary + 2 fallback roots (got %d + %d)", p, f);
+    CHECK(p == 1 && f == 2, "1 primary + 2 fallback roots in the chains (got %d + %d)", p, f);
     mbedtls_x509_crt_free(&prim); mbedtls_x509_crt_free(&fb);
 }
 
