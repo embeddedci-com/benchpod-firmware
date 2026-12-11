@@ -1341,6 +1341,18 @@ void sm_stim_stop(void) {
     stim_clear_faults();
 }
 
+/* data ready on: sample also fires on each stimulus step */
+static void drdy_stepped(uint8_t stepped) {
+    for (unsigned i = 0; i < SM_MAX_INST; i++) {
+        sm_inst_t *s = s_slot[i];
+        if (s && s->running && (stepped & (1u << i)) && s->drdy_pin && s->drdy_on == 1 && s->drdy_en &&
+            s->kind == SD_KIND_I2C) {
+            (void)fpga_emu_drdy(s->target, true);
+            s->drdy_count++;
+        }
+    }
+}
+
 static void stim_step(uint64_t now) {
     if (now < s_stim.next_us) return;
     uint64_t period = (uint64_t)(1e6 / s_stim.rate_hz);
@@ -1379,15 +1391,7 @@ static void stim_step(uint64_t now) {
             }
         }
     }
-    /* data ready on: sample also fires on each stimulus step */
-    for (unsigned i = 0; i < SM_MAX_INST; i++) {
-        sm_inst_t *s = s_slot[i];
-        if (s && s->running && (stepped & (1u << i)) && s->drdy_pin && s->drdy_on == 1 && s->drdy_en &&
-            s->kind == SD_KIND_I2C) {
-            (void)fpga_emu_drdy(s->target, true);
-            s->drdy_count++;
-        }
-    }
+    drdy_stepped(stepped);
     if (last) s_stim.running = false;   /* signals hold their last value */
 }
 
@@ -1485,6 +1489,7 @@ static void drdy_poll(sm_inst_t *s, uint64_t now) {
     s->drdy_count++;
 }
 
+static void poll_insts(uint64_t now);
 void sm_poll(void) {
     bool any = false;
     for (unsigned i = 0; i < SM_MAX_INST; i++) if (s_slot[i] && s_slot[i]->running) { any = true; break; }
@@ -1494,7 +1499,41 @@ void sm_poll(void) {
         LOG_W("[sensor] an upload was idle for %u s: dropped\n", SM_CHUNK_IDLE_MS / 1000u);
         upload_drop();
     }
-    if (!any) return;
+    if (any) poll_insts(now);
+}
+
+/* Timed sequences: the param `param` of the running instance `inst` (prepare, from the seqx image through the run's hook). */
+int sm_seq_param(const char *inst, const char *param, uint8_t *slot, uint8_t *pidx) {
+    const int k = inst ? find_slot(inst) : -1;
+    if (k < 0 || !s_slot[k]->running) return -1;
+    const int p = sd_param_index(s_slot[k]->in, param);
+    if (p < 0) return -2;
+    if (s_stim.running)
+        for (unsigned i = 0; i < SD_STIM_SIGNALS; i++) if (s_stim.sig_slot[i] == k && s_stim.sig_param[i] == p) return -3;
+    *slot = (uint8_t)k;
+    *pidx = (uint8_t)p;
+    return 0;
+}
+
+/* Timed sequences: the sensor tick. The stimuli's values, then the poll's update (the poll does not run while a sync
+   run holds the worker). */
+int sm_seq_tick(unsigned n, const uint8_t *slot, const uint8_t *pidx, const double *val) {
+    uint8_t stepped = 0;
+    int rc = 0;
+    for (unsigned i = 0; i < n; i++) {
+        sm_inst_t *s = slot[i] < SM_MAX_INST ? s_slot[slot[i]] : NULL;
+        if (!s || !s->running || sd_set_param(s->in, pidx[i], val[i], true) != SD_OK) { rc = -1; continue; }
+        s->dirty = true;
+        stepped |= (uint8_t)(1u << slot[i]);
+    }
+    drdy_stepped(stepped);
+    bool any = false;
+    for (unsigned i = 0; i < SM_MAX_INST; i++) if (s_slot[i] && s_slot[i]->running) { any = true; break; }
+    if (any) poll_insts(sensor_port_now_us());
+    return rc;
+}
+
+static void poll_insts(uint64_t now) {
     if (s_rearm) rearm_all();
     for (unsigned i = 0; i < SM_MAX_INST; i++) {
         sm_inst_t *s = s_slot[i];

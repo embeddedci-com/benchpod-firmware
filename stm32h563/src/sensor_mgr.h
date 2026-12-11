@@ -92,6 +92,11 @@ unsigned sm_seq_config_frame(uint8_t slot, uint8_t state, uint8_t fr[9]);
 int      sm_seq_fault_post(uint8_t slot, uint8_t type, uint32_t dur_us);
 /* inst NULL = every instance. Releases pins, forgets the definition. 0 ok, <0 unknown. */
 int  sm_stop(const char *inst, char *err, size_t cap);
+/* Timed sequences' stimuli (seq_stim.c, the executor's sensor tick): the slot and param index of inst.param (0, -1 no such
+   instance running, -2 no such param, -3 the loaded stimulus drives it now); the tick sets the values, then updates the
+   instances as the poll does (fault durations, the loaded stimulus, register images). 0, or -1 when a value was not set. */
+int  sm_seq_param(const char *inst, const char *param, uint8_t *slot, uint8_t *pidx);
+int  sm_seq_tick(unsigned n, const uint8_t *slot, const uint8_t *pidx, const double *val);
 int  sm_stim_start(double at_s, char *err, size_t cap);
 void sm_stim_stop(void);
 /* The bytes the DUT reads now (its writes included) of an I2C/SPI instance. */

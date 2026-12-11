@@ -708,6 +708,32 @@ static void test_seq_faults(void) {
     sm_reset();
 }
 
+/* 5c-2a: a sequence's stimulus: the param lookup (sm_seq_param), the tick (sm_seq_tick), sensor_set's one-param form */
+static void test_seq_stim(void) {
+    fresh();
+    CHECK(define_fixture("env", "bme280"), "defined");
+    CHECK(run("{\"cmd\":\"sensor_start\",\"instance\":\"env\",\"address\":\"0x77\",\"pins\":{\"sda\":2,\"scl\":1}}"), "start: %s", g_err);
+    uint8_t slot = 0xFF, p = 0xFF;
+    CHECK(sm_seq_param("env", "humidity_pct", &slot, &p) == 0 && slot < SM_MAX_INST, "param: slot %u idx %u", slot, p);
+    uint8_t s2, p2;
+    CHECK(sm_seq_param("nope", "humidity_pct", &s2, &p2) == -1, "no instance");
+    CHECK(sm_seq_param("env", "nope", &s2, &p2) == -2, "no param");
+    const uint8_t hum0[2] = { g_fpga.t[0].regs[0xFD], g_fpga.t[0].regs[0xFE] };
+    double v = 20;
+    CHECK(sm_seq_tick(1, &slot, &p, &v) == 0, "tick");
+    CHECK(run("{\"cmd\":\"sensor_status\",\"instance\":\"env\"}") && strstr(g_reply, "\"humidity_pct\":20"), "set by the tick: %s", g_reply);
+    CHECK(g_fpga.t[0].regs[0xFD] != hum0[0] || g_fpga.t[0].regs[0xFE] != hum0[1], "the tick rebuilt the registers");
+    v = 150;   /* clamped to the param's range */
+    CHECK(sm_seq_tick(1, &slot, &p, &v) == 0, "tick clamp");
+    CHECK(run("{\"cmd\":\"sensor_status\",\"instance\":\"env\"}") && strstr(g_reply, "\"humidity_pct\":100"), "clamped: %s", g_reply);
+    const uint8_t bad = SM_MAX_INST;
+    CHECK(sm_seq_tick(1, &bad, &p, &v) == -1, "a slot with no instance");
+    /* sensor_set with param and value */
+    CHECK(run("{\"cmd\":\"sensor_set\",\"instance\":\"env\",\"param\":\"humidity_pct\",\"value\":42.5}"), "flat set: %s", g_err);
+    CHECK(strstr(g_reply, "\"values\":{\"humidity_pct\":42.5}"), "flat reply: %s", g_reply);
+    CHECK(!run("{\"cmd\":\"sensor_set\",\"instance\":\"env\",\"param\":\"humidity_pct\",\"value\":\"x\"}"), "flat set not a number");
+}
+
 int main(void) {
     test_define();
     test_bme280_mpu();
@@ -717,6 +743,7 @@ int main(void) {
     test_uart_requests();
     test_drdy_faults_stimulus();
     test_seq_faults();
+    test_seq_stim();
     test_analog();
     test_reply_sizes();
     test_out_of_memory();
