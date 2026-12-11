@@ -1382,6 +1382,8 @@ static void test_schedule(void)
     CHECK(prep(&r, close, NULL, &e) == SEQ_E_SCHEDULE && e.step == 2 && e.line == 4 && e.other == 0 && !strcmp(e.bp, "fpga"),
           "link conflict: %d step %d line %u other %d %s | %s", e.code, e.step, e.line, e.other, e.bp, e.msg);
     seq_run_free(&r);
+    CHECK(strstr(e.msg, "two pin writes on the FPGA link (lines 2 and 4) come 2 us apart; they need ") && strstr(e.fix, "sleep at least ") &&
+          strstr(e.fix, "us between them, or pass allow_overlap=True"), "link conflict wording: %s | %s", e.msg, e.fix);
     /* far enough: the write (~8.7 us with the executor's call) + the guard (5 us) + the loop's margin (2.5 us) */
     CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(17 * us)\n    bp.gpio(4).high()\n", NULL, &e) == 0, "17 us: %s", e.msg);
     seq_run_free(&r);
@@ -1956,6 +1958,7 @@ static void test_hard(void)
     /* a best-effort step: require hard names it */
     o.require = SEQ_REQ_HARD;
     CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n    sleep(1 * ms)\n    bp.adc_read(\"ext\")\n", &o, &e) == SEQ_E_LEVEL && e.step == 2, "require hard, best effort: %s", e.msg);
+    CHECK(strstr(e.fix, "runs hard") != NULL, "require hard fix: %s", e.fix);
     seq_run_free(&r);
     g_hard = false;
     seq_hard_k_cache = 0;
@@ -4119,6 +4122,8 @@ static void test_timeline_guard(void)
     CHECK(tl_op(&r, SEQ_TL_OP_PUSH, items, buf, sizeof(buf)) == 0 && strstr(buf, "\"code\":\"BP0114\",\"name\":\"seq_resource_shared\"") &&
           strstr(buf, "LA8") && strstr(buf, "task \\\"hb\\\"") &&
           strstr(buf, "\"task\":\"hb\",\"resource\":\"LA8\",\"line\":"), "the task's pin: %s", buf);
+    /* the line is the task's clashing step (bp.gpio(8).high(), line 5), not the task's start (line 3) */
+    CHECK(strstr(buf, "and task \\\"hb\\\" (line 5) both use LA8") && strstr(buf, "\"resource\":\"LA8\",\"line\":5"), "the step's line: %s", buf);
     tl_items(items, sizeof(items), 2, 4, 3, t2, ms);
     CHECK(tl_op(&r, SEQ_TL_OP_PUSH, items, buf, sizeof(buf)) == 0 && strstr(buf, "\"refused\":[]"), "push 2: %s", buf);
     CHECK(tl_op(&r, SEQ_TL_OP_CLOSE, "{\"drain\":true}", buf, sizeof(buf)) == 0, "close: %s", buf);

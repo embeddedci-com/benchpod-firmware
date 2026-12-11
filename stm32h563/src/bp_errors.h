@@ -1486,7 +1486,7 @@ static inline const char *bp_tag_seq_result_gone(const char *text, int32_t run_i
     const bp_err_arg_t a[] = { {"run_id", 0, run_id, 0} };
     return bp_err_tag(text, BP_E_SEQ_RESULT_GONE, a, 1);
 }
-/* BP0110: Step {step} (line {line}) collides with step {other} on {resource}: {detail} */
+/* BP0110: Two steps need {resource} at the same time (line {line}): {detail} */
 static inline void bp_err_seq_schedule_conflict(int conn_id, int32_t step, int32_t line, int32_t other, const char *resource, const char *detail) {
     const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"other", 0, other, 0}, {"resource", resource, 0, 1}, {"detail", detail, 0, 1} };
     bp_error_send(conn_id, BP_E_SEQ_SCHEDULE_CONFLICT, a, 5);
@@ -1538,7 +1538,7 @@ static inline const char *bp_tag_seq_wait_unavailable(const char *text, int32_t 
     const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"reason", reason, 0, 1}, {"detail", detail, 0, 1}, {"fix", fix, 0, 1} };
     return bp_err_tag(text, BP_E_SEQ_WAIT_UNAVAILABLE, a, 5);
 }
-/* BP0114: Step {step} (line {line}) of {task} uses {resource}, which {other_task} also uses (step {other}, line {other_line}) */
+/* BP0114: {other_task} (line {other_line}) and {task} (line {line}) both use {resource} */
 static inline void bp_err_seq_resource_shared(int conn_id, int32_t step, int32_t line, const char *task, const char *resource, int32_t other, const char *other_task, int32_t other_line, const char *fix) {
     const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"task", task, 0, 1}, {"resource", resource, 0, 1}, {"other", 0, other, 0}, {"other_task", other_task, 0, 1}, {"other_line", 0, other_line, 0}, {"fix", fix, 0, 1} };
     bp_error_send(conn_id, BP_E_SEQ_RESOURCE_SHARED, a, 8);

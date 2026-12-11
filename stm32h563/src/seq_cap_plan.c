@@ -148,7 +148,7 @@ int seq_cap_plan(seq_cap_t *c, const seq_cap_facts_t *f, int64_t first_win_ns, u
     /* it must reach t0: what comes after is the run */
     if ((c->la_div && (double)c->la_n <= seq_cap_t0_sample(c, 0, c->la_div) + 1.0) ||
         (c->adc_div && (double)c->adc_n <= seq_cap_t0_sample(c, 0, c->adc_div) + 1.0) || lo.status != PSRAM_ALLOC_OK) {
-        snprintf(m, sizeof(m), "capture: the sample memory%s does not reach t0 at this rate; lower the rate or pre_us",
+        snprintf(m, sizeof(m), "capture: the sample memory%s does not reach t0 at this rate; lower the rate or pre",
                  f->dac_bytes ? " (less a resident DAC waveform)" : "");
         return refuse(reason, rcap, "memory", msg, mcap, m);
     }
@@ -173,7 +173,7 @@ int seq_cap_prep(seq_run_t *r, seq_err_t *e)
         e->step = -1;
         snprintf(e->msg, sizeof(e->msg), "%s", why);
         snprintf(e->fix, sizeof(e->fix), "%s", !strcmp(reason, "rate") ? "lower the rate" :
-                 !strcmp(reason, "memory") ? "lower the rate, pre_us or post_us" :
+                 !strcmp(reason, "memory") ? "lower the rate, pre or post" :
                  !strcmp(reason, "bandwidth") ? "lower a rate, or stop the DAC waveform" :
                  !strcmp(reason, "gateware") ? "update the pod's firmware and gateware" : "capture the LA only, or switch the analog module on");
         snprintf(e->bp, sizeof(e->bp), "%s", reason);

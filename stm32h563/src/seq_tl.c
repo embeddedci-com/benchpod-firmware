@@ -490,8 +490,8 @@ static bool task_clash(const seq_run_t *r, const char *verb, const char *req, ui
             char nm[24];
             if (ts->expr != SQ_NONE) snprintf(nm, sizeof(nm), "\"%.20s\"", (const char *)r->prog + ts->expr + 4);
             else snprintf(nm, sizeof(nm), "%u", k + 1u);
-            snprintf(why, wc, "command %lu uses %s, which task %s also uses (step %u, line %u); the task runs next to every command",
-                     (unsigned long)n, what, nm, i, st->line);
+            snprintf(why, wc, "command %lu and task %s (line %u) both use %s; the task runs next to every command",
+                     (unsigned long)n, nm, st->line, what);
             snprintf(ext, ec, ",\"task\":%s,\"resource\":\"%s\",\"line\":%u", nm, what, st->line);
             return true;
         }

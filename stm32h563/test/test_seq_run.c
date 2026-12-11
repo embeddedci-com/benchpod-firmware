@@ -1300,6 +1300,7 @@ static void test_tasks(void)
     compile("def f(bp):\n    with task(name=\"a\"):\n        bp.gpio(1).high()\n    bp.gpio(1).low()\n");
     CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_RESOURCE && !strcmp(e.bp, "LA1") && !strcmp(e.task, "a") &&
           !strcmp(e.otask, "body") && e.oline == 4, "shared pin: %d %s | %s %s", e.code, e.msg, e.task, e.otask);
+    CHECK(!strcmp(e.msg, "body (line 4) and a (line 3) both use LA1"), "shared pin wording: %s", e.msg);
     /* before the task's start the body may use it */
     compile("def f(bp):\n    bp.gpio(1).low()\n    with task(name=\"a\"):\n        bp.gpio(1).high()\n    bp.gpio(2).low()\n");
     CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == 0, "before the task: %s", e.msg);
