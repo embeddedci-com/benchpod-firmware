@@ -1963,6 +1963,32 @@ static void test_hard(void)
 
 /* 5c-3: bp.capture(...) as a step: its window from its step, the start write as a timer item (or before t0), the
    trigger on the edge latch, the refusals */
+/* B2 bench: a print right before a hard step (same planned time, a called function's print between two hard
+   steps 2 ms apart) runs in the slack after the step before it, never in the hard step's window. */
+static void test_print_hard(void)
+{
+    printf("  print: before a hard step, no lateness\n");
+    seq_run_t r; seq_err_t e;
+    hard_reset();
+    CHECK(prep(&r, "def say(bp, w, n):\n    print(w, n)\n"
+                   "def f(bp):\n    bp.gpio(3).high()\n    print(\"body A\", 1.5, b\"\\x01\", [1, 2.5])\n    sleep(2 * ms)\n"
+                   "    say(bp, \"mid\", 7)\n    bp.gpio(3).low()\n    sleep(1 * ms)\n    log(\"body B\", 0.1, 1e-3, 3)\n"
+                   "    bp.gpio(3).high()\n", NULL, &e) == 0, "prepare: %s", e.msg);
+    seq_run_sync(&r);
+    const char *res = r.result ? r.result : "";
+    CHECK(!strstr(res, "guarantee_broken") && !strstr(res, "not applied"), "no broken guarantee: %s", res);
+    unsigned nh = 0;
+    for (unsigned i = 0; i < r.nsteps; i++) {
+        if (r.steps[i].kind != SQ_K_CALL) continue;
+        nh++;
+        CHECK(r.res[i].hard == SEQ_HR_APPLIED && r.res[i].late_ns <= (int32_t)SEQ_HARD_TOL_NS, "step %u: hard %u late %ld", i, r.res[i].hard, (long)r.res[i].late_ns);
+    }
+    CHECK(nh == 3, "hard steps %u", nh);
+    CHECK(strstr(res, "\"t_us\":0,\"text\":\"body A 1.5 b'\\\\x01' [1, 2.5]\"") && strstr(res, "\"t_us\":2000,\"text\":\"mid 7\"") &&
+          strstr(res, "\"t_us\":3000,\"text\":\"body B 0.1 0.001 3\"}],\"prints_dropped\":0"), "prints: %s", res);
+    seq_run_free(&r);
+}
+
 static void test_cap_step(void)
 {
     printf("  capture: a capture step\n");
@@ -4122,6 +4148,7 @@ int main(void)
     test_cap_run();
     test_cap_step();
     test_hard();
+    test_print_hard();
     test_wait();
     test_loop_drift();
     test_one_timebase();

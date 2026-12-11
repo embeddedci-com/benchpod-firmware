@@ -28,7 +28,8 @@
 #define SEQ_REPLY_MAX     1792u
 #define SEQ_RESULT_MAX    (24u * 1024u)
 #define SEQ_RDATA_MAX     2048u   /* the reply steps' data objects, for the result; a step's: fpga_ts = its offset + 1 */
-#define SEQ_PRINTS_MAX    64u     /* print() lines kept for the result (seq_print_t each, on the first print) */
+#define SEQ_PRINTS_MAX    64u     /* print() lines kept for the result (seq_print_t each, allocated by the planner) */
+#define SEQ_PRINT_ROOM_NS 100000u /* a print takes its numbers only this far or more before the next masked window */
 #define SEQ_POOL_MAX      (24u * 1024u)
 
 /* Standard or URL base64, padding optional. 0 ok, -1 malformed or out too small. */
@@ -571,7 +572,7 @@ typedef struct seq_run {
     char       *reply;                /* one reply of a command (SEQ_REPLY_MAX) */
     char       *rdata;                /* the data objects of the steps that return a reply (SEQ_RDATA_MAX, on the first) */
     uint16_t    rdata_len;
-    seq_print_t *prints;              /* print() lines (SEQ_PRINTS_MAX, on the first) */
+    seq_print_t *prints;              /* print() lines (SEQ_PRINTS_MAX, when the program prints) */
     uint8_t     nprint;
     uint16_t    prints_dropped;       /* print() lines past SEQ_PRINTS_MAX (or no heap) */
     /* execution */
