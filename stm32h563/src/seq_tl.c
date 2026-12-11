@@ -282,6 +282,19 @@ static memo_t *memo_raw(seq_tl_t *tl, unsigned bi, const char *v, const char *ve
     return NULL;
 }
 
+/* How long a step's resource stays busy (st->dur_us), as prepare's dur_us_of (seq_prep.c): a frame holds it in 32 bits
+   of ns, so a step train past 4.29 s is capped there and its length comes from the request (steps x 2 x delay_us). */
+static uint32_t dur_us_of(const seq_frame_t *f, const char *req)
+{
+    uint64_t us = ((uint64_t)f->dur_ns + 999u) / 1000u;
+    char v[16];
+    if (f->dur_ns == 0xFFFFFFFFu && bp_json_get(req, "steps", v, sizeof(v))) {
+        const uint64_t n = (uint64_t)strtoul(v, NULL, 10);
+        us = bp_json_get(req, "delay_us", v, sizeof(v)) ? n * 2u * (uint64_t)strtoul(v, NULL, 10) : us;
+    }
+    return us > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)us;
+}
+
 static void set_timing(seq_pstep_t *st, const seq_frame_t *f, uint32_t bit_ns)
 {
     uint32_t lat, ex;
@@ -319,8 +332,13 @@ static int plan_item(seq_run_t *r, seq_tl_t *tl, unsigned k, unsigned bi, const 
     const uint32_t g1 = r->h.ticks ? r->h.ticks(r->h.ctx) : 0u;
     tl->gate_t += g1 - g0;
     if (!gated) return -1;
-    /* the request, then the reply key ("key\0" "1": the raw value, no scale), then the frame */
+    /* the request, then the reply key ("key\0" "1": the raw value, no scale), then the frame. Its room is taken
+       first, for the largest frame, so a full ring refuses before planning leaves the item in the plan's pin
+       table and tl->unknown; trimmed to what it needs after. */
     const size_t kn = bd->ret == SEQ_RET_VALUE && bd->value_key ? strlen(bd->value_key) + 3u : 0u;
+    const uint16_t prd0 = tl->prd, pwr0 = tl->pwr;
+    const int at = ring_alloc(tl, rlen + 1u + kn + sizeof(seq_frame_t) + 4u);
+    if (at < 0) { snprintf(why, wc, "the timeline's request memory is full"); return -2; }
     seq_frame_t f;
     memset(&f, 0, sizeof(f));
     const uint16_t pins = mo->pins;
@@ -347,12 +365,12 @@ static int plan_item(seq_run_t *r, seq_tl_t *tl, unsigned k, unsigned bi, const 
             lv = r->h.split_prep ? r->h.split_prep(r->h.ctx, req, SQ_SEC_BODY, st->t, &f, code, cc, why, wc) : SEQ_SPLIT_BEST;
             tl->split_t += (r->h.ticks ? r->h.ticks(r->h.ctx) : 0u) - g1;
         }
-        if (lv == SEQ_SPLIT_REFUSE) return -1;
+        if (lv == SEQ_SPLIT_REFUSE) { tl->prd = prd0; tl->pwr = pwr0; return -1; }
         code[0] = why[0] = 0;
     }
     if (lv == SEQ_SPLIT_BOUNDED) {
         st->res = !strcmp(verb, "la_step") ? (uint8_t)SEQ_RES_STEPPER : f.res;
-        st->dur_us = (f.dur_ns + 999u) / 1000u;
+        st->dur_us = dur_us_of(&f, req);
         st->level = SEQ_LV_BOUNDED;
         st->late_max_100ns = (uint8_t)(d->late_max_ns / 100u);
         set_timing(st, &f, r->h.link_bit_ns ? r->h.link_bit_ns(r->h.ctx) : r->prep_bit_ns);
@@ -360,13 +378,12 @@ static int plan_item(seq_run_t *r, seq_tl_t *tl, unsigned k, unsigned bi, const 
         tl->unknown |= touches(verb, pins);
         if (d && mo->st && mo->f.res != SEQ_RES_FPGA) {
             st->res = !strcmp(verb, "la_step") ? (uint8_t)SEQ_RES_STEPPER : mo->f.res;
-            st->dur_us = (mo->f.dur_ns + 999u) / 1000u;
+            st->dur_us = dur_us_of(&mo->f, req);
         }
     }
     const size_t fn = lv == SEQ_SPLIT_BOUNDED ? offsetof(seq_frame_t, b) + f.len + f.plen : 0u;
     const size_t need = rlen + 1u + kn + (fn ? fn + 4u : 0u);
-    const int at = ring_alloc(tl, need);
-    if (at < 0) { snprintf(why, wc, "the timeline's request memory is full"); return -2; }
+    tl->pwr = (uint16_t)(at + (int)((need + 3u) & ~(size_t)3u));
     char *p = r->pool + at;
     memcpy(p, req, rlen + 1u);
     st->req_off = (uint16_t)at;
@@ -543,20 +560,25 @@ static void guard_faults(seq_run_t *r, seq_tl_t *tl)
 
 /* ---- open ---- */
 
+/* An open option that is missing or wrong: seq_timeline_option (BP0121) with the option's name (k_opt) and why. */
+#define SEQ_TL_E_OPTION 0x7F01
+static const char *const k_opt[] = { "timeline", "async", "link_timeout_ms", "report", "stop_on" };
+static int bad_opt(seq_tl_args_t *a, int32_t k, const char *msg) { return fail(a, SEQ_TL_E_OPTION, msg, k, 0); }
+
 static int op_open(seq_tl_args_t *a)
 {
     seq_run_t *r = a->r;
     char v[200];
     char obj[96];
-    if (!bp_json_object(a->json, "timeline", obj, sizeof(obj))) return fail(a, SEQ_E_OPTS, "timeline must be an object: {\"lead_us\": 50000, \"report\": \"faults\"}", 0, 0);
-    if (!bp_json_flag(a->json, "async")) return fail(a, SEQ_E_OPTS, "a timeline runs async: send \"async\": true", 0, 0);
-    if (!r->opts.link_timeout_ms) return fail(a, SEQ_E_OPTS, "a timeline needs link_timeout_ms (200 to 600000)", 0, 0);
+    if (!bp_json_object(a->json, "timeline", obj, sizeof(obj))) return bad_opt(a, 0, "must be an object: {\"lead_us\": 50000, \"report\": \"faults\"}");
+    if (!bp_json_flag(a->json, "async")) return bad_opt(a, 1, "must be true: a timeline runs async");
+    if (!r->opts.link_timeout_ms) return bad_opt(a, 2, "is required on a timeline (200 to 600000)");
     if (r->cap.state || r->start_la > 0 || r->trig_frame != SQ_NONE || r->mark_la > 0)
-        return fail(a, SEQ_E_OPTS, "capture, start_on, trigger_out and mark_steps do not run on a timeline", 0, 0);
+        return fail(a, SEQ_E_NOT_YET, "capture, start_on, trigger_out and mark_steps do not run on a timeline", 0, 0);
     uint8_t report_all = 0;
     if (bp_json_get(obj, "report", v, sizeof(v)) && strcmp(v, "null")) {
         if (!strcmp(v, "all")) report_all = 1;
-        else if (strcmp(v, "faults")) return fail(a, SEQ_E_OPTS, "timeline report must be \"faults\" or \"all\"", 0, 0);
+        else if (strcmp(v, "faults")) return bad_opt(a, 3, "must be \"faults\" or \"all\"");
     }
     uint8_t stop = 0;
     {
@@ -565,7 +587,7 @@ static int op_open(seq_tl_args_t *a)
         if (s && *s == '[') for (unsigned c = 0; c < SEQ_TLC__N; c++) {
             const size_t n = strlen(cat[c]);
             for (const char *p = s; p + n <= ve; p++) if (!memcmp(p, cat[c], n)) { stop |= (uint8_t)(1u << c); break; }
-        } else if (s && strncmp(s, "null", 4)) return fail(a, SEQ_E_OPTS, "stop_on must be a list of fault categories", 0, 0);
+        } else if (s && strncmp(s, "null", 4)) return bad_opt(a, 4, "must be a list of fault categories");
     }
     const unsigned depth = a->heap_free >= SEQ_TL_HEAP_32 ? SEQ_TL_DEPTH : a->heap_free >= SEQ_TL_HEAP_16 ? SEQ_TL_DEPTH / 2u : 0u;
     if (!depth) {
@@ -952,7 +974,9 @@ int seq_tl_op(seq_tl_args_t *a)
     seq_fail_t *f = (seq_fail_t *)a->fail;
     if (rc == 0 || !f) return rc;
     if (a->code == SEQ_E_OPTS) { f->kind = SEQ_X_BAD; snprintf(f->msg, sizeof(f->msg), "%s", a->msg); return rc; }
+    if (a->code == SEQ_TL_E_OPTION) { f->kind = SEQ_X_TL_OPT; snprintf(f->err.bp, sizeof(f->err.bp), "%s", k_opt[a->a]); snprintf(f->msg, sizeof(f->msg), "%s", a->msg); return rc; }
     f->kind = SEQ_X_ERR; f->err.code = a->code; f->err.step = (int16_t)a->a; f->err.other = (int16_t)a->b;
+    f->tl_n = true; f->tl_a = a->a; f->tl_b = a->b;   /* item numbers pass 32767 (65 s at 2 ms) */
     snprintf(f->err.msg, sizeof(f->err.msg), "%s", a->msg);
     return rc;
 }

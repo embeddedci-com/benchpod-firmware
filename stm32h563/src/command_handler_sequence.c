@@ -257,12 +257,13 @@ static void send_fail(int conn_id, const seq_fail_t *f)
     case SEQ_X_BLOB: bp_err_seq_blob_missing(conn_id); return;
     case SEQ_X_BAD: send_error(conn_id, f->msg); return;
     case SEQ_X_BUS: bp_err_storage_bus_busy(conn_id, f->msg); return;   /* another client's capture, upload or output */
+    case SEQ_X_TL_OPT: bp_err_seq_timeline_option(conn_id, e->bp, f->msg); return;
     default: break;
     }
     if (e->code >= SEQ_E_TL_STOPPED && e->code <= SEQ_E_TL_FULL) {   /* a timeline's (the table's keys are 4 bits, all used) */
         const unsigned k = (unsigned)(e->code - SEQ_E_TL_STOPPED);
-        bp_err_arg_t a[2] = { { .key = k == 0 ? "reason" : k == 1 ? "n" : "free", .is_str = k == 0, .s = e->msg, .i = e->step },
-                              { .key = "expected", .i = e->other } };
+        bp_err_arg_t a[2] = { { .key = k == 0 ? "reason" : k == 1 ? "n" : "free", .is_str = k == 0, .s = e->msg, .i = f->tl_a },
+                              { .key = "expected", .i = f->tl_b } };
         bp_error_send(conn_id, k == 0 ? BP_E_SEQ_TIMELINE_STOPPED : k == 1 ? BP_E_SEQ_TIMELINE_GAP : BP_E_SEQ_TIMELINE_FULL, a, k == 1 ? 2u : 1u);
         return;
     }
@@ -278,7 +279,7 @@ static void send_fail(int conn_id, const seq_fail_t *f)
         x->key = k_sa_keys[k_sa[t].a[n] >> 4];
         x->is_str = v >= SA_MSG;
         x->s = NULL;
-        x->i = v == SA_STEP ? e->step : v == SA_LINE ? e->line : v == SA_COL ? e->col : v == SA_OTHER ? e->other : v == SA_OLINE ? e->oline : 0;
+        x->i = v == SA_STEP ? (f->tl_n ? f->tl_a : e->step) : v == SA_LINE ? e->line : v == SA_COL ? e->col : v == SA_OTHER ? e->other : v == SA_OLINE ? e->oline : 0;
         switch (v) {
         case SA_MSG: x->s = e->msg; break;
         case SA_FIX: x->s = e->fix; break;

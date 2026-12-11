@@ -126,3 +126,4 @@ The public page is https://embeddedci.com/docs/errors (one anchor per code). Rul
 | BP0118 | `seq_timeline_stopped` | protocol | next | The timeline stopped ({reason}): it takes no more commands |
 | BP0119 | `seq_timeline_gap` | protocol | next | Timeline command {n} is not the next one (expected {expected}) |
 | BP0120 | `seq_timeline_full` | protocol | next | The timeline's queue has {free} free slots, fewer than the push has commands |
+| BP0121 | `seq_timeline_option` | protocol | next | The timeline option {option} {detail} |

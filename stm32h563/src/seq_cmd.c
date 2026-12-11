@@ -295,7 +295,8 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
     const bool async = bp_json_flag(json, "async");
     char tb[128];
     tb[0] = '\0';
-    if (strstr(json, "\"timeline\":")) {   /* a timeline: its ring (the seqt image, loaded here before t0) */
+    char tv[2];
+    if (bp_json_get(json, "timeline", tv, sizeof(tv)) && tv[0] != 'n') {   /* a top-level timeline (not null): its ring (the seqt image, loaded here before t0) */
         bp_emit_t te;
         bp_emit_init(&te, tb, sizeof(tb));
         if (tl_call(SEQ_TL_OP_OPEN, json, &te, f) != 0) {

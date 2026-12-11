@@ -96,12 +96,15 @@ typedef struct {
 /* What a failed command reports (the glue turns it into the catalog's error code). */
 enum { SEQ_X_NONE = 0, SEQ_X_ERR,          /* a seq_err_t: SEQ_E_* in err.code */
        SEQ_X_NO_PROGRAM, SEQ_X_BUSY, SEQ_X_GONE, SEQ_X_BLOB, SEQ_X_BAD /* plain message */,
-       SEQ_X_BUS /* SEQ_PORT_BUSY: msg says what holds the bus */ };
+       SEQ_X_BUS /* SEQ_PORT_BUSY: msg says what holds the bus */,
+       SEQ_X_TL_OPT /* a timeline's open option: err.bp its name, msg why */ };
 typedef struct {
     int       kind;
     seq_err_t err;
     char      msg[160];
     uint32_t  run_id;
+    bool      tl_n;     /* a timeline item's refusal: tl_a, tl_b are its numbers (err.step, err.other are 16 bits) */
+    int32_t   tl_a, tl_b;
 } seq_fail_t;
 
 /* One `sequence` command. 0: e holds the {"status":"ok","data":{...}} line. <0: fail says why. */

@@ -35,8 +35,8 @@ SURFACES = ("sdk", "cli", "mcp", "web")
 ARG_TYPES = ("int", "str")
 CODE_RE = re.compile(r"^BP\d{4}$")
 # Codes another open branch has taken (they land with its code) and that a later code may skip for now. The
-# branch that adds them removes them here. BP0116, BP0117: timed sequences 5c.
-RESERVED = {116, 117}
+# branch that adds them removes them here. None open now.
+RESERVED: set[int] = set()
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 ARG_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 FIELD_RE = re.compile(r"\{([a-z0-9_]+)\}")
