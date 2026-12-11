@@ -13,7 +13,7 @@
 #include <math.h>
 
 #define EV_STACK 16u
-#define EV_DEPTH 8u
+#define EV_DEPTH SQ_CHAIN_MAX   /* the compiler refuses a longer chain of locals (new_local) */
 
 static void seterr(char *err, size_t cap, const char *msg)
 {

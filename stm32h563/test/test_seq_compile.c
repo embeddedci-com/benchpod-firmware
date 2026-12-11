@@ -814,8 +814,34 @@ static void test_wording(void)
     good("def f(bp):\n    bp.power_on(supply=\"3v3\")\n    bp.power_off(rail=\"3v3\")\n", 2);
 }
 
+/* 4.1.0 review: chains of locals (the evaluator follows at most 8), calls that use few locals, segment nesting */
+static void test_chains(void)
+{
+    char b[2400];
+    size_t n = (size_t)snprintf(b, sizeof(b), "def f(bp):\n    a0 = 1 * ms\n");
+    for (int i = 1; i < 8; i++) n += (size_t)snprintf(b + n, sizeof(b) - n, "    a%d = a%d + 1 * ms\n", i, i - 1);
+    snprintf(b + n, sizeof(b) - n, "    sleep(a7)\n    bp.gpio(5).high()\n");
+    good(b, 2);   /* 8 in a chain: the most */
+    snprintf(b + n, sizeof(b) - n, "    a8 = a7 + 1 * ms\n    sleep(a8)\n");
+    bad(b, SEQ_E_NOT_YET, "more than 8 assignments in a chain", 10);
+    /* helpers: an argument that is a local is passed as it is (no link more) */
+    good("def h3(bp, w):\n    z = w + 1 * ms\n    sleep(z)\n\ndef h2(bp, y):\n    q = y * 2\n    h3(bp, q)\n\n"
+         "def h1(bp, x):\n    p = x + 1 * ms\n    h2(bp, p)\n\n"
+         "def seq(bp):\n    a = 1 * ms\n    b = a * 2\n    c = b + a\n    h1(bp, c)\n    bp.gpio(5).high()\n", 2);
+    /* the same argument again is the same local: a helper can be called many times */
+    n = (size_t)snprintf(b, sizeof(b), "def pulse(bp, pin, width):\n    bp.gpio(pin).high()\n    sleep(width)\n    bp.gpio(pin).low()\n\ndef seq(bp):\n");
+    for (int i = 0; i < 40; i++) n += (size_t)snprintf(b + n, sizeof(b) - n, "    pulse(bp, 5, 1 * ms)\n    sleep(1 * ms)\n");
+    good(b, 160);
+    /* segments 5 deep (the most: 4 seg_repeat around a list) compile; 6 deep do not */
+    good("def f(bp):\n    try:\n        stimulus(\"t1.temp\", seg_repeat(2, seg_repeat(2, seg_repeat(2, seg_repeat(2,\n"
+         "                 data([0, 1 * ms, 2 * ms], [20, (30 + 1) * 2, 25]))))))\n        sleep(1 * ms)\n    finally:\n        pass\n", 2);
+    bad("def f(bp):\n    try:\n        stimulus(\"t1.temp\", seg_repeat(2, seg_repeat(2, seg_repeat(2, seg_repeat(2, seg_repeat(2, seg_repeat(2,\n"
+        "                 step(1)))))))\n    finally:\n        pass\n", SEQ_E_STIM, "4 deep", 3);
+}
+
 int main(void)
 {
+    test_chains();
     test_wording();
     test_prints();
     test_capture();

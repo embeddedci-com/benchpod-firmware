@@ -4205,7 +4205,9 @@ The compiler runs on the pod, on a fixed stack, so a sequence has limits: 16 KB 
 parameters, 40 names, 64 assignments and reads, text up to 500 bytes, names up to 31 characters, numbers
 up to 46 characters, 12 `elif` arms, loops and deadlines 4 deep each, at most 5 blocks (`if`, `for`,
 `while`, `with deadline`) and function calls inside each other, 8 functions in one source (calls 3 deep), and
-expressions about 8 brackets deep (signs, `not`, calls and operators waiting for their right side count too). Past a limit the compile answers `BP0097`, or `BP0104`
+expressions about 8 brackets deep (signs, `not`, calls and operators waiting for their right side count too), and a value
+computed from at most 8 assignments in a chain (`b = a + 1`, `c = b + 1`, ...: a 9th is refused with `BP0099`
+`seq_not_supported_yet`). Past a limit the compile answers `BP0097`, or `BP0104`
 for steps and size.
 
 ### `sequence` — compile, run, read
@@ -4692,7 +4694,8 @@ def boot(bp, n=3):                      # the last function: the sequence
   the first line's).
 - Limits: 8 functions in one source, calls 3 deep, and calls count as blocks for the 5 levels of blocks
   inside each other. The steps, names and assignments of every copy count toward the sequence's limits
-  (512 steps, 64 assignments).
+  (512 steps, 64 assignments). An argument that is a name is passed as it is, and the same argument
+  expression again (`pulse(bp, 5, 1 * ms)` called 40 times) reuses one assignment.
 
 ### Printing
 

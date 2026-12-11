@@ -82,6 +82,7 @@ typedef struct {
     uint16_t   nsteps;
     uint8_t    nparams, nlocals;
     uint16_t   local_expr[SQ_LOCALS_MAX];
+    uint8_t    lchain[SQ_LOCALS_MAX];   /* each local's chain: 1 + the longest of the locals its expression reads */
     cc_sym_t   syms[CC_SYMS];
     uint8_t    nsyms;
     char       pod[SQ_NAME_MAX];
@@ -1061,8 +1062,23 @@ static int emit_step(cc_t *cc, uint8_t sec, uint8_t kind, uint16_t id, uint16_t 
 static void set_id(cc_t *cc, uint16_t rec, uint16_t id) { cc->out[rec + 6] = (uint8_t)id; cc->out[rec + 7] = (uint8_t)(id >> 8); }
 static void set_expr(cc_t *cc, uint16_t rec, uint16_t e) { cc->out[rec + 14] = (uint8_t)e; cc->out[rec + 15] = (uint8_t)(e >> 8); }
 
-static int new_local(cc_t *cc, uint16_t expr, uint8_t *idx)
+/* A local for an expression. One with the same record already is that local (a local's value is its expression's,
+   evaluated where it is read: a helper called again with the same arguments takes none). Prepare and the executor
+   follow a local's expression into the locals it reads at most SQ_CHAIN_MAX deep: a longer chain is refused here. */
+CC_NOINLINE static int new_local(cc_t *cc, uint16_t expr, uint8_t *idx)
 {
+    const uint8_t *x = cc->out + expr, *ip = x + 4, *end = x + sq_u16(x);
+    for (unsigned i = 0; i < cc->nlocals; i++)
+        if (!memcmp(cc->out + cc->local_expr[i], x, sq_u16(x))) { *idx = (uint8_t)i; return 0; }
+    unsigned d = 0;
+    while (ip < end && *ip) {
+        const unsigned op = *ip++;
+        if (op == SQ_OP_L && cc->lchain[*ip] > d) d = cc->lchain[*ip];
+        ip += op == SQ_OP_K || op == SQ_OP_RES ? 2u : op <= SQ_OP_L || op == SQ_OP_V || op >= SQ_OP_FA || (op >= SQ_OP_ROUND && op <= SQ_OP_I) ? 1u : 0u;
+    }
+    if (d >= SQ_CHAIN_MAX)
+        return fail_m(cc, SEQ_E_NOT_YET, &cc->tok, "a value computed from more than 8 assignments in a chain is not supported yet",
+                      "compute it in one expression, or from fewer names");
     if (cc->nlocals >= SQ_LOCALS_MAX)
         return fail_m(cc, SEQ_E_TOO_MANY_STEPS, &cc->tok, "too many assignments: a sequence has at most 64", "reuse variables or shorten the sequence");
     uint16_t off;
@@ -1070,6 +1086,7 @@ static int new_local(cc_t *cc, uint16_t expr, uint8_t *idx)
     if (!r) return -1;
     r[4] = (uint8_t)expr; r[5] = (uint8_t)(expr >> 8);
     cc->local_expr[cc->nlocals] = expr;
+    cc->lchain[cc->nlocals] = (uint8_t)(d + 1u);
     *idx = cc->nlocals++;
     return 0;
 }
@@ -2561,7 +2578,8 @@ CC_NOINLINE static int call_args(cc_t *cc, unsigned *na, unsigned *npos)
         cc->hoist = 1;
         TRY(parse_expr(cc, &ty, &e));
         cc->hoist = 0;
-        TRY(new_local(cc, e, &a->idx));
+        if (cc->exn == 2u && cc->ex[0] == SQ_OP_L) a->idx = cc->ex[1];   /* a local as it is: no link more in its chain */
+        else TRY(new_local(cc, e, &a->idx));
         a->ty = ty.ty; a->defer = ty.defer;
         (*na)++;
     }
