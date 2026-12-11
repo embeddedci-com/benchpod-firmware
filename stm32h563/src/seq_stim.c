@@ -281,8 +281,25 @@ int seq_stim_prep(seq_run_t *r, seq_err_t *e)
         m->on_fail = SEQ_MON_TICK;
         m->first_viol = -1;
         m->every = (uint32_t)(SEQ_TICKS_PER_S / SEQ_TICK_HZ);
-        m->cost_ns = SEQ_TICK_NS * (r->stx->ninst ? r->stx->ninst : 1u);
+        /* the tick's cost: what the pod's sensor updates measure (a BME280's three solve()s are ms), with a margin */
+        uint64_t cost = (uint64_t)SEQ_TICK_NS * (r->stx->ninst ? r->stx->ninst : 1u);
+        if (r->h.sensor_cost) cost = (uint64_t)r->h.sensor_cost(r->h.ctx) * 10u * SEQ_TICK_MARGIN_PCT + SEQ_TICK_FIXED_NS;
+        if (cost > 0xFFFFFFFFu) cost = 0xFFFFFFFFu;
+        m->cost_ns = (uint32_t)cost;
+        r->stx->tick_plan_ns = m->cost_ns;
         r->ntick = 1;
+        /* a monitor waits out a whole tick: one longer than a monitor's period would hide that monitor's samples */
+        for (unsigned k = 0; k < r->nmon; k++) {
+            const uint64_t every_ns = (uint64_t)r->mon[k].every * (1000000000ull / SEQ_TICKS_PER_S);
+            if (cost + r->mon[k].cost_ns <= every_ns) continue;
+            char d[SEQ_MSG_MAX];
+            snprintf(d, sizeof(d), "the sensor tick takes about %lu us, longer than monitor %u's every (%lu us)",
+                     (unsigned long)(cost / 1000u), k, (unsigned long)(every_ns / 1000u));
+            perr(e, SEQ_E_MONITOR, &r->steps[r->mon[k].step], (int)r->mon[k].step, d, NULL, NULL,
+                 "sample the monitor less often (every= at least the tick's time), or drive the sensor outside the sequence");
+            snprintf(e->bp, sizeof(e->bp), "period");
+            return e->code;
+        }
         uint64_t ppm = 0;
         for (unsigned k = 0; k <= r->nmon; k++)
             ppm += (uint64_t)r->mon[k].cost_ns * 1000000ull / ((uint64_t)r->mon[k].every * (1000000000ull / SEQ_TICKS_PER_S));

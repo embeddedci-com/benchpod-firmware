@@ -1671,7 +1671,11 @@ SEQ_COLD static void stim_tick(seq_run_t *r, seq_mon_t *m)
     if (r->h.sensor_tick && r->h.sensor_tick(r->h.ctx, n, slot, pidx, val) != 0) m->errors++;
     const uint64_t b1 = now_ext(r);
     const uint64_t slip = b0 - m->due;
-    if (slip > ns_ticks(5000u)) { m->slipped++; if (slip > m->max_slip) m->max_slip = (uint32_t)(slip > 0xFFFFFFFFu ? 0xFFFFFFFFu : slip); }
+    if (slip > ns_ticks(SEQ_TICK_SLIP_NS)) { m->slipped++; if (slip > m->max_slip) m->max_slip = (uint32_t)(slip > 0xFFFFFFFFu ? 0xFFFFFFFFu : slip); }
+    {   /* planned work (prepare counted it against every monitor's period): not a gap, up to the plan (an overrun shows) */
+        const uint64_t plan = sx ? ns_ticks(sx->tick_plan_ns) : 0u;
+        r->hold += (uint32_t)(b1 - b0 < plan ? b1 - b0 : plan);
+    }
     if (sx && b1 - b0 > sx->tick_max) sx->tick_max = (uint32_t)(b1 - b0 > 0xFFFFFFFFu ? 0xFFFFFFFFu : b1 - b0);
     m->samples++;
     m->last = b0;

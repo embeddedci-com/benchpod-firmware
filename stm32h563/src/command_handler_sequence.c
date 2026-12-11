@@ -127,6 +127,7 @@ static bool p_fs_edge_avail(void *c) { (void)c; return gw_caps()->strobe_edge_bu
 static int p_fs_edge_hit(void *c) { (void)c; return signal_engine_busy_line() ? 1 : 0; }
 static int p_sensor_param(void *c, const char *inst, const char *param, uint8_t *slot, uint8_t *pidx) { (void)c; return sm_seq_param(inst, param, slot, pidx); }
 static int p_sensor_tick(void *c, unsigned n, const uint8_t *slot, const uint8_t *pidx, const double *val) { (void)c; return sm_seq_tick(n, slot, pidx, val); }
+static uint32_t p_sensor_cost(void *c) { (void)c; return sm_seq_cost_us(); }
 static int p_wait_pin(void *c, unsigned la) { (void)c; return la_fn_drives(la_pins_fn(la), la_pins_gpio(la)) ? 1 : 0; }
 
 /* bp.uart.wait_for: the soft UART, armed for the wait unless a UART session holds it. As a UART session opens it:
@@ -191,7 +192,7 @@ static seq_ports_t k_ports = {
     .hard_avail = p_hard_avail, .hard_arm = p_hard_arm, .hard_fire = p_hard_fire, .hard_wait = p_hard_wait, .hard_status = p_hard_status,
     .hard_edge = p_hard_edge, .wait_pin = p_wait_pin, .uart = p_uart, .can = p_can,
     .fs_edge_avail = p_fs_edge_avail, .fs_edge_hit = p_fs_edge_hit,
-    .sensor_param = p_sensor_param, .sensor_tick = p_sensor_tick,
+    .sensor_param = p_sensor_param, .sensor_tick = p_sensor_tick, .sensor_cost = p_sensor_cost,
     .sleep_until = p_sleep_until, .serve = hw_worker_serve_light, .busy_head = hw_worker_busy_head, .serve_parts = hw_worker_serve_parts, .warm = seq_clock_warm, .misses = seq_clock_misses,
 };
 

@@ -655,6 +655,8 @@ static int h_sensor_param(void *c, const char *inst, const char *param, uint8_t 
     *slot = 1;
     return 0;
 }
+static uint32_t g_tick_cost_us = 40u;   /* what the pod measured (sensor_cost) */
+static uint32_t h_sensor_cost(void *c) { (void)c; return g_tick_cost_us; }
 static int h_sensor_tick(void *c, unsigned n, const uint8_t *slot, const uint8_t *pidx, const double *val)
 {
     (void)c;
@@ -675,7 +677,7 @@ static const seq_hooks_t k_pod = {
     .hard_avail = h_hard_avail, .hard_arm = h_hard_arm, .hard_fire = h_hard_fire, .hard_wait = h_hard_wait, .hard_status = h_hard_status,
     .hard_edge = h_hard_edge, .wait_pin = h_wait_pin, .uart = h_uart, .sleep_until = h_sleep_until, .misses = h_misses,
     .fs_edge_avail = h_fs_edge_avail, .fs_edge_hit = h_fs_edge_hit,
-    .sensor_param = h_sensor_param, .sensor_tick = h_sensor_tick,
+    .sensor_param = h_sensor_param, .sensor_tick = h_sensor_tick, .sensor_cost = h_sensor_cost,
 };
 
 static _Alignas(8) uint8_t g_work[SEQ_CC_WORK + 64];
@@ -3324,6 +3326,34 @@ static void test_stimulus(void)
     seq_run_sync(&r);
     CHECK(!r.failed && g_ticks_n >= 2, "ticks %u", g_ticks_n);
     seq_run_free(&r);
+    /* the tick's cost is what the pod measures (x 1.5 + 50 us): a BME280's 3 ms update against a 100 us monitor is
+       refused (BP0115 period), never a gap fault; a 2 ms monitor plans around it */
+    const char *k_mon = "def f(bp):\n    try:\n        with monitor(lambda: bp.gpio(5).read() == 0, every=%s):\n"
+                        "            stimulus(\"t1.temp\", ramp(20, 30, 100 * ms))\n            sleep(120 * ms)\n    finally:\n        pass\n";
+    char src[512];
+    g_tick_cost_us = 3000u;
+    snprintf(src, sizeof(src), k_mon, "100 * us");
+    CHECK(prep(&r, src, NULL, &e) == SEQ_E_MONITOR && !strcmp(e.bp, "period") && strstr(e.msg, "sensor tick takes about 4550 us"),
+          "tick longer than a monitor's every: %d %s %s", e.code, e.bp, e.msg);
+    seq_run_free(&r);
+    g_tick_cost = 250000u;   /* the tick runs 1 ms */
+    g_tick_cost_us = 700u;   /* planned 1.1 ms */
+    snprintf(src, sizeof(src), k_mon, "1200 * us");
+    CHECK(prep(&r, src, NULL, &e) == 0 && r.stx && r.stx->tick_plan_ns == 1100000u, "1.2 ms monitor: %s | %s", e.msg, e.fix);
+    seq_run_sync(&r);
+    res = r.result ? r.result : "";
+    if (getenv("PEEK")) printf("%s\n", res);
+    CHECK(!r.failed && r.mon[0].gaps == 0 && !strstr(res, "monitor_gap") && strstr(res, "\"planned_us\":1100") && r.mon[r.nmon].slipped == 0,
+          "the tick's time is planned: gaps %lu slipped %lu: %s", (unsigned long)r.mon[0].gaps, (unsigned long)r.mon[r.nmon].slipped, res);
+    seq_run_free(&r);
+    g_tick_cost = 750000u;   /* a tick of 3 ms against the plan's 1.1 ms: the overrun is not hidden */
+    CHECK(prep(&r, src, NULL, &e) == 0, "overrun: %s", e.msg);
+    seq_run_sync(&r);
+    res = r.result ? r.result : "";
+    CHECK(r.mon[0].gaps > 0 && strstr(res, "monitor_gap") && strstr(res, "\"max_us\":3000"), "overrun shows: gaps %lu: %s", (unsigned long)r.mon[0].gaps, res);
+    seq_run_free(&r);
+    g_tick_cost = 12500u;
+    g_tick_cost_us = 40u;
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 
