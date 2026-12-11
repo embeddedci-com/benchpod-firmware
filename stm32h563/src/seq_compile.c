@@ -1369,7 +1369,7 @@ static int parse_call(cc_t *cc, uint8_t sec, int result, uint8_t *local)
         }
         if (sec == SQ_SEC_SAFE && !strcmp(name, "dac_output") && !strcmp(ac->name, "volts") && !filled[k])
             return fail_s(cc, &last, "bp.dac_output in safe_state() needs a level", "bp.dac_output(\"cal1\", 0)");
-        if (!filled[k] && !(ac->flags & (SEQ_AF_OPT | SEQ_AF_DEF)) && !k_seq_argr[b->a0 + k].wiring) {
+        if (!filled[k] && !(ac->flags & (SEQ_AF_OPT | SEQ_AF_DEF | SEQ_AF_WIRE))) {
             char m[SEQ_MSG_MAX];
             cat(m, sizeof(m), "bp.", name, " needs the argument `", ac->name);
             return arg_fail(cc, b, &last, m, "");
