@@ -332,6 +332,9 @@ uint32_t seq_wait_react_ns(uint32_t timeout_us);
 #define SEQ_CAN_SOF_NS        4000u
 
 #define SEQ_GUARD_NS          5000u    /* interrupts are masked this long before the issue time */
+#define SEQ_CAP_ARM_ROOM_NS 30000u /* a trigger capture's start write is followed by the edge latch's arm (an FPGA strobe
+                                      transfer) and the started hook, unmasked: a step within 23 us after the start ran 2.6 to
+                                      6.3 us late (bench, 4.1.0). The planner keeps the steps' windows out of it. */
 #define SEQ_CHAIN_MARGIN_NS 2500u /* room for the executor's loop between two windows (bench: 0 left it 1.7 us late) */
 #define SEQ_WINDOW_MAX_NS     60000u   /* a masked window is never longer */
 #define SEQ_POST_GAP_NS       50000u   /* post operations run when the next window is further away */
