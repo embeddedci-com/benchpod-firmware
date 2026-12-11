@@ -2016,16 +2016,19 @@ uint32_t seq_serve_est;   /* ticks: how long answering a queued command takes (t
 uint32_t seq_serve_est_s;   /* the same for short commands (SEQ_SERVE_SHORT): a clock, a poll, a ping */
 /* Bench #357 round 4: one estimate, set by the pushes (1.1 ms), never fit between items 1 ms apart, so a clock read
    waited for the queue to run low (its p99 round trip grew 5.9 ms) though it takes a tenth of that */
-#define SEQ_SERVE_SHORT 160u
+#define SEQ_SERVE_SHORT 240u   /* a poll is about 165 B, a push of one item 260 */
 /* Longer ones by their length: a push of 8 took 1.26 ms, one of 1 far less, and the estimate the small ones had
-   pulled down (0.78 ms) let a push of 8 overrun the next item (bench #357 round 5, items 1.5 ms apart). */
-uint32_t seq_serve_rate;   /* ticks per 64 bytes of a long command (the most lately) */
+   pulled down (0.78 ms) let a push of 8 overrun the next item (bench #357 round 5, items 1.5 ms apart).
+   The length's part comes on top of a short command's time: by length alone a poll (0.37 ms for 163 B) made a push
+   of 8 (0.94 ms for 950 B) look like 2.2 ms, which no gap between items 2 ms apart fit; the pushes waited for the
+   ring to run empty and the worker's loop answered them together, items up to 1.4 ms late (bench #357 round 8). */
+uint32_t seq_serve_rate;   /* ticks per 64 bytes of a long command beyond seq_serve_est_s (the most lately) */
 SEQ_COLD static size_t serve_head(seq_run_t *r) { return r->h.head_len ? r->h.head_len(r->h.ctx) : SIZE_MAX; }
 SEQ_COLD static uint32_t serve_est(size_t n)
 {
-    if (n <= SEQ_SERVE_SHORT) return seq_serve_est_s;
+    if (n <= SEQ_SERVE_SHORT) return seq_serve_est_s ? seq_serve_est_s : seq_serve_est;   /* none answered yet: the long one's */
     if (n == SIZE_MAX || !seq_serve_rate) return seq_serve_est;
-    const uint64_t e = (uint64_t)seq_serve_rate * n / 64u;
+    const uint64_t e = seq_serve_est_s + (uint64_t)seq_serve_rate * n / 64u;
     return e > UINT32_MAX ? UINT32_MAX : (uint32_t)e;
 }
 SEQ_COLD static void serve_timed(seq_run_t *r)
@@ -2042,7 +2045,7 @@ SEQ_COLD static void serve_timed(seq_run_t *r)
     if (d > r->y_serve_max) r->y_serve_max = d;
     *est = d > *est ? d : *est - (*est - d) / 4u;
     if (n > SEQ_SERVE_SHORT && n != SIZE_MAX) {
-        const uint64_t q64 = (uint64_t)d * 64u / n;
+        const uint64_t q64 = (uint64_t)(d > seq_serve_est_s ? d - seq_serve_est_s : 0u) * 64u / n;
         const uint32_t q = q64 > UINT32_MAX ? UINT32_MAX : (uint32_t)q64;
         seq_serve_rate = q > seq_serve_rate ? q : seq_serve_rate - (seq_serve_rate - q) / 4u;
     }
@@ -2422,8 +2425,10 @@ SEQ_COLD static void tl_retire(seq_run_t *r, seq_tl_t *tl)
    answered (look again), 2 nothing queued (the caller returns pending), 3 nothing queued and a guard's monitors or
    tasks run (the body holds to end_t, then looks again), 0 the body ends (closing and nothing queued, or stopping:
    the queue is dropped). */
+SEQ_COLD static bool tl_held(const seq_run_t *r) { return r->phase == SEQ_PH_BODY && !r->ci && r->tl->state == SEQ_TL_OPEN; }
 SEQ_COLD static int tl_body(seq_run_t *r)
 {
+    if (r->phase != SEQ_PH_BODY || !((r->next >= r->pend && !r->ci) || r->failed || r->aborted || r->trip)) return 0;
     seq_tl_t *tl = r->tl;
     if (tl->busy) {
         if (r->res[tl->base + (tl->tail & (tl->depth - 1u))].ran) tl_retire(r, tl);
@@ -2496,7 +2501,7 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
         if (r->h.link) link_check(r, now_ext(r));
         async_poll(r, false);
         /* a timeline: its next item, or idle (the body's cursor; any cursor when the run stops: the queue is dropped) */
-        if (r->tl && r->phase == SEQ_PH_BODY && ((r->next >= r->pend && !r->ci) || r->failed || r->aborted || r->trip)) {
+        if (r->tl) {   /* out of line: seq_pump is the hard steps' path, kept as main has it (bench 7c) */
             const int tb = tl_body(r);
             if (tb == 2) return SEQ_PUMP_PENDING;
             if (tb == 1) continue;
@@ -2522,7 +2527,7 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
                 while (now_ext(r) < e) { }
             }
         }
-        if (at_end && !stop && r->tl && r->phase == SEQ_PH_BODY && !r->ci && r->tl->state == SEQ_TL_OPEN) continue;   /* held: look again */
+        if (at_end && !stop && r->tl && tl_held(r)) continue;   /* held: look again */
         if (at_end || stop) {
             const int rc = sec_end(r);
             if (rc >= 0) return rc;
