@@ -5219,7 +5219,7 @@ it with `timeline`, `async: true` and `link_timeout_ms` (required: the host's po
 
 ```json
 {"status":"ok","data":{"started":true,"run_id":12,"status":"running",
- "timeline":{"epoch_us":81234567,"now_us":81240012,"depth":32,"batch_max":4}}}
+ "timeline":{"epoch_us":81234567,"now_us":81240012,"depth":32,"batch_max":8}}}
 ```
 
 `epoch_us` is the pod's uptime clock (microseconds) at the run's clock zero: a command's time `t_ns` counts
