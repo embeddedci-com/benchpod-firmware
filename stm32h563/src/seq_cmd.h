@@ -61,6 +61,8 @@ typedef struct {
     /* Fault sets switched by an edge (seq_hooks_t, gateware v71); NULL: refused. */
     bool (*fs_edge_avail)(void *ctx);
     int  (*fs_edge_hit)(void *ctx);
+    int  (*sensor_param)(void *ctx, const char *inst, const char *param, uint8_t *slot, uint8_t *pidx);
+    int  (*sensor_tick)(void *ctx, unsigned n, const uint8_t *slot, const uint8_t *pidx, const double *val);
     int  (*wait_pin)(void *ctx, unsigned la);
     int  (*uart)(void *ctx, int op, unsigned rx, unsigned tx, uint32_t baud, uint8_t *buf, size_t cap);
     int  (*can)(void *ctx, int op, uint8_t *buf, size_t cap);

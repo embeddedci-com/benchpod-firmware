@@ -16,6 +16,7 @@
 #include "seq_prog.h"
 #include "seq_split.h"
 #include "seq_cap.h"
+#include "sensor_def.h"   /* sd_stim_t: a stimulus's player */
 
 /* The sequence clock: a free-running 32-bit counter at this rate (TIM5 on the pod); the executor
    extends it to 64 bits, so a run may last an hour. */
@@ -124,6 +125,13 @@ typedef struct {
        read, no SPI frame (one would defer the replay). NULL: edge sets are refused. */
     bool (*fs_edge_avail)(void *ctx);
     int  (*fs_edge_hit)(void *ctx);
+    /* Stimuli on emulated sensors (phase 5c). param (prepare): the running instance `inst` and its param `param`: 0 with
+       its slot and the param's index, -1 no such instance running, -2 no such param, -3 a loaded stimulus (sensor_stimulus)
+       drives that param now. tick (the executor's sensor tick, interrupts on): set each (slot, param) to its value, then
+       what the sensor manager's poll does (fault durations, the loaded stimulus, the register images); 0 or <0. NULL: a
+       stimulus is refused. */
+    int  (*sensor_param)(void *ctx, const char *inst, const char *param, uint8_t *slot, uint8_t *pidx);
+    int  (*sensor_tick)(void *ctx, unsigned n, const uint8_t *slot, const uint8_t *pidx, const double *val);
     /* Prepare only: does the pod drive this LA pin now (an output, a bus or an emulation that drives it)? 1 yes, 0 no.
        Called in program order, so the steps before it count (split_prep follows them). NULL: not checked. */
     int  (*wait_pin)(void *ctx, unsigned la);
@@ -321,6 +329,9 @@ typedef struct {
                                             3.9 us late and a hard one missed its edge, every run) */
 #define SEQ_FS_POST_NS       5000u       /* a fault set's bounded action: its table update after the frame */
 #define SEQ_FS_BEST_NS       300000u     /* a fault set's best-effort action (bp.sensor.fault, bp.can.fault): its handler */
+#define SEQ_TICK_HZ          100u        /* the sensor tick (stimuli): its rate */
+#define SEQ_TICK_NS          400000u     /* and its cost per sensor instance it steps (the sensor manager's update) */
+#define SEQ_MON_TICK         4u          /* seq_mon_t.on_fail of the sensor tick (after the program's monitors) */
 #define SEQ_MON_LOAD_PCT     40u         /* the monitors together, of the executor */
 #define SEQ_MON_COLD_NS      10000u      /* a sample's room before a timed step's window: the step's code runs cold after it
                                             (bench: a hard step's prep 9.9 us after samples, 3.2 us without) */
@@ -473,6 +484,31 @@ typedef struct {
     uint8_t    stop;                  /* the body ended: never armed again */
 } seq_fsets_t;
 
+/* Stimuli on emulated sensors (phase 5c, version 5): one block on the run's heap (seq_stim_prep, the seqx pass): the table,
+   then each stimulus's player program (sensor_stim_int.h, 8-byte aligned). The sensor tick (a monitor entry with on_fail
+   SEQ_MON_TICK, after the program's monitors) steps the running ones. */
+enum { SEQ_STS_IDLE = 0, SEQ_STS_RUN, SEQ_STS_END, SEQ_STS_STOP };
+typedef struct {
+    sd_stim_t st;                     /* the player (sensor_stim.c) */
+    uint16_t  step, tgt_str, name;    /* its STIM step, its target and name (STR offsets, name SQ_NONE none) */
+    uint8_t   slot, pidx;             /* the sensor instance's slot and the param's index */
+    uint8_t   tgt;                    /* the first stimulus on the same target (the stops and stimulus_done) */
+    uint8_t   state;                  /* SEQ_STS_* */
+    uint8_t   repeat, stop_step;      /* stopped by: 1 a stimulus_stop step, 2 another stimulus on the target, 3 the run's end */
+    uint64_t  start;                  /* ticks */
+    int32_t   start_us, stop_us;      /* from the body's first t0 (-1 none) */
+    uint32_t  ticks, late;            /* ticks it was stepped by, of them late by more than a period */
+    double    dur;                    /* one pass (s) */
+    double    last;                   /* the last value it set */
+} seq_stim_t;
+typedef struct {
+    uint8_t    n, ninst;              /* stimuli, sensor instances they drive */
+    uint8_t    last[SQ_STIM_MAX];     /* by target (seq_stim_t.tgt): 1 + the stimulus started on it last, 0 none */
+    uint32_t   tick_max;              /* ticks: the longest tick */
+    seq_stim_t s[SQ_STIM_MAX];
+} seq_stims_t;
+bool seq_stim_done(const struct seq_run *r, unsigned k);   /* stimulus_done (seq_run.c) */
+
 typedef struct seq_run {
     seq_hooks_t h;
     uint8_t    *prog;                 /* the program (copy) */
@@ -610,8 +646,8 @@ typedef struct seq_run {
     uint64_t    busy;                 /* ticks the executor was busy in the body (windows, arms, posts, samples): load_pct */
     uint64_t    mon_busy;             /* of it the monitors' samples */
     uint64_t    body_end;             /* ticks: when the body ended (load_pct) */
-    seq_mon_t   mon[SEQ_MON_MAX];
-    uint8_t     nmon;
+    seq_mon_t   mon[SEQ_MON_MAX + 1u];   /* the program's, then the sensor tick (ntick) */
+    uint8_t     nmon, ntick;
     uint8_t     mon_on;               /* monitors sampling */
     seq_md_t    md[SEQ_MD_MAX];
     uint8_t     nmd;
@@ -626,6 +662,7 @@ typedef struct seq_run {
     uint8_t     ci;                   /* the running cursor: 0 the body, k task k */
     /* phase 5c: fault sets */
     seq_fsets_t *fsx;                 /* NULL: none */
+    seq_stims_t *stx;                 /* NULL: none */
 } seq_run_t;
 enum { SEQ_PH_SETUP = 0, SEQ_PH_BODY, SEQ_PH_FINALLY, SEQ_PH_SAFE, SEQ_PH_DONE };
 enum { SEQ_FC_NONE = 0, SEQ_FC_WAIT, SEQ_FC_START, SEQ_FC_DEADLINE, SEQ_FC_MONITOR, SEQ_FC_CONNECTION, SEQ_FC_MAX_DURATION, SEQ_FC_TIMING };
@@ -655,6 +692,7 @@ void seq_run_free(seq_run_t *r);
 #define SEQ_PREP_MORE 99
 int seq_cap_prep(seq_run_t *r, seq_err_t *err);
 int seq_fs_prep(seq_run_t *r, seq_err_t *err);   /* the fault sets' table (seq_fset.c) */
+int seq_stim_prep(seq_run_t *r, seq_err_t *err); /* the stimuli and the sensor tick (seq_stim.c) */
 int seq_prep_x(seq_run_t *r, seq_err_t *err);
 
 /* seq_result.c (xip_seq on the pod): not called by seq_run.c except through seq_hooks_t.result. */

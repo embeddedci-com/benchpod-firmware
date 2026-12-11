@@ -639,6 +639,35 @@ static int h_serve(void *c) { (void)c; g_serves++; g_clock += g_serve_cost; retu
 
 static uint32_t h_misses(void *c, bool clear) { (void)c; if (clear) g_miss_clears++; return g_miss_val; }
 
+/* 5c-2a: the sensor manager's side of a stimulus. Instance "t1" (slot 1) has params temp (2) and hum (3); "ld" is
+   driven by a loaded stimulus. The tick records the values it was given and costs g_tick_cost. */
+static unsigned g_ticks_n, g_tick_vals;
+static double g_tick_last[4];
+static uint64_t g_tick_cost = 12500u;   /* 50 us */
+static int h_sensor_param(void *c, const char *inst, const char *param, uint8_t *slot, uint8_t *pidx)
+{
+    (void)c;
+    if (!strcmp(inst, "ld")) return -3;
+    if (strcmp(inst, "t1")) return -1;
+    if (!strcmp(param, "temp")) *pidx = 2;
+    else if (!strcmp(param, "hum")) *pidx = 3;
+    else return -2;
+    *slot = 1;
+    return 0;
+}
+static int h_sensor_tick(void *c, unsigned n, const uint8_t *slot, const uint8_t *pidx, const double *val)
+{
+    (void)c;
+    g_ticks_n++;
+    for (unsigned i = 0; i < n; i++) {
+        CHECK(slot[i] == 1 && (pidx[i] == 2 || pidx[i] == 3), "tick target %u.%u", slot[i], pidx[i]);
+        g_tick_last[pidx[i]] = val[i];
+        g_tick_vals++;
+    }
+    g_clock += g_tick_cost;
+    return 0;
+}
+
 static const seq_hooks_t k_pod = {
     .exec = h_exec, .gate = h_gate, .ticks = h_ticks, .idle = h_idle, .aborted = h_aborted, .wire = h_wire, .alloc = h_alloc,
     .release = h_free, .result = h_result, .split_prep = seq_pod_split_prep, .split_session = seq_pod_split_session,
@@ -646,6 +675,7 @@ static const seq_hooks_t k_pod = {
     .hard_avail = h_hard_avail, .hard_arm = h_hard_arm, .hard_fire = h_hard_fire, .hard_wait = h_hard_wait, .hard_status = h_hard_status,
     .hard_edge = h_hard_edge, .wait_pin = h_wait_pin, .uart = h_uart, .sleep_until = h_sleep_until, .misses = h_misses,
     .fs_edge_avail = h_fs_edge_avail, .fs_edge_hit = h_fs_edge_hit,
+    .sensor_param = h_sensor_param, .sensor_tick = h_sensor_tick,
 };
 
 static _Alignas(8) uint8_t g_work[SEQ_CC_WORK + 64];
@@ -3235,6 +3265,68 @@ static void test_async_timing(void)
     seq_run_free(&r);
 }
 
+/* 5c-2a: stimulus() on an emulated sensor's param, stepped by the sensor tick */
+static void test_stimulus(void)
+{
+    printf("  stimulus: the sensor tick, segments, stop, refusals\n");
+    seq_run_t r; seq_err_t e;
+    hard_reset();
+    g_hard = false;
+    /* no stimulus: no tick */
+    CHECK(prep(&r, "def f(bp):\n    try:\n        sleep(1 * ms)\n    finally:\n        pass\n", NULL, &e) == 0, "plain: %s", e.msg);
+    CHECK(r.ntick == 0 && !r.stx, "no tick without a stimulus");
+    seq_run_free(&r);
+    /* a ramp 20 -> 30 over 100 ms in a 200 ms body: it ends at 30 and holds */
+    g_ticks_n = g_tick_vals = 0;
+    CHECK(prep(&r, "def f(bp):\n    try:\n        stimulus(\"t1.temp\", hold(20, 10 * ms), ramp(20, 30, 90 * ms), name=\"warm\")\n"
+                   "        sleep(200 * ms)\n    finally:\n        pass\n", NULL, &e) == 0, "prepare ramp: %s | %s", e.msg, e.fix);
+    CHECK(r.ntick == 1 && r.stx && r.stx->n == 1 && r.mon[r.nmon].on_fail == SEQ_MON_TICK, "the tick entry");
+    seq_run_sync(&r);
+    const char *res = r.result ? r.result : "";
+    if (getenv("PEEK")) printf("%s\n", res);
+    const seq_stim_t *s = r.stx ? &r.stx->s[0] : NULL;
+    CHECK(!r.failed && s && s->state == SEQ_STS_END && s->ticks >= 9 && s->ticks <= 12, "ramp ran: ticks %lu state %u: %s",
+          s ? (unsigned long)s->ticks : 0ul, s ? s->state : 0u, res);
+    CHECK(g_tick_last[2] == 30.0 && g_ticks_n >= 18 && g_ticks_n <= 22, "tick values: last %g, %u ticks", g_tick_last[2], g_ticks_n);
+    CHECK(strstr(res, "\"stimuli\":[{\"target\":\"t1.temp\",\"name\":\"warm\"") && strstr(res, "\"stopped\":\"end\"") &&
+          strstr(res, "\"last\":30") && strstr(res, "\"sensor_tick\":{\"tick_hz\":100"), "result: %s", res);
+    seq_run_free(&r);
+    /* a repeating sine, then a second stimulus on the same target restarts it; stimulus_stop on hum */
+    CHECK(prep(&r, "def f(bp):\n    try:\n        stimulus(\"t1.temp\", sine(25, 2, 20 * ms, 0, 20 * ms), repeat=True)\n"
+                   "        stimulus(\"t1.hum\", hold(40, 1 * ms))\n        sleep(50 * ms)\n"
+                   "        stimulus(\"t1.temp\", step(10))\n        stimulus_stop(\"t1.hum\")\n        sleep(50 * ms)\n"
+                   "    finally:\n        stimulus_stop(\"t1.temp\")\n", NULL, &e) == 0, "prepare sine: %s | %s", e.msg, e.fix);
+    seq_run_sync(&r);
+    res = r.result ? r.result : "";
+    if (getenv("PEEK")) printf("%s\n", res);
+    CHECK(!r.failed && r.stx && r.stx->n == 3 && r.stx->s[0].state == SEQ_STS_STOP && r.stx->s[0].stop_step == 2u &&
+          r.stx->s[2].tgt == r.stx->s[0].tgt, "restart: %s", res);
+    CHECK(g_tick_last[2] == 10.0 && g_tick_last[3] == 40.0 && strstr(res, "\"stopped\":\"restart\""), "values after the restart: %g %g", g_tick_last[2], g_tick_last[3]);
+    seq_run_free(&r);
+    /* refusals: BP0117 reasons */
+    CHECK(prep(&r, "def f(bp):\n    try:\n        stimulus(\"t9.temp\", step(1))\n        sleep(1 * ms)\n    finally:\n        pass\n", NULL, &e) == SEQ_E_STIM &&
+          !strcmp(e.bp, "target") && strstr(e.msg, "t9"), "no instance: %d %s %s", e.code, e.bp, e.msg);
+    seq_run_free(&r);
+    CHECK(prep(&r, "def f(bp):\n    try:\n        stimulus(\"t1.nope\", step(1))\n        sleep(1 * ms)\n    finally:\n        pass\n", NULL, &e) == SEQ_E_STIM &&
+          !strcmp(e.bp, "target") && strstr(e.msg, "nope"), "no param: %d %s %s", e.code, e.bp, e.msg);
+    seq_run_free(&r);
+    CHECK(prep(&r, "def f(bp):\n    try:\n        stimulus(\"ld.temp\", step(1))\n        sleep(1 * ms)\n    finally:\n        pass\n", NULL, &e) == SEQ_E_STIM &&
+          !strcmp(e.bp, "stim_loaded"), "loaded: %d %s %s", e.code, e.bp, e.msg);
+    seq_run_free(&r);
+    CHECK(prep(&r, "def f(bp):\n    try:\n        stimulus(\"t1.temp\", sine(1, 1, 0 * ms, 0, 10 * ms))\n        sleep(1 * ms)\n    finally:\n        pass\n", NULL, &e) == SEQ_E_STIM &&
+          !strcmp(e.bp, "segments"), "period 0: %d %s %s", e.code, e.bp, e.msg);
+    seq_run_free(&r);
+    /* a loaded stimulus started by the sequence gets the tick too (the manager's update runs on it) */
+    CHECK(prep(&r, "def f(bp):\n    try:\n        bp.sensor.stimulus_start()\n        sleep(30 * ms)\n    finally:\n        bp.sensor.stimulus_stop()\n", NULL, &e) == 0,
+          "prepare loaded: %s", e.msg);
+    CHECK(r.ntick == 1 && r.stx && r.stx->n == 0, "a tick for sensor_stimulus_start");
+    g_ticks_n = 0;
+    seq_run_sync(&r);
+    CHECK(!r.failed && g_ticks_n >= 2, "ticks %u", g_ticks_n);
+    seq_run_free(&r);
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -3266,6 +3358,7 @@ int main(void)
     test_fset_restore_pins();
     test_fset_conditions();
     test_fset_edges();
+    test_stimulus();
     test_wake_steps();
     test_trip_no_yield();
     test_task_hard();

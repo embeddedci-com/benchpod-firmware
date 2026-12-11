@@ -40,7 +40,7 @@ void seq_run_free(seq_run_t *r)
 {
     if (!r->h.release) return;
     r->h.release(r->prog); r->h.release(r->pool); r->h.release(r->steps); r->h.release(r->res); r->h.release(r->reply); r->h.release(r->result);
-    r->h.release(r->ostat); r->h.release(r->occ); r->h.release(r->rdata); r->h.release(r->tk); r->h.release(r->fsx); r->fsx = NULL; r->ostat = NULL; r->occ = NULL; r->rdata = NULL;
+    r->h.release(r->ostat); r->h.release(r->occ); r->h.release(r->rdata); r->h.release(r->tk); r->h.release(r->fsx); r->fsx = NULL; r->h.release(r->stx); r->stx = NULL; r->ostat = NULL; r->occ = NULL; r->rdata = NULL;
     r->tk = NULL;
     r->reply = NULL; r->prog = NULL; r->pool = NULL; r->steps = NULL; r->res = NULL; r->result = NULL;
 }
@@ -125,6 +125,12 @@ static int deval(const seq_run_t *r, uint16_t expr, unsigned depth, double *out)
             const unsigned k = *ip++;
             if (sp >= 16u) return SEQ_EV_ERR;
             st[sp++] = r->fsx && ((r->fsx->on >> (k & 7u)) & 1u) ? 1.0 : 0.0;
+            continue;
+        }
+        if (op == SQ_OP_SD) {   /* 1 once the last stimulus started on that one's target has ended */
+            const unsigned k = *ip++;
+            if (sp >= 16u) return SEQ_EV_ERR;
+            st[sp++] = seq_stim_done(r, k) ? 1.0 : 0.0;
             continue;
         }
         if (op == SQ_OP_K || op == SQ_OP_P || op == SQ_OP_L || op == SQ_OP_RES || op == SQ_OP_I || op == SQ_OP_V) {
@@ -314,6 +320,7 @@ __attribute__((noinline, optimize("Os")))
 #endif
 static void fs_switch(seq_run_t *r, unsigned k, bool on, unsigned at, uint8_t src);
 static void md_update(seq_run_t *r);
+static void stim_step(seq_run_t *r, const seq_pstep_t *st);
 static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t issued)
 {
     const seq_pstep_t *st = &r->steps[i];
@@ -369,6 +376,7 @@ static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t issued)
         rs->ran = 2;
         faultm(r, i, SEQ_FM_FAIL);
     } else if (st->kind == SQ_K_FSW) fs_switch(r, st->id, (st->flags & SQ_SF_ON) != 0u, i, SEQ_FSS_STEP);
+    else if (st->kind == SQ_K_STIM || st->kind == SQ_K_STIM_STOP) stim_step(r, st);
 }
 
 /* ---- split steps ---- */
@@ -1551,7 +1559,7 @@ SEQ_COLD static void miss_count(seq_run_t *r, const seq_pstep_t *st, unsigned i)
 SEQ_COLD static uint64_t mon_next(seq_run_t *r)
 {
     uint64_t n = UINT64_MAX;
-    for (unsigned k = 0; k < r->nmon; k++) {
+    for (unsigned k = 0; k < r->nmon + r->ntick; k++) {
         seq_mon_t *m = &r->mon[k];
         if (m->state != 1u) continue;
         if (m->due > m->end) { m->state = 2; r->mon_on--; continue; }
@@ -1564,7 +1572,7 @@ SEQ_COLD static uint64_t mon_next(seq_run_t *r)
 SEQ_COLD static int mon_pick(seq_run_t *r, uint64_t now, uint64_t nw)
 {
     if (mon_next(r) > now) return -1;
-    for (unsigned k = 0; k < r->nmon; k++) {
+    for (unsigned k = 0; k < r->nmon + r->ntick; k++) {
         const seq_mon_t *m = &r->mon[k];
         /* a when=/until= that may switch its set now: the room holds the switch too */
         const uint32_t sw = m->on_fail == SQ_MON_SWITCH && r->fsx && (((r->fsx->on >> SQ_SF_SLOT(r->steps[m->step].flags)) & 1u) != 0u) !=
@@ -1595,9 +1603,88 @@ SEQ_COLD static bool mon_switch(seq_run_t *r, seq_mon_t *m, uint64_t b0, const d
 }
 
 /* One sample: the reads (their bounded frames, now), the condition, the stats; a confirmed violation acts. */
+/* ---- stimuli on emulated sensors (phase 5c): their steps and the sensor tick ---- */
+
+bool seq_stim_done(const seq_run_t *r, unsigned k)
+{
+    const seq_stims_t *sx = r->stx;
+    if (!sx || k >= sx->n) return false;
+    const unsigned j = sx->last[sx->s[k].tgt];
+    return j && sx->s[j - 1u].state == SEQ_STS_END;
+}
+
+/* STIM: the stimulus starts now (one running on its target stops); STIM_STOP: the target's stops (it holds its value). */
+SEQ_COLD static void stim_step(seq_run_t *r, const seq_pstep_t *st)
+{
+    seq_stims_t *sx = r->stx;
+    if (!sx || st->id >= sx->n) return;
+    const uint64_t now = now_ext(r);
+    const int32_t us = sto_us((int64_t)(now - r->t0b));
+    const unsigned tg = sx->s[st->id].tgt;
+    for (unsigned k = 0; k < sx->n; k++) {
+        seq_stim_t *s = &sx->s[k];
+        if (s->tgt != tg || s->state != SEQ_STS_RUN) continue;
+        s->state = SEQ_STS_STOP;
+        s->stop_us = us;
+        s->stop_step = st->kind == SQ_K_STIM ? 2u : 1u;
+    }
+    if (st->kind != SQ_K_STIM) return;
+    seq_stim_t *s = &sx->s[st->id];
+    s->state = SEQ_STS_RUN;
+    s->start = now;
+    s->start_us = us;
+    s->stop_us = -1;
+    s->stop_step = 0;
+    sx->last[tg] = (uint8_t)(st->id + 1u);
+    if (r->ntick) {   /* its first value at the tick's next room */
+        seq_mon_t *m = &r->mon[r->nmon];
+        if (m->state == 1u && m->due > now) m->due = now;
+    }
+}
+
+/* The sensor tick: the running stimuli's values at their time, set by the sensor manager with its update. */
+SEQ_COLD static void stim_tick(seq_run_t *r, seq_mon_t *m)
+{
+    seq_stims_t *sx = r->stx;
+    const uint64_t b0 = now_ext(r);
+    const bool late = b0 - m->due > m->every;
+    uint8_t slot[SQ_STIM_MAX], pidx[SQ_STIM_MAX];
+    double val[SQ_STIM_MAX];
+    unsigned n = 0;
+    for (unsigned k = 0; sx && k < sx->n; k++) {
+        seq_stim_t *s = &sx->s[k];
+        if (s->state != SEQ_STS_RUN) continue;
+        double t = (double)(b0 - s->start) / (double)SEQ_TICKS_PER_S;
+        if (!s->repeat && t >= s->dur) {   /* past its segments: the last value, then it holds */
+            t = s->dur;
+            s->state = SEQ_STS_END;
+            s->stop_us = s->start_us + (int32_t)(s->dur * 1e6 + 0.5);   /* its segments' end (the tick that saw it is later) */
+        }
+        val[n] = sd_stim_value(&s->st, 0, t);
+        s->last = val[n];
+        slot[n] = s->slot;
+        pidx[n] = s->pidx;
+        n++;
+        s->ticks++;
+        if (late) s->late++;
+    }
+    if (r->h.sensor_tick && r->h.sensor_tick(r->h.ctx, n, slot, pidx, val) != 0) m->errors++;
+    const uint64_t b1 = now_ext(r);
+    const uint64_t slip = b0 - m->due;
+    if (slip > ns_ticks(5000u)) { m->slipped++; if (slip > m->max_slip) m->max_slip = (uint32_t)(slip > 0xFFFFFFFFu ? 0xFFFFFFFFu : slip); }
+    if (sx && b1 - b0 > sx->tick_max) sx->tick_max = (uint32_t)(b1 - b0 > 0xFFFFFFFFu ? 0xFFFFFFFFu : b1 - b0);
+    m->samples++;
+    m->last = b0;
+    m->hold0 = r->hold;
+    while (m->due <= b1) m->due += m->every;
+    r->busy += b1 - b0;
+    r->mon_busy += b1 - b0;
+}
+
 SEQ_COLD static void mon_sample(seq_run_t *r, unsigned k)
 {
     seq_mon_t *m = &r->mon[k];
+    if (m->on_fail == SEQ_MON_TICK) { stim_tick(r, m); return; }
     if (r->post_next < r->next) {   /* a body read's post first: the sample's read would overwrite its value */
         if (r->async >= 0) return;
         posts(r);
@@ -1814,7 +1901,7 @@ SEQ_COLD static void mon_step(seq_run_t *r, const seq_pstep_t *st)
 /* The body ended: the monitors stop. */
 SEQ_COLD static void mon_stop(seq_run_t *r, uint64_t now)
 {
-    for (unsigned k = 0; k < r->nmon; k++) {
+    for (unsigned k = 0; k < r->nmon + r->ntick; k++) {
         seq_mon_t *m = &r->mon[k];
         if (m->state == 1u) { m->state = 2; if (now < m->end) m->end = now; }
     }
@@ -1931,6 +2018,13 @@ SEQ_COLD static int sec_end(seq_run_t *r)
         while (r->pend > r->next && r->steps[r->pend - 1u].sec != SQ_SEC_BODY) r->pend--;   /* the tasks' ranges, the monitors' reads */
         r->t0 = r->tb = r->t0b = now_ext(r) + r->lead[1];
         r->link_seen = r->t0b;
+        if (r->ntick) {   /* the sensor tick runs while the body does */
+            seq_mon_t *m = &r->mon[r->nmon];
+            m->state = 1;
+            m->start = m->due = r->t0b;
+            m->end = UINT64_MAX;
+            r->mon_on++;
+        }
         r->pump_in = 0;   /* hard_sync's 10 ms went to idle calls */
         if (r->hard_ok) {   /* t0 on the FPGA counter (Q16; the double for the result) */
             r->ht0_q = (r->hl_ts << 16) + (int64_t)mulq32(r->t0 - r->hl_tick, r->h_kq);
@@ -2016,7 +2110,7 @@ SEQ_COLD static void pump_init(seq_run_t *r)
     r->c_min = UINT64_MAX;
     r->pend = 0;
     while (r->pend < r->nsteps && r->steps[r->pend].sec == SQ_SEC_SETUP) r->pend++;
-    for (unsigned k = 0; k < r->nmon; k++) r->mon[k].first_viol = -1;
+    for (unsigned k = 0; k < r->nmon + r->ntick; k++) r->mon[k].first_viol = -1;
 }
 
 /* An abort (fm SEQ_FM_ABORTED) or the body's timeout: the fault and the trip. */

@@ -12,6 +12,7 @@
 #include "bp_log.h"
 #include "seq_clock.h"
 #include "seq_cmd.h"
+#include "sensor_mgr.h"
 #include "seq_port.h"
 #include "seq_pod.h"
 #include "i2c_bus.h"          /* i2c_bus_seq_start: bounded power steps */
@@ -124,6 +125,8 @@ static int p_hard_edge(void *c, uint8_t cfg) { (void)c; return fpga_strobe_xfer(
 /* v71: an edge set's latch on BUSY (PG1) while STROBE_EDGE bit 6 is set: a GPIO read, no frame to defer the replay */
 static bool p_fs_edge_avail(void *c) { (void)c; return gw_caps()->strobe_edge_busy && fpga_strobe_init() == 0; }
 static int p_fs_edge_hit(void *c) { (void)c; return signal_engine_busy_line() ? 1 : 0; }
+static int p_sensor_param(void *c, const char *inst, const char *param, uint8_t *slot, uint8_t *pidx) { (void)c; return sm_seq_param(inst, param, slot, pidx); }
+static int p_sensor_tick(void *c, unsigned n, const uint8_t *slot, const uint8_t *pidx, const double *val) { (void)c; return sm_seq_tick(n, slot, pidx, val); }
 static int p_wait_pin(void *c, unsigned la) { (void)c; return la_fn_drives(la_pins_fn(la), la_pins_gpio(la)) ? 1 : 0; }
 
 /* bp.uart.wait_for: the soft UART, armed for the wait unless a UART session holds it. As a UART session opens it:
@@ -188,6 +191,7 @@ static seq_ports_t k_ports = {
     .hard_avail = p_hard_avail, .hard_arm = p_hard_arm, .hard_fire = p_hard_fire, .hard_wait = p_hard_wait, .hard_status = p_hard_status,
     .hard_edge = p_hard_edge, .wait_pin = p_wait_pin, .uart = p_uart, .can = p_can,
     .fs_edge_avail = p_fs_edge_avail, .fs_edge_hit = p_fs_edge_hit,
+    .sensor_param = p_sensor_param, .sensor_tick = p_sensor_tick,
     .sleep_until = p_sleep_until, .serve = hw_worker_serve_light, .busy_head = hw_worker_busy_head, .serve_parts = hw_worker_serve_parts, .warm = seq_clock_warm, .misses = seq_clock_misses,
 };
 
@@ -213,6 +217,7 @@ static const struct { uint8_t e, bp, a[BP_ERR_ARGS_MAX]; } k_sa[] = {
     { SEQ_E_WAIT, BP_E_SEQ_WAIT_UNAVAILABLE, { SA(STEP, STEP), SA(LINE, LINE), SA(REASON, BP), SA(DETAIL, MSG), SA(FIX, FIX) } },
     { SEQ_E_MONITOR, BP_E_SEQ_MONITOR_UNAVAILABLE, { SA(STEP, STEP), SA(LINE, LINE), SA(REASON, BP), SA(DETAIL, MSG), SA(FIX, FIX) } },
     { SEQ_E_FSET, BP_E_SEQ_FAULT_SET_UNAVAILABLE, { SA(STEP, STEP), SA(LINE, LINE), SA(REASON, BP), SA(DETAIL, MSG), SA(FIX, FIX) } },
+    { SEQ_E_STIM, BP_E_SEQ_STIMULUS_UNAVAILABLE, { SA(STEP, STEP), SA(LINE, LINE), SA(REASON, BP), SA(DETAIL, MSG), SA(FIX, FIX) } },
     { SEQ_E_RESOURCE, BP_E_SEQ_RESOURCE_SHARED, { SA(STEP, STEP), SA(LINE, LINE), SA(TASK, TASK), SA(RESOURCE, BP), SA(OTHER, OTHER), SA(OTHER_TASK, OTASK),
                                                   SA(OTHER_LINE, OLINE), SA(FIX, FIX) } },
     { SEQ_E_TOO_MANY_STEPS, BP_E_SEQ_TOO_MANY_STEPS, { SA(DETAIL, MSG) } },
