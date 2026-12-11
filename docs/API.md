@@ -5023,6 +5023,71 @@ for the result, after the capture ended; nothing in between uses the W25Q.
 the whole window needs), for the newest gateware and no DAC waveform; the pod's own plan can lower the rate
 or the depth.
 
+<a id="capture-step"></a>
+### Capture as a step
+
+`bp.capture(...)` in the body records the same way as the run option, but around its own step: the window
+counts from the step's planned time `T` instead of from t0 and the body's end.
+
+```python
+def alarm_latency(bp):
+    try:
+        bp.gpio("FAULT_IN").high()
+        sleep(10 * ms)
+        bp.capture(la=["ALARM", "LA6"], trigger=rising("ALARM"), pre=1 * ms, post=2 * ms, timeout=50 * ms)
+        bp.gpio("FAULT_IN").low()
+        sleep(60 * ms)
+    finally:
+        bp.gpio("FAULT_IN").low()
+```
+
+| Argument | Value | Default |
+|----------|-------|---------|
+| `la` | a list of LA channels: numbers, `"LA5"` or wiring names | none |
+| `adc` | `True` (as routed) or a source: `"ext"`, `"cal1"`, `"cal2"`, `"current_in"` | no ADC |
+| `rate_hz`, `adc_rate_hz` | the LA and ADC rates, as `rate_hz` above (at most 12 MS/s, 400 kS/s) | the fastest LA rate that holds the window; ADC 400 kS/s |
+| `pre`, `post` | seconds before and after (`1 * ms`): without a trigger the window is `[T - pre, T + post]`; with one, `post` after the edge and up to `pre` before it | 0, 1 ms |
+| `trigger` | `rising(pin)`, `falling(pin)` or `edge(pin)` on the gateware's edge latch | none |
+| `timeout` | with `trigger`: how long from `T` it waits for the edge (needed with `trigger`) | |
+| `require_trigger` | `True`: no edge within `timeout` is a fault (category `capture_timeout`) | `False` |
+
+`la` or `adc` must be there. Every value is known before the run.
+
+- **No trigger:** it records `[T - pre, T + post]` and ends by itself. `pre` reaching before t0 is refused.
+- **Trigger:** it records from `T` with the latch armed. At the edge `E` it stops at `E + post`; the window it
+  keeps is `[max(T, E - pre), E + post]` (the samples run from `T`; `window_us` says which part is the window).
+  No edge by `T + timeout`: it stops there with `"triggered": false`, a fault only with `require_trigger=True`.
+  The pod polls the latch every 50 us; the edge's time is the FPGA's timestamp (`exact`).
+- **The start write** is planned like the run option's (masked, about 28 us): at its time between the body's
+  windows, earlier when one is in the way, or before t0 (the body's lead) when `T` is near t0.
+- The body's steps go on while it records (they do not wait for it). After `finally` the pod waits for its end,
+  and `capture_read` reads it as above.
+
+Refused before anything moves, `BP0112` (`seq_capture_unavailable`) with these reasons besides the run option's:
+
+| `reason` | When |
+|----------|------|
+| `one_capture` | a second `bp.capture()`, or the step with the run option `capture` |
+| `memory` | the window (`pre + post`, or `timeout + post` with a trigger) does not fit the sample memory at the rate asked; the message names the rate that fits (`rate_hz=...`) |
+| `pre_before_t0` | `pre` reaches before t0 |
+| `anchor` | a wait or control flow before the step in the body, or `start_on` (its start is timed from t0; not yet) |
+| `latch_in_use` | a trigger with an edge `bp.wait_for` after it, or an edge-switched fault set (one edge latch) |
+| `engine` | `adc_read` or `adc_range` in the body or `finally`, or an ADC monitor (the capture engine is the capture's) |
+| `schedule` | no room for the start write between the steps before the window |
+| `args` | a channel or value out of range |
+
+The compiler refuses it in `setup()`, `finally` and `safe_state()` (`SEQ_E_SYNTAX`), and inside an `if`, a loop, a
+`with deadline` or a task, or after one (`SEQ_E_NOT_YET`); triggers other than an edge (`fault_active`, a sampled
+condition, a CAN frame) are `SEQ_E_NOT_YET` for now.
+
+The result's `capture` object is the run option's, with its times from t0 (`la_t0_sample` is where t0 would be,
+negative when the capture starts later), plus `step`, `window_us` (`[from, to]`) and with a trigger
+`trigger`: `{"kind":"rising","la":13,"timeout_us":50000,"triggered":true,"exact":true,"t_us":20012.5,"sample":21012}`
+(`sample`: the edge's sample in the first stream, the LA's if captured). Programs with a capture step are
+format version 6.
+
+Feature `sequence_capture_step` (rev 42).
+
 ### Tasks
 
 A task runs a block of the body on its own cursor, next to the body, with its own times:
