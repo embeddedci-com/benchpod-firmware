@@ -77,11 +77,26 @@ static int64_t hard_start(const seq_run_t *r, const seq_pstep_t *st)
     if (st->level == SEQ_LV_BOUNDED && st->frame != SQ_NONE) return t - st->comp_ns - SEQ_GUARD_NS - pre_ns(r, st);
     return t;
 }
+/* A capture step's start write (masked, 5c-3): its window from t0 [a, b], with the loop's margin either side. */
+static bool cap_win(const seq_run_t *r, int64_t *a, int64_t *b)
+{
+    const seq_cap_t *c = &r->cap;
+    if (!c->step_on || !c->state) return false;
+    *a = c->org_ns + c->start_ns - (int64_t)c->comp_ns - SEQ_GUARD_NS - SEQ_CHAIN_MARGIN_NS;
+    *b = c->org_ns + c->start_ns - (int64_t)c->comp_ns + (int64_t)c->win_ns + SEQ_CHAIN_MARGIN_NS;
+    return true;
+}
+static bool cap_meets(const seq_run_t *r, int64_t a, int64_t b)
+{
+    int64_t x, y;
+    return cap_win(r, &x, &y) && a < y && x < b;
+}
+
 static void hard_sec(seq_run_t *r, uint32_t bit_ns, uint8_t sec)
 {
     int64_t prev_end = INT64_MIN;
     if (sec == SQ_SEC_BODY && r->trig_frame != SQ_NONE && r->trig_step < 0) prev_end = -(int64_t)r->trig_comp_ns + (int64_t)r->trig_win_ns;
-    if (sec == SQ_SEC_BODY && r->cap.state) { const int64_t c = -(int64_t)r->cap.back_ns + r->cap.win_ns + SEQ_CHAIN_MARGIN_NS; if (c > prev_end) prev_end = c; }
+    if (sec == SQ_SEC_BODY && r->cap.state && (!r->cap.step_on || r->cap.back_ns)) { const int64_t c = -(int64_t)r->cap.back_ns + r->cap.win_ns + SEQ_CHAIN_MARGIN_NS; if (c > prev_end) prev_end = c; }
     const uint32_t stat_ns = seq_hard_status_ns(bit_ns);
     if (r->start_la > 0) prev_end = seq_wait_detect_ns(r->start_to_us, bit_ns);   /* t0 is the edge: seen this much later */
     for (unsigned i = 0; i < r->nsteps; i++) {
@@ -114,7 +129,8 @@ static void hard_sec(seq_run_t *r, uint32_t bit_ns, uint8_t sec)
                 }
             }
             /* tasks: not where another cursor's step is planned (the body's steps keep theirs: a task's runs bounded) */
-            if (hclk < 65536u && start - SEQ_HARD_PREP_NS >= pe && end <= next && (!r->tk || !cross_busy(r, i, start - SEQ_HARD_PREP_NS, end))) {
+            if (hclk < 65536u && start - SEQ_HARD_PREP_NS >= pe && end <= next && (!r->tk || !cross_busy(r, i, start - SEQ_HARD_PREP_NS, end)) &&
+                !cap_meets(r, start - SEQ_HARD_PREP_NS, end)) {
                 st->lat_hclk = (uint16_t)hclk;
                 st->bcomp_ns = st->comp_ns;
                 st->comp_ns = lat;
@@ -153,7 +169,7 @@ static void leads(seq_run_t *r)
         if (n > need) need = n;
     }
     if (r->cap.state == SEQ_CAPS_PLANNED) {   /* the capture's start window, before the others */
-        const int64_t n = (int64_t)r->cap.comp_ns + SEQ_GUARD_NS - r->cap.start_ns;
+        const int64_t n = (int64_t)r->cap.comp_ns + SEQ_GUARD_NS - r->cap.start_ns - r->cap.org_ns;
         if (n > need) need = n;
     }
     r->lead[1] = need > 0 && r->start_la <= 0 ? (uint32_t)((need + 2000) * (int64_t)SEQ_TICKS_PER_S / 1000000000) : 0u;
@@ -245,6 +261,29 @@ static int cap_plan(seq_run_t *r, uint32_t bit_ns, seq_err_t *e)
        early: keep the rate useful (the capture then ends early, the result's capture.error says when) rather than
        slow enough for the longest path */
     if (waits || r->flow) c->auto_div_max = SEQ_CAP_WAIT_DIV_MAX;
+    if (c->step_on) {   /* a capture step: its window from its step, [T - pre, T + post] or [T, T + timeout + post] */
+        const seq_pstep_t *cs = &r->steps[c->cstep];
+        c->org_ns = ns_of(cs->t);
+        if (c->trig) {   /* the edge latch: nothing else may use it while the trigger waits */
+            const char *who = r->fs_edge >= 0 ? "an edge-switched fault set" : NULL;
+            unsigned j = c->cstep + 1u;
+            for (; !who && j < r->nsteps; j++)
+                if (SEQ_TIMED(r->steps[j].sec) && (r->steps[j].xf & SEQ_XF_WAIT) && r->steps[j].wedge < SEQ_EDGE_UART) who = "an edge wait (bp.wait_for)";
+            if (who) {
+                char m[SEQ_MSG_MAX];
+                snprintf(m, sizeof(m), "capture: the trigger needs the edge latch, which %s of the program also uses", who);
+                return cap_refuse(e, cs, (int)c->cstep, "latch_in_use", m, "trigger the capture on another edge only without edge waits and edge fault sets, or capture without trigger=");
+            }
+        }
+        if ((int64_t)c->pre_req_us * 1000 > c->org_ns) {
+            char m[SEQ_MSG_MAX];
+            snprintf(m, sizeof(m), "capture: pre= reaches %lu us before t0 (the step is %ld us after it)", (unsigned long)c->pre_req_us, (long)(c->org_ns / 1000));
+            return cap_refuse(e, cs, (int)c->cstep, "pre_before_t0", m, "shorten pre=, move the step later, or use the run option capture= (pre_us before t0)");
+        }
+        c->body_end_ns = c->trig ? (int64_t)c->timeout_us * 1000 : 0;   /* the window's end from the step, less post */
+        c->auto_div_max = 0;
+        first = INT64_MAX / 4;   /* its start write is placed among the body's windows by cap_step_plan */
+    }
     seq_cap_facts_t f = { 0, true, 0 };
     char why[SEQ_MSG_MAX] = "";
     if (r->h.cap_facts && r->h.cap_facts(r->h.ctx, &f, why, sizeof(why)) != 0)
@@ -490,6 +529,43 @@ static int tasks_possible(seq_run_t *r, seq_err_t *e)
     return 0;
 }
 
+/* A capture step before its plan is stored (seq_cap_prep): the whole window must fit (else BP0112 memory with the rate
+   that fits), and its start write goes where no body window is (pre grows: the start moves earlier). A plan that fails
+   is left to seq_cap_prep, which reports it. */
+static int cap_step_plan(seq_run_t *r, seq_err_t *e)
+{
+    seq_cap_t *c = &r->cap;
+    const seq_pstep_t *cs = &r->steps[c->cstep];
+    char m[SEQ_MSG_MAX], fix[96], reason[12];
+    for (unsigned tries = 0; tries < 16u; tries++) {
+        seq_frame_t fr;
+        if (seq_cap_plan(c, &c->x_f, c->x_first, c->x_bit, &fr, reason, sizeof(reason), m, sizeof(m)) != 0) return 0;
+        if (c->la_n < c->la_want || c->adc_n < c->adc_want) {
+            const bool la = c->la_n < c->la_want;
+            const uint32_t div = la ? c->la_div : c->adc_div;
+            const double fit = (double)SEQ_CAP_CLK_HZ / (double)div * (double)(la ? c->la_n : c->adc_n) / (double)(la ? c->la_want : c->adc_want);
+            const double win_ms = ((double)c->pre_ns + (double)c->body_end_ns + (double)c->post_us * 1000.0) / 1e6;
+            snprintf(m, sizeof(m), "capture: the %s window of %.3f ms does not fit the sample memory at %lu S/s: %lu S/s or less fits", la ? "LA" : "ADC", win_ms,
+                     (unsigned long)(SEQ_CAP_CLK_HZ / div), (unsigned long)fit);
+            snprintf(fix, sizeof(fix), "%s=%lu, or a shorter %s", la ? "rate_hz" : "adc_rate_hz", (unsigned long)fit, c->trig ? "timeout or post" : "pre or post");
+            return cap_refuse(e, cs, (int)c->cstep, "memory", m, fix);
+        }
+        int64_t a, b, d = 0;
+        (void)cap_win(r, &a, &b);
+        for (unsigned i = 0; i < r->nsteps && !d; i++) {
+            const seq_pstep_t *st = &r->steps[i];
+            if (!SEQ_TIMED(st->sec) || !seq_placed(st) || st->level == SEQ_LV_BEST_EFFORT || st->frame == SQ_NONE || (st->xf & SEQ_XF_WAIT)) continue;
+            const int64_t t = ns_of(st->t);
+            const int64_t x = t - (int64_t)st->comp_ns - SEQ_GUARD_NS - pre_ns(r, st), y = t - (int64_t)st->comp_ns + (int64_t)st->win_ns;
+            if (x < b && a < y) d = b - x;   /* the start goes before that window */
+        }
+        if (!d) return 0;
+        c->pre_req_us += (uint32_t)((d + 999) / 1000);
+    }
+    snprintf(m, sizeof(m), "capture: no room for the capture's start write between the steps before line %u", cs->line);
+    return cap_refuse(e, cs, (int)c->cstep, "schedule", m, "leave 100 us without other steps before the capture's window");
+}
+
 int seq_prep_x(seq_run_t *r, seq_err_t *e)
 {
     int rc;
@@ -498,19 +574,28 @@ int seq_prep_x(seq_run_t *r, seq_err_t *e)
     if (r->cap.state && (rc = cap_plan(r, r->prep_bit_ns, e)) != 0) return rc;
     if ((rc = seq_fs_prep(r, e)) != 0) return rc;
     if ((rc = seq_stim_prep(r, e)) != 0) return rc;
-    /* a stimulus in the body that ends by itself keeps its target busy for its program: the capture's window covers it
-       (bench 1c: a 10 ms ramp at 1 ms, the window ended 4 ms after its step) */
-    for (unsigned k = 0; r->cap.state && r->stx && k < r->stx->n; k++) {
+    /* a stimulus in the body that ends by itself keeps its target busy for its program: the run option's window covers
+       it (bench 1c: a 10 ms ramp at 1 ms, the window ended 4 ms after its step); a capture step has its own window */
+    for (unsigned k = 0; r->cap.state && !r->cap.step_on && r->stx && k < r->stx->n; k++) {
         const seq_stim_t *s = &r->stx->s[k];
         if (s->repeat || r->steps[s->step].sec != SQ_SEC_BODY) continue;
         const int64_t end = ns_of(r->steps[s->step].t) + (int64_t)(s->dur * 1e9);
         if (end > r->cap.body_end_ns) r->cap.body_end_ns = end;
     }
+    if (r->cap.state && r->cap.step_on && (rc = cap_step_plan(r, e)) != 0) return rc;
     if (r->cap.state && (rc = seq_cap_prep(r, e)) != 0) return rc;
-    if (r->fs_edge < 0) hard_pass(r, r->prep_bit_ns);   /* an edge set holds the arm buffer: the steps stay bounded */
+    if (r->cap.step_on) {   /* a capture step whose start write comes before t0: the body's lead holds it (as the run option's) */
+        const int64_t a = r->cap.org_ns + r->cap.start_ns - (int64_t)r->cap.comp_ns;
+        r->cap.back_ns = a < 0 ? (uint32_t)-a : 0u;
+        /* its step has nothing to do at its time (the timer items do it): the executor passes it as a sleep() */
+        r->steps[r->cap.cstep].kind = SQ_K_SLEEP;
+    }
+    /* an edge set holds the arm buffer, a capture's trigger the edge latch (an edge would replay an armed step): the
+       steps stay bounded */
+    if (r->fs_edge < 0 && !r->cap.trig) hard_pass(r, r->prep_bit_ns);
     if ((rc = require_check(r, e, true)) != 0) return rc;
     if (r->tk && (rc = tasks_possible(r, e)) != 0) return rc;
-    r->hard_ok = r->nhard != 0 || r->nwait != 0 || r->start_la > 0 || r->fs_edge >= 0;   /* the executor's: the sync edges have not run yet */
+    r->hard_ok = r->nhard != 0 || r->nwait != 0 || r->start_la > 0 || r->fs_edge >= 0 || r->cap.trig;   /* the executor's: the sync edges have not run yet */
     leads(r);
     return 0;
 }

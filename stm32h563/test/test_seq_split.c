@@ -1961,6 +1961,128 @@ static void test_hard(void)
     seq_hard_k_cache = 0;
 }
 
+/* 5c-3: bp.capture(...) as a step: its window from its step, the start write as a timer item (or before t0), the
+   trigger on the edge latch, the refusals */
+static void test_cap_step(void)
+{
+    printf("  capture: a capture step\n");
+    seq_run_t r; seq_err_t e; seq_hooks_t h;
+    hard_reset();
+    g_hard = false;
+    /* no trigger: [T - pre, T + post], T = 10 ms; the start write between the steps, after t0 */
+    const char *p1 = "def f(bp):\n    try:\n        bp.gpio(3).high()\n        sleep(10 * ms)\n"
+                     "        bp.capture(la=[\"LA5\", 6], rate_hz=1_000_000, pre=1 * ms, post=2 * ms)\n"
+                     "        sleep(5 * ms)\n        bp.gpio(3).low()\n    finally:\n        pass\n";
+    CHECK(prep_cap(&r, p1, NULL, &e, &h) == 0, "prepare: %s", e.msg);
+    CHECK(r.cap.state == SEQ_CAPS_PLANNED && r.cap.step_on && r.cap.cstep == 2 && r.cap.la_mask == 0x30 && r.cap.org_ns == 10000000 &&
+          r.cap.back_ns == 0 && r.cap.la_div == 24, "planned: state %u step %u mask %#x org %lld back %lu div %lu", r.cap.state, r.cap.cstep,
+          r.cap.la_mask, (long long)r.cap.org_ns, (unsigned long)r.cap.back_ns, (unsigned long)r.cap.la_div);
+    CHECK(r.cap.la_want >= 3000 && r.cap.la_want < 3010 && r.cap.la_n == r.cap.la_want, "window samples %lu", (unsigned long)r.cap.la_want);
+    seq_run_sync(&r);
+    CHECK(g_cap_arms == 1 && g_cap_starts == 1 && g_cap_stops == 0, "ops arm %d start %d stop %d", g_cap_arms, g_cap_starts, g_cap_stops);
+    {
+        const int64_t at_ns = ((int64_t)r.cap.issued - (int64_t)r.t0b) * 4;   /* the start write's issue, from t0 */
+        const int64_t want = r.cap.org_ns + r.cap.start_ns - (int64_t)r.cap.comp_ns;
+        CHECK(at_ns >= want && at_ns < want + 2000 && r.cap.late_ns < 1000, "start at %lld ns want %lld (late %ld)", (long long)at_ns, (long long)want, (long)r.cap.late_ns);
+    }
+    const char *res = r.result ? r.result : "";
+    CHECK(strstr(res, "\"step\":2,\"window_us\":[9000,12000]") && strstr(res, "\"ok\":true") && strstr(res, "\"truncated\":false,\"error\":null}"), "result: %s", res);
+    {
+        const double t0s = jnum(strstr(res, "\"capture\":"), "la_t0_sample"), st = jnum(strstr(res, "\"capture\":"), "start_us");
+        CHECK(t0s < -8990 && t0s > -9010 && st > 8990 && st < 9001, "t0 sample %f start %f", t0s, st);
+    }
+    seq_run_free(&r);
+
+    /* at t0: the start write before t0, as the run option's (lead), no trigger */
+    CHECK(prep_cap(&r, "def f(bp):\n    try:\n        bp.capture(la=[3], post=1 * ms)\n        bp.gpio(3).high()\n    finally:\n        pass\n", NULL, &e, &h) == 0,
+          "prepare at t0: %s", e.msg);
+    CHECK(r.cap.back_ns > 0 && r.lead[1] * 4ull >= (uint64_t)r.cap.back_ns, "early: back %lu lead %lu", (unsigned long)r.cap.back_ns, (unsigned long)r.lead[1]);
+    seq_run_sync(&r);
+    CHECK(g_cap_starts == 1 && r.res[1].ran == 1 && r.res[1].late_ns < 1000 && r.result && strstr(r.result, "\"window_us\":[0,1000]"), "at t0: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+
+    /* the refusals */
+    CHECK(prep_cap(&r, "def f(bp):\n    try:\n        sleep(1 * ms)\n        bp.capture(la=[3], pre=2 * ms)\n    finally:\n        pass\n", NULL, &e, &h) == SEQ_E_CAPTURE &&
+          !strcmp(e.bp, "pre_before_t0"), "pre before t0: %d %s %s", e.code, e.bp, e.msg);
+    seq_run_free(&r);
+    CHECK(prep_cap(&r, "def f(bp):\n    try:\n        bp.capture(la=[3])\n    finally:\n        pass\n", "{\"la\":[4]}", &e, &h) == SEQ_E_CAPTURE &&
+          !strcmp(e.bp, "one_capture"), "with the run option: %d %s %s", e.code, e.bp, e.msg);
+    seq_run_free(&r);
+    CHECK(prep_cap(&r, "def f(bp):\n    try:\n        bp.capture(la=[\"NOPE\"])\n    finally:\n        pass\n", NULL, &e, &h) == SEQ_E_CAPTURE &&
+          strstr(e.msg, "NOPE"), "unknown la: %d %s", e.code, e.msg);
+    seq_run_free(&r);
+    CHECK(prep_cap(&r, "def f(bp):\n    try:\n        bp.capture(la=[3], rate_hz=12_000_000, post=100 * ms)\n    finally:\n        pass\n", NULL, &e, &h) == SEQ_E_CAPTURE &&
+          !strcmp(e.bp, "memory") && strstr(e.msg, "S/s or less fits") && strstr(e.fix, "rate_hz="), "memory: %d %s %s | %s", e.code, e.bp, e.msg, e.fix);
+    {   /* the rate it names fits */
+        const char *q = strstr(e.fix, "rate_hz=");
+        const unsigned long fit = q ? strtoul(q + 8, NULL, 10) : 0;
+        char src[256];
+        snprintf(src, sizeof(src), "def f(bp):\n    try:\n        bp.capture(la=[3], rate_hz=%lu, post=100 * ms)\n    finally:\n        pass\n", fit);
+        seq_run_free(&r);
+        CHECK(fit > 1000 && prep_cap(&r, src, NULL, &e, &h) == 0, "the named rate %lu fits: %s", fit, e.msg);
+    }
+    seq_run_free(&r);
+    CHECK(prep_cap(&r, "def f(bp):\n    try:\n        bp.capture(adc=True, post=1 * ms)\n        bp.adc_read()\n    finally:\n        pass\n", NULL, &e, &h) == SEQ_E_CAPTURE &&
+          !strcmp(e.bp, "engine"), "adc_read: %d %s %s", e.code, e.bp, e.msg);
+    seq_run_free(&r);
+    hard_reset();
+    CHECK(prep_cap(&r, "def f(bp):\n    try:\n        bp.wait_for(rising(\"LA6\"), timeout=1 * ms)\n        bp.capture(la=[3])\n    finally:\n        pass\n", NULL, &e, &h) == SEQ_E_CAPTURE &&
+          !strcmp(e.bp, "anchor"), "after a wait: %d %s %s", e.code, e.bp, e.msg);
+    seq_run_free(&r);
+
+    /* a trigger: the latch from the start, the edge 20 ms after it, the stop at the edge + post */
+    hard_reset();
+    seq_hard_k_cache = 0.096 * (1 + 39e-6);
+    const char *p2 = "def f(bp):\n    try:\n        bp.capture(la=[5, 6], trigger=rising(\"LA13\"), pre=1 * ms, post=2 * ms, timeout=50 * ms)\n"
+                     "        sleep(60 * ms)\n        bp.gpio(3).high()\n    finally:\n        pass\n";
+    CHECK(prep_cap(&r, p2, NULL, &e, &h) == 0, "prepare trigger: %s", e.msg);
+    CHECK(r.cap.trig == ((13 - 1) | (1 << 4)) && r.cap.timeout_us == 50000 && r.cap.tpre_us == 1000 && r.cap.pre_req_us < 100 && r.hard_ok, "trigger plan: %02x", r.cap.trig);
+    g_edge_delay = 5000000u;   /* 20 ms after the latch */
+    seq_run_sync(&r);
+    res = r.result ? r.result : "";
+    CHECK(g_cap_stops == 1 && r.cap.triggered && g_edge_writes == 2 && g_ecfg == 0, "triggered: stops %d writes %u: %s", g_cap_stops, g_edge_writes, res);
+    {
+        const int64_t e_ns = ((int64_t)g_edge_last - (int64_t)r.t0b) * 4;
+        CHECK(r.cap.e_ns - e_ns > -2000 && r.cap.e_ns - e_ns < 2000, "edge at %lld ns, seen %lld (exact %u)", (long long)e_ns, (long long)r.cap.e_ns, r.cap.t_exact);
+        /* stopped at the edge + post: about (20 + 2) ms of samples */
+        const double kept_us = (double)g_cap_stop_la * r.cap.la_div / 24.0;
+        CHECK(kept_us > 21900 && kept_us < 22300, "kept %f us (%lu samples)", kept_us, (unsigned long)g_cap_stop_la);
+    }
+    CHECK(strstr(res, "\"trigger\":{\"kind\":\"rising\",\"la\":13,\"timeout_us\":50000,\"triggered\":true") && strstr(res, "\"ok\":true"), "trigger result: %s", res);
+    {
+        const char *tr = strstr(res, "\"trigger\":");
+        const double tus = jnum(tr, "t_us"), smp = jnum(tr, "sample");
+        const double want = (tus - jnum(strstr(res, "\"capture\":"), "start_us")) * (24.0 / r.cap.la_div);
+        CHECK(fabs(smp - want) <= 1.0, "trigger sample %f want %f", smp, want);
+    }
+    seq_run_free(&r);
+
+    /* no edge: stopped at the timeout, not triggered; require_trigger=True makes it a fault */
+    hard_reset();
+    seq_hard_k_cache = 0.096 * (1 + 39e-6);
+    CHECK(prep_cap(&r, "def f(bp):\n    try:\n        bp.capture(la=[5], trigger=falling(13), post=1 * ms, timeout=10 * ms)\n        sleep(20 * ms)\n    finally:\n        pass\n",
+                   NULL, &e, &h) == 0, "prepare no edge: %s", e.msg);
+    seq_run_sync(&r);
+    res = r.result ? r.result : "";
+    CHECK(!r.failed && g_cap_stops == 1 && strstr(res, "\"triggered\":false,\"t_us\":null,\"sample\":null") && strstr(res, "\"window_us\":[0,10000]"), "no edge: %s", res);
+    seq_run_free(&r);
+    hard_reset();
+    seq_hard_k_cache = 0.096 * (1 + 39e-6);
+    CHECK(prep_cap(&r, "def f(bp):\n    try:\n        bp.capture(la=[5], trigger=falling(13), post=1 * ms, timeout=10 * ms, require_trigger=True)\n        sleep(20 * ms)\n    finally:\n        pass\n",
+                   NULL, &e, &h) == 0, "prepare require: %s", e.msg);
+    seq_run_sync(&r);
+    res = r.result ? r.result : "";
+    CHECK(r.failed && strstr(res, "capture_timeout") && strstr(res, "require_trigger"), "require_trigger: %s", res);
+    seq_run_free(&r);
+    /* the latch is the program's one: an edge wait after it is refused */
+    hard_reset();
+    CHECK(prep_cap(&r, "def f(bp):\n    try:\n        bp.capture(la=[5], trigger=rising(13), timeout=10 * ms)\n        bp.wait_for(rising(\"LA6\"), timeout=1 * ms)\n    finally:\n        pass\n",
+                   NULL, &e, &h) == SEQ_E_CAPTURE && !strcmp(e.bp, "latch_in_use"), "latch in use: %d %s %s", e.code, e.bp, e.msg);
+    seq_run_free(&r);
+    g_hard = false;
+    seq_hard_k_cache = 0;
+}
+
 static void test_cap_run(void)
 {
     printf("  capture: a run with one\n");
@@ -3982,6 +4104,7 @@ int main(void)
     test_trigger_mark();
     test_cap_plan();
     test_cap_run();
+    test_cap_step();
     test_hard();
     test_wait();
     test_loop_drift();

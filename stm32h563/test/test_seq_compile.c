@@ -571,7 +571,7 @@ static void test_stimulus(void)
              "        sleep(1 * ms)\n        if stimulus_done(\"t1.temp\"):\n            bp.ping()\n        stimulus_stop(\"t1.temp\")\n"
              "    finally:\n        stimulus_stop(\"t1.temp\")\n", H);
     good(b, 6);
-    CHECK(g_out[2] == SQ_VERSION, "a stimulus makes a format %u program", g_out[2]);
+    CHECK(g_out[2] == 5u, "a stimulus makes a format %u program", g_out[2]);
     good("def f(bp):\n    try:\n        bp.sensor.set(\"t1\", \"temp\", 21.5)\n        bp.sensor.stimulus_start(at=0.5)\n"
          "        sleep(1 * ms)\n        bp.sensor.stimulus_stop()\n    finally:\n        pass\n", 4);
     CHECK(g_out[2] < SQ_VERSION, "no stimulus: an older format (%u)", g_out[2]);
@@ -581,7 +581,7 @@ static void test_stimulus(void)
     /* 5c-2b: a DAC output, rate= there only, one per sequence */
     good("def f(bp, r=20_000):\n    try:\n        stimulus(\"cal1\", ramp(0, 1, 10 * ms), rate=r)\n        sleep(20 * ms)\n"
          "        stimulus_stop(\"cal1\")\n    finally:\n        stimulus_stop(\"cal1\")\n", 4);
-    CHECK(g_out[2] == SQ_VERSION, "a DAC stimulus: format %u", g_out[2]);
+    CHECK(g_out[2] == 5u, "a DAC stimulus: format %u", g_out[2]);
     good("def f(bp):\n    try:\n        stimulus(\"12v\", sine(0, 1, 1 * ms, 0, 1 * ms), repeat=True, name=\"hum\")\n        sleep(5 * ms)\n    finally:\n        pass\n", 2);
     bad("def f(bp):\n    try:\n        stimulus(\"5v\", step(1))\n        stimulus(\"3v3\", step(1))\n    finally:\n        pass\n", SEQ_E_STIM, "one stimulus on a DAC output", 4);
     CHECK(!strcmp(g_err.bp, "engine_busy"), "second DAC stimulus: reason %s", g_err.bp);
@@ -608,8 +608,60 @@ static void test_stimulus(void)
     CHECK(!strcmp(g_err.bp, "segments"), "reason %s", g_err.bp);
 }
 
+/* 5c-3: bp.capture(...) as a step: its CAP record, the compiler's refusals */
+static const uint8_t *cap_rec(void)
+{
+    uint32_t off = SQ_HDR_SIZE;
+    while (off < g_len) {
+        const uint8_t *r = g_out + off;
+        if (r[2] == SQ_REC_CAP) return r;
+        off += sq_u16(r);
+    }
+    return NULL;
+}
+static void test_capture(void)
+{
+    good("def f(bp):\n    try:\n        bp.gpio(3).high()\n        sleep(10 * ms)\n"
+         "        bp.capture(la=[\"ALARM\", \"LA6\", 3], adc=\"cal1\", rate_hz=1_000_000, pre=1 * ms, post=2 * ms)\n"
+         "        sleep(5 * ms)\n    finally:\n        pass\n", 4);
+    CHECK(g_out[2] == SQ_VERSION, "a capture step makes a format %u program", g_out[2]);
+    want_step(2, SQ_K_CAP, 0, 0);
+    const uint8_t *r = cap_rec();
+    CHECK(r && sq_u16(r) == SQ_CAP_REC_SIZE, "CAP record");
+    if (r) {
+        CHECK((r[3] & 3u) == 0 && (r[3] & SQ_CP_ADC) && !(r[3] & SQ_CP_REQUIRE), "flags %#x", r[3]);
+        CHECK(!strcmp((const char *)g_out + sq_u16(r + 4) + 4, "ALARM,LA6,3"), "la [%s]", (const char *)g_out + sq_u16(r + 4) + 4);
+        CHECK(!strcmp((const char *)g_out + sq_u16(r + 6) + 4, "cal1"), "adc");
+        CHECK(sq_u16(r + 8) != SQ_NONE && sq_u16(r + 10) == SQ_NONE && sq_u16(r + 16) == SQ_NONE && sq_u16(r + 18) == SQ_NONE, "exprs");
+    }
+    good("def f(bp, t=50 * ms):\n    try:\n        bp.capture(la=[\"LA5\"], trigger=rising(\"LA13\"), pre=1 * ms, post=2 * ms, timeout=t, require_trigger=True)\n"
+         "        sleep(30 * ms)\n    finally:\n        pass\n", 2);
+    r = cap_rec();
+    CHECK(r && (r[3] & 3u) == 1u && (r[3] & SQ_CP_REQUIRE) && sq_u16(r + 16) != SQ_NONE && sq_u16(r + 18) != SQ_NONE, "trigger record");
+    good("def f(bp):\n    try:\n        bp.capture(adc=True, trigger=edge(4), timeout=1 * ms)\n    finally:\n        pass\n", 1);
+    r = cap_rec();
+    CHECK(r && (r[3] & 3u) == 3u && (r[3] & SQ_CP_ADC) && sq_u16(r + 4) == SQ_NONE, "adc=True, edge");
+    /* refusals */
+    bad("def f(bp):\n    try:\n        bp.capture(la=[5])\n        bp.capture(la=[6])\n    finally:\n        pass\n", SEQ_E_CAPTURE, "one capture", 4);
+    CHECK(!strcmp(g_err.bp, "one_capture"), "reason %s", g_err.bp);
+    bad("def f(bp):\n    try:\n        bp.capture()\n    finally:\n        pass\n", SEQ_E_CAPTURE, "la=", 3);
+    bad("def f(bp):\n    try:\n        bp.capture(la=[5], timeout=1 * ms)\n    finally:\n        pass\n", SEQ_E_CAPTURE, "go with trigger=", 3);
+    bad("def f(bp):\n    try:\n        bp.capture(la=[5], trigger=rising(3))\n    finally:\n        pass\n", SEQ_E_CAPTURE, "needs timeout=", 3);
+    bad("def f(bp):\n    try:\n        bp.capture(la=[5], trigger=fault_active(\"x\"), timeout=1 * ms)\n    finally:\n        pass\n", SEQ_E_NOT_YET, "an edge for now", 3);
+    bad("def f(bp):\n    try:\n        bp.capture(la=[5], adc=\"dac\")\n    finally:\n        pass\n", SEQ_E_CAPTURE, "adc= is True", 3);
+    bad("def f(bp):\n    try:\n        x = bp.gpio(3).read()\n        bp.capture(la=[5], post=x)\n    finally:\n        pass\n", SEQ_E_CAPTURE, "known before the run", 4);
+    bad("def f(bp):\n    try:\n        bp.capture(5)\n    finally:\n        pass\n", SEQ_E_SYNTAX, "takes keywords", 3);
+    bad("def f(bp):\n    try:\n        bp.capture(la=[5], speed=1)\n    finally:\n        pass\n", SEQ_E_SYNTAX, "no keyword", 3);
+    bad("def f(bp):\n    with setup():\n        bp.capture(la=[5])\n    try:\n        pass\n    finally:\n        pass\n", SEQ_E_SYNTAX, "step of the body", 3);
+    bad("def f(bp):\n    try:\n        pass\n    finally:\n        bp.capture(la=[5])\n", SEQ_E_SYNTAX, "step of the body", 5);
+    bad("def f(bp):\n    try:\n        for i in range(3):\n            bp.capture(la=[5])\n    finally:\n        pass\n", SEQ_E_NOT_YET, "inside an if", 4);
+    bad("def f(bp, x=1):\n    try:\n        if x:\n            bp.gpio(3).high()\n        bp.capture(la=[5])\n    finally:\n        pass\n", SEQ_E_NOT_YET, "follow or sit", 5);
+    bad("def f(bp):\n    try:\n        with task(\"t\"):\n            bp.capture(la=[5])\n    finally:\n        pass\n", SEQ_E_NOT_YET, "in a task", 4);
+}
+
 int main(void)
 {
+    test_capture();
     test_tasks();
     test_fault_sets();
     test_stimulus();

@@ -781,7 +781,7 @@ SEQ_COLD static void hard_sync(seq_run_t *r)
     r->h_prev_end = 0;
     r->ha_tick = 0;
     /* a captured run too: the capture runs on the FPGA's clock, the result's ppm lets the SDK match its times */
-    if ((!r->nhard && !r->nwait && r->start_la <= 0 && r->fs_edge < 0 && r->cap.state != SEQ_CAPS_ARMED) || !r->h.hard_arm) return;
+    if ((!r->nhard && !r->nwait && r->start_la <= 0 && r->fs_edge < 0 && r->cap.state != SEQ_CAPS_ARMED && r->cap.state != SEQ_CAPS_STEP) || !r->h.hard_arm) return;
     uint64_t t0k, t1k;
     uint32_t ts0, ts1;
     if (r->h.hard_arm(r->h.ctx, NULL) != 0 || hard_edge(r, &t0k, &ts0) != 0) return;
@@ -1157,7 +1157,8 @@ SEQ_COLD static void cap_arm(seq_run_t *r, bool go)
     if (c->state != SEQ_CAPS_PLANNED) return;
     if (!go) { c->state = SEQ_CAPS_DONE; c->err = SEQ_CAPE_SKIPPED; return; }
     if (!r->h.cap || r->h.cap(r->h.ctx, SEQ_CAP_ARM, c) != 0) { c->state = SEQ_CAPS_DONE; c->err = SEQ_CAPE_ARM; return; }
-    c->state = SEQ_CAPS_ARMED;
+    c->state = c->step_on && !c->back_ns ? SEQ_CAPS_STEP : SEQ_CAPS_ARMED;   /* a step's start after t0 is a timer item (cap_due) */
+    c->sphase = SEQ_CSP_START;
 }
 
 /* End it now (an abort, a timeout, a start that failed): keep what the writer has (from the start edge to
@@ -1173,7 +1174,10 @@ SEQ_COLD uint32_t seq_cap_recorded(uint64_t clk, uint32_t div, uint32_t n, uint3
 SEQ_COLD static void cap_stop(seq_run_t *r, int err, bool keep)
 {
     seq_cap_t *c = &r->cap;
-    if (c->state != SEQ_CAPS_ARMED && c->state != SEQ_CAPS_STARTED) return;
+    if (c->state != SEQ_CAPS_ARMED && c->state != SEQ_CAPS_STARTED && c->state != SEQ_CAPS_STEP) return;
+    if (c->trig && c->sphase == SEQ_CSP_POLL && r->h.hard_edge) (void)r->h.hard_edge(r->h.ctx, 0);   /* the trigger's latch off */
+    c->sphase = SEQ_CSP_END;
+    c->due = UINT64_MAX;
     c->la_got = c->adc_got = 0;
     if (keep && c->state == SEQ_CAPS_STARTED) {
         const uint64_t now = now_ext(r), edge = c->issued + c->comp_ns / NS_PER_TICK;
@@ -1186,13 +1190,95 @@ SEQ_COLD static void cap_stop(seq_run_t *r, int err, bool keep)
     if (err > c->err || c->err == SEQ_CAPE_MEMORY) c->err = (uint8_t)err;
 }
 
+/* ---- a capture step (bp.capture, 5c-3): timer items (c->due, md_update): its start write at its time from the body's
+   t0, then with a trigger the edge latch's poll (every 50 us), and its stop at the edge + post (or at the timeout) ---- */
+#define CAP_TICKS(ns) ((uint64_t)((ns) / (int64_t)NS_PER_TICK))
+SEQ_COLD static void cap_due(seq_run_t *r)
+{
+    seq_cap_t *c = &r->cap;
+    c->target = r->t0b + CAP_TICKS(c->org_ns + c->start_ns - (int64_t)c->comp_ns);
+    c->due = c->target > SEQ_SPIN_TICKS ? c->target - SEQ_SPIN_TICKS : 0u;   /* run_split spins the rest, masked */
+}
+
+/* Started: with a trigger, the edge latch armed and its polls from here; else it records its window and ends on its own. */
+SEQ_COLD static void cap_go(seq_run_t *r)
+{
+    seq_cap_t *c = &r->cap;
+    c->due = UINT64_MAX;
+    c->sphase = SEQ_CSP_END;
+    if (!c->trig) return;
+    if (!r->h.hard_edge || r->h.hard_edge(r->h.ctx, c->trig) != 0) {
+        faultm(r, c->cstep, SEQ_FM_CAP_LATCH);
+        cap_stop(r, SEQ_CAPE_START, true);
+        return;
+    }
+    c->sphase = SEQ_CSP_POLL;
+    c->tdl = r->t0b + CAP_TICKS(c->org_ns + (int64_t)c->timeout_us * 1000);
+    c->target = now_ext(r);   /* from here: the last poll */
+    c->due = c->target + ns_ticks(SEQ_FS_EDGE_POLL_NS);
+    md_update(r);
+}
+
+SEQ_COLD static void cap_item(seq_run_t *r)
+{
+    seq_cap_t *c = &r->cap;
+    if (c->state == SEQ_CAPS_STEP) {
+        seq_sres_t rs;
+        const int rc = run_split(r, c->frame, c->target, &rs);
+        c->issued = c->target + (uint32_t)(rs.late_ns > 0 ? rs.late_ns : 0) / NS_PER_TICK;
+        c->late_ns = rs.late_ns;
+        c->masked_ns = rs.masked_ns;
+        if (rc != 0) { cap_stop(r, SEQ_CAPE_START, false); md_update(r); return; }
+        c->state = SEQ_CAPS_STARTED;
+        (void)r->h.cap(r->h.ctx, SEQ_CAP_STARTED, c);
+        r->cap_dl = c->issued + ((uint64_t)c->dur_ms + 2000u) * (SEQ_TICKS_PER_S / 1000u);
+        cap_go(r);
+    } else if (c->sphase == SEQ_CSP_POLL) {
+        uint8_t b[4];
+        const int sr = r->h.hard_status(r->h.ctx, b);
+        const uint64_t s1 = now_ext(r);
+        if (sr == 0 && (b[0] & SEQ_HS_EDGE)) {
+            uint64_t tick = s1;
+            /* the FPGA's timestamp, unless a sync edge since the last poll replaced it (then the poll's time) */
+            c->t_exact = r->hard_ok && r->hl_tick < c->target && s1 - c->target < ns_ticks(SEQ_WAIT_POLL_GAP_NS);
+            if (c->t_exact) {
+                const int64_t ref = ((h_q_at(r, s1) + 32768) >> 16) + 64;
+                const int64_t ts = ref - (int64_t)(uint16_t)((uint32_t)ref - h_ts16(b));
+                tick = h_tick_at(r, (ts << 16) - (int64_t)SEQ_EDGE_SYNC_HCLK * 32768);
+                if (tick > s1 || tick + ns_ticks(SEQ_WAIT_POLL_GAP_NS) < c->target) { tick = s1; c->t_exact = 0; }
+            }
+            (void)r->h.hard_edge(r->h.ctx, 0);
+            c->triggered = 1;
+            c->e_ns = (int64_t)(tick - r->t0b) * NS_PER_TICK;
+            c->sphase = SEQ_CSP_STOP;
+            c->due = tick + CAP_TICKS((int64_t)c->post_us * 1000);
+        } else if (sr != 0 || s1 >= c->tdl) {   /* the timeout (or the latch did not answer): no trigger */
+            if (c->require_trig) {
+                faultm(r, c->cstep, sr != 0 ? SEQ_FM_CAP_LATCH : SEQ_FM_CAP_TRIGGER);
+                if (sr == 0) r->fcat = SEQ_FC_CAPTURE;
+            }
+            cap_stop(r, SEQ_CAPE_NONE, true);
+        } else {
+            c->target = s1;
+            c->due = s1 + ns_ticks(SEQ_FS_EDGE_POLL_NS);
+        }
+    } else if (c->sphase == SEQ_CSP_STOP) cap_stop(r, SEQ_CAPE_NONE, true);
+    md_update(r);
+}
+
 /* After finally: wait for the capture's end (its own sample count). 1: still recording. */
 SEQ_COLD static int cap_wait(seq_run_t *r)
 {
     seq_cap_t *c = &r->cap;
-    if (c->state == SEQ_CAPS_ARMED) { cap_stop(r, SEQ_CAPE_SKIPPED, false); return 0; }
+    if (c->state == SEQ_CAPS_ARMED || c->state == SEQ_CAPS_STEP) { cap_stop(r, SEQ_CAPE_SKIPPED, false); return 0; }
     if (c->state != SEQ_CAPS_STARTED) return 0;
     if (r->aborted) { cap_stop(r, SEQ_CAPE_ABORTED, true); return 0; }
+    if (c->sphase == SEQ_CSP_POLL || c->sphase == SEQ_CSP_STOP) {   /* a capture step's trigger or stop after the body */
+        const uint64_t now = now_ext(r);
+        if (now >= c->due) cap_item(r);
+        if (c->state == SEQ_CAPS_STARTED && c->sphase != SEQ_CSP_END) return 1;
+        if (c->state != SEQ_CAPS_STARTED) return 0;
+    }
     const int rc = r->h.cap(r->h.ctx, SEQ_CAP_POLL, c);
     if (rc == 1) {
         if (now_ext(r) <= r->cap_dl) return 1;
@@ -1220,6 +1306,7 @@ SEQ_COLD static int cap_start(seq_run_t *r, uint64_t now)
     c->state = SEQ_CAPS_STARTED;
     (void)r->h.cap(r->h.ctx, SEQ_CAP_STARTED, c);
     r->cap_dl = c->issued + ((uint64_t)c->dur_ms + 2000u) * (SEQ_TICKS_PER_S / 1000u);   /* its window, the writer, the poll */
+    if (c->step_on) cap_go(r);   /* a capture step at t0: its start comes before t0, as the run option's */
     return 0;
 }
 
@@ -1496,6 +1583,7 @@ SEQ_COLD static void md_update(seq_run_t *r)
     }
     if (r->fsx && r->fsx->epoll < r->md_min) r->md_min = r->fsx->epoll;   /* the edge set's latch poll */
     if (r->stx && r->stx->dac_due < r->md_min) r->md_min = r->stx->dac_due;   /* the DAC stimulus's end */
+    if (r->cap.step_on && r->cap.due < r->md_min) r->md_min = r->cap.due;   /* a capture step's item */
 }
 
 /* ---- the stimulus on a DAC output (5c-2b): the waveform memory plays it from its STIM step's start frame ---- */
@@ -1612,6 +1700,7 @@ SEQ_COLD static void md_expire(seq_run_t *r, uint64_t now)
         if ((int)k == r->fs_edge && r->fsx->armed == SEQ_FSA_TIMED && r->fsx->s[k].off_due <= now + ns_ticks(SEQ_FS_HOFF_LEAD_NS)) fs_hard_off(r, k);
         else if (r->fsx->s[k].off_due <= now) fs_switch(r, k, false, SQ_NONE, SEQ_FSS_DURATION);   /* a fault set's duration= */
     if (r->stx && r->stx->dac_due <= now) dac_end(r, 0);
+    if (r->cap.step_on && r->cap.due <= now) cap_item(r);
     for (unsigned k = 0; k < r->nmd; k++) {
         seq_md_t *m = &r->md[k];
         if (!m->active || m->expiry > now) continue;
@@ -2137,6 +2226,7 @@ SEQ_COLD static int sec_end(seq_run_t *r)
         while (r->pend > r->next && r->steps[r->pend - 1u].sec != SQ_SEC_BODY) r->pend--;   /* the tasks' ranges, the monitors' reads */
         r->t0 = r->tb = r->t0b = now_ext(r) + r->lead[1];
         r->link_seen = r->t0b;
+        if (r->cap.state == SEQ_CAPS_STEP) { cap_due(r); md_update(r); }
         if (r->ntick) {   /* the sensor tick runs while the body does */
             seq_mon_t *m = &r->mon[r->nmon];
             m->state = 1;

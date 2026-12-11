@@ -36,6 +36,8 @@ const char *seq_fm_text(unsigned id)
         [SEQ_FM_LINK_TIMEOUT] = "no command came on the run's connection within link_timeout_ms",
         [SEQ_FM_MAX_DURATION] = "an output was held past its max_duration",
         [SEQ_FM_MAX_MISSES] = "more timing misses than max_misses",
+        [SEQ_FM_CAP_TRIGGER] = "bp.capture: the trigger's edge did not come within its timeout (require_trigger=True)",
+        [SEQ_FM_CAP_LATCH] = "bp.capture: the FPGA's edge latch could not be set for the trigger",
     };
     return id < sizeof(k) / sizeof(k[0]) && k[id] ? k[id] : "";
 }
