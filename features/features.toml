@@ -270,6 +270,10 @@ date = "2026-12-02"
 firmware = "4.1.0"
 gateware = 71
 date = "2026-12-11"
+[[releases]]
+firmware = "4.1.1"
+gateware = 71
+date = "2026-12-11"
 
 [features.gpio]
 rev = 1
