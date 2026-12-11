@@ -2441,9 +2441,12 @@ SEQ_COLD static int tl_body(seq_run_t *r)
         const uint32_t y = r->y_served;
         /* or, with few commands left, where it does not fit: without the next push they would all arrive late (bench
            #357: once behind, no gap fit, the pushes waited for the 20 ms yield and the host never caught up) */
+        /* low still waits for a gap the answer fits (without the margin): a push answered 0.2 ms before an item made
+           it up to 0.6 ms late (bench round 6, items 2 ms apart: 2 late, max 516 us) */
         const uint32_t est = serve_est(serve_head(r));
-        const bool fits = at > now + (est > m ? est : m) + ns_ticks(SEQ_TL_SERVE_NS / 2u);
-        const bool low = tl->head - tl->tail <= SEQ_TL_LOW && at > now + m;
+        const uint64_t need = est > m ? est : m;
+        const bool fits = at > now + need + ns_ticks(SEQ_TL_SERVE_NS / 2u);
+        const bool low = tl->head - tl->tail <= SEQ_TL_LOW && at > now + need;
         if ((fits || low) && at < now + SEQ_SPIN_TICKS + ns_ticks(SEQ_ASYNC_LOOP_NS)) {
             serve_timed(r);
             if (r->y_served != y) return 1;
