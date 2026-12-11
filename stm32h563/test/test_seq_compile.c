@@ -117,7 +117,7 @@ static void test_errors(void)
     bad("def f(bp):\n    try:\n        pass\n", SEQ_E_SYNTAX, "needs a `finally:`", 0);
     bad("def f(bp):\n    try:\n        pass\n    except:\n        pass\n", SEQ_E_NOT_YET, "`except` is not supported", 4);
     bad("", SEQ_E_SYNTAX, "no function", 0);
-    bad("def f(bp):\n    pass\ndef g(bp):\n    pass\n", SEQ_E_SYNTAX, "only one function", 3);
+    bad("def f(bp):\n    pass\ndef g(bp):\n    pass\n", SEQ_E_SYNTAX, "`f` is never called", 1);
     bad("def f(bp, *a):\n    pass\n", SEQ_E_NOT_YET, "*args", 1);
     bad("def f(bp):\n    x = None\n", SEQ_E_NOT_YET, "`None`", 2);
     bad("def f(bp):\n    v = bp.adc_read(\"ext\")\n    x = v.value\n", SEQ_E_NOT_YET, "attributes and indexing", 3);
@@ -267,13 +267,33 @@ static void test_review(void)
 static uint64_t rng = 0x9E3779B97F4A7C15ull;
 static uint32_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return (uint32_t)(rng >> 16); }
 
-static void test_fuzz(void)
+static const char *k_calls =
+    "def rd(p, src=\"ext\"):\n"
+    "    v = p.adc_read(src)\n"
+    "    for i in range(2):\n"
+    "        if v > i:\n"
+    "            break\n"
+    "    return v * 2\n"
+    "def pulse(bp, pin, n=2):\n"
+    "    bp.gpio(pin).high()\n"
+    "    sleep(n * us)\n"
+    "    x = rd(bp, src=\"int\")\n"
+    "    bp.gpio(pin).low()\n"
+    "@on_pod\n"
+    "def main(bp, w=3):\n"
+    "    pulse(bp, \"A\")\n"
+    "    y = rd(bp)\n"
+    "    for k in range(w):\n"
+    "        pulse(bp, \"B\", n=k)\n"
+    "    return rd(bp)\n";
+
+static void fuzz_one(const char *src, unsigned iters)
 {
     char buf[1024];
-    const size_t base = strlen(k_full);
+    const size_t base = strlen(src);
     static const char junk[] = "()[]:=,.\"'\\\n\t #@*+-/%<>!0123456789abcxyzbp";
-    for (unsigned it = 0; it < 4000; it++) {
-        memcpy(buf, k_full, base);
+    for (unsigned it = 0; it < iters; it++) {
+        memcpy(buf, src, base);
         size_t len = base;
         const unsigned mode = rnd() % 3;
         if (mode == 0) len = rnd() % (base + 1);
@@ -285,6 +305,13 @@ static void test_fuzz(void)
         if (rc == 0) CHECK(sq_valid(g_out, g_len), "valid program expected");
         else CHECK(g_err.msg[0] != '\0' && g_err.line >= 1, "error without message (code %d)", rc);
     }
+}
+
+static void test_fuzz(void)
+{
+    good(k_calls, 29);
+    fuzz_one(k_full, 4000);
+    fuzz_one(k_calls, 4000);
 }
 
 /* The same with sources that have blocks, polled waits, reads in expressions and lists (C1: an unclosed bracket in
@@ -659,9 +686,92 @@ static void test_capture(void)
     bad("def f(bp):\n    try:\n        with task(\"t\"):\n            bp.capture(la=[5])\n    finally:\n        pass\n", SEQ_E_NOT_YET, "in a task", 4);
 }
 
+/* B1: functions the sequence calls, inlined at each call (the sequence is the last function of the source). */
+static void test_calls(void)
+{
+    static const char *pulse =
+        "def pulse(bp, pin, n=2):\n"
+        "    \"\"\"One pulse.\"\"\"\n"
+        "    bp.gpio(pin).high()\n"
+        "    sleep(n * us)\n"
+        "    bp.gpio(pin).low()\n"
+        "\n";
+    char src[1024];
+    snprintf(src, sizeof(src), "%s@on_pod\ndef main(bp, w=3):\n    pulse(bp, \"A\")\n    pulse(bp, \"B\", n=w)\n    pulse(bp, n=1, pin=\"C\")\n", pulse);
+    good(src, 9);
+    CHECK(sq_nparams(g_out) == 1, "params are the sequence's: %u", sq_nparams(g_out));
+    {   /* the program's name is the sequence's */
+        const uint16_t no = sq_u16(g_out + 14);
+        CHECK(!strcmp((const char *)g_out + no + 4, "main"), "name %s", (const char *)g_out + no + 4);
+    }
+    /* a value: return at the end; reads in arguments are steps before the call */
+    good("def rd(bp, src=\"ext\"):\n    v = bp.adc_read(src)\n    return v * 2\n"
+         "def main(bp):\n    x = rd(bp)\n    check(x > 1, \"low\")\n    return rd(bp, \"int\")\n", 4);
+    good("def rd(p):\n    return p.adc_read(\"ext\")\ndef main(bp):\n    return rd(bp)\n", 2);
+    good("def two(bp, v):\n    return v + bp.adc_read(\"ext\")\ndef main(bp):\n    y = two(bp, bp.adc_read(\"int\"))\n    return y\n", 3);
+    /* in a loop, with the loop's variable; nested calls; a function's own loop and break */
+    good("def blink(bp, i):\n    bp.gpio(1).set(i % 2)\n    sleep(1 * ms)\n"
+         "def main(bp):\n    for i in range(4):\n        blink(bp, i)\n", 4);
+    good("def b(bp, x):\n    bp.gpio(1).set(x)\ndef a(bp):\n    b(bp, 1)\n    b(bp, 0)\n"
+         "def main(bp):\n    a(bp)\n    a(bp)\n", 4);
+    good("def spin(bp):\n    for k in range(3):\n        if k == 2:\n            break\n        bp.gpio(1).high()\n"
+         "def main(bp):\n    for i in range(2):\n        spin(bp)\n", 7);
+    /* a function's top-level names are its own, also called inside a block (text is fine there) */
+    good("def f(bp):\n    m = \"A\"\n    bp.gpio(m).high()\ndef main(bp, c=1):\n    if c:\n        f(bp)\n", 2);
+    /* setup, finally, safe_state */
+    good("def off(bp):\n    bp.power_off()\ndef main(bp):\n    with setup():\n        off(bp)\n    with safe_state():\n        off(bp)\n"
+         "    try:\n        bp.ping()\n    finally:\n        off(bp)\n", 4);
+    /* refusals */
+    bad("def f(bp):\n    pass\ndef main(bp):\n    pass\n", SEQ_E_SYNTAX, "`f` is never called: the sequence is the source's last function", 1);
+    bad("def f(bp):\n    f(bp)\ndef main(bp):\n    f(bp)\n", SEQ_E_NOT_YET, "`f` calls itself", 2);
+    bad("def f(bp):\n    g(bp)\ndef g(bp):\n    f(bp)\ndef main(bp):\n    f(bp)\n", SEQ_E_NOT_YET, "`f` calls itself", 4);
+    bad("def f(bp):\n    pass\ndef f(bp):\n    pass\n", SEQ_E_SYNTAX, "`f` is defined twice", 3);
+    bad("def f(bp, x):\n    pass\ndef main(bp):\n    f(\"A\")\n", SEQ_E_SYNTAX, "pass the pod first: `f(bp, ...)`", 4);
+    bad("def f(bp, x):\n    pass\ndef main(bp):\n    f(bp)\n", SEQ_E_SYNTAX, "the call lacks the argument `x`", 4);
+    bad("def f(bp, x):\n    pass\ndef main(bp):\n    f(bp, y=1)\n", SEQ_E_SYNTAX, "the call lacks the argument `x`", 4);
+    bad("def f(bp, x=1):\n    pass\ndef main(bp):\n    f(bp, y=1)\n", SEQ_E_SYNTAX, "no parameter `y` in the called function", 4);
+    bad("def f(bp, x):\n    pass\ndef main(bp):\n    f(bp, 1, 2)\n", SEQ_E_SYNTAX, "too many arguments for `f`", 4);
+    bad("def f(bp, x):\n    pass\ndef main(bp):\n    f(bp, 1, x=2)\n", SEQ_E_SYNTAX, "`x` is given twice", 4);
+    bad("def f(bp, x):\n    pass\ndef main(bp):\n    f(bp, x=1, 2)\n", SEQ_E_SYNTAX, "a positional argument after a keyword", 4);
+    bad("def f(bp):\n    bp.ping()\ndef main(bp):\n    v = f(bp)\n", SEQ_E_SYNTAX, "`f` returns no value", 4);
+    bad("def f(bp):\n    return 1\ndef main(bp):\n    v = f(bp) + 1\n", SEQ_E_NOT_YET, "used on its own", 4);
+    bad("def f(bp):\n    return 1\ndef main(bp):\n    v = 1 + f(bp)\n", SEQ_E_NOT_YET, "`f()` inside an expression", 4);
+    bad("def f(bp, c):\n    if c:\n        return 1\n    return 2\ndef main(bp):\n    v = f(bp, 1)\n", SEQ_E_NOT_YET, "`return` inside a block of a called function", 3);
+    bad("def f(bp):\n    return 1\n    bp.ping()\ndef main(bp):\n    f(bp)\n", SEQ_E_SYNTAX, "`return` must be the last statement of its block", 3);
+    bad("def f(bp):\n    break\ndef main(bp):\n    for i in range(2):\n        f(bp)\n", SEQ_E_SYNTAX, "`break` is only allowed inside a loop", 2);
+    bad("def f(bp):\n    monitor(bp.gpio(1).read() == 1, every=100 * us)\ndef main(bp):\n    f(bp)\n", SEQ_E_NOT_YET, "monitor() in a called function", 2);
+    bad("def f(bp):\n    with task():\n        bp.ping()\ndef main(bp):\n    f(bp)\n", SEQ_E_NOT_YET, "with task() and with monitor() in a called function", 2);
+    bad("def f(bp):\n    bp.ping(x)\ndef main(bp, x=1):\n    f(bp)\n", SEQ_E_SYNTAX, "`x` is not a parameter or local", 2);
+    bad("def f(bp):\n    y = 1\ndef main(bp):\n    f(bp)\n    bp.gpio(1).set(y)\n", SEQ_E_SYNTAX, "`y` is not a parameter or local", 5);
+    bad("def f(bp):\n    pass\ndef main(bp):\n    pass\nx = 1\n", SEQ_E_SYNTAX, "code after the sequence's function", 5);
+    bad("def f(bp):\n    pass\nimport os\ndef main(bp):\n    f(bp)\n", SEQ_E_NOT_YET, "`import`", 3);
+    bad("def d(bp):\n    bp.ping()\ndef c(bp):\n    d(bp)\ndef b(bp):\n    c(bp)\ndef a(bp):\n    b(bp)\ndef main(bp):\n    a(bp)\n",
+        SEQ_E_SYNTAX, "calls nest too deeply", 4);
+    bad("def f(bp):\n    bp.ping()\ndef main(bp):\n    for i in range(2):\n        for j in range(2):\n            for k in range(2):\n                if i:\n"
+        "                    if j:\n                        f(bp)\n", SEQ_E_SYNTAX, "calls nest too deeply", 9);
+    bad("def a(bp):\n    pass\ndef b(bp):\n    pass\ndef c(bp):\n    pass\ndef d(bp):\n    pass\ndef e(bp):\n    pass\ndef f(bp):\n    pass\n"
+        "def g(bp):\n    pass\ndef h(bp):\n    pass\ndef i(bp):\n    pass\n", SEQ_E_TOO_MANY_STEPS, "too many functions", 17);
+    bad("def f(bp):\n    bp.gpio(1).set(\n    1)\n    bp.nope()\ndef main(bp):\n    f(bp)\n", SEQ_E_UNKNOWN_BUILTIN, "", 4);
+    /* an error in a called function: its own line, with the line offset */
+    {
+        const char *s2 = "def f(bp):\n    sleep(\"x\")\ndef main(bp):\n    f(bp)\n";
+        int rc = seq_compile(g_work, sizeof(g_work), s2, strlen(s2), 100, g_out, sizeof(g_out), &g_len, &g_err);
+        CHECK(rc == SEQ_E_SYNTAX && g_err.line == 102, "rc %d line %u %s", rc, g_err.line, g_err.msg);
+    }
+    /* the steps carry the function's lines */
+    good("def f(bp):\n    bp.ping()\ndef main(bp):\n    f(bp)\n    f(bp)\n", 2);
+    {
+        unsigned n = 0, lines[2] = { 0, 0 };
+        for (uint32_t off = SQ_HDR_SIZE; off + 4u <= g_len && sq_u16(g_out + off) >= 4u; off += sq_u16(g_out + off))
+            if (g_out[off + 2] == SQ_REC_STEP && n < 2u) lines[n++] = sq_u16(g_out + off + 8);
+        CHECK(n == 2 && lines[0] == 2 && lines[1] == 2, "lines %u %u", lines[0], lines[1]);
+    }
+}
+
 int main(void)
 {
     test_capture();
+    test_calls();
     test_tasks();
     test_fault_sets();
     test_stimulus();

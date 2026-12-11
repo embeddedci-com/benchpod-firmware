@@ -63,7 +63,7 @@
 # features/features.json (hosts) and stm32h563/src/bp_features.h (firmware).
 
 schema = 1
-revision = 44
+revision = 45
 api = 2
 min_client_api = 2
 floor = "3.9.2"
@@ -1245,3 +1245,10 @@ firmware = "next"
 dated = "code"
 docs = "API.md#a-guard-monitors-and-tasks-on-a-timeline"
 note = "Timed sequences, phase 6: monitors and tasks on a timeline (a guard). A timeline program may have MON and TASK steps (the SDK's guard= function): monitors start at the body's start and watch until the queue has drained at tl_close or a trip; tasks start at the open and run next to the queued commands; at a drained tl_close a task still running is cancelled unless join=True, then the close waits for it. A queued command that uses a pin or resource a running task's steps use is refused at push: seq_resource_shared (BP0114) in refused, with task, resource and line (the task step's). A monitor trip (on_fail safe_state or abort) drops the queue (skipped), cancels the tasks, runs safe_state (safe_state only) and finally; the timeline stops with reason monitor. on_fail fault stops it when stop_on has monitor (reason fault monitor). A monitor's or task's fault goes out once through tl_poll's faults with line, m or task and no n (cat monitor, step_error, check, fail, wait_timeout, deadline), and not again in the result. Not checked at push: a command's time against a task step's (a collision runs late, a timing fault)."
+
+[features.sequence_calls]
+rev = 45
+firmware = "next"
+dated = "code"
+docs = "API.md#calling-functions"
+note = "Timed sequences, usability B1: the source may hold several functions at its top level; the last is the sequence and it may call the others (and they each other) by name with the pod first, as a statement, v = f(bp, ...) or return f(bp, ...). The compiler copies the called body to each call (no run-time cost; each copy is its own steps, with the called function's lines): arguments by position or keyword with defaults, the function sees only its own names, a return value as its last top-level statement. Calls in setup, the body, tasks, safe_state and finally, not in fault sets; no monitor or task blocks in a called function; no recursion. Limits: 8 functions, calls 3 deep (blocks and calls 5 deep together). A function that is never called is refused (the sequence must be last)."
