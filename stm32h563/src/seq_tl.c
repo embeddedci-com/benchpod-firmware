@@ -282,6 +282,19 @@ static memo_t *memo_raw(seq_tl_t *tl, unsigned bi, const char *v, const char *ve
     return NULL;
 }
 
+/* How long a step's resource stays busy (st->dur_us), as prepare's dur_us_of (seq_prep.c): a frame holds it in 32 bits
+   of ns, so a step train past 4.29 s is capped there and its length comes from the request (steps x 2 x delay_us). */
+static uint32_t dur_us_of(const seq_frame_t *f, const char *req)
+{
+    uint64_t us = ((uint64_t)f->dur_ns + 999u) / 1000u;
+    char v[16];
+    if (f->dur_ns == 0xFFFFFFFFu && bp_json_get(req, "steps", v, sizeof(v))) {
+        const uint64_t n = (uint64_t)strtoul(v, NULL, 10);
+        us = bp_json_get(req, "delay_us", v, sizeof(v)) ? n * 2u * (uint64_t)strtoul(v, NULL, 10) : us;
+    }
+    return us > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)us;
+}
+
 static void set_timing(seq_pstep_t *st, const seq_frame_t *f, uint32_t bit_ns)
 {
     uint32_t lat, ex;
@@ -357,7 +370,7 @@ static int plan_item(seq_run_t *r, seq_tl_t *tl, unsigned k, unsigned bi, const 
     }
     if (lv == SEQ_SPLIT_BOUNDED) {
         st->res = !strcmp(verb, "la_step") ? (uint8_t)SEQ_RES_STEPPER : f.res;
-        st->dur_us = (f.dur_ns + 999u) / 1000u;
+        st->dur_us = dur_us_of(&f, req);
         st->level = SEQ_LV_BOUNDED;
         st->late_max_100ns = (uint8_t)(d->late_max_ns / 100u);
         set_timing(st, &f, r->h.link_bit_ns ? r->h.link_bit_ns(r->h.ctx) : r->prep_bit_ns);
@@ -365,7 +378,7 @@ static int plan_item(seq_run_t *r, seq_tl_t *tl, unsigned k, unsigned bi, const 
         tl->unknown |= touches(verb, pins);
         if (d && mo->st && mo->f.res != SEQ_RES_FPGA) {
             st->res = !strcmp(verb, "la_step") ? (uint8_t)SEQ_RES_STEPPER : mo->f.res;
-            st->dur_us = (mo->f.dur_ns + 999u) / 1000u;
+            st->dur_us = dur_us_of(&mo->f, req);
         }
     }
     const size_t fn = lv == SEQ_SPLIT_BOUNDED ? offsetof(seq_frame_t, b) + f.len + f.plen : 0u;
