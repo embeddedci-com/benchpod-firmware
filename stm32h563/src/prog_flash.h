@@ -2,7 +2,7 @@
 #define PROG_FLASH_H
 
 /* prog_flash — flash a chip over its own programming pins: AVR UPDI, PIC ICSP (low-voltage entry),
- * SiLabs C2, AVR TPI, XMEGA PDI, MSP430 Spy-Bi-Wire. Plan: embeddedci-server private-docs/pin-programmers/plan.md.
+ * SiLabs C2, AVR TPI, XMEGA PDI, MSP430 Spy-Bi-Wire.
  *
  * The host stages the image in PSRAM (load_bin with "psram"); `prog_flash` (command_handler_prog.c)
  * starts a background job on the hw worker that runs one protocol (prog_<proto>.c) over prog_wire.

@@ -239,7 +239,7 @@ static int prep_step(const char *json, uint64_t t, bool reaped, seq_frame_t *f, 
     if (plan.claim_dir) la_pins_claim(LA_FN_STEP_DIR, LA_GPIO_NONE, 0, &d, 1);
     seq_pod_plan.train = true;
     seq_pod_plan.la = p; seq_pod_plan.dir_la = d; seq_pod_plan.flags = fl;
-    seq_pod_plan.end_t = t + train_ns * SEQ_TICKS_PER_S / 1000000000ull - (uint64_t)f->extra_us * (SEQ_TICKS_PER_S / 1000000ull);
+    seq_pod_plan.end_t = t + train_ns / SEQ_NS_PER_TICK - (uint64_t)f->extra_us * (SEQ_TICKS_PER_S / 1000000ull);
     return SEQ_SPLIT_BOUNDED;
 }
 

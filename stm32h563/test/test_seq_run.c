@@ -298,6 +298,25 @@ static void test_prepare_errors(void)
     CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_BAD_ARG && strstr(e.msg, "needs the argument"), "missing param: %s", e.msg);
     compile("def f(bp):\n    v = bp.adc_read(\"ext\")\n    bp.gpio(v).high()\n");
     CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_BAD_ARG && strstr(e.msg, "only a number"), "deferred pin: %s", e.msg);
+    /* timeout_s out of range or not a number is refused, not replaced by 60 s */
+    static const char *const k_bad_to[] = { "{\"timeout_s\":900}", "{\"timeout_s\":0}", "{\"timeout_s\":-1}", "{\"timeout_s\":NaN}", "{\"timeout_s\":\"x\"}" };
+    for (unsigned i = 0; i < sizeof(k_bad_to) / sizeof(k_bad_to[0]); i++) {
+        seq_opts_t o;
+        memset(&o, 0, sizeof(o));
+        o.run_json = k_bad_to[i];
+        compile("def f(bp):\n    bp.ping()\n");
+        CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &o, &e) == SEQ_E_OPTS && strstr(e.msg, "timeout_s"), "%s: %d %s", k_bad_to[i], e.code, e.msg);
+    }
+    {
+        seq_opts_t o;
+        memset(&o, 0, sizeof(o));
+        o.run_json = "{\"timeout_s\":600}";
+        CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &o, &e) == 0 && r.timeout_ticks == 600ull * SEQ_TICKS_PER_S, "timeout_s 600: %s", e.msg);
+        seq_run_free(&r);
+        o.run_json = "{\"timeout_s\":null}";
+        CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &o, &e) == 0 && r.timeout_ticks == 60ull * SEQ_TICKS_PER_S, "timeout_s null: %s", e.msg);
+        seq_run_free(&r);
+    }
     /* a program for another table */
     compile("def f(bp):\n    pass\n");
     g_prog[4] ^= 0xff;
@@ -590,6 +609,43 @@ static void test_flow_times(void)
 /* The capture window holds the body's longest path: a for loop's iterations, a deadline's timeout (a while loop
    inside runs up to it); a body with flow keeps the automatic rate at 1 MS/s or faster. */
 static int f_cap(void *ctx, int op, seq_cap_t *c) { (void)ctx; (void)op; (void)c; return 0; }
+
+/* Plans past 73.8 s (ticks * 1e9 passed 2^64 there): step times, a capture step after sleep(80), the decision bound after a
+   branch (over 36.9 s) stay right. */
+static void test_long_plan(void)
+{
+    seq_run_t r; seq_err_t e; seq_opts_t o;
+    seq_hooks_t h = k_hooks;
+    h.cap = f_cap;
+    const double s = (double)SEQ_TICKS_PER_S;
+    memset(&o, 0, sizeof(o));
+    o.hard_plan = true;
+    reset();
+    compile("def f(bp):\n    bp.gpio(1).high()\n    sleep(60)\n    bp.gpio(2).high()\n    sleep(60)\n    bp.gpio(3).high()\n"
+            "    sleep(100)\n    bp.gpio(4).high()\n    bp.gpio(5).high()\n");
+    if (seq_prepare(&r, &h, g_prog, g_plen, NULL, &o, &e) == 0) {
+        double last = 0;
+        for (unsigned i = 0; i < r.nsteps; i++) if (r.steps[i].kind == SQ_K_CALL) last = (double)r.steps[i].t / s;
+        CHECK(last > 219.999 && last < 220.001, "the last step at %.6f s", last);
+        seq_run_free(&r);
+    } else CHECK(0, "steps 60 s apart: %s | %s", e.msg, e.fix);
+    reset();
+    compile("def f(bp):\n    bp.gpio(2).high()\n    sleep(80)\n    bp.capture(la=[1, 2], rate_hz=1_000_000, pre=1 * ms, post=2 * ms)\n"
+            "    sleep(1 * ms)\n    bp.gpio(2).low()\n");
+    if (seq_prepare(&r, &h, g_prog, g_plen, NULL, &o, &e) == 0) {
+        CHECK(r.cap.org_ns == 80000000000ll, "capture at %lld ns", (long long)r.cap.org_ns);
+        CHECK((double)r.cap.st_tk / s > 79.99 && (double)r.cap.st_tk / s < 80.0, "capture start written at %.6f s", (double)r.cap.st_tk / s);
+        seq_run_free(&r);
+    } else CHECK(0, "capture after sleep(80): %s | %s", e.msg, e.fix);
+    reset();
+    compile("def f(bp):\n    v = bp.gpio(5).read()\n    if v == 1:\n        bp.gpio(2).high()\n    sleep(40)\n    bp.gpio(3).high()\n");
+    if (seq_prepare(&r, &h, g_prog, g_plen, NULL, &o, &e) == 0) {
+        const seq_pstep_t *st = &r.steps[r.nsteps - 1u];
+        CHECK((double)st->dec / s > 39.9 && (double)st->dec / s < 40.1, "the step's bound after the branch: %.6f s", (double)st->dec / s);
+        seq_run_free(&r);
+    } else CHECK(0, "sleep(40) after a branch: %s | %s", e.msg, e.fix);
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
 static int64_t cap_end_ms(const char *src)
 {
     seq_run_t r;
@@ -1420,6 +1476,7 @@ int main(void)
     test_prepare_errors();
     test_requests();
     test_long();
+    test_long_plan();
     test_deferred_checks();
     test_bytes_args();
     test_before_body();

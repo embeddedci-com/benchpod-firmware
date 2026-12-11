@@ -173,7 +173,7 @@ static void leads(seq_run_t *r)
         const int64_t n = (int64_t)r->cap.comp_ns + SEQ_GUARD_NS - r->cap.start_ns - r->cap.org_ns;
         if (n > need) need = n;
     }
-    r->lead[1] = need > 0 && r->start_la <= 0 ? (uint32_t)((need + 2000) * (int64_t)SEQ_TICKS_PER_S / 1000000000) : 0u;
+    r->lead[1] = need > 0 && r->start_la <= 0 ? (uint32_t)((need + 2000) / (int64_t)SEQ_NS_PER_TICK) : 0u;
 }
 
 /* ---- the run's capture (phase 3, seq_cap.c) ---- */

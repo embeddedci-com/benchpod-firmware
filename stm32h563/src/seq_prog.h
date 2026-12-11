@@ -134,6 +134,7 @@
 #define SQ_STEPS_MAX      512u
 #define SQ_PARAMS_MAX     16u
 #define SQ_LOCALS_MAX     64u
+#define SQ_CHAIN_MAX      8u     /* locals that read locals, in a chain (seq_eval.c EV_DEPTH, seq_run.c deval) */
 #define SQ_NAME_MAX       32u
 #define SQ_HDR_SIZE       16u
 #define SQ_NONE           0xFFFFu
@@ -259,7 +260,7 @@ typedef struct {
 /* ---- compile ---- */
 
 /* Work memory the compiler needs (the caller supplies it: no heap, no globals in the compiler). */
-#define SEQ_CC_WORK 7680u   /* 7480 bytes on the pod and in WASM (4.1.0: the call table), 7616 on a 64-bit host */
+#define SEQ_CC_WORK 7808u   /* 7608 bytes on the pod and in WASM (4.1.0: the call table, the places parsed later, the chains), 7752 on a 64-bit host */
 
 /* Compile `src` into out. 0 or SEQ_E_*; err is filled on failure. `line_offset` is added to every
    reported line (the SDK passes the user's file line of the source's first line, minus 1). */
@@ -308,11 +309,13 @@ static inline uint32_t sq_hash(const uint8_t *p)    { return sq_u32(p + 4); }
 #define seq_const_val seq_const_val_xt
 #define seq_truthy    seq_truthy_xt
 #endif
+/* In this order: 16 bytes on the pod (24 with t first), and the evaluator holds 16 of them in each frame of a chain
+   of locals (seq_eval.c eval_at, on the hw worker's stack). */
 typedef struct {
-    uint8_t        t;        /* SQ_TY_NUM, _STR, _BYTES, _LIST, SQ_TY_NONE (left out) */
-    uint16_t       n;        /* STR: length; BYTES: count; LIST: count */
     double         num;      /* NUM */
     const uint8_t *p;        /* STR/BYTES: the bytes; LIST: n x f64, unaligned */
+    uint16_t       n;        /* STR: length; BYTES: count; LIST: count */
+    uint8_t        t;        /* SQ_TY_NUM, _STR, _BYTES, _LIST, SQ_TY_NONE (left out) */
 } seq_val_t;
 
 /* Where a read result's number comes from (after the run). Returns 0 and the number, or <0. */

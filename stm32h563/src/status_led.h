@@ -48,7 +48,7 @@
    (green/yellow/red) are from the v1 board.
    Mixes: the LED has no diffuser and its red die sits apart from green and blue. Only cyan
    (green + blue) blends; anything with red shows a separate red dot at any brightness (tested
-   2026-12-02, server private-docs/status-led). So the states use red, green, blue and cyan only;
+   2026-12-02). So the states use red, green, blue and cyan only;
    MAGENTA, YELLOW and WHITE stay for the dev `led` console command. */
 #define STATUS_LED_BLUE     0x01u
 #define STATUS_LED_GREEN    0x02u

@@ -1430,6 +1430,14 @@ static void test_schedule(void)
     static const char *trains = "def f(bp):\n    bp.la_step(5, 100, 100 * us)\n    sleep(1 * ms)\n    bp.la_step(6, 1, 100 * us)\n";
     CHECK(prep(&r, trains, NULL, &e) == SEQ_E_SCHEDULE && !strcmp(e.bp, "stepper") && e.other == 0, "stepper: %d %s %s", e.code, e.bp, e.msg);
     seq_run_free(&r);
+    /* a train longer than 73.8 s ends where it ends (train_ns * ticks/s passed 2^64): 1000 steps x 80 ms = 80 s; its pin is
+       the train's until then */
+    CHECK(prep(&r, "def f(bp):\n    bp.la_step(5, 1000, 40 * ms)\n    sleep(75)\n    bp.gpio(5).high()\n", NULL, &e) != 0,
+          "a gpio on the train's pin at 75 s");
+    seq_run_free(&r);
+    CHECK(prep(&r, "def f(bp):\n    bp.la_step(5, 1000, 40 * ms)\n    sleep(81)\n    bp.gpio(5).high()\n", NULL, &e) == 0,
+          "a gpio on the train's pin after it ended at 80 s: %s", e.msg);
+    seq_run_free(&r);
     CHECK(prep(&r, "def f(bp):\n    bp.la_step(5, 2, 100 * us)\n    sleep(1 * ms)\n    bp.la_step(6, 1, 100 * us)\n", NULL, &e) == 0, "trains apart: %s", e.msg);
     seq_run_sync(&r);
     CHECK(r.result && strstr(r.result, "\"faults\":[]"), "two trains: %s", r.result ? r.result : "");

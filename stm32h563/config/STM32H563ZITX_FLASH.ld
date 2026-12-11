@@ -285,6 +285,9 @@ SECTIONS
     _etext = .;        /* define a global symbols at end of code */
   } >FLASH
 
+  /* the ICACHE is 8 KB: a path over that evicts itself between two hard steps (seq_clock.h) */
+  ASSERT(__seq_path_end - __seq_path_start <= 0x2000, "the hard steps' path (.text.seq_path) is over 8 KB: it no longer fits the ICACHE")
+
   /* after the code, not with the other parts' records: here it would move the hard steps' path (.text.seq_path)
      and their cache lines from where main has them */
   .xip_seqt_hash :

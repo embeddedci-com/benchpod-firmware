@@ -4,6 +4,7 @@
  *   seq_compile(src_ptr, len, line_offset) -> out_len     JSON at out_ptr():
  *     {"ok":true,"prog_bytes":N,"steps":N,"params":[{"name":"x","required":true}]}
  *     {"ok":false,"code":"seq_compile_error","line":L,"col":C,"message":"...","fix":"..."}
+ *     (a fault set's or a stimulus's refusal also has "reason", as the pod's error)
  *
  * The pod runs the same C in its xip_seq image, so the SDK reports the pod's own messages before
  * anything is sent. */
@@ -74,6 +75,9 @@ static const char *code_name(int c)
     case SEQ_E_WAIT: return "seq_wait_unavailable";
     case SEQ_E_MONITOR: return "seq_monitor_unavailable";
     case SEQ_E_RESOURCE: return "seq_resource_shared";
+    case SEQ_E_FSET: return "seq_fault_set_unavailable";
+    case SEQ_E_STIM: return "seq_stimulus_unavailable";
+    case SEQ_E_TABLE: return "seq_table_mismatch";
     default: return "seq_compile_error";
     }
 }
@@ -88,7 +92,9 @@ EXPORT("seq_compile") uint32_t seqw_compile(const char *src, uint32_t len, int32
     if (rc != 0) {
         lit("{\"ok\":false,\"code\":"); jstr(code_name(rc));
         lit(",\"line\":"); num(err.line); lit(",\"col\":"); num(err.col);
-        lit(",\"message\":"); jstr(err.msg); lit(",\"fix\":"); jstr(err.fix); ch('}');
+        lit(",\"message\":"); jstr(err.msg); lit(",\"fix\":"); jstr(err.fix);
+        if (err.bp[0]) { lit(",\"reason\":"); jstr(err.bp); }   /* a fault set's or a stimulus's refusal: as the pod's */
+        ch('}');
     } else {
         lit("{\"ok\":true,\"prog_bytes\":"); num((unsigned)plen);
         lit(",\"steps\":"); num(sq_nsteps(g_prog)); lit(",\"params\":[");
@@ -205,7 +211,7 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
         put(",\"line\":"); putn(err.line); put(",\"col\":"); putn(err.col);
         put(",\"message\":"); putj(err.msg); put(",\"fix\":"); putj(err.fix);
         if (rc == SEQ_E_LEVEL) { put(",\"level\":"); putj(err.other == SEQ_LV_HARD ? "hard" : err.other == SEQ_LV_BOUNDED ? "bounded" : "best_effort"); put(",\"required\":"); putj(err.res == SEQ_REQ_HARD ? "hard" : "bounded"); }
-        if (rc == SEQ_E_CAPTURE || rc == SEQ_E_WAIT || rc == SEQ_E_MONITOR || rc == SEQ_E_STIM) { put(",\"reason\":"); putj(err.bp); }
+        if (rc == SEQ_E_CAPTURE || rc == SEQ_E_WAIT || rc == SEQ_E_MONITOR || rc == SEQ_E_FSET || rc == SEQ_E_STIM) { put(",\"reason\":"); putj(err.bp); }
         if (rc == SEQ_E_RESOURCE) {
             put(",\"task\":"); putj(err.task); put(",\"resource\":"); putj(err.bp); put(",\"other\":"); putn((unsigned long)err.other);
             put(",\"other_task\":"); putj(err.otask); put(",\"other_line\":"); putn(err.oline);
@@ -252,8 +258,8 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
             put(",\"level\":"); putj(st->level == SEQ_LV_HARD ? "hard" : bnd ? "bounded" : "best_effort");
             if (st->res) { put(",\"resource\":"); putj(seq_res_name(st->res)); }
             if (bnd) {   /* the write starts its latency earlier, so the change lands at the planned time; 1/10 us */
-                const unsigned long t10 = (unsigned long)((st->t * 10000000ull + SEQ_TICKS_PER_S / 2u) / SEQ_TICKS_PER_S);
-                put(",\"effect_us\":"); putn(t10 / 10u); if (t10 % 10u) { char d[3] = { '.', (char)('0' + t10 % 10u), 0 }; put(d); }
+                const unsigned long long t10 = (st->t * 10000000ull + SEQ_TICKS_PER_S / 2u) / SEQ_TICKS_PER_S;   /* 64-bit: 0.1 us passes 2^32 at 429 s */
+                put(",\"effect_us\":"); putn((unsigned long)(t10 / 10u)); if (t10 % 10u) { char d[3] = { '.', (char)('0' + t10 % 10u), 0 }; put(d); }
             }
             if (st->xf & SEQ_XF_TRIGGER) put(",\"trigger\":true");
             if (st->xf & SEQ_XF_CHAIN) put(",\"chained\":true");

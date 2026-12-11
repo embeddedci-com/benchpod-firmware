@@ -17,18 +17,23 @@
 #define CC_TMP    512u
 #define CC_ARGS   12u
 #define CC_DEPTH  14u        /* operand stack depth the evaluator accepts is 16 */
-/* The compiler recurses on the pod's hw worker stack (12 KB; the command layer above seq_compile already holds
-   about 6.1 KB of it). Both recursions are bounded so the deepest compile leaves about 1.5 KB of it free, from the
-   frames -fstack-usage gives for the release build (arm-none-eabi-gcc -Os, 2026-12-09):
-   - blocks (if, for, while, deadline): parse_stmt 304 + parse_block 32 bytes a level, at most CC_BLOCKS inside each
-     other, and the innermost statement's parse_stmt and parse_call (376) and parse_expr_post (72) on top;
+/* The compiler recurses on the pod's hw worker stack (12 KB). Every recursion is bounded; the frames are those
+   -fstack-usage gives for the release build (build/seq_compile.su, arm-none-eabi-gcc -Os, 2026-12-11):
+   - above seq_compile: the worker, the command layer, op_compile and the XIP call, about 3.5 KB;
+   - seq_compile 48, parse_function 192, parse_suite 16;
+   - blocks and calls, at most CC_BLOCKS inside each other: a for, if or while level is parse_stmt 200 (the for's
+     header is in for_head, off the recursion) + parse_if or parse_while 88 to 112 + parse_block 24; a deadline 328;
+     a call (at most 3) parse_stmt + call_stmt 32 + inline_call 120 + parse_suite 16, 368. The deepest: 3 calls and
+     2 while loops, 1.78 KB;
+   - the innermost statement: parse_stmt and parse_call 392, then for a stimulus parse_stimulus 176 and parse_seg
+     240 a level (seg_repeat nests at most 4 deep: 5 levels, 1.2 KB);
    - an expression: nest_in counts its frames in units of 28 bytes, at most CC_NEST units (1344 bytes): parse_bin 80
-     (CC_W_BIN), parse_unary with the atom inlined 56 (CC_W_ATOM, also for a sign and for **), parse_fn 80 (abs, min,
-     max, round), parse_list 152, and a read hoisted out of the expression with its call, 528 (parse_hoist,
+     (CC_W_BIN), parse_unary with the atom inlined 40 (CC_W_ATOM, also for a sign and for **), parse_fn 80 (abs, min,
+     max, round), parse_list 120, and a read hoisted out of the expression with its call, 528 (parse_hoist,
      parse_call, parse_expr_post). Eight brackets inside each other fit;
    - at the bottom, constant folding (fold_range, the evaluator, sd_pow: about 750 bytes).
-   Worst case: 6.1 + 0.03 (parse_suite) + 1.84 (5 blocks) + 0.75 (statement, call, parse_expr_post) + 1.34 + 0.75 =
-   10.8 KB of 12 KB. A changed frame wants these numbers measured again (build/seq_compile.su). */
+   Worst case: 3.5 + 0.26 + 1.78 + 0.2 + 0.57 + 1.2 + 1.34 + 0.75 = 9.6 KB of 12 KB. A changed frame wants these
+   numbers measured again. */
 #define CC_NEST    48u
 #define CC_W_BIN    3u
 #define CC_W_ATOM   2u
@@ -38,8 +43,9 @@
 #define CC_BLOCKS   5u
 
 /* is_param: 0 a local, 1 a parameter, 2 a for loop's variable (idx = its slot), 3 a variable (SET; idx = its slot). lvl: the block depth it was bound at;
-   loops: the loops around it then; gone: bound in a block that has ended (its value after it depends on the path). */
-typedef struct { char name[SQ_NAME_MAX]; uint8_t is_param, idx, ty, defer, lvl, loops, gone; } cc_sym_t;
+   loops: the loops around it then; gone: bound in a block that has ended (its value after it depends on the path); pl: the
+   places parsed later (monitors, safe_state, fault sets) saved before it was last bound (cc_t.npl then). */
+typedef struct { char name[SQ_NAME_MAX]; uint8_t is_param, idx, ty, defer, lvl, loops, gone, pl; } cc_sym_t;
 /* A loop or deadline block being compiled: break/continue patch lists (JUMP record offsets). */
 #define CC_FLOW   8u
 #define CC_PATCH  12u
@@ -76,6 +82,7 @@ typedef struct {
     uint16_t   nsteps;
     uint8_t    nparams, nlocals;
     uint16_t   local_expr[SQ_LOCALS_MAX];
+    uint8_t    lchain[SQ_LOCALS_MAX];   /* each local's chain: 1 + the longest of the locals its expression reads */
     cc_sym_t   syms[CC_SYMS];
     uint8_t    nsyms;
     char       pod[SQ_NAME_MAX];
@@ -103,6 +110,9 @@ typedef struct {
        setup, body, the monitors' reads, safe_state, finally), from their saved places */
     cc_pos_t   safe_at;         /* with safe_state(): at its `:` */
     uint8_t    has_safe, safe_nsyms, nsafe;
+    /* those places in the order written (0, 1, ...): a name bound again after its place (sym pl above the place's number)
+       is refused in it, it would take the later value; cur_pl: the place being parsed (0xFF none) */
+    uint8_t    npl, cur_pl, safe_pl, mon_pl[SQ_MON_MAX], fs_pl[SQ_FSET_MAX];
     cc_pos_t   mon_at[SQ_MON_MAX];   /* each monitor's condition */
     uint16_t   mon_rec[SQ_MON_MAX];  /* its MON record */
     uint8_t    nmon, mon_depth;
@@ -774,6 +784,9 @@ CC_NOINLINE static int parse_leaf(cc_t *cc, ety_t *ty)
     if (s && s->gone)
         return fail_tok(cc, SEQ_E_SYNTAX, &t, "`", name, "` is the variable of a loop that has ended",
                         "assign it to another name inside the loop to keep its last value");
+    if (s && s->pl > cc->cur_pl && s->pl != 0xFFu)
+        return fail_tok(cc, SEQ_E_NOT_YET, &t, "`", name, "` is assigned after this monitor, safe_state or fault_set: it would use the later value",
+                        "give the later value another name");
     if (s) {
         TRY(advance(cc));
         uint8_t b[2] = { s->is_param == 3 ? SQ_OP_V : s->is_param == 2 ? SQ_OP_I : s->is_param ? SQ_OP_P : SQ_OP_L, s->idx };
@@ -828,7 +841,7 @@ CC_NOINLINE static int parse_list(cc_t *cc, ety_t *ty)
     cc->in_list = 0;
     cc->nest = (uint8_t)(cc->nest - CC_W_LIST);
     uint16_t off;
-    seq_val_t lv = { SQ_TY_LIST, (uint16_t)n, 0, (const uint8_t *)vals };
+    seq_val_t lv = { .t = SQ_TY_LIST, .n = (uint16_t)n, .p = (const uint8_t *)vals };
     TRY(const_val(cc, &lv, &off));
     TRY(ex_k(cc, &t, off));
     ty->ty = SQ_TY_LIST;
@@ -1049,8 +1062,23 @@ static int emit_step(cc_t *cc, uint8_t sec, uint8_t kind, uint16_t id, uint16_t 
 static void set_id(cc_t *cc, uint16_t rec, uint16_t id) { cc->out[rec + 6] = (uint8_t)id; cc->out[rec + 7] = (uint8_t)(id >> 8); }
 static void set_expr(cc_t *cc, uint16_t rec, uint16_t e) { cc->out[rec + 14] = (uint8_t)e; cc->out[rec + 15] = (uint8_t)(e >> 8); }
 
-static int new_local(cc_t *cc, uint16_t expr, uint8_t *idx)
+/* A local for an expression. One with the same record already is that local (a local's value is its expression's,
+   evaluated where it is read: a helper called again with the same arguments takes none). Prepare and the executor
+   follow a local's expression into the locals it reads at most SQ_CHAIN_MAX deep: a longer chain is refused here. */
+CC_NOINLINE static int new_local(cc_t *cc, uint16_t expr, uint8_t *idx)
 {
+    const uint8_t *x = cc->out + expr, *ip = x + 4, *end = x + sq_u16(x);
+    for (unsigned i = 0; i < cc->nlocals; i++)
+        if (!memcmp(cc->out + cc->local_expr[i], x, sq_u16(x))) { *idx = (uint8_t)i; return 0; }
+    unsigned d = 0;
+    while (ip < end && *ip) {
+        const unsigned op = *ip++;
+        if (op == SQ_OP_L && cc->lchain[*ip] > d) d = cc->lchain[*ip];
+        ip += op == SQ_OP_K || op == SQ_OP_RES ? 2u : op <= SQ_OP_L || op == SQ_OP_V || op >= SQ_OP_FA || (op >= SQ_OP_ROUND && op <= SQ_OP_I) ? 1u : 0u;
+    }
+    if (d >= SQ_CHAIN_MAX)
+        return fail_m(cc, SEQ_E_NOT_YET, &cc->tok, "a value computed from more than 8 assignments in a chain is not supported yet",
+                      "compute it in one expression, or from fewer names");
     if (cc->nlocals >= SQ_LOCALS_MAX)
         return fail_m(cc, SEQ_E_TOO_MANY_STEPS, &cc->tok, "too many assignments: a sequence has at most 64", "reuse variables or shorten the sequence");
     uint16_t off;
@@ -1058,6 +1086,7 @@ static int new_local(cc_t *cc, uint16_t expr, uint8_t *idx)
     if (!r) return -1;
     r[4] = (uint8_t)expr; r[5] = (uint8_t)(expr >> 8);
     cc->local_expr[cc->nlocals] = expr;
+    cc->lchain[cc->nlocals] = (uint8_t)(d + 1u);
     *idx = cc->nlocals++;
     return 0;
 }
@@ -1075,7 +1104,7 @@ static int bind_name(cc_t *cc, const seq_tok_t *t, const char *name, uint8_t idx
         return fail_tok(cc, SEQ_E_NOT_YET, t, "`", name, "` is assigned before the loop and again inside it; values do not carry from one iteration to the next yet",
                         "use a new name inside the loop, or compute the value from the loop variable");
     s->is_param = 0; s->idx = idx; s->ty = ty; s->defer = defer;
-    s->lvl = cc->lvl; s->loops = cc->loops; s->gone = 0;
+    s->lvl = cc->lvl; s->loops = cc->loops; s->gone = 0; s->pl = cc->npl;
     return 0;
 }
 
@@ -1098,7 +1127,7 @@ static int bind_var(cc_t *cc, const seq_tok_t *t, const char *name, uint8_t slot
         memset(s, 0, sizeof(*s));
         cat(s->name, sizeof(s->name), name, NULL, NULL, NULL);
     }
-    s->is_param = 3; s->idx = slot; s->ty = SQ_TY_NUM; s->defer = 3; s->lvl = 0; s->loops = 0; s->gone = 0;
+    s->is_param = 3; s->idx = slot; s->ty = SQ_TY_NUM; s->defer = 3; s->lvl = 0; s->loops = 0; s->gone = 0; s->pl = cc->npl;
     return 0;
 }
 
@@ -1459,8 +1488,9 @@ static int parse_if(cc_t *cc, uint8_t sec)
     return 0;
 }
 
-/* for NAME in range(stop) / range(start, stop[, step]): the bounds are known before the run. */
-static int parse_for(cc_t *cc, uint8_t sec)
+/* for NAME in range(stop) / range(start, stop[, step]): the bounds are known before the run. The header, up to the
+   LOOP step and the variable, off parse_for's frame (each loop level holds that one). */
+CC_NOINLINE static int for_head(cc_t *cc, uint8_t sec, cc_sym_t **sym)
 {
     const seq_tok_t t = cc->tok;
     TRY(advance(cc));
@@ -1505,7 +1535,6 @@ static int parse_for(cc_t *cc, uint8_t sec)
     if (cc->loops >= SQ_NEST_MAX) return fail_s(cc, &t, "loops nest too deeply (at most 4)", "flatten the loops");
     const uint8_t slot = cc->loops;
     TRY(emit_step(cc, sec, SQ_K_LOOP, 0, t.line, t.col, (uint8_t)(slot << 4), SQ_NONE, 3, args));
-    const uint16_t lrec = cc->last_rec, lidx = (uint16_t)(cc->nsteps - 1u);
     TRY(flow_push(cc, &t, CF_FOR, cc->nsteps, slot));
     /* the variable */
     cc_sym_t *s = sym_find(cc, vn);
@@ -1516,14 +1545,25 @@ static int parse_for(cc_t *cc, uint8_t sec)
         memset(s, 0, sizeof(*s));
         cat(s->name, sizeof(s->name), vn, NULL, NULL, NULL);
     }
-    s->is_param = 2; s->idx = slot; s->ty = SQ_TY_NUM; s->defer = 0; s->gone = 0;
+    s->is_param = 2; s->idx = slot; s->ty = SQ_TY_NUM; s->defer = 0; s->gone = 0; s->pl = cc->npl;
     s->lvl = (uint8_t)(cc->lvl + 1u); s->loops = (uint8_t)(cc->loops + 1u);
+    *sym = s;
+    return 0;
+}
+
+static int parse_for(cc_t *cc, uint8_t sec)
+{
+    const uint16_t line = cc->tok.line, col = cc->tok.col;
+    cc_sym_t *s;
+    TRY(for_head(cc, sec, &s));
+    const uint8_t slot = cc->loops;
+    const uint16_t lrec = cc->last_rec, lidx = (uint16_t)(cc->nsteps - 1u);
     cc->loops++;
     TRY(parse_block(cc, sec));
     cc->loops--;
     cc_flow_t *f = &cc->fl[--cc->nfl];
     flow_patch(cc, f->cont, f->ncont, cc->nsteps);
-    TRY(emit_step(cc, sec, SQ_K_LOOP_END, lidx, t.line, t.col, (uint8_t)(slot << 4), SQ_NONE, 0, NULL));
+    TRY(emit_step(cc, sec, SQ_K_LOOP_END, lidx, line, col, (uint8_t)(slot << 4), SQ_NONE, 0, NULL));
     set_id(cc, lrec, cc->nsteps);
     flow_patch(cc, f->brk, f->nbrk, cc->nsteps);
     s->gone = 1; s->is_param = 0;
@@ -1780,6 +1820,7 @@ static int parse_monitor(cc_t *cc, uint8_t sec, const seq_tok_t *t, int whole)
     TRY(expect_op(cc, LX_LP, "`(`"));
     const unsigned k = cc->nmon;
     pos_save(cc, &cc->mon_at[k]);
+    cc->mon_pl[k] = cc->npl++;
     TRY(skip_arg(cc));
     uint16_t args[3] = { SQ_NONE, SQ_NONE, SQ_NONE };   /* every, confirm, name */
     uint8_t onf = SQ_MON_FAULT;
@@ -2238,6 +2279,7 @@ static int fs_kwargs(cc_t *cc, unsigned k)
             cond |= when ? 1u : 2u;
             const unsigned km = cc->nmon++, j = cc->fsm_n++;
             pos_save(cc, &cc->mon_at[km]);
+            cc->mon_pl[km] = cc->npl++;
             TRY(skip_arg(cc));
             cc->fsm_k[j] = (uint8_t)km;
             cc->fsm_flags[j] = (uint8_t)(SQ_MON_SWITCH | SQ_SF_WHOLE | (when ? SQ_SF_WHEN : 0u) | (k << 4));
@@ -2305,6 +2347,7 @@ static int parse_fset_decl(cc_t *cc)
     TRY(expect_op(cc, LX_RP, "`)`"));
     cc->fs_line[k] = t.line;
     cc->fs_nsyms[k] = cc->nsyms;
+    cc->fs_pl[k] = cc->npl++;
     pos_save(cc, &cc->fs_at[k]);
     return skip_suite(cc);
 }
@@ -2331,6 +2374,7 @@ static int emit_deferred(cc_t *cc)
     cc_pos_t here;
     pos_save(cc, &here);
     const uint8_t ns = cc->nsyms, flowed = cc->flowed;
+    cc->npl = 0xFFu;   /* names bound from here on (in the tasks, calls' parameters) are the blocks' own */
     for (unsigned k = 0; k < cc->ntask; k++) {
         /* the names as they were at the task: the ones bound later are hidden (their first letter kept aside) */
         uint8_t keep[CC_SYMS][5], first[CC_SYMS];
@@ -2351,6 +2395,7 @@ static int emit_deferred(cc_t *cc)
     cc->flowed = flowed;
     for (unsigned k = 0; k < cc->nmon; k++) {
         pos_load(cc, &cc->mon_at[k]);
+        cc->cur_pl = cc->mon_pl[k];
         const seq_tok_t t = cc->tok;
         if (is_kw(cc, &cc->tok, "lambda")) { TRY(advance(cc)); TRY(expect_op(cc, LX_COLON, "`:` after lambda")); }
         const uint16_t s0 = cc->nsteps;
@@ -2366,6 +2411,7 @@ static int emit_deferred(cc_t *cc)
         pos_load(cc, &cc->safe_at);
         const uint8_t ns = cc->nsyms, lvl = cc->lvl;
         cc->nsyms = cc->safe_nsyms;   /* the names known where it is written */
+        cc->cur_pl = cc->safe_pl;
         TRY(parse_suite(cc, SQ_SEC_SAFE));
         cc->nsyms = ns;
         cc->lvl = lvl;
@@ -2374,6 +2420,7 @@ static int emit_deferred(cc_t *cc)
         pos_load(cc, &cc->fs_at[k]);
         const uint8_t ns = cc->nsyms;
         cc->nsyms = cc->fs_nsyms[k];
+        cc->cur_pl = cc->fs_pl[k];
         const uint16_t fa[3] = { cc->fs_dur[k], cc->fs_epin[k][0], cc->fs_epin[k][1] };
         TRY(emit_step(cc, SQ_SEC_FSET, SQ_K_FSET, (uint16_t)k, cc->fs_line[k], 1, cc->fs_eflags[k], cc->fs_name_off[k],
                       cc->fs_eflags[k] ? 3u : cc->fs_dur[k] != SQ_NONE ? 1u : 0u, fa));
@@ -2391,6 +2438,7 @@ static int emit_deferred(cc_t *cc)
         TRY(fs_restores(cc, cc->fs_line[k], 1));
     }
     pos_load(cc, &here);
+    cc->cur_pl = 0xFFu;
     return 0;
 }
 
@@ -2530,7 +2578,8 @@ CC_NOINLINE static int call_args(cc_t *cc, unsigned *na, unsigned *npos)
         cc->hoist = 1;
         TRY(parse_expr(cc, &ty, &e));
         cc->hoist = 0;
-        TRY(new_local(cc, e, &a->idx));
+        if (cc->exn == 2u && cc->ex[0] == SQ_OP_L) a->idx = cc->ex[1];   /* a local as it is: no link more in its chain */
+        else TRY(new_local(cc, e, &a->idx));
         a->ty = ty.ty; a->defer = ty.defer;
         (*na)++;
     }
@@ -3092,6 +3141,7 @@ static int parse_function(cc_t *cc)
         pos_save(cc, &cc->safe_at);   /* parsed after the body (emit_deferred) */
         cc->has_safe = 1;
         cc->safe_nsyms = cc->nsyms;
+        cc->safe_pl = cc->npl++;
         TRY(skip_suite(cc));
     }
     for (;;) {   /* with fault_set(...): blocks */
@@ -3142,6 +3192,7 @@ int seq_compile(void *work, size_t work_cap, const char *src, size_t len, int32_
     if (!work || work_cap < sizeof(cc_t) || (uintptr_t)work % 8u) { cat(err->msg, SEQ_MSG_MAX, "internal error: no compiler memory", NULL, NULL, NULL); err->code = SEQ_E_SYNTAX; return err->code; }
     cc_t *cc = (cc_t *)work;
     memset(cc, 0, sizeof(*cc));
+    cc->cur_pl = 0xFFu;
     cc->err = err;
     cc->line_offset = line_offset;
     cc->out = out;

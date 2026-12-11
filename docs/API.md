@@ -4205,7 +4205,9 @@ The compiler runs on the pod, on a fixed stack, so a sequence has limits: 16 KB 
 parameters, 40 names, 64 assignments and reads, text up to 500 bytes, names up to 31 characters, numbers
 up to 46 characters, 12 `elif` arms, loops and deadlines 4 deep each, at most 5 blocks (`if`, `for`,
 `while`, `with deadline`) and function calls inside each other, 8 functions in one source (calls 3 deep), and
-expressions about 8 brackets deep (signs, `not`, calls and operators waiting for their right side count too). Past a limit the compile answers `BP0097`, or `BP0104`
+expressions about 8 brackets deep (signs, `not`, calls and operators waiting for their right side count too), and a value
+computed from at most 8 assignments in a chain (`b = a + 1`, `c = b + 1`, ...: a 9th is refused with `BP0099`
+`seq_not_supported_yet`). Past a limit the compile answers `BP0097`, or `BP0104`
 for steps and size.
 
 ### `sequence` — compile, run, read
@@ -4215,7 +4217,7 @@ Tier T1. One command with an `op`:
 | `op` | Fields | Reply |
 |------|--------|-------|
 | `compile` | `offset`, `total`, `data_b64` (up to 1240 characters per chunk, standard or URL base64), `line_offset`, `dry_run` | `received`, and on the last chunk `compiled`, `prog_bytes`, `steps`, `params` (`name`, `required`), `prog_hash` (16 hex digits: the built-in table's hash and a CRC-32 of the program) |
-| `run` | `prog_hash` (optional: the program the client compiled; another one loaded meanwhile answers `BP0106` `seq_no_program`, compile again), `args` (object), `wiring` (object: name to `"LA5"` or `"3v3"`), `timeout_s` (default 60, up to 600), `async`, the timing options `trigger_out`, `mark_steps`, `require`, `allow_overlap` ([Timing levels](#timing-levels)), `capture` ([Capture during a run](#capture-during-a-run)), `start_on`, `start_timeout_ms` ([Waiting for an edge](#waiting-for-an-edge)), and `link_timeout_ms`, `max_misses`, `miss_ignore`, `safe_state_on` ([Safety](#safety-safe-state-monitors-link-loss)) | sync: `run_id`, `status`, and the first slice of the result (`total`, `offset`, `data`); async: `started`, `run_id`, `status:"running"` |
+| `run` | `prog_hash` (optional: the program the client compiled; another one loaded meanwhile answers `BP0106` `seq_no_program`, compile again), `args` (object), `wiring` (object: name to `"LA5"` or `"3v3"`), `timeout_s` (seconds, default 60, more than 0 and up to 600; another value is refused), `async`, the timing options `trigger_out`, `mark_steps`, `require`, `allow_overlap` ([Timing levels](#timing-levels)), `capture` ([Capture during a run](#capture-during-a-run)), `start_on`, `start_timeout_ms` ([Waiting for an edge](#waiting-for-an-edge)), and `link_timeout_ms`, `max_misses`, `miss_ignore`, `safe_state_on` ([Safety](#safety-safe-state-monitors-link-loss)) | sync: `run_id`, `status`, and the first slice of the result (`total`, `offset`, `data`); async: `started`, `run_id`, `status:"running"` |
 | `status` | `run_id` | `program`, `running`, `done`, `run_id`, `steps`, `step`, `status` |
 | `result` | `run_id`, `offset` | `run_id`, `status`, `total`, `offset`, `data`: a slice of the result JSON text; `offset` and `total` are bytes of that text |
 | `abort` | `run_id` | `aborted`: the body stops, `safe_state` runs (when the program has one), then `finally` |
@@ -4692,7 +4694,8 @@ def boot(bp, n=3):                      # the last function: the sequence
   the first line's).
 - Limits: 8 functions in one source, calls 3 deep, and calls count as blocks for the 5 levels of blocks
   inside each other. The steps, names and assignments of every copy count toward the sequence's limits
-  (512 steps, 64 assignments).
+  (512 steps, 64 assignments). An argument that is a name is passed as it is, and the same argument
+  expression again (`pulse(bp, 5, 1 * ms)` called 40 times) reuses one assignment.
 
 ### Printing
 
@@ -4756,7 +4759,10 @@ def charge(bp):
 **`with safe_state():`** comes after `with setup():` and before the body. It holds at most 16 calls and
 `sleep()`s (at most 100 ms of sleep in all), no reads, checks or flow. Allowed calls: `gpio` high, low,
 set, open_drain, input and release, `trigger_out`, `dac_output` with a level, `dac_stop`, `power_off`,
-`current_out`, `set_reset`, `can.write` and the `sensor` fault and stop calls. It runs only on an
+`current_out`, `set_reset`, `can.write` and the `sensor` fault and stop calls. A name it reads must not be
+assigned again after it (in the body, a task or `finally`): it would see the later value, so the compile
+refuses it with `BP0099` `seq_not_supported_yet` (give the later value another name). The same holds for a
+monitor's condition and a fault set's actions, `when=` and `until=`. It runs only on an
 emergency during the body, then `finally` runs:
 
 | `safe_state.reason` | Trigger |

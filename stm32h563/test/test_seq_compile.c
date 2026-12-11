@@ -185,7 +185,7 @@ static void test_eval(void)
     CHECK(pi == 8, "param records %u", pi);
 }
 
-/* Findings of the 2026-12-09 review (private-docs/command-sequences/review-fable-2026-12-09.md). */
+/* Findings of the 2026-12-09 review. */
 static void test_review(void)
 {
     /* C1: the end of the source inside a bracket is an error at the bracket (it looped forever) */
@@ -467,6 +467,21 @@ static void test_safety(void)
     /* a safe_state block sees the params and setup's names, not the body's */
     good("def f(bp, p=\"LA6\"):\n    with safe_state():\n        bp.gpio(p).high()\n        pass\n    bp.ping()\n", 2);
     bad("def f(bp):\n    with safe_state():\n        bp.gpio(x).high()\n    x = 3\n    bp.ping()\n", SEQ_E_SYNTAX, "x", 3);
+    /* a name these blocks use and the body binds again would take its later value: refused where it is used */
+    bad("def f(bp, level=0):\n    with safe_state():\n        bp.dac_output(\"cal1\", level)\n    try:\n        level = 3.3\n        bp.dac_output(\"cal1\", level)\n"
+        "    finally:\n        bp.dac_stop()\n", SEQ_E_NOT_YET, "`level` is assigned after this monitor, safe_state or fault_set", 3);
+    bad("def f(bp):\n    limit = 1.0\n    with monitor(bp.adc_read(\"ext\") < limit, every=1 * ms):\n        sleep(1 * ms)\n    limit = 3.0\n"
+        "    with monitor(bp.adc_read(\"ext\") < limit, every=1 * ms):\n        sleep(1 * ms)\n", SEQ_E_NOT_YET, "`limit` is assigned after", 3);
+    bad("def f(bp):\n    limit = 1.0\n    monitor(bp.adc_read(\"ext\") < limit, every=1 * ms)\n    sleep(1 * ms)\n    limit = bp.adc_read(\"ext\")\n",
+        SEQ_E_NOT_YET, "`limit` is assigned after", 3);
+    bad("def f(bp):\n    monitor(bp.adc_read(\"ext\") < limit, every=1 * ms)\n    limit = 2\n", SEQ_E_NOT_YET, "`limit` is assigned after", 2);
+    bad("def f(bp, thr=1.0):\n    with fault_set(\"f\", when=bp.adc_read(\"ext\") > thr, duration=5 * ms):\n        bp.gpio(5).low()\n    try:\n"
+        "        thr = 2.5\n        sleep(10 * ms)\n    finally:\n        bp.gpio(5).release()\n", SEQ_E_NOT_YET, "`thr` is assigned after", 2);
+    bad("def f(bp, lvl=1):\n    with fault_set(\"f\"):\n        bp.gpio(5).set(lvl)\n    for i in range(2):\n        lvl = i\n        sleep(1 * ms)\n",
+        SEQ_E_NOT_YET, "`lvl` is assigned after", 3);
+    /* names bound before and not again, a name bound again before the block, or one the block does not use, are fine */
+    good("def f(bp, level=0):\n    with safe_state():\n        bp.dac_output(\"cal1\", level)\n    limit = 2.0\n    limit = 2.5\n"
+         "    monitor(bp.adc_read(\"ext\") < limit, every=1 * ms)\n    other = 3.0\n    other = 4.0\n    bp.dac_output(\"cal1\", other)\n", 4);
 
     /* errors */
     bad("def f(bp):\n    with safe_state():\n        v = bp.adc_read(\"ext\")\n", SEQ_E_SYNTAX, "safe_state() holds only calls", 3);
@@ -799,8 +814,34 @@ static void test_wording(void)
     good("def f(bp):\n    bp.power_on(supply=\"3v3\")\n    bp.power_off(rail=\"3v3\")\n", 2);
 }
 
+/* chains of locals (the evaluator follows at most 8), calls that use few locals, segment nesting */
+static void test_chains(void)
+{
+    char b[2400];
+    size_t n = (size_t)snprintf(b, sizeof(b), "def f(bp):\n    a0 = 1 * ms\n");
+    for (int i = 1; i < 8; i++) n += (size_t)snprintf(b + n, sizeof(b) - n, "    a%d = a%d + 1 * ms\n", i, i - 1);
+    snprintf(b + n, sizeof(b) - n, "    sleep(a7)\n    bp.gpio(5).high()\n");
+    good(b, 2);   /* 8 in a chain: the most */
+    snprintf(b + n, sizeof(b) - n, "    a8 = a7 + 1 * ms\n    sleep(a8)\n");
+    bad(b, SEQ_E_NOT_YET, "more than 8 assignments in a chain", 10);
+    /* helpers: an argument that is a local is passed as it is (no link more) */
+    good("def h3(bp, w):\n    z = w + 1 * ms\n    sleep(z)\n\ndef h2(bp, y):\n    q = y * 2\n    h3(bp, q)\n\n"
+         "def h1(bp, x):\n    p = x + 1 * ms\n    h2(bp, p)\n\n"
+         "def seq(bp):\n    a = 1 * ms\n    b = a * 2\n    c = b + a\n    h1(bp, c)\n    bp.gpio(5).high()\n", 2);
+    /* the same argument again is the same local: a helper can be called many times */
+    n = (size_t)snprintf(b, sizeof(b), "def pulse(bp, pin, width):\n    bp.gpio(pin).high()\n    sleep(width)\n    bp.gpio(pin).low()\n\ndef seq(bp):\n");
+    for (int i = 0; i < 40; i++) n += (size_t)snprintf(b + n, sizeof(b) - n, "    pulse(bp, 5, 1 * ms)\n    sleep(1 * ms)\n");
+    good(b, 160);
+    /* segments 5 deep (the most: 4 seg_repeat around a list) compile; 6 deep do not */
+    good("def f(bp):\n    try:\n        stimulus(\"t1.temp\", seg_repeat(2, seg_repeat(2, seg_repeat(2, seg_repeat(2,\n"
+         "                 data([0, 1 * ms, 2 * ms], [20, (30 + 1) * 2, 25]))))))\n        sleep(1 * ms)\n    finally:\n        pass\n", 2);
+    bad("def f(bp):\n    try:\n        stimulus(\"t1.temp\", seg_repeat(2, seg_repeat(2, seg_repeat(2, seg_repeat(2, seg_repeat(2, seg_repeat(2,\n"
+        "                 step(1)))))))\n    finally:\n        pass\n", SEQ_E_STIM, "4 deep", 3);
+}
+
 int main(void)
 {
+    test_chains();
     test_wording();
     test_prints();
     test_capture();

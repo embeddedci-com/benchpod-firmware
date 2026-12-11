@@ -648,8 +648,13 @@ $(BUILD_DIR)/prog_tpi.o $(BUILD_DIR)/prog_pdi.o $(BUILD_DIR)/prog_sbw.o: CFLAGS 
 # result (seq_result.c, seq_cap_json.c) is in the compiler's image too and uses that copy.
 $(BUILD_DIR)/seq_compile.o $(BUILD_DIR)/seq_eval_cc.o: CFLAGS += -DSEQ_EVAL_CC=1
 # The compiler's image is near its 64 KB: no IPA constant propagation or argument splitting there (0.4 KB less code,
-# 48 bytes more in parse_call's frame and 32 in parse_function's, both off the per-block recursion).
-$(BUILD_DIR)/seq_compile.o: CFLAGS += -fno-ipa-cp -fno-ipa-sra
+# 48 bytes more in parse_call's frame and 32 in parse_function's, both off the per-block recursion). Functions called
+# once stay functions (0.2 KB less code, and parse_stmt's frame is 200 bytes, not 320: its rare statements, a capture,
+# a stimulus or a task, keep their locals in their own frames).
+$(BUILD_DIR)/seq_compile.o: CFLAGS += -fno-ipa-cp -fno-ipa-sra -fno-inline-functions-called-once
+# The compiler's lexer and its evaluator copy: no jump tables (0.25 KB, compares instead; once per token or fold).
+$(BUILD_DIR)/seq_lex.o: CFLAGS += -fno-jump-tables
+$(BUILD_DIR)/seq_eval_cc.o: CFLAGS += -fno-jump-tables -fno-inline-functions-called-once
 # The third part (.xip_seqx: the result, the capture's plan) has its own copies of the evaluator and the frame
 # helpers (seq_eval_x.c, seq_frame_x.c), renamed by SEQ_EVAL_X (seq_prog.h, seq_split.h).
 $(BUILD_DIR)/xip_seqx_mod.o $(BUILD_DIR)/seq_result.o $(BUILD_DIR)/seq_cap_json.o $(BUILD_DIR)/seq_cap_plan.o $(BUILD_DIR)/seq_fset.o $(BUILD_DIR)/seq_stim.o $(BUILD_DIR)/seq_prep_end.o $(BUILD_DIR)/seq_eval_x.o $(BUILD_DIR)/seq_frame_x.o: CFLAGS += -DSEQ_EVAL_X=1
