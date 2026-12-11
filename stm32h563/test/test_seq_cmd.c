@@ -540,9 +540,17 @@ static void test_timeline(void)
     upload("@on_pod\ndef timeline_block(bp):\n    try:\n        pass\n    finally:\n        bp.gpio(1).low()\n", false, &rc);
     CHECK(rc == 0, "compile: %s", g_reply);
     /* refusals at open */
-    CHECK(tcmd("{\"cmd\":\"sequence\",\"op\":\"run\",\"timeline\":{},\"link_timeout_ms\":2000}") < 0 && g_fail.kind == SEQ_X_BAD &&
-          strstr(g_fail.msg, "async"), "sync timeline: %d %s", g_fail.kind, g_fail.msg);
-    CHECK(tcmd("{\"cmd\":\"sequence\",\"op\":\"run\",\"async\":true,\"timeline\":{}}") < 0 && strstr(g_fail.msg, "link_timeout_ms"), "no link timeout: %s", g_fail.msg);
+    CHECK(tcmd("{\"cmd\":\"sequence\",\"op\":\"run\",\"timeline\":{},\"link_timeout_ms\":2000}") < 0 && g_fail.kind == SEQ_X_TL_OPT &&
+          !strcmp(g_fail.err.bp, "async"), "sync timeline: %d %s", g_fail.kind, g_fail.msg);
+    CHECK(tcmd("{\"cmd\":\"sequence\",\"op\":\"run\",\"async\":true,\"timeline\":{}}") < 0 && g_fail.kind == SEQ_X_TL_OPT &&
+          !strcmp(g_fail.err.bp, "link_timeout_ms"), "no link timeout: %s %s", g_fail.err.bp, g_fail.msg);
+    /* "timeline" is the request's own key (L3): the name elsewhere, or null, runs a plain sequence */
+    CHECK(tcmd("{\"cmd\":\"sequence\",\"op\":\"run\",\"meta\":{\"timeline\":1}}") == 0 && strstr(g_reply, "\"status\":\"done\""), "nested timeline: %d %s",
+          g_fail.kind, g_fail.msg);
+    CHECK(tcmd("{\"cmd\":\"sequence\",\"op\":\"run\",\"timeline\":null}") == 0 && strstr(g_reply, "\"status\":\"done\""), "null timeline: %d %s",
+          g_fail.kind, g_fail.msg);
+    CHECK(tcmd("{\"cmd\":\"sequence\",\"op\":\"run\",\"async\":true,\"link_timeout_ms\":2000,\"timeline\":1}") < 0 && g_fail.kind == SEQ_X_TL_OPT &&
+          !strcmp(g_fail.err.bp, "timeline"), "timeline 1: %d %s", g_fail.kind, g_fail.err.bp);
     g_heap = 20000;
     CHECK(tl_open("") < 0 && g_fail.kind == SEQ_X_ERR && g_fail.err.code == SEQ_E_TOO_LONG, "short heap: %d", g_fail.kind);
     CHECK(!seq_cmd_running(), "not running after a refused open");

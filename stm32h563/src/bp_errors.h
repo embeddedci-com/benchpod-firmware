@@ -138,9 +138,10 @@ typedef enum {
     BP_E_SEQ_TIMELINE_STOPPED = 118,
     BP_E_SEQ_TIMELINE_GAP = 119,
     BP_E_SEQ_TIMELINE_FULL = 120,
+    BP_E_SEQ_TIMELINE_OPTION = 121,
 } bp_errcode_t;
 
-#define BP_E_LAST 120
+#define BP_E_LAST 121
 #define BP_ERR_ARGS_MAX 8   /* the most args one code has */
 
 /* One value sent with a code: key, and either a string (is_str) or an integer. */
@@ -1628,6 +1629,19 @@ static inline const char *bp_note_seq_timeline_full(char *buf, size_t cap, int32
 static inline const char *bp_tag_seq_timeline_full(const char *text, int32_t free) {
     const bp_err_arg_t a[] = { {"free", 0, free, 0} };
     return bp_err_tag(text, BP_E_SEQ_TIMELINE_FULL, a, 1);
+}
+/* BP0121: The timeline option {option} {detail} */
+static inline void bp_err_seq_timeline_option(int conn_id, const char *option, const char *detail) {
+    const bp_err_arg_t a[] = { {"option", option, 0, 1}, {"detail", detail, 0, 1} };
+    bp_error_send(conn_id, BP_E_SEQ_TIMELINE_OPTION, a, 2);
+}
+static inline const char *bp_note_seq_timeline_option(char *buf, size_t cap, const char *option, const char *detail) {
+    const bp_err_arg_t a[] = { {"option", option, 0, 1}, {"detail", detail, 0, 1} };
+    return bp_err_note(buf, cap, BP_E_SEQ_TIMELINE_OPTION, a, 2);
+}
+static inline const char *bp_tag_seq_timeline_option(const char *text, const char *option, const char *detail) {
+    const bp_err_arg_t a[] = { {"option", option, 0, 1}, {"detail", detail, 0, 1} };
+    return bp_err_tag(text, BP_E_SEQ_TIMELINE_OPTION, a, 2);
 }
 
 #endif /* BP_ERRORS_H */

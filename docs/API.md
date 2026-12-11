@@ -195,7 +195,7 @@ or longer than 64 characters is refused with `BP0006` (`missing_argument`). Ids 
 command again, so resend at once.
 
 A resend of a running sync `sequence` run is answered during the run when the pod gets the line
-whole in one piece (one write of the line, up to about 1400 bytes, as the SDK sends it; the line may
+whole in one piece (one write of the line, within the 1279-byte line limit, as the SDK sends it; the line may
 be any length within that and `req_id` may be anywhere in it) and the id is a number or a string
 without a backslash. Otherwise the resend waits for the run's end and then gets `state` `done`.
 
@@ -4222,7 +4222,7 @@ Tier T1. One command with an `op`:
 
 | `op` | Fields | Reply |
 |------|--------|-------|
-| `compile` | `offset`, `total`, `data_b64` (up to 1240 characters per chunk, standard or URL base64), `line_offset`, `dry_run` | `received`, and on the last chunk `compiled`, `prog_bytes`, `steps`, `params` (`name`, `required`), `prog_hash` (16 hex digits: the built-in table's hash and a CRC-32 of the program) |
+| `compile` | `offset`, `total`, `data_b64` (up to 1240 characters per chunk, standard or URL base64; the whole line stays within 1279 bytes, so with the other fields about 1150 characters fit: the SDK sends 768 raw bytes, 1024 characters), `line_offset`, `dry_run` | `received`, and on the last chunk `compiled`, `prog_bytes`, `steps`, `params` (`name`, `required`), `prog_hash` (16 hex digits: the built-in table's hash and a CRC-32 of the program) |
 | `run` | `prog_hash` (optional: the program the client compiled; another one loaded meanwhile answers `BP0106` `seq_no_program`, compile again), `args` (object), `wiring` (object: name to `"LA5"` or `"3v3"`), `timeout_s` (seconds, default 60, more than 0 and up to 600; another value is refused), `async`, the timing options `trigger_out`, `mark_steps`, `require`, `allow_overlap` ([Timing levels](#timing-levels)), `capture` ([Capture during a run](#capture-during-a-run)), `start_on`, `start_timeout_ms` ([Waiting for an edge](#waiting-for-an-edge)), and `link_timeout_ms`, `max_misses`, `miss_ignore`, `safe_state_on` ([Safety](#safety-safe-state-monitors-link-loss)) | sync: `run_id`, `status`, and the first slice of the result (`total`, `offset`, `data`); async: `started`, `run_id`, `status:"running"` |
 | `status` | `run_id` | `program`, `running` (a run is live, sync or async), `done` (the last run ended: its result can be read), `run_id`, `steps`, `step`, `status` (`running` while live), `elapsed_us` (the ended run's time; 0 while it runs) |
 | `result` | `run_id`, `offset` | `run_id`, `status`, `total`, `offset`, `data`: a slice of the result JSON text; `offset` and `total` are bytes of that text |
@@ -5484,7 +5484,12 @@ for any run. A lost link, `abort`, the run's `timeout_s` and `max_misses` trip a
 queue is dropped, then `safe_state` and `finally`. `clock`, `tl_push`, `tl_poll` and `tl_close` are
 answered between the run's steps, like `status`.
 
-Not on a timeline: `capture`, `start_on`, `trigger_out`, `mark_steps` (`BP0099`). Monitors and tasks: see
+Not on a timeline: `capture`, `start_on`, `trigger_out`, `mark_steps` (`BP0099`, with `line` 0). A missing
+or wrong open option (`timeline` not an object, `async` not true, no `link_timeout_ms`, `report` other than
+`faults` or `all`, `stop_on` not a list) is `BP0121` (`seq_timeline_option`, with `option` and `detail`);
+nothing ran. `timeline` is read as the request's own key: the same name inside `args` or another object
+does not open one, and `"timeline": null` is no timeline. Item numbers (`n`, `expected`, a `BP0102`'s
+`step`) are reported in full past 32767. Monitors and tasks: see
 the next section (rev 44; firmware with rev 43 only refuses them, `BP0099`). Feature `sequence_timeline` (rev 43).
 
 #### A guard: monitors and tasks on a timeline

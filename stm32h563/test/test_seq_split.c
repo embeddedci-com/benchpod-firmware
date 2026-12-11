@@ -35,6 +35,7 @@
 #include "vref_out.h"
 #include "bp_errors.h"
 #include "cmd_opcodes.h"
+#include "seq_cmd.h"
 #include "stm32h5xx_hal.h"   /* shim_pull */
 #include "seq_run.h"
 #include "seq_pod.h"
@@ -4226,6 +4227,92 @@ static bool utf8_ok(const char *s)
 }
 static char g_rv_src[16000];
 
+/* The 4.1.0 review's lows: a push refused because the request ring is full leaves the plan as it was (L2), and a gap
+   or time-backwards refusal keeps the item's full 32-bit n (L1); the open options get their own code (L4). */
+static void test_review_410_lows(void)
+{
+    printf("  4.1.0 review lows: a full request ring, item numbers, open options\n");
+    seq_run_t r;
+    seq_err_t e;
+    seq_opts_t o = opts(NULL, NULL, 0, false);
+    o.link_timeout_ms = 60000;
+    CHECK(prep(&r, "def f(bp):\n    try:\n        pass\n    finally:\n        bp.gpio(4).low()\n", &o, &e) == 0, "prepare: %s", e.msg);
+    r.h.split_prep = seq_pod_split_prep_x;
+    r.h.split_session = NULL;
+    static char buf[2048];
+    char items[600];
+    bp_emit_t em;
+    seq_tl_args_t a;
+    seq_fail_t f;
+    memset(&a, 0, sizeof(a));
+    a.r = &r; a.e = &em; a.heap_free = 65536; a.now_us = g_clock / 250u; a.fail = &f;
+    /* L4: open options */
+    static const struct { const char *json; const char *opt; } bad[] = {
+        { "{\"async\":true,\"timeline\":1}", "timeline" },
+        { "{\"timeline\":{}}", "async" },
+        { "{\"async\":true,\"timeline\":{\"report\":\"some\"}}", "report" },
+        { "{\"async\":true,\"timeline\":{},\"stop_on\":\"timing\"}", "stop_on" },
+    };
+    for (unsigned k = 0; k < sizeof(bad) / sizeof(bad[0]); k++) {
+        bp_emit_init(&em, buf, sizeof(buf));
+        memset(&f, 0, sizeof(f));
+        a.op = SEQ_TL_OP_OPEN; a.json = bad[k].json;
+        CHECK(seq_tl_op(&a) < 0 && f.kind == SEQ_X_TL_OPT && !strcmp(f.err.bp, bad[k].opt) && f.msg[0], "option %s: kind %d %s %s", bad[k].opt, f.kind,
+              f.err.bp, f.msg);
+    }
+    r.opts.link_timeout_ms = 0;
+    bp_emit_init(&em, buf, sizeof(buf));
+    memset(&f, 0, sizeof(f));
+    a.json = "{\"async\":true,\"timeline\":{}}";
+    CHECK(seq_tl_op(&a) < 0 && f.kind == SEQ_X_TL_OPT && !strcmp(f.err.bp, "link_timeout_ms"), "no link timeout: %d %s", f.kind, f.err.bp);
+    r.opts.link_timeout_ms = 60000;
+    r.mark_la = 3;
+    bp_emit_init(&em, buf, sizeof(buf));
+    memset(&f, 0, sizeof(f));
+    CHECK(seq_tl_op(&a) < 0 && f.kind == SEQ_X_ERR && f.err.code == SEQ_E_NOT_YET && f.err.line == 0, "mark_steps: %d %d", f.kind, f.err.code);
+    r.mark_la = 0;
+    bp_emit_init(&em, buf, sizeof(buf));
+    a.json = "{\"async\":true,\"timeline\":{\"lead_us\":50000}}";
+    CHECK(seq_tl_op(&a) == 0 && r.tl, "open: %s %s", a.msg, buf);
+    for (int i = 0; i < 5; i++) { (void)seq_pump(&r); h_idle(NULL); }
+    seq_tl_t *tl = r.tl;
+    const uint64_t far = (g_clock + 2u * SEQ_TICKS_PER_S) * 4u;
+    /* L1: a gap at item 40000 says 40000 */
+    bp_emit_init(&em, buf, sizeof(buf));
+    memset(&f, 0, sizeof(f));
+    snprintf(items, sizeof(items), "{\"items\":[{\"n\":40000,\"t_ns\":%llu,\"bi\":\"gpio.high\",\"req\":{\"cmd\":\"gpio\",\"la\":3,\"mode\":\"output\",\"level\":1}}]}",
+             (unsigned long long)far);
+    a.op = SEQ_TL_OP_PUSH; a.json = items; a.plan = seq_pod_tl_plan;
+    CHECK(seq_tl_op(&a) < 0 && f.kind == SEQ_X_ERR && f.err.code == SEQ_E_TL_GAP && f.tl_n && f.tl_a == 40000 && f.tl_b == 1, "gap: %d %ld %ld", f.err.code,
+          (long)f.tl_a, (long)f.tl_b);
+    /* L2: item 1 queued (far ahead), then the request ring full: item 2 is refused and leaves no trace in the plan */
+    bp_emit_init(&em, buf, sizeof(buf));
+    snprintf(items, sizeof(items), "{\"items\":[{\"n\":1,\"t_ns\":%llu,\"bi\":\"gpio.high\",\"req\":{\"cmd\":\"gpio\",\"la\":3,\"mode\":\"output\",\"level\":1}}]}",
+             (unsigned long long)far);
+    CHECK(seq_tl_op(&a) == 0 && strstr(buf, "\"refused\":[]") && tl->plan_valid, "push 1: %s %s", a.msg, buf);
+    static uint8_t plan0[SEQ_TL_PLAN_BYTES];
+    memcpy(plan0, tl->plan, sizeof(plan0));
+    const uint16_t unk0 = tl->unknown;
+    tl->pwr = (uint16_t)(tl->pool1 - 4u);   /* as if the queued requests filled it */
+    const uint16_t pwr0 = tl->pwr, prd0 = tl->prd;
+    bp_emit_init(&em, buf, sizeof(buf));
+    snprintf(items, sizeof(items), "{\"items\":[{\"n\":2,\"t_ns\":%llu,\"bi\":\"gpio.high\",\"req\":{\"cmd\":\"gpio\",\"la\":5,\"mode\":\"output\",\"level\":1}},"
+             "{\"n\":3,\"t_ns\":%llu,\"bi\":\"dac_stop\",\"req\":{\"cmd\":\"dac_stop\"}}]}",
+             (unsigned long long)far + 4000u, (unsigned long long)far + 8000u);
+    CHECK(seq_tl_op(&a) == 0 && strstr(buf, "{\"n\":2,\"code\":\"BP0103\"") && strstr(buf, "{\"n\":3,\"code\":\"BP0103\""), "push 2: %s", buf);
+    CHECK(!memcmp(plan0, tl->plan, sizeof(plan0)), "a refused item changed the plan's pin table");
+    CHECK(tl->unknown == unk0 && tl->pwr == pwr0 && tl->prd == prd0, "unknown %x (was %x), pwr %u (was %u)", tl->unknown, unk0, tl->pwr, pwr0);
+    tl->pwr = (uint16_t)(tl->pend[0]);   /* back to item 1's end */
+    bp_emit_init(&em, buf, sizeof(buf));
+    a.op = SEQ_TL_OP_CLOSE; a.json = "{\"drain\":false}";
+    CHECK(seq_tl_op(&a) == 0, "close");
+    r.aborted = true;
+    int rc = SEQ_PUMP_PENDING;
+    for (int i = 0; i < 20000 && rc != SEQ_PUMP_DONE; i++) { rc = seq_pump(&r); h_idle(NULL); }
+    seq_run_free(&r);
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
 static void test_review_410(void)
 {
     printf("  review 4.1.0: result room, forced yields, max_duration after the body, print UTF-8\n");
@@ -4323,6 +4410,7 @@ int main(void)
     test_async_timing();
     test_mon_lead();
     test_review_410();
+    test_review_410_lows();
     test_cap_poll_room();
     if (fails) { printf("test_seq_split: %d of %d checks FAILED\n", fails, checks); return 1; }
     printf("test_seq_split: all %d checks passed\n", checks);
