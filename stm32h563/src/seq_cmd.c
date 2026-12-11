@@ -192,7 +192,7 @@ static int op_compile(const char *json, bp_emit_t *e, seq_fail_t *f)
     seq_err_t err;
     int rc = s.ports->compile(s.src, s.src_total, (int32_t)lo, out, SQ_PROG_MAX, &plen, &err);
     src_drop();
-    if (rc == SEQ_PORT_NO_BLOB) { s.ports->release(out); f->kind = SEQ_X_BLOB; snprintf(f->msg, sizeof(f->msg), "%s", err.msg); return -1; }
+    if (rc >= SEQ_PORT_NO_BLOB) { s.ports->release(out); f->kind = rc == SEQ_PORT_BUSY ? SEQ_X_BUS : SEQ_X_BLOB; snprintf(f->msg, sizeof(f->msg), "%s", err.msg); return -1; }
     if (rc != 0) { s.ports->release(out); f->kind = SEQ_X_ERR; f->err = err; return -1; }
     bp_emit(e, "\"received\":%lu,\"compiled\":true,\"prog_bytes\":%u,\"steps\":%u,\"params\":[", (unsigned long)s.src_got, (unsigned)plen, sq_nsteps(out));
     {
@@ -283,7 +283,7 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
     if (prc != 0) {
         s.wiring[0] = '\0';
         if (s.ports->clock_release) s.ports->clock_release();
-        if (prc == SEQ_PORT_NO_BLOB) { f->kind = SEQ_X_BLOB; snprintf(f->msg, sizeof(f->msg), "%s", err.msg); return -1; }
+        if (prc >= SEQ_PORT_NO_BLOB) { f->kind = prc == SEQ_PORT_BUSY ? SEQ_X_BUS : SEQ_X_BLOB; snprintf(f->msg, sizeof(f->msg), "%s", err.msg); return -1; }
         if (prc == SEQ_E_OPTS) { f->kind = SEQ_X_BAD; snprintf(f->msg, sizeof(f->msg), "%s", err.msg); return -1; }
         f->kind = SEQ_X_ERR; f->err = err;
         return -1;
@@ -326,12 +326,12 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
 static int op_status(bp_emit_t *e)
 {
     begin_ok(e);
-    bp_emit(e, "\"program\":%s,\"running\":%s,\"done\":%s", s.prog ? "true" : "false", s.active ? "true" : "false",
-            s.have_run && !s.active ? "true" : "false");
+    bp_emit(e, "\"program\":%s,\"running\":%s,\"done\":%s", s.prog ? "true" : "false", s.live ? "true" : "false",   /* live: a sync run too */
+            s.have_run && !s.live ? "true" : "false");
     if (s.have_run) {
-        const uint64_t el = s.active ? (uint64_t)0 : s.run.total_ticks;
+        const uint64_t el = s.live ? (uint64_t)0 : s.run.total_ticks;
         bp_emit(e, ",\"run_id\":%lu,\"steps\":%u,\"step\":%u,\"status\":\"%s\",\"elapsed_us\":%lu", (unsigned long)s.run.run_id, s.run.nsteps,
-                s.run.next, s.active ? "running" : seq_run_status(&s.run), (unsigned long)(el / (SEQ_TICKS_PER_S / 1000000ull)));   /* newlib-nano has no %llu; runs stop at 600 s */
+                s.run.next, s.live ? "running" : seq_run_status(&s.run), (unsigned long)(el / (SEQ_TICKS_PER_S / 1000000ull)));   /* newlib-nano has no %llu; runs stop at 600 s */
     }
     end_ok(e);
     return 0;
@@ -343,7 +343,7 @@ static int op_result(const char *json, bp_emit_t *e, seq_fail_t *f)
     bool p;
     if (!get_u32(json, "run_id", &id, &p) || !p) return bad(f, "run_id required");
     if (!get_u32(json, "offset", &off, &p)) return bad(f, "offset must be a number");
-    if (!s.have_run || s.active || id != s.run.run_id || !s.run.result) { f->kind = SEQ_X_GONE; f->run_id = id; return -1; }
+    if (!s.have_run || s.live || id != s.run.run_id || !s.run.result) { f->kind = SEQ_X_GONE; f->run_id = id; return -1; }
     begin_ok(e);
     bp_emit(e, "\"run_id\":%lu,\"status\":\"%s\",", (unsigned long)id, seq_run_status(&s.run));
     emit_chunk(e, off);
@@ -351,9 +351,18 @@ static int op_result(const char *json, bp_emit_t *e, seq_fail_t *f)
     return 0;
 }
 
-static int op_abort(bp_emit_t *e)
+static int op_abort(const char *json, bp_emit_t *e, seq_fail_t *f)
 {
-    const bool was = s.active;
+    uint32_t id = 0;
+    bool p;
+    if (!get_u32(json, "run_id", &id, &p)) return bad(f, "run_id must be a number");
+    if (p && id != seq_cmd_live_run()) {   /* another run's (an ended one): this one goes on */
+        begin_ok(e);
+        bp_emit_raw(e, "\"aborted\":false");
+        end_ok(e);
+        return 0;
+    }
+    const bool was = s.live;
     s.abort = true;
     begin_ok(e);
     bp_emit(e, "\"aborted\":%s", was ? "true" : "false");
@@ -380,7 +389,7 @@ static int tl_call(int op, const char *json, bp_emit_t *e, seq_fail_t *f)
         if (a.rc == 1) s.abort = true;   /* tl_close without drain: the queue is dropped, then finally */
         return 0;
     }
-    if (rc == SEQ_PORT_NO_BLOB) { f->kind = SEQ_X_BLOB; snprintf(f->err.msg, sizeof(f->err.msg), "%s", a.msg); }
+    if (rc >= SEQ_PORT_NO_BLOB) { f->kind = rc == SEQ_PORT_BUSY ? SEQ_X_BUS : SEQ_X_BLOB; snprintf(f->msg, sizeof(f->msg), "%s", a.msg); snprintf(f->err.msg, sizeof(f->err.msg), "%s", a.msg); }
     return -1;
 }
 
@@ -414,7 +423,7 @@ int seq_cmd(const seq_ports_t *ports, int conn, const char *json, bp_emit_t *e, 
     if (!strcmp(op, "run")) return op_run(conn, json, e, fail);
     if (!strcmp(op, "status")) return op_status(e);
     if (!strcmp(op, "result")) return op_result(json, e, fail);
-    if (!strcmp(op, "abort")) return op_abort(e);
+    if (!strcmp(op, "abort")) return op_abort(json, e, fail);
     if (!strcmp(op, "clock") || !strncmp(op, "tl_", 3)) return op_tl(json, op[0] == 'c', e, fail);
     return bad(fail, "op must be compile, run, status, result, abort, clock, tl_push, tl_poll or tl_close");
 }

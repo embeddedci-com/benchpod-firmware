@@ -40,20 +40,22 @@ int seq_port_tl(struct seq_tl_args *a) { (void)a; return 0; }
 static int xip_call(xip_img_t img, unsigned fn, void *ctx, seq_err_t *err)
 {
     const char *why = NULL;
-    xip_err_t xe = XIP_OK;
+    bool busy = false;   /* in use (the bus, the pool, another session): SEQ_PORT_BUSY, a retry works */
     if (!hw_worker_is_current()) why = "internal error: sequence code off the hw worker";
-    else if ((why = bus_busy_reason()) == NULL) {   /* the test every user of the W25Q bus makes first */
-        xe = xip_image_check_slot(img);
+    else if ((why = bus_busy_reason()) != NULL) busy = true;   /* the test every user of the W25Q bus makes first */
+    else {
+        xip_err_t xe = xip_image_check_slot(img);
         if (xe == XIP_OK) xe = xip_session_begin(img);
         if (xe == XIP_OK) {
             const int rc = xip_session_call_ctx(fn, ctx);
             xip_session_end();
             return rc;
         }
+        busy = xe == XIP_ERR_POOL_BUSY || xe == XIP_ERR_ACTIVE || xe == XIP_ERR_BUS;
         why = xip_img_err_text(img, xe);
     }
     if (err) { memset(err, 0, sizeof(*err)); snprintf(err->msg, sizeof(err->msg), "%s", why); }
-    return SEQ_PORT_NO_BLOB;
+    return busy ? SEQ_PORT_BUSY : SEQ_PORT_NO_BLOB;
 }
 
 int seq_port_compile(const char *src, size_t len, int32_t line_offset, uint8_t *out, size_t cap, size_t *out_len,
@@ -72,18 +74,18 @@ int seq_port_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, si
 {
     seq_prepare_args_t a = { r, h, prog, len, args_json, err, 0, opts };
     int rc = xip_call(XIP_IMG_SEQP, XIP_SEQP_FN_PREPARE, &a, err);
-    if (rc == SEQ_PORT_NO_BLOB || a.rc != SEQ_PREP_MORE) return rc == SEQ_PORT_NO_BLOB ? rc : a.rc;
+    if (rc >= SEQ_PORT_NO_BLOB || a.rc != SEQ_PREP_MORE) return rc >= SEQ_PORT_NO_BLOB ? rc : a.rc;
     /* the rest after the schedule in the seqx image (seq_run.h SEQ_PREP_MORE) */
     a.rc = 0;
     rc = xip_call(XIP_IMG_SEQX, XIP_SEQX_FN_PREPARE_X, &a, err);
-    if (rc == SEQ_PORT_NO_BLOB || a.rc != 0) { seq_run_free(r); return rc == SEQ_PORT_NO_BLOB ? rc : a.rc; }
+    if (rc >= SEQ_PORT_NO_BLOB || a.rc != 0) { seq_run_free(r); return rc >= SEQ_PORT_NO_BLOB ? rc : a.rc; }
     return 0;
 }
 
 size_t seq_port_result(const seq_run_t *r, char *out, size_t cap)
 {
     seq_result_args_t a = { r, out, cap, 0 };
-    return xip_call(XIP_IMG_SEQX, XIP_SEQX_FN_RESULT, &a, NULL) == SEQ_PORT_NO_BLOB ? 0 : a.n;
+    return xip_call(XIP_IMG_SEQX, XIP_SEQX_FN_RESULT, &a, NULL) >= SEQ_PORT_NO_BLOB ? 0 : a.n;
 }
 
 int seq_port_tl(struct seq_tl_args *a)
@@ -92,7 +94,7 @@ int seq_port_tl(struct seq_tl_args *a)
     xip_session_trust_kept(a->op != SEQ_TL_OP_OPEN);   /* see xip_session_trust_kept */
     const int rc = xip_call(XIP_IMG_SEQT, XIP_SEQT_FN_TL, a, &e);
     xip_session_trust_kept(false);
-    if (rc == SEQ_PORT_NO_BLOB) snprintf(a->msg, sizeof(a->msg), "%.95s", e.msg);
+    if (rc >= SEQ_PORT_NO_BLOB) snprintf(a->msg, sizeof(a->msg), "%.95s", e.msg);
     return rc;
 }
 #endif

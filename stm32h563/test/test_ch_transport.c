@@ -56,6 +56,8 @@ void send_error(int conn_id, const char *message) { logf_("err", conn_id, messag
 static bool g_lease;
 bool lease_gate_active(uint32_t now_ms, uint32_t *left_s) { (void)now_ms; if (left_s) *left_s = 0; return g_lease; }
 bool cmd_gate_scpi_line_writes(const char *line) { return strchr(line, '?') == NULL; }
+static bool g_seq_running;
+bool seq_cmd_running(void) { return g_seq_running; }
 policy_src_t command_handler_policy_src(int conn_id) {
     return (conn_id >= CH_CLOUD_CONN) ? POLICY_SRC_CLOUD : POLICY_SRC_LAN;
 }
@@ -299,6 +301,20 @@ static void test_scpi_lease(void) {
     g_lease = false;
 }
 
+/* An async sequence or a timeline runs: SCPI setters from any connection are refused (they would change its outputs),
+   queries answer (review 4.1.0 M2). */
+static void test_scpi_seq(void) {
+    reset_conn(1);
+    g_seq_running = true;
+    feed(1, "OUTP ON\nMEAS?\n");
+    CHECK(g_nlog == 2 && strcmp(g_log[0], "scpierr0:") == 0, "a SCPI setter ran during a sequence: %s", g_log[0]);
+    CHECK(strcmp(g_log[1], "scpi1:MEAS?") == 0, "a query was refused during a sequence");
+    reset_conn(7);
+    feed(7, "OUTP ON\n");
+    CHECK(g_nlog == 1 && strcmp(g_log[0], "scpierr0:") == 0, "a tunnel setter ran during a sequence: %s", g_log[0]);
+    g_seq_running = false;
+}
+
 static void test_pseudo_conn(void) {
     reset_log();
     feed(CH_CLOUD_CONN, "{\"cmd\":\"status\"}");   /* no newline: one-shot, unbuffered */
@@ -409,6 +425,7 @@ int main(void) {
     test_raw_handoff();
     test_raw_leave_unknown();
     test_scpi_lease();
+    test_scpi_seq();
     test_pseudo_conn();
     test_teardown_drops_partial();
     test_proto_gate();

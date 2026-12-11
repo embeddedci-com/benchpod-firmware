@@ -19,12 +19,13 @@ static int fails;
 static uint64_t g_clock;
 static unsigned g_ncalls;
 static int g_last_conn;
-static bool g_no_blob;
+static bool g_no_blob, g_bus_busy;
 static unsigned g_live;
 
 static int p_compile(const char *src, size_t len, int32_t lo, uint8_t *out, size_t cap, size_t *ol, seq_err_t *err)
 {
     static _Alignas(8) uint8_t work[SEQ_CC_WORK + 64];
+    if (g_bus_busy) { memset(err, 0, sizeof(*err)); snprintf(err->msg, sizeof(err->msg), "a capture is running"); return SEQ_PORT_BUSY; }
     if (g_no_blob) { memset(err, 0, sizeof(*err)); snprintf(err->msg, sizeof(err->msg), "the xip_seq blob is missing"); return SEQ_PORT_NO_BLOB; }
     return seq_compile(work, sizeof(work), src, len, lo, out, cap, ol, err);
 }
@@ -690,6 +691,49 @@ static void test_timeline(void)
     seq_cmd_reset(&k_tports);
 }
 
+/* The 4.1.0 review: a sync run is live for status and result (M4), abort with another run's id (M15), a busy bus is
+   not a missing blob (M16). */
+static char g_st_reply[512];
+static unsigned g_st_n;
+static int st_serve(int skip)   /* another connection asks status during the sync run */
+{
+    (void)skip;
+    if (g_st_n++) return 0;
+    bp_emit_t e;
+    seq_fail_t f;
+    bp_emit_init(&e, g_st_reply, sizeof(g_st_reply));
+    seq_cmd(&k_ports, 5, "{\"cmd\":\"sequence\",\"op\":\"status\"}", &e, &f);
+    return 0;
+}
+static void test_review(void)
+{
+    int rc;
+    seq_ports_t sp = k_ports;
+    sp.serve = st_serve;
+    upload("def f(bp):\n    bp.gpio(1).high()\n    sleep(50 * ms)\n    bp.gpio(1).low()\n", false, &rc);
+    g_st_n = 0; g_st_reply[0] = '\0';
+    bp_emit_t e;
+    bp_emit_init(&e, g_reply, sizeof(g_reply));
+    rc = seq_cmd(&sp, 3, "{\"cmd\":\"sequence\",\"op\":\"run\"}", &e, &g_fail);
+    CHECK(rc == 0 && g_st_n > 0 && strstr(g_st_reply, "\"running\":true,\"done\":false") && strstr(g_st_reply, "\"status\":\"running\""),
+          "status during a sync run: %u %s", g_st_n, g_st_reply);
+    CHECK(cmd(3, "{\"cmd\":\"sequence\",\"op\":\"status\"}") == 0 && strstr(g_reply, "\"running\":false,\"done\":true"), "after: %s", g_reply);
+    /* abort names a run: another one's id leaves this one running */
+    CHECK(run_async(3, "{\"cmd\":\"sequence\",\"op\":\"run\",\"async\":true}") == 0, "start");
+    char a[96];
+    snprintf(a, sizeof(a), "{\"cmd\":\"sequence\",\"op\":\"abort\",\"run_id\":%u}", g_run_id - 1u);
+    CHECK(cmd(3, a) == 0 && strstr(g_reply, "\"aborted\":false") && seq_cmd_running(), "abort of an ended run: %s", g_reply);
+    snprintf(a, sizeof(a), "{\"cmd\":\"sequence\",\"op\":\"abort\",\"run_id\":%u}", g_run_id);
+    CHECK(cmd(3, a) == 0 && strstr(g_reply, "\"aborted\":true"), "abort of the live run: %s", g_reply);
+    for (int i = 0; i < 100 && seq_cmd_running(); i++) { seq_cmd_poll(&k_ports); p_idle(); }
+    CHECK(!seq_cmd_running() && strstr(last_result(), "\"status\":\"aborted\""), "aborted: %s", last_result());
+    /* the storage bus in use: busy, not a missing blob */
+    g_bus_busy = true;
+    upload("def f(bp):\n    bp.gpio(1).high()\n", false, &rc);
+    CHECK(rc < 0 && g_fail.kind == SEQ_X_BUS && strstr(g_fail.msg, "a capture is running"), "bus busy: %d %d %s", rc, g_fail.kind, g_fail.msg);
+    g_bus_busy = false;
+}
+
 int main(void)
 {
     g_clock = 0x1000;
@@ -700,6 +744,7 @@ int main(void)
     test_origin_drop();
     test_utf8_and_hash();
     test_timeline();
+    test_review();
     seq_cmd_reset(&k_ports);
     CHECK(g_live == 0, "leak %u", g_live);
     if (fails) { printf("test_seq_cmd: %d FAILED\n", fails); return 1; }
