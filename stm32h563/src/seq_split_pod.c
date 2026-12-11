@@ -59,6 +59,7 @@ typedef struct {
     bool     cs_held;        /* spi: CS held by an earlier spi.xfer(cs="hold") */
     int8_t   sens[SM_MAX_INST];   /* sensor faults: each instance's bus faults in the plan (SM_SEQ_*), -1 not read yet */
     int8_t   before[LA_PINS_COUNT + 1u];   /* each pin before the run: its level when a driven GPIO output, else -1 */
+    void    *xmemo;          /* a timeline's push: its gpio requests as read (seq_tl_t.xmemo), NULL otherwise */
 } seq_pod_plan_t;
 #if defined(SEQ_SPLIT_POD_X)
 extern seq_pod_plan_t seq_pod_plan;
@@ -124,11 +125,43 @@ static bool reap_now(void)
     return true;
 }
 
+#if defined(SEQ_SPLIT_POD_X)
+/* A timeline's gpio requests as read, the last two: a pin toggled high, low, high reads each request once (reading
+   JSON is most of a push's time on the pod). The table and the pulls are the plan's at each item: not kept. */
+typedef struct { uint8_t len; bool trig; la_gpio_req_t req; char json[56]; } gpio_memo_t;
+_Static_assert(2u * sizeof(gpio_memo_t) + 1u <= SEQ_TL_XMEMO_BYTES, "seq_tl_t.xmemo is too small");
+static bool gpio_read(const char *json, la_gpio_req_t *req, bool *trig, char *err, size_t cap)
+{
+    gpio_memo_t *m = (gpio_memo_t *)seq_pod_plan.xmemo;   /* two entries, then the next one's index */
+    const size_t n = seq_pod_plan.xmemo ? strlen(json) : 0u;
+    if (n)
+        for (unsigned i = 0; i < 2u; i++)
+            if (m[i].len == n && !memcmp(m[i].json, json, n)) { *req = m[i].req; *trig = m[i].trig; return true; }
+    if (!la_gpio_req_parse(json, req, err, cap)) return false;
+    *trig = bp_json_flag(json, "trigger");
+    if (n && n < sizeof(m->json)) {
+        uint8_t *next = (uint8_t *)seq_pod_plan.xmemo + SEQ_TL_XMEMO_BYTES - 1u;
+        gpio_memo_t *e = &m[(*next)++ & 1u];
+        e->len = (uint8_t)n; e->trig = *trig; e->req = *req;
+        memcpy(e->json, json, n);
+    }
+    return true;
+}
+#else
+static bool gpio_read(const char *json, la_gpio_req_t *req, bool *trig, char *err, size_t cap)
+{
+    if (!la_gpio_req_parse(json, req, err, cap)) return false;
+    *trig = bp_json_flag(json, "trigger");
+    return true;
+}
+#endif
+
 static int prep_gpio(const char *json, bool reaped, seq_frame_t *f, char *code, size_t cc, char *why, size_t wc)
 {
     char err[LA_PINS_ERR_MAX];
     la_gpio_req_t req;
-    if (!la_gpio_req_parse(json, &req, err, sizeof(err))) return refuse(err, code, cc, why, wc);
+    bool trig;
+    if (!gpio_read(json, &req, &trig, err, sizeof(err))) return refuse(err, code, cc, why, wc);
     if (req.all || req.n != 1) return best(why, wc, "only one pin per step runs bounded");
     const unsigned la = req.las[0];
     const int io = la_io_get_mv();
@@ -142,7 +175,7 @@ static int prep_gpio(const char *json, bool reaped, seq_frame_t *f, char *code, 
     memset(f, 0, sizeof(*f));
     f->kind = SEQ_FK_FPGA;
     f->res = SEQ_RES_FPGA;
-    if (bp_json_flag(json, "trigger")) f->flags |= SEQ_FF_TRIGGER;
+    if (trig) f->flags |= SEQ_FF_TRIGGER;
     for (unsigned p = 1; p <= LA_PINS_COUNT; p++) {   /* la_pins_drive_mask's order */
         if (!(changed & (1u << (p - 1u)))) continue;
         const uint8_t fr[3] = { CMD_GPIO_SET, (uint8_t)(p - 1u), (uint8_t)la_pins_drive(p) };
@@ -469,7 +502,12 @@ int seq_pod_split_prep(void *ctx, const char *json, uint8_t sec, uint64_t t, seq
         return rc;
     }
     char verb[24];
-    if (!bp_json_get(json, "cmd", verb, sizeof(verb))) return SEQ_SPLIT_BEST;
+    if (!strncmp(json, "{\"cmd\":\"", 8)) {   /* cmd first (a timeline's requests, prepare's): no search */
+        size_t n = 0;
+        while (json[8 + n] && json[8 + n] != '"' && n + 1u < sizeof(verb)) { verb[n] = json[8 + n]; n++; }
+        verb[n] = 0;
+        if (json[8 + n] != '"') return SEQ_SPLIT_BEST;
+    } else if (!bp_json_get(json, "cmd", verb, sizeof(verb))) return SEQ_SPLIT_BEST;
     if (!strcmp(verb, "dac_out")) return prep_dac(json, t, f, code, cc, why, wc);
     if (!strcmp(verb, "dac_stim")) return prep_dacstim(json, f, code, cc, why, wc);
     if (!strcmp(verb, "adc_read")) return prep_adc(json, t, f, why, wc);
@@ -512,6 +550,7 @@ void seq_pod_tl_plan(seq_tl_t *tl, int op)
         memcpy(tl->plan, &seq_pod_plan, sizeof(seq_pod_plan));
         memcpy(tl->plan + sizeof(seq_pod_plan), &k, sizeof(k));
         tl->plan_valid = true;
+        seq_pod_plan.xmemo = NULL;
         seq_pod_split_session(NULL, false);
         return;
     }
@@ -523,5 +562,6 @@ void seq_pod_tl_plan(seq_tl_t *tl, int op)
         seq_pod_plan.snap = live;
         la_pins_snap_restore(&k);
     }
+    seq_pod_plan.xmemo = tl->xmemo;
 }
 #endif

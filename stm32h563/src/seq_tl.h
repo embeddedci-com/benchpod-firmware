@@ -33,6 +33,7 @@ struct seq_run;
 #define SEQ_TL_LOW        8u      /* this few queued: a push is answered before the next item even where it does not fit */
 #define SEQ_TL_PLAN_BYTES 256u   /* the plan after the queued items (seq_pod_tl_plan) */
 #define SEQ_TL_MEMO_BYTES 296u   /* what the last two requests planned to that is the request's alone (seq_tl.c) */
+#define SEQ_TL_XMEMO_BYTES 212u  /* the pod split's own: its last two gpio requests as read (seq_split_pod.c) */
 #define SEQ_TL_POOL       6144u   /* the queued items' requests and frames */
 #define SEQ_TL_OUTBOX     2048u
 #define SEQ_TL_HEAP_32    40960u  /* free heap at open for 32 slots */
@@ -101,6 +102,7 @@ typedef struct seq_tl {
     uint8_t  plan[SEQ_TL_PLAN_BYTES];   /* that plan: the pod's split state and its pin table (seq_split_pod.c) */
     uint8_t  memo_next;
     _Alignas(8) uint8_t memo[SEQ_TL_MEMO_BYTES];
+    _Alignas(8) uint8_t xmemo[SEQ_TL_XMEMO_BYTES];
     uint8_t  ob[SEQ_TL_OUTBOX];
 } seq_tl_t;
 
