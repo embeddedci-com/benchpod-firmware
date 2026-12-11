@@ -63,7 +63,7 @@
 # features/features.json (hosts) and stm32h563/src/bp_features.h (firmware).
 
 schema = 1
-revision = 45
+revision = 46
 api = 2
 min_client_api = 2
 floor = "3.9.2"
@@ -1252,3 +1252,11 @@ firmware = "next"
 dated = "code"
 docs = "API.md#calling-functions"
 note = "Timed sequences, usability B1: the source may hold several functions at its top level; the last is the sequence and it may call the others (and they each other) by name with the pod first, as a statement, v = f(bp, ...) or return f(bp, ...). The compiler copies the called body to each call (no run-time cost; each copy is its own steps, with the called function's lines): arguments by position or keyword with defaults, the function sees only its own names, a return value as its last top-level statement. Calls in setup, the body, tasks, safe_state and finally, not in fault sets; no monitor or task blocks in a called function; no recursion. Limits: 8 functions, calls 3 deep (blocks and calls 5 deep together). A function that is never called is refused (the sequence must be last)."
+
+
+[features.sequence_print]
+rev = 46
+firmware = "next"
+dated = "code"
+docs = "API.md#printing"
+note = "Timed sequences, usability B2: print(...) and log(...) (the same) in setup, the body, tasks, called functions and finally record a line in the result: prints [{line, sec (setup, body, finally or task), task (tasks), t_us (from the body's start in the body and tasks, else the section's), text}] in run order, and prints_dropped. text joins the values with a space as Python prints them (numbers, text, bytes, lists of numbers); numbers are taken when the line runs (reads, loop variables, variables). Limits: 8 values a print, 4 of them numbers; 120 characters; 64 lines a run (the rest, and lines with no room in the result, counted in prints_dropped). No sep=, end= or file=. Not in safe_state or fault sets. A program with a print is format 7."

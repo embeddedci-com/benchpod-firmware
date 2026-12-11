@@ -76,7 +76,10 @@ static void wait_json(bp_emit_t *e, const seq_pstep_t *st, const seq_sres_t *rs,
 /* The room the result keeps after the steps array (the truncation counts, the faults, timing, the capture). */
 #define TAIL_RESERVE 3072u
 /* and the safety objects' (monitors, safe_state, link, max_duration) */
-static size_t extra(const seq_run_t *r)
+static size_t extra0(const seq_run_t *r);
+/* and the print() lines' (some of it: a line past the room left is counted in prints_dropped) */
+static size_t extra(const seq_run_t *r) { return extra0(r) + (size_t)r->nprint * 64u; }
+static size_t extra0(const seq_run_t *r)
 {
     return (size_t)r->nmon * 400u + (size_t)r->nmd * 160u + (r->safe0 < r->fin0 ? 320u : 0u) + (r->h.link ? 160u : 0u) + (r->tk ? r->tk->ntask * 120u : 0u) +
            (r->fsx ? r->fsx->n * 520u : 0u) + (r->stx ? 120u + r->stx->n * 340u : 0u);
@@ -382,6 +385,75 @@ static void safety_json(const seq_run_t *r, bp_emit_t *e)
     }
 }
 
+/* print() (4.1.0): a line's text, Python's way: its values separated by a space; the numbers as they were when it ran
+   (seq_run.c kept them), the rest (text, bytes, lists) known before the run. */
+#define PRINT_TEXT_MAX 120u
+static size_t put(char *t, size_t n, const char *s, size_t sl)
+{
+    while (sl-- && n < PRINT_TEXT_MAX) t[n++] = *s++;
+    return n;
+}
+static size_t put_num(char *t, size_t n, double v)
+{
+    char nb[32];
+    return put(t, n, nb, seq_fmt_num(v, nb, sizeof(nb)));
+}
+static size_t print_text(const seq_run_t *r, const seq_print_t *p, char *t)
+{
+    const seq_env_t env = { r->prog, r->params, r->locals, r->nlocals, r->res_fn, (void *)r, NULL, r->vval, r->vset };
+    const uint8_t *rec = r->prog + r->steps[p->step].req_off;
+    size_t n = 0;
+    for (unsigned a = 0, j = 0; a < rec[12]; a++) {
+        if (a) n = put(t, n, " ", 1);
+        seq_val_t v;
+        char et[8];
+        if ((p->mask >> a) & 1u) n = put_num(t, n, p->v[j++]);
+        else if (seq_eval(&env, sq_u16(rec + 16 + 2u * a), &v, et, sizeof(et)) != SEQ_EV_OK) n = put(t, n, "?", 1);
+        else if (v.t == SQ_TY_NUM) n = put_num(t, n, v.num);
+        else if (v.t == SQ_TY_STR) n = put(t, n, (const char *)v.p, v.n);
+        else if (v.t == SQ_TY_BYTES) {
+            n = put(t, n, "b'", 2);
+            for (unsigned b = 0; b < v.n; b++) {
+                char h[5] = { '\\', 'x', "0123456789abcdef"[v.p[b] >> 4], "0123456789abcdef"[v.p[b] & 15u], 0 };
+                n = put(t, n, h, 4);
+            }
+            n = put(t, n, "'", 1);
+        } else if (v.t == SQ_TY_LIST) {
+            n = put(t, n, "[", 1);
+            for (unsigned b = 0; b < v.n; b++) {
+                double d;
+                memcpy(&d, v.p + 8u * b, sizeof(d));
+                if (b) n = put(t, n, ", ", 2);
+                n = put_num(t, n, d);
+            }
+            n = put(t, n, "]", 1);
+        } else n = put(t, n, "None", 4);
+    }
+    t[n] = '\0';
+    return n;
+}
+/* "prints":[{"line","sec","task"?,"t_us","text"}] and "prints_dropped" (lines past 64, or with no room in the result) */
+static void prints_json(bp_emit_t *e, const seq_run_t *r)
+{
+    static const char *const sec[] = { "setup", "body", "finally", "safe_state", "finally", "finally", "fault_set", "task" };
+    unsigned cut = r->prints_dropped;
+    bp_emit_raw(e, ",\"prints\":[");
+    for (unsigned k = 0; k < r->nprint; k++) {
+        const seq_print_t *p = &r->prints[k];
+        const seq_pstep_t *st = &r->steps[p->step];
+        char t[PRINT_TEXT_MAX + 1u];
+        print_text(r, p, t);
+        const size_t mark = bp_emit_len(e);
+        bp_emit(e, "%s{\"line\":%u,\"sec\":\"%s\",", k ? "," : "", st->line, sec[st->sec < SEQ_SEC_T0 ? st->sec : 7u]);
+        if (st->sec >= SEQ_SEC_T0) bp_emit(e, "\"task\":%u,", st->sec - SEQ_SEC_T0 + 1u);
+        bp_emit(e, "\"t_us\":%ld,\"text\":", (long)p->t_us);
+        bp_emit_jstr(e, t);
+        bp_emit_raw(e, "}");
+        if (!bp_emit_ok(e) || bp_emit_len(e) + TAIL_RESERVE + extra0(r) >= e->cap) { bp_emit_rewind(e, mark); cut += r->nprint - k; break; }
+    }
+    bp_emit(e, "],\"prints_dropped\":%u", cut);
+}
+
 size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
 {
     bp_emit_t e;
@@ -524,6 +596,7 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
         first = false;
     }
     bp_emit_raw(&e, "]");
+    if (r->nprint || r->prints_dropped) prints_json(&e, r);
     {
         char a[24];
         seq_fmt_num((double)max_late / 1000.0, a, sizeof(a));

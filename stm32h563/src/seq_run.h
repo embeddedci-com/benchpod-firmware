@@ -28,6 +28,7 @@
 #define SEQ_REPLY_MAX     1792u
 #define SEQ_RESULT_MAX    (24u * 1024u)
 #define SEQ_RDATA_MAX     2048u   /* the reply steps' data objects, for the result; a step's: fpga_ts = its offset + 1 */
+#define SEQ_PRINTS_MAX    64u     /* print() lines kept for the result (seq_print_t each, on the first print) */
 #define SEQ_POOL_MAX      (24u * 1024u)
 
 /* Standard or URL base64, padding optional. 0 ok, -1 malformed or out too small. */
@@ -457,6 +458,15 @@ typedef struct {
     uint16_t  coll[];                 /* per step: 1 + the step of another cursor it waited for (collided_with), 0 none */
 } seq_tasks_t;
 
+/* One print() line as it ran: its step, its time (us from its section's start; the body's first t0 in the body) and the
+   numbers among its values then (mask: which values, in order). The result writer formats the line. */
+typedef struct {
+    int32_t  t_us;
+    uint16_t step;
+    uint8_t  mask, pad;
+    double   v[4];
+} seq_print_t;
+
 /* Fault sets (phase 5c, program section 6): each set's step lists and its switches. On the run's heap, allocated by
    seq_fs_prep (the seqx pass) when the program has sets. */
 #define SEQ_FS_SW 8u                  /* switches kept per set for the result (the rest counted) */
@@ -561,6 +571,9 @@ typedef struct seq_run {
     char       *reply;                /* one reply of a command (SEQ_REPLY_MAX) */
     char       *rdata;                /* the data objects of the steps that return a reply (SEQ_RDATA_MAX, on the first) */
     uint16_t    rdata_len;
+    seq_print_t *prints;              /* print() lines (SEQ_PRINTS_MAX, on the first) */
+    uint8_t     nprint;
+    uint16_t    prints_dropped;       /* print() lines past SEQ_PRINTS_MAX (or no heap) */
     /* execution */
     uint8_t     phase;                /* SEQ_PH_*: 0 setup, 1 body, 2 finally, 3 safe_state, 4 done */
     struct { SEQ_CUR_FIELDS };        /* the running cursor's (tasks: the others' in tk->c) */

@@ -1959,6 +1959,8 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
                 const int er = seq_eval(&env, st->expr, &v, et, sizeof(et));
                 if (er == SEQ_EV_OK) st->flags |= SEQ_PF_CK_KNOWN | (seq_truthy(&v) ? SEQ_PF_CK_TRUE : 0u);
                 else if (er == SEQ_EV_ERR) st->flags |= SEQ_PF_CK_KNOWN | SEQ_PF_CK_ERR;
+            } else if (st->kind == SQ_K_PRINT) {   /* its record (the values) */
+                st->req_off = (uint16_t)off;
             } else if (st->kind == SQ_K_SLEEP || st->kind == SQ_K_AT) {
                 seq_val_t v;
                 int er = seq_eval(&env, st->expr, &v, et, sizeof(et));

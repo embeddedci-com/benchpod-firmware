@@ -1347,8 +1347,52 @@ static void test_calls(void)
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 
+/* B2: print() keeps each line's time and numbers as they were (a loop's), the result formats them; past 64 dropped. */
+static long t_us_at(const char *s, unsigned nth)
+{
+    for (const char *p = s; (p = strstr(p, "\"t_us\":")) != NULL; p++)
+        if (nth-- == 0) return strtol(p + 7, NULL, 10);
+    return -1;
+}
+static void test_prints(void)
+{
+    reset();
+    compile("def main(bp, name=\"pod\"):\n"
+            "    print(\"start\", name)\n"
+            "    for i in range(3):\n"
+            "        v = bp.adc_read(\"ext\")\n"
+            "        print(\"i\", i, v * 2, [1, 2.5], b\"\\x01A\")\n"
+            "        sleep(1 * ms)\n"
+            "    log(\"done\", 1.5)\n");
+    CHECK(g_prog[2] == SQ_VERSION, "format %u", g_prog[2]);
+    seq_run_t r; seq_err_t e;
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, "{}", NULL, &e) == 0, "prepare: %s | %s", e.msg, e.fix);
+    seq_run_sync(&r);
+    CHECK(strcmp(seq_run_status(&r), "done") == 0, "status %s", seq_run_status(&r));
+    const char *j = r.result ? r.result : "";
+    CHECK(strstr(j, "\"prints\":[{\"line\":2,\"sec\":\"body\",\"t_us\":") != NULL, "first: %s", j);
+    CHECK(strstr(j, "\"text\":\"start pod\"") != NULL, "start: %s", j);
+    CHECK(strstr(j, "\"text\":\"i 0 6.6 [1, 2.5] b'\\\\x01\\\\x41'\"") != NULL, "i 0: %s", j);
+    CHECK(strstr(j, "\"text\":\"i 2 6.6 [1, 2.5] b'\\\\x01\\\\x41'\"") != NULL, "i 2: %s", j);
+    CHECK(strstr(j, "\"text\":\"done 1.5\"}],\"prints_dropped\":0") != NULL, "done: %s", j);
+    const long t1 = t_us_at(strstr(j, "\"prints\""), 1), t3 = t_us_at(strstr(j, "\"prints\""), 3);
+    CHECK(t1 >= 0 && t3 - t1 > 1900 && t3 - t1 < 2300, "loop prints' times %ld %ld: %s", t1, t3, strstr(j, "\"prints\""));
+    seq_run_free(&r);
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+
+    reset();
+    compile("def main(bp):\n    for i in range(70):\n        print(i)\n");
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, "{}", NULL, &e) == 0, "prepare: %s", e.msg);
+    seq_run_sync(&r);
+    j = r.result ? r.result : "";
+    CHECK(strstr(j, "\"text\":\"63\"}],\"prints_dropped\":6") != NULL, "dropped: %s", j);
+    seq_run_free(&r);
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
 int main(void)
 {
+    test_prints();
     test_calls();
     test_tasks();
     test_fault_sets();

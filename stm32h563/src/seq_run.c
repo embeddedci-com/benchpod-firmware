@@ -41,7 +41,7 @@ void seq_run_free(seq_run_t *r)
 {
     if (!r->h.release) return;
     r->h.release(r->prog); r->h.release(r->pool); r->h.release(r->steps); r->h.release(r->res); r->h.release(r->reply); r->h.release(r->result);
-    r->h.release(r->ostat); r->h.release(r->occ); r->h.release(r->rdata); r->h.release(r->tk); r->h.release(r->fsx); r->fsx = NULL; r->h.release(r->stx); r->h.release(r->tl); r->stx = NULL; r->ostat = NULL; r->occ = NULL; r->rdata = NULL;
+    r->h.release(r->ostat); r->h.release(r->occ); r->h.release(r->rdata); r->h.release(r->tk); r->h.release(r->fsx); r->fsx = NULL; r->h.release(r->stx); r->h.release(r->tl); r->h.release(r->prints); r->prints = NULL; r->stx = NULL; r->ostat = NULL; r->occ = NULL; r->rdata = NULL;
     r->tk = NULL; r->tl = NULL;
     r->reply = NULL; r->prog = NULL; r->pool = NULL; r->steps = NULL; r->res = NULL; r->result = NULL;
 }
@@ -384,6 +384,15 @@ static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t issued)
     } else if (st->kind == SQ_K_FAIL) {
         rs->ran = 2;
         faultm(r, i, SEQ_FM_FAIL);
+    } else if (st->kind == SQ_K_PRINT) {   /* the time and the numbers now; seq_result.c writes the line */
+        if (!r->prints && r->h.alloc) r->prints = r->h.alloc(SEQ_PRINTS_MAX * sizeof(seq_print_t));
+        if (!r->prints || r->nprint >= SEQ_PRINTS_MAX) { r->prints_dropped++; return; }
+        seq_print_t *p = &r->prints[r->nprint++];
+        const uint8_t *rec = r->prog + st->req_off;
+        p->t_us = r->phase == 1u ? to_us(issued - r->t0b) : rs->issued_us;   /* the body's: from its first t0 (a loop moves t0) */
+        p->step = (uint16_t)i; p->mask = 0;
+        for (unsigned k = 0, j = 0; k < rec[12] && j < 4u; k++)
+            if (deval(r, sq_u16(rec + 16 + 2u * k), 0, &p->v[j]) == SEQ_EV_OK) { p->mask |= (uint8_t)(1u << k); j++; }
     } else if (st->kind == SQ_K_FSW) fs_switch(r, st->id, (st->flags & SQ_SF_ON) != 0u, i, SEQ_FSS_STEP);
     else if (st->kind == SQ_K_STIM || st->kind == SQ_K_STIM_STOP) stim_step(r, st);
 }
@@ -2702,7 +2711,7 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
            them first (its handler reads the table, it may use the bus a transfer is still on), anything else
            defers them while a window is close */
         /* a check reads the values the post operations give (a bounded adc_read) */
-        const bool needs = !bounded && (st->kind == SQ_K_CALL || st->kind == SQ_K_CHECK || st->kind == SQ_K_FSW);
+        const bool needs = !bounded && (st->kind == SQ_K_CALL || st->kind == SQ_K_CHECK || st->kind == SQ_K_FSW || st->kind == SQ_K_PRINT);
         if (needs) { async_poll(r, true); uart_end_now(r); }
         if (needs || next_window(r, now) > POST_GAP_TICKS) posts(r);
         if (st->xf & SEQ_XF_WAIT) { pump_wait_step(r, st, due); continue; }   /* a wait's step */
