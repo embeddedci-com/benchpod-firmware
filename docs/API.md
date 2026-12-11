@@ -4711,7 +4711,9 @@ def boot(bp, n=3):                      # the last function: the sequence
 - Limits: 8 functions in one source, calls 3 deep, and calls count as blocks for the 5 levels of blocks
   inside each other. The steps, names and assignments of every copy count toward the sequence's limits
   (512 steps, 64 assignments). An argument that is a name is passed as it is, and the same argument
-  expression again (`pulse(bp, 5, 1 * ms)` called 40 times) reuses one assignment.
+  expression again (`pulse(bp, 5, 1 * ms)` called 40 times) reuses one assignment. The names a function assigns
+  inside its blocks (at most 16 at once) are free again after the call, except those the value it returns
+  reads while that value is kept.
 
 ### Printing
 
