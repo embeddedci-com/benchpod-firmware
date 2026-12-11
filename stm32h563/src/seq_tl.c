@@ -510,9 +510,9 @@ static void pod_stats(const seq_tl_args_t *a, uint32_t t0, bool push)
 {
     const seq_run_t *r = a->r;
     const uint32_t op = r->h.ticks ? r->h.ticks(r->h.ctx) - t0 : 0u, us = SEQ_TICKS_PER_S / 1000000u;
-    bp_emit(a->e, ",\"pod\":{\"xip_us\":%lu,\"reused\":%s,\"op_us\":%lu,\"srv_est_us\":%lu,\"served\":%lu",
+    bp_emit(a->e, ",\"pod\":{\"xip_us\":%lu,\"reused\":%s,\"op_us\":%lu,\"srv_est_us\":%lu,\"srv_est_short_us\":%lu,\"served\":%lu",
             (unsigned long)a->xip_us, a->xip_reused ? "true" : "false", (unsigned long)(op / us),
-            (unsigned long)(seq_serve_est / us), (unsigned long)r->y_served);
+            (unsigned long)(seq_serve_est / us), (unsigned long)(seq_serve_est_s / us), (unsigned long)r->y_served);
     if (push) bp_emit(a->e, ",\"gate_us\":%lu,\"split_us\":%lu", (unsigned long)(r->tl->gate_t / us), (unsigned long)(r->tl->split_t / us));
     /* the executor's tries to answer a command between items that found other work first: how many, its kind
        (hw_worker_serve_light: 12 held, 13 more queued, 14 the run's own connection, 15 not a light command, below 12

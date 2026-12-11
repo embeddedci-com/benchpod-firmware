@@ -256,6 +256,10 @@ static void note_head(const cmd_work_t *w) {
     s_busy_head[n] = 0;
 }
 const char *hw_worker_busy_head(void) { return s_busy_head; }
+size_t hw_worker_head_len(void) {
+    static cmd_work_t w;   /* the worker's task only */
+    return s_q && xQueuePeek(s_q, &w, 0) == pdTRUE && w.kind == WK_BYTES ? w.len : 0u;
+}
 
 bool hw_worker_work_waiting(void) { return hold_any() || (s_q && uxQueueMessagesWaiting(s_q) != 0); }
 

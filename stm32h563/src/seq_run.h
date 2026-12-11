@@ -161,6 +161,9 @@ typedef struct {
        between a sync run's pumps. 0: none waited, 1: answered, 2: other commands wait (the yield goes back to the
        worker). With monitors running, a yield with nothing else waiting only sleeps to the next sample. NULL: 2. */
     int  (*serve)(void *ctx);
+    /* The length of the command serve would answer next (0: none queued). Short ones (clock, polls, pings) take far
+       less than a push: they have their own estimate. NULL: one estimate. */
+    size_t (*head_len)(void *ctx);
     /* The instruction cache's misses since the last clear (clear: start again). The executor clears it after a hard
        step's status read and reads it at the next arm (timing.fpga.cache_misses). NULL: not reported. */
     uint32_t (*misses)(void *ctx, bool clear);
@@ -720,7 +723,7 @@ int seq_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t 
                 const seq_opts_t *opts, seq_err_t *err);
 void seq_run_free(seq_run_t *r);
 /* Ticks: how long answering a queued command between steps takes (the longest lately, decaying). */
-extern uint32_t seq_serve_est;
+extern uint32_t seq_serve_est, seq_serve_est_s;
 extern volatile uint8_t seq_sleep_kick;   /* the executor sleeps between a timeline's items: a queued command wakes it */
 /* Prepare in parts (the pod: one W25Q image at a time). seq_prepare with opts->cap_split (or built with SEQ_PREP_XIP:
    the seqp image) stops after the schedule with SEQ_PREP_MORE; then seq_prep_x (seq_prep_end.c, the seqx image: the

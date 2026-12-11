@@ -211,7 +211,7 @@ static seq_ports_t k_ports = {
     .sensor_param = p_sensor_param, .sensor_tick = p_sensor_tick, .sensor_cost = p_sensor_cost,
     .dac_plan = p_dac_plan, .dac_code = p_dac_code, .dac_load = p_dac_load,
     .now_us = time_us_64, .epoch_us = seq_clock_epoch_us, .heap_free = p_heap_free, .tl = seq_port_tl,
-    .sleep_until = p_sleep_until, .serve = hw_worker_serve_light, .busy_head = hw_worker_busy_head, .serve_parts = hw_worker_serve_parts, .warm = seq_clock_warm, .misses = seq_clock_misses,
+    .sleep_until = p_sleep_until, .serve = hw_worker_serve_light, .head_len = hw_worker_head_len, .busy_head = hw_worker_busy_head, .serve_parts = hw_worker_serve_parts, .warm = seq_clock_warm, .misses = seq_clock_misses,
 };
 
 void seq_poll(void) { seq_cmd_poll(&k_ports); }

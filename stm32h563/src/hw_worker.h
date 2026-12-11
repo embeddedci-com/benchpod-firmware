@@ -81,6 +81,8 @@ void hw_worker_serve_parts(uint32_t out[3]);
 /* The first bytes (printable, at most 32) of the last command of another connection a run could not answer between its
    steps (timing.yield.head): diagnostics. */
 const char *hw_worker_busy_head(void);
+/* The length of the command at the queue's head (0: none, or not a command's bytes): what a serve answers next. */
+size_t hw_worker_head_len(void);
 
 /* Cloud command.requests the pod takes at once (one running, the rest waiting); the next one is
    answered "device busy". */

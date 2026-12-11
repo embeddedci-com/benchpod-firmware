@@ -78,6 +78,7 @@ static int h_serve(void *c)
     }
     return rc;
 }
+static size_t h_head_len(void *c) { (void)c; return s.ports->head_len(); }
 #ifdef SEQ_CMD_TEST
 int (*seq_cmd_serve_hook(void))(void *) { return h_serve; }
 #endif
@@ -275,7 +276,8 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
                             .sensor_param = p->sensor_param, .sensor_tick = p->sensor_tick, .sensor_cost = p->sensor_cost,
                             .dac_plan = p->dac_plan, .dac_code = p->dac_code, .dac_load = p->dac_load,
                             .link = h_link, .sleep_until = p->sleep_until ? h_sleep_until : NULL,
-                            .serve = p->serve ? h_serve : NULL, .misses = p->misses ? h_misses : NULL };
+                            .serve = p->serve ? h_serve : NULL, .head_len = p->head_len ? h_head_len : NULL,
+                            .misses = p->misses ? h_misses : NULL };
     seq_err_t err;
     const int prc = s.ports->prepare(&s.run, &h, s.prog, s.prog_len, NULL, &o, &err);
     if (prc != 0) {

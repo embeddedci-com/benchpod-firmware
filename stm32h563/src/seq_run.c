@@ -2011,8 +2011,17 @@ SEQ_COLD static int serve_count(seq_run_t *r, int rc)
 #define SEQ_SERVE_EST0_NS  100000u   /* before the first serve that did something */
 volatile uint8_t seq_sleep_kick;
 uint32_t seq_serve_est;   /* ticks: how long answering a queued command takes (the longest lately); in tl replies */
+uint32_t seq_serve_est_s;   /* the same for short commands (SEQ_SERVE_SHORT): a clock, a poll, a ping */
+/* Bench #357 round 4: one estimate, set by the pushes (1.1 ms), never fit between items 1 ms apart, so a clock read
+   waited for the queue to run low (its p99 round trip grew 5.9 ms) though it takes a tenth of that */
+#define SEQ_SERVE_SHORT 160u
+SEQ_COLD static uint32_t *serve_est(seq_run_t *r)
+{
+    return r->h.head_len && r->h.head_len(r->h.ctx) <= SEQ_SERVE_SHORT ? &seq_serve_est_s : &seq_serve_est;
+}
 SEQ_COLD static void serve_timed(seq_run_t *r)
 {
+    uint32_t *est = serve_est(r);
     const uint64_t t = now_ext(r);
     const int rc = r->h.serve(r->h.ctx);
     const uint64_t e = now_ext(r);
@@ -2021,7 +2030,7 @@ SEQ_COLD static void serve_timed(seq_run_t *r)
     if (!(rc & 3)) return;
     const uint32_t d = (uint32_t)(e - t);
     if (d > r->y_serve_max) r->y_serve_max = d;
-    seq_serve_est = d > seq_serve_est ? d : seq_serve_est - (seq_serve_est - d) / 4u;
+    *est = d > *est ? d : *est - (*est - d) / 4u;
 }
 
 /* Between monitor samples: the queued pings (and sequence status) of other connections, at most one a millisecond,
@@ -2032,7 +2041,8 @@ SEQ_COLD static bool mon_serve(seq_run_t *r, uint64_t until)
 {
     const uint64_t now = now_ext(r);
     if (!r->h.serve || !r->mon_on || now - r->y_serve_at < ns_ticks(SEQ_SERVE_EVERY_NS)) return false;
-    const uint64_t est = seq_serve_est ? seq_serve_est : ns_ticks(SEQ_SERVE_EST0_NS);
+    const uint32_t e0 = *serve_est(r);
+    const uint64_t est = e0 ? e0 : ns_ticks(SEQ_SERVE_EST0_NS);
     if (until < now + est + ns_ticks(SEQ_YIELD_MON_NS)) return false;
     serve_timed(r);
     return true;
@@ -2417,7 +2427,8 @@ SEQ_COLD static int tl_body(seq_run_t *r)
         const uint32_t y = r->y_served;
         /* or, with few commands left, where it does not fit: without the next push they would all arrive late (bench
            #357: once behind, no gap fit, the pushes waited for the 20 ms yield and the host never caught up) */
-        const bool fits = at > now + (seq_serve_est > m ? seq_serve_est : m) + ns_ticks(SEQ_TL_SERVE_NS / 2u);
+        const uint32_t est = *serve_est(r);
+        const bool fits = at > now + (est > m ? est : m) + ns_ticks(SEQ_TL_SERVE_NS / 2u);
         const bool low = tl->head - tl->tail <= SEQ_TL_LOW && at > now + m;
         if ((fits || low) && at < now + SEQ_SPIN_TICKS + ns_ticks(SEQ_ASYNC_LOOP_NS)) {
             serve_timed(r);
