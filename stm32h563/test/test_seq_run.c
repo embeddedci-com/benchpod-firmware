@@ -462,6 +462,27 @@ static int run_src(const char *src, seq_run_t *r)
     return rc;
 }
 
+/* A called function's block variables are free again after the call, but those its kept value reads (a value that is
+   dropped frees them too) */
+static void test_call_vars(void)
+{
+    seq_run_t r;
+    char b[2400];
+    size_t n = (size_t)snprintf(b, sizeof(b), "def cap(bp, v):\n    r = v\n    if v > 3:\n        r = 3\n    return r\n\n"
+                                "def seq(bp, x=5, y=2):\n    a = cap(bp, x)\n    c = cap(bp, y)\n");
+    for (int i = 0; i < 20; i++) n += (size_t)snprintf(b + n, sizeof(b) - n, "    cap(bp, %d)\n", i);
+    snprintf(b + n, sizeof(b) - n, "    check(a == 3 and c == 2, \"values\")\n    bp.gpio(1).high()\n");
+    if (run_src(b, &r) == 0) {
+        CHECK(!r.failed && g_ncalls == 1, "call vars: failed %d calls %u %.300s", r.failed, g_ncalls, r.result);
+        seq_run_free(&r);
+    }
+    /* no value: 30 calls of a function with a block variable */
+    n = (size_t)snprintf(b, sizeof(b), "def pick(bp, v):\n    p = 1\n    if v > 3:\n        p = 2\n    bp.gpio(p).high()\n\ndef seq(bp, x=5):\n");
+    for (int i = 0; i < 30; i++) n += (size_t)snprintf(b + n, sizeof(b) - n, "    pick(bp, x)\n");
+    reset();
+    compile(b);
+}
+
 static void test_flow_loop(void)
 {
     seq_run_t r;
@@ -1460,6 +1481,7 @@ int main(void)
     test_vars();
     test_flow_capture();
     test_cap_parts();
+    test_call_vars();
     test_flow_loop();
     test_yield();
     test_leave_body();

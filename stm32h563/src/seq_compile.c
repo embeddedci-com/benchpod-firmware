@@ -83,6 +83,7 @@ typedef struct {
     uint8_t    nparams, nlocals;
     uint16_t   local_expr[SQ_LOCALS_MAX];
     uint8_t    lchain[SQ_LOCALS_MAX];   /* each local's chain: 1 + the longest of the locals its expression reads */
+    uint8_t    lvtop[SQ_LOCALS_MAX];    /* each local's variables: 1 + the highest slot it reads (through its locals too) */
     cc_sym_t   syms[CC_SYMS];
     uint8_t    nsyms;
     char       pod[SQ_NAME_MAX];
@@ -1065,17 +1066,29 @@ static void set_expr(cc_t *cc, uint16_t rec, uint16_t e) { cc->out[rec + 14] = (
 /* A local for an expression. One with the same record already is that local (a local's value is its expression's,
    evaluated where it is read: a helper called again with the same arguments takes none). Prepare and the executor
    follow a local's expression into the locals it reads at most SQ_CHAIN_MAX deep: a longer chain is refused here. */
-CC_NOINLINE static int new_local(cc_t *cc, uint16_t expr, uint8_t *idx)
+/* Expression `expr`: the longest chain of locals it reads (*d) and 1 + the highest variable slot it reads, through its
+   locals too (the return value). */
+CC_NOINLINE static unsigned ex_scan(const cc_t *cc, uint16_t expr, unsigned *d)
 {
     const uint8_t *x = cc->out + expr, *ip = x + 4, *end = x + sq_u16(x);
-    for (unsigned i = 0; i < cc->nlocals; i++)
-        if (!memcmp(cc->out + cc->local_expr[i], x, sq_u16(x))) { *idx = (uint8_t)i; return 0; }
-    unsigned d = 0;
+    unsigned vt = 0;
+    *d = 0;
     while (ip < end && *ip) {
-        const unsigned op = *ip++;
-        if (op == SQ_OP_L && cc->lchain[*ip] > d) d = cc->lchain[*ip];
+        const unsigned op = *ip++, a = *ip;
+        if (op == SQ_OP_L) { if (cc->lchain[a] > *d) *d = cc->lchain[a]; if (cc->lvtop[a] > vt) vt = cc->lvtop[a]; }
+        if (op == SQ_OP_V && a + 1u > vt) vt = a + 1u;
         ip += op == SQ_OP_K || op == SQ_OP_RES ? 2u : op <= SQ_OP_L || op == SQ_OP_V || op >= SQ_OP_FA || (op >= SQ_OP_ROUND && op <= SQ_OP_I) ? 1u : 0u;
     }
+    return vt;
+}
+
+CC_NOINLINE static int new_local(cc_t *cc, uint16_t expr, uint8_t *idx)
+{
+    const uint8_t *x = cc->out + expr;
+    for (unsigned i = 0; i < cc->nlocals; i++)
+        if (!memcmp(cc->out + cc->local_expr[i], x, sq_u16(x))) { *idx = (uint8_t)i; return 0; }
+    unsigned d;
+    const unsigned vt = ex_scan(cc, expr, &d);
     if (d >= SQ_CHAIN_MAX)
         return fail_m(cc, SEQ_E_NOT_YET, &cc->tok, "a value computed from more than 8 assignments in a chain is not supported yet",
                       "compute it in one expression, or from fewer names");
@@ -1087,6 +1100,7 @@ CC_NOINLINE static int new_local(cc_t *cc, uint16_t expr, uint8_t *idx)
     r[4] = (uint8_t)expr; r[5] = (uint8_t)(expr >> 8);
     cc->local_expr[cc->nlocals] = expr;
     cc->lchain[cc->nlocals] = (uint8_t)(d + 1u);
+    cc->lvtop[cc->nlocals] = (uint8_t)vt;
     *idx = cc->nlocals++;
     return 0;
 }
@@ -2656,7 +2670,7 @@ CC_NOINLINE static int inline_call(cc_t *cc, uint8_t sec, unsigned f, uint16_t *
     unsigned na, npos;
     TRY(call_args(cc, &na, &npos));
     pos_save(cc, &cc->ret_at[cc->inl]);
-    const uint8_t caller = cc->cur_fn, base = cc->sym_base, ns = cc->nsyms, il = cc->inl_lvl, ifl = cc->inl_fl;
+    const uint8_t caller = cc->cur_fn, base = cc->sym_base, ns = cc->nsyms, il = cc->inl_lvl, ifl = cc->inl_fl, nv = cc->nvars;
     const uint16_t pret = cc->iret;
     const ety_t prty = cc->irty;
     TRY(fn_goto(cc, f));
@@ -2679,7 +2693,11 @@ CC_NOINLINE static int inline_call(cc_t *cc, uint8_t sec, unsigned f, uint16_t *
     memset(&cc->irty, 0, sizeof(cc->irty));
     TRY(parse_suite(cc, sec));
     *ret = cc->iret;
-    *rty = cc->irty;
+    /* the variables of the function's blocks are free again after the call, but those its value reads (rty NULL: the
+       value is dropped) */
+    unsigned d, vt = !rty || *ret == SQ_NONE ? 0u : ex_scan(cc, *ret, &d);
+    if (rty) *rty = cc->irty;
+    cc->nvars = (uint8_t)(vt > nv ? vt : nv);
     cc->inl--;
     cc->inl_lvl = il; cc->inl_fl = ifl;
     cc->iret = pret; cc->irty = prty;
@@ -2709,8 +2727,7 @@ CC_NOINLINE static int inline_value(cc_t *cc, uint8_t sec, unsigned f, uint16_t 
 CC_NOINLINE static int call_stmt(cc_t *cc, uint8_t sec, unsigned f)
 {
     uint16_t re;
-    ety_t rt;
-    TRY(inline_call(cc, sec, f, &re, &rt));
+    TRY(inline_call(cc, sec, f, &re, NULL));
     return expect_nl(cc);
 }
 
