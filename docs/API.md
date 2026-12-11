@@ -4250,7 +4250,7 @@ for a call that returns a reply (`bp.power_status()`, each pass of a loop its ow
 Errors: `BP0097` (`seq_compile_error`, with `line`, `col`, `message`, `fix`), `BP0098`
 (`seq_unknown_builtin`), `BP0099` (`seq_not_supported_yet`), `BP0100` (`seq_bad_argument`, with `step` and
 `line`), `BP0101` (`seq_step_not_timed`), `BP0102` (`seq_time_backwards`), `BP0103` (`seq_too_long`),
-`BP0104` (`seq_too_many_steps`), `BP0105` (`seq_running`), `BP0106` (`seq_no_program`), `BP0107`
+`BP0104` (`seq_too_many_steps`, with `line`, `detail`, `fix`), `BP0105` (`seq_running`), `BP0106` (`seq_no_program`), `BP0107`
 (`seq_table_mismatch`), `BP0108` (`seq_blob_missing`), `BP0109` (`seq_result_gone`), `BP0110`
 (`seq_schedule_conflict`, with `step`, `line`, `other`, `resource`), `BP0111` (`seq_level_not_met`, with
 `step`, `line`, `level`, `required`, `detail`), `BP0112` (`seq_capture_unavailable`, with `reason`, `detail`,
