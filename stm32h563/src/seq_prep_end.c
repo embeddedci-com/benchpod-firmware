@@ -498,6 +498,14 @@ int seq_prep_x(seq_run_t *r, seq_err_t *e)
     if (r->cap.state && (rc = cap_plan(r, r->prep_bit_ns, e)) != 0) return rc;
     if ((rc = seq_fs_prep(r, e)) != 0) return rc;
     if ((rc = seq_stim_prep(r, e)) != 0) return rc;
+    /* a stimulus in the body that ends by itself keeps its target busy for its program: the capture's window covers it
+       (bench 1c: a 10 ms ramp at 1 ms, the window ended 4 ms after its step) */
+    for (unsigned k = 0; r->cap.state && r->stx && k < r->stx->n; k++) {
+        const seq_stim_t *s = &r->stx->s[k];
+        if (s->repeat || r->steps[s->step].sec != SQ_SEC_BODY) continue;
+        const int64_t end = ns_of(r->steps[s->step].t) + (int64_t)(s->dur * 1e9);
+        if (end > r->cap.body_end_ns) r->cap.body_end_ns = end;
+    }
     if (r->cap.state && (rc = seq_cap_prep(r, e)) != 0) return rc;
     if (r->fs_edge < 0) hard_pass(r, r->prep_bit_ns);   /* an edge set holds the arm buffer: the steps stay bounded */
     if ((rc = require_check(r, e, true)) != 0) return rc;

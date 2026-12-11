@@ -3468,6 +3468,17 @@ static void test_dac_stimulus(void)
     CHECK(s && s->start_us >= 1000 && s->start_us < 1100 && s->stop_us >= 1999 && s->stop_us < 2100, "start %d us (planned 1000), stop %d", s ? s->start_us : 0, s ? s->stop_us : 0);
     CHECK(!r.failed && strstr(res, "\"dac\":{\"rate_hz\":") && strstr(res, "\"stopped\":\"end\"") && strstr(res, "\"last\":1") && !strstr(res, "sensor_tick"), "result: %s", res);
     seq_run_free(&r);
+    {   /* bench 1c: the run's capture covers the stimulus's program (a 10 ms ramp at 1 ms, post 4 ms: to 15 ms), not
+           only post after its step */
+        seq_hooks_t hc;
+        dac_bench(ANALOG_PATH_CAL1);
+        CHECK(prep_cap(&r, "def f(bp):\n    try:\n        sleep(1 * ms)\n        stimulus(\"cal1\", ramp(0, 1.5, 10 * ms))\n        sleep(15 * ms)\n"
+                           "    finally:\n        stimulus_stop(\"cal1\")\n", "{\"adc\":{\"source\":\"cal1\",\"rate_hz\":400000},\"pre_us\":2000,\"post_us\":4000}", &e, &hc) == 0,
+              "prepare ramp + capture: %s", e.msg);
+        CHECK(r.cap.body_end_ns >= 11000000 && r.cap.adc_want > 400u * 16u, "window to the ramp's end + post: body end %lld, %lu ADC samples",
+              (long long)r.cap.body_end_ns, (unsigned long)r.cap.adc_want);
+        seq_run_free(&r);
+    }
     /* a repeating sine on 5v with rate=, stopped by stimulus_stop: it holds the level it played */
     dac_bench(ANALOG_PATH_DAC_5V);
     CHECK(prep(&r, "def f(bp):\n    try:\n        stimulus(\"5v\", sine(2, 1, 1 * ms, 0, 1 * ms), repeat=True, rate=100_000)\n        sleep(3.25 * ms)\n"

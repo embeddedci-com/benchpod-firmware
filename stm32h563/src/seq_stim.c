@@ -267,7 +267,7 @@ static int dac_prep(seq_run_t *r, const seq_env_t *env, seq_stim_t *s, unsigned 
         rate = want;
         if (r->h.dac_plan) {
             const int rc = r->h.dac_plan(r->h.ctx, &rate, &div, &sclk);
-            if (rc == -3) return dac_bad(e, st, i, "engine_busy", "a DAC waveform or the control loop plays now", "bp.dac_stop() before the run");
+            if (rc == -3) return dac_bad(e, st, i, "engine_busy", "a DAC waveform or the control loop plays now (or played until loading the sequence stopped it)", "bp.dac_stop() before the run");
             if (rc) return dac_bad(e, st, i, "target", rc == -2 ? "the analog module is off" : "a stimulus on a DAC output needs the analog v3r2 module (DAC8554) and gateware 49 or later",
                                    rc == -2 ? "turn the analog module on" : "use an emulated sensor's value, or update the pod");
         } else rate = want < DAC_RATE_MIN ? DAC_RATE_MIN : want > DAC_RATE_MAX ? DAC_RATE_MAX : want;
@@ -375,7 +375,7 @@ static int dac_own(seq_run_t *r, unsigned si, seq_err_t *e)
         char m[SEQ_MSG_MAX];
         snprintf(m, sizeof(m), "step %u (line %u, bp.%.20s) would move the DAC while the stimulus on %.8s (step %u, line %u) plays", j, st->line,
                  k_seq_names[st->bi].name, str_at(r, sq_u16(r->prog + ss->expr + 4)), si, ss->line);
-        perr(e, SEQ_E_RESOURCE, st, (int)j, m, NULL, NULL, "set the DAC before the stimulus, or after stimulus_stop() in finally");
+        perr(e, SEQ_E_RESOURCE, st, (int)j, m, NULL, NULL, "it would move the DAC while the stimulus plays: set the DAC before the stimulus, or in finally after stimulus_stop()");
         goto other;
     }
     return 0;

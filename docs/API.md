@@ -4939,7 +4939,7 @@ How it runs:
   It comes before every other window of the body; when the trigger or the first step is too close to t0 for
   that, the pod starts the capture earlier and the result's `pre_us` says how much.
 * The capture ends by itself after the planned number of samples: `post_us` after the planned end of the
-  body's last step (its change plus the time its resource stays busy, a step train for example), or when the
+  body's last step (its change plus the time its resource stays busy: a step train, or a stimulus playing its program), or when the
   sample memory for that rate is full. The body's steps do not wait for it. After `finally` the pod waits
   for the end and puts the samples where `capture_read` finds them.
 * The run's result gets a `capture` object; the run's `ok` and `status` do not depend on it.
@@ -5193,7 +5193,8 @@ def sweep(bp):
 Refusals before the run, `BP0117` `seq_stimulus_unavailable` with a reason: `target` (an unknown output, the output
 not routed, a level outside the DAC limits, the analog module off, no DAC8554 or gateware without DAC_CTRL),
 `resolution` (see above), `engine_busy` (a second stimulus on a DAC output, or a DAC waveform or control loop
-playing when the run is prepared: `bp.dac_stop()` first), `segments` (as above, or `rate=` not a number known
+playing when the run is prepared: `bp.dac_stop()` first; loading the sequence's code from the W25Q stops a waveform
+left playing, and that counts as playing until `dac_stop`, `dac_output` or another waveform sets the DAC), `segments` (as above, or `rate=` not a number known
 before the run).
 
 The entry in `stimuli` has `dac` (`rate_hz`, `samples` in the waveform memory, `program_samples` of them the
