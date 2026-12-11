@@ -1964,8 +1964,9 @@ void signal_engine_quiesce_psram_masters(void) {
           engine; also releases the resident top-of-PSRAM deep-DAC reservation). */
     uint8_t st0 = 0;
     const bool ran = fpga_status_read(&st0) == 0 && (st0 & STATUS_DAC_RUN);
+    const bool cut = s_dac_cut;   /* one sequence loads several images: the first load's stop stays known */
     dac_stop();
-    s_dac_cut = ran;
+    s_dac_cut = cut || ran;
 
     /* 2. Wait for the gateware to report no DAC running and no capture busy, and for the writer to
           have drained (BUSY high = idle) — i.e. every PSRAM master back in its CS-high S_IDLE state,
