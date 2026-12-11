@@ -2287,7 +2287,9 @@ SEQ_COLD static int sec_end(seq_run_t *r)
         r->link_seen = r->t0b;
         if (r->cap.state == SEQ_CAPS_STEP) {   /* a capture step after t0: its start write is a timer item */
             r->cap.target = r->t0b + r->cap.st_tk;
-            r->cap.due = r->cap.target - SEQ_SPIN_TICKS;   /* run_split spins the rest, masked */
+            /* its guard before its time, as a step's window: 1.5 ms early (SEQ_SPIN_TICKS) it spun in run_split up to its
+               time and every step planned in between waited for it (bench: a gpio 50 us before it ran 73.5 us late) */
+            r->cap.due = r->cap.target - GUARD_TICKS;
             md_update(r);
         }
         if (r->ntick) {   /* the sensor tick runs while the body does */

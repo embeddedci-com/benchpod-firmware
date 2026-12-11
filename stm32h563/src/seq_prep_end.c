@@ -84,7 +84,7 @@ static bool cap_win(const seq_run_t *r, int64_t *a, int64_t *b)
     const seq_cap_t *c = &r->cap;
     if (!c->step_on || !c->state) return false;
     *a = c->org_ns + c->start_ns - (int64_t)c->comp_ns - SEQ_GUARD_NS - SEQ_CHAIN_MARGIN_NS;
-    *b = c->org_ns + c->start_ns - (int64_t)c->comp_ns + (int64_t)c->win_ns + SEQ_CHAIN_MARGIN_NS;
+    *b = c->org_ns + c->start_ns - (int64_t)c->comp_ns + (int64_t)c->win_ns + SEQ_CHAIN_MARGIN_NS + (c->trig ? (int64_t)SEQ_CAP_ARM_ROOM_NS : 0);
     return true;
 }
 static bool cap_meets(const seq_run_t *r, int64_t a, int64_t b)

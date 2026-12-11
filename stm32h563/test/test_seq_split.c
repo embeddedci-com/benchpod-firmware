@@ -2057,6 +2057,41 @@ static void test_cap_step(void)
     CHECK(g_cap_starts == 1 && r.res[1].ran == 1 && r.res[1].late_ns < 1000 && r.result && strstr(r.result, "\"window_us\":[0,1000]"), "at t0: %s", r.result ? r.result : "");
     seq_run_free(&r);
 
+    /* a step before a trigger capture's start never waits for it (bench: a gpio at t0, a capture 50 us after: the gpio
+       ran 73.5 us late, the start write's timer item came 1.5 ms early and spun to its time), nor one right after it */
+    {
+        static const char *const srcs[] = {
+            "def f(bp):\n    try:\n        bp.gpio(3).high()\n        sleep(50 * us)\n"
+            "        bp.capture(la=[13], trigger=rising(\"LA13\"), post=1 * ms, timeout=20 * ms)\n        sleep(5 * ms)\n    finally:\n        pass\n",
+            "def f(bp):\n    try:\n        bp.gpio(3).high()\n        sleep(400 * us)\n"
+            "        bp.capture(la=[13], trigger=rising(\"LA13\"), post=1 * ms, timeout=20 * ms)\n        sleep(5 * ms)\n    finally:\n        pass\n",
+            "def f(bp):\n    try:\n        sleep(1 * ms)\n        bp.gpio(3).high()\n"
+            "        bp.capture(la=[13], trigger=rising(\"LA13\"), post=1 * ms, timeout=20 * ms)\n        sleep(5 * ms)\n    finally:\n        pass\n",
+            "def f(bp):\n    try:\n        sleep(1 * ms)\n        bp.capture(la=[13], trigger=rising(\"LA13\"), post=1 * ms, timeout=20 * ms)\n"
+            "        sleep(5 * us)\n        bp.gpio(3).high()\n        sleep(5 * ms)\n    finally:\n        pass\n",
+        };
+        for (unsigned k = 0; k < sizeof(srcs) / sizeof(srcs[0]); k++) {
+            hard_reset();
+            seq_hard_k_cache = 0.096 * (1 + 39e-6);
+            g_edge_delay = 250000u;   /* 1 ms after the latch */
+            CHECK(prep_cap(&r, srcs[k], NULL, &e, &h) == 0, "prepare near %u: %s", k, e.msg);
+            seq_run_sync(&r);
+            for (unsigned i = 0; i < r.nsteps; i++)
+                if (r.steps[i].kind == SQ_K_CALL && r.steps[i].sec == SQ_SEC_BODY)
+                    CHECK(r.res[i].ran == 1 && r.res[i].late_ns <= (int32_t)r.steps[i].late_max_100ns * 100, "near %u: step %u late %ld ns (bound %u ns)",
+                          k, i, (long)r.res[i].late_ns, r.steps[i].late_max_100ns * 100u);
+            if (k >= 2) {   /* the start write and the latch's arm end before the gpio's window opens */
+                int64_t gpio_ns = -1;
+                for (unsigned i = 0; i < r.nsteps; i++)
+                    if (r.steps[i].kind == SQ_K_CALL && r.steps[i].sec == SQ_SEC_BODY) gpio_ns = (int64_t)r.steps[i].t * 4;
+                const int64_t at_ns = ((int64_t)r.cap.issued - (int64_t)r.t0b) * 4;
+                CHECK(gpio_ns >= 0 && at_ns + (int64_t)r.cap.win_ns + SEQ_CAP_ARM_ROOM_NS + SEQ_GUARD_NS <= gpio_ns, "near %u: start at %lld ns, gpio at %lld ns",
+                      k, (long long)at_ns, (long long)gpio_ns);
+            }
+            seq_run_free(&r);
+        }
+    }
+
     /* the refusals */
     CHECK(prep_cap(&r, "def f(bp):\n    try:\n        sleep(1 * ms)\n        bp.capture(la=[3], pre=2 * ms)\n    finally:\n        pass\n", NULL, &e, &h) == SEQ_E_CAPTURE &&
           !strcmp(e.bp, "pre_before_t0"), "pre before t0: %d %s %s", e.code, e.bp, e.msg);
