@@ -467,6 +467,21 @@ static void test_safety(void)
     /* a safe_state block sees the params and setup's names, not the body's */
     good("def f(bp, p=\"LA6\"):\n    with safe_state():\n        bp.gpio(p).high()\n        pass\n    bp.ping()\n", 2);
     bad("def f(bp):\n    with safe_state():\n        bp.gpio(x).high()\n    x = 3\n    bp.ping()\n", SEQ_E_SYNTAX, "x", 3);
+    /* review H2: a name these blocks use and the body binds again would take its later value: refused where it is used */
+    bad("def f(bp, level=0):\n    with safe_state():\n        bp.dac_output(\"cal1\", level)\n    try:\n        level = 3.3\n        bp.dac_output(\"cal1\", level)\n"
+        "    finally:\n        bp.dac_stop()\n", SEQ_E_NOT_YET, "`level` is assigned after this monitor, safe_state or fault_set", 3);
+    bad("def f(bp):\n    limit = 1.0\n    with monitor(bp.adc_read(\"ext\") < limit, every=1 * ms):\n        sleep(1 * ms)\n    limit = 3.0\n"
+        "    with monitor(bp.adc_read(\"ext\") < limit, every=1 * ms):\n        sleep(1 * ms)\n", SEQ_E_NOT_YET, "`limit` is assigned after", 3);
+    bad("def f(bp):\n    limit = 1.0\n    monitor(bp.adc_read(\"ext\") < limit, every=1 * ms)\n    sleep(1 * ms)\n    limit = bp.adc_read(\"ext\")\n",
+        SEQ_E_NOT_YET, "`limit` is assigned after", 3);
+    bad("def f(bp):\n    monitor(bp.adc_read(\"ext\") < limit, every=1 * ms)\n    limit = 2\n", SEQ_E_NOT_YET, "`limit` is assigned after", 2);
+    bad("def f(bp, thr=1.0):\n    with fault_set(\"f\", when=bp.adc_read(\"ext\") > thr, duration=5 * ms):\n        bp.gpio(5).low()\n    try:\n"
+        "        thr = 2.5\n        sleep(10 * ms)\n    finally:\n        bp.gpio(5).release()\n", SEQ_E_NOT_YET, "`thr` is assigned after", 2);
+    bad("def f(bp, lvl=1):\n    with fault_set(\"f\"):\n        bp.gpio(5).set(lvl)\n    for i in range(2):\n        lvl = i\n        sleep(1 * ms)\n",
+        SEQ_E_NOT_YET, "`lvl` is assigned after", 3);
+    /* names bound before and not again, a name bound again before the block, or one the block does not use, are fine */
+    good("def f(bp, level=0):\n    with safe_state():\n        bp.dac_output(\"cal1\", level)\n    limit = 2.0\n    limit = 2.5\n"
+         "    monitor(bp.adc_read(\"ext\") < limit, every=1 * ms)\n    other = 3.0\n    other = 4.0\n    bp.dac_output(\"cal1\", other)\n", 4);
 
     /* errors */
     bad("def f(bp):\n    with safe_state():\n        v = bp.adc_read(\"ext\")\n", SEQ_E_SYNTAX, "safe_state() holds only calls", 3);
