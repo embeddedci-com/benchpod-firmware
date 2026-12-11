@@ -584,22 +584,52 @@ SEQ_COLD static void fs_edge_sync(seq_run_t *r, bool live)
     if (r->fs_edge < 0 || !x || !r->h.fs_edge_hit) return;
     const bool on = ((x->on >> r->fs_edge) & 1u) != 0u;
     if (!live) x->stop = 1;
-    const uint8_t want = x->stop ? SEQ_FSA_OFF : !on && x->ecfg[0] && !x->fired ? SEQ_FSA_ON : on && x->ecfg[1] ? SEQ_FSA_OFF_LIST : SEQ_FSA_OFF;
+    const seq_fset_t *ef = &x->s[r->fs_edge];
+    const bool timed = on && !x->ecfg[1] && x->elen[1] && ef->off_due != UINT64_MAX &&
+                       ef->off_due > now_ext(r) + ns_ticks(SEQ_FS_HOFF_LEAD_NS + SEQ_FS_EDGE_POLL_NS);
+    const uint8_t want = x->stop ? SEQ_FSA_OFF : !on && x->ecfg[0] && !x->fired ? SEQ_FSA_ON : on && x->ecfg[1] ? SEQ_FSA_OFF_LIST :
+                         timed ? SEQ_FSA_TIMED : SEQ_FSA_OFF;
     if (want == x->armed) return;
     x->armed = want;
     x->epoll = UINT64_MAX;
-    if (want == SEQ_FSA_OFF) (void)r->h.hard_edge(r->h.ctx, 0);
-    const unsigned d = want == SEQ_FSA_OFF_LIST;
+    if (want == SEQ_FSA_OFF || want == SEQ_FSA_TIMED) (void)r->h.hard_edge(r->h.ctx, 0);
+    const unsigned d = want >= SEQ_FSA_OFF_LIST;
     seq_frame_t f;
     memset(&f, 0, sizeof(f));
     f.kind = SEQ_FK_FPGA;
     f.len = want ? x->elen[d] : 0u;
     memcpy(f.b, x->eimg[d], f.len);
-    if (r->h.hard_arm(r->h.ctx, f.len ? &f : NULL) != 0 || (want && r->h.hard_edge(r->h.ctx, x->ecfg[d]) != 0)) {
+    if (r->h.hard_arm(r->h.ctx, f.len ? &f : NULL) != 0 || (want && want != SEQ_FSA_TIMED && r->h.hard_edge(r->h.ctx, x->ecfg[d]) != 0)) {
         faultm(r, x->s[r->fs_edge].fset, SEQ_FM_FPGA);
         x->armed = SEQ_FSA_OFF;
-    } else if (want) x->epoll = now_ext(r) + ns_ticks(SEQ_FS_EDGE_POLL_NS);
+    } else if (want && want != SEQ_FSA_TIMED) x->epoll = now_ext(r) + ns_ticks(SEQ_FS_EDGE_POLL_NS);
     md_update(r);
+}
+
+/* duration='s end of the edge set, armed (SEQ_FSA_TIMED): the strobe at off_due replays the restores, as a hard step's
+   frames; the executor waits through it (no frame of its own meets the replay), then switches the set off with the
+   restores the replay ran only posting their table updates. Too late to fire, or not applied: the restores run now. */
+SEQ_COLD static void fs_hard_off(seq_run_t *r, unsigned k)
+{
+    seq_fsets_t *x = r->fsx;
+    const uint64_t due = x->s[k].off_due;
+    uint8_t b[4] = { 0 };
+    x->armed = SEQ_FSA_OFF;
+    int ok = r->h.hard_status(r->h.ctx, b) == 0 && now_ext(r) + SEQ_HARD_FIRE_AHEAD_TICKS + ns_ticks(1000u) < due;
+    const uint8_t c0 = b[1] & 0x0Fu;
+    if (ok) ok = r->h.hard_fire(r->h.ctx, (uint32_t)due) == 0;
+    if (ok) {
+        int w;
+        while ((w = r->h.hard_wait(r->h.ctx, (uint32_t)due)) == 0) { }
+        while (now_ext(r) < due + ns_ticks(SEQ_HARD_REPLAY_WAIT_NS)) { }
+        ok = w > 0 && r->h.hard_status(r->h.ctx, b) == 0 && (b[1] & 0x0Fu) == ((c0 + 1u) & 0x0Fu);
+    }
+    if (ok) {
+        x->etick = due;
+        x->eflags = (uint8_t)(SEQ_FSE_TIMED | ((b[0] & SEQ_HS_DEFERRED) ? SEQ_FSE_DEFERRED : 0u));
+        x->ecur = x->ecov[1];
+    } else (void)r->h.hard_arm(r->h.ctx, NULL);
+    fs_switch(r, k, false, SQ_NONE, SEQ_FSS_DURATION);
 }
 
 /* The edge set's latch poll (BUSY, a GPIO read): when it fired, the replay's end, the edge's FPGA timestamp, and the
@@ -607,7 +637,7 @@ SEQ_COLD static void fs_edge_sync(seq_run_t *r, bool live)
 SEQ_COLD static void fs_edge_check(seq_run_t *r)
 {
     seq_fsets_t *x = r->fsx;
-    if (!x || !x->armed) return;
+    if (!x || !x->armed || x->armed == SEQ_FSA_TIMED) return;
     if (r->h.fs_edge_hit(r->h.ctx) != 1) { x->epoll = now_ext(r) + ns_ticks(SEQ_FS_EDGE_POLL_NS); md_update(r); return; }
     const uint64_t s1 = now_ext(r);
     uint8_t b[4];
@@ -1443,7 +1473,10 @@ SEQ_COLD static void md_update(seq_run_t *r)
 {
     r->md_min = UINT64_MAX;
     for (unsigned k = 0; k < r->nmd; k++) if (r->md[k].active && r->md[k].expiry < r->md_min) r->md_min = r->md[k].expiry;
-    for (unsigned k = 0; r->fsx && k < r->fsx->n; k++) if (r->fsx->s[k].off_due < r->md_min) r->md_min = r->fsx->s[k].off_due;   /* duration= */
+    for (unsigned k = 0; r->fsx && k < r->fsx->n; k++) {   /* duration= (a hard end: its lead before) */
+        const uint64_t d = r->fsx->s[k].off_due - ((int)k == r->fs_edge && r->fsx->armed == SEQ_FSA_TIMED ? ns_ticks(SEQ_FS_HOFF_LEAD_NS) : 0u);
+        if (r->fsx->s[k].off_due != UINT64_MAX && d < r->md_min) r->md_min = d;
+    }
     if (r->fsx && r->fsx->epoll < r->md_min) r->md_min = r->fsx->epoll;   /* the edge set's latch poll */
 }
 
@@ -1488,7 +1521,8 @@ SEQ_COLD static void md_expire(seq_run_t *r, uint64_t now)
 {
     if (r->fsx && r->fsx->epoll <= now) fs_edge_check(r);
     for (unsigned k = 0; r->fsx && k < r->fsx->n; k++)
-        if (r->fsx->s[k].off_due <= now) fs_switch(r, k, false, SQ_NONE, SEQ_FSS_DURATION);   /* a fault set's duration= */
+        if ((int)k == r->fs_edge && r->fsx->armed == SEQ_FSA_TIMED && r->fsx->s[k].off_due <= now + ns_ticks(SEQ_FS_HOFF_LEAD_NS)) fs_hard_off(r, k);
+        else if (r->fsx->s[k].off_due <= now) fs_switch(r, k, false, SQ_NONE, SEQ_FSS_DURATION);   /* a fault set's duration= */
     for (unsigned k = 0; k < r->nmd; k++) {
         seq_md_t *m = &r->md[k];
         if (!m->active || m->expiry > now) continue;

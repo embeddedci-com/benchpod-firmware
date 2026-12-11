@@ -47,8 +47,8 @@ int seq_fs_prep(seq_run_t *r, seq_err_t *e)
         const seq_pstep_t *fst = &r->steps[f->fset];
         for (unsigned d = 0; d < 2u; d++) {
             const unsigned ek = (fst->wedge >> (2u * d)) & 3u, la = (unsigned)(d ? fst->hi : fst->lo);
-            if (!ek) continue;
-            fs->ecfg[d] = (uint8_t)((la - 1u) | (ek << 4) | 0x40u);
+            if (!ek && !(d && f->dur)) continue;   /* duration= with no until= edge: the off image for its hard end */
+            if (ek) fs->ecfg[d] = (uint8_t)((la - 1u) | (ek << 4) | 0x40u);
             const unsigned a = d ? f->off0 + 1u : f->fset + 1u, b = d ? f->end : f->off0;
             for (unsigned i = a, j = 0; i < b; i++, j++) {
                 const seq_pstep_t *st = &r->steps[i];

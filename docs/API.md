@@ -4859,7 +4859,10 @@ step), so the switch comes a few FPGA clocks after the edge whatever the MCU is 
 replays the restores the same way. The set's first GPIO write changes its pin 1.33 us after the edge (32 FPGA clocks at
 24 MHz: the input synchronizer, the replay start and the 3-byte frame at 8 clocks a byte); each frame before it in the
 set adds (bytes + 2) x 8 clocks, 1.67 us for another GPIO write. `duration=` switches the set off from the edge's
-timestamp, but bounded: the executor runs the restore about 20 us after the duration ends (up to about 35 us). The switch's `t_us` is the edge's FPGA timestamp. The pin may be one a set or the
+timestamp, also hard: the set's restores are armed after the switch-on, and the strobe replays them when the
+duration ends (the switch-off says `"level":"hard"`, without `"edge"`). A switch-off before that (`fault_off`, an
+`until=` sample) drops the armed restores. If the strobe cannot fire in time, the restores run from the executor
+(about 20 us late). The switch's `t_us` is the edge's FPGA timestamp. The pin may be one a set or the
 body drives (a loopback), but not the run's `trigger_out` or `mark_steps` pin. `every` and `confirm` do not apply to
 an edge.
 

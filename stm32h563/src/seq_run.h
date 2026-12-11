@@ -443,6 +443,7 @@ enum { SEQ_FSS_STEP = 0, SEQ_FSS_END, SEQ_FSS_WHEN, SEQ_FSS_UNTIL, SEQ_FSS_DURAT
 #define SEQ_FSE_EDGE     0x01u        /* the gateware switched it on the edge (t_us: the edge's FPGA timestamp) */
 #define SEQ_FSE_DEFERRED 0x02u        /* the replay waited for an SPI frame of the MCU's (STROBE_STATUS deferred) */
 #define SEQ_FSE_LATE     0x04u        /* the executor saw the latch only after the set's state changed (not replayed) */
+#define SEQ_FSE_TIMED    0x08u        /* duration='s switch-off, replayed by the strobe at its time (hard, not an edge) */
 typedef struct {
     uint16_t fset, off0, end;         /* its FSET step (the actions follow), its FSET_OFF (the restores follow), past them */
     uint16_t nsw, noop;               /* switches, switches to the state it was in */
@@ -454,12 +455,16 @@ typedef struct {
    edge), each [n][bytes]... at most SEQ_HARD_BUF - 1 bytes; the steps they cover (bit j: the list's j-th step) run
    only their table updates after the edge. The other steps run from the executor when it sees the latch. */
 #define SEQ_FS_EDGE_POLL_NS 50000u    /* the executor reads BUSY (the latch) this often while the set is armed */
-enum { SEQ_FSA_OFF = 0, SEQ_FSA_ON, SEQ_FSA_OFF_LIST };   /* armed: nothing, the on image (when=), the off image (until=) */
+enum { SEQ_FSA_OFF = 0, SEQ_FSA_ON, SEQ_FSA_OFF_LIST, SEQ_FSA_TIMED };   /* armed: nothing, the on image (when=), the off
+   image (until= an edge), the off image for duration='s end (the strobe fires it at off_due) */
+/* duration='s hard end: the executor takes the item this long before off_due, fires the strobe at it, and reads the
+   status after the replay (its own busy time: no frame of the MCU's can collide with the replay). */
+#define SEQ_FS_HOFF_LEAD_NS 60000u
 typedef struct {
     uint8_t    n, on;                 /* the sets, the ones on (bit k) */
     uint16_t   safe_end;              /* where safe_state's steps end (the first FSET step) */
     seq_fset_t s[SQ_FSET_MAX];
-    uint8_t    eimg[2][SEQ_HARD_BUF], elen[2], ecov[2];
+    uint8_t    eimg[2][SEQ_HARD_BUF], elen[2], ecov[2];   /* [1]: until= an edge, or duration= (no until= edge) */
     uint8_t    ecfg[2];               /* STROBE_EDGE's byte for when= and until= (bit 6 set; 0 none) */
     uint8_t    armed, fired;          /* SEQ_FSA_*; when= fired once (it switches once) */
     uint64_t   epoll;                 /* the next latch poll (ticks, UINT64_MAX none) */
