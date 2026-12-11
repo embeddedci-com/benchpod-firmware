@@ -5250,7 +5250,8 @@ ignored (`acc` says the last `n` taken). `plan_us` is the pod's time to check an
 `pod`: `{"xip_us","reused","op_us","srv_est_us","served"}` (the op's code session start and whether it reused
 the code in RAM, the op's time, the pod's estimate for answering a command between queued ones, and how many it
 answered so far; in a `tl_push` reply also `gate_us` and `split_us`, the parts of `plan_us` spent in the gates and in
-planning the commands' hardware writes), for diagnosing a timeline that falls behind. A command that repeats one of
+planning the commands' hardware writes; `busy`, `busy_kind` and `busy_head`: how often other work came first, its kind
+and its first bytes), for diagnosing a timeline that falls behind. A command that repeats one of
 the two before it (a pin toggled high, low, high) is planned faster: send each command's `req` as compact JSON with
 `cmd` first, as the SDK does. The pod
 answers a push between two queued commands only where it fits, so a push of fewer commands fits closer ones. Refused whole, nothing queued: a skipped `n` (`BP0119`

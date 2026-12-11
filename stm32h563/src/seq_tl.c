@@ -514,6 +514,11 @@ static void pod_stats(const seq_tl_args_t *a, uint32_t t0, bool push)
             (unsigned long)a->xip_us, a->xip_reused ? "true" : "false", (unsigned long)(op / us),
             (unsigned long)(seq_serve_est / us), (unsigned long)r->y_served);
     if (push) bp_emit(a->e, ",\"gate_us\":%lu,\"split_us\":%lu", (unsigned long)(r->tl->gate_t / us), (unsigned long)(r->tl->split_t / us));
+    /* the executor's tries to answer a command between items that found other work first: how many, its kind
+       (hw_worker_serve_light: 12 held, 13 more queued, 14 the run's own connection, 15 not a light command, below 12
+       the worker's other work) and its first bytes */
+    bp_emit(a->e, ",\"busy\":%lu,\"busy_kind\":%u,\"busy_head\":", (unsigned long)r->y_busy, (unsigned)r->y_busy_kind);
+    bp_emit_jstr(a->e, r->y_head);
     bp_emit_raw(a->e, "}");
 }
 
