@@ -498,17 +498,6 @@ static bool task_clash(const seq_run_t *r, const char *verb, const char *req, ui
     return false;
 }
 
-/* Did the run's first fault go out through tl_poll (an item's, a monitor's, a task step's)? Then the result leaves it
-   out. Here, in seqx: its two users (the result, guard_faults) are. */
-bool seq_tl_polled(const seq_run_t *r)
-{
-    const unsigned i = r->fault_step;
-    if (r->aborted || r->timed_out || r->trip == SEQ_TRIP_MAX_MISSES || r->fcat == SEQ_FC_CONNECTION || r->fcat == SEQ_FC_MAX_DURATION) return false;
-    if (i >= r->tl->base || r->fcat == SEQ_FC_MONITOR) return true;
-    for (unsigned k = 0; r->tk && k < r->tk->ntask; k++)
-        if (i > r->tk->task_step[k] && i <= r->tk->end_step[k]) return true;
-    return false;
-}
 
 /* The guard's faults since the last look into the outbox (tl_poll): the run's first when it is a monitor's or a task
    step's, and each monitor with on_fail "fault" that tripped. The result leaves them out (seq_tl_polled). */

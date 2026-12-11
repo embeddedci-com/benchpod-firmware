@@ -742,7 +742,9 @@ int seq_prep_x(seq_run_t *r, seq_err_t *err);
 /* seq_result.c (the seqx image on the pod; seqt's copy seq_fm_t.c): an executor fault's plain text (SEQ_FM_*), ""
    when it has none. */
 #if defined(SEQ_EVAL_T)
-#define seq_fm_text seq_fm_text_xt
+#define seq_fm_text    seq_fm_text_xt
+#define seq_fault_text seq_fault_text_xt
+#define seq_tl_polled  seq_tl_polled_xt
 #endif
 const char *seq_fm_text(unsigned id);
 /* The run's first fault's message (m: room for the texts it builds) */

@@ -112,7 +112,10 @@ typedef struct seq_tl {
 } seq_tl_t;
 
 /* The run's first fault is one tl_poll reports (an item's, a monitor's, a task step's): the result leaves it out
-   (seq_run.c, resident). */
+   (seq_fm_text.h: one copy in seqx, one in seqt). */
+#if defined(SEQ_EVAL_T)
+#define seq_tl_polled seq_tl_polled_xt   /* the seqt image's copy (seq_fm_text.h) */
+#endif
 bool seq_tl_polled(const struct seq_run *r);
 
 /* The timeline ops, one entry (the seqt image on the pod). */
