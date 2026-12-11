@@ -3069,6 +3069,33 @@ static void run_async(seq_run_t *r, uint64_t loop)
         g_clock += loop;
     }
 }
+/* Bench 7p/9p (2c262570): a bounded or hard step at t0 next to a monitor was late every run (the scopes' start and the
+   first sample's check ran cold right before it). t0's lead holds SEQ_MON_START_NS for them, and the samples' cost is
+   the bench's. */
+static void test_mon_lead(void)
+{
+    printf("  monitors: t0's lead, the samples' cost\n");
+    seq_run_t r; seq_err_t e;
+    uint32_t lead[2];
+    for (int m = 0; m < 2; m++) {
+        hard_reset();
+        g_hard = false;
+        char src[400];
+        snprintf(src, sizeof(src), "def f(bp):\n    try:\n%s        bp.gpio(6).high()\n        sleep(5 * ms)\n    finally:\n        pass\n",
+                 m ? "        monitor(bp.gpio(13).read() <= 1, every=100 * us)\n" : "");
+        memset(&e, 0, sizeof(e));
+        int rc = prep(&r, src, NULL, &e);
+        CHECK(rc == 0, "mon_lead %d: prep %d %s", m, rc, e.msg);
+        if (rc) return;
+        lead[m] = r.lead[1];
+        if (m) CHECK(r.nmon == 1 && r.mon[0].cost_ns == SEQ_MON_GPIO_NS && SEQ_MON_GPIO_NS >= 16000u, "mon cost %lu", (unsigned long)r.mon[0].cost_ns);
+        seq_run_free(&r);
+    }
+    CHECK((uint64_t)lead[1] >= (uint64_t)lead[0] + (uint64_t)SEQ_MON_START_NS * SEQ_TICKS_PER_S / 1000000000ull,
+          "a monitor adds to t0's lead: %lu vs %lu ticks", (unsigned long)lead[1], (unsigned long)lead[0]);
+    CHECK(SEQ_MON_ADC_NS >= 132000u, "an ADC sample's cost covers the bench's 132 us");
+}
+
 static void test_async_timing(void)
 {
     printf("  async: hard steps and max_duration with a slow worker loop\n");
@@ -3130,6 +3157,7 @@ int main(void)
     test_task_hard();
     test_safety_bench();
     test_async_timing();
+    test_mon_lead();
     if (fails) { printf("test_seq_split: %d of %d checks FAILED\n", fails, checks); return 1; }
     printf("test_seq_split: all %d checks passed\n", checks);
     return 0;

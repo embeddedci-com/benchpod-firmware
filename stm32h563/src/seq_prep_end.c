@@ -140,7 +140,7 @@ static void leads(seq_run_t *r)
         /* after a TASK step (its start and two switches, cold code on the pod: bench 6138bb8d 4a/5a, the first hard
            step at t0 reached after its edge) */
         const int64_t n = (st->level == SEQ_LV_HARD ? (int64_t)st->comp_ns + st->win_ns + SEQ_HARD_PREP_NS - ns_of(st->t)
-                                                    : (int64_t)st->comp_ns + SEQ_GUARD_NS + pre_ns(r, st) - ns_of(st->t)) + (tk ? SEQ_TASK_START_NS : 0);
+                                                    : (int64_t)st->comp_ns + SEQ_GUARD_NS + pre_ns(r, st) - ns_of(st->t)) + (tk ? SEQ_TASK_START_NS : 0) + (r->nmon ? SEQ_MON_START_NS : 0);
         if (n > need) need = n;
     }
     if (r->cap.state == SEQ_CAPS_PLANNED) {   /* the capture's start window, before the others */

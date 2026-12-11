@@ -4689,10 +4689,11 @@ around them (`lambda: ...` is accepted too). At most 4 monitors a run.
 
 | Read | `every` | Default | Time it takes the pod |
 |---|---|---|---|
-| GPIO | 50 us to 10 s | 100 us | 15 us |
-| ADC | 500 us to 10 s | 1 ms | 100 us |
+| GPIO | 50 us to 10 s | 100 us | 20 us |
+| ADC | 500 us to 10 s | 1 ms | 150 us |
 
-The monitors together may take at most 40 % of the pod's time. Timed steps come first: a sample due
+The monitors together may take at most 40 % of the pod's time. A run with monitors starts its body 50 us
+later after the request (the scopes' start runs before the first timed step). Timed steps come first: a sample due
 during a step's window runs right after it (`slipped`, `max_slip_us`). A sample violates when the
 condition is false or its read fails; after `confirm` violations in a row (1 to 16, default 1) the
 monitor acts on `on_fail`: `"fault"` (default: a `monitor` fault, the body goes on and the run fails),
