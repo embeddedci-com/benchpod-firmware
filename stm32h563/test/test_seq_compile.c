@@ -559,10 +559,49 @@ static void test_tasks(void)
     bad("def f(bp):\n    with task():\n        with monitor(bp.gpio(1).read() == 0):\n            pass\n", SEQ_E_NOT_YET, "monitor inside a task", 3);
 }
 
+/* 5c-2a: stimulus(target, *segments) on an emulated sensor's param */
+static void test_stimulus(void)
+{
+    const char *H = "def f(bp):\n    try:\n";
+    char b[1400];
+    snprintf(b, sizeof(b), "%s        stimulus(\"t1.temp\", hold(20, 10 * ms), ramp(None, 30, 90 * ms), sine(25, 2, 20 * ms, 0, 40 * ms),\n"
+             "                 saw(0, 1, 5 * ms, 10 * ms), pulse(0, 1, 2 * ms, 0.25, 8 * ms), noise(25, 0.5, 10 * ms, seed=7),\n"
+             "                 data([0, 0.5, 1.0], [20, 30, 25], interpolate=\"step\"), seg_repeat(3, step(1), hold(2, 1 * ms)),\n"
+             "                 repeat=True, name=\"env\")\n"
+             "        sleep(1 * ms)\n        if stimulus_done(\"t1.temp\"):\n            bp.ping()\n        stimulus_stop(\"t1.temp\")\n"
+             "    finally:\n        stimulus_stop(\"t1.temp\")\n", H);
+    good(b, 6);
+    CHECK(g_out[2] == SQ_VERSION, "a stimulus makes a format %u program", g_out[2]);
+    good("def f(bp):\n    try:\n        bp.sensor.set(\"t1\", \"temp\", 21.5)\n        bp.sensor.stimulus_start(at=0.5)\n"
+         "        sleep(1 * ms)\n        bp.sensor.stimulus_stop()\n    finally:\n        pass\n", 4);
+    CHECK(g_out[2] < SQ_VERSION, "no stimulus: an older format (%u)", g_out[2]);
+    bad("def f(bp):\n    with setup():\n        stimulus(\"t1.temp\", step(1))\n", SEQ_E_SYNTAX, "body or a task", 3);
+    bad("def f(bp):\n    try:\n        stimulus(\"dac1\", step(1))\n    finally:\n        pass\n", SEQ_E_NOT_YET, "DAC output", 3);
+    bad("def f(bp):\n    try:\n        stimulus(\"t1.temp\")\n    finally:\n        pass\n", SEQ_E_SYNTAX, "at least one segment", 3);
+    bad("def f(bp):\n    try:\n        stimulus(\"t1.temp\", wobble(1))\n    finally:\n        pass\n", SEQ_E_SYNTAX, "takes segments", 3);
+    bad("def f(bp):\n    try:\n        stimulus(\"t1.temp\", ramp(1, 2))\n    finally:\n        pass\n", SEQ_E_SYNTAX, "needs", 3);
+    bad("def f(bp):\n    try:\n        x = bp.gpio(3).read()\n        stimulus(\"t1.temp\", hold(x, 1 * ms))\n    finally:\n        pass\n", SEQ_E_STIM, "known before the run", 4);
+    bad("def f(bp):\n    try:\n        stimulus_stop(\"t1.temp\")\n    finally:\n        pass\n", SEQ_E_SYNTAX, "no stimulus on", 3);
+    bad("def f(bp):\n    try:\n        stimulus(\"t1.temp\", step(1), name=\"\")\n    finally:\n        pass\n", SEQ_E_SYNTAX, "1 to 31", 3);
+    /* at most 4 stimuli */
+    snprintf(b, sizeof(b), "%s", H);
+    for (int i = 0; i < 5; i++) snprintf(b + strlen(b), sizeof(b) - strlen(b), "        stimulus(\"t1.p%d\", step(1))\n", i);
+    snprintf(b + strlen(b), sizeof(b) - strlen(b), "    finally:\n        pass\n");
+    bad(b, SEQ_E_STIM, "at most 4 stimuli", 7);
+    CHECK(!strcmp(g_err.bp, "too_many"), "reason %s", g_err.bp);
+    /* at most 64 segments */
+    snprintf(b, sizeof(b), "%s        stimulus(\"t1.temp\"", H);
+    for (int i = 0; i < 65; i++) snprintf(b + strlen(b), sizeof(b) - strlen(b), ", step(%d)", i);
+    snprintf(b + strlen(b), sizeof(b) - strlen(b), ")\n    finally:\n        pass\n");
+    bad(b, SEQ_E_STIM, "at most 64 segments", 3);
+    CHECK(!strcmp(g_err.bp, "segments"), "reason %s", g_err.bp);
+}
+
 int main(void)
 {
     test_tasks();
     test_fault_sets();
+    test_stimulus();
     test_safety();
     test_flow();
     test_good();

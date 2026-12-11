@@ -101,6 +101,21 @@
  *            kind FSET_OFF (section 6): id = the set's index: the restores follow
  *            kind FSW (body, a task, finally, safe_state): id = the set's index, flags ON: switch it on, else off
  *            EXPR op (version 4): OP_FA u8 set: 1 while the set is on (known only during the run)
+ *
+ * ---- stimulus (version 5, phase 5c) ----
+ * A program with a stimulus is version 5 (an older pod refuses it instead of skipping the steps it does not know).
+ *   SEGS     a stimulus: u16 target (STR "instance.param"), u16 name (STR or 0xFFFF), u8 flags (SQ_SG_REPEAT), u8 count
+ *            of segment entries, u16 0, then count x 16 bytes, in pre-order (a seg_repeat, then its body):
+ *              u8 shape (SQ_SH_*), u8 flags (SQ_SG_START: ramp start / noise mean given, SQ_SG_STEP: data steps),
+ *              u8 items (seg_repeat: the top-level entries of its body), u8 0, 6 x u16 expr (SQ_NONE: left out):
+ *              hold value, -, -, -, duration | step value | ramp start, end, -, -, duration | sine offset, amplitude,
+ *              period, phase_deg, duration | saw low, high, period, -, duration | pulse low, high, period, duty, duration |
+ *              noise mean, sigma, -, -, duration, seed | data times (LIST), values (LIST) | seg_repeat -, -, -, -, -, count
+ *            Every expression is known before the run (numbers, constants, parameters).
+ *            kind STIM (body, a task): id = the stimulus's index (0..3, program order), expr = its SEGS record
+ *            kind STIM_STOP (body, a task, finally, safe_state): id = the index of the first stimulus on its target
+ *            EXPR op (version 5): OP_SD u8 stimulus: 1 once the last stimulus started on that one's target has ended
+ *            (repeat=False, past its segments); known only during the run
  * ========================================================================== */
 #ifndef SEQ_PROG_H
 #define SEQ_PROG_H
@@ -108,7 +123,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SQ_VERSION        4u        /* the newest; a program without fault sets is version 3 */
+#define SQ_VERSION        5u        /* the newest; a program with a stimulus; with fault sets 4, else 3 */
 #define SQ_VERSION_MIN    3u
 #define SQ_PROG_MAX       16384u    /* bytes of one program */
 #define SQ_SRC_MAX        16384u    /* bytes of source */
@@ -120,11 +135,12 @@
 #define SQ_NONE           0xFFFFu
 
 enum { SQ_REC_PARAM = 1, SQ_REC_NUM, SQ_REC_STR, SQ_REC_BYTES, SQ_REC_LIST, SQ_REC_EXPR, SQ_REC_LOCAL,
-       SQ_REC_STEP };
+       SQ_REC_STEP, SQ_REC_SEGS };
 enum { SQ_SEC_SETUP = 0, SQ_SEC_BODY = 1, SQ_SEC_FINALLY = 2, SQ_SEC_SAFE = 3, SQ_SEC_TASK = 4, SQ_SEC_MON = 5, SQ_SEC_FSET = 6 };
 enum { SQ_K_CALL = 1, SQ_K_SLEEP, SQ_K_AT, SQ_K_CHECK, SQ_K_FAIL, SQ_K_RETURN,
        SQ_K_JUMP, SQ_K_BRANCH, SQ_K_LOOP, SQ_K_LOOP_END, SQ_K_DEADLINE, SQ_K_DEADLINE_END, SQ_K_SET,
-       SQ_K_TASK, SQ_K_TASK_END, SQ_K_MON, SQ_K_MON_END, SQ_K_FSET, SQ_K_FSET_OFF, SQ_K_FSW };
+       SQ_K_TASK, SQ_K_TASK_END, SQ_K_MON, SQ_K_MON_END, SQ_K_FSET, SQ_K_FSET_OFF, SQ_K_FSW,
+       SQ_K_STIM, SQ_K_STIM_STOP };
 #define SQ_SF_ON_FAIL(f)  ((f) & 3u)   /* MON: 0 fault, 1 abort, 2 safe_state */
 #define SQ_SF_WHOLE       0x04u  /* MON: the statement form (watches until the body ends) */
 #define SQ_SF_JOIN        0x01u  /* TASK: the body's end waits until the task is done */
@@ -134,6 +150,14 @@ enum { SQ_K_CALL = 1, SQ_K_SLEEP, SQ_K_AT, SQ_K_CHECK, SQ_K_FAIL, SQ_K_RETURN,
 #define SQ_FSET_ACTS      8u     /* actions of one set */
 #define SQ_FSET_ACTS_ALL  16u    /* actions of all sets */
 #define SQ_FSET_NAME      15u    /* characters of a set's name */
+#define SQ_STIM_MAX       4u     /* stimuli of a program */
+#define SQ_STIM_SEGS      64u    /* segment entries of one stimulus (a seg_repeat and its body's entries each count) */
+#define SQ_STIM_POINTS    256u   /* data points of a program */
+#define SQ_SEG_SIZE       16u    /* a SEGS entry */
+#define SQ_SG_REPEAT      0x01u  /* SEGS flags: the stimulus repeats until stimulus_stop */
+#define SQ_SG_START       0x01u  /* a SEGS entry's flags: ramp's start, noise's mean is given (else the value before) */
+#define SQ_SG_STEP        0x02u  /* data: step interpolation */
+enum { SQ_SH_HOLD = 1, SQ_SH_STEP, SQ_SH_RAMP, SQ_SH_SINE, SQ_SH_SAW, SQ_SH_PULSE, SQ_SH_NOISE, SQ_SH_DATA, SQ_SH_REPEAT };   /* = sensor_stim_int.h SH_* */
 enum { SQ_FS_EDGE_NONE = 0, SQ_FS_EDGE_RISING, SQ_FS_EDGE_FALLING, SQ_FS_EDGE_EITHER };   /* FSET flags: when= bits 1:0, until= 3:2 */
 #define SQ_TASK_MAX       3u     /* tasks of a program (with the body, 4 cursors) */
 enum { SQ_MON_FAULT = 0, SQ_MON_ABORT, SQ_MON_SAFE, SQ_MON_SWITCH };   /* SWITCH: a fault set's when= or until= (5c) */
@@ -165,7 +189,7 @@ enum {
     SQ_OP_EQ, SQ_OP_NE, SQ_OP_LT, SQ_OP_LE, SQ_OP_GT, SQ_OP_GE, SQ_OP_AND, SQ_OP_OR,
     SQ_OP_ABS, SQ_OP_ROUND, SQ_OP_MIN, SQ_OP_MAX,
     SQ_OP_I, SQ_OP_BAND, SQ_OP_BOR, SQ_OP_BXOR, SQ_OP_SHL, SQ_OP_SHR, SQ_OP_BINV, SQ_OP_V,
-    SQ_OP_FA,
+    SQ_OP_FA, SQ_OP_SD,
 };
 
 /* ---- errors ---- */
@@ -193,6 +217,8 @@ enum {
     SEQ_E_RESOURCE,         /* seq_resource_shared: `step` of `task` and `other` of `otask` use resource `bp` at once */
     SEQ_E_FSET,             /* seq_fault_set_unavailable: a fault set (its FSET step, `step`) cannot run; `bp` holds the reason
                                (too_many, action, latch_in_use, gateware, restore) */
+    SEQ_E_STIM,             /* seq_stimulus_unavailable: a stimulus (its STIM step, `step`) cannot run; `bp` holds the reason
+                               (target, too_many, segments, stim_loaded) */
 };
 #define SEQ_MSG_MAX 144u
 #define SEQ_FIX_MAX 144u

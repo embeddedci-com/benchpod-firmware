@@ -115,6 +115,11 @@ typedef struct {
     /* the sets' when= and until= monitors: their MON steps go first in the body */
     uint8_t    fsm_n, fsm_k[SQ_MON_MAX], fsm_flags[SQ_MON_MAX];
     uint16_t   fsm_args[SQ_MON_MAX][3], fsm_line[SQ_MON_MAX], fsm_col[SQ_MON_MAX];
+    /* stimuli (version 5): their targets (STR records); a stimulus's entries wait at the end of the output (sg) until
+       its SEGS record is written */
+    uint16_t   stim_tgt[SQ_STIM_MAX];
+    uint8_t    nstim, sg_n;
+    uint8_t   *sg;
 } cc_t;
 
 _Static_assert(sizeof(cc_t) <= SEQ_CC_WORK, "SEQ_CC_WORK is too small for the compiler state");
@@ -411,6 +416,7 @@ static int ex_k(cc_t *cc, const seq_tok_t *t, uint16_t off)
 
 static int parse_or(cc_t *cc, ety_t *ty);
 static int parse_call(cc_t *cc, uint8_t sec, int result, uint8_t *local);
+static int stim_ref(cc_t *cc, unsigned *k);
 static int fs_ref(cc_t *cc, unsigned *k);
 
 static int is_arith_ty(uint8_t ty) { return ty == SQ_TY_NUM || ty == SQ_TY_ANY; }
@@ -717,6 +723,17 @@ CC_NOINLINE static int parse_leaf(cc_t *cc, ety_t *ty)
         TRY(fs_ref(cc, &k));
         TRY(expect_op(cc, LX_RP, "`)`"));
         const uint8_t b[2] = { SQ_OP_FA, (uint8_t)k };
+        TRY(ex_put(cc, &t, 2, b));
+        TRY(ex_push(cc, &t));
+        ty->ty = SQ_TY_NUM; ty->bo = 1; ty->defer = 1;
+        return 0;
+    }
+    if (call && !s && !strcmp(name, "stimulus_done")) {   /* 1 once the target's stimulus ended: known only during the run */
+        TRY(advance(cc)); TRY(advance(cc));
+        unsigned k;
+        TRY(stim_ref(cc, &k));
+        TRY(expect_op(cc, LX_RP, "`)`"));
+        const uint8_t b[2] = { SQ_OP_SD, (uint8_t)k };
         TRY(ex_put(cc, &t, 2, b));
         TRY(ex_push(cc, &t));
         ty->ty = SQ_TY_NUM; ty->bo = 1; ty->defer = 1;
@@ -1804,6 +1821,196 @@ static int parse_task(cc_t *cc, uint8_t sec, const seq_tok_t *t)
     return skip_suite(cc);
 }
 
+/* ---- stimulus (version 5) ---- */
+
+static int stim_fail(cc_t *cc, const seq_tok_t *t, const char *reason, const char *m1, const char *m2, const char *fix)
+{
+    fail_tok(cc, SEQ_E_STIM, t, m1, m2, NULL, fix);
+    cat(cc->err->bp, sizeof(cc->err->bp), reason, NULL, NULL, NULL);
+    return -1;
+}
+
+/* At a stimulus's target in quotes (stimulus_stop, stimulus_done): the first stimulus on it. */
+static int stim_ref(cc_t *cc, unsigned *k)
+{
+    const seq_tok_t t = cc->tok;
+    if (t.k != TK_STR) return syntax(cc, "a stimulus's target in quotes");
+    const int n = seq_lex_string(&cc->lx, &t, cc->tmp, CC_TMP - 1u);
+    cc->tmp[n < 0 ? 0 : n] = 0;
+    for (unsigned i = 0; i < cc->nstim; i++)
+        if (n >= 0 && !strcmp((const char *)cc->out + cc->stim_tgt[i] + 4, (const char *)cc->tmp)) { *k = i; return advance(cc); }
+    return fail_tok(cc, SEQ_E_SYNTAX, &t, "there is no stimulus on \"", (const char *)cc->tmp, "\" before this line",
+                    "start it first: stimulus(\"env.temperature_c\", ramp(20, 80, 1.0))");
+}
+
+/* The segment constructors: their arguments by position (the entry's slot each fills; 6: interpolate), and the
+   slots they need. */
+static const char *const k_sg_name[] = { "", "hold", "step", "ramp", "sine", "saw", "pulse", "noise", "data", "seg_repeat" };
+static const char *const k_sg_args[] = { "", "value duration", "value", "start end duration", "offset amplitude period phase_deg duration",
+                                         "low high period duration", "low high period duty duration", "mean sigma duration seed",
+                                         "times values interpolate", "count" };
+static const uint8_t k_sg_slot[][5] = { { 0 }, { 0, 4 }, { 0 }, { 0, 1, 4 }, { 0, 1, 2, 3, 4 }, { 0, 1, 2, 4 }, { 0, 1, 2, 3, 4 },
+                                        { 0, 1, 4, 5 }, { 0, 1, 6 }, { 5 } };
+static const uint8_t k_sg_req[] = { 0, 0x11, 0x01, 0x12, 0x17, 0x17, 0x17, 0x12, 0x03, 0x20 };
+
+/* The position of `an` in the shape's argument names, -1 none. */
+static int sg_arg(unsigned shape, const char *an)
+{
+    const char *p = k_sg_args[shape];
+    const size_t n = strlen(an);
+    for (int i = 0; *p; i++) {
+        const char *e = strchr(p, ' ');
+        const size_t l = e ? (size_t)(e - p) : strlen(p);
+        if (l == n && !memcmp(p, an, n)) return i;
+        if (!e) break;
+        p = e + 1;
+    }
+    return -1;
+}
+
+/* At a segment constructor: its entry (and a seg_repeat's body after it). Recursive only through seg_repeat (at most 4
+   deep). */
+CC_NOINLINE static int parse_seg(cc_t *cc, unsigned depth)
+{
+    const seq_tok_t t = cc->tok;
+    char nm[16] = "";
+    if (t.k == TK_NAME) tok_text(cc, &t, nm, sizeof(nm));
+    unsigned shape = 0;
+    for (unsigned i = 1; i < sizeof(k_sg_name) / sizeof(k_sg_name[0]); i++) if (!strcmp(nm, k_sg_name[i])) shape = i;
+    if (!shape || sym_find(cc, nm))
+        return fail_tok(cc, SEQ_E_SYNTAX, &t, "a stimulus takes segments: hold, step, ramp, sine, saw, pulse, noise, data and seg_repeat",
+                        NULL, NULL, "stimulus(\"env.temperature_c\", hold(25, 10 * ms), ramp(25, 85, 1.0))");
+    if (depth > 4u) return stim_fail(cc, &t, "segments", "seg_repeat nests at most 4 deep", NULL, NULL);
+    if (cc->sg_n >= SQ_STIM_SEGS) return stim_fail(cc, &t, "segments", "a stimulus has at most 64 segments (a seg_repeat and the segments in it each count)", NULL, "repeat a shorter list with seg_repeat or repeat=True");
+    uint8_t *en = cc->sg + SQ_SEG_SIZE * cc->sg_n++;
+    memset(en, 0, SQ_SEG_SIZE);
+    en[0] = (uint8_t)shape;
+    for (unsigned i = 0; i < 6u; i++) { en[4 + 2u * i] = 0xFF; en[5 + 2u * i] = 0xFF; }
+    TRY(advance(cc));
+    TRY(expect_op(cc, LX_LP, "`(`"));
+    unsigned have = 0, pos = 0, npos = 0, items = 0, nwords = 1;
+    for (const char *p = k_sg_args[shape]; *p; p++) nwords += *p == ' ';
+    while (!is_op(cc, LX_RP)) {
+        if (pos++) { TRY(expect_op(cc, LX_COMMA, "`,` or `)`")); if (is_op(cc, LX_RP)) break; }
+        char an[16] = "";
+        seq_tok_t nx;
+        int ai;
+        const seq_tok_t at0 = cc->tok;
+        if (cc->tok.k == TK_NAME && peek(cc, &nx) == 0 && nx.k == TK_OP && nx.op == LX_ASSIGN) {
+            tok_text(cc, &cc->tok, an, sizeof(an));
+            if ((ai = sg_arg(shape, an)) < 0)
+                return fail_tok(cc, SEQ_E_SYNTAX, &at0, k_sg_name[shape], "() has no argument ", an, k_sg_args[shape]);
+            TRY(advance(cc)); TRY(advance(cc));
+        } else if (shape == SQ_SH_REPEAT && (have & 0x20u)) {   /* seg_repeat(count, *segments) */
+            TRY(parse_seg(cc, depth + 1u));
+            items++;
+            continue;
+        } else if ((ai = (int)npos++) >= (int)nwords) {
+            return fail_tok(cc, SEQ_E_SYNTAX, &at0, k_sg_name[shape], "() takes: ", k_sg_args[shape], NULL);
+        }
+        const unsigned slot = k_sg_slot[shape][ai];
+        const seq_tok_t at = cc->tok;
+        if (have & (1u << slot)) return fail_tok(cc, SEQ_E_SYNTAX, &at, k_sg_name[shape], "() got an argument twice", NULL, NULL);
+        have |= 1u << slot;
+        if (slot == 6u) {   /* interpolate="linear" or "step" */
+            const int n = at.k == TK_STR ? seq_lex_string(&cc->lx, &at, cc->tmp, CC_TMP - 1u) : -1;
+            if (n >= 0) cc->tmp[n] = 0;
+            if (n < 0 || (strcmp((const char *)cc->tmp, "linear") && strcmp((const char *)cc->tmp, "step")))
+                return fail_tok(cc, SEQ_E_SYNTAX, &at, "interpolate is \"linear\" or \"step\"", NULL, NULL, NULL);
+            if (cc->tmp[0] == 's') en[1] |= SQ_SG_STEP;
+            TRY(advance(cc));
+            continue;
+        }
+        if (slot == 0u && is_kw(cc, &at, "None") && (shape == SQ_SH_RAMP || shape == SQ_SH_NOISE)) { TRY(advance(cc)); continue; }   /* from the value before */
+        ety_t ty;
+        uint16_t x;
+        TRY(parse_expr(cc, &ty, &x));
+        const int list = shape == SQ_SH_DATA;
+        if (ty.defer || (list ? ty.ty != SQ_TY_LIST && ty.ty != SQ_TY_ANY : !is_arith_ty(ty.ty)))
+            return stim_fail(cc, &at, "segments", list ? "data() takes two lists of numbers known before the run: the times and the values" :
+                             "a segment's arguments are numbers known before the run, not reads or loop variables", NULL,
+                             list ? "data([0, 0.5, 1.0], [20, 30, 25])" : "use numbers, constants and the function's parameters");
+        en[4 + 2u * slot] = (uint8_t)x; en[5 + 2u * slot] = (uint8_t)(x >> 8);
+        if (slot == 0u) en[1] |= SQ_SG_START;
+    }
+    TRY(advance(cc));
+    if (shape == SQ_SH_RAMP || shape == SQ_SH_NOISE) have |= 1u;   /* start / mean: the value before when left out */
+    if ((have & k_sg_req[shape]) != k_sg_req[shape] || (shape == SQ_SH_REPEAT && !items))
+        return fail_tok(cc, SEQ_E_SYNTAX, &t, k_sg_name[shape], shape == SQ_SH_REPEAT ? "() takes a count, then the segments it repeats" : "() needs ",
+                        shape == SQ_SH_REPEAT ? NULL : k_sg_args[shape], NULL);
+    if (items > 255u) return stim_fail(cc, &t, "segments", "a seg_repeat holds at most 255 segments", NULL, NULL);
+    en[2] = (uint8_t)items;
+    return 0;
+}
+
+/* At `stimulus`: stimulus(target, *segments, repeat=False, name=None), its SEGS record and STIM step. */
+static int parse_stimulus(cc_t *cc, uint8_t sec, const seq_tok_t *t)
+{
+    if (cc->nstim >= SQ_STIM_MAX) return stim_fail(cc, t, "too_many", "a sequence has at most 4 stimuli", NULL, "use one stimulus with more segments");
+    TRY(advance(cc)); TRY(advance(cc));
+    const seq_tok_t tt = cc->tok;
+    if (tt.k != TK_STR) return syntax(cc, "the stimulus's target in quotes, as \"env.temperature_c\"");
+    const int n = seq_lex_string(&cc->lx, &tt, cc->tmp, CC_TMP - 1u);
+    if (n < 1 || n > 65) return stim_fail(cc, &tt, "target", "a stimulus's target is \"instance.param\"", NULL, NULL);
+    cc->tmp[n] = 0;
+    if (!memchr(cc->tmp, '.', (size_t)n))
+        return fail_tok(cc, SEQ_E_NOT_YET, &tt, "a stimulus on a DAC output comes in a later firmware", NULL, NULL,
+                        "drive an emulated sensor's value: stimulus(\"env.temperature_c\", ...)");
+    uint16_t tgt;
+    TRY(const_str(cc, cc->tmp, (size_t)n, &tgt));
+    TRY(advance(cc));
+    /* the entries wait at the end of the output, out of the records' way */
+    const uint32_t cap0 = cc->cap, room = SQ_STIM_SEGS * SQ_SEG_SIZE;
+    if (cap0 < cc->len + room + 16u) return too_big(cc, t);
+    cc->cap = cap0 - room;
+    cc->sg = cc->out + cc->cap;
+    cc->sg_n = 0;
+    uint16_t name = SQ_NONE;
+    uint8_t flags = 0;
+    unsigned items = 0;
+    int rc = 0;
+    while (rc == 0 && is_op(cc, LX_COMMA)) {
+        if ((rc = advance(cc)) != 0 || is_op(cc, LX_RP)) break;
+        seq_tok_t nx;
+        if (cc->tok.k == TK_NAME && peek(cc, &nx) == 0 && nx.k == TK_OP && nx.op == LX_ASSIGN) {
+            char an[8] = "";
+            tok_text(cc, &cc->tok, an, sizeof(an));
+            if ((rc = advance(cc)) != 0 || (rc = advance(cc)) != 0) break;
+            const seq_tok_t at = cc->tok;
+            if (!strcmp(an, "repeat") && (is_kw(cc, &at, "True") || is_kw(cc, &at, "False"))) {
+                if (is_kw(cc, &at, "True")) flags |= SQ_SG_REPEAT;
+                rc = advance(cc);
+            } else if (!strcmp(an, "name") && at.k == TK_STR) {
+                const int m = seq_lex_string(&cc->lx, &at, cc->tmp, CC_TMP - 1u);
+                if (m < 1 || m > 31) { rc = fail_tok(cc, SEQ_E_SYNTAX, &at, "a stimulus's name has 1 to 31 characters", NULL, NULL, NULL); break; }
+                if ((rc = const_str(cc, cc->tmp, (size_t)m, &name)) == 0) rc = advance(cc);
+            } else rc = fail_tok(cc, SEQ_E_SYNTAX, &at, "stimulus() takes the target, the segments, then repeat=True or False and name=\"...\"",
+                                 NULL, NULL, "stimulus(\"env.temperature_c\", ramp(20, 80, 1.0), repeat=True)");
+            continue;
+        }
+        if (flags || name != SQ_NONE) { rc = fail_tok(cc, SEQ_E_SYNTAX, &cc->tok, "the segments go before repeat= and name=", NULL, NULL, NULL); break; }
+        rc = parse_seg(cc, 0);
+        items++;
+    }
+    cc->cap = cap0;
+    if (rc) return -1;
+    TRY(expect_op(cc, LX_RP, "`)` or `,`"));
+    if (!items) return fail_tok(cc, SEQ_E_SYNTAX, t, "stimulus() needs at least one segment", NULL, NULL, "stimulus(\"env.temperature_c\", ramp(20, 80, 1.0))");
+    /* the SEGS record: the entries move down from their waiting place (the two may overlap) */
+    const uint32_t total = (4u + 8u + SQ_SEG_SIZE * cc->sg_n + 3u) & ~3u;
+    if (cc->len + total > cap0 || cc->len + total > SQ_PROG_MAX) return too_big(cc, t);
+    uint8_t *r = cc->out + cc->len;
+    memmove(r + 12, cc->sg, SQ_SEG_SIZE * cc->sg_n);
+    r[0] = (uint8_t)total; r[1] = (uint8_t)(total >> 8); r[2] = SQ_REC_SEGS; r[3] = 0;
+    r[4] = (uint8_t)tgt; r[5] = (uint8_t)(tgt >> 8); r[6] = (uint8_t)name; r[7] = (uint8_t)(name >> 8);
+    r[8] = flags; r[9] = cc->sg_n; r[10] = 0; r[11] = 0;
+    const uint16_t off = (uint16_t)cc->len;
+    cc->len += total;
+    const unsigned k = cc->nstim++;
+    cc->stim_tgt[k] = tgt;
+    return emit_step(cc, sec, SQ_K_STIM, (uint16_t)k, t->line, t->col, 0, off, 0, NULL);
+}
+
 /* At a fault set's name in quotes (fault_on, fault_off, fault_active): its index. */
 static int fs_ref(cc_t *cc, unsigned *k)
 {
@@ -2042,7 +2249,7 @@ static int parse_stmt(cc_t *cc, uint8_t sec)
         return -1;
     }
     if (sec == SQ_SEC_SAFE && !is_kw(cc, &t, "pass") && !(is_kw(cc, &t, "sleep") && !sym_find(cc, name)) && !(is_kw(cc, &t, cc->pod) && !sym_find(cc, name)) &&
-        !((is_kw(cc, &t, "fault_off") || is_kw(cc, &t, "fault_on")) && !sym_find(cc, name)))
+        !((is_kw(cc, &t, "fault_off") || is_kw(cc, &t, "fault_on") || is_kw(cc, &t, "stimulus_stop")) && !sym_find(cc, name)))
         return fail_tok(cc, SEQ_E_SYNTAX, &t, "safe_state() holds only calls on `", cc->pod, "` and sleep()",
                         "no conditions, loops, waits, checks or assignments: it runs straight through on a trip");
     if (is_kw(cc, &t, "monitor") && !sym_find(cc, name)) {
@@ -2142,6 +2349,28 @@ static int parse_stmt(cc_t *cc, uint8_t sec)
             TRY(fs_ref(cc, &k));
             TRY(expect_op(cc, LX_RP, "`)`"));
             TRY(emit_step(cc, sec, SQ_K_FSW, (uint16_t)k, t.line, t.col, on ? SQ_SF_ON : 0u, SQ_NONE, 0, NULL));
+            return expect_nl(cc);
+        }
+    }
+
+    /* stimulus(target, *segments, repeat=, name=), stimulus_stop(target) */
+    if (!sym_find(cc, name) && (!strcmp(name, "stimulus") || !strcmp(name, "stimulus_stop"))) {
+        seq_tok_t nx;
+        TRY(peek(cc, &nx));
+        if (nx.k == TK_OP && nx.op == LX_LP) {
+            if (name[8] == '_') {
+                if (sec == SQ_SEC_SETUP || sec == SQ_SEC_MON || sec == SQ_SEC_FSET)
+                    return fail_tok(cc, SEQ_E_SYNTAX, &t, "stimulus_stop() goes in the body, a task, finally or safe_state()", NULL, NULL, NULL);
+                TRY(advance(cc)); TRY(advance(cc));
+                unsigned k;
+                TRY(stim_ref(cc, &k));
+                TRY(expect_op(cc, LX_RP, "`)`"));
+                TRY(emit_step(cc, sec, SQ_K_STIM_STOP, (uint16_t)k, t.line, t.col, 0, SQ_NONE, 0, NULL));
+                return expect_nl(cc);
+            }
+            if (!CC_TIMED(sec))
+                return fail_tok(cc, SEQ_E_SYNTAX, &t, "stimulus() starts in the body or a task", NULL, NULL, "move it into the try: block (finally may stop it)");
+            TRY(parse_stimulus(cc, sec, &t));
             return expect_nl(cc);
         }
     }
@@ -2423,7 +2652,7 @@ int seq_compile(void *work, size_t work_cap, const char *src, size_t len, int32_
         out[8] = (uint8_t)cc->len; out[9] = (uint8_t)(cc->len >> 8);
         out[10] = (uint8_t)cc->nsteps; out[11] = (uint8_t)(cc->nsteps >> 8);
         out[12] = cc->nparams; out[13] = cc->nlocals;
-        out[2] = cc->nfs ? SQ_VERSION : SQ_VERSION_MIN;   /* without fault sets an older pod still takes it */
+        out[2] = cc->nstim ? SQ_VERSION : cc->nfs ? 4u : SQ_VERSION_MIN;   /* an older pod still takes what it knows */
         *out_len = cc->len;
         return SEQ_OK;
     }
