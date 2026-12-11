@@ -205,7 +205,7 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
         put(",\"line\":"); putn(err.line); put(",\"col\":"); putn(err.col);
         put(",\"message\":"); putj(err.msg); put(",\"fix\":"); putj(err.fix);
         if (rc == SEQ_E_LEVEL) { put(",\"level\":"); putj(err.other == SEQ_LV_HARD ? "hard" : err.other == SEQ_LV_BOUNDED ? "bounded" : "best_effort"); put(",\"required\":"); putj(err.res == SEQ_REQ_HARD ? "hard" : "bounded"); }
-        if (rc == SEQ_E_CAPTURE || rc == SEQ_E_WAIT || rc == SEQ_E_MONITOR) { put(",\"reason\":"); putj(err.bp); }
+        if (rc == SEQ_E_CAPTURE || rc == SEQ_E_WAIT || rc == SEQ_E_MONITOR || rc == SEQ_E_STIM) { put(",\"reason\":"); putj(err.bp); }
         if (rc == SEQ_E_RESOURCE) {
             put(",\"task\":"); putj(err.task); put(",\"resource\":"); putj(err.bp); put(",\"other\":"); putn((unsigned long)err.other);
             put(",\"other_task\":"); putj(err.otask); put(",\"other_line\":"); putn(err.oline);

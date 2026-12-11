@@ -188,6 +188,8 @@ uint32_t analog_path_settle_ms(void) { return g_settle_left; }
 int  dac_quad_channel(void) { return g_qch; }
 int  dac_quad_hold_ready(bool idle_known) { if (!idle_known) g_status_reads++; return (g_hold_ready == 3 && idle_known) ? 0 : g_hold_ready; }
 void dac_quad_hold_note(int ch, uint16_t code) { g_note_ch = ch; g_note_code = code; }
+static int g_stream_ch = -9;
+void dac_quad_stream_note(int ch) { g_stream_ch = ch; }
 adc_range_t adc_range_get(void) { return g_range; }
 /* What handle_dac_out writes with the path already routed: dac_set_constant16 -> dac_quad_hold -> dac_quad_write
    -> fpga_dac_ctrl(0x02, dac_quad_ctrl(ch), code), one spi_cmd_write (signal_engine.c). */
@@ -670,6 +672,34 @@ static int h_sensor_tick(void *c, unsigned n, const uint8_t *slot, const uint8_t
     return 0;
 }
 
+/* the DAC stimulus's hooks (signal_engine.c dac_stim_plan / dac_stim_load, cal_data.c, dac_limits.c) */
+static int g_dplan_rc, g_dload_rc, g_dloads;
+static unsigned g_dload_n;
+static uint16_t g_dload[2048];
+static double g_dload_min, g_dload_max;
+static int h_dac_plan(void *c, double *rate, uint16_t *div, uint8_t *sclk)
+{
+    (void)c;
+    if (g_dplan_rc) return g_dplan_rc;
+    uint32_t d = (uint32_t)(48e6 / (*rate > 608000 ? 608000 : *rate) + 0.5);
+    if (d > 65535u) d = 65535u;
+    *rate = 48e6 / d;
+    *div = (uint16_t)(d - 1u);
+    *sclk = 0x04u;
+    return 0;
+}
+static uint16_t h_dac_code(void *c, int ch, double v) { (void)c; return dac_code16_for_volts(ch, (float)v); }
+static int h_dac_load(void *c, const char *path, double vmin, double vmax, const uint16_t *codes, unsigned n, char *why, size_t wc)
+{
+    (void)c; (void)path;
+    g_dloads++;
+    g_dload_min = vmin; g_dload_max = vmax;
+    g_dload_n = n;
+    memcpy(g_dload, codes, (n > 2048u ? 2048u : n) * 2u);
+    if (g_dload_rc == -1) snprintf(why, wc, "cal1 is limited to 0 .. 2 V");
+    return g_dload_rc;
+}
+
 static const seq_hooks_t k_pod = {
     .exec = h_exec, .gate = h_gate, .ticks = h_ticks, .idle = h_idle, .aborted = h_aborted, .wire = h_wire, .alloc = h_alloc,
     .release = h_free, .result = h_result, .split_prep = seq_pod_split_prep, .split_session = seq_pod_split_session,
@@ -678,6 +708,7 @@ static const seq_hooks_t k_pod = {
     .hard_edge = h_hard_edge, .wait_pin = h_wait_pin, .uart = h_uart, .sleep_until = h_sleep_until, .misses = h_misses,
     .fs_edge_avail = h_fs_edge_avail, .fs_edge_hit = h_fs_edge_hit,
     .sensor_param = h_sensor_param, .sensor_tick = h_sensor_tick, .sensor_cost = h_sensor_cost,
+    .dac_plan = h_dac_plan, .dac_code = h_dac_code, .dac_load = h_dac_load,
 };
 
 static _Alignas(8) uint8_t g_work[SEQ_CC_WORK + 64];
@@ -3380,6 +3411,141 @@ static void test_stimulus(void)
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 
+/* the wire after `from`: the first frame starting with op (its offset, -1 none) */
+static int wire_find(unsigned from, uint8_t op, uint8_t b1)
+{
+    for (unsigned o = from; o < g_wn; o += 1u + g_wire[o])
+        if (g_wire[o + 1] == op && (b1 == 0xFF || g_wire[o + 2] == b1)) return (int)o;
+    return -1;
+}
+
+static void dac_bench(analog_path_t p)
+{
+    board();
+    dac_quad_set_present(true);
+    g_path = p; g_qch = dac_quad_path_channel(p); g_hold_ready = 0;
+    g_dplan_rc = g_dload_rc = 0; g_dloads = 0; g_dload_n = 0; g_stream_ch = -9; g_note_ch = -9;
+}
+
+static void test_dac_stimulus(void)
+{
+    printf("  stimulus on a DAC output: waveform memory, start frame, end and stop levels, refusals\n");
+    seq_run_t r; seq_err_t e;
+    const analog_path_t path0 = g_path;
+    const int qch0 = g_qch, hr0 = g_hold_ready;
+    hard_reset();
+    g_hard = false;
+    const int c1 = dac_quad_path_channel(ANALOG_PATH_CAL1);
+    /* a 1 ms ramp 0 -> 1 V on cal1: the fastest rate that holds it, 2 % pad of the last sample, the end holds 1 V */
+    dac_bench(ANALOG_PATH_CAL1);
+    CHECK(prep(&r, "def f(bp):\n    try:\n        sleep(1 * ms)\n        stimulus(\"cal1\", ramp(0, 1, 1 * ms), name=\"ramp\")\n        sleep(5 * ms)\n"
+                   "    finally:\n        pass\n", NULL, &e) == 0, "prepare ramp: %s | %s", e.msg, e.fix);
+    const seq_stim_t *s = r.stx ? &r.stx->s[0] : NULL;
+    CHECK(s && s->dac == c1 + 1 && r.ntick == 0 && r.stx->dac == 0, "a DAC stimulus, no tick (ntick %u)", r.ntick);
+    CHECK(s && s->rate > 607000 && s->rate < 608001 && s->nreal == 608 && s->n == 621 && g_dloads == 1 && g_dload_n == 621,
+          "rate %g samples %u/%u loaded %u", s ? s->rate : 0, s ? s->nreal : 0, s ? s->n : 0, g_dload_n);
+    CHECK(g_dload[0] == dac_code16_for_volts(c1, 0) && g_dload[607] == dac_code16_for_volts(c1, 1) && g_dload[620] == g_dload[607] &&
+          g_dload[300] > g_dload[0] && g_dload[300] < g_dload[607] && g_dload_min == 0 && g_dload_max == 1, "codes %u %u %u", g_dload[0], g_dload[300], g_dload[607]);
+    {
+        unsigned si = 0;
+        while (si < r.nsteps && r.steps[si].kind != SQ_K_STIM) si++;
+        CHECK(si < r.nsteps && r.steps[si].level == SEQ_LV_BOUNDED && r.steps[si].frame != SQ_NONE && r.steps[si].md == SEQ_MD_STIM, "the STIM step is bounded");
+    }
+    CHECK(g_wn == 0, "prepare wrote to the FPGA");
+    seq_run_sync(&r);
+    const char *res = r.result ? r.result : "";
+    if (getenv("PEEK")) printf("%s\n", res);
+    const int st0 = wire_find(0, 0x11, 0xFF);
+    CHECK(st0 >= 0 && g_wire[st0 + 2] == (621 & 0xFF) && g_wire[st0 + 3] == (621 >> 8), "START_DAC with the sample count");
+    CHECK(st0 >= 12 && g_wire[st0 - 12] == 5 && g_wire[st0 - 11] == 0x38 && g_wire[st0 - 10] == 0x01 && g_wire[st0 - 5] == 0x38 && g_wire[st0 - 4] == 0x04,
+          "DAC_CTRL stream + SCLK before START_DAC");
+    const int en = st0 >= 0 ? wire_find((unsigned)st0, 0x12, 0xFF) : -1;
+    const int hold = en >= 0 ? wire_find((unsigned)en, 0x38, 0x02) : -1;
+    const uint16_t c_end = dac_code16_for_volts(c1, 1);
+    CHECK(en >= 0 && hold >= 0 && g_wire[hold + 4] == (c_end & 0xFF) && g_wire[hold + 5] == (c_end >> 8), "the end: STOP_DAC, hold 1 V");
+    CHECK(s && s->state == SEQ_STS_END && s->stop_step == 0 && s->end_late_us >= 0 && s->end_late_us < 100 && g_stream_ch == c1 && g_note_ch == c1 && g_note_code == c_end,
+          "ended: state %u late %d us, notes %d %d", s ? s->state : 0, s ? s->end_late_us : -1, g_stream_ch, g_note_ch);
+    CHECK(s && s->start_us >= 1000 && s->start_us < 1100 && s->stop_us >= 1999 && s->stop_us < 2100, "start %d us (planned 1000), stop %d", s ? s->start_us : 0, s ? s->stop_us : 0);
+    CHECK(!r.failed && strstr(res, "\"dac\":{\"rate_hz\":") && strstr(res, "\"stopped\":\"end\"") && strstr(res, "\"last\":1") && !strstr(res, "sensor_tick"), "result: %s", res);
+    seq_run_free(&r);
+    /* a repeating sine on 5v with rate=, stopped by stimulus_stop: it holds the level it played */
+    dac_bench(ANALOG_PATH_DAC_5V);
+    CHECK(prep(&r, "def f(bp):\n    try:\n        stimulus(\"5v\", sine(2, 1, 1 * ms, 0, 1 * ms), repeat=True, rate=100_000)\n        sleep(3.25 * ms)\n"
+                   "        stimulus_stop(\"5v\")\n        sleep(1 * ms)\n    finally:\n        stimulus_stop(\"5v\")\n", NULL, &e) == 0, "prepare sine: %s | %s", e.msg, e.fix);
+    s = r.stx ? &r.stx->s[0] : NULL;
+    CHECK(s && s->repeat && s->n == 100 && s->nreal == 100 && s->rate == 100000.0 && g_dload_n == 100, "sine: %u samples at %g", s ? s->n : 0, s ? s->rate : 0);
+    seq_run_sync(&r);
+    res = r.result ? r.result : "";
+    if (getenv("PEEK")) printf("%s\n", res);
+    CHECK(!r.failed && s && s->state == SEQ_STS_STOP && s->stop_step == 1 && fabs(s->last - 3.0) < 0.2, "stopped at the crest: %g (%s)", s ? s->last : 0, res);
+    CHECK(g_note_code == dac_code16_for_volts(dac_quad_path_channel(ANALOG_PATH_DAC_5V), (float)s->last), "the stop holds the level it played");
+    CHECK(strstr(res, "\"stopped\":\"step\""), "result: %s", res);
+    seq_run_free(&r);
+    /* the body's end stops it (run_end); bp.dac_stop ends it too */
+    dac_bench(ANALOG_PATH_CAL1);
+    CHECK(prep(&r, "def f(bp):\n    try:\n        stimulus(\"cal1\", ramp(0, 1, 10 * ms))\n        sleep(2 * ms)\n    finally:\n        pass\n", NULL, &e) == 0, "prepare run_end: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(r.stx && r.stx->s[0].state == SEQ_STS_STOP && r.stx->s[0].stop_step == 3 && fabs(r.stx->s[0].last - 0.2) < 0.05 && strstr(r.result, "\"run_end\""),
+          "run_end at %g", r.stx ? r.stx->s[0].last : 0);
+    seq_run_free(&r);
+    dac_bench(ANALOG_PATH_CAL1);
+    CHECK(prep(&r, "def f(bp):\n    try:\n        stimulus(\"cal1\", ramp(0, 1, 10 * ms))\n        sleep(2 * ms)\n        bp.dac_stop()\n        sleep(1 * ms)\n"
+                   "    finally:\n        pass\n", NULL, &e) == 0, "prepare dac_stop: %s | %s", e.msg, e.fix);
+    seq_run_sync(&r);
+    CHECK(r.stx && r.stx->s[0].state == SEQ_STS_STOP && r.stx->s[0].stop_step == 4 && strstr(r.result, "\"dac_stop\""), "dac_stop: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    /* refusals */
+    dac_bench(ANALOG_PATH_CAL1);
+    CHECK(prep(&r, "def f(bp):\n    try:\n        stimulus(\"cal1\", ramp(0, 1, 5 * us))\n        sleep(1 * ms)\n    finally:\n        pass\n", NULL, &e) == SEQ_E_STIM &&
+          !strcmp(e.bp, "resolution") && strstr(e.msg, "ramp"), "too fast: %d %s %s", e.code, e.bp, e.msg);
+    seq_run_free(&r);
+    CHECK(prep(&r, "def f(bp):\n    try:\n        stimulus(\"cal1\", ramp(0, 1, 10))\n        sleep(1 * ms)\n    finally:\n        pass\n", NULL, &e) == SEQ_E_STIM &&
+          !strcmp(e.bp, "resolution") && strstr(e.msg, "does not fit"), "too long: %d %s %s", e.code, e.bp, e.msg);
+    seq_run_free(&r);
+    CHECK(prep(&r, "def f(bp):\n    try:\n        stimulus(\"cal1\", sine(0, 1, 100 * us, 0, 1 * ms), rate=50_000)\n        sleep(1 * ms)\n    finally:\n        pass\n", NULL, &e) == SEQ_E_STIM &&
+          !strcmp(e.bp, "resolution") && strstr(e.msg, "rate="), "rate too low: %d %s %s", e.code, e.bp, e.msg);
+    seq_run_free(&r);
+    dac_bench(ANALOG_PATH_DAC_5V);
+    CHECK(prep(&r, "def f(bp):\n    try:\n        stimulus(\"cal1\", step(1))\n        sleep(1 * ms)\n    finally:\n        pass\n", NULL, &e) == SEQ_E_STIM &&
+          !strcmp(e.bp, "target") && strstr(e.msg, "not routed"), "not routed: %d %s %s", e.code, e.bp, e.msg);
+    seq_run_free(&r);
+    dac_bench(ANALOG_PATH_DAC_5V);
+    CHECK(prep(&r, "def f(bp):\n    try:\n        bp.dac_output(\"cal1\", 0)\n        stimulus(\"cal1\", step(1))\n        sleep(1 * ms)\n    finally:\n        pass\n", NULL, &e) == 0,
+          "routed by the body: %s | %s", e.msg, e.fix);
+    seq_run_free(&r);
+    dac_bench(ANALOG_PATH_CAL1);
+    g_dplan_rc = -3;
+    CHECK(prep(&r, "def f(bp):\n    try:\n        stimulus(\"cal1\", step(1))\n        sleep(1 * ms)\n    finally:\n        pass\n", NULL, &e) == SEQ_E_STIM &&
+          !strcmp(e.bp, "engine_busy"), "engine busy: %d %s %s", e.code, e.bp, e.msg);
+    seq_run_free(&r);
+    dac_bench(ANALOG_PATH_CAL1);
+    g_dload_rc = -1;
+    CHECK(prep(&r, "def f(bp):\n    try:\n        stimulus(\"cal1\", step(5))\n        sleep(1 * ms)\n    finally:\n        pass\n", NULL, &e) == SEQ_E_STIM &&
+          !strcmp(e.bp, "target") && strstr(e.msg, "limited"), "limits: %d %s %s", e.code, e.bp, e.msg);
+    seq_run_free(&r);
+    dac_bench(ANALOG_PATH_CAL1);
+    CHECK(prep(&r, "def f(bp):\n    try:\n        stimulus(\"cal1\", step(1))\n        sleep(1 * ms)\n        bp.dac_output(\"cal1\", 0.5)\n    finally:\n        pass\n", NULL, &e) == SEQ_E_RESOURCE &&
+          !strcmp(e.bp, "dac_path") && strstr(e.msg, "move the DAC"), "dac_output while it plays: %d %s %s", e.code, e.bp, e.msg);
+    seq_run_free(&r);
+    dac_bench(ANALOG_PATH_CAL1);
+    CHECK(prep(&r, "def f(bp):\n    try:\n        stimulus(\"cal1\", step(1))\n        sleep(1 * ms)\n    finally:\n        stimulus_stop(\"cal1\")\n        bp.dac_output(\"cal1\", 0)\n", NULL, &e) == 0,
+          "dac_output in finally: %s | %s", e.msg, e.fix);
+    seq_run_free(&r);
+    /* the planner (simulate: no pod hooks): the start frame's cost, the fastest rate, no load */
+    {
+        const seq_hooks_t ph = { .wire = h_wire, .alloc = h_alloc, .release = h_free };
+        g_dloads = 0;
+        CHECK(compile("def f(bp):\n    try:\n        stimulus(\"cal1\", ramp(0, 1, 10 * ms))\n        sleep(20 * ms)\n    finally:\n        pass\n") &&
+              seq_prepare(&r, &ph, g_prog, g_plen, NULL, NULL, &e) == 0, "planner: %s | %s", e.msg, e.fix);
+        CHECK(r.stx && r.stx->s[0].dac == c1 + 1 && r.stx->s[0].nreal <= 2007 && r.stx->s[0].rate > 200000 && g_dloads == 0, "planner: %u samples at %g",
+              r.stx ? r.stx->s[0].nreal : 0, r.stx ? r.stx->s[0].rate : 0);
+        seq_run_free(&r);
+    }
+    dac_quad_set_present(false);
+    g_path = path0; g_qch = qch0; g_hold_ready = hr0;   /* the bench the tests after it expect */
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -3412,6 +3578,7 @@ int main(void)
     test_fset_conditions();
     test_fset_edges();
     test_stimulus();
+    test_dac_stimulus();
     test_wake_steps();
     test_trip_no_yield();
     test_task_hard();

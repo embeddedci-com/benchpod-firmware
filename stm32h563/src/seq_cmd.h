@@ -64,6 +64,10 @@ typedef struct {
     int  (*sensor_param)(void *ctx, const char *inst, const char *param, uint8_t *slot, uint8_t *pidx);
     int  (*sensor_tick)(void *ctx, unsigned n, const uint8_t *slot, const uint8_t *pidx, const double *val);
     uint32_t (*sensor_cost)(void *ctx);
+    /* A stimulus on a DAC output (seq_hooks_t, phase 5c-2b); NULL: refused. */
+    int      (*dac_plan)(void *ctx, double *rate, uint16_t *div_wire, uint8_t *sclk);
+    uint16_t (*dac_code)(void *ctx, int ch, double volts);
+    int      (*dac_load)(void *ctx, const char *path, double vmin, double vmax, const uint16_t *codes, unsigned n, char *why, size_t wc);
     int  (*wait_pin)(void *ctx, unsigned la);
     int  (*uart)(void *ctx, int op, unsigned rx, unsigned tx, uint32_t baud, uint8_t *buf, size_t cap);
     int  (*can)(void *ctx, int op, uint8_t *buf, size_t cap);

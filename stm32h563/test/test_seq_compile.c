@@ -576,7 +576,18 @@ static void test_stimulus(void)
          "        sleep(1 * ms)\n        bp.sensor.stimulus_stop()\n    finally:\n        pass\n", 4);
     CHECK(g_out[2] < SQ_VERSION, "no stimulus: an older format (%u)", g_out[2]);
     bad("def f(bp):\n    with setup():\n        stimulus(\"t1.temp\", step(1))\n", SEQ_E_SYNTAX, "body or a task", 3);
-    bad("def f(bp):\n    try:\n        stimulus(\"dac1\", step(1))\n    finally:\n        pass\n", SEQ_E_NOT_YET, "DAC output", 3);
+    bad("def f(bp):\n    try:\n        stimulus(\"dac1\", step(1))\n    finally:\n        pass\n", SEQ_E_STIM, "DAC output", 3);
+    CHECK(!strcmp(g_err.bp, "target"), "bad DAC target: reason %s", g_err.bp);
+    /* 5c-2b: a DAC output, rate= there only, one per sequence */
+    good("def f(bp, r=20_000):\n    try:\n        stimulus(\"cal1\", ramp(0, 1, 10 * ms), rate=r)\n        sleep(20 * ms)\n"
+         "        stimulus_stop(\"cal1\")\n    finally:\n        stimulus_stop(\"cal1\")\n", 4);
+    CHECK(g_out[2] == SQ_VERSION, "a DAC stimulus: format %u", g_out[2]);
+    good("def f(bp):\n    try:\n        stimulus(\"12v\", sine(0, 1, 1 * ms, 0, 1 * ms), repeat=True, name=\"hum\")\n        sleep(5 * ms)\n    finally:\n        pass\n", 2);
+    bad("def f(bp):\n    try:\n        stimulus(\"5v\", step(1))\n        stimulus(\"3v3\", step(1))\n    finally:\n        pass\n", SEQ_E_STIM, "one stimulus on a DAC output", 4);
+    CHECK(!strcmp(g_err.bp, "engine_busy"), "second DAC stimulus: reason %s", g_err.bp);
+    bad("def f(bp):\n    try:\n        stimulus(\"t1.temp\", step(1), rate=1000)\n    finally:\n        pass\n", SEQ_E_SYNTAX, "rate=", 3);
+    bad("def f(bp):\n    try:\n        x = bp.gpio(3).read()\n        stimulus(\"cal1\", step(1), rate=x)\n    finally:\n        pass\n", SEQ_E_STIM, "rate= is a number", 4);
+    bad("def f(bp):\n    try:\n        stimulus(\"cal1\", step(1), rate=1000, ramp(0, 1, 1 * ms))\n    finally:\n        pass\n", SEQ_E_SYNTAX, "segments go before", 3);
     bad("def f(bp):\n    try:\n        stimulus(\"t1.temp\")\n    finally:\n        pass\n", SEQ_E_SYNTAX, "at least one segment", 3);
     bad("def f(bp):\n    try:\n        stimulus(\"t1.temp\", wobble(1))\n    finally:\n        pass\n", SEQ_E_SYNTAX, "takes segments", 3);
     bad("def f(bp):\n    try:\n        stimulus(\"t1.temp\", ramp(1, 2))\n    finally:\n        pass\n", SEQ_E_SYNTAX, "needs", 3);

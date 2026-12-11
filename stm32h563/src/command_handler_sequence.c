@@ -23,6 +23,8 @@
 #include "la_pins.h"          /* p_wait_pin */
 #include "signal_engine.h"    /* p_uart: the soft UART */
 #include "hw_worker.h"        /* hw_worker_serve_light */
+#include "cal_data.h"         /* p_dac_code */
+#include "dac_limits.h"       /* p_dac_load */
 
 #include <stdio.h>
 #include <string.h>
@@ -128,6 +130,17 @@ static int p_fs_edge_hit(void *c) { (void)c; return signal_engine_busy_line() ? 
 static int p_sensor_param(void *c, const char *inst, const char *param, uint8_t *slot, uint8_t *pidx) { (void)c; return sm_seq_param(inst, param, slot, pidx); }
 static int p_sensor_tick(void *c, unsigned n, const uint8_t *slot, const uint8_t *pidx, const double *val) { (void)c; return sm_seq_tick(n, slot, pidx, val); }
 static uint32_t p_sensor_cost(void *c) { (void)c; return sm_seq_cost_us(); }
+/* A stimulus on a DAC output (5c-2b): the BRAM replay's rate, the calibrated codes, the DAC limits, the load */
+static int p_dac_plan(void *c, double *rate, uint16_t *div_wire, uint8_t *sclk) { (void)c; return dac_stim_plan(rate, div_wire, sclk); }
+static uint16_t p_dac_code(void *c, int ch, double volts) { (void)c; return dac_code16_for_volts(ch, (float)volts); }
+static int p_dac_load(void *c, const char *path, double vmin, double vmax, const uint16_t *codes, unsigned n, char *why, size_t wc)
+{
+    (void)c;
+    const char *lim = dac_limits_check_volts(path, (float)vmin);
+    if (!lim) lim = dac_limits_check_volts(path, (float)vmax);
+    if (lim) { snprintf(why, wc, "%s", lim); return -1; }
+    return dac_stim_load(codes, n) == 0 ? 0 : -2;
+}
 static int p_wait_pin(void *c, unsigned la) { (void)c; return la_fn_drives(la_pins_fn(la), la_pins_gpio(la)) ? 1 : 0; }
 
 /* bp.uart.wait_for: the soft UART, armed for the wait unless a UART session holds it. As a UART session opens it:
@@ -193,6 +206,7 @@ static seq_ports_t k_ports = {
     .hard_edge = p_hard_edge, .wait_pin = p_wait_pin, .uart = p_uart, .can = p_can,
     .fs_edge_avail = p_fs_edge_avail, .fs_edge_hit = p_fs_edge_hit,
     .sensor_param = p_sensor_param, .sensor_tick = p_sensor_tick, .sensor_cost = p_sensor_cost,
+    .dac_plan = p_dac_plan, .dac_code = p_dac_code, .dac_load = p_dac_load,
     .sleep_until = p_sleep_until, .serve = hw_worker_serve_light, .busy_head = hw_worker_busy_head, .serve_parts = hw_worker_serve_parts, .warm = seq_clock_warm, .misses = seq_clock_misses,
 };
 

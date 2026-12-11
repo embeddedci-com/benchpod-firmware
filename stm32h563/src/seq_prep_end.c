@@ -87,7 +87,7 @@ static void hard_sec(seq_run_t *r, uint32_t bit_ns, uint8_t sec)
     for (unsigned i = 0; i < r->nsteps; i++) {
         seq_pstep_t *st = &r->steps[i];
         if (st->sec == sec && SQ_K_FLOW(st->kind)) { if (!loop_enters(st) && ns_of(st->dec) > prev_end) prev_end = ns_of(st->dec); continue; }
-        if (st->sec != sec || st->kind != SQ_K_CALL) continue;
+        if (st->sec != sec || !seq_placed(st)) continue;
         const int64_t t = ns_of(st->t);
         const int64_t pe = st->dec && t - ns_of(st->dec - 1u) > prev_end ? t - ns_of(st->dec - 1u) : prev_end;   /* every path to it */
         if (st->xf & SEQ_XF_WAIT) {   /* the steps after it start once its edge is seen */
@@ -98,7 +98,7 @@ static void hard_sec(seq_run_t *r, uint32_t bit_ns, uint8_t sec)
         }
         const seq_frame_t *f = st->frame != SQ_NONE ? (const seq_frame_t *)(const void *)(r->pool + st->frame) : NULL;
         /* not a write that sets a wait's latch: the edge would overwrite its apply's timestamp before the status read */
-        if (st->level == SEQ_LV_BOUNDED && f && seq_hard_fits(f) && !(f->flags & SEQ_FF_ASYNC) && !(st->xf & (SEQ_XF_LATCH | SEQ_XF_PRELATCH))) {
+        if (st->kind == SQ_K_CALL && st->level == SEQ_LV_BOUNDED && f && seq_hard_fits(f) && !(f->flags & SEQ_FF_ASYNC) && !(st->xf & (SEQ_XF_LATCH | SEQ_XF_PRELATCH))) {
             const uint32_t hclk = seq_hard_lat_hclk(f);
             const uint32_t lat = (uint32_t)(((uint64_t)hclk * 1000000000ull + SEQ_HARD_CLK_HZ) / (2ull * SEQ_HARD_CLK_HZ));
             const uint32_t arm = seq_hard_arm_ns(f, bit_ns) + (uint32_t)pre_ns(r, st);
@@ -108,7 +108,7 @@ static void hard_sec(seq_run_t *r, uint32_t bit_ns, uint8_t sec)
             for (unsigned j = i + 1u; j < r->nsteps && r->steps[j].sec == sec; j++) {
                 if (loop_enters(&r->steps[j])) continue;
                 if (SQ_K_FLOW(r->steps[j].kind)) { next = ns_of(r->steps[j].dec) + SEQ_DECIDE_NS; break; }
-                if (r->steps[j].kind == SQ_K_CALL) {   /* a wait sets its latch at its time: the status read is done by then */
+                if (seq_placed(&r->steps[j])) {   /* a wait sets its latch at its time: the status read is done by then */
                     next = (r->steps[j].xf & SEQ_XF_WAIT) ? ns_of(r->steps[j].t) : hard_start(r, &r->steps[j]);
                     break;
                 }
@@ -216,9 +216,9 @@ static int cap_plan(seq_run_t *r, uint32_t bit_ns, seq_err_t *e)
     int64_t first = INT64_MAX / 4, end = 0, waits = 0;   /* waits: the steps after a wait come up to its timeout later */
     for (unsigned i = 0; i < r->nsteps; i++) {
         const seq_pstep_t *st = &r->steps[i];
-        if (st->sec == SQ_SEC_SETUP || st->kind != SQ_K_CALL) continue;
-        char verb[24];
-        req_verb(r, st, verb, sizeof(verb));
+        if (st->sec == SQ_SEC_SETUP || !seq_placed(st)) continue;
+        char verb[24] = "";
+        if (st->kind == SQ_K_CALL) req_verb(r, st, verb, sizeof(verb));
         if (!strcmp(verb, "adc_read") || !strcmp(verb, "adc_range")) {
             char m[SEQ_MSG_MAX];
             if (st->sec == SQ_SEC_MON) {   /* an ADC monitor samples on the same engine: it cannot share the run with a capture */
@@ -290,6 +290,7 @@ static void res_keys(const seq_run_t *r, unsigned i, rk_t *o)
     static const uint8_t kd[] = { RK_STEPPER, RK_DAC, RK_ROUTE, RK_ROUTE, RK_CURRENT, RK_NRST, RK_SPI, RK_I2C, RK_CAN, RK_SENSOR };
     const seq_pstep_t *st = &r->steps[i];
     memset(o, 0, sizeof(*o));
+    if (seq_placed(st) && st->kind == SQ_K_STIM) { o->k[o->n++] = RK_DAC << 8; return; }   /* a DAC stimulus: the DAC engine */
     if (st->kind != SQ_K_CALL) return;
     const char *q = r->pool + st->req_off;
     const uint16_t pins = r->tk->coll[i];
@@ -350,11 +351,11 @@ static int tasks_check(seq_run_t *r, seq_err_t *e)
 {
     int rc = 0;
     for (unsigned j = 0; j < r->nsteps && !rc; j++) {
-        if (lane_of(&r->steps[j]) < 1 || r->steps[j].kind != SQ_K_CALL) continue;   /* each pair once: j is a task's */
+        if (lane_of(&r->steps[j]) < 1 || !seq_placed(&r->steps[j])) continue;   /* each pair once: j is a task's */
         rk_t b;
         res_keys(r, j, &b);
         for (unsigned i = 0; i < r->nsteps && !rc; i++) {
-            if (i == j || r->steps[i].kind != SQ_K_CALL || (lane_of(&r->steps[i]) > 0 && i > j) || !concurrent(r, i, j)) continue;
+            if (i == j || !seq_placed(&r->steps[i]) || (lane_of(&r->steps[i]) > 0 && i > j) || !concurrent(r, i, j)) continue;
             rk_t a;
             res_keys(r, i, &a);
             char m[SEQ_MSG_MAX];
@@ -380,7 +381,7 @@ static int tasks_check(seq_run_t *r, seq_err_t *e)
 /* Where a step keeps the executor (ns from t0): a bounded window, a hard step's arm to its status read. */
 static bool busy_of(const seq_run_t *r, const seq_pstep_t *st, int64_t *a, int64_t *b)
 {
-    if (st->kind != SQ_K_CALL || (st->xf & SEQ_XF_WAIT) || st->frame == SQ_NONE || st->level == SEQ_LV_BEST_EFFORT) return false;
+    if (!seq_placed(st) || (st->xf & SEQ_XF_WAIT) || st->frame == SQ_NONE || st->level == SEQ_LV_BEST_EFFORT) return false;
     const int64_t t = ns_of(st->t);
     if (st->level == SEQ_LV_HARD) {
         *a = t - st->comp_ns - st->win_ns - SEQ_HARD_PREP_NS;

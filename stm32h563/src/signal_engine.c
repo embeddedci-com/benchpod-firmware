@@ -1263,6 +1263,26 @@ void dac_quad_hold_note(int ch, uint16_t code) {
     quad_note(ch, code);
 }
 
+void dac_quad_stream_note(int ch) {
+    dac_timed = false;
+    if (ch == DAC_QUAD_C) s_quad_c_known = false;
+    if (ch >= DAC_QUAD_A && ch <= DAC_QUAD_C) s_quad_live |= (uint8_t)(1u << ch);
+}
+
+int dac_stim_plan(double *rate, uint16_t *div_wire, uint8_t *sclk) {
+    const int r = dac_quad_hold_ready(false);
+    if (r) return r == 3 ? -3 : -r;
+    const dac_rate_plan_t p = dac_replay_plan_ex(DAC_CLK_HZ, (float)*rate, false, s_fpga_version, dac_fast_io());
+    *rate = (double)DAC_CLK_HZ / (double)dac_sample_clocks_mode(p.divider, false, s_fpga_version, p.sclk24);
+    *div_wire = dac_divider_wire(p.divider, s_fpga_version);
+    *sclk = s_fpga_version >= DAC_SCLK_SWITCH_MIN_GW ? (p.sclk24 ? 0x0Cu : 0x04u) : 0u;
+    return 0;
+}
+
+int dac_stim_load(const uint16_t *codes, unsigned n) {
+    return fpga_load_wave((const uint8_t *)codes, (size_t)n * 2u);
+}
+
 /* dac_set_constant16 on v3r2: one frame on the selected channel instead of a looped 1-sample
    stream, so the DAC engine stays free.  A stream plays to that same channel: stop it first. */
 static int dac_quad_hold(uint16_t code) {

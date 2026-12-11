@@ -104,8 +104,10 @@
  *
  * ---- stimulus (version 5, phase 5c) ----
  * A program with a stimulus is version 5 (an older pod refuses it instead of skipping the steps it does not know).
- *   SEGS     a stimulus: u16 target (STR "instance.param"), u16 name (STR or 0xFFFF), u8 flags (SQ_SG_REPEAT), u8 count
- *            of segment entries, u16 0, then count x 16 bytes, in pre-order (a seg_repeat, then its body):
+ *   SEGS     a stimulus: u16 target (STR "instance.param", or a DAC output "3v3", "5v", "12v", "cal1"), u16 name (STR or
+ *            0xFFFF), u8 flags (SQ_SG_REPEAT, SQ_SG_DAC: the target is a DAC output), u8 count of segment entries, u16 rate
+ *            (a DAC output's rate=: an expression, SQ_NONE none), then count x 16 bytes, in pre-order (a seg_repeat, then
+ *            its body):
  *              u8 shape (SQ_SH_*), u8 flags (SQ_SG_START: ramp start / noise mean given, SQ_SG_STEP: data steps),
  *              u8 items (seg_repeat: the top-level entries of its body), u8 0, 6 x u16 expr (SQ_NONE: left out):
  *              hold value, -, -, -, duration | step value | ramp start, end, -, -, duration | sine offset, amplitude,
@@ -155,6 +157,7 @@ enum { SQ_K_CALL = 1, SQ_K_SLEEP, SQ_K_AT, SQ_K_CHECK, SQ_K_FAIL, SQ_K_RETURN,
 #define SQ_STIM_POINTS    256u   /* data points of a program */
 #define SQ_SEG_SIZE       16u    /* a SEGS entry */
 #define SQ_SG_REPEAT      0x01u  /* SEGS flags: the stimulus repeats until stimulus_stop */
+#define SQ_SG_DAC         0x02u  /* SEGS flags: the target is a DAC output (at most one per program) */
 #define SQ_SG_START       0x01u  /* a SEGS entry's flags: ramp's start, noise's mean is given (else the value before) */
 #define SQ_SG_STEP        0x02u  /* data: step interpolation */
 enum { SQ_SH_HOLD = 1, SQ_SH_STEP, SQ_SH_RAMP, SQ_SH_SINE, SQ_SH_SAW, SQ_SH_PULSE, SQ_SH_NOISE, SQ_SH_DATA, SQ_SH_REPEAT };   /* = sensor_stim_int.h SH_* */

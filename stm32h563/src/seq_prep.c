@@ -711,6 +711,34 @@ static int split_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx,
 
 
 
+/* A stimulus on a DAC output (5c-2b): its STIM step gets the start frame like a bounded call (the pod's split checks the
+   output and the plan, "dac_stim"), so the schedule places it and the executor writes it at its time. The third part
+   (seq_stim.c) fills in the rate and loads the waveform. A refusal is BP0117 with the pod's reason. */
+static int stim_split(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx, seq_err_t *e)
+{
+    const uint8_t *rec = r->prog + st->expr;
+    char q[48], code[16] = "", why[SEQ_MSG_MAX] = "";
+    snprintf(q, sizeof(q), "{\"cmd\":\"dac_stim\",\"path\":\"%.8s\"}", (const char *)r->prog + sq_u16(rec + 4) + 4);
+    if (!sp->body_seen) { const int rc = body_start(r, sp, e); if (rc) return rc; }
+    seq_frame_t f;
+    int lv = SEQ_SPLIT_BOUNDED;
+    seq_dacstim_start(&f, 0, 0, 0, 0);   /* the planner without a pod: the frame's cost */
+    if (r->h.split_prep) lv = r->h.split_prep(r->h.ctx, q, SQ_SEC_BODY, st->t, &f, code, sizeof(code), why, sizeof(why));
+    else if (r->h.exec) { lv = SEQ_SPLIT_REFUSE; snprintf(code, sizeof(code), "target"); snprintf(why, sizeof(why), "this pod cannot play a stimulus on a DAC output"); }
+    if (lv != SEQ_SPLIT_BOUNDED) {
+        perr(e, SEQ_E_STIM, st, (int)idx, why[0] ? why : "the DAC output cannot play a stimulus", NULL, NULL,
+             !strcmp(code, "engine_busy") ? "bp.dac_stop() before the run" : "route the output with bp.dac_output() before the stimulus");
+        snprintf(e->bp, sizeof(e->bp), "%s", code[0] ? code : "target");
+        return e->code;
+    }
+    st->level = SEQ_LV_BOUNDED;
+    st->res = f.res;
+    st->late_max_100ns = 20u;   /* 2 us, as the split verbs */
+    set_timing(st, &f, sp->bit_ns);
+    if ((st->frame = frame_store(r, &f)) == SQ_NONE) return perr(e, SEQ_E_TOO_LONG, st, (int)idx, "the program is too large", NULL, NULL, "use fewer commands");
+    return 0;
+}
+
 /* After a step train ends: the guard and the loop's margin before the next train's write. */
 #define STEP_GAP_NS ((int64_t)SEQ_GUARD_NS + (int64_t)SEQ_CHAIN_MARGIN_NS)
 
@@ -736,8 +764,8 @@ static void flow_edges(seq_run_t *r)
         const uint64_t tk = in ? r->steps[k].t : r->end_t[SQ_SEC_BODY];
         int64_t dj = (int64_t)(st->t - tk);
         unsigned c = k;
-        while (in && c < r->nsteps && r->steps[c].sec == st->sec && r->steps[c].kind != SQ_K_CALL && !SQ_K_FLOW(r->steps[c].kind)) c++;
-        if (in && c < r->nsteps && r->steps[c].sec == st->sec && r->steps[c].kind == SQ_K_CALL) {
+        while (in && c < r->nsteps && r->steps[c].sec == st->sec && !seq_placed(&r->steps[c]) && !SQ_K_FLOW(r->steps[c].kind)) c++;
+        if (in && c < r->nsteps && r->steps[c].sec == st->sec && seq_placed(&r->steps[c])) {
             seq_pstep_t *cs = &r->steps[c];
             const bool bnd = cs->level == SEQ_LV_BOUNDED;
             const int64_t at = ns_of(st->t) + ns_of(cs->t) - ns_of(tk);   /* on this path */
@@ -815,7 +843,7 @@ static int schedule_sec(seq_run_t *r, seq_err_t *e, uint8_t sec, uint64_t shift0
             for (unsigned k = 0; k < SEQ_RES__N; k++) { res_end[k] = INT64_MIN; res_who[k] = -2; }
             continue;
         }
-        if (st->kind != SQ_K_CALL) continue;
+        if (!seq_placed(st)) continue;
         if (st->xf & SEQ_XF_WAIT) {
             react_at = ns_of(st->t) + wait_react(st);
             det_at = ns_of(st->t) + wait_det(st, r->h.link_bit_ns ? r->h.link_bit_ns(r->h.ctx) : 0u);
@@ -1797,6 +1825,9 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
                     for (unsigned k = 0; k < r->nmon; k++) for (unsigned j = 0; j < r->mon[k].nrd; j++) if (r->mon[k].rd[j] == idx) at = r->steps[r->mon[k].step].t;
                     if ((rc = split_aux(r, &sp, st, idx, pins, at, e)) != 0) { seq_run_free(r); return rc; }
                 } else if ((rc = split_step(r, &sp, st, idx, pins, e)) != 0) { seq_run_free(r); return rc; }
+            } else if (st->kind == SQ_K_STIM && SEQ_TIMED(st->sec) && st->expr != SQ_NONE && st->expr + 12u <= r->prog_len &&
+                       r->prog[st->expr + 2u] == SQ_REC_SEGS && (r->prog[st->expr + 8u] & SQ_SG_DAC)) {
+                if ((rc = stim_split(r, &sp, st, idx, e)) != 0) { seq_run_free(r); return rc; }
             } else if (st->kind == SQ_K_MON) {
                 if ((rc = mon_prep(r, &env, rec, st, idx, &every[r->nmon], e)) != 0) { seq_run_free(r); return rc; }
             } else if (st->kind == SQ_K_FSET && rec[12] >= 1u) {

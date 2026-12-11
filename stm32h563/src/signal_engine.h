@@ -398,6 +398,14 @@ bool dac_quad_c_level(uint16_t *code);
 int  dac_quad_hold_ready(bool idle_known);
 /* After such a frame went out (the post step): the state dac_quad_hold records. */
 void dac_quad_hold_note(int ch, uint16_t code);
+/* A stimulus on a DAC output (timed sequences, phase 5c-2b). stream_note: a prepared start frame went out on channel ch
+   (the post step): the state quad_stream_ctrl records. plan: the rate a BRAM replay plays at for `rate` S/s asked (*rate),
+   the START_DAC divider on the wire and the DAC_CTRL SCLK flags (0: gateware without the switch); 0, -1 no DAC8554 or
+   gateware without DAC_CTRL, -2 the module is off, -3 a DAC waveform or the control loop runs (STATUS). load: n 16-bit
+   codes into the waveform memory (the DAC is idle: plan said so); 0 or <0. */
+void dac_quad_stream_note(int ch);
+int  dac_stim_plan(double *rate, uint16_t *div_wire, uint8_t *sclk);
+int  dac_stim_load(const uint16_t *codes, unsigned n);
 /* At boot, as soon as the iCE40 can drive the DAC: park the three voltage outputs. */
 void dac_quad_boot(void);
 
