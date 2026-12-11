@@ -257,6 +257,35 @@ static int prep_dac(const char *json, uint64_t t, seq_frame_t *f, char *code, si
     return SEQ_SPLIT_BOUNDED;
 }
 
+/* A stimulus on a DAC output (5c-2b), {"cmd":"dac_stim","path":...} from prepare: its start frame (seq_dacstim_start, the
+   rate's bytes filled in by the third part), on the channel the plan has the path routed to, with the stream's low-range
+   rule. Refusals: code "target" or "engine_busy". From here the plan has a stream playing (a later dac_out stops it first). */
+static int prep_dacstim(const char *json, seq_frame_t *f, char *code, size_t cc, char *why, size_t wc)
+{
+    char name[16] = "";
+    analog_path_t p;
+    snprintf(code, cc, "target");
+    if (!bp_json_get(json, "path", name, sizeof(name)) || analog_path_from_name(name, &p) != 0) { snprintf(why, wc, "unknown DAC output"); return SEQ_SPLIT_REFUSE; }
+    const int ch = p == ANALOG_PATH_DAC_3V3 ? 0 : (p == ANALOG_PATH_DAC_5V || p == ANALOG_PATH_CAL1) ? 1 : p == ANALOG_PATH_DAC_12V ? 2 : -1;
+    if (ch < 0) { snprintf(why, wc, "a stimulus plays on 3v3, 5v, 12v or cal1"); return SEQ_SPLIT_REFUSE; }
+    switch (dac_quad_hold_ready(true)) {
+    case 0: break;
+    case 2: snprintf(why, wc, "the analog module is off"); return SEQ_SPLIT_REFUSE;
+    default: snprintf(why, wc, "a stimulus on a DAC output needs the analog v3r2 module (DAC8554) and gateware 49 or later"); return SEQ_SPLIT_REFUSE;
+    }
+    path_known();
+    if (s.path != (int8_t)p || s.ch != (int8_t)dac_quad_path_channel(p)) {
+        snprintf(why, wc, "%s is not routed before the stimulus: set a level first, bp.dac_output(\"%s\", 0), in setup() or before the run", name, name);
+        return SEQ_SPLIT_REFUSE;
+    }
+    const char *low = dac_quad_low_check_stream(adc_range_get() == ADC_RANGE_LOW, ch);
+    if (low) { snprintf(why, wc, "%s", low); return SEQ_SPLIT_REFUSE; }
+    s.dac_idle = false;
+    seq_dacstim_start(f, (unsigned)ch, 0, 0, 0);
+    code[0] = '\0';
+    return SEQ_SPLIT_BOUNDED;
+}
+
 /* adc_read without a range (f: the static split). The handler routes the source (relays over I2C) and waits
    20 ms before its capture: bounded only when the plan has had the source routed for that long already (the
    state before the run, or an earlier dac_output to cal1), so routing it again changes nothing. The frame is
@@ -431,6 +460,7 @@ int seq_pod_split_prep(void *ctx, const char *json, uint8_t sec, uint64_t t, seq
     char verb[24];
     if (!bp_json_get(json, "cmd", verb, sizeof(verb))) return SEQ_SPLIT_BEST;
     if (!strcmp(verb, "dac_out")) return prep_dac(json, t, f, code, cc, why, wc);
+    if (!strcmp(verb, "dac_stim")) return prep_dacstim(json, f, code, cc, why, wc);
     if (!strcmp(verb, "adc_read")) return prep_adc(json, t, f, why, wc);
     static const char *const bus[] = { "spi_xfer", "i2c_xfer", "spi_start", "i2c_start", "spi_stop", "i2c_stop", "fpga_image", 0 };
     for (const char *const *v = bus; *v; v++) if (!strcmp(*v, verb)) return prep_bus(verb, json, f, why, wc);

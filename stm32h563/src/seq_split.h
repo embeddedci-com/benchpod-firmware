@@ -93,8 +93,10 @@ static inline const char *seq_res_name(unsigned res)
    I2C   [nw]                                                                             the write waited for, the bus recovered on a failure (i2c.write)
    SENSOR [slot][type][duration us x4 LE]                                                 the sensor manager's faults as the handler leaves them (sensor.fault, type 0: fault_clear)
    READ  (none)                                                                           the read's reply (SEQ_FF_READ) is the value: the 14 pins' levels
+   DACSTIM [channel]                                                                      a DAC8554 channel streams the waveform memory (a DAC stimulus's start)
    GPIO mask hi bit 7 and STEP flags bit 7: the plan put an ended step train away before this step. */
-enum { SEQ_PO_GPIO = 1, SEQ_PO_STEP, SEQ_PO_LEVEL, SEQ_PO_DAC, SEQ_PO_POWER, SEQ_PO_ADC, SEQ_PO_SPI, SEQ_PO_I2C, SEQ_PO_SENSOR, SEQ_PO_READ };
+enum { SEQ_PO_GPIO = 1, SEQ_PO_STEP, SEQ_PO_LEVEL, SEQ_PO_DAC, SEQ_PO_POWER, SEQ_PO_ADC, SEQ_PO_SPI, SEQ_PO_I2C, SEQ_PO_SENSOR, SEQ_PO_READ,
+       SEQ_PO_DACSTIM };
 #define SEQ_PO_GPIO_LEN   5u
 #define SEQ_PO_STEP_LEN   8u
 #define SEQ_PO_LEVEL_LEN  3u
@@ -104,6 +106,46 @@ enum { SEQ_PO_GPIO = 1, SEQ_PO_STEP, SEQ_PO_LEVEL, SEQ_PO_DAC, SEQ_PO_POWER, SEQ
 #define SEQ_PO_BUS_LEN    2u   /* SPI, I2C */
 #define SEQ_PO_SENSOR_LEN 7u
 #define SEQ_PO_READ_LEN   1u
+#define SEQ_PO_DACSTIM_LEN 2u
+
+/* A stimulus on a DAC output (phase 5c-2b; analog v3r2, the DAC8554). Its start writes what dac_start_prep and
+   fpga_start_dac write: DAC_CTRL flags 1 (the stream's control byte, the channel's), DAC_CTRL with the SCLK mode (flags
+   4, bit 3 the 24 MHz mode; flags 0 on gateware without the switch: it changes nothing), then START_DAC [period LE]
+   [divider on the wire LE]; the effect is START_DAC's. Its end or stop writes STOP_DAC, then the channel's level
+   (DAC_CTRL flags 2, as dac_quad_hold after a stop): the engine stops at once and an idle engine sends the level at once.
+   Built inline: the planner, the third part and the executor each use them (one W25Q image never calls another). */
+#define SEQ_DACSTIM_START_LEN 18u
+#define SEQ_DACSTIM_END_LEN    8u
+static inline void seq_dacstim_start(seq_frame_t *f, unsigned ch, uint16_t period, uint16_t div, uint8_t sclk)
+{
+    const uint8_t ctrl = (uint8_t)(0x10u | (ch << 1));
+    const uint8_t b[SEQ_DACSTIM_START_LEN] = { 5, 0x38u, 0x01u, ctrl, 0, 0,   5, 0x38u, sclk, 0, 0, 0,
+                                               5, 0x11u, (uint8_t)period, (uint8_t)(period >> 8), (uint8_t)div, (uint8_t)(div >> 8) };
+    for (unsigned i = 0; i < sizeof(*f); i++) ((uint8_t *)f)[i] = 0;
+    f->kind = SEQ_FK_FPGA;
+    f->res = SEQ_RES_FPGA;
+    f->flags = SEQ_FF_DAC;
+    f->eff = 2;
+    for (unsigned i = 0; i < SEQ_DACSTIM_START_LEN; i++) f->b[i] = b[i];
+    f->len = SEQ_DACSTIM_START_LEN;
+    f->b[f->len] = SEQ_PO_DACSTIM;
+    f->b[f->len + 1u] = (uint8_t)ch;
+    f->plen = SEQ_PO_DACSTIM_LEN;
+}
+static inline void seq_dacstim_end(seq_frame_t *f, unsigned ch, uint16_t code)
+{
+    const uint8_t b[SEQ_DACSTIM_END_LEN] = { 1, 0x12u,   5, 0x38u, 0x02u, (uint8_t)(0x10u | (ch << 1)), (uint8_t)code, (uint8_t)(code >> 8) };
+    for (unsigned i = 0; i < sizeof(*f); i++) ((uint8_t *)f)[i] = 0;
+    f->kind = SEQ_FK_FPGA;
+    f->res = SEQ_RES_FPGA;
+    f->flags = SEQ_FF_DAC;
+    f->eff = 1;
+    for (unsigned i = 0; i < SEQ_DACSTIM_END_LEN; i++) f->b[i] = b[i];
+    f->len = SEQ_DACSTIM_END_LEN;
+    const uint8_t po[SEQ_PO_DAC_LEN] = { SEQ_PO_DAC, (uint8_t)ch, (uint8_t)code, (uint8_t)(code >> 8) };
+    for (unsigned i = 0; i < SEQ_PO_DAC_LEN; i++) f->b[f->len + i] = po[i];
+    f->plen = SEQ_PO_DAC_LEN;
+}
 
 /* Levels of a step (seq_pstep_t.level). */
 enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1, SEQ_LV_HARD = 2 };

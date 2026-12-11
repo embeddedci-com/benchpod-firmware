@@ -4939,7 +4939,7 @@ How it runs:
   It comes before every other window of the body; when the trigger or the first step is too close to t0 for
   that, the pod starts the capture earlier and the result's `pre_us` says how much.
 * The capture ends by itself after the planned number of samples: `post_us` after the planned end of the
-  body's last step (its change plus the time its resource stays busy, a step train for example), or when the
+  body's last step (its change plus the time its resource stays busy: a step train, or a stimulus playing its program), or when the
   sample memory for that rate is full. The body's steps do not wait for it. After `finally` the pod waits
   for the end and puts the samples where `capture_read` finds them.
 * The run's result gets a `capture` object; the run's `ok` and `status` do not depend on it.
@@ -5141,7 +5141,7 @@ tick's time does not count as a monitor gap, up to its planned cost. The tick st
 Refusals before the run, `BP0117` `seq_stimulus_unavailable` with a reason: `target` (no running instance of that
 name, or no such param), `segments` (a segment's numbers out of range or not known before the run, more than 64
 segments or 256 points), `too_many` (more than 4 stimuli), `stim_loaded` (a loaded stimulus,
-`sensor_stimulus_start`, drives that param now). A stimulus on a DAC output is not supported yet.
+`sensor_stimulus_start`, drives that param now). The reasons for a DAC output are below.
 
 The result has `sensor_tick` (`tick_hz` its rate, `ticks`, `slipped` ticks more than 50 us late, `max_slip_us`, `max_us` the
 longest tick, `planned_us` its planned cost, `errors`)
@@ -5152,6 +5152,56 @@ and `stimuli`, one per `stimulus()`: `target`, `name`, `step`, `line`, `repeat`,
 are format version 5.
 
 Feature `sequence_stimulus` (rev 40).
+
+<a id="stimulus-dac"></a>
+### Stimulus on a DAC output
+
+`stimulus(output, *segments, repeat=False, name=None, rate=None)` with `output` one of `"3v3"`, `"5v"`, `"12v"`
+or `"cal1"` plays the segments on that DAC output (analog v3r2 module or later). The pod renders them into the
+DAC's waveform memory (2048 samples) before the run, and the stimulus's step starts the waveform at its planned
+time, like a bounded call. The segments, `repeat=` and `name=` are the ones above.
+
+```python
+def sweep(bp):
+    with setup():
+        bp.dac_output("cal1", 0)                            # routes cal1 (and sets the level it starts from)
+    try:
+        stimulus("cal1", ramp(0, 1.5, 10 * ms), hold(1.5, 2 * ms))
+        sleep(5 * ms)
+        v = bp.adc_read("cal1")                             # the ramp, about halfway
+        sleep(20 * ms)
+    finally:
+        stimulus_stop("cal1")
+```
+
+- **Rate:** the fastest rate that holds the whole program in the waveform memory, at most `rate=` (samples per
+  second, known before the run) and at most the DAC's own limit (about 600 kS/s). A program that ends gets 2048 -
+  41 samples; one with `repeat=True` loops one pass of 2048 samples or fewer. The result has the rate it played at.
+- **Resolution:** the program is refused when it does not fit at the slowest rate (731 S/s, so about 2.7 s for a
+  program that ends), or when a part is too fast for the rate: a ramp needs 8 samples, a sine's or saw's period 16,
+  a pulse's high and low part 2 each. The error says the longest program that fits.
+- **End:** when the program ends, the DAC holds its last value (written at that time by the executor).
+  `stimulus_stop(output)` and the body's end stop the waveform and hold the level it was playing; `bp.dac_stop()`
+  stops it as it stops any waveform. `stimulus_done(output)` works as above.
+- **One at a time:** a sequence has one stimulus on a DAC output (the DAC plays one waveform). The output must be
+  routed before the stimulus, by `bp.dac_output(output, v)` in `setup()`, before the run, or earlier in the body.
+  While the stimulus can play, nothing else may move the DAC: `bp.dac_output`, `bp.analog_path`, `bp.current_out`,
+  `bp.adc_range`, `bp.fpga_image` and the calibration are refused after it in the body, in a task, in a fault set or
+  a monitor (`BP0114` `seq_resource_shared`, resource `dac_path`), and so is `max_duration` on the DAC or the
+  4-20 mA output. They are fine before it, in `finally` and in `safe_state()`.
+
+Refusals before the run, `BP0117` `seq_stimulus_unavailable` with a reason: `target` (an unknown output, the output
+not routed, a level outside the DAC limits, the analog module off, no DAC8554 or gateware without DAC_CTRL),
+`resolution` (see above), `engine_busy` (a second stimulus on a DAC output, or a DAC waveform or control loop
+playing when the run is prepared: `bp.dac_stop()` first; loading the sequence's code from the W25Q stops a waveform
+left playing, and that counts as playing until `dac_stop`, `dac_output` or another waveform sets the DAC), `segments` (as above, or `rate=` not a number known
+before the run).
+
+The entry in `stimuli` has `dac` (`rate_hz`, `samples` in the waveform memory, `program_samples` of them the
+program's), no `ticks`, `stopped` as above plus `"dac_stop"`, `end_late_us` (the end's or stop's level write after
+its time) and `last` (the level it ended on). A stimulus on a DAC output alone runs no sensor tick.
+
+Feature `sequence_stimulus_dac` (rev 41).
 
 ### Commands a sequence can call
 

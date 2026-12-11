@@ -164,6 +164,14 @@ typedef struct {
     /* The instruction cache's misses since the last clear (clear: start again). The executor clears it after a hard
        step's status read and reads it at the next arm (timing.fpga.cache_misses). NULL: not reported. */
     uint32_t (*misses)(void *ctx, bool clear);
+    /* A stimulus on a DAC output (phase 5c-2b; any NULL: refused). plan (prepare): the rate the waveform memory plays at for
+       *rate S/s asked, the START_DAC divider on the wire and the DAC_CTRL SCLK flags; 0, -1 no DAC8554 or gateware without
+       DAC_CTRL, -2 the analog module is off, -3 a DAC waveform or the control loop runs. code: channel ch's calibrated code
+       for `volts` (prepare, and the executor's stop). load (prepare): the pod's DAC limits for [vmin, vmax] on `path` (-1,
+       why), then the n codes into the waveform memory (-2). */
+    int      (*dac_plan)(void *ctx, double *rate, uint16_t *div_wire, uint8_t *sclk);
+    uint16_t (*dac_code)(void *ctx, int ch, double volts);
+    int      (*dac_load)(void *ctx, const char *path, double vmin, double vmax, const uint16_t *codes, unsigned n, char *why, size_t wc);
 } seq_hooks_t;
 enum { SEQ_UART_CHECK = 0, SEQ_UART_BEGIN, SEQ_UART_READ, SEQ_UART_END };
 
@@ -501,22 +509,36 @@ typedef struct {
     uint8_t   slot, pidx;             /* the sensor instance's slot and the param's index */
     uint8_t   tgt;                    /* the first stimulus on the same target (the stops and stimulus_done) */
     uint8_t   state;                  /* SEQ_STS_* */
-    uint8_t   repeat, stop_step;      /* stopped by: 1 a stimulus_stop step, 2 another stimulus on the target, 3 the run's end */
+    uint8_t   repeat, stop_step;      /* stopped by: 1 a stimulus_stop step, 2 another stimulus on the target, 3 the run's end
+                                         (a DAC's: the body's end), 4 bp.dac_stop */
     uint64_t  start;                  /* ticks */
     int32_t   start_us, stop_us;      /* from the body's first t0 (-1 none) */
     uint32_t  ticks, late;            /* ticks it was stepped by, of them late by more than a period */
     double    dur;                    /* one pass (s) */
     double    last;                   /* the last value it set */
+    /* a stimulus on a DAC output (5c-2b): the waveform memory plays it, a timer or a stop writes the level it ends on */
+    uint8_t   dac;                    /* 1 + the DAC8554 channel (0 3v3, 1 5v or cal1, 2 12v); 0 a sensor's */
+    uint16_t  code_end;               /* the program's last sample */
+    uint16_t  n, nreal;               /* samples in the waveform memory; of them the program's (the rest repeat the last) */
+    int32_t   end_late_us;            /* the end's or stop's level write after its time (-1 none) */
+    double    rate;                   /* the rate it plays at (S/s) */
+    double    tstep;                  /* the program's seconds per sample (repeat: one pass / n) */
 } seq_stim_t;
 typedef struct {
     uint8_t    n, ninst;              /* stimuli, sensor instances they drive */
     uint8_t    last[SQ_STIM_MAX];     /* by target (seq_stim_t.tgt): 1 + the stimulus started on it last, 0 none */
+    int8_t     dac;                   /* the stimulus on a DAC output (one per program), -1 none */
     uint32_t   tick_max;              /* ticks: the longest tick */
     uint32_t   tick_plan_ns;          /* what prepare planned one tick at */
     uint8_t    tick_hz;               /* and its rate (100, 50, 40, 20, 10) */
+    uint64_t   dac_due;               /* the DAC stimulus's end: its last level written then (ticks, UINT64_MAX none) */
     seq_stim_t s[SQ_STIM_MAX];
 } seq_stims_t;
+/* seq_pstep_t.md of a step the DAC stimulus's bookkeeping follows (its STIM step: started; a bp.dac_stop: it ended) */
+#define SEQ_MD_STIM 0x7F
 bool seq_stim_done(const struct seq_run *r, unsigned k);   /* stimulus_done (seq_run.c) */
+/* A step the planner places like a call: a call, or a stimulus on a DAC output (its STIM step has the start frame). */
+static inline bool seq_placed(const seq_pstep_t *st) { return st->kind == SQ_K_CALL || (st->kind == SQ_K_STIM && st->frame != SQ_NONE); }
 
 typedef struct seq_run {
     seq_hooks_t h;

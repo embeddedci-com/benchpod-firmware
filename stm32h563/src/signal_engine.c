@@ -495,6 +495,10 @@ static void log_dac_samples(uint32_t total) {
 static bool s_cotrig_pending;
 static int dac_quiesce(bool force);
 static int quad_stream_ctrl(void);
+/* A waveform or loop was playing when a W25Q session (an XIP image load: a sequence's compile or prepare) or an image
+   swap stopped it, and nothing set the DAC since: a stimulus on a DAC output is refused as for a playing one (the user
+   did not stop it). Cleared by dac_stop, a DAC start and a held level. */
+static bool s_dac_cut;
 static int dac_start_prep(void);
 #if defined(BENCHPOD_EMI_TEST)
 /* The table dac_generate16 last loaded and started, for dac_restart_generated; 0 = none (any
@@ -1216,6 +1220,7 @@ static int quad_stream_ctrl(void) {
    >= DAC_SCLK_SWITCH_MIN_GW, the SCLK mode in s_dac_sclk24 (DAC_CTRL flags bit2, the mode in bit3),
    which the gateware takes at this start.  Older gateware has one fixed SCLK. */
 static int dac_start_prep(void) {
+    s_dac_cut = false;
     int rc = quad_stream_ctrl();
     if (rc != 0) return rc;
     if (s_fpga_version >= DAC_SCLK_SWITCH_MIN_GW)
@@ -1263,9 +1268,31 @@ void dac_quad_hold_note(int ch, uint16_t code) {
     quad_note(ch, code);
 }
 
+void dac_quad_stream_note(int ch) {
+    dac_timed = false;
+    if (ch == DAC_QUAD_C) s_quad_c_known = false;
+    if (ch >= DAC_QUAD_A && ch <= DAC_QUAD_C) s_quad_live |= (uint8_t)(1u << ch);
+}
+
+int dac_stim_plan(double *rate, uint16_t *div_wire, uint8_t *sclk) {
+    const int r = dac_quad_hold_ready(false);
+    if (r) return r == 3 ? -3 : -r;
+    if (s_dac_cut) return -3;   /* the sequence's image load stopped a waveform the user left playing */
+    const dac_rate_plan_t p = dac_replay_plan_ex(DAC_CLK_HZ, (float)*rate, false, s_fpga_version, dac_fast_io());
+    *rate = (double)DAC_CLK_HZ / (double)dac_sample_clocks_mode(p.divider, false, s_fpga_version, p.sclk24);
+    *div_wire = dac_divider_wire(p.divider, s_fpga_version);
+    *sclk = s_fpga_version >= DAC_SCLK_SWITCH_MIN_GW ? (p.sclk24 ? 0x0Cu : 0x04u) : 0u;
+    return 0;
+}
+
+int dac_stim_load(const uint16_t *codes, unsigned n) {
+    return fpga_load_wave((const uint8_t *)codes, (size_t)n * 2u);
+}
+
 /* dac_set_constant16 on v3r2: one frame on the selected channel instead of a looped 1-sample
    stream, so the DAC engine stays free.  A stream plays to that same channel: stop it first. */
 static int dac_quad_hold(uint16_t code) {
+    s_dac_cut = false;
     if (dac_quiesce(false) != 0) return -1;
     dac_timed = false;
     if (s_quad_ch == DAC_QUAD_NONE) {
@@ -1935,7 +1962,11 @@ void signal_engine_caps(signal_engine_caps_t *out) {
 void signal_engine_quiesce_psram_masters(void) {
     /* 1. Halt the deep-replay reader AND the closed loop (STOP_DAC drops dac_psram_run / the DAC
           engine; also releases the resident top-of-PSRAM deep-DAC reservation). */
+    uint8_t st0 = 0;
+    const bool ran = fpga_status_read(&st0) == 0 && (st0 & STATUS_DAC_RUN);
+    const bool cut = s_dac_cut;   /* one sequence loads several images: the first load's stop stays known */
     dac_stop();
+    s_dac_cut = cut || ran;
 
     /* 2. Wait for the gateware to report no DAC running and no capture busy, and for the writer to
           have drained (BUSY high = idle) — i.e. every PSRAM master back in its CS-high S_IDLE state,
@@ -2199,6 +2230,7 @@ bool signal_engine_dac_run_bit(void) {
 
 void dac_stop(void) {
     dac_timed = false;
+    s_dac_cut = false;
 #if defined(BENCHPOD_EMI_TEST)
     s_dac_ps_playing = false;
 #endif

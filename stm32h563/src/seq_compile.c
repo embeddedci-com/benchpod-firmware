@@ -118,7 +118,7 @@ typedef struct {
     /* stimuli (version 5): their targets (STR records); a stimulus's entries wait at the end of the output (sg) until
        its SEGS record is written */
     uint16_t   stim_tgt[SQ_STIM_MAX];
-    uint8_t    nstim, sg_n;
+    uint8_t    nstim, sg_n, stim_dac;   /* stim_dac: a stimulus on a DAC output was compiled (one per program) */
     uint8_t   *sg;
 } cc_t;
 
@@ -1943,7 +1943,8 @@ CC_NOINLINE static int parse_seg(cc_t *cc, unsigned depth)
     return 0;
 }
 
-/* At `stimulus`: stimulus(target, *segments, repeat=False, name=None), its SEGS record and STIM step. */
+/* At `stimulus`: stimulus(target, *segments, repeat=False, name=None, rate=None), its SEGS record and STIM step. The target is
+   "instance.param" (an emulated sensor) or a DAC output (rate= only there). */
 static int parse_stimulus(cc_t *cc, uint8_t sec, const seq_tok_t *t)
 {
     if (cc->nstim >= SQ_STIM_MAX) return stim_fail(cc, t, "too_many", "a sequence has at most 4 stimuli", NULL, "use one stimulus with more segments");
@@ -1953,9 +1954,16 @@ static int parse_stimulus(cc_t *cc, uint8_t sec, const seq_tok_t *t)
     const int n = seq_lex_string(&cc->lx, &tt, cc->tmp, CC_TMP - 1u);
     if (n < 1 || n > 65) return stim_fail(cc, &tt, "target", "a stimulus's target is \"instance.param\"", NULL, NULL);
     cc->tmp[n] = 0;
-    if (!memchr(cc->tmp, '.', (size_t)n))
-        return fail_tok(cc, SEQ_E_NOT_YET, &tt, "a stimulus on a DAC output comes in a later firmware", NULL, NULL,
-                        "drive an emulated sensor's value: stimulus(\"env.temperature_c\", ...)");
+    uint8_t flags = 0;
+    if (!memchr(cc->tmp, '.', (size_t)n)) {   /* a DAC output: the DAC's waveform memory holds one program */
+        static const char *const k_dac[] = { "3v3", "5v", "12v", "cal1" };
+        unsigned d = 0;
+        while (d < 4u && strcmp((const char *)cc->tmp, k_dac[d])) d++;
+        if (d == 4u) return stim_fail(cc, &tt, "target", "a stimulus's target is a DAC output (\"3v3\", \"5v\", \"12v\", \"cal1\") or \"instance.param\"", NULL, NULL);
+        if (cc->stim_dac) return stim_fail(cc, &tt, "engine_busy", "a sequence has one stimulus on a DAC output (the DAC plays one program)", NULL,
+                                           "put both parts in one stimulus: its segments play in order");
+        flags |= SQ_SG_DAC;
+    }
     uint16_t tgt;
     TRY(const_str(cc, cc->tmp, (size_t)n, &tgt));
     TRY(advance(cc));
@@ -1965,8 +1973,7 @@ static int parse_stimulus(cc_t *cc, uint8_t sec, const seq_tok_t *t)
     cc->cap = cap0 - room;
     cc->sg = cc->out + cc->cap;
     cc->sg_n = 0;
-    uint16_t name = SQ_NONE;
-    uint8_t flags = 0;
+    uint16_t name = SQ_NONE, rate = SQ_NONE;
     unsigned items = 0;
     int rc = 0;
     while (rc == 0 && is_op(cc, LX_COMMA)) {
@@ -1980,15 +1987,20 @@ static int parse_stimulus(cc_t *cc, uint8_t sec, const seq_tok_t *t)
             if (!strcmp(an, "repeat") && (is_kw(cc, &at, "True") || is_kw(cc, &at, "False"))) {
                 if (is_kw(cc, &at, "True")) flags |= SQ_SG_REPEAT;
                 rc = advance(cc);
+            } else if (!strcmp(an, "rate") && (flags & SQ_SG_DAC) && rate == SQ_NONE) {   /* the DAC's sample rate (S/s): its highest */
+                ety_t ty;
+                if ((rc = parse_expr(cc, &ty, &rate)) != 0) break;
+                if (ty.defer || !is_arith_ty(ty.ty))
+                    rc = stim_fail(cc, &at, "segments", "rate= is a number known before the run (samples per second)", NULL, "rate=20_000");
             } else if (!strcmp(an, "name") && at.k == TK_STR) {
                 const int m = seq_lex_string(&cc->lx, &at, cc->tmp, CC_TMP - 1u);
                 if (m < 1 || m > 31) { rc = fail_tok(cc, SEQ_E_SYNTAX, &at, "a stimulus's name has 1 to 31 characters", NULL, NULL, NULL); break; }
                 if ((rc = const_str(cc, cc->tmp, (size_t)m, &name)) == 0) rc = advance(cc);
-            } else rc = fail_tok(cc, SEQ_E_SYNTAX, &at, "stimulus() takes the target, the segments, then repeat=True or False and name=\"...\"",
+            } else rc = fail_tok(cc, SEQ_E_SYNTAX, &at, "stimulus() takes the target, the segments, then repeat=True or False, name=\"...\" and (a DAC output) rate=",
                                  NULL, NULL, "stimulus(\"env.temperature_c\", ramp(20, 80, 1.0), repeat=True)");
             continue;
         }
-        if (flags || name != SQ_NONE) { rc = fail_tok(cc, SEQ_E_SYNTAX, &cc->tok, "the segments go before repeat= and name=", NULL, NULL, NULL); break; }
+        if ((flags & SQ_SG_REPEAT) || name != SQ_NONE || rate != SQ_NONE) { rc = fail_tok(cc, SEQ_E_SYNTAX, &cc->tok, "the segments go before repeat= and name=", NULL, NULL, NULL); break; }
         rc = parse_seg(cc, 0);
         items++;
     }
@@ -2003,11 +2015,12 @@ static int parse_stimulus(cc_t *cc, uint8_t sec, const seq_tok_t *t)
     memmove(r + 12, cc->sg, SQ_SEG_SIZE * cc->sg_n);
     r[0] = (uint8_t)total; r[1] = (uint8_t)(total >> 8); r[2] = SQ_REC_SEGS; r[3] = 0;
     r[4] = (uint8_t)tgt; r[5] = (uint8_t)(tgt >> 8); r[6] = (uint8_t)name; r[7] = (uint8_t)(name >> 8);
-    r[8] = flags; r[9] = cc->sg_n; r[10] = 0; r[11] = 0;
+    r[8] = flags; r[9] = cc->sg_n; r[10] = (uint8_t)rate; r[11] = (uint8_t)(rate >> 8);
     const uint16_t off = (uint16_t)cc->len;
     cc->len += total;
     const unsigned k = cc->nstim++;
     cc->stim_tgt[k] = tgt;
+    if (flags & SQ_SG_DAC) cc->stim_dac = 1;
     return emit_step(cc, sec, SQ_K_STIM, (uint16_t)k, t->line, t->col, 0, off, 0, NULL);
 }
 

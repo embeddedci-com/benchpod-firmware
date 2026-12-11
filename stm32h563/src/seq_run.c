@@ -1486,11 +1486,82 @@ SEQ_COLD static void md_update(seq_run_t *r)
         if (r->fsx->s[k].off_due != UINT64_MAX && d < r->md_min) r->md_min = d;
     }
     if (r->fsx && r->fsx->epoll < r->md_min) r->md_min = r->fsx->epoll;   /* the edge set's latch poll */
+    if (r->stx && r->stx->dac_due < r->md_min) r->md_min = r->stx->dac_due;   /* the DAC stimulus's end */
+}
+
+/* ---- the stimulus on a DAC output (5c-2b): the waveform memory plays it from its STIM step's start frame ---- */
+
+/* Its value and code at `now`: the sample the waveform memory plays then (it ends on the program's last). */
+SEQ_COLD static uint16_t dac_level(const seq_run_t *r, seq_stim_t *s, uint64_t now)
+{
+    const double el = now > s->start ? (double)(now - s->start) / (double)SEQ_TICKS_PER_S : 0;
+    uint32_t k = (uint32_t)(el * s->rate);
+    if (s->repeat) k %= s->n ? s->n : 1u;
+    if (!s->repeat && k + 1u >= s->nreal) { s->last = sd_stim_value(&s->st, 0, s->dur); return s->code_end; }
+    s->last = sd_stim_value(&s->st, 0, (double)k * s->tstep);
+    return r->h.dac_code ? r->h.dac_code(r->h.ctx, s->dac - 1, s->last) : s->code_end;
+}
+
+/* It ends (why 0: its program's end, the timer; 1 stimulus_stop, 3 the body's end): the waveform stops and the DAC
+   holds the level it played (STOP_DAC, DAC_CTRL hold), the state the handler records. */
+SEQ_COLD static void dac_end(seq_run_t *r, uint8_t why)
+{
+    seq_stims_t *sx = r->stx;
+    seq_stim_t *s = &sx->s[sx->dac];
+    if (s->state != SEQ_STS_RUN) return;
+    const uint64_t now = now_ext(r);
+    const bool natural = !s->repeat && now >= sx->dac_due;
+    const uint64_t at = natural ? sx->dac_due : now;
+    sx->dac_due = UINT64_MAX;
+    uint16_t code = s->code_end;
+    if (natural) s->last = sd_stim_value(&s->st, 0, s->dur);   /* the program's last sample */
+    else code = dac_level(r, s, at);
+    seq_frame_t f;
+    seq_dacstim_end(&f, (unsigned)(s->dac - 1), code);
+    int rc = -1;
+    if (r->h.split_exec) {
+        const uint32_t m = r->h.mask ? r->h.mask(r->h.ctx) : 0u;
+        rc = r->h.split_exec(r->h.ctx, &f);
+        if (r->h.unmask) r->h.unmask(r->h.ctx, m);
+    }
+    const uint64_t done = now_ext(r);
+    if (rc == 0 && r->h.split_post) { double v; char w[8]; r->h.split_post(r->h.ctx, &f, &v, w, sizeof(w)); }
+    if (rc != 0) fault_as(r, s->step, "", "the DAC stimulus's end level could not be written", SEQ_FM_NONE);
+    s->state = natural ? SEQ_STS_END : SEQ_STS_STOP;
+    s->stop_step = natural ? 0u : why;
+    s->stop_us = natural ? s->start_us + (int32_t)(s->dur * 1e6 + 0.5) : sto_us((int64_t)(now - r->t0b));
+    s->end_late_us = sto_us((int64_t)(done > at ? done - at : 0));
+    md_update(r);
+}
+
+/* Its STIM step's start frame went out (eff: the START_DAC frame's effect), or a bp.dac_stop ended it. */
+SEQ_COLD static void dac_md(seq_run_t *r, const seq_pstep_t *st, unsigned i, uint64_t eff)
+{
+    seq_stims_t *sx = r->stx;
+    if (!sx || sx->dac < 0 || r->res[i].ran != 1) return;
+    seq_stim_t *s = &sx->s[sx->dac];
+    if (st->kind == SQ_K_STIM) {
+        s->state = SEQ_STS_RUN;
+        s->start = eff;
+        s->start_us = sto_us((int64_t)(eff - r->t0b));
+        s->stop_us = -1;
+        s->stop_step = 0;
+        sx->last[s->tgt] = (uint8_t)(sx->dac + 1);
+        if (!s->repeat) sx->dac_due = eff + (uint64_t)((double)(s->nreal - 1u) / s->rate * (double)SEQ_TICKS_PER_S + 0.5);
+    } else if (s->state == SEQ_STS_RUN) {   /* bp.dac_stop: the DAC is the handler's again */
+        (void)dac_level(r, s, eff);
+        s->state = SEQ_STS_STOP;
+        s->stop_step = 4u;
+        s->stop_us = sto_us((int64_t)(eff - r->t0b));
+        sx->dac_due = UINT64_MAX;
+    }
+    md_update(r);
 }
 
 /* A body step that writes an output with a timer ran (its effect at `eff`): start it or stop it. */
 SEQ_COLD static void md_step(seq_run_t *r, const seq_pstep_t *st, unsigned i, uint64_t eff)
 {
+    if (st->md == SEQ_MD_STIM) { dac_md(r, st, i, eff); return; }
     seq_md_t *m = &r->md[st->md];
     if (r->res[i].ran != 1) return;
     if (st->sf & SEQ_S5_MD_START) {
@@ -1531,6 +1602,7 @@ SEQ_COLD static void md_expire(seq_run_t *r, uint64_t now)
     for (unsigned k = 0; r->fsx && k < r->fsx->n; k++)
         if ((int)k == r->fs_edge && r->fsx->armed == SEQ_FSA_TIMED && r->fsx->s[k].off_due <= now + ns_ticks(SEQ_FS_HOFF_LEAD_NS)) fs_hard_off(r, k);
         else if (r->fsx->s[k].off_due <= now) fs_switch(r, k, false, SQ_NONE, SEQ_FSS_DURATION);   /* a fault set's duration= */
+    if (r->stx && r->stx->dac_due <= now) dac_end(r, 0);
     for (unsigned k = 0; k < r->nmd; k++) {
         seq_md_t *m = &r->md[k];
         if (!m->active || m->expiry > now) continue;
@@ -1618,6 +1690,10 @@ SEQ_COLD static void stim_step(seq_run_t *r, const seq_pstep_t *st)
 {
     seq_stims_t *sx = r->stx;
     if (!sx || st->id >= sx->n) return;
+    if (sx->s[st->id].dac) {   /* the DAC's: its start frame (dac_md); a stop holds the level it plays */
+        if (st->kind == SQ_K_STIM_STOP) dac_end(r, 1);
+        return;
+    }
     const uint64_t now = now_ext(r);
     const int32_t us = sto_us((int64_t)(now - r->t0b));
     const unsigned tg = sx->s[st->id].tgt;
@@ -2053,6 +2129,7 @@ SEQ_COLD static int sec_end(seq_run_t *r)
         mark_reset(r);
         r->body_end = now_ext(r);
         mon_stop(r, r->body_end);
+        if (r->stx && r->stx->dac >= 0) dac_end(r, 3);   /* the body's end stops the DAC stimulus, on the level it plays */
         if (!safe) fs_all_off(r);
         r->phase = safe ? SEQ_PH_SAFE : SEQ_PH_FINALLY;
         r->next = r->post_next = safe ? r->safe0 : r->fin0;

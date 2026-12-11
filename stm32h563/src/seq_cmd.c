@@ -270,6 +270,7 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
                             .hard_status = p->hard_status, .hard_edge = p->hard_edge, .wait_pin = p->wait_pin, .uart = p->uart, .can = p->can,
                             .fs_edge_avail = p->fs_edge_avail, .fs_edge_hit = p->fs_edge_hit,
                             .sensor_param = p->sensor_param, .sensor_tick = p->sensor_tick, .sensor_cost = p->sensor_cost,
+                            .dac_plan = p->dac_plan, .dac_code = p->dac_code, .dac_load = p->dac_load,
                             .link = h_link, .sleep_until = p->sleep_until ? h_sleep_until : NULL,
                             .serve = p->serve ? h_serve : NULL, .misses = p->misses ? h_misses : NULL };
     seq_err_t err;
