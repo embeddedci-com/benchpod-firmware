@@ -4721,9 +4721,10 @@ The result gets `prints` (in the order they ran) and `prints_dropped`:
   line's planned time: microseconds since the body's start in the body and in tasks (like the steps' times
   plus `anchor_us`), since the section's start in `finally`, the time it ran in `setup`.
 - A print is not timed and never delays a step: it runs as soon as the step before it is done, in the time
-  before the next step. When the next step's window is closer than 100 us, it takes no numbers then and the
-  line shows the reads' last values. It goes in `setup()`, the body, a task, a called function and `finally`;
-  not in `safe_state()` or a fault set's block (`BP0097`).
+  before the next step, and copies its numbers then (loop variables, variables and parameters always). A
+  bounded read's value comes with its post operation, which waits when the next step's window is closer than
+  100 us: a value from such a read is `?` in the text. It goes in `setup()`, the body, a task, a called
+  function and `finally`; not in `safe_state()` or a fault set's block (`BP0097`).
 - Limits: 8 values in one print, 4 of them numbers (`BP0097`); 120 characters of text (cut there); 64 lines a
   run, the rest counted in `prints_dropped` (also the lines the result had no room for). Without a print
   that ran, the result has no `prints`.

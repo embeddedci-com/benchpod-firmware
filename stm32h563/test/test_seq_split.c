@@ -1987,6 +1987,17 @@ static void test_print_hard(void)
     CHECK(strstr(res, "\"t_us\":0,\"text\":\"body A 1.5 b'\\\\x01' [1, 2.5]\"") && strstr(res, "\"t_us\":2000,\"text\":\"mid 7\"") &&
           strstr(res, "\"t_us\":3000,\"text\":\"body B 0.1 0.001 3\"}],\"prints_dropped\":0"), "prints: %s", res);
     seq_run_free(&r);
+    /* review: a loop variable printed right before a step (its window close) is each pass's, not the last */
+    hard_reset();
+    CHECK(prep(&r, "def f(bp):\n    for i in range(3):\n        bp.gpio(3).high()\n        sleep(60 * us)\n        print(\"i\", i, i * 2)\n"
+                   "        bp.gpio(3).low()\n        sleep(1 * ms)\n", NULL, &e) == 0, "prepare loop: %s", e.msg);
+    seq_run_sync(&r);
+    res = r.result ? r.result : "";
+    CHECK(strstr(res, "\"text\":\"i 0 0\"") && strstr(res, "\"text\":\"i 1 2\"") && strstr(res, "\"text\":\"i 2 4\"}],\"prints_dropped\":0"),
+          "loop prints: %s", res);
+    for (unsigned i = 0; i < r.nsteps; i++)
+        if (r.steps[i].kind == SQ_K_CALL) CHECK(r.res[i].ran == 1 && r.res[i].late_ns <= (int32_t)SEQ_HARD_TOL_NS, "loop step %u late %ld", i, (long)r.res[i].late_ns);
+    seq_run_free(&r);
 }
 
 static void test_cap_step(void)

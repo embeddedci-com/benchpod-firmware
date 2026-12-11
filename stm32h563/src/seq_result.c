@@ -408,6 +408,7 @@ static size_t print_text(const seq_run_t *r, const seq_print_t *p, char *t)
         seq_val_t v;
         char et[8];
         if ((p->mask >> a) & 1u) n = put_num(t, n, p->v[j++]);
+        else if ((p->miss >> a) & 1u) n = put(t, n, "?", 1);   /* its read's value was not in yet */
         else if (seq_eval(&env, sq_u16(rec + 16 + 2u * a), &v, et, sizeof(et)) != SEQ_EV_OK) n = put(t, n, "?", 1);
         else if (v.t == SQ_TY_NUM) n = put_num(t, n, v.num);
         else if (v.t == SQ_TY_STR) n = put(t, n, (const char *)v.p, v.n);
@@ -436,7 +437,7 @@ static size_t print_text(const seq_run_t *r, const seq_print_t *p, char *t)
 static void prints_json(bp_emit_t *e, const seq_run_t *r)
 {
     static const char *const sec[] = { "setup", "body", "finally", "safe_state", "finally", "finally", "fault_set", "task" };
-    unsigned cut = r->prints_dropped;
+    unsigned long cut = r->prints_dropped;
     bp_emit_raw(e, ",\"prints\":[");
     for (unsigned k = 0; k < r->nprint; k++) {
         const seq_print_t *p = &r->prints[k];
@@ -451,7 +452,7 @@ static void prints_json(bp_emit_t *e, const seq_run_t *r)
         bp_emit_raw(e, "}");
         if (!bp_emit_ok(e) || bp_emit_len(e) + TAIL_RESERVE + extra0(r) >= e->cap) { bp_emit_rewind(e, mark); cut += r->nprint - k; break; }
     }
-    bp_emit(e, "],\"prints_dropped\":%u", cut);
+    bp_emit(e, "],\"prints_dropped\":%lu", cut);
 }
 
 size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)

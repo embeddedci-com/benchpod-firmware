@@ -29,7 +29,7 @@
 #define SEQ_RESULT_MAX    (24u * 1024u)
 #define SEQ_RDATA_MAX     2048u   /* the reply steps' data objects, for the result; a step's: fpga_ts = its offset + 1 */
 #define SEQ_PRINTS_MAX    64u     /* print() lines kept for the result (seq_print_t each, allocated by the planner) */
-#define SEQ_PRINT_ROOM_NS 100000u /* a print takes its numbers only this far or more before the next masked window */
+#define SEQ_PRINT_ROOM_NS 100000u /* a print runs the post operations (its reads' values) only this far or more before the next masked window */
 #define SEQ_POOL_MAX      (24u * 1024u)
 
 /* Standard or URL base64, padding optional. 0 ok, -1 malformed or out too small. */
@@ -464,7 +464,7 @@ typedef struct {
 typedef struct {
     int32_t  t_us;
     uint16_t step;
-    uint8_t  mask, pad;
+    uint8_t  mask, miss;              /* miss: values whose read was not in yet (shown as ?) */
     double   v[4];
 } seq_print_t;
 
@@ -574,7 +574,8 @@ typedef struct seq_run {
     uint16_t    rdata_len;
     seq_print_t *prints;              /* print() lines (SEQ_PRINTS_MAX, when the program prints) */
     uint8_t     nprint;
-    uint16_t    prints_dropped;       /* print() lines past SEQ_PRINTS_MAX (or no heap) */
+    uint8_t     pr_on, pr_pend;       /* print_now: a read whose post is still to run refuses (res_cb) */
+    uint32_t    prints_dropped;       /* print() lines past SEQ_PRINTS_MAX (or no heap) */
     /* execution */
     uint8_t     phase;                /* SEQ_PH_*: 0 setup, 1 body, 2 finally, 3 safe_state, 4 done */
     struct { SEQ_CUR_FIELDS };        /* the running cursor's (tasks: the others' in tk->c) */
