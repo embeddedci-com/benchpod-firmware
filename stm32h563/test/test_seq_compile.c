@@ -780,8 +780,28 @@ static void test_prints(void)
     bad("def f(bp):\n    print(\"a\" 1)\n", SEQ_E_SYNTAX, "", 2);
 }
 
+/* The wording review (2026-12-10): one sentence in msg, advice in fix. */
+static void fix_has(const char *frag)
+{
+    CHECK(strstr(g_err.fix, frag) != NULL, "fix [%s] lacks [%s] (msg [%s])", g_err.fix, frag, g_err.msg);
+}
+
+static void test_wording(void)
+{
+    bad("def f(bp):\n    bp.gpio(1).pulse(widht=1 * us)\n", SEQ_E_BAD_ARG, "bp.gpio.pulse has no argument `widht`", 2);
+    fix_has("did you mean `width`?");
+    bad("def f(bp):\n    bp.gpio(1).pulse(1 * us, 2, 3)\n", SEQ_E_BAD_ARG, "bp.gpio.pulse has too many arguments", 2);
+    fix_has("its arguments: pin, width, count");
+    bad("def f(bp):\n    bp.gpio().high()\n", SEQ_E_BAD_ARG, "bp.gpio.high needs the argument `pin`", 2);
+    fix_has("its arguments: pin");
+    bad("def f(bp):\n    x = 1 if 2 else 3\n", SEQ_E_SYNTAX, "found `if`", 2);
+    fix_has("use an if/else statement");
+    good("def f(bp):\n    bp.power_on(supply=\"3v3\")\n    bp.power_off(rail=\"3v3\")\n", 2);
+}
+
 int main(void)
 {
+    test_wording();
     test_prints();
     test_capture();
     test_calls();

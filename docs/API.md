@@ -4249,7 +4249,8 @@ for a call that returns a reply (`bp.power_status()`, each pass of a loop its ow
 
 Errors: `BP0097` (`seq_compile_error`, with `line`, `col`, `message`, `fix`), `BP0098`
 (`seq_unknown_builtin`), `BP0099` (`seq_not_supported_yet`), `BP0100` (`seq_bad_argument`, with `step` and
-`line`), `BP0101` (`seq_step_not_timed`), `BP0102` (`seq_time_backwards`), `BP0103` (`seq_too_long`),
+`line`; from the compile, its `fix` names the closest argument to a misspelled keyword, else the command's arguments in
+order), `BP0101` (`seq_step_not_timed`), `BP0102` (`seq_time_backwards`), `BP0103` (`seq_too_long`),
 `BP0104` (`seq_too_many_steps`, with `line`, `detail`, `fix`), `BP0105` (`seq_running`), `BP0106` (`seq_no_program`), `BP0107`
 (`seq_table_mismatch`), `BP0108` (`seq_blob_missing`), `BP0109` (`seq_result_gone`), `BP0110`
 (`seq_schedule_conflict`, with `step`, `line`, `other`, `resource`), `BP0111` (`seq_level_not_met`, with
@@ -5472,7 +5473,7 @@ A queued command that uses a pin or a resource (a bus, the DAC path, the ADC, a 
 task's steps use is refused at push with `seq_resource_shared` (`BP0114`), with the task's step:
 
 ```json
-{"n":1,"code":"BP0114","name":"seq_resource_shared","message":"command 1 uses LA8, which task \"hb\" also uses (step 3, line 4); the task runs next to every command","task":"hb","resource":"LA8","line":4}
+{"n":1,"code":"BP0114","name":"seq_resource_shared","message":"command 1 and task \"hb\" (line 4) both use LA8; the task runs next to every command","task":"hb","resource":"LA8","line":4}
 ```
 
 A command's time is not checked against a task step's: when they meet, the later one runs late (a `timing`
@@ -5516,6 +5517,7 @@ timed body.
 | `set_la_voltage(voltage)` | `la_voltage` | S | none |
 | `power_on(rail, delay?)` | `target_power` | P | none |
 | `power_off(rail, delay?)` | `target_power` | P | none |
+
 | `power_status()` | `power_status` | R | reply |
 | `target_status()` | `target_status` | R | reply |
 | `reset_target(pulse?)` | `nrst` | P | none |
@@ -5555,6 +5557,8 @@ timed body.
 | `ping()` | `ping` | R | none |
 | `fpga_image(image)` | `fpga_image` | S | none |
 | `calibration()` | `calibrate` | S | reply |
+
+`rail` may also be given as `supply=` (the SDK's and the wiring profile's word); messages call it `supply`.
 
 Not available in a sequence (they take several round trips, stream data or change host state):
 

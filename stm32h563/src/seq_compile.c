@@ -256,7 +256,7 @@ static int syntax(cc_t *cc, const char *what)
     else { char x[28]; tok_text(cc, &cc->tok, x, sizeof(x)); cat(t, sizeof(t), "`", x, "`", NULL); }
     char m[SEQ_MSG_MAX];
     cat(m, sizeof(m), "expected ", what, ", found ", t);
-    return fail_s(cc, &cc->tok, m, "check the line for a typo or a missing bracket");
+    return fail_s(cc, &cc->tok, m, is_kw(cc, &cc->tok, "if") ? "use an if/else statement" : "check the line for a typo or a missing bracket");
 }
 
 static int expect_op(cc_t *cc, int op, const char *what)
@@ -376,23 +376,9 @@ static const unit_t k_units[] = {
     { "Hz", 1.0 }, { "kHz", 1e3 }, { "MHz", 1e6 },
 };
 
-typedef struct { const char *kw; const char *why; } unsup_t;
-static const unsup_t k_unsup[] = {
-    { "import", "`import` is not supported in sequences yet" },
-    { "from", "`import` is not supported in sequences yet" },
-    { "class", "`class` is not supported in sequences yet" },
-    { "lambda", "`lambda` is not supported in sequences yet" },
-    { "def", "`def` inside a sequence is not supported yet" },
-    { "except", "`except` is not supported in sequences yet" },
-    { "raise", "`raise` is not supported in sequences yet" },
-    { "assert", "`assert` is not supported in sequences yet" },
-    { "del", "`del` is not supported in sequences yet" },
-    { "global", "`global` is not supported in sequences yet" },
-    { "nonlocal", "`nonlocal` is not supported in sequences yet" },
-    { "yield", "`yield` is not supported in sequences yet" },
-    { "await", "`await` is not supported in sequences yet" },
-    { "async", "`async` is not supported in sequences yet" },
-};
+/* Python keywords a later release may add. */
+static const char *const k_unsup[] = { "import", "from", "class", "lambda", "def", "except", "raise", "assert", "del", "global",
+                                       "nonlocal", "yield", "await", "async" };
 
 /* The fix for a keyword that a later release adds. */
 static const char *unsup_fix(const char *kw)
@@ -401,18 +387,19 @@ static const char *unsup_fix(const char *kw)
     return "a sequence is one function of calls on `bp`, sleep(), at(), check(), fail(), assignments, if, for and while";
 }
 
-static const unsup_t *find_unsup(const cc_t *cc, const seq_tok_t *t)
+static const char *find_unsup(const cc_t *cc, const seq_tok_t *t)
 {
     if (t->k != TK_NAME) return NULL;
-    for (size_t i = 0; i < sizeof(k_unsup) / sizeof(k_unsup[0]); i++) if (is_kw(cc, t, k_unsup[i].kw)) return &k_unsup[i];
+    for (size_t i = 0; i < sizeof(k_unsup) / sizeof(k_unsup[0]); i++) if (is_kw(cc, t, k_unsup[i])) return k_unsup[i];
     return NULL;
 }
 
 static int check_unsup(cc_t *cc)
 {
-    const unsup_t *u = find_unsup(cc, &cc->tok);
+    const char *u = find_unsup(cc, &cc->tok);
     if (!u) return 0;
-    return fail_m(cc, SEQ_E_NOT_YET, &cc->tok, u->why, unsup_fix(u->kw));
+    return fail_tok(cc, SEQ_E_NOT_YET, &cc->tok, "`", u, strcmp(u, "def") ? "` is not supported in sequences yet" : "` inside a sequence is not supported yet",
+                    unsup_fix(u));
 }
 
 /* ---- symbols ---- */
@@ -963,6 +950,26 @@ static unsigned edit_dist(const char *a, const char *b)
     return prev[lb];
 }
 
+/* A bad argument of a bp command (m, then "`" unless bad is NULL): the fix names the argument closest to bad, else the
+   arguments the command takes, in order. */
+CC_NOINLINE static int arg_fail(cc_t *cc, const seq_bname_t *b, const seq_tok_t *at, const char *m, const char *bad)
+{
+    if (cc->err->code) return -1;
+    fail4(cc, SEQ_E_BAD_ARG, at->line, at->col, m, bad ? "`" : NULL, NULL, "its arguments:");
+    char *f = cc->err->fix;
+    unsigned bd = 3u;
+    for (unsigned k = 0; bad && *bad && k < b->nargs; k++) {
+        const char *n = k_seq_argc[b->a0 + k].name;
+        const unsigned d = edit_dist(bad, n);
+        if (d < bd && d < strlen(n)) { bd = d; cat(f, SEQ_FIX_MAX, "did you mean `", n, "`?", NULL); }
+    }
+    for (unsigned k = 0; bd == 3u && k < b->nargs; k++) {
+        const size_t l = strlen(f);
+        cat(f + l, SEQ_FIX_MAX - l, k ? ", " : " ", k_seq_argc[b->a0 + k].name, NULL, NULL);
+    }
+    return -1;
+}
+
 const char *seq_builtin_closest(const char *name)
 {
     const char *best = NULL;
@@ -1292,16 +1299,21 @@ static int parse_call(cc_t *cc, uint8_t sec, int result, uint8_t *local)
         unsigned k;
         seq_tok_t at = { 0 }; at.line = a->line; at.col = a->col;
         if (a->name[0]) {
-            for (k = 0; k < b->nargs; k++) if (!strcmp(k_seq_argc[b->a0 + k].name, a->name)) break;
+            const char *an = strcmp(a->name, "supply") ? a->name : "rail";   /* the SDK's and the wiring profile's word */
+            for (k = 0; k < b->nargs; k++) if (!strcmp(k_seq_argc[b->a0 + k].name, an)) break;
             if (k == b->nargs) {
                 char m[SEQ_MSG_MAX];
                 cat(m, sizeof(m), "bp.", name, " has no argument `", a->name);
-                return fail_tok(cc, SEQ_E_BAD_ARG, &at, m, "`", NULL, "see the sequence commands list for its arguments");
+                return arg_fail(cc, b, &at, m, a->name);
             }
             if (a->edge) pos = k + 1u;   /* rising(pin): the pin and the edge, then positional again */
         } else {
             k = pos++;
-            if (k >= b->nargs) return fail_tok(cc, SEQ_E_BAD_ARG, &at, "bp.", name, " takes at most as many arguments as the SDK method", "see the sequence commands list for its arguments");
+            if (k >= b->nargs) {
+                char m[SEQ_MSG_MAX];
+                cat(m, sizeof(m), "bp.", name, " has too many arguments", NULL);
+                return arg_fail(cc, b, &at, m, NULL);
+            }
         }
         if (filled[k]) return fail_tok(cc, SEQ_E_BAD_ARG, &at, "argument `", k_seq_argc[b->a0 + k].name, "` is given twice", NULL);
         const seq_bargc_t *ac = &k_seq_argc[b->a0 + k];
@@ -1330,8 +1342,8 @@ static int parse_call(cc_t *cc, uint8_t sec, int result, uint8_t *local)
             return fail_s(cc, &last, "bp.dac_output in safe_state() needs a level", "bp.dac_output(\"cal1\", 0)");
         if (!filled[k] && !(ac->flags & (SEQ_AF_OPT | SEQ_AF_DEF)) && !k_seq_argr[b->a0 + k].wiring) {
             char m[SEQ_MSG_MAX];
-            cat(m, sizeof(m), "bp.", name, " needs the argument `", NULL);
-            return fail_tok(cc, SEQ_E_BAD_ARG, &last, m, ac->name, "`", "see the sequence commands list for its arguments");
+            cat(m, sizeof(m), "bp.", name, " needs the argument `", ac->name);
+            return arg_fail(cc, b, &last, m, "");
         }
     }
     uint8_t flags = 0, li = 0;

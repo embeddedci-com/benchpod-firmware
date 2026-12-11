@@ -139,6 +139,9 @@ static int pin_value(seq_run_t *r, const seq_val_t *v, long *out)
     return -2;     /* an unknown name */
 }
 
+/* An argument's name in messages: the SDK's and the wiring profile's word (the compiler takes both). */
+static const char *arg_word(const char *n) { return strcmp(n, "rail") ? n : "supply"; }
+
 static int build_call(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, seq_pstep_t *st, unsigned idx, seq_err_t *e,
                       uint16_t *pins)
 {
@@ -211,11 +214,14 @@ static int build_call(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, se
                 av[k].t = SQ_TY_STR; av[k].p = (const uint8_t *)q; av[k].n = (uint16_t)strlen(w);
                 have[k] = 1;
             } else {
-                return perr(e, SEQ_E_BAD_ARG, st, (int)idx, step_txt, ": give the argument `", ac->name,
-                            "` or set the wiring entry it comes from");
+                char na[64];
+                snprintf(na, sizeof(na), "%s needs the argument `%s`", step_txt, arg_word(ac->name));
+                return perr(e, SEQ_E_BAD_ARG, st, (int)idx, na, NULL, NULL, "pass it, or set the wiring profile's entry it comes from");
             }
         } else if (!(ac->flags & SEQ_AF_OPT)) {
-            return perr(e, SEQ_E_BAD_ARG, st, (int)idx, step_txt, " needs the argument `", ac->name, "` (see the sequence commands list)");
+            char na[64];
+            snprintf(na, sizeof(na), "%s needs the argument `%s`", step_txt, arg_word(ac->name));
+            return perr(e, SEQ_E_BAD_ARG, st, (int)idx, na, NULL, NULL, "pass it");
         }
         if (!have[k]) continue;
         /* checks by kind */
@@ -255,7 +261,7 @@ static int build_call(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, se
                 if (!ok) {
                     char list[100] = "";
                     for (const char *const *v = ar->vals; *v; v++) { size_t l = strlen(list); snprintf(list + l, sizeof(list) - l, "%s%s", l ? ", " : "", *v); }
-                    snprintf(m, sizeof(m), "%s: `%s` must be one of %s", step_txt, ac->name, list);
+                    snprintf(m, sizeof(m), "%s: `%s` must be one of %s", step_txt, arg_word(ac->name), list);
                     return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "see the sequence commands list");
                 }
             }
@@ -990,11 +996,14 @@ static int schedule_sec(seq_run_t *r, seq_err_t *e, uint8_t sec, uint64_t shift0
         if (bnd) {
             const int64_t w1 = t - st->comp_ns - SEQ_GUARD_NS + st->win_ns, w0 = w1 - st->win_ns - pre_ns(r, st);
             if (w0 < fpga_end + (fpga_who >= 0 ? (int64_t)SEQ_CHAIN_MARGIN_NS : 0)) {   /* the chain's spacing is the minimum gap */
-                if (fpga_who >= 0) snprintf(m, sizeof(m), "step %u comes %ld us after step %d; the masked writes need %ld us", i,
-                                            (long)((t - ns_of(r->steps[fpga_who].t)) / 1000), fpga_who,
-                                            (long)((fpga_end + SEQ_CHAIN_MARGIN_NS - w0 + t - ns_of(r->steps[fpga_who].t) + 999) / 1000));
-                else snprintf(m, sizeof(m), "step %u comes too soon after the trigger_out pulse at t0 on the FPGA link", i);
-                if (conflict(r, e, (int)i, fpga_who, SEQ_RES_FPGA, m)) return e->code;
+                const long need = fpga_who >= 0 ? (long)((fpga_end + SEQ_CHAIN_MARGIN_NS - w0 + t - ns_of(r->steps[fpga_who].t) + 999) / 1000) : 0;
+                if (fpga_who >= 0) snprintf(m, sizeof(m), "two pin writes on the FPGA link (lines %u and %u) come %ld us apart; they need %ld us between them",
+                                            r->steps[fpga_who].line, st->line, (long)((t - ns_of(r->steps[fpga_who].t)) / 1000), need);
+                else snprintf(m, sizeof(m), "the pin write at line %u comes too soon after the trigger_out pulse at t0 on the FPGA link", st->line);
+                if (conflict(r, e, (int)i, fpga_who, SEQ_RES_FPGA, m)) {
+                    if (need) snprintf(e->fix, sizeof(e->fix), "sleep at least %ld us between them, or pass allow_overlap=True", need);
+                    return e->code;
+                }
             }
             if (w1 > fpga_end) { fpga_end = w1; fpga_who = (int)i; }
         }

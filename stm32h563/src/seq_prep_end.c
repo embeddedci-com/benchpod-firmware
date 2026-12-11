@@ -30,7 +30,8 @@ static int require_check(seq_run_t *r, seq_err_t *e, bool after)
         any = true;
         if (st->level >= need) continue;
         char m[SEQ_MSG_MAX];
-        const char *fix = "use a command that runs bounded, or drop require";
+        const char *fix = hard ? "use a command that runs hard (gpio steps at least 41 us apart), or use require=\"bounded\""
+                               : "use a command that runs bounded, or drop require";
         if (!hard) snprintf(m, sizeof(m), "step %u (bp.%.20s) would run best effort", i, k_seq_names[st->bi].name);
         else if (r->fs_edge >= 0) {   /* the arm buffer and the latch are the edge set's for the whole body */
             snprintf(m, sizeof(m), "step %u (bp.%.20s): the arm buffer is the fault set \"%.15s\"'s, switched by an edge", i, k_seq_names[st->bi].name,
@@ -374,7 +375,7 @@ static int res_refuse(seq_run_t *r, seq_err_t *e, unsigned i, unsigned j, const 
     char t[24], o[24], m[SEQ_MSG_MAX];
     lane_name(r, lane_of(&r->steps[i]), t, sizeof(t));
     lane_name(r, lane_of(&r->steps[j]) < 0 ? 0 : lane_of(&r->steps[j]), o, sizeof(o));
-    snprintf(m, sizeof(m), "step %u (line %u) of %s uses %s, which %s also uses (step %u, line %u)", i, r->steps[i].line, t, what, o, j, r->steps[j].line);
+    snprintf(m, sizeof(m), "%s (line %u) and %s (line %u) both use %s", o, r->steps[j].line, t, r->steps[i].line, what);
     perr(e, SEQ_E_RESOURCE, &r->steps[i], (int)i, m, NULL, NULL,
          "move both steps into one task (or into the body), or end the task before the other uses it");
     snprintf(e->bp, sizeof(e->bp), "%.11s", what);
