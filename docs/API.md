@@ -4218,19 +4218,23 @@ Tier T1. One command with an `op`:
 |------|--------|-------|
 | `compile` | `offset`, `total`, `data_b64` (up to 1240 characters per chunk, standard or URL base64), `line_offset`, `dry_run` | `received`, and on the last chunk `compiled`, `prog_bytes`, `steps`, `params` (`name`, `required`), `prog_hash` (16 hex digits: the built-in table's hash and a CRC-32 of the program) |
 | `run` | `prog_hash` (optional: the program the client compiled; another one loaded meanwhile answers `BP0106` `seq_no_program`, compile again), `args` (object), `wiring` (object: name to `"LA5"` or `"3v3"`), `timeout_s` (seconds, default 60, more than 0 and up to 600; another value is refused), `async`, the timing options `trigger_out`, `mark_steps`, `require`, `allow_overlap` ([Timing levels](#timing-levels)), `capture` ([Capture during a run](#capture-during-a-run)), `start_on`, `start_timeout_ms` ([Waiting for an edge](#waiting-for-an-edge)), and `link_timeout_ms`, `max_misses`, `miss_ignore`, `safe_state_on` ([Safety](#safety-safe-state-monitors-link-loss)) | sync: `run_id`, `status`, and the first slice of the result (`total`, `offset`, `data`); async: `started`, `run_id`, `status:"running"` |
-| `status` | `run_id` | `program`, `running`, `done`, `run_id`, `steps`, `step`, `status` |
+| `status` | `run_id` | `program`, `running` (a run is live, sync or async), `done` (the last run ended: its result can be read), `run_id`, `steps`, `step`, `status` (`running` while live), `elapsed_us` (the ended run's time; 0 while it runs) |
 | `result` | `run_id`, `offset` | `run_id`, `status`, `total`, `offset`, `data`: a slice of the result JSON text; `offset` and `total` are bytes of that text |
-| `abort` | `run_id` | `aborted`: the body stops, `safe_state` runs (when the program has one), then `finally` |
+| `abort` | `run_id` (optional: when it is not the live run's, nothing stops and `aborted` is `false`) | `aborted`: the body stops, `safe_state` runs (when the program has one), then `finally` |
 
 The source is at most 16 KB. A bytes value in `args` is sent as `{"b64": "..."}`. Reported line numbers
 include `line_offset`, so they match the file the sequence came from.
 
 `compile` runs the compiler from the `xip_seq` blob (see the blob list); without it
-the pod answers `BP0108` (`seq_blob_missing`). `run` checks every step against the same gates a single
+the pod answers `BP0108` (`seq_blob_missing`). While another client's capture, upload or output holds the pod's
+storage bus or sample memory, `compile`, `run` and the timeline ops answer `BP0048` (`storage_bus_busy`, with
+`what`): try again when it ends. `run` checks every step against the same gates a single
 command would meet (tier, leases, board, DAC limits, sensor conflicts) **before anything moves**; a
 refusal names the step and its line and nothing ran. Each step then runs through the command's normal
 handler as the connection that started the run. While an `async` run is active every other command except
-`sequence`, `status` and `ping` answers `BP0105` (`seq_running`). During any run (sync too) the pod
+`sequence`, `status` and `ping` answers `BP0105` (`seq_running`), and so does a timeline's; SCPI lines that
+set something get an execution error then (queries answer), and USB console commands other than `help`,
+`status`, `ping`, `identity`, `uid`, `wifi-show`, `lan-clients` and `log` are refused. During any run (sync too) the pod
 answers `ping`, and a `sequence` `status` or `abort`, from other connections between the steps (an async run
 from its own connection too). If the connection that started an async
 run closes, the run aborts and `finally` runs.
@@ -4625,7 +4629,10 @@ after its block keep their offsets from the moment it ran out.
 When a decision itself comes late (a slow read before it, a best-effort step that ran long), the pod
 moves the timeline so the next step still gets the time it needs before it runs, instead of running it
 late: that step's `late_us` stays small and its `planned_us` moves. The result's `timing` then has
-`late_decisions` (how many times) and `late_decision_max_us` (the largest move). A
+`late_decisions` (how many times) and `late_decision_max_us` (the largest move). A stretch of steps that keeps
+the pod busy for more than 100 ms without a gap (bounded steps under 1.5 ms apart in a long loop) gets a yield
+anyway, so the network and the watchdog are served: `timing.yields_forced` counts these, and each counts as a
+late decision (the step after it may be late). A
 `bp.gpio(pin).read()` runs `bounded` (one FPGA read in the masked window, a few us) on gateware that
 reads all pins at once, so a polled read every 100 us keeps its period.
 
@@ -4637,7 +4644,10 @@ measured against it. `anchor_us` (only when not 0) is how far jumps and late dec
 timeline before that occurrence: its offset in the program is `planned_us - anchor_us`. The first 128 occurrences are listed in the order they finished, then each
 step's last one. Past 128, `steps_truncated` has `dropped` and per step that ran more than once `count`,
 `faults`, `late_min_ns`, `late_max_ns`, `late_mean_ns`. When the listed occurrences would not fit in the
-reply, the last ones are left out and `steps_cut` says how many. A step in a branch that was not taken is not
+reply, the last ones are left out and `steps_cut` says how many. The same holds for the other long lists:
+`steps_truncated.per_step_cut`, `timing_faults_cut` (late steps past the last `timing` fault listed) and
+`checks_cut`. When the pod cannot write the result at all, it answers `ok: false` with `steps_unavailable: true`
+and a fault of `cat` `"result"`. A step in a branch that was not taken is not
 listed. A deadline block or a polled wait is listed as `{"cmd":"deadline"}` or `{"cmd":"wait_for"}` with
 `waited_us` and `expired`. Faults: `deadline` (a deadline with `fault=True` ran out), `wait_timeout`
 (a polled wait timed out). `seq_plan` lists the flow steps in `flow` (`kind`, `target`, a loop's `range`,
@@ -4856,7 +4866,9 @@ New top-level members (each only when the program uses it):
   `reaction_us`, `ok`, `failed_steps`, `ignored`.
 - `link`: `timeout_ms`, `last_seen_us`, `lost` (`null`, `"closed"` or `"timeout"`), `lost_us`.
 - `max_duration`: per output that was set `i`, `line`, `output` (`LA13`, `dac:cal1`, `rail:5v`,
-  `current_out`), `limit_us`, `set_us`, `reset_us`, `late_us`, `expired`, `at_run_end`, `reset_ok`.
+  `current_out`), `limit_us`, `set_us`, `reset_us`, `late_us`, `expired`, `at_run_end`, `reset_ok`. The limit
+  holds in `safe_state` and `finally` too: an output whose time runs out there is reset at once (`expired`,
+  no fault: those sections run to their end); `at_run_end` marks one reset when the run ended.
 - `timing` gains `misses`, `max_misses`, `load_pct` (the pod's busy share of the body), `monitor_ns`, and `yields`:
   how often the pod gave the network and the watchdog a tick in a stretch of steps closer than 1.5 ms (one
   every 20 ms, where no timed step is near). With a monitor running, the yield never gives a tick away: it
@@ -6061,7 +6073,7 @@ The CAN controller computes the CRC, so a corrupted frame has a valid CRC and a 
 DUT's end-to-end check sees it. Each rule counts `matched` (matching frames) and `applied` (frames
 skipped or corrupted); the first rule that applies to a frame decides. `"remove":N` removes the rule
 in slot N (the `rule` that `can_status` lists); `"remove":true` with `id`, `ext` and `action` removes
-the rules with those. Rules stay over `can_start`; `can_stop` and
+the rules with those (`"remove":false` or `null` removes nothing: the rule is added). Rules stay over `can_start`; `can_stop` and
 `"clear":true` remove them all.
 
 Reply: the number of rules, `{"rules":1}`. [`can_status`](#can_status--state-and-counters) lists them:

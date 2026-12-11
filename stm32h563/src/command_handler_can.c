@@ -245,7 +245,7 @@ static void can_fault_json(char *out, size_t cap) {
 void handle_can_fault(int conn_id, const char *json) {
     char v[16];
     if (json_flag(json, "clear")) (void)can_fault_ctl(NULL, -1);
-    else if (json_get_value(json, "remove", v, sizeof(v)) && strcmp(v, "true")) {
+    else if (json_get_value(json, "remove", v, sizeof(v)) && ((v[0] >= '0' && v[0] <= '9') || v[0] == '-')) {   /* a slot (false, null: no) */
         const int slot = atoi(v);
         if (slot < 0 || can_fault_ctl(NULL, slot) != 0) { send_error(conn_id, "no fault rule in that slot"); return; }
     } else {

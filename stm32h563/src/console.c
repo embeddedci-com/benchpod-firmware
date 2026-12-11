@@ -37,6 +37,7 @@ bool clock_on_hsi(void);   /* main.c */
 #include "esp_rom_flash.h"
 #include "esp_rom_job.h"     /* esp_rom_result_str */
 #include "bp_log.h"
+#include "seq_cmd.h"         /* seq_cmd_running: refuse what changes state while a sequence runs */
 #include "esp_hosted_spi.h"   /* stop the Wi-Fi transport before flashing the C3 */
 #include "esp_wifi_ctrl.h"    /* wifi-set / wifi-show provisioning */
 #include "config_store.h"
@@ -1672,6 +1673,14 @@ static const console_cmd_t k_console_cmds[] = {
 
 /* Runs on the hw worker (hw_worker_submit_console), the one task that drives the instrument
    hardware, so it takes no lock of its own: the worker runs one job at a time. */
+/* The console commands that only read: they still answer while a sequence runs (async, a timeline). */
+static bool console_seq_ok(const char *v)
+{
+    static const char *const ok[] = { "help", "status", "ping", "identity", "uid", "wifi-show", "lan-clients", "log", 0 };
+    for (const char *const *o = ok; *o; o++) if (!strcmp(*o, v)) return true;
+    return false;
+}
+
 void console_exec_hw(char *cmd, console_out_t out, void *ctx)
 {
     /* wifi-set needs quote-aware parsing (the SSID and password may hold spaces): it goes
@@ -1688,6 +1697,10 @@ void console_exec_hw(char *cmd, console_out_t out, void *ctx)
     char *tok = strtok(cmd, " \t");
     while (tok && argc < 11) { argv[argc++] = tok; tok = strtok(NULL, " \t"); }
     if (argc == 0) return;
+    if (seq_cmd_running() && !console_seq_ok(argv[0])) {   /* as JSON commands get seq_running (BP0105) */
+        op(out, ctx, "  %s refused: a sequence is running (BP0105 seq_running); try again when it ends\r\n", argv[0]);
+        return;
+    }
 
     const bool gated = console_needs_heavy_gate(argv[0]);
     if (gated && !command_handler_acquire_adc(CH_CONSOLE_TEXT_OWNER)) {

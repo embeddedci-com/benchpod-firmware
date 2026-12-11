@@ -256,6 +256,7 @@ static void send_fail(int conn_id, const seq_fail_t *f)
     case SEQ_X_GONE: bp_err_seq_result_gone(conn_id, (int32_t)f->run_id); return;
     case SEQ_X_BLOB: bp_err_seq_blob_missing(conn_id); return;
     case SEQ_X_BAD: send_error(conn_id, f->msg); return;
+    case SEQ_X_BUS: bp_err_storage_bus_busy(conn_id, f->msg); return;   /* another client's capture, upload or output */
     default: break;
     }
     if (e->code >= SEQ_E_TL_STOPPED && e->code <= SEQ_E_TL_FULL) {   /* a timeline's (the table's keys are 4 bits, all used) */

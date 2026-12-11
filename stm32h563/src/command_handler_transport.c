@@ -17,6 +17,7 @@
 #include "lease_local.h"
 #include "bp_log.h"
 #include "cmd_gate.h"       /* cmd_gate_scpi_line_writes */
+#include "seq_cmd.h"        /* seq_cmd_running */
 #include "lease_gate.h"
 #include "pod_policy.h"     /* pod_policy_scpi / pod_policy_https_only */
 #include "at_driver.h"      /* at_send_data / at_close_connection */
@@ -230,8 +231,10 @@ void command_handler_process(int conn_id, const uint8_t *json_buf, size_t len) {
                     proto_refuse(conn_id, proto[conn_id]);
                     return;
                 }
-                if (proto[conn_id] == PROTO_SCPI && scpi_line_blocked_by_lease(conn_id, la->buf)) {
-                    /* SCPI setters wait while a cloud job holds the pod; queries still answer. */
+                if (proto[conn_id] == PROTO_SCPI && (scpi_line_blocked_by_lease(conn_id, la->buf) ||
+                                                     (seq_cmd_running() && cmd_gate_scpi_line_writes(la->buf)))) {
+                    /* SCPI setters wait while a cloud job holds the pod, or while a sequence runs (async, a timeline:
+                       its outputs would change under it); queries still answer. */
                     scpi_push_execution_error();
                 } else if (proto[conn_id] == PROTO_SCPI) {
                     scpi_dispatch_line(conn_id, la->buf);

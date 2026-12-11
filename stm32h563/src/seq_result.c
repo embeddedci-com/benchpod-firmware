@@ -430,6 +430,14 @@ static size_t print_text(const seq_run_t *r, const seq_print_t *p, char *t)
             n = put(t, n, "]", 1);
         } else n = put(t, n, "None", 4);
     }
+    if (n >= PRINT_TEXT_MAX) {   /* cut: never inside a UTF-8 character (the result must stay valid UTF-8) */
+        size_t c = n;
+        while (c && (t[c - 1u] & 0xC0) == 0x80) c--;   /* the last character's first byte is t[c - 1] */
+        if (c && (t[c - 1u] & 0x80)) {
+            const unsigned b = (uint8_t)t[c - 1u], need = b >= 0xF0 ? 4u : b >= 0xE0 ? 3u : 2u;
+            if (n - (c - 1u) < need) n = c - 1u;
+        }
+    }
     t[n] = '\0';
     return n;
 }
@@ -508,17 +516,21 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
     if (r->flow && r->occ_dropped) {   /* past SEQ_OCC_MAX: the counts of every step that ran more than once */
         bp_emit(&e, ",\"steps_truncated\":{\"dropped\":%lu,\"per_step\":[", (unsigned long)r->occ_dropped);
         bool f2 = true;
+        unsigned pc = 0;   /* per_step entries with no room */
         for (unsigned i = 0; i < r->nsteps; i++) {
             const seq_ostat_t *o = &r->ostat[i];
             if (o->n < 2u) continue;
+            if (pc || !fits(&e, r)) { pc++; continue; }
             const size_t mark = bp_emit_len(&e);
             char q[24];
             bp_emit(&e, "%s{\"i\":%u,\"count\":%lu,\"faults\":%lu,\"late_min_ns\":%ld,\"late_max_ns\":%ld,\"late_mean_ns\":%s}", f2 ? "" : ",", i,
                     (unsigned long)o->n, (unsigned long)o->faults, (long)o->late_min_ns, (long)o->late_max_ns, fmt_i64(o->late_sum_ns / (int64_t)o->n, q, sizeof(q)));
-            if (!bp_emit_ok(&e)) { bp_emit_rewind(&e, mark); break; }
+            if (!bp_emit_ok(&e)) { bp_emit_rewind(&e, mark); pc++; continue; }
             f2 = false;
         }
-        bp_emit_raw(&e, "]}");
+        bp_emit_raw(&e, "]");
+        if (pc) bp_emit(&e, ",\"per_step_cut\":%u", pc);
+        bp_emit_raw(&e, "}");
     }
     bp_emit_raw(&e, ",\"faults\":[");
     if (r->failed && !(r->tl && seq_tl_polled(r))) {   /* a timeline's item, monitor and task faults went out through tl_poll */
@@ -544,6 +556,7 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
     int32_t max_late = 0;
     uint32_t max_masked = 0;
     int max_step = -1;
+    unsigned tc = 0;   /* timing faults with no room */
     for (unsigned i = 0; i < r->nsteps; i++) {
         const seq_pstep_t *st = &r->steps[i];
         const seq_sres_t *rs = &r->res[i];
@@ -554,6 +567,7 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
         if (rs->masked_ns > max_masked) max_masked = rs->masked_ns;
         const bool broken = (rs->hard & SEQ_HR_BROKEN) != 0;
         if (!broken && (st->level == SEQ_LV_HARD || rs->late_ns <= (int32_t)st->late_max_100ns * 100)) continue;
+        if (tc || !fits(&e, r)) { tc++; continue; }
         const size_t mark = bp_emit_len(&e);
         char a[24], b[24], m[128];
         seq_fmt_num((double)rs->late_ns / 1000.0, a, sizeof(a));
@@ -565,7 +579,7 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
         bp_emit_jstr(&e, m);
         if (broken) bp_emit_raw(&e, ",\"guarantee_broken\":true");
         bp_emit_raw(&e, "}");
-        if (!bp_emit_ok(&e)) { bp_emit_rewind(&e, mark); break; }
+        if (!bp_emit_ok(&e)) { bp_emit_rewind(&e, mark); tc++; }
     }
     /* the capture stopped early or holds less than its window (a warning: ok and status stay) */
     const int64_t body_end = r->cap.state ? body_last_end(r) : -1;
@@ -584,19 +598,24 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
             else bp_emit_rewind(&e, bp_emit_len(&e) - 1);
         }
     }
-    bp_emit_raw(&e, "],\"checks\":[");
+    bp_emit_raw(&e, "]");
+    if (tc) bp_emit(&e, ",\"timing_faults_cut\":%u", tc);   /* no room: the late steps after the last one listed */
+    bp_emit_raw(&e, ",\"checks\":[");
     first = true;
+    unsigned kc = 0;   /* checks with no room */
     for (unsigned i = 0; i < r->nsteps; i++) {
         const seq_pstep_t *st = &r->steps[i];
         if (st->kind != SQ_K_CHECK || !r->res[i].ran) continue;
+        if (kc || !fits(&e, r)) { kc++; continue; }
         const size_t mark = bp_emit_len(&e);
         bp_emit(&e, "%s{\"line\":%u,\"ok\":%s,\"message\":", first ? "" : ",", st->line, r->res[i].ran == 1 ? "true" : "false");
         bp_emit_jstr(&e, str_at(r, st->id));
         bp_emit_raw(&e, "}");
-        if (!bp_emit_ok(&e)) { bp_emit_rewind(&e, mark); break; }
+        if (!bp_emit_ok(&e)) { bp_emit_rewind(&e, mark); kc++; continue; }
         first = false;
     }
     bp_emit_raw(&e, "]");
+    if (kc) bp_emit(&e, ",\"checks_cut\":%u", kc);
     if (r->nprint || r->prints_dropped) prints_json(&e, r);
     {
         char a[24];
@@ -611,6 +630,7 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
                     (unsigned long)(r->mon_busy * NS_TICK > 0xFFFFFFFFull ? 0xFFFFFFFFul : (unsigned long)(r->mon_busy * NS_TICK)));
             if (r->opts.max_misses1) bp_emit(&e, ",\"max_misses\":%lu", (unsigned long)r->opts.max_misses1 - 1ul);
             if (r->yields) bp_emit(&e, ",\"yields\":%lu", (unsigned long)r->yields);
+            if (r->y_forced) bp_emit(&e, ",\"yields_forced\":%lu", (unsigned long)r->y_forced);
             if (r->yields || r->y_served || r->y_busy)
             {
                 bp_emit(&e, ",\"yield\":{\"tick\":%lu,\"mon_sleep\":%lu,\"served\":%lu,\"busy\":%lu,\"busy_kind\":%u",

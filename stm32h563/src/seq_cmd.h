@@ -91,10 +91,12 @@ typedef struct {
 } seq_ports_t;
 
 #define SEQ_PORT_NO_BLOB   100
+#define SEQ_PORT_BUSY      101   /* the storage bus or the sample pool is in use (err.msg says by what): try again */
 
 /* What a failed command reports (the glue turns it into the catalog's error code). */
 enum { SEQ_X_NONE = 0, SEQ_X_ERR,          /* a seq_err_t: SEQ_E_* in err.code */
-       SEQ_X_NO_PROGRAM, SEQ_X_BUSY, SEQ_X_GONE, SEQ_X_BLOB, SEQ_X_BAD /* plain message */ };
+       SEQ_X_NO_PROGRAM, SEQ_X_BUSY, SEQ_X_GONE, SEQ_X_BLOB, SEQ_X_BAD /* plain message */,
+       SEQ_X_BUS /* SEQ_PORT_BUSY: msg says what holds the bus */ };
 typedef struct {
     int       kind;
     seq_err_t err;

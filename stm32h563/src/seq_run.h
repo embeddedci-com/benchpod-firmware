@@ -333,6 +333,7 @@ typedef struct {
 #define SEQ_TASK_SWITCH_NS   25000u      /* tasks: a switch between cursors (cold code), after another cursor's step */
 #define SEQ_YIELD_NS         20000000u   /* the executor spins at most this long, then yields one tick (network, watchdog) */
 #define SEQ_WARM_NS          40000u      /* the warm hook (about 16 us: 6 KB of lines from flash) only this far before a hard step */
+#define SEQ_YIELD_HARD_NS    100000000u  /* and past this, it yields even with a timed step close (that step may be late) */
 #define SEQ_YIELD_MON_NS     20000u      /* with monitors: the yield sleeps to the next sample instead, when it is this far */
 #define SEQ_WAIT_POLL_GAP_NS 2500000u   /* an edge wait's polls further apart: its timestamp is not exact */
 #define SEQ_ASYNC_LOOP_NS    3000000u   /* async: the worker's loop and tick may take this long between two pumps */
@@ -652,6 +653,8 @@ typedef struct seq_run {
        the next monitor sample, serve calls that answered pings, serve calls that found other work (and that work's
        kind, hw_worker.c WK_*) */
     uint32_t    y_tick, y_mon, y_served, y_busy;
+    uint32_t    y_forced;             /* yields past SEQ_YIELD_HARD_NS with a timed step close (each a late decision) */
+    bool        y_force;              /* one just ran: count it at the next step check */
     uint64_t    y_serve_at;           /* the last serve between monitor samples (they come at most every SEQ_SERVE_EVERY_NS) */
     uint32_t    y_serve_max;          /* a serve's longest time (ticks) */
     uint32_t    y_parts[3];           /* the slowest answer's parts (ns): before it, taking it off the queue, handling it */

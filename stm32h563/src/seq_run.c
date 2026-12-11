@@ -1364,11 +1364,12 @@ static void finish(seq_run_t *r)
     if (r->h.alloc && !r->result) {
         r->result = r->h.alloc(SEQ_RESULT_MAX);
         if (r->result && r->h.result) r->result_len = (uint32_t)r->h.result(r->h.ctx, r, r->result, SEQ_RESULT_MAX);
-        if (r->result && r->result_len == 0) {   /* the xip_seq image could not run: a result without the steps */
+        if (r->result && r->result_len == 0) {   /* the result image could not run (busy, missing) or the result had no room */
             bp_emit_t e;
             bp_emit_init(&e, r->result, SEQ_RESULT_MAX);
-            bp_emit(&e, "{\"ok\":%s,\"run_id\":%lu,\"status\":\"%s\",\"steps\":[],\"steps_unavailable\":true}", r->failed ? "false" : "true",
-                    (unsigned long)r->run_id, seq_run_status(r));
+            bp_emit(&e, "{\"ok\":false,\"run_id\":%lu,\"status\":\"%s\",\"steps\":[],\"steps_unavailable\":true,\"faults\":[{\"cat\":\"result\","
+                        "\"step\":-1,\"line\":0,\"code\":\"\",\"message\":\"the pod could not write this run's result: its steps and checks are "
+                        "unknown\"}]}", (unsigned long)r->run_id, seq_run_status(r));
             r->result_len = (uint32_t)bp_emit_len(&e);
         }
     }
@@ -1742,6 +1743,24 @@ SEQ_COLD static void md_expire(seq_run_t *r, uint64_t now)
             seq_trip(r, SEQ_TRIP_MAX_DURATION);
         }
     }
+}
+
+/* safe_state and finally: a max_duration that runs out there is reset (reported expired, no fault: these sections
+   run to their end). true: one was. */
+SEQ_COLD static bool md_late(seq_run_t *r)
+{
+    const uint64_t now = now_ext(r);
+    bool any = false;
+    for (unsigned k = 0; k < r->nmd; k++) {
+        seq_md_t *m = &r->md[k];
+        if (!m->active || m->expiry > now) continue;
+        m->expired |= 1u;
+        md_reset(r, m);
+        any = true;
+    }
+    r->md_min = UINT64_MAX;   /* the outputs' timers only: the other timers ended with the body */
+    for (unsigned k = 0; k < r->nmd; k++) if (r->md[k].active && r->md[k].expiry < r->md_min) r->md_min = r->md[k].expiry;
+    return any;
 }
 
 /* A bounded or hard body step missed (step_done): it counts toward max_misses (not in miss_ignore). */
@@ -2381,6 +2400,9 @@ SEQ_COLD static void pump_trip(seq_run_t *r, bool abort)
 /* A dense stretch's yield: 1 the pump returns pending, 2 it goes on (slept), 0 nothing (a sample just ahead). */
 SEQ_COLD static int pump_yield(seq_run_t *r, uint64_t now)
 {
+    /* past SEQ_YIELD_HARD_NS the yield goes even with a timed step close (12-09 #1: a loop of bounded steps under
+       1.5 ms apart never yielded, the watchdog and the network starved): counted when the run goes on */
+    if (now - r->pump_in > ns_ticks(SEQ_YIELD_HARD_NS) && next_window(r, now) <= SEQ_SPIN_TICKS) r->y_force = true;
     /* monitors keep their cadence (a tick's yield was a 1 to 2.4 ms gap, bench): the pings answered here, the
        other tasks get the time to the next sample, which slips by the wake's latency (tens of us) at most */
     if (r->mon_on && r->h.sleep_until) {
@@ -2406,6 +2428,16 @@ SEQ_COLD static int pump_yield(seq_run_t *r, uint64_t now)
     r->y_tick++;
     posts(r);
     return 1;
+}
+
+/* After a forced yield: a late decision (t0 moved, in a flow program, when the next step is now late). */
+SEQ_COLD static void pump_forced(seq_run_t *r, uint64_t now)
+{
+    r->y_force = false;
+    r->y_forced++;
+    const uint32_t n = r->dec_late_n;
+    if (r->flow && r->phase == SEQ_PH_BODY) reanchor(r, now);
+    if (r->dec_late_n == n) r->dec_late_n++;
 }
 
 /* The body's first items: the capture's start, then trigger_out's edge. 1 the pump returns pending, 2 it goes on, 0
@@ -2649,6 +2681,7 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
                 if (k >= 0) { mon_sample(r, (unsigned)k); continue; }
             }
         }
+        if (r->phase >= SEQ_PH_FINALLY && r->md_min != UINT64_MAX && r->md_min <= now_ext(r) && md_late(r)) continue;   /* max_duration after the body too */
         const bool at_end = r->next >= r->pend;
         if (at_end && ((r->flow && r->phase >= 1u) || r->phase == SEQ_PH_BODY || r->phase == SEQ_PH_SAFE) && !stop) {   /* hold the section to its end */
             const uint64_t e = r->t0 + r->end_t[r->phase];
@@ -2670,8 +2703,9 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
         uint64_t now = now_ext(r);
         /* a dense stretch (a loop, a polled wait, monitors): after 20 ms one tick for the network and the watchdog,
            where no timed step's window is close and no transfer or edge wait runs */
-        if (!r->pump_in) r->pump_in = now;
-        else if (now - r->pump_in > ns_ticks(SEQ_YIELD_NS) && r->async < 0 && !r->wst && next_window(r, now) > SEQ_SPIN_TICKS) {
+        if (!r->pump_in) { r->pump_in = now; if (r->y_force) pump_forced(r, now); }
+        else if (now - r->pump_in > ns_ticks(SEQ_YIELD_NS) && r->async < 0 && !r->wst &&
+                 (next_window(r, now) > SEQ_SPIN_TICKS || now - r->pump_in > ns_ticks(SEQ_YIELD_HARD_NS))) {
             const int y = pump_yield(r, now);
             if (y == 1) return SEQ_PUMP_PENDING;
             if (y == 2) continue;

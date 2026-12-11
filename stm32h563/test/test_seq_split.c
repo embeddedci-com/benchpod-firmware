@@ -4151,6 +4151,92 @@ static void test_timeline_guard(void)
     CHECK(g_alloc_live == 0, "leak 2: %u", g_alloc_live);
 }
 
+/* The 4.1.0 review (H1, H4, M1, M14): run src with an idle hook that counts (1 ms each); the run is left for the caller
+   (seq_run_free). */
+static unsigned g_rv_idles;
+static void rv_idle(void *c) { (void)c; g_rv_idles++; g_clock += SEQ_TICKS_PER_S / 1000; }
+static size_t rv_noresult(void *c, const seq_run_t *r, char *out, size_t cap) { (void)c; (void)r; (void)out; (void)cap; return 0; }
+static bool rv_run(seq_run_t *r, const char *src, bool noresult)
+{
+    seq_err_t e;
+    hard_reset(); g_hard = false;
+    board();
+    g_clock = 0x1000; g_wn = 0;
+    if (!compile(src)) return false;
+    seq_hooks_t h = k_pod;
+    h.idle = rv_idle;
+    if (noresult) h.result = rv_noresult;
+    g_rv_idles = 0;
+    const int rc = seq_prepare(r, &h, g_prog, g_plen, NULL, NULL, &e);
+    CHECK(rc == 0, "review prepare: %s | %s", e.msg, e.fix);
+    if (rc) return false;
+    seq_run_sync(r);
+    return r->result != NULL;
+}
+static bool utf8_ok(const char *s)
+{
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        int n = *p < 0x80 ? 0 : (*p & 0xE0) == 0xC0 ? 1 : (*p & 0xF0) == 0xE0 ? 2 : (*p & 0xF8) == 0xF0 ? 3 : -1;
+        if (n < 0) return false;
+        p++;
+        while (n-- > 0) { if ((*p & 0xC0) != 0x80) return false; p++; }
+    }
+    return true;
+}
+static char g_rv_src[16000];
+
+static void test_review_410(void)
+{
+    printf("  review 4.1.0: result room, forced yields, max_duration after the body, print UTF-8\n");
+    seq_run_t r;
+    /* H1: 80 bounded steps, every one late: the result lists what fits and says what was cut (it was an empty result
+       with ok:true) */
+    char *p = g_rv_src;
+    p += sprintf(p, "def f(bp):\n");
+    for (int k = 0; k < 80; k++) p += sprintf(p, "    bp.gpio(%d).%s()\n    sleep(200 * us)\n", 3 + (k % 4), (k & 1) ? "low" : "high");
+    g_loop_cost = 30000;   /* 120 us a pass: every step late */
+    if (rv_run(&r, g_rv_src, false)) {
+        CHECK(!strstr(r.result, "steps_unavailable") && strstr(r.result, "\"timing_faults_cut\":") && strstr(r.result, "\"timing\":{") &&
+              r.result_len < SEQ_RESULT_MAX, "80 late steps: %u %.200s", (unsigned)r.result_len, r.result);
+    }
+    seq_run_free(&r);
+    g_loop_cost = 0;
+    /* H1: no result written (the image busy or missing): ok false, with a fault */
+    if (rv_run(&r, "def f(bp):\n    bp.gpio(3).high()\n", true))
+        CHECK(strstr(r.result, "{\"ok\":false,") && strstr(r.result, "\"steps_unavailable\":true") && strstr(r.result, "\"cat\":\"result\""),
+              "no result: %s", r.result);
+    seq_run_free(&r);
+    /* H4: bounded steps under 1.5 ms apart, a bounded step after the loop: it yields (forced, every 100 ms) */
+    if (rv_run(&r, "def f(bp):\n    for i in range(5000):\n        bp.gpio(3).high()\n        sleep(500 * us)\n        bp.gpio(3).low()\n"
+                   "        sleep(500 * us)\n    bp.gpio(4).high()\n", false)) {
+        CHECK(r.y_forced >= 40 && r.yields >= r.y_forced && g_rv_idles >= 40 && r.dec_late_n >= r.y_forced && strstr(r.result, "\"yields_forced\":") &&
+              strstr(r.result, "\"late_decisions\":"), "5000 loops: yields %u forced %u idles %u late %u", (unsigned)r.yields, (unsigned)r.y_forced,
+              g_rv_idles, (unsigned)r.dec_late_n);
+    }
+    seq_run_free(&r);
+    if (rv_run(&r, "def f(bp):\n    for i in range(10000):\n        bp.gpio(3).high()\n        sleep(1400 * us)\n        bp.gpio(3).low()\n"
+                   "        sleep(1400 * us)\n        bp.gpio(5).high()\n        sleep(1400 * us)\n    bp.gpio(4).high()\n", false))
+        CHECK(r.y_forced >= 400 && g_rv_idles >= 400, "42 s: forced %u idles %u", (unsigned)r.y_forced, g_rv_idles);
+    seq_run_free(&r);
+    /* M1: a max_duration that runs out in finally: reset at its limit, expired */
+    if (rv_run(&r, "def f(bp):\n    try:\n        bp.gpio(13).high(max_duration=20 * ms)\n        sleep(1 * ms)\n    finally:\n        sleep(2 * s)\n"
+                   "        bp.gpio(4).high()\n", false)) {
+        const char *m = strstr(r.result, "\"max_duration\":");
+        CHECK(m && strstr(m, "\"expired\":true,\"at_run_end\":false") && r.md[0].reset_at - r.md[0].expiry < SEQ_TICKS_PER_S / 200u,
+              "max_duration in finally: %.300s", m ? m : r.result);
+    }
+    seq_run_free(&r);
+    /* M14: a print cut at 120 bytes in a two-byte character: the result stays UTF-8 */
+    p = g_rv_src;
+    p += sprintf(p, "def f(bp):\n    print(\"a");
+    for (int k = 0; k < 70; k++) p += sprintf(p, "\xc3\xa9");
+    p += sprintf(p, "\")\n    bp.gpio(3).high()\n");
+    if (rv_run(&r, g_rv_src, false)) CHECK(utf8_ok(r.result) && strstr(r.result, "\"prints\":[{"), "print UTF-8: %s", r.result);
+    seq_run_free(&r);
+    CHECK(g_alloc_live == 0, "review leak %u", g_alloc_live);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -4196,6 +4282,7 @@ int main(void)
     test_safety_bench();
     test_async_timing();
     test_mon_lead();
+    test_review_410();
     if (fails) { printf("test_seq_split: %d of %d checks FAILED\n", fails, checks); return 1; }
     printf("test_seq_split: all %d checks passed\n", checks);
     return 0;
