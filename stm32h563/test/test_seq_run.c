@@ -298,6 +298,25 @@ static void test_prepare_errors(void)
     CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_BAD_ARG && strstr(e.msg, "needs the argument"), "missing param: %s", e.msg);
     compile("def f(bp):\n    v = bp.adc_read(\"ext\")\n    bp.gpio(v).high()\n");
     CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_BAD_ARG && strstr(e.msg, "only a number"), "deferred pin: %s", e.msg);
+    /* timeout_s out of range or not a number is refused, not replaced by 60 s */
+    static const char *const k_bad_to[] = { "{\"timeout_s\":900}", "{\"timeout_s\":0}", "{\"timeout_s\":-1}", "{\"timeout_s\":NaN}", "{\"timeout_s\":\"x\"}" };
+    for (unsigned i = 0; i < sizeof(k_bad_to) / sizeof(k_bad_to[0]); i++) {
+        seq_opts_t o;
+        memset(&o, 0, sizeof(o));
+        o.run_json = k_bad_to[i];
+        compile("def f(bp):\n    bp.ping()\n");
+        CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &o, &e) == SEQ_E_OPTS && strstr(e.msg, "timeout_s"), "%s: %d %s", k_bad_to[i], e.code, e.msg);
+    }
+    {
+        seq_opts_t o;
+        memset(&o, 0, sizeof(o));
+        o.run_json = "{\"timeout_s\":600}";
+        CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &o, &e) == 0 && r.timeout_ticks == 600ull * SEQ_TICKS_PER_S, "timeout_s 600: %s", e.msg);
+        seq_run_free(&r);
+        o.run_json = "{\"timeout_s\":null}";
+        CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, &o, &e) == 0 && r.timeout_ticks == 60ull * SEQ_TICKS_PER_S, "timeout_s null: %s", e.msg);
+        seq_run_free(&r);
+    }
     /* a program for another table */
     compile("def f(bp):\n    pass\n");
     g_prog[4] ^= 0xff;

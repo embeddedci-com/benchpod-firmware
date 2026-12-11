@@ -2109,8 +2109,10 @@ static int run_opts(const char *json, seq_opts_t *o, char *args, size_t acap, bo
         else if (strcmp(v, "emergency")) return opt_bad(e, "safe_state_on must be \"emergency\" or \"any_fault\"");
     }
     double to = 60.0;
-    if (bp_json_get(json, "timeout_s", v, sizeof(v))) to = strtod(v, NULL);
-    if (to <= 0.0 || to > 600.0) to = 60.0;
+    if (bp_json_get(json, "timeout_s", v, sizeof(v)) && strcmp(v, "null")) {
+        to = strtod(v, NULL);
+        if (!(to > 0.0 && to <= 600.0)) return opt_bad(e, "timeout_s must be more than 0 and at most 600");
+    }
     *timeout_ticks = (uint64_t)(to * (double)SEQ_TICKS_PER_S);
     return 0;
 }
