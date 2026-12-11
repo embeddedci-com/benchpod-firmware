@@ -2010,6 +2010,7 @@ SEQ_COLD static int serve_count(seq_run_t *r, int rc)
    is never tried, so a run with a tight monitor could not learn it. */
 #define SEQ_SERVE_EST0_NS  100000u   /* before the first serve that did something */
 volatile uint8_t seq_sleep_kick;
+uint32_t seq_srv_mark[4], seq_srv_last[3];
 uint32_t seq_serve_est;   /* ticks: how long answering a queued command takes (the longest lately); in tl replies */
 uint32_t seq_serve_est_s;   /* the same for short commands (SEQ_SERVE_SHORT): a clock, a poll, a ping */
 /* Bench #357 round 4: one estimate, set by the pushes (1.1 ms), never fit between items 1 ms apart, so a clock read

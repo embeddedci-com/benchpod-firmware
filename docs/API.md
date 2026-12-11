@@ -5252,7 +5252,8 @@ the code in RAM, the op's time, the pod's estimate for answering a command betwe
 answered so far; in a `tl_push` reply also `gate_us` and `split_us`, the parts of `plan_us` spent in the gates and in
 planning the commands' hardware writes; `srv_est_short_us`: `srv_est_us` for short commands such as `clock` and
 `tl_poll`; `srv_parts_us`: the slowest answer between items, before it, taking it off the
-queue and handling it; `busy`, `busy_kind` and `busy_head`: how often other work came first, its kind and its first
+queue and handling it; `prev_us`: the last timeline op answered between items, before the op (the dispatcher), the op,
+after it (its reply sent); `busy`, `busy_kind` and `busy_head`: how often other work came first, its kind and its first
 bytes), for diagnosing a timeline that falls behind. A command that repeats one of
 the two before it (a pin toggled high, low, high) is planned faster: send each command's `req` as compact JSON with
 `cmd` first, as the SDK does. The pod

@@ -406,6 +406,7 @@ static void test_seq_link(void) {
 
 uint32_t seq_clock_ticks(void) { static uint32_t t; return t += 25u; }   /* 100 ns a read */
 void seq_clock_kick(void) { g_kicks++; }
+uint32_t seq_srv_mark[4], seq_srv_last[3];
 
 int main(void) {
     hw_worker_init();
