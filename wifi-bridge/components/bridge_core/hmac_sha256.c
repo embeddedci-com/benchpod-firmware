@@ -2,6 +2,11 @@
 
 #include <string.h>
 
+#if defined(HMAC_SHA256_EXT_BLOCK)
+/* The platform's SHA-256 compression of one 64-byte block into h (the BenchPod: mbedtls', already in its flash). */
+void hmac_sha256_block(uint32_t h[8], const uint8_t p[64]);
+static void block(sha256_ctx_t *c, const uint8_t *p) { hmac_sha256_block(c->h, p); }
+#else
 static const uint32_t K[64] = {
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -50,6 +55,7 @@ static void block(sha256_ctx_t *c, const uint8_t *p)
     c->h[6] += g;
     c->h[7] += h;
 }
+#endif
 
 void sha256_init(sha256_ctx_t *c)
 {

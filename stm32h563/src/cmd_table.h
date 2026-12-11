@@ -66,7 +66,7 @@ enum {
    and its api/shared_vectors_test.go reads out of cmd_tier.c as `{ "verb", CMD_TIER_Tn }`, so the
    pair keeps its own braces. */
 typedef struct {
-    struct {
+    struct __attribute__((packed, aligned(2))) {   /* 6 bytes, so a row is 16 (it was 20: 126 rows, 0.5 KB) */
         const char *name;
         uint8_t     tier;   /* cmd_tier_t */
     } key;
