@@ -467,7 +467,7 @@ static void test_safety(void)
     /* a safe_state block sees the params and setup's names, not the body's */
     good("def f(bp, p=\"LA6\"):\n    with safe_state():\n        bp.gpio(p).high()\n        pass\n    bp.ping()\n", 2);
     bad("def f(bp):\n    with safe_state():\n        bp.gpio(x).high()\n    x = 3\n    bp.ping()\n", SEQ_E_SYNTAX, "x", 3);
-    /* review H2: a name these blocks use and the body binds again would take its later value: refused where it is used */
+    /* a name these blocks use and the body binds again would take its later value: refused where it is used */
     bad("def f(bp, level=0):\n    with safe_state():\n        bp.dac_output(\"cal1\", level)\n    try:\n        level = 3.3\n        bp.dac_output(\"cal1\", level)\n"
         "    finally:\n        bp.dac_stop()\n", SEQ_E_NOT_YET, "`level` is assigned after this monitor, safe_state or fault_set", 3);
     bad("def f(bp):\n    limit = 1.0\n    with monitor(bp.adc_read(\"ext\") < limit, every=1 * ms):\n        sleep(1 * ms)\n    limit = 3.0\n"
@@ -814,7 +814,7 @@ static void test_wording(void)
     good("def f(bp):\n    bp.power_on(supply=\"3v3\")\n    bp.power_off(rail=\"3v3\")\n", 2);
 }
 
-/* 4.1.0 review: chains of locals (the evaluator follows at most 8), calls that use few locals, segment nesting */
+/* chains of locals (the evaluator follows at most 8), calls that use few locals, segment nesting */
 static void test_chains(void)
 {
     char b[2400];
