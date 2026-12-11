@@ -2450,10 +2450,12 @@ SEQ_COLD static int tl_body(seq_run_t *r)
     }
     /* nothing to answer: the other tasks run until shortly before the item, the network among them, which brings the
        next push. Spinning the whole gap kept it out (bench #357, items 2 ms apart: no push answered between items, the
-       pushes waited for the 20 ms yield and the host fell behind). The last stretch is spun, as before a step. */
+       pushes waited for the 20 ms yield and the host fell behind). The last stretch is spun, as before a step.
+       Only where the executor would hold the worker anyway: an item further off goes back to the worker's loop (as
+       pre_item does), which answers what serve cannot (the cloud's commands: bench round 5, pushes 200 ms slower). */
     if (r->h.sleep_until && r->async < 0 && !r->mon_on && !r->tk) {
         const uint64_t now = now_ext(r), w = ns_ticks(SEQ_WAKE_STEP_NS);
-        if (at > now + w + ns_ticks(SEQ_WAKE_MIN_NS)) {
+        if (at > now + w + ns_ticks(SEQ_WAKE_MIN_NS) && at < now + SEQ_SPIN_TICKS + (r->bg ? ns_ticks(SEQ_ASYNC_LOOP_NS) : 0u)) {
             if (next_window(r, now) > POST_GAP_TICKS) posts(r);
             seq_sleep_kick = 1;   /* a command queued meanwhile wakes it: answered where it fits, not after the item */
             r->h.sleep_until(r->h.ctx, (uint32_t)(at - w));
