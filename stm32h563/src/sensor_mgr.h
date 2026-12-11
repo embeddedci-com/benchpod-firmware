@@ -97,6 +97,7 @@ int  sm_stop(const char *inst, char *err, size_t cap);
    instances as the poll does (fault durations, the loaded stimulus, register images). 0, or -1 when a value was not set. */
 int  sm_seq_param(const char *inst, const char *param, uint8_t *slot, uint8_t *pidx);
 int  sm_seq_tick(unsigned n, const uint8_t *slot, const uint8_t *pidx, const double *val);
+uint32_t sm_seq_cost_us(void);   /* one sensor tick's cost: the running instances' longest updates, summed */
 int  sm_stim_start(double at_s, char *err, size_t cap);
 void sm_stim_stop(void);
 /* The bytes the DUT reads now (its writes included) of an I2C/SPI instance. */

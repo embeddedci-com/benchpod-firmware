@@ -45,6 +45,7 @@ typedef struct {
     unsigned u2_nrx;
     /* port */
     uint64_t now_us;
+    uint32_t now_step_us;   /* each clock read advances it (a cost to measure) */
     int      image;
     unsigned image_loads;
     int      load_rc;

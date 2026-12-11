@@ -728,6 +728,13 @@ static void test_seq_stim(void) {
     CHECK(run("{\"cmd\":\"sensor_status\",\"instance\":\"env\"}") && strstr(g_reply, "\"humidity_pct\":100"), "clamped: %s", g_reply);
     const uint8_t bad = SM_MAX_INST;
     CHECK(sm_seq_tick(1, &bad, &p, &v) == -1, "a slot with no instance");
+    /* the same value again (a hold): no update; the tick's cost is the instances' longest update, measured */
+    const unsigned loads = g_fpga.t[0].loads;
+    CHECK(sm_seq_tick(1, &slot, &p, &v) == 0 && g_fpga.t[0].loads == loads, "a held value loads nothing: %u -> %u", loads, g_fpga.t[0].loads);
+    g_fpga.now_step_us = 700;
+    const uint32_t cost = sm_seq_cost_us();
+    g_fpga.now_step_us = 0;
+    CHECK(cost >= 700 && cost < 5000, "cost %lu us", (unsigned long)cost);
     /* sensor_set with param and value */
     CHECK(run("{\"cmd\":\"sensor_set\",\"instance\":\"env\",\"param\":\"humidity_pct\",\"value\":42.5}"), "flat set: %s", g_err);
     CHECK(strstr(g_reply, "\"values\":{\"humidity_pct\":42.5}"), "flat reply: %s", g_reply);

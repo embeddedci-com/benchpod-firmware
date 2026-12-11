@@ -104,6 +104,7 @@ typedef struct {
     sm_pins_t  pins;
     uint64_t   t0_us;
     sm_fault_t faults[SM_FAULTS];
+    uint32_t   svc_max_us;    /* the longest update of this instance in a poll (a sequence's tick plans with it) */
 } sm_inst_t;
 
 static sm_inst_t *s_slot[SM_MAX_INST];
@@ -1490,6 +1491,7 @@ static void drdy_poll(sm_inst_t *s, uint64_t now) {
 }
 
 static void poll_insts(uint64_t now);
+static void poll_one(sm_inst_t *s, uint64_t now);
 void sm_poll(void) {
     bool any = false;
     for (unsigned i = 0; i < SM_MAX_INST; i++) if (s_slot[i] && s_slot[i]->running) { any = true; break; }
@@ -1515,6 +1517,24 @@ int sm_seq_param(const char *inst, const char *param, uint8_t *slot, uint8_t *pi
     return 0;
 }
 
+/* Timed sequences: what one sensor tick costs, in us (prepare plans the tick with it). A tick updates every running
+   instance whose update is due, so the sum over them of each one's longest update, measured once more now (a
+   rebuild with the current values, as a poll does). */
+uint32_t sm_seq_cost_us(void) {
+    uint64_t sum = 0;
+    for (unsigned i = 0; i < SM_MAX_INST; i++) {
+        sm_inst_t *s = s_slot[i];
+        if (!s || !s->running) continue;
+        const uint64_t u0 = sensor_port_now_us();
+        if (is_regs(s)) (void)regs_rebuild(s, u0);
+        else if (s->kind == SD_KIND_ANALOG) { char m[SM_ERR_MAX]; (void)analog_apply(s, false, m, sizeof(m)); }
+        const uint64_t du = sensor_port_now_us() - u0;
+        if (du > s->svc_max_us) s->svc_max_us = (uint32_t)(du > 0xFFFFFFFFu ? 0xFFFFFFFFu : du);
+        sum += s->svc_max_us;
+    }
+    return (uint32_t)(sum > 0xFFFFFFFFu ? 0xFFFFFFFFu : sum);
+}
+
 /* Timed sequences: the sensor tick. The stimuli's values, then the poll's update (the poll does not run while a sync
    run holds the worker). */
 int sm_seq_tick(unsigned n, const uint8_t *slot, const uint8_t *pidx, const double *val) {
@@ -1522,7 +1542,10 @@ int sm_seq_tick(unsigned n, const uint8_t *slot, const uint8_t *pidx, const doub
     int rc = 0;
     for (unsigned i = 0; i < n; i++) {
         sm_inst_t *s = slot[i] < SM_MAX_INST ? s_slot[slot[i]] : NULL;
+        const double was = s && s->running ? sd_get_param(s->in, pidx[i]) : 0;
         if (!s || !s->running || sd_set_param(s->in, pidx[i], val[i], true) != SD_OK) { rc = -1; continue; }
+        const double now_v = sd_get_param(s->in, pidx[i]);
+        if (!memcmp(&was, &now_v, sizeof(was))) continue;   /* the same value (a hold): no update, no new sample */
         s->dirty = true;
         stepped |= (uint8_t)(1u << slot[i]);
     }
@@ -1545,26 +1568,34 @@ static void poll_insts(uint64_t now) {
     for (unsigned i = 0; i < SM_MAX_INST; i++) {
         sm_inst_t *s = s_slot[i];
         if (!s || !s->running) continue;
-        if (is_regs(s)) {
-            if (now >= s->next_status_us) {
-                s->next_status_us = now + STATUS_PERIOD_US;
-                regs_writes(s, now);
-            }
-            if (now >= s->next_tick_us) { s->next_tick_us = now + TICK_PERIOD_US; s->dirty = true; }
-            if (s->has_fifo) fifo_poll(s, now);
-            if (s->dirty) (void)regs_rebuild(s, now);
-            if (s->drdy_changed) {
-                s->drdy_changed = false;
-                (void)regs_config(s, true);
-                if (!s->drdy_en && s->kind == SD_KIND_I2C) (void)fpga_emu_drdy(s->target, false);   /* release a held level */
-            }
-            drdy_poll(s, now);
-        } else if (s->kind == SD_KIND_UART) {
-            uart_poll(s, now);
-        } else if (s->kind == SD_KIND_ANALOG && s->dirty) {
-            char m[SM_ERR_MAX];
-            if (analog_apply(s, false, m, sizeof(m)) != 0) LOG_I("[sensor] %s: %s\n", s->name, m);
+        const uint64_t u0 = sensor_port_now_us();
+        poll_one(s, now);
+        const uint64_t du = sensor_port_now_us() - u0;
+        if (du > s->svc_max_us) s->svc_max_us = (uint32_t)(du > 0xFFFFFFFFu ? 0xFFFFFFFFu : du);
+    }
+}
+
+/* One running instance's update in a poll: the DUT's writes, the rebuild, data ready, the UART or the analog output. */
+static void poll_one(sm_inst_t *s, uint64_t now) {
+    if (is_regs(s)) {
+        if (now >= s->next_status_us) {
+            s->next_status_us = now + STATUS_PERIOD_US;
+            regs_writes(s, now);
         }
+        if (now >= s->next_tick_us) { s->next_tick_us = now + TICK_PERIOD_US; s->dirty = true; }
+        if (s->has_fifo) fifo_poll(s, now);
+        if (s->dirty) (void)regs_rebuild(s, now);
+        if (s->drdy_changed) {
+            s->drdy_changed = false;
+            (void)regs_config(s, true);
+            if (!s->drdy_en && s->kind == SD_KIND_I2C) (void)fpga_emu_drdy(s->target, false);   /* release a held level */
+        }
+        drdy_poll(s, now);
+    } else if (s->kind == SD_KIND_UART) {
+        uart_poll(s, now);
+    } else if (s->kind == SD_KIND_ANALOG && s->dirty) {
+        char m[SM_ERR_MAX];
+        if (analog_apply(s, false, m, sizeof(m)) != 0) LOG_I("[sensor] %s: %s\n", s->name, m);
     }
 }
 
