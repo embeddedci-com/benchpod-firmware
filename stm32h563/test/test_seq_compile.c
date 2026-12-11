@@ -185,7 +185,7 @@ static void test_eval(void)
     CHECK(pi == 8, "param records %u", pi);
 }
 
-/* Findings of the 2026-12-09 review (private-docs/command-sequences/review-fable-2026-12-09.md). */
+/* Findings of the 2026-12-09 review. */
 static void test_review(void)
 {
     /* C1: the end of the source inside a bracket is an error at the bracket (it looped forever) */
