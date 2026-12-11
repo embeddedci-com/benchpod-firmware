@@ -1683,6 +1683,20 @@ static bool console_seq_ok(const char *v)
 
 void console_exec_hw(char *cmd, console_out_t out, void *ctx)
 {
+    /* while a sequence runs (async, a timeline) only the commands that read answer, as JSON commands get
+       seq_running (BP0105): checked before any parsing, wifi-set's included */
+    if (seq_cmd_running()) {
+        char v[16];
+        size_t n = strcspn(cmd, " \t");
+        if (n >= sizeof(v)) n = sizeof(v) - 1u;
+        memcpy(v, cmd, n);
+        v[n] = '\0';
+        if (n && !console_seq_ok(v)) {
+            op(out, ctx, "  %s refused: a sequence is running (BP0105 seq_running); try again when it ends\r\n", v);
+            return;
+        }
+    }
+
     /* wifi-set needs quote-aware parsing (the SSID and password may hold spaces): it goes
        before the whitespace tokenizer. */
     if (!strncmp(cmd, "wifi-set", 8) && (cmd[8] == ' ' || cmd[8] == '\t')) {
@@ -1697,10 +1711,6 @@ void console_exec_hw(char *cmd, console_out_t out, void *ctx)
     char *tok = strtok(cmd, " \t");
     while (tok && argc < 11) { argv[argc++] = tok; tok = strtok(NULL, " \t"); }
     if (argc == 0) return;
-    if (seq_cmd_running() && !console_seq_ok(argv[0])) {   /* as JSON commands get seq_running (BP0105) */
-        op(out, ctx, "  %s refused: a sequence is running (BP0105 seq_running); try again when it ends\r\n", argv[0]);
-        return;
-    }
 
     const bool gated = console_needs_heavy_gate(argv[0]);
     if (gated && !command_handler_acquire_adc(CH_CONSOLE_TEXT_OWNER)) {
