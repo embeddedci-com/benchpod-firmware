@@ -216,6 +216,20 @@ void command_handler_process(int conn_id, const uint8_t *json_buf, size_t len) {
         /* Refused, closing: nothing more is read. */
         if (proto[conn_id] == PROTO_REFUSED) return;
 
+        /* A JSON line's bytes up to its end in one copy (a timeline push is about 1 KB: byte by byte, with the
+           protocol checks above for each, it was part of the push's answer time). The rest as below. */
+        if (proto[conn_id] == PROTO_JSON && !la->discarding) {
+            size_t k = i;
+            while (k < len && json_buf[k] != '\n' && json_buf[k] != '\r') k++;
+            const size_t n = k - i;
+            if (n > 1u && la->len + n < (size_t)LINE_ASM_SIZE - 1u) {
+                memcpy(la->buf + la->len, json_buf + i, n);
+                la->len += n;
+                i = k;
+                continue;
+            }
+        }
+
         char c = (char)json_buf[i++];
         if (c == '\r') continue;          /* tolerate CRLF */
         if (c == '\n') {
