@@ -6,6 +6,7 @@
 #include "hw_worker.h"
 #include "xip_image.h"
 #include "xip_session.h"
+#include "seq_tl.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -31,6 +32,7 @@ int seq_port_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, si
     return SEQ_PORT_NO_BLOB;
 }
 size_t seq_port_result(const seq_run_t *r, char *out, size_t cap) { (void)r; (void)out; (void)cap; return 0; }
+int seq_port_tl(struct seq_tl_args *a) { (void)a; return 0; }
 #else
 /* One XIP session on the hw worker (xip_session.h): image `img`'s entry `fn` with `ctx` (the compiler is the
    seq image, prepare the seqp image, the capture's plan and the result the seqx image). SEQ_PORT_NO_BLOB when it cannot run (err->msg, if err,
@@ -82,5 +84,13 @@ size_t seq_port_result(const seq_run_t *r, char *out, size_t cap)
 {
     seq_result_args_t a = { r, out, cap, 0 };
     return xip_call(XIP_IMG_SEQX, XIP_SEQX_FN_RESULT, &a, NULL) == SEQ_PORT_NO_BLOB ? 0 : a.n;
+}
+
+int seq_port_tl(struct seq_tl_args *a)
+{
+    seq_err_t e;
+    const int rc = xip_call(XIP_IMG_SEQT, XIP_SEQT_FN_TL, a, &e);
+    if (rc == SEQ_PORT_NO_BLOB) snprintf(a->msg, sizeof(a->msg), "%.95s", e.msg);
+    return rc;
 }
 #endif

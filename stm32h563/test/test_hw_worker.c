@@ -144,9 +144,13 @@ static void fill(int conn_id, int n) {
 
 /* ---- tests ----------------------------------------------------------------------------- */
 
+static unsigned g_kicks;   /* seq_clock_kick: a queued command wakes a timeline's sleeping executor */
+
 static void test_close_fits(void) {
     ev_reset();
+    const unsigned k0 = g_kicks;
     fill(3, 2);
+    CHECK(g_kicks == k0 + 2u, "each queued command kicks the sequence clock: %u", g_kicks - k0);
     hw_worker_submit_closed(3);
     CHECK(hw_worker_conn_busy(3), "slot not busy while its close is queued");
     CHECK(s_parked[3] == 0, "parked although the queue had room");
@@ -401,6 +405,8 @@ static void test_seq_link(void) {
 }
 
 uint32_t seq_clock_ticks(void) { static uint32_t t; return t += 25u; }   /* 100 ns a read */
+void seq_clock_kick(void) { g_kicks++; }
+uint32_t seq_srv_mark[4], seq_srv_last[3];
 
 int main(void) {
     hw_worker_init();

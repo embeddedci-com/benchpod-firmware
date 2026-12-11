@@ -1531,3 +1531,42 @@ sdk = "follow the fix in the error: start the sensor emulation before the run, u
 cli = "change the stimulus as the error says, then run again"
 mcp = "change the stimulus as the error says (a running sensor instance and one of its params, segment numbers known before the run)"
 web = "A stimulus of the sequence cannot run as written."
+
+[BP0118]
+name = "seq_timeline_stopped"
+area = "protocol"
+since = "next"
+args = { reason = "str" }
+message = "The timeline stopped ({reason}): it takes no more commands"
+cause = "A timeline's push or close came after the timeline stopped or ended. reason says why: fault <category> (a fault in a category the run's stop_on lists), monitor, link (the run's connection was silent longer than link_timeout_ms, or closed), timeout (the run's timeout_s), abort, max_misses, closed (tl_close, or the run ended). The commands queued before it were dropped or ran as the reason says; safe_state and finally ran."
+[BP0118.fix]
+sdk = "read the run's result for the fault that stopped it, then start a new timeline"
+cli = "read the run's result for the fault that stopped it, then run again"
+mcp = "read the run's result for the fault that stopped it, then start a new timeline"
+web = "The timeline stopped and takes no more commands. Check the fault, then start it again."
+
+[BP0119]
+name = "seq_timeline_gap"
+area = "protocol"
+since = "next"
+args = { n = "int", expected = "int" }
+message = "Timeline command {n} is not the next one (expected {expected})"
+cause = "A timeline numbers its commands from 1 without gaps, so a resent push is recognized. This push skipped a number: a command before it was never received. Nothing of this push was queued."
+[BP0119.fix]
+sdk = "resend from command {expected} (the client does this itself; report it if you see it)"
+cli = "resend the timeline's commands from {expected}"
+mcp = "resend the timeline's commands from {expected}"
+web = "A timeline command went missing. Run it again."
+
+[BP0120]
+name = "seq_timeline_full"
+area = "protocol"
+since = "next"
+args = { free = "int" }
+message = "The timeline's queue has {free} free slots, fewer than the push has commands"
+cause = "A timeline queues a fixed number of commands (the depth in the run's reply). The push had more new commands than free slots. Nothing of this push was queued."
+[BP0120.fix]
+sdk = "wait for the queue to drain (the client does this itself; report it if you see it)"
+cli = "send fewer commands at once, after the queued ones ran"
+mcp = "send fewer commands at once, after the queued ones ran"
+web = "The timeline's queue is full. Wait for it to run, then send more."

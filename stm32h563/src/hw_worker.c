@@ -1,4 +1,6 @@
 #include "hw_worker.h"
+#include "seq_clock.h"         /* seq_clock_kick */
+extern uint32_t seq_srv_mark[4], seq_srv_last[3];   /* seq_run.c */
 #include "lan_tls.h"
 #include "boot_guard.h"
 #include "command_handler.h"
@@ -108,7 +110,7 @@ static bool queue_send(const cmd_work_t *w, TickType_t wait, bool reserved) {
             if (sent && reserved && s_reserved) s_reserved--;
         }
         taskEXIT_CRITICAL();
-        if (sent) return true;
+        if (sent) { seq_clock_kick(); return true; }
         if (waited >= wait) return false;
         vTaskDelay(1);
     }
@@ -255,6 +257,10 @@ static void note_head(const cmd_work_t *w) {
     s_busy_head[n] = 0;
 }
 const char *hw_worker_busy_head(void) { return s_busy_head; }
+size_t hw_worker_head_len(void) {
+    static cmd_work_t w;   /* the worker's task only */
+    return s_q && xQueuePeek(s_q, &w, 0) == pdTRUE && w.kind == WK_BYTES ? w.len : 0u;
+}
 
 bool hw_worker_work_waiting(void) { return hold_any() || (s_q && uxQueueMessagesWaiting(s_q) != 0); }
 
@@ -277,8 +283,14 @@ int hw_worker_serve_light(int skip_conn) {
             const uint32_t t1 = seq_clock_ticks();
             if (xQueueReceive(s_q, &w, 0) != pdTRUE) break;
             const uint32_t t2 = seq_clock_ticks();
+            seq_srv_mark[0] = t2;
             command_handler_process(w.conn_id, w.data, w.len);
-            s_parts[0] = t1 - t0; s_parts[1] = t2 - t1; s_parts[2] = seq_clock_ticks() - t2;
+            const uint32_t t3 = seq_clock_ticks();
+            s_parts[0] = t1 - t0; s_parts[1] = t2 - t1; s_parts[2] = t3 - t2;
+            /* a timeline op's parts: its marks fall inside this answer (seq_run.h) */
+            const uint32_t *m = seq_srv_mark;
+            const bool tl = (int32_t)(m[1] - t2) >= 0 && (int32_t)(m[2] - m[1]) >= 0 && (int32_t)(t3 - m[2]) >= 0;
+            seq_srv_last[0] = tl ? m[1] - t2 : 0u; seq_srv_last[1] = tl ? m[2] - m[1] : 0u; seq_srv_last[2] = tl ? t3 - m[2] : 0u;
             rc = 1;
             n++;
             continue;

@@ -142,7 +142,9 @@ def validate(t):
     if revs and max(revs) != t["revision"]:
         errs.append(f"revision {t['revision']} is not the highest rev ({max(revs)})")
     # Several entries may share a rev (they shipped in one table bump), but no bump is skipped.
-    missing = sorted(set(range(1, t["revision"] + 1)) - set(revs))
+    # A rev another open branch has taken (it lands with its code) may be skipped for now: the table's top-level
+    # `reserved_revs`. The branch that takes them removes them from the list.
+    missing = sorted(set(range(1, t["revision"] + 1)) - set(revs) - set(t.get("reserved_revs", [])))
     if missing:
         errs.append(f"no entry has rev {missing}: every bump of revision adds at least one entry")
     seen = set()

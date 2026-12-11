@@ -7,6 +7,8 @@
 #include "xip_image.h"
 #include "seq_prog.h"
 #include "seq_run.h"
+#include "seq_tl.h"
+#include "xip_session.h"
 
 #include <stdint.h>
 

@@ -5203,6 +5203,97 @@ its time) and `last` (the level it ended on). A stimulus on a DAC output alone r
 
 Feature `sequence_stimulus_dac` (rev 41).
 
+### Timelines
+
+A timeline runs commands the host sends while the run goes on, each at its own time on the pod's clock:
+the host decides what comes next (from a test's logic, a log, a model) and the pod keeps the times. The
+SDK's `bp.timeline()` block does all of this; the protocol is below for other clients.
+
+The program is the wrapper: its setup, `safe_state` and `finally`, with an empty body (`try: pass`). Run
+it with `timeline`, `async: true` and `link_timeout_ms` (required: the host's polls are the heartbeat):
+
+```json
+{"cmd":"sequence","op":"run","async":true,"link_timeout_ms":2000,"stop_on":["step_error"],
+ "timeline":{"lead_us":50000,"report":"faults"}}
+```
+
+```json
+{"status":"ok","data":{"started":true,"run_id":12,"status":"running",
+ "timeline":{"epoch_us":81234567,"now_us":81240012,"depth":32,"batch_max":8}}}
+```
+
+`epoch_us` is the pod's uptime clock (microseconds) at the run's clock zero: a command's time `t_ns` counts
+from it. `{"cmd":"sequence","op":"clock"}` samples the uptime clock at any time (`now_us`, and the run's
+`run_id`, 0 when none runs): the host maps its own clock onto the pod's with a few of them. `report`:
+`"faults"` (default) reports reads and failures, `"all"` every command. `stop_on` lists the fault
+categories that stop the timeline (`step_error`, `timing`); a failed command in another category is
+reported and the rest run. `depth` is the queue's length (32, 16 when the pod's heap is short; `BP0103`
+below that).
+
+**`tl_push`** queues up to `batch_max` commands:
+
+```json
+{"cmd":"sequence","op":"tl_push","run_id":12,"items":[
+  {"n":1,"t_ns":20000000,"bi":"gpio.high","req":{"cmd":"gpio","la":2,"mode":"output","level":1}},
+  {"n":2,"t_ns":25000000,"bi":"adc_read","req":{"cmd":"adc_read","source":"ext"}}]}
+```
+
+```json
+{"status":"ok","data":{"refused":[],"acc":2,"free":30,"now_us":81241020,"state":"open","plan_us":310}}
+```
+
+`n` numbers the commands from 1 without gaps; `t_ns` is a multiple of 4 and never decreases; `bi` names the
+built-in (the table below) and `req` is its command, as the built-in sends it. Each command is checked when
+it arrives (the built-in, its constant members, the gates): a refused one is listed in `refused`
+(`{"n","code","name","message"}`), counts as a `step_error`, and does not run. A push sent again is
+ignored (`acc` says the last `n` taken). `plan_us` is the pod's time to check and plan the push. `tl_push` and `tl_poll` replies also have
+`pod`: `{"xip_us","reused","op_us","srv_est_us","served"}` (the op's code session start and whether it reused
+the code in RAM, the op's time, the pod's estimate for answering a command between queued ones, and how many it
+answered so far; in a `tl_push` reply also `gate_us` and `split_us`, the parts of `plan_us` spent in the gates and in
+planning the commands' hardware writes; `srv_est_short_us`: `srv_est_us` for short commands such as `clock` and
+`tl_poll`; `srv_parts_us`: the slowest answer between items, before it, taking it off the
+queue and handling it; `prev_us`: the last timeline op answered between items, before the op (the dispatcher), the op,
+after it (its reply sent); `busy`, `busy_kind` and `busy_head`: how often other work came first, its kind and its first
+bytes), for diagnosing a timeline that falls behind. A command that repeats one of
+the two before it (a pin toggled high, low, high) is planned faster: send each command's `req` as compact JSON with
+`cmd` first, as the SDK does. The pod
+answers a push between two queued commands only where it fits, so a push of fewer commands fits closer ones. Over the
+cloud command channel a push carries at most 8 commands (a cloud command is at most 1280 bytes) and the pod answers
+one cloud command at a time, so a timeline runs about 40 commands a second there (one push a round trip of about
+0.2 s); use USB or the LAN for denser timelines. Refused whole, nothing queued: a skipped `n` (`BP0119`
+`seq_timeline_gap`, with `n`, `expected`), more new commands than `free` (`BP0120` `seq_timeline_full`),
+a decreasing `t_ns` (`BP0102`), a push after the timeline stopped (`BP0118` `seq_timeline_stopped`, with
+`reason`). A command whose time has passed when it arrives runs at once: a `timing` fault with
+`late_arrival` (its only fault for running late). Setup-only built-ins (`set_la_voltage`, waits) cannot be queued (`BP0101`). The commands
+run best effort.
+
+**`tl_poll`** `{"run_id":12,"ack":0}` returns what happened after record `ack` (the highest `o` read so far)
+and frees what is acked:
+
+```json
+{"status":"ok","data":{"now_us":81266001,"done":2,
+ "out":[{"o":3,"n":2,"ok":true,"issued_ns":25001200,"late_ns":1200,"level":"best_effort",
+         "data":{"source":"ext","mv":1500.2,"uv":1500213}}],
+ "faults":[],"more":false,"state":"open","reason":"","lost":0,"skipped":0}}
+```
+
+`done` is the last `n` that ran. `out` has reads (their reply's `data`), failed commands (`ok` false,
+`code`) and, with `report: "all"`, every command. `faults`: `{"o","cat","n","code","message"}`, with
+`late_us` (and `late_arrival` or `guarantee_broken`) for `timing`. `o` increases across both lists but
+skips numbers; ack the highest one read. `more` says the reply was full. `lost` counts records dropped because the host did not poll (the run goes on),
+`skipped` the queued commands a stop dropped. `state`: `open`, `stopped` (a fault, a trip or
+`tl_close` without drain) or `done`; `reason`: `fault <cat>`, `link`, `abort`, `timeout`, `monitor`,
+`max_misses`, `closed`.
+
+**`tl_close`** `{"run_id":12,"drain":true}`: the queued commands run, then `finally`, and the run ends
+`done`. `drain: false` drops them and aborts (`safe_state`, `finally`). The result is read with `result` as
+for any run. A lost link, `abort`, the run's `timeout_s` and `max_misses` trip a timeline as any run: the
+queue is dropped, then `safe_state` and `finally`. `clock`, `tl_push`, `tl_poll` and `tl_close` are
+answered between the run's steps, like `status`.
+
+Not on a timeline: `capture`, `start_on`, `trigger_out`, `mark_steps`, monitors and tasks (`BP0099`).
+Feature `sequence_timeline` (rev 43).
+
 ### Commands a sequence can call
 
 The table is `stm32h563/seq/builtins.toml`; `seq/builtins.json` is the same for the SDKs. A call becomes

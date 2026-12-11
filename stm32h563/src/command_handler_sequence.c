@@ -25,6 +25,7 @@
 #include "hw_worker.h"        /* hw_worker_serve_light */
 #include "cal_data.h"         /* p_dac_code */
 #include "dac_limits.h"       /* p_dac_load */
+#include "pico_compat.h"      /* time_us_64: a timeline's clock */
 
 #include <stdio.h>
 #include <string.h>
@@ -192,6 +193,8 @@ static int p_can(void *c, int op, uint8_t *buf, size_t cap)
     return 6 + f.dlc;
 }
 
+static uint32_t p_heap_free(void) { return (uint32_t)xPortGetFreeHeapSize(); }
+
 /* In RAM, not const: the executor calls through it in its spin loops (seq_cmd.c h_ticks: s.ports->ticks), and a
    flash read of the table took a cache line that the hard steps' code needs (timing.fpga.cache_misses 43 to 51
    between two steps 41 us apart, bench b0573c21). */
@@ -207,7 +210,8 @@ static seq_ports_t k_ports = {
     .fs_edge_avail = p_fs_edge_avail, .fs_edge_hit = p_fs_edge_hit,
     .sensor_param = p_sensor_param, .sensor_tick = p_sensor_tick, .sensor_cost = p_sensor_cost,
     .dac_plan = p_dac_plan, .dac_code = p_dac_code, .dac_load = p_dac_load,
-    .sleep_until = p_sleep_until, .serve = hw_worker_serve_light, .busy_head = hw_worker_busy_head, .serve_parts = hw_worker_serve_parts, .warm = seq_clock_warm, .misses = seq_clock_misses,
+    .now_us = time_us_64, .epoch_us = seq_clock_epoch_us, .heap_free = p_heap_free, .tl = seq_port_tl,
+    .sleep_until = p_sleep_until, .serve = hw_worker_serve_light, .head_len = hw_worker_head_len, .busy_head = hw_worker_busy_head, .serve_parts = hw_worker_serve_parts, .warm = seq_clock_warm, .misses = seq_clock_misses,
 };
 
 void seq_poll(void) { seq_cmd_poll(&k_ports); }
@@ -253,6 +257,13 @@ static void send_fail(int conn_id, const seq_fail_t *f)
     case SEQ_X_BLOB: bp_err_seq_blob_missing(conn_id); return;
     case SEQ_X_BAD: send_error(conn_id, f->msg); return;
     default: break;
+    }
+    if (e->code >= SEQ_E_TL_STOPPED && e->code <= SEQ_E_TL_FULL) {   /* a timeline's (the table's keys are 4 bits, all used) */
+        const unsigned k = (unsigned)(e->code - SEQ_E_TL_STOPPED);
+        bp_err_arg_t a[2] = { { .key = k == 0 ? "reason" : k == 1 ? "n" : "free", .is_str = k == 0, .s = e->msg, .i = e->step },
+                              { .key = "expected", .i = e->other } };
+        bp_error_send(conn_id, k == 0 ? BP_E_SEQ_TIMELINE_STOPPED : k == 1 ? BP_E_SEQ_TIMELINE_GAP : BP_E_SEQ_TIMELINE_FULL, a, k == 1 ? 2u : 1u);
+        return;
     }
     unsigned t = 0;
     while (t < sizeof(k_sa) / sizeof(k_sa[0]) && k_sa[t].e != e->code) t++;

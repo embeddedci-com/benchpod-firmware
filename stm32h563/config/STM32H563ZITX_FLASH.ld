@@ -209,6 +209,11 @@ SECTIONS
     __xip_seqt_start = .;
     KEEP(*(.xip_seqt.table))
     *xip_seqt_mod.o(.text .text* .rodata .rodata*)
+    *seq_tl.o(.text .text* .rodata .rodata*)
+    *seq_split_t.o(.text .text* .rodata .rodata*)
+    *seq_eval_t.o(.text .text* .rodata .rodata*)
+    *seq_frame_t.o(.text .text* .rodata .rodata*)
+    *seq_fm_t.o(.text .text* .rodata .rodata*)
     *(.xip_seqt.text*)
     . = ALIGN(4);
     __xip_seqt_end = .;

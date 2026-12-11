@@ -1,0 +1,829 @@
+/* ============================================================================
+ * seq_tl.c — timeline mode, the ops (seq_tl.h): open, push, poll, close. In the seqt image on the pod (built with
+ * SEQ_EVAL_T: its own copies of the evaluator, the frame helpers, the static split and the fault texts); platform-free, the host tests and the
+ * WASM build run it whole. The executor's side of the ring is in seq_run.c.
+ * ========================================================================== */
+#include "seq_tl.h"
+#include "seq_run.h"
+#include "seq_builtins.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define NS_TICK (1000000000ull / SEQ_TICKS_PER_S)   /* 4 */
+
+static const char *u64s(uint64_t v, char *b)
+{
+    char t[24];
+    unsigned k = 0;
+    do { t[k++] = (char)('0' + (int)(v % 10u)); v /= 10u; } while (v);
+    unsigned o = 0;
+    while (k) b[o++] = t[--k];
+    b[o] = 0;
+    return b;
+}
+static const char *i64s(int64_t v, char *b)
+{
+    if (v >= 0) return u64s((uint64_t)v, b);
+    b[0] = '-';
+    u64s((uint64_t)0 - (uint64_t)v, b + 1);
+    return b;
+}
+
+/* A decimal number (no libc strtoull: it is not linked otherwise). */
+static uint64_t dec(const char *p)
+{
+    uint64_t v = 0;
+    while (*p >= '0' && *p <= '9') v = v * 10u + (uint64_t)(*p++ - '0');
+    return v;
+}
+
+static int fail(seq_tl_args_t *a, int code, const char *msg, int32_t va, int32_t vb)
+{
+    a->code = code;
+    a->a = va;
+    a->b = vb;
+    snprintf(a->msg, sizeof(a->msg), "%.95s", msg ? msg : "");
+    return -1;
+}
+
+/* ---- JSON: the members of the outermost object, and a request in the executor's form ---- */
+
+static const char *skip_ws(const char *p) { while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++; return p; }
+/* past one value (string, object, array or scalar); NULL when malformed */
+static const char *skip_val(const char *p)
+{
+    p = skip_ws(p);
+    if (*p == '"') {
+        for (p++; *p && *p != '"'; p++) if (*p == '\\' && p[1]) p++;
+        return *p == '"' ? p + 1 : NULL;
+    }
+    if (*p == '{' || *p == '[') {
+        int depth = 0;
+        bool str = false;
+        for (; *p; p++) {
+            if (str) { if (*p == '\\' && p[1]) p++; else if (*p == '"') str = false; continue; }
+            if (*p == '"') str = true;
+            else if (*p == '{' || *p == '[') depth++;
+            else if ((*p == '}' || *p == ']') && --depth == 0) return p + 1;
+        }
+        return NULL;
+    }
+    const char *s = p;
+    while (*p && *p != ',' && *p != '}' && *p != ']' && *p != ' ' && *p != '\n' && *p != '\r' && *p != '\t') p++;
+    return p > s ? p : NULL;
+}
+/* The next member of an object from p (after '{' or a member): its key and value. NULL at the end or malformed. */
+/* The key of the next member from p (after '{' or a member) and the start of its value, or NULL. */
+static const char *key_at(const char *p, const char **k, size_t *kn)
+{
+    p = skip_ws(p);
+    if (*p == ',') p = skip_ws(p + 1);
+    if (*p != '"') return NULL;
+    *k = ++p;
+    while (*p && *p != '"') { if (*p == '\\' && p[1]) p++; p++; }
+    if (*p != '"') return NULL;
+    *kn = (size_t)(p - *k);
+    p = skip_ws(p + 1);
+    return *p == ':' ? skip_ws(p + 1) : NULL;
+}
+static const char *member(const char *p, const char **k, size_t *kn, const char **v, const char **ve)
+{
+    if ((*v = key_at(p, k, kn)) == NULL) return NULL;
+    *ve = skip_val(*v);
+    return *ve;
+}
+/* The value of `key` in the outermost object at json, or NULL (its end in *ve; ve NULL: not looked for). */
+static const char *top(const char *json, const char *key, const char **ve)
+{
+    const char *p = skip_ws(json), *k, *v;
+    size_t kn, n = strlen(key);
+    if (*p != '{') return NULL;
+    for (p++; (v = key_at(p, &k, &kn)) != NULL; )
+        if (kn == n && !memcmp(k, key, n)) { if (ve) *ve = skip_val(v); return v; }
+        else if ((p = skip_val(v)) == NULL) return NULL;
+    return NULL;
+}
+/* A value without its blanks (outside strings) into o[cap]: its length, 0 when it does not fit. */
+static size_t compact(const char *v, const char *ve, char *o, size_t cap)
+{
+    size_t n = 0;
+    bool str = false;
+    for (const char *p = v; p < ve; p++) {
+        const char c = *p;
+        if (!str && (c == ' ' || c == '\t' || c == '\r' || c == '\n')) continue;
+        if (n + 1u >= cap) return 0;
+        o[n++] = c;
+        if (str) { if (c == '\\' && p + 1 < ve) { if (n + 1u >= cap) return 0; o[n++] = *++p; } else if (c == '"') str = false; }
+        else if (c == '"') str = true;
+    }
+    o[n] = 0;
+    return n;
+}
+/* The request object at v..ve as the executor sends it: {"cmd":"<verb>" first, no blanks. Its length, 0 when it is
+   not an object with a string cmd or does not fit. */
+static size_t req_form(const char *v, const char *ve, char *o, size_t cap, char *verb, size_t vcap)
+{
+    if (*v != '{') return 0;
+    if (!strncmp(v, "{\"cmd\":\"", 8) && (size_t)(ve - v) < cap) {   /* already in that form (the SDK's): as it is */
+        const char *p = v + 8, *q;
+        for (q = p; q < ve && *q != '"' && *q != '\\'; q++) {}
+        bool str = false, ok = *q == '"' && (size_t)(q - p) < vcap && q > p;
+        for (const char *c = v; ok && c < ve; c++) {
+            if (str) { if (*c == '\\') c++; else if (*c == '"') str = false; }
+            else if (*c == '"') str = true;
+            else if (*c == ' ' || *c == '\t' || *c == '\r' || *c == '\n') ok = false;
+        }
+        if (ok) {
+            memcpy(verb, p, (size_t)(q - p)); verb[q - p] = 0;
+            memcpy(o, v, (size_t)(ve - v)); o[ve - v] = 0;
+            return (size_t)(ve - v);
+        }
+    }
+    const char *k, *mv, *me, *p = v + 1;
+    size_t kn;
+    verb[0] = 0;
+    for (const char *q = p; (q = member(q, &k, &kn, &mv, &me)) != NULL && q <= ve;)
+        if (kn == 3 && !memcmp(k, "cmd", 3) && *mv == '"' && (size_t)(me - mv - 2) < vcap) { memcpy(verb, mv + 1, (size_t)(me - mv - 2)); verb[me - mv - 2] = 0; }
+    if (!verb[0]) return 0;
+    int n = snprintf(o, cap, "{\"cmd\":\"%s\"", verb);
+    if (n < 0 || (size_t)n >= cap) return 0;
+    size_t len = (size_t)n;
+    for (const char *q = p; (q = member(q, &k, &kn, &mv, &me)) != NULL && q <= ve;) {
+        if (kn == 3 && !memcmp(k, "cmd", 3)) continue;
+        if (len + kn + 5u >= cap) return 0;
+        o[len++] = ',';
+        o[len++] = '"';
+        memcpy(o + len, k, kn);
+        len += kn;
+        o[len++] = '"';
+        o[len++] = ':';
+        const size_t m = compact(mv, me, o + len, cap - len);
+        if (!m) return 0;
+        len += m;
+    }
+    if (len + 2u > cap) return 0;
+    o[len++] = '}';
+    o[len] = 0;
+    return len;
+}
+
+/* ---- the built-in an item names ---- */
+
+static int builtin_of(const char *name)
+{
+    for (unsigned i = 0; i < SEQ_NBUILTIN; i++) if (!strcmp(k_seq_names[i].name, name)) return (int)i;
+    return -1;
+}
+/* The request matches the built-in: its verb and its constant members. NULL, or what differs. */
+static const char *req_matches(unsigned bi, const char *req, const char *verb)
+{
+    const seq_bdef_t *d = &k_seq_def[bi];
+    if (strcmp(d->verb, verb)) return "its cmd is not the built-in's command";
+    for (unsigned p = d->p0; p < (unsigned)d->p0 + d->npairs; p++) {
+        const seq_bpair_t *q = &k_seq_pairs[p];
+        if (q->t == SEQ_PT_ARG) continue;
+        char v[32];
+        if (!bp_json_get(req, q->key, v, sizeof(v))) return "a member of the built-in is missing";
+        if (q->t == SEQ_PT_STR ? strcmp(v, q->v.s) != 0 : q->t == SEQ_PT_BOOL ? strcmp(v, q->v.i ? "true" : "false") != 0 : atol(v) != q->v.i)
+            return "a constant member differs from the built-in's";
+    }
+    return NULL;
+}
+
+/* ---- planning (as prepare's split_step for a body step; seq_prep.c) ---- */
+
+#define UNK_ANALOG 0x4000u
+#define UNK_SENSOR 0x8000u
+static uint16_t touches(const char *verb, uint16_t pins)
+{
+    static const char *const all[] = { "spi_stop", "i2c_stop", "sensor_stop", "fpga_image", "la_voltage", 0 };
+    static const char *const own[] = { "la_pull", "la_dir", "spi_start", "i2c_start", "la_step", "gpio", 0 };
+    static const char *const ana[] = { "analog_path", "dac_stop", "current_out", "adc_read", "adc_range", "calibrate", "fpga_image", 0 };
+    uint16_t m = 0;
+    for (const char *const *v = ana; *v; v++) if (!strcmp(*v, verb)) m = UNK_ANALOG;
+    if (!strncmp(verb, "sensor_", 7) || !strcmp(verb, "fpga_image")) m |= UNK_SENSOR;
+    for (const char *const *v = all; *v; v++) if (!strcmp(*v, verb)) return (uint16_t)(m | 0x3FFFu);
+    for (const char *const *v = own; *v; v++) if (!strcmp(*v, verb)) return pins;
+    return m;
+}
+static uint16_t relies(const char *verb, uint16_t pins)
+{
+    return (uint16_t)(pins | ((!strcmp(verb, "dac_out") || !strcmp(verb, "adc_read")) ? UNK_ANALOG : 0u) |
+                      (!strncmp(verb, "sensor_fault", 12) ? UNK_SENSOR : 0u));
+}
+
+/* Room in the request ring for n bytes (4-aligned): its offset, or -1. */
+static int ring_alloc(seq_tl_t *tl, size_t n)
+{
+    n = (n + 3u) & ~(size_t)3u;
+    const bool empty = tl->head == tl->tail && !tl->busy;
+    if (empty) tl->prd = tl->pwr = tl->pool0;
+    uint32_t at = tl->pwr;
+    if (tl->pwr >= tl->prd) {   /* [prd, pwr) used: room after pwr, else from pool0 up to prd */
+        if (at + n > tl->pool1) {
+            if (tl->pool0 + n >= tl->prd && !empty) return -1;
+            at = tl->pool0;
+        }
+    } else if (at + n >= tl->prd) return -1;
+    tl->pwr = (uint16_t)(at + n);
+    return (int)at;
+}
+
+/* What a request plans to by itself (a pure function of the request and its built-in): kept for the last two
+   requests, so an item that repeats one (a pin toggled high, low, high) does not read it again. Planning is mostly
+   reading JSON, which is slow on the pod. */
+#define MEMO_REQ 64u
+typedef struct {
+    uint8_t len;                  /* the request's length, 0: empty */
+    uint8_t bi;
+    uint8_t st;                   /* seq_split_static's answer */
+    uint16_t pins;                /* seq_req_pins */
+    const seq_split_def_t *d;
+    uint32_t gated;               /* the push (tl->pushes) whose gate passed it: not asked again in that push */
+    seq_frame_t f;                /* seq_split_static's frame */
+    char req[MEMO_REQ];
+} memo_t;
+_Static_assert(2u * sizeof(memo_t) <= SEQ_TL_MEMO_BYTES, "seq_tl_t.memo is too small");
+/* The request's entry (bi, req: req_form's), or NULL when it does not match its built-in (*bad says why). */
+static memo_t *memo_of(seq_tl_t *tl, unsigned bi, const char *req, size_t rl, const char *verb, const char **bad)
+{
+    memo_t *m = (memo_t *)(void *)tl->memo;
+    for (unsigned i = 0; i < 2u; i++)
+        if (m[i].len && m[i].len == rl && m[i].bi == bi && !memcmp(m[i].req, req, rl)) return &m[i];
+    if ((*bad = req_matches(bi, req, verb)) != NULL) return NULL;
+    memo_t *e = &m[tl->memo_next++ & 1u];
+    e->len = rl < MEMO_REQ ? (uint8_t)rl : 0u;   /* a longer request is planned from here, not kept */
+    e->gated = 0;
+    e->bi = (uint8_t)bi;
+    e->pins = seq_req_pins(req);
+    e->d = seq_split_def(verb);
+    e->st = (uint8_t)(seq_split_static(req, &e->f, 0) != 0);
+    if (e->len) memcpy(e->req, req, rl);
+    return e;
+}
+
+/* An item's request exactly as one kept (the SDK sends them in req_form's form): that entry, its request in o and its
+   verb in verb; NULL otherwise. */
+static memo_t *memo_raw(seq_tl_t *tl, unsigned bi, const char *v, const char *ve, char *o, char *verb, size_t vcap)
+{
+    memo_t *m = (memo_t *)(void *)tl->memo;
+    const size_t n = (size_t)(ve - v);
+    for (unsigned i = 0; i < 2u; i++) {
+        if (!m[i].len || m[i].len != n || m[i].bi != bi || memcmp(m[i].req, v, n)) continue;
+        size_t k = 0;   /* {"cmd":"<verb>" */
+        while (m[i].req[8 + k] != '"' && k + 1u < vcap) { verb[k] = m[i].req[8 + k]; k++; }
+        verb[k] = 0;
+        memcpy(o, v, n); o[n] = 0;
+        return &m[i];
+    }
+    return NULL;
+}
+
+static void set_timing(seq_pstep_t *st, const seq_frame_t *f, uint32_t bit_ns)
+{
+    uint32_t lat, ex;
+    seq_frame_cost(f, bit_ns, &lat, &ex);
+    st->comp_ns = lat;
+    const uint32_t w = ex + SEQ_GUARD_NS;
+    st->win_ns = (uint16_t)(w > 0xFFFFu ? 0xFFFFu : w);
+}
+
+/* One item into slot k: its step (request, frame, level). 0, or a refusal: code (the gate's or the split's BP code,
+   else BP0100's name in name) and why. */
+static int plan_item(seq_run_t *r, seq_tl_t *tl, unsigned k, unsigned bi, const char *req, size_t rlen, const char *verb,
+                     memo_t *mo, uint64_t tick, char *code, size_t cc, char *why, size_t wc)
+{
+    seq_pstep_t *st = &r->steps[tl->base + k];
+    seq_sres_t *rs = &r->res[tl->base + k];
+    const seq_bdef_t *bd = &k_seq_def[bi];
+    memset(st, 0, sizeof(*st));
+    memset(rs, 0, sizeof(*rs));
+    st->sec = SQ_SEC_BODY;
+    st->kind = SQ_K_CALL;
+    st->bi = (uint8_t)bi;
+    st->frame = SQ_NONE;
+    st->key_off = SQ_NONE;
+    st->conflict = -1;
+    st->md = -1;
+    st->pin = -1;
+    st->ret = bd->ret;
+    st->t = tick;   /* from the epoch until the executor takes it (seq_run.c tl_body) */
+    code[0] = why[0] = 0;
+    const uint32_t g0 = r->h.ticks ? r->h.ticks(r->h.ctx) : 0u;
+    /* the gate reads the pod's state, which no item of this push changes: the same request passes again */
+    const bool gated = !r->h.gate || mo->gated == tl->pushes || r->h.gate(r->h.ctx, verb, req, code, cc, why, wc);
+    if (gated) mo->gated = tl->pushes;
+    const uint32_t g1 = r->h.ticks ? r->h.ticks(r->h.ctx) : 0u;
+    tl->gate_t += g1 - g0;
+    if (!gated) return -1;
+    /* the request, then the reply key ("key\0" "1": the raw value, no scale), then the frame */
+    const size_t kn = bd->ret == SEQ_RET_VALUE && bd->value_key ? strlen(bd->value_key) + 3u : 0u;
+    seq_frame_t f;
+    memset(&f, 0, sizeof(f));
+    const uint16_t pins = mo->pins;
+    const seq_split_def_t *d = mo->d;
+    int lv = SEQ_SPLIT_BEST;
+    if (!d && r->h.split_prep) {   /* the bus sessions the pod's split follows (spi.xfer, i2c.write after them) */
+        static const char *const sess[] = { "spi_start", "i2c_start", "spi_stop", "i2c_stop", "fpga_image", 0 };
+        for (const char *const *v = sess; *v; v++)
+            if (!strcmp(*v, verb)) { (void)r->h.split_prep(r->h.ctx, req, SQ_SEC_BODY, st->t, &f, code, cc, why, wc); memset(&f, 0, sizeof(f)); }
+        code[0] = why[0] = 0;
+    }
+    const bool rd = !strcmp(req, "{\"cmd\":\"gpio\"}");
+    /* a read that returns the reply object runs its handler (the data is the reply) */
+    if (d && bd->ret != SEQ_RET_REPLY && (rd || !(relies(verb, pins) & tl->unknown))) {
+        f = mo->f;
+        if (!mo->st) {
+            if (r->h.split_prep && (!strcmp(verb, "dac_out") || !strcmp(verb, "target_power") || !strcmp(verb, "spi_xfer") || !strcmp(verb, "i2c_xfer"))) {
+                memset(&f, 0, sizeof(f));
+                (void)r->h.split_prep(r->h.ctx, req, SQ_SEC_BODY, st->t, &f, code, cc, why, wc);
+            }
+            code[0] = why[0] = 0;
+            lv = SEQ_SPLIT_BEST;
+        } else {
+            lv = r->h.split_prep ? r->h.split_prep(r->h.ctx, req, SQ_SEC_BODY, st->t, &f, code, cc, why, wc) : SEQ_SPLIT_BEST;
+            tl->split_t += (r->h.ticks ? r->h.ticks(r->h.ctx) : 0u) - g1;
+        }
+        if (lv == SEQ_SPLIT_REFUSE) return -1;
+        code[0] = why[0] = 0;
+    }
+    if (lv == SEQ_SPLIT_BOUNDED) {
+        st->res = !strcmp(verb, "la_step") ? (uint8_t)SEQ_RES_STEPPER : f.res;
+        st->dur_us = (f.dur_ns + 999u) / 1000u;
+        st->level = SEQ_LV_BOUNDED;
+        st->late_max_100ns = (uint8_t)(d->late_max_ns / 100u);
+        set_timing(st, &f, r->h.link_bit_ns ? r->h.link_bit_ns(r->h.ctx) : r->prep_bit_ns);
+    } else {
+        tl->unknown |= touches(verb, pins);
+        if (d && mo->st && mo->f.res != SEQ_RES_FPGA) {
+            st->res = !strcmp(verb, "la_step") ? (uint8_t)SEQ_RES_STEPPER : mo->f.res;
+            st->dur_us = (mo->f.dur_ns + 999u) / 1000u;
+        }
+    }
+    const size_t fn = lv == SEQ_SPLIT_BOUNDED ? offsetof(seq_frame_t, b) + f.len + f.plen : 0u;
+    const size_t need = rlen + 1u + kn + (fn ? fn + 4u : 0u);
+    const int at = ring_alloc(tl, need);
+    if (at < 0) { snprintf(why, wc, "the timeline's request memory is full"); return -2; }
+    char *p = r->pool + at;
+    memcpy(p, req, rlen + 1u);
+    st->req_off = (uint16_t)at;
+    st->req_len = (uint16_t)rlen;
+    if (kn) {
+        st->key_off = (uint16_t)(at + (int)rlen + 1);
+        memcpy(p + rlen + 1u, bd->value_key, kn - 2u);
+        memcpy(p + rlen + kn - 1u, "1", 2);
+    }
+    if (fn) {
+        const uint32_t fo = ((uint32_t)at + (uint32_t)(rlen + 1u + kn) + 3u) & ~3u;
+        memcpy(r->pool + fo, &f, fn);
+        st->frame = (uint16_t)fo;
+    }
+    tl->pend[k] = tl->pwr;
+    return 0;
+}
+
+/* ---- the state, as the replies say it ---- */
+
+static bool tl_running(const seq_run_t *r) { return r->phase <= SEQ_PH_BODY && !r->failed && !r->aborted && !r->trip; }
+static const char *tl_state(const seq_run_t *r)
+{
+    if (r->phase <= SEQ_PH_BODY && !r->failed && !r->aborted && !r->trip) return "open";
+    if (r->phase < SEQ_PH_DONE) return r->failed || r->aborted || r->trip ? "stopped" : "open";   /* finally runs */
+    return r->failed || r->aborted || r->timed_out || r->mon_fault ? "stopped" : "done";
+}
+static const char *tl_reason(const seq_run_t *r, char *b, size_t n)
+{
+    static const char *const cat[] = { "step_error", "timing", "monitor" };
+    const seq_tl_t *tl = r->tl;
+    if (tl->stop_cat) snprintf(b, n, "fault %s", cat[tl->stop_cat - 1u]);
+    else if (r->trip == SEQ_TRIP_LINK) snprintf(b, n, "link");
+    else if (r->trip == SEQ_TRIP_ABORT || r->aborted) snprintf(b, n, "abort");
+    else if (r->trip == SEQ_TRIP_TIMEOUT || r->timed_out) snprintf(b, n, "timeout");
+    else if (r->trip == SEQ_TRIP_MONITOR || r->mon_fault) snprintf(b, n, "monitor");
+    else if (r->trip == SEQ_TRIP_MAX_MISSES) snprintf(b, n, "max_misses");
+    else if (r->trip == SEQ_TRIP_MAX_DURATION) snprintf(b, n, "fault max_duration");
+    else if (r->failed) snprintf(b, n, "fault %s", r->fcat == SEQ_FC_CONNECTION ? "connection" : "step_error");
+    else if (tl->state == SEQ_TL_CLOSING || r->phase > SEQ_PH_BODY) snprintf(b, n, "closed");
+    else b[0] = 0;
+    return b;
+}
+
+/* ---- open ---- */
+
+static int op_open(seq_tl_args_t *a)
+{
+    seq_run_t *r = a->r;
+    char v[200];
+    char obj[96];
+    if (!bp_json_object(a->json, "timeline", obj, sizeof(obj))) return fail(a, SEQ_E_OPTS, "timeline must be an object: {\"lead_us\": 50000, \"report\": \"faults\"}", 0, 0);
+    if (!bp_json_flag(a->json, "async")) return fail(a, SEQ_E_OPTS, "a timeline runs async: send \"async\": true", 0, 0);
+    if (!r->opts.link_timeout_ms) return fail(a, SEQ_E_OPTS, "a timeline needs link_timeout_ms (200 to 600000)", 0, 0);
+    if (r->cap.state || r->start_la > 0 || r->trig_frame != SQ_NONE || r->mark_la > 0)
+        return fail(a, SEQ_E_OPTS, "capture, start_on, trigger_out and mark_steps do not run on a timeline", 0, 0);
+    if ((r->nmon || r->tk) && !a->guard)
+        return fail(a, SEQ_E_NOT_YET, "monitors and tasks on a timeline (a guard) need pod firmware with sequence_timeline_guard", 0, 0);
+    uint8_t report_all = 0;
+    if (bp_json_get(obj, "report", v, sizeof(v)) && strcmp(v, "null")) {
+        if (!strcmp(v, "all")) report_all = 1;
+        else if (strcmp(v, "faults")) return fail(a, SEQ_E_OPTS, "timeline report must be \"faults\" or \"all\"", 0, 0);
+    }
+    uint8_t stop = 0;
+    {
+        const char *ve, *s = top(a->json, "stop_on", &ve);
+        static const char *const cat[] = { "\"step_error\"", "\"timing\"", "\"monitor\"" };
+        if (s && *s == '[') for (unsigned c = 0; c < SEQ_TLC__N; c++) {
+            const size_t n = strlen(cat[c]);
+            for (const char *p = s; p + n <= ve; p++) if (!memcmp(p, cat[c], n)) { stop |= (uint8_t)(1u << c); break; }
+        } else if (s && strncmp(s, "null", 4)) return fail(a, SEQ_E_OPTS, "stop_on must be a list of fault categories", 0, 0);
+    }
+    const unsigned depth = a->heap_free >= SEQ_TL_HEAP_32 ? SEQ_TL_DEPTH : a->heap_free >= SEQ_TL_HEAP_16 ? SEQ_TL_DEPTH / 2u : 0u;
+    if (!depth) {
+        snprintf(v, sizeof(v), "a timeline needs %u bytes of free heap, %lu are free", SEQ_TL_HEAP_16, (unsigned long)a->heap_free);
+        return fail(a, SEQ_E_TOO_LONG, v, 0, 0);
+    }
+    /* the ring's slots after the program's steps; its requests and frames after the pool's */
+    const unsigned ns = r->nsteps + depth;
+    const uint32_t p0 = (r->pool_len + 3u) & ~3u;
+    if (p0 + SEQ_TL_POOL >= SQ_NONE - 1u) return fail(a, SEQ_E_TOO_LONG, "the wrapper program is too large for a timeline", 0, 0);
+    seq_tl_t *tl = r->h.alloc(sizeof(seq_tl_t));
+    seq_pstep_t *steps = r->h.alloc(ns * sizeof(seq_pstep_t));
+    seq_sres_t *res = r->h.alloc(ns * sizeof(seq_sres_t));
+    char *pool = r->h.alloc(p0 + SEQ_TL_POOL);
+    if (!tl || !steps || !res || !pool) {
+        r->h.release(tl); r->h.release(steps); r->h.release(res); r->h.release(pool);
+        return fail(a, SEQ_E_TOO_LONG, "out of memory for the timeline's ring", 0, 0);
+    }
+    memset(tl, 0, sizeof(*tl));
+    memset(steps, 0, ns * sizeof(seq_pstep_t));
+    memset(res, 0, ns * sizeof(seq_sres_t));
+    if (r->nsteps) { memcpy(steps, r->steps, r->nsteps * sizeof(seq_pstep_t)); memcpy(res, r->res, r->nsteps * sizeof(seq_sres_t)); }
+    if (r->pool_len) memcpy(pool, r->pool, r->pool_len);
+    r->h.release(r->steps); r->h.release(r->res); r->h.release(r->pool);
+    r->steps = steps; r->res = res; r->pool = pool;
+    r->pool_cap = p0 + SEQ_TL_POOL;
+    tl->base = r->nsteps;
+    tl->depth = (uint8_t)depth;
+    tl->report_all = report_all;
+    tl->stop = stop;
+    tl->pool0 = tl->prd = tl->pwr = (uint16_t)p0;
+    tl->pool1 = (uint16_t)(p0 + SEQ_TL_POOL);
+    r->tl = tl;
+    char b1[24], b2[24];
+    bp_emit(a->e, ",\"timeline\":{\"epoch_us\":%s,\"now_us\":%s,\"depth\":%u,\"batch_max\":%u}", u64s(a->epoch_us, b1), u64s(a->now_us, b2),
+            depth, SEQ_TL_BATCH);
+    return 0;
+}
+
+/* ---- push ---- */
+
+static void put_fault(seq_tl_t *tl, uint32_t n, uint8_t cat, uint8_t flags, int32_t late_us, const char *code, const char *msg)
+{
+    seq_tlr_t h;
+    memset(&h, 0, sizeof(h));
+    h.kind = SEQ_TLR_FAULT;
+    h.cat = cat;
+    h.flags = (uint8_t)(flags | (msg && msg[0] ? SEQ_TLF_MSG : 0u));
+    h.n = n;
+    h.late = late_us;
+    snprintf(h.code, sizeof(h.code), "%s", code ? code : "");
+    (void)seq_tl_put(tl, &h, msg && msg[0] ? msg : NULL);
+}
+
+/* The run's fault, set here (a stop_on category): the body stops at the executor's next look. */
+static void stop_on(seq_run_t *r, seq_tl_t *tl, unsigned cat, unsigned step, const char *msg)
+{
+    if (r->failed) return;
+    tl->stop_cat = (uint8_t)(cat + 1u);
+    r->failed = true;
+    r->fault_step = (uint16_t)step;
+    r->fault_id = SEQ_FM_NONE;
+    r->fault_code[0] = 0;
+    r->fcat = cat == SEQ_TLC_TIMING ? SEQ_FC_TIMING : SEQ_FC_NONE;
+    snprintf(r->fault_msg, sizeof(r->fault_msg), "%.95s", msg);
+}
+
+/* The pod's own numbers for an op: its XIP session's begin (us) and reuse, the op's time, the serve estimate and how
+   many queued commands the run answered between its steps. */
+static void pod_stats(const seq_tl_args_t *a, uint32_t t0, bool push)
+{
+    const seq_run_t *r = a->r;
+    const uint32_t t1 = r->h.ticks ? r->h.ticks(r->h.ctx) : 0u, op = t1 - t0, us = SEQ_TICKS_PER_S / 1000000u;
+    seq_srv_mark[1] = t0;
+    seq_srv_mark[2] = t1;
+    bp_emit(a->e, ",\"pod\":{\"xip_us\":%lu,\"reused\":%s,\"op_us\":%lu,\"srv_est_us\":%lu,\"srv_est_short_us\":%lu,\"served\":%lu",
+            (unsigned long)a->xip_us, a->xip_reused ? "true" : "false", (unsigned long)(op / us),
+            (unsigned long)(seq_serve_est / us), (unsigned long)(seq_serve_est_s / us), (unsigned long)r->y_served);
+    if (push) bp_emit(a->e, ",\"gate_us\":%lu,\"split_us\":%lu", (unsigned long)(r->tl->gate_t / us), (unsigned long)(r->tl->split_t / us));
+    /* the executor's tries to answer a command between items that found other work first: how many, its kind
+       (hw_worker_serve_light: 12 held, 13 more queued, 14 the run's own connection, 15 not a light command, below 12
+       the worker's other work) and its first bytes */
+    /* the slowest answer between items so far, in parts (us): before it, taking it off the queue, handling it */
+    bp_emit(a->e, ",\"prev_us\":[%lu,%lu,%lu]", (unsigned long)(seq_srv_last[0] / us), (unsigned long)(seq_srv_last[1] / us),
+            (unsigned long)(seq_srv_last[2] / us));
+    bp_emit(a->e, ",\"srv_parts_us\":[%lu,%lu,%lu]", (unsigned long)(r->y_parts[0] / 1000u), (unsigned long)(r->y_parts[1] / 1000u),
+            (unsigned long)(r->y_parts[2] / 1000u));
+    bp_emit(a->e, ",\"busy\":%lu,\"busy_kind\":%u,\"busy_head\":", (unsigned long)r->y_busy, (unsigned)r->y_busy_kind);
+    bp_emit_jstr(a->e, r->y_head);
+    bp_emit_raw(a->e, "}");
+}
+
+static int op_push(seq_tl_args_t *a)
+{
+    seq_run_t *r = a->r;
+    const uint32_t t0 = r->h.ticks ? r->h.ticks(r->h.ctx) : 0u;
+    seq_tl_t *tl = r->tl;
+    char rb[24];
+    if (!tl_running(r) || tl->state != SEQ_TL_OPEN) return fail(a, SEQ_E_TL_STOPPED, tl_reason(r, rb, sizeof(rb)), 0, 0);
+    const char *items = top(a->json, "items", NULL);
+    if (!items || *items != '[') return fail(a, SEQ_E_OPTS, "items must be a list of {n, t_ns, bi, req}", 0, 0);
+    /* the whole push first: numbering, times and room (refused whole, nothing queued). Each item is read here once:
+       the plan below works from these (the pod's planning time is mostly reading JSON) */
+    unsigned cnt = 0, fresh = 0;
+    struct { const char *p, *e, *bi, *bie, *rq, *rqe; uint32_t n; uint64_t tk; bool md; } it[SEQ_TL_BATCH];
+    {
+        uint32_t want = tl->last_n + 1u;
+        uint64_t last = tl->last_tick;
+        const char *p = skip_ws(items + 1);
+        while (*p == '{') {
+            if (cnt == SEQ_TL_BATCH) return fail(a, SEQ_E_OPTS, "at most 8 items in one push", 0, 0);
+            char nb[24];
+            const char *nv = NULL, *ne = NULL, *tv = NULL, *te = NULL, *e = p + 1;
+            it[cnt].bi = it[cnt].rq = NULL;
+            it[cnt].md = false;
+            {   /* the members of this item (top level of the item), then its end */
+                const char *k, *mv, *me, *q;
+                size_t kn;
+                while ((q = member(e, &k, &kn, &mv, &me)) != NULL) {
+                    e = q;
+                    if (kn == 1 && *k == 'n') { nv = mv; ne = me; }
+                    else if (kn == 4 && !memcmp(k, "t_ns", 4)) { tv = mv; te = me; }
+                    else if (kn == 2 && !memcmp(k, "bi", 2)) { it[cnt].bi = mv; it[cnt].bie = me; }
+                    else if (kn == 3 && !memcmp(k, "req", 3)) { it[cnt].rq = mv; it[cnt].rqe = me; }
+                    else if (kn == 5 && !memcmp(k, "md_us", 5)) it[cnt].md = me - mv != 4 || memcmp(mv, "null", 4);
+                }
+                e = skip_ws(e);
+                if (*e != '}') return fail(a, SEQ_E_OPTS, "items: a malformed item", 0, 0);
+                e++;
+            }
+            if (!nv || !tv || (size_t)(ne - nv) >= sizeof(nb) || (size_t)(te - tv) >= sizeof(nb))
+                return fail(a, SEQ_E_OPTS, "each item needs n and t_ns", 0, 0);
+            memcpy(nb, nv, (size_t)(ne - nv)); nb[ne - nv] = 0;
+            const uint32_t n = (uint32_t)strtoul(nb, NULL, 10);
+            memcpy(nb, tv, (size_t)(te - tv)); nb[te - tv] = 0;
+            const uint64_t t_ns = dec(nb);
+            it[cnt].p = p; it[cnt].e = e; it[cnt].n = n; it[cnt].tk = t_ns / NS_TICK;
+            if (n >= want) {
+                if (n != want) return fail(a, SEQ_E_TL_GAP, "", (int32_t)n, (int32_t)want);
+                if (t_ns % NS_TICK) return fail(a, SEQ_E_OPTS, "t_ns must be a multiple of 4", 0, 0);
+                const uint64_t tk = t_ns / NS_TICK;
+                if (tk < last) return fail(a, SEQ_E_TIME_BACKWARDS, "an item's t_ns is earlier than the item before it", (int32_t)n, 0);
+                last = tk;
+                want++;
+                fresh++;
+            }
+            cnt++;
+            p = skip_ws(e);
+            if (*p == ',') p = skip_ws(p + 1);
+        }
+        if (*p != ']') return fail(a, SEQ_E_OPTS, "items must be a list of objects", 0, 0);
+        const uint32_t free_ = tl->depth - (tl->head - tl->tail);
+        if (fresh > free_) return fail(a, SEQ_E_TL_FULL, "", (int32_t)free_, 0);
+    }
+    /* the plan's table: the queued items' (or the live one when the ring is empty) */
+    const bool resync = tl->head == tl->tail && !tl->busy;
+    if (resync) tl->unknown = 0;
+    if (a->plan) a->plan(tl, resync ? SEQ_TL_PLAN_RESYNC : SEQ_TL_PLAN_BEGIN);
+    const uint64_t now_tick = a->now_us > a->epoch_us ? (a->now_us - a->epoch_us) * (SEQ_TICKS_PER_S / 1000000u) : 0u;
+    const uint32_t p0 = r->h.ticks ? r->h.ticks(r->h.ctx) : 0u;   /* the plan's time (plan_us) */
+    tl->gate_t = tl->split_t = 0;
+    if (++tl->pushes == 0) tl->pushes = 1;   /* 0: no push (memo_t.gated) */
+    bp_emit_raw(a->e, "\"refused\":[");
+    bool first = true;
+    char req[SEQ_PLAN_REQ_MAX];
+    for (unsigned ii = 0; ii < cnt; ii++) {
+        const size_t il = (size_t)(it[ii].e - it[ii].p);
+        char name[32] = "", verb[24], code[8] = "", why[SEQ_MSG_MAX] = "";
+        const char *nm = NULL;   /* a refusal's name when it has no code of its own */
+        const uint32_t n = it[ii].n;
+        const uint64_t tk = it[ii].tk;
+        size_t rl = 0;
+        int bi = -1;
+        memo_t *mo = NULL;
+        if (n <= tl->last_n) { tl->dup++; continue; }   /* a resent push: already processed */
+        tl->last_n = n;
+        if (il >= SEQ_PLAN_REQ_MAX + 160u) { nm = "seq_bad_argument"; snprintf(why, sizeof(why), "the item is over %u bytes", SEQ_PLAN_REQ_MAX); goto refuse; }
+        {
+            const char *rv = it[ii].rq, *re = it[ii].rqe, *bv = it[ii].bi;
+            if (bv && *bv == '"' && (size_t)(it[ii].bie - bv - 2) < sizeof(name)) { memcpy(name, bv + 1, (size_t)(it[ii].bie - bv - 2)); name[it[ii].bie - bv - 2] = 0; }
+            if (!bv || (bi = builtin_of(name)) < 0) {
+                nm = "seq_unknown_builtin"; snprintf(why, sizeof(why), "unknown built-in \"%.24s\"", name); goto refuse;
+            }
+            if (k_seq_names[bi].cls == SEQ_C_S || k_seq_names[bi].cls == SEQ_C_W) {
+                nm = "seq_step_not_timed"; snprintf(why, sizeof(why), "%s cannot run on a timeline", name); goto refuse;
+            }
+            if (it[ii].md) {
+                nm = "seq_not_supported_yet"; snprintf(why, sizeof(why), "max_duration on a timeline item is not supported yet"); goto refuse;
+            }
+            if (rv && (mo = memo_raw(tl, (unsigned)bi, rv, re, req, verb, sizeof(verb))) != NULL) rl = mo->len;   /* as one before */
+            else if (!rv || !(rl = req_form(rv, re, req, sizeof(req), verb, sizeof(verb)))) {
+                nm = "seq_bad_argument"; snprintf(why, sizeof(why), "req must be the command's JSON object (cmd first), at most %u bytes", SEQ_PLAN_REQ_MAX); goto refuse;
+            }
+            const char *bad = NULL;
+            if (!mo && (mo = memo_of(tl, (unsigned)bi, req, rl, verb, &bad)) == NULL) { nm = "seq_bad_argument"; snprintf(why, sizeof(why), "%s: %s", name, bad); goto refuse; }
+        }
+        {
+            const unsigned k = tl->head & (tl->depth - 1u);
+            const int rc = plan_item(r, tl, k, (unsigned)bi, req, rl, verb, mo, tk, code, sizeof(code), why, sizeof(why));
+            if (rc != 0) { if (!code[0]) nm = rc == -2 ? "seq_too_long" : "seq_bad_argument"; goto refuse; }
+            tl->n[k] = n;
+            tl->last_tick = tk;
+            tl->head++;
+            /* late: its window (bounded: the issue lead and the guard) has begun already */
+            const seq_pstep_t *st = &r->steps[tl->base + k];
+            const uint64_t lead = st->level == SEQ_LV_BEST_EFFORT ? 0u : (st->comp_ns + SEQ_GUARD_NS) / NS_TICK;
+            if (now_tick + lead > tk) {
+                const int64_t late_us = now_tick > tk ? (int64_t)(now_tick - tk) / (int64_t)(SEQ_TICKS_PER_S / 1000000u) : 0;
+                tl->late_arrivals++;
+                tl->late_slots |= 1u << k;   /* its late_arrival is its timing fault: not again when it runs */
+                put_fault(tl, n, SEQ_TLC_TIMING, SEQ_TLF_LATE_ARR, late_us > INT32_MAX ? INT32_MAX : (int32_t)late_us, "", NULL);
+                if (tl->stop & (1u << SEQ_TLC_TIMING)) stop_on(r, tl, SEQ_TLC_TIMING, tl->base + k, "a command arrived after its time (stop_on timing)");
+            }
+            continue;
+        }
+    refuse:
+        tl->refused++;
+        {
+            char cb[8];
+            if (code[0]) snprintf(cb, sizeof(cb), "%s", code);
+            else if (nm && !strcmp(nm, "seq_unknown_builtin")) snprintf(cb, sizeof(cb), "BP0098");
+            else if (nm && !strcmp(nm, "seq_not_supported_yet")) snprintf(cb, sizeof(cb), "BP0099");
+            else if (nm && !strcmp(nm, "seq_step_not_timed")) snprintf(cb, sizeof(cb), "BP0101");
+            else if (nm && !strcmp(nm, "seq_too_long")) snprintf(cb, sizeof(cb), "BP0103");
+            else snprintf(cb, sizeof(cb), "BP0100");
+            bp_emit(a->e, "%s{\"n\":%lu,\"code\":\"%s\",\"name\":", first ? "" : ",", (unsigned long)n, cb);
+            bp_emit_jstr(a->e, nm ? nm : "");
+            bp_emit_raw(a->e, ",\"message\":");
+            bp_emit_jstr(a->e, why);
+            bp_emit_raw(a->e, "}");
+            first = false;
+            /* a refused item is a step_error: the timeline stops when stop_on has it */
+            if (tl->stop & (1u << SEQ_TLC_STEP_ERROR)) stop_on(r, tl, SEQ_TLC_STEP_ERROR, tl->base, why);
+        }
+    }
+    if (a->plan) a->plan(tl, SEQ_TL_PLAN_END);
+    char b1[24];
+    const uint32_t pt = r->h.ticks ? r->h.ticks(r->h.ctx) - p0 : 0u;
+    bp_emit(a->e, "],\"acc\":%lu,\"free\":%u,\"now_us\":%s,\"state\":\"%s\",\"plan_us\":%lu", (unsigned long)tl->last_n,
+            (unsigned)(tl->depth - (tl->head - tl->tail)), u64s(a->now_us, b1), tl_state(r), (unsigned long)(pt / (SEQ_TICKS_PER_S / 1000000u)));
+    if (!tl_running(r)) { bp_emit_raw(a->e, ",\"reason\":"); bp_emit_jstr(a->e, tl_reason(r, rb, sizeof(rb))); }
+    pod_stats(a, t0, true);
+    return 0;
+}
+
+/* ---- poll ---- */
+
+static seq_tlr_t rec_at(const seq_tl_t *tl, unsigned at) { seq_tlr_t h; memcpy(&h, tl->ob + at, sizeof(h)); return h; }
+static uint16_t rec_len(const seq_tl_t *tl, unsigned at) { uint16_t n; memcpy(&n, tl->ob + at, 2); return n; }
+static uint8_t rec_kind(const seq_tl_t *tl, unsigned at) { return tl->ob[at + 2u]; }
+
+/* The records from `at` to the outbox's end, at most `budget` bytes of JSON: the first `o` left out (0: none). */
+static unsigned next_rec(const seq_tl_t *tl, unsigned at)
+{
+    at += rec_len(tl, at);
+    if (at != tl->ob_wr && at < SEQ_TL_OUTBOX && rec_kind(tl, at) == SEQ_TLR_SKIP) at = 0;
+    if (at >= SEQ_TL_OUTBOX) at = 0;
+    return at;
+}
+static unsigned first_rec(const seq_tl_t *tl)
+{
+    unsigned at = tl->ob_rd;
+    if (at != tl->ob_wr && (at >= SEQ_TL_OUTBOX || rec_kind(tl, at) == SEQ_TLR_SKIP)) at = 0;
+    return at;
+}
+
+static const char *const k_lv[] = { "best_effort", "bounded", "hard" };
+static const char *const k_cat[] = { "step_error", "timing", "monitor" };
+
+/* A record's out (out) or its fault (!out): an item's (SEQ_TLR_ITEM) or a push's fault (SEQ_TLR_FAULT). */
+static void emit_rec(seq_tl_args_t *a, const seq_tlr_t *h, const char *text, bool out, bool *first)
+{
+    bp_emit_t *e = a->e;
+    char b1[24];
+    if (out) {
+        bp_emit(e, "%s{\"o\":%lu,\"n\":%lu,\"ok\":%s,\"issued_ns\":%s,\"late_ns\":%ld,\"level\":\"%s\"", *first ? "" : ",", (unsigned long)h->o * 2u + 1u,
+                (unsigned long)h->n, (h->flags & SEQ_TLF_OK) ? "true" : "false", i64s(h->issued_ns, b1), (long)h->late, k_lv[h->cat < 3u ? h->cat : 0]);
+        if (h->code[0]) { bp_emit_raw(e, ",\"code\":"); bp_emit_jstr(e, h->code); }
+        if (h->flags & SEQ_TLF_DATA) { bp_emit_raw(e, ",\"data\":"); bp_emit_raw(e, text); }
+        else if ((h->flags & SEQ_TLF_VALUE) && h->bi < SEQ_NBUILTIN && k_seq_def[h->bi].value_key) {
+            char nb[40];
+            const char *key = k_seq_def[h->bi].value_key;
+            seq_fmt_num(h->value, nb, sizeof(nb));
+            bp_emit(e, ",\"data\":{\"%s\":%s", key, nb);
+            if (!strcmp(key, "mv")) { seq_fmt_num(h->value >= 0 ? (double)(int64_t)(h->value * 1000.0 + 0.5) : -(double)(int64_t)(-h->value * 1000.0 + 0.5), nb, sizeof(nb)); bp_emit(e, ",\"uv\":%s", nb); }
+            bp_emit_raw(e, "}");
+        }
+        bp_emit_raw(e, "}");
+    } else {
+        const bool item = h->kind == SEQ_TLR_ITEM;
+        const unsigned cat = item ? ((h->flags & SEQ_TLF_OK) ? SEQ_TLC_TIMING : SEQ_TLC_STEP_ERROR) : h->cat;
+        const long late = item ? (long)(h->late / 1000) : (long)h->late;
+        bp_emit(e, "%s{\"o\":%lu,\"cat\":\"%s\",\"n\":%lu,\"code\":", *first ? "" : ",", (unsigned long)h->o * 2u, k_cat[cat < SEQ_TLC__N ? cat : 0],
+                (unsigned long)h->n);
+        bp_emit_jstr(e, h->code);
+        bp_emit_raw(e, ",\"message\":");
+        if (h->flags & SEQ_TLF_MSG) bp_emit_jstr(e, text);
+        else if (h->fm) bp_emit_jstr(e, seq_fm_text(h->fm));
+        else if (cat == SEQ_TLC_TIMING && !(h->flags & SEQ_TLF_LATE_ARR)) bp_emit_jstr(e, "the command ran later than its timing level's bound");
+        else bp_emit_jstr(e, "");
+        if (cat == SEQ_TLC_TIMING) bp_emit(e, ",\"late_us\":%ld", late);
+        if (h->flags & SEQ_TLF_LATE_ARR) bp_emit_raw(e, ",\"late_arrival\":true");
+        if (h->flags & SEQ_TLF_BROKEN) bp_emit_raw(e, ",\"guarantee_broken\":true");
+        bp_emit_raw(e, "}");
+    }
+    *first = false;
+}
+
+static int op_poll(seq_tl_args_t *a)
+{
+    seq_run_t *r = a->r;
+    const uint32_t t0 = r->h.ticks ? r->h.ticks(r->h.ctx) : 0u;
+    seq_tl_t *tl = r->tl;
+    char nb[24];
+    if (!bp_json_get(a->json, "ack", nb, sizeof(nb))) return fail(a, SEQ_E_OPTS, "ack required (the last o read, 0 at first)", 0, 0);
+    const uint32_t ack = (uint32_t)strtoul(nb, NULL, 10);
+    /* free what the client has */
+    while (tl->ob_rd != tl->ob_wr) {
+        const unsigned at = first_rec(tl);
+        if (at == tl->ob_wr) break;
+        const seq_tlr_t h = rec_at(tl, at);
+        if (h.o * 2u + (h.kind == SEQ_TLR_ITEM && (h.flags & SEQ_TLF_OUT) ? 1u : 0u) > ack) { tl->ob_rd = (uint16_t)at; break; }
+        tl->ob_rd = (uint16_t)(at + h.len);
+    }
+    if (tl->ob_rd == tl->ob_wr) tl->ob_rd = tl->ob_wr = 0;
+    /* what fits this reply: the same records in both lists (the client acks the highest o it saw) */
+    size_t budget = a->e->cap > a->e->len + 260u ? a->e->cap - a->e->len - 260u : 0u;
+    unsigned cut = tl->ob_wr, at = first_rec(tl);
+    bool more = false;
+    for (; at != tl->ob_wr; at = next_rec(tl, at)) {
+        const seq_tlr_t h = rec_at(tl, at);
+        const char *text = (const char *)tl->ob + at + sizeof(seq_tlr_t);
+        const size_t tn = (h.flags & (SEQ_TLF_DATA | SEQ_TLF_MSG)) ? strlen(text) : 0u;
+        const size_t need = (h.kind == SEQ_TLR_ITEM && (h.flags & SEQ_TLF_FAULT) && (h.flags & SEQ_TLF_OUT) ? 340u : 170u) +
+                            ((h.flags & SEQ_TLF_DATA) ? tn : 2u * tn) + (h.fm ? 260u : 0u);
+        if (need > budget) { cut = at; more = true; break; }
+        budget -= need;
+    }
+    char b1[24];
+    bp_emit(a->e, "\"now_us\":%s,\"done\":%lu,\"out\":[", u64s(a->now_us, b1), (unsigned long)tl->done_n);
+    for (int pass = 0; pass < 2; pass++) {
+        bool first = true;
+        for (at = first_rec(tl); at != tl->ob_wr && at != cut; at = next_rec(tl, at)) {
+            const seq_tlr_t h = rec_at(tl, at);
+            const bool out = pass == 0;
+            if (out ? !(h.kind == SEQ_TLR_ITEM && (h.flags & SEQ_TLF_OUT)) : (h.kind == SEQ_TLR_ITEM && !(h.flags & SEQ_TLF_FAULT))) continue;
+            emit_rec(a, &h, (const char *)tl->ob + at + sizeof(seq_tlr_t), out, &first);
+        }
+        if (pass == 0) bp_emit_raw(a->e, "],\"faults\":[");
+    }
+    char rb[24];
+    bp_emit(a->e, "],\"more\":%s,\"state\":\"%s\",\"reason\":", more ? "true" : "false", tl_state(r));
+    bp_emit_jstr(a->e, tl_reason(r, rb, sizeof(rb)));
+    bp_emit(a->e, ",\"lost\":%lu,\"skipped\":%lu", (unsigned long)tl->lost, (unsigned long)tl->skipped);
+    pod_stats(a, t0, false);
+    return 0;
+}
+
+/* ---- close ---- */
+
+static int op_close(seq_tl_args_t *a)
+{
+    seq_run_t *r = a->r;
+    seq_tl_t *tl = r->tl;
+    const bool drain = !bp_json_get(a->json, "drain", (char[8]){0}, 8) || bp_json_flag(a->json, "drain");
+    if (tl_running(r)) {
+        if (drain) tl->state = SEQ_TL_CLOSING;
+        else a->rc = 1;   /* the caller aborts the run (the abort flag): the queue is dropped, then finally */
+    }
+    bp_emit(a->e, "\"closing\":true,\"done\":%lu", (unsigned long)tl->done_n);
+    return 0;
+}
+
+int seq_tl_op(seq_tl_args_t *a)
+{
+    a->code = 0;
+    a->msg[0] = 0;
+    a->rc = 0;
+    if (a->op == SEQ_TL_OP_OPEN) return op_open(a);
+    if (!a->r->tl) return fail(a, SEQ_E_OPTS, "the run is not a timeline", 0, 0);
+    if (a->op == SEQ_TL_OP_NAMED) {
+        char op[12];
+        if (!bp_json_get(a->json, "op", op, sizeof(op))) op[0] = 0;
+        a->op = !strcmp(op, "tl_push") ? SEQ_TL_OP_PUSH : !strcmp(op, "tl_poll") ? SEQ_TL_OP_POLL : !strcmp(op, "tl_close") ? SEQ_TL_OP_CLOSE : -1;
+        if (a->op < 0) return fail(a, SEQ_E_OPTS, "op must be tl_push, tl_poll or tl_close", 0, 0);
+    }
+    if (a->op == SEQ_TL_OP_PUSH) return op_push(a);
+    if (a->op == SEQ_TL_OP_POLL) return op_poll(a);
+    return op_close(a);
+}

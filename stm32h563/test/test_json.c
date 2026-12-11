@@ -26,6 +26,22 @@ static void test_get_basic(void) {
 }
 
 /* The key must be matched as a key, not where the same text appears as a value. */
+/* A line the dispatcher checked: lookups stop at the key, the same answers; any other line still refuses a repeat */
+static void test_checked_line(void) {
+    char v[32];
+    static const char line[] = "{\"cmd\":\"sequence\",\"op\":\"tl_push\",\"run_id\":3,\"items\":[{\"op\":\"x\"}]}";
+    static const char dup[] = "{\"cmd\":\"a\",\"cmd\":\"b\"}";
+    CHECK(bp_json_check(line, NULL, 0) == BP_JSON_OK);
+    const char *was = bp_json_checked(line);
+    CHECK(was == NULL);
+    CHECK(bp_json_get(line, "op", v, sizeof(v)) && !strcmp(v, "tl_push"));
+    CHECK(bp_json_get(line, "run_id", v, sizeof(v)) && !strcmp(v, "3"));
+    CHECK(!bp_json_get(line, "lease", v, sizeof(v)));
+    CHECK(!bp_json_get(dup, "cmd", v, sizeof(v)));            /* not the checked line: the repeat is refused */
+    CHECK(bp_json_checked(was) == line);
+    CHECK(!bp_json_get(dup, "cmd", v, sizeof(v)));
+}
+
 static void test_key_vs_value(void) {
     char v[32];
     /* looking up "la" must not stop on the "la" that is cmd's value */
@@ -272,6 +288,7 @@ static void test_strict_fuzz(void) {
 int main(void) {
     test_get_fit();
     test_get_basic();
+    test_checked_line();
     test_top_level_not_shadowed_by_payload();
     test_key_vs_value();
     test_escapes();

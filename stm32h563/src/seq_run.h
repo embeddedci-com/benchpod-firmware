@@ -161,6 +161,9 @@ typedef struct {
        between a sync run's pumps. 0: none waited, 1: answered, 2: other commands wait (the yield goes back to the
        worker). With monitors running, a yield with nothing else waiting only sleeps to the next sample. NULL: 2. */
     int  (*serve)(void *ctx);
+    /* The length of the command serve would answer next (0: none queued). Short ones (clock, polls, pings) take far
+       less than a push: they have their own estimate. NULL: one estimate. */
+    size_t (*head_len)(void *ctx);
     /* The instruction cache's misses since the last clear (clear: start again). The executor clears it after a hard
        step's status read and reads it at the next arm (timing.fpga.cache_misses). NULL: not reported. */
     uint32_t (*misses)(void *ctx, bool clear);
@@ -413,6 +416,7 @@ typedef struct {
 #define SEQ_HR_APPLIED   0x01u        /* the strobe applied the armed frames */
 #define SEQ_HR_BROKEN    0x02u        /* guarantee_broken: off the plan by more than SEQ_HARD_TOL_NS, or not applied as armed */
 #define SEQ_HR_FALLBACK  0x04u        /* the arm or the sync failed: the frame ran bounded at its time */
+#define SEQ_HR_MISS      0x08u        /* a timeline item off its level's bound (a miss, step_done) */
 
 /* A cursor's state (tasks, phase 5b): in seq_run_t for the running one, saved in seq_cur_t by the others (one memcpy). */
 #define SEQ_CUR_FIELDS \
@@ -694,6 +698,8 @@ typedef struct seq_run {
     /* phase 5c: fault sets */
     seq_fsets_t *fsx;                 /* NULL: none */
     seq_stims_t *stx;                 /* NULL: none */
+    /* phase 6: a timeline's ring (seq_tl.h), NULL: a program's own body */
+    struct seq_tl *tl;
 } seq_run_t;
 enum { SEQ_PH_SETUP = 0, SEQ_PH_BODY, SEQ_PH_FINALLY, SEQ_PH_SAFE, SEQ_PH_DONE };
 enum { SEQ_FC_NONE = 0, SEQ_FC_WAIT, SEQ_FC_START, SEQ_FC_DEADLINE, SEQ_FC_MONITOR, SEQ_FC_CONNECTION, SEQ_FC_MAX_DURATION, SEQ_FC_TIMING };
@@ -716,6 +722,13 @@ extern double seq_hard_k_cache;
 int seq_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t len, const char *args_json,
                 const seq_opts_t *opts, seq_err_t *err);
 void seq_run_free(seq_run_t *r);
+/* Ticks: how long answering a queued command between steps takes (the longest lately, decaying). */
+extern uint32_t seq_serve_est, seq_serve_est_s;
+/* The last command answered between items, in parts (ticks): marks taken by hw_worker_serve_light (its start, its
+   end) and the timeline op (its start, its end); seq_srv_last: before the op, the op, after it (0s: not a timeline
+   op). In tl replies (pod.prev_us). */
+extern uint32_t seq_srv_mark[4], seq_srv_last[3];
+extern volatile uint8_t seq_sleep_kick;   /* the executor sleeps between a timeline's items: a queued command wakes it */
 /* Prepare in parts (the pod: one W25Q image at a time). seq_prepare with opts->cap_split (or built with SEQ_PREP_XIP:
    the seqp image) stops after the schedule with SEQ_PREP_MORE; then seq_prep_x (seq_prep_end.c, the seqx image: the
    checks across tasks, the capture's window and plan, the fault sets' table, the hard steps, the leads; on an error
@@ -726,6 +739,12 @@ int seq_fs_prep(seq_run_t *r, seq_err_t *err);   /* the fault sets' table (seq_f
 int seq_stim_prep(seq_run_t *r, seq_err_t *err); /* the stimuli and the sensor tick (seq_stim.c) */
 int seq_prep_x(seq_run_t *r, seq_err_t *err);
 
+/* seq_result.c (the seqx image on the pod; seqt's copy seq_fm_t.c): an executor fault's plain text (SEQ_FM_*), ""
+   when it has none. */
+#if defined(SEQ_EVAL_T)
+#define seq_fm_text seq_fm_text_xt
+#endif
+const char *seq_fm_text(unsigned id);
 /* seq_result.c (xip_seq on the pod): not called by seq_run.c except through seq_hooks_t.result. */
 typedef struct { const seq_run_t *r; char *out; size_t cap; size_t n; } seq_result_args_t;
 

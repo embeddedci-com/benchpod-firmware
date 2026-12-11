@@ -132,6 +132,20 @@ static void test_lines(void) {
     CHECK(!LIGHT(0, "{\"cmd\":\"sequence\",\"op\":\"run\"}\n") && !LIGHT(0, "{\"cmd\":\"sequence\",\"op\":\"status\",\"op\":\"run\"}\n") &&
           !LIGHT(0, "{\"cmd\":\"gpio_write\",\"op\":\"status\"}\n") && !LIGHT(0, "{\"cmd\":\"sequence\"}\n") &&
           !LIGHT(0, "{\"cmd\":\"ping\",\"cmd\":\"sequence\",\"op\":\"status\"}\n"), "a heavier sequence op is light");
+    /* a timeline's ops: the push's items have their own cmd keys, its line is long */
+    {
+        char push[1400];
+        size_t m = (size_t)snprintf(push, sizeof(push), "{\"cmd\": \"sequence\", \"op\": \"tl_push\", \"run_id\": 7, \"items\": [");
+        for (int k = 0; k < 8; k++)
+            m += (size_t)snprintf(push + m, sizeof(push) - m, "%s{\"n\": %d, \"t_ns\": 1000000, \"bi\": \"gpio.high\", \"req\": {\"cmd\": \"gpio\", "
+                                  "\"la\": 2, \"mode\": \"output\", \"level\": 1, \"op\": \"x\\\"y\"}}", k ? ", " : "", k + 1);
+        snprintf(push + m, sizeof(push) - m, "]}\n");
+        CHECK(LIGHT(0, push) && LIGHT(0, "{\"cmd\":\"sequence\",\"op\":\"clock\"}\n") &&
+              LIGHT(0, "{\"cmd\": \"sequence\", \"op\": \"tl_poll\", \"run_id\": 7, \"ack\": 0}\n") &&
+              LIGHT(0, "{\"cmd\":\"sequence\",\"op\":\"tl_close\",\"run_id\":7,\"drain\":true}\n"), "timeline ops not light");
+        CHECK(!LIGHT(0, "{\"cmd\":\"gpio\",\"op\":\"tl_push\"}\n") && !LIGHT(0, "{\"cmd\":\"sequence\",\"x\":{\"op\":\"tl_poll\"}}\n") &&
+              !LIGHT(0, "{\"cmd\":\"sequence\",\"op\":\"clocks\"}\n"), "not a timeline op, but light");
+    }
     CHECK(!LIGHT(0, "{\"cmd\":\"ping\"}") && !LIGHT(0, "{\"cmd\":\"ping\"}\n{\"cmd\":\"status\"}\n") &&
           !LIGHT(0, "{\"cmd\":\"gpio_write\"}\n") && !LIGHT(0, "{\"x\":1}\n") && !LIGHT(6, "{\"cmd\":\"ping\"}\n"),
           "light: a partial line, another verb, no verb or the cloud conn");

@@ -123,3 +123,6 @@ The public page is https://embeddedci.com/docs/errors (one anchor per code). Rul
 | BP0115 | `seq_monitor_unavailable` | protocol | next | Monitor at line {line} cannot run ({reason}): {detail} |
 | BP0116 | `seq_fault_set_unavailable` | protocol | next | Fault set at line {line} cannot run ({reason}): {detail} |
 | BP0117 | `seq_stimulus_unavailable` | protocol | next | Stimulus at line {line} cannot run ({reason}): {detail} |
+| BP0118 | `seq_timeline_stopped` | protocol | next | The timeline stopped ({reason}): it takes no more commands |
+| BP0119 | `seq_timeline_gap` | protocol | next | Timeline command {n} is not the next one (expected {expected}) |
+| BP0120 | `seq_timeline_full` | protocol | next | The timeline's queue has {free} free slots, fewer than the push has commands |

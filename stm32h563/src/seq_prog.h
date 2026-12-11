@@ -223,6 +223,12 @@ enum {
     SEQ_E_STIM,             /* seq_stimulus_unavailable: a stimulus (its STIM step, `step`) cannot run; `bp` holds the reason
                                (target, too_many, segments, stim_loaded) */
 };
+/* timeline mode (seq_tl.h), apart from the list above so the two grow independently */
+enum {
+    SEQ_E_TL_STOPPED = 40,  /* seq_timeline_stopped: msg the reason */
+    SEQ_E_TL_GAP,           /* seq_timeline_gap: step the n, other the expected one */
+    SEQ_E_TL_FULL,          /* seq_timeline_full: step the free slots */
+};
 #define SEQ_MSG_MAX 144u
 #define SEQ_FIX_MAX 144u
 typedef struct {
@@ -285,6 +291,12 @@ static inline uint32_t sq_hash(const uint8_t *p)    { return sq_u32(p + 4); }
 #define seq_fmt_num   seq_fmt_num_x
 #define seq_const_val seq_const_val_x
 #define seq_truthy    seq_truthy_x
+#elif defined(SEQ_EVAL_T)
+/* And the seqt image (seq_eval_t.c): a timeline's ops (seq_tl.c). */
+#define seq_eval      seq_eval_xt
+#define seq_fmt_num   seq_fmt_num_xt
+#define seq_const_val seq_const_val_xt
+#define seq_truthy    seq_truthy_xt
 #endif
 typedef struct {
     uint8_t        t;        /* SQ_TY_NUM, _STR, _BYTES, _LIST, SQ_TY_NONE (left out) */

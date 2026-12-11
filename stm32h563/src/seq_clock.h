@@ -8,6 +8,8 @@
 
 bool     seq_clock_acquire(void);
 void     seq_clock_release(void);
+/* The uptime clock (time_us_64) at the sequence clock's zero, the last acquire (a timeline's epoch_us). */
+uint64_t seq_clock_epoch_us(void);
 uint32_t seq_clock_ticks(void);
 /* The refclk measurement's turn: false while a sequence runs. */
 bool     seq_clock_refclk_begin(void);
@@ -16,6 +18,9 @@ void     seq_clock_refclk_end(void);
    interrupt gives a semaphore), at most 3 ms; at once when `at` has passed. CC1 is the strobe's DMA, CC2 the reference
    clock measurement's (never during a run). Only while a sequence holds the clock. */
 void     seq_clock_sleep_until(uint32_t at);
+/* A command was queued for the hw worker: a timeline's executor sleeping between items (seq_sleep_kick) wakes to
+   answer it where it fits, instead of at the wake time 0.5 ms before the item (bench #357: pushes waited ~2 ms) */
+void     seq_clock_kick(void);
 
 /* The hard steps' path, from seq_pump to the strobe's registers, is one block of flash (.text.seq_path, kept together
    by the linker script): the ICACHE (8 KB, 2 ways of 16-byte lines) then holds all of it from one step to the next.
