@@ -724,10 +724,6 @@ int seq_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t 
 void seq_run_free(seq_run_t *r);
 /* Ticks: how long answering a queued command between steps takes (the longest lately, decaying). */
 extern uint32_t seq_serve_est, seq_serve_est_s;
-/* The last command answered between items, in parts (ticks): marks taken by hw_worker_serve_light (its start, its
-   end) and the timeline op (its start, its end); seq_srv_last: before the op, the op, after it (0s: not a timeline
-   op). In tl replies (pod.prev_us). */
-extern uint32_t seq_srv_mark[4], seq_srv_last[3];
 extern volatile uint8_t seq_sleep_kick;   /* the executor sleeps between a timeline's items: a queued command wakes it */
 /* Prepare in parts (the pod: one W25Q image at a time). seq_prepare with opts->cap_split (or built with SEQ_PREP_XIP:
    the seqp image) stops after the schedule with SEQ_PREP_MORE; then seq_prep_x (seq_prep_end.c, the seqx image: the
@@ -742,9 +738,13 @@ int seq_prep_x(seq_run_t *r, seq_err_t *err);
 /* seq_result.c (the seqx image on the pod; seqt's copy seq_fm_t.c): an executor fault's plain text (SEQ_FM_*), ""
    when it has none. */
 #if defined(SEQ_EVAL_T)
-#define seq_fm_text seq_fm_text_xt
+#define seq_fm_text    seq_fm_text_xt
+#define seq_fault_text seq_fault_text_xt
+#define seq_tl_polled  seq_tl_polled_xt
 #endif
 const char *seq_fm_text(unsigned id);
+/* The run's first fault's message (m: room for the texts it builds) */
+const char *seq_fault_text(const seq_run_t *r, char *m, size_t cap);
 /* seq_result.c (xip_seq on the pod): not called by seq_run.c except through seq_hooks_t.result. */
 typedef struct { const seq_run_t *r; char *out; size_t cap; size_t n; } seq_result_args_t;
 

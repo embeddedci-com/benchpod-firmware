@@ -444,7 +444,9 @@ static uint16_t g_levels;   /* what a read frame (GPIO_GET) answers; g_reads cou
 static unsigned g_reads;
 static uint64_t g_lv_from, g_lv_until = UINT64_MAX;   /* the reads answer g_lv_alt in [from, until) (0: never) */
 static uint16_t g_lv_alt;
-static uint64_t g_exec_clock[64];   /* the ticks of the bounded writes (FPGA frames) */
+static uint64_t g_exec_clock[64];
+static uint64_t *g_sim_exec;
+static unsigned g_sim_nexec;   /* the ticks of the bounded writes (FPGA frames) */
 static uint64_t g_read_cost;   /* ticks a monitor's read frame takes beyond the window */
 static unsigned g_cap_execs;   /* capture commands written (an ADC read's frame) */
 static int h_split_exec(void *c, const seq_frame_t *f)
@@ -452,6 +454,7 @@ static int h_split_exec(void *c, const seq_frame_t *f)
     (void)c;
     if (!(f->flags & SEQ_FF_READ) && g_slept && g_clock - g_wake_clock < 100000u) g_step_after_sleep++;
     if (g_execs < 64 && f->kind == SEQ_FK_FPGA) g_exec_clock[g_execs] = g_clock;
+    if (g_sim_exec && f->kind == SEQ_FK_FPGA && !(f->flags & SEQ_FF_READ)) g_sim_exec[g_sim_nexec++] = g_clock;
     if (g_execs < 8) g_posts_at_exec[g_execs] = g_posts_seen;
     g_execs++;
     unsigned o0 = 0;
@@ -3683,6 +3686,283 @@ static void test_timeline_run(void)
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 
+/* A guard on a timeline (rev 43): its monitors and tasks run next to the queued items. */
+static int tl_op(seq_run_t *r, int op, const char *json, char *buf, size_t cap);
+static seq_run_t *g_srv_r;
+static char g_srv_json[4][1600], g_srv_buf[2048];
+static int g_srv_op[4];
+static unsigned g_srv_n, g_srv_done;
+static int h_tl_serve(void *c)   /* the light path: the next scripted timeline op */
+{
+    (void)c;
+    if (g_srv_done >= g_srv_n) return 0;
+    g_clock += 100u * (SEQ_TICKS_PER_S / 1000000u);   /* a push: about 100 us */
+    (void)tl_op(g_srv_r, g_srv_op[g_srv_done], g_srv_json[g_srv_done], g_srv_buf, sizeof(g_srv_buf));
+    g_srv_done++;
+    return 1;
+}
+static int tl_op(seq_run_t *r, int op, const char *json, char *buf, size_t cap)
+{
+    bp_emit_t em;
+    seq_tl_args_t a;
+    bp_emit_init(&em, buf, cap);
+    memset(&a, 0, sizeof(a));
+    a.r = r; a.op = op; a.json = json; a.e = &em; a.heap_free = 65536; a.now_us = g_clock / 250u; a.plan = seq_pod_tl_plan;
+    const int rc = seq_tl_op(&a);
+    if (rc) snprintf(buf, cap, "%d %s", a.code, a.msg);
+    return rc;
+}
+static int tl_guard_open(seq_run_t *r, const char *src, const char *stop_on, char *buf, size_t cap)
+{
+    seq_err_t e;
+    seq_opts_t o = opts(NULL, NULL, 0, false);
+    o.link_timeout_ms = 60000;
+    if (prep(r, src, &o, &e) != 0) { snprintf(buf, cap, "prepare: %s", e.msg); return -1; }
+    r->h.split_prep = seq_pod_split_prep_x;
+    r->h.split_session = NULL;
+    char o2[160];
+    snprintf(o2, sizeof(o2), "{\"async\":true,\"timeline\":{\"lead_us\":50000,\"report\":\"faults\"},\"stop_on\":[%s]}", stop_on);
+    return tl_op(r, SEQ_TL_OP_OPEN, o2, buf, cap);
+}
+static size_t tl_items(char *o, size_t cap, unsigned n0, unsigned cnt, unsigned la, uint64_t t1, uint64_t dt)
+{
+    size_t k = (size_t)snprintf(o, cap, "{\"items\":[");
+    for (unsigned i = 0; i < cnt; i++)
+        k += (size_t)snprintf(o + k, cap - k, "%s{\"n\":%u,\"t_ns\":%llu,\"bi\":\"gpio.%s\",\"req\":{\"cmd\":\"gpio\",\"la\":%u,\"mode\":\"output\",\"level\":%u}}",
+                              i ? "," : "", n0 + i, (unsigned long long)(t1 + i * dt) * 4u, i & 1u ? "low" : "high", la, (i & 1u) ? 0u : 1u);
+    k += (size_t)snprintf(o + k, cap - k, "]}");
+    return k;
+}
+
+/* ---- a dense timeline against a model of the host and the network (bench #357 round 8: 2000 items 2 ms apart) ---- */
+enum { SIM_PUSH, SIM_POLL };
+typedef struct { uint64_t at; int kind; unsigned n0, cnt; } sim_cmd_t;
+static sim_cmd_t g_sq[256];
+static unsigned g_sq_h, g_sq_t;
+static seq_run_t *g_sim_r;
+static uint64_t g_sim_t1, g_sim_dt, g_sim_host, g_sim_lead, g_sim_lat, g_sim_poll_next;
+static uint64_t g_sim_cost[2], g_sim_reply_at[256];
+static int g_sim_reply_kind[256];
+static unsigned g_sim_reply_n[256], g_sim_rh, g_sim_rt;
+static unsigned g_sim_items, g_sim_next_n, g_sim_push_fl, g_sim_poll_fl, g_sim_done_known, g_sim_late, g_sim_lmax, g_sim_wl, g_sim_srv;
+static unsigned g_sim_len[2] = { 950u, 163u };
+static unsigned g_sim_batch = 8;
+extern uint32_t seq_serve_rate;
+static void sim_send(int kind, unsigned n0, unsigned cnt, uint64_t at)
+{
+    g_sq[g_sq_t % 256u] = (sim_cmd_t){ at + g_sim_lat, kind, n0, cnt };
+    g_sq_t++;
+}
+/* the host up to `to`: replies in, items generated in real time (each stamped its time - lead), pushes of up to 8
+   (two in flight), a poll every 20 ms */
+static void sim_host(uint64_t to)
+{
+    const uint64_t step = 50u * (SEQ_TICKS_PER_S / 1000000u);
+    while (g_sim_host < to) {
+        g_sim_host += step;
+        while (g_sim_rh != g_sim_rt && g_sim_reply_at[g_sim_rh % 256u] <= g_sim_host) {
+            const unsigned k = g_sim_rh % 256u;
+            if (g_sim_reply_kind[k] == SIM_PUSH) g_sim_push_fl--;
+            else { g_sim_poll_fl--; g_sim_done_known = g_sim_reply_n[k]; }
+            g_sim_rh++;
+        }
+        /* items whose stamp time - lead has come: ready to push */
+        unsigned ready = 0;
+        while (g_sim_next_n + ready <= g_sim_items && g_sim_t1 + (g_sim_next_n + ready - 1u) * g_sim_dt <= g_sim_host + g_sim_lead) ready++;
+        if (ready > g_sim_batch) ready = g_sim_batch;
+        const unsigned room = 32u - (g_sim_next_n - 1u - (g_sim_r ? (unsigned)g_sim_r->tl->done_n : g_sim_done_known));
+        if (ready && (ready == g_sim_batch || g_sim_next_n + ready - 1u == g_sim_items) && g_sim_push_fl < 2u && room >= ready) {
+            sim_send(SIM_PUSH, g_sim_next_n, ready, g_sim_host);
+            g_sim_next_n += ready;
+            g_sim_push_fl++;
+        }
+        if (!g_sim_poll_fl && g_sim_host >= g_sim_poll_next) {
+            sim_send(SIM_POLL, 0, 0, g_sim_host);
+            g_sim_poll_fl = 1;
+            g_sim_poll_next = g_sim_host + 20u * (SEQ_TICKS_PER_S / 1000u);
+        }
+    }
+}
+static const sim_cmd_t *sim_head(void) { sim_host(g_clock); return g_sq_h != g_sq_t && g_sq[g_sq_h % 256u].at <= g_clock ? &g_sq[g_sq_h % 256u] : NULL; }
+static size_t h_sim_head_len(void *c) { (void)c; const sim_cmd_t *q = sim_head(); return q ? g_sim_len[q->kind] : 0u; }
+static void sim_answer(void)
+{
+    const sim_cmd_t q = g_sq[g_sq_h % 256u];
+    g_sq_h++;
+    static char items[8192], buf[8192];
+    if (q.kind == SIM_PUSH) {
+        tl_items(items, sizeof(items), q.n0, q.cnt, 3, g_sim_t1 + (q.n0 - 1u) * g_sim_dt, g_sim_dt);
+        const int rc = tl_op(g_sim_r, SEQ_TL_OP_PUSH, items, buf, sizeof(buf));
+        CHECK(rc == 0 && strstr(buf, "\"refused\":[]"), "sim push %u: %s", q.n0, buf);
+    } else {
+        char a[48];
+        snprintf(a, sizeof(a), "{\"ack\":%lu}", (unsigned long)g_sim_r->tl->o_next);
+        (void)tl_op(g_sim_r, SEQ_TL_OP_POLL, a, buf, sizeof(buf));
+    }
+    g_clock += g_sim_cost[q.kind];
+    const unsigned k = g_sim_rt % 256u;
+    g_sim_reply_at[k] = g_clock + g_sim_lat;
+    g_sim_reply_kind[k] = q.kind;
+    g_sim_reply_n[k] = (unsigned)g_sim_r->tl->done_n;
+    g_sim_rt++;
+}
+static int h_sim_serve(void *c)
+{
+    (void)c;
+    if (!sim_head()) return 0;
+    sim_answer();
+    g_sim_srv++;
+    return sim_head() ? 2 | 13 << 4 : 1;
+}
+static void h_sim_sleep(void *c, uint32_t at)
+{
+    (void)c;
+    const uint64_t step = 50u * (SEQ_TICKS_PER_S / 1000000u);
+    const int32_t d = (int32_t)(at - (uint32_t)g_clock);
+    const uint64_t to = d > 0 ? g_clock + (uint64_t)d : g_clock;
+    const uint64_t s0 = g_clock;
+    while (g_clock < to) {
+        g_clock = g_clock + step < to ? g_clock + step : to;
+        sim_host(g_clock);
+        bool kick = false;
+        for (unsigned j = g_sq_h; j != g_sq_t; j++) if (g_sq[j % 256u].at > s0 && g_sq[j % 256u].at <= g_clock) kick = true;
+        if (seq_sleep_kick && kick) break;
+    }
+    g_clock += g_wake_lat;
+    g_sleeps++;
+}
+/* the worker's loop (the pump returned pending): one queued command, else a wait for one */
+static void h_sim_idle(void *c)
+{
+    (void)c;
+    while (sim_head()) { sim_answer(); g_sim_wl++; }   /* the worker's loop drains the queue (a bounded batch) */
+    const uint64_t tick = SEQ_TICKS_PER_S / 1000u;   /* then vTaskDelay(1): to the next 1 ms tick */
+    g_clock = (g_clock / tick + 1u) * tick;
+}
+static void sim_run(unsigned n, unsigned spacing_us, unsigned cost_push_us, unsigned cost_poll_us)
+{
+    const uint64_t us = SEQ_TICKS_PER_S / 1000000u;
+    hard_reset();
+    seq_run_t r;
+    static char buf[4096];
+    CHECK(tl_guard_open(&r, "def f(bp):\n    try:\n        pass\n    finally:\n        bp.gpio(4).low()\n", "", buf, sizeof(buf)) == 0, "sim open: %s", buf);
+    g_sim_r = &r;
+    r.bg = true;   /* async, as seq_cmd starts it */
+    g_sq_h = g_sq_t = g_sim_rh = g_sim_rt = 0;
+    g_sim_items = n; g_sim_next_n = 1; g_sim_push_fl = g_sim_poll_fl = 0; g_sim_done_known = 0;
+    g_sim_dt = spacing_us * us; g_sim_lead = 50000u * us; g_sim_lat = 300u * us;
+    g_sim_cost[SIM_PUSH] = cost_push_us * us; g_sim_cost[SIM_POLL] = cost_poll_us * us;
+    g_sim_host = g_clock; g_sim_t1 = g_clock + 60000u * us; g_sim_poll_next = g_clock;
+    g_sim_late = g_sim_lmax = g_sim_wl = g_sim_srv = 0;
+    seq_serve_est = 0; seq_serve_est_s = 0; seq_serve_rate = 0;
+    g_sim_exec = calloc(n + 8u, sizeof(uint64_t)); g_sim_nexec = 0;
+    g_execs = 0;
+    r.h.serve = h_sim_serve; r.h.head_len = h_sim_head_len; r.h.sleep_until = h_sim_sleep; r.h.idle = h_sim_idle;
+    int rc = SEQ_PUMP_PENDING;
+    for (long i = 0; i < 50000000L && r.tl->done_n < n && rc != SEQ_PUMP_DONE; i++) { rc = seq_pump(&r); if (rc == SEQ_PUMP_PENDING) h_sim_idle(NULL); }
+    for (unsigned k = 0; k < g_sim_nexec && k < n; k++) {
+        const uint64_t want = g_sim_t1 + k * g_sim_dt;
+        const int64_t late = (int64_t)(g_sim_exec[k] - want);
+        if (late > (int64_t)(20u * us)) { g_sim_late++; if ((unsigned)(late / (int64_t)us) > g_sim_lmax) g_sim_lmax = (unsigned)(late / (int64_t)us); }
+    }
+    printf("    sim %u items %u us apart (push %u us, poll %u us): ran %u, late %u (max %u us), served %u, worker loop %u, est %u rate %u\n",
+           n, spacing_us, cost_push_us, cost_poll_us, g_sim_nexec, g_sim_late, g_sim_lmax, g_sim_srv, g_sim_wl,
+           (unsigned)(seq_serve_est / us), (unsigned)seq_serve_rate);
+    CHECK(g_sim_nexec >= n && g_sim_late == 0, "sim %u us apart: %u of %u items late (max %u us)", spacing_us, g_sim_late, n, g_sim_lmax);
+    /* the pushes answered between the items where they fit, not left to the worker's loop (it answers a batch with no
+       eye on the next item) */
+    CHECK(g_sim_wl <= 8u, "sim %u us apart: %u commands left to the worker's loop", spacing_us, g_sim_wl);
+    char cl[48];
+    snprintf(cl, sizeof(cl), "{\"drain\":false}");
+    (void)tl_op(&r, SEQ_TL_OP_CLOSE, cl, buf, sizeof(buf));
+    r.h.idle = h_idle; r.h.serve = NULL; r.h.head_len = NULL;
+    for (int i = 0; i < 200000 && rc != SEQ_PUMP_DONE; i++) { rc = seq_pump(&r); h_idle(NULL); }
+    seq_run_free(&r);
+    free(g_sim_exec); g_sim_exec = NULL;
+    seq_serve_est = 0; seq_serve_est_s = 0; seq_serve_rate = 0;
+}
+static void test_timeline_sim(void)
+{
+    printf("  a dense timeline against a model of the host\n");
+    sim_run(2000, 2000, 935, 370);
+    sim_run(500, 1500, 935, 370);
+    sim_run(500, 1000, 935, 370);
+}
+static void test_timeline_guard(void)
+{
+    printf("  a guard on a timeline: a monitor's trip drops the queue, a task's pin is refused, join at close\n");
+    static char buf[4096], items[4096];
+    const uint64_t ms = SEQ_TICKS_PER_S / 1000u;
+    seq_run_t r;
+    /* 1: a monitor trips while 20 items are queued: none runs, safe_state, finally; the fault goes out through tl_poll
+       (line and m, no n) and not again in the result. With a monitor the executor keeps the worker: the pushes come
+       through its serve hook. */
+    hard_reset();
+    g_levels = 0; g_lv_from = 0; g_lv_until = UINT64_MAX;
+    CHECK(tl_guard_open(&r, "def f(bp):\n    with safe_state():\n        bp.gpio(6).high()\n    try:\n"
+                            "        monitor(bp.gpio(13).read() == 0, every=100 * us, on_fail=\"safe_state\", name=\"estop\")\n"
+                            "    finally:\n        bp.gpio(4).low()\n", "\"step_error\",\"monitor\"", buf, sizeof(buf)) == 0, "open 1: %s", buf);
+    g_srv_r = &r; g_srv_n = 0; g_srv_done = 0;
+    const uint64_t t1 = g_clock + 30u * ms;
+    for (unsigned b = 0; b < 3; b++) {
+        tl_items(g_srv_json[b], sizeof(g_srv_json[b]), 1u + b * 8u, b < 2 ? 8u : 4u, 3, t1 + b * 8u * ms, ms);
+        g_srv_op[b] = SEQ_TL_OP_PUSH;
+        g_srv_n++;
+    }
+    r.h.serve = h_tl_serve;
+    g_lv_alt = 1u << 12;   /* LA13 high from 15 ms on (the pushes are in by then) */
+    g_lv_from = g_clock + 15u * ms;
+    int rc = SEQ_PUMP_PENDING;
+    for (int i = 0; i < 2000 && rc != SEQ_PUMP_DONE; i++) { rc = seq_pump(&r); h_idle(NULL); }
+    const seq_tl_t *tl = r.tl;
+    CHECK(g_srv_done == 3, "the pushes were served during the run: %u (%s)", g_srv_done, g_srv_buf);
+    CHECK(rc == SEQ_PUMP_DONE && tl->done_n == 0 && tl->skipped == 20, "trip: rc %d done %lu skipped %lu", rc, (unsigned long)tl->done_n,
+          (unsigned long)tl->skipped);
+    CHECK(la_pins_level(6) == 1 && la_pins_level(4) == 0 && la_pins_level(3) != 1, "safe_state and finally ran, no item: LA6 %d LA4 %d LA3 %d",
+          la_pins_level(6), la_pins_level(4), la_pins_level(3));
+    CHECK(tl_op(&r, SEQ_TL_OP_POLL, "{\"ack\":0}", buf, sizeof(buf)) == 0 && strstr(buf, "\"cat\":\"monitor\",\"line\":5,\"m\":0,\"code\":") &&
+          strstr(buf, "\"state\":\"stopped\"") && strstr(buf, "\"reason\":\"monitor\"") && strstr(buf, "\"skipped\":20"), "poll 1: %s", buf);
+    (void)tl_op(&r, SEQ_TL_OP_POLL, "{\"ack\":0}", buf, sizeof(buf));
+    {   /* once: a second poll from ack 0 has it once */
+        const char *f1 = strstr(buf, "\"cat\":\"monitor\"");
+        CHECK(f1 && !strstr(f1 + 1, "\"cat\":\"monitor\""), "the monitor fault once: %s", buf);
+    }
+    CHECK(r.result && !strstr(r.result, "\"cat\":\"monitor\"") && strstr(r.result, "\"reason\":\"monitor\""), "result: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    CHECK(g_alloc_live == 0, "leak 1: %u", g_alloc_live);
+
+    /* 2: a task next to the timeline: an item on its pin is refused (BP0114), the others run; close waits for the
+       joined task, then finally */
+    hard_reset();
+    g_levels = 0; g_lv_from = 0;
+    CHECK(tl_guard_open(&r, "def f(bp):\n    try:\n        with task(name=\"hb\", join=True):\n            for i in range(10):\n"
+                            "                bp.gpio(8).high()\n                sleep(500 * us)\n                bp.gpio(8).low()\n                sleep(500 * us)\n"
+                            "    finally:\n        bp.gpio(4).low()\n", "\"monitor\"", buf, sizeof(buf)) == 0, "open 2: %s", buf);
+    const uint64_t c0 = g_clock;   /* the task starts with the run's first pump: 10 ms */
+    const uint64_t t2 = g_clock + 3u * ms;
+    tl_items(items, sizeof(items), 1, 1, 8, t2, ms);
+    CHECK(tl_op(&r, SEQ_TL_OP_PUSH, items, buf, sizeof(buf)) == 0 && strstr(buf, "\"code\":\"BP0114\",\"name\":\"seq_resource_shared\"") &&
+          strstr(buf, "LA8") && strstr(buf, "task \\\"hb\\\"") &&
+          strstr(buf, "\"task\":\"hb\",\"resource\":\"LA8\",\"line\":"), "the task's pin: %s", buf);
+    tl_items(items, sizeof(items), 2, 4, 3, t2, ms);
+    CHECK(tl_op(&r, SEQ_TL_OP_PUSH, items, buf, sizeof(buf)) == 0 && strstr(buf, "\"refused\":[]"), "push 2: %s", buf);
+    CHECK(tl_op(&r, SEQ_TL_OP_CLOSE, "{\"drain\":true}", buf, sizeof(buf)) == 0, "close: %s", buf);
+    rc = SEQ_PUMP_PENDING;
+    uint64_t fin = 0;
+    for (int i = 0; i < 400000 && rc != SEQ_PUMP_DONE; i++) {
+        rc = seq_pump(&r);
+        if (!fin && la_pins_fn(4) == LA_FN_GPIO && la_pins_gpio(4) == LA_GPIO_OUTPUT) fin = g_clock;
+        h_idle(NULL);
+    }
+    tl = r.tl;
+    CHECK(rc == SEQ_PUMP_DONE && tl->done_n == 5 && tl->skipped == 0, "run 2: rc %d done %lu", rc, (unsigned long)tl->done_n);
+    CHECK(fin && fin >= c0 + 9u * ms, "finally after the joined task (10 ms): %.2f ms after the open", fin ? (double)(fin - c0) / (double)ms : -1.0);
+    CHECK(r.result && strstr(r.result, "\"end\":\"done\"") && strstr(r.result, "\"status\":\"done\""), "result 2: %s", r.result ? r.result : "");
+    CHECK(tl_op(&r, SEQ_TL_OP_POLL, "{\"ack\":0}", buf, sizeof(buf)) == 0 && !strstr(buf, "step_error") && strstr(buf, "\"done\":5"), "poll 2: %s", buf);
+    seq_run_free(&r);
+    CHECK(g_alloc_live == 0, "leak 2: %u", g_alloc_live);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -3721,6 +4001,8 @@ int main(void)
     test_task_hard();
     test_timeline_plan();
     test_timeline_run();
+    test_timeline_guard();
+    test_timeline_sim();
     test_safety_bench();
     test_async_timing();
     test_mon_lead();

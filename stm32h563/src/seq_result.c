@@ -5,6 +5,7 @@
  * ========================================================================== */
 #include "seq_run.h"
 #include "seq_builtins.h"
+#include "seq_tl.h"
 #include "bp_json.h"
 
 #include <stdio.h>
@@ -69,30 +70,8 @@ static void wait_json(bp_emit_t *e, const seq_pstep_t *st, const seq_sres_t *rs,
     if (rs->hard & SEQ_HR_APPLIED) { char q[24]; bp_emit(e, ",\"fpga_ts\":%s", fmt_i64(rs->fpga_ts, q, sizeof(q))); }
     else bp_emit_raw(e, ",\"edge_from_poll\":true");
 }
-#include "seq_fm_text.h"   /* seq_fm_text (the seqt image has its own copy, seq_fm_t.c) */
+#include "seq_fm_text.h"   /* seq_fm_text, seq_fault_text, seq_tl_polled (the seqt image has its own copies, seq_fm_t.c) */
 
-/* The fault's text: the executor's own (fault_id) or its fault_msg. */
-static const char *fault_text(const seq_run_t *r, char *m, size_t cap)
-{
-    const unsigned id = r->fault_id;
-    const bool start = id == SEQ_FM_START_STATUS || id == SEQ_FM_START_EDGE;
-    const seq_pstep_t *st = r->fault_step < r->nsteps ? &r->steps[r->fault_step] : NULL;
-    if (id == SEQ_FM_NONE || id > SEQ_FM_LAST) return r->fault_msg;
-    if (seq_fm_text(id)[0]) snprintf(m, cap, "%s", seq_fm_text(id));
-    else if (id == SEQ_FM_WAIT_STATUS || id == SEQ_FM_START_STATUS)
-        snprintf(m, cap, "%s: the FPGA's edge latch did not answer", start ? "start_on" : "bp.wait_for");
-    else if (!start && !st) m[0] = '\0';
-    else if (id == SEQ_FM_CHECK) snprintf(m, cap, "check failed: %s", str_at(r, st->id));
-    else if (id == SEQ_FM_FAIL) snprintf(m, cap, "%s", str_at(r, st->id));
-    else if (id == SEQ_FM_WAIT_DRIVES) snprintf(m, cap, "bp.wait_for: the pod drives LA%d (a step before made it an output)", st->pin);
-    else {
-        const uint8_t ed = start ? r->start_edge : st->wedge;
-        snprintf(m, cap, "%s: no %s edge on LA%d within %lu us", start ? "start_on" : "bp.wait_for",
-                 ed == SEQ_EDGE_FALLING ? "falling" : ed == SEQ_EDGE_EITHER ? "rising or falling" : "rising",
-                 start ? r->start_la : st->pin, (unsigned long)(start ? r->start_to_us : st->dur_us));
-    }
-    return m;
-}
 
 /* The room the result keeps after the steps array (the truncation counts, the faults, timing, the capture). */
 #define TAIL_RESERVE 3072u
@@ -208,7 +187,7 @@ static void safety_faults(const seq_run_t *r, bp_emit_t *e)
         const seq_mon_t *m = &r->mon[k];
         const seq_pstep_t *ms = &r->steps[m->step];
         const size_t mark = bp_emit_len(e);
-        if (m->tripped && m->on_fail == SQ_MON_FAULT) {
+        if (m->tripped && m->on_fail == SQ_MON_FAULT && !r->tl) {   /* a timeline's went out through tl_poll */
             bp_emit(e, "%s{\"cat\":\"monitor\",\"step\":%u,\"line\":%u,\"code\":\"\",\"monitor\":%u,\"message\":", e->buf[bp_emit_len(e) - 1] != '[' ? "," : "",
                     m->step, ms->line, k);
             char t[96];
@@ -469,7 +448,7 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
         bp_emit_raw(&e, "]}");
     }
     bp_emit_raw(&e, ",\"faults\":[");
-    if (r->failed) {
+    if (r->failed && !(r->tl && seq_tl_polled(r))) {   /* a timeline's item, monitor and task faults went out through tl_poll */
         const seq_pstep_t *fs = &r->steps[r->fault_step < r->nsteps ? r->fault_step : 0];
         static const char *const fc[] = { [SEQ_FC_MONITOR] = "monitor", [SEQ_FC_CONNECTION] = "connection", [SEQ_FC_MAX_DURATION] = "max_duration",
                                           [SEQ_FC_TIMING] = "timing" };
@@ -481,7 +460,7 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
         bp_emit_jstr(&e, r->fault_code);
         bp_emit_raw(&e, ",\"message\":");
         char fm[sizeof(r->fault_msg)];
-        bp_emit_jstr(&e, fault_text(r, fm, sizeof(fm)));
+        bp_emit_jstr(&e, seq_fault_text(r, fm, sizeof(fm)));
         if (r->fcat == SEQ_FC_TIMING) bp_emit_raw(&e, ",\"max_misses_exceeded\":true");
         if (r->fcat == SEQ_FC_MONITOR) bp_emit(&e, ",\"monitor\":%u", (unsigned)r->steps[r->fault_step].id);
         bp_emit_raw(&e, "}");

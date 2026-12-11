@@ -1842,7 +1842,8 @@ SEQ_COLD static void mon_sample(seq_run_t *r, unsigned k)
     m->tripped = 1;
     m->first_viol = (int64_t)(b0 - r->t0b);
     for (unsigned j = 0; j < m->nrd; j++) m->first_value[j] = (float)val[j];
-    if (m->on_fail == SQ_MON_FAULT) { r->mon_fault = true; return; }   /* the body goes on */
+    /* the body goes on, unless a timeline stops on monitor faults (stop_on: the queue is dropped, then finally) */
+    if (m->on_fail == SQ_MON_FAULT && !(r->tl && (r->tl->stop & (1u << SEQ_TLC_MONITOR)))) { r->mon_fault = true; return; }
     faultm(r, m->step, SEQ_FM_MONITOR);
     r->fcat = SEQ_FC_MONITOR;
     if (m->on_fail == SQ_MON_SAFE) { seq_trip(r, SEQ_TRIP_MONITOR); r->trip_mon = (uint8_t)k; }
@@ -1895,7 +1896,8 @@ SEQ_COLD static void cur_xchg(seq_run_t *r, unsigned to, uint64_t at)
     (void)cur_best(r);
     const uint64_t now = now_ext(r);
     /* back late, after another cursor's step: the step it waited for */
-    if (to != from && c->at && c->at + ns_ticks(SEQ_TASK_LATE_NS) < now && c->at != UINT64_MAX && last < r->nsteps && r->steps[last].kind == SQ_K_CALL)
+    if (to != from && c->at && c->at + ns_ticks(SEQ_TASK_LATE_NS) < now && c->at != UINT64_MAX && last < r->nsteps && r->next <= r->nsteps &&
+        r->steps[last].kind == SQ_K_CALL)   /* not a timeline's item (its slot is past coll) */
         tk->coll[r->next] = (uint16_t)(last + 1u);
 }
 
@@ -2010,21 +2012,23 @@ SEQ_COLD static int serve_count(seq_run_t *r, int rc)
    is never tried, so a run with a tight monitor could not learn it. */
 #define SEQ_SERVE_EST0_NS  100000u   /* before the first serve that did something */
 volatile uint8_t seq_sleep_kick;
-uint32_t seq_srv_mark[4], seq_srv_last[3];
 uint32_t seq_serve_est;   /* ticks: how long answering a queued command takes (the longest lately); in tl replies */
 uint32_t seq_serve_est_s;   /* the same for short commands (SEQ_SERVE_SHORT): a clock, a poll, a ping */
 /* Bench #357 round 4: one estimate, set by the pushes (1.1 ms), never fit between items 1 ms apart, so a clock read
    waited for the queue to run low (its p99 round trip grew 5.9 ms) though it takes a tenth of that */
-#define SEQ_SERVE_SHORT 160u
+#define SEQ_SERVE_SHORT 240u   /* a poll is about 165 B, a push of one item 260 */
 /* Longer ones by their length: a push of 8 took 1.26 ms, one of 1 far less, and the estimate the small ones had
-   pulled down (0.78 ms) let a push of 8 overrun the next item (bench #357 round 5, items 1.5 ms apart). */
-uint32_t seq_serve_rate;   /* ticks per 64 bytes of a long command (the most lately) */
+   pulled down (0.78 ms) let a push of 8 overrun the next item (bench #357 round 5, items 1.5 ms apart).
+   The length's part comes on top of a short command's time: by length alone a poll (0.37 ms for 163 B) made a push
+   of 8 (0.94 ms for 950 B) look like 2.2 ms, which no gap between items 2 ms apart fit; the pushes waited for the
+   ring to run empty and the worker's loop answered them together, items up to 1.4 ms late (bench #357 round 8). */
+uint32_t seq_serve_rate;   /* ticks per 64 bytes of a long command beyond seq_serve_est_s (the most lately) */
 SEQ_COLD static size_t serve_head(seq_run_t *r) { return r->h.head_len ? r->h.head_len(r->h.ctx) : SIZE_MAX; }
 SEQ_COLD static uint32_t serve_est(size_t n)
 {
-    if (n <= SEQ_SERVE_SHORT) return seq_serve_est_s;
+    if (n <= SEQ_SERVE_SHORT) return seq_serve_est_s ? seq_serve_est_s : seq_serve_est;   /* none answered yet: the long one's */
     if (n == SIZE_MAX || !seq_serve_rate) return seq_serve_est;
-    const uint64_t e = (uint64_t)seq_serve_rate * n / 64u;
+    const uint64_t e = seq_serve_est_s + (uint64_t)seq_serve_rate * n / 64u;
     return e > UINT32_MAX ? UINT32_MAX : (uint32_t)e;
 }
 SEQ_COLD static void serve_timed(seq_run_t *r)
@@ -2041,7 +2045,7 @@ SEQ_COLD static void serve_timed(seq_run_t *r)
     if (d > r->y_serve_max) r->y_serve_max = d;
     *est = d > *est ? d : *est - (*est - d) / 4u;
     if (n > SEQ_SERVE_SHORT && n != SIZE_MAX) {
-        const uint64_t q64 = (uint64_t)d * 64u / n;
+        const uint64_t q64 = (uint64_t)(d > seq_serve_est_s ? d - seq_serve_est_s : 0u) * 64u / n;
         const uint32_t q = q64 > UINT32_MAX ? UINT32_MAX : (uint32_t)q64;
         seq_serve_rate = q > seq_serve_rate ? q : seq_serve_rate - (seq_serve_rate - q) / 4u;
     }
@@ -2057,7 +2061,8 @@ SEQ_COLD static bool mon_serve(seq_run_t *r, uint64_t until)
     if (!r->h.serve || !r->mon_on || now - r->y_serve_at < ns_ticks(SEQ_SERVE_EVERY_NS)) return false;
     const uint32_t e0 = serve_est(serve_head(r));
     const uint64_t est = e0 ? e0 : ns_ticks(SEQ_SERVE_EST0_NS);
-    if (until < now + est + ns_ticks(SEQ_YIELD_MON_NS)) return false;
+    /* a timeline's pushes cannot wait for the run's end: served anyway, the samples slip (max_slip) */
+    if (until < now + est + ns_ticks(SEQ_YIELD_MON_NS) && !r->tl) return false;
     serve_timed(r);
     return true;
 }
@@ -2417,12 +2422,18 @@ SEQ_COLD static void tl_retire(seq_run_t *r, seq_tl_t *tl)
 }
 
 /* The body of a timeline, where the program's would end: 1 an item to run (r->next on its slot) or a command was
-   answered (look again), 2 nothing queued (the caller returns pending), 0 the body ends (closing and nothing queued,
-   or stopping: the queue is dropped). */
+   answered (look again), 2 nothing queued (the caller returns pending), 3 nothing queued and a guard's monitors or
+   tasks run (the body holds to end_t, then looks again), 0 the body ends (closing and nothing queued, or stopping:
+   the queue is dropped). */
+SEQ_COLD static bool tl_held(const seq_run_t *r) { return r->phase == SEQ_PH_BODY && !r->ci && r->tl->state == SEQ_TL_OPEN; }
 SEQ_COLD static int tl_body(seq_run_t *r)
 {
+    if (r->phase != SEQ_PH_BODY || !((r->next >= r->pend && !r->ci) || r->failed || r->aborted || r->trip)) return 0;
     seq_tl_t *tl = r->tl;
-    if (tl->busy) tl_retire(r, tl);
+    if (tl->busy) {
+        if (r->res[tl->base + (tl->tail & (tl->depth - 1u))].ran) tl_retire(r, tl);
+        else tl->busy = 0;   /* taken, not run (a trip while a task had the executor): dropped below */
+    }
     if (r->failed || r->aborted || r->trip) {
         tl->skipped += tl->head - tl->tail;
         tl->tail = tl->head;
@@ -2431,7 +2442,9 @@ SEQ_COLD static int tl_body(seq_run_t *r)
     if (tl->tail == tl->head) {
         if (tl->state != SEQ_TL_OPEN) return 0;
         posts(r);
-        return 2;
+        if (!r->mon_on && !r->tk) return 2;
+        r->end_t[SEQ_PH_BODY] = now_ext(r) + ns_ticks(SEQ_TL_IDLE_NS) - r->t0;
+        return 3;
     }
     const unsigned i = tl->base + (tl->tail & (tl->depth - 1u));
     seq_pstep_t *st = &r->steps[i];
@@ -2487,10 +2500,11 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
         if (r->phase == 1u && r->timeout_ticks && !r->failed && (int64_t)(now_ext(r) - r->tb) > (int64_t)r->timeout_ticks) pump_trip(r, false);
         if (r->h.link) link_check(r, now_ext(r));
         async_poll(r, false);
-        if (r->tl && r->phase == SEQ_PH_BODY && r->next >= r->pend) {   /* a timeline: its next item, or idle */
+        /* a timeline: its next item, or idle (the body's cursor; any cursor when the run stops: the queue is dropped) */
+        if (r->tl) {   /* out of line: seq_pump is the hard steps' path, kept as main has it (bench 7c) */
             const int tb = tl_body(r);
             if (tb == 2) return SEQ_PUMP_PENDING;
-            if (tb) continue;
+            if (tb == 1) continue;
         }
         const bool stop = (r->failed || r->aborted) && r->phase < 2u;
         if (r->phase == SEQ_PH_BODY && !stop && (r->mon_on || r->md_min != UINT64_MAX)) {   /* the monitors' samples and the timers, between the steps */
@@ -2513,6 +2527,7 @@ SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
                 while (now_ext(r) < e) { }
             }
         }
+        if (at_end && !stop && r->tl && tl_held(r)) continue;   /* held: look again */
         if (at_end || stop) {
             const int rc = sec_end(r);
             if (rc >= 0) return rc;

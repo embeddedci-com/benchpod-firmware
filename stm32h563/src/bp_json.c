@@ -55,17 +55,8 @@ static const char *skip_value(const char *p) {
    A key that appears twice in the object is refused: the function returns NULL for it (and
    *status is set to BP_JSON_DUP_KEY), because two parsers that pick different copies of one key
    disagree about what the command says.  No allocation, one pass, no recursion. */
-static const char *volatile s_checked;   /* bp_json_checked */
-
-const char *bp_json_checked(const char *json) {
-    const char *was = s_checked;
-    s_checked = json;
-    return was;
-}
-
 static const char *find_key(const char *json, const char *key, int *status) {
     if (status) *status = BP_JSON_OK;
-    const bool first = json == s_checked;   /* checked: no second copy to look for */
     const char *p = skip_ws(json);
     if (*p != '{') return NULL;
     p++;
@@ -85,7 +76,6 @@ static const char *find_key(const char *json, const char *key, int *status) {
         p = skip_ws(p + 1);
         if (found == klen && strncmp(ks, key, klen) == 0) {
             if (hit) { if (status) *status = BP_JSON_DUP_KEY; return NULL; }
-            if (first) return p;
             hit = p;
         }
         p = skip_value(p);

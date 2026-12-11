@@ -582,11 +582,12 @@ static bool refuse_duplicate_key(int conn_id, const char *buf) {
 
 void dispatch_line(int conn_id, const char *buf) {
     if (refuse_duplicate_key(conn_id, buf)) return;
-    const char *was = bp_json_checked(buf);   /* checked: its lookups stop at the key */
     char cmd[32] = {0};
-    if (!json_get_value(buf, "cmd", cmd, sizeof(cmd))) send_error(conn_id, "missing cmd");
-    else dispatch_row(conn_id, cmd, cmd_find(cmd), buf);
-    (void)bp_json_checked(was);
+    if (!json_get_value(buf, "cmd", cmd, sizeof(cmd))) {
+        send_error(conn_id, "missing cmd");
+        return;
+    }
+    dispatch_row(conn_id, cmd, cmd_find(cmd), buf);
 }
 
 size_t command_handler_dispatch_cloud(const char *command_json, char *out, size_t out_cap) {
@@ -616,9 +617,7 @@ size_t command_handler_dispatch_cloud(const char *command_json, char *out, size_
     /* Dispatch through the normal handlers; the reply is captured (see
        command_handler_cloud_capture_append) rather than sent to the TCP server. */
     cloud_reply_cap_begin();
-    const char *was = bp_json_checked(command_json);   /* checked above */
     dispatch_row(CH_CLOUD_CONN, cmd, d, command_json);
-    (void)bp_json_checked(was);
     return cloud_reply_cap_end(out, out_cap);
 }
 

@@ -6,6 +6,7 @@
 #include "seq_tl.h"
 #include "seq_run.h"
 #include "seq_builtins.h"
+#include "seq_cmd.h"   /* seq_fail_t: a refusal as seq_cmd sends it */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -401,13 +402,143 @@ static const char *tl_reason(const seq_run_t *r, char *b, size_t n)
     else if (r->trip == SEQ_TRIP_LINK) snprintf(b, n, "link");
     else if (r->trip == SEQ_TRIP_ABORT || r->aborted) snprintf(b, n, "abort");
     else if (r->trip == SEQ_TRIP_TIMEOUT || r->timed_out) snprintf(b, n, "timeout");
-    else if (r->trip == SEQ_TRIP_MONITOR || r->mon_fault) snprintf(b, n, "monitor");
+    else if (r->trip == SEQ_TRIP_MONITOR) snprintf(b, n, "monitor");
     else if (r->trip == SEQ_TRIP_MAX_MISSES) snprintf(b, n, "max_misses");
     else if (r->trip == SEQ_TRIP_MAX_DURATION) snprintf(b, n, "fault max_duration");
-    else if (r->failed) snprintf(b, n, "fault %s", r->fcat == SEQ_FC_CONNECTION ? "connection" : "step_error");
+    else if (r->failed) snprintf(b, n, "fault %s", r->fcat == SEQ_FC_CONNECTION ? "connection" : r->fcat == SEQ_FC_MONITOR ? "monitor" : "step_error");
     else if (tl->state == SEQ_TL_CLOSING || r->phase > SEQ_PH_BODY) snprintf(b, n, "closed");
     else b[0] = 0;
     return b;
+}
+
+/* ---- a guard's tasks (rev 43): what an item may not share with them (BP0114, as prepare's check between tasks) ---- */
+
+/* What a step holds that one cursor at a time may use: the pins it drives (wr) or waits on (wt), and two resources,
+   each kind << 8 | an id (0: all of that kind). seq_prep.c's res_keys, from the request. */
+enum { TK_STEPPER = 1, TK_LATCH, TK_UART, TK_CANWAIT, TK_DAC, TK_ROUTE, TK_ADC, TK_RAIL, TK_CURRENT, TK_NRST, TK_SPI, TK_I2C, TK_CAN, TK_SENSOR };
+typedef struct { uint16_t wr, wt, k[2]; } tkres_t;
+
+static uint8_t tk_id(const char *q, const char *key)
+{
+    char v[16];
+    uint8_t h = 0;
+    if (!bp_json_get(q, key, v, sizeof(v))) return 0;
+    for (const char *c = v; *c; c++) h = (uint8_t)(h * 31u + (uint8_t)*c);
+    return h ? h : 1u;
+}
+
+static void tk_keys(const char *verb, const char *q, tkres_t *o)
+{
+    static const char *const vb[] = { "la_step", "dac_stop", "analog_path", "adc_range", "current_out", "nrst", "spi_", "i2c_", "can_", "sensor_", 0 };
+    static const uint8_t kd[] = { TK_STEPPER, TK_DAC, TK_ROUTE, TK_ROUTE, TK_CURRENT, TK_NRST, TK_SPI, TK_I2C, TK_CAN, TK_SENSOR };
+    memset(o, 0, sizeof(*o));
+    if (strcmp(q, "{\"cmd\":\"gpio\"}")) o->wr = seq_req_pins(q);   /* a gpio read only reads */
+    if (!strcmp(verb, "dac_out")) {
+        o->k[0] = (uint16_t)(TK_DAC << 8 | tk_id(q, "path"));
+        if (!strstr(q, "\"v\":")) o->k[1] = TK_ROUTE << 8;   /* routing only */
+    } else if (!strcmp(verb, "adc_read")) o->k[0] = (uint16_t)(TK_ADC << 8 | tk_id(q, "source"));
+    else if (!strcmp(verb, "target_power")) o->k[0] = (uint16_t)(TK_RAIL << 8 | tk_id(q, "supply"));
+    else if (strcmp(verb, "can_write") && strcmp(verb, "can_read") && strcmp(verb, "can_status"))
+        for (unsigned k = 0; vb[k]; k++) if (!strncmp(verb, vb[k], strlen(vb[k]))) { o->k[0] = (uint16_t)(kd[k] << 8); break; }
+}
+
+static bool tk_clash(uint16_t a, uint16_t b)
+{
+    const unsigned ka = a >> 8, kb = b >> 8;
+    if (!a || !b) return false;
+    if ((ka == TK_ROUTE && kb == TK_ADC) || (ka == TK_ADC && kb == TK_ROUTE)) return true;
+    if (ka != kb) return false;
+    if (ka == TK_ADC) return (a & 0xFFu) != (b & 0xFFu);
+    return !(a & 0xFFu) || !(b & 0xFFu) || a == b;
+}
+
+/* An item (n) against the steps of the tasks that still run (each runs next to every item): true and why when it
+   uses what one of them uses. */
+static bool task_clash(const seq_run_t *r, const char *verb, const char *req, uint32_t n, char *why, size_t wc, char *ext, size_t ec)
+{
+    static const char *const t[] = { "", "the stepper", "the edge latch", "the soft UART", "the CAN receiver", "the DAC path", "the routing",
+                                     "the ADC", "a power rail", "current_out", "nrst", "SPI", "I2C", "CAN", "the sensor" };
+    tkres_t a, b;
+    tk_keys(verb, req, &a);
+    const seq_tasks_t *tk = r->tk;
+    for (unsigned k = 0; k < tk->ntask; k++) {
+        if (tk->c[k + 1u].state > SEQ_CS_RUN) continue;   /* ended */
+        for (unsigned i = tk->task_step[k] + 1u; i < tk->end_step[k] && i < r->nsteps; i++) {
+            const seq_pstep_t *st = &r->steps[i];
+            if (st->kind != SQ_K_CALL) continue;
+            if (st->xf & SEQ_XF_WAIT) {
+                memset(&b, 0, sizeof(b));
+                b.k[0] = (uint16_t)((st->wedge == SEQ_EDGE_UART ? TK_UART : st->wedge == SEQ_EDGE_CAN ? TK_CANWAIT : TK_LATCH) << 8);
+                if (st->pin > 0 && st->wedge != SEQ_EDGE_UART && st->wedge != SEQ_EDGE_CAN) b.wt = (uint16_t)(1u << (st->pin - 1));
+            } else {
+                char v[24];
+                const char *q = r->pool + st->req_off, *p = q + 8;   /* {"cmd":"<verb>" */
+                size_t m = 0;
+                while (p[m] && p[m] != '"' && m + 1u < sizeof(v)) { v[m] = p[m]; m++; }
+                v[m] = 0;
+                tk_keys(v, q, &b);
+            }
+            const uint16_t pw = (uint16_t)((a.wr & b.wr) | (a.wr & b.wt));
+            const char *what = NULL;
+            char pin[8];
+            if (pw) { snprintf(pin, sizeof(pin), "LA%d", __builtin_ctz(pw) + 1); what = pin; }
+            for (unsigned x = 0; x < 2 && !what; x++)
+                for (unsigned y = 0; y < 2 && !what; y++)
+                    if (tk_clash(a.k[x], b.k[y])) what = t[(b.k[y] >> 8) < sizeof(t) / sizeof(t[0]) ? b.k[y] >> 8 : 0];
+            if (!what) continue;
+            const seq_pstep_t *ts = &r->steps[tk->task_step[k]];
+            char nm[24];
+            if (ts->expr != SQ_NONE) snprintf(nm, sizeof(nm), "\"%.20s\"", (const char *)r->prog + ts->expr + 4);
+            else snprintf(nm, sizeof(nm), "%u", k + 1u);
+            snprintf(why, wc, "command %lu uses %s, which task %s also uses (step %u, line %u); the task runs next to every command",
+                     (unsigned long)n, what, nm, i, st->line);
+            snprintf(ext, ec, ",\"task\":%s,\"resource\":\"%s\",\"line\":%u", nm, what, st->line);
+            return true;
+        }
+    }
+    return false;
+}
+
+
+/* The guard's faults since the last look into the outbox (tl_poll): the run's first when it is a monitor's or a task
+   step's, and each monitor with on_fail "fault" that tripped. The result leaves them out (seq_tl_polled). */
+static void guard_faults(seq_run_t *r, seq_tl_t *tl)
+{
+    seq_tlr_t h;
+    char m[SEQ_MSG_MAX];
+    if (r->failed && !(tl->g_sent & 1u) && r->fault_step < tl->base && seq_tl_polled(r)) {
+        tl->g_sent |= 1u;
+        const seq_pstep_t *fs = &r->steps[r->fault_step];
+        memset(&h, 0, sizeof(h));
+        h.kind = SEQ_TLR_FAULT;
+        h.flags = SEQ_TLF_GUARD | SEQ_TLF_MSG;
+        h.n = fs->line;
+        memcpy(h.code, r->fault_code, sizeof(h.code) - 1u);
+        if (r->fcat == SEQ_FC_MONITOR) { h.cat = SEQ_TLC_MONITOR; h.bi = (uint8_t)(1u + fs->id); }
+        else {
+            for (unsigned k = 0; k < r->tk->ntask; k++)
+                if (r->fault_step > r->tk->task_step[k] && r->fault_step <= r->tk->end_step[k]) h.pin = (int8_t)(k + 1u);
+            h.cat = r->fcat == SEQ_FC_WAIT ? SEQ_TLC_WAIT : r->fcat == SEQ_FC_DEADLINE ? (r->fault_id == SEQ_FM_WAIT_POLL ? SEQ_TLC_WAIT : SEQ_TLC_DEADLINE) :
+                    r->fault_code[0] ? SEQ_TLC_STEP_ERROR : fs->kind == SQ_K_CHECK ? SEQ_TLC_CHECK : SEQ_TLC_FAIL;
+        }
+        (void)seq_tl_put(tl, &h, seq_fault_text(r, m, sizeof(m)));
+    }
+    for (unsigned k = 0; k < r->nmon && k < 7u; k++) {
+        const seq_mon_t *mo = &r->mon[k];
+        if (!mo->tripped || mo->on_fail != SQ_MON_FAULT || (tl->g_sent & (2u << k)) || (r->failed && r->fcat == SEQ_FC_MONITOR && r->fault_step == mo->step))
+            continue;
+        tl->g_sent |= (uint8_t)(2u << k);
+        const seq_pstep_t *ms = &r->steps[mo->step];
+        memset(&h, 0, sizeof(h));
+        h.kind = SEQ_TLR_FAULT;
+        h.flags = SEQ_TLF_GUARD | SEQ_TLF_MSG;
+        h.cat = SEQ_TLC_MONITOR;
+        h.n = ms->line;
+        h.bi = (uint8_t)(1u + k);
+        snprintf(m, sizeof(m), "monitor %s%s%s(line %u): its condition was not met", mo->name != SQ_NONE ? "\"" : "",
+                 mo->name != SQ_NONE ? (const char *)r->prog + mo->name + 4 : "", mo->name != SQ_NONE ? "\" " : "", ms->line);
+        (void)seq_tl_put(tl, &h, m);
+    }
 }
 
 /* ---- open ---- */
@@ -422,8 +553,6 @@ static int op_open(seq_tl_args_t *a)
     if (!r->opts.link_timeout_ms) return fail(a, SEQ_E_OPTS, "a timeline needs link_timeout_ms (200 to 600000)", 0, 0);
     if (r->cap.state || r->start_la > 0 || r->trig_frame != SQ_NONE || r->mark_la > 0)
         return fail(a, SEQ_E_OPTS, "capture, start_on, trigger_out and mark_steps do not run on a timeline", 0, 0);
-    if ((r->nmon || r->tk) && !a->guard)
-        return fail(a, SEQ_E_NOT_YET, "monitors and tasks on a timeline (a guard) need pod firmware with sequence_timeline_guard", 0, 0);
     uint8_t report_all = 0;
     if (bp_json_get(obj, "report", v, sizeof(v)) && strcmp(v, "null")) {
         if (!strcmp(v, "all")) report_all = 1;
@@ -509,9 +638,7 @@ static void stop_on(seq_run_t *r, seq_tl_t *tl, unsigned cat, unsigned step, con
 static void pod_stats(const seq_tl_args_t *a, uint32_t t0, bool push)
 {
     const seq_run_t *r = a->r;
-    const uint32_t t1 = r->h.ticks ? r->h.ticks(r->h.ctx) : 0u, op = t1 - t0, us = SEQ_TICKS_PER_S / 1000000u;
-    seq_srv_mark[1] = t0;
-    seq_srv_mark[2] = t1;
+    const uint32_t op = r->h.ticks ? r->h.ticks(r->h.ctx) - t0 : 0u, us = SEQ_TICKS_PER_S / 1000000u;
     bp_emit(a->e, ",\"pod\":{\"xip_us\":%lu,\"reused\":%s,\"op_us\":%lu,\"srv_est_us\":%lu,\"srv_est_short_us\":%lu,\"served\":%lu",
             (unsigned long)a->xip_us, a->xip_reused ? "true" : "false", (unsigned long)(op / us),
             (unsigned long)(seq_serve_est / us), (unsigned long)(seq_serve_est_s / us), (unsigned long)r->y_served);
@@ -520,8 +647,6 @@ static void pod_stats(const seq_tl_args_t *a, uint32_t t0, bool push)
        (hw_worker_serve_light: 12 held, 13 more queued, 14 the run's own connection, 15 not a light command, below 12
        the worker's other work) and its first bytes */
     /* the slowest answer between items so far, in parts (us): before it, taking it off the queue, handling it */
-    bp_emit(a->e, ",\"prev_us\":[%lu,%lu,%lu]", (unsigned long)(seq_srv_last[0] / us), (unsigned long)(seq_srv_last[1] / us),
-            (unsigned long)(seq_srv_last[2] / us));
     bp_emit(a->e, ",\"srv_parts_us\":[%lu,%lu,%lu]", (unsigned long)(r->y_parts[0] / 1000u), (unsigned long)(r->y_parts[1] / 1000u),
             (unsigned long)(r->y_parts[2] / 1000u));
     bp_emit(a->e, ",\"busy\":%lu,\"busy_kind\":%u,\"busy_head\":", (unsigned long)r->y_busy, (unsigned)r->y_busy_kind);
@@ -604,7 +729,7 @@ static int op_push(seq_tl_args_t *a)
     char req[SEQ_PLAN_REQ_MAX];
     for (unsigned ii = 0; ii < cnt; ii++) {
         const size_t il = (size_t)(it[ii].e - it[ii].p);
-        char name[32] = "", verb[24], code[8] = "", why[SEQ_MSG_MAX] = "";
+        char name[32] = "", verb[24], code[8] = "", why[SEQ_MSG_MAX] = "", ext[80] = "";
         const char *nm = NULL;   /* a refusal's name when it has no code of its own */
         const uint32_t n = it[ii].n;
         const uint64_t tk = it[ii].tk;
@@ -633,6 +758,7 @@ static int op_push(seq_tl_args_t *a)
             const char *bad = NULL;
             if (!mo && (mo = memo_of(tl, (unsigned)bi, req, rl, verb, &bad)) == NULL) { nm = "seq_bad_argument"; snprintf(why, sizeof(why), "%s: %s", name, bad); goto refuse; }
         }
+        if (r->tk && task_clash(r, verb, req, n, why, sizeof(why), ext, sizeof(ext))) { snprintf(code, sizeof(code), "BP0114"); nm = "seq_resource_shared"; goto refuse; }
         {
             const unsigned k = tl->head & (tl->depth - 1u);
             const int rc = plan_item(r, tl, k, (unsigned)bi, req, rl, verb, mo, tk, code, sizeof(code), why, sizeof(why));
@@ -666,6 +792,7 @@ static int op_push(seq_tl_args_t *a)
             bp_emit_jstr(a->e, nm ? nm : "");
             bp_emit_raw(a->e, ",\"message\":");
             bp_emit_jstr(a->e, why);
+            bp_emit_raw(a->e, ext);
             bp_emit_raw(a->e, "}");
             first = false;
             /* a refused item is a step_error: the timeline stops when stop_on has it */
@@ -704,7 +831,7 @@ static unsigned first_rec(const seq_tl_t *tl)
 }
 
 static const char *const k_lv[] = { "best_effort", "bounded", "hard" };
-static const char *const k_cat[] = { "step_error", "timing", "monitor" };
+static const char *const k_cat[] = { "step_error", "timing", "monitor", "check", "fail", "wait_timeout", "deadline" };
 
 /* A record's out (out) or its fault (!out): an item's (SEQ_TLR_ITEM) or a push's fault (SEQ_TLR_FAULT). */
 static void emit_rec(seq_tl_args_t *a, const seq_tlr_t *h, const char *text, bool out, bool *first)
@@ -729,8 +856,13 @@ static void emit_rec(seq_tl_args_t *a, const seq_tlr_t *h, const char *text, boo
         const bool item = h->kind == SEQ_TLR_ITEM;
         const unsigned cat = item ? ((h->flags & SEQ_TLF_OK) ? SEQ_TLC_TIMING : SEQ_TLC_STEP_ERROR) : h->cat;
         const long late = item ? (long)(h->late / 1000) : (long)h->late;
-        bp_emit(e, "%s{\"o\":%lu,\"cat\":\"%s\",\"n\":%lu,\"code\":", *first ? "" : ",", (unsigned long)h->o * 2u, k_cat[cat < SEQ_TLC__N ? cat : 0],
-                (unsigned long)h->n);
+        bp_emit(e, "%s{\"o\":%lu,\"cat\":\"%s\",\"%s\":%lu,", *first ? "" : ",", (unsigned long)h->o * 2u,
+                k_cat[cat < sizeof(k_cat) / sizeof(k_cat[0]) ? cat : 0], !item && (h->flags & SEQ_TLF_GUARD) ? "line" : "n", (unsigned long)h->n);
+        if (!item && (h->flags & SEQ_TLF_GUARD)) {
+            if (h->bi) bp_emit(e, "\"m\":%u,", h->bi - 1u);
+            if (h->pin > 0) bp_emit(e, "\"task\":%d,", h->pin);
+        }
+        bp_emit_raw(e, "\"code\":");
         bp_emit_jstr(e, h->code);
         bp_emit_raw(e, ",\"message\":");
         if (h->flags & SEQ_TLF_MSG) bp_emit_jstr(e, text);
@@ -753,6 +885,7 @@ static int op_poll(seq_tl_args_t *a)
     char nb[24];
     if (!bp_json_get(a->json, "ack", nb, sizeof(nb))) return fail(a, SEQ_E_OPTS, "ack required (the last o read, 0 at first)", 0, 0);
     const uint32_t ack = (uint32_t)strtoul(nb, NULL, 10);
+    if (r->nmon || r->tk) guard_faults(r, tl);
     /* free what the client has */
     while (tl->ob_rd != tl->ob_wr) {
         const unsigned at = first_rec(tl);
@@ -810,7 +943,21 @@ static int op_close(seq_tl_args_t *a)
     return 0;
 }
 
+static int tl_op(seq_tl_args_t *a);
+
+/* The op, its refusal into a->fail (here, not in seq_cmd.c: resident flash). */
 int seq_tl_op(seq_tl_args_t *a)
+{
+    const int rc = tl_op(a);
+    seq_fail_t *f = (seq_fail_t *)a->fail;
+    if (rc == 0 || !f) return rc;
+    if (a->code == SEQ_E_OPTS) { f->kind = SEQ_X_BAD; snprintf(f->msg, sizeof(f->msg), "%s", a->msg); return rc; }
+    f->kind = SEQ_X_ERR; f->err.code = a->code; f->err.step = (int16_t)a->a; f->err.other = (int16_t)a->b;
+    snprintf(f->err.msg, sizeof(f->err.msg), "%s", a->msg);
+    return rc;
+}
+
+static int tl_op(seq_tl_args_t *a)
 {
     a->code = 0;
     a->msg[0] = 0;

@@ -40,12 +40,6 @@
    Trailing bytes after the closing brace are ignored (the line framing owns them). */
 int bp_json_check(const char *json, char *dup_key, size_t cap);
 
-/* The line the command dispatcher checked with bp_json_check (no repeated key): lookups in it stop at the key
-   instead of reading the whole object for a second copy. A timeline push is about 1 KB and every lookup read all
-   of it (bench #357: 0.8 ms of a push's 1.26 ms answer was the dispatcher's lookups). Returns the one before (the
-   dispatcher restores it: a sequence step is dispatched inside its run's command). NULL: none. */
-const char *bp_json_checked(const char *json);
-
 /* Copy the value of `key` (string or scalar) into out as a NUL-terminated string.
    String values are unescaped (\" \\ \/ \n \r \t \b \f, and \uXXXX -> '?').
    Returns true if the key was found (a present empty string "" counts as found);

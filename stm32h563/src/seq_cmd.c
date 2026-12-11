@@ -363,7 +363,7 @@ static int op_abort(bp_emit_t *e)
 
 /* ---- timelines (seq_tl.h): clock, tl_push, tl_poll, tl_close ---- */
 
-/* A timeline op in the seqx image (seq_tl_op; op SEQ_TL_OP_NAMED: tl_push, tl_poll or tl_close by the json's op),
+/* A timeline op in the seqt image (seq_tl_op; op SEQ_TL_OP_NAMED: tl_push, tl_poll or tl_close by the json's op),
    its refusal into f. */
 static int tl_call(int op, const char *json, bp_emit_t *e, seq_fail_t *f)
 {
@@ -373,15 +373,14 @@ static int tl_call(int op, const char *json, bp_emit_t *e, seq_fail_t *f)
     a.now_us = s.ports->now_us ? s.ports->now_us() : 0u;
     a.epoch_us = s.ports->epoch_us ? s.ports->epoch_us() : 0u;
     a.heap_free = s.ports->heap_free ? s.ports->heap_free() : 0u;
-    const int rc = s.ports->tl ? s.ports->tl(&a) : 0;
-    if (rc == 0 && s.ports->tl) {
+    a.fail = f;   /* the op writes its refusal there (seq_tl.c) */
+    if (!s.ports->tl) return bad(f, "this firmware has no timelines");
+    const int rc = s.ports->tl(&a);
+    if (rc == 0) {
         if (a.rc == 1) s.abort = true;   /* tl_close without drain: the queue is dropped, then finally */
         return 0;
     }
-    if (rc == SEQ_PORT_NO_BLOB) f->kind = SEQ_X_BLOB;
-    else if (!s.ports->tl || a.code == SEQ_E_OPTS) return bad(f, s.ports->tl ? a.msg : "this firmware has no timelines");
-    else { f->kind = SEQ_X_ERR; f->err.code = a.code; f->err.step = (int16_t)a.a; f->err.other = (int16_t)a.b; }
-    snprintf(f->err.msg, sizeof(f->err.msg), "%s", a.msg);
+    if (rc == SEQ_PORT_NO_BLOB) { f->kind = SEQ_X_BLOB; snprintf(f->err.msg, sizeof(f->err.msg), "%s", a.msg); }
     return -1;
 }
 

@@ -38,12 +38,15 @@ struct seq_run;
 #define SEQ_TL_OUTBOX     2048u
 #define SEQ_TL_HEAP_32    40960u  /* free heap at open for 32 slots */
 #define SEQ_TL_HEAP_16    24576u  /* and for 16 */
+#define SEQ_TL_IDLE_NS    2000000u /* a guard's monitors or tasks run: the body looks at the empty queue this often (past the spin range: serves) */
 #define SEQ_TL_SERVE_NS   200000u /* the executor answers a queued command between items only with this much room
                                      left after its estimate */
 
 enum { SEQ_TL_OPEN = 0, SEQ_TL_CLOSING };
 /* The fault categories of items (stop_on bits; the outbox's cat) */
-enum { SEQ_TLC_STEP_ERROR = 0, SEQ_TLC_TIMING, SEQ_TLC_MONITOR, SEQ_TLC__N };
+enum { SEQ_TLC_STEP_ERROR = 0, SEQ_TLC_TIMING, SEQ_TLC_MONITOR, SEQ_TLC__N,
+       /* a guard's step faults (the result's categories) */
+       SEQ_TLC_CHECK = SEQ_TLC__N, SEQ_TLC_FAIL, SEQ_TLC_WAIT, SEQ_TLC_DEADLINE };
 /* Outbox records */
 /* ITEM: an item that ran, as the executor left it (seq_run.c); the poll writes its fault (SEQ_TLF_FAULT: cat from
    SEQ_TLF_OK, late_us = late / 1000) and its out (SEQ_TLF_OUT: level = cat). FAULT: a fault the push found. A record's
@@ -56,6 +59,7 @@ enum { SEQ_TLR_SKIP = 0, SEQ_TLR_ITEM, SEQ_TLR_FAULT };
 #define SEQ_TLF_DATA     0x10u    /* out: the text after the record is the reply's data object */
 #define SEQ_TLF_MSG      0x20u    /* fault: the text after the record is its message */
 #define SEQ_TLF_FAULT    0x40u    /* item: a fault (failed, or a timing miss) */
+#define SEQ_TLF_GUARD    0x40u    /* fault: a guard's (a monitor's: bi = 1 + m; a task step's: pin = the task); n is its line */
 #define SEQ_TLF_OUT      0x80u    /* item: an out (failed, a read, or report all) */
 
 typedef struct {
@@ -97,6 +101,7 @@ typedef struct seq_tl {
     uint16_t ob_rd, ob_wr;        /* the outbox: records in [ob_rd, ob_wr), a SKIP record where it wraps */
     uint32_t o_next;              /* the next record's o */
     uint32_t lost;                /* records the full outbox dropped */
+    uint8_t  g_sent;              /* the guard's faults put in the outbox: 1 the run's first, 2 << m a monitor's (on_fail fault) */
     uint16_t unknown;             /* pins (and the analog and sensor state) the plan cannot follow until the ring empties */
     bool     plan_valid;          /* plan holds the pin table after the queued items */
     uint8_t  plan[SEQ_TL_PLAN_BYTES];   /* that plan: the pod's split state and its pin table (seq_split_pod.c) */
@@ -105,6 +110,13 @@ typedef struct seq_tl {
     _Alignas(8) uint8_t xmemo[SEQ_TL_XMEMO_BYTES];
     uint8_t  ob[SEQ_TL_OUTBOX];
 } seq_tl_t;
+
+/* The run's first fault is one tl_poll reports (an item's, a monitor's, a task step's): the result leaves it out
+   (seq_fm_text.h: one copy in seqx, one in seqt). */
+#if defined(SEQ_EVAL_T)
+#define seq_tl_polled seq_tl_polled_xt   /* the seqt image's copy (seq_fm_text.h) */
+#endif
+bool seq_tl_polled(const struct seq_run *r);
 
 /* The timeline ops, one entry (the seqt image on the pod). */
 enum { SEQ_TL_OP_OPEN = 0, SEQ_TL_OP_PUSH, SEQ_TL_OP_POLL, SEQ_TL_OP_CLOSE, SEQ_TL_OP_NAMED /* the json's op */ };
@@ -119,7 +131,6 @@ typedef struct seq_tl_args {
     uint64_t    now_us;           /* the uptime clock now */
     uint64_t    epoch_us;         /* at the sequence clock's zero */
     uint32_t    heap_free;        /* open: the free heap */
-    bool        guard;            /* open: the firmware runs a guard's monitors and tasks (rev 43) */
     /* push: the plan's pin table (the pod's split, seq_split_pod.c); NULL: none (host tests) */
     void      (*plan)(struct seq_tl *tl, int op);
     /* out: a refusal (rc < 0). code: SEQ_E_* (seq_prog.h); msg the detail; a, b its values (gap: n and
@@ -133,6 +144,8 @@ typedef struct seq_tl_args {
        the image in RAM. Sent in push and poll replies ("pod") with the op's time and the serve estimate. */
     uint32_t    xip_us;
     bool        xip_reused;
+    /* in: where a refusal goes as the command layer sends it (seq_cmd.h seq_fail_t; NULL: only code and msg) */
+    void       *fail;
 } seq_tl_args_t;
 
 /* seq_tl.c */
