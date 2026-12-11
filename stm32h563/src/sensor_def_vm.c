@@ -76,7 +76,72 @@ static int64_t shr_arith(int64_t a, int64_t n) {
     return a < 0 ? ~(~a >> n) : a >> n;   /* floor division by 2^n, also for negatives */
 }
 
+/* The integer fast path: the soft-float double routines were most of a rebuild's time on the pod (an M33 has no
+   double FPU; a BME280 tick is three solve()s of integer formulas). Both operands whole numbers under 2^53, and the
+   result one too: the integer result is the double's exactly (the same bits, -0 included), else the double path. */
+#define SD_I53 9007199254740992ll   /* 2^53 */
+static inline bool d2i_exact(double d, int64_t *out) {
+    uint64_t u;
+    memcpy(&u, &d, 8);
+    const unsigned e = (unsigned)(u >> 52) & 0x7FFu;
+    if (e < 1023u) { if (u) return false; *out = 0; return true; }   /* +0 only (-0, fractions: the double path) */
+    if (e > 1075u) return false;                                     /* 2^53 and up, inf, NaN */
+    const unsigned sh = 1075u - e;
+    const uint64_t m = (u & 0x000FFFFFFFFFFFFFull) | 0x0010000000000000ull;
+    if (sh && (m & ((1ull << sh) - 1u))) return false;
+    const int64_t v = (int64_t)(m >> sh);
+    *out = (u >> 63) ? -v : v;
+    return true;
+}
+static inline bool i2d_exact(int64_t v, double *out) {
+    if (v >= SD_I53 || v <= -SD_I53) return false;
+    uint64_t u = 0;
+    if (v) {
+        const uint64_t a = v < 0 ? (uint64_t)-v : (uint64_t)v;
+        const unsigned n = 63u - (unsigned)__builtin_clzll(a);   /* a < 2^53: n <= 52 */
+        u = ((uint64_t)(1023u + n) << 52) | ((a << (52u - n)) & 0x000FFFFFFFFFFFFFull);
+        if (v < 0) u |= 0x8000000000000000ull;
+    }
+    memcpy(out, &u, 8);
+    return true;
+}
+static bool op_int(int op, int64_t a, int64_t b, double *r) {
+    int64_t v;
+    switch (op) {
+    case OP_ADD: v = a + b; break;
+    case OP_SUB: v = a - b; break;
+    case OP_MUL:
+        if (__builtin_mul_overflow(a, b, &v)) return false;
+        if (v == 0 && ((a < 0) != (b < 0))) return false;   /* -0 */
+        break;
+    case OP_DIV:
+        if (b == 0 || a == 0 || a % b) return false;   /* 0 / -b is -0 */
+        v = a / b; break;
+    case OP_SHL:
+        if (b < 0) { v = a; break; }
+        if (b > 63) { v = 0; break; }
+        v = (int64_t)((uint64_t)a << b); break;
+    case OP_SHR: v = shr_arith(a, b); break;
+    case OP_BAND: v = a & b; break;
+    case OP_BXOR: v = a ^ b; break;
+    case OP_BOR: v = a | b; break;
+    case OP_LT: v = a < b; break;
+    case OP_LE: v = a <= b; break;
+    case OP_GT: v = a > b; break;
+    case OP_GE: v = a >= b; break;
+    case OP_EQ: v = a == b; break;
+    case OP_NE: v = a != b; break;
+    default: return false;
+    }
+    return i2d_exact(v, r);
+}
+
 double sd_op_binary(int op, double a, double b) {
+    {
+        int64_t ia, ib;
+        double r;
+        if (d2i_exact(a, &ia) && d2i_exact(b, &ib) && op_int(op, ia, ib, &r)) return r;
+    }
     switch (op) {
     case OP_ADD: return a + b;
     case OP_SUB: return a - b;

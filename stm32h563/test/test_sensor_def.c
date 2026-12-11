@@ -1119,7 +1119,79 @@ static void test_sizes(void) {
     printf("  size: sd_inst_t %zu B, compile scratch %u B\n", sizeof(sd_inst_t), SD_COMPILE_WORK);
 }
 
+/* The VM's integer fast path (sd_op_binary) against the plain double operations it stands in for: the same bits for
+   every op over edge operands (0, -0, 2^52, 2^53 and around, 2^62, fractions, NaN, inf) and random ones. */
+static int64_t ref_i64(double v) {
+    if (v != v) return 0;
+    if (v >= 9223372036854775807.0) return INT64_MAX;
+    if (v <= -9223372036854775808.0) return INT64_MIN;
+    return (int64_t)v;
+}
+static int64_t ref_shr(int64_t a, int64_t n) {
+    if (n <= 0) return a;
+    if (n > 63) return a < 0 ? -1 : 0;
+    return a < 0 ? ~(~a >> n) : a >> n;
+}
+static double ref_binary(int op, double a, double b) {
+    switch (op) {
+    case OP_ADD: return a + b;
+    case OP_SUB: return a - b;
+    case OP_MUL: return a * b;
+    case OP_DIV: return a / b;
+    case OP_MOD: return b == 0 ? sd_nan() : fmod(a, b);
+    case OP_SHL: { int64_t n = ref_i64(b); if (n < 0) return (double)ref_i64(a); if (n > 63) return 0;
+                   return (double)(int64_t)((uint64_t)ref_i64(a) << n); }
+    case OP_SHR: return (double)ref_shr(ref_i64(a), ref_i64(b));
+    case OP_BAND: return (double)(ref_i64(a) & ref_i64(b));
+    case OP_BXOR: return (double)(ref_i64(a) ^ ref_i64(b));
+    case OP_BOR: return (double)(ref_i64(a) | ref_i64(b));
+    case OP_LT: return a < b;
+    case OP_LE: return a <= b;
+    case OP_GT: return a > b;
+    case OP_GE: return a >= b;
+    case OP_EQ: return a == b;
+    case OP_NE: return a != b;
+    default: return sd_nan();
+    }
+}
+static void test_int_fast_path(void) {
+    static const int ops[] = { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD, OP_SHL, OP_SHR, OP_BAND, OP_BXOR, OP_BOR,
+                               OP_LT, OP_LE, OP_GT, OP_GE, OP_EQ, OP_NE };
+    double v[160];
+    unsigned n = 0;
+    const double p52 = 4503599627370496.0, p53 = 9007199254740992.0;
+    const double edge[] = { 0.0, -0.0, 1, -1, 2, -2, 3, 7, 8, 63, 64, 65, -63, -64, 255, 256, 1000, -1000, 1u << 20,
+                            p52, -p52, p52 - 1, p52 + 1, p53 - 1, -(p53 - 1), p53, -p53, p53 + 2, -(p53 + 2), 4611686018427387904.0,
+                            -4611686018427387904.0, 9.3e18, -9.3e18, 0.5, -0.5, 1.5, 2.5, 1e-300, 5e-324, 1e300, -1e300,
+                            94906265, 94906266, -94906266, 3037000499.0, 3037000500.0, 140737488355328.0, 34359738368.0 };
+    for (unsigned i = 0; i < sizeof edge / sizeof edge[0]; i++) v[n++] = edge[i];
+    v[n++] = sd_nan(); v[n++] = sd_inf(); v[n++] = -sd_inf();
+    uint64_t r = 0x9E3779B97F4A7C15ull;
+    while (n < sizeof v / sizeof v[0]) {
+        r ^= r << 13; r ^= r >> 7; r ^= r << 17;
+        const unsigned bits = (unsigned)(r % 56u);
+        double x = (double)(int64_t)((r >> 8) & ((1ull << bits) - 1u));
+        if (r & 1) x = -x;
+        if ((r & 6) == 6) x += 0.25;
+        v[n++] = x;
+    }
+    unsigned bad = 0, cases = 0;
+    for (unsigned o = 0; o < sizeof ops / sizeof ops[0]; o++)
+        for (unsigned i = 0; i < n; i++)
+            for (unsigned j = 0; j < n; j++) {
+                const double got = sd_op_binary(ops[o], v[i], v[j]), want = ref_binary(ops[o], v[i], v[j]);
+                uint64_t gu, wu;
+                memcpy(&gu, &got, 8);
+                memcpy(&wu, &want, 8);
+                const bool same = gu == wu || (got != got && want != want);
+                cases++;
+                if (!same && bad++ < 5) CHECK(same, "op %d (%.17g, %.17g): %.17g, want %.17g", ops[o], v[i], v[j], got, want);
+            }
+    CHECK(bad == 0, "%u of %u ops differ from the double path", bad, cases);
+}
+
 int main(void) {
+    test_int_fast_path();
     test_bmp_bme();
     test_sht4x();
     test_mpu6050();
