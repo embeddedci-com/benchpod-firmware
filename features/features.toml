@@ -266,6 +266,11 @@ firmware = "4.0.12"
 gateware = 69
 date = "2026-12-02"
 
+[[releases]]
+firmware = "4.1.0"
+gateware = 71
+date = "2026-12-11"
+
 [features.gpio]
 rev = 1
 firmware = "3.9.2"
@@ -1140,7 +1145,7 @@ note = "In 5 V mode the pod pulls up, by itself, the lines it drives push-pull (
 
 [features.sequences]
 rev = 30
-firmware = "next"
+firmware = "4.1.0"
 dated = "code"
 docs = "API.md#timed-sequences"
 note = "The sequence command compiles a short Python function on the pod (the xip_seq blob) and runs it on the pod's own clock: calls on the pod, sleep and at, check, setup and finally. The commands a sequence can call are the table seq/builtins.json. Every step is checked against the gates before anything moves; a failed step stops the body and finally still runs."
@@ -1148,13 +1153,13 @@ note = "The sequence command compiles a short Python function on the pod (the xi
 
 [features.sequence_timing]
 rev = 31
-firmware = "next"
+firmware = "4.1.0"
 dated = "code"
 docs = "API.md#timing-levels"
 note = "Timed sequences, phase 2: gpio and la_step steps whose pin state is known before the run are split: their FPGA frames are built at prepare and written at the deadline with interrupts masked (bounded, within 2 us). Each step's result says its level, resource, effect_us and masked_ns, the run's timing object the worst lateness. Run options trigger_out, mark_steps, require=\"bounded\" and allow_overlap; the trigger_out builtin. Two steps that collide on a resource are refused (seq_schedule_conflict), require=\"bounded\" with a best-effort step too (seq_level_not_met)."
 [features.sequence_capture]
 rev = 32
-firmware = "next"
+firmware = "4.1.0"
 dated = "code"
 docs = "API.md#capture-during-a-run"
 note = "Timed sequences, phase 3: the run option capture records LA channels and optionally the ADC into the PSRAM from pre_us before t0 to post_us after the body's last step. It is armed before t0 and started by a masked write of its own; the run's result gets a capture object (la_t0_sample, la_rate_hz, la_samples, adc_t0_sample, adc_rate_hz, adc_samples, truncated, error) and capture_read reads the samples. A capture that cannot be armed refuses the run (seq_capture_unavailable); one that stops early reports capture.error and the run completes. seq_plan reports the window."
@@ -1162,28 +1167,28 @@ note = "Timed sequences, phase 3: the run option capture records LA channels and
 
 [features.sequence_hard]
 rev = 33
-firmware = "next"
+firmware = "4.1.0"
 dated = "code"
 docs = "API.md#hard-timing"
 note = "Timed sequences, phase 4: with gateware 70 or later, a bounded FPGA step (gpio, la_step, trigger_out, dac_out, adc_read, spi_xfer, i2c_xfer, sensor faults) whose arm fits before it runs hard: its FPGA frames are armed over SPI before the deadline and applied by the apply pulse (a timer + DMA edge on the spare MCU-FPGA line) at it, with no masked window. The step's late_ns and fpga_ts come from the FPGA's own timestamp; the run measures the FPGA clock against the sequence clock and places the edges on the FPGA counter (result timing.fpga: clk_hz, t0_ts, ppm). A hard step off its plan by more than one FPGA clock plus the sync, or not applied as armed, is a timing fault with guarantee_broken. require=\"hard\" works (seq_level_not_met names the first step that is not hard). The capability: status gateware 70 or later (every image). Older gateware: every step stays bounded."
 
 [features.sequence_wait]
 rev = 34
-firmware = "next"
+firmware = "4.1.0"
 dated = "code"
 docs = "API.md#waiting-for-an-edge"
 note = "Timed sequences, phase 4 waits: with gateware 70 or later, bp.wait_for(rising(pin), timeout=...) (also falling, edge) waits in the body for an edge on an LA input, latched by the FPGA (its timestamp, 2 to 3 FPGA clocks after the pin). The steps after it keep their offsets from the edge, hard where they fit; the first one comes at least the reaction time after it (60 us, plus 2 ms for a timeout over 100 ms). The wait's result: measured_us, waited_us, fpga_ts. A timeout is a wait_timeout fault (the body stops, finally runs). The run option start_on {la, edge} with start_timeout_ms makes t0 an external edge (result t0_source, t0_edge_fpga_ts; a timeout is a start_timeout fault and nothing in the body runs). A wait that cannot run is refused: seq_wait_unavailable (gateware, a pin the pod drives, start_on with trigger_out or a capture)."
 
 [features.sequence_flow]
 rev = 35
-firmware = "next"
+firmware = "4.1.0"
 dated = "code"
 docs = "API.md#control-flow"
 note = "Timed sequences, phase 5a: program format 2. if/elif/else on any expression (a read inside a condition runs as its own step first), for i in range(...) with bounds known before the run (at most 10000 iterations in a run), while only inside with deadline(T) (fault=True makes expiry a deadline fault), break, continue, return anywhere, bit operators, and the polled bp.wait_for(condition, timeout=, every=) (every: 100 us for an ADC read, 10 us otherwise; expiry is a wait_timeout fault). A jump keeps the planned times from the jump: a loop with a 10 ms sleep has a 10 ms period. A step less than 20 us after a decision moves later (after_decision); require=bounded or hard refuses that. The result lists every occurrence (i is the static step, iter the loop iterations) up to 128, then each step's last one, and steps_truncated with per-step counts; a branch not taken leaves its steps out (steps_cut when they do not fit). Times are from the body's first t0; anchor_us says how far jumps and late decisions moved it, and a decision that came late moves t0 instead of making the next step late (timing.late_decisions). Names assigned in a block (or before one and again in it) are variables set as the pod reaches them; a number argument may use a loop variable, a variable or a read result (that step runs best effort). bp.gpio(pin).read() runs bounded. bp.uart.wait_for(pattern, timeout=) waits for bytes on the pod's UART, bp.can.wait_for(id, timeout=, data=, ext=) for a received CAN frame. A met polled wait reports measured_us. A capture covers the body's longest path (loops, deadlines). seq_plan reports the flow steps."
 
 [features.sequence_safety]
 rev = 36
-firmware = "next"
+firmware = "4.1.0"
 dated = "code"
 docs = "API.md#safety-safe-state-monitors-link-loss"
 note = "Timed sequences, phase 5b safety: program format 3. with safe_state(): declares a straight-line procedure (calls and sleeps, at most 16 steps and 100 ms) that runs only on a trip (a monitor with on_fail=\"safe_state\", a lost link, abort, the run's timeout, max_duration, max_misses; run option safe_state_on=\"any_fault\" widens it to every fault that stops the body), before finally. monitor(cond, every=, on_fail=, confirm=, name=) checks a GPIO or ADC read condition on its own schedule (GPIO every 50 us or more, ADC 500 us or more, at most 4, at most 40 % of the executor): fault, abort or safe_state. max_duration= on gpio.high/low/set/open_drain, dac_output with a level, power_on and current_out puts the output back to its default when it is held longer (a max_duration fault, then the trip). Run options link_timeout_ms (the run's connection must send a command at least this often), max_misses and miss_ignore (the pod stops the body on timing miss N + 1). A closed connection trips at once, also during a sync run. Result: safe_state, monitors, link, max_duration, timing.misses, timing.load_pct, timing.monitor_ns. Errors seq_monitor_unavailable (BP0115)."
@@ -1191,14 +1196,14 @@ note = "Timed sequences, phase 5b safety: program format 3. with safe_state(): d
 
 [features.sequence_tasks]
 rev = 37
-firmware = "next"
+firmware = "4.1.0"
 dated = "code"
 docs = "API.md#tasks"
 note = "Timed sequences, phase 5b tasks: with task(name=, join=): at the top level of the body (at most 3), a block that runs on its own cursor next to the body, from where the body reaches it, on the body's t0 (at() in a task counts from the task's start). join=True: the body's end waits for it; else the body's end cancels it. A fault in any cursor stops all of them, then the trip rules and finally. return in a task ends the task. Concurrent cursors may not share a written LA pin, the stepper, the edge latch, the soft UART, a CAN receive, a DAC path, the analog routing against ADC reads, ADC sources, a power rail, current_out, nRST, a bus engine, a sensor (seq_resource_shared, BP0114; an edge wait on a pin another cursor drives is seq_wait_unavailable reason pin). Steps of two cursors on one anchor are checked as one schedule (seq_schedule_conflict); pairs that may meet only at run time are listed in seq_plan conflicts_possible, and require refuses them (seq_level_not_met). At run time the executor runs the earliest item of all cursors; a step that waited for another cursor's says collided_with. Result: tasks (start_us, end_us, end done/cancelled/failed), task on each task step. Not yet: monitor() inside a task, mark_steps with tasks."
 
 [features.sequence_faults]
 rev = 39
-firmware = "next"
+firmware = "4.1.0"
 dated = "code"
 docs = "API.md#fault-sets"
 note = "Timed sequences, phase 5c-1: with fault_set(name, when=, until=, duration=, every=, confirm=) blocks of fault actions (bp.gpio writes, bp.sensor.fault, bp.can.fault) that fault_on/fault_off switch and the pod puts back; when=/until= a sampled GPIO/ADC condition (a monitor) or an edge, rising(pin)/falling(pin)/edge(pin) (gateware 71: the gateware replays the set's FPGA actions on the edge, one set per program); duration= switches it off again. fault_active(name) in conditions. The can_fault verb (bp.can.fault, fault_remove, fault_clear). Result: fault_sets (switches with source step/end/when/until/duration, edge, deferred). Refusals: seq_fault_set_unavailable (BP0116), seq_wait_unavailable latch_in_use (BP0113), seq_schedule_conflict latch_in_use (BP0110). Not yet: can_frame() conditions, repeat=True."
@@ -1206,49 +1211,49 @@ note = "Timed sequences, phase 5c-1: with fault_set(name, when=, until=, duratio
 
 [features.sequence_stimulus]
 rev = 40
-firmware = "next"
+firmware = "4.1.0"
 dated = "code"
 docs = "API.md#stimulus"
 note = "Timed sequences, phase 5c-2a: stimulus(\"instance.param\", *segments, repeat=, name=) drives an emulated sensor's value from its planned time (segments hold, step, ramp, sine, saw, pulse, noise, data(times, values), seg_repeat), stimulus_stop(target), stimulus_done(target) in conditions; a sensor tick at 100 Hz (an executor item like a monitor sample, 400 us per instance) steps them and runs the sensor manager's update during the run (fault durations, a loaded stimulus). bp.sensor.set(instance, param, value), bp.sensor.stimulus_start(at=0), bp.sensor.stimulus_stop(). sensor_set takes param and value (one param) besides values. Programs with a stimulus are format 5. Result: stimuli (start_us, ticks, late_ticks, stopped end/step/restart/run_end, stop_us, last), sensor_tick. Refusals: seq_stimulus_unavailable (BP0117). Not yet: a stimulus on a DAC output."
 
 [features.sequence_stimulus_dac]
 rev = 41
-firmware = "next"
+firmware = "4.1.0"
 dated = "code"
 docs = "API.md#stimulus-dac"
 note = "Timed sequences, phase 5c-2b: stimulus(\"3v3\"|\"5v\"|\"12v\"|\"cal1\", *segments, repeat=, name=, rate=) plays the segments from the DAC's waveform memory (2048 samples, rendered and loaded at prepare, the fastest rate that holds the program, at most rate=); the STIM step writes the start frame (DAC_CTRL stream + SCLK, START_DAC) at its planned time as a bounded step; at the program's end a timer writes the last level (STOP_DAC, DAC_CTRL hold); stimulus_stop and the body's end hold the level playing; bp.dac_stop ends it. One per sequence. Refusals: seq_stimulus_unavailable (BP0117) reasons target, resolution, engine_busy, segments; seq_resource_shared (BP0114) resource dac_path for DAC moves while it can play. Result: stimuli[].dac (rate_hz, samples, program_samples), stopped dac_stop, end_late_us."
 
 [features.sequence_capture_step]
 rev = 42
-firmware = "next"
+firmware = "4.1.0"
 dated = "code"
 docs = "API.md#capture-step"
 note = "Timed sequences, phase 5c-3: bp.capture(la=, adc=, rate_hz=, adc_rate_hz=, pre=, post=, trigger=rising|falling|edge(pin), timeout=, require_trigger=) as a body step, one per sequence: the window [T - pre, T + post], or with a trigger from T, stopped at the edge + post (or at T + timeout, triggered false; a capture_timeout fault with require_trigger). The start write is a timer item between the body's windows (or before t0). Result: capture.step, window_us, trigger (kind, la, timeout_us, triggered, exact, t_us, sample). Programs are format 6. Refusals: seq_capture_unavailable (BP0112) reasons one_capture, memory (names the rate that fits), pre_before_t0, anchor, latch_in_use, schedule, args. Not yet: after a wait or control flow, in a task, sampled/fault_active/CAN triggers, adc_read with a capture."
 
 [features.request_ids]
 rev = 38
-firmware = "next"
+firmware = "4.1.0"
 dated = "code"
 docs = "API.md#request-ids"
 note = "Request ids for safe resends: any command may carry req_id (1 to 64 characters or a number, the client's own, unique per command). The pod keeps the last 8 ids of commands above tier T0 with their outcome, on every transport (LAN, USB, cloud channel and tunnels): the same id again never runs the command twice and answers {\"repeat\":true,\"state\":\"done\" or \"running\",\"ok\":true, false or null,\"run_id\":N} (code BPxxxx when the first run failed with one); the first reply's data is not kept (a run's result is read by run_id). A resend of a running sync sequence run is answered during the run with its run_id. T0 commands (reads) run again. A req_id that is empty or longer than 64 characters is refused (missing_argument, BP0006). Clients resend any command on a dropped connection only on pods with this feature."
 
 [features.sequence_timeline]
 rev = 43
-firmware = "next"
+firmware = "4.1.0"
 dated = "code"
 docs = "API.md#timelines"
 note = "Timed sequences, phase 6: a timeline. sequence run with timeline {lead_us, report} and async, link_timeout_ms required: the program's setup, safe_state and finally (its body ends open) wrap a queue of timed commands the host sends while it runs. op clock samples the pod's uptime clock (now_us, the run's run_id); the run's reply gives timeline {epoch_us, now_us, depth, batch_max}, epoch_us the uptime at the run's clock zero. op tl_push {run_id, items: [{n, t_ns, bi, req}]} queues up to 8 commands (n numbered from 1 without gaps, t_ns from epoch_us, a multiple of 4, not decreasing; bi the built-in's name, req its command): each is planned and gate-checked on arrival, a refused one is listed in refused [{n, code, name, message}]; reply acc (the last n taken), free, now_us, state. A resent item is ignored; a gap is seq_timeline_gap (BP0119), more than the free slots seq_timeline_full (BP0120), a push after the timeline stopped seq_timeline_stopped (BP0118). An item that arrives after its time runs at once and is a timing fault with late_arrival. op tl_poll {run_id, ack} returns out (reads, failures, every item with report all: o, n, ok, issued_ns, late_ns, level, code, data) and faults (o, cat, n, code, message, late_us, late_arrival, guarantee_broken) after ack, more, done (the last n run), state (open, done or stopped) and reason, lost, skipped. op tl_close {run_id, drain}: drain runs what is queued, then finally; drain false drops it (aborted). stop_on lists the fault categories that stop the timeline (else a failed item is reported and the rest run). Link loss, abort, the run's timeout and max_misses trip as in any run: the queue is dropped, safe_state and finally run. An item runs bounded when the pod can plan its write (planned on the pin table the queued items leave), else best effort; tl_poll's level says which. Depth 32 (16 on a short heap). Not on a timeline: capture, start_on, trigger_out, mark_steps; monitors and tasks from rev 44 (sequence_timeline_guard)."
 
 [features.sequence_timeline_guard]
 rev = 44
-firmware = "next"
+firmware = "4.1.0"
 dated = "code"
 docs = "API.md#a-guard-monitors-and-tasks-on-a-timeline"
 note = "Timed sequences, phase 6: monitors and tasks on a timeline (a guard). A timeline program may have MON and TASK steps (the SDK's guard= function): monitors start at the body's start and watch until the queue has drained at tl_close or a trip; tasks start at the open and run next to the queued commands; at a drained tl_close a task still running is cancelled unless join=True, then the close waits for it. A queued command that uses a pin or resource a running task's steps use is refused at push: seq_resource_shared (BP0114) in refused, with task, resource and line (the task step's). A monitor trip (on_fail safe_state or abort) drops the queue (skipped), cancels the tasks, runs safe_state (safe_state only) and finally; the timeline stops with reason monitor. on_fail fault stops it when stop_on has monitor (reason fault monitor). A monitor's or task's fault goes out once through tl_poll's faults with line, m or task and no n (cat monitor, step_error, check, fail, wait_timeout, deadline), and not again in the result. Not checked at push: a command's time against a task step's (a collision runs late, a timing fault)."
 
 [features.sequence_calls]
 rev = 45
-firmware = "next"
+firmware = "4.1.0"
 dated = "code"
 docs = "API.md#calling-functions"
 note = "Timed sequences, usability B1: the source may hold several functions at its top level; the last is the sequence and it may call the others (and they each other) by name with the pod first, as a statement, v = f(bp, ...) or return f(bp, ...). The compiler copies the called body to each call (no run-time cost; each copy is its own steps, with the called function's lines): arguments by position or keyword with defaults, the function sees only its own names, a return value as its last top-level statement. Calls in setup, the body, tasks, safe_state and finally, not in fault sets; no monitor or task blocks in a called function; no recursion. Limits: 8 functions, calls 3 deep (blocks and calls 5 deep together). A function that is never called is refused (the sequence must be last)."
@@ -1256,7 +1261,7 @@ note = "Timed sequences, usability B1: the source may hold several functions at 
 
 [features.sequence_print]
 rev = 46
-firmware = "next"
+firmware = "4.1.0"
 dated = "code"
 docs = "API.md#printing"
 note = "Timed sequences, usability B2: print(...) and log(...) (the same) in setup, the body, tasks, called functions and finally record a line in the result: prints [{line, sec (setup, body, finally or task), task (tasks), t_us (its planned time: from the body's start in the body and tasks, else the section's), text}] in run order; a print is not timed and runs in the slack after the step before it, so it never delays a step (a bounded read's value not in yet because the next window is under 100 us away is ? in the text), and prints_dropped. text joins the values with a space as Python prints them (numbers, text, bytes, lists of numbers); numbers are taken when the line runs (reads, loop variables, variables). Limits: 8 values a print, 4 of them numbers; 120 characters; 64 lines a run (the rest, and lines with no room in the result, counted in prints_dropped). No sep=, end= or file=. Not in safe_state or fault sets. A program with a print is format 7."
