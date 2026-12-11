@@ -2929,11 +2929,31 @@ static void test_fset_edges(void)
         const double te = (double)(int64_t)(g_edge_replay_at - r.t0b) * 1e6 / SEQ_TICKS_PER_S;
         const double ton = f->sw[0].t_us + f->sw[0].t_ns / 1000.0;
         CHECK(ton > te - 0.2 && ton < te + 0.3, "the switch at the edge's time: %.3f us, the edge %.3f us", ton, te);
-        CHECK(f->sw[1].t_us - f->sw[0].t_us >= 999 && f->sw[1].t_us - f->sw[0].t_us < 1070, "off 1 ms later: %ld us", (long)(f->sw[1].t_us - f->sw[0].t_us));
+        const double toff = f->sw[1].t_us + f->sw[1].t_ns / 1000.0;
+        CHECK(toff - ton > 999.9 && toff - ton < 1000.1 && (f->sw[1].edge & SEQ_FSE_TIMED), "off by the strobe 1 ms later: %.3f us, flags %u",
+              toff - ton, f->sw[1].edge);
+        const double tr = (double)(int64_t)(g_edge_replay_at - r.t0b) * 1e6 / SEQ_TICKS_PER_S;
+        CHECK(g_applies >= 1u, "the off image replayed by a strobe (%u applies, the last at %.3f us)", g_applies, tr);
     }
-    CHECK(strstr(res, "\"source\":\"when\"") && strstr(res, "\"edge\":true,\"level\":\"hard\""), "result: %s", res);
+    CHECK(strstr(res, "\"source\":\"when\"") && strstr(res, "\"edge\":true,\"level\":\"hard\"") &&
+          strstr(res, "\"source\":\"duration\""), "result: %s", res);
+    CHECK(r.fsx && r.fsx->elen[1] == 4u && r.fsx->ecov[1] == 1u && r.fsx->ecfg[1] == 0u, "the duration's off image: len %u cov %u",
+          r.fsx ? r.fsx->elen[1] : 0, r.fsx ? r.fsx->ecov[1] : 0);
     CHECK(g_ecfg == 0 && !g_is_armed, "the latch off and nothing armed after the run (cfg %02x)", g_ecfg);
     CHECK(la_pins_fn(6) == LA_FN_NONE, "LA6 released again: fn %d", (int)la_pins_fn(6));
+    seq_run_free(&r);
+
+    /* a fault_off before duration='s end: the armed off image is dropped, the step's switch runs the restores */
+    hard_reset(); board();
+    g_edge_delay = 5u * (SEQ_TICKS_PER_S / 1000u);
+    CHECK(prep(&r, "def f(bp):\n    with fault_set(\"hi\", when=rising(\"LA13\"), duration=1 * ms):\n        bp.gpio(6).low()\n"
+                   "    try:\n        sleep(5500 * us)\n        fault_off(\"hi\")\n        sleep(4 * ms)\n    finally:\n        pass\n", NULL, &e) == 0, "prepare off: %s", e.msg);
+    const unsigned ap0 = g_applies;
+    seq_run_sync(&r);
+    res = r.result ? r.result : "";
+    f = r.fsx ? &r.fsx->s[0] : NULL;
+    CHECK(!r.failed && f && f->nsw == 2 && f->sw[1].src == SEQ_FSS_STEP && !(f->sw[1].edge & SEQ_FSE_TIMED) && g_applies == ap0 && !g_is_armed,
+          "fault_off first: %s", res);
     seq_run_free(&r);
 
     /* the edge never comes: the set stays off, the latch off at the end */
