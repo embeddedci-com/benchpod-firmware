@@ -40,7 +40,7 @@
 #include <string.h>
 
 /* The table at the start of prepare, and the step train the plan has running. Resident RAM, one for both copies:
-   prepare's (the seqp image) and a timeline's (seq_split_pod_x.c, the seqx image), which never run at once. */
+   prepare's (the seqp image) and a timeline's (seq_split_pod_t.c, the seqt image), which never run at once. */
 typedef struct {
     la_pins_snap_t snap;
     bool     train;          /* a split train is running in the plan */
@@ -313,13 +313,13 @@ static int prep_dacstim(const char *json, seq_frame_t *f, char *code, size_t cc,
     default: snprintf(why, wc, "a stimulus on a DAC output needs the analog v3r2 module (DAC8554) and gateware 49 or later"); return SEQ_SPLIT_REFUSE;
     }
     path_known();
-    if (s.path != (int8_t)p || s.ch != (int8_t)dac_quad_path_channel(p)) {
+    if (seq_pod_plan.path != (int8_t)p || seq_pod_plan.ch != (int8_t)dac_quad_path_channel(p)) {
         snprintf(why, wc, "%s is not routed before the stimulus: set a level first, bp.dac_output(\"%s\", 0), in setup() or before the run", name, name);
         return SEQ_SPLIT_REFUSE;
     }
     const char *low = dac_quad_low_check_stream(adc_range_get() == ADC_RANGE_LOW, ch);
     if (low) { snprintf(why, wc, "%s", low); return SEQ_SPLIT_REFUSE; }
-    s.dac_idle = false;
+    seq_pod_plan.dac_idle = false;
     seq_dacstim_start(f, (unsigned)ch, 0, 0, 0);
     code[0] = '\0';
     return SEQ_SPLIT_BOUNDED;

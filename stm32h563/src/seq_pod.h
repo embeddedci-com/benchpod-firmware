@@ -14,7 +14,7 @@
 int  seq_pod_split_prep(void *ctx, const char *json, uint8_t sec, uint64_t t, seq_frame_t *f, char *code, size_t cc,
                         char *why, size_t wc);
 void seq_pod_split_session(void *ctx, bool begin);
-/* The seqx image's copy (seq_split_pod_x.c): a timeline's items, and its plan around a push (seq_tl.h). */
+/* The seqt image's copy (seq_split_pod_t.c): a timeline's items, and its plan around a push (seq_tl.h). */
 struct seq_tl;
 int  seq_pod_split_prep_x(void *ctx, const char *json, uint8_t sec, uint64_t t, seq_frame_t *f, char *code, size_t cc,
                           char *why, size_t wc);

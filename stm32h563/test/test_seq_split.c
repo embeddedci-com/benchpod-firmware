@@ -3561,7 +3561,7 @@ static void test_dac_stimulus(void)
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 
-/* ---- a timeline's plan across pushes (seq_split_pod_x.c, the seqx copy; seq_tl.h) ---- */
+/* ---- a timeline's plan across pushes (seq_split_pod_t.c, the seqt copy; seq_tl.h) ---- */
 static void test_timeline_plan(void)
 {
     printf("  a timeline's plan across pushes\n");
@@ -3597,7 +3597,7 @@ static void test_timeline_plan(void)
     CHECK(seq_pod_split_prep_x(NULL, "{\"cmd\":\"gpio\",\"la\":5,\"mode\":\"output\",\"level\":1}", SQ_SEC_BODY, 0, &f, code, sizeof(code), why,
                                sizeof(why)) == SEQ_SPLIT_BOUNDED, "resync: %s", why);
     seq_pod_tl_plan(tl, SEQ_TL_PLAN_END);
-    /* sensor faults stay best effort in the seqx copy */
+    /* sensor faults stay best effort in the seqt copy */
     seq_pod_tl_plan(tl, SEQ_TL_PLAN_RESYNC);
     CHECK(seq_pod_split_prep_x(NULL, "{\"cmd\":\"sensor_fault\",\"instance\":\"t\",\"type\":\"no_response\"}", SQ_SEC_BODY, 0, &f, code, sizeof(code), why,
                                sizeof(why)) == SEQ_SPLIT_BEST, "sensor fault: %s", why);
@@ -3605,7 +3605,7 @@ static void test_timeline_plan(void)
     free(tl);
 }
 
-/* A timeline's bounded items through the executor (seq_tl.c planning with the seqx copy of the split). */
+/* A timeline's bounded items through the executor (seq_tl.c planning with the seqt copy of the split). */
 static void test_timeline_run(void)
 {
     printf("  a timeline: bounded items at their times\n");
