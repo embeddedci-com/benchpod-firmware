@@ -587,6 +587,9 @@ int seq_prep_x(seq_run_t *r, seq_err_t *e)
     if (r->cap.step_on) {   /* a capture step whose start write comes before t0: the body's lead holds it (as the run option's) */
         const int64_t a = r->cap.org_ns + r->cap.start_ns - (int64_t)r->cap.comp_ns;
         r->cap.back_ns = a < 0 ? (uint32_t)-a : 0u;
+        r->cap.st_tk = a > 0 ? (uint64_t)a / SEQ_NS_PER_TICK : 0u;
+        r->cap.to_tk = (uint64_t)(r->cap.org_ns + (int64_t)r->cap.timeout_us * 1000) / SEQ_NS_PER_TICK;
+        r->cap.post_tk = (uint64_t)r->cap.post_us * 1000u / SEQ_NS_PER_TICK;
         /* its step has nothing to do at its time (the timer items do it): the executor passes it as a sleep() */
         r->steps[r->cap.cstep].kind = SQ_K_SLEEP;
     }

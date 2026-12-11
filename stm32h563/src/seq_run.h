@@ -21,6 +21,7 @@
 /* The sequence clock: a free-running 32-bit counter at this rate (TIM5 on the pod); the executor
    extends it to 64 bits, so a run may last an hour. */
 #define SEQ_TICKS_PER_S   250000000ull
+#define SEQ_NS_PER_TICK   (1000000000ull / SEQ_TICKS_PER_S)
 #define SEQ_MAX_RUN_S     3600u
 /* Within this many ticks of a deadline the executor spins instead of sleeping (1.5 ms). */
 #define SEQ_SPIN_TICKS    375000ull

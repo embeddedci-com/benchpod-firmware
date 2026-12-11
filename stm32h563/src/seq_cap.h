@@ -112,6 +112,8 @@ typedef struct {
     int64_t  org_ns;              /* the step's planned time from t0 */
     int64_t  e_ns;                /* the trigger's edge from t0 */
     uint64_t due, tdl;            /* executor: the next item, the trigger's timeout (ticks; UINT64_MAX none) */
+    uint64_t st_tk, to_tk, post_tk; /* prepare, in ticks: the start write's issue and the trigger's timeout from the
+                                     body's t0, post= (the executor adds no ns math) */
     uint64_t target;              /* executor: the start write's planned issue (ticks) */
     /* prepare to the plan (seq_cap_prep, the seqx image on the pod): the earliest body window, the link, the facts */
     int64_t  x_first;
