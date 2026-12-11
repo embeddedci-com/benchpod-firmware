@@ -42,6 +42,9 @@ module engine_block #(
     // ---- BUSY composition: each top OR's this into its own busy output, since
     //      the rest of the busy term (ADC capture / PSRAM idle) is version-specific.
     output wire         i2c_la_busy,
+    // v71: STROBE_EDGE bit 6 set (the top's BUSY shows the edge latch instead), and the latch's hit
+    output wire         strobe_edge_sel,
+    output wire         strobe_edge_hit,
 
     // ---- activity readback for the v1 RGB "yellow" LED (v2 leaves unconnected) ----
     output wire         step_busy,
@@ -154,7 +157,8 @@ module engine_block #(
         .arm_begin(strobe_arm_begin), .ld_we(strobe_ld_we),
         .edge_stb(strobe_edge_stb), .edge_cfg(strobe_edge_cfg), .la_levels(la_s2),
         .cap_go(la_cap_start),
-        .rd_adv(strobe_rd_adv), .rd_byte(strobe_rd_byte)
+        .rd_adv(strobe_rd_adv), .rd_byte(strobe_rd_byte),
+        .edge_sel(strobe_edge_sel), .edge_hit(strobe_edge_hit)
     );
 
     // ---- Waveform BRAM (cmd_dispatch writes, version DAC engine reads) ----

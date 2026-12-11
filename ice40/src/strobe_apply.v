@@ -48,6 +48,10 @@
 // bit5 (cleared by the next STROBE_EDGE).  The level passes la_levels' 2-flop synchronizer: the
 // timestamp is 2..3 clk after the pin edge (+ the input pad register).  Used for wait_for and
 // start_on (trigger in).
+// v71, bit 6 (fault sets switched by an edge): the timestamp stays the edge's when its replay is
+// deferred by the STM32's chip select (`deferred` says so; v70 overwrote it with the replay start),
+// and edge_sel/edge_hit tell the top to put the latch on BUSY (high = fired) while bit 6 is set, so
+// the firmware sees the hit on a GPIO without a frame that would defer the replay.
 // ============================================================================
 module strobe_apply #(
     parameter TW = 16,           // timestamp counter width (16: wraps every 2.73 ms at 24 MHz; the firmware extends it)
@@ -77,7 +81,10 @@ module strobe_apply #(
 
     // status byte mux (cmd_dispatch loads tx_byte with rd_byte, then pulses rd_adv)
     input  wire        rd_adv,
-    output reg  [7:0]  rd_byte
+    output reg  [7:0]  rd_byte,
+    // v71: STROBE_EDGE's bit 6 is set (edge_sel), and the latch fired (edge_hit): the top's BUSY
+    output wire        edge_sel,
+    output wire        edge_hit
 );
     // ---- free-running timestamp counter: one logic cell per bit ----
     wire [TW-1:0] now;
@@ -123,6 +130,8 @@ module strobe_apply #(
     reg        e_apply, e_new, e_prev, e_hit;
     wire [15:0] lv16 = {2'b00, la_levels};
     wire       e_lvl = lv16[e_ch];
+    assign edge_sel = e_apply;
+    assign edge_hit = e_hit;
     wire       e_fire = ~e_new & ~e_hit & ((e_mode[0] & e_lvl & ~e_prev) | (e_mode[1] & ~e_lvl & e_prev));
     always @(posedge clk) begin
         e_prev <= e_lvl;
@@ -168,9 +177,10 @@ module strobe_apply #(
     end
 
     // ---- timestamps ----
-    // one latch (the loop image is full): the replay start, an unarmed edge, or the edge latch's edge
+    // one latch (the loop image is full): the replay start, an unarmed edge, or the edge latch's edge.
+    // A replay the edge latch started and the chip select deferred keeps the edge's time (v71).
     reg [TW-1:0] ts_apply;
-    always @(posedge clk) if (go | (rise & ~armed) | e_fire) ts_apply <= now;
+    always @(posedge clk) if ((go & ~(pend & e_hit & e_apply)) | (rise & ~armed) | e_fire) ts_apply <= now;
 
     // ---- replay ----
     localparam [1:0] R_GAP = 2'd0, R_BYTE = 2'd1, R_HOLD = 2'd2;

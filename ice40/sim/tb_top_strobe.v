@@ -3,7 +3,7 @@
 //
 // STROBE_ARM (0x4A) loads command frames; an asynchronous mcu_strobe edge (never aligned to clk)
 // replays them into cmd_dispatch.  Checks, per image:
-//   - VERSION 70, FPGA_FEATURES bit6
+//   - VERSION 71, FPGA_FEATURES bit6
 //   - arming alone changes nothing; GPIO_SET lands at a fixed latency after the edge (printed: the
 //     firmware's model, seq_split.h SEQ_HARD_*), timestamp = the replay start
 //   - two frames in one arm land (3 + 2) * P clk apart, in order; a 0 length byte ends the set
@@ -15,6 +15,9 @@
 //   - the arm's own reply bytes are the status (flags, count, timestamp)
 //   - the edge latch: rising / falling on an input pad, its timestamp; with bit6 the armed frames
 //     replay on that edge (hardware reaction)
+//   - v71: while bit6 is set BUSY is the edge latch (low until it fires, then high; back to the
+//     capture busy after STROBE_EDGE 0); a bit6 replay deferred by the chip select keeps the edge's
+//     timestamp and sets the deferred flag
 //   - timestamp deltas match the simulated time
 //
 // Run:  make topstrobetest   (all three images)
@@ -147,11 +150,12 @@ module tb_top_strobe;
     realtime te1, te2, lat, lat2;
     integer dts, n_prev, sck_edges;
     reg sck_q;
+    reg b_cap;
     initial begin
         la_q = 14'bx; oe_q2 = 14'bx;
         #2000;
         cmd1(8'h01, r);  check(r == 8'hA5, "PING");
-        cmd1(8'h02, r);  check(r == 8'd70, "VERSION 70");
+        cmd1(8'h02, r);  check(r == 8'd71, "VERSION 71");
         cmd1(8'h18, r);  check(r[6] == 1'b1, "FPGA_FEATURES bit6: hard timing");
 
         // ---- idle
@@ -327,9 +331,12 @@ module tb_top_strobe;
 
         // ---- the edge latch replays the armed frames (bit6): a hardware reaction to wire 9
         arm1(8'h40, 8'd4, 8'd1);
+        b_cap = busy;                                           // the capture busy (bit6 not set yet)
         in9 = 1'b0;
         cmdn({8'h59, 8'h48}, 2);                                // rising, wire 9, apply
         n_prev = st[1];
+        #(10 * TCLK);
+        check(busy === 1'b0, "v71: BUSY low while the bit6 latch waits");
         #(777); in9 = 1'b1; te1 = $realtime;
         #(60 * TCLK);
         check(oe[4] && la[4] === 1'b1, "the edge on wire 9 replayed the armed frame");
@@ -338,6 +345,38 @@ module tb_top_strobe;
         strobe_status;
         check(st[1] == n_prev + 1, "apply_count counts the edge-latch replay");
         check(st_ts == st_edge, "apply timestamp = edge timestamp");
+        check(busy === 1'b1, "v71: BUSY high once the bit6 latch fired");
+
+        // ---- v71: a bit6 replay deferred by the chip select keeps the edge's timestamp
+        check(oe[5] && la[5] === 1'b1, "wire 5 high from the first case");
+        arm1(8'h40, 8'd5, 8'd0);
+        in9 = 1'b0; #(20 * TCLK);
+        cmdn({8'h59, 8'h48}, 2);                                // rising, wire 9, apply
+        strobe_status;                                          // clear the sticky flags
+        cs_lo; spi_byte(8'h01, junk);                           // a PING in progress
+        #(333); in9 = 1'b1; te1 = $realtime;
+        #(40 * TCLK);
+        check(la[5] === 1'b1, "v71: the bit6 replay waits for the chip select");
+        check(busy === 1'b1, "v71: BUSY high at the edge, before the replay");
+        spi_byte(8'h00, r); cs_hi;
+        check(r == 8'hA5, "v71: the PING around the edge is intact");
+        #(40 * TCLK);
+        check(la[5] === 1'b0, "v71: the deferred bit6 replay applied after the chip select rise");
+        strobe_status;
+        check(st[0][3] == 1'b1 && st[0][5] == 1'b1, "v71: deferred and edge flags");
+        ts1 = st_ts;
+        pulse(3); te2 = t_edge; #(10 * TCLK);                   // an unarmed strobe edge: the reference
+        strobe_status;
+        d16 = st_ts - ts1; dts = d16;
+        $display("  deferred bit6: strobe ts - kept ts = %0d clk, sim from the edge %0.1f clk", dts, (te2 - te1) / TCLK);
+        check(dts >= (te2 - te1) / TCLK - 2.5 && dts <= (te2 - te1) / TCLK + 1.5, "v71: the deferred replay kept the edge's timestamp");
+        cmdn({8'h00, 8'h48}, 2);                                // the latch off
+        #(10 * TCLK);
+        check(busy === b_cap, "v71: BUSY back to the capture busy after STROBE_EDGE 0");
+        cmdn({8'h19, 8'h48}, 2);                                // a wait's latch (no bit6): BUSY stays the capture busy
+        #(10 * TCLK);
+        check(busy === b_cap, "v71: a latch without bit6 leaves BUSY alone");
+        cmdn({8'h00, 8'h48}, 2);
 
         if (errors == 0) $display("PASS: tb_top_strobe");
         else $display("FAIL: tb_top_strobe, %0d error(s)", errors);
