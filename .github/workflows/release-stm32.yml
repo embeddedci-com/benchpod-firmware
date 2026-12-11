@@ -172,7 +172,8 @@ jobs:
 
       - name: Build STM32 firmware
         # RELEASE=1: trust only keys/release-N.pub, never a developer key (fw_sign.h).
-        run: make -C stm32h563 RELEASE=1
+        # FLASH_FLOOR_KB: the link fails with less than 24 KB of the code region left, as in stm32-build.yml.
+        run: make -C stm32h563 RELEASE=1 FLASH_FLOOR_KB=24
 
       - name: Check the blobs that go with this firmware are all there
         run: |
