@@ -255,11 +255,6 @@ SECTIONS
     . = ALIGN(4);
     KEEP(*(.xip_seqx_hash))
   } >FLASH
-  .xip_seqt_hash :
-  {
-    . = ALIGN(4);
-    KEEP(*(.xip_seqt_hash))
-  } >FLASH
 
   .text :
   {
@@ -282,6 +277,14 @@ SECTIONS
 
     . = ALIGN(4);
     _etext = .;        /* define a global symbols at end of code */
+  } >FLASH
+
+  /* after the code, not with the other parts' records: here it would move the hard steps' path (.text.seq_path)
+     and their cache lines from where main has them */
+  .xip_seqt_hash :
+  {
+    . = ALIGN(4);
+    KEEP(*(.xip_seqt_hash))
   } >FLASH
 
   /* Constant data into "FLASH" Rom type memory */
