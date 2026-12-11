@@ -1421,17 +1421,17 @@ static inline const char *bp_tag_seq_too_long(const char *text, const char *deta
     return bp_err_tag(text, BP_E_SEQ_TOO_LONG, a, 1);
 }
 /* BP0104: The sequence is too large: {detail} */
-static inline void bp_err_seq_too_many_steps(int conn_id, const char *detail) {
-    const bp_err_arg_t a[] = { {"detail", detail, 0, 1} };
-    bp_error_send(conn_id, BP_E_SEQ_TOO_MANY_STEPS, a, 1);
+static inline void bp_err_seq_too_many_steps(int conn_id, int32_t line, const char *detail, const char *fix) {
+    const bp_err_arg_t a[] = { {"line", 0, line, 0}, {"detail", detail, 0, 1}, {"fix", fix, 0, 1} };
+    bp_error_send(conn_id, BP_E_SEQ_TOO_MANY_STEPS, a, 3);
 }
-static inline const char *bp_note_seq_too_many_steps(char *buf, size_t cap, const char *detail) {
-    const bp_err_arg_t a[] = { {"detail", detail, 0, 1} };
-    return bp_err_note(buf, cap, BP_E_SEQ_TOO_MANY_STEPS, a, 1);
+static inline const char *bp_note_seq_too_many_steps(char *buf, size_t cap, int32_t line, const char *detail, const char *fix) {
+    const bp_err_arg_t a[] = { {"line", 0, line, 0}, {"detail", detail, 0, 1}, {"fix", fix, 0, 1} };
+    return bp_err_note(buf, cap, BP_E_SEQ_TOO_MANY_STEPS, a, 3);
 }
-static inline const char *bp_tag_seq_too_many_steps(const char *text, const char *detail) {
-    const bp_err_arg_t a[] = { {"detail", detail, 0, 1} };
-    return bp_err_tag(text, BP_E_SEQ_TOO_MANY_STEPS, a, 1);
+static inline const char *bp_tag_seq_too_many_steps(const char *text, int32_t line, const char *detail, const char *fix) {
+    const bp_err_arg_t a[] = { {"line", 0, line, 0}, {"detail", detail, 0, 1}, {"fix", fix, 0, 1} };
+    return bp_err_tag(text, BP_E_SEQ_TOO_MANY_STEPS, a, 3);
 }
 /* BP0105: A sequence is running on the pod */
 static inline void bp_err_seq_running(int conn_id) {

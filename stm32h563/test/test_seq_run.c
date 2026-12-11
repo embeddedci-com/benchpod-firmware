@@ -1310,8 +1310,46 @@ static void test_tasks(void)
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 
+/* B1: called functions run as if written at the call: the loop's variable, defaults, return values, reads. */
+static void test_calls(void)
+{
+    reset();
+    compile("def blink(bp, i, w=1 * ms):\n"
+            "    bp.gpio(1).set(i % 2)\n"
+            "    sleep(w)\n"
+            "def rd(bp, src=\"ext\"):\n"
+            "    v = bp.adc_read(src)\n"
+            "    return v * 2\n"
+            "def main(bp, k=1):\n"
+            "    for i in range(4):\n"
+            "        blink(bp, i + k)\n"
+            "    x = rd(bp)\n"
+            "    check(x > 6, \"low\")\n"
+            "    if x > 1:\n"
+            "        y = rd(bp, src=\"cal1\")\n"
+            "        check(y == x, \"same\")\n"
+            "    return rd(bp)\n");
+    seq_run_t r; seq_err_t e;
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, "{}", NULL, &e) == 0, "prepare: %s | %s", e.msg, e.fix);
+    seq_run_sync(&r);
+    CHECK(strcmp(seq_run_status(&r), "done") == 0, "status %s: %s", seq_run_status(&r), r.result ? r.result : "");
+    CHECK(g_ncalls == 7, "calls %u", g_ncalls);
+    for (unsigned k = 0; k < 4 && k < g_ncalls; k++) {
+        char want[24];
+        snprintf(want, sizeof(want), "\"level\":%u", (k + 1u) % 2u);
+        CHECK(strstr(g_calls[k].json, want) != NULL, "set %u: %s", k, g_calls[k].json);
+        if (k) CHECK(us(g_calls[k - 1].at, g_calls[k].at) > 950 && us(g_calls[k - 1].at, g_calls[k].at) < 1100, "spacing %.1f", us(g_calls[k - 1].at, g_calls[k].at));
+    }
+    CHECK(g_ncalls >= 6 && strstr(g_calls[5].json, "\"cal1\""), "rd(src=int): %s", g_calls[5].json);
+    CHECK(r.result && strstr(r.result, "\"value\":6.6"), "result: %s", r.result ? r.result : "(none)");
+    CHECK(r.result && strstr(r.result, "\"faults\":[]"), "faults: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
 int main(void)
 {
+    test_calls();
     test_tasks();
     test_fault_sets();
     test_uart_wait();

@@ -1354,9 +1354,9 @@ web = "The sequence is too long."
 name = "seq_too_many_steps"
 area = "protocol"
 since = "next"
-args = { detail = "str" }
+args = { line = "int", detail = "str", fix = "str" }
 message = "The sequence is too large: {detail}"
-cause = "The source or program exceeds a limit: 16 KB of source, 16 KB of program, 512 steps, 16 parameters or 64 assignments."
+cause = "The source or program exceeds a limit: 16 KB of source, 16 KB of program, 512 steps, 16 parameters, 64 assignments or 8 functions. line is the source line where the limit was reached (0 when it is the whole program), fix how to stay within it."
 [BP0104.fix]
 sdk = "split the sequence into shorter ones"
 cli = "split the sequence into shorter ones"

@@ -4186,10 +4186,11 @@ def boot(bp, hold=5 * ms):
 Supported: calls on `bp` (the list below), `sleep(seconds)`, `at(seconds)`, `check(condition, "message")`,
 `fail("message")`, `name = expression` (numbers, text, bytes, lists of numbers, `+ - * / // % **`,
 comparisons, `and or not`, `abs min max round`, the units `s ms us ns V mV A mA uA Hz kHz MHz`),
-`return`, `pass`, a docstring, the layout `with setup():` then `try:` / `finally:`, and control flow
+`return`, `pass`, a docstring, the layout `with setup():` then `try:` / `finally:`, control flow
 (`if`, `for`, `while` inside `with deadline(...)`, `break`, `continue`, bit operators `& | ^ ~ << >>`:
-[Control flow](#control-flow)). Python the pod does not run yet (imports, classes, functions inside the
-sequence) is refused with `BP0099` (`seq_not_supported_yet`); a typo, and forms that are not part of the
+[Control flow](#control-flow)), and calls of other functions of the source ([Calling
+functions](#calling-functions)). Python the pod does not run yet (imports, classes, a `def` inside a
+function) is refused with `BP0099` (`seq_not_supported_yet`); a typo, and forms that are not part of the
 language here (`x += 1`, a conditional expression, chained comparisons), get `BP0097` (`seq_compile_error`).
 Both name the line and give a fix.
 
@@ -4203,8 +4204,8 @@ fail when `n` is 0): test the divisor in an `if` first.
 The compiler runs on the pod, on a fixed stack, so a sequence has limits: 16 KB of source, 512 steps, 16
 parameters, 40 names, 64 assignments and reads, text up to 500 bytes, names up to 31 characters, numbers
 up to 46 characters, 12 `elif` arms, loops and deadlines 4 deep each, at most 5 blocks (`if`, `for`,
-`while`, `with deadline`) inside each other, and expressions about 8 brackets deep (signs, `not`, calls and
-operators waiting for their right side count too). Past a limit the compile answers `BP0097`, or `BP0104`
+`while`, `with deadline`) and function calls inside each other, 8 functions in one source (calls 3 deep), and
+expressions about 8 brackets deep (signs, `not`, calls and operators waiting for their right side count too). Past a limit the compile answers `BP0097`, or `BP0104`
 for steps and size.
 
 ### `sequence` — compile, run, read
@@ -4249,7 +4250,7 @@ for a call that returns a reply (`bp.power_status()`, each pass of a loop its ow
 Errors: `BP0097` (`seq_compile_error`, with `line`, `col`, `message`, `fix`), `BP0098`
 (`seq_unknown_builtin`), `BP0099` (`seq_not_supported_yet`), `BP0100` (`seq_bad_argument`, with `step` and
 `line`), `BP0101` (`seq_step_not_timed`), `BP0102` (`seq_time_backwards`), `BP0103` (`seq_too_long`),
-`BP0104` (`seq_too_many_steps`), `BP0105` (`seq_running`), `BP0106` (`seq_no_program`), `BP0107`
+`BP0104` (`seq_too_many_steps`, with `line`, `detail`, `fix`), `BP0105` (`seq_running`), `BP0106` (`seq_no_program`), `BP0107`
 (`seq_table_mismatch`), `BP0108` (`seq_blob_missing`), `BP0109` (`seq_result_gone`), `BP0110`
 (`seq_schedule_conflict`, with `step`, `line`, `other`, `resource`), `BP0111` (`seq_level_not_met`, with
 `step`, `line`, `level`, `required`, `detail`), `BP0112` (`seq_capture_unavailable`, with `reason`, `detail`,
@@ -4638,6 +4639,59 @@ listed. A deadline block or a polled wait is listed as `{"cmd":"deadline"}` or `
 `waited_us` and `expired`. Faults: `deadline` (a deadline with `fault=True` ran out), `wait_timeout`
 (a polled wait timed out). `seq_plan` lists the flow steps in `flow` (`kind`, `target`, a loop's `range`,
 a deadline's `timeout_us`) and each step's `loops` (the loops around it).
+
+### Calling functions
+
+Firmware 4.1.0 (features `sequence_calls`). The source may hold several functions at its top level: the
+**last one is the sequence**, and it may call the others (and they each other) by name, with the pod as the
+first argument. The compiler copies the called function's body to each call, so a call costs nothing at run
+time: the steps run as if they were written where the call is, with the same timing, and each copy is its
+own steps in the plan and the result (their `line` is the line in the called function).
+
+```python
+def pulse(bp, pin, width=10 * us):
+    bp.gpio(pin).high()
+    sleep(width)
+    bp.gpio(pin).low()
+
+def settle(bp, src="ext"):
+    v = bp.adc_read(src)
+    return v * 2
+
+def boot(bp, n=3):                      # the last function: the sequence
+    try:
+        for i in range(n):
+            pulse(bp, "STROBE", width=(i + 1) * us)
+        v = settle(bp)
+        check(v > 3.0, "rail low")
+        return settle(bp, "cal1")
+    finally:
+        pulse(bp, "RESET")
+```
+
+- **Arguments** are bound where the call is, by position or by keyword, with the function's defaults for
+  the rest, and the function's names are its own: it sees only its parameters and what it assigns, and its
+  names end with the call. A read in an argument (`pulse(bp, "A", bp.adc_read("ext") * us)`) runs as a
+  step before the call.
+- **A call** is a statement of its own (`pulse(bp, "A")`), or all of an assignment or a return:
+  `v = settle(bp)`, `return settle(bp)`. Inside an expression (`settle(bp) + 1`) it is refused with
+  `BP0099`: assign the result first.
+- **`return value`** in a called function must be its last statement, at its top level; a bare `return` or
+  none gives no value (assigning it is refused). A `return` inside an `if` or a loop of a called function is
+  refused with `BP0099`.
+- Calls may go anywhere a statement goes in `setup()`, the body, a task, `safe_state()` (the function's
+  statements must then be what `safe_state()` allows) and `finally`, not in a fault set's block. A called
+  function may hold control flow (`break` and `continue` only for its own loops) and `with deadline`, but no
+  `monitor()`, `with monitor()` or `with task()` (`BP0099`): put those in the sequence and call the function
+  inside them. Recursion is refused (`BP0099`).
+- Refused with `BP0097`: a function that is never called (usually the sequence is not the last function), a
+  name defined twice, a call without the pod first, a missing or unknown argument, too many arguments.
+- Errors point at the line in the source, also inside a called function. A client that sends functions
+  from other files puts them into one source and maps the lines back (the `line_offset` of the compile is
+  the first line's).
+- Limits: 8 functions in one source, calls 3 deep, and calls count as blocks for the 5 levels of blocks
+  inside each other. The steps, names and assignments of every copy count toward the sequence's limits
+  (512 steps, 64 assignments).
 
 ### Safety: safe state, monitors, link loss
 
