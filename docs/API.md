@@ -5256,7 +5256,10 @@ queue and handling it; `busy`, `busy_kind` and `busy_head`: how often other work
 bytes), for diagnosing a timeline that falls behind. A command that repeats one of
 the two before it (a pin toggled high, low, high) is planned faster: send each command's `req` as compact JSON with
 `cmd` first, as the SDK does. The pod
-answers a push between two queued commands only where it fits, so a push of fewer commands fits closer ones. Refused whole, nothing queued: a skipped `n` (`BP0119`
+answers a push between two queued commands only where it fits, so a push of fewer commands fits closer ones. Over the
+cloud command channel a push carries at most 8 commands (a cloud command is at most 1280 bytes) and the pod answers
+one cloud command at a time, so a timeline runs about 40 commands a second there (one push a round trip of about
+0.2 s); use USB or the LAN for denser timelines. Refused whole, nothing queued: a skipped `n` (`BP0119`
 `seq_timeline_gap`, with `n`, `expected`), more new commands than `free` (`BP0120` `seq_timeline_full`),
 a decreasing `t_ns` (`BP0102`), a push after the timeline stopped (`BP0118` `seq_timeline_stopped`, with
 `reason`). A command whose time has passed when it arrives runs at once: a `timing` fault with
