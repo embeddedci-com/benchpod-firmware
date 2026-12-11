@@ -261,8 +261,9 @@ static int build_call(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, se
                 if (!ok) {
                     char list[100] = "";
                     for (const char *const *v = ar->vals; *v; v++) { size_t l = strlen(list); snprintf(list + l, sizeof(list) - l, "%s%s", l ? ", " : "", *v); }
-                    snprintf(m, sizeof(m), "%s: `%s` must be one of %s", step_txt, arg_word(ac->name), list);
-                    return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "see the sequence commands list");
+                    char om[24 + 20 + sizeof(list) + 24];   /* every part at its longest: no truncation here, perr keeps SEQ_MSG_MAX */
+                    snprintf(om, sizeof(om), "%s: `%.20s` must be one of %s", step_txt, arg_word(ac->name), list);
+                    return perr(e, SEQ_E_BAD_ARG, st, (int)idx, om, NULL, NULL, "see the sequence commands list");
                 }
             }
             break;
