@@ -639,6 +639,9 @@ static unsigned g_serves;
 static int g_serve_rc = 1;
 static uint64_t g_serve_cost;   /* ticks a serve takes */
 static int h_serve(void *c) { (void)c; g_serves++; g_clock += g_serve_cost; return g_serve_rc; }
+static unsigned g_short_left;   /* clock reads queued */
+static size_t h_head_short(void *c) { (void)c; return g_short_left ? 64u : 0u; }   /* a clock read at the queue's head */
+static int h_serve_short(void *c) { (void)c; if (!g_short_left) return 0; g_short_left--; g_serves++; g_clock += g_serve_cost; return 1; }
 
 static uint32_t h_misses(void *c, bool clear) { (void)c; if (clear) g_miss_clears++; return g_miss_val; }
 
@@ -3640,8 +3643,19 @@ static void test_timeline_run(void)
     const seq_tl_t *tl = r.tl;
     for (unsigned k = 0; k < 3; k++) CHECK(r.steps[tl->base + k].level == SEQ_LV_BOUNDED, "item %u level %u", k, r.steps[tl->base + k].level);
     g_execs = 0; g_wn = 0; g_sleeps = 0;
+    /* queued short commands (a clock read) between the items: answered on their own estimate, the pushes' 1.1 ms
+       one stays as it was */
+    const uint32_t est_push = 1100u * (SEQ_TICKS_PER_S / 1000000u);
+    seq_serve_est = est_push; seq_serve_est_s = 0;
+    r.h.serve = h_serve_short; r.h.head_len = h_head_short;
+    g_short_left = 2; g_serve_cost = 50u * (SEQ_TICKS_PER_S / 1000000u); g_serves = 0;
     for (int i = 0; i < 20000 && tl->done_n < 3; i++) { (void)seq_pump(&r); h_idle(NULL); }
+    r.h.serve = NULL; r.h.head_len = NULL; g_serve_cost = 0;
     CHECK(tl->done_n == 3 && g_execs == 3, "ran: done %lu execs %u", (unsigned long)tl->done_n, g_execs);
+    CHECK(g_serves >= 1u && seq_serve_est == est_push && seq_serve_est_s >= 50u * (SEQ_TICKS_PER_S / 1000000u) &&
+          seq_serve_est_s < 60u * (SEQ_TICKS_PER_S / 1000000u), "short estimate: %u serves, est %u short %u", g_serves,
+          (unsigned)seq_serve_est, (unsigned)seq_serve_est_s);
+    seq_serve_est = seq_serve_est_s = 0;
     /* between the items the executor slept (the network brings the next push meanwhile), the last 0.5 ms spun */
     CHECK(g_sleeps >= 2, "slept between the items: %u", g_sleeps);
     for (unsigned k = 0; k < 3 && k < g_execs; k++) {
