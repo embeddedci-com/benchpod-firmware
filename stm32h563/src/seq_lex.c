@@ -288,7 +288,7 @@ int seq_lex_string(const seq_lex_t *lx, const seq_tok_t *t, uint8_t *out, size_t
             default: return -1;
             }
         }
-        if (n >= cap) return -1;
+        if (n >= cap || (!c && t->k != TK_BYTES)) return -1;   /* a 0 byte would end a text: bytes only */
         out[n++] = (uint8_t)c;
     }
     return (int)n;

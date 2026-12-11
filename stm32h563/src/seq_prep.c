@@ -660,6 +660,19 @@ static int body_start(seq_run_t *r, seq_sp_t *sp, seq_err_t *e)
 }
 
 /* After build_call and the gate: the step's level, frame, resource; the mark toggle. */
+/* How long a step's resource stays busy (st->dur_us). A frame holds it in 32 bits of ns: a step train past 4.29 s is
+   capped there, so its length comes from the request (steps x 2 x delay_us), at most 0xFFFFFFFF us. */
+static uint32_t dur_us_of(const seq_frame_t *f, const char *req)
+{
+    uint64_t us = ((uint64_t)f->dur_ns + 999u) / 1000u;
+    char v[16];
+    if (f->dur_ns == 0xFFFFFFFFu && bp_json_get(req, "steps", v, sizeof(v))) {
+        const uint64_t n = (uint64_t)strtoul(v, NULL, 10);
+        us = bp_json_get(req, "delay_us", v, sizeof(v)) ? n * 2u * (uint64_t)strtoul(v, NULL, 10) : us;
+    }
+    return us > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)us;
+}
+
 static int split_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx, uint16_t pins, seq_err_t *e)
 {
     char verb[24], code[8], why[SEQ_MSG_MAX];
@@ -714,14 +727,14 @@ static int split_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx,
         if (lv == SEQ_SPLIT_BOUNDED) {
             /* the step train's engine is its own resource; the link is shared by every FPGA step */
             st->res = !strcmp(verb, "la_step") ? (uint8_t)SEQ_RES_STEPPER : f.res;
-            st->dur_us = (f.dur_ns + 999u) / 1000u;
+            st->dur_us = dur_us_of(&f, req);
         }
     }
     if (d && lv != SEQ_SPLIT_BOUNDED) {   /* best effort: still on its resource (a step train, the power expander) */
         seq_frame_t g;
         if (seq_split_static(req, &g, 0) && g.res != SEQ_RES_FPGA) {
             st->res = !strcmp(verb, "la_step") ? (uint8_t)SEQ_RES_STEPPER : g.res;
-            st->dur_us = (g.dur_ns + 999u) / 1000u;
+            st->dur_us = dur_us_of(&g, req);
         }
     }
     if (lv != SEQ_SPLIT_BOUNDED) sp->unknown |= touches(verb, pins);
@@ -1341,7 +1354,7 @@ static int split_aux(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx, 
     st->level = SEQ_LV_BOUNDED;
     st->late_max_100ns = (uint8_t)(d->late_max_ns / 100u);
     st->res = f.res;
-    st->dur_us = (f.dur_ns + 999u) / 1000u;
+    st->dur_us = dur_us_of(&f, req);
     set_timing(st, &f, sp->bit_ns);
     if ((st->frame = frame_store(r, &f)) == SQ_NONE)
         return perr(e, SEQ_E_TOO_LONG, st, (int)idx, "the program is too large", NULL, NULL, "use fewer commands");

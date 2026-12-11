@@ -48,6 +48,21 @@ int main(void)
         cases++;
         CHECK(p == q && e1 - nums[i] == e2 - nums[i], "strtod %s: %.17g vs %.17g", nums[i], p, q);
     }
+    /* 17 significant digits (how a host writes a double back, repr and %.17g), and 18 to 19 digits: the correctly
+       rounded double, as libc's (the pod's strtod is the same code); 1e-37 to 1e37, decimal exponents within +-60 */
+    for (int i = 0; i < 200000; i++) {
+        x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+        double v;
+        const uint64_t bits = (x & 0x800FFFFFFFFFFFFFull) | ((uint64_t)(1023 - 125 + (x >> 52) % 250) << 52);
+        memcpy(&v, &bits, 8);
+        char t[48];
+        snprintf(t, sizeof(t), i % 3 == 0 ? "%.16e" : i % 3 == 1 ? "%.17g" : "%.18e", v);
+        char *e1, *e2;
+        const double p = strtod(t, &e1), q = sdw_strtod(t, &e2);
+        cases++;
+        CHECK(p == q && e1 - t == e2 - t, "strtod %s: %.17g vs %.17g", t, p, q);
+        if (fails > 20) break;
+    }
     CHECK(sdw_strtol("  -42x", NULL, 10) == -42 && sdw_strtol("0x1F", NULL, 0) == 31 && sdw_strtoul("77", NULL, 10) == 77, "strtol");
     printf("%s: shim stdio, %d case(s), %d failure(s)\n", fails ? "FAIL" : "PASS", cases, fails);
     return fails != 0;

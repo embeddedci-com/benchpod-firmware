@@ -4,7 +4,7 @@
  * (_strtod_l with its bignum helpers, hex floats, nan/inf) is about 6 KB of resident flash.
  *
  * Reads: leading white space, a sign, decimal numbers with a fraction and an exponent
- * (correctly rounded up to 19 significant digits and |exponent| <= 22, within an ulp beyond),
+ * (correctly rounded up to 19 significant digits and |exponent| <= 60, within a few ulps beyond),
  * 0x hex integers (sensor_cmd: "0xF4") and 0b binary. Not: hex floats, "inf", "nan" (a JSON
  * value never is one). *end is the first character not read, s itself when there was no number.
  *

@@ -43,6 +43,12 @@ int main(void)
         snprintf(b, sizeof(b), "%s%.*s.%se%d", rand() & 1 ? "-" : "", n - k, d, d + n - k, ex);
         same(b, 0.0);
     }
+    /* 17 to 19 significant digits, decimal exponents within +-60: correctly rounded too */
+    for (int i = 0; i < 100000; i++) {
+        const unsigned long long m = ((unsigned long long)rand() << 33 ^ (unsigned long long)rand() << 11 ^ (unsigned long long)rand()) % 10000000000000000000ull;
+        snprintf(b, sizeof(b), "%llue%d", m < 10000000000000000ull ? m + 10000000000000000ull : m, rand() % 121 - 60);
+        same(b, 0.0);
+    }
     /* beyond the fast path (sd_parse_number rounds in steps of 1e22, the browser's way): within 8 ulps */
     for (int i = 0; i < 20000; i++) {
         snprintf(b, sizeof(b), "%d.%09de%d", rand(), rand() % 1000000000, rand() % 200 - 100);

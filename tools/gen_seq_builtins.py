@@ -150,6 +150,7 @@ def gen_h(t):
          "#define SEQ_AF_DEF    2u   /* has a default */",
          "#define SEQ_AF_BOOL01 4u   /* a bool sent as 0 or 1 */",
          "#define SEQ_AF_B64    8u   /* bytes sent as base64url (else a JSON array) */",
+         "#define SEQ_AF_WIRE   16u  /* the wiring profile may supply it (k_seq_argr[].wiring: the compiler reads only this flag) */",
          "enum { SEQ_C_F = 0, SEQ_C_B, SEQ_C_P, SEQ_C_R, SEQ_C_W, SEQ_C_S };",
          "enum { SEQ_RET_NONE = 0, SEQ_RET_VALUE, SEQ_RET_REPLY };",
          "enum { SEQ_PT_INT = 0, SEQ_PT_STR, SEQ_PT_BOOL, SEQ_PT_ARG };", "",
@@ -194,6 +195,8 @@ def gen_h(t):
                 flags.append("SEQ_AF_BOOL01")
             if a.get("enc") == "b64url":
                 flags.append("SEQ_AF_B64")
+            if "wiring" in a:
+                flags.append("SEQ_AF_WIRE")
             dn = "0.0"
             ds = "0"
             if isinstance(d, bool):

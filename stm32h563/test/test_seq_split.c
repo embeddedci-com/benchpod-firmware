@@ -1438,6 +1438,13 @@ static void test_schedule(void)
     CHECK(prep(&r, "def f(bp):\n    bp.la_step(5, 1000, 40 * ms)\n    sleep(81)\n    bp.gpio(5).high()\n", NULL, &e) == 0,
           "a gpio on the train's pin after it ended at 80 s: %s", e.msg);
     seq_run_free(&r);
+    /* the stepper engine through a train longer than 4.29 s (its frame holds 32 bits of ns): 80 s here */
+    CHECK(prep(&r, "def f(bp):\n    bp.la_step(5, 1000, 40 * ms)\n    sleep(10)\n    bp.la_step(6, 1, 100 * us)\n", NULL, &e) == SEQ_E_SCHEDULE &&
+          !strcmp(e.bp, "stepper"), "a second train 10 s into an 80 s one: %d %s %s", e.code, e.bp, e.msg);
+    seq_run_free(&r);
+    CHECK(prep(&r, "def f(bp):\n    bp.la_step(5, 1000, 40 * ms)\n    sleep(81)\n    bp.la_step(6, 1, 100 * us)\n", NULL, &e) == 0,
+          "a second train after an 80 s one: %s", e.msg);
+    seq_run_free(&r);
     CHECK(prep(&r, "def f(bp):\n    bp.la_step(5, 2, 100 * us)\n    sleep(1 * ms)\n    bp.la_step(6, 1, 100 * us)\n", NULL, &e) == 0, "trains apart: %s", e.msg);
     seq_run_sync(&r);
     CHECK(r.result && strstr(r.result, "\"faults\":[]"), "two trains: %s", r.result ? r.result : "");
