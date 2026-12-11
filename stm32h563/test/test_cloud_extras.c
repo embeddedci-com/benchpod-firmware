@@ -85,10 +85,10 @@ static void test_valid_ca_is_used(void) {
     size_t len = 0;
     CHECK(cloud_extras_ca_pem(&pem, &len) == 0);
     CHECK(pem != NULL);
-    /* The built-in roots, a newline, the company CA, the NUL. */
-    CHECK(len == (cloud_ca_pem_len - 1) + 1 + strlen(test_ca) + 1);
+    /* The company CA and its NUL (cloud_client.c adds the built-in roots, DER). */
+    CHECK(len == strlen(test_ca) + 1);
     CHECK(pem && strstr(pem, "MIIBujCCAWGgAwIBAgIUSZoHdGmO6nXX") != NULL);
-    CHECK(pem && memcmp(pem, cloud_ca_pem, cloud_ca_pem_len - 1) == 0);
+    CHECK(pem && memcmp(pem, test_ca, len) == 0);
     cloud_extras_free(pem);
     CHECK(describe() == 1);
     CHECK(strstr(s_list, "BenchPod Test Company CA") != NULL);

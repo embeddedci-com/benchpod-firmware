@@ -5,7 +5,6 @@
 #include "lan_tls.h"
 #include "blob_store.h"
 #include "w25q.h"
-#include "cloud_ca.h"
 #include "net_server.h"     /* net_cloud_reload_after_reply: reconnect with the new settings */
 #include "ota.h"            /* ota_validate_staged: the CA upload is checked before it is accepted */
 
@@ -218,29 +217,19 @@ const char *cloud_extras_ca_damage(void) {
 int cloud_extras_ca_pem(char **out, size_t *len_with_nul) {
     *out = NULL;
     *len_with_nul = 0;
-    /* cloud_ca_pem_len counts its NUL; the company CA follows after a newline. */
     taskENTER_CRITICAL();
-    size_t extra = s_ca ? s_ca_len : 0;
+    size_t len = s_ca ? s_ca_len : 0;
     taskEXIT_CRITICAL();
-    if (!extra) return 0;   /* no company CA: the caller uses the built-in roots as they are */
-    size_t base = cloud_ca_pem_len ? cloud_ca_pem_len - 1 : 0;
-    char *buf = pvPortMalloc(base + 1 + extra + 1);
+    if (!len) return 0;   /* no company CA: the caller uses the built-in roots */
+    char *buf = pvPortMalloc(len + 1);
     if (!buf) return -1;
-    memcpy(buf, cloud_ca_pem, base);
-    size_t n = base;
     bool same = false;
     taskENTER_CRITICAL();
-    if (s_ca && s_ca_len == extra) {
-        buf[n++] = '\n';
-        memcpy(buf + n, s_ca, extra);
-        n += extra;
-        same = true;
-    }
+    if (s_ca && s_ca_len == len) { memcpy(buf, s_ca, len + 1); same = true; }   /* s_ca ends in a NUL */
     taskEXIT_CRITICAL();
     if (!same) { vPortFree(buf); return 0; }   /* removed meanwhile: built-in roots */
-    buf[n++] = '\0';
     *out = buf;
-    *len_with_nul = n;
+    *len_with_nul = len + 1;
     return 0;
 }
 
