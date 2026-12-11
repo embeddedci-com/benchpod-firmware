@@ -4122,6 +4122,8 @@ static void test_timeline_guard(void)
     CHECK(tl_op(&r, SEQ_TL_OP_PUSH, items, buf, sizeof(buf)) == 0 && strstr(buf, "\"code\":\"BP0114\",\"name\":\"seq_resource_shared\"") &&
           strstr(buf, "LA8") && strstr(buf, "task \\\"hb\\\"") &&
           strstr(buf, "\"task\":\"hb\",\"resource\":\"LA8\",\"line\":"), "the task's pin: %s", buf);
+    /* the line is the task's clashing step (bp.gpio(8).high(), line 5), not the task's start (line 3) */
+    CHECK(strstr(buf, "and task \\\"hb\\\" (line 5) both use LA8") && strstr(buf, "\"resource\":\"LA8\",\"line\":5"), "the step's line: %s", buf);
     tl_items(items, sizeof(items), 2, 4, 3, t2, ms);
     CHECK(tl_op(&r, SEQ_TL_OP_PUSH, items, buf, sizeof(buf)) == 0 && strstr(buf, "\"refused\":[]"), "push 2: %s", buf);
     CHECK(tl_op(&r, SEQ_TL_OP_CLOSE, "{\"drain\":true}", buf, sizeof(buf)) == 0, "close: %s", buf);
