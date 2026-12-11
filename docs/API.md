@@ -4199,7 +4199,13 @@ already decides. Where Python would give one of the operands instead (`d or 5 * 
 0), the expression is refused with `BP0099`: use `and` and `or` as conditions (`if`, `while`, `check`,
 `not`) or between comparisons (`v > 1 and v < 3`), and pick a value with an `if` statement. A division or
 modulo on the right of `and` or `or` by a value that can be 0 is refused too (`n != 0 and 10 / n > 1` would
-fail when `n` is 0): test the divisor in an `if` first.
+fail when `n` is 0): test the divisor in an `if` first. So are a bit operator, a shift, `~` and a power that is
+not a whole number on the right side when they use a value read during the run (`v > 1 and (v & 1) == 0`: `v`
+may not be whole). A read on the right side (`if ready and bp.gpio(5).read():`) always runs, also when the
+left side decides: put it in its own `if` when it should not.
+
+Text cannot hold a 0 byte (`"\0"`, `"\x00"`): use bytes (`b"a\0b"`). A list of numbers (`[x, 1]`) may use
+names whose values are known before the run.
 
 The compiler runs on the pod, on a fixed stack, so a sequence has limits: 16 KB of source, 512 steps, 16
 parameters, 40 names, 64 assignments and reads, text up to 500 bytes, names up to 31 characters, numbers

@@ -476,6 +476,11 @@ static void test_call_vars(void)
         CHECK(!r.failed && g_ncalls == 1, "call vars: failed %d calls %u %.300s", r.failed, g_ncalls, r.result);
         seq_run_free(&r);
     }
+    /* round() of a number with no digits to drop is the number (Python), not infinity */
+    if (run_src("def f(bp, n=1e300):\n    check(round(n, 15) == n and round(-n, 3) == -n and round(2.5) == 2, \"round\")\n    bp.gpio(1).high()\n", &r) == 0) {
+        CHECK(!r.failed && g_ncalls == 1, "round: failed %d %.200s", r.failed, r.result);
+        seq_run_free(&r);
+    }
     /* no value: 30 calls of a function with a block variable */
     n = (size_t)snprintf(b, sizeof(b), "def pick(bp, v):\n    p = 1\n    if v > 3:\n        p = 2\n    bp.gpio(p).high()\n\ndef seq(bp, x=5):\n");
     for (int i = 0; i < 30; i++) n += (size_t)snprintf(b + n, sizeof(b) - n, "    pick(bp, x)\n");

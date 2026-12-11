@@ -133,6 +133,7 @@ static int eval_at(const seq_env_t *env, uint16_t expr, unsigned depth, seq_val_
                 if (digits < -15.0 || digits > 15.0) return bad_type(err, cap, "round: digits must be -15..15");
                 for (int d = (int)(digits < 0 ? -digits : digits); d > 0; d--) scale *= 10.0;
                 r = digits >= 0 ? dround_even(a[0].num * scale) / scale : dround_even(a[0].num / scale) * scale;
+                if (digits >= 0 && !(a[0].num * scale < 9.0e15 && a[0].num * scale > -9.0e15)) r = a[0].num;   /* no digits to drop (Python) */
             } else {
                 for (unsigned i = 1; i < n; i++) if (op == SQ_OP_MIN ? a[i].num < r : a[i].num > r) r = a[i].num;
             }

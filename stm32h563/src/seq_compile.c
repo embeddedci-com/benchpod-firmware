@@ -64,7 +64,8 @@ typedef struct { uint16_t def, line, name, pod; uint8_t nlen, plen; } cc_fn_t;
 typedef struct { uint16_t kpos; uint8_t klen, idx, ty, defer; } cc_iarg_t;
 /* An expression's type. bo: its value is 0 or 1 (a comparison, `not`, True/False, `and`/`or` of those), as
    Python's bool. lg: an `and` (1) or `or` (2) at lgl:lgc whose Python value would be one of its operands, not
-   True/False: only its truth may be used. mf: it may fail on the pod (a division by a value that is not a constant). */
+   True/False: only its truth may be used. mf: it may fail on the pod (a division by a value that is not a constant;
+   a bit operator, a shift, ~ or a power that is not whole on a value read during the run). */
 typedef struct { uint8_t ty, defer, bo, lg, mf; uint16_t lgl, lgc; } ety_t;
 /* A place in the source: the lexer and the tokens it had read (a block parsed later: safe_state, a monitor's condition). */
 typedef struct { seq_lex_t lx; seq_tok_t tok, nxt; uint8_t have; } cc_pos_t;
@@ -483,7 +484,7 @@ static int fold_range(cc_t *cc, uint16_t base, seq_val_t *out, const seq_tok_t *
     uint8_t *r = rec_new(cc, SQ_REC_EXPR, 0, (uint32_t)(cc->exn - base) + 1u, &off);
     if (!r) return -1;
     memcpy(r + 4, cc->ex + base, cc->exn - base);
-    seq_env_t env = { cc->out, NULL, cc->local_expr, 0, NULL, NULL, NULL, NULL, 0 };
+    seq_env_t env = { cc->out, NULL, cc->local_expr, cc->nlocals, NULL, NULL, NULL, NULL, 0 };   /* a local known before the run folds too */
     char e[64];
     int rc = seq_eval(&env, off, out, e, sizeof(e));
     /* the value may point into the record we are about to drop: only NUM is safe, others point at
@@ -525,13 +526,13 @@ CC_NOINLINE static int num_at(cc_t *cc, uint16_t line, uint16_t col, const ety_t
     return need_num(cc, &t, *a);
 }
 
-/* cc->ex[base..exn) is one constant other than 0 (a divisor that cannot be 0). */
-CC_NOINLINE static int nonzero_k(const cc_t *cc, uint16_t base)
+/* cc->ex[base..exn) is one constant other than 0 (a divisor that cannot be 0); whole: a whole number (an exponent). */
+CC_NOINLINE static int nonzero_k(const cc_t *cc, uint16_t base, int whole)
 {
     if (cc->exn != base + 3u || cc->ex[base] != SQ_OP_K) return 0;
     seq_val_t v;
     seq_const_val(cc->out, (uint16_t)(cc->ex[base + 1] | cc->ex[base + 2] << 8), &v);
-    return v.t == SQ_TY_NUM && v.num != 0.0;
+    return v.t == SQ_TY_NUM && (whole ? v.num > -1e9 && v.num < 1e9 && v.num == (double)(int32_t)v.num : v.num != 0.0);
 }
 
 /* The binary operators by precedence, Python's order (low to high); `not` (P_NOT) is a prefix between them. */
@@ -582,8 +583,8 @@ CC_NOINLINE static int eager_ok(cc_t *cc, uint16_t line, uint16_t col, const ety
 {
     if (!r->mf) return 0;
     return fail4(cc, SEQ_E_NOT_YET, line, col, op == SQ_OP_AND ? "the right side of `and`" : "the right side of `or`",
-                 " is evaluated even when the left side decides (no short circuit), and a division there can fail", NULL,
-                 "test the divisor first: if n != 0: check(10 / n > 1, \"...\")");
+                 " is evaluated even when the left side decides (no short circuit), and a division, bit operator or ** there can fail",
+                 NULL, "test it first with an if: if n != 0: check(10 / n > 1, \"...\")");
 }
 
 /* The type of `a and b` / `a or b`, in *a. Python gives one of the operands; ours is 0 or 1. They agree when `a and b`
@@ -629,7 +630,8 @@ static int parse_bin(cc_t *cc, ety_t *ty, unsigned minp)
         TRY(parse_bin(cc, &r, p + 1u));   /* left-associative; a comparison's right side holds no comparison */
         if (p > P_AND) TRY(operand_ok(cc, l, c, &r, op));
         else TRY(eager_ok(cc, l, c, &r, op));
-        if ((op == SQ_OP_DIV || op == SQ_OP_FDIV || op == SQ_OP_MOD) && !nonzero_k(cc, rb)) r.mf = 1;   /* by a value that can be 0 */
+        if ((op == SQ_OP_DIV || op == SQ_OP_FDIV || op == SQ_OP_MOD) && !nonzero_k(cc, rb, 0)) r.mf = 1;   /* by a value that can be 0 */
+        if (op >= SQ_OP_BAND && op <= SQ_OP_SHR && (ty->defer | r.defer)) r.mf = 1;   /* on a value read during the run */
         TRY(op_at(cc, l, c, op));
         cc->sp--;
         if (p <= P_AND) {
@@ -887,7 +889,7 @@ static int parse_unary(cc_t *cc, ety_t *ty)
         TRY(parse_unary(cc, ty));
         TRY(num_at(cc, l, c, ty));
         if (op == LX_MINUS) TRY(op_at(cc, l, c, SQ_OP_NEG));
-        if (op == LX_TILDE) TRY(op_at(cc, l, c, SQ_OP_BINV));
+        if (op == LX_TILDE) { ty->mf |= ty->defer ? 1u : 0u; TRY(op_at(cc, l, c, SQ_OP_BINV)); }
         ty->bo = 0;
         cc->nest = (uint8_t)(cc->nest - CC_W_ATOM);
         return 0;
@@ -899,8 +901,10 @@ static int parse_unary(cc_t *cc, ety_t *ty)
         TRY(num_at(cc, l, c, ty));
         TRY(nest_in(cc, CC_W_ATOM));
         TRY(advance(cc));
+        const uint16_t pb = cc->exn;
         TRY(parse_unary(cc, &r));
         TRY(num_at(cc, l, c, &r));
+        if ((ty->defer | r.defer) && !nonzero_k(cc, pb, 1)) ty->mf = 1;   /* a negative base and a fraction: no real value */
         TRY(op_at(cc, l, c, SQ_OP_POW));
         cc->sp--;
         cc->nest = (uint8_t)(cc->nest - CC_W_ATOM);

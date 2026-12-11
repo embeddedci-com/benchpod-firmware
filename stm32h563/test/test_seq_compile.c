@@ -238,7 +238,18 @@ static void test_review(void)
     bad("def f(bp, n=0):\n    check(n != 0 and 10 / n > 1, \"x\")\n", SEQ_E_NOT_YET, "no short circuit", 2);
     bad("def f(bp, n=0):\n    if n == 0 or 10 % n == 1:\n        pass\n", SEQ_E_NOT_YET, "the right side of `or`", 2);
     bad("def f(bp, n=0, m=1):\n    check(m > 1 or (n > 0 and abs(1 // n) > 0), \"x\")\n", SEQ_E_NOT_YET, "no short circuit", 2);
+    /* and a bit operator, a shift, ~ or a power that is not whole on a value read during the run */
+    bad("def f(bp):\n    v = bp.adc_read(\"ext\")\n    check(v > 1 and (v & 1) == 0, \"x\")\n", SEQ_E_NOT_YET, "no short circuit", 3);
+    bad("def f(bp):\n    v = bp.adc_read(\"ext\")\n    check(v > 9 or (1 << v) > 2, \"x\")\n", SEQ_E_NOT_YET, "no short circuit", 3);
+    bad("def f(bp):\n    v = bp.adc_read(\"ext\")\n    check(v > 0 and ~v < 0, \"x\")\n", SEQ_E_NOT_YET, "no short circuit", 3);
+    bad("def f(bp):\n    v = bp.adc_read(\"ext\")\n    check(v > 0 and v ** 0.5 > 1, \"x\")\n", SEQ_E_NOT_YET, "no short circuit", 3);
+    good("def f(bp, n=2):\n    v = bp.adc_read(\"ext\")\n    check(v > 0 and v ** 2 > 1 and (n & 2) == 2, \"x\")\n    check((v & 1) == 0 and v > 0, \"y\")\n", 3);
     good("def f(bp, n=0):\n    check(n != 0 and n / 2 > 1, \"x\")\n    check(10 / n > 1 and n != 0, \"y\")\n", 2);
+    /* a list literal with a local known before the run; a 0 byte ends a text, so only bytes take it */
+    good("def f(bp):\n    x = 5\n    bp.i2c.write(0x50, [x, 1])\n    bp.i2c.write(0x50, b\"a\\0b\")\n", 2);
+    bad("def f(bp):\n    v = bp.adc_read(\"ext\")\n    bp.i2c.write(0x50, [v, 1])\n", SEQ_E_SYNTAX, "not known before the run", 3);
+    bad("def f(bp):\n    print(\"a\\0b\")\n", SEQ_E_SYNTAX, "bad escape", 2);
+    bad("def f(bp):\n    bp.uart.write(\"a\\x00b\")\n", SEQ_E_SYNTAX, "bad escape", 2);
 
     /* smaller ones: the found text in the message, numbers cut or infinite, names cut, docstrings, reads with more after them */
     bad("def f(bp):\n    x = 1 +\n", SEQ_E_SYNTAX, "expected a value, found the end of the line", 2);
