@@ -3639,9 +3639,11 @@ static void test_timeline_run(void)
     CHECK(snap_eq(&s0, &s1), "the push left the live table as it was");
     const seq_tl_t *tl = r.tl;
     for (unsigned k = 0; k < 3; k++) CHECK(r.steps[tl->base + k].level == SEQ_LV_BOUNDED, "item %u level %u", k, r.steps[tl->base + k].level);
-    g_execs = 0; g_wn = 0;
+    g_execs = 0; g_wn = 0; g_sleeps = 0;
     for (int i = 0; i < 20000 && tl->done_n < 3; i++) { (void)seq_pump(&r); h_idle(NULL); }
     CHECK(tl->done_n == 3 && g_execs == 3, "ran: done %lu execs %u", (unsigned long)tl->done_n, g_execs);
+    /* between the items the executor slept (the network brings the next push meanwhile), the last 0.5 ms spun */
+    CHECK(g_sleeps >= 2, "slept between the items: %u", g_sleeps);
     for (unsigned k = 0; k < 3 && k < g_execs; k++) {
         const uint64_t at = t1 + k * ms;
         CHECK(g_exec_clock[k] <= at && g_exec_clock[k] + 20u * (SEQ_TICKS_PER_S / 1000000u) >= at, "item %u written %lld ticks before its time", k,
