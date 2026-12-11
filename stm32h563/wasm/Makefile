@@ -15,7 +15,8 @@ CC      ?= cc
 
 ENGINE := ../src/sensor_def_json.c ../src/sensor_def_math.c ../src/sensor_def_vm.c ../src/sensor_def_expr.c \
           ../src/sensor_def_compile.c ../src/sensor_def_inst.c ../src/sensor_def_regs.c \
-          ../src/sensor_def_uart.c ../src/sensor_def_analog.c ../src/sensor_stim.c ../src/sensor_stim_play.c ../src/sensor_stim_cc.c
+          ../src/sensor_def_uart.c ../src/sensor_def_analog.c ../src/sensor_stim.c ../src/sensor_stim_play.c ../src/sensor_stim_cc.c \
+          ../src/bp_strtod.c
 SEQ := ../src/seq_compile.c ../src/seq_lex.c ../src/seq_eval.c ../src/seq_prep.c ../src/seq_run.c ../src/seq_split.c ../src/seq_frame.c ../src/seq_cap.c ../src/seq_cap_plan.c ../src/seq_fset.c ../src/seq_stim.c ../src/seq_prep_end.c ../src/seq_cap_json.c ../src/la_rate.c ../src/psram_alloc.c ../src/bp_json.c ../src/b64url.c
 HEADERS := $(wildcard ../src/seq_*.h) ../src/bp_json.h ../src/la_rate.h ../src/psram_alloc.h $(wildcard ../src/sensor_def*.h) sd_wasm.h $(wildcard libc/include/*.h)
 FIXTURES := ../test/fixtures/sensor_defs
@@ -60,8 +61,8 @@ build/sensor_def.wasm: $(WASM_OBJS)
 build/golden_host: golden_host.c sd_wasm.c seq_wasm.c $(ENGINE) $(SEQ) $(HEADERS) | build
 	$(CC) $(HOST_CFLAGS) -o $@ golden_host.c sd_wasm.c seq_wasm.c $(ENGINE) $(SEQ) -lm
 
-build/shim_stdio_test: shim_stdio_test.c libc/shim_stdio.c libc/stdio_shim.h | build
-	$(CC) -std=gnu11 -O1 -Wall -Wextra -I. -o $@ shim_stdio_test.c libc/shim_stdio.c
+build/shim_stdio_test: shim_stdio_test.c libc/shim_stdio.c libc/stdio_shim.h ../src/bp_strtod.c ../src/sensor_def_math.c | build
+	$(CC) -std=gnu11 -O1 -ffp-contract=off -Wall -Wextra -I. -I../src -o $@ shim_stdio_test.c libc/shim_stdio.c ../src/bp_strtod.c ../src/sensor_def_math.c -lm
 
 build/shim_math_test: shim_math_test.c libc/shim.c | build
 	$(CC) -std=gnu11 -O2 -ffp-contract=off -DSHIM_MATH_ONLY -o $@ shim_math_test.c libc/shim.c -lm

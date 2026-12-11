@@ -209,33 +209,6 @@ long sdw_strtol(const char *s, char **end, int base)
     return neg ? -(long)v : (long)v;
 }
 
-double sdw_strtod(const char *s, char **end)
-{
-    const char *p = s;
-    while (*p == ' ' || (*p >= '\t' && *p <= '\r')) p++;
-    int neg = *p == '-';
-    if (*p == '-' || *p == '+') p++;
-    const char *d0 = p;
-    uint64_t m = 0;
-    int nd = 0, e10 = 0, any = 0;
-    for (; *p >= '0' && *p <= '9'; p++) { any = 1; if (nd < 19) { m = m * 10 + (uint64_t)(*p - '0'); if (m) nd++; } else e10++; }
-    if (*p == '.') {
-        p++;
-        for (; *p >= '0' && *p <= '9'; p++) { any = 1; if (nd < 19) { m = m * 10 + (uint64_t)(*p - '0'); if (m) nd++; e10--; } }
-    }
-    if (!any) { if (end) *end = (char *)s; return 0; }
-    (void)d0;
-    if (*p == 'e' || *p == 'E') {
-        const char *q = p + 1;
-        int en = 0, es = 1, ok = 0;
-        if (*q == '-') { es = -1; q++; } else if (*q == '+') q++;
-        for (; *q >= '0' && *q <= '9'; q++) { ok = 1; if (en < 10000) en = en * 10 + (*q - '0'); }
-        if (ok) { e10 += es * en; p = q; }
-    }
-    if (end) *end = (char *)p;
-    double v = (double)m;     /* exact up to 2^53; beyond that this is the nearest double of the first 19 digits */
-    static const double p10[] = { 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22 };
-    if (e10 < 0) { int k = -e10; while (k > 22) { v /= 1e22; k -= 22; } v /= p10[k]; }
-    else { int k = e10; while (k > 22) { v *= 1e22; k -= 22; } v *= p10[k]; }
-    return neg ? -v : v;
-}
+/* The pod's strtod (bp_strtod.c, on the sensor engine's parser): the plan reads a number as the pod does. */
+double bp_strtod(const char *s, char **end);
+double sdw_strtod(const char *s, char **end) { return bp_strtod(s, end); }

@@ -194,8 +194,67 @@ double sd_acos(double x) {
 }
 
 /* ---- numbers: 25, -1.5, 1e5, 0x58, 0b1010 ----
-   Up to 19 significant digits and |exponent| <= 22 convert with one rounding (the
-   correctly rounded result, as strtod gives); longer forms round in a fixed way. */
+   Up to 19 significant digits and |exponent| <= 60 convert to the correctly rounded result (as strtod gives):
+   the estimate is checked against its halfway points with exact integers (sd_exact). Longer forms round in a
+   fixed way. */
+
+/* Exact integers for the check: m < 2^64 times powers of 5 and 2, |e| <= 60: about 410 bits. */
+#define BN_W 16u
+#define SD_COLD __attribute__((noinline, cold))   /* rare (17 digits and more): small, off the fast path */
+typedef struct { uint32_t w[BN_W]; unsigned n; } bn_t;
+
+SD_COLD static void bn_mul(bn_t *a, uint32_t k)
+{
+    uint64_t c = 0;
+    for (unsigned i = 0; i < a->n; i++) { c += (uint64_t)a->w[i] * k; a->w[i] = (uint32_t)c; c >>= 32; }
+    if (c && a->n < BN_W) a->w[a->n++] = (uint32_t)c;
+}
+
+/* *a = v * 5^p5 * 2^p2 (p5, p2 >= 0) */
+SD_COLD static void bn_set(bn_t *a, uint64_t v, int p5, int p2)
+{
+    a->w[0] = (uint32_t)v; a->w[1] = (uint32_t)(v >> 32); a->n = 2;
+    while (p5 > 0) {
+        uint32_t f = 1;
+        for (int i = 0; i < 13 && p5 > 0; i++, p5--) f *= 5u;
+        bn_mul(a, f);
+    }
+    for (; p2 >= 16; p2 -= 16) bn_mul(a, 65536u);
+    bn_mul(a, 1u << p2);
+}
+
+/* The sign of m * 10^e - h * 2^f. */
+SD_COLD static int bn_cmp(uint64_t m, int e, uint64_t h, int f)
+{
+    bn_t a, b;
+    const int q = e < f ? e : f;
+    bn_set(&a, m, e > 0 ? e : 0, e - q);
+    bn_set(&b, h, e < 0 ? -e : 0, f - q);
+    while (a.n && !a.w[a.n - 1]) a.n--;
+    while (b.n && !b.w[b.n - 1]) b.n--;
+    if (a.n != b.n) return a.n > b.n ? 1 : -1;
+    for (unsigned i = a.n; i-- > 0; ) if (a.w[i] != b.w[i]) return a.w[i] > b.w[i] ? 1 : -1;
+    return 0;
+}
+
+/* v (within a few ulps of m * 10^e, positive and normal) moved to the double nearest m * 10^e, ties to even. */
+SD_COLD static double sd_exact(uint64_t m, int e, double v)
+{
+    for (int it = 0; it < 8; it++) {
+        const uint64_t u = bits_of(v), ex = u >> 52;
+        if (ex == 0 || ex >= 0x7FF) return v;
+        const uint64_t mm = (u & 0xFFFFFFFFFFFFFull) | (1ull << 52);
+        const int f = (int)ex - 1075 - 1;   /* the halfway points: (2 mm +- 1) * 2^f */
+        const int hi = bn_cmp(m, e, 2u * mm + 1u, f);
+        if (hi > 0 || (hi == 0 && (mm & 1u))) { v = of_bits(u + 1u); continue; }
+        /* below: at a power of two the lower neighbour is half as far */
+        const int lo = mm == (1ull << 52) && ex > 1 ? bn_cmp(m, e, 4u * mm - 1u, f - 1) : bn_cmp(m, e, 2u * mm - 1u, f);
+        if (lo < 0 || (lo == 0 && (mm & 1u))) { v = of_bits(u - 1u); continue; }
+        return v;
+    }
+    return v;
+}
+
 double sd_parse_number(const char *s, size_t n, size_t *used) {
     size_t i = 0;
     bool neg = false;
@@ -262,6 +321,7 @@ double sd_parse_number(const char *s, size_t n, size_t *used) {
         while (e < -22 && v != 0) { v /= 1e22; e += 22; }
         if (e > 22 || e < -22) e = 0;   /* already inf or 0 */
         v = e >= 0 ? v * p10[e] : v / p10[-e];
+        if (e10 >= -60 && e10 <= 60) v = sd_exact(m, e10, v);   /* two roundings or more: check it */
     }
     return neg ? -v : v;
 }
