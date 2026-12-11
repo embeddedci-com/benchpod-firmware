@@ -40,7 +40,7 @@ static int64_t body_last_end(const seq_run_t *r)
         if (!SEQ_TIMED(st->sec) || st->kind != SQ_K_CALL || !rs->ran) continue;
         if (st->xf & SEQ_XF_WAIT) { if (rs->ran == 1 && !r->flow) sh += (int64_t)(rs->value * 1000.0); continue; }
         int64_t e = (int64_t)rs->end_us * 1000;
-        const int64_t eff = (int64_t)(st->t * 1000000000ull / SEQ_TICKS_PER_S) + rs->late_ns + (int64_t)st->dur_us * 1000;
+        const int64_t eff = (int64_t)(st->t * SEQ_NS_PER_TICK) + rs->late_ns + (int64_t)st->dur_us * 1000;
         if (eff > e) e = eff;
         e += (int64_t)rs->anchor_us * 1000;   /* flow programs: t0 then, from the first */
         if (e + sh > end) end = e + sh;

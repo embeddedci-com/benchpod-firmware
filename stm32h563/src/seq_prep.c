@@ -703,7 +703,7 @@ static int split_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx,
     if (lv != SEQ_SPLIT_BOUNDED) return 0;
     /* the trigger at t0 rides in the same write as a bounded FPGA step that comes too soon after it */
     if (r->trig_frame != SQ_NONE && r->trig_step < 0 && st->level == SEQ_LV_BOUNDED && f.kind == SEQ_FK_FPGA && !(f.flags & (SEQ_FF_PRE | SEQ_FF_READ)) &&
-        st->t * 1000000000ull / SEQ_TICKS_PER_S < (uint64_t)r->trig_win_ns + SEQ_GUARD_NS) {
+        st->t * SEQ_NS_PER_TICK < (uint64_t)r->trig_win_ns + SEQ_GUARD_NS) {
         seq_frame_t m;
         if (frame_merge(&m, (const seq_frame_t *)(const void *)(r->pool + r->trig_frame), &f)) {
             f = m;
@@ -838,7 +838,7 @@ refuse:
 /* After a step train ends: the guard and the loop's margin before the next train's write. */
 #define STEP_GAP_NS ((int64_t)SEQ_GUARD_NS + (int64_t)SEQ_CHAIN_MARGIN_NS)
 
-static uint64_t ticks_of(int64_t ns) { return ns <= 0 ? 0 : (uint64_t)((ns * (int64_t)SEQ_TICKS_PER_S + 999999999) / 1000000000); }
+static uint64_t ticks_of(int64_t ns) { return ns <= 0 ? 0 : ((uint64_t)ns + SEQ_NS_PER_TICK - 1u) / SEQ_NS_PER_TICK; }
 
 
 static int64_t wait_react(const seq_pstep_t *st)

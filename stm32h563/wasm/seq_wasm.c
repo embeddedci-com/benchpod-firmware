@@ -252,8 +252,8 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
             put(",\"level\":"); putj(st->level == SEQ_LV_HARD ? "hard" : bnd ? "bounded" : "best_effort");
             if (st->res) { put(",\"resource\":"); putj(seq_res_name(st->res)); }
             if (bnd) {   /* the write starts its latency earlier, so the change lands at the planned time; 1/10 us */
-                const unsigned long t10 = (unsigned long)((st->t * 10000000ull + SEQ_TICKS_PER_S / 2u) / SEQ_TICKS_PER_S);
-                put(",\"effect_us\":"); putn(t10 / 10u); if (t10 % 10u) { char d[3] = { '.', (char)('0' + t10 % 10u), 0 }; put(d); }
+                const unsigned long long t10 = (st->t * 10000000ull + SEQ_TICKS_PER_S / 2u) / SEQ_TICKS_PER_S;   /* 64-bit: 0.1 us passes 2^32 at 429 s */
+                put(",\"effect_us\":"); putn((unsigned long)(t10 / 10u)); if (t10 % 10u) { char d[3] = { '.', (char)('0' + t10 % 10u), 0 }; put(d); }
             }
             if (st->xf & SEQ_XF_TRIGGER) put(",\"trigger\":true");
             if (st->xf & SEQ_XF_CHAIN) put(",\"chained\":true");

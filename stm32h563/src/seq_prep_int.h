@@ -47,7 +47,8 @@ static inline int conflict(seq_run_t *r, seq_err_t *e, int i, int j, unsigned re
     return e->code;
 }
 
-static inline int64_t ns_of(uint64_t ticks) { return (int64_t)(ticks * 1000000000ull / SEQ_TICKS_PER_S); }
+/* SEQ_NS_PER_TICK is exact (4): ticks * 1e9 would pass 2^64 after 73.8 s */
+static inline int64_t ns_of(uint64_t ticks) { return (int64_t)(ticks * SEQ_NS_PER_TICK); }
 
 /* The pre-window work of a bounded step (SEQ_FF_PRE), in ns; 0 for other steps. */
 static inline int64_t pre_ns(const seq_run_t *r, const seq_pstep_t *st)
