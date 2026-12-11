@@ -4856,7 +4856,10 @@ with fault_set("glitch", when=rising("ACK"), duration=200 * us):
 The gateware runs the set's bounded actions itself on the edge (the FPGA's edge latch replays them, like a hard
 step), so the switch comes a few FPGA clocks after the edge whatever the MCU is doing; the set's other actions
 (`bp.sensor.fault`, `bp.can.fault`) run when the executor sees the latch, within about 50 us. `until` on an edge
-replays the restores the same way. The switch's `t_us` is the edge's FPGA timestamp. The pin may be one a set or the
+replays the restores the same way. The set's first GPIO write changes its pin 1.33 us after the edge (32 FPGA clocks at
+24 MHz: the input synchronizer, the replay start and the 3-byte frame at 8 clocks a byte); each frame before it in the
+set adds (bytes + 2) x 8 clocks, 1.67 us for another GPIO write. `duration=` switches the set off from the edge's
+timestamp, but bounded: the executor runs the restore about 20 us after the duration ends (up to about 35 us). The switch's `t_us` is the edge's FPGA timestamp. The pin may be one a set or the
 body drives (a loopback), but not the run's `trigger_out` or `mark_steps` pin. `every` and `confirm` do not apply to
 an edge.
 
