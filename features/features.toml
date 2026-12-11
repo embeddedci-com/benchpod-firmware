@@ -64,8 +64,6 @@
 
 schema = 1
 revision = 44
-# rev 42: #367 (the capture step), on its own branch (see the rule on gaps in tools/gen_features.py)
-reserved_revs = [42]
 api = 2
 min_client_api = 2
 floor = "3.9.2"
@@ -1219,6 +1217,13 @@ firmware = "next"
 dated = "code"
 docs = "API.md#stimulus-dac"
 note = "Timed sequences, phase 5c-2b: stimulus(\"3v3\"|\"5v\"|\"12v\"|\"cal1\", *segments, repeat=, name=, rate=) plays the segments from the DAC's waveform memory (2048 samples, rendered and loaded at prepare, the fastest rate that holds the program, at most rate=); the STIM step writes the start frame (DAC_CTRL stream + SCLK, START_DAC) at its planned time as a bounded step; at the program's end a timer writes the last level (STOP_DAC, DAC_CTRL hold); stimulus_stop and the body's end hold the level playing; bp.dac_stop ends it. One per sequence. Refusals: seq_stimulus_unavailable (BP0117) reasons target, resolution, engine_busy, segments; seq_resource_shared (BP0114) resource dac_path for DAC moves while it can play. Result: stimuli[].dac (rate_hz, samples, program_samples), stopped dac_stop, end_late_us."
+
+[features.sequence_capture_step]
+rev = 42
+firmware = "next"
+dated = "code"
+docs = "API.md#capture-step"
+note = "Timed sequences, phase 5c-3: bp.capture(la=, adc=, rate_hz=, adc_rate_hz=, pre=, post=, trigger=rising|falling|edge(pin), timeout=, require_trigger=) as a body step, one per sequence: the window [T - pre, T + post], or with a trigger from T, stopped at the edge + post (or at T + timeout, triggered false; a capture_timeout fault with require_trigger). The start write is a timer item between the body's windows (or before t0). Result: capture.step, window_us, trigger (kind, la, timeout_us, triggered, exact, t_us, sample). Programs are format 6. Refusals: seq_capture_unavailable (BP0112) reasons one_capture, memory (names the rate that fits), pre_before_t0, anchor, latch_in_use, schedule, args. Not yet: after a wait or control flow, in a task, sampled/fault_active/CAN triggers, adc_read with a capture."
 
 [features.request_ids]
 rev = 38

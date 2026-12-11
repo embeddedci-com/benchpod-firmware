@@ -451,10 +451,10 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
     if (r->failed && !(r->tl && seq_tl_polled(r))) {   /* a timeline's item, monitor and task faults went out through tl_poll */
         const seq_pstep_t *fs = &r->steps[r->fault_step < r->nsteps ? r->fault_step : 0];
         static const char *const fc[] = { [SEQ_FC_MONITOR] = "monitor", [SEQ_FC_CONNECTION] = "connection", [SEQ_FC_MAX_DURATION] = "max_duration",
-                                          [SEQ_FC_TIMING] = "timing" };
+                                          [SEQ_FC_TIMING] = "timing", [SEQ_FC_CAPTURE] = "capture_timeout" };
         const char *cat = r->aborted ? "abort" : r->timed_out ? "timeout" : r->fcat == SEQ_FC_WAIT ? "wait_timeout" : r->fcat == SEQ_FC_START ? "start_timeout" :
                           r->fcat == SEQ_FC_DEADLINE ? (r->fault_id == SEQ_FM_WAIT_POLL ? "wait_timeout" : "deadline") :
-                          r->fcat >= SEQ_FC_MONITOR && r->fcat <= SEQ_FC_TIMING ? fc[r->fcat] :
+                          r->fcat >= SEQ_FC_MONITOR && r->fcat <= SEQ_FC_CAPTURE ? fc[r->fcat] :
                           r->fault_code[0] ? "step_error" : (r->nsteps && fs->kind == SQ_K_CHECK) ? "check" : "fail";
         bp_emit(&e, "{\"cat\":\"%s\",\"step\":%u,\"line\":%u,\"code\":", cat, r->fault_step, r->nsteps ? fs->line : 0);
         bp_emit_jstr(&e, r->fault_code);
@@ -497,7 +497,7 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
     /* the capture stopped early or holds less than its window (a warning: ok and status stay) */
     const int64_t body_end = r->cap.state ? body_last_end(r) : -1;
     if (r->cap.state) {
-        char cj[640];
+        char cj[800];
         bp_emit_t ce;
         bp_emit_init(&ce, cj, sizeof(cj));
         seq_cap_json(&r->cap, &ce, true, body_end);

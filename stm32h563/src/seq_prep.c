@@ -739,6 +739,95 @@ static int stim_split(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx,
     return 0;
 }
 
+/* A capture step (bp.capture, 5c-3): its CAP record into the run's capture (r->cap, planned by the third part as the run
+   option's is). Refused here: a second capture (the run option), a wait or control flow before it in the body (its
+   start write is timed from the body's t0), a trigger without the edge latch. BP0112. */
+static int cap_step(seq_run_t *r, const seq_env_t *env, seq_pstep_t *st, unsigned idx, seq_err_t *e)
+{
+    const uint8_t *rec = r->prog + st->expr;
+    seq_cap_t *c = &r->cap;
+    char et[48], m[SEQ_MSG_MAX];
+    const char *reason = "args", *fix = NULL;
+    if (st->expr == SQ_NONE || st->expr + SQ_CAP_REC_SIZE > r->prog_len || rec[2] != SQ_REC_CAP) {
+        perr(e, SEQ_E_TABLE, st, (int)idx, "the program's capture step is not valid", NULL, NULL, "compile the sequence again");
+        return e->code;
+    }
+    if (c->state != SEQ_CAPS_OFF) { reason = "one_capture"; snprintf(m, sizeof(m), "capture: a run has one capture: the run option capture= and bp.capture() (line %u) are two", st->line); fix = "drop the run option, or the step"; goto refuse; }
+    if (r->start_la > 0) { reason = "anchor"; snprintf(m, sizeof(m), "capture: bp.capture() cannot run with start_on yet (t0 is the external edge)"); fix = "use bp.wait_for in the body, or trigger= on the capture"; goto refuse; }
+    for (unsigned j = 0; j < idx; j++)
+        if (r->steps[j].sec == SQ_SEC_BODY && (SQ_K_FLOW(r->steps[j].kind) || (r->steps[j].xf & SEQ_XF_WAIT))) {
+            reason = "anchor";
+            snprintf(m, sizeof(m), "capture: bp.capture() cannot follow a wait or control flow yet (step %u, line %u): its start is timed from t0", j, r->steps[j].line);
+            fix = "put bp.capture() before it (its window may reach past it), or use the run option capture=";
+            goto refuse;
+        }
+    memset(c, 0, sizeof(*c));
+    c->step_on = 1;
+    c->cstep = (uint16_t)idx;
+    /* the LA channels: numbers, "LA5" or wiring names */
+    if (sq_u16(rec + 4) != SQ_NONE) {
+        const char *p = (const char *)r->prog + sq_u16(rec + 4) + 4;
+        while (*p) {
+            char w[24];
+            size_t n = 0;
+            while (p[n] && p[n] != ',' && n + 1u < sizeof(w)) { w[n] = p[n]; n++; }
+            w[n] = '\0';
+            p += n + (p[n] == ',');
+            seq_val_t v;
+            memset(&v, 0, sizeof(v));
+            v.t = SQ_TY_STR; v.p = (const uint8_t *)w; v.n = (uint16_t)n;
+            long la;
+            if (pin_value(r, &v, &la) != 0) { snprintf(m, sizeof(m), "capture: la: `%.22s` is not an LA channel 1..14 or a wiring name", w); fix = "use 1..14, \"LA5\" or a name from the wiring"; goto refuse; }
+            c->la_mask |= (uint16_t)(1u << (la - 1));
+        }
+    }
+    if (rec[3] & SQ_CP_ADC) {
+        static const char *const srcs[] = { "", "ext", "cal1", "cal2", "current_in" };
+        const char *a = (const char *)r->prog + sq_u16(rec + 6) + 4;
+        c->adc_on = 1;
+        for (unsigned k = 1; k < 5u; k++) if (!strcmp(a, srcs[k])) c->adc_src = (uint8_t)k;
+    }
+    /* the numbers: rates (Hz), pre, post, timeout (s) */
+    double num[5] = { 0, 0, 0, 1e-3, 0 };
+    static const double lim[5] = { 12e6, 400e3, 1.0, 10.0, (double)SEQ_MAX_RUN_S };
+    static const char *const nm[5] = { "rate_hz", "adc_rate_hz", "pre", "post", "timeout" };
+    for (unsigned k = 0; k < 5u; k++) {
+        const uint16_t x = sq_u16(rec + 8 + 2 * k);
+        if (x == SQ_NONE) continue;
+        seq_val_t v;
+        if (seq_eval(env, x, &v, et, sizeof(et)) != SEQ_EV_OK || v.t != SQ_TY_NUM || !(v.num >= (k < 2u ? 367.0 : 0.0)) || v.num > lim[k] * 1.001) {
+            snprintf(m, sizeof(m), "capture: %s is %s", nm[k], k == 0 ? "the LA rate in Hz, 367 to 12000000" : k == 1 ? "the ADC rate in Hz, 367 to 400000" :
+                     k == 2 ? "a time 0 to 1 s" : k == 3 ? "a time 0 to 10 s" : "a time 0 to an hour");
+            fix = k < 2u ? "rate_hz=1_000_000" : "use units: post=2 * ms";
+            goto refuse;
+        }
+        num[k] = v.num;
+    }
+    c->la_req_hz = (uint32_t)(num[0] + 0.5);
+    c->adc_req_hz = (uint32_t)(num[1] + 0.5);
+    c->pre_req_us = c->tpre_us = (uint32_t)(num[2] * 1e6 + 0.5);
+    c->post_us = (uint32_t)(num[3] * 1e6 + 0.5);
+    c->timeout_us = (uint32_t)(num[4] * 1e6 + 0.5);
+    c->require_trig = (rec[3] & SQ_CP_REQUIRE) != 0;
+    if (rec[3] & 3u) {   /* the trigger: the edge latch */
+        seq_val_t v;
+        long la;
+        if (seq_eval(env, sq_u16(rec + 18), &v, et, sizeof(et)) != SEQ_EV_OK || pin_value(r, &v, &la) != 0) {
+            snprintf(m, sizeof(m), "capture: the trigger's pin is not an LA channel 1..14 or a wiring name"); fix = "trigger=rising(\"LA13\")"; goto refuse;
+        }
+        if (!wait_avail(r)) { reason = "gateware"; snprintf(m, sizeof(m), "capture: a trigger needs the edge latch (gateware 70 or later)"); fix = "update the pod's firmware, or capture without trigger="; goto refuse; }
+        c->trig = (uint8_t)((la - 1) | ((rec[3] & 3u) << 4));
+        c->pre_req_us = 0;   /* it records from the step on: the edge's pre is cut from that (tpre_us) */
+    }
+    c->auto_rate = c->la_mask && !c->la_req_hz;
+    c->state = SEQ_CAPS_PLANNED;
+    return 0;
+refuse:
+    perr(e, SEQ_E_CAPTURE, st, (int)idx, m, NULL, NULL, fix ? fix : "see bp.capture in docs/API.md");
+    snprintf(e->bp, sizeof(e->bp), "%s", reason);
+    return e->code;
+}
+
 /* After a step train ends: the guard and the loop's margin before the next train's write. */
 #define STEP_GAP_NS ((int64_t)SEQ_GUARD_NS + (int64_t)SEQ_CHAIN_MARGIN_NS)
 
@@ -1828,6 +1917,8 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
             } else if (st->kind == SQ_K_STIM && SEQ_TIMED(st->sec) && st->expr != SQ_NONE && st->expr + 12u <= r->prog_len &&
                        r->prog[st->expr + 2u] == SQ_REC_SEGS && (r->prog[st->expr + 8u] & SQ_SG_DAC)) {
                 if ((rc = stim_split(r, &sp, st, idx, e)) != 0) { seq_run_free(r); return rc; }
+            } else if (st->kind == SQ_K_CAP) {
+                if ((rc = cap_step(r, &env, st, idx, e)) != 0) { seq_run_free(r); return rc; }
             } else if (st->kind == SQ_K_MON) {
                 if ((rc = mon_prep(r, &env, rec, st, idx, &every[r->nmon], e)) != 0) { seq_run_free(r); return rc; }
             } else if (st->kind == SQ_K_FSET && rec[12] >= 1u) {

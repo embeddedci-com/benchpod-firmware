@@ -53,7 +53,10 @@
 /* The ADC's sample of a conversion reaches the writer this long after the conversion starts (59 clocks). */
 #define SEQ_CAP_ADC_LAT_CLK     59u
 
-enum { SEQ_CAPS_OFF = 0, SEQ_CAPS_PLANNED, SEQ_CAPS_ARMED, SEQ_CAPS_STARTED, SEQ_CAPS_DONE };
+enum { SEQ_CAPS_OFF = 0, SEQ_CAPS_PLANNED, SEQ_CAPS_ARMED, SEQ_CAPS_STARTED, SEQ_CAPS_DONE,
+       SEQ_CAPS_STEP };   /* a capture step's: armed before t0, its start write is an executor item (c->due) */
+/* A capture step's executor phase (seq_cap_t.sphase): its start write, the trigger's latch polls, its stop. */
+enum { SEQ_CSP_START = 0, SEQ_CSP_POLL, SEQ_CSP_STOP, SEQ_CSP_END };
 /* Why a capture holds less than its window (seq_cap_t.err): the result's capture.error.reason. */
 enum { SEQ_CAPE_NONE = 0, SEQ_CAPE_MEMORY, SEQ_CAPE_LATE, SEQ_CAPE_OVERFLOW, SEQ_CAPE_NOT_WRITTEN, SEQ_CAPE_TIMEOUT,
        SEQ_CAPE_ABORTED, SEQ_CAPE_ARM, SEQ_CAPE_START, SEQ_CAPE_SKIPPED };
@@ -95,6 +98,23 @@ typedef struct {
     uint64_t issued;              /* executor: extended ticks of the start write's issue */
     int32_t  late_ns;             /* executor: the write started this late (the edge moved with it) */
     uint32_t masked_ns;
+    /* a capture step (bp.capture, phase 5c-3): the window counts from its step's planned time (org_ns from t0), the
+       fields above from there: start_ns, pre_ns, sample 0 */
+    uint8_t  step_on;             /* 1: a capture step (no run option `capture`) */
+    uint8_t  trig;                /* the trigger's STROBE_EDGE byte: (la - 1) | edge << 4; 0 none */
+    uint8_t  require_trig;        /* require_trigger=True: no edge is a fault */
+    uint8_t  sphase;              /* executor: SEQ_CSP_* */
+    uint8_t  triggered, t_exact;  /* the edge came; its time is the FPGA's timestamp (else the poll's) */
+    uint16_t cstep;               /* the step */
+    uint32_t timeout_us;          /* with a trigger: the wait for it from the step */
+    uint32_t tpre_us;             /* pre= as asked (with a trigger: before the edge, from the step on; pre_req_us grows
+                                     when the start write needs room) */
+    int64_t  org_ns;              /* the step's planned time from t0 */
+    int64_t  e_ns;                /* the trigger's edge from t0 */
+    uint64_t due, tdl;            /* executor: the next item, the trigger's timeout (ticks; UINT64_MAX none) */
+    uint64_t st_tk, to_tk, post_tk; /* prepare, in ticks: the start write's issue and the trigger's timeout from the
+                                     body's t0, post= (the executor adds no ns math) */
+    uint64_t target;              /* executor: the start write's planned issue (ticks) */
     /* prepare to the plan (seq_cap_prep, the seqx image on the pod): the earliest body window, the link, the facts */
     int64_t  x_first;
     uint32_t x_bit;

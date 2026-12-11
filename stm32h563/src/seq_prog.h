@@ -125,7 +125,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SQ_VERSION        5u        /* the newest; a program with a stimulus; with fault sets 4, else 3 */
+#define SQ_VERSION        6u        /* the newest; a program with a capture step; with a stimulus 5; with fault sets 4, else 3 */
 #define SQ_VERSION_MIN    3u
 #define SQ_PROG_MAX       16384u    /* bytes of one program */
 #define SQ_SRC_MAX        16384u    /* bytes of source */
@@ -137,12 +137,12 @@
 #define SQ_NONE           0xFFFFu
 
 enum { SQ_REC_PARAM = 1, SQ_REC_NUM, SQ_REC_STR, SQ_REC_BYTES, SQ_REC_LIST, SQ_REC_EXPR, SQ_REC_LOCAL,
-       SQ_REC_STEP, SQ_REC_SEGS };
+       SQ_REC_STEP, SQ_REC_SEGS, SQ_REC_CAP };
 enum { SQ_SEC_SETUP = 0, SQ_SEC_BODY = 1, SQ_SEC_FINALLY = 2, SQ_SEC_SAFE = 3, SQ_SEC_TASK = 4, SQ_SEC_MON = 5, SQ_SEC_FSET = 6 };
 enum { SQ_K_CALL = 1, SQ_K_SLEEP, SQ_K_AT, SQ_K_CHECK, SQ_K_FAIL, SQ_K_RETURN,
        SQ_K_JUMP, SQ_K_BRANCH, SQ_K_LOOP, SQ_K_LOOP_END, SQ_K_DEADLINE, SQ_K_DEADLINE_END, SQ_K_SET,
        SQ_K_TASK, SQ_K_TASK_END, SQ_K_MON, SQ_K_MON_END, SQ_K_FSET, SQ_K_FSET_OFF, SQ_K_FSW,
-       SQ_K_STIM, SQ_K_STIM_STOP };
+       SQ_K_STIM, SQ_K_STIM_STOP, SQ_K_CAP };
 #define SQ_SF_ON_FAIL(f)  ((f) & 3u)   /* MON: 0 fault, 1 abort, 2 safe_state */
 #define SQ_SF_WHOLE       0x04u  /* MON: the statement form (watches until the body ends) */
 #define SQ_SF_JOIN        0x01u  /* TASK: the body's end waits until the task is done */
@@ -158,6 +158,14 @@ enum { SQ_K_CALL = 1, SQ_K_SLEEP, SQ_K_AT, SQ_K_CHECK, SQ_K_FAIL, SQ_K_RETURN,
 #define SQ_SEG_SIZE       16u    /* a SEGS entry */
 #define SQ_SG_REPEAT      0x01u  /* SEGS flags: the stimulus repeats until stimulus_stop */
 #define SQ_SG_DAC         0x02u  /* SEGS flags: the target is a DAC output (at most one per program) */
+/* CAP record (format 6, phase 5c-3): bp.capture(...) as a step, at most one per program, in the body.
+     [3] flags: bits 0-1 the trigger's edge (0 none, 1 rising, 2 falling, 3 either), SQ_CP_REQUIRE, SQ_CP_ADC
+     u16 la (STR: the channels as written, comma-separated: "5,LA6,ALARM"; SQ_NONE none), u16 adc source (STR: "ext",
+     "cal1", "cal2", "current_in" or "" as routed; with SQ_CP_ADC), then expressions (SQ_NONE: not given): u16 rate_hz,
+     adc_rate_hz, pre, post, timeout (s), the trigger's pin; 4 bytes of padding. The STEP is kind CAP, expr = the record. */
+#define SQ_CAP_REC_SIZE   24u
+#define SQ_CP_REQUIRE     0x04u  /* require_trigger=True */
+#define SQ_CP_ADC         0x08u  /* the ADC is captured */
 #define SQ_SG_START       0x01u  /* a SEGS entry's flags: ramp's start, noise's mean is given (else the value before) */
 #define SQ_SG_STEP        0x02u  /* data: step interpolation */
 enum { SQ_SH_HOLD = 1, SQ_SH_STEP, SQ_SH_RAMP, SQ_SH_SINE, SQ_SH_SAW, SQ_SH_PULSE, SQ_SH_NOISE, SQ_SH_DATA, SQ_SH_REPEAT };   /* = sensor_stim_int.h SH_* */

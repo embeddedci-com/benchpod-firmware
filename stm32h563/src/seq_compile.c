@@ -119,6 +119,7 @@ typedef struct {
        its SEGS record is written */
     uint16_t   stim_tgt[SQ_STIM_MAX];
     uint8_t    nstim, sg_n, stim_dac;   /* stim_dac: a stimulus on a DAC output was compiled (one per program) */
+    uint8_t    ncap;                    /* bp.capture steps (one per program) */
     uint8_t   *sg;
 } cc_t;
 
@@ -416,6 +417,7 @@ static int ex_k(cc_t *cc, const seq_tok_t *t, uint16_t off)
 
 static int parse_or(cc_t *cc, ety_t *ty);
 static int parse_call(cc_t *cc, uint8_t sec, int result, uint8_t *local);
+static int parse_capture(cc_t *cc, uint8_t sec, const seq_tok_t *t);
 static int stim_ref(cc_t *cc, unsigned *k);
 static int fs_ref(cc_t *cc, unsigned *k);
 
@@ -1140,6 +1142,7 @@ static int parse_call(cc_t *cc, uint8_t sec, int result, uint8_t *local)
         if (name[0]) cat(name, sizeof(name), name, ".", part, NULL);
         else cat(name, sizeof(name), part, NULL, NULL, NULL);
         TRY(advance(cc));
+        if (is_op(cc, LX_LP) && !result && !strcmp(name, "capture") && !sym_find(cc, "capture")) return parse_capture(cc, sec, &first);
         if (is_op(cc, LX_LP)) {
             TRY(advance(cc));
             int named = 0;
@@ -1828,6 +1831,115 @@ static int stim_fail(cc_t *cc, const seq_tok_t *t, const char *reason, const cha
     fail_tok(cc, SEQ_E_STIM, t, m1, m2, NULL, fix);
     cat(cc->err->bp, sizeof(cc->err->bp), reason, NULL, NULL, NULL);
     return -1;
+}
+
+/* bp.capture(la=, adc=, rate_hz=, adc_rate_hz=, pre=, post=, trigger=, timeout=, require_trigger=) as a step (5c-3), at
+   `(`: its CAP record and step. One per program, in the body, before any control flow (prepare checks the waits). */
+static int cap_fail(cc_t *cc, const seq_tok_t *t, const char *reason, const char *m1, const char *fix)
+{
+    fail_tok(cc, SEQ_E_CAPTURE, t, m1, NULL, NULL, fix);
+    cat(cc->err->bp, sizeof(cc->err->bp), reason, NULL, NULL, NULL);
+    return -1;
+}
+
+static int parse_capture(cc_t *cc, uint8_t sec, const seq_tok_t *t)
+{
+    static const char *const k_num[] = { "rate_hz", "adc_rate_hz", "pre", "post", "timeout" };
+    if (sec != SQ_SEC_BODY)
+        return fail_tok(cc, CC_TIMED(sec) ? SEQ_E_NOT_YET : SEQ_E_SYNTAX, t, CC_TIMED(sec) ? "bp.capture() in a task comes in a later firmware" : "bp.capture() is a step of the body",
+                        NULL, NULL, "put it in the try: block");
+    if (cc->lvl || cc->flowed)
+        return fail_tok(cc, SEQ_E_NOT_YET, t, "bp.capture() cannot follow or sit inside an if, for, while or deadline block yet", NULL, NULL,
+                        "put it before the block (its window may reach into it)");
+    if (cc->ncap) return cap_fail(cc, t, "one_capture", "a sequence has one capture: one bp.capture() step", "capture once with a window that covers both");
+    uint16_t x[6] = { SQ_NONE, SQ_NONE, SQ_NONE, SQ_NONE, SQ_NONE, SQ_NONE }, la = SQ_NONE, adc = SQ_NONE;
+    uint8_t flags = 0;
+    TRY(advance(cc));   /* past `(` */
+    while (!is_op(cc, LX_RP)) {
+        seq_tok_t nx;
+        const seq_tok_t at = cc->tok;
+        if (at.k != TK_NAME || peek(cc, &nx) != 0 || nx.k != TK_OP || nx.op != LX_ASSIGN)
+            return fail_tok(cc, SEQ_E_SYNTAX, &at, "bp.capture() takes keywords: la=, adc=, rate_hz=, adc_rate_hz=, pre=, post=, trigger=, timeout=, require_trigger=",
+                            NULL, NULL, "bp.capture(la=[\"LA5\"], post=2 * ms)");
+        char an[20] = "";
+        tok_text(cc, &at, an, sizeof(an));
+        TRY(advance(cc)); TRY(advance(cc));
+        const seq_tok_t vt = cc->tok;
+        unsigned k = 0;
+        while (k < 5u && strcmp(an, k_num[k])) k++;
+        if (k < 5u) {
+            if (x[k] != SQ_NONE) return fail_tok(cc, SEQ_E_SYNTAX, &at, an, "= is given twice", NULL, NULL);
+            ety_t ty;
+            TRY(parse_expr(cc, &ty, &x[k]));
+            if (ty.defer || !is_arith_ty(ty.ty))
+                return cap_fail(cc, &vt, "args", "bp.capture()'s numbers are known before the run (times in seconds, rates in Hz)", "post=2 * ms");
+        } else if (!strcmp(an, "la")) {
+            /* a list of channels or wiring names, as written: the pod resolves them */
+            size_t n = 0;
+            const int list = is_op(cc, LX_LB);
+            if (list) TRY(advance(cc));
+            while (list ? !is_op(cc, LX_RB) : n == 0) {
+                const seq_tok_t ct = cc->tok;
+                char w[24] = "";
+                if (ct.k == TK_STR) {
+                    const int m = seq_lex_string(&cc->lx, &ct, (uint8_t *)w, sizeof(w) - 1u);
+                    if (m < 1 || m > 22 || memchr(w, ',', (size_t)m)) return cap_fail(cc, &ct, "args", "la: a channel is 1..14, \"LA5\" or a wiring name", NULL);
+                    w[m] = 0;
+                } else if (ct.k == TK_NUM) tok_text(cc, &ct, w, sizeof(w));
+                else return cap_fail(cc, &ct, "args", "la: a list of channels, as la=[\"ALARM\", \"LA6\", 3]", NULL);
+                if (n + strlen(w) + 2u >= CC_TMP) return cap_fail(cc, &ct, "args", "la: too many channels", NULL);
+                if (n) cc->tmp[n++] = ',';
+                memcpy(cc->tmp + n, w, strlen(w));
+                n += strlen(w);
+                TRY(advance(cc));
+                if (list && is_op(cc, LX_COMMA)) TRY(advance(cc)); else if (list && !is_op(cc, LX_RB)) return syntax(cc, "`,` or `]`");
+            }
+            if (list) TRY(advance(cc));
+            if (n) TRY(const_str(cc, cc->tmp, n, &la));
+        } else if (!strcmp(an, "adc")) {
+            if (is_kw(cc, &vt, "True")) { flags |= SQ_CP_ADC; TRY(const_str(cc, (const uint8_t *)"", 0, &adc)); TRY(advance(cc)); }
+            else if (is_kw(cc, &vt, "None") || is_kw(cc, &vt, "False")) TRY(advance(cc));
+            else if (vt.k == TK_STR) {
+                const int m = seq_lex_string(&cc->lx, &vt, cc->tmp, CC_TMP - 1u);
+                cc->tmp[m < 0 ? 0 : m] = 0;
+                if (m < 1 || (strcmp((char *)cc->tmp, "ext") && strcmp((char *)cc->tmp, "cal1") && strcmp((char *)cc->tmp, "cal2") && strcmp((char *)cc->tmp, "current_in")))
+                    return cap_fail(cc, &vt, "args", "adc= is True (as routed) or a source: \"ext\", \"cal1\", \"cal2\" or \"current_in\"", NULL);
+                flags |= SQ_CP_ADC;
+                TRY(const_str(cc, cc->tmp, (size_t)m, &adc));
+                TRY(advance(cc));
+            } else return cap_fail(cc, &vt, "args", "adc= is True (as routed) or a source: \"ext\", \"cal1\", \"cal2\" or \"current_in\"", NULL);
+        } else if (!strcmp(an, "require_trigger") && (is_kw(cc, &vt, "True") || is_kw(cc, &vt, "False"))) {
+            if (is_kw(cc, &vt, "True")) flags |= SQ_CP_REQUIRE;
+            TRY(advance(cc));
+        } else if (!strcmp(an, "trigger")) {
+            const int ek = edge_form(cc);
+            if (ek < 0) return -1;
+            if (!ek) return fail_tok(cc, SEQ_E_NOT_YET, &vt, "a capture's trigger is an edge for now: rising(pin), falling(pin) or edge(pin)", NULL, NULL,
+                                     "trigger=rising(\"ALARM\")");
+            TRY(advance(cc)); TRY(advance(cc));
+            ety_t pty;
+            TRY(parse_expr(cc, &pty, &x[5]));
+            TRY(expect_op(cc, LX_RP, "`)`"));
+            if (pty.defer) return cap_fail(cc, &vt, "args", "the trigger's pin must be known before the run", "trigger=rising(\"LA13\")");
+            flags |= (uint8_t)ek;
+        } else return fail_tok(cc, SEQ_E_SYNTAX, &at, "bp.capture() has no keyword `", an, "`", "use la=, adc=, rate_hz=, adc_rate_hz=, pre=, post=, trigger=, timeout=, require_trigger=");
+        if (is_op(cc, LX_COMMA)) TRY(advance(cc)); else if (!is_op(cc, LX_RP)) return syntax(cc, "`,` or `)`");
+    }
+    TRY(advance(cc));   /* past `)` */
+    if (la == SQ_NONE && !(flags & SQ_CP_ADC)) return cap_fail(cc, t, "args", "bp.capture() needs the LA channels (la=) or the ADC (adc=)", "bp.capture(la=[\"LA5\"], post=2 * ms)");
+    if (!(flags & 3u) && (x[4] != SQ_NONE || (flags & SQ_CP_REQUIRE)))
+        return cap_fail(cc, t, "args", "timeout= and require_trigger= go with trigger=", "trigger=rising(\"LA13\"), timeout=50 * ms");
+    if ((flags & 3u) && x[4] == SQ_NONE) return cap_fail(cc, t, "args", "a capture with a trigger needs timeout= (how long it waits for the edge)", "timeout=50 * ms");
+    if (cc->len + SQ_CAP_REC_SIZE > cc->cap || cc->len + SQ_CAP_REC_SIZE > SQ_PROG_MAX) return too_big(cc, t);
+    uint8_t *r = cc->out + cc->len;
+    memset(r, 0, SQ_CAP_REC_SIZE);
+    r[0] = SQ_CAP_REC_SIZE; r[2] = SQ_REC_CAP; r[3] = flags;
+    r[4] = (uint8_t)la; r[5] = (uint8_t)(la >> 8); r[6] = (uint8_t)adc; r[7] = (uint8_t)(adc >> 8);
+    for (unsigned k = 0; k < 6u; k++) { r[8 + 2 * k] = (uint8_t)x[k]; r[9 + 2 * k] = (uint8_t)(x[k] >> 8); }
+    const uint16_t off = (uint16_t)cc->len;
+    cc->len += SQ_CAP_REC_SIZE;
+    cc->ncap = 1;
+    return emit_step(cc, sec, SQ_K_CAP, 0, t->line, t->col, 0, off, 0, NULL);
 }
 
 /* At a stimulus's target in quotes (stimulus_stop, stimulus_done): the first stimulus on it. */
@@ -2665,7 +2777,7 @@ int seq_compile(void *work, size_t work_cap, const char *src, size_t len, int32_
         out[8] = (uint8_t)cc->len; out[9] = (uint8_t)(cc->len >> 8);
         out[10] = (uint8_t)cc->nsteps; out[11] = (uint8_t)(cc->nsteps >> 8);
         out[12] = cc->nparams; out[13] = cc->nlocals;
-        out[2] = cc->nstim ? SQ_VERSION : cc->nfs ? 4u : SQ_VERSION_MIN;   /* an older pod still takes what it knows */
+        out[2] = cc->ncap ? SQ_VERSION : cc->nstim ? 5u : cc->nfs ? 4u : SQ_VERSION_MIN;   /* an older pod still takes what it knows */
         *out_len = cc->len;
         return SEQ_OK;
     }

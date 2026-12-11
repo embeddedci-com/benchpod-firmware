@@ -21,6 +21,7 @@
 /* The sequence clock: a free-running 32-bit counter at this rate (TIM5 on the pod); the executor
    extends it to 64 bits, so a run may last an hour. */
 #define SEQ_TICKS_PER_S   250000000ull
+#define SEQ_NS_PER_TICK   (1000000000ull / SEQ_TICKS_PER_S)
 #define SEQ_MAX_RUN_S     3600u
 /* Within this many ticks of a deadline the executor spins instead of sleeping (1.5 ms). */
 #define SEQ_SPIN_TICKS    375000ull
@@ -485,6 +486,7 @@ typedef struct {
    edge), each [n][bytes]... at most SEQ_HARD_BUF - 1 bytes; the steps they cover (bit j: the list's j-th step) run
    only their table updates after the edge. The other steps run from the executor when it sees the latch. */
 #define SEQ_FS_EDGE_POLL_NS 50000u    /* the executor reads BUSY (the latch) this often while the set is armed */
+#define SEQ_CAP_POLL_ROOM_NS 20000u  /* a capture step's latch poll runs only this far or more before a step's start */
 enum { SEQ_FSA_OFF = 0, SEQ_FSA_ON, SEQ_FSA_OFF_LIST, SEQ_FSA_TIMED };   /* armed: nothing, the on image (when=), the off
    image (until= an edge), the off image for duration='s end (the strobe fires it at off_due) */
 /* duration='s hard end: the executor takes the item this long before off_due, fires the strobe at it, and reads the
@@ -702,15 +704,17 @@ typedef struct seq_run {
     struct seq_tl *tl;
 } seq_run_t;
 enum { SEQ_PH_SETUP = 0, SEQ_PH_BODY, SEQ_PH_FINALLY, SEQ_PH_SAFE, SEQ_PH_DONE };
-enum { SEQ_FC_NONE = 0, SEQ_FC_WAIT, SEQ_FC_START, SEQ_FC_DEADLINE, SEQ_FC_MONITOR, SEQ_FC_CONNECTION, SEQ_FC_MAX_DURATION, SEQ_FC_TIMING };
+enum { SEQ_FC_NONE = 0, SEQ_FC_WAIT, SEQ_FC_START, SEQ_FC_DEADLINE, SEQ_FC_MONITOR, SEQ_FC_CONNECTION, SEQ_FC_MAX_DURATION, SEQ_FC_TIMING,
+       SEQ_FC_CAPTURE };
 /* seq_run_t.fault_id: the executor's own fault texts, written by the result (seq_result.c, in the seqp image) */
 enum { SEQ_FM_NONE = 0, SEQ_FM_REFUSED, SEQ_FM_NO_VALUE, SEQ_FM_CHECK_EVAL, SEQ_FM_CHECK, SEQ_FM_FAIL, SEQ_FM_PIN_TABLE,
        SEQ_FM_I2C_LATE, SEQ_FM_I2C_FAIL, SEQ_FM_MARK, SEQ_FM_ABORTED, SEQ_FM_TIMEOUT, SEQ_FM_START_LATCH, SEQ_FM_TRIGGER,
        SEQ_FM_WAIT_DRIVES, SEQ_FM_WAIT_LATCH, SEQ_FM_ENGINE, SEQ_FM_FPGA, SEQ_FM_CAN, SEQ_FM_I2C_BUSY, SEQ_FM_WAIT_STATUS,
        SEQ_FM_WAIT_EDGE, SEQ_FM_START_STATUS, SEQ_FM_START_EDGE, SEQ_FM_BRANCH_EVAL, SEQ_FM_DEADLINE, SEQ_FM_WAIT_POLL,
        SEQ_FM_SET_EVAL, SEQ_FM_ARG_EVAL, SEQ_FM_UART_ARM, SEQ_FM_UART_READ, SEQ_FM_UART_TIMEOUT, SEQ_FM_CAN_ARM,
-       SEQ_FM_CAN_TIMEOUT, SEQ_FM_MONITOR, SEQ_FM_LINK_CLOSED, SEQ_FM_LINK_TIMEOUT, SEQ_FM_MAX_DURATION, SEQ_FM_MAX_MISSES };
-#define SEQ_FM_LAST SEQ_FM_MAX_MISSES
+       SEQ_FM_CAN_TIMEOUT, SEQ_FM_MONITOR, SEQ_FM_LINK_CLOSED, SEQ_FM_LINK_TIMEOUT, SEQ_FM_MAX_DURATION, SEQ_FM_MAX_MISSES,
+       SEQ_FM_CAP_TRIGGER, SEQ_FM_CAP_LATCH };
+#define SEQ_FM_LAST SEQ_FM_CAP_LATCH
 
 /* The FPGA clocks per sequence-clock tick last measured (a run without a cached ratio measures it with two sync
    edges 10 ms apart before t0). 0: none. Host tests reset it. */
