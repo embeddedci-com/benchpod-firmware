@@ -397,8 +397,11 @@ ifeq ($(WIFI_BRIDGE),1)
 DEFS      += -DBENCHPOD_WIFI_BRIDGE=1
 INCLUDES  += -I$(BRIDGE_CORE)/include
 C_SOURCES += src/wifi_bridge.c src/wifi_bridge_net.c src/wifi_bridge_ota.c \
-             $(BRIDGE_CORE)/bwp.c $(BRIDGE_CORE)/hmac_sha256.c $(BRIDGE_CORE)/bwp_crypto.c $(BRIDGE_CORE)/bwp_id.c
+             $(BRIDGE_CORE)/bwp.c $(BRIDGE_CORE)/hmac_sha256.c $(BRIDGE_CORE)/bwp_crypto.c $(BRIDGE_CORE)/bwp_id.c \
+             src/sha256_block.c
 endif
+# the HMAC's SHA-256 block is mbedtls' (src/sha256_block.c): no second copy of the compression and its table
+$(BUILD_DIR)/hmac_sha256.o: CFLAGS += -DHMAC_SHA256_EXT_BLOCK=1
 
 # W25Q code (src/xip_image.h, src/xip_session.h; defines here, before CFLAGS expands DEFS; the
 # linker script switch is further down):
