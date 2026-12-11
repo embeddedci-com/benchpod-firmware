@@ -63,7 +63,7 @@
 # features/features.json (hosts) and stm32h563/src/bp_features.h (firmware).
 
 schema = 1
-revision = 38
+revision = 39
 api = 2
 min_client_api = 2
 floor = "3.9.2"
@@ -1195,6 +1195,13 @@ firmware = "next"
 dated = "code"
 docs = "API.md#tasks"
 note = "Timed sequences, phase 5b tasks: with task(name=, join=): at the top level of the body (at most 3), a block that runs on its own cursor next to the body, from where the body reaches it, on the body's t0 (at() in a task counts from the task's start). join=True: the body's end waits for it; else the body's end cancels it. A fault in any cursor stops all of them, then the trip rules and finally. return in a task ends the task. Concurrent cursors may not share a written LA pin, the stepper, the edge latch, the soft UART, a CAN receive, a DAC path, the analog routing against ADC reads, ADC sources, a power rail, current_out, nRST, a bus engine, a sensor (seq_resource_shared, BP0114; an edge wait on a pin another cursor drives is seq_wait_unavailable reason pin). Steps of two cursors on one anchor are checked as one schedule (seq_schedule_conflict); pairs that may meet only at run time are listed in seq_plan conflicts_possible, and require refuses them (seq_level_not_met). At run time the executor runs the earliest item of all cursors; a step that waited for another cursor's says collided_with. Result: tasks (start_us, end_us, end done/cancelled/failed), task on each task step. Not yet: monitor() inside a task, mark_steps with tasks."
+
+[features.sequence_faults]
+rev = 39
+firmware = "next"
+dated = "code"
+docs = "API.md#fault-sets"
+note = "Timed sequences, phase 5c-1: with fault_set(name, when=, until=, duration=, every=, confirm=) blocks of fault actions (bp.gpio writes, bp.sensor.fault, bp.can.fault) that fault_on/fault_off switch and the pod puts back; when=/until= a sampled GPIO/ADC condition (a monitor) or an edge, rising(pin)/falling(pin)/edge(pin) (gateware 71: the gateware replays the set's FPGA actions on the edge, one set per program); duration= switches it off again. fault_active(name) in conditions. The can_fault verb (bp.can.fault, fault_remove, fault_clear). Result: fault_sets (switches with source step/end/when/until/duration, edge, deferred). Refusals: seq_fault_set_unavailable (BP0116), seq_wait_unavailable latch_in_use (BP0113), seq_schedule_conflict latch_in_use (BP0110). Not yet: can_frame() conditions, repeat=True."
 
 
 [features.request_ids]

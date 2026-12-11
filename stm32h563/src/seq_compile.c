@@ -110,6 +110,8 @@ typedef struct {
     uint16_t   fs_rec[SQ_FSET_ACTS];   /* the set being parsed: its actions' records (their restores follow) */
     uint8_t    nfs, fs_nsyms[SQ_FSET_MAX], fs_n, fs_all, fs_in;
     uint16_t   fs_dur[SQ_FSET_MAX];    /* duration= (an expression, SQ_NONE none) */
+    uint16_t   fs_epin[SQ_FSET_MAX][2];   /* when= and until= on an edge: the pin (an expression, SQ_NONE none) */
+    uint8_t    fs_eflags[SQ_FSET_MAX];    /* their edges (FSET flags) */
     /* the sets' when= and until= monitors: their MON steps go first in the body */
     uint8_t    fsm_n, fsm_k[SQ_MON_MAX], fsm_flags[SQ_MON_MAX];
     uint16_t   fsm_args[SQ_MON_MAX][3], fsm_line[SQ_MON_MAX], fsm_col[SQ_MON_MAX];
@@ -1820,7 +1822,7 @@ static int fs_ref(cc_t *cc, unsigned *k)
 static int fs_kwargs(cc_t *cc, unsigned k)
 {
     uint16_t every = SQ_NONE, confirm = SQ_NONE;
-    uint8_t m0 = cc->fsm_n, cond = 0;
+    uint8_t m0 = cc->fsm_n, cond = 0, ecnd = 0;
     while (is_op(cc, LX_COMMA)) {
         TRY(advance(cc));
         if (is_op(cc, LX_RP)) break;
@@ -1834,15 +1836,32 @@ static int fs_kwargs(cc_t *cc, unsigned k)
         TRY(advance(cc)); TRY(advance(cc));
         const int when = !strcmp(an, "when");
         if (when || !strcmp(an, "until")) {
-            if (cond & (when ? 1u : 2u)) return fail_tok(cc, SEQ_E_SYNTAX, &at, an, "= is given twice", NULL, NULL);
-            cond |= when ? 1u : 2u;
-            static const char *const edge[] = { "rising", "falling", "edge", "can_frame", 0 };
-            for (unsigned i = 0; edge[i]; i++)
-                if (is_kw(cc, &cc->tok, edge[i]))
-                    return fail_tok(cc, SEQ_E_NOT_YET, &cc->tok, "a fault set switched by ", edge[i], "() comes in a later firmware",
-                                    "use a sampled read for now: when=bp.gpio(\"LA13\").read() == 1");
+            if ((cond | ecnd) & (when ? 1u : 2u)) return fail_tok(cc, SEQ_E_SYNTAX, &at, an, "= is given twice", NULL, NULL);
+            const int ek = edge_form(cc);
+            if (ek < 0) return -1;
+            if (ek) {   /* rising(pin), falling(pin), edge(pin): the gateware's edge latch (prepare checks the rules) */
+                for (unsigned i = 0; i < cc->nfs; i++)
+                    if (i != k && cc->fs_eflags[i]) {
+                        fail_tok(cc, SEQ_E_FSET, &at, "only one fault set of a sequence can be switched by an edge (the pod has one edge latch)", NULL, NULL,
+                                 "switch the other set with a sampled condition, for example when=bp.gpio(\"LA13\").read() == 1");
+                        cat(cc->err->bp, sizeof(cc->err->bp), "latch_in_use", NULL, NULL, NULL);
+                        return -1;
+                    }
+                TRY(advance(cc)); TRY(advance(cc));
+                ety_t pty;
+                TRY(parse_expr(cc, &pty, &cc->fs_epin[k][when ? 0 : 1]));
+                TRY(expect_op(cc, LX_RP, "`)`"));
+                if (pty.defer) return fail_tok(cc, SEQ_E_SYNTAX, &at, an, "='s pin must be known before the run", NULL, "rising(\"LA13\")");
+                cc->fs_eflags[k] |= (uint8_t)(ek << (when ? 0 : 2));
+                ecnd |= when ? 1u : 2u;
+                continue;
+            }
+            if (is_kw(cc, &cc->tok, "can_frame"))
+                return fail_tok(cc, SEQ_E_NOT_YET, &cc->tok, "a fault set switched by can_frame() comes in a later firmware",
+                                NULL, NULL, "use bp.can.wait_for(...) then fault_on(...)");
             if (cc->nmon >= SQ_MON_MAX)
                 return mon_fail(cc, &at, "count", "a sequence has at most 4 monitors (a fault set's when= and until= count)", NULL, "use fewer monitors or conditions");
+            cond |= when ? 1u : 2u;
             const unsigned km = cc->nmon++, j = cc->fsm_n++;
             pos_save(cc, &cc->mon_at[km]);
             TRY(skip_arg(cc));
@@ -1867,7 +1886,7 @@ static int fs_kwargs(cc_t *cc, unsigned k)
         else confirm = x;
     }
     if ((every != SQ_NONE || confirm != SQ_NONE) && !cond)
-        return fail_tok(cc, SEQ_E_SYNTAX, &cc->tok, "every= and confirm= go with when= or until=", NULL, NULL, NULL);
+        return fail_tok(cc, SEQ_E_SYNTAX, &cc->tok, "every= and confirm= go with a sampled when= or until=", NULL, NULL, NULL);
     for (unsigned j = m0; j < cc->fsm_n; j++) { cc->fsm_args[j][0] = every; cc->fsm_args[j][1] = confirm; }
     return 0;
 }
@@ -1906,6 +1925,8 @@ static int parse_fset_decl(cc_t *cc)
     TRY(const_str(cc, cc->tmp, (size_t)n, &cc->fs_name_off[k]));
     TRY(advance(cc));
     cc->fs_dur[k] = SQ_NONE;
+    cc->fs_epin[k][0] = cc->fs_epin[k][1] = SQ_NONE;
+    cc->fs_eflags[k] = 0;
     TRY(fs_kwargs(cc, k));
     TRY(expect_op(cc, LX_RP, "`)`"));
     cc->fs_line[k] = t.line;
@@ -1979,7 +2000,9 @@ static int emit_deferred(cc_t *cc)
         pos_load(cc, &cc->fs_at[k]);
         const uint8_t ns = cc->nsyms;
         cc->nsyms = cc->fs_nsyms[k];
-        TRY(emit_step(cc, SQ_SEC_FSET, SQ_K_FSET, (uint16_t)k, cc->fs_line[k], 1, 0, cc->fs_name_off[k], cc->fs_dur[k] != SQ_NONE ? 1u : 0u, &cc->fs_dur[k]));
+        const uint16_t fa[3] = { cc->fs_dur[k], cc->fs_epin[k][0], cc->fs_epin[k][1] };
+        TRY(emit_step(cc, SQ_SEC_FSET, SQ_K_FSET, (uint16_t)k, cc->fs_line[k], 1, cc->fs_eflags[k], cc->fs_name_off[k],
+                      cc->fs_eflags[k] ? 3u : cc->fs_dur[k] != SQ_NONE ? 1u : 0u, fa));
         cc->fs_n = 0;
         cc->fs_in = 1;
         TRY(parse_suite(cc, SQ_SEC_FSET));

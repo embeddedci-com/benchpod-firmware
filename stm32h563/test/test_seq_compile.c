@@ -497,9 +497,12 @@ static void test_fault_sets(void)
     bad("def f(bp):\n    with fault_set(\"x\"):\n        bp.gpio(1).low(max_duration=1 * ms)\n", SEQ_E_SYNTAX, "timed body only", 3);
     good("def f(bp):\n    with fault_set(\"x\", when=bp.gpio(1).read() == 1, until=bp.adc_read(\"ext\") < 1.0, duration=5 * ms, every=1 * ms, confirm=2):\n"
          "        bp.gpio(2).low()\n    sleep(1 * ms)\n", 9);
-    bad("def f(bp):\n    with fault_set(\"x\", when=rising(1)):\n        bp.gpio(2).low()\n", SEQ_E_NOT_YET, "switched by rising()", 2);
+    good("def f(bp):\n    with fault_set(\"x\", when=rising(\"LA13\"), until=falling(13), duration=1 * ms):\n        bp.gpio(6).low()\n    sleep(1 * ms)\n", 5);
+    bad("def f(bp):\n    with fault_set(\"x\", when=rising(1)):\n        bp.gpio(2).low()\n    with fault_set(\"y\", when=falling(3)):\n        bp.gpio(4).low()\n",
+        SEQ_E_FSET, "one edge latch", 4);
+    bad("def f(bp):\n    with fault_set(\"x\", when=can_frame(0x100)):\n        bp.gpio(2).low()\n", SEQ_E_NOT_YET, "can_frame()", 2);
     bad("def f(bp):\n    with fault_set(\"x\", when=bp.gpio(1).read() == 1, repeat=True):\n        bp.gpio(2).low()\n", SEQ_E_NOT_YET, "repeat=True", 2);
-    bad("def f(bp):\n    with fault_set(\"x\", every=1 * ms):\n        bp.gpio(2).low()\n", SEQ_E_SYNTAX, "go with when=", 2);
+    bad("def f(bp):\n    with fault_set(\"x\", every=1 * ms):\n        bp.gpio(2).low()\n", SEQ_E_SYNTAX, "go with a sampled when=", 2);
     bad("def f(bp):\n    with fault_set(\"x\", when=bp.gpio(1).read() == 1, when=bp.gpio(1).read() == 0):\n        bp.gpio(2).low()\n", SEQ_E_SYNTAX, "given twice", 2);
     bad("def f(bp):\n    with fault_set(\"x\", when=bp.gpio(1).read() == 1, until=bp.gpio(1).read() == 0):\n        bp.gpio(2).low()\n"
         "    with fault_set(\"y\", when=bp.gpio(3).read() == 1, until=bp.gpio(3).read() == 0):\n        bp.gpio(4).low()\n"

@@ -62,6 +62,7 @@ typedef struct {
     bool bus_masters;          /* the running image has SWD, the SPI master and the I2C master: every image
                                   up to v64, FPGA_FEATURE_BUS_MASTERS from BUS_MASTERS_SPLIT_MIN_GW v65 */
     bool strobe;               /* STROBE_MIN_GW v70 + FPGA_FEATURE_STROBE: hard timing (the apply pulse) */
+    bool strobe_edge_busy;     /* STROBE_EDGE_BUSY_MIN_GW v71 + strobe: fault sets switched by an edge (bit 6, BUSY = the latch) */
 } gw_caps_t;
 
 /* The capabilities of a gateware version and FPGA_FEATURES byte.  Pure (host tests). */

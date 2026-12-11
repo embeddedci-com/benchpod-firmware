@@ -121,6 +121,9 @@ SEQ_PATH_TEXT static int p_hard_status(void *c, uint8_t st[4]) { (void)c; return
 
 /* Waits (phase 4): the edge latch, and whether the pod drives a pin (its function, or a GPIO output). */
 static int p_hard_edge(void *c, uint8_t cfg) { (void)c; return fpga_strobe_xfer(CMD_STROBE_EDGE, &cfg, 1u, NULL); }
+/* v71: an edge set's latch on BUSY (PG1) while STROBE_EDGE bit 6 is set: a GPIO read, no frame to defer the replay */
+static bool p_fs_edge_avail(void *c) { (void)c; return gw_caps()->strobe_edge_busy && fpga_strobe_init() == 0; }
+static int p_fs_edge_hit(void *c) { (void)c; return signal_engine_busy_line() ? 1 : 0; }
 static int p_wait_pin(void *c, unsigned la) { (void)c; return la_fn_drives(la_pins_fn(la), la_pins_gpio(la)) ? 1 : 0; }
 
 /* bp.uart.wait_for: the soft UART, armed for the wait unless a UART session holds it. As a UART session opens it:
@@ -184,6 +187,7 @@ static seq_ports_t k_ports = {
     .split_poll = p_split_poll, .split_pre = p_split_pre, .cap_facts = p_cap_facts, .cap = p_cap,
     .hard_avail = p_hard_avail, .hard_arm = p_hard_arm, .hard_fire = p_hard_fire, .hard_wait = p_hard_wait, .hard_status = p_hard_status,
     .hard_edge = p_hard_edge, .wait_pin = p_wait_pin, .uart = p_uart, .can = p_can,
+    .fs_edge_avail = p_fs_edge_avail, .fs_edge_hit = p_fs_edge_hit,
     .sleep_until = p_sleep_until, .serve = hw_worker_serve_light, .busy_head = hw_worker_busy_head, .serve_parts = hw_worker_serve_parts, .warm = seq_clock_warm, .misses = seq_clock_misses,
 };
 

@@ -583,6 +583,26 @@ static int h_hard_status(void *c, uint8_t st[4])
     g_hflags = 0;
     return 0;
 }
+/* gateware v71: STROBE_EDGE bit 6 replays the armed frames on the latch's edge (the timestamp the edge's), BUSY the latch.
+   g_no_v71: the gateware is older. g_edge_replay_at: the clock of the last such replay. */
+static bool g_no_v71;
+static uint64_t g_edge_replay_at;
+static unsigned g_edge_replays;
+static bool h_fs_edge_avail(void *c) { (void)c; return !g_no_v71; }
+static int h_fs_edge_hit(void *c)
+{
+    (void)c;
+    edge_check();
+    if (!(g_ecfg & 0x40u) || !g_ehit) return 0;
+    if (g_is_armed) {   /* the replay ran at the edge */
+        g_is_armed = false;
+        g_hcount = (uint8_t)((g_hcount + 1u) & 0x0Fu);
+        g_edge_replay_at = g_edge_at;
+        g_edge_replays++;
+        for (unsigned o = 0; o < g_armed.len; o += 1u + g_armed.b[o]) wire(g_armed.b + o + 1, g_armed.b[o]);
+    }
+    return 1;
+}
 /* the instruction cache's miss monitor: g_miss_val each read, the clears counted */
 static uint32_t g_miss_val, g_miss_clears;
 static void hard_reset(void)
@@ -591,6 +611,7 @@ static void hard_reset(void)
     g_hard = true; g_skew_clk = 0; g_arm_fail = g_hard_defer = false; g_is_armed = false; g_hflags = 0;
     g_miss_val = g_miss_clears = 0;
     g_unarmed_edges = g_applies = 0; seq_hard_k_cache = 0;
+    g_no_v71 = false; g_edge_replay_at = 0; g_edge_replays = 0;
 }
 
 /* the wake timer (phase 5b): the clock jumps to `at`, plus the RTOS's wake latency (the IRQ, the semaphore, the switch) */
@@ -624,6 +645,7 @@ static const seq_hooks_t k_pod = {
     .link_bit_ns = h_bit, .mask = h_mask, .unmask = h_unmask, .split_exec = h_split_exec, .split_post = h_split_post, .split_poll = h_split_poll, .split_pre = h_split_pre,
     .hard_avail = h_hard_avail, .hard_arm = h_hard_arm, .hard_fire = h_hard_fire, .hard_wait = h_hard_wait, .hard_status = h_hard_status,
     .hard_edge = h_hard_edge, .wait_pin = h_wait_pin, .uart = h_uart, .sleep_until = h_sleep_until, .misses = h_misses,
+    .fs_edge_avail = h_fs_edge_avail, .fs_edge_hit = h_fs_edge_hit,
 };
 
 static _Alignas(8) uint8_t g_work[SEQ_CC_WORK + 64];
@@ -2884,6 +2906,77 @@ static void test_fset_conditions(void)
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 
+/* 5c-1c: a fault set switched by an edge (gateware v71): the gateware replays its FPGA actions on the edge. */
+static void test_fset_edges(void)
+{
+    printf("  fault sets: when= and until= on an edge\n");
+    seq_run_t r; seq_err_t e;
+    hard_reset();
+    board();
+    const char *src = "def f(bp):\n    with fault_set(\"hi\", when=rising(\"LA13\"), duration=1 * ms):\n        bp.gpio(6).low()\n"
+                      "    try:\n        sleep(10 * ms)\n    finally:\n        pass\n";
+    g_edge_delay = 5u * (SEQ_TICKS_PER_S / 1000u);
+    CHECK(prep(&r, src, NULL, &e) == 0, "prepare: %s | %s", e.msg, e.fix);
+    CHECK(r.fs_edge == 0 && r.fsx && r.fsx->ecfg[0] == (0x40u | 0x10u | 12u) && r.fsx->elen[0] == 4u && r.fsx->ecov[0] == 1u,
+          "the set's arm image: edge %d cfg %02x len %u cov %u", r.fs_edge, r.fsx ? r.fsx->ecfg[0] : 0, r.fsx ? r.fsx->elen[0] : 0, r.fsx ? r.fsx->ecov[0] : 0);
+    seq_run_sync(&r);
+    const char *res = r.result ? r.result : "";
+    if (getenv("PEEK")) printf("%s\n", res);
+    const seq_fset_t *f = r.fsx ? &r.fsx->s[0] : NULL;
+    CHECK(!r.failed && g_edge_replays == 1u, "one replay on the edge: %u, %s", g_edge_replays, res);
+    CHECK(f && f->nsw == 2 && f->sw[0].src == SEQ_FSS_WHEN && (f->sw[0].edge & SEQ_FSE_EDGE) && f->sw[1].src == SEQ_FSS_DURATION, "switches: %s", res);
+    if (f && f->nsw == 2) {
+        const double te = (double)(int64_t)(g_edge_replay_at - r.t0b) * 1e6 / SEQ_TICKS_PER_S;
+        const double ton = f->sw[0].t_us + f->sw[0].t_ns / 1000.0;
+        CHECK(ton > te - 0.2 && ton < te + 0.3, "the switch at the edge's time: %.3f us, the edge %.3f us", ton, te);
+        CHECK(f->sw[1].t_us - f->sw[0].t_us >= 999 && f->sw[1].t_us - f->sw[0].t_us < 1070, "off 1 ms later: %ld us", (long)(f->sw[1].t_us - f->sw[0].t_us));
+    }
+    CHECK(strstr(res, "\"source\":\"when\"") && strstr(res, "\"edge\":true,\"level\":\"hard\""), "result: %s", res);
+    CHECK(g_ecfg == 0 && !g_is_armed, "the latch off and nothing armed after the run (cfg %02x)", g_ecfg);
+    CHECK(la_pins_fn(6) == LA_FN_NONE, "LA6 released again: fn %d", (int)la_pins_fn(6));
+    seq_run_free(&r);
+
+    /* the edge never comes: the set stays off, the latch off at the end */
+    hard_reset(); board();
+    g_edge_delay = 0;
+    CHECK(prep(&r, src, NULL, &e) == 0, "prepare: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(!r.failed && r.fsx && r.fsx->s[0].nsw == 0 && g_ecfg == 0 && g_edge_replays == 0, "no edge: no switch");
+    seq_run_free(&r);
+
+    /* until= on an edge: a step switches it on, the edge off (the restores replayed) */
+    hard_reset(); board();
+    g_edge_delay = 3u * (SEQ_TICKS_PER_S / 1000u);
+    CHECK(prep(&r, "def f(bp):\n    with fault_set(\"x\", until=falling(13)):\n        bp.gpio(6).high()\n"
+                   "    try:\n        fault_on(\"x\")\n        sleep(10 * ms)\n    finally:\n        pass\n", NULL, &e) == 0, "prepare until: %s | %s", e.msg, e.fix);
+    seq_run_sync(&r);
+    res = r.result ? r.result : "";
+    if (getenv("PEEK")) printf("%s\n", res);
+    f = r.fsx ? &r.fsx->s[0] : NULL;
+    CHECK(!r.failed && f && f->nsw == 2 && f->sw[1].src == SEQ_FSS_UNTIL && (f->sw[1].edge & SEQ_FSE_EDGE) && g_edge_replays == 1u, "until: %s", res);
+    CHECK(la_pins_fn(6) == LA_FN_NONE, "LA6 released by the replayed restore: fn %d", (int)la_pins_fn(6));
+    seq_run_free(&r);
+
+    /* refusals: gateware older than v71, require="hard", an edge wait, start_on */
+    hard_reset(); board();
+    g_no_v71 = true;
+    CHECK(prep(&r, src, NULL, &e) == SEQ_E_FSET && !strcmp(e.bp, "gateware"), "v70: %d %s %s", e.code, e.bp, e.msg);
+    g_no_v71 = false;
+    seq_opts_t o = opts(NULL, NULL, SEQ_REQ_HARD, false);
+    CHECK(prep(&r, "def f(bp):\n    with fault_set(\"hi\", when=rising(13)):\n        bp.gpio(6).low()\n    try:\n        sleep(1 * ms)\n"
+                   "        bp.gpio(7).high()\n    finally:\n        pass\n", &o, &e) == SEQ_E_SCHEDULE && !strcmp(e.bp, "latch_in_use"),
+          "require hard: %d %s %s", e.code, e.bp, e.msg);
+    CHECK(prep(&r, "def f(bp):\n    with fault_set(\"hi\", when=rising(13)):\n        bp.gpio(6).low()\n    try:\n"
+                   "        bp.wait_for(rising(5), timeout=5 * ms)\n    finally:\n        pass\n", NULL, &e) == SEQ_E_WAIT && !strcmp(e.bp, "latch_in_use"),
+          "edge wait: %d %s %s", e.code, e.bp, e.msg);
+    /* the body's bounded steps stay (the hard pass skipped): a gpio step is bounded, not hard */
+    CHECK(prep(&r, "def f(bp):\n    with fault_set(\"hi\", when=rising(13)):\n        bp.gpio(6).low()\n    try:\n        sleep(1 * ms)\n"
+                   "        bp.gpio(7).high()\n    finally:\n        pass\n", NULL, &e) == 0, "bounded body: %s", e.msg);
+    for (unsigned i = 0; i < r.nsteps; i++) if (r.steps[i].sec == SQ_SEC_BODY && r.steps[i].kind == SQ_K_CALL) CHECK(r.steps[i].level == SEQ_LV_BOUNDED, "step %u level %u", i, r.steps[i].level);
+    seq_run_free(&r);
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
 static void test_safety(void)
 {
     printf("  safety: monitors, safe_state, max_misses\n");
@@ -3152,6 +3245,7 @@ int main(void)
     test_safety();
     test_fset_restore_pins();
     test_fset_conditions();
+    test_fset_edges();
     test_wake_steps();
     test_trip_no_yield();
     test_task_hard();

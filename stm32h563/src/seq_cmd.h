@@ -58,6 +58,9 @@ typedef struct {
     int  (*hard_status)(void *ctx, uint8_t st[4]);
     /* Waits on an LA edge (seq_hooks_t, phase 4); NULL: wait_for and start_on are refused. */
     int  (*hard_edge)(void *ctx, uint8_t cfg);
+    /* Fault sets switched by an edge (seq_hooks_t, gateware v71); NULL: refused. */
+    bool (*fs_edge_avail)(void *ctx);
+    int  (*fs_edge_hit)(void *ctx);
     int  (*wait_pin)(void *ctx, unsigned la);
     int  (*uart)(void *ctx, int op, unsigned rx, unsigned tx, uint32_t baud, uint8_t *buf, size_t cap);
     int  (*can)(void *ctx, int op, uint8_t *buf, size_t cap);
