@@ -1683,6 +1683,8 @@ static bool console_seq_ok(const char *v)
 
 void console_exec_hw(char *cmd, console_out_t out, void *ctx)
 {
+    cmd += strspn(cmd, " \t");   /* leading blanks: the guard and the parsers below see the command word */
+
     /* while a sequence runs (async, a timeline) only the commands that read answer, as JSON commands get
        seq_running (BP0105): checked before any parsing, wifi-set's included */
     if (seq_cmd_running()) {
