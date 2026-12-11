@@ -9,6 +9,7 @@ double sdw_round(double x);
 long long sdw_llround(double x);
 double sdw_fmod(double x, double y);
 double sdw_ldexp(double x, int n);
+__int128 sdw_multi3(__int128 a, __int128 b);
 
 static uint64_t bits(double d) { uint64_t u; memcpy(&u, &d, 8); return u; }
 static double from_bits(uint64_t u) { double d; memcpy(&d, &u, 8); return d; }
@@ -56,6 +57,17 @@ int main(void) {
         int n = (int)(next() % 2400) - 1200;
         if (!same(sdw_ldexp(x, n), ldexp(x, n))) { if (fails++ < 20) printf("FAIL ldexp(%.17g, %d)\n", x, n); }
     }
-    printf("%s: shim math (round, llround, fmod, ldexp) against libm, %d failure(s)\n", fails ? "FAIL" : "PASS", fails);
+    /* the 128-bit multiply against the host's, edge values and random ones (int64 products overflow-checked) */
+    static const int64_t iedge[] = { 0, 1, -1, 2, -2, INT64_MAX, INT64_MIN, INT64_MAX - 1, INT64_MIN + 1, 3037000499, 3037000500,
+                                    -3037000500, 4294967295, 4294967296, -4294967296 };
+    const int ne = (int)(sizeof(iedge) / sizeof(iedge[0]));
+    for (int i = 0; i < ne * ne + 200000; i++) {
+        __int128 a, b;
+        if (i < ne * ne) { a = iedge[i / ne]; b = iedge[i % ne]; }
+        else { a = (__int128)(((unsigned __int128)next() << 64) | next()); b = (__int128)(((unsigned __int128)next() << 64) | next());
+               if (i & 1) { a = (int64_t)next(); b = (int64_t)next(); } }
+        if (sdw_multi3(a, b) != (__int128)((unsigned __int128)a * (unsigned __int128)b)) { if (fails++ < 20) printf("FAIL multi3 #%d\n", i); }
+    }
+    printf("%s: shim math (round, llround, fmod, ldexp, multi3) against libm and the host, %d failure(s)\n", fails ? "FAIL" : "PASS", fails);
     return fails != 0;
 }
