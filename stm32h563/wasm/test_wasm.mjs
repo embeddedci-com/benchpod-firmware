@@ -69,6 +69,15 @@ for (const line of lines) {
   for (const n of numbers(got)) if (String(Number(n)) !== n) fail(`${what}: number ${n} prints as ${Number(n)} in JS`);
 }
 
+// Fault-set and stimulus refusals: the pod's code name and reason.
+for (const [src, code, reason] of [
+  ["def f(bp):\n    with fault_set(\"x\"):\n        bp.ping()\n    sleep(1 * ms)\n", "seq_fault_set_unavailable", "action"],
+  ["def f(bp):\n    try:\n        stimulus(\"dac1\", step(1))\n    finally:\n        pass\n", "seq_stimulus_unavailable", "target"],
+]) {
+  const r = JSON.parse(sd.seqCompileRaw(src, 0));
+  if (r.ok || r.code !== code || r.reason !== reason) fail(`refusal ${code}: ${JSON.stringify(r).slice(0, 200)}`);
+}
+
 // The five library sensors.
 const want = { bme280: "i2c", bmp280: "i2c", sht4x: "i2c", mpu6050: "i2c", gps_nmea: "uart" };
 for (const [name, kind] of Object.entries(want)) {

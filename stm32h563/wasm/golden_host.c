@@ -299,6 +299,12 @@ static void seq_cases(void) {
         "def f(bp):\n    x = 1 +\n",
         "def f(bp):\n    bp.gpio.write(\"A\", 1, 2, 3, 4, 5)\n",
         "def f(bp):\n    check(1 < 2 < 3, \"chain\")\n",
+        "def f(bp):\n    with fault_set(\"x\"):\n        bp.ping()\n    sleep(1 * ms)\n",
+        "def f(bp):\n    try:\n        stimulus(\"dac1\", step(1))\n    finally:\n        pass\n",
+        "def f(bp, level=0):\n    with safe_state():\n        bp.dac_output(\"cal1\", level)\n    try:\n        level = 3.3\n        bp.dac_output(\"cal1\", level)\n"
+        "    finally:\n        bp.dac_stop()\n",
+        "def f(bp):\n    a0 = 1\n    a1 = a0 + 1\n    a2 = a1 + 1\n    a3 = a2 + 1\n    a4 = a3 + 1\n    a5 = a4 + 1\n    a6 = a5 + 1\n"
+        "    a7 = a6 + 1\n    a8 = a7 + 1\n    sleep(a8 * ms)\n",
         "",
     };
     for (unsigned i = 0; i < sizeof(ok) / sizeof(ok[0]); i++) { c_seq(ok[i], 0); c_seq(ok[i], 41); }
