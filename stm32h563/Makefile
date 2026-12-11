@@ -898,7 +898,9 @@ $(BUILD_DIR)/altcp_tls_mbedtls_bp.o: CFLAGS += -DMBEDTLS_ALLOW_PRIVATE_ACCESS \
 # libscpi's SCPI_ErrorTranslate is one switch over error codes 0..-800 (121 cases); GCC's
 # switch conversion turns it into an 801-entry pointer table (CSWTCH, 3.2 KB). A compare tree
 # at -Os is plenty for an error lookup: the file's code and tables go from 3.6 KB to 2.1 KB.
-$(BUILD_DIR)/error.o: CFLAGS += -Os -fno-tree-switch-conversion
+$(BUILD_DIR)/error.o: CFLAGS += -Os -fno-tree-switch-conversion -DSCPI_USER_CONFIG=1
+# ... and only the texts of the codes that can be pushed (config/scpi_user_config.h).
+$(BUILD_DIR)/error.o: config/scpi_user_config.h
 # The pin programmers (prog_flash) run at the chip's pace, not the CPU's: -Os keeps the five
 # protocols and their job within the flash budget (docs/design/memory-budget.md).
 $(BUILD_DIR)/prog_desc.o $(BUILD_DIR)/prog_flash.o $(BUILD_DIR)/prog_job.o $(BUILD_DIR)/prog_wire.o $(BUILD_DIR)/prog_reply.o $(BUILD_DIR)/command_handler_prog.o \
