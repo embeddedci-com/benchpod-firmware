@@ -5292,7 +5292,7 @@ queue is dropped, then `safe_state` and `finally`. `clock`, `tl_push`, `tl_poll`
 answered between the run's steps, like `status`.
 
 Not on a timeline: `capture`, `start_on`, `trigger_out`, `mark_steps`, monitors and tasks (`BP0099`).
-Feature `sequence_timeline` (rev 42).
+Feature `sequence_timeline` (rev 43).
 
 ### Commands a sequence can call
 
