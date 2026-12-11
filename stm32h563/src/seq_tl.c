@@ -6,6 +6,7 @@
 #include "seq_tl.h"
 #include "seq_run.h"
 #include "seq_builtins.h"
+#include "seq_cmd.h"   /* seq_fail_t: a refusal as seq_cmd sends it */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -637,9 +638,7 @@ static void stop_on(seq_run_t *r, seq_tl_t *tl, unsigned cat, unsigned step, con
 static void pod_stats(const seq_tl_args_t *a, uint32_t t0, bool push)
 {
     const seq_run_t *r = a->r;
-    const uint32_t t1 = r->h.ticks ? r->h.ticks(r->h.ctx) : 0u, op = t1 - t0, us = SEQ_TICKS_PER_S / 1000000u;
-    seq_srv_mark[1] = t0;
-    seq_srv_mark[2] = t1;
+    const uint32_t op = r->h.ticks ? r->h.ticks(r->h.ctx) - t0 : 0u, us = SEQ_TICKS_PER_S / 1000000u;
     bp_emit(a->e, ",\"pod\":{\"xip_us\":%lu,\"reused\":%s,\"op_us\":%lu,\"srv_est_us\":%lu,\"srv_est_short_us\":%lu,\"served\":%lu",
             (unsigned long)a->xip_us, a->xip_reused ? "true" : "false", (unsigned long)(op / us),
             (unsigned long)(seq_serve_est / us), (unsigned long)(seq_serve_est_s / us), (unsigned long)r->y_served);
@@ -648,8 +647,6 @@ static void pod_stats(const seq_tl_args_t *a, uint32_t t0, bool push)
        (hw_worker_serve_light: 12 held, 13 more queued, 14 the run's own connection, 15 not a light command, below 12
        the worker's other work) and its first bytes */
     /* the slowest answer between items so far, in parts (us): before it, taking it off the queue, handling it */
-    bp_emit(a->e, ",\"prev_us\":[%lu,%lu,%lu]", (unsigned long)(seq_srv_last[0] / us), (unsigned long)(seq_srv_last[1] / us),
-            (unsigned long)(seq_srv_last[2] / us));
     bp_emit(a->e, ",\"srv_parts_us\":[%lu,%lu,%lu]", (unsigned long)(r->y_parts[0] / 1000u), (unsigned long)(r->y_parts[1] / 1000u),
             (unsigned long)(r->y_parts[2] / 1000u));
     bp_emit(a->e, ",\"busy\":%lu,\"busy_kind\":%u,\"busy_head\":", (unsigned long)r->y_busy, (unsigned)r->y_busy_kind);
@@ -946,7 +943,21 @@ static int op_close(seq_tl_args_t *a)
     return 0;
 }
 
+static int tl_op(seq_tl_args_t *a);
+
+/* The op, its refusal into a->fail (here, not in seq_cmd.c: resident flash). */
 int seq_tl_op(seq_tl_args_t *a)
+{
+    const int rc = tl_op(a);
+    seq_fail_t *f = (seq_fail_t *)a->fail;
+    if (rc == 0 || !f) return rc;
+    if (a->code == SEQ_E_OPTS) { f->kind = SEQ_X_BAD; snprintf(f->msg, sizeof(f->msg), "%s", a->msg); return rc; }
+    f->kind = SEQ_X_ERR; f->err.code = a->code; f->err.step = (int16_t)a->a; f->err.other = (int16_t)a->b;
+    snprintf(f->err.msg, sizeof(f->err.msg), "%s", a->msg);
+    return rc;
+}
+
+static int tl_op(seq_tl_args_t *a)
 {
     a->code = 0;
     a->msg[0] = 0;

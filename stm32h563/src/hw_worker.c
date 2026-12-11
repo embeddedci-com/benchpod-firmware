@@ -1,6 +1,5 @@
 #include "hw_worker.h"
 #include "seq_clock.h"         /* seq_clock_kick */
-extern uint32_t seq_srv_mark[4], seq_srv_last[3];   /* seq_run.c */
 #include "lan_tls.h"
 #include "boot_guard.h"
 #include "command_handler.h"
@@ -283,14 +282,8 @@ int hw_worker_serve_light(int skip_conn) {
             const uint32_t t1 = seq_clock_ticks();
             if (xQueueReceive(s_q, &w, 0) != pdTRUE) break;
             const uint32_t t2 = seq_clock_ticks();
-            seq_srv_mark[0] = t2;
             command_handler_process(w.conn_id, w.data, w.len);
-            const uint32_t t3 = seq_clock_ticks();
-            s_parts[0] = t1 - t0; s_parts[1] = t2 - t1; s_parts[2] = t3 - t2;
-            /* a timeline op's parts: its marks fall inside this answer (seq_run.h) */
-            const uint32_t *m = seq_srv_mark;
-            const bool tl = (int32_t)(m[1] - t2) >= 0 && (int32_t)(m[2] - m[1]) >= 0 && (int32_t)(t3 - m[2]) >= 0;
-            seq_srv_last[0] = tl ? m[1] - t2 : 0u; seq_srv_last[1] = tl ? m[2] - m[1] : 0u; seq_srv_last[2] = tl ? t3 - m[2] : 0u;
+            s_parts[0] = t1 - t0; s_parts[1] = t2 - t1; s_parts[2] = seq_clock_ticks() - t2;
             rc = 1;
             n++;
             continue;

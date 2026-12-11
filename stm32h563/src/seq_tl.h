@@ -144,6 +144,8 @@ typedef struct seq_tl_args {
        the image in RAM. Sent in push and poll replies ("pod") with the op's time and the serve estimate. */
     uint32_t    xip_us;
     bool        xip_reused;
+    /* in: where a refusal goes as the command layer sends it (seq_cmd.h seq_fail_t; NULL: only code and msg) */
+    void       *fail;
 } seq_tl_args_t;
 
 /* seq_tl.c */
