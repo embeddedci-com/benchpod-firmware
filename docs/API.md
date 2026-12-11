@@ -4759,7 +4759,10 @@ def charge(bp):
 **`with safe_state():`** comes after `with setup():` and before the body. It holds at most 16 calls and
 `sleep()`s (at most 100 ms of sleep in all), no reads, checks or flow. Allowed calls: `gpio` high, low,
 set, open_drain, input and release, `trigger_out`, `dac_output` with a level, `dac_stop`, `power_off`,
-`current_out`, `set_reset`, `can.write` and the `sensor` fault and stop calls. It runs only on an
+`current_out`, `set_reset`, `can.write` and the `sensor` fault and stop calls. A name it reads must not be
+assigned again after it (in the body, a task or `finally`): it would see the later value, so the compile
+refuses it with `BP0099` `seq_not_supported_yet` (give the later value another name). The same holds for a
+monitor's condition and a fault set's actions, `when=` and `until=`. It runs only on an
 emergency during the body, then `finally` runs:
 
 | `safe_state.reason` | Trigger |
