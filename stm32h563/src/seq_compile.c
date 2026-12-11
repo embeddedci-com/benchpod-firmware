@@ -17,18 +17,23 @@
 #define CC_TMP    512u
 #define CC_ARGS   12u
 #define CC_DEPTH  14u        /* operand stack depth the evaluator accepts is 16 */
-/* The compiler recurses on the pod's hw worker stack (12 KB; the command layer above seq_compile already holds
-   about 6.1 KB of it). Both recursions are bounded so the deepest compile leaves about 1.5 KB of it free, from the
-   frames -fstack-usage gives for the release build (arm-none-eabi-gcc -Os, 2026-12-09):
-   - blocks (if, for, while, deadline): parse_stmt 304 + parse_block 32 bytes a level, at most CC_BLOCKS inside each
-     other, and the innermost statement's parse_stmt and parse_call (376) and parse_expr_post (72) on top;
+/* The compiler recurses on the pod's hw worker stack (12 KB). Every recursion is bounded; the frames are those
+   -fstack-usage gives for the release build (build/seq_compile.su, arm-none-eabi-gcc -Os, 2026-12-11):
+   - above seq_compile: the worker, the command layer, op_compile and the XIP call, about 3.5 KB;
+   - seq_compile 48, parse_function 192, parse_suite 16;
+   - blocks and calls, at most CC_BLOCKS inside each other: a for, if or while level is parse_stmt 200 (the for's
+     header is in for_head, off the recursion) + parse_if or parse_while 88 to 112 + parse_block 24; a deadline 328;
+     a call (at most 3) parse_stmt + call_stmt 32 + inline_call 120 + parse_suite 16, 368. The deepest: 3 calls and
+     2 while loops, 1.78 KB;
+   - the innermost statement: parse_stmt and parse_call 392, then for a stimulus parse_stimulus 176 and parse_seg
+     240 a level (seg_repeat nests at most 4 deep: 5 levels, 1.2 KB);
    - an expression: nest_in counts its frames in units of 28 bytes, at most CC_NEST units (1344 bytes): parse_bin 80
-     (CC_W_BIN), parse_unary with the atom inlined 56 (CC_W_ATOM, also for a sign and for **), parse_fn 80 (abs, min,
-     max, round), parse_list 152, and a read hoisted out of the expression with its call, 528 (parse_hoist,
+     (CC_W_BIN), parse_unary with the atom inlined 40 (CC_W_ATOM, also for a sign and for **), parse_fn 80 (abs, min,
+     max, round), parse_list 120, and a read hoisted out of the expression with its call, 528 (parse_hoist,
      parse_call, parse_expr_post). Eight brackets inside each other fit;
    - at the bottom, constant folding (fold_range, the evaluator, sd_pow: about 750 bytes).
-   Worst case: 6.1 + 0.03 (parse_suite) + 1.84 (5 blocks) + 0.75 (statement, call, parse_expr_post) + 1.34 + 0.75 =
-   10.8 KB of 12 KB. A changed frame wants these numbers measured again (build/seq_compile.su). */
+   Worst case: 3.5 + 0.26 + 1.78 + 0.2 + 0.57 + 1.2 + 1.34 + 0.75 = 9.6 KB of 12 KB. A changed frame wants these
+   numbers measured again. */
 #define CC_NEST    48u
 #define CC_W_BIN    3u
 #define CC_W_ATOM   2u
@@ -835,7 +840,7 @@ CC_NOINLINE static int parse_list(cc_t *cc, ety_t *ty)
     cc->in_list = 0;
     cc->nest = (uint8_t)(cc->nest - CC_W_LIST);
     uint16_t off;
-    seq_val_t lv = { SQ_TY_LIST, (uint16_t)n, 0, (const uint8_t *)vals };
+    seq_val_t lv = { .t = SQ_TY_LIST, .n = (uint16_t)n, .p = (const uint8_t *)vals };
     TRY(const_val(cc, &lv, &off));
     TRY(ex_k(cc, &t, off));
     ty->ty = SQ_TY_LIST;
@@ -1466,8 +1471,9 @@ static int parse_if(cc_t *cc, uint8_t sec)
     return 0;
 }
 
-/* for NAME in range(stop) / range(start, stop[, step]): the bounds are known before the run. */
-static int parse_for(cc_t *cc, uint8_t sec)
+/* for NAME in range(stop) / range(start, stop[, step]): the bounds are known before the run. The header, up to the
+   LOOP step and the variable, off parse_for's frame (each loop level holds that one). */
+CC_NOINLINE static int for_head(cc_t *cc, uint8_t sec, cc_sym_t **sym)
 {
     const seq_tok_t t = cc->tok;
     TRY(advance(cc));
@@ -1512,7 +1518,6 @@ static int parse_for(cc_t *cc, uint8_t sec)
     if (cc->loops >= SQ_NEST_MAX) return fail_s(cc, &t, "loops nest too deeply (at most 4)", "flatten the loops");
     const uint8_t slot = cc->loops;
     TRY(emit_step(cc, sec, SQ_K_LOOP, 0, t.line, t.col, (uint8_t)(slot << 4), SQ_NONE, 3, args));
-    const uint16_t lrec = cc->last_rec, lidx = (uint16_t)(cc->nsteps - 1u);
     TRY(flow_push(cc, &t, CF_FOR, cc->nsteps, slot));
     /* the variable */
     cc_sym_t *s = sym_find(cc, vn);
@@ -1525,12 +1530,23 @@ static int parse_for(cc_t *cc, uint8_t sec)
     }
     s->is_param = 2; s->idx = slot; s->ty = SQ_TY_NUM; s->defer = 0; s->gone = 0; s->pl = cc->npl;
     s->lvl = (uint8_t)(cc->lvl + 1u); s->loops = (uint8_t)(cc->loops + 1u);
+    *sym = s;
+    return 0;
+}
+
+static int parse_for(cc_t *cc, uint8_t sec)
+{
+    const uint16_t line = cc->tok.line, col = cc->tok.col;
+    cc_sym_t *s;
+    TRY(for_head(cc, sec, &s));
+    const uint8_t slot = cc->loops;
+    const uint16_t lrec = cc->last_rec, lidx = (uint16_t)(cc->nsteps - 1u);
     cc->loops++;
     TRY(parse_block(cc, sec));
     cc->loops--;
     cc_flow_t *f = &cc->fl[--cc->nfl];
     flow_patch(cc, f->cont, f->ncont, cc->nsteps);
-    TRY(emit_step(cc, sec, SQ_K_LOOP_END, lidx, t.line, t.col, (uint8_t)(slot << 4), SQ_NONE, 0, NULL));
+    TRY(emit_step(cc, sec, SQ_K_LOOP_END, lidx, line, col, (uint8_t)(slot << 4), SQ_NONE, 0, NULL));
     set_id(cc, lrec, cc->nsteps);
     flow_patch(cc, f->brk, f->nbrk, cc->nsteps);
     s->gone = 1; s->is_param = 0;

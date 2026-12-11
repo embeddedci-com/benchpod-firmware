@@ -142,6 +142,25 @@ static int pin_value(seq_run_t *r, const seq_val_t *v, long *out)
 /* An argument's name in messages: the SDK's and the wiring profile's word (the compiler takes both). */
 static const char *arg_word(const char *n) { return strcmp(n, "rail") ? n : "supply"; }
 
+/* A call's arguments as build_call evaluated them, for its kind checks and its request (build_req): the parts with large
+   buffers are functions of their own, so the frame under the evaluator (a chain of locals recurses there, on the hw
+   worker's stack) stays small. The deepest prepare (-fstack-usage, 2026-12-11): about 4.1 KB above seq_prepare, then
+   seq_prepare 168 + prepare 808 + build_call 464 + 9 evaluator frames of 368 (a chain of 8 locals, the most the
+   compiler accepts: SQ_CHAIN_MAX) + sd_pow, about 8.8 KB of the 12 KB. */
+#define PREP_NOINLINE __attribute__((noinline))
+typedef struct {
+    seq_val_t av[8];
+    uint8_t   have[8], dyn[8];
+    unsigned  ndyn;
+    seq_dyn_t dv[SEQ_DYN_MAX];
+    long      pin0;
+    char      step_txt[24];
+} bc_args_t;
+
+PREP_NOINLINE static int check_arg(seq_run_t *r, bc_args_t *a, unsigned k, const seq_bargc_t *ac, const seq_bargr_t *ar,
+                                   seq_pstep_t *st, unsigned idx, seq_err_t *e, uint16_t *pins);
+PREP_NOINLINE static int build_req(seq_run_t *r, const bc_args_t *a, const uint8_t *rec, seq_pstep_t *st, unsigned idx, seq_err_t *e);
+
 static int build_call(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, seq_pstep_t *st, unsigned idx, seq_err_t *e,
                       uint16_t *pins)
 {
@@ -149,16 +168,15 @@ static int build_call(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, se
     const unsigned bi = sq_u16(rec + 6);
     if (bi >= SEQ_NBUILTIN) return perr(e, SEQ_E_TABLE, st, (int)idx, "the sequence refers to a command this pod does not have", NULL, NULL, "compile it again");
     const seq_bname_t *bn = &k_seq_names[bi];
-    const seq_bdef_t *bd = &k_seq_def[bi];
     const unsigned nargs = rec[12];
-    char step_txt[24];
-    snprintf(step_txt, sizeof(step_txt), "bp.%s", bn->name);
-
-    seq_val_t av[8];
-    uint8_t have[8], dyn[8];
-    unsigned ndyn = 0;
-    seq_dyn_t dv[SEQ_DYN_MAX];
-    long pin0 = -1;
+    bc_args_t a;
+    snprintf(a.step_txt, sizeof(a.step_txt), "bp.%s", bn->name);
+    const char *const step_txt = a.step_txt;
+    seq_val_t *const av = a.av;
+    uint8_t *const have = a.have, *const dyn = a.dyn;
+    seq_dyn_t *const dv = a.dv;
+    a.ndyn = 0;
+    a.pin0 = -1;
     for (unsigned k = 0; k < bn->nargs && k < 8u; k++) {
         const seq_bargc_t *ac = &k_seq_argc[bn->a0 + k];
         const seq_bargr_t *ar = &k_seq_argr[bn->a0 + k];
@@ -180,16 +198,16 @@ static int build_call(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, se
             char et[96];
             int rc = seq_eval(env, ex, &av[k], et, sizeof(et));
             if (rc == SEQ_EV_DEFER) {   /* known only during the run: a number written into the request then */
-                if ((ac->kind != SEQ_K_NUM && ac->kind != SEQ_K_INT && ac->kind != SEQ_K_BOOL) || ndyn >= SEQ_DYN_MAX)
+                if ((ac->kind != SEQ_K_NUM && ac->kind != SEQ_K_INT && ac->kind != SEQ_K_BOOL) || a.ndyn >= SEQ_DYN_MAX)
                     return perr(e, SEQ_E_BAD_ARG, st, (int)idx, step_txt, ": only a number argument can use a value read or computed during the run", NULL,
                                 "branch on the value instead: if v > 1.5: bp.gpio(5).high() else: ...");
                 dyn[k] = 1;
-                memset(&dv[ndyn], 0, sizeof(dv[ndyn]));
-                dv[ndyn].expr = ex;
-                dv[ndyn].scale = ar->scale;
-                dv[ndyn].fmt = ac->kind == SEQ_K_BOOL ? ((ac->flags & SEQ_AF_BOOL01) ? SEQ_DYN_BOOL01 : SEQ_DYN_BOOL)
-                             : (ac->kind == SEQ_K_NUM && !ar->scale) ? SEQ_DYN_NUM : SEQ_DYN_INT;
-                ndyn++;
+                seq_dyn_t *d = &dv[a.ndyn++];
+                memset(d, 0, sizeof(*d));
+                d->expr = ex;
+                d->scale = ar->scale;
+                d->fmt = ac->kind == SEQ_K_BOOL ? ((ac->flags & SEQ_AF_BOOL01) ? SEQ_DYN_BOOL01 : SEQ_DYN_BOOL)
+                       : (ac->kind == SEQ_K_NUM && !ar->scale) ? SEQ_DYN_NUM : SEQ_DYN_INT;
                 av[k].t = SQ_TY_NUM;   /* the checks below see 0 */
                 rc = SEQ_EV_OK;
             }
@@ -224,63 +242,89 @@ static int build_call(seq_run_t *r, const seq_env_t *env, const uint8_t *rec, se
             return perr(e, SEQ_E_BAD_ARG, st, (int)idx, na, NULL, NULL, "pass it");
         }
         if (!have[k]) continue;
-        /* checks by kind */
-        char m[SEQ_MSG_MAX];
-        switch (ac->kind) {
-        case SEQ_K_PIN: {
-            long pv;
-            int rc = pin_value(r, &av[k], &pv);
-            if (rc == -2) {
-                char nm[40]; size_t n = av[k].n < sizeof(nm) - 1u ? av[k].n : sizeof(nm) - 1u;
-                memcpy(nm, av[k].p, n); nm[n] = '\0';
-                snprintf(m, sizeof(m), "%s: `%s` is not a pin and the wiring has no entry of that name", step_txt, nm);
-                return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "use 1..14, \"LA5\", a name from the pod's default wiring profile, or send a wiring map with the run");
-            }
-            if (rc) { snprintf(m, sizeof(m), "%s: `%s` must be an LA channel 1..14", step_txt, ac->name); return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "use 1..14 or \"LA5\""); }
-            av[k].t = SQ_TY_NUM; av[k].num = (double)pv;
-            *pins |= (uint16_t)(1u << (pv - 1));
-            if (k == 0) pin0 = pv;
-            break;
-        }
-        case SEQ_K_INT: case SEQ_K_BOOL:
-            if (av[k].t != SQ_TY_NUM || av[k].num != floor(av[k].num)) {
-                if (!(ac->kind == SEQ_K_INT && ar->scale && av[k].t == SQ_TY_NUM)) {
-                    snprintf(m, sizeof(m), "%s: `%s` must be %s", step_txt, ac->name, ac->kind == SEQ_K_BOOL ? "True or False" : "a whole number");
-                    return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "see the sequence commands list");
-                }
-            }
-            break;
-        case SEQ_K_NUM:
-            if (av[k].t != SQ_TY_NUM) { snprintf(m, sizeof(m), "%s: `%s` must be a number", step_txt, ac->name); return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "see the sequence commands list"); }
-            break;
-        case SEQ_K_STR:
-            if (av[k].t != SQ_TY_STR) { snprintf(m, sizeof(m), "%s: `%s` must be text", step_txt, ac->name); return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "see the sequence commands list"); }
-            if (ar->vals) {
-                bool ok = false;
-                for (const char *const *v = ar->vals; *v; v++) if (strlen(*v) == av[k].n && !memcmp(*v, av[k].p, av[k].n)) ok = true;
-                if (!ok) {
-                    char list[100] = "";
-                    for (const char *const *v = ar->vals; *v; v++) { size_t l = strlen(list); snprintf(list + l, sizeof(list) - l, "%s%s", l ? ", " : "", *v); }
-                    char om[24 + 20 + sizeof(list) + 24];   /* every part at its longest: no truncation here, perr keeps SEQ_MSG_MAX */
-                    snprintf(om, sizeof(om), "%s: `%.20s` must be one of %s", step_txt, arg_word(ac->name), list);
-                    return perr(e, SEQ_E_BAD_ARG, st, (int)idx, om, NULL, NULL, "see the sequence commands list");
-                }
-            }
-            break;
-        default:   /* bytes, list */
-            if (av[k].t != SQ_TY_BYTES && av[k].t != SQ_TY_LIST) { snprintf(m, sizeof(m), "%s: `%s` must be bytes or a list of numbers", step_txt, ac->name); return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "use b\"...\" or [1, 2, 3]"); }
-            if (av[k].t == SQ_TY_LIST)
-                for (unsigned q = 0; q < av[k].n; q++) {
-                    double d; memcpy(&d, av[k].p + 8u * q, 8);
-                    if (ac->kind == SEQ_K_BYTES && (d < 0 || d > 255 || d != floor(d))) {
-                        snprintf(m, sizeof(m), "%s: `%s` holds bytes 0..255", step_txt, ac->name);
-                        return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "each value must be a whole number 0..255");
-                    }
-                }
-            break;
-        }
+        const int rc = check_arg(r, &a, k, ac, ar, st, idx, e, pins);
+        if (rc) return rc;
     }
+    return build_req(r, &a, rec, st, idx, e);
+}
 
+/* An argument against its kind (pins resolved to numbers, the pin mask in *pins). */
+PREP_NOINLINE static int check_arg(seq_run_t *r, bc_args_t *a, unsigned k, const seq_bargc_t *ac, const seq_bargr_t *ar,
+                                   seq_pstep_t *st, unsigned idx, seq_err_t *e, uint16_t *pins)
+{
+    seq_val_t *const av = a->av;
+    const char *const step_txt = a->step_txt;
+    /* checks by kind */
+    char m[SEQ_MSG_MAX];
+    switch (ac->kind) {
+    case SEQ_K_PIN: {
+        long pv;
+        int rc = pin_value(r, &av[k], &pv);
+        if (rc == -2) {
+            char nm[40]; size_t n = av[k].n < sizeof(nm) - 1u ? av[k].n : sizeof(nm) - 1u;
+            memcpy(nm, av[k].p, n); nm[n] = '\0';
+            snprintf(m, sizeof(m), "%s: `%s` is not a pin and the wiring has no entry of that name", step_txt, nm);
+            return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "use 1..14, \"LA5\", a name from the pod's default wiring profile, or send a wiring map with the run");
+        }
+        if (rc) { snprintf(m, sizeof(m), "%s: `%s` must be an LA channel 1..14", step_txt, ac->name); return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "use 1..14 or \"LA5\""); }
+        av[k].t = SQ_TY_NUM; av[k].num = (double)pv;
+        *pins |= (uint16_t)(1u << (pv - 1));
+        if (k == 0) a->pin0 = pv;
+        break;
+    }
+    case SEQ_K_INT: case SEQ_K_BOOL:
+        if (av[k].t != SQ_TY_NUM || av[k].num != floor(av[k].num)) {
+            if (!(ac->kind == SEQ_K_INT && ar->scale && av[k].t == SQ_TY_NUM)) {
+                snprintf(m, sizeof(m), "%s: `%s` must be %s", step_txt, ac->name, ac->kind == SEQ_K_BOOL ? "True or False" : "a whole number");
+                return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "see the sequence commands list");
+            }
+        }
+        break;
+    case SEQ_K_NUM:
+        if (av[k].t != SQ_TY_NUM) { snprintf(m, sizeof(m), "%s: `%s` must be a number", step_txt, ac->name); return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "see the sequence commands list"); }
+        break;
+    case SEQ_K_STR:
+        if (av[k].t != SQ_TY_STR) { snprintf(m, sizeof(m), "%s: `%s` must be text", step_txt, ac->name); return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "see the sequence commands list"); }
+        if (ar->vals) {
+            bool ok = false;
+            for (const char *const *v = ar->vals; *v; v++) if (strlen(*v) == av[k].n && !memcmp(*v, av[k].p, av[k].n)) ok = true;
+            if (!ok) {
+                char list[100] = "";
+                for (const char *const *v = ar->vals; *v; v++) { size_t l = strlen(list); snprintf(list + l, sizeof(list) - l, "%s%s", l ? ", " : "", *v); }
+                char om[24 + 20 + sizeof(list) + 24];   /* every part at its longest: no truncation here, perr keeps SEQ_MSG_MAX */
+                snprintf(om, sizeof(om), "%s: `%.20s` must be one of %s", step_txt, arg_word(ac->name), list);
+                return perr(e, SEQ_E_BAD_ARG, st, (int)idx, om, NULL, NULL, "see the sequence commands list");
+            }
+        }
+        break;
+    default:   /* bytes, list */
+        if (av[k].t != SQ_TY_BYTES && av[k].t != SQ_TY_LIST) { snprintf(m, sizeof(m), "%s: `%s` must be bytes or a list of numbers", step_txt, ac->name); return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "use b\"...\" or [1, 2, 3]"); }
+        if (av[k].t == SQ_TY_LIST)
+            for (unsigned q = 0; q < av[k].n; q++) {
+                double d; memcpy(&d, av[k].p + 8u * q, 8);
+                if (ac->kind == SEQ_K_BYTES && (d < 0 || d > 255 || d != floor(d))) {
+                    snprintf(m, sizeof(m), "%s: `%s` holds bytes 0..255", step_txt, ac->name);
+                    return perr(e, SEQ_E_BAD_ARG, st, (int)idx, m, NULL, NULL, "each value must be a whole number 0..255");
+                }
+            }
+        break;
+    }
+    return 0;
+}
+
+/* The request: {"cmd":"verb", pairs...}, into the pool; then the reply key and the arguments computed during the run. */
+PREP_NOINLINE static int build_req(seq_run_t *r, const bc_args_t *a, const uint8_t *rec, seq_pstep_t *st, unsigned idx, seq_err_t *e)
+{
+    const unsigned bi = sq_u16(rec + 6);
+    const seq_bname_t *bn = &k_seq_names[bi];
+    const seq_bdef_t *bd = &k_seq_def[bi];
+    const char *const step_txt = a->step_txt;
+    const seq_val_t *const av = a->av;
+    const uint8_t *const have = a->have, *const dyn = a->dyn;
+    const unsigned ndyn = a->ndyn;
+    seq_dyn_t dv[SEQ_DYN_MAX];
+    memcpy(dv, a->dv, sizeof(dv));
+    const long pin0 = a->pin0;
     /* the command: {"cmd":"verb", pairs...} */
     char *buf = r->pool + r->pool_len;
     bp_emit_t em;
@@ -1742,6 +1786,35 @@ static int tasks_alloc(seq_run_t *r, seq_err_t *e)
 
 
 
+/* The run's capture option, parsed (its wiring names resolved). Off prepare's frame, as trig_req. */
+PREP_NOINLINE static int cap_opt(seq_run_t *r, seq_err_t *e)
+{
+    char m[SEQ_MSG_MAX], names[14][SEQ_CAP_NAME_MAX];
+    unsigned nn = 0;
+    if (seq_cap_parse(r->opts.capture, &r->cap, names, &nn, m, sizeof(m)) != 0)
+        return perr(e, SEQ_E_BAD_ARG, NULL, -1, m, NULL, NULL, "see capture in the run options (docs/API.md)");
+    for (unsigned i = 0; i < nn; i++) {   /* wiring names */
+        int8_t la;
+        const int rc = pin_opt(r, names[i], "capture la", &la, e);
+        if (rc) return rc;
+        r->cap.la_mask |= (uint16_t)(1u << (la - 1));
+    }
+    return 0;
+}
+
+/* trigger_out: the request the step runs as. Off prepare's frame: the steps' loop below it holds build_call and the
+   evaluator (the hw worker's stack). */
+PREP_NOINLINE static int trig_req(seq_run_t *r, seq_pstep_t *st, unsigned idx, seq_err_t *e)
+{
+    char tq[SEQ_PLAN_REQ_MAX], why[SEQ_MSG_MAX];
+    char *q = NULL;
+    if (seq_trigger_rewrite(r->pool + st->req_off, tq, sizeof(tq), why, sizeof(why)) != 0 || (q = pool_put(r, tq, strlen(tq))) == NULL)
+        return perr(e, SEQ_E_BAD_ARG, st, (int)idx, q ? why : "trigger_out: ", q ? NULL : why, NULL, "see trigger_out in the sequence commands list");
+    st->req_off = (uint16_t)(q - r->pool);
+    st->req_len = (uint16_t)strlen(tq);
+    return 0;
+}
+
 static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t len, const char *args_json, seq_err_t *e)
 {
     r->h = *h;
@@ -1782,19 +1855,7 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
         rc = perr(e, SEQ_E_BAD_ARG, NULL, -1, "trigger_out and mark_steps name the same pin", NULL, NULL, "use two pins");
         seq_run_free(r); return rc;
     }
-    if (r->opts.capture && r->opts.capture[0]) {
-        char m[SEQ_MSG_MAX], names[14][SEQ_CAP_NAME_MAX];
-        unsigned nn = 0;
-        if (seq_cap_parse(r->opts.capture, &r->cap, names, &nn, m, sizeof(m)) != 0) {
-            rc = perr(e, SEQ_E_BAD_ARG, NULL, -1, m, NULL, NULL, "see capture in the run options (docs/API.md)");
-            seq_run_free(r); return rc;
-        }
-        for (unsigned i = 0; i < nn; i++) {   /* wiring names */
-            int8_t la;
-            if ((rc = pin_opt(r, names[i], "capture la", &la, e)) != 0) { seq_run_free(r); return rc; }
-            r->cap.la_mask |= (uint16_t)(1u << (la - 1));
-        }
-    }
+    if (r->opts.capture && r->opts.capture[0] && (rc = cap_opt(r, e)) != 0) { seq_run_free(r); return rc; }
 
     /* locals first: an expression only refers to earlier records */
     {
@@ -1882,17 +1943,7 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
                     rc = perr(e, SEQ_E_BAD_ARG, st, (int)idx, "bp.", bn->name, "'s arguments must be known before the run", "use numbers and parameters");
                     seq_run_free(r); return rc;
                 }
-                if (strstr(r->pool + st->req_off, "\"trigger\":true")) {   /* trigger_out: the request it runs as */
-                    char tq[SEQ_PLAN_REQ_MAX], why[SEQ_MSG_MAX];
-                    char *q = NULL;
-                    if (seq_trigger_rewrite(r->pool + st->req_off, tq, sizeof(tq), why, sizeof(why)) != 0 ||
-                        (q = pool_put(r, tq, strlen(tq))) == NULL) {
-                        rc = perr(e, SEQ_E_BAD_ARG, st, (int)idx, q ? why : "trigger_out: ", q ? NULL : why, NULL, "see trigger_out in the sequence commands list");
-                        seq_run_free(r); return rc;
-                    }
-                    st->req_off = (uint16_t)(q - r->pool);
-                    st->req_len = (uint16_t)strlen(tq);
-                }
+                if (strstr(r->pool + st->req_off, "\"trigger\":true") && (rc = trig_req(r, st, idx, e)) != 0) { seq_run_free(r); return rc; }
                 if (bn->cls == SEQ_C_W) {   /* bp.wait_for: the executor's own, no command */
                     if ((rc = wait_step(r, &sp, st, idx, e)) != 0) { seq_run_free(r); return rc; }
                     anchor[s] = st->t;   /* at() after it counts from the edge */
@@ -2129,18 +2180,24 @@ int seq_prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size_t 
     r->trig_step = -1;
     r->async = -1;
     if (opts) r->opts = *opts;
-    char args[512], capture[SEQ_CAP_OPT_MAX];
+    /* the run options' args and capture texts: on the heap, not under prepare's frame (the hw worker's stack) */
+    char *args = NULL;
     if (opts && opts->run_json) {
         bool has_args = false;
-        if (run_opts(opts->run_json, &r->opts, args, sizeof(args), &has_args, capture, sizeof(capture), &r->timeout_ticks, e) != 0)
+        args = h->alloc(512u + SEQ_CAP_OPT_MAX);
+        if (!args) return perr(e, SEQ_E_TOO_MANY_STEPS, NULL, -1, "the pod is out of memory", NULL, NULL, "try again");
+        if (run_opts(opts->run_json, &r->opts, args, 512u, &has_args, args + 512, SEQ_CAP_OPT_MAX, &r->timeout_ticks, e) != 0) {
+            h->release(args);
             return SEQ_E_OPTS;
+        }
         args_json = has_args ? args : NULL;
     }
     r->opts.run_json = NULL;   /* the caller's memory */
     r->opts.wiring = NULL;
     if (h->split_session) h->split_session(h->ctx, true);
     const int rc = prepare(r, h, prog, len, args_json, e);
-    r->opts.capture = NULL;   /* the caller's text (or this frame's): parsed into r->cap */
+    r->opts.capture = NULL;   /* the caller's text (or args'): parsed into r->cap */
     if (h->split_session) h->split_session(h->ctx, false);
+    if (args) h->release(args);
     return rc;
 }

@@ -308,11 +308,13 @@ static inline uint32_t sq_hash(const uint8_t *p)    { return sq_u32(p + 4); }
 #define seq_const_val seq_const_val_xt
 #define seq_truthy    seq_truthy_xt
 #endif
+/* In this order: 16 bytes on the pod (24 with t first), and the evaluator holds 16 of them in each frame of a chain
+   of locals (seq_eval.c eval_at, on the hw worker's stack). */
 typedef struct {
-    uint8_t        t;        /* SQ_TY_NUM, _STR, _BYTES, _LIST, SQ_TY_NONE (left out) */
-    uint16_t       n;        /* STR: length; BYTES: count; LIST: count */
     double         num;      /* NUM */
     const uint8_t *p;        /* STR/BYTES: the bytes; LIST: n x f64, unaligned */
+    uint16_t       n;        /* STR: length; BYTES: count; LIST: count */
+    uint8_t        t;        /* SQ_TY_NUM, _STR, _BYTES, _LIST, SQ_TY_NONE (left out) */
 } seq_val_t;
 
 /* Where a read result's number comes from (after the run). Returns 0 and the number, or <0. */
