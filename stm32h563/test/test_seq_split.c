@@ -38,6 +38,7 @@
 #include "stm32h5xx_hal.h"   /* shim_pull */
 #include "seq_run.h"
 #include "seq_pod.h"
+#include "seq_tl.h"
 #include "seq_builtins.h"
 #include "dac_quad.h"
 #include "cal_data.h"
@@ -638,6 +639,9 @@ static unsigned g_serves;
 static int g_serve_rc = 1;
 static uint64_t g_serve_cost;   /* ticks a serve takes */
 static int h_serve(void *c) { (void)c; g_serves++; g_clock += g_serve_cost; return g_serve_rc; }
+static unsigned g_short_left;   /* clock reads queued */
+static size_t h_head_short(void *c) { (void)c; return g_short_left ? 64u : 0u; }   /* a clock read at the queue's head */
+static int h_serve_short(void *c) { (void)c; if (!g_short_left) return 0; g_short_left--; g_serves++; g_clock += g_serve_cost; return 1; }
 
 static uint32_t h_misses(void *c, bool clear) { (void)c; if (clear) g_miss_clears++; return g_miss_val; }
 
@@ -3557,6 +3561,128 @@ static void test_dac_stimulus(void)
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 
+/* ---- a timeline's plan across pushes (seq_split_pod_t.c, the seqt copy; seq_tl.h) ---- */
+static void test_timeline_plan(void)
+{
+    printf("  a timeline's plan across pushes\n");
+    board();
+    seq_tl_t *tl = calloc(1, sizeof(*tl));
+    la_pins_snap_t live0, live1;
+    seq_frame_t f;
+    char code[8], why[96];
+    const uint64_t us = SEQ_TICKS_PER_S / 1000000u;
+    la_pins_snap_save(&live0);
+    /* push 1: a 2 ms train on LA5 (10 steps, 100 us high and low), from 1 ms */
+    seq_pod_tl_plan(tl, SEQ_TL_PLAN_RESYNC);
+    memset(&f, 0, sizeof(f));
+    CHECK(seq_pod_split_prep_x(NULL, "{\"cmd\":\"la_step\",\"la\":5,\"steps\":10,\"delay_us\":100}", SQ_SEC_BODY, 1000 * us, &f, code, sizeof(code), why,
+                               sizeof(why)) == SEQ_SPLIT_BOUNDED, "train: %s", why);
+    seq_pod_tl_plan(tl, SEQ_TL_PLAN_END);
+    la_pins_snap_save(&live1);
+    CHECK(snap_eq(&live0, &live1) && tl->plan_valid, "the live table is back after a push");
+    /* push 2, the train still queued: its pin is the train's until it ends */
+    seq_pod_tl_plan(tl, SEQ_TL_PLAN_BEGIN);
+    memset(&f, 0, sizeof(f));
+    CHECK(seq_pod_split_prep_x(NULL, "{\"cmd\":\"gpio\",\"la\":5,\"mode\":\"output\",\"level\":1}", SQ_SEC_BODY, 1500 * us, &f, code, sizeof(code), why,
+                               sizeof(why)) == SEQ_SPLIT_REFUSE, "a gpio on the queued train's pin: %s", why);
+    memset(&f, 0, sizeof(f));
+    CHECK(seq_pod_split_prep_x(NULL, "{\"cmd\":\"gpio\",\"la\":5,\"mode\":\"output\",\"level\":1}", SQ_SEC_BODY, 3100 * us, &f, code, sizeof(code), why,
+                               sizeof(why)) == SEQ_SPLIT_BOUNDED, "after the train: %s", why);
+    seq_pod_tl_plan(tl, SEQ_TL_PLAN_END);
+    la_pins_snap_save(&live1);
+    CHECK(snap_eq(&live0, &live1), "the live table is back after push 2");
+    /* push 3 after the ring ran empty: from the live table (no train there) */
+    seq_pod_tl_plan(tl, SEQ_TL_PLAN_RESYNC);
+    memset(&f, 0, sizeof(f));
+    CHECK(seq_pod_split_prep_x(NULL, "{\"cmd\":\"gpio\",\"la\":5,\"mode\":\"output\",\"level\":1}", SQ_SEC_BODY, 0, &f, code, sizeof(code), why,
+                               sizeof(why)) == SEQ_SPLIT_BOUNDED, "resync: %s", why);
+    seq_pod_tl_plan(tl, SEQ_TL_PLAN_END);
+    /* sensor faults stay best effort in the seqt copy */
+    seq_pod_tl_plan(tl, SEQ_TL_PLAN_RESYNC);
+    CHECK(seq_pod_split_prep_x(NULL, "{\"cmd\":\"sensor_fault\",\"instance\":\"t\",\"type\":\"no_response\"}", SQ_SEC_BODY, 0, &f, code, sizeof(code), why,
+                               sizeof(why)) == SEQ_SPLIT_BEST, "sensor fault: %s", why);
+    seq_pod_tl_plan(tl, SEQ_TL_PLAN_END);
+    free(tl);
+}
+
+/* A timeline's bounded items through the executor (seq_tl.c planning with the seqt copy of the split). */
+static void test_timeline_run(void)
+{
+    printf("  a timeline: bounded items at their times\n");
+    seq_run_t r;
+    seq_err_t e;
+    seq_opts_t o = opts(NULL, NULL, 0, false);
+    o.link_timeout_ms = 60000;
+    CHECK(prep(&r, "def f(bp):\n    try:\n        pass\n    finally:\n        bp.gpio(4).low()\n", &o, &e) == 0, "prepare: %s", e.msg);
+    r.h.split_prep = seq_pod_split_prep_x;   /* as xip_seqx_mod.c's tl_entry */
+    r.h.split_session = NULL;
+    static char buf[2048];
+    bp_emit_t em;
+    seq_tl_args_t a;
+    bp_emit_init(&em, buf, sizeof(buf));
+    memset(&a, 0, sizeof(a));
+    a.r = &r; a.op = SEQ_TL_OP_OPEN; a.e = &em; a.heap_free = 65536; a.now_us = g_clock / 250u;
+    a.json = "{\"async\":true,\"timeline\":{\"lead_us\":50000,\"report\":\"all\"}}";
+    CHECK(seq_tl_op(&a) == 0 && strstr(buf, "\"depth\":32"), "open: %s %s", a.msg, buf);
+    for (int i = 0; i < 5; i++) { (void)seq_pump(&r); h_idle(NULL); }
+    /* three edges on LA3, 1 ms apart, from 2 ms on */
+    const uint64_t t1 = g_clock + 2u * (SEQ_TICKS_PER_S / 1000u), ms = SEQ_TICKS_PER_S / 1000u;
+    char items[900];
+    snprintf(items, sizeof(items),
+             "{\"items\":[{\"n\":1,\"t_ns\":%llu,\"bi\":\"gpio.high\",\"req\":{\"cmd\":\"gpio\",\"la\":3,\"mode\":\"output\",\"level\":1}},"
+             "{\"n\":2,\"t_ns\":%llu,\"bi\":\"gpio.low\",\"req\":{\"cmd\":\"gpio\",\"la\":3,\"mode\":\"output\",\"level\":0}},"
+             "{\"n\":3,\"t_ns\":%llu,\"bi\":\"gpio.high\",\"req\":{\"cmd\":\"gpio\",\"la\":3,\"mode\":\"output\",\"level\":1}}]}",
+             (unsigned long long)t1 * 4u, (unsigned long long)(t1 + ms) * 4u, (unsigned long long)(t1 + 2u * ms) * 4u);
+    bp_emit_init(&em, buf, sizeof(buf));
+    a.op = SEQ_TL_OP_PUSH; a.json = items; a.plan = seq_pod_tl_plan; a.now_us = g_clock / 250u;
+    la_pins_snap_t s0, s1;
+    la_pins_snap_save(&s0);
+    CHECK(seq_tl_op(&a) == 0 && strstr(buf, "\"refused\":[]") && strstr(buf, "\"acc\":3"), "push: %s %s", a.msg, buf);
+    la_pins_snap_save(&s1);
+    CHECK(snap_eq(&s0, &s1), "the push left the live table as it was");
+    const seq_tl_t *tl = r.tl;
+    for (unsigned k = 0; k < 3; k++) CHECK(r.steps[tl->base + k].level == SEQ_LV_BOUNDED, "item %u level %u", k, r.steps[tl->base + k].level);
+    g_execs = 0; g_wn = 0; g_sleeps = 0;
+    /* queued short commands (a clock read) between the items: answered on their own estimate, the pushes' 1.1 ms
+       one stays as it was */
+    const uint32_t est_push = 1100u * (SEQ_TICKS_PER_S / 1000000u);
+    seq_serve_est = est_push; seq_serve_est_s = 0;
+    r.h.serve = h_serve_short; r.h.head_len = h_head_short;
+    g_short_left = 2; g_serve_cost = 50u * (SEQ_TICKS_PER_S / 1000000u); g_serves = 0;
+    for (int i = 0; i < 20000 && tl->done_n < 3; i++) { (void)seq_pump(&r); h_idle(NULL); }
+    r.h.serve = NULL; r.h.head_len = NULL; g_serve_cost = 0;
+    CHECK(tl->done_n == 3 && g_execs == 3, "ran: done %lu execs %u", (unsigned long)tl->done_n, g_execs);
+    CHECK(g_serves >= 1u && seq_serve_est == est_push && seq_serve_est_s >= 50u * (SEQ_TICKS_PER_S / 1000000u) &&
+          seq_serve_est_s < 60u * (SEQ_TICKS_PER_S / 1000000u), "short estimate: %u serves, est %u short %u", g_serves,
+          (unsigned)seq_serve_est, (unsigned)seq_serve_est_s);
+    seq_serve_est = seq_serve_est_s = 0;
+    /* between the items the executor slept (the network brings the next push meanwhile), the last 0.5 ms spun */
+    CHECK(g_sleeps >= 2, "slept between the items: %u", g_sleeps);
+    for (unsigned k = 0; k < 3 && k < g_execs; k++) {
+        const uint64_t at = t1 + k * ms;
+        CHECK(g_exec_clock[k] <= at && g_exec_clock[k] + 20u * (SEQ_TICKS_PER_S / 1000000u) >= at, "item %u written %lld ticks before its time", k,
+              (long long)(at - g_exec_clock[k]));
+    }
+    const uint8_t want[] = { 3, CMD_GPIO_SET, 2, 1, 3, CMD_GPIO_SET, 2, 0, 3, CMD_GPIO_SET, 2, 1 };
+    CHECK(g_wn == sizeof(want) && !memcmp(g_wire, want, sizeof(want)), "wire");
+    CHECK(la_pins_fn(3) == LA_FN_GPIO && la_pins_gpio(3) == LA_GPIO_OUTPUT && la_pins_level(3) == 1, "LA3 after the items (the posts)");
+    /* poll: every item (report all), bounded, on time */
+    bp_emit_init(&em, buf, sizeof(buf));
+    a.op = SEQ_TL_OP_POLL; a.json = "{\"ack\":0}";
+    CHECK(seq_tl_op(&a) == 0 && strstr(buf, "\"done\":3") && strstr(buf, "\"o\":7,\"n\":3,\"ok\":true") && strstr(buf, "\"level\":\"bounded\"") &&
+          strstr(buf, "\"faults\":[]"), "poll: %s", buf);
+    /* close (drain): finally runs, the run ends */
+    bp_emit_init(&em, buf, sizeof(buf));
+    a.op = SEQ_TL_OP_CLOSE; a.json = "{\"drain\":true}";
+    CHECK(seq_tl_op(&a) == 0, "close");
+    int rc = SEQ_PUMP_PENDING;
+    for (int i = 0; i < 20000 && rc != SEQ_PUMP_DONE; i++) { rc = seq_pump(&r); h_idle(NULL); }
+    CHECK(rc == SEQ_PUMP_DONE && la_pins_level(4) == 0 && la_pins_gpio(4) == LA_GPIO_OUTPUT, "finally: rc %d", rc);
+    CHECK(r.result && strstr(r.result, "\"status\":\"done\""), "result: %s", r.result ? r.result : "");
+    seq_run_free(&r);
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -3593,6 +3719,8 @@ int main(void)
     test_wake_steps();
     test_trip_no_yield();
     test_task_hard();
+    test_timeline_plan();
+    test_timeline_run();
     test_safety_bench();
     test_async_timing();
     test_mon_lead();

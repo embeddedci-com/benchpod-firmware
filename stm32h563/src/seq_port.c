@@ -89,7 +89,9 @@ size_t seq_port_result(const seq_run_t *r, char *out, size_t cap)
 int seq_port_tl(struct seq_tl_args *a)
 {
     seq_err_t e;
+    xip_session_trust_kept(a->op != SEQ_TL_OP_OPEN);   /* see xip_session_trust_kept */
     const int rc = xip_call(XIP_IMG_SEQT, XIP_SEQT_FN_TL, a, &e);
+    xip_session_trust_kept(false);
     if (rc == SEQ_PORT_NO_BLOB) snprintf(a->msg, sizeof(a->msg), "%.95s", e.msg);
     return rc;
 }

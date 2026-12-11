@@ -5230,7 +5230,8 @@ categories that stop the timeline (`step_error`, `timing`); a failed command in 
 reported and the rest run. `depth` is the queue's length (32, 16 when the pod's heap is short; `BP0103`
 below that).
 
-**`tl_push`** queues up to `batch_max` commands:
+**`tl_push`** queues commands, up to 8 in one push; `batch_max` is the push size the pod serves best between
+queued commands, so send that many and keep up to two pushes in flight:
 
 ```json
 {"cmd":"sequence","op":"tl_push","run_id":12,"items":[
@@ -5264,8 +5265,15 @@ one cloud command at a time, so a timeline runs about 40 commands a second there
 `seq_timeline_gap`, with `n`, `expected`), more new commands than `free` (`BP0120` `seq_timeline_full`),
 a decreasing `t_ns` (`BP0102`), a push after the timeline stopped (`BP0118` `seq_timeline_stopped`, with
 `reason`). A command whose time has passed when it arrives runs at once: a `timing` fault with
-`late_arrival` (its only fault for running late). Setup-only built-ins (`set_la_voltage`, waits) cannot be queued (`BP0101`). The commands
-run best effort.
+`late_arrival` (its only fault for running late). Setup-only built-ins (`set_la_voltage`, waits) cannot be queued (`BP0101`).
+
+A command runs bounded when the pod can plan its write as in a sequence's body ([Timing levels](#timing-levels):
+`gpio`, `la_step`, `dac_output`, `adc_read`, the bus transfers, `target_power`, `can.write`): it is planned on the
+pin table as the queued commands before it leave it, so a GPIO write on a pin a queued step train still drives is
+refused at push like the handler would refuse it then. Otherwise it runs best effort (sensor faults always do on a
+timeline). A command that comes too close behind the one before it on the same resource is not checked at push:
+it runs late (a `timing` fault). `level` in `tl_poll` says how each ran; a bounded read's `data` has the read
+value only (`{"mv":1500,"uv":1500000}`, `{"levels":5}`), a best-effort read's the handler's reply.
 
 **`tl_poll`** `{"run_id":12,"ack":0}` returns what happened after record `ack` (the highest `o` read so far)
 and frees what is acked:

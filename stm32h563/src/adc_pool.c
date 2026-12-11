@@ -12,6 +12,7 @@
 #endif
 uint16_t adc_pool[ADC_POOL_SAMPLES] __attribute__((aligned(4))) ADC_POOL_SECTION;
 
+volatile uint32_t adc_pool_scratch_n;
 static uint32_t s_gen;   /* the generation that last filled the trace region, 0 = none yet */
 
 uint32_t adc_pool_take(void) {

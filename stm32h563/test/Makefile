@@ -189,7 +189,7 @@ CHCAPTURE_SRCS := test_ch_capture.c ../src/gw_caps.c ../src/command_handler_capt
 CHPINS_SRCS := test_ch_pins.c ../src/gw_caps.c ../src/command_handler_pins.c ../src/la_pull.c ../src/la_pull_auto.c ../src/pull_tca9554.c ../src/la_pins.c ../src/board_caps.c \
                ../src/bp_json.c ../src/pull_exp.c ../src/pull_exp_logic.c ../src/bp_errors.c
 # Timed sequences, phase 2: split steps on the real pin handlers (shim_pull as test_ch_pins).
-SEQSPLIT_SRCS := test_seq_split.c ../src/seq_split_pod.c ../src/seq_pod.c ../src/seq_split.c ../src/seq_frame.c ../src/seq_prep.c ../src/seq_run.c ../src/seq_result.c ../src/seq_cap.c ../src/seq_cap_plan.c ../src/seq_fset.c ../src/seq_stim.c ../src/sensor_stim_play.c ../src/seq_prep_end.c ../src/seq_cap_json.c ../src/psram_alloc.c \
+SEQSPLIT_SRCS := test_seq_split.c ../src/seq_tl.c ../src/seq_split_pod.c ../src/seq_pod.c ../src/seq_split.c ../src/seq_frame.c ../src/seq_prep.c ../src/seq_run.c ../src/seq_result.c ../src/seq_cap.c ../src/seq_cap_plan.c ../src/seq_fset.c ../src/seq_stim.c ../src/sensor_stim_play.c ../src/seq_prep_end.c ../src/seq_cap_json.c ../src/psram_alloc.c \
                  $(SEQ_CORE) ../src/b64url.c ../src/la_rate.c \
                  ../src/gw_caps.c ../src/command_handler_pins.c ../src/la_pull.c ../src/la_pull_auto.c ../src/pull_tca9554.c ../src/la_pins.c ../src/board_caps.c \
                  ../src/bp_json.c ../src/pull_exp.c ../src/pull_exp_logic.c ../src/bp_errors.c \
@@ -841,9 +841,15 @@ build/test_ch_capture: $(CHCAPTURE_SRCS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(CH_INC) $(CHCAPTURE_SRCS) -lm -o $@
 
-build/test_seq_split: $(SEQSPLIT_SRCS) $(wildcard shim_pull/*.h) ../src/seq_run.h ../src/seq_split.h ../src/seq_pod.h
+# a timeline's copies (the seqt image's, renamed by SEQ_EVAL_T): its own objects
+SEQSPLIT_X := build/seqt/seq_split_pod_t.o build/seqt/seq_split_t.o build/seqt/seq_frame_t.o
+build/seqt/%.o: ../src/%.c ../src/seq_split_pod.c ../src/seq_split.c ../src/seq_frame.c ../src/seq_split.h ../src/seq_pod.h ../src/seq_tl.h $(wildcard shim_pull/*.h)
+	@mkdir -p build/seqt
+	$(CC) $(CFLAGS) -DSEQ_HOST_COST -DSEQ_EVAL_T=1 -Ishim_pull -c $< -o $@
+
+build/test_seq_split: $(SEQSPLIT_SRCS) $(SEQSPLIT_X) $(wildcard shim_pull/*.h) ../src/seq_run.h ../src/seq_split.h ../src/seq_pod.h
 	@mkdir -p build
-	$(CC) $(CFLAGS) -DSEQ_HOST_COST -Ishim_pull $(SEQSPLIT_SRCS) -lm -o $@
+	$(CC) $(CFLAGS) -DSEQ_HOST_COST -Ishim_pull $(SEQSPLIT_SRCS) $(SEQSPLIT_X) -lm -o $@
 
 build/test_ch_pins: $(CHPINS_SRCS) $(wildcard shim_pull/*.h)
 	@mkdir -p build

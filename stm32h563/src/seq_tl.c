@@ -472,7 +472,7 @@ static int op_open(seq_tl_args_t *a)
     r->tl = tl;
     char b1[24], b2[24];
     bp_emit(a->e, ",\"timeline\":{\"epoch_us\":%s,\"now_us\":%s,\"depth\":%u,\"batch_max\":%u}", u64s(a->epoch_us, b1), u64s(a->now_us, b2),
-            depth, SEQ_TL_BATCH);
+            depth, SEQ_TL_BATCH_ANN);
     return 0;
 }
 

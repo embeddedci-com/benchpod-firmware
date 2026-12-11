@@ -24,15 +24,18 @@ static uint32_t selftest(uint32_t seed)
     return h;
 }
 
-/* A timeline's op (seq_tl.c). Its items plan best effort here: the pod's split (the bounded level) is the seqp
-   image's, r->h.split_prep is NULL after prepare. */
+/* A timeline's op (seq_tl.c), its items split by this image's copy of the pod's split (seq_split_pod_t.c):
+   r->h.split_prep is NULL after prepare (the seqp image's) and again after the op. */
 static int tl_entry(void *ctx)
 {
     seq_tl_args_t *a = (seq_tl_args_t *)ctx;
-    a->plan = NULL;
+    a->plan = seq_pod_tl_plan;
     a->xip_us = xip_session_last_begin_us();
     a->xip_reused = xip_session_last_reused();
-    return seq_tl_op(a);
+    a->r->h.split_prep = seq_pod_split_prep_x;
+    const int rc = seq_tl_op(a);
+    a->r->h.split_prep = NULL;
+    return rc;
 }
 
 __attribute__((section(".xip_seqt.table"), used))

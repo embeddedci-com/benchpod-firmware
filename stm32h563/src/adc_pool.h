@@ -34,8 +34,10 @@
 
 extern uint16_t adc_pool[ADC_POOL_SAMPLES];
 
-/* The scratch region (ADC_POOL_SCRATCH_BYTES, 4-byte aligned). */
-static inline uint8_t *adc_pool_scratch(void) { return (uint8_t *)adc_pool + ADC_POOL_TRACE_BYTES; }
+/* The scratch region (ADC_POOL_SCRATCH_BYTES, 4-byte aligned). Every call counts (adc_pool_scratch_n): an XIP
+   session may trust the image it kept in the pool only while no one took the scratch since (xip_session.h). */
+extern volatile uint32_t adc_pool_scratch_n;
+static inline uint8_t *adc_pool_scratch(void) { adc_pool_scratch_n++; return (uint8_t *)adc_pool + ADC_POOL_TRACE_BYTES; }
 
 /* The caller is about to fill the trace region: a new generation (never 0). Every kept trace taken
    before it stops being held. */

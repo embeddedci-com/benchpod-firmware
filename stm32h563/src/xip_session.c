@@ -33,6 +33,8 @@ static int      s_kept_img = -1;
 static uint32_t s_kept_gen;
 static uint32_t s_kept_crc;
 static bool     s_last_reused;
+static bool     s_trust;          /* xip_session_trust_kept */
+static uint32_t s_kept_scratch;   /* adc_pool_scratch_n when the image was kept */
 
 /* CRC-32 of the image in RAM with the CRC unit (no other user in this firmware): about 0.3 ms for
    42 KB, against 13 ms for a software SHA-256. It only has to notice that something wrote the pool
@@ -99,8 +101,10 @@ xip_img_t xip_session_image(void)        { return s_img; }
 uint32_t xip_session_last_begin_us(void) { return s_begin_us; }
 #if defined(BENCHPOD_XIP_RAM)
 bool xip_session_last_reused(void) { return s_last_reused; }
+void xip_session_trust_kept(bool on) { s_trust = on; }
 #else
 bool xip_session_last_reused(void) { return false; }
+void xip_session_trust_kept(bool on) { (void)on; }
 #endif
 
 static uint32_t now_us(void)
@@ -221,13 +225,15 @@ xip_err_t xip_session_begin(xip_img_t img)
     s_kept_img = -1;
     s_last_reused = false;
     const xip_table_t *kt = (const xip_table_t *)(uintptr_t)im->table;
-    if (maybe_kept && ram_crc((const uint8_t *)(uintptr_t)im->table, want->m.len) == s_kept_crc &&
+    const bool same = s_trust && adc_pool_scratch_n == s_kept_scratch;   /* nothing took the pool since */
+    if (maybe_kept && (same || ram_crc((const uint8_t *)(uintptr_t)im->table, want->m.len) == s_kept_crc) &&
         kt->magic == XIP_TABLE_MAGIC && kt->abi == im->abi && kt->count == im->count) {
         s_active = true;
         s_img = img;
         s_last_reused = true;
         s_kept_img = (int)img;
         s_kept_gen = adc_pool_gen();
+        s_kept_scratch = adc_pool_scratch_n;
         s_begin_us = now_us() - t0;
         return XIP_OK;
     }
@@ -257,6 +263,7 @@ xip_err_t xip_session_begin(xip_img_t img)
 #if defined(BENCHPOD_XIP_RAM)
     s_kept_img = (int)img;
     s_kept_gen = adc_pool_gen();
+    s_kept_scratch = adc_pool_scratch_n;
     s_kept_crc = ram_crc((const uint8_t *)(uintptr_t)im->table, want->m.len);
 #endif
     s_begin_us = now_us() - t0;

@@ -9,6 +9,7 @@
 #include "seq_run.h"
 #include "seq_tl.h"
 #include "xip_session.h"
+#include "seq_pod.h"
 
 #include <stdint.h>
 
