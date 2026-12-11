@@ -68,12 +68,14 @@ MEMORY
   XIP         (rx)    : ORIGIN = 0x90201000,   LENGTH = 252K
   /* The second image (src/xip_image.h): the pin programmers, slot "xip_prog", W25Q 0x240000 */
   XIP_PROG    (rx)    : ORIGIN = 0x90241000,   LENGTH = 252K
-  /* The sequence images, all three in slot "xip_seq" (W25Q 0x500000, 252 KB of data): the compiler at
+  /* The sequence images, all four in slot "xip_seq" (W25Q 0x500000, 252 KB of data): the compiler at
      the start of the slot's data, the planner (prepare) 64 KB further (XIP_SEQ_PART_OFF), the third part
-     (result, the capture's plan) 128 KB in (XIP_SEQX_PART_OFF) */
+     (result, the capture's plan) 128 KB in (XIP_SEQX_PART_OFF), the fourth (a timeline's ops) 192 KB in
+     (XIP_SEQT_PART_OFF) */
   XIP_SEQ     (rx)    : ORIGIN = 0x90501000,   LENGTH = 64K
   XIP_SEQP    (rx)    : ORIGIN = 0x90511000,   LENGTH = 64K
-  XIP_SEQX    (rx)    : ORIGIN = 0x90521000,   LENGTH = 124K
+  XIP_SEQX    (rx)    : ORIGIN = 0x90521000,   LENGTH = 64K
+  XIP_SEQT    (rx)    : ORIGIN = 0x90531000,   LENGTH = 60K
 }
 
 /* main.c icache_init() makes 0x080E0000 and up non-cacheable (the persistence records and
@@ -202,9 +204,20 @@ SECTIONS
     __xip_seqx_end = .;
   } >XIP_SEQX
   __xip_seqx_region_end = ORIGIN(XIP_SEQX) + LENGTH(XIP_SEQX);
+  .xip_seqt : AT(0x90531000)
+  {
+    __xip_seqt_start = .;
+    KEEP(*(.xip_seqt.table))
+    *xip_seqt_mod.o(.text .text* .rodata .rodata*)
+    *(.xip_seqt.text*)
+    . = ALIGN(4);
+    __xip_seqt_end = .;
+  } >XIP_SEQT
+  __xip_seqt_region_end = ORIGIN(XIP_SEQT) + LENGTH(XIP_SEQT);
   ASSERT(SIZEOF(.xip_seq) <= 0x10000, "the sequence compiler image is over 64 KB: it would overlap the planner in the xip_seq slot")
   ASSERT(SIZEOF(.xip_seqp) <= 0x10000, "the sequence planner image is over 64 KB: it would overlap the third part in the xip_seq slot")
-  ASSERT(SIZEOF(.xip_seqx) <= 0x10000, "the sequences' third part is over 64 KB: it would not fit a session's window")
+  ASSERT(SIZEOF(.xip_seqx) <= 0x10000, "the sequences' third part is over 64 KB: it would overlap the fourth in the xip_seq slot")
+  ASSERT(SIZEOF(.xip_seqt) <= 0xF000, "the sequences' fourth part is over 60 KB: it would not fit the xip_seq slot")
 
   /* XIP_RAM=1 builds (the Makefile fills this in): adc_pool (src/adc_pool.h) at its own fixed
      region, the end of RAM, and both W25Q images linked at that same address (the XIP and
@@ -264,6 +277,14 @@ SECTIONS
 
     . = ALIGN(4);
     _etext = .;        /* define a global symbols at end of code */
+  } >FLASH
+
+  /* after the code, not with the other parts' records: here it would move the hard steps' path (.text.seq_path)
+     and their cache lines from where main has them */
+  .xip_seqt_hash :
+  {
+    . = ALIGN(4);
+    KEEP(*(.xip_seqt_hash))
   } >FLASH
 
   /* Constant data into "FLASH" Rom type memory */

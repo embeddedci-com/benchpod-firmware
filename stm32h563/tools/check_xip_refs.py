@@ -109,12 +109,13 @@ IMAGES = (
     ("seq", ".xip_seq", "xip_seq_table", "__xip_seq_start"),
     ("seqp", ".xip_seqp", "xip_seqp_table", "__xip_seqp_start"),
     ("seqx", ".xip_seqx", "xip_seqx_table", "__xip_seqx_start"),
+    ("seqt", ".xip_seqt", "xip_seqt_table", "__xip_seqt_start"),
 )
 # The XIP objects of each image, by object file pattern, for the "no static state" rule.
 OBJECTS = ("xip_mod_*.o", "xip_prog_mod.o", "prog_updi.o", "prog_pic.o", "prog_c2.o", "prog_tpi.o", "prog_pdi.o", "prog_sbw.o",
            "sensor_def_compile.o", "sensor_def_expr.o", "sensor_stim_cc.o", "sensor_def_up.o", "xip_seq_mod.o", "seq_compile.o", "seq_lex.o", "seq_prep.o", "seq_result.o", "seq_eval.o",
            "xip_seqp_mod.o", "seq_eval_cc.o", "seq_pod_wire.o", "seq_cap_json.o", "seq_cap.o", "seq_frame.o",
-           "xip_seqx_mod.o", "seq_cap_plan.o", "seq_fset.o", "seq_stim.o", "seq_prep_end.o", "seq_eval_x.o", "seq_frame_x.o",
+           "xip_seqx_mod.o", "seq_cap_plan.o", "seq_fset.o", "seq_stim.o", "seq_prep_end.o", "seq_eval_x.o", "seq_frame_x.o", "xip_seqt_mod.o",
            "lan_cert_writer.o", "x509write_crt.o", "x509write.o", "x509_create.o", "pkwrite.o")
 
 
@@ -152,6 +153,7 @@ SECTIONS {
   .xip_seq 0x20080000 : AT(0x90501000) { *(.xip_seq) }
   .xip_seqp 0x20080000 : AT(0x90511000) { *(.xip_seqp) }
   .xip_seqx 0x20080000 : AT(0x90521000) { *(.xip_seqx) }
+  .xip_seqt 0x20080000 : AT(0x90531000) { *(.xip_seqt) }
 }
 """
 # Both images: the table first (its 12-byte header and 64 entries), then the XIP function wait at
@@ -197,6 +199,11 @@ seqp_fn:
     .global xip_seqx_table, __xip_seqx_start
 __xip_seqx_start:
 xip_seqx_table:
+    .space 12 + 4 * 64
+    .section .xip_seqt,"ax"
+    .global xip_seqt_table, __xip_seqt_start
+__xip_seqt_start:
+xip_seqt_table:
     .space 12 + 4 * 64
 """
 # What seqp_fn does in the default case (nothing), and in the overlay case (a call into the seq image,
