@@ -29,6 +29,7 @@ MAGIC = 0x48504958  # "XIPH", xip_hash_t.magic
 SEQ_PART_OFF = 0x10000    # XIP_SEQ_PART_OFF in src/xip_image.h
 SEQX_PART_OFF = 0x20000   # XIP_SEQX_PART_OFF
 SEQT_PART_OFF = 0x30000   # XIP_SEQT_PART_OFF
+SEQS_PART_OFF = 0x3A000   # XIP_SEQS_PART_OFF (the compiler's refusal texts, no part hash: the slot's covers them)
 
 # (blob name = slot name, the blob's hash section, its parts: (image section, the part's hash section or
 # None when the part is the whole blob, offset in the blob))
@@ -36,7 +37,8 @@ IMAGES = (("xip", ".xip_hash", ((".xip", None, 0),)),
           ("xip_prog", ".xip_prog_hash", ((".xip_prog", None, 0),)),
           ("xip_seq", ".xip_seq_hash", ((".xip_seq", ".xip_seqc_hash", 0), (".xip_seqp", ".xip_seqp_hash", SEQ_PART_OFF),
                                             (".xip_seqx", ".xip_seqx_hash", SEQX_PART_OFF),
-                                            (".xip_seqt", ".xip_seqt_hash", SEQT_PART_OFF))))
+                                            (".xip_seqt", ".xip_seqt_hash", SEQT_PART_OFF),
+                                            (".xip_seqs", None, SEQS_PART_OFF))))
 
 
 def section_bin(elf, section):

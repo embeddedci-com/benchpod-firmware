@@ -37,8 +37,8 @@ AS      := $(PREFIX)gcc -x assembler-with-cpp
 CP      := $(PREFIX)objcopy
 SZ      := $(PREFIX)size
 NM      := $(PREFIX)nm
-HEX     := $(CP) -O ihex -R .xip -R .xip_prog -R .xip_seq -R .xip_seqp -R .xip_seqx -R .xip_seqt
-BIN     := $(CP) -O binary -S -R .xip -R .xip_prog -R .xip_seq -R .xip_seqp -R .xip_seqx -R .xip_seqt
+HEX     := $(CP) -O ihex -R .xip -R .xip_prog -R .xip_seq -R .xip_seqp -R .xip_seqx -R .xip_seqt -R .xip_seqs
+BIN     := $(CP) -O binary -S -R .xip -R .xip_prog -R .xip_seq -R .xip_seqp -R .xip_seqx -R .xip_seqt -R .xip_seqs
 
 #######################################
 # SDK / library paths
@@ -653,6 +653,8 @@ $(BUILD_DIR)/seq_compile.o $(BUILD_DIR)/seq_eval_cc.o: CFLAGS += -DSEQ_EVAL_CC=1
 # once stay functions (0.2 KB less code, and parse_stmt's frame is 200 bytes, not 320: its rare statements, a capture,
 # a stimulus or a task, keep their locals in their own frames).
 $(BUILD_DIR)/seq_compile.o: CFLAGS += -fno-ipa-cp -fno-ipa-sra -fno-inline-functions-called-once
+# the refusal texts go to the xip_seq slot's strings part (F() in seq_compile.c, seq_far_copy in seq_port.c)
+$(BUILD_DIR)/seq_compile.o: CFLAGS += -DSEQ_FAR_STR=1
 # The compiler's lexer and its evaluator copy: no jump tables (0.25 KB, compares instead; once per token or fold).
 $(BUILD_DIR)/seq_lex.o: CFLAGS += -fno-jump-tables
 $(BUILD_DIR)/seq_eval_cc.o: CFLAGS += -fno-jump-tables -fno-inline-functions-called-once
@@ -708,7 +710,7 @@ $(XIP_RAM_LD): $(LDSCRIPT) $(XIP_POOL_LD) Makefile | $(BUILD_DIR)
 	     -e 's|^  XIP_SEQ     (rx)    : ORIGIN = 0x90501000,   LENGTH = 64K|  XIP_SEQ     (rwx)   : ORIGIN = $(XIP_RAM_ORIGIN),   LENGTH = $(XIP_RAM_KB)K|' \
 	     -e 's|^  XIP_SEQP    (rx)    : ORIGIN = 0x90511000,   LENGTH = 64K|  XIP_SEQP    (rwx)   : ORIGIN = $(XIP_RAM_ORIGIN),   LENGTH = $(XIP_RAM_KB)K|' \
 	     -e 's|^  XIP_SEQX    (rx)    : ORIGIN = 0x90521000,   LENGTH = 64K|  XIP_SEQX    (rwx)   : ORIGIN = $(XIP_RAM_ORIGIN),   LENGTH = $(XIP_RAM_KB)K|' \
-	     -e 's|^  XIP_SEQT    (rx)    : ORIGIN = 0x90531000,   LENGTH = 60K|  XIP_SEQT    (rwx)   : ORIGIN = $(XIP_RAM_ORIGIN),   LENGTH = $(XIP_RAM_KB)K|' \
+	     -e 's|^  XIP_SEQT    (rx)    : ORIGIN = 0x90531000,   LENGTH = 40K|  XIP_SEQT    (rwx)   : ORIGIN = $(XIP_RAM_ORIGIN),   LENGTH = $(XIP_RAM_KB)K|' \
 	     -e '/ADC_POOL_SECTION/r $(XIP_POOL_LD)' $< > $@
 	@test "$$(grep -c '$(XIP_RAM_ORIGIN)' $@)" = 7 && grep -q 'LENGTH = $(XIP_RAM_RAM_KB)K' $@ && grep -q '>POOL' $@ || { echo "xip_ram.ld: the linker script's RAM, XIP, XIP_PROG or ADC_POOL_SECTION line changed"; $(RM) $@; exit 1; }
 $(BUILD_DIR)/$(TARGET).elf: $(XIP_RAM_LD)

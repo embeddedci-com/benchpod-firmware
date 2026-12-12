@@ -76,6 +76,7 @@ typedef enum { XIP_IMG_USB = 0, XIP_IMG_PROG, XIP_IMG_SEQ, XIP_IMG_SEQP, XIP_IMG
 #define XIP_SEQX_PART_OFF 0x20000u
 /* And the seqt image: seqx may take up to 64 KB; seqt the rest of the slot's 252 KB of data (60 KB). */
 #define XIP_SEQT_PART_OFF 0x30000u
+#define XIP_SEQS_PART_OFF 0x3A000u   /* the compiler's refusal texts (seq_far_copy), up to the slot's end; read, never run */
 
 /* The usb image's entries, by index. */
 enum {

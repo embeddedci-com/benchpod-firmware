@@ -10,6 +10,7 @@
 #include "seq_lex.h"
 #include "seq_builtins.h"
 
+#include <stdint.h>
 #include <string.h>
 
 #define CC_SYMS   40u
@@ -169,12 +170,25 @@ _Static_assert(sizeof(cc_t) <= SEQ_CC_WORK, "SEQ_CC_WORK is too small for the co
 
 /* ---- errors ---- */
 
+/* F("text"): a refusal's text. In the pod's compiler image it lives in the slot's strings part (W25Q only,
+   never loaded into RAM: seq_far_copy reads it at the refusal), elsewhere it is the literal. */
+#if defined(SEQ_FAR_STR)
+#define F(s) ({ static const char f_[] __attribute__((section(".xip_seqs.str"))) = s; (const char *)f_; })
+size_t seq_far_copy(char *dst, size_t cap, const char *p);   /* seq_port.c, internal flash: SIZE_MAX when p is not far */
+#else
+#define F(s) (s)
+#endif
+
 static void cat(char *dst, size_t cap, const char *a, const char *b, const char *c, const char *d)
 {
     const char *p[4] = { a, b, c, d };
     size_t n = 0;
     for (int i = 0; i < 4; i++) {
         if (!p[i]) continue;
+#if defined(SEQ_FAR_STR)
+        const size_t fl = seq_far_copy(dst + n, cap - n, p[i]);
+        if (fl != SIZE_MAX) { n += fl; continue; }
+#endif
         size_t l = strlen(p[i]);
         if (n + l >= cap) l = cap - 1u - n;
         memcpy(dst + n, p[i], l);
@@ -232,8 +246,8 @@ static int is_kw(const cc_t *cc, const seq_tok_t *t, const char *kw)
 
 static int lex_error(cc_t *cc, const seq_tok_t *t)
 {
-    return fail4(cc, SEQ_E_SYNTAX, cc->lx.err_line, cc->lx.err_col, cc->lx.err ? cc->lx.err : "syntax error", NULL, NULL,
-                 "check the line for a typo");
+    return fail4(cc, SEQ_E_SYNTAX, cc->lx.err_line, cc->lx.err_col, cc->lx.err ? cc->lx.err : F("syntax error"), NULL, NULL,
+                 F("check the line for a typo"));
     (void)t;
 }
 
@@ -268,7 +282,7 @@ static int syntax(cc_t *cc, const char *what)
     else { char x[28]; tok_text(cc, &cc->tok, x, sizeof(x)); cat(t, sizeof(t), "`", x, "`", NULL); }
     char m[SEQ_MSG_MAX];
     cat(m, sizeof(m), "expected ", what, ", found ", t);
-    return fail_s(cc, &cc->tok, m, is_kw(cc, &cc->tok, "if") ? "use an if/else statement" : "check the line for a typo or a missing bracket");
+    return fail_s(cc, &cc->tok, m, is_kw(cc, &cc->tok, F("if")) ? F("use an if/else statement") : F("check the line for a typo or a missing bracket"));
 }
 
 static int expect_op(cc_t *cc, int op, const char *what)
@@ -288,8 +302,8 @@ static int expect_nl(cc_t *cc)
 
 static int too_big(cc_t *cc, const seq_tok_t *t)
 {
-    return fail_m(cc, SEQ_E_TOO_MANY_STEPS, t, "the sequence is too large: a program is at most 16 KB",
-                    "split it into shorter sequences, or use fewer, simpler steps");
+    return fail_m(cc, SEQ_E_TOO_MANY_STEPS, t, F("the sequence is too large: a program is at most 16 KB"),
+                    F("split it into shorter sequences, or use fewer, simpler steps"));
 }
 
 static uint8_t *rec_new(cc_t *cc, uint8_t tag, uint8_t info, uint32_t payload, uint16_t *off)
@@ -410,7 +424,7 @@ static int check_unsup(cc_t *cc)
 {
     const char *u = find_unsup(cc, &cc->tok);
     if (!u) return 0;
-    return fail_tok(cc, SEQ_E_NOT_YET, &cc->tok, "`", u, strcmp(u, "def") ? "` is not supported in sequences yet" : "` inside a sequence is not supported yet",
+    return fail_tok(cc, SEQ_E_NOT_YET, &cc->tok, F("`"), u, strcmp(u, F("def")) ? F("` is not supported in sequences yet") : F("` inside a sequence is not supported yet"),
                     unsup_fix(u));
 }
 
@@ -426,7 +440,7 @@ static cc_sym_t *sym_find(cc_t *cc, const char *name)
 
 static int ex_put(cc_t *cc, const seq_tok_t *t, unsigned n, const uint8_t *b)
 {
-    if (cc->exn + n > CC_EX) return fail_s(cc, t, "the expression is too long", "split it into several assignments");
+    if (cc->exn + n > CC_EX) return fail_s(cc, t, F("the expression is too long"), F("split it into several assignments"));
     memcpy(cc->ex + cc->exn, b, n);
     cc->exn = (uint16_t)(cc->exn + n);
     return 0;
@@ -436,7 +450,7 @@ static int ex_op(cc_t *cc, const seq_tok_t *t, uint8_t op) { return ex_put(cc, t
 
 static int ex_push(cc_t *cc, const seq_tok_t *t)
 {
-    if (++cc->sp > CC_DEPTH) return fail_s(cc, t, "the expression is too complex", "split it into several assignments");
+    if (++cc->sp > CC_DEPTH) return fail_s(cc, t, F("the expression is too complex"), F("split it into several assignments"));
     return 0;
 }
 
@@ -460,17 +474,17 @@ static int is_arith_ty(uint8_t ty) { return ty == SQ_TY_NUM || ty == SQ_TY_ANY; 
 static int no_lg(cc_t *cc, const ety_t *a)
 {
     if (!a->lg) return 0;
-    return fail4(cc, SEQ_E_NOT_YET, a->lgl, a->lgc, a->lg == 1 ? "the value of `and` is used here: " : "the value of `or` is used here: ",
-                 "in Python it is one of its operands, in sequences only True or False", NULL,
-                 "use it only as a condition (if, while, check, not), or pick the value with an if statement");
+    return fail4(cc, SEQ_E_NOT_YET, a->lgl, a->lgc, a->lg == 1 ? F("the value of `and` is used here: ") : F("the value of `or` is used here: "),
+                 F("in Python it is one of its operands, in sequences only True or False"), NULL,
+                 F("use it only as a condition (if, while, check, not), or pick the value with an if statement"));
 }
 
 static int need_num(cc_t *cc, const seq_tok_t *t, ety_t a)
 {
     TRY(no_lg(cc, &a));
     if (is_arith_ty(a.ty)) return 0;
-    return fail_tok(cc, SEQ_E_SYNTAX, t, "a number is needed here, not ", a.ty == SQ_TY_STR ? "text" : a.ty == SQ_TY_BYTES ? "bytes" : "a list", NULL,
-                    "text, bytes and lists can be passed to a command but not used in arithmetic");
+    return fail_tok(cc, SEQ_E_SYNTAX, t, F("a number is needed here, not "), a.ty == SQ_TY_STR ? F("text") : a.ty == SQ_TY_BYTES ? F("bytes") : F("a list"), NULL,
+                    F("text, bytes and lists can be passed to a command but not used in arithmetic"));
 }
 
 static int parse_list(cc_t *cc, ety_t *ty);
@@ -491,8 +505,8 @@ static int fold_range(cc_t *cc, uint16_t base, seq_val_t *out, const seq_tok_t *
        constants that were emitted before it */
     cc->len = saved;
     if (rc != SEQ_EV_OK)
-        return fail_tok(cc, SEQ_E_SYNTAX, t, rc == SEQ_EV_DEFER ? "this value is not known before the run" : "this must be a constant: ",
-                        rc == SEQ_EV_DEFER ? NULL : e, NULL, "use numbers, strings and units here, not parameters or results");
+        return fail_tok(cc, SEQ_E_SYNTAX, t, rc == SEQ_EV_DEFER ? F("this value is not known before the run") : F("this must be a constant: "),
+                        rc == SEQ_EV_DEFER ? NULL : e, NULL, F("use numbers, strings and units here, not parameters or results"));
     return 0;
 }
 
@@ -506,8 +520,8 @@ static int nest_in(cc_t *cc, unsigned w)
 {
     cc->nest = (uint8_t)(cc->nest + w);
     if (cc->nest > CC_NEST)
-        return fail_s(cc, &cc->tok, "the expression nests too deeply for the pod",
-                        "split it into several assignments, with fewer brackets inside each other");
+        return fail_s(cc, &cc->tok, F("the expression nests too deeply for the pod"),
+                        F("split it into several assignments, with fewer brackets inside each other"));
     return 0;
 }
 
@@ -582,9 +596,9 @@ CC_NOINLINE static int operand_ok(cc_t *cc, uint16_t line, uint16_t col, const e
 CC_NOINLINE static int eager_ok(cc_t *cc, uint16_t line, uint16_t col, const ety_t *r, uint8_t op)
 {
     if (!r->mf) return 0;
-    return fail4(cc, SEQ_E_NOT_YET, line, col, op == SQ_OP_AND ? "the right side of `and`" : "the right side of `or`",
-                 " is evaluated even when the left side decides (no short circuit), and a division, bit operator or ** there can fail",
-                 NULL, "test it first with an if: if n != 0: check(10 / n > 1, \"...\")");
+    return fail4(cc, SEQ_E_NOT_YET, line, col, op == SQ_OP_AND ? F("the right side of `and`") : F("the right side of `or`"),
+                 F(" is evaluated even when the left side decides (no short circuit), and a division, bit operator or ** there can fail"),
+                 NULL, F("test it first with an if: if n != 0: check(10 / n > 1, \"...\")"));
 }
 
 /* The type of `a and b` / `a or b`, in *a. Python gives one of the operands; ours is 0 or 1. They agree when `a and b`
@@ -621,7 +635,7 @@ static int parse_bin(cc_t *cc, ety_t *ty, unsigned minp)
         if (p == 0u || p < minp) break;
         const uint16_t l = cc->tok.line, c = cc->tok.col;
         if (p == P_CMP && cmp)
-            return fail4(cc, SEQ_E_SYNTAX, l, c, "chained comparisons are not supported", NULL, NULL, "join two comparisons with `and`");
+            return fail4(cc, SEQ_E_SYNTAX, l, c, F("chained comparisons are not supported"), NULL, NULL, F("join two comparisons with `and`"));
         if (p == P_CMP) cmp = 1;
         if (p > P_AND) TRY(operand_ok(cc, l, c, ty, op));
         TRY(advance(cc));
@@ -678,9 +692,9 @@ CC_NOINLINE static int parse_fn(cc_t *cc, ety_t *ty, uint8_t fop)
     }
     TRY(expect_op(cc, LX_RP, "`)` or `,`"));
     if ((fop == SQ_OP_ABS && n != 1) || (fop == SQ_OP_ROUND && (n < 1 || n > 2)) || ((fop == SQ_OP_MIN || fop == SQ_OP_MAX) && n < 2))
-        return fail4(cc, SEQ_E_SYNTAX, l, c, fop == SQ_OP_ABS ? "`abs`" : fop == SQ_OP_ROUND ? "`round`" : fop == SQ_OP_MIN ? "`min`" : "`max`",
-                     " is called with the wrong number of arguments", NULL,
-                     fop == SQ_OP_ABS ? "abs takes one number" : fop == SQ_OP_ROUND ? "round takes a number and optionally the digits" : "min and max take two or more numbers");
+        return fail4(cc, SEQ_E_SYNTAX, l, c, fop == SQ_OP_ABS ? F("`abs`") : fop == SQ_OP_ROUND ? F("`round`") : fop == SQ_OP_MIN ? F("`min`") : F("`max`"),
+                     F(" is called with the wrong number of arguments"), NULL,
+                     fop == SQ_OP_ABS ? F("abs takes one number") : fop == SQ_OP_ROUND ? F("round takes a number and optionally the digits") : F("min and max take two or more numbers"));
     TRY(op_at(cc, l, c, fop));
     if (fop != SQ_OP_ABS) TRY(op_at(cc, l, c, (uint8_t)n));   /* the count */
     cc->sp = (uint8_t)(cc->sp - (n - 1u));
@@ -694,8 +708,8 @@ CC_NOINLINE static int parse_hoist(cc_t *cc, ety_t *ty)
 {
     const seq_tok_t t = cc->tok;
     if (cc->in_list)
-        return fail_s(cc, &t, "a list literal holds numbers known before the run, not reads",
-                        "assign the read to a name first, or pass the list as an argument");
+        return fail_s(cc, &t, F("a list literal holds numbers known before the run, not reads"),
+                        F("assign the read to a name first, or pass the list as an argument"));
     uint8_t li;
     const uint16_t n = cc->exn;
     const uint8_t sp = cc->sp, nest = cc->nest;
@@ -730,7 +744,7 @@ CC_NOINLINE static int parse_leaf(cc_t *cc, ety_t *ty)
     }
     if (t.k == TK_STR || t.k == TK_BYTES) {
         int n = seq_lex_string(&cc->lx, &t, cc->tmp, CC_TMP - 1u);
-        if (n < 0) return fail_s(cc, &t, "this string is too long or has a bad escape", "strings are at most 500 bytes; use \\n, \\t, \\\\ or \\xNN");
+        if (n < 0) return fail_s(cc, &t, F("this string is too long or has a bad escape"), F("strings are at most 500 bytes; use \\n, \\t, \\\\ or \\xNN"));
         TRY(advance(cc));
         if (t.k == TK_STR) { cc->tmp[n] = 0; TRY(const_str(cc, cc->tmp, (size_t)n, &off)); ty->ty = SQ_TY_STR; }
         else { TRY(const_bytes(cc, cc->tmp, (size_t)n, &off)); ty->ty = SQ_TY_BYTES; }
@@ -747,7 +761,7 @@ CC_NOINLINE static int parse_leaf(cc_t *cc, ety_t *ty)
         return 0;
     }
     if (!strcmp(name, "None"))
-        return fail_m(cc, SEQ_E_NOT_YET, &t, "`None` is not supported in sequences yet", "leave an optional argument out instead");
+        return fail_m(cc, SEQ_E_NOT_YET, &t, F("`None` is not supported in sequences yet"), F("leave an optional argument out instead"));
     if (find_unsup(cc, &t)) return check_unsup(cc);
     seq_tok_t nx;
     TRY(peek(cc, &nx));
@@ -776,20 +790,20 @@ CC_NOINLINE static int parse_leaf(cc_t *cc, ety_t *ty)
         return 0;
     }
     if (call && !s && (!strcmp(name, "rising") || !strcmp(name, "falling") || !strcmp(name, "edge")))
-        return fail_tok(cc, SEQ_E_SYNTAX, &t, "`", name, "()` is an argument of bp.wait_for only",
-                        "write bp.wait_for(rising(\"READY\"), timeout=10 * ms)");
+        return fail_tok(cc, SEQ_E_SYNTAX, &t, F("`"), name, F("()` is an argument of bp.wait_for only"),
+                        F("write bp.wait_for(rising(\"READY\"), timeout=10 * ms)"));
     if (call && !s && fn_find(cc, &t) >= 0)
-        return fail_tok(cc, SEQ_E_NOT_YET, &t, "`", name, "()` inside an expression is not supported yet",
-                        "call it on its own line and assign its result: v = f(bp, ...)");
+        return fail_tok(cc, SEQ_E_NOT_YET, &t, F("`"), name, F("()` inside an expression is not supported yet"),
+                        F("call it on its own line and assign its result: v = f(bp, ...)"));
     if (call && !s)
-        return fail_tok(cc, SEQ_E_SYNTAX, &t, "`", name, "()` is not available in sequences",
-                        "expressions can use abs, min, max and round; commands are called as bp.<command>(...)");
+        return fail_tok(cc, SEQ_E_SYNTAX, &t, F("`"), name, F("()` is not available in sequences"),
+                        F("expressions can use abs, min, max and round; commands are called as bp.<command>(...)"));
     if (s && s->gone)
-        return fail_tok(cc, SEQ_E_SYNTAX, &t, "`", name, "` is the variable of a loop that has ended",
-                        "assign it to another name inside the loop to keep its last value");
+        return fail_tok(cc, SEQ_E_SYNTAX, &t, F("`"), name, F("` is the variable of a loop that has ended"),
+                        F("assign it to another name inside the loop to keep its last value"));
     if (s && s->pl > cc->cur_pl && s->pl != 0xFFu)
-        return fail_tok(cc, SEQ_E_NOT_YET, &t, "`", name, "` is assigned after this monitor, safe_state or fault_set: it would use the later value",
-                        "give the later value another name");
+        return fail_tok(cc, SEQ_E_NOT_YET, &t, F("`"), name, F("` is assigned after this monitor, safe_state or fault_set: it would use the later value"),
+                        F("give the later value another name"));
     if (s) {
         TRY(advance(cc));
         uint8_t b[2] = { s->is_param == 3 ? SQ_OP_V : s->is_param == 2 ? SQ_OP_I : s->is_param ? SQ_OP_P : SQ_OP_L, s->idx };
@@ -799,14 +813,14 @@ CC_NOINLINE static int parse_leaf(cc_t *cc, ety_t *ty)
         return 0;
     }
     if (!strcmp(name, cc->pod))
-        return fail_tok(cc, SEQ_E_SYNTAX, &t, "`", name, "` is the pod: call one of its commands, as in bp.gpio(\"WAKE\").high()",
-                        "to use a command's result, assign it: v = bp.adc_read(\"ext\")");
+        return fail_tok(cc, SEQ_E_SYNTAX, &t, F("`"), name, F("` is the pod: call one of its commands, as in bp.gpio(\"WAKE\").high()"),
+                        F("to use a command's result, assign it: v = bp.adc_read(\"ext\")"));
     if (!strcmp(name, "time"))
-        return fail_s(cc, &t, "`time` is not available in sequences", "use sleep(1 * ms) to wait on the pod");
+        return fail_s(cc, &t, F("`time` is not available in sequences"), F("use sleep(1 * ms) to wait on the pod"));
     unsigned k = 0;
     for (; k < sizeof(k_units) / sizeof(k_units[0]); k++) if (!strcmp(name, k_units[k].name)) break;
     if (k == sizeof(k_units) / sizeof(k_units[0]))
-        return fail_tok(cc, SEQ_E_SYNTAX, &t, "`", name, "` is not a parameter or local; pass it as an argument", NULL);
+        return fail_tok(cc, SEQ_E_SYNTAX, &t, F("`"), name, F("` is not a parameter or local; pass it as an argument"), NULL);
     TRY(advance(cc));
     TRY(const_num(cc, k_units[k].v, &off));
     TRY(ex_k(cc, &t, off));
@@ -821,12 +835,12 @@ CC_NOINLINE static int parse_list(cc_t *cc, ety_t *ty)
     const seq_tok_t t = cc->tok;
     double *const vals = cc->list_vals;
     unsigned n = 0;
-    if (cc->in_list) return fail_s(cc, &t, "a list literal holds numbers", "use b\"...\" for bytes");
+    if (cc->in_list) return fail_s(cc, &t, F("a list literal holds numbers"), F("use b\"...\" for bytes"));
     cc->in_list = 1;
     TRY(nest_in(cc, CC_W_LIST));
     TRY(advance(cc));
     while (!is_op(cc, LX_RB)) {
-        if (n >= 64u) return fail_s(cc, &t, "a list literal holds at most 64 numbers", "pass longer data as an argument");
+        if (n >= 64u) return fail_s(cc, &t, F("a list literal holds at most 64 numbers"), F("pass longer data as an argument"));
         const uint16_t base = cc->exn;
         const uint8_t sp = cc->sp;
         ety_t e;
@@ -835,7 +849,7 @@ CC_NOINLINE static int parse_list(cc_t *cc, ety_t *ty)
         TRY(no_lg(cc, &e));
         seq_val_t v;
         TRY(fold_range(cc, base, &v, &et));
-        if (v.t != SQ_TY_NUM) return fail_s(cc, &et, "a list literal holds numbers", "use b\"...\" for bytes");
+        if (v.t != SQ_TY_NUM) return fail_s(cc, &et, F("a list literal holds numbers"), F("use b\"...\" for bytes"));
         cc->exn = base; cc->sp = sp;
         vals[n++] = v.num;
         if (is_op(cc, LX_COMMA)) TRY(advance(cc)); else break;
@@ -874,7 +888,7 @@ static int parse_atom(cc_t *cc, ety_t *ty)
     }
     cc->nest = (uint8_t)(cc->nest - CC_W_ATOM);
     if (is_op(cc, LX_DOT) || is_op(cc, LX_LB))
-        return fail_m(cc, SEQ_E_NOT_YET, &cc->tok, "attributes and indexing of a value (v.value, v.data[0]) are not supported in sequences yet", "return the value or pass it to check() as it is");
+        return fail_m(cc, SEQ_E_NOT_YET, &cc->tok, F("attributes and indexing of a value (v.value, v.data[0]) are not supported in sequences yet"), F("return the value or pass it to check() as it is"));
     return 0;
 }
 
@@ -973,7 +987,7 @@ static unsigned edit_dist(const char *a, const char *b)
 CC_NOINLINE static int arg_fail(cc_t *cc, const seq_bname_t *b, const seq_tok_t *at, const char *m, const char *bad)
 {
     if (cc->err->code) return -1;
-    fail4(cc, SEQ_E_BAD_ARG, at->line, at->col, m, bad ? "`" : NULL, NULL, "its arguments:");
+    fail4(cc, SEQ_E_BAD_ARG, at->line, at->col, m, bad ? F("`") : NULL, NULL, F("its arguments:"));
     char *f = cc->err->fix;
     unsigned bd = 3u;
     for (unsigned k = 0; bad && *bad && k < b->nargs; k++) {
@@ -1031,8 +1045,8 @@ static int emit_step(cc_t *cc, uint8_t sec, uint8_t kind, uint16_t id, uint16_t 
                      uint16_t expr, unsigned nargs, const uint16_t *args)
 {
     if (cc->nsteps >= SQ_STEPS_MAX)
-        return fail4(cc, SEQ_E_TOO_MANY_STEPS, line, col, "too many steps: a sequence has at most 512", NULL, NULL,
-                     "split it into shorter sequences");
+        return fail4(cc, SEQ_E_TOO_MANY_STEPS, line, col, F("too many steps: a sequence has at most 512"), NULL, NULL,
+                     F("split it into shorter sequences"));
     uint16_t off;
     uint8_t *r = rec_new(cc, SQ_REC_STEP, 0, SQ_STEP_HDR - 4u + 2u * nargs, &off);
     if (!r) return -1;
@@ -1051,7 +1065,7 @@ static int emit_step(cc_t *cc, uint8_t sec, uint8_t kind, uint16_t id, uint16_t 
     if (sec == SQ_SEC_BODY && kind != SQ_K_MON) cc->body_steps = 1;
     if (sec == SQ_SEC_FSET && kind == SQ_K_CALL && cc->fs_in) {
         if (cc->fs_n >= SQ_FSET_ACTS || cc->fs_all >= SQ_FSET_ACTS_ALL) {
-            fail4(cc, SEQ_E_FSET, line, col, "a fault set has at most 8 actions, and the sets 16 together", NULL, NULL, "split the faults over fewer sets, or test them in separate runs");
+            fail4(cc, SEQ_E_FSET, line, col, F("a fault set has at most 8 actions, and the sets 16 together"), NULL, NULL, F("split the faults over fewer sets, or test them in separate runs"));
             cat(cc->err->bp, sizeof(cc->err->bp), "too_many", NULL, NULL, NULL);
             return -1;
         }
@@ -1059,7 +1073,7 @@ static int emit_step(cc_t *cc, uint8_t sec, uint8_t kind, uint16_t id, uint16_t 
         cc->fs_all++;
     }
     if (sec == SQ_SEC_SAFE && ++cc->nsafe > SQ_SAFE_STEPS_MAX)
-        return fail4(cc, SEQ_E_SYNTAX, line, col, "safe_state has at most 16 steps", NULL, NULL, "keep only what makes the bench safe");
+        return fail4(cc, SEQ_E_SYNTAX, line, col, F("safe_state has at most 16 steps"), NULL, NULL, F("keep only what makes the bench safe"));
     return 0;
 }
 
@@ -1094,10 +1108,10 @@ CC_NOINLINE static int new_local(cc_t *cc, uint16_t expr, uint8_t *idx)
     unsigned d;
     const unsigned vt = ex_scan(cc, expr, &d);
     if (d >= SQ_CHAIN_MAX)
-        return fail_m(cc, SEQ_E_NOT_YET, &cc->tok, "a value computed from more than 8 assignments in a chain is not supported yet",
-                      "compute it in one expression, or from fewer names");
+        return fail_m(cc, SEQ_E_NOT_YET, &cc->tok, F("a value computed from more than 8 assignments in a chain is not supported yet"),
+                      F("compute it in one expression, or from fewer names"));
     if (cc->nlocals >= SQ_LOCALS_MAX)
-        return fail_m(cc, SEQ_E_TOO_MANY_STEPS, &cc->tok, "too many assignments: a sequence has at most 64", "reuse variables or shorten the sequence");
+        return fail_m(cc, SEQ_E_TOO_MANY_STEPS, &cc->tok, F("too many assignments: a sequence has at most 64"), F("reuse variables or shorten the sequence"));
     uint16_t off;
     uint8_t *r = rec_new(cc, SQ_REC_LOCAL, 0, 4, &off);
     if (!r) return -1;
@@ -1113,14 +1127,14 @@ static int bind_name(cc_t *cc, const seq_tok_t *t, const char *name, uint8_t idx
 {
     cc_sym_t *s = sym_find(cc, name);
     if (!s) {
-        if (cc->nsyms >= CC_SYMS) return fail_m(cc, SEQ_E_TOO_MANY_STEPS, t, "too many different names in a sequence (at most 40)", "reuse variables");
+        if (cc->nsyms >= CC_SYMS) return fail_m(cc, SEQ_E_TOO_MANY_STEPS, t, F("too many different names in a sequence (at most 40)"), F("reuse variables"));
         s = &cc->syms[cc->nsyms++];
         memset(s, 0, sizeof(*s));
         cat(s->name, sizeof(s->name), name, NULL, NULL, NULL);
     }
     else if (!s->gone && s->loops < cc->loops)
-        return fail_tok(cc, SEQ_E_NOT_YET, t, "`", name, "` is assigned before the loop and again inside it; values do not carry from one iteration to the next yet",
-                        "use a new name inside the loop, or compute the value from the loop variable");
+        return fail_tok(cc, SEQ_E_NOT_YET, t, F("`"), name, F("` is assigned before the loop and again inside it; values do not carry from one iteration to the next yet"),
+                        F("use a new name inside the loop, or compute the value from the loop variable"));
     s->is_param = 0; s->idx = idx; s->ty = ty; s->defer = defer;
     s->lvl = cc->lvl; s->loops = cc->loops; s->gone = 0; s->pl = cc->npl;
     return 0;
@@ -1131,7 +1145,7 @@ static int var_slot(cc_t *cc, const seq_tok_t *t, const cc_sym_t *s, uint8_t *sl
 {
     if (s && s->is_param == 3) { *slot = s->idx; return 0; }
     if (cc->nvars >= SQ_VARS_MAX)
-        return fail_m(cc, SEQ_E_TOO_MANY_STEPS, t, "too many names change inside blocks (at most 16)", "reuse variables");
+        return fail_m(cc, SEQ_E_TOO_MANY_STEPS, t, F("too many names change inside blocks (at most 16)"), F("reuse variables"));
     *slot = cc->nvars++;
     return 0;
 }
@@ -1140,7 +1154,7 @@ static int bind_var(cc_t *cc, const seq_tok_t *t, const char *name, uint8_t slot
 {
     cc_sym_t *s = sym_find(cc, name);
     if (!s) {
-        if (cc->nsyms >= CC_SYMS) return fail_m(cc, SEQ_E_TOO_MANY_STEPS, t, "too many different names in a sequence (at most 40)", "reuse variables");
+        if (cc->nsyms >= CC_SYMS) return fail_m(cc, SEQ_E_TOO_MANY_STEPS, t, F("too many different names in a sequence (at most 40)"), F("reuse variables"));
         s = &cc->syms[cc->nsyms++];
         memset(s, 0, sizeof(*s));
         cat(s->name, sizeof(s->name), name, NULL, NULL, NULL);
@@ -1221,14 +1235,14 @@ static int parse_call(cc_t *cc, uint8_t sec, int result, uint8_t *local)
     name[0] = '\0';
     cc->nargs = 0;
     TRY(advance(cc));
-    if (!is_op(cc, LX_DOT)) return fail_tok(cc, SEQ_E_SYNTAX, &first, "`", cc->pod, "` is the pod: call one of its commands, as in bp.gpio(\"WAKE\").high()", "see the sequence commands list");
+    if (!is_op(cc, LX_DOT)) return fail_tok(cc, SEQ_E_SYNTAX, &first, F("`"), cc->pod, F("` is the pod: call one of its commands, as in bp.gpio(\"WAKE\").high()"), F("see the sequence commands list"));
     while (is_op(cc, LX_DOT)) {
         TRY(advance(cc));
         if (cc->tok.k != TK_NAME) return syntax(cc, "a command name after `.`");
         char part[32];
         tok_text(cc, &cc->tok, part, sizeof(part));
         const seq_tok_t nt = cc->tok;
-        if (strlen(name) + strlen(part) + 2u >= sizeof(name)) return fail_tok(cc, SEQ_E_UNKNOWN_BUILTIN, &nt, "bp has no `", name, "...`; see the sequence commands list", NULL);
+        if (strlen(name) + strlen(part) + 2u >= sizeof(name)) return fail_tok(cc, SEQ_E_UNKNOWN_BUILTIN, &nt, F("bp has no `"), name, F("...`; see the sequence commands list"), NULL);
         if (name[0]) cat(name, sizeof(name), name, ".", part, NULL);
         else cat(name, sizeof(name), part, NULL, NULL, NULL);
         TRY(advance(cc));
@@ -1237,7 +1251,7 @@ static int parse_call(cc_t *cc, uint8_t sec, int result, uint8_t *local)
             TRY(advance(cc));
             int named = 0;
             while (!is_op(cc, LX_RP)) {
-                if (cc->nargs >= CC_ARGS) return fail_m(cc, SEQ_E_BAD_ARG, &nt, "too many arguments", "check the command's arguments in the sequence commands list");
+                if (cc->nargs >= CC_ARGS) return fail_m(cc, SEQ_E_BAD_ARG, &nt, F("too many arguments"), F("check the command's arguments in the sequence commands list"));
                 cc_arg_t *a = &cc->args[cc->nargs];
                 a->name[0] = '\0';
                 a->line = cc->tok.line; a->col = cc->tok.col;
@@ -1250,13 +1264,13 @@ static int parse_call(cc_t *cc, uint8_t sec, int result, uint8_t *local)
                         named = 1;
                     }
                 }
-                if (!a->name[0] && named) return fail_s(cc, &cc->tok, "a positional argument cannot follow a named one", "name the remaining arguments too");
+                if (!a->name[0] && named) return fail_s(cc, &cc->tok, F("a positional argument cannot follow a named one"), F("name the remaining arguments too"));
                 ety_t ty;
                 a->edge = 0;
                 const int ek = a->name[0] ? 0 : edge_form(cc);
                 if (ek < 0) return -1;
                 if (ek) {   /* rising(pin), falling(pin), edge(pin): the pin, and the edge as the argument `edge` */
-                    if (cc->nargs + 1u >= CC_ARGS) return fail_m(cc, SEQ_E_BAD_ARG, &nt, "too many arguments", "check the command's arguments in the sequence commands list");
+                    if (cc->nargs + 1u >= CC_ARGS) return fail_m(cc, SEQ_E_BAD_ARG, &nt, F("too many arguments"), F("check the command's arguments in the sequence commands list"));
                     TRY(advance(cc)); TRY(advance(cc));
                     TRY(parse_expr(cc, &ty, &a->expr));
                     TRY(expect_op(cc, LX_RP, "`)`"));
@@ -1289,28 +1303,28 @@ static int parse_call(cc_t *cc, uint8_t sec, int result, uint8_t *local)
     if (bi < 0) {
         for (unsigned i = 0; i < SEQ_NNOTAVAIL; i++)
             if (!strcmp(k_seq_notavail[i].name, name))
-                return fail_tok(cc, SEQ_E_UNKNOWN_BUILTIN, &last, "bp.", name, " is not available in sequences", k_seq_notavail[i].reason);
+                return fail_tok(cc, SEQ_E_UNKNOWN_BUILTIN, &last, F("bp."), name, F(" is not available in sequences"), k_seq_notavail[i].reason);
         size_t nl = strlen(name);
         for (unsigned i = 0; i < SEQ_NBUILTIN; i++)
             if (!strncmp(k_seq_names[i].name, name, nl) && k_seq_names[i].name[nl] == '.')
-                return fail_tok(cc, SEQ_E_UNKNOWN_BUILTIN, &last, "bp.", name, "(...) needs a method after it", "for example bp.gpio(\"WAKE\").high(); see the sequence commands list");
+                return fail_tok(cc, SEQ_E_UNKNOWN_BUILTIN, &last, F("bp."), name, F("(...) needs a method after it"), F("for example bp.gpio(\"WAKE\").high(); see the sequence commands list"));
         const char *c = seq_builtin_closest(name);
         char fix[SEQ_FIX_MAX];
         if (c) cat(fix, sizeof(fix), "did you mean `", c, "`?", NULL);
-        return fail_tok(cc, SEQ_E_UNKNOWN_BUILTIN, &last, "bp has no `", name, "`; see the sequence commands list", c ? fix : NULL);
+        return fail_tok(cc, SEQ_E_UNKNOWN_BUILTIN, &last, F("bp has no `"), name, F("`; see the sequence commands list"), c ? fix : NULL);
     }
     const seq_bname_t *b = &k_seq_names[bi];
     for (unsigned i = 0; i < cc->nargs; i++)
         if (cc->args[i].edge && b->cls != SEQ_C_W) {
             seq_tok_t at = { 0 }; at.line = cc->args[i].line; at.col = cc->args[i].col;
-            return fail_s(cc, &at, "rising(), falling() and edge() are arguments of bp.wait_for only",
-                            "write bp.wait_for(rising(\"READY\"), timeout=10 * ms)");
+            return fail_s(cc, &at, F("rising(), falling() and edge() are arguments of bp.wait_for only"),
+                            F("write bp.wait_for(rising(\"READY\"), timeout=10 * ms)"));
         }
     if (b->cls == SEQ_C_W && !CC_TIMED(sec))
-        return fail_tok(cc, SEQ_E_SYNTAX, &last, "bp.", name, " waits in the timed body only, not in setup() or finally", "move it into the try: block");
+        return fail_tok(cc, SEQ_E_SYNTAX, &last, F("bp."), name, F(" waits in the timed body only, not in setup() or finally"), F("move it into the try: block"));
     if (sec == SQ_SEC_MON && strcmp(name, "gpio.read") && strcmp(name, "adc_read")) {
-        fail_tok(cc, SEQ_E_MONITOR, &last, "a monitor's condition can read bp.gpio(pin).read() and bp.adc_read(source) only, not bp.", name, NULL,
-                 "read a GPIO pin or the ADC in the condition");
+        fail_tok(cc, SEQ_E_MONITOR, &last, F("a monitor's condition can read bp.gpio(pin).read() and bp.adc_read(source) only, not bp."), name, NULL,
+                 F("read a GPIO pin or the ADC in the condition"));
         cat(cc->err->bp, sizeof(cc->err->bp), "kind", NULL, NULL, NULL);
         return -1;
     }
@@ -1320,8 +1334,8 @@ static int parse_call(cc_t *cc, uint8_t sec, int result, uint8_t *local)
         int found = 0;
         for (const char *const *o = fa; *o; o++) if (!strcmp(*o, name)) found = 1;
         if (!found || result) {
-            fail_tok(cc, SEQ_E_FSET, &last, "bp.", name, " is not a fault action",
-                     "a fault set holds bp.gpio(pin) high, low, set, open_drain, input and release, bp.sensor.fault and bp.can.fault");
+            fail_tok(cc, SEQ_E_FSET, &last, F("bp."), name, F(" is not a fault action"),
+                     F("a fault set holds bp.gpio(pin) high, low, set, open_drain, input and release, bp.sensor.fault and bp.can.fault"));
             cat(cc->err->bp, sizeof(cc->err->bp), "action", NULL, NULL, NULL);
             return -1;
         }
@@ -1333,8 +1347,8 @@ static int parse_call(cc_t *cc, uint8_t sec, int result, uint8_t *local)
         int found = 0;
         for (const char *const *o = ok; *o; o++) if (!strcmp(*o, name)) found = 1;
         if (!found || result)
-            return fail_tok(cc, SEQ_E_SYNTAX, &last, "bp.", name, " is not allowed in safe_state()",
-                            "safe_state holds outputs that make the bench safe: gpio, dac_output with a level, dac_stop, power_off, current_out, set_reset, can.write, sensor faults");
+            return fail_tok(cc, SEQ_E_SYNTAX, &last, F("bp."), name, F(" is not allowed in safe_state()"),
+                            F("safe_state holds outputs that make the bench safe: gpio, dac_output with a level, dac_stop, power_off, current_out, set_reset, can.write, sensor faults"));
     }
     uint16_t slot[8];
     uint8_t filled[8];
@@ -1362,12 +1376,12 @@ static int parse_call(cc_t *cc, uint8_t sec, int result, uint8_t *local)
                 return arg_fail(cc, b, &at, m, NULL);
             }
         }
-        if (filled[k]) return fail_tok(cc, SEQ_E_BAD_ARG, &at, "argument `", k_seq_argc[b->a0 + k].name, "` is given twice", NULL);
+        if (filled[k]) return fail_tok(cc, SEQ_E_BAD_ARG, &at, F("argument `"), k_seq_argc[b->a0 + k].name, F("` is given twice"), NULL);
         const seq_bargc_t *ac = &k_seq_argc[b->a0 + k];
         if (!kind_ok(ac->kind, a->ty)) {
             char m[SEQ_MSG_MAX];
             cat(m, sizeof(m), "argument `", ac->name, "` of ", name);
-            return fail_tok(cc, SEQ_E_BAD_ARG, &at, m, " must be ", kind_text(ac->kind), NULL);
+            return fail_tok(cc, SEQ_E_BAD_ARG, &at, m, F(" must be "), kind_text(ac->kind), NULL);
         }
         filled[k] = 1;
         slot[k] = a->expr;
@@ -1380,13 +1394,13 @@ static int parse_call(cc_t *cc, uint8_t sec, int result, uint8_t *local)
             seq_tok_t at = { 0 };
             at.line = ai < cc->nargs ? cc->args[ai].line : last.line; at.col = ai < cc->nargs ? cc->args[ai].col : last.col;
             if (!CC_TIMED(sec))
-                return fail_tok(cc, SEQ_E_SYNTAX, &at, ac->name, "= is for the timed body only, not setup(), safe_state() or finally", NULL,
-                                "set the output without it there");
+                return fail_tok(cc, SEQ_E_SYNTAX, &at, ac->name, F("= is for the timed body only, not setup(), safe_state() or finally"), NULL,
+                                F("set the output without it there"));
             if (ai < cc->nargs && cc->args[ai].defer)
-                return fail_tok(cc, SEQ_E_SYNTAX, &at, ac->name, " must be a time known before the run", NULL, "use units: max_duration=20 * ms");
+                return fail_tok(cc, SEQ_E_SYNTAX, &at, ac->name, F(" must be a time known before the run"), NULL, F("use units: max_duration=20 * ms"));
         }
         if (sec == SQ_SEC_SAFE && !strcmp(name, "dac_output") && !strcmp(ac->name, "volts") && !filled[k])
-            return fail_s(cc, &last, "bp.dac_output in safe_state() needs a level", "bp.dac_output(\"cal1\", 0)");
+            return fail_s(cc, &last, F("bp.dac_output in safe_state() needs a level"), F("bp.dac_output(\"cal1\", 0)"));
         if (!filled[k] && !(ac->flags & (SEQ_AF_OPT | SEQ_AF_DEF | SEQ_AF_WIRE))) {
             char m[SEQ_MSG_MAX];
             cat(m, sizeof(m), "bp.", name, " needs the argument `", ac->name);
@@ -1421,7 +1435,7 @@ static int parse_string_literal(cc_t *cc, uint16_t *off)
         return advance(cc);
     }
     int n = seq_lex_string(&cc->lx, &t, cc->tmp, CC_TMP - 1u);
-    if (n < 0) return fail_s(cc, &t, "this message is too long or has a bad escape", "messages are at most 500 bytes");
+    if (n < 0) return fail_s(cc, &t, F("this message is too long or has a bad escape"), F("messages are at most 500 bytes"));
     TRY(advance(cc));
     cc->tmp[n] = 0;
     return const_str(cc, cc->tmp, (size_t)n, off);
@@ -1436,12 +1450,12 @@ static int parse_stmt(cc_t *cc, uint8_t sec);
 static int parse_block(cc_t *cc, uint8_t sec)
 {
     if (cc->lvl + cc->inl >= CC_BLOCKS)   /* each level is stack on the pod (CC_NEST); a called function's body counts as one */
-        return fail_s(cc, &cc->tok, "blocks nest too deeply: at most 5 if, for, while and deadline blocks and calls inside each other",
-                        "move the inner part into its own sequence, or join conditions with `and`");
+        return fail_s(cc, &cc->tok, F("blocks nest too deeply: at most 5 if, for, while and deadline blocks and calls inside each other"),
+                        F("move the inner part into its own sequence, or join conditions with `and`"));
     TRY(expect_op(cc, LX_COLON, "`:`"));
     if (cc->tok.k != TK_NL) return syntax(cc, "a new line after `:`");
     TRY(advance(cc));
-    if (cc->tok.k != TK_INDENT) return fail_s(cc, &cc->tok, "the block is empty", "indent the statements, or write `pass`");
+    if (cc->tok.k != TK_INDENT) return fail_s(cc, &cc->tok, F("the block is empty"), F("indent the statements, or write `pass`"));
     TRY(advance(cc));
     cc->lvl++;
     while (cc->tok.k != TK_DEDENT && cc->tok.k != TK_EOF) TRY(parse_stmt(cc, sec));
@@ -1467,7 +1481,7 @@ static int parse_cond(cc_t *cc, uint16_t *e, uint8_t post) { return parse_hoiste
 static int flow_push(cc_t *cc, const seq_tok_t *t, uint8_t kind, uint16_t head, uint8_t slot)
 {
     if (cc->nfl >= CC_FLOW || cc->loops + cc->dls >= 2u * SQ_NEST_MAX)
-        return fail_s(cc, t, "loops and deadlines nest too deeply", "at most 4 loops and 4 deadlines inside each other");
+        return fail_s(cc, t, F("loops and deadlines nest too deeply"), F("at most 4 loops and 4 deadlines inside each other"));
     cc_flow_t *f = &cc->fl[cc->nfl++];
     memset(f, 0, sizeof(*f));
     f->kind = kind; f->head = head; f->slot = slot;
@@ -1521,7 +1535,7 @@ static int parse_if(cc_t *cc, uint8_t sec)
         TRY(parse_block(cc, sec));
         const int more = is_kw(cc, &cc->tok, "elif") || is_kw(cc, &cc->tok, "else");
         if (more) {
-            if (nend >= CC_PATCH) return fail_s(cc, &cc->tok, "too many elif arms (at most 12)", "split the decision");
+            if (nend >= CC_PATCH) return fail_s(cc, &cc->tok, F("too many elif arms (at most 12)"), F("split the decision"));
             TRY(emit_step(cc, sec, SQ_K_JUMP, 0, cc->tok.line, cc->tok.col, 0, SQ_NONE, 0, NULL));
             ends[nend++] = cc->last_rec;
         }
@@ -1544,29 +1558,29 @@ CC_NOINLINE static int for_head(cc_t *cc, uint8_t sec, cc_sym_t **sym)
     const seq_tok_t vt = cc->tok;
     char vn[SQ_NAME_MAX];
     tok_text(cc, &vt, vn, sizeof(vn));
-    if (!strcmp(vn, cc->pod)) return fail_tok(cc, SEQ_E_SYNTAX, &vt, "`", vn, "` is the pod and cannot be the loop variable", "pick another name");
+    if (!strcmp(vn, cc->pod)) return fail_tok(cc, SEQ_E_SYNTAX, &vt, F("`"), vn, F("` is the pod and cannot be the loop variable"), F("pick another name"));
     TRY(advance(cc));
     if (!is_kw(cc, &cc->tok, "in")) return syntax(cc, "`in`");
     TRY(advance(cc));
     if (!is_kw(cc, &cc->tok, "range"))
-        return fail_m(cc, SEQ_E_NOT_YET, &cc->tok, "a for loop runs over range(...) only", "write for i in range(10): or for i in range(start, stop, step):");
+        return fail_m(cc, SEQ_E_NOT_YET, &cc->tok, F("a for loop runs over range(...) only"), F("write for i in range(10): or for i in range(start, stop, step):"));
     TRY(advance(cc));
     TRY(expect_op(cc, LX_LP, "`(`"));
     uint16_t a[3];
     unsigned n = 0;
     while (!is_op(cc, LX_RP)) {
-        if (n >= 3u) return fail_s(cc, &cc->tok, "range() takes at most 3 arguments", "range(stop) or range(start, stop, step)");
+        if (n >= 3u) return fail_s(cc, &cc->tok, F("range() takes at most 3 arguments"), F("range(stop) or range(start, stop, step)"));
         ety_t ty;
         const seq_tok_t at = cc->tok;
         TRY(parse_expr(cc, &ty, &a[n]));
-        if (!is_arith_ty(ty.ty)) return fail_s(cc, &at, "range() takes whole numbers", "for i in range(10):");
-        if (ty.defer) return fail_m(cc, SEQ_E_NOT_YET, &at, "a loop's bounds must be known before the run",
-                                      "use numbers and parameters; for a loop that ends on a read, use while inside with deadline(T):");
+        if (!is_arith_ty(ty.ty)) return fail_s(cc, &at, F("range() takes whole numbers"), F("for i in range(10):"));
+        if (ty.defer) return fail_m(cc, SEQ_E_NOT_YET, &at, F("a loop's bounds must be known before the run"),
+                                      F("use numbers and parameters; for a loop that ends on a read, use while inside with deadline(T):"));
         n++;
         if (is_op(cc, LX_COMMA)) TRY(advance(cc)); else break;
     }
     TRY(expect_op(cc, LX_RP, "`)`"));
-    if (n == 0u) return fail_s(cc, &t, "range() needs the number of iterations", "for i in range(10):");
+    if (n == 0u) return fail_s(cc, &t, F("range() needs the number of iterations"), F("for i in range(10):"));
     uint16_t k0, k1, args[3];
     TRY(const_num(cc, 0.0, &k0)); TRY(const_num(cc, 1.0, &k1));
     uint16_t e0 = SQ_NONE, e1 = SQ_NONE;
@@ -1578,15 +1592,15 @@ CC_NOINLINE static int for_head(cc_t *cc, uint8_t sec, cc_sym_t **sym)
     args[0] = n == 1u ? e0 : a[0];
     args[1] = n == 1u ? a[0] : a[1];
     args[2] = n == 3u ? a[2] : e1;
-    if (cc->loops >= SQ_NEST_MAX) return fail_s(cc, &t, "loops nest too deeply (at most 4)", "flatten the loops");
+    if (cc->loops >= SQ_NEST_MAX) return fail_s(cc, &t, F("loops nest too deeply (at most 4)"), F("flatten the loops"));
     const uint8_t slot = cc->loops;
     TRY(emit_step(cc, sec, SQ_K_LOOP, 0, t.line, t.col, (uint8_t)(slot << 4), SQ_NONE, 3, args));
     TRY(flow_push(cc, &t, CF_FOR, cc->nsteps, slot));
     /* the variable */
     cc_sym_t *s = sym_find(cc, vn);
-    if (s && s->is_param == 1) return fail_tok(cc, SEQ_E_SYNTAX, &vt, "`", vn, "` is a parameter; pick another loop variable", NULL);
+    if (s && s->is_param == 1) return fail_tok(cc, SEQ_E_SYNTAX, &vt, F("`"), vn, F("` is a parameter; pick another loop variable"), NULL);
     if (!s) {
-        if (cc->nsyms >= CC_SYMS) return fail_m(cc, SEQ_E_TOO_MANY_STEPS, &vt, "too many different names in a sequence (at most 40)", "reuse variables");
+        if (cc->nsyms >= CC_SYMS) return fail_m(cc, SEQ_E_TOO_MANY_STEPS, &vt, F("too many different names in a sequence (at most 40)"), F("reuse variables"));
         s = &cc->syms[cc->nsyms++];
         memset(s, 0, sizeof(*s));
         cat(s->name, sizeof(s->name), vn, NULL, NULL, NULL);
@@ -1626,9 +1640,9 @@ static int parse_while(cc_t *cc, uint8_t sec)
 {
     const seq_tok_t t = cc->tok;
     if (!in_deadline(cc))
-        return fail_s(cc, &t, "`while` runs only inside `with deadline(T):`: every sequence must end in a known time",
-                        "wrap it: with deadline(50 * ms): then the while loop indented under it; or use for i in range(n):");
-    if (cc->loops >= SQ_NEST_MAX) return fail_s(cc, &t, "loops nest too deeply (at most 4)", "flatten the loops");
+        return fail_s(cc, &t, F("`while` runs only inside `with deadline(T):`: every sequence must end in a known time"),
+                        F("wrap it: with deadline(50 * ms): then the while loop indented under it; or use for i in range(n):"));
+    if (cc->loops >= SQ_NEST_MAX) return fail_s(cc, &t, F("loops nest too deeply (at most 4)"), F("flatten the loops"));
     TRY(advance(cc));
     /* LOOP (its slot counts the iterations), the condition, BRANCH, the body, LOOP_END (always back) */
     const uint8_t slot = cc->loops;
@@ -1660,7 +1674,7 @@ static int parse_deadline(cc_t *cc, uint8_t sec, const seq_tok_t *t)
     const seq_tok_t at = cc->tok;
     TRY(parse_expr(cc, &ty, &e));
     if (!is_arith_ty(ty.ty) || ty.defer)
-        return fail_s(cc, &at, "deadline() takes a time known before the run, for example 50 * ms", "use units: s, ms, us");
+        return fail_s(cc, &at, F("deadline() takes a time known before the run, for example 50 * ms"), F("use units: s, ms, us"));
     uint8_t flags = 0;
     if (is_op(cc, LX_COMMA)) {
         TRY(advance(cc));
@@ -1672,7 +1686,7 @@ static int parse_deadline(cc_t *cc, uint8_t sec, const seq_tok_t *t)
         TRY(advance(cc));
     }
     TRY(expect_op(cc, LX_RP, "`)`"));
-    if (cc->dls >= SQ_NEST_MAX) return fail_s(cc, t, "deadlines nest too deeply (at most 4)", "flatten them");
+    if (cc->dls >= SQ_NEST_MAX) return fail_s(cc, t, F("deadlines nest too deeply (at most 4)"), F("flatten them"));
     const uint8_t slot = cc->dls;
     TRY(emit_step(cc, sec, SQ_K_DEADLINE, 0, t->line, t->col, (uint8_t)(flags | (slot << 4)), e, 0, NULL));
     const uint16_t drec = cc->last_rec, didx = (uint16_t)(cc->nsteps - 1u);
@@ -1693,14 +1707,14 @@ static int parse_break(cc_t *cc, uint8_t sec, int cont)
     int i = (int)cc->nfl - 1;
     for (; i >= (int)cc->inl_fl; i--) {
         if (cc->fl[i].kind == CF_DEADLINE)
-            return fail_tok(cc, SEQ_E_NOT_YET, &t, cont ? "`continue`" : "`break`", " cannot leave a `with deadline` block yet", NULL,
-                            "put the loop inside the deadline, or end the block with its condition");
+            return fail_tok(cc, SEQ_E_NOT_YET, &t, cont ? F("`continue`") : F("`break`"), F(" cannot leave a `with deadline` block yet"), NULL,
+                            F("put the loop inside the deadline, or end the block with its condition"));
         if (cc->fl[i].kind == CF_FOR || cc->fl[i].kind == CF_WHILE) break;
     }
-    if (i < (int)cc->inl_fl) return fail_tok(cc, SEQ_E_SYNTAX, &t, cont ? "`continue`" : "`break`", " is only allowed inside a loop", NULL, NULL);
+    if (i < (int)cc->inl_fl) return fail_tok(cc, SEQ_E_SYNTAX, &t, cont ? F("`continue`") : F("`break`"), F(" is only allowed inside a loop"), NULL, NULL);
     cc_flow_t *f = &cc->fl[i];
     {
-        if ((cont ? f->ncont : f->nbrk) >= CC_PATCH) return fail_s(cc, &t, "too many break and continue statements in one loop (at most 12)", "simplify the loop");
+        if ((cont ? f->ncont : f->nbrk) >= CC_PATCH) return fail_s(cc, &t, F("too many break and continue statements in one loop (at most 12)"), F("simplify the loop"));
         TRY(emit_step(cc, sec, SQ_K_JUMP, 0, t.line, t.col, 0, SQ_NONE, 0, NULL));
         if (cont) f->cont[f->ncont++] = cc->last_rec; else f->brk[f->nbrk++] = cc->last_rec;
     }
@@ -1750,8 +1764,8 @@ static int is_poll_wait(cc_t *cc)
 static int parse_poll_wait(cc_t *cc, uint8_t sec)
 {
     const seq_tok_t t = cc->tok;
-    if (!CC_TIMED(sec)) return fail_s(cc, &t, "bp.wait_for waits in the timed body only, not in setup() or finally", "move it into the try: block");
-    if (cc->dls >= SQ_NEST_MAX) return fail_s(cc, &t, "deadlines nest too deeply (at most 4)", "flatten them");
+    if (!CC_TIMED(sec)) return fail_s(cc, &t, F("bp.wait_for waits in the timed body only, not in setup() or finally"), F("move it into the try: block"));
+    if (cc->dls >= SQ_NEST_MAX) return fail_s(cc, &t, F("deadlines nest too deeply (at most 4)"), F("flatten them"));
     TRY(advance(cc)); TRY(advance(cc)); TRY(advance(cc)); TRY(advance(cc));   /* bp . wait_for ( */
     const uint8_t slot = cc->dls;
     TRY(emit_step(cc, sec, SQ_K_DEADLINE, 0, t.line, t.col, (uint8_t)(SQ_SF_WAIT | SQ_SF_FAULT | (slot << 4)), SQ_NONE, 0, NULL));
@@ -1760,8 +1774,8 @@ static int parse_poll_wait(cc_t *cc, uint8_t sec)
     cc->last_bi = 0xFF;
     uint16_t e;
     TRY(parse_cond(cc, &e, SQ_OP_NOT));
-    if (cc->nsteps == head) return fail_s(cc, &t, "a polled bp.wait_for needs a read in its condition",
-                                            "bp.wait_for(bp.adc_read(\"ext\") > 1.2, timeout=50 * ms)");
+    if (cc->nsteps == head) return fail_s(cc, &t, F("a polled bp.wait_for needs a read in its condition"),
+                                            F("bp.wait_for(bp.adc_read(\"ext\") > 1.2, timeout=50 * ms)"));
     TRY(emit_step(cc, sec, SQ_K_BRANCH, 0, t.line, t.col, 0, e, 0, NULL));
     const uint16_t br = cc->last_rec;
     uint16_t to = SQ_NONE, every = SQ_NONE;
@@ -1782,12 +1796,12 @@ static int parse_poll_wait(cc_t *cc, uint8_t sec)
         uint16_t x;
         TRY(parse_expr(cc, &ty, &x));
         if (strcmp(an, "timeout") && strcmp(an, "every"))
-            return fail_m(cc, SEQ_E_BAD_ARG, &at, "a polled bp.wait_for takes timeout= and every=", "bp.wait_for(bp.gpio(6).read() == 1, timeout=10 * ms, every=10 * us)");
-        if (!is_arith_ty(ty.ty) || ty.defer) return fail_tok(cc, SEQ_E_BAD_ARG, &at, an, " must be a time known before the run", NULL, "use units: ms, us");
+            return fail_m(cc, SEQ_E_BAD_ARG, &at, F("a polled bp.wait_for takes timeout= and every="), F("bp.wait_for(bp.gpio(6).read() == 1, timeout=10 * ms, every=10 * us)"));
+        if (!is_arith_ty(ty.ty) || ty.defer) return fail_tok(cc, SEQ_E_BAD_ARG, &at, an, F(" must be a time known before the run"), NULL, F("use units: ms, us"));
         if (an[0] == 't') to = x; else every = x;
     }
     TRY(expect_op(cc, LX_RP, "`)` or `,`"));
-    if (to == SQ_NONE) return fail_m(cc, SEQ_E_BAD_ARG, &t, "a polled bp.wait_for needs timeout=", "bp.wait_for(bp.adc_read(\"ext\") > 1.2, timeout=50 * ms)");
+    if (to == SQ_NONE) return fail_m(cc, SEQ_E_BAD_ARG, &t, F("a polled bp.wait_for needs timeout="), F("bp.wait_for(bp.adc_read(\"ext\") > 1.2, timeout=50 * ms)"));
     if (every == SQ_NONE) {   /* ADC 100 us, the rest 10 us */
         const int adc = cc->last_bi < SEQ_NBUILTIN && !strncmp(k_seq_names[cc->last_bi].name, "adc", 3);
         uint16_t k;
@@ -1820,7 +1834,7 @@ static int skip_suite(cc_t *cc)
     TRY(expect_op(cc, LX_COLON, "`:`"));
     if (cc->tok.k != TK_NL) return syntax(cc, "a new line after `:`");
     TRY(advance(cc));
-    if (cc->tok.k != TK_INDENT) return fail_s(cc, &cc->tok, "the block is empty", "indent the statements, or write `pass`");
+    if (cc->tok.k != TK_INDENT) return fail_s(cc, &cc->tok, F("the block is empty"), F("indent the statements, or write `pass`"));
     int depth = 0;
     for (;;) {
         if (cc->tok.k == TK_INDENT) depth++;
@@ -1842,8 +1856,8 @@ static int skip_arg(cc_t *cc)
         else if (cc->tok.k == TK_OP && cc->tok.op == LX_COMMA && depth == 0) break;
         TRY(advance(cc));
     }
-    if (cc->tok.pos == t.pos) return fail_s(cc, &t, "monitor() needs a condition first",
-                                              "monitor(bp.gpio(\"ESTOP\").read() == 1, every=100 * us)");
+    if (cc->tok.pos == t.pos) return fail_s(cc, &t, F("monitor() needs a condition first"),
+                                              F("monitor(bp.gpio(\"ESTOP\").read() == 1, every=100 * us)"));
     return 0;
 }
 
@@ -1858,9 +1872,9 @@ static int mon_fail(cc_t *cc, const seq_tok_t *t, const char *reason, const char
 static int parse_monitor(cc_t *cc, uint8_t sec, const seq_tok_t *t, int whole)
 {
     if (sec == SQ_SEC_TASK)
-        return fail_m(cc, SEQ_E_NOT_YET, t, "a monitor inside a task is not supported yet", "put the monitor in the body: it watches while the tasks run");
+        return fail_m(cc, SEQ_E_NOT_YET, t, F("a monitor inside a task is not supported yet"), F("put the monitor in the body: it watches while the tasks run"));
     if (sec != SQ_SEC_BODY)
-        return fail_s(cc, t, "monitor() watches the timed body only, not setup(), safe_state() or finally", "move it into the try: block");
+        return fail_s(cc, t, F("monitor() watches the timed body only, not setup(), safe_state() or finally"), F("move it into the try: block"));
     if (cc->nmon >= SQ_MON_MAX) return mon_fail(cc, t, "count", "a sequence has at most 4 monitors", NULL, "combine conditions with and/or");
     TRY(advance(cc));
     TRY(expect_op(cc, LX_LP, "`(`"));
@@ -1881,37 +1895,37 @@ static int parse_monitor(cc_t *cc, uint8_t sec, const seq_tok_t *t, int whole)
             TRY(advance(cc)); TRY(advance(cc));
         } else {
             static const char *const pn[] = { "", "every", "on_fail", "confirm", "name" };
-            if (pos > 4u) return fail_s(cc, &cc->tok, "monitor() takes cond, every, on_fail, confirm and name", NULL);
+            if (pos > 4u) return fail_s(cc, &cc->tok, F("monitor() takes cond, every, on_fail, confirm and name"), NULL);
             cat(an, sizeof(an), pn[pos], NULL, NULL, NULL);
         }
         pos++;
         const seq_tok_t at = cc->tok;
         if (!strcmp(an, "on_fail") || !strcmp(an, "name")) {
-            if (at.k != TK_STR) return fail_tok(cc, SEQ_E_SYNTAX, &at, an, " takes a string", NULL, an[0] == 'o' ? "on_fail=\"fault\", \"abort\" or \"safe_state\"" : "name=\"estop\"");
+            if (at.k != TK_STR) return fail_tok(cc, SEQ_E_SYNTAX, &at, an, F(" takes a string"), NULL, an[0] == 'o' ? F("on_fail=\"fault\", \"abort\" or \"safe_state\"") : F("name=\"estop\""));
             const int n = seq_lex_string(&cc->lx, &at, cc->tmp, CC_TMP - 1u);
-            if (n < 0 || n > 31) return fail_tok(cc, SEQ_E_SYNTAX, &at, an, " is too long", NULL, NULL);
+            if (n < 0 || n > 31) return fail_tok(cc, SEQ_E_SYNTAX, &at, an, F(" is too long"), NULL, NULL);
             cc->tmp[n] = 0;
             TRY(advance(cc));
             if (an[0] == 'n') { TRY(const_str(cc, cc->tmp, (size_t)n, &args[2])); continue; }
             if (!strcmp((const char *)cc->tmp, "fault")) onf = SQ_MON_FAULT;
             else if (!strcmp((const char *)cc->tmp, "abort")) onf = SQ_MON_ABORT;
             else if (!strcmp((const char *)cc->tmp, "safe_state")) onf = SQ_MON_SAFE;
-            else return fail_s(cc, &at, "on_fail must be \"fault\", \"abort\" or \"safe_state\"", NULL);
+            else return fail_s(cc, &at, F("on_fail must be \"fault\", \"abort\" or \"safe_state\""), NULL);
             continue;
         }
         if (strcmp(an, "every") && strcmp(an, "confirm"))
-            return fail_tok(cc, SEQ_E_SYNTAX, &at, "monitor() has no argument `", an, "`", "monitor(cond, every=100 * us, on_fail=\"fault\", confirm=1, name=None)");
+            return fail_tok(cc, SEQ_E_SYNTAX, &at, F("monitor() has no argument `"), an, F("`"), F("monitor(cond, every=100 * us, on_fail=\"fault\", confirm=1, name=None)"));
         ety_t ty;
         uint16_t x;
         TRY(parse_expr(cc, &ty, &x));
         if (!is_arith_ty(ty.ty) || ty.defer)
-            return fail_tok(cc, SEQ_E_SYNTAX, &at, an, " must be a number known before the run", NULL, an[0] == 'e' ? "use units: every=100 * us" : "confirm=2");
+            return fail_tok(cc, SEQ_E_SYNTAX, &at, an, F(" must be a number known before the run"), NULL, an[0] == 'e' ? F("use units: every=100 * us") : F("confirm=2"));
         args[an[0] == 'e' ? 0 : 1] = x;
     }
     TRY(expect_op(cc, LX_RP, "`)` or `,`"));
     if (onf == SQ_MON_SAFE && !cc->has_safe)
-        return fail_s(cc, t, "on_fail=\"safe_state\" needs a with safe_state(): block",
-                        "declare it after with setup(): and before try:");
+        return fail_s(cc, t, F("on_fail=\"safe_state\" needs a with safe_state(): block"),
+                        F("declare it after with setup(): and before try:"));
     TRY(emit_step(cc, sec, SQ_K_MON, (uint16_t)k, t->line, t->col, (uint8_t)(onf | (whole ? SQ_SF_WHOLE : 0u)), SQ_NONE, 3, args));
     cc->mon_rec[k] = cc->last_rec;
     cc->nmon++;
@@ -1923,8 +1937,8 @@ static int parse_monitor(cc_t *cc, uint8_t sec, const seq_tok_t *t, int whole)
 static int parse_task(cc_t *cc, uint8_t sec, const seq_tok_t *t)
 {
     if (sec != SQ_SEC_BODY || cc->lvl || cc->nfl || cc->mon_depth)
-        return fail_s(cc, t, "a task goes at the top level of the body, not in setup(), finally, safe_state(), a block or another task", "move the task to the top level of the body");
-    if (cc->ntask >= SQ_TASK_MAX) return fail_s(cc, t, "a sequence has at most 3 tasks", "combine two tasks into one");
+        return fail_s(cc, t, F("a task goes at the top level of the body, not in setup(), finally, safe_state(), a block or another task"), F("move the task to the top level of the body"));
+    if (cc->ntask >= SQ_TASK_MAX) return fail_s(cc, t, F("a sequence has at most 3 tasks"), F("combine two tasks into one"));
     TRY(prescan_block(cc));
     TRY(advance(cc)); TRY(advance(cc));   /* with task */
     TRY(expect_op(cc, LX_LP, "`(`"));
@@ -1941,10 +1955,10 @@ static int parse_task(cc_t *cc, uint8_t sec, const seq_tok_t *t)
         const seq_tok_t at = cc->tok;
         if (!strcmp(an, "name") && at.k == TK_STR) {
             const int n = seq_lex_string(&cc->lx, &at, cc->tmp, CC_TMP - 1u);
-            if (n < 1 || n > 23) return fail_s(cc, &at, "a task's name has 1 to 23 characters", NULL);
+            if (n < 1 || n > 23) return fail_s(cc, &at, F("a task's name has 1 to 23 characters"), NULL);
             TRY(const_str(cc, cc->tmp, (size_t)n, &name));
         } else if (!strcmp(an, "join") && (is_kw(cc, &at, "True") || is_kw(cc, &at, "False"))) join = is_kw(cc, &at, "True");
-        else return fail_s(cc, &at, "task() takes name=\"...\" and join=True or False", "with task(name=\"heartbeat\", join=False):");
+        else return fail_s(cc, &at, F("task() takes name=\"...\" and join=True or False"), F("with task(name=\"heartbeat\", join=False):"));
         TRY(advance(cc));
     }
     TRY(advance(cc));
@@ -1980,10 +1994,10 @@ static int parse_capture(cc_t *cc, uint8_t sec, const seq_tok_t *t)
 {
     static const char *const k_num[] = { "rate_hz", "adc_rate_hz", "pre", "post", "timeout" };
     if (sec != SQ_SEC_BODY)
-        return fail_m(cc, CC_TIMED(sec) ? SEQ_E_NOT_YET : SEQ_E_SYNTAX, t, CC_TIMED(sec) ? "bp.capture() in a task comes in a later firmware" : "bp.capture() is a step of the body", "put it in the try: block");
+        return fail_m(cc, CC_TIMED(sec) ? SEQ_E_NOT_YET : SEQ_E_SYNTAX, t, CC_TIMED(sec) ? F("bp.capture() in a task comes in a later firmware") : F("bp.capture() is a step of the body"), F("put it in the try: block"));
     if (cc->lvl || cc->flowed)
-        return fail_m(cc, SEQ_E_NOT_YET, t, "bp.capture() cannot follow or sit inside an if, for, while or deadline block yet",
-                        "put it before the block (its window may reach into it)");
+        return fail_m(cc, SEQ_E_NOT_YET, t, F("bp.capture() cannot follow or sit inside an if, for, while or deadline block yet"),
+                        F("put it before the block (its window may reach into it)"));
     if (cc->ncap) return cap_fail(cc, t, "one_capture", "a sequence has one capture: one bp.capture() step", "capture once with a window that covers both");
     uint16_t x[6] = { SQ_NONE, SQ_NONE, SQ_NONE, SQ_NONE, SQ_NONE, SQ_NONE }, la = SQ_NONE, adc = SQ_NONE;
     uint8_t flags = 0;
@@ -1992,7 +2006,7 @@ static int parse_capture(cc_t *cc, uint8_t sec, const seq_tok_t *t)
         seq_tok_t nx;
         const seq_tok_t at = cc->tok;
         if (at.k != TK_NAME || peek(cc, &nx) != 0 || nx.k != TK_OP || nx.op != LX_ASSIGN)
-            return fail_s(cc, &at, "bp.capture() takes keywords: la=, adc=, rate_hz=, adc_rate_hz=, pre=, post=, trigger=, timeout=, require_trigger=", "bp.capture(la=[\"LA5\"], post=2 * ms)");
+            return fail_s(cc, &at, F("bp.capture() takes keywords: la=, adc=, rate_hz=, adc_rate_hz=, pre=, post=, trigger=, timeout=, require_trigger="), F("bp.capture(la=[\"LA5\"], post=2 * ms)"));
         char an[20] = "";
         tok_text(cc, &at, an, sizeof(an));
         TRY(advance(cc)); TRY(advance(cc));
@@ -2000,7 +2014,7 @@ static int parse_capture(cc_t *cc, uint8_t sec, const seq_tok_t *t)
         unsigned k = 0;
         while (k < 5u && strcmp(an, k_num[k])) k++;
         if (k < 5u) {
-            if (x[k] != SQ_NONE) return fail_tok(cc, SEQ_E_SYNTAX, &at, an, "= is given twice", NULL, NULL);
+            if (x[k] != SQ_NONE) return fail_tok(cc, SEQ_E_SYNTAX, &at, an, F("= is given twice"), NULL, NULL);
             ety_t ty;
             TRY(parse_expr(cc, &ty, &x[k]));
             if (ty.defer || !is_arith_ty(ty.ty))
@@ -2046,15 +2060,15 @@ static int parse_capture(cc_t *cc, uint8_t sec, const seq_tok_t *t)
         } else if (!strcmp(an, "trigger")) {
             const int ek = edge_form(cc);
             if (ek < 0) return -1;
-            if (!ek) return fail_m(cc, SEQ_E_NOT_YET, &vt, "a capture's trigger is an edge for now: rising(pin), falling(pin) or edge(pin)",
-                                     "trigger=rising(\"ALARM\")");
+            if (!ek) return fail_m(cc, SEQ_E_NOT_YET, &vt, F("a capture's trigger is an edge for now: rising(pin), falling(pin) or edge(pin)"),
+                                     F("trigger=rising(\"ALARM\")"));
             TRY(advance(cc)); TRY(advance(cc));
             ety_t pty;
             TRY(parse_expr(cc, &pty, &x[5]));
             TRY(expect_op(cc, LX_RP, "`)`"));
             if (pty.defer) return cap_fail(cc, &vt, "args", "the trigger's pin must be known before the run", "trigger=rising(\"LA13\")");
             flags |= (uint8_t)ek;
-        } else return fail_tok(cc, SEQ_E_SYNTAX, &at, "bp.capture() has no keyword `", an, "`", "use la=, adc=, rate_hz=, adc_rate_hz=, pre=, post=, trigger=, timeout=, require_trigger=");
+        } else return fail_tok(cc, SEQ_E_SYNTAX, &at, F("bp.capture() has no keyword `"), an, F("`"), F("use la=, adc=, rate_hz=, adc_rate_hz=, pre=, post=, trigger=, timeout=, require_trigger="));
         if (is_op(cc, LX_COMMA)) TRY(advance(cc)); else if (!is_op(cc, LX_RP)) return syntax(cc, "`,` or `)`");
     }
     TRY(advance(cc));   /* past `)` */
@@ -2083,8 +2097,8 @@ static int stim_ref(cc_t *cc, unsigned *k)
     cc->tmp[n < 0 ? 0 : n] = 0;
     for (unsigned i = 0; i < cc->nstim; i++)
         if (n >= 0 && !strcmp((const char *)cc->out + cc->stim_tgt[i] + 4, (const char *)cc->tmp)) { *k = i; return advance(cc); }
-    return fail_tok(cc, SEQ_E_SYNTAX, &t, "there is no stimulus on \"", (const char *)cc->tmp, "\" before this line",
-                    "start it first: stimulus(\"env.temperature_c\", ramp(20, 80, 1.0))");
+    return fail_tok(cc, SEQ_E_SYNTAX, &t, F("there is no stimulus on \""), (const char *)cc->tmp, F("\" before this line"),
+                    F("start it first: stimulus(\"env.temperature_c\", ramp(20, 80, 1.0))"));
 }
 
 /* The segment constructors: their arguments by position (the entry's slot each fills; 6: interpolate), and the
@@ -2122,7 +2136,7 @@ CC_NOINLINE static int parse_seg(cc_t *cc, unsigned depth)
     unsigned shape = 0;
     for (unsigned i = 1; i < sizeof(k_sg_name) / sizeof(k_sg_name[0]); i++) if (!strcmp(nm, k_sg_name[i])) shape = i;
     if (!shape || sym_find(cc, nm))
-        return fail_s(cc, &t, "a stimulus takes segments: hold, step, ramp, sine, saw, pulse, noise, data and seg_repeat", "stimulus(\"env.temperature_c\", hold(25, 10 * ms), ramp(25, 85, 1.0))");
+        return fail_s(cc, &t, F("a stimulus takes segments: hold, step, ramp, sine, saw, pulse, noise, data and seg_repeat"), F("stimulus(\"env.temperature_c\", hold(25, 10 * ms), ramp(25, 85, 1.0))"));
     if (depth > 4u) return stim_fail(cc, &t, "segments", "seg_repeat nests at most 4 deep", NULL, NULL);
     if (cc->sg_n >= SQ_STIM_SEGS) return stim_fail(cc, &t, "segments", "a stimulus has at most 64 segments (a seg_repeat and the segments in it each count)", NULL, "repeat a shorter list with seg_repeat or repeat=True");
     uint8_t *en = cc->sg + SQ_SEG_SIZE * cc->sg_n++;
@@ -2142,24 +2156,24 @@ CC_NOINLINE static int parse_seg(cc_t *cc, unsigned depth)
         if (cc->tok.k == TK_NAME && peek(cc, &nx) == 0 && nx.k == TK_OP && nx.op == LX_ASSIGN) {
             tok_text(cc, &cc->tok, an, sizeof(an));
             if ((ai = sg_arg(shape, an)) < 0)
-                return fail_tok(cc, SEQ_E_SYNTAX, &at0, k_sg_name[shape], "() has no argument ", an, k_sg_args[shape]);
+                return fail_tok(cc, SEQ_E_SYNTAX, &at0, k_sg_name[shape], F("() has no argument "), an, k_sg_args[shape]);
             TRY(advance(cc)); TRY(advance(cc));
         } else if (shape == SQ_SH_REPEAT && (have & 0x20u)) {   /* seg_repeat(count, *segments) */
             TRY(parse_seg(cc, depth + 1u));
             items++;
             continue;
         } else if ((ai = (int)npos++) >= (int)nwords) {
-            return fail_tok(cc, SEQ_E_SYNTAX, &at0, k_sg_name[shape], "() takes: ", k_sg_args[shape], NULL);
+            return fail_tok(cc, SEQ_E_SYNTAX, &at0, k_sg_name[shape], F("() takes: "), k_sg_args[shape], NULL);
         }
         const unsigned slot = k_sg_slot[shape][ai];
         const seq_tok_t at = cc->tok;
-        if (have & (1u << slot)) return fail_tok(cc, SEQ_E_SYNTAX, &at, k_sg_name[shape], "() got an argument twice", NULL, NULL);
+        if (have & (1u << slot)) return fail_tok(cc, SEQ_E_SYNTAX, &at, k_sg_name[shape], F("() got an argument twice"), NULL, NULL);
         have |= 1u << slot;
         if (slot == 6u) {   /* interpolate="linear" or "step" */
             const int n = at.k == TK_STR ? seq_lex_string(&cc->lx, &at, cc->tmp, CC_TMP - 1u) : -1;
             if (n >= 0) cc->tmp[n] = 0;
             if (n < 0 || (strcmp((const char *)cc->tmp, "linear") && strcmp((const char *)cc->tmp, "step")))
-                return fail_s(cc, &at, "interpolate is \"linear\" or \"step\"", NULL);
+                return fail_s(cc, &at, F("interpolate is \"linear\" or \"step\""), NULL);
             if (cc->tmp[0] == 's') en[1] |= SQ_SG_STEP;
             TRY(advance(cc));
             continue;
@@ -2179,7 +2193,7 @@ CC_NOINLINE static int parse_seg(cc_t *cc, unsigned depth)
     TRY(advance(cc));
     if (shape == SQ_SH_RAMP || shape == SQ_SH_NOISE) have |= 1u;   /* start / mean: the value before when left out */
     if ((have & k_sg_req[shape]) != k_sg_req[shape] || (shape == SQ_SH_REPEAT && !items))
-        return fail_tok(cc, SEQ_E_SYNTAX, &t, k_sg_name[shape], shape == SQ_SH_REPEAT ? "() takes a count, then the segments it repeats" : "() needs ",
+        return fail_tok(cc, SEQ_E_SYNTAX, &t, k_sg_name[shape], shape == SQ_SH_REPEAT ? F("() takes a count, then the segments it repeats") : F("() needs "),
                         shape == SQ_SH_REPEAT ? NULL : k_sg_args[shape], NULL);
     if (items > 255u) return stim_fail(cc, &t, "segments", "a seg_repeat holds at most 255 segments", NULL, NULL);
     en[2] = (uint8_t)items;
@@ -2237,19 +2251,19 @@ static int parse_stimulus(cc_t *cc, uint8_t sec, const seq_tok_t *t)
                     rc = stim_fail(cc, &at, "segments", "rate= is a number known before the run (samples per second)", NULL, "rate=20_000");
             } else if (!strcmp(an, "name") && at.k == TK_STR) {
                 const int m = seq_lex_string(&cc->lx, &at, cc->tmp, CC_TMP - 1u);
-                if (m < 1 || m > 31) { rc = fail_s(cc, &at, "a stimulus's name has 1 to 31 characters", NULL); break; }
+                if (m < 1 || m > 31) { rc = fail_s(cc, &at, F("a stimulus's name has 1 to 31 characters"), NULL); break; }
                 if ((rc = const_str(cc, cc->tmp, (size_t)m, &name)) == 0) rc = advance(cc);
-            } else rc = fail_s(cc, &at, "stimulus() takes the target, the segments, then repeat=True or False, name=\"...\" and (a DAC output) rate=", "stimulus(\"env.temperature_c\", ramp(20, 80, 1.0), repeat=True)");
+            } else rc = fail_s(cc, &at, F("stimulus() takes the target, the segments, then repeat=True or False, name=\"...\" and (a DAC output) rate="), F("stimulus(\"env.temperature_c\", ramp(20, 80, 1.0), repeat=True)"));
             continue;
         }
-        if ((flags & SQ_SG_REPEAT) || name != SQ_NONE || rate != SQ_NONE) { rc = fail_s(cc, &cc->tok, "the segments go before repeat= and name=", NULL); break; }
+        if ((flags & SQ_SG_REPEAT) || name != SQ_NONE || rate != SQ_NONE) { rc = fail_s(cc, &cc->tok, F("the segments go before repeat= and name="), NULL); break; }
         rc = parse_seg(cc, 0);
         items++;
     }
     cc->cap = cap0;
     if (rc) return -1;
     TRY(expect_op(cc, LX_RP, "`)` or `,`"));
-    if (!items) return fail_s(cc, t, "stimulus() needs at least one segment", "stimulus(\"env.temperature_c\", ramp(20, 80, 1.0))");
+    if (!items) return fail_s(cc, t, F("stimulus() needs at least one segment"), F("stimulus(\"env.temperature_c\", ramp(20, 80, 1.0))"));
     /* the SEGS record: the entries move down from their waiting place (the two may overlap) */
     const uint32_t total = (4u + 8u + SQ_SEG_SIZE * cc->sg_n + 3u) & ~3u;
     if (cc->len + total > cap0 || cc->len + total > SQ_PROG_MAX) return too_big(cc, t);
@@ -2275,8 +2289,8 @@ static int fs_ref(cc_t *cc, unsigned *k)
     cc->tmp[n < 0 ? 0 : n] = 0;
     for (unsigned i = 0; i < cc->nfs; i++)
         if (n >= 0 && !strcmp(cc->fs_name[i], (const char *)cc->tmp)) { *k = i; return advance(cc); }
-    return fail_tok(cc, SEQ_E_SYNTAX, &t, "there is no fault set named \"", (const char *)cc->tmp, "\"",
-                    "declare it before the body: with fault_set(\"name\"): ...");
+    return fail_tok(cc, SEQ_E_SYNTAX, &t, F("there is no fault set named \""), (const char *)cc->tmp, F("\""),
+                    F("declare it before the body: with fault_set(\"name\"): ..."));
 }
 
 /* fault_set(name, when=, until=, duration=, every=, confirm=): a when= or until= is a monitor (SQ_MON_SWITCH) on a GPIO
@@ -2290,22 +2304,22 @@ static int fs_kwargs(cc_t *cc, unsigned k)
         if (is_op(cc, LX_RP)) break;
         seq_tok_t nx;
         if (cc->tok.k != TK_NAME || peek(cc, &nx) != 0 || nx.k != TK_OP || nx.op != LX_ASSIGN)
-            return fail_s(cc, &cc->tok, "fault_set() takes its name, then when=, until=, duration=, every= and confirm=",
-                            "with fault_set(\"x\", when=bp.gpio(\"LA13\").read() == 1, duration=5 * ms):");
+            return fail_s(cc, &cc->tok, F("fault_set() takes its name, then when=, until=, duration=, every= and confirm="),
+                            F("with fault_set(\"x\", when=bp.gpio(\"LA13\").read() == 1, duration=5 * ms):"));
         char an[16] = "";
         const seq_tok_t at = cc->tok;
         tok_text(cc, &at, an, sizeof(an));
         TRY(advance(cc)); TRY(advance(cc));
         const int when = !strcmp(an, "when");
         if (when || !strcmp(an, "until")) {
-            if ((cond | ecnd) & (when ? 1u : 2u)) return fail_tok(cc, SEQ_E_SYNTAX, &at, an, "= is given twice", NULL, NULL);
+            if ((cond | ecnd) & (when ? 1u : 2u)) return fail_tok(cc, SEQ_E_SYNTAX, &at, an, F("= is given twice"), NULL, NULL);
             const int ek = edge_form(cc);
             if (ek < 0) return -1;
             if (ek) {   /* rising(pin), falling(pin), edge(pin): the gateware's edge latch (prepare checks the rules) */
                 for (unsigned i = 0; i < cc->nfs; i++)
                     if (i != k && cc->fs_eflags[i]) {
-                        fail_m(cc, SEQ_E_FSET, &at, "only one fault set of a sequence can be switched by an edge (the pod has one edge latch)",
-                                 "switch the other set with a sampled condition, for example when=bp.gpio(\"LA13\").read() == 1");
+                        fail_m(cc, SEQ_E_FSET, &at, F("only one fault set of a sequence can be switched by an edge (the pod has one edge latch)"),
+                                 F("switch the other set with a sampled condition, for example when=bp.gpio(\"LA13\").read() == 1"));
                         cat(cc->err->bp, sizeof(cc->err->bp), "latch_in_use", NULL, NULL, NULL);
                         return -1;
                     }
@@ -2313,13 +2327,13 @@ static int fs_kwargs(cc_t *cc, unsigned k)
                 ety_t pty;
                 TRY(parse_expr(cc, &pty, &cc->fs_epin[k][when ? 0 : 1]));
                 TRY(expect_op(cc, LX_RP, "`)`"));
-                if (pty.defer) return fail_tok(cc, SEQ_E_SYNTAX, &at, an, "='s pin must be known before the run", NULL, "rising(\"LA13\")");
+                if (pty.defer) return fail_tok(cc, SEQ_E_SYNTAX, &at, an, F("='s pin must be known before the run"), NULL, F("rising(\"LA13\")"));
                 cc->fs_eflags[k] |= (uint8_t)(ek << (when ? 0 : 2));
                 ecnd |= when ? 1u : 2u;
                 continue;
             }
             if (is_kw(cc, &cc->tok, "can_frame"))
-                return fail_m(cc, SEQ_E_NOT_YET, &cc->tok, "a fault set switched by can_frame() comes in a later firmware", "use bp.can.wait_for(...) then fault_on(...)");
+                return fail_m(cc, SEQ_E_NOT_YET, &cc->tok, F("a fault set switched by can_frame() comes in a later firmware"), F("use bp.can.wait_for(...) then fault_on(...)"));
             if (cc->nmon >= SQ_MON_MAX)
                 return mon_fail(cc, &at, "count", "a sequence has at most 4 monitors (a fault set's when= and until= count)", NULL, "use fewer monitors or conditions");
             cond |= when ? 1u : 2u;
@@ -2335,20 +2349,20 @@ static int fs_kwargs(cc_t *cc, unsigned k)
             continue;
         }
         if (!strcmp(an, "repeat"))
-            return fail_m(cc, SEQ_E_NOT_YET, &at, "fault_set(repeat=True) comes in a later firmware", "switch the set again with fault_on() from the body");
+            return fail_m(cc, SEQ_E_NOT_YET, &at, F("fault_set(repeat=True) comes in a later firmware"), F("switch the set again with fault_on() from the body"));
         if (strcmp(an, "duration") && strcmp(an, "every") && strcmp(an, "confirm"))
-            return fail_tok(cc, SEQ_E_SYNTAX, &at, "fault_set() has no argument `", an, "`", "fault_set(name, when=, until=, duration=, every=, confirm=)");
+            return fail_tok(cc, SEQ_E_SYNTAX, &at, F("fault_set() has no argument `"), an, F("`"), F("fault_set(name, when=, until=, duration=, every=, confirm=)"));
         ety_t ty;
         uint16_t x;
         TRY(parse_expr(cc, &ty, &x));
         if (!is_arith_ty(ty.ty) || ty.defer)
-            return fail_tok(cc, SEQ_E_SYNTAX, &at, an, " must be a number known before the run", NULL, an[0] == 'c' ? "confirm=2" : "use units: duration=5 * ms");
+            return fail_tok(cc, SEQ_E_SYNTAX, &at, an, F(" must be a number known before the run"), NULL, an[0] == 'c' ? F("confirm=2") : F("use units: duration=5 * ms"));
         if (an[0] == 'd') cc->fs_dur[k] = x;
         else if (an[0] == 'e') every = x;
         else confirm = x;
     }
     if ((every != SQ_NONE || confirm != SQ_NONE) && !cond)
-        return fail_s(cc, &cc->tok, "every= and confirm= go with a sampled when= or until=", NULL);
+        return fail_s(cc, &cc->tok, F("every= and confirm= go with a sampled when= or until="), NULL);
     for (unsigned j = m0; j < cc->fsm_n; j++) { cc->fsm_args[j][0] = every; cc->fsm_args[j][1] = confirm; }
     return 0;
 }
@@ -2373,15 +2387,15 @@ static int parse_fset_decl(cc_t *cc)
     const seq_tok_t nt = cc->tok;
     if (nt.k != TK_STR) return syntax(cc, "the fault set's name in quotes");
     const int n = seq_lex_string(&cc->lx, &nt, cc->tmp, CC_TMP - 1u);
-    if (n < 1 || n > (int)SQ_FSET_NAME) return fail_s(cc, &nt, "a fault set's name has 1 to 15 characters", NULL);
+    if (n < 1 || n > (int)SQ_FSET_NAME) return fail_s(cc, &nt, F("a fault set's name has 1 to 15 characters"), NULL);
     cc->tmp[n] = 0;
     if (cc->nfs >= SQ_FSET_MAX) {
-        fail_m(cc, SEQ_E_FSET, &t, "a sequence has at most 4 fault sets", "join faults that switch together into one set");
+        fail_m(cc, SEQ_E_FSET, &t, F("a sequence has at most 4 fault sets"), F("join faults that switch together into one set"));
         cat(cc->err->bp, sizeof(cc->err->bp), "too_many", NULL, NULL, NULL);
         return -1;
     }
     for (unsigned i = 0; i < cc->nfs; i++)
-        if (!strcmp(cc->fs_name[i], (const char *)cc->tmp)) return fail_tok(cc, SEQ_E_SYNTAX, &nt, "the fault set \"", (const char *)cc->tmp, "\" is declared twice", "give each set its own name");
+        if (!strcmp(cc->fs_name[i], (const char *)cc->tmp)) return fail_tok(cc, SEQ_E_SYNTAX, &nt, F("the fault set \""), (const char *)cc->tmp, F("\" is declared twice"), F("give each set its own name"));
     const unsigned k = cc->nfs++;
     memcpy(cc->fs_name[k], cc->tmp, (size_t)n + 1u);
     TRY(const_str(cc, cc->tmp, (size_t)n, &cc->fs_name_off[k]));
@@ -2476,7 +2490,7 @@ static int emit_deferred(cc_t *cc)
         cc->fs_in = 0;
         cc->nsyms = ns;
         if (!cc->fs_n) {
-            fail4(cc, SEQ_E_FSET, cc->fs_line[k], 1, "the fault set \"", cc->fs_name[k], "\" has no action", "put the faults it switches in its block");
+            fail4(cc, SEQ_E_FSET, cc->fs_line[k], 1, F("the fault set \""), cc->fs_name[k], F("\" has no action"), F("put the faults it switches in its block"));
             cat(cc->err->bp, sizeof(cc->err->bp), "action", NULL, NULL, NULL);
             return -1;
         }
@@ -2522,11 +2536,11 @@ CC_NOINLINE static int scan_fns(cc_t *cc)
             if (cc->fn[f].nlen == fn.nlen && !memcmp(cc->lx.src + cc->fn[f].name, cc->lx.src + fn.name, fn.nlen)) {
                 char nm[SQ_NAME_MAX];
                 tok_text(cc, &nt, nm, sizeof(nm));
-                return fail_tok(cc, SEQ_E_SYNTAX, &nt, "the function `", nm, "` is defined twice", "rename one of them");
+                return fail_tok(cc, SEQ_E_SYNTAX, &nt, F("the function `"), nm, F("` is defined twice"), F("rename one of them"));
             }
         if (cc->nfn >= CC_FUNCS)
-            return fail_m(cc, SEQ_E_TOO_MANY_STEPS, &nt, "too many functions: at most 8 in one source",
-                            "join small functions, or split the sequence");
+            return fail_m(cc, SEQ_E_TOO_MANY_STEPS, &nt, F("too many functions: at most 8 in one source"),
+                            F("join small functions, or split the sequence"));
         cc->fn[cc->nfn++] = fn;
         if (t.k == TK_EOF || t.k == TK_ERR) return 0;
         if (t.k == TK_NL) start = 1;
@@ -2609,7 +2623,7 @@ CC_NOINLINE static int call_args(cc_t *cc, unsigned *na, unsigned *npos)
         TRY(advance(cc));
         if (is_op(cc, LX_RP)) break;
         if (*na >= SQ_PARAMS_MAX - 1u)
-            return fail_m(cc, SEQ_E_TOO_MANY_STEPS, &cc->tok, "too many arguments (at most 15 after the pod)", "pass a list instead");
+            return fail_m(cc, SEQ_E_TOO_MANY_STEPS, &cc->tok, F("too many arguments (at most 15 after the pod)"), F("pass a list instead"));
         cc_iarg_t *a = &cc->iarg[*na];
         memset(a, 0, sizeof(*a));
         seq_tok_t nx;
@@ -2617,7 +2631,7 @@ CC_NOINLINE static int call_args(cc_t *cc, unsigned *na, unsigned *npos)
         if (cc->tok.k == TK_NAME && nx.k == TK_OP && nx.op == LX_ASSIGN) {
             a->kpos = (uint16_t)cc->tok.pos; a->klen = (uint8_t)cc->tok.len;
             TRY(advance(cc)); TRY(advance(cc));
-        } else if (*na > *npos) return fail_s(cc, &cc->tok, "a positional argument after a keyword argument", "put the positional arguments first");
+        } else if (*na > *npos) return fail_s(cc, &cc->tok, F("a positional argument after a keyword argument"), F("put the positional arguments first"));
         else (*npos)++;
         ety_t ty;
         uint16_t e;
@@ -2642,12 +2656,12 @@ CC_NOINLINE static int call_params(cc_t *cc, const seq_tok_t *t, unsigned f, uns
         TRY(advance(cc));
         if (is_op(cc, LX_RP)) break;
         if (is_op(cc, LX_STAR) || is_op(cc, LX_POW))
-            return fail_m(cc, SEQ_E_NOT_YET, &cc->tok, "*args and **kwargs are not supported in sequences yet", "list the parameters by name");
+            return fail_m(cc, SEQ_E_NOT_YET, &cc->tok, F("*args and **kwargs are not supported in sequences yet"), F("list the parameters by name"));
         if (cc->tok.k != TK_NAME) return syntax(cc, "a parameter name");
         const seq_tok_t pt = cc->tok;
         char pn[SQ_NAME_MAX];
         tok_text(cc, &pt, pn, sizeof(pn));
-        if (sym_find(cc, pn) || !strcmp(pn, cc->pod)) return fail_tok(cc, SEQ_E_SYNTAX, &pt, "the parameter `", pn, "` is declared twice", NULL);
+        if (sym_find(cc, pn) || !strcmp(pn, cc->pod)) return fail_tok(cc, SEQ_E_SYNTAX, &pt, F("the parameter `"), pn, F("` is declared twice"), NULL);
         TRY(advance(cc));
         if (is_op(cc, LX_COLON)) TRY(skip_annotation(cc));
         int kw = -1;
@@ -2693,8 +2707,8 @@ CC_NOINLINE static int inline_call(cc_t *cc, uint8_t sec, unsigned f, uint16_t *
     const seq_tok_t t = cc->tok;
     if ((cc->fn_act >> f) & 1u) return call_fail(cc, &t, f, CF_SELF, NULL, 0);
     if (cc->inl >= CC_INL || cc->lvl + cc->inl >= CC_BLOCKS)
-        return fail_s(cc, &t, "calls nest too deeply: at most 3, and 5 with the blocks around them",
-                        "call the inner function from the sequence itself");
+        return fail_s(cc, &t, F("calls nest too deeply: at most 3, and 5 with the blocks around them"),
+                        F("call the inner function from the sequence itself"));
     TRY(advance(cc));
     TRY(advance(cc));   /* the name and `(` */
     if (!is_kw(cc, &cc->tok, cc->pod) || sym_find(cc, cc->pod)) return call_fail(cc, &cc->tok, f, CF_POD, NULL, 0);
@@ -2709,7 +2723,7 @@ CC_NOINLINE static int inline_call(cc_t *cc, uint8_t sec, unsigned f, uint16_t *
     TRY(advance(cc));
     TRY(advance(cc));   /* `def` and the name */
     TRY(expect_op(cc, LX_LP, "`(`"));
-    if (cc->tok.k != TK_NAME) return fail_s(cc, &cc->tok, "the first parameter must be the pod, for example `bp`", "write def name(bp, ...):");
+    if (cc->tok.k != TK_NAME) return fail_s(cc, &cc->tok, F("the first parameter must be the pod, for example `bp`"), F("write def name(bp, ...):"));
     TRY(advance(cc));
     if (is_op(cc, LX_COLON)) TRY(skip_annotation(cc));
     cc->sym_base = cc->nsyms;
@@ -2749,8 +2763,8 @@ CC_NOINLINE static int inline_value(cc_t *cc, uint8_t sec, unsigned f, uint16_t 
     const seq_tok_t ft = cc->tok;
     TRY(inline_call(cc, sec, f, e, ty));
     if (cc->tok.k != TK_NL && cc->tok.k != TK_DEDENT && cc->tok.k != TK_EOF)
-        return fail_m(cc, SEQ_E_NOT_YET, &cc->tok, "a function's result is used on its own here",
-                        "assign it first (v = f(bp, ...)), then compute with v");
+        return fail_m(cc, SEQ_E_NOT_YET, &cc->tok, F("a function's result is used on its own here"),
+                        F("assign it first (v = f(bp, ...)), then compute with v"));
     if (need && *e == SQ_NONE) return call_fail(cc, &ft, f, CF_NOVALUE, NULL, 0);
     return 0;
 }
@@ -2768,13 +2782,13 @@ CC_NOINLINE static int call_stmt(cc_t *cc, uint8_t sec, unsigned f)
 CC_NOINLINE static int parse_return(cc_t *cc, uint8_t sec, const seq_tok_t *t)
 {
     if (cc->inl && cc->lvl != cc->inl_lvl)
-        return fail_m(cc, SEQ_E_NOT_YET, t, "`return` inside a block of a called function is not supported yet",
-                        "assign it in the block, return it at the end");
-    if (!cc->inl && sec == SQ_SEC_SETUP) return fail_s(cc, t, "`return` is not allowed in setup()", "return from the body or from finally");
+        return fail_m(cc, SEQ_E_NOT_YET, t, F("`return` inside a block of a called function is not supported yet"),
+                        F("assign it in the block, return it at the end"));
+    if (!cc->inl && sec == SQ_SEC_SETUP) return fail_s(cc, t, F("`return` is not allowed in setup()"), F("return from the body or from finally"));
     TRY(advance(cc));
     const int bare = cc->tok.k == TK_NL || cc->tok.k == TK_DEDENT || cc->tok.k == TK_EOF;
     if (!cc->inl && sec == SQ_SEC_TASK && !bare)
-        return fail_s(cc, t, "`return` in a task ends the task; it has no value", "write a bare return, or return the value from the body");
+        return fail_s(cc, t, F("`return` in a task ends the task; it has no value"), F("write a bare return, or return the value from the body"));
     uint16_t e = SQ_NONE;
     ety_t ty;
     memset(&ty, 0, sizeof(ty));
@@ -2801,8 +2815,8 @@ CC_NOINLINE static int parse_return(cc_t *cc, uint8_t sec, const seq_tok_t *t)
     if (cc->tok.k != TK_NL && cc->tok.k != TK_DEDENT && cc->tok.k != TK_EOF) return syntax(cc, "the end of the line");
     TRY(expect_nl(cc));
     if (cc->tok.k != TK_DEDENT && cc->tok.k != TK_EOF)
-        return fail_s(cc, &cc->tok, "`return` must be the last statement of its block",
-                        "move the code before the return");
+        return fail_s(cc, &cc->tok, F("`return` must be the last statement of its block"),
+                        F("move the code before the return"));
     return 0;
 }
 
@@ -2821,7 +2835,7 @@ CC_NOINLINE static int parse_print(cc_t *cc, uint8_t sec, const seq_tok_t *t)
         TRY(parse_expr(cc, &ty, &e));
         cc->hoist = 0;
         if ((is_arith_ty(ty.ty) && ++nn > 4u) || n >= 8u)
-            return fail_s(cc, &at, "print() takes at most 8 values, 4 of them numbers", "split it into two prints");
+            return fail_s(cc, &at, F("print() takes at most 8 values, 4 of them numbers"), F("split it into two prints"));
         a[n++] = e;
         if (!is_op(cc, LX_COMMA)) break;
         TRY(advance(cc));
@@ -2836,7 +2850,7 @@ static int parse_stmt(cc_t *cc, uint8_t sec)
     const seq_tok_t t = cc->tok;
     cc->sec = sec;
     cc->hoist = 0;
-    if (t.k == TK_INDENT) return fail_s(cc, &t, "unexpected indent", "indent only after a line that ends with `:`");
+    if (t.k == TK_INDENT) return fail_s(cc, &t, F("unexpected indent"), F("indent only after a line that ends with `:`"));
     if (t.k == TK_STR) {              /* a string statement, like a docstring: nothing to do */
         uint16_t off;
         TRY(parse_string_literal(cc, &off));
@@ -2847,8 +2861,8 @@ static int parse_stmt(cc_t *cc, uint8_t sec)
     char name[SQ_NAME_MAX];
     tok_text(cc, &t, name, sizeof(name));
     if (sec == SQ_SEC_FSET && !is_kw(cc, &t, "pass") && !(is_kw(cc, &t, cc->pod) && !sym_find(cc, name))) {
-        fail_tok(cc, SEQ_E_FSET, &t, "a fault set's block holds only fault actions on `", cc->pod, "`",
-                 "no waits, conditions or assignments: the set switches its actions on and off together");
+        fail_tok(cc, SEQ_E_FSET, &t, F("a fault set's block holds only fault actions on `"), cc->pod, F("`"),
+                 F("no waits, conditions or assignments: the set switches its actions on and off together"));
         cat(cc->err->bp, sizeof(cc->err->bp), "action", NULL, NULL, NULL);
         return -1;
     }
@@ -2859,16 +2873,16 @@ static int parse_stmt(cc_t *cc, uint8_t sec)
     }
     if (sec == SQ_SEC_SAFE && !is_kw(cc, &t, "pass") && !(is_kw(cc, &t, "sleep") && !sym_find(cc, name)) && !(is_kw(cc, &t, cc->pod) && !sym_find(cc, name)) &&
         !((is_kw(cc, &t, "fault_off") || is_kw(cc, &t, "fault_on") || is_kw(cc, &t, "stimulus_stop")) && !sym_find(cc, name)))
-        return fail_tok(cc, SEQ_E_SYNTAX, &t, "safe_state() holds only calls on `", cc->pod, "` and sleep()",
-                        "no conditions, loops, waits, checks or assignments: it runs straight through on a trip");
+        return fail_tok(cc, SEQ_E_SYNTAX, &t, F("safe_state() holds only calls on `"), cc->pod, F("` and sleep()"),
+                        F("no conditions, loops, waits, checks or assignments: it runs straight through on a trip"));
     if (is_kw(cc, &t, "monitor") && !sym_find(cc, name)) {
         seq_tok_t nx;
         TRY(peek(cc, &nx));
         if (nx.k == TK_OP && nx.op == LX_LP) {
-            if (cc->inl) return fail_m(cc, SEQ_E_NOT_YET, &t, "monitor() in a called function is not supported yet", "put the monitor in the sequence's own body");
+            if (cc->inl) return fail_m(cc, SEQ_E_NOT_YET, &t, F("monitor() in a called function is not supported yet"), F("put the monitor in the sequence's own body"));
             if (sec == SQ_SEC_BODY && (cc->lvl != 0u || cc->body_steps))
-                return fail_s(cc, &t, "monitor() as a statement must come first in the body (it watches the whole body)",
-                                "move it to the top of the try: block, or use with monitor(...): around the steps it watches");
+                return fail_s(cc, &t, F("monitor() as a statement must come first in the body (it watches the whole body)"),
+                                F("move it to the top of the try: block, or use with monitor(...): around the steps it watches"));
             TRY(parse_monitor(cc, sec, &t, 1));
             return expect_nl(cc);
         }
@@ -2876,7 +2890,7 @@ static int parse_stmt(cc_t *cc, uint8_t sec)
 
     if (is_kw(cc, &t, "if")) { cc->flowed = 1; TRY(prescan_block(cc)); return parse_if(cc, sec); }
     if (is_kw(cc, &t, "elif") || is_kw(cc, &t, "else"))
-        return fail_tok(cc, SEQ_E_SYNTAX, &t, "`", name, "` without an `if` before it", "indent it under the same level as its if");
+        return fail_tok(cc, SEQ_E_SYNTAX, &t, F("`"), name, F("` without an `if` before it"), F("indent it under the same level as its if"));
     if (is_kw(cc, &t, "for")) { cc->flowed = 1; TRY(prescan_block(cc)); return parse_for(cc, sec); }
     if (is_kw(cc, &t, "while")) { cc->flowed = 1; TRY(prescan_block(cc)); return parse_while(cc, sec); }
     if (is_kw(cc, &t, "break") || is_kw(cc, &t, "continue")) return parse_break(cc, sec, name[0] == 'c');
@@ -2884,22 +2898,22 @@ static int parse_stmt(cc_t *cc, uint8_t sec)
         seq_tok_t nx;
         TRY(peek(cc, &nx));
         if (nx.k == TK_NAME && nx.len == 8 && !memcmp(cc->lx.src + nx.pos, "deadline", 8)) {
-            if (!CC_TIMED(sec)) return fail_s(cc, &t, "`with deadline` is for the timed body only", "move it into the try: block");
+            if (!CC_TIMED(sec)) return fail_s(cc, &t, F("`with deadline` is for the timed body only"), F("move it into the try: block"));
             cc->flowed = 1;
             TRY(prescan_block(cc));
             TRY(advance(cc)); TRY(advance(cc));
             return parse_deadline(cc, sec, &t);
         }
         if (cc->inl && nx.k == TK_NAME && ((nx.len == 4 && !memcmp(cc->lx.src + nx.pos, "task", 4)) || (nx.len == 7 && !memcmp(cc->lx.src + nx.pos, "monitor", 7))))
-            return fail_m(cc, SEQ_E_NOT_YET, &t, "with task() and with monitor() in a called function are not supported yet",
-                            "put the block in the sequence's own body; it may call the function");
+            return fail_m(cc, SEQ_E_NOT_YET, &t, F("with task() and with monitor() in a called function are not supported yet"),
+                            F("put the block in the sequence's own body; it may call the function"));
         if (nx.k == TK_NAME && nx.len == 4 && !memcmp(cc->lx.src + nx.pos, "task", 4) && !sym_find(cc, "task")) return parse_task(cc, sec, &t);
         if (nx.k == TK_NAME && nx.len == 7 && !memcmp(cc->lx.src + nx.pos, "monitor", 7) && !sym_find(cc, "monitor")) {
             TRY(advance(cc));
             const seq_tok_t mt = cc->tok;
             if (sec == SQ_SEC_BODY && (cc->lvl != cc->mon_depth || cc->nfl))
-                return fail_s(cc, &t, "`with monitor` goes at the top level of the body (not in a loop, an if or a deadline)",
-                                "put the loop inside the monitor block");
+                return fail_s(cc, &t, F("`with monitor` goes at the top level of the body (not in a loop, an if or a deadline)"),
+                                F("put the loop inside the monitor block"));
             TRY(parse_monitor(cc, sec, &mt, 0));
             const uint16_t k = (uint16_t)(cc->nmon - 1u);
             cc->mon_depth++;
@@ -2909,8 +2923,8 @@ static int parse_stmt(cc_t *cc, uint8_t sec)
         }
     }
     if (is_kw(cc, &t, "with") || is_kw(cc, &t, "try") || is_kw(cc, &t, "finally"))
-        return fail_tok(cc, SEQ_E_SYNTAX, &t, "`", name, "` is only allowed at the top of the function",
-                        "the layout is: with setup(): ... with safe_state(): ... then try: ... finally: ... (with deadline(), with monitor() and with task() go in the body)");
+        return fail_tok(cc, SEQ_E_SYNTAX, &t, F("`"), name, F("` is only allowed at the top of the function"),
+                        F("the layout is: with setup(): ... with safe_state(): ... then try: ... finally: ... (with deadline(), with monitor() and with task() go in the body)"));
     if (is_kw(cc, &t, "pass")) { TRY(advance(cc)); return expect_nl(cc); }
 
     if (is_kw(cc, &t, "return")) return parse_return(cc, sec, &t);
@@ -2919,7 +2933,7 @@ static int parse_stmt(cc_t *cc, uint8_t sec)
         seq_tok_t nx;
         TRY(peek(cc, &nx));
         if (nx.k == TK_OP && nx.op == LX_DOT)
-            return fail_s(cc, &t, "time.sleep runs on the PC; use sleep(1 * ms) here", "sleep(...) waits on the pod, on the pod's clock");
+            return fail_s(cc, &t, F("time.sleep runs on the PC; use sleep(1 * ms) here"), F("sleep(...) waits on the pod, on the pod's clock"));
     }
 
     /* fault_on(name), fault_off(name): a step that switches a fault set */
@@ -2929,8 +2943,8 @@ static int parse_stmt(cc_t *cc, uint8_t sec)
         if (nx.k == TK_OP && nx.op == LX_LP) {
             const int on = name[7] == 'n';
             if (sec == SQ_SEC_SETUP || sec == SQ_SEC_MON || (sec == SQ_SEC_SAFE && on))
-                return fail_tok(cc, SEQ_E_SYNTAX, &t, "`", name, sec == SQ_SEC_SAFE ? "` is not allowed in safe_state(): it must not inject faults" : "` is not allowed in setup()",
-                                "switch sets in the body, a task or finally (safe_state may switch them off)");
+                return fail_tok(cc, SEQ_E_SYNTAX, &t, F("`"), name, sec == SQ_SEC_SAFE ? F("` is not allowed in safe_state(): it must not inject faults") : F("` is not allowed in setup()"),
+                                F("switch sets in the body, a task or finally (safe_state may switch them off)"));
             TRY(advance(cc)); TRY(advance(cc));
             unsigned k;
             TRY(fs_ref(cc, &k));
@@ -2947,7 +2961,7 @@ static int parse_stmt(cc_t *cc, uint8_t sec)
         if (nx.k == TK_OP && nx.op == LX_LP) {
             if (name[8] == '_') {
                 if (sec == SQ_SEC_SETUP || sec == SQ_SEC_MON || sec == SQ_SEC_FSET)
-                    return fail_s(cc, &t, "stimulus_stop() goes in the body, a task, finally or safe_state()", NULL);
+                    return fail_s(cc, &t, F("stimulus_stop() goes in the body, a task, finally or safe_state()"), NULL);
                 TRY(advance(cc)); TRY(advance(cc));
                 unsigned k;
                 TRY(stim_ref(cc, &k));
@@ -2956,7 +2970,7 @@ static int parse_stmt(cc_t *cc, uint8_t sec)
                 return expect_nl(cc);
             }
             if (!CC_TIMED(sec))
-                return fail_s(cc, &t, "stimulus() starts in the body or a task", "move it into the try: block (finally may stop it)");
+                return fail_s(cc, &t, F("stimulus() starts in the body or a task"), F("move it into the try: block (finally may stop it)"));
             TRY(parse_stimulus(cc, sec, &t));
             return expect_nl(cc);
         }
@@ -2972,23 +2986,23 @@ static int parse_stmt(cc_t *cc, uint8_t sec)
             if (name[0] == 'p' || name[0] == 'l') TRY(parse_print(cc, sec, &t));
             else if (name[0] == 's' || name[0] == 'a') {
                 if (sec == SQ_SEC_SETUP)
-                    return fail_tok(cc, SEQ_E_SYNTAX, &t, "`", name, "` has no effect in setup(): setup steps are not timed", "put timed steps in the body, after setup()");
+                    return fail_tok(cc, SEQ_E_SYNTAX, &t, F("`"), name, F("` has no effect in setup(): setup steps are not timed"), F("put timed steps in the body, after setup()"));
                 if (name[0] == 'a' && (cc->flowed || cc->lvl))
-                    return fail_m(cc, SEQ_E_NOT_YET, &t, "at() cannot follow or sit inside an if, for, while or deadline block yet",
-                                    "use sleep() for the time after the block");
+                    return fail_m(cc, SEQ_E_NOT_YET, &t, F("at() cannot follow or sit inside an if, for, while or deadline block yet"),
+                                    F("use sleep() for the time after the block"));
                 ety_t ty;
                 uint16_t e;
                 const seq_tok_t at = cc->tok;
                 TRY(parse_expr(cc, &ty, &e));
-                if (!is_arith_ty(ty.ty)) return fail_tok(cc, SEQ_E_SYNTAX, &at, "`", name, "` takes a time in seconds, for example 5 * ms", "use units: s, ms, us, ns");
-                if (ty.defer) return fail_tok(cc, SEQ_E_SYNTAX, &at, "`", name, "` needs a time that is known before the run", "a result read during the run cannot set a time yet");
+                if (!is_arith_ty(ty.ty)) return fail_tok(cc, SEQ_E_SYNTAX, &at, F("`"), name, F("` takes a time in seconds, for example 5 * ms"), F("use units: s, ms, us, ns"));
+                if (ty.defer) return fail_tok(cc, SEQ_E_SYNTAX, &at, F("`"), name, F("` needs a time that is known before the run"), F("a result read during the run cannot set a time yet"));
                 TRY(expect_op(cc, LX_RP, "`)`"));
                 TRY(emit_step(cc, sec, name[0] == 's' ? SQ_K_SLEEP : SQ_K_AT, 0, t.line, t.col, 0, e, 0, NULL));
             } else if (name[0] == 'c') {
                 uint16_t e, m = SQ_NONE;
                 TRY(parse_cond(cc, &e, 0));
                 if (is_op(cc, LX_COMMA)) { TRY(advance(cc)); TRY(parse_string_literal(cc, &m)); }
-                else return fail_s(cc, &cc->tok, "check() needs a message: check(condition, \"what went wrong\")", "the message appears in the result and the fault report");
+                else return fail_s(cc, &cc->tok, F("check() needs a message: check(condition, \"what went wrong\")"), F("the message appears in the result and the fault report"));
                 if (is_op(cc, LX_COMMA)) TRY(advance(cc));
                 TRY(expect_op(cc, LX_RP, "`)`"));
                 TRY(emit_step(cc, sec, SQ_K_CHECK, m, t.line, t.col, 0, e, 0, NULL));
@@ -3006,7 +3020,7 @@ static int parse_stmt(cc_t *cc, uint8_t sec)
         seq_tok_t nx0;
         TRY(peek(cc, &nx0));
         if (nx0.k == TK_OP && nx0.op == LX_ASSIGN)
-            return fail_tok(cc, SEQ_E_SYNTAX, &t, "`", name, "` is the pod and cannot be assigned to", "pick another name for the variable");
+            return fail_tok(cc, SEQ_E_SYNTAX, &t, F("`"), name, F("` is the pod and cannot be assigned to"), F("pick another name for the variable"));
         if (is_poll_wait(cc)) return parse_poll_wait(cc, sec);
         TRY(parse_call(cc, sec, 0, NULL));
         return expect_nl(cc);
@@ -3018,7 +3032,7 @@ static int parse_stmt(cc_t *cc, uint8_t sec)
         TRY(peek(cc, &nx));
         if (nx.k == TK_OP && nx.op == LX_ASSIGN) {
             if (!strcmp(name, cc->pod))
-                return fail_tok(cc, SEQ_E_SYNTAX, &t, "`", name, "` is the pod and cannot be assigned to", "pick another name for the variable");
+                return fail_tok(cc, SEQ_E_SYNTAX, &t, F("`"), name, F("` is the pod and cannot be assigned to"), F("pick another name for the variable"));
             TRY(advance(cc)); TRY(advance(cc));
             uint8_t li;
             ety_t ty;
@@ -3039,8 +3053,8 @@ static int parse_stmt(cc_t *cc, uint8_t sec)
             /* a variable: assigned in a block, already one, or computed from one (its value at this point) */
             if (cc->lvl > cc->inl_lvl || (s0 && s0->is_param == 3) || (ty.defer & 2u)) {
                 if (!is_arith_ty(ty.ty))
-                    return fail_tok(cc, SEQ_E_NOT_YET, &t, "`", name, "` is assigned inside a block (or changes in one): only a number can be assigned there yet",
-                                    "assign text, bytes and lists before the blocks, once");
+                    return fail_tok(cc, SEQ_E_NOT_YET, &t, F("`"), name, F("` is assigned inside a block (or changes in one): only a number can be assigned there yet"),
+                                    F("assign text, bytes and lists before the blocks, once"));
                 if (e == SQ_NONE) {   /* a read's result */
                     uint8_t *rr = rec_new(cc, SQ_REC_EXPR, SQ_EF_DEFER, 4, &e);
                     if (!rr) return -1;
@@ -3056,10 +3070,10 @@ static int parse_stmt(cc_t *cc, uint8_t sec)
             return expect_nl(cc);
         }
         if (nx.k == TK_OP && (nx.op == LX_OTHER || nx.op == LX_COLON))
-            return fail_s(cc, &t, "this statement is not supported in sequences", "use name = value, calls on bp, sleep(), at(), check() and fail()");
+            return fail_s(cc, &t, F("this statement is not supported in sequences"), F("use name = value, calls on bp, sleep(), at(), check() and fail()"));
     }
-    return fail_tok(cc, SEQ_E_SYNTAX, &t, "a statement must be a call on `", cc->pod, "`, sleep(), at(), check(), fail(), a return or an assignment",
-                    "for example bp.gpio(\"WAKE\").high() or sleep(1 * ms)");
+    return fail_tok(cc, SEQ_E_SYNTAX, &t, F("a statement must be a call on `"), cc->pod, F("`, sleep(), at(), check(), fail(), a return or an assignment"),
+                    F("for example bp.gpio(\"WAKE\").high() or sleep(1 * ms)"));
 }
 
 /* An indented block of statements after `:`. */
@@ -3068,7 +3082,7 @@ static int parse_suite(cc_t *cc, uint8_t sec)
     TRY(expect_op(cc, LX_COLON, "`:`"));
     if (cc->tok.k != TK_NL) return syntax(cc, "a new line after `:`");
     TRY(advance(cc));
-    if (cc->tok.k != TK_INDENT) return fail_s(cc, &cc->tok, "the block is empty", "indent the statements, or write `pass`");
+    if (cc->tok.k != TK_INDENT) return fail_s(cc, &cc->tok, F("the block is empty"), F("indent the statements, or write `pass`"));
     TRY(advance(cc));
     while (cc->tok.k != TK_DEDENT && cc->tok.k != TK_EOF) TRY(parse_stmt(cc, sec));
     if (cc->tok.k == TK_DEDENT) TRY(advance(cc));
@@ -3094,11 +3108,11 @@ static int parse_function(cc_t *cc)
             while (cc->tok.k != TK_NL && cc->tok.k != TK_EOF) TRY(advance(cc));
             while (cc->tok.k == TK_NL) TRY(advance(cc));
         }
-        if (cc->tok.k == TK_EOF) return fail_s(cc, &cc->tok, "there is no function", "write one function: def name(bp, ...):");
+        if (cc->tok.k == TK_EOF) return fail_s(cc, &cc->tok, F("there is no function"), F("write one function: def name(bp, ...):"));
         if (!is_kw(cc, &cc->tok, "def")) {
             if (find_unsup(cc, &cc->tok)) return check_unsup(cc);
-            return fail_s(cc, &cc->tok, "a sequence is one function (and the functions it calls); expected `def`",
-                            "write def name(bp, ...): and indent the steps under it");
+            return fail_s(cc, &cc->tok, F("a sequence is one function (and the functions it calls); expected `def`"),
+                            F("write def name(bp, ...): and indent the steps under it"));
         }
         if (cc->nfn < 2u || cc->tok.pos == cc->fn[cc->nfn - 1u].def) break;
         int depth = 0;   /* a called function: past its def line and its body */
@@ -3118,7 +3132,7 @@ static int parse_function(cc_t *cc)
     TRY(advance(cc));
     TRY(expect_op(cc, LX_LP, "`(`"));
     /* parameters: the first is the pod */
-    if (cc->tok.k != TK_NAME) return fail_s(cc, &cc->tok, "the first parameter must be the pod, for example `bp`", "write def name(bp, ...):");
+    if (cc->tok.k != TK_NAME) return fail_s(cc, &cc->tok, F("the first parameter must be the pod, for example `bp`"), F("write def name(bp, ...):"));
     tok_text(cc, &cc->tok, cc->pod, sizeof(cc->pod));
     TRY(advance(cc));
     if (is_op(cc, LX_COLON)) TRY(skip_annotation(cc));
@@ -3126,13 +3140,13 @@ static int parse_function(cc_t *cc)
         TRY(advance(cc));
         if (is_op(cc, LX_RP)) break;
         if (is_op(cc, LX_STAR) || is_op(cc, LX_POW))
-            return fail_m(cc, SEQ_E_NOT_YET, &cc->tok, "*args and **kwargs are not supported in sequences yet", "list the parameters by name");
+            return fail_m(cc, SEQ_E_NOT_YET, &cc->tok, F("*args and **kwargs are not supported in sequences yet"), F("list the parameters by name"));
         if (cc->tok.k != TK_NAME) return syntax(cc, "a parameter name");
         const seq_tok_t pt = cc->tok;
         char pn[SQ_NAME_MAX];
         tok_text(cc, &pt, pn, sizeof(pn));
-        if (cc->nparams >= SQ_PARAMS_MAX) return fail_m(cc, SEQ_E_TOO_MANY_STEPS, &pt, "too many parameters (at most 16)", "pass a list instead");
-        if (sym_find(cc, pn) || !strcmp(pn, cc->pod)) return fail_tok(cc, SEQ_E_SYNTAX, &pt, "the parameter `", pn, "` is declared twice", NULL);
+        if (cc->nparams >= SQ_PARAMS_MAX) return fail_m(cc, SEQ_E_TOO_MANY_STEPS, &pt, F("too many parameters (at most 16)"), F("pass a list instead"));
+        if (sym_find(cc, pn) || !strcmp(pn, cc->pod)) return fail_tok(cc, SEQ_E_SYNTAX, &pt, F("the parameter `"), pn, F("` is declared twice"), NULL);
         TRY(advance(cc));
         if (is_op(cc, LX_COLON)) TRY(skip_annotation(cc));
         uint16_t dflt = SQ_NONE;
@@ -3161,7 +3175,7 @@ static int parse_function(cc_t *cc)
     TRY(expect_op(cc, LX_COLON, "`:`"));
     if (cc->tok.k != TK_NL) return syntax(cc, "a new line after `:`");
     TRY(advance(cc));
-    if (cc->tok.k != TK_INDENT) return fail_s(cc, &cc->tok, "the function is empty", "indent the steps, or write `pass`");
+    if (cc->tok.k != TK_INDENT) return fail_s(cc, &cc->tok, F("the function is empty"), F("indent the steps, or write `pass`"));
     TRY(advance(cc));
 
     uint16_t name_off;
@@ -3202,8 +3216,8 @@ static int parse_function(cc_t *cc)
     if (is_kw(cc, &cc->tok, "with")) {
         TRY(peek(cc, &wn));
         if (wn.k == TK_NAME && ((wn.len == 5 && !memcmp(cc->lx.src + wn.pos, "setup", 5)) || (wn.len == 10 && !memcmp(cc->lx.src + wn.pos, "safe_state", 10))))
-            return fail_s(cc, &cc->tok, "with setup(): comes first, then with safe_state():, each once, then the fault sets",
-                            "the layout is: with setup(): ... with safe_state(): ... with fault_set(...): ... then try: ... finally: ...");
+            return fail_s(cc, &cc->tok, F("with setup(): comes first, then with safe_state():, each once, then the fault sets"),
+                            F("the layout is: with setup(): ... with safe_state(): ... with fault_set(...): ... then try: ... finally: ..."));
     }
     TRY(fs_mon_steps(cc));
     if (is_kw(cc, &cc->tok, "try")) {
@@ -3211,18 +3225,18 @@ static int parse_function(cc_t *cc)
         TRY(parse_suite(cc, SQ_SEC_BODY));
         TRY(emit_deferred(cc));
         if (is_kw(cc, &cc->tok, "except")) return check_unsup(cc);
-        if (!is_kw(cc, &cc->tok, "finally")) return fail_s(cc, &cc->tok, "`try:` needs a `finally:` block", "the finally block always runs on the pod, also after a failure");
+        if (!is_kw(cc, &cc->tok, "finally")) return fail_s(cc, &cc->tok, F("`try:` needs a `finally:` block"), F("the finally block always runs on the pod, also after a failure"));
         TRY(advance(cc));
         TRY(parse_suite(cc, SQ_SEC_FINALLY));
         if (cc->tok.k != TK_DEDENT && cc->tok.k != TK_EOF)
-            return fail_s(cc, &cc->tok, "nothing may follow the finally block", "put the code in the try block or before it");
+            return fail_s(cc, &cc->tok, F("nothing may follow the finally block"), F("put the code in the try block or before it"));
     } else {
         while (cc->tok.k != TK_DEDENT && cc->tok.k != TK_EOF) TRY(parse_stmt(cc, SQ_SEC_BODY));
         TRY(emit_deferred(cc));
     }
     if (cc->tok.k == TK_DEDENT) TRY(advance(cc));
     while (cc->tok.k == TK_NL) TRY(advance(cc));
-    if (cc->tok.k != TK_EOF) return fail_s(cc, &cc->tok, "code after the sequence's function (the last of the source)", "remove it");
+    if (cc->tok.k != TK_EOF) return fail_s(cc, &cc->tok, F("code after the sequence's function (the last of the source)"), F("remove it"));
     for (unsigned f = 0; f + 1u < cc->nfn; f++) {   /* a function the sequence never calls: likely the wrong one is last */
         if ((cc->fn_used >> f) & 1u) continue;
         seq_tok_t at;
