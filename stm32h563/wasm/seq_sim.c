@@ -83,7 +83,13 @@ const seqsim_err_t *seqsim_error(void) { return &g_err; }
 void seqsim_bind(const seq_run_t *r) { g_run = r; }
 
 /* ---- reading the world's text ---- */
-static uint64_t to_ticks(double t) { return t <= 0 ? 0 : (uint64_t)(t * (double)SEQ_TICKS_PER_S + 0.5); }
+/* (a NaN, or a time past a million seconds, must not reach the double to integer conversion: undefined in C) */
+static uint64_t to_ticks(double t)
+{
+    if (!(t > 0)) return 0;
+    if (t > 1e6) t = 1e6;
+    return (uint64_t)(t * (double)SEQ_TICKS_PER_S + 0.5);
+}
 
 static const char *skip_blanks(const char *p, const char *end) { while (p < end && (*p == ' ' || *p == '\t')) p++; return p; }
 static const char *tok_end(const char *p, const char *end) { while (p < end && *p != ' ' && *p != '\t') p++; return p; }
@@ -195,7 +201,13 @@ int seqsim_load(const char *stim, size_t n, char *msg, size_t cap)
         }
         p = le + 1;
     }
-    /* the series are kept in time order per input; the uart and can events across inputs */
+    /* the frames in time order, so the poll can stop at the first one that is not due yet (a stable insertion sort) */
+    for (unsigned i = 1; i < W.ncev; i++) {
+        const cev_t e = W.cev[i];
+        unsigned j = i;
+        while (j > 0 && W.cev[j - 1u].t > e.t) { W.cev[j] = W.cev[j - 1u]; j--; }
+        W.cev[j] = e;
+    }
     g_clock = 0x10000u;
     g_reads = 0;
     g_run = NULL;

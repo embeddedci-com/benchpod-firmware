@@ -102,6 +102,16 @@ static void test_replies_fill_a_call(void)
     CHECK(strstr(o, "\"data\":[1,2]"), "%s", o);
 }
 
+static void test_odd_times_and_unsorted_frames(void)
+{
+    /* a NaN and a huge time are clamped, not undefined; a frame listed after a later one is still seen in order */
+    const char *o = sim(PULSE, RUN, "P 4 0:0 nan:1 1e300:0\n");
+    CHECK(strstr(o, "\"cat\":\"wait_timeout\"") != NULL, "%s", o);
+    const char *prog = "def f(bp):\n    bp.can.start(500000)\n    bp.can.wait_for(0x101, timeout=50 * ms)\n";
+    o = sim(prog, RUN, "C\nc 0.02 257 0 01\nc 0.005 257 0 01\n");
+    CHECK(strstr(o, "\"status\":\"done\"") != NULL, "%s", o);
+}
+
 static void run_all(void)
 {
     test_a_wait_sees_its_edge_through_the_latch();
@@ -111,6 +121,7 @@ static void run_all(void)
     test_a_compile_error_is_the_plans();
     test_a_deadline_ends_a_polled_loop();
     test_replies_fill_a_call();
+    test_odd_times_and_unsorted_frames();
 }
 
 int main(int argc, char **argv)
