@@ -597,7 +597,7 @@ static int wait_pin_check(seq_run_t *r, const seq_sp_t *sp, const seq_pstep_t *s
     }
     if (!(sp->unknown & (1u << (la - 1))) && r->h.wait_pin && r->h.wait_pin(r->h.ctx, (unsigned)la) == 1) {
         snprintf(m, sizeof(m), "%s: the pod drives LA%d here (an output, a bus or an emulation on it)", what, la);
-        return wait_refuse(e, st, step, "pin", m, "make the pin an input first, for example bp.gpio(5).input() in setup()");
+        return wait_refuse(e, st, step, "pin", m, "make the pin an input first, for example bp.gpio(5).input() in prepare()");
     }
     return 0;
 }
@@ -1025,7 +1025,8 @@ static int schedule_sec(seq_run_t *r, seq_err_t *e, uint8_t sec, uint64_t shift0
         }
         const int64_t back = bnd && f ? (int64_t)f->extra_us * 1000 : 0;
         if (bnd && st->win_ns > SEQ_WINDOW_MAX_NS) {
-            snprintf(m, sizeof(m), "step %u masks interrupts for %u us, at most %u us", i, (unsigned)(st->win_ns / 1000u), SEQ_WINDOW_MAX_NS / 1000u);
+            snprintf(m, sizeof(m), "bp.%.20s at line %u would mask interrupts for %u us, at most %u us", k_seq_names[st->bi].name, st->line,
+                     (unsigned)(st->win_ns / 1000u), SEQ_WINDOW_MAX_NS / 1000u);
             const bool ov = r->opts.allow_overlap; r->opts.allow_overlap = false;
             const int rc = conflict(r, e, (int)i, (int)i, SEQ_RES_FPGA, m);
             r->opts.allow_overlap = ov;
@@ -1055,11 +1056,14 @@ static int schedule_sec(seq_run_t *r, seq_err_t *e, uint8_t sec, uint64_t shift0
             const int64_t w1 = t - st->comp_ns - SEQ_GUARD_NS + st->win_ns, w0 = w1 - st->win_ns - pre_ns(r, st);
             if (w0 < fpga_end + (fpga_who >= 0 ? (int64_t)SEQ_CHAIN_MARGIN_NS : 0)) {   /* the chain's spacing is the minimum gap */
                 const long need = fpga_who >= 0 ? (long)((fpga_end + SEQ_CHAIN_MARGIN_NS - w0 + t - ns_of(r->steps[fpga_who].t) + 999) / 1000) : 0;
-                if (fpga_who >= 0) snprintf(m, sizeof(m), "two pin writes on the FPGA link (lines %u and %u) come %ld us apart; they need %ld us between them",
-                                            r->steps[fpga_who].line, st->line, (long)((t - ns_of(r->steps[fpga_who].t)) / 1000), need);
+                char t1[24], t2[24];
+                seq_fmt_us((double)((t - ns_of(r->steps[fpga_who < 0 ? 0 : fpga_who].t)) / 1000), t1, sizeof(t1));
+                seq_fmt_us((double)need, t2, sizeof(t2));
+                if (fpga_who >= 0) snprintf(m, sizeof(m), "two pin writes on the FPGA link (lines %u and %u) come %s apart; they need %s between them",
+                                            r->steps[fpga_who].line, st->line, t1, t2);
                 else snprintf(m, sizeof(m), "the pin write at line %u comes too soon after the trigger_out pulse at t0 on the FPGA link", st->line);
                 if (conflict(r, e, (int)i, fpga_who, SEQ_RES_FPGA, m)) {
-                    if (need) snprintf(e->fix, sizeof(e->fix), "sleep at least %ld us between them, or pass allow_overlap=True", need);
+                    if (need) snprintf(e->fix, sizeof(e->fix), "sleep at least %s between them, or pass allow_overlap=True", t2);
                     return e->code;
                 }
             }
@@ -1069,7 +1073,8 @@ static int schedule_sec(seq_run_t *r, seq_err_t *e, uint8_t sec, uint64_t shift0
             const int64_t s0 = bnd ? t - back : t;
             const int64_t s1 = s0 + (int64_t)st->dur_us * 1000 + (bnd ? 0 : (int64_t)SEQ_BE_SLACK_NS);
             if (s0 < step_end + (step_who >= 0 ? (int64_t)STEP_GAP_NS : 0)) {
-                snprintf(m, sizeof(m), "step %u starts a step train while %s still runs", i, step_who >= 0 ? "an earlier one" : "the trigger_out pulse");
+                if (step_who >= 0) snprintf(m, sizeof(m), "the step train at line %u starts while the one at line %u still runs", st->line, r->steps[step_who].line);
+                else snprintf(m, sizeof(m), "the step train at line %u starts while the trigger_out pulse still runs", st->line);
                 if (conflict(r, e, (int)i, step_who, SEQ_RES_STEPPER, m)) return e->code;
             }
             if (s1 > step_end) { step_end = s1; step_who = (int)i; }
@@ -1077,8 +1082,14 @@ static int schedule_sec(seq_run_t *r, seq_err_t *e, uint8_t sec, uint64_t shift0
         if (st->res > SEQ_RES_STEPPER && st->res < SEQ_RES__N) {
             const int w = res_who[st->res];
             if (w != -2 && t < res_end[st->res]) {
-                snprintf(m, sizeof(m), "step %u comes %ld us after step %d; %s needs %ld us", i, (long)((t - ns_of(r->steps[w].t)) / 1000), w,
-                         seq_res_name(st->res), (long)((res_end[st->res] - ns_of(r->steps[w].t) + 999) / 1000));
+                char t1[24], t2[24];
+                const int64_t tw = w >= 0 ? ns_of(r->steps[w].t) : 0;   /* -1: the trigger_out pulse at t0 */
+                seq_fmt_us((double)((t - tw) / 1000), t1, sizeof(t1));
+                seq_fmt_us((double)((res_end[st->res] - tw + 999) / 1000), t2, sizeof(t2));
+                if (w >= 0) snprintf(m, sizeof(m), "bp.%.20s at line %u comes %s after bp.%.20s at line %u; %s needs %s", k_seq_names[st->bi].name, st->line, t1,
+                                     k_seq_names[r->steps[w].bi].name, r->steps[w].line, seq_res_name(st->res), t2);
+                else snprintf(m, sizeof(m), "bp.%.20s at line %u comes %s after the trigger_out pulse; %s needs %s", k_seq_names[st->bi].name, st->line, t1,
+                              seq_res_name(st->res), t2);
                 if (conflict(r, e, (int)i, w, st->res, m)) return e->code;
             }
             if (t + (int64_t)st->dur_us * 1000 > res_end[st->res]) { res_end[st->res] = t + (int64_t)st->dur_us * 1000; res_who[st->res] = (int)i; }
@@ -1347,7 +1358,7 @@ static int split_aux(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx, 
         char m[SEQ_MSG_MAX];
         snprintf(m, sizeof(m), "its read bp.%.20s cannot run bounded: %.90s", k_seq_names[st->bi].name, why[0] ? why : "the pod cannot follow its state");
         perr(e, SEQ_E_MONITOR, ms, ms ? (int)(ms - r->steps) : (int)idx, m, NULL, NULL,
-             rd ? "update the gateware (GPIO_GET)" : "route the ADC source in setup(), at least 20 ms before the monitor starts");
+             rd ? "update the gateware (GPIO_GET)" : "route the ADC source in prepare(), at least 20 ms before the monitor starts");
         snprintf(e->bp, sizeof(e->bp), "%s", rd ? "kind" : "adc_route");
         return e->code;
     }
@@ -1971,7 +1982,7 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
                 if (bn->cls == SEQ_C_S && st->sec != SQ_SEC_SETUP) {
                     char m[SEQ_MSG_MAX];
                     snprintf(m, sizeof(m), "step %u: bp.%s cannot run in the timed part of a sequence", idx, bn->name);
-                    rc = perr(e, SEQ_E_NOT_TIMED, st, (int)idx, m, NULL, NULL, "move it into setup(), or run it before the sequence");
+                    rc = perr(e, SEQ_E_NOT_TIMED, st, (int)idx, m, NULL, NULL, "move it into prepare(), or run it before the sequence");
                     seq_run_free(r); return rc;
                 }
                 char code[8] = "", why[SEQ_MSG_MAX] = "";

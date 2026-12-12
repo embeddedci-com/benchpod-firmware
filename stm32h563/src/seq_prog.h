@@ -260,7 +260,7 @@ typedef struct {
 /* ---- compile ---- */
 
 /* Work memory the compiler needs (the caller supplies it: no heap, no globals in the compiler). */
-#define SEQ_CC_WORK 7872u   /* 7672 bytes on the pod and in WASM (4.1.0: the call table, the places parsed later, the chains), 7816 on a 64-bit host */
+#define SEQ_CC_WORK 8000u   /* about 7790 bytes on the pod and in WASM (4.1.0: the call table, the places parsed later, the chains; 4.1.3: a chained comparison's place), about 7960 on a 64-bit host. From the heap while compiling */
 
 /* Compile `src` into out. 0 or SEQ_E_*; err is filled on failure. `line_offset` is added to every
    reported line (the SDK passes the user's file line of the source's first line, minus 1). */
@@ -294,18 +294,21 @@ static inline uint32_t sq_hash(const uint8_t *p)    { return sq_u32(p + 4); }
    other (xip_image.h), and the planner's image holds seq_eval.c. */
 #define seq_eval      seq_eval_cc
 #define seq_fmt_num   seq_fmt_num_cc
+#define seq_fmt_us    seq_fmt_us_cc
 #define seq_const_val seq_const_val_cc
 #define seq_truthy    seq_truthy_cc
 #elif defined(SEQ_EVAL_X)
 /* And the seqx image (seq_eval_x.c): the result writer (seq_result.c, seq_cap_json.c). */
 #define seq_eval      seq_eval_x
 #define seq_fmt_num   seq_fmt_num_x
+#define seq_fmt_us    seq_fmt_us_x
 #define seq_const_val seq_const_val_x
 #define seq_truthy    seq_truthy_x
 #elif defined(SEQ_EVAL_T)
 /* And the seqt image (seq_eval_t.c): a timeline's ops (seq_tl.c). */
 #define seq_eval      seq_eval_xt
 #define seq_fmt_num   seq_fmt_num_xt
+#define seq_fmt_us    seq_fmt_us_xt
 #define seq_const_val seq_const_val_xt
 #define seq_truthy    seq_truthy_xt
 #endif
@@ -342,6 +345,8 @@ int seq_eval(const seq_env_t *env, uint16_t expr, seq_val_t *out, char *err, siz
    must give the same bytes): whole numbers below 1e15 as integers, others with up to 12
    decimals and no trailing zeros. Writes a NUL; returns the length (cap-1 when cut). */
 size_t seq_fmt_num(double v, char *out, size_t cap);
+/* A time as a test writes it: 250 us, 1.5 ms, 10 ms, 2 s (its unit's value rounded to 3 decimals). */
+size_t seq_fmt_us(double us, char *out, size_t cap);
 /* The constant record at `off` as a value. */
 void seq_const_val(const uint8_t *prog, uint16_t off, seq_val_t *out);
 /* Python truthiness of a value. */

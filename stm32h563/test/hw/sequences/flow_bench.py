@@ -10,7 +10,8 @@ the source and the pod compiles it:
 Items:
   1  ADC branch on the DAC: DAC path cal1 -> ADC source cal1 (the pod's own loopback, no DUT). The sequence sets
      the DAC, reads the ADC inside an if, and drives LA13 high or low by the branch. Both directions.
-  2  for loop of 20 pulses 10 ms apart on LA13, captured: period error and drift (edge 19 - edge 0 - 190 ms) under 1 us.
+  2  for loop of 20 pulses 10 ms apart on LA13, captured: period error and drift (edge 19 - edge 0 - 190 ms, the capture's
+     times converted with timing.fpga.ppm) under 1 us.
   3  while in a deadline polling a pin: LA6 (pull-up only; reads 0 with the pull off and the DUT off).
      a) pull off: the loop runs to the deadline (expired, no fault); the step after the block lands at the
         deadline + its offset (captured). b) pull up: the loop ends on the first read. c) fault=True: deadline fault.
@@ -235,9 +236,13 @@ def main():
         r = [t for t in la.edge_times(13, "rising") if t > t0]
         check(len(r) == 20, f"2: 20 rising edges ({len(r)})")
         if len(r) >= 2:
-            per = [(b - a) * 1e6 for a, b in zip(r, r[1:])]
-            drift = (r[-1] - r[0]) * 1e6 - 10000.0 * (len(r) - 1)
-            print(f"   period min {min(per):.3f} max {max(per):.3f} us, drift over {len(r) - 1} periods {drift:+.3f} us (sample {sus:.3f} us)")
+            # the capture runs on the FPGA's clock, the steps on the sequence clock: timing.fpga.ppm converts (API.md)
+            ppm = float(((res.get("timing") or {}).get("fpga") or {}).get("ppm") or 0.0)
+            k = 1.0 / (1.0 + ppm / 1e6)
+            per = [(b - a) * 1e6 * k for a, b in zip(r, r[1:])]
+            drift = (r[-1] - r[0]) * 1e6 * k - 10000.0 * (len(r) - 1)
+            print(f"   period min {min(per):.3f} max {max(per):.3f} us, drift over {len(r) - 1} periods {drift:+.3f} us "
+                  f"(sample {sus:.3f} us, FPGA clock {ppm:+.1f} ppm applied)")
             check(max(abs(p - 10000.0) for p in per) < 1.0 + sus, "2: every period within 1 us of 10 ms")
             check(abs(drift) < 1.0 + sus, "2: drift under 1 us")
 

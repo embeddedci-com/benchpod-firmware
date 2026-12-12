@@ -7,6 +7,7 @@
 #include "seq_run.h"
 #include "seq_builtins.h"
 #include "seq_cmd.h"   /* seq_fail_t: a refusal as seq_cmd sends it */
+#include "seq_prep_int.h"   /* ns_of, pre_ns: the bounded window as prepare plans it */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -419,7 +420,12 @@ static const char *tl_reason(const seq_run_t *r, char *b, size_t n)
     else if (r->trip == SEQ_TRIP_LINK) snprintf(b, n, "link");
     else if (r->trip == SEQ_TRIP_ABORT || r->aborted) snprintf(b, n, "abort");
     else if (r->trip == SEQ_TRIP_TIMEOUT || r->timed_out) snprintf(b, n, "timeout");
-    else if (r->trip == SEQ_TRIP_MONITOR) snprintf(b, n, "monitor");
+    else if (r->trip == SEQ_TRIP_MONITOR) {   /* the monitor that tripped: its name, else its line */
+        const seq_mon_t *mo = r->trip_mon < r->nmon ? &r->mon[r->trip_mon] : NULL;
+        if (mo && mo->name != SQ_NONE) snprintf(b, n, "monitor \"%.24s\"", (const char *)r->prog + mo->name + 4);
+        else if (mo) snprintf(b, n, "monitor (line %u)", r->steps[mo->step].line);
+        else snprintf(b, n, "monitor");
+    }
     else if (r->trip == SEQ_TRIP_MAX_MISSES) snprintf(b, n, "max_misses");
     else if (r->trip == SEQ_TRIP_MAX_DURATION) snprintf(b, n, "fault max_duration");
     else if (r->failed) snprintf(b, n, "fault %s", r->fcat == SEQ_FC_CONNECTION ? "connection" : r->fcat == SEQ_FC_MONITOR ? "monitor" : "step_error");
@@ -642,6 +648,23 @@ static void put_fault(seq_tl_t *tl, uint32_t n, uint8_t cat, uint8_t flags, int3
     (void)seq_tl_put(tl, &h, msg && msg[0] ? msg : NULL);
 }
 
+/* An item whose FPGA window overlaps the queued item `with`'s: it runs about `need_ns` late (a timing warning now). */
+static void put_collided(seq_tl_t *tl, uint32_t n, uint32_t with, int64_t need_ns)
+{
+    char m[120];
+    snprintf(m, sizeof(m), "item %lu comes too soon after item %lu on the FPGA link: it will run about %ld us late",
+             (unsigned long)n, (unsigned long)with, (long)((need_ns + 999) / 1000));
+    seq_tlr_t h;
+    memset(&h, 0, sizeof(h));
+    h.kind = SEQ_TLR_FAULT;
+    h.cat = SEQ_TLC_TIMING;
+    h.flags = SEQ_TLF_MSG;
+    h.n = n;
+    h.late = (int32_t)((need_ns + 999) / 1000);
+    h.value = (double)with;   /* collided_with */
+    (void)seq_tl_put(tl, &h, m);
+}
+
 /* The run's fault, set here (a stop_on category): the body stops at the executor's next look. */
 static void stop_on(seq_run_t *r, seq_tl_t *tl, unsigned cat, unsigned step, const char *msg)
 {
@@ -681,7 +704,7 @@ static int op_push(seq_tl_args_t *a)
     seq_run_t *r = a->r;
     const uint32_t t0 = r->h.ticks ? r->h.ticks(r->h.ctx) : 0u;
     seq_tl_t *tl = r->tl;
-    char rb[24];
+    char rb[40];
     if (!tl_running(r) || tl->state != SEQ_TL_OPEN) return fail(a, SEQ_E_TL_STOPPED, tl_reason(r, rb, sizeof(rb)), 0, 0);
     const char *items = top(a->json, "items", NULL);
     if (!items || *items != '[') return fail(a, SEQ_E_OPTS, "items must be a list of {n, t_ns, bi, req}", 0, 0);
@@ -786,10 +809,31 @@ static int op_push(seq_tl_args_t *a)
             const int rc = plan_item(r, tl, k, (unsigned)bi, req, rl, verb, mo, tk, code, sizeof(code), why, sizeof(why));
             if (rc != 0) { if (!code[0]) nm = rc == -2 ? "seq_too_long" : "seq_bad_argument"; goto refuse; }
             tl->n[k] = n;
+            const uint64_t prev_tick = tl->last_tick;
             tl->last_tick = tk;
             tl->head++;
+            seq_pstep_t *st = &r->steps[tl->base + k];
+            if (st->level == SEQ_LV_BOUNDED && st->frame != SQ_NONE) {
+                /* FPGA windows: an item at the same time as the one before chains after it (as a sequence's calls with no
+                   sleep between them); one at another time that overlaps it runs late, said now (collided_with) */
+                const int64_t pre = pre_ns(r, st);
+                int64_t w0 = ns_of(st->t) - (int64_t)st->comp_ns - (int64_t)SEQ_GUARD_NS - pre;
+                if (tl->fpga_n && w0 < tl->fpga_end_ns + (int64_t)SEQ_CHAIN_MARGIN_NS) {
+                    const int64_t need = tl->fpga_end_ns + (int64_t)SEQ_CHAIN_MARGIN_NS - w0;
+                    if (tk == prev_tick) {
+                        const uint64_t d = (uint64_t)(need + (int64_t)SEQ_NS_PER_TICK - 1) / SEQ_NS_PER_TICK;
+                        st->t += d;
+                        st->xf |= SEQ_XF_CHAIN;
+                        w0 += (int64_t)(d * SEQ_NS_PER_TICK);
+                    } else {
+                        put_collided(tl, n, tl->fpga_n, need);
+                        w0 += need;   /* it runs after the one before it */
+                    }
+                }
+                const int64_t end = w0 + pre + (int64_t)st->win_ns;
+                if (!tl->fpga_n || end > tl->fpga_end_ns) { tl->fpga_end_ns = end; tl->fpga_n = n; }   /* the busiest end stays */
+            }
             /* late: its window (bounded: the issue lead and the guard) has begun already */
-            const seq_pstep_t *st = &r->steps[tl->base + k];
             const uint64_t lead = st->level == SEQ_LV_BEST_EFFORT ? 0u : (st->comp_ns + SEQ_GUARD_NS) / NS_TICK;
             if (now_tick + lead > tk) {
                 const int64_t late_us = now_tick > tk ? (int64_t)(now_tick - tk) / (int64_t)(SEQ_TICKS_PER_S / 1000000u) : 0;
@@ -893,6 +937,7 @@ static void emit_rec(seq_tl_args_t *a, const seq_tlr_t *h, const char *text, boo
         else bp_emit_jstr(e, "");
         if (cat == SEQ_TLC_TIMING) bp_emit(e, ",\"late_us\":%ld", late);
         if (h->flags & SEQ_TLF_LATE_ARR) bp_emit_raw(e, ",\"late_arrival\":true");
+        if (!item && cat == SEQ_TLC_TIMING && h->value > 0) bp_emit(e, ",\"collided_with\":%lu", (unsigned long)h->value);
         if (h->flags & SEQ_TLF_BROKEN) bp_emit_raw(e, ",\"guarantee_broken\":true");
         bp_emit_raw(e, "}");
     }
@@ -942,7 +987,7 @@ static int op_poll(seq_tl_args_t *a)
         }
         if (pass == 0) bp_emit_raw(a->e, "],\"faults\":[");
     }
-    char rb[24];
+    char rb[40];
     bp_emit(a->e, "],\"more\":%s,\"state\":\"%s\",\"reason\":", more ? "true" : "false", tl_state(r));
     bp_emit_jstr(a->e, tl_reason(r, rb, sizeof(rb)));
     bp_emit(a->e, ",\"lost\":%lu,\"skipped\":%lu", (unsigned long)tl->lost, (unsigned long)tl->skipped);

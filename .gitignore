@@ -1,6 +1,7 @@
 # CMake build output
 build/
 build-*/
+build_*/
 cmake-build-*/
 
 # CMake in-source debris (if cmake is accidentally run from the project root)

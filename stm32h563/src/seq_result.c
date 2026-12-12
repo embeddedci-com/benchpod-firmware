@@ -200,9 +200,10 @@ static void safety_faults(const seq_run_t *r, bp_emit_t *e)
             bp_emit_raw(e, "}");
         }
         if (m->gaps) {
-            char t[144], a[24];
-            seq_fmt_num(tk_us(m->max_gap), a, sizeof(a));
-            snprintf(t, sizeof(t), "monitor %u: %lu gaps between samples over 2 x every, besides the steps (the longest %.16s us, from %ld us)", k, (unsigned long)m->gaps, a, (long)m->max_gap_at);
+            char t[144], a[24], b[24];
+            seq_fmt_us(tk_us(m->max_gap), a, sizeof(a));
+            seq_fmt_us((double)m->max_gap_at, b, sizeof(b));
+            snprintf(t, sizeof(t), "monitor %u: %lu gaps between samples over 2 x every, besides the steps (the longest %s, from %s)", k, (unsigned long)m->gaps, a, b);
             bp_emit(e, "%s{\"cat\":\"timing\",\"step\":%u,\"line\":%u,\"code\":\"\",\"monitor_gap\":true,\"message\":", e->buf[bp_emit_len(e) - 1] != '[' ? "," : "",
                     m->step, ms->line);
             bp_emit_jstr(e, t);
@@ -570,10 +571,10 @@ size_t seq_result_json(const seq_run_t *r, char *out, size_t cap)
         if (tc || !fits(&e, r)) { tc++; continue; }
         const size_t mark = bp_emit_len(&e);
         char a[24], b[24], m[128];
-        seq_fmt_num((double)rs->late_ns / 1000.0, a, sizeof(a));
-        seq_fmt_num((double)st->late_max_100ns / 10.0, b, sizeof(b));
-        if (!broken) snprintf(m, sizeof(m), "step %u ran %s us late; its bound is %s us", i, a, b);
-        else if (rs->hard & SEQ_HR_FALLBACK) snprintf(m, sizeof(m), "hard step %u was not applied by the strobe; it ran bounded, %s us late", i, a);
+        seq_fmt_us((double)rs->late_ns / 1000.0, a, sizeof(a));
+        seq_fmt_us((double)st->late_max_100ns / 10.0, b, sizeof(b));
+        if (!broken) snprintf(m, sizeof(m), "step %u ran %s late; its bound is %s", i, a, b);
+        else if (rs->hard & SEQ_HR_FALLBACK) snprintf(m, sizeof(m), "hard step %u was not applied by the strobe; it ran bounded, %s late", i, a);
         else snprintf(m, sizeof(m), "hard step %u landed %ld ns off its plan (the FPGA timestamp); the guarantee is %u ns", i, (long)rs->late_ns, SEQ_HARD_TOL_NS);
         bp_emit(&e, "%s{\"cat\":\"timing\",\"step\":%u,\"line\":%u,\"code\":\"\",\"message\":", e.buf[bp_emit_len(&e) - 1] != '[' ? "," : "", i, st->line);
         bp_emit_jstr(&e, m);

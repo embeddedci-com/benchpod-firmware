@@ -7,6 +7,8 @@
 #include "xip_image.h"
 #include "xip_session.h"
 #include "seq_tl.h"
+#include "blob_store.h"
+#include "w25q.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -98,3 +100,26 @@ int seq_port_tl(struct seq_tl_args *a)
     return rc;
 }
 #endif
+
+/* The compiler's refusal texts (F() in seq_compile.c) are in the xip_seq slot's strings part, linked at its
+   mapped W25Q address and never loaded into RAM. Copy one into dst (always ended) and return its length;
+   SIZE_MAX when p is not one of them. The memory-mapped build reads it in place. */
+extern const char __xip_seqs_start[], __xip_seqs_end[];
+size_t seq_far_copy(char *dst, size_t cap, const char *p)
+{
+    if (p < __xip_seqs_start || p >= __xip_seqs_end) return SIZE_MAX;
+    if (!cap) return 0;
+    size_t n = (size_t)(__xip_seqs_end - p);
+    if (n > cap - 1u) n = cap - 1u;
+#if defined(BENCHPOD_XIP_RAM)
+    const int bad = w25q_session_open() != 0 ||
+                    blob_store_read((void *)(uintptr_t)BLOB_XIP_SEQ, XIP_SEQS_PART_OFF + (uint32_t)(p - __xip_seqs_start),
+                                    (uint8_t *)dst, (uint32_t)n) != 0;
+    w25q_session_close();
+    if (bad) n = 0;
+#else
+    memcpy(dst, p, n);
+#endif
+    dst[n] = '\0';
+    return strlen(dst);
+}

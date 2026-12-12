@@ -597,8 +597,10 @@ def item8(bp, pin):
     # may come before the pod ran it, a second brings it), and the next stamp is the clock's upper bound plus
     # the lead: lead + the clock's bound + two poll round trips (as measured under this load, not the idle
     # clock RTT) + 1 ms
+    # the slowest poll round trip, not the median: one slow USB or network round trip delays that read's value
+    # (a 78 ms gap against a 61 ms bound built from the median, 2026-12-10)
     polls = sorted(r["rtt"] * 1e3 for r in log.of("tl_poll"))
-    rtt = polls[len(polls) // 2] if polls else float(res.clock.min_rtt or 0.0) * 1e3
+    rtt = polls[-1] if polls else float(res.clock.min_rtt or 0.0) * 1e3
     margin_ms = float(res.clock.margin or 0.0) * 1e6 / 1e3
     bound = res.lead * 1e3 + margin_ms + 2 * rtt + 1.0
     if not gaps:
@@ -606,7 +608,7 @@ def item8(bp, pin):
               f"{sorted({s.cmd for s in res.steps})}")
         return
     info(f"{len(gaps)} reads; pod-side gap read -> next command ms: min {min(gaps):.2f} p50 {pct(gaps, 50):.2f} "
-         f"max {max(gaps):.2f};  lead {res.lead * 1e3:g} + clock bound {margin_ms:.2f} + 2 x poll RTT p50 {rtt:.2f} "
+         f"max {max(gaps):.2f};  lead {res.lead * 1e3:g} + clock bound {margin_ms:.2f} + 2 x poll RTT max {rtt:.2f} "
          f"+ 1 = {bound:.2f} ms")
     check("read -> next command on the pod <= lead + clock bound + 2 poll RTT + 1 ms (all reads)", max(gaps) <= bound,
           f"max {max(gaps):.2f} vs {bound:.2f} ms")

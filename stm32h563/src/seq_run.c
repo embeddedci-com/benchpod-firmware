@@ -134,13 +134,16 @@ static int32_t to_us(uint64_t t) { return (int32_t)(t * 1000000ull / SEQ_TICKS_P
 #define dfloor floor
 #define dround_even rint
 
+/* depth SEQ_DV_OPS (a check that failed): when the expression ends in a comparison, out[0] and out[1] get its two
+   operands instead, out[2] the operator, and the answer is SEQ_DV_OPS. */
+#define SEQ_DV_OPS 0x100u
 static int deval(const seq_run_t *r, uint16_t expr, unsigned depth, double *out)
 {
     const uint8_t *rec = r->prog + expr;
     const uint8_t *ip = rec + 4, *end = rec + sq_u16(rec);
     double st[16];
     unsigned sp = 0;
-    if (depth > 8u || rec[2] != SQ_REC_EXPR) return SEQ_EV_ERR;
+    if ((depth & 0xFFu) > 8u || rec[2] != SQ_REC_EXPR) return SEQ_EV_ERR;
     while (ip < end && *ip != SQ_OP_END) {
         const unsigned op = *ip++;
         if (op == SQ_OP_FA) {   /* 1 while the fault set is on */
@@ -177,7 +180,7 @@ static int deval(const seq_run_t *r, uint16_t expr, unsigned depth, double *out)
             } else if (op == SQ_OP_L) {
                 const unsigned i = *ip++;
                 if (i >= r->nlocals || r->locals[i] == SQ_NONE) return SEQ_EV_ERR;
-                if (deval(r, r->locals[i], depth + 1u, v) != SEQ_EV_OK) return SEQ_EV_ERR;
+                if (deval(r, r->locals[i], (depth & 0xFFu) + 1u, v) != SEQ_EV_OK) return SEQ_EV_ERR;
             } else {
                 const unsigned step = sq_u16(ip); ip += 2;
                 if (res_cb((void *)r, step, v) != 0) return SEQ_EV_ERR;
@@ -210,6 +213,10 @@ static int deval(const seq_run_t *r, uint16_t expr, unsigned depth, double *out)
         }
         if (sp < 2u) return SEQ_EV_ERR;
         const double y = st[--sp], x = st[sp - 1u];
+        if ((depth & SEQ_DV_OPS) && sp == 1u && (ip >= end || *ip == SQ_OP_END) && op >= SQ_OP_EQ && op <= SQ_OP_GE) {
+            out[0] = x; out[1] = y; out[2] = (double)op;
+            return (int)SEQ_DV_OPS;
+        }
         double q = 0;
         switch (op) {
         case SQ_OP_AND: q = (x != 0.0 && y != 0.0); break;
@@ -402,6 +409,12 @@ static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t issued)
         else if (v == 0.0) {
             rs->ran = 2;
             faultm(r, i, SEQ_FM_CHECK);
+            double xy[3];   /* the comparison's two values and operator, for the message (seq_fm_text.h) */
+            if (r->fault_step == i && st->expr != SQ_NONE && deval(r, st->expr, SEQ_DV_OPS, xy) == (int)SEQ_DV_OPS) {
+                r->fault_msg[0] = 1;
+                r->fault_msg[1] = (char)(uint8_t)xy[2];
+                memcpy(r->fault_msg + 2, xy, 2u * sizeof(double));
+            }
         }
     } else if (st->kind == SQ_K_FAIL) {
         rs->ran = 2;

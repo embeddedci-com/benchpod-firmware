@@ -1459,7 +1459,7 @@ static void test_schedule(void)
     /* the same on the slower link (/128): longer than the cap, refused whatever allow_overlap says */
     g_bit = 512u;
     o.allow_overlap = true;
-    CHECK(prep(&r, "def f(bp):\n    bp.la_step(5, 1, 100 * us, 6, 1)\n", &o, &e) == SEQ_E_SCHEDULE && strstr(e.msg, "masks interrupts"),
+    CHECK(prep(&r, "def f(bp):\n    bp.la_step(5, 1, 100 * us, 6, 1)\n", &o, &e) == SEQ_E_SCHEDULE && strstr(e.msg, "bp.la_step at line 2 would mask interrupts"),
           "window cap: %d %s", e.code, e.msg);
     seq_run_free(&r);
     g_bit = 256u;
@@ -2243,6 +2243,15 @@ static void test_cap_run(void)
     /* an overflow: nothing kept, the run completes */
     g_cap_poll_rc = -SEQ_CAPE_OVERFLOW;
     CHECK(prep_cap(&r, prog, "{\"la\":[3]}", &e, &h) == 0, "prepare ovf: %s", e.msg);
+    {   /* the window covers a fault set switched on at the body's end, and its duration= */
+        seq_run_t q;
+        CHECK(prep_cap(&q, "def f(bp):\n    with fault_set(\"a\", duration=5 * ms):\n        bp.gpio(6).low()\n    try:\n"
+                           "        bp.gpio(3).high()\n        sleep(2 * ms)\n        fault_on(\"a\")\n    finally:\n        pass\n",
+                      "{\"la\":[3]}", &e, &h) == 0, "prepare fset window: %s | %s", e.msg, e.fix);
+        CHECK(q.cap.body_end_ns >= 7000000 && q.cap.body_end_ns < 7100000, "the window ends after the set's duration: %lld",
+              (long long)q.cap.body_end_ns);
+        seq_run_free(&q);
+    }
     seq_run_sync(&r);
     CHECK(r.result && strstr(r.result, "\"la_samples\":0,") && strstr(r.result, "\"reason\":\"overflow\"") && strstr(r.result, "\"ok\":true"), "overflow: %s", r.result ? r.result : "");
     g_cap_poll_rc = 0;
@@ -3623,7 +3632,7 @@ static void test_stimulus(void)
     char src[512];
     g_tick_cost_us = 3000u;
     snprintf(src, sizeof(src), k_mon, "100 * us");
-    CHECK(prep(&r, src, NULL, &e) == SEQ_E_MONITOR && !strcmp(e.bp, "period") && strstr(e.msg, "sensor tick takes about 3800 us"),
+    CHECK(prep(&r, src, NULL, &e) == SEQ_E_MONITOR && !strcmp(e.bp, "period") && strstr(e.msg, "sensor tick takes about 3.8 ms"),
           "tick longer than a monitor's every: %d %s %s", e.code, e.bp, e.msg);
     seq_run_free(&r);
     g_tick_cost = 250000u;   /* the tick runs 1 ms */
@@ -4110,6 +4119,55 @@ static void sim_run(unsigned n, unsigned spacing_us, unsigned cost_push_us, unsi
     free(g_sim_exec); g_sim_exec = NULL;
     seq_serve_est = 0; seq_serve_est_s = 0; seq_serve_rate = 0;
 }
+static void test_timeline_chain(void)
+{
+    printf("  a timeline: equal times chain, an overlap at another time is collided_with\n");
+    seq_run_t r;
+    seq_err_t e;
+    seq_opts_t o = opts(NULL, NULL, 0, false);
+    o.link_timeout_ms = 60000;
+    CHECK(prep(&r, "def f(bp):\n    try:\n        pass\n    finally:\n        bp.gpio(4).low()\n", &o, &e) == 0, "prepare: %s", e.msg);
+    r.h.split_prep = seq_pod_split_prep_x;
+    r.h.split_session = NULL;
+    static char buf[2048];
+    bp_emit_t em;
+    seq_tl_args_t a;
+    bp_emit_init(&em, buf, sizeof(buf));
+    memset(&a, 0, sizeof(a));
+    a.r = &r; a.op = SEQ_TL_OP_OPEN; a.e = &em; a.heap_free = 65536; a.now_us = g_clock / 250u;
+    a.json = "{\"async\":true,\"timeline\":{\"lead_us\":50000,\"report\":\"all\"}}";
+    CHECK(seq_tl_op(&a) == 0, "open: %s %s", a.msg, buf);
+    for (int i = 0; i < 5; i++) { (void)seq_pump(&r); h_idle(NULL); }
+    const uint64_t t1 = g_clock + 2u * (SEQ_TICKS_PER_S / 1000u), us = SEQ_TICKS_PER_S / 1000000u;
+    char items[900];
+    snprintf(items, sizeof(items),
+             "{\"items\":[{\"n\":1,\"t_ns\":%llu,\"bi\":\"gpio.high\",\"req\":{\"cmd\":\"gpio\",\"la\":3,\"mode\":\"output\",\"level\":1}},"
+             "{\"n\":2,\"t_ns\":%llu,\"bi\":\"gpio.high\",\"req\":{\"cmd\":\"gpio\",\"la\":5,\"mode\":\"output\",\"level\":1}},"
+             "{\"n\":3,\"t_ns\":%llu,\"bi\":\"gpio.low\",\"req\":{\"cmd\":\"gpio\",\"la\":3,\"mode\":\"output\",\"level\":0}}]}",
+             (unsigned long long)t1 * 4u, (unsigned long long)t1 * 4u, (unsigned long long)(t1 + 10u * us) * 4u);
+    bp_emit_init(&em, buf, sizeof(buf));
+    a.op = SEQ_TL_OP_PUSH; a.json = items; a.plan = seq_pod_tl_plan; a.now_us = g_clock / 250u;
+    CHECK(seq_tl_op(&a) == 0 && strstr(buf, "\"refused\":[]") && strstr(buf, "\"acc\":3"), "push: %s %s", a.msg, buf);
+    const seq_tl_t *tl = r.tl;
+    const seq_pstep_t *s1 = &r.steps[tl->base], *s2 = &r.steps[tl->base + 1u];
+    CHECK(!(s1->xf & SEQ_XF_CHAIN) && s1->t == t1, "item 1 stays at its time");
+    CHECK((s2->xf & SEQ_XF_CHAIN) && s2->t > t1 && s2->t < t1 + 40u * us, "item 2 chained after item 1: +%lld ticks", (long long)(s2->t - t1));
+    for (int i = 0; i < 20000 && tl->done_n < 3; i++) { (void)seq_pump(&r); h_idle(NULL); }
+    CHECK(tl->done_n == 3, "ran: done %lu", (unsigned long)tl->done_n);
+    bp_emit_init(&em, buf, sizeof(buf));
+    a.op = SEQ_TL_OP_POLL; a.json = "{\"ack\":0}";
+    CHECK(seq_tl_op(&a) == 0 && strstr(buf, "\"cat\":\"timing\",\"n\":3,") && strstr(buf, "\"collided_with\":2") &&
+          strstr(buf, "comes too soon after item 2") && !strstr(buf, "\"n\":2,\"code\""), "poll: %s", buf);
+    bp_emit_init(&em, buf, sizeof(buf));
+    a.op = SEQ_TL_OP_CLOSE; a.json = "{\"drain\":true}";
+    CHECK(seq_tl_op(&a) == 0, "close");
+    int rc = SEQ_PUMP_PENDING;
+    for (int i = 0; i < 20000 && rc != SEQ_PUMP_DONE; i++) { rc = seq_pump(&r); h_idle(NULL); }
+    CHECK(rc == SEQ_PUMP_DONE, "finally: rc %d", rc);
+    seq_run_free(&r);
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
 static void test_timeline_sim(void)
 {
     printf("  a dense timeline against a model of the host\n");
@@ -4150,7 +4208,7 @@ static void test_timeline_guard(void)
     CHECK(la_pins_level(6) == 1 && la_pins_level(4) == 0 && la_pins_level(3) != 1, "safe_state and finally ran, no item: LA6 %d LA4 %d LA3 %d",
           la_pins_level(6), la_pins_level(4), la_pins_level(3));
     CHECK(tl_op(&r, SEQ_TL_OP_POLL, "{\"ack\":0}", buf, sizeof(buf)) == 0 && strstr(buf, "\"cat\":\"monitor\",\"line\":5,\"m\":0,\"code\":") &&
-          strstr(buf, "\"state\":\"stopped\"") && strstr(buf, "\"reason\":\"monitor\"") && strstr(buf, "\"skipped\":20"), "poll 1: %s", buf);
+          strstr(buf, "\"state\":\"stopped\"") && strstr(buf, "\"reason\":\"monitor \\\"estop\\\"\"") && strstr(buf, "\"skipped\":20"), "poll 1: %s", buf);
     (void)tl_op(&r, SEQ_TL_OP_POLL, "{\"ack\":0}", buf, sizeof(buf));
     {   /* once: a second poll from ack 0 has it once */
         const char *f1 = strstr(buf, "\"cat\":\"monitor\"");
@@ -4449,6 +4507,7 @@ int main(void)
     test_task_hard();
     test_timeline_plan();
     test_timeline_run();
+    test_timeline_chain();
     test_timeline_guard();
     test_timeline_sim();
     test_safety_bench();

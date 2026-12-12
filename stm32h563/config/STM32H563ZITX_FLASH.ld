@@ -75,7 +75,10 @@ MEMORY
   XIP_SEQ     (rx)    : ORIGIN = 0x90501000,   LENGTH = 64K
   XIP_SEQP    (rx)    : ORIGIN = 0x90511000,   LENGTH = 64K
   XIP_SEQX    (rx)    : ORIGIN = 0x90521000,   LENGTH = 64K
-  XIP_SEQT    (rx)    : ORIGIN = 0x90531000,   LENGTH = 60K
+  XIP_SEQT    (rx)    : ORIGIN = 0x90531000,   LENGTH = 40K
+  /* the compiler's refusal texts (seq_compile.c F()), 232 KB in (XIP_SEQS_PART_OFF): read at a refusal, never
+     loaded, so linked at their W25Q address in every build */
+  XIP_SEQS    (r)     : ORIGIN = 0x9053B000,   LENGTH = 20K
 }
 
 /* main.c icache_init() makes 0x080E0000 and up non-cacheable (the persistence records and
@@ -220,6 +223,12 @@ SECTIONS
     __xip_seqt_end = .;
   } >XIP_SEQT
   __xip_seqt_region_end = ORIGIN(XIP_SEQT) + LENGTH(XIP_SEQT);
+  .xip_seqs : AT(0x9053B000)
+  {
+    __xip_seqs_start = .;
+    KEEP(*(.xip_seqs.str*))
+    __xip_seqs_end = .;
+  } >XIP_SEQS
   ASSERT(SIZEOF(.xip_seq) <= 0x10000, "the sequence compiler image is over 64 KB: it would overlap the planner in the xip_seq slot")
   ASSERT(SIZEOF(.xip_seqp) <= 0x10000, "the sequence planner image is over 64 KB: it would overlap the third part in the xip_seq slot")
   ASSERT(SIZEOF(.xip_seqx) <= 0x10000, "the sequences' third part is over 64 KB: it would overlap the fourth in the xip_seq slot")

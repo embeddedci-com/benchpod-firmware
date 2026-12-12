@@ -4186,13 +4186,26 @@ def boot(bp, hold=5 * ms):
 Supported: calls on `bp` (the list below), `sleep(seconds)`, `at(seconds)`, `check(condition, "message")`,
 `fail("message")`, `name = expression` (numbers, text, bytes, lists of numbers, `+ - * / // % **`,
 comparisons, `and or not`, `abs min max round`, the units `s ms us ns V mV A mA uA Hz kHz MHz`),
-`return`, `pass`, a docstring, the layout `with setup():` then `try:` / `finally:`, control flow
+`return`, `pass`, a docstring, the layout `with setup():` (or `with prepare():`, the same) then `try:` / `finally:`, control flow
 (`if`, `for`, `while` inside `with deadline(...)`, `break`, `continue`, bit operators `& | ^ ~ << >>`:
 [Control flow](#control-flow)), calls of other functions of the source ([Calling
 functions](#calling-functions)), and `print(...)` / `log(...)` ([Printing](#printing)). Python the pod does not run yet (imports, classes, a `def` inside a
 function) is refused with `BP0099` (`seq_not_supported_yet`); a typo, and forms that are not part of the
-language here (`x += 1`, a conditional expression, chained comparisons), get `BP0097` (`seq_compile_error`).
-Both name the line and give a fix.
+language here (a conditional expression, `x %= 2`), get `BP0097` (`seq_compile_error`). Both name the line and
+give a fix.
+
+Also as in Python (firmware 4.1.3 and later, feature `sequence_words`; the SDK rewrites them for older firmware):
+- `n += 1`, `-=`, `*=`, `/=` on a name that has a value: `n = n + (1)`, also inside a loop or a branch.
+- Chained comparisons: `3.2 < v < 3.4` is `3.2 < v and v < 3.4`. Each operand in the middle is compiled twice,
+  so it must be a name, a number or an attribute, without a call or brackets (`1 < abs(v) < 3` is refused:
+  assign `abs(v)` to a name first). Both comparisons are evaluated.
+- `assert condition, "message"` is `check(condition, "message")`; without a message the condition's text is the
+  message (`assert v > 3.0` fails with "v > 3.0"). Not in `safe_state()` or a fault set.
+- `v.voltage` and `v.value` of a number (the result of `bp.adc_read`, which is the number itself in a sequence)
+  are the number.
+- `with task(cancel_at_end=True):` is `join=False`, `cancel_at_end=False` is `join=True`.
+
+Messages call the untimed part `prepare()`.
 
 An `if` or `elif` condition that is a chain of `and` (`if ready and bp.gpio(5).read():`, no `or` outside
 brackets) stops at the first part that is false, as in Python: the parts after it, their reads included, do
@@ -5034,7 +5047,8 @@ The run option `capture` records LA channels, and the ADC if asked, while the se
 before t0 to `post_us` after the body's last step, on the same clock as the steps. The result tells where t0
 falls in the samples, so a step's `effect_us` can be found in them. With control flow the window covers the
 body's longest path: every iteration of a `for` loop, and a `with deadline(T):` block for its whole `T` (a
-`while` loop inside it may run that long). Without a `rate_hz` the rate then stays at 1 MS/s or faster, as
+`while` loop inside it may run that long). A `fault_on`/`fault_off` in the body counts as a step, and a
+switch on of a set with `duration=` extends the window by that duration (firmware 4.1.3 and later). Without a `rate_hz` the rate then stays at 1 MS/s or faster, as
 for a body with waits: when the window is longer than the memory holds, the capture is cut short
 (`capture.error`) rather than slowed down.
 
@@ -5455,6 +5469,10 @@ one cloud command at a time, so a timeline runs about 40 commands a second there
 a decreasing `t_ns` (`BP0102`), a push after the timeline stopped (`BP0118` `seq_timeline_stopped`, with
 `reason`). A command whose time has passed when it arrives runs at once: a `timing` fault with
 `late_arrival` (its only fault for running late). Setup-only built-ins (`set_la_voltage`, waits) cannot be queued (`BP0101`).
+Two bounded commands with the same `t_ns` on the FPGA link run one after the other, as a sequence's calls with no
+`sleep` between them: the second moves after the first's window (firmware 4.1.3 and later). A bounded command at
+another time that comes too soon after the one before it runs late; the push says so at once with a `timing` fault
+that has `collided_with` (the earlier command's `n`) and the expected `late_us`.
 
 A command runs bounded when the pod can plan its write as in a sequence's body ([Timing levels](#timing-levels):
 `gpio`, `la_step`, `dac_output`, `adc_read`, the bus transfers, `target_power`, `can.write`): it is planned on the
@@ -5476,11 +5494,11 @@ and frees what is acked:
 
 `done` is the last `n` that ran. `out` has reads (their reply's `data`), failed commands (`ok` false,
 `code`) and, with `report: "all"`, every command. `faults`: `{"o","cat","n","code","message"}`, with
-`late_us` (and `late_arrival` or `guarantee_broken`) for `timing`. `o` increases across both lists but
+`late_us` (and `late_arrival`, `collided_with` or `guarantee_broken`) for `timing`. `o` increases across both lists but
 skips numbers; ack the highest one read. `more` says the reply was full. `lost` counts records dropped because the host did not poll (the run goes on),
 `skipped` the queued commands a stop dropped. `state`: `open`, `stopped` (a fault, a trip or
-`tl_close` without drain) or `done`; `reason`: `fault <cat>`, `link`, `abort`, `timeout`, `monitor`,
-`max_misses`, `closed`.
+`tl_close` without drain) or `done`; `reason`: `fault <cat>`, `link`, `abort`, `timeout`, `monitor "<name>"` (or
+`monitor (line N)` for a monitor without a name; `monitor` before firmware 4.1.3), `max_misses`, `closed`.
 
 **`tl_close`** `{"run_id":12,"drain":true}`: the queued commands run, then `finally`, and the run ends
 `done`. `drain: false` drops them and aborts (`safe_state`, `finally`). The result is read with `result` as

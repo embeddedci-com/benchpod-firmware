@@ -103,7 +103,7 @@ static void test_errors(void)
     bad("def f(bp):\n    sleep(\"x\")\n", SEQ_E_SYNTAX, "takes a time", 2);
     bad("def f(bp):\n    v = bp.adc_read(\"ext\")\n    sleep(v)\n", SEQ_E_SYNTAX, "known before the run", 3);
     bad("def f(bp):\n    return 1\n    pass\n", SEQ_E_SYNTAX, "`return` must be the last statement", 3);
-    bad("def f(bp):\n    with setup():\n        sleep(1 * ms)\n", SEQ_E_SYNTAX, "no effect in setup()", 3);
+    bad("def f(bp):\n    with setup():\n        sleep(1 * ms)\n", SEQ_E_SYNTAX, "no effect in prepare()", 3);
     bad("def f(bp):\n    check(1)\n", SEQ_E_SYNTAX, "check() needs a message", 2);
     bad("def f(bp):\n    x = \n", SEQ_E_SYNTAX, "expected a value", 2);
     bad("def f(bp):\n    x = (1 + \n", SEQ_E_SYNTAX, "", 0);
@@ -120,10 +120,13 @@ static void test_errors(void)
     bad("def f(bp):\n    pass\ndef g(bp):\n    pass\n", SEQ_E_SYNTAX, "`f` is never called", 1);
     bad("def f(bp, *a):\n    pass\n", SEQ_E_NOT_YET, "*args", 1);
     bad("def f(bp):\n    x = None\n", SEQ_E_NOT_YET, "`None`", 2);
-    bad("def f(bp):\n    v = bp.adc_read(\"ext\")\n    x = v.value\n", SEQ_E_NOT_YET, "attributes and indexing", 3);
+    bad("def f(bp):\n    v = bp.adc_read(\"ext\")\n    x = v.data[0]\n", SEQ_E_NOT_YET, "attributes and indexing", 3);
+    bad("def f(bp, v=1):\n    x = 1 < abs(v) < 3\n", SEQ_E_SYNTAX, "chained comparison needs a name", 2);
+    bad("def f(bp):\n    m += 1\n", SEQ_E_SYNTAX, "has no value yet", 2);
+    bad("def f(bp, v=1):\n    assert v > 0, 5\n", SEQ_E_SYNTAX, "plain string", 2);
+    bad("def f(bp):\n    with task(cancel_at_end=1):\n        bp.ping()\n", SEQ_E_SYNTAX, "cancel_at_end", 2);
     bad("def f(bp):\n    x = bp\n", SEQ_E_SYNTAX, "is the pod", 2);
     bad("def f(bp):\n    bp = 1\n", SEQ_E_SYNTAX, "cannot be assigned", 2);
-    bad("def f(bp):\n    x = 1 < 2 < 3\n", SEQ_E_SYNTAX, "chained", 2);
     bad("def f(bp):\n    x = len(\"a\")\n", SEQ_E_SYNTAX, "not available in sequences", 2);
     bad("def f(bp):\n    bp.gpio(rising(6)).high()\n", SEQ_E_SYNTAX, "arguments of bp.wait_for only", 2);
     bad("def f(bp):\n    x = rising(6)\n", SEQ_E_SYNTAX, "an argument of bp.wait_for only", 2);
