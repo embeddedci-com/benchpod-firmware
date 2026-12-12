@@ -56,20 +56,26 @@ void seq_run_free(seq_run_t *r)
 SEQ_PATH_TEXT static uint64_t now_ext(seq_run_t *r)
 {
     const uint32_t t = r->h.ticks(r->h.ctx);
-    uint64_t d = (uint32_t)(t - r->last_ticks);
-    if (r->h.us) {   /* the counter wraps every 17.18 s: the microsecond clock counts the wraps d cannot see */
-        const uint32_t u = r->h.us();
-        if (r->us_on) {
-            const uint64_t want = (uint64_t)(uint32_t)(u - r->last_us) * (SEQ_TICKS_PER_S / 1000000u);
-            if (want > d + (1ull << 31)) d += ((want - d + (1ull << 31)) >> 32) << 32;
-        }
-        r->last_us = u;
-        r->us_on = true;
-    }
-    const uint64_t now = (r->hi | r->last_ticks) + d;
+    if (t < r->last_ticks) r->hi += 1ull << 32;
     r->last_ticks = t;
-    r->hi = now & ~0xFFFFFFFFull;
-    return now;
+    return r->hi | t;
+}
+
+/* After a hook that can block (a command, idle, serve, sleep_until): now_ext sees at most one wrap of the counter
+   (every 17.18 s) between two reads, so a longer stretch lost 17.18 s. The microsecond clock (h.us) since the last
+   sync counts the wraps it missed. Not in now_ext: the spins read the counter in a tight loop. */
+__attribute__((noinline, optimize("Os"))) static void clock_sync(seq_run_t *r)
+{
+    if (!r->h.us) return;
+    const uint64_t now = now_ext(r);
+    const uint32_t u = r->h.us();
+    if (r->us_on) {
+        const uint64_t want = (uint64_t)(uint32_t)(u - r->last_us) * (SEQ_TICKS_PER_S / 1000000u), have = now - r->sync_ext;
+        if (want > have + (1ull << 31)) r->hi += ((want - have + (1ull << 31)) >> 32) << 32;
+    }
+    r->sync_ext = r->hi | r->last_ticks;
+    r->last_us = u;
+    r->us_on = true;
 }
 
 static int res_cb(void *ctx, unsigned step, double *out)
@@ -363,6 +369,7 @@ static void run_step(seq_run_t *r, unsigned i, int32_t late_us, uint64_t issued)
             req = dq;
         }
         r->h.exec(r->h.ctx, req, reply, SEQ_REPLY_MAX);
+        clock_sync(r);
         rs->end_us = to_us(now_ext(r) - r->t0);
         if (!strstr(reply, "\"status\":\"ok\"")) {
             char code[8], msg[96];
@@ -839,7 +846,7 @@ SEQ_COLD static void hard_sync(seq_run_t *r)
     r->hs_ts = r->hl_ts = (int64_t)ts0;
     double k = seq_hard_k_cache;
     if (!(k > HK_NOM * 0.999 && k < HK_NOM * 1.001)) {   /* none cached (or nonsense): measure it */
-        while (now_ext(r) < t0k + HARD_SPAN_TICKS) r->h.idle(r->h.ctx);
+        while (now_ext(r) < t0k + HARD_SPAN_TICKS) { r->h.idle(r->h.ctx); clock_sync(r); }
         if (hard_edge(r, &t1k, &ts1) != 0) return;
         const double dt = (double)(t1k - t0k);
         const int64_t d = h_unwrap(dt * HK_NOM, (ts1 - ts0) & 0xFFFFu);
@@ -1295,7 +1302,7 @@ SEQ_COLD static int cap_wait(seq_run_t *r)
         if (c->sphase == SEQ_CSP_END) break;
         const uint64_t end = c->sphase == SEQ_CSP_STOP ? c->due : c->tdl;
         if (!r->h.sleep_until || r->async >= 0 || (r->bg && end > now + ns_ticks(SEQ_ASYNC_LOOP_NS))) return 1;
-        if (c->due > now_ext(r)) r->h.sleep_until(r->h.ctx, (uint32_t)c->due);
+        if (c->due > now_ext(r)) { r->h.sleep_until(r->h.ctx, (uint32_t)c->due); clock_sync(r); }
     }
     const int rc = r->h.cap(r->h.ctx, SEQ_CAP_POLL, c);
     if (rc == 1) {
@@ -1729,6 +1736,7 @@ SEQ_COLD static void md_reset(seq_run_t *r, seq_md_t *m)
     }
     r->reply[0] = '\0';
     r->h.exec(r->h.ctx, r->pool + m->reset, r->reply, SEQ_REPLY_MAX);
+    clock_sync(r);
     m->reset_at = now_ext(r);
     m->expired |= strstr(r->reply, "\"status\":\"ok\"") ? 0u : 2u;   /* 2: the reset failed */
     md_update(r);
@@ -2186,6 +2194,7 @@ SEQ_COLD static void serve_timed(seq_run_t *r)
     uint32_t *est = n <= SEQ_SERVE_SHORT ? &seq_serve_est_s : &seq_serve_est;
     const uint64_t t = now_ext(r);
     const int rc = r->h.serve(r->h.ctx);
+    clock_sync(r);
     const uint64_t e = now_ext(r);
     serve_count(r, rc);
     r->y_serve_at = e;
@@ -2259,6 +2268,7 @@ SEQ_COLD static int pre_item(seq_run_t *r, uint64_t now, uint64_t start, bool st
     if (r->h.sleep_until && r->async < 0 && (!step || item + ns_ticks(SEQ_WAKE_STEP_NS) <= start) && item > now + ns_ticks(SEQ_WAKE_MIN_NS)) {
         if (next_window(r, now) > POST_GAP_TICKS) posts(r);
         r->h.sleep_until(r->h.ctx, (uint32_t)(item - ns_ticks(SEQ_WAKE_EARLY_NS)));
+        clock_sync(r);
         r->pump_in = 0;   /* the other tasks ran */
         r->cold = true;
         return 2;
@@ -2429,6 +2439,7 @@ SEQ_COLD static int pump_yield(seq_run_t *r, uint64_t now)
         if (m > now + SEQ_SPIN_TICKS) m = now + SEQ_SPIN_TICKS;
         if (m > now + ns_ticks(SEQ_YIELD_MON_NS)) {
             r->h.sleep_until(r->h.ctx, (uint32_t)m);
+            clock_sync(r);
             r->yields++;
             r->y_mon++;
             r->cold = true;
@@ -2655,6 +2666,7 @@ SEQ_COLD static int tl_body(seq_run_t *r)
             if (next_window(r, now) > POST_GAP_TICKS) posts(r);
             seq_sleep_kick = 1;   /* a command queued meanwhile wakes it: answered where it fits, not after the item */
             r->h.sleep_until(r->h.ctx, (uint32_t)(at - w));
+            clock_sync(r);
             seq_sleep_kick = 0;
             r->pump_in = 0;
             r->cold = true;
@@ -2671,7 +2683,7 @@ SEQ_COLD static int tl_body(seq_run_t *r)
 SEQ_PATH_TEXT SEQ_HOT int seq_pump(seq_run_t *r)
 {
     r->cold = true;   /* the worker's loop (async) or a tick (sync) ran other code since the last pump */
-    if (r->phase == 0 && r->next == 0 && r->started_ticks == 0) pump_init(r);
+    if (r->phase == 0 && r->next == 0 && r->started_ticks == 0) { pump_init(r); clock_sync(r); }   /* the clock's baseline */
     r->pump_in = 0;   /* set at the first step check: no extra clock read */
     for (;;) {
         if (r->phase >= SEQ_PH_DONE) return SEQ_PUMP_DONE;
@@ -2842,6 +2854,7 @@ void seq_run_sync(seq_run_t *r)
     while (seq_pump(r) != SEQ_PUMP_DONE) {
         if (r->h.serve) serve_timed(r);   /* pings from other connections, during the run */
         r->h.idle(r->h.ctx);
+        clock_sync(r);
     }
 }
 

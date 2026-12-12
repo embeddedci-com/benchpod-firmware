@@ -587,7 +587,8 @@ typedef struct seq_run {
     struct { SEQ_CUR_FIELDS };        /* the running cursor's (tasks: the others' in tk->c) */
     uint32_t    last_ticks;
     uint64_t    hi;
-    uint32_t    last_us;              /* h.us at the last now_ext (with us_on) */
+    uint64_t    sync_ext;             /* the counter (extended) at the last clock_sync */
+    uint32_t    last_us;              /* h.us at the last clock_sync (with us_on) */
     bool        us_on;
     uint16_t    body_t0_idx;
     bool        started_body;
