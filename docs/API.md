@@ -5468,6 +5468,10 @@ one cloud command at a time, so a timeline runs about 40 commands a second there
 a decreasing `t_ns` (`BP0102`), a push after the timeline stopped (`BP0118` `seq_timeline_stopped`, with
 `reason`). A command whose time has passed when it arrives runs at once: a `timing` fault with
 `late_arrival` (its only fault for running late). Setup-only built-ins (`set_la_voltage`, waits) cannot be queued (`BP0101`).
+Two bounded commands with the same `t_ns` on the FPGA link run one after the other, as a sequence's calls with no
+`sleep` between them: the second moves after the first's window (firmware 4.1.3 and later). A bounded command at
+another time that comes too soon after the one before it runs late; the push says so at once with a `timing` fault
+that has `collided_with` (the earlier command's `n`) and the expected `late_us`.
 
 A command runs bounded when the pod can plan its write as in a sequence's body ([Timing levels](#timing-levels):
 `gpio`, `la_step`, `dac_output`, `adc_read`, the bus transfers, `target_power`, `can.write`): it is planned on the
@@ -5489,11 +5493,11 @@ and frees what is acked:
 
 `done` is the last `n` that ran. `out` has reads (their reply's `data`), failed commands (`ok` false,
 `code`) and, with `report: "all"`, every command. `faults`: `{"o","cat","n","code","message"}`, with
-`late_us` (and `late_arrival` or `guarantee_broken`) for `timing`. `o` increases across both lists but
+`late_us` (and `late_arrival`, `collided_with` or `guarantee_broken`) for `timing`. `o` increases across both lists but
 skips numbers; ack the highest one read. `more` says the reply was full. `lost` counts records dropped because the host did not poll (the run goes on),
 `skipped` the queued commands a stop dropped. `state`: `open`, `stopped` (a fault, a trip or
-`tl_close` without drain) or `done`; `reason`: `fault <cat>`, `link`, `abort`, `timeout`, `monitor`,
-`max_misses`, `closed`.
+`tl_close` without drain) or `done`; `reason`: `fault <cat>`, `link`, `abort`, `timeout`, `monitor "<name>"` (or
+`monitor (line N)` for a monitor without a name; `monitor` before firmware 4.1.3), `max_misses`, `closed`.
 
 **`tl_close`** `{"run_id":12,"drain":true}`: the queued commands run, then `finally`, and the run ends
 `done`. `drain: false` drops them and aborts (`safe_state`, `finally`). The result is read with `result` as

@@ -94,6 +94,8 @@ typedef struct seq_tl {
     uint32_t pushes;              /* pushes planned */
     uint32_t late_slots;          /* slots (1 << k) whose item arrived late: that fault is sent, its run's lateness is not again */
     uint64_t last_tick;           /* the last item's time (ticks from the epoch) */
+    int64_t  fpga_end_ns;         /* the last bounded FPGA item's window ends here (ns from the epoch) */
+    uint32_t fpga_n;              /* that item's n (0: none yet) */
     uint32_t n[SEQ_TL_DEPTH];
     uint16_t pend[SEQ_TL_DEPTH];  /* a slot's end in the request ring: the read pointer once it ran */
     uint16_t pool0, pool1;        /* the request ring in r->pool: [pool0, pool1) */

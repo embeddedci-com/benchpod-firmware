@@ -4110,6 +4110,55 @@ static void sim_run(unsigned n, unsigned spacing_us, unsigned cost_push_us, unsi
     free(g_sim_exec); g_sim_exec = NULL;
     seq_serve_est = 0; seq_serve_est_s = 0; seq_serve_rate = 0;
 }
+static void test_timeline_chain(void)
+{
+    printf("  a timeline: equal times chain, an overlap at another time is collided_with\n");
+    seq_run_t r;
+    seq_err_t e;
+    seq_opts_t o = opts(NULL, NULL, 0, false);
+    o.link_timeout_ms = 60000;
+    CHECK(prep(&r, "def f(bp):\n    try:\n        pass\n    finally:\n        bp.gpio(4).low()\n", &o, &e) == 0, "prepare: %s", e.msg);
+    r.h.split_prep = seq_pod_split_prep_x;
+    r.h.split_session = NULL;
+    static char buf[2048];
+    bp_emit_t em;
+    seq_tl_args_t a;
+    bp_emit_init(&em, buf, sizeof(buf));
+    memset(&a, 0, sizeof(a));
+    a.r = &r; a.op = SEQ_TL_OP_OPEN; a.e = &em; a.heap_free = 65536; a.now_us = g_clock / 250u;
+    a.json = "{\"async\":true,\"timeline\":{\"lead_us\":50000,\"report\":\"all\"}}";
+    CHECK(seq_tl_op(&a) == 0, "open: %s %s", a.msg, buf);
+    for (int i = 0; i < 5; i++) { (void)seq_pump(&r); h_idle(NULL); }
+    const uint64_t t1 = g_clock + 2u * (SEQ_TICKS_PER_S / 1000u), us = SEQ_TICKS_PER_S / 1000000u;
+    char items[900];
+    snprintf(items, sizeof(items),
+             "{\"items\":[{\"n\":1,\"t_ns\":%llu,\"bi\":\"gpio.high\",\"req\":{\"cmd\":\"gpio\",\"la\":3,\"mode\":\"output\",\"level\":1}},"
+             "{\"n\":2,\"t_ns\":%llu,\"bi\":\"gpio.high\",\"req\":{\"cmd\":\"gpio\",\"la\":5,\"mode\":\"output\",\"level\":1}},"
+             "{\"n\":3,\"t_ns\":%llu,\"bi\":\"gpio.low\",\"req\":{\"cmd\":\"gpio\",\"la\":3,\"mode\":\"output\",\"level\":0}}]}",
+             (unsigned long long)t1 * 4u, (unsigned long long)t1 * 4u, (unsigned long long)(t1 + 10u * us) * 4u);
+    bp_emit_init(&em, buf, sizeof(buf));
+    a.op = SEQ_TL_OP_PUSH; a.json = items; a.plan = seq_pod_tl_plan; a.now_us = g_clock / 250u;
+    CHECK(seq_tl_op(&a) == 0 && strstr(buf, "\"refused\":[]") && strstr(buf, "\"acc\":3"), "push: %s %s", a.msg, buf);
+    const seq_tl_t *tl = r.tl;
+    const seq_pstep_t *s1 = &r.steps[tl->base], *s2 = &r.steps[tl->base + 1u];
+    CHECK(!(s1->xf & SEQ_XF_CHAIN) && s1->t == t1, "item 1 stays at its time");
+    CHECK((s2->xf & SEQ_XF_CHAIN) && s2->t > t1 && s2->t < t1 + 40u * us, "item 2 chained after item 1: +%lld ticks", (long long)(s2->t - t1));
+    for (int i = 0; i < 20000 && tl->done_n < 3; i++) { (void)seq_pump(&r); h_idle(NULL); }
+    CHECK(tl->done_n == 3, "ran: done %lu", (unsigned long)tl->done_n);
+    bp_emit_init(&em, buf, sizeof(buf));
+    a.op = SEQ_TL_OP_POLL; a.json = "{\"ack\":0}";
+    CHECK(seq_tl_op(&a) == 0 && strstr(buf, "\"cat\":\"timing\",\"n\":3,") && strstr(buf, "\"collided_with\":2") &&
+          strstr(buf, "comes too soon after item 2") && !strstr(buf, "\"n\":2,\"code\""), "poll: %s", buf);
+    bp_emit_init(&em, buf, sizeof(buf));
+    a.op = SEQ_TL_OP_CLOSE; a.json = "{\"drain\":true}";
+    CHECK(seq_tl_op(&a) == 0, "close");
+    int rc = SEQ_PUMP_PENDING;
+    for (int i = 0; i < 20000 && rc != SEQ_PUMP_DONE; i++) { rc = seq_pump(&r); h_idle(NULL); }
+    CHECK(rc == SEQ_PUMP_DONE, "finally: rc %d", rc);
+    seq_run_free(&r);
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
 static void test_timeline_sim(void)
 {
     printf("  a dense timeline against a model of the host\n");
@@ -4449,6 +4498,7 @@ int main(void)
     test_task_hard();
     test_timeline_plan();
     test_timeline_run();
+    test_timeline_chain();
     test_timeline_guard();
     test_timeline_sim();
     test_safety_bench();
