@@ -138,9 +138,12 @@ static int load_series(const char *p, const char *end, int la, const char *name,
         char *colon = strchr(t, ':');
         if (!colon || W.npts >= MAX_POINTS) { snprintf(msg, cap, "a malformed input point"); return -1; }
         *colon = '\0';
+        char *te, *ve;
+        const double secs = strtod(t, &te), val = strtod(colon + 1, &ve);
+        if (te == t || *te || ve == colon + 1 || *ve || secs != secs || val != val) { snprintf(msg, cap, "a malformed input point"); return -1; }
         point_t *pt = &W.pts[W.npts++];
-        pt->t = to_ticks(strtod(t, NULL));
-        pt->v = strtod(colon + 1, NULL);
+        pt->t = to_ticks(secs);
+        pt->v = val;
         if (s->n && pt->t < last) { snprintf(msg, cap, "input points are not in time order"); return -1; }
         last = pt->t;
         s->n++;

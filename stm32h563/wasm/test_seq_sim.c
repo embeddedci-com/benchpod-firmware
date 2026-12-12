@@ -105,8 +105,10 @@ static void test_replies_fill_a_call(void)
 static void test_odd_times_and_unsorted_frames(void)
 {
     /* a NaN and a huge time are clamped, not undefined; a frame listed after a later one is still seen in order */
-    const char *o = sim(PULSE, RUN, "P 4 0:0 nan:1 1e300:0\n");
+    const char *o = sim(PULSE, RUN, "P 4 0:0 1e300:1\n");
     CHECK(strstr(o, "\"cat\":\"wait_timeout\"") != NULL, "%s", o);
+    o = sim(PULSE, RUN, "P 4 nope:1\n");
+    CHECK(strstr(o, "sim_bad_input") != NULL, "%s", o);
     o = sim(PULSE, RUN, "C\nc nope nope nope -\n");
     CHECK(strstr(o, "sim_bad_input") != NULL, "%s", o);
     const char *prog = "def f(bp):\n    bp.can.start(500000)\n    bp.can.wait_for(0x101, timeout=50 * ms)\n";
