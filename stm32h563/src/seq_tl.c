@@ -825,10 +825,13 @@ static int op_push(seq_tl_args_t *a)
                         st->t += d;
                         st->xf |= SEQ_XF_CHAIN;
                         w0 += (int64_t)(d * SEQ_NS_PER_TICK);
-                    } else put_collided(tl, n, tl->fpga_n, need);
+                    } else {
+                        put_collided(tl, n, tl->fpga_n, need);
+                        w0 += need;   /* it runs after the one before it */
+                    }
                 }
-                tl->fpga_end_ns = w0 + pre + (int64_t)st->win_ns;
-                tl->fpga_n = n;
+                const int64_t end = w0 + pre + (int64_t)st->win_ns;
+                if (!tl->fpga_n || end > tl->fpga_end_ns) { tl->fpga_end_ns = end; tl->fpga_n = n; }   /* the busiest end stays */
             }
             /* late: its window (bounded: the issue lead and the guard) has begun already */
             const uint64_t lead = st->level == SEQ_LV_BEST_EFFORT ? 0u : (st->comp_ns + SEQ_GUARD_NS) / NS_TICK;
