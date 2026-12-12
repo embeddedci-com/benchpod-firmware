@@ -504,16 +504,16 @@ static int dac_start_prep(void);
 /* The table dac_generate16 last loaded and started, for dac_restart_generated; 0 = none (any
    other load replaced it). */
 static uint32_t s_gen_period, s_gen_divider;
+#endif
 /* A deep replay was started and not stopped since: s_dac_ps_active covers it on >=v18 gateware,
    this one on older gateware too (signal_engine_quiesce_psram_keep_dac). */
 static bool s_dac_ps_playing;
-#endif
 static int fpga_load_wave(const uint8_t *data, size_t len) {
     if (len == 0 || len > SIGNAL_BUF_SIZE) return -1;
 #if defined(BENCHPOD_EMI_TEST)
     s_gen_period = 0;
-    s_dac_ps_playing = false;   /* a BRAM load replaces a deep replay */
 #endif
+    s_dac_ps_playing = false;   /* a BRAM load replaces a deep replay */
     /* The waveform BRAM is also the closed loop's curve, and the DAC engine / loop read it on
        clk48 while this writes it on clk: a running DAC played a half-rewritten table at the old
        period, with torn 16-bit samples (and a torn curve entry can step the loop output anywhere
@@ -2156,9 +2156,7 @@ int dac_replay_psram(uint32_t count, float sample_rate_hz) {
     /* Mark the top region occupied so a concurrent LA/ADC capture is capped below it
        (>=v18 only; older gateware serialises replay and capture). */
     s_dac_ps_active = (gw_caps()->concurrent_psram);
-#if defined(BENCHPOD_EMI_TEST)
     s_dac_ps_playing = true;
-#endif
     dac_timed = false;
     return 0;
 }
@@ -2197,8 +2195,9 @@ int dac_restart_generated(void) {
 uint32_t dac_generated_rate_hz(void) {
     return s_gen_period ? (uint32_t)lroundf(dac_effective_rate_hz(s_gen_divider)) : 0u;
 }
+#endif
 
-/* EMI test build: quiesce for the run log's W25Q sessions. Of the DAC's sources only the deep
+/* The W25Q sessions' quiesce (XIP image loads, the EMI build's run log). Of the DAC's sources only the deep
    replay (dac_psram_reader.v) masters the shared PSRAM bus; a waveform played from the BRAM table
    (dac8551_engine.v, psram_mode=0) and the quad DAC's held channels drive their own pins and keep
    running while the STM32 owns the bus. So the DAC is stopped only for a deep replay (the full
@@ -2222,6 +2221,7 @@ bool signal_engine_quiesce_psram_keep_dac(void) {
     return false;
 }
 
+#if defined(BENCHPOD_EMI_TEST)
 bool signal_engine_dac_run_bit(void) {
     uint8_t st = 0;
     return fpga_status_read(&st) == 0 && (st & STATUS_DAC_RUN);
@@ -2231,9 +2231,7 @@ bool signal_engine_dac_run_bit(void) {
 void dac_stop(void) {
     dac_timed = false;
     s_dac_cut = false;
-#if defined(BENCHPOD_EMI_TEST)
     s_dac_ps_playing = false;
-#endif
     /* Free the top-of-PSRAM deep-DAC region so a subsequent LA/ADC capture reclaims
        the full depth (no-op if no deep replay was resident). */
     signal_engine_dac_psram_release();

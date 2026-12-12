@@ -130,7 +130,7 @@ void w25q_close(void)
 
 int w25q_session_open(void)
 {
-    signal_engine_quiesce_psram_masters();
+    (void)signal_engine_quiesce_psram_keep_dac();   /* a deep replay stops (it masters the bus); a BRAM waveform plays on */
     return w25q_open();
 }
 
