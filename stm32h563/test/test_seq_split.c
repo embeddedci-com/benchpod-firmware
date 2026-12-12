@@ -4150,7 +4150,7 @@ static void test_timeline_guard(void)
     CHECK(la_pins_level(6) == 1 && la_pins_level(4) == 0 && la_pins_level(3) != 1, "safe_state and finally ran, no item: LA6 %d LA4 %d LA3 %d",
           la_pins_level(6), la_pins_level(4), la_pins_level(3));
     CHECK(tl_op(&r, SEQ_TL_OP_POLL, "{\"ack\":0}", buf, sizeof(buf)) == 0 && strstr(buf, "\"cat\":\"monitor\",\"line\":5,\"m\":0,\"code\":") &&
-          strstr(buf, "\"state\":\"stopped\"") && strstr(buf, "\"reason\":\"monitor\"") && strstr(buf, "\"skipped\":20"), "poll 1: %s", buf);
+          strstr(buf, "\"state\":\"stopped\"") && strstr(buf, "\"reason\":\"monitor \\\"estop\\\"\"") && strstr(buf, "\"skipped\":20"), "poll 1: %s", buf);
     (void)tl_op(&r, SEQ_TL_OP_POLL, "{\"ack\":0}", buf, sizeof(buf));
     {   /* once: a second poll from ack 0 has it once */
         const char *f1 = strstr(buf, "\"cat\":\"monitor\"");

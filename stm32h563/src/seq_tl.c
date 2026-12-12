@@ -419,7 +419,12 @@ static const char *tl_reason(const seq_run_t *r, char *b, size_t n)
     else if (r->trip == SEQ_TRIP_LINK) snprintf(b, n, "link");
     else if (r->trip == SEQ_TRIP_ABORT || r->aborted) snprintf(b, n, "abort");
     else if (r->trip == SEQ_TRIP_TIMEOUT || r->timed_out) snprintf(b, n, "timeout");
-    else if (r->trip == SEQ_TRIP_MONITOR) snprintf(b, n, "monitor");
+    else if (r->trip == SEQ_TRIP_MONITOR) {   /* the monitor that tripped: its name, else its line */
+        const seq_mon_t *mo = r->trip_mon < r->nmon ? &r->mon[r->trip_mon] : NULL;
+        if (mo && mo->name != SQ_NONE) snprintf(b, n, "monitor \"%.24s\"", (const char *)r->prog + mo->name + 4);
+        else if (mo) snprintf(b, n, "monitor (line %u)", r->steps[mo->step].line);
+        else snprintf(b, n, "monitor");
+    }
     else if (r->trip == SEQ_TRIP_MAX_MISSES) snprintf(b, n, "max_misses");
     else if (r->trip == SEQ_TRIP_MAX_DURATION) snprintf(b, n, "fault max_duration");
     else if (r->failed) snprintf(b, n, "fault %s", r->fcat == SEQ_FC_CONNECTION ? "connection" : r->fcat == SEQ_FC_MONITOR ? "monitor" : "step_error");
