@@ -1,6 +1,7 @@
 /* seq_fm_text.h: what the result (seqx) and a timeline's ops (seqt) both need, included once per image: seq_result.c
    and seq_fm_t.c (renamed by SEQ_EVAL_T in seq_run.h, seq_tl.h). seq_fm_text, seq_fault_text, seq_tl_polled. Not a
    header for callers (seq_run.h and seq_tl.h declare them). */
+#include <stdlib.h>
 /* The executor's own fault texts (fault_id), written here, in the XIP image: the plain ones ("" for the others). */
 const char *seq_fm_text(unsigned id)
 {
@@ -45,6 +46,61 @@ const char *seq_fm_text(unsigned id)
 
 static const char *fm_str_at(const seq_run_t *r, uint16_t off) { return off == SQ_NONE ? "" : (const char *)r->prog + off + 4; }
 
+/* The side of a failed check's text (`v > 3.0`) as "name = value"; nothing when the side is a plain number. */
+static size_t fm_side(const char *s, size_t n, const char *val, char *m, size_t cap, size_t at)
+{
+    while (n && *s == ' ') { s++; n--; }
+    while (n && s[n - 1u] == ' ') n--;
+    char num[48];
+    if (!n || n >= sizeof(num) || at >= cap) return at;
+    memcpy(num, s, n); num[n] = '\0';
+    char *e;
+    (void)strtod(num, &e);
+    if (e != num && *e == '\0') return at;
+    const int w = snprintf(m + at, cap - at, "%s%.*s = %s", m[at - 1u] == '(' ? "" : ", ", (int)(n > 40u ? 40u : n), s, val);
+    return w < 0 ? at : at + (size_t)w;
+}
+
+/* A failed check's values (seq_run.c records the comparison's two operands in fault_msg): "check failed: v > 3.0
+   (v = 2.71)", or with the test's own message "check failed: rail low (2.71 > 3)". */
+static void fm_check_vals(const seq_run_t *r, const char *txt, char *m, size_t cap)
+{
+    static const char k_op[][3] = { "==", "!=", "<", "<=", ">", ">=" };
+    const unsigned op = (uint8_t)r->fault_msg[1];
+    if (r->fault_msg[0] != 1 || op < SQ_OP_EQ || op > SQ_OP_GE) return;
+    double xy[2];
+    char a[24], b[24];
+    memcpy(xy, r->fault_msg + 2, sizeof(xy));
+    seq_fmt_num(xy[0], a, sizeof(a));
+    seq_fmt_num(xy[1], b, sizeof(b));
+    const char *os = k_op[op - SQ_OP_EQ];
+    /* the comparison in the text, outside brackets and quotes: then the text is the condition */
+    const char *at = NULL;
+    int depth = 0;
+    char q = 0;
+    for (const char *p = txt; *p && !at; p++) {
+        if (q) { if (*p == q) q = 0; continue; }
+        if (*p == '"' || *p == '\'') q = *p;
+        else if (*p == '(' || *p == '[') depth++;
+        else if (*p == ')' || *p == ']') depth--;
+        else if (depth == 0 && (*p == '<' || *p == '>' || *p == '=' || *p == '!')) {
+            if ((p[1] == *p && *p != '=') || (*p == '=' && p[1] != '=') || (*p == '!' && p[1] != '=')) { p++; continue; }
+            const size_t ol = p[1] == '=' ? 2u : 1u;
+            if (strlen(os) == ol && !memcmp(p, os, ol)) at = p;
+            else break;
+        }
+    }
+    size_t n = strlen(m);
+    if (n + 4u >= cap) return;
+    if (!at) { snprintf(m + n, cap - n, " (%s %s %s)", a, os, b); return; }
+    m[n++] = ' '; m[n++] = '('; m[n] = '\0';
+    const size_t open = n;
+    n = fm_side(txt, (size_t)(at - txt), a, m, cap, n);
+    n = fm_side(at + strlen(os), strlen(at + strlen(os)), b, m, cap, n);
+    if (n == open) { m[open - 2u] = '\0'; return; }   /* both sides are numbers */
+    if (n + 1u < cap) { m[n++] = ')'; m[n] = '\0'; }
+}
+
 /* The fault's text: the executor's own (fault_id) or its fault_msg. */
 const char *seq_fault_text(const seq_run_t *r, char *m, size_t cap)
 {
@@ -56,7 +112,7 @@ const char *seq_fault_text(const seq_run_t *r, char *m, size_t cap)
     else if (id == SEQ_FM_WAIT_STATUS || id == SEQ_FM_START_STATUS)
         snprintf(m, cap, "%s: the FPGA's edge latch did not answer", start ? "start_on" : "bp.wait_for");
     else if (!start && !st) m[0] = '\0';
-    else if (id == SEQ_FM_CHECK) snprintf(m, cap, "check failed: %s", fm_str_at(r, st->id));
+    else if (id == SEQ_FM_CHECK) { snprintf(m, cap, "check failed: %s", fm_str_at(r, st->id)); fm_check_vals(r, fm_str_at(r, st->id), m, cap); }
     else if (id == SEQ_FM_FAIL) snprintf(m, cap, "%s", fm_str_at(r, st->id));
     else if (id == SEQ_FM_WAIT_DRIVES) snprintf(m, cap, "bp.wait_for: the pod drives LA%d (a step before made it an output)", st->pin);
     else {

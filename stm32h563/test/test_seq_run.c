@@ -1494,6 +1494,24 @@ static void test_sdk_words(void)
     sdk_words_run("def seq(bp):\n    v = bp.adc_read(\"ext\")\n    if v.voltage > 3 and v.value < 4:\n        bp.ping()\n", "{}", 0, "ping");
     sdk_words_run("def seq(bp):\n    with prepare():\n        bp.power_status()\n    try:\n        bp.ping()\n    finally:\n        pass\n", "{}", 0, "ping");
     sdk_words_run("def seq(bp):\n    with task(cancel_at_end=False):\n        bp.power_status()\n    bp.ping()\n", "{}", 0, "ping");
+    /* a failed check names its values: the sides of the comparison that are not plain numbers */
+    static const struct { const char *src; const char *msg; } ck[] = {
+        { "def seq(bp, v=2.5):\n    assert v > 3.0\n", "check failed: v > 3.0 (v = 2.5)" },
+        { "def seq(bp, v=2.5, lo=3):\n    check(v >= lo, \"rail low\")\n", "check failed: rail low (2.5 >= 3)" },
+        { "def seq(bp, v=2.5, lo=3):\n    assert v * 2 == lo + 1\n", "check failed: v * 2 == lo + 1 (v * 2 = 5, lo + 1 = 4)" },
+        { "def seq(bp, v=2.5):\n    assert v > 3 and v < 4\n", "check failed: v > 3 and v < 4" },
+        { "def seq(bp):\n    v = bp.adc_read(\"ext\")\n    assert v > 5\n", "check failed: v > 5 (v = 3.3)" },
+    };
+    for (unsigned i = 0; i < sizeof(ck) / sizeof(ck[0]); i++) {
+        reset();
+        compile(ck[i].src);
+        seq_run_t r; seq_err_t e;
+        CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, "{}", NULL, &e) == 0, "prepare ck %u: %s", i, e.msg);
+        seq_run_sync(&r);
+        char m[128];
+        CHECK(r.failed && !strcmp(seq_fault_text(&r, m, sizeof(m)), ck[i].msg), "check %u: [%s]", i, r.failed ? seq_fault_text(&r, m, sizeof(m)) : "passed");
+        seq_run_free(&r);
+    }
     /* without a message, the assert's message is the condition's text, its blanks folded */
     reset();
     compile("def seq(bp, v=0):\n    assert (v  >\n            1)\n");
