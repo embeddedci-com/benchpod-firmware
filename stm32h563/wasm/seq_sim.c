@@ -106,12 +106,20 @@ static int put_hex(const char *p, const char *e, uint32_t *off, uint32_t *len)
     return 0;
 }
 
+/* (the WASM build's snprintf has no "%.*s") */
+static void copy_name(char *dst, size_t cap, const char *src, size_t n)
+{
+    if (n >= cap) n = cap - 1u;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
 static int load_series(const char *p, const char *end, int la, const char *name, size_t nl, char *msg, size_t cap)
 {
     if (W.nser >= MAX_SERIES) { snprintf(msg, cap, "too many inputs"); return -1; }
     series_t *s = &W.ser[W.nser++];
     s->la = (int8_t)la;
-    snprintf(s->name, sizeof(s->name), "%.*s", (int)nl, name);
+    copy_name(s->name, sizeof(s->name), name, nl);
     s->at = W.npts; s->n = 0;
     uint64_t last = 0;
     for (;;) {
@@ -178,7 +186,7 @@ int seqsim_load(const char *stim, size_t n, char *msg, size_t cap)
                 const size_t jl = (size_t)(le - j);
                 if (W.nrep >= MAX_REPLIES || W.pool_n + jl + 1u > POOL_BYTES) { snprintf(msg, cap, "too many replies"); return -1; }
                 reply_t *r = &W.rep[W.nrep++];
-                snprintf(r->builtin, sizeof(r->builtin), "%.*s", (int)(ae - a), a);
+                copy_name(r->builtin, sizeof(r->builtin), a, (size_t)(ae - a));
                 r->off = W.pool_n;
                 memcpy(W.pool + W.pool_n, j, jl);
                 W.pool[W.pool_n + jl] = '\0';
@@ -537,7 +545,7 @@ static int h_hard_wait(void *c, uint32_t at)
     g_armed = NULL;
     g_hcount = (uint8_t)((g_hcount + 1u) & 0x0Fu);
     g_ts_apply = fpga_at(g_fire);
-    apply_frame(f, false);
+    apply_frame(f, true);   /* its value, for the post operations after the status read */
     return 1;
 }
 static int h_hard_status(void *c, uint8_t st[4])

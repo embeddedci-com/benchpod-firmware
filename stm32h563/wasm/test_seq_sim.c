@@ -38,9 +38,85 @@ static char *slurp(const char *path)
     return b;
 }
 
+
+#define WIRING "\"wiring\":{\"WAKE\":\"LA3\",\"READY\":\"LA4\",\"ESTOP\":\"LA5\",\"i2c_sda\":\"LA1\",\"i2c_scl\":\"LA2\",\"uart_rx\":\"LA6\",\"uart_tx\":\"LA8\",\"supply\":\"3v3\",\"uart_baud\":\"115200\"}"
+#define RUN "{\"args\":{}," WIRING ",\"timeout_s\":60}"
+
+static const char *PULSE =
+    "@on_pod\n"
+    "def pulse_and_ack(bp, width=1 * ms):\n"
+    "    bp.gpio(\"WAKE\").high()\n"
+    "    sleep(width)\n"
+    "    bp.gpio(\"WAKE\").low()\n"
+    "    bp.wait_for(rising(\"READY\"), timeout=10 * ms)\n"
+    "    sleep(100 * us)\n"
+    "    v = bp.gpio(\"READY\").read()\n"
+    "    check(v == 1, \"READY high after the ack\")\n"
+    "    return v\n";
+
+static void test_a_wait_sees_its_edge_through_the_latch(void)
+{
+    const char *o = sim(PULSE, RUN, "P 4 0:0 0.003:1\n");
+    CHECK(strstr(o, "\"ok\":true,\"result\":{"), "%s", o);
+    CHECK(strstr(o, "\"status\":\"done\""), "%s", o);
+    CHECK(strstr(o, "\"edge\":") != NULL, "no edge step: %s", o);
+    CHECK(strstr(o, "\"measured_us\":2999.99") || strstr(o, "\"measured_us\":3000"), "the edge at 3 ms: %s", o);
+    CHECK(strstr(o, "\"value\":1"), "%s", o);
+}
+
+static void test_a_missing_input_is_named(void)
+{
+    const char *o = sim(PULSE, RUN, "");
+    CHECK(strstr(o, "\"code\":\"sim_missing_input\""), "%s", o);
+    CHECK(strstr(o, "LA4"), "the pin: %s", o);
+}
+
+static void test_a_wait_that_gets_no_edge_times_out(void)
+{
+    const char *o = sim(PULSE, RUN, "P 4 0:0\n");
+    CHECK(strstr(o, "\"cat\":\"wait_timeout\""), "%s", o);
+    CHECK(strstr(o, "\"status\":\"failed\""), "%s", o);
+}
+
+static void test_a_failed_check_is_in_the_check_list(void)
+{
+    const char *o = sim(PULSE, RUN, "P 4 0:0 0.003:1 0.00305:0\n");
+    CHECK(strstr(o, "\"checks\":[{\"line\":") && strstr(o, "\"ok\":false"), "%s", o);
+}
+
+static void test_a_compile_error_is_the_plans(void)
+{
+    const char *o = sim("def f(bp):\n    nope()\n", RUN, "");
+    CHECK(strstr(o, "\"ok\":false") && !strstr(o, "sim_missing_input"), "%s", o);
+}
+
+static void test_a_deadline_ends_a_polled_loop(void)
+{
+    const char *o = sim("def f(bp):\n    with deadline(5 * ms):\n        while bp.gpio(\"READY\").read() == 0:\n            sleep(1 * ms)\n", RUN, "P 4 0:0\n");
+    CHECK(strstr(o, "\"status\":\"done\"") && strstr(o, "\"expired\":true"), "%s", o);
+}
+
+static void test_replies_fill_a_call(void)
+{
+    const char *o = sim("def f(bp):\n    bp.i2c.start()\n    r = bp.i2c.read(0x48, 2)\n    bp.i2c.stop()\n", RUN, "R i2c.read {\"data\":[1,2]}\n");
+    CHECK(strstr(o, "\"data\":[1,2]"), "%s", o);
+}
+
+static void run_all(void)
+{
+    test_a_wait_sees_its_edge_through_the_latch();
+    test_a_missing_input_is_named();
+    test_a_wait_that_gets_no_edge_times_out();
+    test_a_failed_check_is_in_the_check_list();
+    test_a_compile_error_is_the_plans();
+    test_a_deadline_ends_a_polled_loop();
+    test_replies_fill_a_call();
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 4) { puts(sim(slurp(argv[1]), slurp(argv[2]), slurp(argv[3]))); return 0; }
+    run_all();
     printf("%d checks, %d failed\n", checks, fails);
     return fails != 0;
 }
