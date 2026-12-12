@@ -42,7 +42,7 @@
 #define CLOCK_STEP     25u                       /* ticks (100 ns) a counter read advances the clock */
 #define IDLE_TICKS     (TICKS_PER_US * 1000u)    /* an idle: the worker's 1 ms tick */
 #define WAKE_LATENCY   (TICKS_PER_US * 10u)      /* the wake timer: the IRQ and the switch */
-#define MAX_CLOCK_READS 400000000ull             /* a program that never ends (a loop with no sleep) */
+#define MAX_CLOCK_READS 100000000ull             /* a program that never ends (a loop with no sleep) */
 
 /* ---- the scripted world ---- */
 #define MAX_SERIES  48u
@@ -185,7 +185,12 @@ int seqsim_load(const char *stim, size_t n, char *msg, size_t cap)
                 const char *h = skip_blanks(ce, le), *he = tok_end(h, le);
                 uint32_t off, len;
                 if (W.ncev >= MAX_CAN_EV || put_hex(h, he, &off, &len) != 0 || len > 64u) { snprintf(msg, cap, "a malformed can input"); return -1; }
-                W.cev[W.ncev++] = (cev_t){ to_ticks(strtod(a, NULL)), (uint32_t)strtoul(b, NULL, 10), (uint8_t)(strtol(c, NULL, 10) != 0), (uint8_t)len, off };
+                char *e1, *e2, *e3;
+                const double ct = strtod(a, &e1);
+                const unsigned long cid = strtoul(b, &e2, 10);
+                const long cext = strtol(c, &e3, 10);
+                if (e1 != ae || e2 != be || e3 != ce || ct != ct || cid > 0x1FFFFFFFul) { snprintf(msg, cap, "a malformed can input"); return -1; }
+                W.cev[W.ncev++] = (cev_t){ to_ticks(ct), (uint32_t)cid, (uint8_t)(cext != 0), (uint8_t)len, off };
                 W.has_can = true;
             } else if (kind == 'R') {
                 const char *j = skip_blanks(ae, le);
