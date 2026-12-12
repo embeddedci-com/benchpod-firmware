@@ -30,11 +30,13 @@ typedef struct can_fault_rule_s {
     uint32_t every;        /* apply to every Nth matching frame (1 = all) */
     uint32_t matched;      /* matching frames seen */
     uint32_t applied;      /* frames skipped or corrupted */
+    uint32_t gen;          /* the table's add count when it was added: the newest of equal rules */
 } can_fault_rule_t;
 
 typedef struct can_fault_tab_s {
     can_fault_rule_t r[CAN_FAULT_MAX];
     uint8_t          n;    /* rules in use: 0 = the TX path does nothing */
+    uint32_t         adds; /* rules added since the last clear (can_fault_rule_t.gen) */
 } can_fault_tab_t;
 
 /* Add a rule (matched/applied start at 0). Returns its slot, -1 when the table is full, -2 when
@@ -43,8 +45,8 @@ int  can_fault_add(can_fault_tab_t *t, const can_fault_rule_t *rule);
 void can_fault_clear(can_fault_tab_t *t);
 /* Remove the rule in `slot`. 0, or -1 for a free or bad slot. */
 int  can_fault_remove(can_fault_tab_t *t, unsigned slot);
-/* Remove the rules with this id, ext and action (a fault set's switch-off: what its switch-on added,
-   known before the run). The number removed. */
+/* Remove the newest rule with this id, ext and action (a fault set's switch-off: the rule its switch-on
+   added, not an equal one added before it). The number removed: 1, or 0 when none matches. */
 int  can_fault_remove_match(can_fault_tab_t *t, uint32_t id, bool ext, uint8_t action);
 
 /* The TX path: `f` is about to be queued. Counts the match on every matching rule; the first rule

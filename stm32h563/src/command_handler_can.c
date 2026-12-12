@@ -239,7 +239,7 @@ static void can_fault_json(char *out, size_t cap) {
 /* can_fault — skip or corrupt frames the pod sends (responder replies, can_write, sequence
    can.write steps).  {"cmd":"can_fault","id":256,"ext":false,"mask":2047,"action":"corrupt",
    "byte":7,"xor":1,"count":3,"every":1}; {"cmd":"can_fault","remove":0} (a slot);
-   {"cmd":"can_fault","remove":true,"id":256,"action":"corrupt"} (the rules with that id, ext and action);
+   {"cmd":"can_fault","remove":true,"id":256,"action":"corrupt"} (the newest rule with that id, ext and action);
    {"cmd":"can_fault","clear":true}.  Up to 4 rules;
    can_status lists them with their counters, can_stop clears them. */
 void handle_can_fault(int conn_id, const char *json) {

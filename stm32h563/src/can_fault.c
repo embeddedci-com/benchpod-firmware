@@ -10,6 +10,7 @@ int can_fault_add(can_fault_tab_t *t, const can_fault_rule_t *rule)
         if (t->r[i].action) continue;
         t->r[i] = *rule;
         t->r[i].matched = t->r[i].applied = 0;
+        t->r[i].gen = ++t->adds;
         t->n++;
         return (int)i;
     }
@@ -28,10 +29,11 @@ int can_fault_remove(can_fault_tab_t *t, unsigned slot)
 
 int can_fault_remove_match(can_fault_tab_t *t, uint32_t id, bool ext, uint8_t action)
 {
-    int n = 0;
+    int best = -1;
     for (unsigned i = 0; i < CAN_FAULT_MAX; i++)
-        if (t->r[i].action == action && t->r[i].id == id && t->r[i].ext == ext) n += can_fault_remove(t, i) == 0;
-    return n;
+        if (t->r[i].action && t->r[i].action == action && t->r[i].id == id && t->r[i].ext == ext &&
+            (best < 0 || t->r[i].gen > t->r[best].gen)) best = (int)i;
+    return best >= 0 && can_fault_remove(t, (unsigned)best) == 0;
 }
 
 int can_fault_tx(can_fault_tab_t *t, const can_frame_t *f, can_frame_t *out)

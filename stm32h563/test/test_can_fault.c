@@ -96,8 +96,18 @@ static void test_limits(void)
     can_fault_rule_t c = rule(1, CAN_FAULT_CORRUPT), x = rule(1, CAN_FAULT_SKIP);
     x.ext = true;
     can_fault_add(&t, &r); can_fault_add(&t, &c); can_fault_add(&t, &x); can_fault_add(&t, &r);
-    CHECK(can_fault_remove_match(&t, 1, false, CAN_FAULT_SKIP) == 2 && t.n == 2 && t.r[1].action == CAN_FAULT_CORRUPT && t.r[2].ext,
-          "remove by match: both std skips, not the corrupt or the ext one");
+    CHECK(can_fault_remove_match(&t, 1, false, CAN_FAULT_SKIP) == 1 && t.n == 3 && t.r[0].action == CAN_FAULT_SKIP && !t.r[3].action &&
+          t.r[1].action == CAN_FAULT_CORRUPT && t.r[2].ext, "remove by match: the newest std skip (slot 3), not the one before it");
+    CHECK(can_fault_remove_match(&t, 1, false, CAN_FAULT_SKIP) == 1 && t.n == 2 && !t.r[0].action, "then the older one");
+    CHECK(can_fault_remove_match(&t, 1, false, CAN_FAULT_SKIP) == 0 && t.n == 2, "none left");
+    /* L6: a rule the user added before a fault set's switch-on stays after its switch-off, even when the set's
+       rule took a lower (freed) slot */
+    can_fault_clear(&t);
+    can_fault_add(&t, &c); can_fault_add(&t, &r);   /* slot 1: the user's */
+    can_fault_remove(&t, 0);
+    CHECK(can_fault_add(&t, &r) == 0, "the set's rule in slot 0");
+    CHECK(can_fault_remove_match(&t, 1, false, CAN_FAULT_SKIP) == 1 && !t.r[0].action && t.r[1].action == CAN_FAULT_SKIP,
+          "the switch-off removed the set's rule (slot 0), the user's (slot 1) stays");
     can_fault_clear(&t);
     r.action = 0;   CHECK(can_fault_add(&t, &r) == -2, "no action");
     r.action = CAN_FAULT_CORRUPT; r.byte = 64; CHECK(can_fault_add(&t, &r) == -2, "byte 64");
