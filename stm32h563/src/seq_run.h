@@ -47,6 +47,10 @@ typedef struct {
     bool (*gate)(void *ctx, const char *verb, const char *json, char *code, size_t ccap, char *why, size_t wcap);
     /* The counter (32 bits, SEQ_TICKS_PER_S). */
     uint32_t (*ticks)(void *ctx);
+    /* A microsecond clock (32 bits, wraps every 71 min) that tells how many times the counter wrapped (every
+       17.18 s) between two reads of it, so a stretch without a read longer than that keeps its time. NULL: the
+       counter alone (one wrap at most between reads). */
+    uint32_t (*us)(void);
     /* Between deadlines: let the pod do other work for about a millisecond (the hardware task's loop
        or vTaskDelay + watchdog). Nothing happens when this returns early. */
     void (*idle)(void *ctx);
@@ -583,6 +587,8 @@ typedef struct seq_run {
     struct { SEQ_CUR_FIELDS };        /* the running cursor's (tasks: the others' in tk->c) */
     uint32_t    last_ticks;
     uint64_t    hi;
+    uint32_t    last_us;              /* h.us at the last now_ext (with us_on) */
+    bool        us_on;
     uint16_t    body_t0_idx;
     bool        started_body;
     bool        uses_la;              /* a step of class F or B (prepare): before_body runs */

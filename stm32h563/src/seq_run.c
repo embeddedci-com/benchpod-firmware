@@ -56,9 +56,20 @@ void seq_run_free(seq_run_t *r)
 SEQ_PATH_TEXT static uint64_t now_ext(seq_run_t *r)
 {
     const uint32_t t = r->h.ticks(r->h.ctx);
-    if (t < r->last_ticks) r->hi += 1ull << 32;
+    uint64_t d = (uint32_t)(t - r->last_ticks);
+    if (r->h.us) {   /* the counter wraps every 17.18 s: the microsecond clock counts the wraps d cannot see */
+        const uint32_t u = r->h.us();
+        if (r->us_on) {
+            const uint64_t want = (uint64_t)(uint32_t)(u - r->last_us) * (SEQ_TICKS_PER_S / 1000000u);
+            if (want > d + (1ull << 31)) d += ((want - d + (1ull << 31)) >> 32) << 32;
+        }
+        r->last_us = u;
+        r->us_on = true;
+    }
+    const uint64_t now = (r->hi | r->last_ticks) + d;
     r->last_ticks = t;
-    return r->hi | t;
+    r->hi = now & ~0xFFFFFFFFull;
+    return now;
 }
 
 static int res_cb(void *ctx, unsigned step, double *out)

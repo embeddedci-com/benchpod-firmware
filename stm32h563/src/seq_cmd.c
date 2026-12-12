@@ -265,7 +265,7 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
     s.lost = false;
     s.seen = 0;
     const seq_ports_t *p = s.ports;
-    const seq_hooks_t h = { .exec = h_exec, .gate = h_gate, .ticks = h_ticks, .idle = h_idle, .aborted = h_aborted, .wire = h_wire,
+    const seq_hooks_t h = { .exec = h_exec, .gate = h_gate, .ticks = h_ticks, .us = p->us, .idle = h_idle, .aborted = h_aborted, .wire = h_wire,
                             .alloc = h_alloc, .release = h_release, .result = h_result, .before_body = h_before_body, .warm = p->warm ? h_warm : NULL,
                             .split_prep = p->split_prep, .split_session = p->split_session, .link_bit_ns = p->link_bit_ns,
                             .mask = p->mask, .unmask = p->unmask, .split_exec = p->split_exec, .split_post = p->split_post,

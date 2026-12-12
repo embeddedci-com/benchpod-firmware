@@ -919,7 +919,7 @@ static int parse_expr_post(cc_t *cc, ety_t *ty, uint16_t *off, uint8_t post, int
 {
     cc->exn = 0; cc->sp = 0; cc->nest = cc->nest_base;
     const seq_tok_t t = cc->tok;
-    TRY(parse_or(cc, ty));
+    TRY(parse_bin(cc, ty, truth > 1 ? (unsigned)P_NOT : (unsigned)P_OR));   /* 2: one operand of an if's `and` chain */
     if (!truth) TRY(no_lg(cc, ty));
     if (post) TRY(ex_op(cc, &t, post));
     uint8_t *r = rec_new(cc, SQ_REC_EXPR, ty->defer ? SQ_EF_DEFER : 0, (uint32_t)cc->exn + 1u, off);
@@ -1479,6 +1479,24 @@ static void flow_patch(cc_t *cc, const uint16_t *recs, unsigned n, uint16_t targ
     for (unsigned i = 0; i < n; i++) set_id(cc, recs[i], target);
 }
 
+/* An if/elif condition that is a chain of `and` at its top level (no `or` outside brackets): its operands (2 to 8),
+   else 0. Read ahead on a copy of the lexer, up to the `:`. */
+CC_NOINLINE static unsigned and_chain(const cc_t *cc)
+{
+    if (cc->have_nxt) return 0;
+    seq_lex_t lx = cc->lx;
+    seq_tok_t t;
+    unsigned n = 1;
+    for (;;) {
+        seq_lex_next(&lx, &t);
+        if (t.k == TK_ERR || t.k == TK_NL || t.k == TK_EOF || is_kw(cc, &t, "or") || is_kw(cc, &t, "lambda")) return 0;
+        if (lx.paren) continue;
+        if (t.k == TK_OP && t.op == LX_COLON) break;
+        if (is_kw(cc, &t, "and") && ++n > 8u) return 0;
+    }
+    return n > 1u ? n : 0;
+}
+
 static int parse_if(cc_t *cc, uint8_t sec)
 {
     uint16_t ends[CC_PATCH];
@@ -1486,10 +1504,20 @@ static int parse_if(cc_t *cc, uint8_t sec)
     for (;;) {
         const seq_tok_t t = cc->tok;   /* if / elif */
         TRY(advance(cc));
-        uint16_t e;
-        TRY(parse_cond(cc, &e, 0));
-        TRY(emit_step(cc, sec, SQ_K_BRANCH, 0, t.line, t.col, 0, e, 0, NULL));
-        const uint16_t br = cc->last_rec;
+        /* `a and b and c` at the top: a branch for each, in order, so b's reads run only when a holds (Python's
+           short circuit); any other condition is one expression, evaluated whole */
+        uint16_t brs[8];
+        unsigned n = and_chain(cc), nb = 0;
+        if (!n) n = 1;
+        for (;;) {
+            uint16_t e;
+            TRY(n > 1u ? parse_hoisted(cc, &e, 0, 2) : parse_cond(cc, &e, 0));
+            TRY(emit_step(cc, sec, SQ_K_BRANCH, 0, t.line, t.col, 0, e, 0, NULL));
+            brs[nb++] = cc->last_rec;
+            if (nb >= n) break;
+            if (!is_kw(cc, &cc->tok, "and")) return syntax(cc, "`and`");
+            TRY(advance(cc));
+        }
         TRY(parse_block(cc, sec));
         const int more = is_kw(cc, &cc->tok, "elif") || is_kw(cc, &cc->tok, "else");
         if (more) {
@@ -1497,7 +1525,7 @@ static int parse_if(cc_t *cc, uint8_t sec)
             TRY(emit_step(cc, sec, SQ_K_JUMP, 0, cc->tok.line, cc->tok.col, 0, SQ_NONE, 0, NULL));
             ends[nend++] = cc->last_rec;
         }
-        set_id(cc, br, cc->nsteps);
+        flow_patch(cc, brs, nb, cc->nsteps);
         if (is_kw(cc, &cc->tok, "elif")) continue;
         if (is_kw(cc, &cc->tok, "else")) { TRY(advance(cc)); TRY(parse_block(cc, sec)); }
         break;
