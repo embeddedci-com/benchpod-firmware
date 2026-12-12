@@ -720,8 +720,8 @@ def item11(bp, pin6, pin13):
 
 def _item11(bp, pin6, pin13, split=False):
     bp.gpio(6).release()  # each variant starts on a free LA6 (the previous finally claims it as an output)
-    # LA6 is released before the block (item11): a level on it needs a claim inside the block, and that
-    # claim (an output, driven low) is the gpio item the queued train refuses (BP0031)
+    # LA6 is released before the block (item11): the train claims it, and a level on it pushed while the train runs
+    # (n=2) is the gpio item the pod refuses (BP0031)
     steps, half = 100, 5 * ms
     train_s = steps * 2 * half
     with caught_warnings():
@@ -733,7 +733,8 @@ def _item11(bp, pin6, pin13, split=False):
             if split:
                 tl.sync()
             tl.sleep(10 * ms)
-            p6 = bp.gpio(6, "output")                     # n=2: the claim, pushed while the train is queued
+            p6 = bp.gpio(6)                               # a claim only: the SDK sends nothing for it
+            p6.high()                                     # n=2: a level on LA6, pushed while the train drives it
             tl.sleep(1 * ms)
             pin13.high()                                  # n=3, n=4: another pin, so the sync below has
             tl.sleep(1 * ms)                              # something that surely runs after the refusal
