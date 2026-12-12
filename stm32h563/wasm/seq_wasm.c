@@ -6,6 +6,9 @@
  *     {"ok":false,"code":"seq_compile_error","line":L,"col":C,"message":"...","fix":"..."}
  *     (a fault set's or a stimulus's refusal also has "reason", as the pod's error)
  *
+ *   seq_plan(...)       the planned steps and times, no run (below)
+ *   seq_simulate(...)   run the program on the pod's own executor with a virtual clock (the end of this file)
+ *
  * The pod runs the same C in its xip_seq image, so the SDK reports the pod's own messages before
  * anything is sent. */
 #include <stdbool.h>
@@ -17,6 +20,7 @@
 #include "seq_prog.h"
 #include "seq_run.h"
 #include "seq_builtins.h"
+#include "seq_sim.h"
 #include "bp_json.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -78,6 +82,7 @@ static const char *code_name(int c)
     case SEQ_E_FSET: return "seq_fault_set_unavailable";
     case SEQ_E_STIM: return "seq_stimulus_unavailable";
     case SEQ_E_TABLE: return "seq_table_mismatch";
+    case SEQ_E_OPTS: return "seq_bad_option";
     default: return "seq_compile_error";
     }
 }
@@ -163,6 +168,25 @@ static void putj(const char *s)
     sdw_out_put("\"", 1);
 }
 
+/* A refusal of compile or prepare as JSON (seq_plan and seq_simulate). */
+static uint32_t put_prep_error(int rc, const seq_err_t *err_)
+{
+    const seq_err_t err = *err_;
+    put("{\"ok\":false,\"code\":"); putj(code_name(rc));
+    put(",\"step\":"); if (err.step < 0) put("-1"); else putn((unsigned long)err.step);
+    put(",\"line\":"); putn(err.line); put(",\"col\":"); putn(err.col);
+    put(",\"message\":"); putj(err.msg); put(",\"fix\":"); putj(err.fix);
+    if (rc == SEQ_E_LEVEL) { put(",\"level\":"); putj(err.other == SEQ_LV_HARD ? "hard" : err.other == SEQ_LV_BOUNDED ? "bounded" : "best_effort"); put(",\"required\":"); putj(err.res == SEQ_REQ_HARD ? "hard" : "bounded"); }
+    if (rc == SEQ_E_CAPTURE || rc == SEQ_E_WAIT || rc == SEQ_E_MONITOR || rc == SEQ_E_FSET || rc == SEQ_E_STIM) { put(",\"reason\":"); putj(err.bp); }
+    if (rc == SEQ_E_RESOURCE) {
+        put(",\"task\":"); putj(err.task); put(",\"resource\":"); putj(err.bp); put(",\"other\":"); putn((unsigned long)err.other);
+        put(",\"other_task\":"); putj(err.otask); put(",\"other_line\":"); putn(err.oline);
+    }
+    if (rc == SEQ_E_SCHEDULE) { put(",\"other\":"); put(err.other < 0 ? "-1" : ""); if (err.other >= 0) putn((unsigned long)err.other); put(",\"resource\":"); putj(err.bp); }
+    put("}");
+    return sdw_out_finish();
+}
+
 EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char *args, uint32_t alen, const char *wiring, uint32_t wlen,
                                       const char *opts, uint32_t olen)
 {
@@ -205,21 +229,7 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
         const seq_hooks_t h = { .wire = plan_wire, .alloc = plan_alloc, .release = plan_release };
         rc = seq_prepare(&r, &h, g_prog, plen, g_args[0] ? g_args : NULL, &o, &err);
     }
-    if (rc != 0) {
-        put("{\"ok\":false,\"code\":"); putj(code_name(rc));
-        put(",\"step\":"); if (err.step < 0) put("-1"); else putn((unsigned long)err.step);
-        put(",\"line\":"); putn(err.line); put(",\"col\":"); putn(err.col);
-        put(",\"message\":"); putj(err.msg); put(",\"fix\":"); putj(err.fix);
-        if (rc == SEQ_E_LEVEL) { put(",\"level\":"); putj(err.other == SEQ_LV_HARD ? "hard" : err.other == SEQ_LV_BOUNDED ? "bounded" : "best_effort"); put(",\"required\":"); putj(err.res == SEQ_REQ_HARD ? "hard" : "bounded"); }
-        if (rc == SEQ_E_CAPTURE || rc == SEQ_E_WAIT || rc == SEQ_E_MONITOR || rc == SEQ_E_FSET || rc == SEQ_E_STIM) { put(",\"reason\":"); putj(err.bp); }
-        if (rc == SEQ_E_RESOURCE) {
-            put(",\"task\":"); putj(err.task); put(",\"resource\":"); putj(err.bp); put(",\"other\":"); putn((unsigned long)err.other);
-            put(",\"other_task\":"); putj(err.otask); put(",\"other_line\":"); putn(err.oline);
-        }
-        if (rc == SEQ_E_SCHEDULE) { put(",\"other\":"); put(err.other < 0 ? "-1" : ""); if (err.other >= 0) putn((unsigned long)err.other); put(",\"resource\":"); putj(err.bp); }
-        put("}");
-        return sdw_out_finish();
-    }
+    if (rc != 0) return put_prep_error(rc, &err);
     static const char *const sec[] = { "setup", "body", "finally", "safe_state" };
     put("{\"ok\":true,\"steps\":[");
     bool first = true;
@@ -359,6 +369,69 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
         if (bp_emit_ok(&ce)) { put(",\"capture\":"); sdw_out_put(cj, bp_emit_len(&ce)); }
     }
     put("}");
+    seq_run_free(&r);
+    return sdw_out_finish();
+}
+
+/* ---- seq_simulate: the pod's executor on a virtual clock, against a scripted world (seq_sim.c) ----
+ *
+ *   seq_simulate(src, len, run, run_len, stim, stim_len) -> out_len     JSON at out_ptr():
+ *     {"ok":true,"result":{...}}     the run's result JSON as the pod writes it (status done or failed)
+ *     {"ok":false,"code":"seq_...",...}   a refusal of compile or prepare, as seq_plan's
+ *     {"ok":false,"code":"sim_missing_input","what":"pin","name":"LA4","step":2,"line":7}   an input the program
+ *                         reads or waits on is not in the script ("what": pin, source, edge_pin, uart, can)
+ *     {"ok":false,"code":"sim_too_long"}   the run never ended (a loop with no sleep)
+ *
+ * run is the run request's JSON ({"args":{...},"wiring":{...},"timeout_s":..,"require":..,"start_on":{..},..}),
+ * parsed by prepare as on the pod; stim the world's text (seq_sim.c). */
+static char g_run_json[8192], g_sim_msg[96];
+
+EXPORT("seq_simulate") uint32_t seqw_simulate(const char *src, uint32_t len, const char *run, uint32_t rlen, const char *stim, uint32_t slen)
+{
+    size_t plen = 0;
+    seq_err_t err;
+    memset(&err, 0, sizeof(err));
+    sdw_out_begin();
+    if (rlen >= sizeof(g_run_json)) {
+        put("{\"ok\":false,\"code\":\"sim_bad_input\",\"message\":\"the run request is too large\"}");
+        return sdw_out_finish();
+    }
+    memcpy(g_run_json, run, rlen);
+    g_run_json[rlen] = '\0';
+    if (seqsim_load(stim, slen, g_sim_msg, sizeof(g_sim_msg)) != 0) {
+        put("{\"ok\":false,\"code\":\"sim_bad_input\",\"message\":"); putj(g_sim_msg); put("}");
+        return sdw_out_finish();
+    }
+    int rc = seq_compile(g_work, sizeof(g_work), src, len, 0, g_prog, sizeof(g_prog), &plen, &err);
+    if (rc != 0) return put_prep_error(rc, &err);
+    seq_opts_t o;
+    memset(&o, 0, sizeof(o));
+    o.run_json = g_run_json;
+    o.wiring = seqsim_wiring_buf(&o.wiring_cap);
+    seq_run_t r;
+    memset(&r, 0, sizeof(r));
+    rc = seq_prepare(&r, seqsim_hooks(), g_prog, plen, NULL, &o, &err);
+    if (rc != 0) return put_prep_error(rc, &err);
+    seqsim_bind(&r);
+    seq_run_sync(&r);
+    seqsim_bind(NULL);
+    const seqsim_err_t *se = seqsim_error();
+    if (se->kind) {
+        static const char *const what[] = { "", "pin", "source", "edge_pin", "uart", "can", "" };
+        if (se->kind == SEQSIM_TOO_LONG) put("{\"ok\":false,\"code\":\"sim_too_long\"}");
+        else {
+            put("{\"ok\":false,\"code\":\"sim_missing_input\",\"what\":"); putj(what[se->kind]);
+            put(",\"name\":"); putj(se->name);
+            put(",\"step\":"); if (se->step < 0) put("-1"); else putn((unsigned long)se->step);
+            put(",\"line\":"); putn(se->line); put("}");
+        }
+    } else if (!r.result) {
+        put("{\"ok\":false,\"code\":\"sim_no_result\"}");
+    } else {
+        put("{\"ok\":true,\"result\":");
+        sdw_out_put(r.result, r.result_len);
+        put("}");
+    }
     seq_run_free(&r);
     return sdw_out_finish();
 }
