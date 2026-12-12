@@ -126,6 +126,7 @@ C_SOURCES := \
   src/bp_log.c \
   src/log_level.c \
   src/console_prompt.c \
+  src/console_seq_guard.c \
   src/console.c \
   src/usb_desc.c \
   src/usb_netif.c \

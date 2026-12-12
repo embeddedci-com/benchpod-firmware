@@ -514,6 +514,10 @@ build/test_log_level: test_log_level.c ../src/log_level.c
 	@mkdir -p build
 	$(CC) $(CFLAGS) test_log_level.c ../src/log_level.c -o $@
 
+build/test_console_seq_guard: test_console_seq_guard.c ../src/console_seq_guard.c ../src/console_seq_guard.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) test_console_seq_guard.c ../src/console_seq_guard.c -o $@
+
 build/test_console_prompt: test_console_prompt.c ../src/console_prompt.c
 	@mkdir -p build
 	$(CC) $(CFLAGS) test_console_prompt.c ../src/console_prompt.c -o $@
@@ -884,7 +888,7 @@ build/test_sig_lock: $(SIGLOCK_SRCS) vectors/fwsign2_vectors.h keys2/fw_sign_key
 TESTS := build/test_supply build/test_portable build/test_sensor_def build/test_sensor_mgr build/test_sensor_def_fuzz build/test_gps build/test_dap build/test_dap_jtag build/test_dap_id build/test_swd_ll build/test_net_dhcp build/test_net_route build/test_usb_dhcpd build/test_xfer build/test_target_power build/test_status_led build/test_la_rate build/test_psram_alloc build/test_bus_owner build/test_xspi_guard build/test_msc_flash build/test_usb_flash_wait build/test_ctrl_flash build/test_ser_flash build/test_prog_updi build/test_prog_pic build/test_prog_c2 build/test_prog_tpi build/test_prog_desc build/test_prog_reply build/test_prog_pdi build/test_prog_sbw build/test_psram_regions build/test_json build/test_bp_errors build/test_wiring_doc build/test_conn_tx build/test_cloud_rx build/test_cloud_caps build/test_cloud_reply_cap build/test_cloud_backoff build/test_boot_log build/test_loader_update build/test_device_identity build/test_ws_frame build/test_uart_status build/test_dac_loop_params build/test_dac_rearm build/test_adc_scale build/test_esp_pump build/test_la_pins build/test_spi_flash build/test_spi_stream build/test_i2c_txn build/test_eth_diag build/test_wifi_bridge build/test_power_profile build/test_boot_policy build/test_ice40_switch build/test_boot_guard build/test_hw_worker build/test_esp_wifi_ctrl build/test_c3_restarts build/test_vdd_sag build/test_wifi_scan build/test_esp_part_table build/test_scpi_paced build/test_bus_recovery build/test_can_timing build/test_can_fault build/test_config_store build/test_lan_tls_pem build/test_dac_limits build/test_dac_quad build/test_analog_path build/test_adc_cal build/test_current_out build/test_dac_code16 build/test_wave16 build/test_flash_layout build/test_board_variant build/test_board_caps build/test_usb_host_desc build/test_usb_check build/test_picoboot build/test_usb_hid build/test_usb_serial_con build/test_gw_caps build/test_la_io build/test_vref build/test_vref_switch build/test_dut_supply build/test_input_alert build/test_pull_exp build/test_pull_exp_state build/test_module_eeprom build/test_module_power build/test_dac_link build/test_fw_sign build/test_fw_sign2 build/test_sig_lock build/test_adc_pool build/test_cmd_tier build/test_lan_clients build/test_cmd_gate build/test_req_ids build/test_pod_policy build/test_lease_gate build/test_lease_local build/test_net_reload build/test_altcp_bp_proxy build/test_mdns_nsec build/test_ch_transport build/test_ch_dap build/test_ch_uart build/test_ch_pins build/test_seq_split build/test_ch_dac build/test_ch_calibrate build/test_ch_capture build/test_ch_net build/test_ch_status build/test_lan_tls_resume build/test_lan_tls_resume_tls12 build/test_cloud_tls_policy build/test_cloud_tls_policy_tls12 build/test_net_evict build/test_cloud_cert_time build/test_tls_admit build/test_tls_rec_stats build/test_time_math build/test_log_ring $(OTA_TARGET) build/test_ch_esp
 
 TESTS += build/test_seq_compile build/test_seq_run build/test_seq_cmd
-TESTS += build/test_bp_log build/test_log_level build/test_console_prompt build/test_emi_log build/test_bp_strtod build/test_emi_http build/test_emi_sched build/test_recovery
+TESTS += build/test_bp_log build/test_log_level build/test_console_prompt build/test_console_seq_guard build/test_emi_log build/test_bp_strtod build/test_emi_http build/test_emi_sched build/test_recovery
 
 # Header edits must rebuild every suite (see HEADERS above).
 $(TESTS): $(HEADERS)
@@ -961,6 +965,7 @@ run: $(TESTS)
 	@./build/test_bp_log
 	@./build/test_log_level
 	@./build/test_console_prompt
+	@./build/test_console_seq_guard
 	@./build/test_eth_diag
 	@./build/test_wifi_bridge
 	@./build/test_power_profile
