@@ -3623,7 +3623,7 @@ static void test_stimulus(void)
     char src[512];
     g_tick_cost_us = 3000u;
     snprintf(src, sizeof(src), k_mon, "100 * us");
-    CHECK(prep(&r, src, NULL, &e) == SEQ_E_MONITOR && !strcmp(e.bp, "period") && strstr(e.msg, "sensor tick takes about 3800 us"),
+    CHECK(prep(&r, src, NULL, &e) == SEQ_E_MONITOR && !strcmp(e.bp, "period") && strstr(e.msg, "sensor tick takes about 3.8 ms"),
           "tick longer than a monitor's every: %d %s %s", e.code, e.bp, e.msg);
     seq_run_free(&r);
     g_tick_cost = 250000u;   /* the tick runs 1 ms */

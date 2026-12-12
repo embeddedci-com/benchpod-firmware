@@ -511,8 +511,10 @@ int seq_stim_prep(seq_run_t *r, seq_err_t *e)
             const uint64_t every_ns = (uint64_t)r->mon[k].every * (1000000000ull / SEQ_TICKS_PER_S);
             if (cost + r->mon[k].cost_ns <= every_ns) continue;
             char d[SEQ_MSG_MAX];
-            snprintf(d, sizeof(d), "the sensor tick takes about %lu us, longer than monitor %u's every (%lu us)",
-                     (unsigned long)(cost / 1000u), k, (unsigned long)(every_ns / 1000u));
+            char t1[24], t2[24];
+            seq_fmt_us((double)(cost / 1000u), t1, sizeof(t1));
+            seq_fmt_us((double)(every_ns / 1000u), t2, sizeof(t2));
+            snprintf(d, sizeof(d), "the sensor tick takes about %s, longer than monitor %u's every (%s)", t1, k, t2);
             perr(e, SEQ_E_MONITOR, &r->steps[r->mon[k].step], (int)r->mon[k].step, d, NULL, NULL,
                  "sample the monitor less often (every= at least the tick's time), or drive the sensor outside the sequence");
             snprintf(e->bp, sizeof(e->bp), "period");

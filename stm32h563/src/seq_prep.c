@@ -1055,11 +1055,14 @@ static int schedule_sec(seq_run_t *r, seq_err_t *e, uint8_t sec, uint64_t shift0
             const int64_t w1 = t - st->comp_ns - SEQ_GUARD_NS + st->win_ns, w0 = w1 - st->win_ns - pre_ns(r, st);
             if (w0 < fpga_end + (fpga_who >= 0 ? (int64_t)SEQ_CHAIN_MARGIN_NS : 0)) {   /* the chain's spacing is the minimum gap */
                 const long need = fpga_who >= 0 ? (long)((fpga_end + SEQ_CHAIN_MARGIN_NS - w0 + t - ns_of(r->steps[fpga_who].t) + 999) / 1000) : 0;
-                if (fpga_who >= 0) snprintf(m, sizeof(m), "two pin writes on the FPGA link (lines %u and %u) come %ld us apart; they need %ld us between them",
-                                            r->steps[fpga_who].line, st->line, (long)((t - ns_of(r->steps[fpga_who].t)) / 1000), need);
+                char t1[24], t2[24];
+                seq_fmt_us((double)((t - ns_of(r->steps[fpga_who < 0 ? 0 : fpga_who].t)) / 1000), t1, sizeof(t1));
+                seq_fmt_us((double)need, t2, sizeof(t2));
+                if (fpga_who >= 0) snprintf(m, sizeof(m), "two pin writes on the FPGA link (lines %u and %u) come %s apart; they need %s between them",
+                                            r->steps[fpga_who].line, st->line, t1, t2);
                 else snprintf(m, sizeof(m), "the pin write at line %u comes too soon after the trigger_out pulse at t0 on the FPGA link", st->line);
                 if (conflict(r, e, (int)i, fpga_who, SEQ_RES_FPGA, m)) {
-                    if (need) snprintf(e->fix, sizeof(e->fix), "sleep at least %ld us between them, or pass allow_overlap=True", need);
+                    if (need) snprintf(e->fix, sizeof(e->fix), "sleep at least %s between them, or pass allow_overlap=True", t2);
                     return e->code;
                 }
             }
@@ -1077,8 +1080,10 @@ static int schedule_sec(seq_run_t *r, seq_err_t *e, uint8_t sec, uint64_t shift0
         if (st->res > SEQ_RES_STEPPER && st->res < SEQ_RES__N) {
             const int w = res_who[st->res];
             if (w != -2 && t < res_end[st->res]) {
-                snprintf(m, sizeof(m), "step %u comes %ld us after step %d; %s needs %ld us", i, (long)((t - ns_of(r->steps[w].t)) / 1000), w,
-                         seq_res_name(st->res), (long)((res_end[st->res] - ns_of(r->steps[w].t) + 999) / 1000));
+                char t1[24], t2[24];
+                seq_fmt_us((double)((t - ns_of(r->steps[w].t)) / 1000), t1, sizeof(t1));
+                seq_fmt_us((double)((res_end[st->res] - ns_of(r->steps[w].t) + 999) / 1000), t2, sizeof(t2));
+                snprintf(m, sizeof(m), "step %u comes %s after step %d; %s needs %s", i, t1, w, seq_res_name(st->res), t2);
                 if (conflict(r, e, (int)i, w, st->res, m)) return e->code;
             }
             if (t + (int64_t)st->dur_us * 1000 > res_end[st->res]) { res_end[st->res] = t + (int64_t)st->dur_us * 1000; res_who[st->res] = (int)i; }

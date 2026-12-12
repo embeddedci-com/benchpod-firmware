@@ -218,3 +218,16 @@ size_t seq_fmt_num(double v, char *out, size_t cap)
     out[n] = '\0';
     return n;
 }
+
+size_t seq_fmt_us(double us, char *out, size_t cap)
+{
+    const double a = us < 0 ? -us : us;
+    const char *u = " us";
+    double v = us;
+    if (a >= 999999.5) { v = us / 1e6; u = " s"; }
+    else if (a >= 999.5) { v = us / 1e3; u = " ms"; }
+    size_t n = seq_fmt_num(round(v * 1000.0) / 1000.0, out, cap);
+    for (; *u && n + 1 < cap; u++) out[n++] = *u;
+    if (cap) out[n] = '\0';
+    return n;
+}

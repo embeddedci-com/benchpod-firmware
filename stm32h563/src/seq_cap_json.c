@@ -90,15 +90,18 @@ void seq_cap_json(const seq_cap_t *c, bp_emit_t *e, bool result, int64_t body_la
     else bp_emit(e, ",\"t0_uncertainty_ns\":%u", SEQ_CAP_T0_UNC_NS);
     bp_emit(e, ",\"truncated\":%s,\"error\":", err ? "true" : "false");
     if (!err) { bp_emit_raw(e, "null}"); return; }
-    char m[160];
+    char m[160], t1[24], t2[24], t3[24];
     switch (err) {
     case SEQ_CAPE_MEMORY:
-        snprintf(m, sizeof(m), "the sample memory at this rate ends the capture %ld us after t0, before the window's end at %ld us",
-                 (long)(stop / 1000.0), (long)((c->body_end_ns + 999) / 1000 + (int64_t)c->post_us));
+        seq_fmt_us((double)(long)(stop / 1000.0), t1, sizeof(t1));
+        seq_fmt_us((double)((c->body_end_ns + 999) / 1000 + (int64_t)c->post_us), t2, sizeof(t2));
+        snprintf(m, sizeof(m), "the sample memory at this rate ends the capture %s after t0, before the window's end at %s", t1, t2);
         break;
     case SEQ_CAPE_LATE:
-        snprintf(m, sizeof(m), "the body ran past the capture: its last step ended %ld us after t0, the capture at %ld us (post_us was %lu)",
-                 (long)(body_last_end_ns / 1000), (long)(stop / 1000.0), (unsigned long)c->post_us);
+        seq_fmt_us((double)(body_last_end_ns / 1000), t1, sizeof(t1));
+        seq_fmt_us((double)(long)(stop / 1000.0), t2, sizeof(t2));
+        seq_fmt_us((double)c->post_us, t3, sizeof(t3));
+        snprintf(m, sizeof(m), "the body ran past the capture: its last step ended %s after t0, the capture at %s (post was %s)", t1, t2, t3);
         break;
     case SEQ_CAPE_OVERFLOW: snprintf(m, sizeof(m), "the PSRAM could not keep up and the capture overflowed: nothing was kept; lower a rate"); break;
     case SEQ_CAPE_NOT_WRITTEN: snprintf(m, sizeof(m), "the iCE40 did not write the ADC region (run cap-selftest): nothing was kept"); break;

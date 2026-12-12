@@ -277,9 +277,11 @@ static int cap_plan(seq_run_t *r, uint32_t bit_ns, seq_err_t *e)
             }
         }
         if ((int64_t)c->pre_req_us * 1000 > c->org_ns) {
-            char m[SEQ_MSG_MAX];
-            snprintf(m, sizeof(m), "capture: pre= reaches %lu us before t0 (the step is %ld us after it)", (unsigned long)c->pre_req_us, (long)(c->org_ns / 1000));
-            return cap_refuse(e, cs, (int)c->cstep, "pre_before_t0", m, "shorten pre=, move the step later, or use the run option capture= (pre_us before t0)");
+            char m[SEQ_MSG_MAX], t1[24], t2[24];
+            seq_fmt_us((double)c->pre_req_us, t1, sizeof(t1));
+            seq_fmt_us((double)(c->org_ns / 1000), t2, sizeof(t2));
+            snprintf(m, sizeof(m), "capture: pre= reaches %s before t0 (the step is %s after it)", t1, t2);
+            return cap_refuse(e, cs, (int)c->cstep, "pre_before_t0", m, "shorten pre=, move the step later, or use the run option capture= (its pre reaches before t0)");
         }
         c->body_end_ns = c->trig ? (int64_t)c->timeout_us * 1000 : 0;   /* the window's end from the step, less post */
         c->auto_div_max = 0;
@@ -490,12 +492,12 @@ static int tasks_cross(seq_run_t *r, seq_err_t *e)
             int64_t x, y;
             if ((lane_of(&r->steps[j]) > 0 && j > i) || (r->steps[j].sf & SEQ_S5_FLOAT) || !concurrent(r, i, j) || !busy_of(r, &r->steps[j], &x, &y) ||
                 !(x < b && a < y)) continue;
-            char m[SEQ_MSG_MAX], n1[24], n2[24];
+            char m[SEQ_MSG_MAX], n1[24], n2[24], t1[24], t2[24];
             lane_name(r, lane_of(&r->steps[i]), n1, sizeof(n1));
             lane_name(r, lane_of(&r->steps[j]), n2, sizeof(n2));
-            snprintf(m, sizeof(m), "step %u of %s and step %u of %s are %ld us apart; their masked writes need %ld us", i, n1, j, n2,
-                     (long)((ns_of(r->steps[i].t) > ns_of(r->steps[j].t) ? ns_of(r->steps[i].t) - ns_of(r->steps[j].t) : ns_of(r->steps[j].t) - ns_of(r->steps[i].t)) / 1000),
-                     (long)(((a < x ? y - a : b - x) + 999) / 1000));
+            seq_fmt_us((double)((ns_of(r->steps[i].t) > ns_of(r->steps[j].t) ? ns_of(r->steps[i].t) - ns_of(r->steps[j].t) : ns_of(r->steps[j].t) - ns_of(r->steps[i].t)) / 1000), t1, sizeof(t1));
+            seq_fmt_us((double)(((a < x ? y - a : b - x) + 999) / 1000), t2, sizeof(t2));
+            snprintf(m, sizeof(m), "step %u of %s and step %u of %s are %s apart; their masked writes need %s", i, n1, j, n2, t1, t2);
             if (conflict(r, e, (int)i, (int)j, SEQ_RES_FPGA, m)) return e->code;
         }
     }
