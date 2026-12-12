@@ -1539,7 +1539,7 @@ static inline const char *bp_tag_seq_wait_unavailable(const char *text, int32_t 
     const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"reason", reason, 0, 1}, {"detail", detail, 0, 1}, {"fix", fix, 0, 1} };
     return bp_err_tag(text, BP_E_SEQ_WAIT_UNAVAILABLE, a, 5);
 }
-/* BP0114: {other_task} (line {other_line}) and {task} (line {line}) both use {resource} */
+/* BP0114: {other_task} (line {other_line}) and {task} (line {line}) both use {resource}: only one of them may while both run */
 static inline void bp_err_seq_resource_shared(int conn_id, int32_t step, int32_t line, const char *task, const char *resource, int32_t other, const char *other_task, int32_t other_line, const char *fix) {
     const bp_err_arg_t a[] = { {"step", 0, step, 0}, {"line", 0, line, 0}, {"task", task, 0, 1}, {"resource", resource, 0, 1}, {"other", 0, other, 0}, {"other_task", other_task, 0, 1}, {"other_line", 0, other_line, 0}, {"fix", fix, 0, 1} };
     bp_error_send(conn_id, BP_E_SEQ_RESOURCE_SHARED, a, 8);

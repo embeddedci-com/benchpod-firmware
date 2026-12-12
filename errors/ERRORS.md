@@ -119,7 +119,7 @@ The public page is https://embeddedci.com/docs/errors (one anchor per code). Rul
 | BP0111 | `seq_level_not_met` | protocol | 4.1.0 | Step {step} (line {line}) would run {level}, the program requires {required}: {detail} |
 | BP0112 | `seq_capture_unavailable` | protocol | 4.1.0 | The run's capture cannot be armed ({reason}): {detail} |
 | BP0113 | `seq_wait_unavailable` | protocol | 4.1.0 | Step {step} (line {line}) cannot wait for its edge ({reason}): {detail} |
-| BP0114 | `seq_resource_shared` | protocol | 4.1.0 | {other_task} (line {other_line}) and {task} (line {line}) both use {resource} |
+| BP0114 | `seq_resource_shared` | protocol | 4.1.0 | {other_task} (line {other_line}) and {task} (line {line}) both use {resource}: only one of them may while both run |
 | BP0115 | `seq_monitor_unavailable` | protocol | 4.1.0 | Monitor at line {line} cannot run ({reason}): {detail} |
 | BP0116 | `seq_fault_set_unavailable` | protocol | 4.1.0 | Fault set at line {line} cannot run ({reason}): {detail} |
 | BP0117 | `seq_stimulus_unavailable` | protocol | 4.1.0 | Stimulus at line {line} cannot run ({reason}): {detail} |

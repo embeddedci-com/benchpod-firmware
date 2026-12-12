@@ -375,7 +375,9 @@ static int res_refuse(seq_run_t *r, seq_err_t *e, unsigned i, unsigned j, const 
     char t[24], o[24], m[SEQ_MSG_MAX];
     lane_name(r, lane_of(&r->steps[i]), t, sizeof(t));
     lane_name(r, lane_of(&r->steps[j]) < 0 ? 0 : lane_of(&r->steps[j]), o, sizeof(o));
-    snprintf(m, sizeof(m), "%s (line %u) and %s (line %u) both use %s", o, r->steps[j].line, t, r->steps[i].line, what);
+    const bool ob = lane_of(&r->steps[j]) <= 0, tb = lane_of(&r->steps[i]) <= 0;   /* the body, else a task: "task blink" */
+    snprintf(m, sizeof(m), "%s%s (line %u) and %s%s (line %u) both use %s: only one of them may while both run", ob ? "the " : "task ", o,
+             r->steps[j].line, tb ? "the " : "task ", t, r->steps[i].line, what);
     perr(e, SEQ_E_RESOURCE, &r->steps[i], (int)i, m, NULL, NULL,
          "move both steps into one task (or into the body), or end the task before the other uses it");
     snprintf(e->bp, sizeof(e->bp), "%.11s", what);
