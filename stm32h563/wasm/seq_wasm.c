@@ -375,7 +375,7 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
 
 /* ---- seq_simulate: the pod's executor on a virtual clock, against a scripted world (seq_sim.c) ----
  *
- *   seq_simulate(src, len, run, run_len, stim, stim_len) -> out_len     JSON at out_ptr():
+ *   seq_simulate(src, len, run, run_len, stim, stim_len, line_offset) -> out_len     JSON at out_ptr():
  *     {"ok":true,"result":{...}}     the run's result JSON as the pod writes it (status done or failed)
  *     {"ok":false,"code":"seq_...",...}   a refusal of compile or prepare, as seq_plan's
  *     {"ok":false,"code":"sim_missing_input","what":"pin","name":"LA4","step":2,"line":7}   an input the program
@@ -383,10 +383,11 @@ EXPORT("seq_plan") uint32_t seqw_plan(const char *src, uint32_t len, const char 
  *     {"ok":false,"code":"sim_too_long"}   the run never ended (a loop with no sleep)
  *
  * run is the run request's JSON ({"args":{...},"wiring":{...},"timeout_s":..,"require":..,"start_on":{..},..}),
- * parsed by prepare as on the pod; stim the world's text (seq_sim.c). */
+ * parsed by prepare as on the pod; stim the world's text (seq_sim.c); line_offset as seq_compile's (the lines in the
+ * result and the messages are the file's). */
 static char g_run_json[8192], g_sim_msg[96];
 
-EXPORT("seq_simulate") uint32_t seqw_simulate(const char *src, uint32_t len, const char *run, uint32_t rlen, const char *stim, uint32_t slen)
+EXPORT("seq_simulate") uint32_t seqw_simulate(const char *src, uint32_t len, const char *run, uint32_t rlen, const char *stim, uint32_t slen, int32_t line_offset)
 {
     size_t plen = 0;
     seq_err_t err;
@@ -402,7 +403,7 @@ EXPORT("seq_simulate") uint32_t seqw_simulate(const char *src, uint32_t len, con
         put("{\"ok\":false,\"code\":\"sim_bad_input\",\"message\":"); putj(g_sim_msg); put("}");
         return sdw_out_finish();
     }
-    int rc = seq_compile(g_work, sizeof(g_work), src, len, 0, g_prog, sizeof(g_prog), &plen, &err);
+    int rc = seq_compile(g_work, sizeof(g_work), src, len, line_offset, g_prog, sizeof(g_prog), &plen, &err);
     if (rc != 0) return put_prep_error(rc, &err);
     seq_opts_t o;
     memset(&o, 0, sizeof(o));

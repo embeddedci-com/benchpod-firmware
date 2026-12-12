@@ -10,7 +10,7 @@
 
 #include "sd_wasm.h"
 
-uint32_t seqw_simulate(const char *src, uint32_t len, const char *run, uint32_t rlen, const char *stim, uint32_t slen);
+uint32_t seqw_simulate(const char *src, uint32_t len, const char *run, uint32_t rlen, const char *stim, uint32_t slen, int32_t line_offset);
 
 static int fails, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { printf("FAIL %s:%d: ", __func__, __LINE__); printf(__VA_ARGS__); printf("\n"); fails++; } } while (0)
@@ -18,7 +18,7 @@ static int fails, checks;
 static char g_out[262144];
 static const char *sim(const char *src, const char *run, const char *stim)
 {
-    const uint32_t n = seqw_simulate(src, (uint32_t)strlen(src), run, (uint32_t)strlen(run), stim, (uint32_t)strlen(stim));
+    const uint32_t n = seqw_simulate(src, (uint32_t)strlen(src), run, (uint32_t)strlen(run), stim, (uint32_t)strlen(stim), 0);
     if (n >= sizeof(g_out)) return "(output too long)";
     memcpy(g_out, sdw_out_ptr(), n);
     g_out[n] = '\0';
