@@ -279,6 +279,11 @@ firmware = "4.1.2"
 gateware = 71
 date = "2026-12-12"
 
+[[releases]]
+firmware = "4.1.3"
+gateware = 71
+date = "2026-12-12"
+
 [features.gpio]
 rev = 1
 firmware = "3.9.2"
@@ -1269,7 +1274,7 @@ note = "Timed sequences, usability B1: the source may hold several functions at 
 
 [features.sequence_words]
 rev = 47
-firmware = "next"
+firmware = "4.1.3"
 dated = "code"
 docs = "API.md#timed-sequences"
 note = "Timed sequences: the SDK's Python forms are the compiler's own. n += 1 (-=, *=, /=) on a name with a value (also in blocks); chained comparisons a < b < c (the middle a name, number or attribute, compiled twice, both comparisons evaluated); assert cond[, \"message\"] (check(); without a message the condition's text); v.voltage / v.value of a number is the number; with prepare(): is with setup():; task(cancel_at_end=) is join=not it. Messages say prepare() for the untimed part. The compiler's refusal texts moved to a strings part of the xip_seq slot (the slot's blob changed)."
