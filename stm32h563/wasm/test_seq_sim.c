@@ -122,6 +122,10 @@ static void test_odd_times_and_unsorted_frames(void)
     const char *prog = "def f(bp):\n    bp.can.start(500000)\n    bp.can.wait_for(0x101, timeout=50 * ms)\n";
     o = sim(prog, RUN, "C\nc 0.02 257 0 01\nc 0.005 257 0 01\n");
     CHECK(strstr(o, "\"status\":\"done\"") != NULL, "%s", o);
+    /* UART bytes due in one poll come out in time order, not the order of the lines */
+    const char *uprog = "def f(bp):\n    bp.uart.wait_for(b\"OK\", timeout=50 * ms)\n";
+    o = sim(uprog, RUN, "U\nu 0.005001 4b\nu 0.005 4f\n");
+    CHECK(strstr(o, "\"status\":\"done\"") != NULL, "%s", o);
 }
 
 static void run_all(void)

@@ -214,6 +214,13 @@ int seqsim_load(const char *stim, size_t n, char *msg, size_t cap)
         }
         p = le + 1;
     }
+    /* the UART bytes in time order: several due between two polls come out in that order (a stable insertion sort) */
+    for (unsigned i = 1; i < W.nuev; i++) {
+        const uev_t e = W.uev[i];
+        unsigned j = i;
+        while (j > 0 && W.uev[j - 1u].t > e.t) { W.uev[j] = W.uev[j - 1u]; j--; }
+        W.uev[j] = e;
+    }
     /* the frames in time order, so the poll can stop at the first one that is not due yet (a stable insertion sort) */
     for (unsigned i = 1; i < W.ncev; i++) {
         const cev_t e = W.cev[i];
