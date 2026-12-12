@@ -1459,7 +1459,7 @@ static void test_schedule(void)
     /* the same on the slower link (/128): longer than the cap, refused whatever allow_overlap says */
     g_bit = 512u;
     o.allow_overlap = true;
-    CHECK(prep(&r, "def f(bp):\n    bp.la_step(5, 1, 100 * us, 6, 1)\n", &o, &e) == SEQ_E_SCHEDULE && strstr(e.msg, "masks interrupts"),
+    CHECK(prep(&r, "def f(bp):\n    bp.la_step(5, 1, 100 * us, 6, 1)\n", &o, &e) == SEQ_E_SCHEDULE && strstr(e.msg, "bp.la_step at line 2 would mask interrupts"),
           "window cap: %d %s", e.code, e.msg);
     seq_run_free(&r);
     g_bit = 256u;

@@ -1025,7 +1025,8 @@ static int schedule_sec(seq_run_t *r, seq_err_t *e, uint8_t sec, uint64_t shift0
         }
         const int64_t back = bnd && f ? (int64_t)f->extra_us * 1000 : 0;
         if (bnd && st->win_ns > SEQ_WINDOW_MAX_NS) {
-            snprintf(m, sizeof(m), "step %u masks interrupts for %u us, at most %u us", i, (unsigned)(st->win_ns / 1000u), SEQ_WINDOW_MAX_NS / 1000u);
+            snprintf(m, sizeof(m), "bp.%.20s at line %u would mask interrupts for %u us, at most %u us", k_seq_names[st->bi].name, st->line,
+                     (unsigned)(st->win_ns / 1000u), SEQ_WINDOW_MAX_NS / 1000u);
             const bool ov = r->opts.allow_overlap; r->opts.allow_overlap = false;
             const int rc = conflict(r, e, (int)i, (int)i, SEQ_RES_FPGA, m);
             r->opts.allow_overlap = ov;
@@ -1072,7 +1073,8 @@ static int schedule_sec(seq_run_t *r, seq_err_t *e, uint8_t sec, uint64_t shift0
             const int64_t s0 = bnd ? t - back : t;
             const int64_t s1 = s0 + (int64_t)st->dur_us * 1000 + (bnd ? 0 : (int64_t)SEQ_BE_SLACK_NS);
             if (s0 < step_end + (step_who >= 0 ? (int64_t)STEP_GAP_NS : 0)) {
-                snprintf(m, sizeof(m), "step %u starts a step train while %s still runs", i, step_who >= 0 ? "an earlier one" : "the trigger_out pulse");
+                if (step_who >= 0) snprintf(m, sizeof(m), "the step train at line %u starts while the one at line %u still runs", st->line, r->steps[step_who].line);
+                else snprintf(m, sizeof(m), "the step train at line %u starts while the trigger_out pulse still runs", st->line);
                 if (conflict(r, e, (int)i, step_who, SEQ_RES_STEPPER, m)) return e->code;
             }
             if (s1 > step_end) { step_end = s1; step_who = (int)i; }
@@ -1081,9 +1083,13 @@ static int schedule_sec(seq_run_t *r, seq_err_t *e, uint8_t sec, uint64_t shift0
             const int w = res_who[st->res];
             if (w != -2 && t < res_end[st->res]) {
                 char t1[24], t2[24];
-                seq_fmt_us((double)((t - ns_of(r->steps[w].t)) / 1000), t1, sizeof(t1));
-                seq_fmt_us((double)((res_end[st->res] - ns_of(r->steps[w].t) + 999) / 1000), t2, sizeof(t2));
-                snprintf(m, sizeof(m), "step %u comes %s after step %d; %s needs %s", i, t1, w, seq_res_name(st->res), t2);
+                const int64_t tw = w >= 0 ? ns_of(r->steps[w].t) : 0;   /* -1: the trigger_out pulse at t0 */
+                seq_fmt_us((double)((t - tw) / 1000), t1, sizeof(t1));
+                seq_fmt_us((double)((res_end[st->res] - tw + 999) / 1000), t2, sizeof(t2));
+                if (w >= 0) snprintf(m, sizeof(m), "bp.%.20s at line %u comes %s after bp.%.20s at line %u; %s needs %s", k_seq_names[st->bi].name, st->line, t1,
+                                     k_seq_names[r->steps[w].bi].name, r->steps[w].line, seq_res_name(st->res), t2);
+                else snprintf(m, sizeof(m), "bp.%.20s at line %u comes %s after the trigger_out pulse; %s needs %s", k_seq_names[st->bi].name, st->line, t1,
+                              seq_res_name(st->res), t2);
                 if (conflict(r, e, (int)i, w, st->res, m)) return e->code;
             }
             if (t + (int64_t)st->dur_us * 1000 > res_end[st->res]) { res_end[st->res] = t + (int64_t)st->dur_us * 1000; res_who[st->res] = (int)i; }
