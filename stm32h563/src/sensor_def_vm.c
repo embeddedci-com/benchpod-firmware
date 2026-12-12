@@ -446,11 +446,217 @@ static int call_func(sd_inst_t *in, unsigned f, uint16_t base_args, uint64_t *re
 }
 
 /* solve(f, target, lo, hi): the integer x in [lo, hi] whose f(x) is closest to target, by
-   binary search (an exact hit stops it), as the C models did. */
+   binary search (an exact hit stops it, the first of equally close values wins), as the C models did.
+
+   sd_solve_bisect is that search: about 2 + log2(hi - lo) evaluations of f.  sd_solve_fast returns the same x
+   with a handful, by doing the bisection on paper:
+     1. Evaluate near where the last search ended (moved along the slope seen between searches) and take a few
+        secant steps, until the crossing of f and the target is bracketed.
+     2. Walk the bisection's path.  Where it goes depends only on whether each mid is below, on or above the
+        target.  A mid outside the bracket is decided by monotonicity (f(m) <= f(x) < target for m <= x), only
+        the few mids inside it are evaluated.
+     3. The answer is the mid whose value is closest, the first visited on a tie.  A mid nobody evaluated is only
+        known to be no closer than the nearest value on its side: it is evaluated unless that value is farther
+        than the best one, so the neighbors that could tie get checked and nothing else.
+   For a monotonic f this is exactly the bisection's answer, ties and plateaus included.  It gives up
+   (SD_SOLVE_RETRY) when a value is not finite, two values contradict each other, the first values are all alike
+   or it needs more than SF_MAX evaluations; do_solve then runs the bisection from scratch, so the answer and the
+   errors are the bisection's.  Not covered: an f that is not monotonic but looks it at every point the fast
+   search evaluates; the bisection would report it ("not monotonic"), this returns an answer. */
+#define SD_FIN(d) ((d) - (d) == 0.0)
+/* The searches spend their time in the evaluations, not in their own code: small beats fast (GCC only). */
+#if defined(__GNUC__) && !defined(__clang__)
+#define SD_SMALL __attribute__((optimize("Os")))
+#else
+#define SD_SMALL
+#endif
+SD_SMALL int sd_solve_bisect(sd_solve_ev_t ev, void *ctx, int64_t lo, int64_t hi, double target, int64_t *out,
+                             double *chord) {
+    double flo, fhi;
+    int rc = ev(ctx, lo, &flo);
+    if (!rc) rc = ev(ctx, hi, &fhi);
+    if (rc) return rc;
+    *chord = (fhi - flo) / (double)(hi - lo);
+    bool rising = !(flo > fhi);
+    double vlo = flo, vhi = fhi;
+    int64_t best = lo;
+    double best_err = sd_inf();
+    for (unsigned it = 0; lo <= hi && it < SD_SOLVE_MAX_ITER; it++) {
+        int64_t mid = lo + (hi - lo) / 2;
+        double v;
+        rc = ev(ctx, mid, &v);
+        if (rc) return rc;
+        if (!(v == v) || v == sd_inf() || v == -sd_inf()) { hi = mid - 1; continue; }
+        /* a monotonic function stays between the values at the bracket's ends */
+        if ((vlo == vlo && vhi == vhi) && fabs(vlo) != sd_inf() && fabs(vhi) != sd_inf() &&
+            (rising ? (v < vlo || v > vhi) : (v > vlo || v < vhi)))
+            return SD_SOLVE_NOMONO;
+        double e = fabs(v - target);
+        if (e < best_err) { best_err = e; best = mid; }
+        if (v == target) break;
+        if (rising ? v < target : v > target) { lo = mid + 1; vlo = v; }
+        else { hi = mid - 1; vhi = v; }
+    }
+    *out = best;
+    return 0;
+}
+
+/* The fast search works on u = f (rising) or -f (falling), so u never decreases with x.  Every value it
+   evaluates is kept (kx, ku): they bound the values nobody evaluated. */
+#define SF_MAX    14u   /* evaluations besides the two end points before it gives up */
+#define SF_PROBES 5u    /* secant steps, at most */
+#define SF_DEPTH  6u    /* the fast search's frame is about a kilobyte: not in calls nested deeper than this */
+#define SF_WIDTH  32    /* ... fewer when the bracket of the crossing is this narrow */
+typedef struct { sd_solve_ev_t ev; void *ctx; bool fall; unsigned n; int64_t kx[SF_MAX + 2]; double ku[SF_MAX + 2]; } sf_t;
+static SD_SMALL SD_NOINLINE int sf_add(sf_t *s, int64_t x, double v) {
+    double u = s->fall ? -v : v;
+    if (!SD_FIN(u)) return SD_SOLVE_RETRY;
+    for (unsigned i = 0; i < s->n; i++)   /* the values seen so far must not contradict each other */
+        if (x > s->kx[i] ? u < s->ku[i] : u > s->ku[i]) return SD_SOLVE_RETRY;
+    s->kx[s->n] = x; s->ku[s->n++] = u;
+    return 0;
+}
+static SD_SMALL SD_NOINLINE bool sf_known(const sf_t *s, int64_t x, double *u) {
+    for (unsigned i = 0; i < s->n; i++) if (s->kx[i] == x) { *u = s->ku[i]; return true; }
+    return false;
+}
+static SD_SMALL SD_NOINLINE int sf_eval(sf_t *s, int64_t x, double *u) {
+    double v;
+    if (sf_known(s, x, u)) return 0;
+    if (s->n >= SF_MAX + 2 || s->ev(s->ctx, x, &v) || sf_add(s, x, v)) return SD_SOLVE_RETRY;
+    *u = s->ku[s->n - 1];
+    return 0;
+}
+/* class of a value against the target: -1 below, 0 on it, 1 above */
+static SD_SMALL SD_NOINLINE int sf_cls(double u, double tu) { return u < tu ? -1 : u > tu; }
+/* how far from tu the farthest evaluated value bounding m on its side is (-1: none) */
+static SD_SMALL SD_NOINLINE double sf_bound(const sf_t *s, int64_t m, int cls, double tu) {
+    double b = -1;
+    for (unsigned i = 0; i < s->n; i++)
+        if (sf_cls(s->ku[i], tu) == cls && (cls < 0 ? s->kx[i] >= m : s->kx[i] <= m) && fabs(s->ku[i] - tu) > b) b = fabs(s->ku[i] - tu);
+    return b;
+}
+SD_SMALL SD_NOINLINE int sd_solve_fast(sd_solve_ev_t ev, void *ctx, int64_t lo, int64_t hi, double target, bool hinted, int64_t hint,
+                              double slope, int64_t *out) {
+    if (hi - lo < 32 || !hinted || hint <= lo || hint >= hi || slope == 0 || !SD_FIN(slope) || !SD_FIN(target)) return SD_SOLVE_RETRY;
+    /* start where the last search ended, with the slope it had; the direction is taken from the slope */
+    sf_t s = { ev, ctx, slope < 0, 0, {0}, {0} };
+    int64_t x1 = hint, x0 = hint + 1;
+    double u0, u1;
+    if (sf_eval(&s, x1, &u1)) return SD_SOLVE_RETRY;
+    u0 = u1 + fabs(slope);
+    double tu = s.fall ? -target : target;
+    /* secant steps toward the crossing: the first x not below the target (a: the last x known below, b: the first known not) */
+    for (unsigned k = 0; k < SF_PROBES; k++) {
+        int64_t a = lo - 1, b = hi + 1;
+        for (unsigned i = 0; i < s.n; i++) {
+            if (s.ku[i] < tu) { if (s.kx[i] > a) a = s.kx[i]; }
+            else if (s.kx[i] < b) b = s.kx[i];
+        }
+        if (a >= hi || b <= lo || b - a <= SF_WIDTH || u1 == tu) break;
+        /* two values alike: a plateau, so go twice as far as the last step, toward the target */
+        double est = u1 == u0 ? (double)x1 + (tu > u1 ? 2.0 : -2.0) * fabs((double)(x1 - x0))
+                              : (double)x1 + (tu - u1) * (double)(x1 - x0) / (u1 - u0);
+        int64_t x = a + (b - a) / 2;
+        if (est > (double)a && est < (double)b) x = (int64_t)(est + 0.5);
+        else if (est <= (double)a) x = a < lo ? lo : a + 1;
+        else if (est >= (double)b) x = b > hi ? hi : b - 1;
+        if (x <= a) x = a + 1;
+        if (x >= b) x = b - 1;
+        double u;
+        if (sf_eval(&s, x, &u)) return SD_SOLVE_RETRY;
+        x0 = x1; u0 = u1; x1 = x; u1 = u;
+    }
+    unsigned diff = 0;   /* the direction counts only once two values differ */
+    for (unsigned i = 1; i < s.n; i++) diff |= s.ku[i] != s.ku[0];
+    if (!diff) return SD_SOLVE_RETRY;
+    /* the bisection's path, with each mid told from the values at hand when they decide it and evaluated when not */
+    int64_t mids[SD_SOLVE_MAX_ITER], l = lo, h = hi;
+    int8_t cls[SD_SOLVE_MAX_ITER];
+    unsigned nm = 0;
+    while (l <= h && nm < SD_SOLVE_MAX_ITER) {
+        int64_t m = l + (h - l) / 2;
+        double u;
+        int c = 2;
+        if (sf_known(&s, m, &u)) c = sf_cls(u, tu);
+        else if (sf_bound(&s, m, -1, tu) >= 0) c = -1;
+        else if (sf_bound(&s, m, 1, tu) >= 0) c = 1;
+        else if (sf_eval(&s, m, &u)) return SD_SOLVE_RETRY;
+        else c = sf_cls(u, tu);
+        mids[nm] = m; cls[nm++] = (int8_t)c;
+        if (c == 0) break;
+        if (c < 0) l = m + 1; else h = m - 1;
+    }
+    /* the winner: the closest value of the mids, the first visited on a tie.  A mid nobody evaluated is only
+       known to be at least as far as the nearest value on its side: evaluate it unless that is farther than
+       the best, nearest the best first. */
+    for (;;) {
+        double be = sd_inf(), u;
+        int64_t bx = lo;
+        for (unsigned i = 0; i < nm; i++)
+            if (sf_known(&s, mids[i], &u) && fabs(u - tu) < be) { be = fabs(u - tu); bx = mids[i]; }
+        int64_t pick = 0;
+        bool found = false;
+        for (unsigned i = 0; i < nm; i++) {
+            if (sf_known(&s, mids[i], &u) || sf_bound(&s, mids[i], cls[i], tu) > be) continue;
+            int64_t d = mids[i] > bx ? mids[i] - bx : bx - mids[i];
+            if (!found || d < (pick > bx ? pick - bx : bx - pick)) { pick = mids[i]; found = true; }
+        }
+        if (!found) { *out = bx; return 0; }
+        if (sf_eval(&s, pick, &u)) return SD_SOLVE_RETRY;
+    }
+}
+
 #define SFAIL(c, m) do { sd_set_err(in, (c), (m)); return (c); } while (0)
 #define SPUSH(v) do { if (in->sp >= SD_STACK) SFAIL(SD_E_EVAL, "expression too deep (stack)"); in->stack[in->sp++] = (v); } while (0)
 #define SNEED(k) do { if (in->sp < (k) + base) SFAIL(SD_E_EVAL, "stack underflow"); } while (0)
-static SD_NOINLINE int do_solve(sd_inst_t *in, uint8_t f, uint8_t pos, uint16_t base) {
+
+/* where the last search's answer, moved along its slope to the new target, puts this one */
+static SD_SMALL int64_t sd_solve_guess(int64_t x, double t, double slope, double target, int64_t lo, int64_t hi) {
+    double p = (double)x + (target - t) / slope;
+    return p > (double)lo && p < (double)hi ? (int64_t)(p + 0.5) : x;
+}
+typedef struct { sd_inst_t *in; uint8_t f, pos; uint16_t fixed_at; const sdp_func_t *fn; } solve_ctx_t;
+#ifdef SD_SOLVE_TEST_HOOK
+int sd_solve_mode;                 /* 0: fast search, 1: the bisection, 2: sd_solve_ref */
+unsigned long sd_solve_evals, sd_solve_calls, sd_solve_evals_by[16], sd_solve_calls_by[16];
+int sd_solve_ref(sd_solve_ev_t ev, void *ctx, int64_t lo, int64_t hi, double target, int64_t *best);
+#endif
+/* f(x): push the arguments with x at pos, call, read the result */
+static SD_SMALL int solve_ev(void *p, int64_t x, double *out) {
+    solve_ctx_t *c = p;
+    sd_inst_t *in = c->in;
+    uint16_t nb = in->sp;
+#ifdef SD_SOLVE_TEST_HOOK
+    sd_solve_evals++;
+    sd_solve_evals_by[c->f & 15]++;
+#endif
+    for (unsigned q = 0, k = 0; q < c->fn->nargs; q++)
+        SPUSH(q == c->pos ? sdv_num((double)x) : in->stack[c->fixed_at + k++]);
+    uint64_t r;
+    int rc = call_func(in, c->f, nb, &r);
+    if (rc) return rc;
+    in->sp = nb;
+    if (sdv_is_str(r)) SFAIL(SD_E_SOLVE, "solve(): the function gives a string");
+    *out = sdv_d(r);
+    return SD_OK;
+}
+
+/* The fast search, leaving the VM as it found it when it gives up (the bisection then starts clean). */
+static SD_SMALL SD_NOINLINE int solve_fast_try(solve_ctx_t *sc, int64_t lo, int64_t hi, double target, int64_t *best) {
+    sd_inst_t *in = sc->in;
+    sd_solve_hint_t *h = &in->solve_hint[sc->f & 3];
+    uint16_t sp0 = in->sp;
+    uint8_t depth0 = in->depth;
+    uint32_t steps0 = in->steps;
+    sd_err_t err0 = in->err;
+    int rc = sd_solve_fast(solve_ev, sc, lo, hi, target, h->n, sd_solve_guess(h->x, h->t, h->slope, target, lo, hi),
+                           h->slope, best);
+    if (rc) { in->sp = sp0; in->depth = depth0; in->steps = steps0; in->err = err0; }
+    return rc;
+}
+
+static SD_SMALL SD_NOINLINE int do_solve(sd_inst_t *in, uint8_t f, uint8_t pos, uint16_t base) {
             const sdp_hdr_t *h = sdp_hdr(in->prog);
             if (f >= h->n_funcs) SFAIL(SD_E_EVAL, "bad solve");
             const sdp_func_t *fn = (const sdp_func_t *)(const void *)(in->prog + h->funcs) + f;
@@ -471,39 +677,36 @@ static SD_NOINLINE int do_solve(sd_inst_t *in, uint8_t f, uint8_t pos, uint16_t 
             if (lod > hid) SFAIL(SD_E_SOLVE, "solve(): empty range");
             if (hid - lod > 4.0e18 || fabs(lod) > 4.0e18 || fabs(hid) > 4.0e18) SFAIL(SD_E_SOLVE, "solve(): range too large");
             int64_t lo = (int64_t)lod, hi = (int64_t)hid;
-            /* f(x): push the arguments with x at pos, call, read the result */
-            #define SOLVE_EVAL(x, out) do { \
-                uint16_t nb_ = in->sp; \
-                for (unsigned q_ = 0, k_ = 0; q_ < fn->nargs; q_++) \
-                    SPUSH(q_ == pos ? sdv_num((double)(x)) : in->stack[fixed_at + k_++]); \
-                uint64_t r_; int rc_ = call_func(in, f, nb_, &r_); \
-                if (rc_) return rc_; \
-                in->sp = nb_; \
-                if (sdv_is_str(r_)) SFAIL(SD_E_SOLVE, "solve(): the function gives a string"); \
-                (out) = sdv_d(r_); } while (0)
-            double flo, fhi;
-            SOLVE_EVAL(lo, flo);
-            SOLVE_EVAL(hi, fhi);
-            bool rising = !(flo > fhi);
-            double vlo = flo, vhi = fhi;
-            int64_t best = lo;
-            double best_err = sd_inf();
-            for (unsigned it = 0; lo <= hi && it < SD_SOLVE_MAX_ITER; it++) {
-                int64_t mid = lo + (hi - lo) / 2;
-                double v;
-                SOLVE_EVAL(mid, v);
-                if (!(v == v) || v == sd_inf() || v == -sd_inf()) { hi = mid - 1; continue; }
-                /* a monotonic function stays between the values at the bracket's ends */
-                if ((vlo == vlo && vhi == vhi) && fabs(vlo) != sd_inf() && fabs(vhi) != sd_inf() &&
-                    (rising ? (v < vlo || v > vhi) : (v > vlo || v < vhi)))
-                    SFAIL(SD_E_SOLVE, "solve(): the function is not monotonic");
-                double e = fabs(v - target);
-                if (e < best_err) { best_err = e; best = mid; }
-                if (v == target) break;
-                if (rising ? v < target : v > target) { lo = mid + 1; vlo = v; }
-                else { hi = mid - 1; vhi = v; }
+            solve_ctx_t sc = { in, f, pos, fixed_at, fn };
+            sd_solve_hint_t *hint = &in->solve_hint[f & 3];
+#ifdef SD_SOLVE_TEST_HOOK
+            sd_solve_calls++;
+            sd_solve_calls_by[f & 15]++;
+#endif
+            int64_t best;
+            int rc = SD_SOLVE_RETRY;
+            double chord = 0;
+#ifdef SD_SOLVE_TEST_HOOK
+            if (sd_solve_mode == 2) {
+                rc = sd_solve_ref(solve_ev, &sc, lo, hi, target, &best);
+                if (rc == SD_SOLVE_NOMONO) SFAIL(SD_E_SOLVE, "solve(): the function is not monotonic");
+                if (rc) return rc;
+            } else
+#endif
+            {
+#ifdef SD_SOLVE_TEST_HOOK
+                if (sd_solve_mode == 0)
+#endif
+                if (in->depth <= SF_DEPTH) rc = solve_fast_try(&sc, lo, hi, target, &best);
+                if (rc) {
+                    rc = sd_solve_bisect(solve_ev, &sc, lo, hi, target, &best, &chord);
+                    if (rc == SD_SOLVE_NOMONO) SFAIL(SD_E_SOLVE, "solve(): the function is not monotonic");
+                    if (rc) return rc;
+                }
             }
-            #undef SOLVE_EVAL
+            if (hint->n && best != hint->x && target != hint->t) chord = (target - hint->t) / (double)(best - hint->x);
+            if (SD_FIN(chord) && chord != 0 && (hint->slope == 0 || best != hint->x)) hint->slope = chord;
+            hint->x = best; hint->t = target; hint->n = true;
             in->sp = fixed_at;
             SPUSH(sdv_num((double)best));
             return SD_OK;

@@ -141,6 +141,10 @@ typedef struct {
 
 /* An instance: the program it runs plus all of its run-time state.  Treat the
    fields as private; the size is fixed so a manager can allocate them statically. */
+/* What solve() remembers of its last search, to start the next near the answer: the code it found, the target it
+   was for, and the change of the formula per code (sd_solve_fast in sensor_def_vm.c). */
+typedef struct { int64_t x; double t, slope; bool n; } sd_solve_hint_t;
+
 typedef struct sd_inst {
     const uint8_t *prog;
     uint32_t prog_len;
@@ -172,6 +176,7 @@ typedef struct sd_inst {
     uint16_t scratch_top;
     uint32_t steps;
     uint32_t max_steps_seen;             /* largest step count of one evaluation, for budgets */
+    sd_solve_hint_t solve_hint[4];       /* where each solve() formula's next search starts looking */
     const uint8_t *regsrc;                /* reg[] reads this image */
     char    *out; size_t out_cap, out_len; bool out_over;
     sd_err_t err;                         /* the last run-time error */
