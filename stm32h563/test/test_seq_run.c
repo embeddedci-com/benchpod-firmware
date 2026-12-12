@@ -1468,6 +1468,38 @@ static unsigned calls_with(const char *s)
     for (unsigned i = 0; i < g_ncalls; i++) n += strstr(g_calls[i].json, s) != NULL;
     return n;
 }
+/* The SDK's words, now the language's own: a < b < c, n += 1, assert, v.voltage, with prepare(), cancel_at_end. */
+static void sdk_words_run(const char *src, const char *args, int failed, const char *ran)
+{
+    reset();
+    compile(src);
+    seq_run_t r; seq_err_t e;
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, args, NULL, &e) == 0, "prepare %s: %s | %s", args, e.msg, e.fix);
+    seq_run_sync(&r);
+    CHECK((int)r.failed == failed && (!ran || calls_with(ran) == 1), "%s %s: failed %d, %s ran %u times", src, args, (int)r.failed,
+          ran ? ran : "-", ran ? calls_with(ran) : 0u);
+    seq_run_free(&r);
+}
+
+static void test_sdk_words(void)
+{
+    static const char *const chain = "def seq(bp, v=2):\n    if 1 < v <= 2 < 5:\n        bp.ping()\n    else:\n        bp.power_status()\n";
+    sdk_words_run(chain, "{\"v\":2}", 0, "ping");
+    sdk_words_run(chain, "{\"v\":1}", 0, "power_status");   /* the first comparison is false */
+    sdk_words_run(chain, "{\"v\":3}", 0, "power_status");   /* the second */
+    sdk_words_run("def seq(bp):\n    n = 0\n    n += 2\n    n *= 3\n    n -= 1\n    n /= 5\n    if n == 1:\n        bp.ping()\n", "{}", 0, "ping");
+    sdk_words_run("def seq(bp):\n    n = 0\n    for i in range(3):\n        n += 1\n    if n == 3:\n        bp.ping()\n", "{}", 0, "ping");
+    sdk_words_run("def seq(bp, v=0):\n    assert v > 1\n", "{\"v\":0}", 1, NULL);
+    sdk_words_run("def seq(bp, v=0):\n    assert v > 1, \"too low\"\n", "{\"v\":2}", 0, NULL);
+    sdk_words_run("def seq(bp):\n    v = bp.adc_read(\"ext\")\n    if v.voltage > 3 and v.value < 4:\n        bp.ping()\n", "{}", 0, "ping");
+    sdk_words_run("def seq(bp):\n    with prepare():\n        bp.power_status()\n    try:\n        bp.ping()\n    finally:\n        pass\n", "{}", 0, "ping");
+    sdk_words_run("def seq(bp):\n    with task(cancel_at_end=False):\n        bp.power_status()\n    bp.ping()\n", "{}", 0, "ping");
+    /* without a message, the assert's message is the condition's text, its blanks folded */
+    reset();
+    compile("def seq(bp, v=0):\n    assert (v  >\n            1)\n");
+    CHECK(memmem(g_prog, g_plen, "(v > 1)", 7) != NULL, "the assert's text is its message");
+}
+
 static void test_and_short_circuit(void)
 {
     static const char *const src =
@@ -1551,6 +1583,7 @@ int main(void)
     test_prints();
     test_clock_long_stretch();
     test_and_short_circuit();
+    test_sdk_words();
     test_calls();
     test_tasks();
     test_fault_sets();

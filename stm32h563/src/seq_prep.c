@@ -597,7 +597,7 @@ static int wait_pin_check(seq_run_t *r, const seq_sp_t *sp, const seq_pstep_t *s
     }
     if (!(sp->unknown & (1u << (la - 1))) && r->h.wait_pin && r->h.wait_pin(r->h.ctx, (unsigned)la) == 1) {
         snprintf(m, sizeof(m), "%s: the pod drives LA%d here (an output, a bus or an emulation on it)", what, la);
-        return wait_refuse(e, st, step, "pin", m, "make the pin an input first, for example bp.gpio(5).input() in setup()");
+        return wait_refuse(e, st, step, "pin", m, "make the pin an input first, for example bp.gpio(5).input() in prepare()");
     }
     return 0;
 }
@@ -1347,7 +1347,7 @@ static int split_aux(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx, 
         char m[SEQ_MSG_MAX];
         snprintf(m, sizeof(m), "its read bp.%.20s cannot run bounded: %.90s", k_seq_names[st->bi].name, why[0] ? why : "the pod cannot follow its state");
         perr(e, SEQ_E_MONITOR, ms, ms ? (int)(ms - r->steps) : (int)idx, m, NULL, NULL,
-             rd ? "update the gateware (GPIO_GET)" : "route the ADC source in setup(), at least 20 ms before the monitor starts");
+             rd ? "update the gateware (GPIO_GET)" : "route the ADC source in prepare(), at least 20 ms before the monitor starts");
         snprintf(e->bp, sizeof(e->bp), "%s", rd ? "kind" : "adc_route");
         return e->code;
     }
@@ -1971,7 +1971,7 @@ static int prepare(seq_run_t *r, const seq_hooks_t *h, const uint8_t *prog, size
                 if (bn->cls == SEQ_C_S && st->sec != SQ_SEC_SETUP) {
                     char m[SEQ_MSG_MAX];
                     snprintf(m, sizeof(m), "step %u: bp.%s cannot run in the timed part of a sequence", idx, bn->name);
-                    rc = perr(e, SEQ_E_NOT_TIMED, st, (int)idx, m, NULL, NULL, "move it into setup(), or run it before the sequence");
+                    rc = perr(e, SEQ_E_NOT_TIMED, st, (int)idx, m, NULL, NULL, "move it into prepare(), or run it before the sequence");
                     seq_run_free(r); return rc;
                 }
                 char code[8] = "", why[SEQ_MSG_MAX] = "";

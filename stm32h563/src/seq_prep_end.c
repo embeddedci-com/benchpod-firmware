@@ -243,7 +243,7 @@ static int cap_plan(seq_run_t *r, uint32_t bit_ns, seq_err_t *e)
                 return cap_refuse(e, st, (int)i, "engine", m, "run the ADC monitor without the run's capture (its result has the samples' stats and the reaction), or monitor a GPIO");
             }
             snprintf(m, sizeof(m), "capture: step %u (bp.%.20s) needs the capture engine the run's capture holds", i, k_seq_names[st->bi].name);
-            return cap_refuse(e, st, (int)i, "engine", m, "read the ADC from the capture's samples, or move the step into setup()");
+            return cap_refuse(e, st, (int)i, "engine", m, "read the ADC from the capture's samples, or move the step into prepare()");
         }
         if (!SEQ_TIMED(st->sec)) continue;
         if (st->xf & SEQ_XF_WAIT) { waits += (int64_t)st->dur_us * 1000; continue; }

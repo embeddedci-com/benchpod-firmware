@@ -314,7 +314,7 @@ static int prep_dacstim(const char *json, seq_frame_t *f, char *code, size_t cc,
     }
     path_known();
     if (seq_pod_plan.path != (int8_t)p || seq_pod_plan.ch != (int8_t)dac_quad_path_channel(p)) {
-        snprintf(why, wc, "%s is not routed before the stimulus: set a level first, bp.dac_output(\"%s\", 0), in setup() or before the run", name, name);
+        snprintf(why, wc, "%s is not routed before the stimulus: set a level first, bp.dac_output(\"%s\", 0), in prepare() or before the run", name, name);
         return SEQ_SPLIT_REFUSE;
     }
     const char *low = dac_quad_low_check_stream(adc_range_get() == ADC_RANGE_LOW, ch);

@@ -260,7 +260,7 @@ typedef struct {
 /* ---- compile ---- */
 
 /* Work memory the compiler needs (the caller supplies it: no heap, no globals in the compiler). */
-#define SEQ_CC_WORK 7872u   /* 7672 bytes on the pod and in WASM (4.1.0: the call table, the places parsed later, the chains), 7816 on a 64-bit host */
+#define SEQ_CC_WORK 8000u   /* about 7790 bytes on the pod and in WASM (4.1.0: the call table, the places parsed later, the chains; 4.1.3: a chained comparison's place), about 7960 on a 64-bit host. From the heap while compiling */
 
 /* Compile `src` into out. 0 or SEQ_E_*; err is filled on failure. `line_offset` is added to every
    reported line (the SDK passes the user's file line of the source's first line, minus 1). */

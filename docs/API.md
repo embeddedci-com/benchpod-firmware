@@ -4186,13 +4186,26 @@ def boot(bp, hold=5 * ms):
 Supported: calls on `bp` (the list below), `sleep(seconds)`, `at(seconds)`, `check(condition, "message")`,
 `fail("message")`, `name = expression` (numbers, text, bytes, lists of numbers, `+ - * / // % **`,
 comparisons, `and or not`, `abs min max round`, the units `s ms us ns V mV A mA uA Hz kHz MHz`),
-`return`, `pass`, a docstring, the layout `with setup():` then `try:` / `finally:`, control flow
+`return`, `pass`, a docstring, the layout `with setup():` (or `with prepare():`, the same) then `try:` / `finally:`, control flow
 (`if`, `for`, `while` inside `with deadline(...)`, `break`, `continue`, bit operators `& | ^ ~ << >>`:
 [Control flow](#control-flow)), calls of other functions of the source ([Calling
 functions](#calling-functions)), and `print(...)` / `log(...)` ([Printing](#printing)). Python the pod does not run yet (imports, classes, a `def` inside a
 function) is refused with `BP0099` (`seq_not_supported_yet`); a typo, and forms that are not part of the
-language here (`x += 1`, a conditional expression, chained comparisons), get `BP0097` (`seq_compile_error`).
-Both name the line and give a fix.
+language here (a conditional expression, `x %= 2`), get `BP0097` (`seq_compile_error`). Both name the line and
+give a fix.
+
+Also as in Python (firmware 4.1.3 and later, feature `sequence_words`; the SDK rewrites them for older firmware):
+- `n += 1`, `-=`, `*=`, `/=` on a name that has a value: `n = n + (1)`, also inside a loop or a branch.
+- Chained comparisons: `3.2 < v < 3.4` is `3.2 < v and v < 3.4`. Each operand in the middle is compiled twice,
+  so it must be a name, a number or an attribute, without a call or brackets (`1 < abs(v) < 3` is refused:
+  assign `abs(v)` to a name first). Both comparisons are evaluated.
+- `assert condition, "message"` is `check(condition, "message")`; without a message the condition's text is the
+  message (`assert v > 3.0` fails with "v > 3.0"). Not in `safe_state()` or a fault set.
+- `v.voltage` and `v.value` of a number (the result of `bp.adc_read`, which is the number itself in a sequence)
+  are the number.
+- `with task(cancel_at_end=True):` is `join=False`, `cancel_at_end=False` is `join=True`.
+
+Messages call the untimed part `prepare()`.
 
 An `if` or `elif` condition that is a chain of `and` (`if ready and bp.gpio(5).read():`, no `or` outside
 brackets) stops at the first part that is false, as in Python: the parts after it, their reads included, do

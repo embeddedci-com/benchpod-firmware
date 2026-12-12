@@ -63,7 +63,7 @@
 # features/features.json (hosts) and stm32h563/src/bp_features.h (firmware).
 
 schema = 1
-revision = 46
+revision = 47
 api = 2
 min_client_api = 2
 floor = "3.9.2"
@@ -1266,6 +1266,13 @@ dated = "code"
 docs = "API.md#calling-functions"
 note = "Timed sequences, usability B1: the source may hold several functions at its top level; the last is the sequence and it may call the others (and they each other) by name with the pod first, as a statement, v = f(bp, ...) or return f(bp, ...). The compiler copies the called body to each call (no run-time cost; each copy is its own steps, with the called function's lines): arguments by position or keyword with defaults, the function sees only its own names, a return value as its last top-level statement. Calls in setup, the body, tasks, safe_state and finally, not in fault sets; no monitor or task blocks in a called function; no recursion. Limits: 8 functions, calls 3 deep (blocks and calls 5 deep together). A function that is never called is refused (the sequence must be last)."
 
+
+[features.sequence_words]
+rev = 47
+firmware = "next"
+dated = "code"
+docs = "API.md#timed-sequences"
+note = "Timed sequences: the SDK's Python forms are the compiler's own. n += 1 (-=, *=, /=) on a name with a value (also in blocks); chained comparisons a < b < c (the middle a name, number or attribute, compiled twice, both comparisons evaluated); assert cond[, \"message\"] (check(); without a message the condition's text); v.voltage / v.value of a number is the number; with prepare(): is with setup():; task(cancel_at_end=) is join=not it. Messages say prepare() for the untimed part. The compiler's refusal texts moved to a strings part of the xip_seq slot (the slot's blob changed)."
 
 [features.sequence_print]
 rev = 46

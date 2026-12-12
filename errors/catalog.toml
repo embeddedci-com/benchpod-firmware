@@ -1317,11 +1317,11 @@ area = "protocol"
 since = "4.1.0"
 args = { step = "int", line = "int", name = "str" }
 message = "Step {step} (line {line}) calls {name}, which cannot run inside the timed part of a sequence"
-cause = "Some commands take unpredictable time (a firmware or gateware change, calibration, an I/O voltage change). They are allowed in setup() but not in the timed body or in finally."
+cause = "Some commands take unpredictable time (a firmware or gateware change, calibration, an I/O voltage change). They are allowed in prepare() but not in the timed body or in finally."
 [BP0101.fix]
-sdk = "move the command into setup(), or run it before the sequence"
-cli = "move the command into setup(), or run it before the sequence"
-mcp = "move that command into setup() or run it before the sequence"
+sdk = "move the command into prepare(), or run it before the sequence"
+cli = "move the command into prepare(), or run it before the sequence"
+mcp = "move that command into prepare() or run it before the sequence"
 web = "This command cannot run in the timed part."
 
 [BP0102]
