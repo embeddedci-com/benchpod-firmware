@@ -184,3 +184,21 @@ from its `xip_seq` image.
 `{"ok":false,"code":"seq_compile_error","line":L,"col":C,"message":"...","fix":"..."}`. `code` is the
 error's catalog name. `sensor_def.mjs` wraps it as `seqCompile(src, lineOffset)`; `make test` replays
 the golden cases (native build against the module, byte for byte).
+
+`seq_simulate` (`seq_sim.c`, `seq_wasm.c`) runs a program on the pod's own executor (`seq_run.c`,
+`seq_result.c`) against a simulated pod: a virtual clock, a cost table for the commands, a 24 MHz FPGA
+counter with the edge latch, and a scripted world. Nothing under `src/` changes; the hooks are fakes
+in `seq_sim.c`.
+
+| Export | Arguments | Result |
+|--------|-----------|--------|
+| `seq_simulate` | source, run request JSON (`args`, `wiring`, `timeout_s`, options), world text, each a pointer and length from `sd_alloc`; `line_offset` (i32) | length of the JSON at `out_ptr()` |
+
+The world text has one line per input: `P <la> t:v ...` (a pin), `A <name> t:v ...` (an ADC source),
+`U` then `u <t> <hex|->` lines (UART bytes), `C` then `c <t> <id> <ext> <hex|->` lines (CAN frames), and
+`R <call> <json>` (a reply of a call that returns data). Times are seconds from t0. The answer is
+`{"ok":true,"result":{...}}` with the document `seq_result.c` writes, or `{"ok":false,"code":...}`: the
+compiler's and planner's refusals as `seq_plan` gives them, `sim_missing_input` (an input the program
+reads or waits on has no line; `name`, `step` and `line` say which), `sim_bad_input`, `sim_too_long`.
+The times are the simulation's: the logic is the firmware's, the command costs are a table.
+`make test` builds `build/seq_sim_test` natively and checks a few runs.
