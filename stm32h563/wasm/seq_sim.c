@@ -140,7 +140,7 @@ static int load_series(const char *p, const char *end, int la, const char *name,
         *colon = '\0';
         char *te, *ve;
         const double secs = strtod(t, &te), val = strtod(colon + 1, &ve);
-        if (te == t || *te || ve == colon + 1 || *ve || secs != secs || val != val) { snprintf(msg, cap, "a malformed input point"); return -1; }
+        if (te == t || *te || ve == colon + 1 || *ve || secs != secs || val != val || val > 1e300 || val < -1e300) { snprintf(msg, cap, "a malformed input point"); return -1; }
         point_t *pt = &W.pts[W.npts++];
         pt->t = to_ticks(secs);
         pt->v = val;
@@ -180,7 +180,10 @@ int seqsim_load(const char *stim, size_t n, char *msg, size_t cap)
                 const char *h = skip_blanks(ae, le), *he = tok_end(h, le);
                 uint32_t off, len;
                 if (W.nuev >= MAX_UART_EV || put_hex(h, he, &off, &len) != 0) { snprintf(msg, cap, "a malformed uart input"); return -1; }
-                W.uev[W.nuev++] = (uev_t){ to_ticks(strtod(a, NULL)), off, len, 0 };
+                char *ue;
+                const double us = strtod(a, &ue);
+                if (ue != ae || us != us) { snprintf(msg, cap, "a malformed uart input"); return -1; }
+                W.uev[W.nuev++] = (uev_t){ to_ticks(us), off, len, 0 };
                 W.has_uart = true;
             } else if (kind == 'c') {
                 const char *b = skip_blanks(ae, le), *be = tok_end(b, le);
