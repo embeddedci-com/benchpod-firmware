@@ -233,6 +233,13 @@ static int cap_plan(seq_run_t *r, uint32_t bit_ns, seq_err_t *e)
     int64_t first = INT64_MAX / 4, end = 0, waits = 0;   /* waits: the steps after a wait come up to its timeout later */
     for (unsigned i = 0; i < r->nsteps; i++) {
         const seq_pstep_t *st = &r->steps[i];
+        if (st->kind == SQ_K_FSW && SEQ_TIMED(st->sec)) {   /* a fault set switched in the body: the window covers it, */
+            int64_t fe = ns_of(st->t);                       /* and a duration= after a switch on */
+            for (unsigned j = 0; (st->flags & SQ_SF_ON) && j < r->nsteps; j++)
+                if (r->steps[j].kind == SQ_K_FSET && r->steps[j].id == st->id) { fe += (int64_t)r->steps[j].dur_us * 1000; break; }
+            if (fe > end) end = fe;
+            continue;
+        }
         if (st->sec == SQ_SEC_SETUP || !seq_placed(st)) continue;
         char verb[24] = "";
         if (st->kind == SQ_K_CALL) req_verb(r, st, verb, sizeof(verb));

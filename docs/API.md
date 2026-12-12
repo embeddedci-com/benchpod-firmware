@@ -5047,7 +5047,8 @@ The run option `capture` records LA channels, and the ADC if asked, while the se
 before t0 to `post_us` after the body's last step, on the same clock as the steps. The result tells where t0
 falls in the samples, so a step's `effect_us` can be found in them. With control flow the window covers the
 body's longest path: every iteration of a `for` loop, and a `with deadline(T):` block for its whole `T` (a
-`while` loop inside it may run that long). Without a `rate_hz` the rate then stays at 1 MS/s or faster, as
+`while` loop inside it may run that long). A `fault_on`/`fault_off` in the body counts as a step, and a
+switch on of a set with `duration=` extends the window by that duration (firmware 4.1.3 and later). Without a `rate_hz` the rate then stays at 1 MS/s or faster, as
 for a body with waits: when the window is longer than the memory holds, the capture is cut short
 (`capture.error`) rather than slowed down.
 

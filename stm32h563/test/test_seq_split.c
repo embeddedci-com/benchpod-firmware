@@ -2243,6 +2243,15 @@ static void test_cap_run(void)
     /* an overflow: nothing kept, the run completes */
     g_cap_poll_rc = -SEQ_CAPE_OVERFLOW;
     CHECK(prep_cap(&r, prog, "{\"la\":[3]}", &e, &h) == 0, "prepare ovf: %s", e.msg);
+    {   /* the window covers a fault set switched on at the body's end, and its duration= */
+        seq_run_t q;
+        CHECK(prep_cap(&q, "def f(bp):\n    with fault_set(\"a\", duration=5 * ms):\n        bp.gpio(6).low()\n    try:\n"
+                           "        bp.gpio(3).high()\n        sleep(2 * ms)\n        fault_on(\"a\")\n    finally:\n        pass\n",
+                      "{\"la\":[3]}", &e, &h) == 0, "prepare fset window: %s | %s", e.msg, e.fix);
+        CHECK(q.cap.body_end_ns >= 7000000 && q.cap.body_end_ns < 7100000, "the window ends after the set's duration: %lld",
+              (long long)q.cap.body_end_ns);
+        seq_run_free(&q);
+    }
     seq_run_sync(&r);
     CHECK(r.result && strstr(r.result, "\"la_samples\":0,") && strstr(r.result, "\"reason\":\"overflow\"") && strstr(r.result, "\"ok\":true"), "overflow: %s", r.result ? r.result : "");
     g_cap_poll_rc = 0;
