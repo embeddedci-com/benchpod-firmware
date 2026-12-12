@@ -27,6 +27,7 @@ typedef struct {
     void (*exec)(int conn, const char *json, char *reply, size_t cap);
     bool (*gate)(int conn, const char *verb, const char *json, char *code, size_t ccap, char *why, size_t wcap);
     uint32_t (*ticks)(void);
+    uint32_t (*us)(void);   /* seq_hooks_t.us; NULL: none */
     void (*idle)(void);
     int (*wire)(const char *name, char *out, size_t cap);
     void *(*alloc)(size_t n);

@@ -4194,15 +4194,19 @@ function) is refused with `BP0099` (`seq_not_supported_yet`); a typo, and forms 
 language here (`x += 1`, a conditional expression, chained comparisons), get `BP0097` (`seq_compile_error`).
 Both name the line and give a fix.
 
-`and` and `or` give `True` or `False` (1 or 0), and both sides are evaluated, also when the left side
-already decides. Where Python would give one of the operands instead (`d or 5 * ms` is `5 * ms` when `d` is
-0), the expression is refused with `BP0099`: use `and` and `or` as conditions (`if`, `while`, `check`,
-`not`) or between comparisons (`v > 1 and v < 3`), and pick a value with an `if` statement. A division or
-modulo on the right of `and` or `or` by a value that can be 0 is refused too (`n != 0 and 10 / n > 1` would
-fail when `n` is 0): test the divisor in an `if` first. So are a bit operator, a shift, `~` and a power that is
-not a whole number on the right side when they use a value read during the run (`v > 1 and (v & 1) == 0`: `v`
-may not be whole). A read on the right side (`if ready and bp.gpio(5).read():`) always runs, also when the
-left side decides: put it in its own `if` when it should not.
+An `if` or `elif` condition that is a chain of `and` (`if ready and bp.gpio(5).read():`, no `or` outside
+brackets) stops at the first part that is false, as in Python: the parts after it, their reads included, do
+not run, and they may divide by a value that the part before tests (`if n != 0 and 10 / n > 1:`).
+
+Anywhere else (`while`, `check`, an assignment, a condition with `or`), `and` and `or` give `True` or `False`
+(1 or 0) and both sides are evaluated, also when the left side already decides. Where Python would give one of
+the operands instead (`d or 5 * ms` is `5 * ms` when `d` is 0), the expression is refused with `BP0099`: use
+`and` and `or` as conditions (`if`, `while`, `check`, `not`) or between comparisons (`v > 1 and v < 3`), and
+pick a value with an `if` statement. There, a division or modulo on the right of `and` or `or` by a value that
+can be 0 is refused too (`check(n != 0 and 10 / n > 1, ...)` would fail when `n` is 0): test the divisor in an
+`if` first. So are a bit operator, a shift, `~` and a power that is not a whole number on the right side when
+they use a value read during the run (`v > 1 and (v & 1) == 0`: `v` may not be whole). A read on the right
+side of such an `and` or `or` always runs: write the condition as an `if` with `and` when it should not.
 
 Text cannot hold a 0 byte (`"\0"`, `"\x00"`): use bytes (`b"a\0b"`). A list of numbers (`[x, 1]`) may use
 names whose values are known before the run.
@@ -6086,7 +6090,7 @@ The CAN controller computes the CRC, so a corrupted frame has a valid CRC and a 
 DUT's end-to-end check sees it. Each rule counts `matched` (matching frames) and `applied` (frames
 skipped or corrupted); the first rule that applies to a frame decides. `"remove":N` removes the rule
 in slot N (the `rule` that `can_status` lists); `"remove":true` with `id`, `ext` and `action` removes
-the rules with those (`"remove":false` or `null` removes nothing: the rule is added). Rules stay over `can_start`; `can_stop` and
+the newest rule with those, so a rule added before it with the same id stays (`"remove":false` or `null` removes nothing: the rule is added). Rules stay over `can_start`; `can_stop` and
 `"clear":true` remove them all.
 
 Reply: the number of rules, `{"rules":1}`. [`can_status`](#can_status--state-and-counters) lists them:

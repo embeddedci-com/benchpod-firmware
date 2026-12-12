@@ -364,7 +364,7 @@ static void test_fuzz_flow(void)
     static const char junk[] = "()[]:=,.\"'\\\n\t #@*+-/%<>!0123456789abcxyzbp";
     for (unsigned si = 0; si < sizeof(k_flow) / sizeof(k_flow[0]); si++) {
         const size_t base = strlen(k_flow[si]);
-        good(k_flow[si], si == 0 ? 27u : 5u);   /* the corpus itself compiles */
+        good(k_flow[si], si == 0 ? 28u : 5u);   /* the corpus itself compiles (its `if ... and ...`: two branches) */
         for (unsigned it = 0; it < 6000; it++) {
             memcpy(buf, k_flow[si], base);
             size_t len = base;
@@ -410,8 +410,13 @@ static void test_flow(void)
     want_step(3, SQ_K_BRANCH, 6, 0); want_step(5, SQ_K_JUMP, 7, 0); want_step(6, SQ_K_CALL, -1, -1);
     good("def f(bp):\n    if True:\n        pass\n", 1);
     want_step(0, SQ_K_BRANCH, 1, 0);
-    /* a read in the condition becomes a step before the branch */
-    good("def f(bp):\n    if bp.adc_read(\"ext\") > 1.5 and bp.gpio(6).read() == 1:\n        bp.gpio(1).high()\n", 4);
+    /* a read in the condition becomes a step before the branch; a top `and` chain branches on each part, so the
+       second read comes after the first branch (it runs only when the first part holds) */
+    good("def f(bp):\n    if bp.adc_read(\"ext\") > 1.5 and bp.gpio(6).read() == 1:\n        bp.gpio(1).high()\n", 5);
+    want_step(0, SQ_K_CALL, -1, SQ_SF_RESULT); want_step(1, SQ_K_BRANCH, 5, 0); want_step(2, SQ_K_CALL, -1, SQ_SF_RESULT);
+    want_step(3, SQ_K_BRANCH, 5, 0);
+    /* with `or` at the top it stays one expression: both reads, then one branch */
+    good("def f(bp):\n    if bp.adc_read(\"ext\") > 1.5 or bp.gpio(6).read() == 1:\n        bp.gpio(1).high()\n", 4);
     want_step(0, SQ_K_CALL, -1, SQ_SF_RESULT); want_step(1, SQ_K_CALL, -1, SQ_SF_RESULT); want_step(2, SQ_K_BRANCH, 4, 0);
     /* nesting depth 4 */
     good("def f(bp, a=1):\n    if a:\n        if a:\n            if a:\n                if a:\n                    bp.ping()\n", 5);

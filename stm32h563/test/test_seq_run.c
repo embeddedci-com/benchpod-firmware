@@ -1382,7 +1382,7 @@ static void test_tasks(void)
     compile("def f(bp):\n    with task(name=\"a\"):\n        bp.gpio(1).high()\n    bp.gpio(1).low()\n");
     CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == SEQ_E_RESOURCE && !strcmp(e.bp, "LA1") && !strcmp(e.task, "a") &&
           !strcmp(e.otask, "body") && e.oline == 4, "shared pin: %d %s | %s %s", e.code, e.msg, e.task, e.otask);
-    CHECK(!strcmp(e.msg, "body (line 4) and a (line 3) both use LA1"), "shared pin wording: %s", e.msg);
+    CHECK(!strcmp(e.msg, "the body (line 4) and task a (line 3) both use LA1: only one of them may while both run"), "shared pin wording: %s", e.msg);
     /* before the task's start the body may use it */
     compile("def f(bp):\n    bp.gpio(1).low()\n    with task(name=\"a\"):\n        bp.gpio(1).high()\n    bp.gpio(2).low()\n");
     CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == 0, "before the task: %s", e.msg);
@@ -1437,6 +1437,79 @@ static long t_us_at(const char *s, unsigned nth)
         if (nth-- == 0) return strtol(p + 7, NULL, 10);
     return -1;
 }
+/* L13: a stretch of 40 s without a clock read (a command that blocks that long) keeps its 40 s: the counter wraps
+   every 17.18 s, and with the microsecond clock now_ext counts the wraps it cannot see (without it: 40 s mod 17.18 s) */
+static uint32_t f_us(void) { return (uint32_t)(g_clock / (SEQ_TICKS_PER_S / 1000000u)); }
+static void test_clock_long_stretch(void)
+{
+    for (int with_us = 0; with_us < 2; with_us++) {
+        seq_hooks_t h = k_hooks;
+        if (with_us) h.us = f_us;
+        reset();
+        compile("def main(bp):\n    bp.adc_read(\"ext\")\n    bp.gpio(1).high()\n");
+        g_adc_cost = 40ull * SEQ_TICKS_PER_S;
+        seq_run_t r; seq_err_t e;
+        CHECK(seq_prepare(&r, &h, g_prog, g_plen, "{}", NULL, &e) == 0, "prepare: %s", e.msg);
+        seq_run_sync(&r);
+        int64_t end = -1;
+        for (unsigned i = 0; i < r.nsteps; i++)
+            if (r.steps[i].kind == SQ_K_CALL && r.res[i].ran == 1) end = (int64_t)r.res[i].end_us;
+        if (with_us) CHECK(end >= 40000000 && end < 40100000, "40 s stretch: the last step ends at %lld us", (long long)end);
+        else CHECK(end >= 0 && end < 17200000, "without the us clock the wraps are lost (as before): %lld us", (long long)end);
+        seq_run_free(&r);
+        g_adc_cost = 0;
+    }
+}
+
+/* L12: `a and b` at the top of an if/elif condition short-circuits: b's read runs only when a holds */
+static unsigned calls_with(const char *s)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < g_ncalls; i++) n += strstr(g_calls[i].json, s) != NULL;
+    return n;
+}
+static void test_and_short_circuit(void)
+{
+    static const char *const src =
+        "def seq(bp, ready=0, gate=1):\n"
+        "    if ready and bp.adc_read(\"ext\") > 1:\n"
+        "        bp.ping()\n"
+        "    elif gate and not ready and bp.adc_read(\"ext\") > 5:\n"
+        "        bp.gpio(1).high()\n"
+        "    else:\n"
+        "        bp.power_status()\n";
+    static const struct { const char *args; unsigned reads; const char *ran; } k[] = {
+        { "{\"ready\":0,\"gate\":0}", 0, "power_status" },   /* neither arm reads */
+        { "{\"ready\":1,\"gate\":0}", 1, "ping" },           /* the first arm's read, then its block */
+        { "{\"ready\":0,\"gate\":1}", 1, "power_status" },   /* only the elif's read (3.3 V, not over 5) */
+    };
+    for (unsigned i = 0; i < sizeof(k) / sizeof(k[0]); i++) {
+        reset();
+        compile(src);
+        seq_run_t r; seq_err_t e;
+        CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, k[i].args, NULL, &e) == 0, "prepare %u: %s | %s", i, e.msg, e.fix);
+        seq_run_sync(&r);
+        CHECK(!r.failed && calls_with("adc_read") == k[i].reads && calls_with(k[i].ran) == 1, "%s: %u reads, %s ran %u times",
+              k[i].args, calls_with("adc_read"), k[i].ran, calls_with(k[i].ran));
+        seq_run_free(&r);
+    }
+    /* `or` at the top keeps the whole expression (both sides evaluated, as before) */
+    reset();
+    compile("def seq(bp, ready=1):\n    if ready or bp.adc_read(\"ext\") > 1000:\n        bp.ping()\n");
+    seq_run_t r; seq_err_t e;
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, "{}", NULL, &e) == 0, "prepare or: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(calls_with("adc_read") == 1 && calls_with("ping") == 1, "or: %u reads", calls_with("adc_read"));
+    seq_run_free(&r);
+    /* the right side of a split `and` may divide: it runs only when the left holds (refused before) */
+    reset();
+    compile("def seq(bp, n=0):\n    if n != 0 and 10 / n > 1:\n        bp.ping()\n");
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, "{}", NULL, &e) == 0, "prepare n != 0 and 10 / n: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(!r.failed && calls_with("ping") == 0, "n = 0: failed %d", r.failed);
+    seq_run_free(&r);
+}
+
 static void test_prints(void)
 {
     reset();
@@ -1476,6 +1549,8 @@ static void test_prints(void)
 int main(void)
 {
     test_prints();
+    test_clock_long_stretch();
+    test_and_short_circuit();
     test_calls();
     test_tasks();
     test_fault_sets();

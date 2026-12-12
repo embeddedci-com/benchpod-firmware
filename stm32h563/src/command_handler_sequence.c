@@ -11,6 +11,7 @@
 #include "bp_limits.h"
 #include "bp_log.h"
 #include "seq_clock.h"
+#include "stm32h5xx.h"        /* TIM2: the microsecond clock the run checks the counter against */
 #include "seq_cmd.h"
 #include "sensor_mgr.h"
 #include "seq_port.h"
@@ -38,6 +39,7 @@ static void p_exec(int conn, const char *json, char *reply, size_t cap) { comman
 static bool p_gate(int conn, const char *verb, const char *json, char *code, size_t cc, char *why, size_t wc)
 { return command_handler_seq_gate(conn, verb, json, code, cc, why, wc); }
 SEQ_PATH_TEXT static uint32_t p_ticks(void) { return seq_clock_ticks(); }
+SEQ_PATH_TEXT static uint32_t p_us(void) { return TIM2->CNT; }   /* the 1 MHz clock (pico_compat), a register: no flash fetch */
 static void p_idle(void)
 {
     watchdog_heartbeat(WD_TASK_WORKER, "worker");
@@ -199,7 +201,7 @@ static uint32_t p_heap_free(void) { return (uint32_t)xPortGetFreeHeapSize(); }
    flash read of the table took a cache line that the hard steps' code needs (timing.fpga.cache_misses 43 to 51
    between two steps 41 us apart, bench b0573c21). */
 static seq_ports_t k_ports = {
-    .compile = seq_port_compile, .prepare = seq_port_prepare, .result = seq_port_result, .exec = p_exec, .gate = p_gate, .ticks = p_ticks,
+    .compile = seq_port_compile, .prepare = seq_port_prepare, .result = seq_port_result, .exec = p_exec, .gate = p_gate, .ticks = p_ticks, .us = p_us,
     .idle = p_idle, .alloc = p_alloc, .release = p_free, .clock_acquire = p_clock_acquire, .clock_release = p_clock_release,
     .before_body = p_before_body,
     /* split_prep, split_session and wire_profile live in the seqp image: xip_seqp_mod.c sets them around prepare */

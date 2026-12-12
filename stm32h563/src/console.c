@@ -38,6 +38,7 @@ bool clock_on_hsi(void);   /* main.c */
 #include "esp_rom_job.h"     /* esp_rom_result_str */
 #include "bp_log.h"
 #include "seq_cmd.h"         /* seq_cmd_running: refuse what changes state while a sequence runs */
+#include "console_seq_guard.h"   /* console_seq_refused: which commands those are */
 #include "esp_hosted_spi.h"   /* stop the Wi-Fi transport before flashing the C3 */
 #include "esp_wifi_ctrl.h"    /* wifi-set / wifi-show provisioning */
 #include "config_store.h"
@@ -1673,14 +1674,6 @@ static const console_cmd_t k_console_cmds[] = {
 
 /* Runs on the hw worker (hw_worker_submit_console), the one task that drives the instrument
    hardware, so it takes no lock of its own: the worker runs one job at a time. */
-/* The console commands that only read: they still answer while a sequence runs (async, a timeline). */
-static bool console_seq_ok(const char *v)
-{
-    static const char *const ok[] = { "help", "status", "ping", "identity", "uid", "wifi-show", "lan-clients", "log", 0 };
-    for (const char *const *o = ok; *o; o++) if (!strcmp(*o, v)) return true;
-    return false;
-}
-
 void console_exec_hw(char *cmd, console_out_t out, void *ctx)
 {
     cmd += strspn(cmd, " \t");   /* leading blanks: the guard and the parsers below see the command word */
@@ -1689,11 +1682,7 @@ void console_exec_hw(char *cmd, console_out_t out, void *ctx)
        seq_running (BP0105): checked before any parsing, wifi-set's included */
     if (seq_cmd_running()) {
         char v[16];
-        size_t n = strcspn(cmd, " \t");
-        if (n >= sizeof(v)) n = sizeof(v) - 1u;
-        memcpy(v, cmd, n);
-        v[n] = '\0';
-        if (n && !console_seq_ok(v)) {
+        if (console_seq_refused(cmd, v, sizeof(v))) {
             op(out, ctx, "  %s refused: a sequence is running (BP0105 seq_running); try again when it ends\r\n", v);
             return;
         }
