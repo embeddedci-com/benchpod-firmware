@@ -106,7 +106,11 @@ static void test_odd_times_and_unsorted_frames(void)
 {
     /* a NaN and a huge time are clamped, not undefined; a frame listed after a later one is still seen in order */
     const char *o = sim(PULSE, RUN, "P 4 0:0 1e300:1\n");
-    CHECK(strstr(o, "\"cat\":\"wait_timeout\"") != NULL, "%s", o);
+    CHECK(strstr(o, "sim_bad_input") != NULL, "%s", o);
+    o = sim(PULSE, RUN, "U\nu inf 01\n");
+    CHECK(strstr(o, "sim_bad_input") != NULL, "%s", o);
+    o = sim(PULSE, RUN, "P 4 0:0 0.003:1\r\n");
+    CHECK(strstr(o, "\"status\":\"done\"") != NULL, "%s", o);
     o = sim(PULSE, RUN, "P 4 0:inf\n");
     CHECK(strstr(o, "sim_bad_input") != NULL, "%s", o);
     o = sim(PULSE, RUN, "U\nu nope 01\n");

@@ -83,6 +83,8 @@ const seqsim_err_t *seqsim_error(void) { return &g_err; }
 void seqsim_bind(const seq_run_t *r) { g_run = r; }
 
 /* ---- reading the world's text ---- */
+/* a stimulus time is a finite number of seconds, up to a million */
+static bool time_ok(double t) { return t == t && t >= -1e6 && t <= 1e6; }
 /* (a NaN, or a time past a million seconds, must not reach the double to integer conversion: undefined in C) */
 static uint64_t to_ticks(double t)
 {
@@ -91,8 +93,8 @@ static uint64_t to_ticks(double t)
     return (uint64_t)(t * (double)SEQ_TICKS_PER_S + 0.5);
 }
 
-static const char *skip_blanks(const char *p, const char *end) { while (p < end && (*p == ' ' || *p == '\t')) p++; return p; }
-static const char *tok_end(const char *p, const char *end) { while (p < end && *p != ' ' && *p != '\t') p++; return p; }
+static const char *skip_blanks(const char *p, const char *end) { while (p < end && (*p == ' ' || *p == '\t' || *p == '\r')) p++; return p; }
+static const char *tok_end(const char *p, const char *end) { while (p < end && *p != ' ' && *p != '\t' && *p != '\r') p++; return p; }
 
 static int hexval(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; }
 
@@ -140,7 +142,7 @@ static int load_series(const char *p, const char *end, int la, const char *name,
         *colon = '\0';
         char *te, *ve;
         const double secs = strtod(t, &te), val = strtod(colon + 1, &ve);
-        if (te == t || *te || ve == colon + 1 || *ve || secs != secs || val != val || val > 1e300 || val < -1e300) { snprintf(msg, cap, "a malformed input point"); return -1; }
+        if (te == t || *te || ve == colon + 1 || *ve || !time_ok(secs) || val != val || val > 1e300 || val < -1e300) { snprintf(msg, cap, "a malformed input point"); return -1; }
         point_t *pt = &W.pts[W.npts++];
         pt->t = to_ticks(secs);
         pt->v = val;
@@ -182,7 +184,7 @@ int seqsim_load(const char *stim, size_t n, char *msg, size_t cap)
                 if (W.nuev >= MAX_UART_EV || put_hex(h, he, &off, &len) != 0) { snprintf(msg, cap, "a malformed uart input"); return -1; }
                 char *ue;
                 const double us = strtod(a, &ue);
-                if (ue != ae || us != us) { snprintf(msg, cap, "a malformed uart input"); return -1; }
+                if (ue != ae || !time_ok(us)) { snprintf(msg, cap, "a malformed uart input"); return -1; }
                 W.uev[W.nuev++] = (uev_t){ to_ticks(us), off, len, 0 };
                 W.has_uart = true;
             } else if (kind == 'c') {
@@ -195,7 +197,7 @@ int seqsim_load(const char *stim, size_t n, char *msg, size_t cap)
                 const double ct = strtod(a, &e1);
                 const unsigned long cid = strtoul(b, &e2, 10);
                 const long cext = strtol(c, &e3, 10);
-                if (e1 != ae || e2 != be || e3 != ce || ct != ct || cid > 0x1FFFFFFFul) { snprintf(msg, cap, "a malformed can input"); return -1; }
+                if (e1 != ae || e2 != be || e3 != ce || !time_ok(ct) || cid > 0x1FFFFFFFul) { snprintf(msg, cap, "a malformed can input"); return -1; }
                 W.cev[W.ncev++] = (cev_t){ to_ticks(ct), (uint32_t)cid, (uint8_t)(cext != 0), (uint8_t)len, off };
                 W.has_can = true;
             } else if (kind == 'R') {
