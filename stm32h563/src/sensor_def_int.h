@@ -224,6 +224,16 @@ double sd_op_binary(int op, double a, double b);
 double sd_op_unary(int op, double a);
 int    sd_builtin_num(int id, const double *a, unsigned n, double *out);   /* numeric built-ins */
 int64_t sd_to_i64(double v);
+
+/* solve(): the search over one function, behind a callback (sensor_def_vm.c).  ev returns 0 or an error. */
+typedef int (*sd_solve_ev_t)(void *ctx, int64_t x, double *v);
+#define SD_SOLVE_RETRY   1       /* sd_solve_fast: could not prove it matches the bisection, run that */
+#define SD_SOLVE_NOMONO  (-1000) /* sd_solve_bisect: the function is not monotonic */
+/* *chord: the change of f per code over [lo, hi], a first guess of the slope for the next search. */
+int sd_solve_bisect(sd_solve_ev_t ev, void *ctx, int64_t lo, int64_t hi, double target, int64_t *best, double *chord);
+/* hint: where to start looking (the last answer, moved along the slope); slope: f per code, from the searches before. */
+int sd_solve_fast(sd_solve_ev_t ev, void *ctx, int64_t lo, int64_t hi, double target, bool hinted, int64_t hint,
+                  double slope, int64_t *best);
 double sd_sat(double v, int bits, bool is_signed);    /* round half away, clamp */
 double sd_wrap(double v, int bits, bool is_signed);   /* truncate, wrap */
 /* Number formatting for templates: returns chars written (no NUL), out of space -> cap+1. */
