@@ -499,7 +499,7 @@ static int tasks_cross(seq_run_t *r, seq_err_t *e)
             int64_t x, y;
             if ((lane_of(&r->steps[j]) > 0 && j > i) || (r->steps[j].sf & SEQ_S5_FLOAT) || !concurrent(r, i, j) || !busy_of(r, &r->steps[j], &x, &y) ||
                 !(x < b && a < y)) continue;
-            char m[SEQ_MSG_MAX], n1[24], n2[24], t1[24], t2[24];
+            char m[SEQ_MSG_MAX + 64], n1[24], n2[24], t1[24], t2[24];   /* perr keeps what fits */
             lane_name(r, lane_of(&r->steps[i]), n1, sizeof(n1));
             lane_name(r, lane_of(&r->steps[j]), n2, sizeof(n2));
             seq_fmt_us((double)((ns_of(r->steps[i].t) > ns_of(r->steps[j].t) ? ns_of(r->steps[i].t) - ns_of(r->steps[j].t) : ns_of(r->steps[j].t) - ns_of(r->steps[i].t)) / 1000), t1, sizeof(t1));

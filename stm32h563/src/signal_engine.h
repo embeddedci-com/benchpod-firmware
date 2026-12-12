@@ -67,8 +67,9 @@ uint32_t dac_generated_rate_hz(void);
 bool signal_engine_dac_run_bit(void);
 #endif
 /* A W25Q session's quiesce (an XIP image load, the EMI run log): stops the DAC only when a deep replay (the one DAC
-   source that masters the PSRAM bus) is resident; else waits only for no capture busy and the writer drained, and a
-   waveform from the BRAM table, a loop or held channels go on playing. true = it stopped the DAC. */
+   source that masters the PSRAM bus) is resident or something other than generate's waveform plays (a held level's
+   or a loop's stream); else waits only for no capture busy and the writer drained, and the waveform plays on. Held
+   quad-DAC channels are frames, not a stream: they stay. true = it stopped the DAC. */
 bool signal_engine_quiesce_psram_keep_dac(void);
 int dac_generate16(wave16_shape_t shape, float freq, double amp, double mid,
                    uint32_t duration_ms, float sample_rate_hz);
