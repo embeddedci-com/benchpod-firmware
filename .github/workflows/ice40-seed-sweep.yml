@@ -96,7 +96,9 @@ jobs:
           # Authenticated release lookups, as in test.yml: the anonymous API limit (60 an hour) is
           # shared per runner IP, and the sweep failed on it before running a seed.
           github-token: ${{ github.token }}
-          version: '2026-05-13'   # keep in step with test.yml
+          version: '2026-11-14'   # keep in step with test.yml
+      - name: Toolchain versions
+        run: yosys --version && nextpnr-ice40 --version
       - name: Synthesize
         run: make -C ice40 bench_pod_fpga_vbench_pod_${{ matrix.image }}.json
       - name: Sweep
