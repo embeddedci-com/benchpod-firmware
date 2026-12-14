@@ -14,7 +14,9 @@ Private key file (JSON, mode 0600):  {"lms": 6, "lmots": 4, "I": "<32 hex>", "se
 State file (<key>.state, JSON):      {"next_q": N, "pub": "<112 hex>"}
 Public key (56 bytes, as in RFC 8554): u32 lms type || u32 lmots type || I (16) || root (32)
 """
+from contextlib import contextmanager
 import hashlib
+import tempfile
 import json
 import os
 import struct
@@ -154,13 +156,16 @@ def _write_private(path, data, mode=0o600):
 
 
 def _write_atomic(path, data):
-    tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(data)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(prefix=".counter-", dir=os.path.dirname(os.path.abspath(path)))
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
     dfd = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY)
     try:
         os.fsync(dfd)
@@ -193,15 +198,32 @@ def load_private(path):
 
 def read_state(path):
     with open(path + ".state") as f:
-        return json.load(f)
+        st = json.load(f)
+    q = st.get("next_q")
+    if type(q) is not int or not 0 <= q <= LEAVES:
+        raise SystemExit("invalid LMS counter")
+    return st
+
+
+@contextmanager
+def _counter_lock(path):
+    # Lock the immutable key inode. Atomic state replacement changes the state inode.
+    try:
+        import fcntl
+    except ImportError:
+        raise SystemExit("LMS signing and counter recovery require a POSIX signing host")
+    with open(path, "rb") as key:
+        if os.path.islink(path) or os.fstat(key.fileno()).st_nlink != 1 or os.path.islink(path + ".state"):
+            raise SystemExit("refusing an aliased LMS key or counter")
+        fcntl.flock(key.fileno(), fcntl.LOCK_EX)
+        yield
 
 
 class Signer:
     """Signs with the key at `path`, one fresh one-time key per message.
 
     The counter is advanced and synced to disk before the signature is computed, so a crash can
-    only skip a one-time key, never reuse one. Run one Signer per key at a time (the release CI
-    job is the only signer of a release key)."""
+    only skip a one-time key, never reuse one. Counter reservations serialize locally. Never use copies of the same key on different hosts."""
 
     def __init__(self, path):
         self.path = path
@@ -219,13 +241,23 @@ class Signer:
     def remaining(self):
         return LEAVES - read_state(self.path)["next_q"]
 
-    def sign(self, msg):
+    def _reserve(self):
+        with _counter_lock(self.path):
+            return self._advance()
+
+    def _advance(self):
         st = read_state(self.path)
+        if bytes.fromhex(st["pub"]) != self.pub:
+            raise SystemExit("LMS public key changed before counter reservation")
         q = int(st["next_q"])
         if q >= LEAVES:
             raise SystemExit(f"{self.path}: all {LEAVES} one-time keys are used: make a new LMS key")
         st["next_q"] = q + 1
         _write_atomic(self.path + ".state", json.dumps(st) + "\n")   # before the signature exists
+        return q
+
+    def sign(self, msg):
+        q = self._reserve()
         if self._tree is None:
             self._tree = _tree(self.I, self.seed)
             if self._tree[1] != self.pub[24:]:
@@ -349,6 +381,13 @@ def recover_state(path, qs, margin=50, write=True):
     """next_q from the published signatures: max(q) + 1 + margin (margin alone when none were
     published), never below the local counter. Returns (old next_q or None, new next_q). With
     write, the state file is (re)written atomically."""
+    if type(margin) is not int or margin < 0:
+        raise SystemExit("recovery margin must be non-negative")
+    with _counter_lock(path):
+        return _recover_locked(path, qs, margin, write)
+
+
+def _recover_locked(path, qs, margin, write):
     pub = public_of(path)
     try:
         st = read_state(path)
