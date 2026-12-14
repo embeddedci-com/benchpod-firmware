@@ -764,12 +764,12 @@ build/test_esp_rom_job: $(ESPROMJOB_SRCS)
 
 build/test_ota: $(OTA_SRCS) mocks/mock_ota_psram.h mocks/mock_w25q.h
 	@mkdir -p build
-	$(CC) $(CFLAGS) $(MONO_INC) $(LMS_FLAGS) $(OTA_SRCS) -lm -o $@
+	$(CC) $(CFLAGS) -Ishim_rtos $(MONO_INC) $(LMS_FLAGS) $(OTA_SRCS) -lm -o $@
 
 # Format 2 manifests over OTA: the same sources with test_ota_pq.c in place of test_ota.c.
 build/test_ota_pq: $(subst test_ota.c,test_ota_pq.c,$(OTA_SRCS)) vectors/fwsign2_vectors.h mocks/mock_ota_psram.h
 	@mkdir -p build
-	$(CC) $(CFLAGS) $(MONO_INC) $(LMS_FLAGS) $(subst test_ota.c,test_ota_pq.c,$(OTA_SRCS)) -lm -o $@
+	$(CC) $(CFLAGS) -Ishim_rtos $(MONO_INC) $(LMS_FLAGS) $(subst test_ota.c,test_ota_pq.c,$(OTA_SRCS)) -lm -o $@
 
 build/test_pod_policy: $(PODPOL_SRCS)
 	@mkdir -p build

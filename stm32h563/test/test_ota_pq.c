@@ -79,6 +79,11 @@ static void test_format2(void)
     int swapped = find("format 2 LMS signature of another manifest");
     int f1 = find("format 1 still accepted");
 
+    extern int shim_rtos_fail_after;
+    shim_rtos_fail_after = 0;
+    CHECK(stage(fw, OTA_TARGET_FIRMWARE, FW_SIGN_PQ_TAIL_LEN, false) == -1, "allocation failure");
+    CHECK(strcmp(ota_error(), "out of memory") == 0, "error: %s", ota_error());
+
     CHECK(stage(fw, OTA_TARGET_FIRMWARE, FW_SIGN_PQ_TAIL_LEN, false) == 0, "good firmware: %s", ota_error());
     CHECK(strcmp(ota_sig_result(), "ok") == 0, "result %s", ota_sig_result());
     CHECK(ota_received() == ota_size() + FW_SIGN_PQ_TAIL_LEN, "received %lu", (unsigned long)ota_received());
