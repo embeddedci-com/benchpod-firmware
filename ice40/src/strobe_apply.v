@@ -107,7 +107,7 @@ module strobe_apply #(
     reg armed, loading;
     reg  [7:0] mem [0:63];
     // one pointer: the load's write address, then the replay's read address (never both at once)
-    reg  [6:0] wp;               // 64: the end of the buffer (later bytes are dropped; the replay stops)
+    wire [6:0] wp;               // 64: the end of the buffer (later bytes are dropped; the replay stops)
     reg  [7:0] rdata;
     // The replayed byte and the mux select from fabric flops of their own: the decoder's paths into the
     // clk48 crossings (loop_arm_cdc, dac_wr_cdc) start at a flop, not at the block RAM's slow output or at
@@ -127,22 +127,22 @@ module strobe_apply #(
     // v72: validate the entire arm before making any frame executable. A zero
     // ends the list only at a frame boundary. Bytes after it are padding.
     // A full 64-byte buffer is legal if the last frame is complete.
-    reg [5:0] remaining;
     reg ended, rejected;
+    wire [5:0] remaining;
+    wire take = loading && ld_we && !ended;
     wire incomplete = rejected | (remaining != 0);
     always @(posedge clk) begin
         if (rst || arm_begin) begin
-            remaining <= 0;
             ended <= 0;
             rejected <= 0;
         end else if (loading) begin
             if (!s_cs_active) rejected <= incomplete;
-            else if (ld_we && !ended) begin
+            else if (take) begin
                 if (wp[6]) rejected <= 1;
-                else if (remaining != 0) remaining <= remaining - 1'b1;
-                else if (s_rx_byte == 0) ended <= 1;
-                else if (|s_rx_byte[7:6]) rejected <= 1;
-                else remaining <= s_rx_byte[5:0];
+                else if (remaining == 0) begin
+                    if (s_rx_byte == 0) ended <= 1;
+                    if (|s_rx_byte[7:6]) rejected <= 1;
+                end
             end
         end
     end
@@ -209,34 +209,52 @@ module strobe_apply #(
     localparam [1:0] R_GAP = 2'd0, R_BYTE = 2'd1, R_HOLD = 2'd2;
     reg [1:0] rst_s;             // replay state
     reg [2:0] tmr;
-    reg [5:0] nb;                // bytes left in this frame
-    reg       inc, cs_r, rv_r;
+    reg inc, cs_r, rv_r;
+    // Load and replay never overlap. Share one length counter. Its input
+    // comes from the SPI byte on load and the RAM on replay.
+    wire length_read = active && rst_s == R_GAP && tmr == 0;
+    wire send_byte = active && rst_s == R_BYTE && tmr == 0;
+    lc_counter #(.W(6)) length_i (
+        .clk(clk), .rst(rst | arm_begin),
+        .load((take && remaining == 0) || length_read),
+        .val(loading ? s_rx_byte[5:0] : rdata[5:0]),
+        .en(take || send_byte), .hold0(1'b0), .q(remaining), .co()
+    );
+
+    // One increment per load byte, length, replay byte or frame end.
+    wire advance = loading ? (ld_we && !wp[6]) :
+                   active && ((rst_s == R_BYTE) ? (inc && tmr == P / 2) : tmr == 0);
+    lc_counter #(.W(7), .UP(1)) address_i (
+        .clk(clk), .rst(rst || (!loading && !active)),
+        .load(1'b0), .val(7'b0), .en(advance), .hold0(1'b0), .q(wp), .co()
+    );
+
+    // Only the mux and active flops need the combinational trigger. Park
+    // the serializer in its initial state while idle, including the go edge.
     always @(posedge clk) begin
-        rv_r <= 1'b0;
-        if (rst) begin
-            active <= 1'b0; msel <= 1'b0; cs_r <= 1'b0; inc <= 1'b0; wp <= 7'd0; tmr <= 3'd0; rst_s <= R_GAP;
-        end else if (arm_begin | go) begin
-            active <= go; msel <= go; cs_r <= 1'b0; inc <= 1'b0; wp <= 7'd0; tmr <= 3'd1; rst_s <= R_GAP;
-        end else if (loading) begin
-            if (ld_we && !wp[6]) wp <= wp + 7'd1;
-        end else if (active) begin
-            if (tmr != 3'd0) tmr <= tmr - 3'd1;
+        if (rst || (length_read && (wp[6] || rdata == 0))) begin
+            active <= 0; msel <= 0;
+        end else if (go) begin
+            active <= 1; msel <= 1;
+        end
+        rv_r <= !rst && send_byte;
+        if (rst || !active) begin
+            cs_r <= 0; inc <= 0; tmr <= 1; rst_s <= R_GAP;
+        end else begin
+            // P is a power of two. Reload on zero, including the gap.
+            tmr <= tmr == 0 ? P - 1 : tmr - 1'b1;
             case (rst_s)
-                R_GAP: if (tmr == 3'd0) begin
-                    if (wp[6] || rdata == 8'd0) begin active <= 1'b0; msel <= 1'b0; end   // the end of the armed frames (the 0 byte)
-                    else begin
-                        nb <= rdata[5:0]; wp <= wp + 7'd1; cs_r <= 1'b1; tmr <= P - 1; rst_s <= R_BYTE;
-                    end
+                R_GAP: if (tmr == 0 && !wp[6] && rdata != 0) begin
+                    cs_r <= 1; rst_s <= R_BYTE;
                 end
                 R_BYTE: begin
-                    if (inc && tmr == P / 2) begin wp <= wp + 7'd1; inc <= 1'b0; end
-                    if (tmr == 3'd0) begin
-                        rv_r <= 1'b1; nb <= nb - 6'd1; tmr <= P - 1;
-                        if (nb == 6'd1) rst_s <= R_HOLD; else inc <= 1'b1;
+                    if (inc && tmr == P / 2) begin inc <= 0; end
+                    if (tmr == 0) begin
+                        if (remaining == 1) rst_s <= R_HOLD; else inc <= 1;
                     end
                 end
-                default: if (tmr == 3'd0) begin   // R_HOLD: the last byte held, then chip select off
-                    cs_r <= 1'b0; wp <= wp + 7'd1; tmr <= P - 1; rst_s <= R_GAP;
+                default: if (tmr == 0) begin
+                    cs_r <= 0; rst_s <= R_GAP;
                 end
             endcase
         end
