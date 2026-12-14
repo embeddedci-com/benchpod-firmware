@@ -666,3 +666,38 @@ Values below are final routed figures. The two cross-domain columns are maximum 
 | deep | 12 | Linux | 55.35 | 27.14 | 13.68 | 6.12 |
 | emu | 6 | local | 68.16 | 27.71 | 12.25 | 5.47 |
 | emu | 6 | Linux | 64.00 | 29.67 | 12.57 | 6.77 |
+
+## v72 with Yosys 0.71 (2026-12-14)
+
+The first 0.71 synthesis left only flattened aliases for the 24 MHz clock.
+nextpnr ignored the missing `clk` constraint and targeted 12 MHz. The synthesis
+script now preserves `top/clk`. Before placement, the pad checker verifies
+that this net connects the global buffer output to every LA output clock.
+ABC9, the RTL, the protocol version and all four timing limits are unchanged.
+
+Seeds 1–64 ran on Apple silicon (Homebrew Yosys 0.71, nextpnr-ice40 0.10)
+and [Linux](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/49408780568)
+(OSS CAD Suite 2026-11-14, Yosys 0.71+34). The previous loop pin 14 missed
+48 MHz on Linux. Deep pin 12 exceeded the local 15 ns crossing limit.
+Each pin and fallback below passed on both platforms.
+
+| Image | Local passes | Linux passes | Joint passes | Pin | Fallbacks |
+|---|---:|---:|---:|---:|---|
+| loop | 38 | 35 | 21 | 55 | 11, 37 |
+| deep | 24 | 35 | 12 | 50 | 59, 48, 37 |
+| emu | 60 | 61 | 57 | 8 | 5, 4, 6 |
+
+| Image | Seed | Toolchain | clk48 MHz | clk MHz | clk → clk48 ns | clk48 → clk ns |
+|---|---:|---|---:|---:|---:|---:|
+| loop | 55 | local | 54.09 | 29.72 | 11.45 | 10.55 |
+| loop | 55 | Linux | 55.05 | 29.65 | 12.80 | 6.87 |
+| deep | 50 | local | 54.95 | 28.87 | 13.97 | 8.40 |
+| deep | 50 | Linux | 52.76 | 28.89 | 13.87 | 5.58 |
+| emu | 8 | local | 58.99 | 29.11 | 11.31 | 4.39 |
+| emu | 8 | Linux | 62.91 | 28.45 | 13.13 | 6.98 |
+
+The local images from ed512532 passed 360 edge timing trials on benchpod-30a9f1,
+including 82 deferred edges and 90 two-output restores. Direct latency was
+1.333 µs and the largest absolute timestamp error was 0.115 µs. All seven
+SDK checks passed, including deep DAC replay during capture. The promoted
+binaries match the three tested firmware blobs byte for byte.
