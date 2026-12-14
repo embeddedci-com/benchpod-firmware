@@ -34,6 +34,7 @@ leave a DAC output, a pull-up or a sensor emulation running: `dac_stop` and a po
 | `wait_bench.py` | `wait_for` and `start_on` on edges, timeouts, refusals |
 | `fset_bench.py` | Fault sets: `fault_on`/`fault_off`, `when=`/`until=`/`duration=` on sampled conditions, refusals |
 | `edge_bench.py` | Edge-switched fault sets (`rising`/`falling`/`edge`), forced deferral, the edge latch, refusals, two-output timed restores (item 6) |
+| `hard_soak.py` | Analog pod, LA6 isolated, both DUT supplies off. 40 cycles by default, each with 96 timed steps across all three images and deep replay during capture. Requires NumPy. |
 | `stim_bench.py` | `stimulus(...)` on an emulated sensor |
 | `dacstim_bench.py` | `stimulus(...)` on a DAC output |
 | `capstep_bench.py` | `bp.capture(...)` as a step of a sequence |
