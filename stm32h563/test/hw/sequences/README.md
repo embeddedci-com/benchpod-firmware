@@ -33,7 +33,7 @@ leave a DAC output, a pull-up or a sensor emulation running: `dac_stop` and a po
 | `flow_bench.py` | `if`, `for`, `while` with deadlines, UART and ADC waits |
 | `wait_bench.py` | `wait_for` and `start_on` on edges, timeouts, refusals |
 | `fset_bench.py` | Fault sets: `fault_on`/`fault_off`, `when=`/`until=`/`duration=` on sampled conditions, refusals |
-| `edge_bench.py` | Edge-switched fault sets (`rising`/`falling`/`edge`), forced deferral, the edge latch, refusals |
+| `edge_bench.py` | Edge-switched fault sets (`rising`/`falling`/`edge`), forced deferral, the edge latch, refusals, two-output timed restores (item 6) |
 | `stim_bench.py` | `stimulus(...)` on an emulated sensor |
 | `dacstim_bench.py` | `stimulus(...)` on a DAC output |
 | `capstep_bench.py` | `bp.capture(...)` as a step of a sequence |
