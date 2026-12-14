@@ -86,6 +86,34 @@ static void test_update_and_rollback(void)
     CHECK(r.restored == 3 && live_is(0));
 }
 
+static void test_verified_rollback(void)
+{
+    const blob_manifest_t *want[] = { &man[0], &man[1], &man[2] };
+    mock_w25q_reset();
+    CHECK(blob_store_load() == 0);
+    CHECK(!xip_keep_prepare(-1, want));
+    CHECK(!xip_keep_prepare(0, want));
+    install(0);
+    CHECK(xip_keep_prepare(0, want));
+    CHECK(xip_keep_prepare(1, want));
+    /* Header and digest still match, but the payload changed. */
+    uint32_t off = blob_slot_base(BLOB_XIP_SEQ_K0) + BLOB_HDR_SIZE + 12;
+    mock_w25q[off] ^= 1;
+    CHECK(blob_store_verify(BLOB_XIP_SEQ_K0) != 0);
+    CHECK(xip_keep_prepare(0, want));
+    CHECK(blob_store_verify(BLOB_XIP_SEQ_K0) == 0);
+    mock_w25q[off] ^= 1;
+    mock_w25q[blob_slot_base(BLOB_XIP_SEQ) + BLOB_HDR_SIZE] ^= 1;
+    CHECK(!xip_keep_prepare(0, want));
+    CHECK(xip_keep_prepare(1, want));   /* the other slot is intact */
+    install(1);
+    CHECK(!xip_keep_prepare(0, want));
+    CHECK(live_is(1));
+    CHECK(sync(0, 0).stale == 1);
+    CHECK(blob_store_verify(BLOB_XIP_SEQ) == 0); /* bad backup did not erase the new image */
+    CHECK(memcmp(blob_store_info(BLOB_XIP_SEQ)->sha256, man[5].sha256, 32) == 0);
+}
+
 static void test_no_slot(void)
 {
     mock_w25q_reset();
@@ -122,6 +150,7 @@ int main(void)
     make(0, LEN_XIP, 11); make(1, LEN_PROG, 12); make(2, LEN_XIP, 13);
     make(3, LEN_XIP, 21); make(4, LEN_PROG, 22); make(5, LEN_XIP, 23);
     test_update_and_rollback();
+    test_verified_rollback();
     test_no_slot();
     test_cut_during_restore();
     if (fails) { printf("test_xip_keep: %d FAILED\n", fails); return 1; }

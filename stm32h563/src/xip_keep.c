@@ -34,6 +34,20 @@ static int copy(blob_id_t from, blob_id_t to, const blob_manifest_t *want)
                             (void *)(uintptr_t)from);
 }
 
+bool xip_keep_prepare(int fw_slot, const blob_manifest_t *const want[XIP_KEEP_IMAGES])
+{
+    if (fw_slot != 0 && fw_slot != 1) return false;
+    for (unsigned i = 0; i < XIP_KEEP_IMAGES; i++) {
+        const blob_manifest_t *w = want[i];
+        if (!w || !w->len) continue;
+        blob_id_t keep = k_copy[fw_slot][i], live = k_live[i];
+        if (holds(keep, w) && blob_store_verify(keep) == 0) continue;
+        if (!holds(live, w) || blob_store_verify(live) != 0 || copy(live, keep, w) != 0)
+            return false;
+    }
+    return true;
+}
+
 xip_keep_result_t xip_keep_sync(int fw_slot, const blob_manifest_t *const want[XIP_KEEP_IMAGES])
 {
     xip_keep_result_t r = { 0, 0, 0 };
@@ -48,7 +62,7 @@ xip_keep_result_t xip_keep_sync(int fw_slot, const blob_manifest_t *const want[X
         blob_id_t keep = k_copy[fw_slot][i];
         if (live_ok) {
             if (!holds(keep, w) && copy(k_live[i], keep, w) == 0) r.saved++;
-        } else if (holds(keep, w) && copy(keep, k_live[i], w) == 0) {
+        } else if (holds(keep, w) && blob_store_verify(keep) == 0 && copy(keep, k_live[i], w) == 0) {
             r.restored++;
             LOG_I("[xip] %s: restored the image of this firmware from %s\n", blob_name(k_live[i]),
                   blob_name(keep));
