@@ -80,5 +80,6 @@ uint32_t fw_boot_loader_version(void);
 int  fw_boot_loader_has_key(uint8_t kind, size_t i);
 /* "confirmed", "trial", "pending", "rolled-back", "none", or "no-loader". */
 const char *fw_boot_state(void);
+const char *fw_boot_log_status(unsigned *remaining);
 
 #endif /* FW_BOOT_H */

@@ -7517,6 +7517,14 @@ keys, so a key with `false` signs nothing the pod can install until
 [`loader_update`](#loader_update--replace-the-boot-loader) brings a loader that has it.
 `loader_version` is the running loader's version.
 
+On current firmware `ota_status` includes `log_free`, the number of remaining 16-byte boot records
+including the rollback reserve, and `log_service`. Older builds omit both. Treat missing values as unknown.
+A compactable log can reclaim space. For a locked log, `ok` means at least 35 records remain,
+`low` means schedule service, and `required` means there is insufficient room for another update
+(16 records plus three when backup is needed). Hold updates on `unformatted` or `no-loader`
+and inspect the installation. Do not clear signing restrictions to reclaim space. These fields
+describe storage capacity only and never authorize an update.
+
 - **`require_pq`**: from now on only format 2 manifests (`.sig2`, Ed25519 and LMS,
   [firmware-signing.md](design/firmware-signing.md)) are accepted: an OTA with a format 1
   manifest gets `signature: format (this pod requires format 2: send the .sig2)`, and the loader

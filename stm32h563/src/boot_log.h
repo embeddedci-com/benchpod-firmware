@@ -178,6 +178,9 @@ int bl_app_check_running(const bl_io_t *io, bl_state_t *st, bool matches);
    bl_app_backup_slot() first (then bl_app_mark_backup), or the update has nothing to roll back to. */
 bool bl_app_needs_backup(const bl_state_t *st);
 /* Check before touching either W25Q firmware slot. */
+/* Physical records remaining, including the trial/rollback reserve. */
+unsigned bl_free_records(const bl_state_t *st);
+const char *bl_service_state(const bl_state_t *st);
 bool bl_app_update_room(const bl_state_t *st);
 uint8_t bl_app_backup_slot(const bl_state_t *st);
 /* The copy of the running image (sha256 `sha`) is in `slot`: pin it and make it the rollback
