@@ -442,6 +442,8 @@ void handle_calibrate(int conn_id, const char *json) {
         return;
     }
     cal_write_args_t args = { conn_id, json };
+    /* A load awaiting another chunk or replay already owns this connection's gate. */
+    const bool borrowed = heavy_owner_conn() == conn_id;
     if (!heavy_begin(conn_id)) return;
 #if defined(BENCHPOD_XIP_RAM)
     xip_err_t rc = xip_session_begin(XIP_IMG_MAINT);
@@ -456,7 +458,7 @@ void handle_calibrate(int conn_id, const char *json) {
 #else
     (void)cal_write_entry(&args);
 #endif
-    heavy_release(conn_id);
+    if (!borrowed) heavy_release(conn_id);
 }
 
 /* adc_range — the ADC input range (analog module v3r4 and later, relay K5; i2c_bus.h).

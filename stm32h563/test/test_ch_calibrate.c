@@ -41,7 +41,8 @@ void (send_ok_str)(int c, const char *p) { (void)c; snprintf(g_reply, sizeof(g_r
 void send_ok_large(int c, const char *p) { (void)c; snprintf(g_reply, sizeof(g_reply), "ok:%s", p); }
 void send_error(int c, const char *m) { (void)c; snprintf(g_reply, sizeof(g_reply), "err:%s", m); }
 static int depth;
-bool heavy_begin(int c) { (void)c; CHECK(!depth, "nested heavy"); depth++; return true; }
+int heavy_owner_conn(void) { return depth ? 0 : -1; }
+bool heavy_begin(int c) { (void)c; depth = 1; return true; }
 void heavy_release(int c) { (void)c; depth--; }
 #ifdef BENCHPOD_XIP_RAM
 #include "xip_session.h"
@@ -76,6 +77,10 @@ static void test_overlay(void) {
     handle_calibrate(0, "{\"clear\":true}");
     CHECK(error_code == BP_E_POD_BUSY && begins == 2 && !depth && !calls && !ends, "pool busy");
     refusal = XIP_OK;
+    depth = 1;
+    handle_calibrate(0, "{\"dac\":\"invalid\"}");
+    CHECK(depth == 1 && strstr(g_reply, "dac must be"), "lost load owner");
+    heavy_release(0);
 }
 #endif
 void cloud_client_request_caps_resend(void) {}
