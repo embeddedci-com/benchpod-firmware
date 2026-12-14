@@ -679,8 +679,11 @@ SEQ_COLD static void fs_edge_sync(seq_run_t *r, bool live)
     f.kind = SEQ_FK_FPGA;
     f.len = want ? x->elen[d] : 0u;
     if (f.len > sizeof(f.b) || (want && !r->hard_ok)) {
+        if (r->h.hard_edge) (void)r->h.hard_edge(r->h.ctx, 0);
+        if (r->h.hard_arm) (void)r->h.hard_arm(r->h.ctx, NULL);
         x->armed = SEQ_FSA_OFF;
         faultm(r, x->s[r->fs_edge].fset, SEQ_FM_FPGA);
+        md_update(r);
         return;
     }
     memcpy(f.b, x->eimg[d], f.len);

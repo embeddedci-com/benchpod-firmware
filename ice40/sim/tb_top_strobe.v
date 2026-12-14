@@ -415,6 +415,14 @@ module tb_top_strobe;
         check(st[0][4] && st[1] == ((n_prev+1)%16) && la[4] === 1'b1,
               "retry after long replay sees collision and exactly one apply");
 
+        // The external ARM opcode must never reach the loader during replay.
+        strobe_arm(64);
+        te1=$realtime; pulse(7); #(48*TCLK);
+        strobe_arm(0);
+        #(650*TCLK); strobe_status;
+        check(st[0][4] && !st[0][1] && st[1] == ((n_prev+2)%16) && la[4] === 1'b1 && t_chg[4] > te1 + 600*TCLK,
+              "overlapping disarm dropped, multi-frame replay completed");
+
         // Cover every ns of a clock, alternating levels and wrapping the count.
         n_prev = st[1];
         for (phase=0; phase<TCLK; phase=phase+1) begin
