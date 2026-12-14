@@ -154,12 +154,9 @@ jobs:
           # Authenticated release lookups: the anonymous API limit is shared per runner IP and the
           # gate-level matrix runs this step once per bench.
           github-token: ${{ github.token }}
-          # PIN yosys/nextpnr to the 0.65 toolchain the design is validated on. yosys 0.66's
-          # abc9 change places the up5k ~7 MHz worse (docs / ice40 LUT-optimization notes), which
-          # dropped the razor-thin deep-DAC-replay image's clk48 below 48 MHz on the drifting
-          # `latest` OSS CAD Suite. 2026-05-13 is the first build after yosys 0.65 (2026-05-12).
-          version: '2026-05-13'
-      - name: Toolchain versions (confirm the 0.65 pin)
+          # First available suite after Yosys 0.71. Keep the seed sweep in sync.
+          version: '2026-11-14'
+      - name: Toolchain versions (confirm the 0.71 pin)
         run: yosys --version && nextpnr-ice40 --version
       - name: Run gateware testbenches + protocol check
         # `test` also places loop and deep (multiboot), and images adds emu, always with PNR_STRICT=1: a fallback
@@ -272,7 +269,7 @@ jobs:
           # Authenticated release lookups: the anonymous API limit is shared per runner IP and the
           # gate-level matrix runs this step once per bench.
           github-token: ${{ github.token }}
-          version: '2026-05-13'
+          version: '2026-11-14'
       - name: RTL benches
         run: make -C motor-emulator/ecp5 test-rtl YOSYS=yosys
       # nextpnr fails the step when the 36 MHz clock constraint is not met
@@ -306,7 +303,7 @@ jobs:
           # Authenticated release lookups: the anonymous API limit is shared per runner IP and the
           # gate-level matrix runs this step once per bench.
           github-token: ${{ github.token }}
-          version: '2026-05-13'
+          version: '2026-11-14'
       - name: Gate-level bench ${{ matrix.bench }}
         env:
           BENCH: ${{ matrix.bench }}

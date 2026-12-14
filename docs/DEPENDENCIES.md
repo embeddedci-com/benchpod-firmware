@@ -34,7 +34,7 @@ another copy laid out like `lib/stm32cube/`.
 | ESP32-C3 esp-hosted slave: components | `esp32-hosted-slave/dependencies.lock` | see the lock file | `idf.py update-dependencies` in the pinned image. |
 | ESP32-C3 slave image | `esp32-hosted-slave/prebuilt/*.sha256` | the hash of the last build | Rebuild with `make -C stm32h563 fetch` after either row above changes. |
 | ARM GCC (CI, release) | `.github/workflows/stm32-build.yml`, `release-stm32.yml` | 13.3.Rel1 | Arm GNU Toolchain releases. |
-| OSS CAD Suite (yosys, nextpnr) | `.github/workflows/test.yml`, `ice40-seed-sweep.yml` | 2026-05-13 (yosys 0.65) | Stay on 0.65: yosys 0.66's abc9 change places the up5k about 7 MHz worse. A bump needs a seed sweep in both toolchains. |
+| OSS CAD Suite (yosys, nextpnr) | `.github/workflows/test.yml`, `ice40-seed-sweep.yml` | 2026-11-14 (Yosys 0.71+34) | Local iCE40 builds use Homebrew Yosys 0.71 and nextpnr-ice40 0.10. Keep ABC9 and sweep all three images locally and on Linux before updating either tool. |
 
 ## Open
 

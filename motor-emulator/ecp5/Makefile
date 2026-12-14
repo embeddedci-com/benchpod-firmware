@@ -12,7 +12,7 @@
 # One clock (36 MHz, PLL from the 12 MHz oscillator). The bitstream is loaded by BenchPod over
 # slave SPI (no configuration flash on the board); see README.md.
 
-TOOLS   ?= /opt/oss-cad-suite/bin
+TOOLS   ?= $(or $(wildcard $(HOME)/.local/opt/oss-cad-suite/bin),/opt/oss-cad-suite/bin)
 YOSYS   ?= $(TOOLS)/yosys
 NEXTPNR ?= $(TOOLS)/nextpnr-ecp5
 ECPPACK ?= $(TOOLS)/ecppack
@@ -112,8 +112,10 @@ tb_top: src/model_prog.hex src/sine1024.hex | $(BUILD)
 # ECP5 library has no behaviour for DP16KD (parameters only, its outputs read Z), so memories go
 # to LUT RAM here; block-RAM mapping itself is not covered. sim/mult18x18d_sim.v stands in for
 # the multiplier, which the library has only as a black box.
-$(BUILD)/gl_top.v: $(SRC) $(INC) | $(BUILD)
-	$(YOSYS) -q -l $(BUILD)/gl_top.log -p "read_verilog -DSIM -I src $(SRC); synth_ecp5 -nobram -top top; write_verilog -noattr $@"
+# The noise bench compares these two nets. Yosys 0.71 may keep only the
+# flattened motor_model alias for md_b. Preserve the probes in simulation.
+$(BUILD)/gl_top.v: $(SRC) $(INC) Makefile | $(BUILD)
+	$(YOSYS) -q -l $(BUILD)/gl_top.log -p "read_verilog -DSIM -I src $(SRC); setattr -set keep 1 top/md_b top/mdn_b; synth_ecp5 -nobram -top top; write_verilog -noattr $@"
 $(BUILD)/gl_model.v: src/motor_model.v $(INC) | $(BUILD)
 	$(YOSYS) -q -l $(BUILD)/gl_model.log -p "read_verilog -I src src/motor_model.v; synth_ecp5 -nobram -top motor_model; write_verilog -noattr $@"
 
