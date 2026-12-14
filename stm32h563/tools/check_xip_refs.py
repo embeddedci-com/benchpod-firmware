@@ -15,8 +15,8 @@
    the link map, when there is one): a pointer is aligned there, packed bytes across two entries
    are not (mbedTLS's md_info table reads 0x20098030, an address in the RAM window). A hit names
    its input section and object.
-2. Inside .xip, function addresses appear only in the table: XIP code hands no callback to
-   anything that could run it outside a session.
+2. Only the dispatch table and the sequence hooks cleared before session exit may
+   hold XIP function addresses.
 3. XIP objects (xip_mod_*.o, the prog image's protocol files, sensor_def_compile.o and
    sensor_def_expr.o, the LAN certificate writer and the mbedTLS writers it alone uses) have no
    .data or .bss.
@@ -156,7 +156,7 @@ SECTIONS {
   .xip_seqt 0x20080000 : AT(0x90531000) { *(.xip_seqt) }
 }
 """
-# Both images: the table first (its 12-byte header and 64 entries), then the XIP function wait at
+# Keep the synthetic wait address fixed with padding after a one-entry table at
 # 0x2009b10c.
 SELF_TEST_XIP = """
     .syntax unified
@@ -165,7 +165,8 @@ SELF_TEST_XIP = """
     .global xip_table, __xip_start, wait
 __xip_start:
 xip_table:
-    .space 12 + 4 * 64
+    .word 0x50495842, 1, 1, wait
+    .space 4 * 63
     .type wait, %function
     .thumb_func
 wait:
@@ -174,12 +175,17 @@ wait:
     .global xip_prog_table, __xip_prog_start
 __xip_prog_start:
 xip_prog_table:
-    .space 12 + 4 * 64
+    .word 0x50495842, 1, 1, prog_fn
+    .space 4 * 63
+    .thumb_func
+prog_fn:
+    bx lr
     .section .xip_seq,"ax"
     .global xip_seq_table, __xip_seq_start, seq_only
 __xip_seq_start:
 xip_seq_table:
-    .space 12 + 4 * 64
+    .word 0x50495842, 1, 1, seq_only
+    .space 4 * 63
     .space 64
     .type seq_only, %function
     .thumb_func
@@ -189,7 +195,8 @@ seq_only:
     .global xip_seqp_table, __xip_seqp_start, seqp_fn
 __xip_seqp_start:
 xip_seqp_table:
-    .space 12 + 4 * 64
+    .word 0x50495842, 1, 1, seqp_fn
+    .space 4 * 63
     .type seqp_fn, %function
     .thumb_func
 seqp_fn:
@@ -199,12 +206,20 @@ seqp_fn:
     .global xip_seqx_table, __xip_seqx_start
 __xip_seqx_start:
 xip_seqx_table:
-    .space 12 + 4 * 64
+    .word 0x50495842, 1, 1, seqx_fn
+    .space 4 * 63
+    .thumb_func
+seqx_fn:
+    bx lr
     .section .xip_seqt,"ax"
     .global xip_seqt_table, __xip_seqt_start
 __xip_seqt_start:
 xip_seqt_table:
-    .space 12 + 4 * 64
+    .word 0x50495842, 1, 1, seqt_fn
+    .space 4 * 63
+    .thumb_func
+seqt_fn:
+    bx lr
 """
 # What seqp_fn does in the default case (nothing), and in the overlay case (a call into the seq image,
 # which shares its addresses).
@@ -214,6 +229,8 @@ WAIT = 0x2009b10c
 SELF_TEST_CASES = (
     # (name, internal code, expected to fail, message the failure must carry); a name starting with
     # "overlay" links seqp_fn with a call into the seq image instead
+    ("callback just after table", ".thumb\n.text\n.global _start\n_start: bx lr\n", True, "callbacks are not allowed"),
+    ("invalid table entry", ".thumb\n.text\n.global _start\n_start: bx lr\n", True, "invalid entry"),
     ("overlay: a call from one image into another at the same addresses", """
     .syntax unified
     .thumb
@@ -284,14 +301,22 @@ def self_test():
         def path(n):
             return os.path.join(d, n)
         open(path("t.ld"), "w").write(SELF_TEST_LD)
-        for body, fn in ((XSEQP_DEFAULT, "xip.s"), (XSEQP_CROSS, "xipx.s")):
-            open(path(fn), "w").write(SELF_TEST_XIP.replace("XSEQP_BODY", body))
+        for body, fn in ((XSEQP_DEFAULT, "xip.s"), (XSEQP_CROSS, "xipx.s"),
+                         (XSEQP_DEFAULT, "callback.s"), (XSEQP_DEFAULT, "invalid.s")):
+            asm = SELF_TEST_XIP.replace("XSEQP_BODY", body)
+            if fn == "callback.s":
+                asm = asm.replace(".space 4 * 63", ".word wait\n    .space 4 * 62", 1)
+            if fn == "invalid.s":
+                asm = asm.replace("1, 1, wait", "1, 1, 0", 1)
+            open(path(fn), "w").write(asm)
             subprocess.run([prefix + "as", "-mcpu=cortex-m33", "-o", path(fn[:-2] + ".o"), path(fn)], check=True)
         for i, (name, src, want_fail, want_msg) in enumerate(SELF_TEST_CASES):
             open(path(f"c{i}.s"), "w").write(src)
             subprocess.run([prefix + "as", "-mcpu=cortex-m33", "-o", path(f"c{i}.o"), path(f"c{i}.s")], check=True)
             elf = path(f"c{i}.elf")
             xo = path("xipx.o") if name.startswith("overlay") else path("xip.o")
+            if name.startswith(("callback ", "invalid ")):
+                xo = path(name.split()[0] + ".o")
             subprocess.run([prefix + "ld", "-T", path("t.ld"), "-o", elf, path(f"c{i}.o"), xo], check=True)
             if not want_fail and "two instructions" in name:
                 # the case must really contain the look-alike word at a halfword offset
@@ -407,14 +432,32 @@ def main(elf, build):
                 where = f" (in {own[0]} of {own[1]}, +{own[2]:#x})" if own else ""
                 bad.append(f"{name}+{i:#x} ({vma + i:#010x}) holds the address of {all_syms[w]}{where}")
 
-    # Inside an image: function pointers only in its table.
+    # These hooks live only inside prepare_entry and tl_entry. Match the actual
+    # section's symbols because overlay addresses alias across different images.
+    hooks = {
+        "seqp": {"seq_pod_split_prep", "seq_pod_split_session", "seq_pod_wire", "seq_pod_pin_before"},
+        "seqt": {"seq_pod_tl_plan", "seq_pod_split_prep_x"},
+    }
     for img, sec, lo, size, funcs, _, tlo in info:
-        tsize = 12 + 4 * 64
         b = section_bytes(elf, sec)
-        for i in range(0, len(b) - 3, 2):
+        local = {a & ~1: n for a, n, is_f in syms_by_sec[sec] if is_f}
+        # The old 64-entry exemption also covered code and literals after short tables.
+        if tlo != lo or len(b) < 12:
+            bad.append(f"{sec}: missing or displaced dispatch table")
+            continue
+        magic, abi, count = struct.unpack_from("<III", b)
+        tsize = 12 + 4 * count
+        if magic != 0x50495842 or not abi or not count or tsize > len(b):
+            bad.append(f"{sec}: invalid dispatch header")
+            continue
+        for i in range(count):
+            entry = struct.unpack_from("<I", b, 12 + 4 * i)[0]
+            if not (entry & 1) or (entry & ~1) not in funcs or (entry & ~1) < lo + tsize:
+                bad.append(f"{sec}: invalid entry {i} ({entry:#x}), expected a local Thumb function")
+        for i in range(tsize, len(b) - 3, 2):
             w = struct.unpack_from("<I", b, i)[0]
-            if (w & 1) and (w & ~1) in funcs and not (tlo <= lo + i < tlo + tsize):
-                bad.append(f"{sec}+{i:#x} holds a pointer to the XIP function {all_syms[w & ~1]} (callbacks are not allowed)")
+            if (w & 1) and (w & ~1) in funcs and local[w & ~1] not in hooks.get(img, ()):
+                bad.append(f"{sec}+{i:#x} holds a pointer to the XIP function {local[w & ~1]} (callbacks are not allowed)")
 
     # Images that do not share addresses (memory-mapped builds) must not refer to each other at all;
     # the RAM overlay shares addresses, so the rule there is the table rule above plus the linker's

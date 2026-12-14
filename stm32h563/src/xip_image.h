@@ -42,8 +42,8 @@
  *  - Internal code reaches XIP code only through the table at the start of the image
  *    (xip_table_t): it reads the entry's address at run time, inside a session. No direct call,
  *    and no function pointer to XIP code in internal code or data.
- *  - XIP code passes no pointer to its own functions anywhere (a callback would be called from
- *    another task or an ISR, outside the session); only the table holds XIP function addresses.
+ *  - Only the table and the temporary sequence hooks in prepare_entry and tl_entry hold
+ *    XIP function addresses. Clear those hooks before returning from the session.
  *  - XIP objects (src/xip_mod_*.c, and the prog_<proto>.c and sensor_def_{compile,expr}.c files of the
  *    prog image) have no .data or .bss: their state lives in the session's context.
  *  - An image never refers to the other one (they share one RAM region, the adc_pool, in XIP_RAM=1 builds).

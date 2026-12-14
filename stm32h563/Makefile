@@ -621,6 +621,12 @@ $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS3))): CFLAGS += -Os
 COLD_OS_OBJS4 := bwp hmac_sha256 bwp_crypto bwp_id power_profile stm32h5xx_hal_xspi cloud_client scpi_server \
                  command_handler_can can_fault clk_sel
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS4))): CFLAGS += -Os
+# Command parsing, capture readback and peripheral setup. Keep net_server,
+# the I2C sequence poller, signal engine, GPIO, DMA and cryptographic loops at -O2.
+COLD_OS_OBJS5 := command_handler_uart command_handler_dap command_handler_capture \
+                 stm32h5xx_hal_fdcan stm32h5xx_hal_spi usb_flash usb_msc msc_host \
+                 altcp_tls_mbedtls_bp xip_session xip_image xspi_guard ice40_flash w25q
+$(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS5))): CFLAGS += -Os
 $(BUILD_DIR)/mbedtls/lms.o $(BUILD_DIR)/mbedtls/lmots.o: CFLAGS += -Os
 # monocypher (Ed25519 verify of a firmware image, X25519 for the pairing): once per update or session.
 $(BUILD_DIR)/monocypher.o $(BUILD_DIR)/monocypher-ed25519.o: CFLAGS += -Os
