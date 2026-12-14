@@ -105,6 +105,7 @@ def insn_bytes(elf, sec, lo, size):
 # (name, output section, table symbol, start symbol): one entry per image (src/xip_image.h)
 IMAGES = (
     ("usb", ".xip", "xip_table", "__xip_start"),
+    ("maint", ".xip_maint", "xip_maint_table", "__xip_maint_start"),
     ("prog", ".xip_prog", "xip_prog_table", "__xip_prog_start"),
     ("seq", ".xip_seq", "xip_seq_table", "__xip_seq_start"),
     ("seqp", ".xip_seqp", "xip_seqp_table", "__xip_seqp_start"),
@@ -112,7 +113,7 @@ IMAGES = (
     ("seqt", ".xip_seqt", "xip_seqt_table", "__xip_seqt_start"),
 )
 # The XIP objects of each image, by object file pattern, for the "no static state" rule.
-OBJECTS = ("xip_mod_*.o", "xip_prog_mod.o", "prog_updi.o", "prog_pic.o", "prog_c2.o", "prog_tpi.o", "prog_pdi.o", "prog_sbw.o",
+OBJECTS = ("xip_mod_*.o", "xip_maint_mod.o", "cal_write.o", "xip_prog_mod.o", "prog_updi.o", "prog_pic.o", "prog_c2.o", "prog_tpi.o", "prog_pdi.o", "prog_sbw.o",
            "sensor_def_compile.o", "sensor_def_expr.o", "sensor_stim_cc.o", "sensor_def_up.o", "xip_seq_mod.o", "seq_compile.o", "seq_lex.o", "seq_prep.o", "seq_result.o", "seq_eval.o",
            "xip_seqp_mod.o", "seq_eval_cc.o", "seq_pod_wire.o", "seq_cap_json.o", "seq_cap.o", "seq_frame.o",
            "xip_seqx_mod.o", "seq_cap_plan.o", "seq_fset.o", "seq_stim.o", "seq_prep_end.o", "seq_eval_x.o", "seq_frame_x.o", "xip_seqt_mod.o", "seq_tl.o", "seq_split_t.o", "seq_eval_t.o", "seq_frame_t.o", "seq_fm_t.o",
@@ -149,6 +150,7 @@ SECTIONS {
   .text 0x08000000 : { *(.text*) }
   .rodata : { *(.rodata*) }
   .xip 0x2009b000 : { *(.xip) }
+  .xip_maint 0x20080020 : AT(0x90211000) { *(.xip_maint) }
   .xip_prog 0x90241000 : { *(.xip_prog) }
   .xip_seq 0x20080000 : AT(0x90501000) { *(.xip_seq) }
   .xip_seqp 0x20080000 : AT(0x90511000) { *(.xip_seqp) }
@@ -170,6 +172,15 @@ xip_table:
     .type wait, %function
     .thumb_func
 wait:
+    bx lr
+    .section .xip_maint,"ax"
+    .global xip_maint_table, __xip_maint_start
+__xip_maint_start:
+xip_maint_table:
+    .word 0x50495842, 1, 1, maint_fn
+    .global maint_fn
+    .thumb_func
+maint_fn:
     bx lr
     .section .xip_prog,"ax"
     .global xip_prog_table, __xip_prog_start
@@ -229,6 +240,7 @@ WAIT = 0x2009b10c
 SELF_TEST_CASES = (
     # (name, internal code, expected to fail, message the failure must carry); a name starting with
     # "overlay" links seqp_fn with a call into the seq image instead
+    ("shifted overlay", ".thumb\n.text\n.global _start\n_start: bx lr\n", True, "calls maint_fn in the maint image"),
     ("callback just after table", ".thumb\n.text\n.global _start\n_start: bx lr\n", True, "callbacks are not allowed"),
     ("invalid table entry", ".thumb\n.text\n.global _start\n_start: bx lr\n", True, "invalid entry"),
     ("overlay: a call from one image into another at the same addresses", """
@@ -302,7 +314,7 @@ def self_test():
             return os.path.join(d, n)
         open(path("t.ld"), "w").write(SELF_TEST_LD)
         for body, fn in ((XSEQP_DEFAULT, "xip.s"), (XSEQP_CROSS, "xipx.s"),
-                         (XSEQP_DEFAULT, "callback.s"), (XSEQP_DEFAULT, "invalid.s")):
+                         ("bl maint_fn", "shifted.s"), (XSEQP_DEFAULT, "callback.s"), (XSEQP_DEFAULT, "invalid.s")):
             asm = SELF_TEST_XIP.replace("XSEQP_BODY", body)
             if fn == "callback.s":
                 asm = asm.replace(".space 4 * 63", ".word wait\n    .space 4 * 62", 1)
@@ -315,7 +327,7 @@ def self_test():
             subprocess.run([prefix + "as", "-mcpu=cortex-m33", "-o", path(f"c{i}.o"), path(f"c{i}.s")], check=True)
             elf = path(f"c{i}.elf")
             xo = path("xipx.o") if name.startswith("overlay") else path("xip.o")
-            if name.startswith(("callback ", "invalid ")):
+            if name.startswith(("callback ", "invalid ", "shifted ")):
                 xo = path(name.split()[0] + ".o")
             subprocess.run([prefix + "ld", "-T", path("t.ld"), "-o", elf, path(f"c{i}.o"), xo], check=True)
             if not want_fail and "two instructions" in name:
@@ -465,7 +477,7 @@ def main(elf, build):
     for img, sec, lo, size, funcs, _, tlo in info:
         code = None   # the instruction bytes of this image: a word across two instructions is no reference
         for img2, sec2, lo2, size2, funcs2, _, _ in info:
-            if img == img2 or lo == lo2:
+            if img == img2 or (lo < lo2 + size2 and lo2 < lo + size):
                 continue
             if code is None:
                 code = insn_bytes(elf, sec, lo, size)
@@ -477,7 +489,8 @@ def main(elf, build):
                 if lo2 <= (w & ~1) < lo2 + size2 and not (tlo <= lo + i < tlo + 12 + 4 * 64):
                     bad.append(f"{sec}+{i:#x} refers into the {img2} image")
 
-    # Images that share addresses (the RAM overlay): no call from one into a function of another.
+    # Overlapping RAM overlays (including maintenance at +8 KiB): no call
+    # from one into a function of another, even if their origins differ.
     tab = subprocess.run([OBJDUMP, "-t", elf], capture_output=True, text=True, check=True).stdout
     for img, sec, lo, size, funcs, _, tlo in info:
         own = {a & ~1 for a, n, f in syms_by_sec.get(sec, [])}
@@ -488,7 +501,7 @@ def main(elf, build):
                 a = int(m.group(1), 16) & ~1
                 extents.append((a, a + int(m.group(3), 16)))
         others = [(img2, sec2, {a & ~1: n for a, n, f in syms_by_sec.get(sec2, []) if f})
-                  for img2, sec2, lo2, size2, _, _, _ in info if img2 != img and lo2 == lo]
+                  for img2, sec2, lo2, size2, _, _, _ in info if img2 != img and lo < lo2 + size2 and lo2 < lo + size]
         if not others:
             continue
         d = subprocess.run([OBJDUMP, "-d", "--no-show-raw-insn", "-j", sec, elf], capture_output=True, text=True, check=True).stdout

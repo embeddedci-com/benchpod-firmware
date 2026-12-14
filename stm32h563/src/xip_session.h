@@ -14,7 +14,7 @@
  *    unmaps and maps again around them.
  *  - ram: a build with XIP_RAM=1 (the release default) links the images over the adc_pool (the
  *    shared sample buffer, adc_pool.h) instead; begin takes the pool (XIP_ERR_POOL_BUSY while a
- *    capture or upload uses it, and any kept trace is gone) and copies the slot there. Runs on any
+ *    capture or upload uses it, and any kept trace is gone except for scratch-only maintenance) and copies the slot there. Runs on any
  *    board: everything but the memory-mapped execution is the same.
  *
  * begin(img) checks the image's slot length and SHA-256 against the image this firmware was linked
