@@ -54,6 +54,6 @@ int  cloud_config_load(cloud_config_t *out);
 int  cloud_config_save(const cloud_config_t *cfg);
 
 /* Forget the cloud config (disables auto-connect). */
-void cloud_config_clear(void);
+int cloud_config_clear(void);  /* 0 only on verified clear */
 
 #endif /* CLOUD_CONFIG_H */

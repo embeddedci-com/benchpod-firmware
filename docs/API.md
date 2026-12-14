@@ -6330,7 +6330,10 @@ reconnects after the reply. Reply: the stored settings. Errors: `"missing host"`
 
 ### `cloud_clear`
 
-Forgets the cloud settings and disconnects. Reply `"cleared"`.
+Forgets the cloud settings and disconnects. A successful reply contains `"cleared"`.
+If storage verification fails, keep the unit on hold even if the configuration appears
+empty. Retry the clear locally, reboot and check `cloud_status` for `configured: false`,
+an empty host and an empty device ID. Deregistration on the server is a separate step.
 
 ### `wifi_status`
 

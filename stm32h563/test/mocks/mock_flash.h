@@ -29,6 +29,7 @@ extern int     mock_flash_max_erases_irq_off; /* most sector erases in one inter
                                                  each erase stalls the CPU for milliseconds */
 
 /* Power cut: after this many more steps (0 = off). The step that hits zero is torn. */
+extern uint32_t mock_flash_ignore_erase;  /* sector offset, 0 = off */
 extern int     mock_flash_cut_after;
 extern jmp_buf mock_flash_power_jmp;
 

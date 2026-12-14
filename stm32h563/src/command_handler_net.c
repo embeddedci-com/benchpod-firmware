@@ -317,8 +317,9 @@ void handle_cloud_status(int conn_id, const char *json) {
 
 void handle_cloud_clear(int conn_id, const char *json) {
     (void)json;
-    cloud_config_clear();
+    int rc = cloud_config_clear();
     net_cloud_reload_after_reply();   /* drops to DISABLED once this reply is out */
+    if (rc != 0) { send_error(conn_id, "cloud config erase not verified"); return; }
     send_ok_str(conn_id, "\"cleared\"");
 }
 
