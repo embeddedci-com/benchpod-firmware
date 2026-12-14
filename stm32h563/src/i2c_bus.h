@@ -233,6 +233,11 @@ int  dacmux_read(uint8_t *out_reg);           /* current U55 output register */
 #define U58_LOW_RANGE_BIT 0x20u
 uint8_t analog_calsw_reg(bool cal1, bool cal2, bool current_in, bool cal_path, bool ana14,
                          bool low_range);
+/* K1/K2 share DAC_TO_ADC. Unknown also covers an unacknowledged I2C transfer. */
+#define U58_CAL_MASK 0x03u
+#define U58_UNKNOWN  0xffu
+int analog_u58_apply(uint8_t *last, uint8_t next, int (*write_output)(uint8_t),
+                     void (*delay_ms)(uint32_t));
 /* U58's output pins (the CONFIG register is its complement): P0..P3 always, P4 on analog v3r2
    and the module (quad), P5 only on a module with the low range (module_ee_has_low_range).  A pin
    outside the mask stays an input, held low by its pull-down.  Pure (analog_path.c). */
