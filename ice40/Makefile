@@ -266,10 +266,12 @@ all: $(OUT).bin
 # synth/check_la_pads.py (v64) likewise fails it unless every LA pad is a registered-output,
 # registered-enable SB_IO (la_bank.v: a combinational pad let a hand-over glitch reach the DUT).
 SYNTH_FLAGS = -abc9 -dsp -spram -top top
-SYNTH_AUX   = synth/sb_mac16_keep.v synth/check_dsp.py synth/check_la_pads.py
+SYNTH_AUX   = Makefile synth/sb_mac16_keep.v synth/check_dsp.py synth/check_la_pads.py
+# Yosys 0.71 can retain only a flattened alias such as adc_cdc.src_clk.
+# Keep the name clocks.py constrains or nextpnr silently targets 12 MHz.
 define synth
 	yosys -p "read_verilog -lib synth/sb_mac16_keep.v; read_verilog -Isrc $(DEFINES) $(1) $(or $(3),$(SRC)); \
-	  synth_ice40 $(SYNTH_FLAGS) -run :coarse; chtype -set SB_MAC16_KEEP t:SB_MAC16; \
+	  setattr -set keep 1 top/clk; synth_ice40 $(SYNTH_FLAGS) -run :coarse; chtype -set SB_MAC16_KEEP t:SB_MAC16; \
 	  synth_ice40 $(SYNTH_FLAGS) -run coarse:map_ram; chtype -set SB_MAC16 t:SB_MAC16_KEEP; \
 	  synth_ice40 $(SYNTH_FLAGS) -run map_ram: -json $(2)"
 	python3 synth/check_dsp.py $(2) src || { rm -f $(2); exit 1; }

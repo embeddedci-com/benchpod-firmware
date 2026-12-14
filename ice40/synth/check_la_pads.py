@@ -8,7 +8,7 @@ timing report shows that (a combinational pad path has no capture register), so 
 every seed gate.  Since v64 both are flops in the IO cell (PIN_TYPE 6'b1101_01, rising clk edge),
 so the race cannot happen on any placement.  This reads the synthesized JSON and fails unless there
 is one SB_IO per LA channel in la_bank, each with that PIN_TYPE, clocked on the rising edge by a
-real clock net (not a constant).
+named 24 MHz clk net driven by the global buffer.
 
 usage: check_la_pads.py <netlist.json> [channels]   (channels: 14 on the v2 board)
 """
@@ -35,6 +35,13 @@ def main():
         if m:
             pads[int(m.group(1))] = (name, c)
     errs = []
+    # A flattened alias alone leaves clocks.py without its 24 MHz constraint.
+    control = top["netnames"].get("clk", {}).get("bits", [])
+    if len(control) != 1 or not any(c["type"] == "SB_GB" and
+                                    c["connections"].get("GLOBAL_BUFFER_OUTPUT") == control
+                                    for c in top["cells"].values()):
+        errs.append("missing global buffer output named clk (24 MHz constraint)")
+
     if sorted(pads) != list(range(want_n)):
         errs.append(f"found la_bank pads {sorted(pads)}, want 0..{want_n - 1}")
     for ch, (name, c) in sorted(pads.items()):
@@ -50,7 +57,7 @@ def main():
             errs.append(f"LA{ch + 1} ({name}) has NEG_TRIGGER set (the pad flops must load on "
                         "the rising edge, with the engines)")
         clk = c["connections"].get("OUTPUT_CLK", [])
-        if not clk or any(isinstance(b, str) for b in clk):
+        if clk != control or not clk or any(isinstance(b, str) for b in clk):
             errs.append(f"LA{ch + 1} ({name}) OUTPUT_CLK is {clk or 'unconnected'}, want the clk net")
     if errs:
         print(f"check_la_pads: {net}: FAILED", file=sys.stderr)
