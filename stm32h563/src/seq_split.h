@@ -184,9 +184,8 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1, SEQ_LV_HARD = 2 };
 /* The link time of the arm (STROBE_ARM [frames][0]) and of the status read (STROBE_STATUS + 4 bytes), plus
    room for the executor. Both run with interrupts on. The arm's margin: the fire's set up (the compare and the
    DMA, under 1 us), its minimum lead (SEQ_HARD_FIRE_AHEAD_TICKS) and an interrupt or two; an arm that ends
-   later still runs the step, bounded and late (ran_bounded). The status read starts SEQ_HARD_REPLAY_WAIT_NS
-   after the effect (the replay of up to 63 bytes has ended by then: (n + 2) * P clocks, 2 us at most for the
-   frames a hard step arms in practice, which are planned after it anyway). Bench (#339): timing.fpga reports
+   later still runs the step, bounded and late (ran_bounded). The status read starts at least SEQ_HARD_REPLAY_WAIT_NS
+   after the effect and always after the last replayed frame. Bench (#339): timing.fpga reports
    the longest arm and status read and the least slack.
    Interrupts stay on through the preparation, the arm and the status read, so the chain of the three must
    absorb one interrupt: an interrupt anywhere in it pushes the arm's end later, and only the time after the
@@ -197,6 +196,16 @@ enum { SEQ_LV_BEST_EFFORT = 0, SEQ_LV_BOUNDED = 1, SEQ_LV_HARD = 2 };
 #define SEQ_HARD_ARM_MARGIN_NS   6000u
 #define SEQ_HARD_STAT_MARGIN_NS  500u
 #define SEQ_HARD_REPLAY_WAIT_NS  2000u
+/* A validated [length][frame] list, without its terminator. Budget three
+   synchronizer clocks, two to start and seven for pad/DMA skew and rounding.
+   Even 31 one-byte frames fit in 16 bits of ns. */
+static inline uint16_t seq_replay_ns(const uint8_t *b, unsigned len)
+{
+    unsigned clocks = 12u;
+    for (unsigned i = 0; i < len; i += 1u + b[i]) clocks += (b[i] + 2u) * SEQ_HARD_P;
+    return (uint16_t)((clocks * 1000u + SEQ_HARD_CLK_HZ / 1000000u - 1u) / (SEQ_HARD_CLK_HZ / 1000000u));
+}
+
 #define SEQ_HARD_FIRE_AHEAD_TICKS 100u   /* 400 ns: the compare is armed this far ahead at least */
 /* The executor's preparation of a hard step before its arm starts: the previous hard step's checks after its
    status read, the strobe's tick, the loop. The plan keeps this much free before every arm (prep_ns in
