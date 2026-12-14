@@ -216,10 +216,10 @@ bool signal_engine_busy_line(void) { return busy_read(); }
 #define STATUS_LOOP_TRIPPED (1u << 6)
 
 /* ---- Internal state ---- */
-static uint8_t  sample_buf[SIGNAL_BUF_SIZE];
-/* v2: 16-bit waveform staged here (8-bit shape expanded into the high byte)
-   and loaded to the DAC8551 as little-endian byte pairs. */
-static uint16_t sample_buf16[SIGNAL_BUF_SIZE];
+/* One BRAM-sized waveform. Legacy generators put the clipped 8-bit code
+   directly in the high byte. Native generators use all 16 bits. */
+static uint16_t sample_buf16[SIGNAL_MAX_SAMPLES];
+_Static_assert(sizeof(sample_buf16) == SIGNAL_BUF_SIZE, "waveform BRAM size");
 
 /* Duration timer for DAC (RP-side, identical behaviour to old impl) */
 static bool            dac_timed = false;
@@ -439,7 +439,7 @@ static void fill_sine(uint32_t n, uint8_t amplitude, uint8_t offset) {
         int32_t v     = (int32_t)(sinf(angle) * amplitude) + offset;
         if (v < 0)   v = 0;
         if (v > 255) v = 255;
-        sample_buf[i] = (uint8_t)v;
+        sample_buf16[i] = (uint16_t)((uint16_t)v << 8);
     }
 }
 
@@ -449,7 +449,7 @@ static void fill_square(uint32_t n, uint8_t amplitude, uint8_t offset) {
                                  : ((int32_t)offset - amplitude);
         if (v < 0)   v = 0;
         if (v > 255) v = 255;
-        sample_buf[i] = (uint8_t)v;
+        sample_buf16[i] = (uint16_t)((uint16_t)v << 8);
     }
 }
 
@@ -459,7 +459,7 @@ static void fill_sawtooth(uint32_t n, uint8_t amplitude, uint8_t offset) {
                     + (int32_t)(2u * amplitude * i / n);
         if (v < 0)   v = 0;
         if (v > 255) v = 255;
-        sample_buf[i] = (uint8_t)v;
+        sample_buf16[i] = (uint16_t)((uint16_t)v << 8);
     }
 }
 
@@ -483,9 +483,10 @@ static void log_dac_samples(uint32_t total) {
           (unsigned long)n, (unsigned long)total);
     char bin[16];
     for (uint32_t i = 0; i < n; i++) {
-        format_bin8(bin, sample_buf[i]);
+        uint8_t code = (uint8_t)(sample_buf16[i] >> 8);
+        format_bin8(bin, code);
         LOG_D("[sig]   [%2lu] %s  (0x%02x = %3u)\n",
-              (unsigned long)i, bin, sample_buf[i], sample_buf[i]);
+              (unsigned long)i, bin, code, code);
     }
 }
 
@@ -1614,11 +1615,6 @@ static int dac_generate_common(const char *shape,
     fill(period, amplitude, offset);
     log_dac_samples(period);
 
-    /* DAC8551 is 16-bit: expand each 8-bit waveform sample into the high byte of a
-       16-bit value and load as little-endian byte pairs (2 bytes per sample; the
-       dac8551_engine reads two bytes per sample). */
-    for (uint32_t i = 0; i < period; i++)
-        sample_buf16[i] = (uint16_t)((uint16_t)sample_buf[i] << 8);
     if (fpga_load_wave((const uint8_t *)sample_buf16, period * 2u) != 0) return -1;
     if (fpga_start_dac(period, divider) != 0) return -1;
 
@@ -2298,8 +2294,6 @@ static int fill_wave16(const char *waveform, uint32_t n, uint8_t amplitude,
     else if (strcmp(waveform, "square")   == 0) fill_square(n, amplitude, offset);
     else if (strcmp(waveform, "sawtooth") == 0) fill_sawtooth(n, amplitude, offset);
     else return -1;
-    for (uint32_t i = 0; i < n; i++)
-        sample_buf16[i] = (uint16_t)((uint16_t)sample_buf[i] << 8);
     return 0;
 }
 

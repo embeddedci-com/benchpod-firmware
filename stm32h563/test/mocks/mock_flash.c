@@ -14,6 +14,7 @@ uint8_t mock_flash_ecc_bad[MOCK_FLASH_BYTES / MOCK_QW] = {0};
 uint8_t mock_flash_programmed[MOCK_FLASH_BYTES / MOCK_QW] = {0};
 int     mock_flash_erases, mock_flash_programs, mock_flash_double_programs;
 int     mock_flash_ecc_reads, mock_flash_irq_depth;
+uint32_t mock_flash_ignore_erase;
 int     mock_flash_cut_after;
 jmp_buf mock_flash_power_jmp;
 
@@ -37,6 +38,7 @@ void mock_flash_reset(void)
     mock_flash_erases = mock_flash_programs = mock_flash_double_programs = 0;
     mock_flash_max_erases_irq_off = 0;
     mock_flash_ecc_reads = mock_flash_irq_depth = 0;
+    mock_flash_ignore_erase = 0;
     mock_flash_cut_after = 0;
 }
 
@@ -67,6 +69,7 @@ int mock_flash_max_erases_irq_off;
 
 void flash_range_erase(uint32_t offset, size_t count)
 {
+    if (offset == mock_flash_ignore_erase) return;
     uint32_t i = idx(offset, count);
     if (i % FLASH_SHIM_SECTOR_SIZE || count % FLASH_SHIM_SECTOR_SIZE) { fprintf(stderr, "mock_flash: unaligned erase\n"); abort(); }
     if (step()) {
