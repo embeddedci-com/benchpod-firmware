@@ -75,3 +75,5 @@ const blob_manifest_t *blob_manifest(blob_id_t id)
     return id == BLOB_XIP ? &mock_xip_manifest : id == BLOB_XIP_PROG ? &mock_xip_prog_manifest
          : id == BLOB_XIP_SEQ ? &mock_xip_seq_manifest : NULL;
 }
+
+int shim_rtos_fail_after = -1;

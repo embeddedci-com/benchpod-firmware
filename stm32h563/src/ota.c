@@ -15,7 +15,7 @@
 
 #include "mbedtls/sha256.h"
 #include <stdbool.h>
-#include <stdlib.h>
+#include "FreeRTOS.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -438,24 +438,26 @@ int ota_read_staged(uint32_t off, uint8_t *buf, uint32_t n) {
 }
 
 /* The whole format 2 manifest: the head from the begin, the LMS part staged after the image. A
-   malloc'd FW_SIGN_MANIFEST2_LEN buffer the caller frees, or NULL (error set). */
+   FreeRTOS allocation (the C library heap cannot fit this manifest) the caller releases, or NULL (error set). */
 static uint8_t *staged_manifest2(bool held) {
-    uint8_t *m = malloc(FW_SIGN_MANIFEST2_LEN);
+    uint8_t *m = pvPortMalloc(FW_SIGN_MANIFEST2_LEN);
     if (!m) { set_err("out of memory"); return NULL; }
     memcpy(m, s_sig_copy, FW_SIGN_MANIFEST_LEN);
     if (!held) psram_bus_acquire();
     int rc = psram_read(OTA_PSRAM_BASE + s_size, m + FW_SIGN_MANIFEST_LEN, FW_SIGN_PQ_TAIL_LEN);
     if (!held) psram_bus_release();
-    if (rc != 0) { free(m); set_err("psram read failed"); return NULL; }
+    if (rc != 0) { vPortFree(m); set_err("psram read failed"); return NULL; }
     return m;
 }
 
 /* Format 2: both signatures over the whole manifest (fw_sign_check). 0 = good. */
-static int pq_check(bool held) {
-    uint8_t *m = staged_manifest2(held);
+static int pq_check(uint8_t **verified) {
+    uint8_t *m = staged_manifest2(false);
     if (!m) return -1;
     fw_sig_result_t r = fw_sign_check(m, FW_SIGN_MANIFEST2_LEN, (uint8_t)s_target, s_size, s_expect, NULL);
-    free(m);
+    /* Store the exact bytes we checked, without a second PSRAM read. */
+    if (verified && r == FW_SIG_OK) *verified = m;
+    else vPortFree(m);
     s_sig = r;
     if (r == FW_SIG_OK) return 0;
     char e[64];
@@ -474,7 +476,7 @@ int ota_end(void) {
     int rc = staged_hash_check(false);
     if (rc < 0) return -1;
     if (rc > 0) { set_err("sha256 mismatch"); return -1; }
-    if (s_pq && pq_check(false) != 0) return -1;
+    if (s_pq && pq_check(NULL) != 0) return -1;
     if (s_target == OTA_TARGET_FIRMWARE && staged_fits_this_flash() != 0) return -1;
     if (s_target == OTA_TARGET_FIRMWARE && staged_keeps_enforcement() != 0) return -1;
     if (s_target == OTA_TARGET_FIRMWARE && ota_loader_present() && staged_has_loader_app() != 0) return -1;
@@ -841,14 +843,13 @@ int ota_store_fw_slot(int blob) {
        once more here in case the staging area changed since ota_end. */
     uint8_t *m2 = NULL;
     if (s_pq) {
-        if (pq_check(false) != 0) return -1;
-        if (!(m2 = staged_manifest2(false))) return -1;
+        if (pq_check(&m2) != 0) return -1;
     }
     w25q_session_open();
     int rc = blob_store_write_ext((blob_id_t)blob, s_size, 0u, s_expect, staged_src, NULL,
                                   m2 ? m2 : s_sig_copy, m2 ? FW_SIGN_MANIFEST2_LEN : sizeof(s_sig_copy));
     w25q_session_close();
-    free(m2);
+    if (m2) vPortFree(m2);
     if (rc != 0) set_err("could not write the firmware slot in the W25Q");
     LOG_I("[ota] firmware in the W25Q %s slot: %s\n", blob_name((blob_id_t)blob), rc == 0 ? "stored" : "FAILED");
     return rc;
