@@ -1,6 +1,6 @@
 # Wi-Fi bridge security
 
-The claim we want to be able to make (design: benchpod-private `enclosure/wifi-bridge.md`):
+The claim we want to be able to make:
 
 > The bridge only forwards encrypted traffic, runs only our signed firmware, keeps your Wi-Fi
 > password in encrypted storage, and has no address or open ports on your network.
