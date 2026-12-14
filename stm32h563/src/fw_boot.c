@@ -259,9 +259,15 @@ int fw_boot_prepare_rollback(char *why, size_t cap)
     check_running();
     lock();
     bl_replay(rd, NULL, &s_st);
+    bool room = bl_app_update_room(&s_st);
     bool need = bl_app_needs_backup(&s_st);
     uint8_t b = bl_app_backup_slot(&s_st);
     unlock();
+    if (!room) {
+        w25q_session_close();
+        snprintf(why, cap, "locked boot log needs service before update");
+        return -1;
+    }
     if (!need) { w25q_session_close(); return 0; }
 
     uint32_t len = running_len();

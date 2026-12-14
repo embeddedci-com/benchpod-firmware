@@ -183,6 +183,7 @@ static boot_t update(int img)
     if (st.trial != BL_NONE) return B_CRASHED;
     /* fw_boot_prepare_rollback(): the running image into the rollback slot when none holds it */
     (void)bl_app_check_running(&APP_IO, &st, running_matches(&st));
+    if (!bl_app_update_room(&st)) return B_CRASHED;
     if (bl_app_needs_backup(&st)) {
         uint8_t b = bl_app_backup_slot(&st);
         P.slot_img[b] = 0;
@@ -541,7 +542,10 @@ static void test_compaction(void)
 
 /* The heart of it: cut the power at every step of an update, of a good image and of a bad one,
    from a pod with and without a rollback source, then boot until it settles. */
-static void test_power_cut_everywhere(void)
+static void set_policy(void);
+static bool policy_full(const bl_state_t *st);
+
+static void test_power_cut_everywhere(bool locked)
 {
     int runs = 0, dfus = 0, wrong = 0;
     for (int bad = 0; bad < 2; bad++) {
@@ -556,6 +560,7 @@ static void test_power_cut_everywhere(void)
                         if (update(2) != B_HEALTHY || boot(false) != B_HEALTHY) wrong++;
                         old = 2;
                     }
+                    if (locked) set_policy();
                     P.bad[7] = bad != 0;
                     P.steps = 0;
                     P.cut_at = cut;
@@ -575,6 +580,7 @@ static void test_power_cut_everywhere(void)
                     bl_state_t st = state();
                     if (st.trial != BL_NONE) wrong++;
                     if (st.formatted == false) wrong++;
+                    if (locked && !policy_full(&st)) wrong++;
                     /* and the pod can still be updated afterwards */
                     P.bad[8] = false;
                     if (update(8) != B_HEALTHY || settle(4, false) != B_HEALTHY || P.app_img != 8) wrong++;
@@ -698,6 +704,28 @@ static void test_revoke_pairs(void)
 }
 
 /* A locked log must stop accepting updates before it needs an erase. */
+static void test_locked_update_room(void)
+{
+    reset_pod();
+    dfu(1);
+    CHECK(boot(false) == B_HEALTHY);
+    set_policy();
+    bl_state_t st = state();
+    CHECK(bl_app_needs_backup(&st));
+    st.used = BL_MAX_RECS - BL_SPARE_RECS - 3;
+    CHECK(bl_app_update_room(&st));
+    st.used++;
+    CHECK(!bl_app_update_room(&st));
+    st.confirmed = 0;
+    st.used = BL_MAX_RECS - BL_SPARE_RECS;
+    CHECK(bl_app_update_room(&st));
+    st.used++;
+    CHECK(!bl_app_update_room(&st));
+    st.formatted = false;
+    st.used = 0;
+    CHECK(!bl_app_update_room(&st));
+}
+
 static void test_policy_compaction(void)
 {
     reset_pod();
@@ -712,6 +740,9 @@ static void test_policy_compaction(void)
             break;
         }
     }
+    int steps = P.steps;
+    CHECK(update(3) == B_CRASHED);
+    CHECK(P.steps == steps);
     CHECK(bl_app_mark_pending(&APP_IO, &st, bl_app_target_slot(&st), 3) != 0);
     CHECK(policy_full(&st));
     CHECK(settle(3, false) == B_HEALTHY && P.app_img == 2);
@@ -863,10 +894,12 @@ int main(void)
     test_bad_pending_slot();
     test_no_update_during_trial();
     test_compaction();
-    test_power_cut_everywhere();
+    test_power_cut_everywhere(false);
+    test_power_cut_everywhere(true);
     test_cut_during_rollback();
     test_policy_records();
     test_revoke_pairs();
+    test_locked_update_room();
     test_policy_compaction();
     test_policy_cut_while_setting();
     test_policy_cut_during_compaction();

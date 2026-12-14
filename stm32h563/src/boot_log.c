@@ -424,6 +424,14 @@ bool bl_app_needs_backup(const bl_state_t *st)
     return st->trial == BL_NONE && st->confirmed == BL_NONE;
 }
 
+bool bl_app_update_room(const bl_state_t *st)
+{
+    if (!st->policy && !st->n_revoked) return true;  /* can compact */
+    /* PENDING needs a full reserve after BACKUP, BACKUP_X and CONFIRM. */
+    unsigned need = BL_SPARE_RECS + (bl_app_needs_backup(st) ? 3u : 0u);
+    return st->formatted && st->used <= BL_MAX_RECS - need;
+}
+
 uint8_t bl_app_backup_slot(const bl_state_t *st)
 {
     return bl_app_target_slot(st) == 0u ? 1u : 0u;
