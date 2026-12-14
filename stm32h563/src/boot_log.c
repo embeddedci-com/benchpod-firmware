@@ -200,7 +200,7 @@ void bl_replay(bl_read_fn rd, void *ctx, bl_state_t *st)
     state_empty(st);
     /* foreign: no usable header. The sector is new, or a power cut hit a compaction (its erase,
        or before the header went in): the policy records that are still intact anywhere in it are
-       collected, since they only ever add a restriction, and the next append compacts. */
+       collected, since they only ever add a restriction, and a locked sector needs explicit maintenance. */
     bool foreign = false;
     for (uint16_t i = 0; i < BL_MAX_RECS; i++) {
         bl_rec_t r;
@@ -271,34 +271,24 @@ static int put_revoke(const bl_io_t *io, bl_state_t *st, uint8_t kind, const uin
 /* keep_policy false: bl_app_clear_policy, the same rewrite without the policy records. */
 static int compact(const bl_io_t *io, bl_state_t *st, bool keep_policy)
 {
+    /* This is the only policy sector. Never erase it automatically while
+       locked, even on a damaged header. Pending installs already reserve
+       BL_SPARE_RECS so the loader can finish a trial or roll it back. */
+    if (keep_policy && (st->policy || st->n_revoked)) return -1;
     bl_state_t old = *st;
-    if (!old.formatted) {   /* nothing readable to keep but the policy records replay found */
-        state_empty(&old);
-        old.policy = st->policy;
-        old.n_revoked = st->n_revoked;
-        for (unsigned i = 0; i < st->n_revoked; i++) old.revoked[i] = st->revoked[i];
-    }
-    if (!keep_policy) {
-        old.policy = 0;
-        old.n_revoked = 0;
-    }
+    /* A foreign sector has no trustworthy install state. Restrictions have
+       either stopped the operation above or been explicitly cleared. */
+    if (!old.formatted) state_empty(&old);
     state_empty(st);
     st->used = BL_MAX_RECS;                  /* unusable until the header is in */
     if (io->erase(io->ctx) != 0) return -1;
     st->used = 0;
     bl_rec_t h;
-    /* The policy bits go in the header itself, then the revocations right after it: the shortest
-       window in which a power cut could still lose them. */
-    bl_rec_make(&h, BL_K_HEADER, BL_NONE, old.policy, BL_MAGIC, 0);
+    bl_rec_make(&h, BL_K_HEADER, BL_NONE, 0, BL_MAGIC, 0);
     int rc = io->program(io->ctx, 0, &h);
     st->used = 1;
     if (rc != 0) { st->used = BL_MAX_RECS; return -1; }
     st->formatted = true;
-    st->policy = old.policy;
-    /* and once more as a record, which a replay finds even if the header goes bad later */
-    if (old.policy) rc |= put(io, st, BL_K_POLICY, BL_NONE, old.policy, 0);
-    for (unsigned i = 0; i < old.n_revoked; i++)
-        rc |= put_revoke(io, st, old.revoked[i].kind, old.revoked[i].id);
     if (old.board_set) rc |= put(io, st, BL_K_BOARD, BL_NONE, old.board_pins, 0);
     if (old.untracked) rc |= put(io, st, BL_K_UNTRACKED, BL_NONE, 0, 0);
     if (old.pin_slot != BL_NONE) rc |= put_pin(io, st, old.pin_slot, old.pin);

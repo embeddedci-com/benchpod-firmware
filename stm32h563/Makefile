@@ -965,7 +965,7 @@ LOADER_SRCS   := loader/loader.c src/boot_log.c src/fw_sign.c lib/monocypher/src
                  src/fw_sign_lms.c src/psa_hash_lite.c $(MBEDTLS)/library/lms.c $(MBEDTLS)/library/lmots.c \
                  $(MBEDTLS)/library/psa_util.c
 # The loader's version (loader/loader.c LOADER_VERSION): loader_update refuses a lower one.
-# `make LOADER_VERSION=2` builds a test loader that differs, to try loader_update on the bench.
+# `make LOADER_VERSION=3` builds a test loader that differs, to try loader_update on the bench.
 LOADER_VERSION ?=
 LOADER_CFLAGS := -mcpu=cortex-m33 -mthumb -mfloat-abi=soft -Os -g -std=gnu11 -Wall \
                  $(if $(LOADER_VERSION),-DLOADER_VERSION=$(LOADER_VERSION)u) \

@@ -198,8 +198,9 @@ void handle_ota_commit(int conn_id, const char *json) {
 /* {"cmd":"blob_status"} — what each W25Q slot holds (cached headers, no bus access). */
 void handle_blob_status(int conn_id, const char *json) {
     (void)json;
-    /* ~175 B per slot: gw0, gw1, gw2, esp (+ bridge) need ~900 B; 768 was sized before gw2. */
-    static char resp[1280];
+    /* Three GW, three XIP, ESP and bridge, including full SHA-256 and
+       decimal versions. Keep room for all eight even during an upgrade. */
+    static char resp[8 * 176 + 64];
     bp_emit_t e;
     bp_emit_init(&e, resp, sizeof(resp));
     bp_emit_raw(&e, "{\"status\":\"ok\",\"data\":{\"blobs\":[");

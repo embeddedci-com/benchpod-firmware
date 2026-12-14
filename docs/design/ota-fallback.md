@@ -58,7 +58,7 @@ every pod. Before this that meant USB DFU at each pod.
 | Window | From the first erase to the end of the last program a power cut leaves no working loader, and the pod needs USB DFU (`benchpod flash-self`, or BOOT0). Estimate: 3 sector erases (a few ms each) plus 1,536 quad-word programs (tens of microseconds each), about 0.1 s; not measured yet. The pod measures it (DWT cycles) and reports it as `us` in the reply. Every cut point of the sequence is simulated in `test/test_loader_update.c`: a cut before the first erase leaves the old loader, any later one a damaged one. |
 | Failure without a cut | `loader_update: the loader write failed ...`, `ota_status` `loader_update` `failed`. The app keeps running from RAM-independent flash (its own sectors are untouched): run the command again, which rewrites the sectors that differ. Do not reset first. |
 | Result | `ota_status`: `loader_version`, `loader_update` (`idle`, `done`, `failed`). `sig_lock`: `in_loader` per built-in key and `loader_version`. The new loader runs from the next reset. |
-| Bench | `make LOADER_VERSION=2` (with the usual `RELEASE=1` or dev options) builds a release file whose loader differs only in its version. Install it over the air (a signed manifest), let it confirm, then `loader_update` with the confirm word. |
+| Bench | `make LOADER_VERSION=3` (with the usual `RELEASE=1` or dev options) builds a release file whose loader differs only in its version. Install it over the air (a signed manifest), let it confirm, then `loader_update` with the confirm word. |
 
 **WRP.** Write protection of sectors 0..2 (the "Protecting it" note in option 2 below) must not be
 turned on before this updater knows how to drop and set it again: with WRP on, `loader_update`

@@ -697,31 +697,28 @@ static void test_revoke_pairs(void)
     CHECK(state().n_revoked == 0);
 }
 
-/* Many updates: the log compacts several times and keeps the policy every time. */
+/* A locked log must stop accepting updates before it needs an erase. */
 static void test_policy_compaction(void)
 {
     reset_pod();
     dfu(1);
     CHECK(boot(false) == B_HEALTHY);
     set_policy();
-    int compactions = 0;
-    uint16_t last = state().used;
-    for (int img = 2; img < 400; img++) {
-        CHECK(update(img) == B_HEALTHY);
-        CHECK(settle(3, false) == B_HEALTHY);
-        bl_state_t st = state();
-        if (st.used < last) compactions++;
-        last = st.used;
-        if (!policy_full(&st)) { CHECK(policy_full(&st)); break; }
-    }
-    printf("  policy kept through %d compactions\n", compactions);
-    CHECK(compactions >= 3);
-    /* the policy records come right after the header */
+    CHECK(update(2) == B_HEALTHY && settle(3, false) == B_HEALTHY);
     bl_state_t st = state();
-    (void)st;
-    CHECK(bl_compact(&APP_IO, &st) == 0);
-    CHECK(P.rec[0].kind == BL_K_HEADER && P.rec[0].arg == BL_POLICY_PQ);   /* the latch in the header */
-    CHECK(P.rec[1].kind == BL_K_POLICY && P.rec[2].kind == BL_K_REVOKE && P.rec[3].kind == BL_K_REVOKE_X);
+    while (BL_MAX_RECS - st.used >= BL_SPARE_RECS) {
+        if (bl_append(&APP_IO, &st, BL_K_BOARD, BL_NONE, BL_PINS_DEFAULT, 0) != 0) {
+            CHECK(false);
+            break;
+        }
+    }
+    CHECK(bl_app_mark_pending(&APP_IO, &st, bl_app_target_slot(&st), 3) != 0);
+    CHECK(policy_full(&st));
+    CHECK(settle(3, false) == B_HEALTHY && P.app_img == 2);
+    st = state();
+    CHECK(policy_full(&st));
+    CHECK(bl_app_clear_policy(&APP_IO, &st) == 0);
+    CHECK(update(3) == B_HEALTHY && settle(3, false) == B_HEALTHY);
 }
 
 /* The power cut at every step of setting the policy: either it is there afterwards, or the
@@ -758,51 +755,26 @@ static void test_policy_cut_while_setting(void)
     CHECK(runs >= 5);
 }
 
-/* The power cut at every step of a compaction that carries the policy. The latch is kept
-   whenever the cut misses the sector erase and the header write (it is in the header); the
-   revocations whenever it also misses the four record writes right after the header (the
-   documented window). The test counts the cuts that lose anything. */
+/* No write or erase can be interrupted on a refused automatic compaction. */
 static void test_policy_cut_during_compaction(void)
 {
-    int runs = 0, lost = 0, lost_outside = 0, latch_lost = 0;
-    for (int cut = 1; cut < 40; cut++) {
+    for (int mode = 0; mode < 3; ++mode) {
         reset_pod();
         dfu(1);
         CHECK(boot(false) == B_HEALTHY);
-        set_policy();
-        CHECK(update(2) == B_HEALTHY && settle(3, false) == B_HEALTHY);   /* more to carry over */
         bl_state_t st = state();
+        if (mode != 0) CHECK(bl_app_require_pq(&APP_IO, &st) == 0);
+        if (mode != 1) CHECK(bl_app_revoke(&APP_IO, &st, BL_KEY_ED25519, KEY_A) == 0);
         P.steps = 0;
-        P.cut_at = cut;
-        bool done = false;
-        if (!setjmp(P.cut)) { (void)bl_compact(&APP_IO, &st); done = true; }
-        bool hit = P.steps >= cut;
-        P.cut_at = 0;
-        if (!hit || done) break;
-        runs++;
-        CHECK(settle(4, false) == B_HEALTHY);
+        CHECK(bl_compact(&APP_IO, &st) != 0);
+        CHECK(P.steps == 0);
         st = state();
-        if (!(st.policy & BL_POLICY_PQ)) {
-            latch_lost++;
-            if (cut > 2) lost_outside++;           /* erase, header */
-        }
-        if (!policy_full(&st)) {
-            lost++;
-            if (cut > 1 + 1 + 5) lost_outside++;   /* erase, header, POLICY, 2 x (REVOKE, REVOKE_X) */
-        }
-        /* the pod stays usable either way */
-        CHECK(update(5) == B_HEALTHY && settle(3, false) == B_HEALTHY && P.app_img == 5);
-        if (P.app_img != 5) printf("  (cut %d)\n", cut);
+        CHECK(!!st.policy == (mode != 0));
+        CHECK(bl_revoked(&st, BL_KEY_ED25519, KEY_A) == (mode != 1));
     }
-    printf("  compaction with a power cut: %d cut points; latch lost at %d (erase, header), a "
-           "revocation at %d (+ the next 5 writes)\n", runs, latch_lost, lost);
-    CHECK(latch_lost <= 2);
-    CHECK(runs >= 8);
-    CHECK(lost_outside == 0);
 }
 
-/* A sector whose header is unreadable (a cut in an erase, an ECC error) still gives up the
-   policy records that are intact, and the next compaction writes them back. */
+/* Salvaged restrictions also prevent automatic erasure. */
 static void test_policy_from_foreign_sector(void)
 {
     reset_pod();
@@ -814,16 +786,16 @@ static void test_policy_from_foreign_sector(void)
     bl_state_t st = state();
     CHECK(!st.formatted);
     CHECK(policy_full(&st));
-    CHECK(settle(3, false) == B_HEALTHY);   /* the loader compacts */
+    CHECK(settle(3, false) == B_HEALTHY);   /* boot without erasing */
     st = state();
-    CHECK(st.formatted && policy_full(&st));
+    CHECK(!st.formatted && policy_full(&st));
     /* the header erased, records left (an erase cut short) */
     P.rstate[0] = R_ERASED;
     st = state();
     CHECK(!st.formatted && policy_full(&st));
     CHECK(settle(3, false) == B_HEALTHY);
     st = state();
-    CHECK(st.formatted && policy_full(&st));
+    CHECK(!st.formatted && policy_full(&st));
 }
 
 /* The USB console's clear: the policy goes, the install state stays; a power cut at any step
