@@ -59,7 +59,8 @@ class RecoverStateTest(unittest.TestCase):
         return fwlms.read_state(self.key)["next_q"]
 
     def set_state(self, q):
-        st = fwlms.read_state(self.key)
+        with open(self.key + ".state") as f:
+            st = json.load(f)
         st["next_q"] = q
         with open(self.key + ".state", "w") as f:
             json.dump(st, f)
@@ -118,6 +119,31 @@ class RecoverStateTest(unittest.TestCase):
         self.set_state(3)
         run("lms-recover-state", self.key, "--from-dir", self.sigs, "--margin", "10")
         self.assertEqual(self.state(), 13)
+
+    def test_parallel_reservations(self):
+        from concurrent.futures import ThreadPoolExecutor
+        before = self.state()
+        try:
+            def reserve(_):
+                return fwlms.Signer(self.key)._reserve()
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                values = list(pool.map(reserve, range(32)))
+            self.assertEqual(sorted(values), list(range(before, before + 32)))
+            self.assertEqual(self.state(), before + 32)
+        finally:
+            self.set_state(before)  # disposable fixture, no signatures generated
+
+    def test_invalid_recovery_inputs(self):
+        before = self.state()
+        with self.assertRaises(SystemExit):
+            fwlms.recover_state(self.key, [3], margin=-1)
+        for q in (-1, True, "3", 0.5):
+            try:
+                self.set_state(q)
+                with self.assertRaises(SystemExit):
+                    fwlms.read_state(self.key)
+            finally:
+                self.set_state(before)
 
     def test_check(self):
         self.set_state(2)   # behind: q 2 is published
