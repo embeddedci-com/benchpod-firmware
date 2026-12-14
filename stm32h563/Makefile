@@ -37,8 +37,8 @@ AS      := $(PREFIX)gcc -x assembler-with-cpp
 CP      := $(PREFIX)objcopy
 SZ      := $(PREFIX)size
 NM      := $(PREFIX)nm
-HEX     := $(CP) -O ihex -R .xip -R .xip_prog -R .xip_seq -R .xip_seqp -R .xip_seqx -R .xip_seqt -R .xip_seqs
-BIN     := $(CP) -O binary -S -R .xip -R .xip_prog -R .xip_seq -R .xip_seqp -R .xip_seqx -R .xip_seqt -R .xip_seqs
+HEX     := $(CP) -O ihex -R .xip -R .xip_maint -R .xip_prog -R .xip_seq -R .xip_seqp -R .xip_seqx -R .xip_seqt -R .xip_seqs
+BIN     := $(CP) -O binary -S -R .xip -R .xip_maint -R .xip_prog -R .xip_seq -R .xip_seqp -R .xip_seqx -R .xip_seqt -R .xip_seqs
 
 #######################################
 # SDK / library paths
@@ -252,7 +252,7 @@ C_SOURCES := \
   src/blob_hooks.c \
   src/blob_manifest.c \
   src/xip_image.c \
-  src/xip_mod_core.c \
+  src/cal_write.c src/xip_maint_mod.c src/xip_mod_core.c \
   src/lan_cert_writer.c \
   src/xip_prog_mod.c src/xip_seq_mod.c src/xip_seqp_mod.c src/seq_eval_cc.c src/xip_seqx_mod.c src/seq_eval_x.c src/seq_frame_x.c src/xip_seqt_mod.c src/seq_tl.c src/seq_split_t.c src/seq_eval_t.c src/seq_frame_t.c src/seq_fm_t.c src/seq_split_pod_t.c \
   src/xip_mod_msc_flash.c \
@@ -623,10 +623,19 @@ COLD_OS_OBJS4 := bwp hmac_sha256 bwp_crypto bwp_id power_profile stm32h5xx_hal_x
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS4))): CFLAGS += -Os
 # Command parsing, capture readback and peripheral setup. Keep net_server,
 # the I2C sequence poller, signal engine, GPIO, DMA and cryptographic loops at -O2.
-COLD_OS_OBJS5 := command_handler_uart command_handler_dap command_handler_capture \
+COLD_OS_OBJS5 := cal_write xip_maint_mod command_handler_uart command_handler_dap command_handler_capture \
                  stm32h5xx_hal_fdcan stm32h5xx_hal_spi usb_flash usb_msc msc_host \
                  altcp_tls_mbedtls_bp xip_session xip_image xspi_guard ice40_flash w25q
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS5))): CFLAGS += -Os
+
+# Configuration, diagnostics and control paths. Keep capture, streaming and interrupt code at -O2.
+COLD_OS_OBJS6 := recovery gw_caps la_rate dac_loop_params vref_logic vref_out dut_supply \
+    pull_tca9554 tca9554 target_power can_timing console_io log_level console_prompt \
+    console_seq_guard usb_desc net_route c3_restarts input_alert input_alert_hw cloud_config \
+    cloud_reply_cap cloud_backoff command_handler_sensors sensor_port ice40_switch dac_quad \
+    analog_path dac_limits_hw adc_cal_hw current_out flash_compat flash_layout cmd_gate lease_gate \
+    net_reload altcp_bp_proxy blob_manifest spi_flash netif altcp_tcp etharp
+$(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS6))): CFLAGS += -Os
 $(BUILD_DIR)/mbedtls/lms.o $(BUILD_DIR)/mbedtls/lmots.o: CFLAGS += -Os
 # monocypher (Ed25519 verify of a firmware image, X25519 for the pairing): once per update or session.
 $(BUILD_DIR)/monocypher.o $(BUILD_DIR)/monocypher-ed25519.o: CFLAGS += -Os
@@ -707,11 +716,14 @@ $(XIP_POOL_LD): Makefile | $(BUILD_DIR)
 	  '  .adc_pool (NOLOAD) : { . = ALIGN(4); KEEP(*(.adc_pool)) } >POOL' \
 	  '  ASSERT(ADDR(.adc_pool) == ORIGIN(POOL), "adc_pool is not at the start of the POOL region")' \
 	  '  ASSERT(SIZEOF(.adc_pool) == LENGTH(POOL), "POOL (XIP_RAM_KB in the Makefile) and ADC_POOL_BYTES differ")' \
+	  '  ASSERT(ORIGIN(XIP_MAINT) == ORIGIN(POOL) + 8192 && ORIGIN(XIP_MAINT) + LENGTH(XIP_MAINT) == ORIGIN(POOL) + LENGTH(POOL), "maintenance must use only scratch")' \
 	  '  ASSERT(ORIGIN(XIP) == ORIGIN(POOL) && ORIGIN(XIP_PROG) == ORIGIN(POOL) && ORIGIN(XIP_SEQ) == ORIGIN(POOL) && ORIGIN(XIP_SEQP) == ORIGIN(POOL) && ORIGIN(XIP_SEQX) == ORIGIN(POOL) && ORIGIN(XIP_SEQT) == ORIGIN(POOL), "the XIP images are not linked at the adc_pool")' \
 	  '  ASSERT(SIZEOF(.xip) <= SIZEOF(.adc_pool) && SIZEOF(.xip_prog) <= SIZEOF(.adc_pool) && SIZEOF(.xip_seq) <= SIZEOF(.adc_pool) && SIZEOF(.xip_seqp) <= SIZEOF(.adc_pool) && SIZEOF(.xip_seqx) <= SIZEOF(.adc_pool) && SIZEOF(.xip_seqt) <= SIZEOF(.adc_pool), "a W25Q image does not fit the adc_pool it overlays")' > $@
 $(XIP_RAM_LD): $(LDSCRIPT) $(XIP_POOL_LD) Makefile | $(BUILD_DIR)
 	@sed -e 's|^  RAM         (xrw)   : ORIGIN = 0x20000000,   LENGTH = 640K|  RAM         (xrw)   : ORIGIN = 0x20000000,   LENGTH = $(XIP_RAM_RAM_KB)K\n  POOL        (rwx)   : ORIGIN = $(XIP_RAM_ORIGIN),   LENGTH = $(XIP_RAM_KB)K|' \
 	     -e 's|^  XIP         (rx)    : ORIGIN = 0x90201000,   LENGTH = 252K|  XIP         (rwx)   : ORIGIN = $(XIP_RAM_ORIGIN),   LENGTH = $(XIP_RAM_KB)K|' \
+	     -e 's|^  XIP_MAINT .*|  XIP_MAINT   (rwx)   : ORIGIN = 0x20092000,   LENGTH = 56K|' \
+	     -e 's|/\* MAINT_RAM_CAL \*/|*cal_write.o(.text .text* .rodata .rodata*) *adc_cal.o(.text.adc_cal_*_store .text.adc_cal_gain_ready .text.adc_cal_clear*)|' \
 	     -e 's|^  XIP_PROG    (rx)    : ORIGIN = 0x90241000,   LENGTH = 252K|  XIP_PROG    (rwx)   : ORIGIN = $(XIP_RAM_ORIGIN),   LENGTH = $(XIP_RAM_KB)K|' \
 	     -e 's|^  XIP_SEQ     (rx)    : ORIGIN = 0x90501000,   LENGTH = 64K|  XIP_SEQ     (rwx)   : ORIGIN = $(XIP_RAM_ORIGIN),   LENGTH = $(XIP_RAM_KB)K|' \
 	     -e 's|^  XIP_SEQP    (rx)    : ORIGIN = 0x90511000,   LENGTH = 64K|  XIP_SEQP    (rwx)   : ORIGIN = $(XIP_RAM_ORIGIN),   LENGTH = $(XIP_RAM_KB)K|' \

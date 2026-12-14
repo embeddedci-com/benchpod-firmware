@@ -33,7 +33,7 @@ SEQS_PART_OFF = 0x3A000   # XIP_SEQS_PART_OFF (the compiler's refusal texts, no 
 
 # (blob name = slot name, the blob's hash section, its parts: (image section, the part's hash section or
 # None when the part is the whole blob, offset in the blob))
-IMAGES = (("xip", ".xip_hash", ((".xip", None, 0),)),
+IMAGES = (("xip", ".xip_hash", ((".xip", ".xip_usb_hash", 0), (".xip_maint", ".xip_maint_hash", 0x10000))),
           ("xip_prog", ".xip_prog_hash", ((".xip_prog", None, 0),)),
           ("xip_seq", ".xip_seq_hash", ((".xip_seq", ".xip_seqc_hash", 0), (".xip_seqp", ".xip_seqp_hash", SEQ_PART_OFF),
                                             (".xip_seqx", ".xip_seqx_hash", SEQX_PART_OFF),

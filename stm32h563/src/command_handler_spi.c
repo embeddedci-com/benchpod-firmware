@@ -34,6 +34,7 @@
 #include "signal_engine.h"
 #include "spi_flash.h"
 #include "spi_stream.h"
+#include "adc_pool.h"
 #include "psram.h"
 #include "la_pins.h"
 #include "b64url.h"
@@ -406,7 +407,8 @@ void handle_spi_stream(int conn_id, const char *json) {
     if (!command_handler_acquire_adc(conn_id)) { bp_err_pod_busy(conn_id); return; }
 
     stream_ctx_t ctx = { base };
-    spi_stream_io_t io = { &ctx, io_cs, st_xfer, st_read, st_progress, SPI_XFER_MAX };
+    _Static_assert(ADC_POOL_SCRATCH_BYTES >= SPI_XFER_MAX, "SPI stream scratch");
+    spi_stream_io_t io = { &ctx, io_cs, st_xfer, st_read, st_progress, adc_pool_scratch(), SPI_XFER_MAX };
     if (s_cs_held) { fpga_spi_cs(false); s_cs_held = false; }   /* a frame of its own */
     uint64_t t0 = time_us_64();
     psram_bus_acquire();

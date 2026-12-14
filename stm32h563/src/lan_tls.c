@@ -418,16 +418,16 @@ int lan_cert_make(lan_cert_args_t *a, char *why, size_t why_cap)
     if (!hw_worker_is_current()) { snprintf(why, why_cap, "internal error: certificate off the hw worker"); return -1; }
     const char *busy = bus_busy_reason();
     if (busy) { snprintf(why, why_cap, "%s", busy); return -1; }
-    xip_err_t xe = xip_image_check_slot(XIP_IMG_USB);
-    if (xe == XIP_OK) xe = xip_session_begin(XIP_IMG_USB);
+    xip_err_t xe = xip_image_check_slot(XIP_IMG_MAINT);
+    if (xe == XIP_OK) xe = xip_session_begin(XIP_IMG_MAINT);
     if (xe != XIP_OK) {
         if (xe == XIP_ERR_SLOT || xe == XIP_ERR_NO_IMAGE)
             snprintf(why, why_cap, "making a certificate needs the xip blob, which is missing or from another "
                      "build: install the blobs (benchpod install-blobs)");
-        else snprintf(why, why_cap, "%s", xip_img_err_text(XIP_IMG_USB, xe));
+        else snprintf(why, why_cap, "%s", xip_img_err_text(XIP_IMG_MAINT, xe));
         return -1;
     }
-    int rc = xip_session_call_ctx(XIP_FN_LAN_CERT_MAKE, a);
+    int rc = xip_session_call_ctx(XIP_MAINT_CERT, a);
     xip_session_end();
 #endif
     if (rc != 0) snprintf(why, why_cap, "could not generate a key and certificate (-0x%04x)", (unsigned)-rc);

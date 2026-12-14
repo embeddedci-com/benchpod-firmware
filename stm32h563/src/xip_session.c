@@ -201,7 +201,7 @@ xip_err_t xip_image_check_slot(xip_img_t img)
     const xip_hash_t *want = im->expected;
     if (want->magic != XIP_HASH_MAGIC || want->m.len == 0) return XIP_ERR_NO_IMAGE;
     const xip_hash_t *part = im->part;
-    if (part->magic != XIP_HASH_MAGIC || part->m.len == 0 || im->offset + part->m.len > want->m.len) return XIP_ERR_NO_IMAGE;
+    if (part->magic != XIP_HASH_MAGIC || part->m.len == 0 || im->offset > want->m.len || part->m.len > want->m.len - im->offset) return XIP_ERR_NO_IMAGE;
     const blob_info_t *have = blob_store_info(im->blob);
     if (!have || !have->present || have->len != want->m.len || memcmp(have->sha256, want->m.sha256, 32) != 0)
         return XIP_ERR_SLOT;
@@ -221,7 +221,13 @@ xip_err_t xip_session_begin(xip_img_t img)
     /* The image runs from the adc_pool: refuse while a capture or upload uses it, and drop any kept
        trace (SCPI's scpi_trace_held() and the JSON replay see their trace gone). */
     const bool maybe_kept = s_kept_img == (int)img && adc_pool_holds(s_kept_gen);
-    if (!adc_pool_overlay_begin()) return XIP_ERR_POOL_BUSY;
+    if (img == XIP_IMG_MAINT) {
+        if (adc_pool_users_busy()) return XIP_ERR_POOL_BUSY;
+        /* Maintenance is linked entirely in scratch. Preserve replay ownership. */
+        _Static_assert(ADC_POOL_TRACE_BYTES == 8192u, "maintenance linker offset");
+        if ((uintptr_t)im->table != (uintptr_t)adc_pool + ADC_POOL_TRACE_BYTES ||
+            want->m.len > ADC_POOL_SCRATCH_BYTES) return XIP_ERR_SLOT;
+    } else if (!adc_pool_overlay_begin()) return XIP_ERR_POOL_BUSY;
     s_kept_img = -1;
     s_last_reused = false;
     const xip_table_t *kt = (const xip_table_t *)(uintptr_t)im->table;

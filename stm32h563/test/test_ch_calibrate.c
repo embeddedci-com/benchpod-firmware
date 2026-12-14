@@ -40,8 +40,44 @@ int at_close_connection(int c) { (void)c; return 0; }
 void (send_ok_str)(int c, const char *p) { (void)c; snprintf(g_reply, sizeof(g_reply), "ok:%s", p); }
 void send_ok_large(int c, const char *p) { (void)c; snprintf(g_reply, sizeof(g_reply), "ok:%s", p); }
 void send_error(int c, const char *m) { (void)c; snprintf(g_reply, sizeof(g_reply), "err:%s", m); }
-bool heavy_begin(int c) { (void)c; return true; }
-void heavy_release(int c) { (void)c; }
+static int depth;
+bool heavy_begin(int c) { (void)c; CHECK(!depth, "nested heavy"); depth++; return true; }
+void heavy_release(int c) { (void)c; depth--; }
+#ifdef BENCHPOD_XIP_RAM
+#include "xip_session.h"
+#include "bp_errors.h"
+#include "cal_write.h"
+static xip_err_t refusal;
+static int begins, calls, ends;
+static bp_errcode_t error_code;
+void bp_error_send(int c, bp_errcode_t code, const bp_err_arg_t *args, size_t n) {
+    (void)c; (void)args; (void)n; error_code = code;
+}
+xip_err_t xip_session_begin(xip_img_t image) {
+    CHECK(depth == 1 && image == XIP_IMG_MAINT, "maintenance gate");
+    begins++;
+    return refusal;
+}
+void xip_session_end(void) { CHECK(depth == 1, "early release"); ends++; }
+const char *xip_img_err_text(xip_img_t img, xip_err_t e) { (void)img; (void)e; return "missing"; }
+int xip_session_call_ctx(unsigned fn, void *ctx) {
+    CHECK(fn == XIP_MAINT_CAL && !refusal, "unexpected dispatch");
+    calls++;
+    return cal_write_entry(ctx);
+}
+static void test_overlay(void) {
+    refusal = XIP_ERR_SLOT;
+    handle_calibrate(0, "{}");
+    handle_calibrate(0, "{\"clear\":false}");
+    CHECK(!begins && !depth && g_reply_len, "resident reads");
+    handle_calibrate(0, "{\"clear\":true}");
+    CHECK(error_code == BP_E_XIP_UNAVAILABLE && !depth, "missing image");
+    refusal = XIP_ERR_POOL_BUSY;
+    handle_calibrate(0, "{\"clear\":true}");
+    CHECK(error_code == BP_E_POD_BUSY && begins == 2 && !depth && !calls && !ends, "pool busy");
+    refusal = XIP_OK;
+}
+#endif
 void cloud_client_request_caps_resend(void) {}
 static uint32_t g_slept, g_settle;   /* sleep_ms in all; what analog_path_settle_ms says is left */
 void sleep_ms(uint32_t ms) { g_slept += ms; }
@@ -394,12 +430,18 @@ static void test_dac_out_cal1(void) {
 }
 
 int main(void) {
+#ifdef BENCHPOD_XIP_RAM
+    test_overlay();
+#endif
     test_adc_read_settle();
     test_dac_out_cal1();
     test_current_in_by_revision();
     test_reply_with_every_part();
     test_low_range_calibrate();
     test_adc_range_and_read();
+#ifdef BENCHPOD_XIP_RAM
+    CHECK(!depth && calls > 0 && calls == ends && begins == calls + 2, "session leak");
+#endif
     if (fails) { printf("test_ch_calibrate: %d FAILED\n", fails); return 1; }
     printf("test_ch_calibrate: all passed\n");
     return 0;

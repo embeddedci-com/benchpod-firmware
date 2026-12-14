@@ -23,6 +23,7 @@
  * APS6404L datasheet.
  */
 #include "psram.h"
+#include "adc_pool.h"
 #include "clk_sel.h"
 #include "board_pins.h"
 #include "ice40_flash.h"
@@ -638,7 +639,10 @@ PSRAM_COLD int psram_test(void)
    the data is still correct at the current clock. */
 int psram_bench(uint32_t total_kb)
 {
-    static uint8_t buf[4096];
+    /* The console owns the heavy gate here, as for psram-addrtest. */
+    enum { BENCH_BYTES = 4096 };
+    _Static_assert(ADC_POOL_SCRATCH_BYTES >= BENCH_BYTES, "benchmark scratch");
+    uint8_t *buf = adc_pool_scratch();
     if (total_kb == 0) total_kb = 256;
     uint32_t total = total_kb * 1024u;
     uint32_t sclk  = HAL_RCC_GetHCLKFreq() / (hxspi.Init.ClockPrescaler + 1);
@@ -658,7 +662,7 @@ int psram_bench(uint32_t total_kb)
     uint32_t done = 0;
     int rc = 0;
     while (done < total) {
-        uint32_t n = (total - done < sizeof(buf)) ? (total - done) : sizeof(buf);
+        uint32_t n = (total - done < BENCH_BYTES) ? (total - done) : BENCH_BYTES;
         if (psram_read(done % PSRAM_SIZE, buf, n) != 0) { rc = -1; break; }
         done += n;
     }

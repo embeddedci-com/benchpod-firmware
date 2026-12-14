@@ -9,7 +9,6 @@
 #include "ser_flash.h"
 #include "esp_rom_job.h"
 #include "usb_check_core.h"
-#include "lan_cert.h"
 
 #include <stdint.h>
 
@@ -27,7 +26,7 @@ static uint32_t selftest(uint32_t seed)
 
 /* A flexible array ends at its last initializer. Keep every advertised index
    callable even when an optional tail entry is disabled (notably EMI builds). */
-#if !defined(BENCHPOD_USB_HOST) || defined(BENCHPOD_EMI_TEST)
+#if !defined(BENCHPOD_USB_HOST)
 static int unavailable(void *ctx) { (void)ctx; return -1; }
 #endif
 
@@ -44,11 +43,6 @@ const xip_table_t xip_table = {
       [XIP_FN_USB_CHECK_STEP] = (const void *)uc_job_step,
 #else
       [XIP_FN_USB_CHECK_STEP] = (const void *)unavailable,
-#endif
-#if !defined(BENCHPOD_EMI_TEST)
-      [XIP_FN_LAN_CERT_MAKE] = (const void *)lan_cert_write,
-#else
-      [XIP_FN_LAN_CERT_MAKE] = (const void *)unavailable,
 #endif
     },
 };

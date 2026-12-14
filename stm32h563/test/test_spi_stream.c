@@ -44,7 +44,8 @@ static rec_t *mk(uint32_t len) {
     return r;
 }
 static spi_stream_io_t io_of(rec_t *r, size_t max) {
-    spi_stream_io_t io = { r, t_cs, t_xfer, t_read, t_prog, max };
+    static uint8_t scratch[4096];
+    spi_stream_io_t io = { r, t_cs, t_xfer, t_read, t_prog, scratch, max };
     return io;
 }
 
@@ -143,6 +144,8 @@ int main(void) {
         bad = io; bad.xfer = NULL;
         CHECK(spi_stream_run(&bad, NULL, 0, 10, false, NULL) == SPI_STREAM_E_ARGS);
         bad = io; bad.cs = NULL;
+        CHECK(spi_stream_run(&bad, NULL, 0, 10, false, NULL) == SPI_STREAM_E_ARGS);
+        bad = io; bad.scratch = NULL;
         CHECK(spi_stream_run(&bad, NULL, 0, 10, false, NULL) == SPI_STREAM_E_ARGS);
         bad = io; bad.max_xfer = 4097;
         CHECK(spi_stream_run(&bad, NULL, 0, 10, false, NULL) == SPI_STREAM_E_ARGS);

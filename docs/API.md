@@ -1583,6 +1583,8 @@ tunnels) has `adc_range` and `adc_range_fs_mv`. `cal_switch` reports K5 as `low_
 
 #### `calibrate` — calibrate the ADC offset on the `current_in` input (J8)
 
+Reading existing calibration works without code blobs. On RAM builds, measuring, saving or clearing calibration requires the matching [xip blob](#xip--code-that-runs-from-the-w25q) and an idle sample buffer.
+
 `current_in` is the 4-20 mA terminal J8: pin 1 goes through a 249 Ω resistor to pod ground and
 pin 2 is ground. The pod reads the voltage across that resistor, so 4 mA is 996 mV and
 20 mA is 4980 mV. From analog module v4 the resistor is 100 Ω behind a series diode and a
@@ -6911,18 +6913,19 @@ another build; install the blobs).
 
 ### `xip` — code that runs from the W25Q
 
-Some rarely used code runs straight from the pod's W25Q flash instead of the MCU's own flash. There
-are two images, each a blob made by the same build as the firmware and installed with the other
-blobs (the pod runs only the ones built with its firmware): `xip` (`blob-xip.bin`), the USB flash
-protocols, the ESP32 ROM-loader protocol (`esp_flash`, `usb_flash` mode `esp`, and the pod's own
-ESP32-C3 flash) and the `usb_check` steps, and `xip_prog` (`blob-xip_prog.bin`), the `prog_flash`
-pin programmers and the compiler of `sensor_define` (a session of a few tens of milliseconds per
-definition). Only one runs at a time (a `usb_flash`, `usb_check`, `esp_flash`, C3 flash or
-`prog_flash` job holds its image until it ends; the other waits; a `sensor_define` meanwhile
-answers busy).
-While one runs, the pod's storage bus belongs to it: captures, DAC playback, uploads and updates
-are refused with BP0048 until it ends. Release builds copy the running image into one shared RAM
-region of the pod, so the two images together cost no more RAM than one.
+Install all three code blobs from the same build as the firmware, including after a development
+DFU update. A mismatched blob prevents the affected operations from running (BP0083).
+
+| Blob | Operations |
+|---|---|
+| `xip` | USB flash and checks, ESP ROM loader and C3 flash. At offset 64 KiB, a separate maintenance image handles LAN certificate creation and, in RAM builds, calibration writes. |
+| `xip_prog` | Pin programmers and sensor definition compilation |
+| `xip_seq` | Timed sequence compilation, planning, timeline operations and results |
+
+The default build checks and copies one image at a time into a shared 64 KiB RAM buffer.
+Maintenance uses only the upper 56 KiB, preserving the first 8 KiB for replay. Loading
+other images can discard a waveform saved in that buffer. Finish playback and capture before
+starting a self-test. The slot and the selected image have separate integrity checks.
 
 ```json
 {"cmd": "xip"}
@@ -6936,12 +6939,12 @@ region of the pod, so the two images together cost no more RAM than one.
 
 | Field | Description |
 |---|---|
-| `supported` | This pod can run code from its W25Q (boards whose W25Q chip-select can be memory-mapped). |
-| `mode` | `mapped` (the CPU runs it in place), `ram` (development builds that copy it to RAM first) or `none`. |
-| `image.size` | Bytes of W25Q code this firmware was built with. |
+| `supported` | The build and board support running W25Q code. |
+| `mode` | `mapped` (the CPU runs it in place), `ram` (copies the selected image to RAM first, the default) or `none`. |
+| `image.size` | Expected size of the complete `xip` blob in bytes. |
 | `image.slot` | The `xip` blob slot against that image: `ok`, `outdated`, `missing` or `unknown` (as `blob_status`). |
 | `prog_image` | The same for the `xip_prog` image (`size`, `slot`). |
-| `selftest` | With `"selftest": true` (and `"image": "prog"` for the `xip_prog` image; default the `xip` image): runs the image's self-test (constants read from the W25Q, a call back into the firmware). `ok` when `result` equals `expected`; `begin_us` is the time to check and map the image, `call_us` the run. |
+| `selftest` | Set `"selftest":true` and select `"image":"usb"` (default), `"maint"` or `"prog"`. Check the returned `selftest.image` and `ok`. Older firmware can silently test USB for an unknown name. Times are in microseconds for loading and calling the image. |
 
 Refusals: BP0083 (`xip_unavailable`, arg `why`) when the board or the slot cannot run the image,
 BP0048 while something else holds the storage bus.

@@ -1,7 +1,7 @@
 /* lan_cert_writer.c — runs from the W25Q (xip_image.h): the LAN TLS key and certificate writer.
  *
  * lan_cert.h. It and the mbedTLS code only it uses (the certificate, key and PEM writers, EC key
- * generation and the ASN.1 writers nothing else calls: linked into .xip by name in the linker
+ * generation and the ASN.1 writers nothing else calls: linked into .xip_maint by name in the linker
  * script, lines marked XIP_LAN_CERT) run at the first boot and on `lan_tls regenerate` only. No
  * static state; the rest of mbedTLS (bignum, EC, SHA-256, the DRBG) stays in internal flash and is
  * called as usual. */
