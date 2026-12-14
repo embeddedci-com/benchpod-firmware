@@ -294,25 +294,14 @@ $(OUT).bin: $(OUT).asc
 # different netlist (USE_DEEP_REPLAY), so each needs its OWN placing+clk48 seed.
 # NOTE: keep these assignments free of trailing comments — the value is compared against the
 # seed actually used, and make would keep the trailing whitespace in it.
-# v71 seeds (edge-switched replay keeps the edge's timestamp, BUSY shows the latch): swept 1-96 in
-# both toolchains (local Yosys 0.65 + nextpnr 0.10, and CI runs 48669413755 + 48672310243).  Each pin
-# is a seed that passes the four gates in both (clk48 >= 50 MHz, clk >= 25.5 MHz, clk -> clk48 <=
-# 15 ns, clk48 -> clk <= 15 ns).
-# Per-version notes: ../docs/design/ice40-seed-history.md.
-# Still run SDK e2e test_la_sample_rate_matches_the_host_clock on hardware before pinning a new seed.
-# Loop image: seed 59 (1..48: no seed good in both; 49..96: local 9 of 48 ok, CI 7 of 48, three
-# in both: 58, 59, 94).  Local: clk48 56.95 MHz, clk 26.80 MHz, clk -> clk48 13.00 ns, clk48 -> clk
-# 8.08 ns.  CI: 51.06 / 27.14 / 12.79 / 8.64.  (v70: 40.)
-SEED_LOOP ?= 59
-SEED_LOOP_FALLBACK ?= 58 94
-# Deep image: seed 34 (1..48: local 16 ok, CI 18 ok, 7 in both; the best clk48 in both).  Local:
-# 57.67 / 27.84 / 14.56 / 5.68.  CI: 53.98 / 28.67 / 13.32 / 4.39.  (v70: 28.)
-SEED_DEEP ?= 34
-SEED_DEEP_FALLBACK ?= 16 20 26
-# Emulation image (USE_EMULATION): seed 24 (local 47 of 48 ok, CI 47 of 48).  Local: 62.26 /
-# 27.33 / 10.85 / 6.98.  CI: 65.95 / 29.28 / 12.46 / 6.12.  (v70: 24.)
-SEED_EMU ?= 24
-SEED_EMU_FALLBACK ?= 25 18 34 14
+# v72 replay validation. Pins and fallbacks passed all four timing gates
+# in both toolchains (Linux sweep 49397494937). See docs/design/ice40-seed-history.md.
+SEED_LOOP ?= 14
+SEED_LOOP_FALLBACK ?= 6 2
+SEED_DEEP ?= 12
+SEED_DEEP_FALLBACK ?= 18 2 39
+SEED_EMU ?= 6
+SEED_EMU_FALLBACK ?= 12 18 13
 MULTI = $(OUT)_multi.bin
 # The GATEWARE_VERSION the images are built with, read from the source they are built from and
 # written next to each .bin (<image>.bin.gwversion). The firmware embeds it so a pod can tell
