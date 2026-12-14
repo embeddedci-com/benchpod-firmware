@@ -699,22 +699,23 @@ SEQ_COLD static void fs_edge_sync(seq_run_t *r, bool live)
 /* BUSY means latched, not finished. During replay even STATUS is dropped.
    Bound retries and require an independent edge indication for latch reads.
    A latch with no FPGA actions timestamps the edge without incrementing count. */
-SEQ_COLD static bool fs_ack(seq_run_t *r, uint8_t b[4], bool edge, bool replay)
+SEQ_PATH_TEXT SEQ_COLD static bool hard_ack(seq_run_t *r, uint8_t b[4], bool edge, bool replay, uint64_t due)
 {
     const unsigned expected = (r->hcount + replay) & 15u;
     uint8_t sticky = 0;
+    bool saw_zero = false;
     for (unsigned i = 0; i < 3u; i++) {
         if (r->h.hard_status(r->h.ctx, b) != 0) continue;
-        sticky |= b[0] & (SEQ_HS_DEFERRED | SEQ_HS_COLLISION);
+        sticky |= b[0] & (SEQ_HS_DEFERRED | SEQ_HS_COLLISION | SEQ_HS_REPLACED);
         if (b[0] & (SEQ_HS_RUNNING | SEQ_HS_ARMED)) continue;
         if (edge && !(b[0] & SEQ_HS_EDGE)) continue;
         if (b[1] != expected) continue;   /* includes v72 rejection bit */
         if (!(b[0] | b[1] | b[2] | b[3])) {
             /* A valid all-zero reply requires BOTH counters to wrap. Retry
                and corroborate with the independent deadline clock. */
-            const uint64_t due = r->fsx->s[r->fs_edge].off_due;
             const int16_t predicted = (int16_t)(h_q_at(r, due) >> 16);
-            if (!i || predicted < -64 || predicted > 64) continue;
+            if (predicted < -64 || predicted > 64) continue;
+            if (!saw_zero) { saw_zero = true; continue; }
         }
         b[0] |= sticky;
         r->hcount = (uint8_t)expected;
@@ -739,7 +740,7 @@ SEQ_COLD static void fs_hard_off(seq_run_t *r, unsigned k)
         int w;
         while ((w = r->h.hard_wait(r->h.ctx, (uint32_t)due)) == 0) { }
         while (now_ext(r) < due + ns_ticks(x->replay_ns[1])) { }
-        ok = fs_ack(r, b, false, true);
+        ok = hard_ack(r, b, false, true, due);
         if (!ok || w < 0) {
             /* Never report a hard switch or reissue an uncertain transaction.
                Leave the set on the normal fault-cleanup list. */
@@ -779,7 +780,7 @@ SEQ_COLD static void fs_edge_check(seq_run_t *r)
     uint8_t b[4];
     const unsigned d = x->armed == SEQ_FSA_OFF_LIST;
     while (now_ext(r) < s1 + ns_ticks(x->replay_ns[d])) { }
-    if (!fs_ack(r, b, true, x->elen[d] != 0)) {
+    if (!hard_ack(r, b, true, x->elen[d] != 0, 0)) {
         faultm(r, x->s[r->fs_edge].fset, SEQ_FM_FPGA);
         fs_edge_sync(r, false);
         /* A lost acknowledgement may still have changed the outputs. Include
@@ -996,7 +997,7 @@ SEQ_PATH_TEXT SEQ_COLD static int run_hard(seq_run_t *r, unsigned i, uint64_t fi
     while (now_ext(r) < fire + ns_ticks(st->comp_ns + SEQ_HARD_REPLAY_WAIT_NS + st->replay_extra_ns)) { }   /* the replay ends: then the status */
     uint8_t b[4];
     const uint64_t s0 = now_ext(r);
-    const int sr = r->h.hard_status(r->h.ctx, b);
+    const bool ack = hard_ack(r, b, false, true, fire);
     const uint64_t end = now_ext(r);
     if (end - s0 > r->h_stat_max) r->h_stat_max = (uint32_t)(end - s0);
     r->h_prev_end = end;
@@ -1004,14 +1005,14 @@ SEQ_PATH_TEXT SEQ_COLD static int run_hard(seq_run_t *r, unsigned i, uint64_t fi
     rs->masked_ns = 0;
     rs->issued_us = sto_us((int64_t)(fire - r->t0));
     rs->end_us = sto_us((int64_t)(end - r->t0));
-    if (sr != 0) { rs->hard = SEQ_HR_BROKEN; rs->ran = 2; r->h_br[3]++; return -1; }
-    const bool applied = w > 0 && (b[1] & 0x0Fu) == ((r->hcount + 1u) & 0x0Fu);
-    r->hcount = b[1] & 0x0Fu;
-    if (!applied) {   /* the edge did not apply it: write it now (late) */
+    if (!ack || w < 0) {
+        /* Once the compare was armed we cannot prove that a missing reply
+           means no effect. Disarm and fault without duplicating the command. */
         (void)r->h.hard_arm(r->h.ctx, NULL);
-        rs->hard = SEQ_HR_BROKEN | SEQ_HR_FALLBACK;
-        r->h_br[2]++;
-        return run_split(r, st->frame, r->t0 + st->t - ns_ticks(st->bcomp_ns), rs);
+        rs->hard = SEQ_HR_BROKEN;
+        rs->ran = 2;
+        r->h_br[3]++;
+        return -1;
     }
     CPU_COST(700u);   /* the checks below, before the next step's arm (the plan's prep) */
     const int64_t plan = hard_plan_q(r, st);
