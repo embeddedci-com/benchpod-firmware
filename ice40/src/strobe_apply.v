@@ -36,7 +36,7 @@
 //   b0  flags: bit0 unarmed edge*, bit1 armed, bit2 replaced*, bit3 deferred*, bit4 collision*,
 //              bit5 the edge latch fired, bit6 a capture started*, bit7 a replay is running
 //              (* sticky, cleared once STROBE_STATUS has sent b0; an arm's reply leaves them)
-//   b1  apply_count (edges that started a replay, 4 bits, wraps)
+//   b1  [3:0] apply_count (wraps), [4] last load rejected (v72, cleared on next arm)
 //   b2..b3  timestamp: the free-running 16-bit counter on clk (24 MHz, wraps every 2.73 ms; the
 //           firmware extends it) at the last replay start, unarmed edge or edge-latch edge
 // The block repeats after b3 (4 bytes).  A replayed CAPTURE starts the producers a fixed time after
@@ -124,6 +124,29 @@ module strobe_apply #(
         rdata <= mem[wp[5:0]];
     end
 
+    // v72: validate the entire arm before making any frame executable. A zero
+    // ends the list only at a frame boundary. Bytes after it are padding.
+    // A full 64-byte buffer is legal if the last frame is complete.
+    reg [5:0] remaining;
+    reg ended, rejected;
+    wire incomplete = rejected | (remaining != 0);
+    always @(posedge clk) begin
+        if (rst || arm_begin) begin
+            remaining <= 0;
+            ended <= 0;
+            rejected <= 0;
+        end else if (loading) begin
+            if (!s_cs_active) rejected <= incomplete;
+            else if (ld_we && !ended) begin
+                if (wp[6]) rejected <= 1;
+                else if (remaining != 0) remaining <= remaining - 1'b1;
+                else if (s_rx_byte == 0) ended <= 1;
+                else if (|s_rx_byte[7:6]) rejected <= 1;
+                else remaining <= s_rx_byte[5:0];
+            end
+        end
+    end
+
     // ---- edge latch ----
     reg  [3:0] e_ch;
     reg  [1:0] e_mode = 2'd0;
@@ -163,7 +186,7 @@ module strobe_apply #(
             end else if (loading) begin
                 if (!s_cs_active) begin
                     loading <= 1'b0;
-                    armed   <= (wp != 7'd0);
+                    armed   <= (wp != 7'd0) && !incomplete;
                 end
             end else if (go) begin
                 armed <= 1'b0; pend <= 1'b0;
@@ -245,7 +268,7 @@ module strobe_apply #(
     always @* begin
         case (ri)
             2'd0:  rd_byte = {active, f_cap, e_hit, f_coll, f_def, f_repl, armed, f_miss};
-            2'd1:  rd_byte = {4'd0, n_apply};
+            2'd1:  rd_byte = {3'd0, rejected, n_apply};
             2'd2:  rd_byte = ta[7:0];
             default: rd_byte = ta[15:8];
         endcase
