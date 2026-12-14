@@ -1,7 +1,7 @@
 # Makefile for the bench-pod iCE40 gateware (iCE40UP5K-SG48).
 #
 # Uses the open-source IceStorm toolchain.  Install:
-#   macOS:  brew install icestorm yosys nextpnr-ice40
+#   macOS:  brew install icestorm homebrew/core/yosys nextpnr-ice40
 #   Linux:  apt install yosys nextpnr-ice40 fpga-icestorm
 #
 # BOARD selects the pin-constraint file. Only the STM32 "vbench_pod" carrier
@@ -250,10 +250,8 @@ all: $(OUT).bin
 #   24 MHz — that HW-REGRESSES deep DAC PSRAM replay (the dac_psram_reader QPI +
 #   dual-clock FIFO path fails; DAC stuck ~full-scale, cal1 spread 1 mV vs 2808 mV
 #   working).  Proven on the bench 2026-07-10, both gateware builds flashed and
-#   tested.  See docs/yosys-0.66-abc9-placement.md.  NOTE: yosys 0.66's abc9
-#   netlist does NOT place at this ~87% fill (0/15 seeds); staying on yosys 0.65
-#   until the design frees ~2% LC (then 0.66 -abc9 should place — do NOT use
-#   -noabc9).  Toolchain is pinned to 0.65 for this reason.
+#   tested. Yosys 0.66 failed placement at the time. The 0.71 upgrade
+#   keeps ABC9 and the original timing gates (docs/design/ice40-seed-history.md).
 # -spram: infer SB_SPRAM256KA for the 256Kbit correlated-capture ring (small
 #         RAMs still go to BRAM — SPRAM is only cheaper for the big one).
 #
@@ -296,14 +294,14 @@ $(OUT).bin: $(OUT).asc
 # different netlist (USE_DEEP_REPLAY), so each needs its OWN placing+clk48 seed.
 # NOTE: keep these assignments free of trailing comments — the value is compared against the
 # seed actually used, and make would keep the trailing whitespace in it.
-# v72 replay validation. Pins and fallbacks passed all four timing gates
-# in both toolchains (Linux sweep 49397494937). See docs/design/ice40-seed-history.md.
-SEED_LOOP ?= 14
-SEED_LOOP_FALLBACK ?= 6 2
-SEED_DEEP ?= 12
-SEED_DEEP_FALLBACK ?= 18 2 39
-SEED_EMU ?= 6
-SEED_EMU_FALLBACK ?= 12 18 13
+# v72, Yosys 0.71. Pins and fallbacks passed all four timing gates
+# in both toolchains (Linux sweep 49408780568). See docs/design/ice40-seed-history.md.
+SEED_LOOP ?= 55
+SEED_LOOP_FALLBACK ?= 11 37
+SEED_DEEP ?= 50
+SEED_DEEP_FALLBACK ?= 59 48 37
+SEED_EMU ?= 8
+SEED_EMU_FALLBACK ?= 5 4 6
 MULTI = $(OUT)_multi.bin
 # The GATEWARE_VERSION the images are built with, read from the source they are built from and
 # written next to each .bin (<image>.bin.gwversion). The firmware embeds it so a pod can tell

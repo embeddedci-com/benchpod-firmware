@@ -68,7 +68,7 @@ by you re-rolling seeds by hand:
   Re-verify on hardware after any seed change.
 
 A pinned seed is also **not portable across toolchain builds**: the CI Linux
-OSS-CAD-Suite and a local macOS Homebrew yosys 0.65 emit slightly different netlists
+OSS-CAD-Suite and a local macOS Homebrew yosys 0.71 emit slightly different netlists
 from identical sources, which is enough at this fill to flip a seed between "places"
 and "unable to find legal placement". That divergence is why the fallback list exists.
 
@@ -85,15 +85,15 @@ Gates, so you don't have to read PnR logs to notice:
   CI always runs with it (test.yml, since v47; before that the `ICE40_PNR_STRICT` repo variable).
   A nextpnr log without the clk48 Fmax or the clk -> clk48 max-delay line fails the build in
   either mode.
-- After any gateware change, sweep seeds for both images in BOTH toolchains and pin a seed good
-  in both: `make -C ice40 seed-sweep IMAGE=loop|deep SWEEP="1 64"` locally, and
+- After any gateware change, sweep seeds for all three images in BOTH toolchains and pin a seed good
+  in both: `make -C ice40 seed-sweep IMAGE=loop|deep|emu SWEEP="1 64"` locally, and
   `gh workflow run ice40-seed-sweep.yml --ref <branch> -f first=1 -f last=64` for CI's OSS CAD
   Suite (local nextpnr on CI's netlist does NOT reproduce CI's results; both tools differ).
 - A seed sweep that suddenly gets much worse after a small change is a structural warning, not
   bad luck. Find the binding path (`Critical path report` in the nextpnr log) before re-pinning:
   v42's loop image fell to 2/48 seeds because a reset sat in the clock-enable cone of ~35 DAC
   datapath flops, and fixing that in the RTL took it to 61/64.
-- Pods run the two images from `make images`, which the release builds. `make`
+- Pods run the three images from `make images`, which the release builds. `make`
   alone builds one image, and it now shares the loop seed.
 
 ## Releases embed hardware-tested gateware, not a CI build
