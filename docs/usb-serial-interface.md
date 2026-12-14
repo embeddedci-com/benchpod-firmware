@@ -30,7 +30,7 @@ release firmware leaves them out.
 | Property | Value |
 |---|---|
 | Class | USB CDC-ACM (virtual serial port), interfaces 0-1 of a composite device |
-| USB VID/PID | `0x1209:0xEC10`, the pod's own ID from [pid.codes](https://pid.codes/1209/EC10/), from firmware 4.0.5 (`bcdDevice` `0x0405`). Firmware up to and including 4.0.x uses `0x0483:0x5740` (ST's stock CDC ID, `bcdDevice` `0x0390` from 3.9.0); pre-release 3.9.0 builds used `0x1209:0x0001`. The CLI (0.10.6 and later), Python SDK (4.0.5 and later) and web app find the pod under both IDs. The host's stock CDC-ACM driver binds |
+| USB VID/PID | `0x1209:0xEC10`, the pod's own ID from [pid.codes](https://pid.codes/1209/EC10/), from firmware 4.0.5 (`bcdDevice` `0x0405`). Firmware up to 4.0.4 uses `0x0483:0x5740` (ST's stock CDC ID, `bcdDevice` `0x0390` from 3.9.0); pre-release 3.9.0 builds used `0x1209:0x0001`. The CLI (0.10.6 and later), Python SDK (4.0.5 and later) and web app find the pod under both IDs. The host's stock CDC-ACM driver binds |
 | USB strings | manufacturer `EmbeddedCI`, product `BenchPod`, serial = 12 hex digits from the MCU's unique ID (unchanged from older firmware) |
 | Line settings | `115200 8N1` |
 | Framing | Line-oriented; commands terminated with `\n` (or `\r`, or `\r\n`) |
@@ -81,7 +81,7 @@ update its driver in Device Manager and pick "UsbNcm Host Device".
 
 ### Windows with ST's VCP driver
 
-This section applies to firmware up to and including 4.0.x, which keeps ST's stock USB ID
+This section applies to firmware up to 4.0.4, which uses ST's stock USB ID
 `0483:5740`. From firmware 4.0.5 the pod enumerates as `1209:EC10`, which
 ST's driver does not claim, so Windows binds its in-box drivers without the steps below. On a
 Windows computer where ST's Virtual COM Port
