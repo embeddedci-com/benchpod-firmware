@@ -40,6 +40,29 @@ uint8_t analog_calsw_reg(bool cal1, bool cal2, bool current_in, bool cal_path, b
                      | (low_range ? U58_LOW_RANGE_BIT : 0u));
 }
 
+/* The G6K release and operate times are independent. Finish the release even
+   on a request for OFF, so CAL1 -> OFF -> CAL2 cannot skip the interval. */
+int analog_u58_apply(uint8_t *last, uint8_t next, int (*write_output)(uint8_t),
+                     void (*delay_ms)(uint32_t))
+{
+    uint8_t from = *last & U58_CAL_MASK, to = next & U58_CAL_MASK;
+    if (to == U58_CAL_MASK) return -2;
+    *last = U58_UNKNOWN;   /* even a failed write might have reached the latch */
+    if (from && from != to) {
+        uint8_t off = next & ~U58_CAL_MASK;
+        int rc = write_output(off);
+        if (rc) return rc;
+        delay_ms(11);   /* at least 10 ms with a 1 kHz tick, including tick phase */
+        if (!to) {
+            *last = off;
+            return 0;
+        }
+    }
+    int rc = write_output(next);
+    if (!rc) *last = next;
+    return rc;
+}
+
 uint8_t analog_u58_mask(bool quad, bool low_range)
 {
     return (uint8_t)(0x0Fu | (quad ? 0x10u : 0u) | (low_range ? U58_LOW_RANGE_BIT : 0u));

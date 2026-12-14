@@ -463,6 +463,30 @@ static uint8_t u58_reg(bool cal1, bool cal2, bool current_in, bool cal_path)
 
 static uint8_t u58_bit(uint8_t m) { return (s_u58_out & m) != 0; }
 
+/* Write the latch first. After a module reset the power-on latch is 0xff,
+   so enabling outputs first could energise both calibration relays. */
+static int u58_write(uint8_t out)
+{
+    int rc = ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_OUTPUT, out);
+    if (rc) return rc;
+    return ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_CONFIG, (uint8_t)~u58_mask());
+}
+
+static int u58_apply(uint8_t next)
+{
+    static uint8_t last = U58_UNKNOWN;
+    static bool busy;
+    /* sleep_ms yields. A second writer must not make a contact during release. */
+    if (__atomic_test_and_set(&busy, __ATOMIC_ACQUIRE)) return -1;
+    uint8_t previous = last;
+    int rc = analog_u58_apply(&last, next, u58_write, sleep_ms);
+    /* A raw cal_switch can move K1/K2 behind the cached ADC route. Start
+       the normal settling interval again when that path is next selected. */
+    if (rc || ((previous ^ next) & U58_CAL_MASK)) s_set_path = -1;
+    __atomic_clear(&busy, __ATOMIC_RELEASE);
+    return rc;
+}
+
 void analog_switch_init(void)
 {
     /* Drive the output register LOW *before* switching pins to outputs, so the
@@ -481,8 +505,7 @@ void analog_switch_init(void)
     s_low_auto = false;
     s_low_hw = board_caps()->analog.adc_low_range;
     s_shunt_100r = board_caps()->analog.current_in_100r;
-    ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_OUTPUT, 0x00);
-    ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_CONFIG, (uint8_t)~u58_mask());
+    (void)u58_apply(0);
 }
 
 int ana14_set(bool on)
@@ -493,8 +516,7 @@ int ana14_set(bool on)
     const uint8_t was_out = s_u58_out;
     s_ana14 = on;
     s_u58_out = u58_reg(u58_bit(0x01u), u58_bit(0x02u), u58_bit(0x04u), u58_bit(0x08u));
-    (void)ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_CONFIG, (uint8_t)~u58_mask());
-    const int rc = ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_OUTPUT, s_u58_out);
+    const int rc = u58_apply(s_u58_out);
     if (rc != 0) { s_ana14 = was; s_u58_out = was_out; }
     return rc;
 }
@@ -538,12 +560,11 @@ int calsw_set(bool cal1, bool cal2, bool current_in, bool cal_path)
     }
     /* v3r2 keeps P4 (ANA14_EN) as it is, module v3r4 P5 (K5); s_ana14 and s_low are only ever
        set there. */
-    s_u58_out = u58_reg(cal1, cal2, current_in, cal_path);
-    /* Re-assert the direction (P0..P3 = outputs, P4 too on v3r2) in case the power-on config
-       write didn't take — otherwise the output write drives nothing and the
-       relays never energise. */
-    (void)ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_CONFIG, (uint8_t)~u58_mask());
-    return ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_OUTPUT, s_u58_out);
+    uint8_t next = u58_reg(cal1, cal2, current_in, cal_path);
+    int rc = u58_apply(next);
+    /* Never replay a failed selection on a later supply or range update. */
+    s_u58_out = rc ? (next & ~U58_CAL_MASK) : next;
+    return rc;
 }
 
 ana_5v5_t ana_5v5_read(void)
@@ -642,7 +663,7 @@ static int path_set(analog_path_t path, bool ranged)
         r |= dacmux_set_ctrl2(sw.ctrl2_en, sw.ctrl2_sel);
     }
     if (sw.relays) r |= calsw_set(sw.cal1, sw.cal2, sw.current_in, sw.cal_path);
-    else if (k5_moved) r |= ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_OUTPUT, s_u58_out);
+    else if (k5_moved) r |= u58_apply(s_u58_out);
     if (sw.relays) s_path = path;
     if (k5_moved || s_set_path != (int8_t)path) { s_set_path = (int8_t)path; s_route_ms = HAL_GetTick(); }
     if (k5_moved) sleep_ms(ADC_RANGE_SETTLE_MS);
@@ -680,8 +701,7 @@ int adc_range_set(adc_range_t r)
     }
     s_low_auto = false;                                 /* the caller's choice from now on */
     if (!low_range_shadow(low)) return 0;
-    (void)ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_CONFIG, (uint8_t)~u58_mask());
-    int rc = ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_OUTPUT, s_u58_out);
+    int rc = u58_apply(s_u58_out);
     sleep_ms(ADC_RANGE_SETTLE_MS);   /* K5: 1.4 ms operate / 1.3 ms release, then the divider RC */
     return rc == 0 ? 0 : -3;
 }

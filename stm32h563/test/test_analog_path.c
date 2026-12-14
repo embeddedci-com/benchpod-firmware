@@ -199,7 +199,42 @@ static void test_auto_range(void) {
     }
 }
 
+/* Record actual output writes and sleeps in order. */
+static int events[8], count, fail_at;
+static int relay_write(uint8_t out)
+{
+    events[count++] = out;
+    return count == fail_at ? -7 : 0;
+}
+static void relay_delay(uint32_t ms) { events[count++] = -(int)ms; }
+
+static void test_relay_interlock(void)
+{
+    uint8_t last = U58_UNKNOWN;
+    #define APPLY(v) (count = 0, analog_u58_apply(&last, (v), relay_write, relay_delay))
+    CHECK(APPLY(0) == 0 && count == 2 && events[0] == 0 && events[1] == -11, "startup release");
+    CHECK(APPLY(0x39) == 0 && count == 1 && events[0] == 0x39, "CAL1");
+    CHECK(APPLY(0x19) == 0 && count == 1 && events[0] == 0x19, "same relay, range change");
+    CHECK(APPLY(0x1a) == 0 && count == 3 && events[0] == 0x18 && events[1] == -11 &&
+          events[2] == 0x1a, "CAL1 to CAL2");
+    CHECK(APPLY(0x3d) == 0 && count == 3 && events[0] == 0x3c && events[1] == -11 &&
+          events[2] == 0x3d, "CAL2 to CAL1, preserve other bits");
+    CHECK(APPLY(3) == -2 && count == 0 && last == 0x3d, "reject both");
+    CHECK(APPLY(0) == 0 && count == 2 && events[0] == 0 && events[1] == -11, "release on OFF");
+    CHECK(APPLY(2) == 0 && count == 1 && events[0] == 2, "CAL2 after OFF");
+    fail_at = 1;
+    CHECK(APPLY(1) == -7 && count == 1 && events[0] == 0 && last == U58_UNKNOWN, "failed break");
+    fail_at = 3;
+    CHECK(APPLY(1) == -7 && count == 3 && events[0] == 0 && events[1] == -11 &&
+          events[2] == 1 && last == U58_UNKNOWN, "failed make");
+    fail_at = 0;
+    CHECK(APPLY(2) == 0 && count == 3 && events[0] == 0 && events[1] == -11 &&
+          events[2] == 2 && last == 2, "retry after uncertain write");
+    #undef APPLY
+}
+
 int main(void) {
+    test_relay_interlock();
     test_auto_range();
     test_table();
     test_calsw_reg();
