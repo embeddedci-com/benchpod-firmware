@@ -424,12 +424,26 @@ bool bl_app_needs_backup(const bl_state_t *st)
     return st->trial == BL_NONE && st->confirmed == BL_NONE;
 }
 
+unsigned bl_free_records(const bl_state_t *st)
+{
+    return st->formatted && st->used < BL_MAX_RECS ? BL_MAX_RECS - st->used : 0;
+}
+
+const char *bl_service_state(const bl_state_t *st)
+{
+    if (!st->formatted) return "unformatted";
+    if (!st->policy && !st->n_revoked) return "compactable";
+    if (!bl_app_update_room(st)) return "required";
+    /* Leave warning time for one more full trial reserve, even after a DFU backup. */
+    return bl_free_records(st) < 2u * BL_SPARE_RECS + 3u ? "low" : "ok";
+}
+
 bool bl_app_update_room(const bl_state_t *st)
 {
     if (!st->policy && !st->n_revoked) return true;  /* can compact */
     /* PENDING needs a full reserve after BACKUP, BACKUP_X and CONFIRM. */
     unsigned need = BL_SPARE_RECS + (bl_app_needs_backup(st) ? 3u : 0u);
-    return st->formatted && st->used <= BL_MAX_RECS - need;
+    return bl_free_records(st) >= need;
 }
 
 uint8_t bl_app_backup_slot(const bl_state_t *st)
@@ -440,7 +454,9 @@ uint8_t bl_app_backup_slot(const bl_state_t *st)
 int bl_app_mark_backup(const bl_io_t *io, bl_state_t *st, uint8_t slot, const uint8_t sha[32])
 {
     if (slot >= BL_SLOTS || st->trial != BL_NONE) return -1;
-    if (!st->formatted || BL_MAX_RECS - st->used < BL_SPARE_RECS) {
+    /* Keep room for PENDING after both pin records and CONFIRM. A locked log
+       cannot compact. Refuse before consuming even the first record. */
+    if (bl_free_records(st) < BL_SPARE_RECS + 3u) {
         if (bl_compact(io, st) != 0) return -1;
     }
     if (put_pin(io, st, slot, sha) != 0) return -1;

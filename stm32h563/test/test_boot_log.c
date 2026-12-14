@@ -712,6 +712,17 @@ static void test_locked_update_room(void)
     set_policy();
     bl_state_t st = state();
     CHECK(bl_app_needs_backup(&st));
+    CHECK(strcmp(bl_service_state(&st), "ok") == 0);
+    for (unsigned left = 0; left <= 35; left++) {
+        st.used = BL_MAX_RECS - left;
+        CHECK(bl_free_records(&st) == left);
+        CHECK(strcmp(bl_service_state(&st), left < 19 ? "required" : left < 35 ? "low" : "ok") == 0);
+        if (left < 19) {
+            uint8_t sha[32] = {1};
+            CHECK(bl_app_mark_backup(&APP_IO, &st, 0, sha) < 0);
+            CHECK(bl_free_records(&st) == left && policy_full(&st));
+        }
+    }
     st.used = BL_MAX_RECS - BL_SPARE_RECS - 3;
     CHECK(bl_app_update_room(&st));
     st.used++;
@@ -724,6 +735,10 @@ static void test_locked_update_room(void)
     st.formatted = false;
     st.used = 0;
     CHECK(!bl_app_update_room(&st));
+    CHECK(!bl_free_records(&st) && strcmp(bl_service_state(&st), "unformatted") == 0);
+    st.formatted = true;
+    st.policy = st.n_revoked = 0;
+    CHECK(strcmp(bl_service_state(&st), "compactable") == 0);
 }
 
 static void test_policy_compaction(void)

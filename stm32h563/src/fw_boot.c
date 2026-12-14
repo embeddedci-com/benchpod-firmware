@@ -665,6 +665,17 @@ int fw_boot_loader_update(bool commit, const char *busy, fw_boot_lu_t *rep, char
 #endif
 }
 
+const char *fw_boot_log_status(unsigned *remaining)
+{
+    /* OTA status can be polled on every frame. Use the same cached replay as
+       fw_boot_state, with a consistent snapshot of the counter and warning. */
+    lock();
+    *remaining = s_loader ? bl_free_records(&s_st) : 0;
+    const char *status = s_loader ? bl_service_state(&s_st) : "no-loader";
+    unlock();
+    return status;
+}
+
 const char *fw_boot_state(void)
 {
     if (!s_loader) return "no-loader";
