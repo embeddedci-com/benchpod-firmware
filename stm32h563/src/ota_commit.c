@@ -57,7 +57,7 @@ int ota_commit(void) {
         return -1;
     }
     if (fw_boot_mark_pending(blob, ota_expected_sha256()) != 0) {
-        ota_set_error("could not write the boot log");
+        ota_set_error("boot log write failed: check free records and signature policy over USB");
         LOG_E("[ota] commit refused: %s\n", ota_error());
         return -1;
     }

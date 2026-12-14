@@ -1573,10 +1573,12 @@ static void con_net_reset(int argc, char **argv, console_out_t out, void *ctx)
     }
 #endif
     /* Drops Wi-Fi and wipes both copies: config_store, then the ESP32-C3's NVS (~3 s). */
-    config_clear();
+    int clear_rc = config_clear();
     net_wifi_reload();          /* drop Wi-Fi now, whatever happens to the C3 */
     const char *why = esp_wifi_ctrl_module_present() ? wifi_clear_c3_now() : NULL;
-    if (!esp_wifi_ctrl_module_present())   /* digital v3r3: no C3, no second copy */
+    if (clear_rc != 0)
+        op(out, ctx, "net-reset wifi failed: pod flash erase unverified, retry net-reset\r\n");
+    else if (!esp_wifi_ctrl_module_present())   /* digital v3r3: no C3, no second copy */
         op(out, ctx, "net-reset wifi cleared (pod flash; this BenchPod has no ESP32-C3)\r\n");
     else if (!why)
         op(out, ctx, "net-reset wifi cleared (pod flash and the ESP32-C3's NVS)\r\n");

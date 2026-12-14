@@ -24,12 +24,12 @@
  *
  * Signature policy (docs/design/firmware-signing.md, "Locking the signature policy"): POLICY
  * (arg BL_POLICY_PQ) latches "format 2 required", REVOKE + REVOKE_X name a key nobody may sign
- * with any more. Both only ever add a restriction: no record undoes them, compaction writes the
+ * with any more. Both only add restrictions. Automatic compaction refuses a locked log.
+ * Older versions wrote the
  * policy bits into the new header (its arg; a POLICY record follows as a second copy) and the
  * revocations right after that. Only the USB console's `sig-lock clear confirm`
  * (bl_app_clear_policy) or a chip erase clears them: the ROM DFU maps bank 1 only, so it cannot
- * reach this sector. The loader and
- * the app read them at every boot and hand them to fw_sign. Replay also collects them from a
+ * reach this sector. The loader and app read them at every boot and hand them to fw_sign. Replay also collects them from a
  * sector it cannot otherwise use (a header lost to a power cut during compaction).
  *
  * Everything here is pure: flash, the W25Q and the app check come in through bl_io_t, so the host
@@ -152,7 +152,7 @@ typedef struct {
 
 /* Append one record, compacting the log first when it is full. Updates `st`. 0 = ok. */
 int bl_append(const bl_io_t *io, bl_state_t *st, uint8_t kind, uint8_t slot, uint16_t arg, uint32_t tag);
-/* Erase the sector and write the header plus the records that rebuild `st`. 0 = ok. */
+/* Refuse locked logs. Otherwise erase and write the header and records that rebuild `st`. 0 = ok. */
 int bl_compact(const bl_io_t *io, bl_state_t *st);
 
 /* ---- loader ---- */
