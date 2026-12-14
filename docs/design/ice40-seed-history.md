@@ -646,3 +646,23 @@ at most 3 seeds in either direction (CI loop 29 to 28, deep 17 to 20, local emu 
 seeds ok in both toolchains drop from 68 to 63 in total.  The flag does not fix the x48 gate that
 limits the deep image, and it adds 20 to 50 percent to every PnR.  `--opt-timing` placements are
 also different seeds, so adopting it re-rolls every pin for no net gain.  The Makefile is unchanged.
+
+## v72 — validate complete replay lists before arming
+
+The first load validator used 4667 loop logic cells. The path from the selected LA input
+through the edge detector to the byte timer took 39.71 ns on local seed 17. The revised
+serializer parks the byte timer while idle and shares the length counter between validation
+and replay. The loop image now uses 4647 cells. No placement thresholds changed.
+
+All three pins and their fallback seeds passed the local Homebrew and Linux sweeps
+([Linux results](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/49397494937)).
+Values below are final routed figures. The two cross-domain columns are maximum delays.
+
+| Image | Seed | Toolchain | clk48 MHz | clk MHz | clk → clk48 ns | clk48 → clk ns |
+|---|---:|---|---:|---:|---:|---:|
+| loop | 14 | local | 56.19 | 29.92 | 14.34 | 10.12 |
+| loop | 14 | Linux | 56.32 | 26.68 | 13.33 | 8.27 |
+| deep | 12 | local | 54.27 | 26.87 | 13.88 | 5.68 |
+| deep | 12 | Linux | 55.35 | 27.14 | 13.68 | 6.12 |
+| emu | 6 | local | 68.16 | 27.71 | 12.25 | 5.47 |
+| emu | 6 | Linux | 64.00 | 29.67 | 12.57 | 6.77 |

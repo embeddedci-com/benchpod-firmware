@@ -119,7 +119,10 @@ static void hard_sec(seq_run_t *r, uint32_t bit_ns, uint8_t sec)
             const uint32_t lat = (uint32_t)(((uint64_t)hclk * 1000000000ull + SEQ_HARD_CLK_HZ) / (2ull * SEQ_HARD_CLK_HZ));
             const uint32_t arm = seq_hard_arm_ns(f, bit_ns) + (uint32_t)pre_ns(r, st);
             const int64_t start = t - lat - arm;
-            const int64_t end = t + stat_ns;
+            const uint32_t replay = seq_replay_ns(f->b, f->len);
+            const uint32_t min_wait = lat + SEQ_HARD_REPLAY_WAIT_NS;
+            const uint16_t extra = replay > min_wait ? (uint16_t)(replay - min_wait) : 0u;
+            const int64_t end = t + stat_ns + extra;
             int64_t next = INT64_MAX;
             for (unsigned j = i + 1u; j < r->nsteps && r->steps[j].sec == sec; j++) {
                 if (loop_enters(&r->steps[j])) continue;
@@ -133,6 +136,7 @@ static void hard_sec(seq_run_t *r, uint32_t bit_ns, uint8_t sec)
             if (hclk < 65536u && start - SEQ_HARD_PREP_NS >= pe && end <= next && (!r->tk || !cross_busy(r, i, start - SEQ_HARD_PREP_NS, end)) &&
                 !cap_meets(r, start - SEQ_HARD_PREP_NS, end)) {
                 st->lat_hclk = (uint16_t)hclk;
+                st->replay_extra_ns = extra;
                 st->bcomp_ns = st->comp_ns;
                 st->comp_ns = lat;
                 st->win_ns = arm;
@@ -141,7 +145,7 @@ static void hard_sec(seq_run_t *r, uint32_t bit_ns, uint8_t sec)
             }
         }
         int64_t e;
-        if (st->level == SEQ_LV_HARD) e = t + stat_ns;
+        if (st->level == SEQ_LV_HARD) e = t + stat_ns + st->replay_extra_ns;
         else if (st->level == SEQ_LV_BOUNDED && f) e = t - st->comp_ns - SEQ_GUARD_NS + st->win_ns + SEQ_CHAIN_MARGIN_NS + (int64_t)((f->flags & SEQ_FF_ASYNC) ? SEQ_ASYNC_MAX_NS : 0u);
         else e = t + SEQ_BE_SLACK_NS;
         if (e > prev_end) prev_end = e;
@@ -436,7 +440,7 @@ static bool busy_of(const seq_run_t *r, const seq_pstep_t *st, int64_t *a, int64
     const int64_t t = ns_of(st->t);
     if (st->level == SEQ_LV_HARD) {
         *a = t - st->comp_ns - st->win_ns - SEQ_HARD_PREP_NS;
-        *b = t + seq_hard_status_ns(r->h.link_bit_ns ? r->h.link_bit_ns(r->h.ctx) : 0u);
+        *b = t + st->replay_extra_ns + seq_hard_status_ns(r->h.link_bit_ns ? r->h.link_bit_ns(r->h.ctx) : 0u);
     } else {
         *a = t - st->comp_ns - SEQ_GUARD_NS - pre_ns(r, st);
         *b = t - st->comp_ns - SEQ_GUARD_NS + st->win_ns + SEQ_CHAIN_MARGIN_NS;

@@ -53,11 +53,12 @@ int seq_fs_prep(seq_run_t *r, seq_err_t *e)
             for (unsigned i = a, j = 0; i < b; i++, j++) {
                 const seq_pstep_t *st = &r->steps[i];
                 const seq_frame_t *fr = st->frame != SQ_NONE ? (const seq_frame_t *)(const void *)(r->pool + st->frame) : NULL;
-                if (st->level != SEQ_LV_BOUNDED || !fr || !seq_hard_fits(fr) || (fr->flags & SEQ_FF_ASYNC) || fs->elen[d] + fr->len + 1u > SEQ_HARD_BUF) continue;
+                if (st->level != SEQ_LV_BOUNDED || !fr || !seq_hard_fits(fr) || (fr->flags & SEQ_FF_ASYNC) || fs->elen[d] + fr->len > SEQ_FRAME_MAX) continue;
                 memcpy(fs->eimg[d] + fs->elen[d], fr->b, fr->len);
                 fs->elen[d] = (uint8_t)(fs->elen[d] + fr->len);
                 fs->ecov[d] |= (uint8_t)(1u << j);
             }
+            fs->replay_ns[d] = seq_replay_ns(fs->eimg[d], fs->elen[d]);
         }
     }
     for (unsigned j = 0; j < n; j++) if (fs->s[j].off0 == fs->s[j].fset) goto bad;

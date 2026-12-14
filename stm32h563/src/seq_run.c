@@ -678,12 +678,49 @@ SEQ_COLD static void fs_edge_sync(seq_run_t *r, bool live)
     memset(&f, 0, sizeof(f));
     f.kind = SEQ_FK_FPGA;
     f.len = want ? x->elen[d] : 0u;
+    if (f.len > sizeof(f.b) || (want && !r->hard_ok)) {
+        if (r->h.hard_edge) (void)r->h.hard_edge(r->h.ctx, 0);
+        if (r->h.hard_arm) (void)r->h.hard_arm(r->h.ctx, NULL);
+        x->armed = SEQ_FSA_OFF;
+        faultm(r, x->s[r->fs_edge].fset, SEQ_FM_FPGA);
+        md_update(r);
+        return;
+    }
     memcpy(f.b, x->eimg[d], f.len);
     if (r->h.hard_arm(r->h.ctx, f.len ? &f : NULL) != 0 || (want && want != SEQ_FSA_TIMED && r->h.hard_edge(r->h.ctx, x->ecfg[d]) != 0)) {
         faultm(r, x->s[r->fs_edge].fset, SEQ_FM_FPGA);
+        (void)r->h.hard_edge(r->h.ctx, 0);
+        (void)r->h.hard_arm(r->h.ctx, NULL);
         x->armed = SEQ_FSA_OFF;
     } else if (want && want != SEQ_FSA_TIMED) x->epoll = now_ext(r) + ns_ticks(SEQ_FS_EDGE_POLL_NS);
     md_update(r);
+}
+
+/* BUSY means latched, not finished. During replay even STATUS is dropped.
+   Bound retries and require an independent edge indication for latch reads.
+   A latch with no FPGA actions timestamps the edge without incrementing count. */
+SEQ_COLD static bool fs_ack(seq_run_t *r, uint8_t b[4], bool edge, bool replay)
+{
+    const unsigned expected = (r->hcount + replay) & 15u;
+    uint8_t sticky = 0;
+    for (unsigned i = 0; i < 3u; i++) {
+        if (r->h.hard_status(r->h.ctx, b) != 0) continue;
+        sticky |= b[0] & (SEQ_HS_DEFERRED | SEQ_HS_COLLISION);
+        if (b[0] & (SEQ_HS_RUNNING | SEQ_HS_ARMED)) continue;
+        if (edge && !(b[0] & SEQ_HS_EDGE)) continue;
+        if (b[1] != expected) continue;   /* includes v72 rejection bit */
+        if (!(b[0] | b[1] | b[2] | b[3])) {
+            /* A valid all-zero reply requires BOTH counters to wrap. Retry
+               and corroborate with the independent deadline clock. */
+            const uint64_t due = r->fsx->s[r->fs_edge].off_due;
+            const int16_t predicted = (int16_t)(h_q_at(r, due) >> 16);
+            if (!i || predicted < -64 || predicted > 64) continue;
+        }
+        b[0] |= sticky;
+        r->hcount = (uint8_t)expected;
+        return true;
+    }
+    return false;
 }
 
 /* duration='s end of the edge set, armed (SEQ_FSA_TIMED): the strobe at off_due replays the restores, as a hard step's
@@ -696,13 +733,23 @@ SEQ_COLD static void fs_hard_off(seq_run_t *r, unsigned k)
     uint8_t b[4] = { 0 };
     x->armed = SEQ_FSA_OFF;
     int ok = r->h.hard_status(r->h.ctx, b) == 0 && now_ext(r) + SEQ_HARD_FIRE_AHEAD_TICKS + ns_ticks(1000u) < due;
-    const uint8_t c0 = b[1] & 0x0Fu;
+    if (ok) ok = (b[0] & SEQ_HS_ARMED) && b[1] == r->hcount;
     if (ok) ok = r->h.hard_fire(r->h.ctx, (uint32_t)due) == 0;
     if (ok) {
         int w;
         while ((w = r->h.hard_wait(r->h.ctx, (uint32_t)due)) == 0) { }
-        while (now_ext(r) < due + ns_ticks(SEQ_HARD_REPLAY_WAIT_NS)) { }
-        ok = w > 0 && r->h.hard_status(r->h.ctx, b) == 0 && (b[1] & 0x0Fu) == ((c0 + 1u) & 0x0Fu);
+        while (now_ext(r) < due + ns_ticks(x->replay_ns[1])) { }
+        ok = fs_ack(r, b, false, true);
+        if (!ok || w < 0) {
+            /* Never report a hard switch or reissue an uncertain transaction.
+               Leave the set on the normal fault-cleanup list. */
+            x->s[k].off_due = UINT64_MAX;
+            x->stop = 1;
+            (void)r->h.hard_arm(r->h.ctx, NULL);
+            faultm(r, x->s[k].fset, SEQ_FM_FPGA);
+            md_update(r);
+            return;
+        }
     }
     if (ok) {
         x->etick = due;
@@ -730,16 +777,20 @@ SEQ_COLD static void fs_edge_check(seq_run_t *r)
     if (r->h.fs_edge_hit(r->h.ctx) != 1) { x->epoll = now_ext(r) + ns_ticks(SEQ_FS_EDGE_POLL_NS); md_update(r); return; }
     const uint64_t s1 = now_ext(r);
     uint8_t b[4];
-    int sr;
-    do sr = r->h.hard_status(r->h.ctx, b); while (sr == 0 && (b[0] & SEQ_HS_RUNNING) && now_ext(r) - s1 < ns_ticks(100000u));
-    uint64_t tick = s1;
-    uint8_t fl = SEQ_FSE_EDGE;
-    if (sr == 0 && r->hard_ok) {   /* the timestamp nearest below the read (polled every 50 us: well within its 2.73 ms) */
-        tick = edge_tick(r, s1, b);
-        if (tick > s1) tick = s1;
-    }
-    if (sr == 0 && (b[0] & SEQ_HS_DEFERRED)) fl |= SEQ_FSE_DEFERRED;
     const unsigned d = x->armed == SEQ_FSA_OFF_LIST;
+    while (now_ext(r) < s1 + ns_ticks(x->replay_ns[d])) { }
+    if (!fs_ack(r, b, true, x->elen[d] != 0)) {
+        faultm(r, x->s[r->fs_edge].fset, SEQ_FM_FPGA);
+        fs_edge_sync(r, false);
+        /* A lost acknowledgement may still have changed the outputs. Include
+           the set in end-of-run cleanup without claiming a successful switch. */
+        x->on |= (uint8_t)(1u << r->fs_edge);
+        return;
+    }
+    uint64_t tick = edge_tick(r, s1, b);
+    if (tick > s1) tick = s1;
+    uint8_t fl = SEQ_FSE_EDGE;
+    if (b[0] & SEQ_HS_DEFERRED) fl |= SEQ_FSE_DEFERRED;
     x->armed = SEQ_FSA_OFF;   /* the latch is one-shot: the switch's sync arms what the new state needs */
     x->epoll = UINT64_MAX;
     (void)r->h.hard_edge(r->h.ctx, 0);
@@ -942,7 +993,7 @@ SEQ_PATH_TEXT SEQ_COLD static int run_hard(seq_run_t *r, unsigned i, uint64_t fi
     }
     int w;
     while ((w = r->h.hard_wait(r->h.ctx, (uint32_t)fire)) == 0) { }
-    while (now_ext(r) < fire + ns_ticks(st->comp_ns + SEQ_HARD_REPLAY_WAIT_NS)) { }   /* the replay ends: then the status */
+    while (now_ext(r) < fire + ns_ticks(st->comp_ns + SEQ_HARD_REPLAY_WAIT_NS + st->replay_extra_ns)) { }   /* the replay ends: then the status */
     uint8_t b[4];
     const uint64_t s0 = now_ext(r);
     const int sr = r->h.hard_status(r->h.ctx, b);

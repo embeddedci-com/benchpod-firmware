@@ -494,11 +494,13 @@ static bool     g_hard;                 /* hard_avail */
 static double   g_ppm = 39.0;
 static uint32_t g_fpga_off = 0xF000u;   /* the counter wraps early in a run */
 static int      g_skew_clk;             /* added to the apply timestamp of the next apply (a late edge) */
-static bool     g_arm_fail, g_hard_defer;
+static bool     g_arm_fail, g_disarm_fail_once, g_hard_defer;
 static seq_frame_t g_armed;
 static bool     g_is_armed;
 static uint8_t  g_hcount, g_hflags;
 static uint32_t g_ts_apply;
+static unsigned g_early_status, g_drop_edge, g_stale_edge, g_drop_restore;
+static uint64_t g_replay_end;
 static unsigned g_unarmed_edges, g_applies;
 static uint64_t g_sync_clock[16];   /* the sync edges' ticks, from index 1 */
 static uint64_t g_edge_clock[64];       /* the ticks of the applies */
@@ -536,6 +538,7 @@ static int h_hard_arm(void *c, const seq_frame_t *f)
     (void)c;
     if (f && g_slept && g_clock - g_wake_clock < 100000u) g_step_after_sleep++;
     if (f && g_stat_clock && g_applies && g_clock - g_stat_clock < g_arm_gap_min) {   /* after the run's sync edges */ g_arm_gap_min = g_clock - g_stat_clock; }
+    if (!f && g_disarm_fail_once) { g_disarm_fail_once = false; return -1; }
     if (g_arm_fail && f) return -1;
     /* the link as the bench measured it (b2c82039, arm_ns 15.8 us with the timer's 0.46 us): 15.3 us for the
        6 bytes of a GPIO_SET arm, where the model says 13.1 us */
@@ -565,6 +568,12 @@ static int h_hard_wait(void *c, uint32_t at)
         if (g_unarmed_edges < 16u) g_sync_clock[g_unarmed_edges] = g_fire;
         return 1;
     }
+    /* Independent model of the FPGA's serializer. An overlapping MCU
+       transaction loses its entire response, including the running bit. */
+    unsigned clocks = 5;
+    for (unsigned i = 0; i < g_armed.len; i += g_armed.b[i] + 1u)
+        clocks += 8u * (g_armed.b[i] + 2u);
+    g_replay_end = g_fire + (clocks * 250u + 23u) / 24u;
     g_is_armed = false;
     g_hcount = (uint8_t)((g_hcount + 1u) & 0x0Fu);
     g_ts_apply = (fpga_at(g_fire) + (uint32_t)g_skew_clk) & 0xFFFFu;
@@ -584,8 +593,25 @@ static int h_hard_status(void *c, uint8_t st[4])
     g_stat_clock = g_clock;
     g_clock += (SEQ_FPGA_SETUP_NS + 5u * 8u * 256u + 400u + 150u) / 4u;   /* the bench: 12.7 us */
     edge_check();
+    if (g_stat_clock < g_replay_end) {
+        g_early_status++;
+        memset(st, 0, 4);
+        return 0;
+    }
+    g_replay_end = 0;  /* prep resets the fake clock between runs */
+    if ((g_ecfg & 0x40u) && g_ehit && g_drop_edge) {
+        g_drop_edge--;
+        memset(st, 0, 4);
+        return 0;
+    }
+    if (g_applies && g_drop_restore) {
+        g_drop_restore--;
+        memset(st, 0, 4);
+        return 0;
+    }
     st[0] = (uint8_t)(g_hflags | (g_is_armed ? SEQ_HS_ARMED : 0u) | (g_ehit ? SEQ_HS_EDGE : 0u));
     st[1] = g_hcount;
+    if (g_ehit && g_stale_edge) { g_stale_edge--; st[1] ^= 1u; }
     st[2] = (uint8_t)g_ts_apply; st[3] = (uint8_t)(g_ts_apply >> 8);
     g_hflags = 0;
     return 0;
@@ -615,9 +641,10 @@ static uint32_t g_miss_val, g_miss_clears;
 static void hard_reset(void)
 {
     g_ecfg = 0; g_ehit = false; g_edge_delay = g_edge_at = 0; g_edge_writes = 0; g_drives = 0;
-    g_hard = true; g_skew_clk = 0; g_arm_fail = g_hard_defer = false; g_is_armed = false; g_hflags = 0;
+    g_hard = true; g_skew_clk = 0; g_arm_fail = g_disarm_fail_once = g_hard_defer = false; g_is_armed = false; g_hflags = 0;
     g_miss_val = g_miss_clears = 0;
     g_unarmed_edges = g_applies = 0; seq_hard_k_cache = 0;
+    g_replay_end = g_early_status = g_drop_edge = g_stale_edge = g_drop_restore = 0;
     g_no_v71 = false; g_edge_replay_at = 0; g_edge_replays = 0;
 }
 
@@ -2719,7 +2746,10 @@ static void test_read(void)
         CHECK(g_reads == 2 && r.failed && r.result && strstr(r.result, "\"cat\":\"check\""), "reads %u: %.400s", g_reads, r.result ? r.result : "");
         seq_run_free(&r);
     } else CHECK(0, "prepare: %s", e.msg);
-    seq_frame_t f;
+    seq_frame_t f = { .kind = SEQ_FK_FPGA, .len = 6, .b = {3, CMD_GPIO_SET, 6, CMD_STROBE_ARM, 1, CMD_STROBE_ARM} };
+    CHECK(!seq_hard_fits(&f), "reject nested arm after an ordinary frame");
+    f.len = 4;
+    CHECK(seq_hard_fits(&f), "arm opcode in payload data is harmless");
     CHECK(seq_split_static("{\"cmd\":\"gpio\"}", &f, 0) == 1 && (f.flags & SEQ_FF_READ) && !seq_hard_fits(&f), "static read frame");
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
@@ -3250,6 +3280,43 @@ static void test_fset_edges(void)
     CHECK(g_ecfg == 0 && !g_is_armed, "the latch off and nothing armed after the run (cfg %02x)", g_ecfg);
     CHECK(la_pins_fn(6) == LA_FN_NONE, "LA6 released again: fn %d", (int)la_pins_fn(6));
     seq_run_free(&r);
+
+    const char *two = "def f(bp):\n    with fault_set(\"hi\", when=rising(13), duration=1 * ms):\n"
+                      "        bp.gpio(6).low()\n        bp.gpio(7).low()\n"
+                      "    try:\n        sleep(10 * ms)\n    finally:\n        pass\n";
+    hard_reset(); board();
+    CHECK(prep(&r, two, NULL, &e) == 0, "sync failure setup: %s", e.msg);
+    g_ecfg = 0x5c;
+    g_is_armed = g_disarm_fail_once = true;  /* the initial disarm fails during sync */
+    seq_run_sync(&r);
+    CHECK(r.failed && !g_ecfg && !g_is_armed && !r.fsx->armed && !g_edge_replays, "clear stale latch and list on failed sync");
+    seq_run_free(&r);
+
+    for (unsigned trial = 0; trial < 5; trial++) {
+        hard_reset(); board();
+        g_hcount = 14;   /* timed off rolls the count to zero */
+        g_edge_delay = SEQ_TICKS_PER_S / 200u;
+        if (trial == 1) { g_drop_edge = 1; g_stale_edge = 1; g_drop_restore = 1; }
+        if (trial == 2) g_drop_edge = 3;
+        if (trial == 3) g_stale_edge = 3;
+        if (trial == 4) g_drop_restore = 3;
+        CHECK(prep(&r, two, NULL, &e) == 0, "two GPIOs: %s", e.msg);
+        seq_run_sync(&r);
+        f = &r.fsx->s[0];
+        CHECK(g_ecfg == 0 && !g_is_armed, "cleanup after trial %u", trial);
+        if (trial < 2) {
+            CHECK(!r.failed && f->nsw == 2 && (f->sw[1].edge & SEQ_FSE_TIMED), "two outputs: %s", r.result);
+            CHECK(g_edge_replays == 1 && g_applies == 1 && !g_hcount && !g_early_status,
+                  "exactly once, no status overlap: %u early", g_early_status);
+            CHECK(!g_drop_edge && !g_drop_restore && !g_stale_edge, "missing status retry");
+        } else if (trial == 4) {
+            CHECK(r.failed && r.fault_id == SEQ_FM_FPGA && g_applies == 1 && !g_drop_restore,
+                  "three lost restore replies must fault even at count zero: %s", r.result);
+        } else {
+            CHECK(r.failed && r.fault_id == SEQ_FM_FPGA && !g_applies, "no success on missing/stale edge: %s", r.result);
+        }
+        seq_run_free(&r);
+    }
 
     /* a fault_off before duration='s end: the armed off image is dropped, the step's switch runs the restores */
     hard_reset(); board();
