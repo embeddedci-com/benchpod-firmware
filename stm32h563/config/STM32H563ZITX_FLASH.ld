@@ -232,7 +232,7 @@ SECTIONS
   ASSERT(SIZEOF(.xip_seq) <= 0x10000, "the sequence compiler image is over 64 KB: it would overlap the planner in the xip_seq slot")
   ASSERT(SIZEOF(.xip_seqp) <= 0x10000, "the sequence planner image is over 64 KB: it would overlap the third part in the xip_seq slot")
   ASSERT(SIZEOF(.xip_seqx) <= 0x10000, "the sequences' third part is over 64 KB: it would overlap the fourth in the xip_seq slot")
-  ASSERT(SIZEOF(.xip_seqt) <= 0xF000, "the sequences' fourth part is over 60 KB: it would not fit the xip_seq slot")
+  ASSERT(SIZEOF(.xip_seqt) <= 0xA000, "the timeline exceeds 40 KB and overlaps sequence texts")
 
   /* XIP_RAM=1 builds (the Makefile fills this in): adc_pool (src/adc_pool.h) at its own fixed
      region, the end of RAM, and both W25Q images linked at that same address (the XIP and

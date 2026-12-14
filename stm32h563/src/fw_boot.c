@@ -261,12 +261,28 @@ int fw_boot_prepare_rollback(char *why, size_t cap)
     bl_replay(rd, NULL, &s_st);
     bool room = bl_app_update_room(&s_st);
     bool need = bl_app_needs_backup(&s_st);
+    bool trial = s_st.trial != BL_NONE;
     uint8_t b = bl_app_backup_slot(&s_st);
     unlock();
     if (!room) {
         w25q_session_close();
         snprintf(why, cap, "locked boot log needs service before update");
         return -1;
+    }
+    if (trial || (!need && blob_store_verify(slot_blob(b)) != 0)) {
+        w25q_session_close();
+        snprintf(why, cap, "could not verify rollback firmware: retry or reinstall by DFU");
+        return -1;
+    }
+    if (xip_supported()) {
+        const blob_manifest_t *const want[XIP_KEEP_IMAGES] = {
+            &xip_image_expected_of(XIP_IMG_USB)->m, &xip_image_expected_of(XIP_IMG_PROG)->m,
+            &xip_image_expected_of(XIP_IMG_SEQ)->m };
+        if (!xip_keep_prepare(b, want)) {
+            w25q_session_close();
+            snprintf(why, cap, "could not verify rollback code: install-blobs for the running firmware and retry");
+            return -1;
+        }
     }
     if (!need) { w25q_session_close(); return 0; }
 
@@ -286,12 +302,6 @@ int fw_boot_prepare_rollback(char *why, size_t cap)
     LOG_I("[ota] saving the running firmware (%lu bytes) in the W25Q %s slot as the rollback source\n",
           (unsigned long)len, blob_name(slot_blob(b)));
     int rc = blob_store_write(slot_blob(b), len, 0u, sha, flash_src, NULL);
-    if (rc == 0 && xip_supported()) {
-        const blob_manifest_t *const want[XIP_KEEP_IMAGES] = {
-            &xip_image_expected_of(XIP_IMG_USB)->m, &xip_image_expected_of(XIP_IMG_PROG)->m,
-            &xip_image_expected_of(XIP_IMG_SEQ)->m };
-        (void)xip_keep_sync((int)b, want);   /* its W25Q code images go with it */
-    }
     w25q_session_close();
     if (rc != 0) {
         snprintf(why, cap, "could not save the running firmware in the W25Q as the rollback source");

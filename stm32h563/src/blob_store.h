@@ -18,13 +18,16 @@
  *   0x1F0000  free
  *   0x200000  slot ESP, retired: older firmware kept a copy of the ESP32-C3 image here (4 MB). The
  *             C3's image now goes straight into the C3; `esp` in blob_status describes what the C3
- *             runs (c3_image.h). Only the record sector at 0x5FF000 is still used.
+ *             runs (c3_image.h). The old image is read-only
+ *             for migration. The C3 record sector at 0x5FF000 remains writable by c3_image.
  *   0x200000  slot XIP, inside the old ESP slot: code that runs straight from the W25Q
  *             (xip_image.h), 256 KB. On every board that can run W25Q code
  *             (blob_store_set_xip_listed), with or without a C3.
  *   0x240000  slot XIP_PROG, the second code image (the pin programmers of prog_flash, the sensor definition
  *             compiler), 256 KB,
  *             listed with the XIP slot.
+ *   0x400000  XIP and XIP_PROG rollback copies for FW (two 256 KB slots)
+ *   0x480000  XIP and XIP_PROG rollback copies for FW_B (two 256 KB slots)
  *   0x500000  slot XIP_SEQ, the third code image (the timed-sequence compiler), 256 KB, listed with
  *             the XIP slot; its copies for the firmware slots at 0x540000 and 0x580000.
  *   0x280000  the EMI test build's run log (emi_log.h), 440 KB up to 0x2EE000, in the free space

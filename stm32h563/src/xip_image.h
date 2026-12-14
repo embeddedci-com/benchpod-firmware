@@ -42,8 +42,8 @@
  *  - Internal code reaches XIP code only through the table at the start of the image
  *    (xip_table_t): it reads the entry's address at run time, inside a session. No direct call,
  *    and no function pointer to XIP code in internal code or data.
- *  - XIP code passes no pointer to its own functions anywhere (a callback would be called from
- *    another task or an ISR, outside the session); only the table holds XIP function addresses.
+ *  - Only the table and the temporary sequence hooks in prepare_entry and tl_entry hold
+ *    XIP function addresses. Clear those hooks before returning from the session.
  *  - XIP objects (src/xip_mod_*.c, and the prog_<proto>.c and sensor_def_{compile,expr}.c files of the
  *    prog image) have no .data or .bss: their state lives in the session's context.
  *  - An image never refers to the other one (they share one RAM region, the adc_pool, in XIP_RAM=1 builds).
@@ -74,7 +74,7 @@ typedef enum { XIP_IMG_USB = 0, XIP_IMG_PROG, XIP_IMG_SEQ, XIP_IMG_SEQP, XIP_IMG
 #define XIP_SEQ_PART_OFF 0x10000u
 /* And the seqx image: seqp may take up to 64 KB too. */
 #define XIP_SEQX_PART_OFF 0x20000u
-/* And the seqt image: seqx may take up to 64 KB; seqt the rest of the slot's 252 KB of data (60 KB). */
+/* And the seqt image: seqx may take up to 64 KB; seqt has 40 KB before the texts. */
 #define XIP_SEQT_PART_OFF 0x30000u
 #define XIP_SEQS_PART_OFF 0x3A000u   /* the compiler's refusal texts (seq_far_copy), up to the slot's end; read, never run */
 
@@ -86,7 +86,7 @@ enum {
     XIP_FN_SER_FLASH_STEP, /* int (*)(void *ctx): ser_flash_step, Arduino AVR and SAMD bootloaders (ser_flash.h) */
     XIP_FN_ESP_ROM_BEGIN,  /* int (*)(void *job): esp_rom_job_begin, the ESP32 ROM loader write (esp_rom_job.h) */
     XIP_FN_ESP_ROM_STEP,   /* int (*)(void *job): esp_rom_job_step */
-    XIP_FN_USB_CHECK_STEP, /* int (*)(void *job): uc_job_step, a usb_check run (usb_check_core.h); 0 in a USB_HOST=0 build */
+    XIP_FN_USB_CHECK_STEP, /* int (*)(void *job): uc_job_step, a usb_check run (usb_check_core.h); returns -1 without USB host */
     XIP_FN_LAN_CERT_MAKE,  /* int (*)(void *args): lan_cert_write, the LAN TLS key and certificate (lan_cert.h) */
     XIP_FN_COUNT
 };
