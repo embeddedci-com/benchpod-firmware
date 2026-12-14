@@ -1,8 +1,8 @@
 # OTA fallback for the STM32H563 BenchPod
 
-Status (2026-11-28): step 2 is being built (options 2 + 4 + 5, as decided below): a first-stage
-loader in the first 32 KB, two signed firmware slots in the W25Q, and a boot log with
-pending/trial/confirm/rollback. Step 1 (option 1) shipped in 3.5.1. The sections after "Decisions"
+Status: shipped in #298 (firmware 4.0.9): options 2 + 4 + 5, as decided below. A first-stage
+loader in the first 24 KB (`stm32h563/loader/`, `src/fw_image.h`), two signed firmware slots in the
+W25Q, and a boot log with pending/trial/confirm/rollback. Step 1 (option 1) shipped in 3.5.1. The sections after "Decisions"
 are the design note from 2026-10-04 and describe the firmware as it was then
 (`build/bench_pod_stm32.bin`, 523,984 bytes).
 
@@ -96,6 +96,9 @@ simply restarts on the next boot. Dual-bank swap does not fit the 1 MB part. Rec
    then the pending/confirm/rollback scheme (option 5) on top.
 
 ## Today's code, as found
+
+This table is the state before the loader. Now the app is 872 KB at 0x08006000, built with -O2,
+and `ota_commit.c` writes a W25Q slot instead of flash.
 
 | Item | Where | Fact |
 |---|---|---|

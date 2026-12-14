@@ -231,7 +231,7 @@ published.
 - Reporting: capabilities `ota_sig:1` and `sig_policy`; `ota.status` and the JSON status carry
   the last install's `sig: ok|none|bad` and key_id.
 - Blobs in the W25Q: the signature is checked at install time like firmware. Store the manifest
-  in the slot header's reserved bytes so the planned bootloader can check the `fw` slot at boot.
+  in the slot header's reserved bytes so the boot loader (shipped in 4.0.9, ota-fallback.md) can check the `fw` slot at boot.
 
 ## Firmware 3.10.7: LAN updates, C3 images, rollback floor (security review 2026-11)
 
