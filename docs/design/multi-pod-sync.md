@@ -138,15 +138,15 @@ clock network do not change.
   ranges and minimum comparison frequency go, 10 MHz cannot give exactly 48 MHz. A 10 MHz
   reference still works through option B.
 - **Clock in/out hardware on the digital board** (X1 enable to a GPIO, a 74LVC1G157-class mux
-  in front of pin 44, buffered clock out, a U.FL or MMCX connector): about $1 to $2 a board.
+  in front of pin 44, buffered clock out, a U.FL or MMCX connector).
   Not needed for option B; consider it for a later digital revision only if option A is.
 - **A TCXO instead of X1** (48 MHz, CMOS output, 3225, for example HCI 8132H-Y48.000MK33DTL,
-  ±2.5 ppm, about $1.60 more): better absolute timing (sample rates, generated frequencies, LA
+  ±2.5 ppm): better absolute timing (sample rates, generated frequencies, LA
   timing, baud rates), but two TCXOs still drift by µs per second. Separate decision, does not
   replace synchronization. The cheap ±0.5 ppm parts have clipped-sine outputs, not CMOS.
 - **Network time (NTP/PTP):** milliseconds at best over the pod's network, not sample timing.
-- **A dual simultaneous-sampling ADC on one analog module** (ADS8354 or AD7380 class, about $25
-  to $70 more per module with the second input chain): the clean answer for current and voltage
+- **A dual simultaneous-sampling ADC on one analog module** (ADS8354 or AD7380 class, with the
+  second input chain): the clean answer for current and voltage
   on one pod, a v4 or module-variant decision. Both ADC families can read both channels over
   one data line at a higher clock (to check per part): the module FFC has one ADC data line to
   the iCE40, and its spare line (MOD_SPARE) goes to the STM32 (PD13), not the FPGA.

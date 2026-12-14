@@ -1,7 +1,8 @@
 # LAN API over TLS (port 8443) and the HTTPS-only setting
 
-Status: design, 2026-10-16, branch `lan-tls`. Motivation: Wi-Fi moves out of the pod into a
-separate Ethernet-to-Wi-Fi bridge (benchpod-private `enclosure/wifi-bridge.md`, "Security"). The
+Status: shipped (3.9.3: port 8443 with TLS; 4.0.0: HTTPS-only by default; 4.0.1: pairing, see
+[lan-pairing.md](lan-pairing.md)). Written 2026-10-16 as a design, on branch `lan-tls`. Motivation: Wi-Fi moves out of the pod into a
+separate Ethernet-to-Wi-Fi bridge. The
 bridge must only ever carry encrypted traffic. The cloud link already is (TLS + Ed25519 device
 key); the LAN JSON/SCPI API on TCP 8080 is plaintext with no authentication. This closes the
 plaintext part. It does not add client authentication (see "Not in scope").

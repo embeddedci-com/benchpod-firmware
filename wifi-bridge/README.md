@@ -3,13 +3,14 @@
 Firmware for the small Ethernet-to-Wi-Fi box that gives a BenchPod v4 (which has no radio) a
 Wi-Fi uplink: an **ESP32-WROOM-32E-N8** with a **LAN8742A** PHY, clipped to the pod, powered from
 its USB-A port. The bridge's USB-C is **power only**; everything else goes through the pod.
-Hardware: benchpod-private `pcb/wifi-bridge`; design: benchpod-private `enclosure/wifi-bridge.md`.
+Hardware and design files live in a private repo.
 The board revisions so far (tags `wifi-bridge-rev1`, `wifi-bridge-rev2`) differ only in Ethernet
 protection parts: same pins, same firmware, and the firmware cannot tell them apart, so it reports
 no hardware revision (`CONFIG_BRIDGE_HW_REV` is empty) until a revision it can identify.
 
-> **Status: build-verified and host-tested only. Nothing here has run on hardware yet** (the first
-> boards are ordered). See "What is verified".
+> **Status: build-verified, host-tested, and bench-tested on a first rev 2 board** (2026-10-29/30:
+> boot, pairing, Wi-Fi join, OTA relay with cut-off and rollback, PAIR and FACTORY gestures,
+> throughput, power). See [`docs/BRINGUP-REV2.md`](docs/BRINGUP-REV2.md) and "What is verified".
 
 ## What it does
 
@@ -507,7 +508,8 @@ sudo tools/bridgectl.py -i eth0 ota build/benchpod-wifi-bridge.bin
 | Production overlay (secure boot v2, flash encryption, NVS encryption) builds; bootloader fits before 0x10000 | yes (bootloader 0xC000 with the factory-reset code, 0x3000 to spare) |
 | Protocol codec, forwarding and learning rules, tokenizer, OTA sequencing, image check, pairing state machine, request signing (HMAC-SHA256 against RFC 4231 vectors, tampering, replay, reboot, rotation) | host tests (`make -C test`, 297 checks, ASan/UBSan) |
 | Python client codec and signing match the C encoder byte for byte | `tools/test_bridgectl.py` |
-| Anything on hardware: RMII clock and PHY bring-up, link, forwarding, Wi-Fi join with the pod MAC, multicast (mDNS) delivery through the station, throughput, OTA + signature check + trial boot and rollback, the PAIR button and both FACTORY gestures (bootloader factory reset on GPIO34 included), pairing with a real pod, console on the TC2030 pads, TP8 patterns | **not tested** |
+| RMII clock and PHY bring-up, link, forwarding, Wi-Fi join, throughput, OTA relay with cut-off and rollback, the PAIR button and both FACTORY gestures (bootloader factory reset included), pairing with a real pod | yes, on a rev 2 board with a pod (results in [`docs/BRINGUP-REV2.md`](docs/BRINGUP-REV2.md)) |
+| Not recorded there: OTA signature check on a production image, multicast (mDNS) delivery through the station, console on the TC2030 pads, TP8 patterns | **not tested** |
 | eFuse flows (secure boot, flash encryption): irreversible, try on a sacrificial board | **not tested** |
 | EMC test build (`./build.sh emc`) builds; the production overlay and `RELEASE=1` refuse it; dev and production images unchanged apart from line numbers in `ESP_ERROR_CHECK` | yes (build only) |
 | EMC test build on a bridge (rev 2, 2026-11-03): round trip through the pod (EMC to normal, normal to EMC, reboot stays EMC, EMC to normal), the EMC image confirming itself 2 s after boot, TC2030 flash into factory, continuous TX (about 75 frames/s at 1 Mbit/s, 92 % air estimate, 0 errors), the pod's 20 Mbit/s 0x88B6 frames on the air, channel/rate/power/stop/start (channel 13 refused under US, power capped at 19.5 dBm) | yes, from the counters; not yet seen on a spectrum analyser; TP8 not probed |
