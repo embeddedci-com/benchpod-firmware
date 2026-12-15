@@ -859,3 +859,113 @@ Both pods verified all six gateware and XIP hashes on development build
   768 and 769 bytes. LA recovered 257 MOSI bytes per run in modes 0 and 3.
 - DUT-connected 30a9f1 passed eight SDK checks and twelve passive image
   switches with captures, with DUT supplies off and no digital stimulus.
+
+## v75 with Yosys 0.71 (2026-12-15)
+
+The existing 48 MHz sampler supplies one additional phase bit to the
+24 MHz edge latch. The latch still detects the transition on the same
+clock as v74 and keeps the same 16-bit counter and wrap interval. On
+STROBE_EDGE bit 7 requests, the preceding sample pair's B value selects
+the midpoint of the early or late half. Relative to a reference strobe,
+both inputs traverse two synchronizer stages. Subtracting a second
+synchronizer delay made timestamps early in v74. Firmware now applies
+a quarter-tick offset in either direction when the phase is valid.
+Earlier images return no phase and retain the legacy conversion.
+
+The 20.83 ns resolution is distinct from absolute accuracy and pulse
+detection bandwidth. The 12 MS/s reference capture brackets a transition
+within 83.33 ns, and its start time and the timer-to-strobe path add
+uncertainty. Direct reaction latency still includes the whole replay.
+
+A requested ADC period of 54–59 clocks selects the shorter conversion
+wait. SCLK remains 12 MHz. Period 54 provides one clock of idle margin
+over the observed back-to-back period of 53. The default, periods of
+60 or more and synchronized measurement retain the previous timing.
+The ADC model passes through a 45.5 ns round trip. Its deliberately
+short 15-cycle wait fails the conversion check.
+
+### Verification
+
+- `make -C ice40 topstrobetest` checks both phase values, matched
+  reference and input edges, old-format reads and deferred replay.
+- `make -C ice40 adctest adctimingtest topadct0test timingstress`
+  exercises restarts at every offset for four periods, skew and
+  backpressure, ADC sample-zero alignment and both supported rate limits.
+- The STM32 host suite models the common synchronizer delay and checks
+  phase centers across wrap, the legacy conversion and v74/v75 ADC limits.
+- With podlock held and DUT power off, run
+  `stm32h563/test/hw/sequences/adc_fast.py` with the USB connection as
+  its argument to check cal1 on all images. The edge benchmark and hard
+  soak need free pins as described in their headers.
+
+### Placement
+
+The local builds use 4,629 loop, 4,322 deep and 4,753 emulation cells.
+The increases from v74 are 82, 58 and 33 cells respectively. We swept
+seeds 1–64 locally and on [Linux](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/49589354259).
+Of the original 64, the number passing both toolchains changed from
+36 to 12 on loop, 18 to 14 on deep and 61 to 59 on emulation. Two
+early loop seeds could not place. The fast path in many loop builds
+ends at the loop timer zero flag or trip latch. Seed 1 spent 17.53 ns
+routing and 6.04 ns in logic on the path from reset to the zero flag.
+
+We also ran [Linux seeds 65–96](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/49593687027)
+and routed the five loop and eight deep seeds that passed the preferred
+thresholds there on macOS. None added a jointly preferred placement.
+Counts below cover seeds 1–64. The hard limits remain 50 and 25.5 MHz
+and 15 ns each way. Loop misses the 52 MHz preference on both platforms.
+
+| Image | Local passes | Linux passes | Joint passes | Joint preferred | Pin | Fallbacks |
+|---|---:|---:|---:|---:|---:|---|
+| loop | 30 | 32 | 12 | 0 | 57 | 45, 43 |
+| deep | 36 | 30 | 14 | 1 | 51 | 35, 28, 9 |
+| emu | 63 | 60 | 59 | 45 | 59 | 43, 11, 44 |
+
+| Image | Seed | Toolchain | clk48 MHz | clk MHz | clk → clk48 ns | clk48 → clk ns |
+|---|---:|---|---:|---:|---:|---:|
+| loop | 57 | local | 51.83 | 27.31 | 13.22 | 6.85 |
+| loop | 57 | Linux | 51.23 | 26.94 | 12.22 | 6.85 |
+| deep | 51 | local | 57.33 | 29.20 | 12.68 | 5.58 |
+| deep | 51 | Linux | 52.72 | 29.23 | 13.50 | 6.33 |
+| emu | 59 | local | 62.67 | 28.18 | 11.17 | 7.62 |
+| emu | 59 | Linux | 62.77 | 28.45 | 11.57 | 6.98 |
+
+The Linux loop control result also falls just below the preferred 27 MHz.
+For local candidates we used `synth/clkdiv_lag.py` to check the route from
+the divider to the global buffer. A conservative screening estimate is
+20.833 ns minus 1.39 ns divider clock-to-Q, the divider route and the
+largest reported clk → clk48 delay. The pinned local estimates are
+2.74 ns for loop (3.481 ns route), 3.93 ns for deep (2.833 ns route)
+and 4.90 ns for emulation (3.376 ns route). This screens out candidates
+such as loop seed 64, which had a higher clk48 result but a 5.599 ns
+divider route. The estimate excludes global skew and cannot establish
+physical setup or hold margins.
+
+### Hardware qualification
+
+Both pods ran development build f7b221ec with all six gateware and XIP
+hashes verified under podlock, DUT supplies off. On each image the cal1
+waveform checks covered 400,000 → 444,444 → 420,000 → 400,000 S/s
+requests and a 444,444 S/s sequence capture. For the fast setting,
+a host-clock comparison over two million samples with 16 DAC events
+estimated 444,270 S/s on c2f662 and 444,362 S/s on 30a9f1. These are
+bench estimates, not a calibration of the sample clock.
+
+On unwired c2f662, all 600 edge trials passed, including 129 deferred
+replays. The signed differences below compare the switch timestamp
+with the LA13 capture in ns. Worst absolute error fell from 193 to
+102 ns against the 200 ns limit. Direct response stayed at 1.333 µs.
+
+| Image | v74 range (ns) | v75 range (ns) |
+|---|---:|---:|
+| loop | −163 to +20 | −102 to +76 |
+| deep | −193 to +16 | −99 to +82 |
+| emu | −169 to −12 | −100 to +79 |
+
+The unwired pod also passed 25 SDK tests, 3,840 hard steps, 40 deep
+DAC and ADC runs, capture steps, SPI and empty-bus I²C checks. LA6
+initially floated high and the pull-up produced no edge. On a free
+LA6, `wait_bench.py --no-dut --unwired` drives it low briefly before
+releasing it to input. All three runs passed. The wired 30a9f1 passed
+eight SDK tests and 12 passive image switches and captures. Active
+edge stimulus was restricted to c2f662.
