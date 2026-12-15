@@ -743,3 +743,18 @@ Both clocks must reach 50 and 25.5 MHz respectively. Both crossings must stay at
 | deep | 19 | Linux | 54.95 | 27.27 | 13.83 | 5.68 |
 | emu | 61 | local | 61.45 | 30.66 | 10.41 | 5.68 |
 | emu | 61 | Linux | 60.45 | 29.28 | 13.09 | 5.03 |
+
+Both pods verified all three gateware and three XIP hashes on the development
+build from c7e50cb0. The release images match the tested blobs byte for byte.
+
+- Unwired c2f662 passed 25 SDK tests and 600 edge trials across all images.
+  Direct latency was 1.333 µs. The largest absolute timestamp error was
+  0.180 µs, including 138 deferred switches. The 40-cycle soak completed
+  3,840 hard steps and 40 deep DAC replays with simultaneous ADC capture.
+- Loop and deep on c2f662 returned the expected no-acknowledgment on an
+  empty I²C bus at 100 and 400 kHz. Both passed 6 MHz SPI transfers with
+  MISO pulled high in modes 0–3, including 768 and 769 bytes. A 3 MS/s
+  logic capture recovered the 257 transmitted bytes at 500 kHz in modes
+  0 and 3 on each image.
+- Wired 30a9f1 passed eight SDK checks and twelve passive logic captures
+  across the three images with DUT power off. No digital stimulus on that pod.
