@@ -900,7 +900,7 @@ int signal_engine_psram_bus_reach(uint8_t *lines) {
     uint8_t on = 1u, off = 0u;
     if (spi_cmd_write(CMD_PSRAM_CS, &on, 1) != 0) return -1;
     psram_ce_probe_begin();
-    sleep_ms(2);
+    sleep_min_ms(2);
     uint8_t rd = psram_bus_read_lines();
     psram_ce_probe_end();
     spi_cmd_write(CMD_PSRAM_CS, &off, 1);
@@ -972,7 +972,7 @@ SE_COLD void psram_boot_selftest_with_recovery(void) {
     if (configured && !fault_power_lost()) {
         const int rl = ice40_reload();
         if (rl == 0) {
-            sleep_ms(5);
+            sleep_min_ms(5);
             signal_engine_refresh_version();
         }
         snprintf(s_ice40_boot_note, sizeof(s_ice40_boot_note), "%s reset: reload %s, ",
@@ -992,7 +992,7 @@ SE_COLD void psram_boot_selftest_with_recovery(void) {
         printf("[psram-selftest] iCE40->PSRAM inoperable: reloading the iCE40 from its flash (no write)...\n");
         const int rl = ice40_reload();
         if (rl == 0) {
-            sleep_ms(5);
+            sleep_min_ms(5);
             signal_engine_refresh_version();
             psram_boot_selftest();
         }
@@ -1008,7 +1008,7 @@ SE_COLD void psram_boot_selftest_with_recovery(void) {
         if (intact == 0) {
             printf("[psram-selftest] the iCE40's flash image is damaged: writing gateware image 0 from the W25Q...\n");
             if (ice40_reflash_image(0) == 0) {
-                sleep_ms(5);
+                sleep_min_ms(5);
                 signal_engine_refresh_version();   /* re-ping the iCE40 + refresh cached version */
                 psram_boot_selftest();   /* re-test after the reflash */
             } else {
@@ -1037,7 +1037,7 @@ SE_COLD void signal_engine_gateware_update(void) {
        a recovery reset its image is usually fine; only a flash that does not configure it (a new
        board's blank flash, a damaged image) is written below. */
     if (!ice40_is_configured() && ice40_reload() == 0 && ice40_is_configured()) {
-        sleep_ms(5);
+        sleep_min_ms(5);
         signal_engine_refresh_version();
         psram_boot_selftest();
         snprintf(s_ice40_boot_note, sizeof(s_ice40_boot_note), "not configured at boot, reload ok");
@@ -1059,7 +1059,7 @@ SE_COLD void signal_engine_gateware_update(void) {
         /* No record yet: read-compare once, record when equal. The compare reconfigures the iCE40
            from offset 0, so plan.load brings back a deep or emulation image. */
         const int same = ice40_image_matches_slot(0);
-        sleep_ms(5);
+        sleep_min_ms(5);
         signal_engine_refresh_version();
         if (same == 1) {
             LOG_I("[fpga] the iCE40 boots gateware v%u, image 0 from slot gw0: recorded\n",
@@ -1088,7 +1088,7 @@ SE_COLD void signal_engine_gateware_update(void) {
             LOG_I("[fpga] the iCE40's boot image is not slot gw0 (gateware v%u, this firmware is built "
                   "for v%u): writing image 0...\n", (unsigned)running, (unsigned)embedded);
         if (ice40_reflash_image(0) == 0) {
-            sleep_ms(5);
+            sleep_min_ms(5);
             signal_engine_refresh_version();
             psram_boot_selftest();
             LOG_I("[fpga] now gateware v%u\n", (unsigned)signal_engine_fpga_version());
@@ -1235,7 +1235,7 @@ int dac_quad_write(int ch, uint16_t code) {
     /* The frame waits for the next sample slot of a running stream (at most 65536 clk48 plus a
        frame, 1.4 ms) or goes out at once when the DAC is idle (about 1.2 us).  Another DAC_CTRL
        frame before then would replace it, so wait it out. */
-    if (running) sleep_ms(2);
+    if (running) sleep_min_ms(2);
     else         busy_wait_us(5);
     quad_note(ch, code);
     return 0;
@@ -1338,7 +1338,7 @@ void dac_quad_boot(void) {
        is it switched on; the TPS65131 soft-starts in about 1 ms, so give it 5 ms.  It stays on. */
     if (!ana14_is_on()) {
         if (ana14_set(true) != 0) { LOG_W("[sig] WARNING: +-14 V enable (U58 P4) failed\n"); return; }
-        sleep_ms(5);
+        sleep_min_ms(5);
         LOG_I("[sig] +-14 V on\n");
     }
 }
@@ -2026,7 +2026,7 @@ static void recover_to_loop(void) {
     if (ice40_load_image(0) == 0) ice40_switch_note_slave(true);
     else { ice40_switch_note_slave(false); (void)ice40_reflash_image(0); }
     s_wanted_image = 0;
-    sleep_ms(5);
+    sleep_min_ms(5);
     if (fpga_ping(INIT_PING_ATTEMPTS, &s_fpga_version) != 0) s_fpga_version = 0;
     s_fpga_features = signal_engine_fpga_features();
 }
@@ -2058,7 +2058,7 @@ static int fpga_warmboot_load(uint8_t image) {
             }
         }
     }
-    sleep_ms(5);
+    sleep_min_ms(5);
     fpga_ping(INIT_PING_ATTEMPTS, &s_fpga_version);
     s_fpga_features = signal_engine_fpga_features();
 
@@ -2430,7 +2430,7 @@ static void seq_spin(uint32_t ticks);
 static int psram_read_settled(uint32_t addr, uint8_t *buf, uint32_t len, bool seq) {
     for (int attempt = 0; attempt < 3; attempt++) {
         if (seq) seq_spin(SEQ_ADC_READ_SETTLE_TICKS);
-        else sleep_ms(1);
+        else sleep_min_ms(1);
         psram_bus_acquire();
         int rc = psram_read(addr, buf, len);
         psram_bus_release();

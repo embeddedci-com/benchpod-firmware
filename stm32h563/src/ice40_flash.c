@@ -47,7 +47,7 @@ int ice40_flash_read_id(uint8_t id[3])
     psram_bus_acquire();        /* PG0 high, OCTOSPI pins -> AF, PSRAM CS high */
     flash_pins();
     HAL_GPIO_WritePin(ICE_CRESET_PORT, ICE_CRESET_PIN, GPIO_PIN_RESET);
-    sleep_ms(1);
+    sleep_min_ms(1);
     w25q_wake();
     int rc = w25q_read_id(id);
     /* leave the iCE40 in reset is bad — release it so it reconfigures */
@@ -178,9 +178,9 @@ int ice40_flash_program_src_ident(ice40_src_read_fn rd, void *ctx, size_t len, c
     psram_bus_acquire();
     flash_pins();
     HAL_GPIO_WritePin(ICE_CRESET_PORT, ICE_CRESET_PIN, GPIO_PIN_RESET);  /* iCE40 in reset */
-    sleep_ms(2);
+    sleep_min_ms(2);
     w25q_wake();
-    sleep_ms(1);
+    sleep_min_ms(1);
 
     uint8_t id[3] = {0};
     if (w25q_read_id(id) != 0 || id[0] == 0x00 || id[0] == 0xFF) {
@@ -245,9 +245,9 @@ int ice40_flash_boot(void)
     psram_bus_acquire();
     flash_pins();
     HAL_GPIO_WritePin(ICE_CRESET_PORT, ICE_CRESET_PIN, GPIO_PIN_RESET);  /* iCE40 in reset */
-    sleep_ms(2);
+    sleep_min_ms(2);
     w25q_wake();
-    sleep_ms(1);
+    sleep_min_ms(1);
     uint8_t id[3] = {0};
     if (w25q_read_id(id) != 0 || id[0] == 0x00 || id[0] == 0xFF) {
         LOG_W("[ice40] flash not responding (ID %02x %02x %02x): not reloaded\n", id[0], id[1], id[2]);
@@ -275,9 +275,9 @@ int ice40_flash_matches_src_ident(ice40_src_read_fn rd, void *ctx, size_t len, c
     psram_bus_acquire();
     flash_pins();
     HAL_GPIO_WritePin(ICE_CRESET_PORT, ICE_CRESET_PIN, GPIO_PIN_RESET);
-    sleep_ms(2);
+    sleep_min_ms(2);
     w25q_wake();
-    sleep_ms(1);
+    sleep_min_ms(1);
     int same = 1;
     for (uint32_t a = 0; a < len; a += W25Q_PAGE) {
         uint32_t n = (len - a < W25Q_PAGE) ? (uint32_t)(len - a) : W25Q_PAGE;
@@ -351,7 +351,7 @@ int ice40_slave_load(uint32_t addr, uint32_t len, const uint8_t sha256[32])
     psram_bus_acquire();
     flash_pins();                       /* flash /CS out high, CRESET low, CDONE in */
     HAL_GPIO_WritePin(ICE_CRESET_PORT, ICE_CRESET_PIN, GPIO_PIN_RESET);
-    sleep_ms(1);
+    sleep_min_ms(1);
     w25q_wake();
     uint8_t id[3] = {0};
     if (w25q_read_id(id) != 0 || id[0] == 0x00 || id[0] == 0xFF) {

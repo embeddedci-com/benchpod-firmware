@@ -84,8 +84,8 @@ static void test_overlay(void) {
 }
 #endif
 void cloud_client_request_caps_resend(void) {}
-static uint32_t g_slept, g_settle;   /* sleep_ms in all; what analog_path_settle_ms says is left */
-void sleep_ms(uint32_t ms) { g_slept += ms; }
+static uint32_t g_slept, g_settle;   /* sleep_min_ms in all; what analog_path_settle_ms says is left */
+void sleep_min_ms(uint32_t ms) { g_slept += ms; }
 uint32_t analog_path_settle_ms(void) { return g_settle; }
 
 int dacmux_set_ctrl1(bool en, uint8_t sel) { (void)en; (void)sel; return 0; }

@@ -80,7 +80,7 @@ int fpga_la_set(unsigned ch, int mode) { seq(mode == 0 ? "lo%u" : mode == 2 ? "z
 static bool g_nrst_ok = true;
 bool nrst_ctrl_supported(void) { return g_nrst_ok; }
 void nrst_ctrl_assert(bool a) { if (a) g_tx_fn_at_reset = (int)la_pins_fn(g_tx_pin); seq("rst%u", a); }
-void sleep_ms(uint32_t ms) { seq("s%u", ms); }
+void sleep_min_ms(uint32_t ms) { seq("s%u", ms); }
 static char g_reply[256];
 static int g_err_code;
 static char g_err_arg[32];

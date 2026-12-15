@@ -3,7 +3,7 @@
 #include "board_caps.h"
 #include "stm32h5xx_hal.h"
 #include "board_pins.h"
-#include "pico_compat.h"   /* sleep_ms — yields to FreeRTOS once it is running */
+#include "pico_compat.h"   /* sleep_min_ms — yields to FreeRTOS once it is running */
 
 #define NRST_PULSE_MIN_MS   1u
 #define NRST_PULSE_MAX_MS   1000u
@@ -51,8 +51,7 @@ void nrst_ctrl_pulse(uint32_t hold_ms)
     if (hold_ms < NRST_PULSE_MIN_MS) hold_ms = NRST_PULSE_MIN_MS;
     if (hold_ms > NRST_PULSE_MAX_MS) hold_ms = NRST_PULSE_MAX_MS;
     nrst_ctrl_assert(true);
-    /* sleep_ms, not HAL_Delay: a 1 s busy-wait here would block the hw worker
-       (and everything queued behind it) for the whole hold. */
-    sleep_ms(hold_ms);
+    /* Hold through the full requested interval even just before a tick. */
+    sleep_min_ms(hold_ms);
     nrst_ctrl_assert(false);
 }

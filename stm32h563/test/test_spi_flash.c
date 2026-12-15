@@ -172,6 +172,11 @@ static void test_suite(size_t max_xfer) {
     CHECK(spi_flash_chip_erase(&io, 1000) == 0);
     CHECK(n_ce == 1 && mem[0x40000] == 0xFF);
 
+    /* This timeout used to truncate to 704 us. Also cross the clock wrap. */
+    now = UINT64_MAX - 15000u;
+    CHECK(spi_flash_chip_erase(&io, 4294968u) == 0);
+    CHECK(now < 100000u);
+
     /* write-protected (or empty bus): WEL never sets, nothing is sent after it */
     protect = true;
     n_pp = 0;

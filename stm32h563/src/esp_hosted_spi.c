@@ -21,7 +21,7 @@
 
 #include "stm32h5xx_hal.h"
 #include "FreeRTOSConfig.h"
-#include "pico/time.h"        /* sleep_ms / get_absolute_time for reset timing */
+#include "pico/time.h"        /* sleep_min_ms / get_absolute_time for reset timing */
 #include "bp_log.h"
 
 #include <string.h>
@@ -189,7 +189,7 @@ void esp_hosted_spi_start(void) {
     /* Reset pulse: EN low (held by init), BOOT high already; release EN. */
     HAL_GPIO_WritePin(ESP_BOOT_PORT, ESP_BOOT_PIN, GPIO_PIN_SET);   /* normal boot */
     HAL_GPIO_WritePin(ESP_EN_PORT,   ESP_EN_PIN,   GPIO_PIN_RESET);
-    sleep_ms(10);
+    sleep_min_ms(10);
     HAL_GPIO_WritePin(ESP_EN_PORT,   ESP_EN_PIN,   GPIO_PIN_SET);   /* release reset */
     s_running = true; s_ready = false;
     s_slave_reset = false; s_boot_events = 0;
