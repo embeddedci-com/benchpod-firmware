@@ -139,8 +139,9 @@ define pnr
 	@set -e; \
 	log=$(2).pnr.log; \
 	for s in $(3) $(if $(filter 1,$(PNR_STRICT)),,$(4)); do \
+	  : > $$log.lag; \
 	  echo "nextpnr: $(2): trying --seed $$s"; \
-	  if $(NEXTPNR) --seed $$s --json $(1) --asc $(2).tmp > $$log 2>&1; then \
+	  if LAG_OUT=$$log.lag $(NEXTPNR) --post-route synth/clkdiv_lag.py --seed $$s --json $(1) --asc $(2).tmp > $$log 2>&1; then \
 	    mv -f $(2).tmp $(2); \
 	    grep 'Max frequency' $$log || true; \
 	    bad=; \
@@ -176,6 +177,7 @@ define pnr
 	      echo "       used to pass here silently."; \
 	      exit 1; \
 	    fi; \
+	    python3 synth/timing_report.py $(1) $$log $$log.lag $$x48 $$x24 || { rm -f $(2); exit 1; }; \
 	    if awk -v a="$$f48" -v b="$$fclk" -v c="$$x48" -v d="$$x24" 'BEGIN { exit !(a < 52 || b < 27 || c > 14 || d > 14) }'; then \
 	      echo "::warning::$(2) below preferred timing margin (clk48 $$f48/52 MHz, clk $$fclk/27 MHz, crossings $$x48 and $$x24 ns, prefer <=14 ns)"; \
 	    fi; \
@@ -698,7 +700,7 @@ releasetooltest:
 	python3 ../tools/test_ice40_release.py
 
 # Run every self-checking testbench, then smoke-build the v1 gateware.
-test: timingstress timestamp48test i2cemutest uarttest cdctest dactest dac8554test daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topmodlowtest topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest topstrobetest jtagtest swimtest i2cmastertest check-protocol releasetooltest
+test: phaseskew timingstress timestamp48test i2cemutest uarttest cdctest dactest dac8554test daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topmodlowtest topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest topstrobetest jtagtest swimtest i2cmastertest check-protocol releasetooltest
 	@echo "All gateware testbenches passed."
 
 clean:
@@ -730,3 +732,11 @@ help:
 print-src:
 	@echo $(SRC)
 .PHONY: print-src topemutest
+
+.PHONY: formal phaseskew
+formal:
+	python3 formal/run.py
+phaseskew:
+	iverilog -g2012 -s tb_phase_skew -o /tmp/$(PROJECT)_phase.vvp sim/tb_phase_skew.v src/la48_sampler.v src/strobe_apply.v src/lc_counter.v $(CELLS_SIM)
+	$(VVP) /tmp/$(PROJECT)_phase.vvp
+	@rm -f /tmp/$(PROJECT)_phase.vvp

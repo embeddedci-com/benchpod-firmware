@@ -270,6 +270,9 @@ module dac_loop #(
             // Private arithmetic stages are overwritten before use on every tick.
             sweep_acc <= in_fixed;        // a sweep starts from the host-set point
             in_lat    <= 16'd0;
+            // Keep the subtract result in fabric. Packing it into the DSP
+            // input register stretches the source-select path across the chip.
+            d_r <= 16'sd0;
             in_pub    <= 16'd0;  trip_pub <= 1'b0;
             trip_l <= 1'b0;               // the trip clears only on disarm/reset
         end else begin

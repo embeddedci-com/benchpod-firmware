@@ -104,8 +104,12 @@ module tb_adc_mcp33131;
 
         restart_sweep(100, 59);
         restart_sweep(60, 59);
-        restart_sweep(59, 53);
-        restart_sweep(54, 53);
+        for (integer div = 54; div < 60; div = div + 1) begin
+            check_period(div, div);
+            restart_sweep(div, 53);
+            // Return to normal conversion timing after every fast rate.
+            check_period(60, 60);
+        end
 
         if (errors == 0)
             $display("PASS tb_adc_mcp33131: sample = %04h, period == divider (>= 54; back-to-back 53 below, 0/1 too), restart latency fixed", PATTERN);
@@ -114,5 +118,5 @@ module tb_adc_mcp33131;
         $finish;
     end
 
-    initial begin #2000000 $display("FAIL tb_adc_mcp33131: timeout"); $finish; end
+    initial begin #5000000 $display("FAIL tb_adc_mcp33131: timeout"); $finish; end
 endmodule
