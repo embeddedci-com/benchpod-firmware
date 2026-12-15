@@ -176,6 +176,9 @@ define pnr
 	      echo "       used to pass here silently."; \
 	      exit 1; \
 	    fi; \
+	    if awk -v a="$$f48" -v b="$$fclk" -v c="$$x48" -v d="$$x24" 'BEGIN { exit !(a < 52 || b < 27 || c > 14 || d > 14) }'; then \
+	      echo "::warning::$(2) below preferred timing margin (clk48 $$f48/52 MHz, clk $$fclk/27 MHz, crossings $$x48 and $$x24 ns, prefer <=14 ns)"; \
+	    fi; \
 	    if awk -v f="$$f48" -v m="$(MIN_CLK48_MHZ)" 'BEGIN { exit !(f < m) }'; then \
 	      echo "*** WARNING: $(2): clk48 closes at only $$f48 MHz (MIN_CLK48_MHZ=$(MIN_CLK48_MHZ))."; \
 	      echo "***          Static timing passes, but margin this thin has HW-regressed deep"; \
@@ -240,7 +243,7 @@ define topbench
 	done
 endef
 
-.PHONY: i2cemutest all images seed-sweep promote check-release release-images flash flash-ram prog sim uarttest cdctest dactest daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topmodlowtest topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest topstrobetest jtagtest swimtest i2cmastertest check-protocol releasetooltest test clean help
+.PHONY: timingstress timestamp48test i2cemutest all images seed-sweep promote check-release release-images flash flash-ram prog sim uarttest cdctest dactest daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topmodlowtest topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest topstrobetest jtagtest swimtest i2cmastertest check-protocol releasetooltest test clean help
 
 all: $(OUT).bin
 
@@ -296,14 +299,14 @@ $(OUT).bin: $(OUT).asc
 # different netlist (USE_DEEP_REPLAY), so each needs its OWN placing+clk48 seed.
 # NOTE: keep these assignments free of trailing comments — the value is compared against the
 # seed actually used, and make would keep the trailing whitespace in it.
-# v73, Yosys 0.71. Pins and fallbacks passed all four timing gates
-# in both toolchains (Linux sweep 49462037743). See docs/design/ice40-seed-history.md.
-SEED_LOOP ?= 34
-SEED_LOOP_FALLBACK ?= 59 43
-SEED_DEEP ?= 19
-SEED_DEEP_FALLBACK ?= 37 14 40
-SEED_EMU ?= 61
-SEED_EMU_FALLBACK ?= 35 40 19
+# v74, Yosys 0.71. Pins and fallbacks meet the preferred margins
+# in both toolchains (Linux sweep 49580424272). See docs/design/ice40-seed-history.md.
+SEED_LOOP ?= 6
+SEED_LOOP_FALLBACK ?= 45 54 28
+SEED_DEEP ?= 51
+SEED_DEEP_FALLBACK ?= 56 50
+SEED_EMU ?= 5
+SEED_EMU_FALLBACK ?= 3 25 7
 MULTI = $(OUT)_multi.bin
 # The GATEWARE_VERSION the images are built with, read from the source they are built from and
 # written next to each .bin (<image>.bin.gwversion). The firmware embeds it so a pod can tell
@@ -665,6 +668,15 @@ ringtest:
 # The v50 LA change capture, sampler to bytes (tb_la_change.v), with the full ring and with a
 # 16-word ring that must overflow under a max-rate burst.
 LACHANGE_SRC = src/la48_sampler.v src/la_change_capture.v src/spram_ring48.v src/la_byte_pack.v src/lc_counter.v $(CELLS_SIM)
+timingstress:
+	python3 sim/test_pnr_margin.py
+	python3 sim/timing_stress.py
+
+timestamp48test:
+	iverilog -g2012 -s tb_timestamp48 -o /tmp/$(PROJECT)_stamp.vvp sim/tb_timestamp48.v sim/timestamp48.v src/cdc_pulse_payload.v
+	$(VVP) /tmp/$(PROJECT)_stamp.vvp
+	@rm -f /tmp/$(PROJECT)_stamp.vvp
+
 lachangetest:
 	@set -e; for d in "" -DSMALL_RING; do \
 	  echo "== tb_la_change $$d"; \
@@ -686,7 +698,7 @@ releasetooltest:
 	python3 ../tools/test_ice40_release.py
 
 # Run every self-checking testbench, then smoke-build the v1 gateware.
-test: i2cemutest uarttest cdctest dactest dac8554test daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topmodlowtest topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest topstrobetest jtagtest swimtest i2cmastertest check-protocol releasetooltest
+test: timingstress timestamp48test i2cemutest uarttest cdctest dactest dac8554test daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topmodlowtest topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest topstrobetest jtagtest swimtest i2cmastertest check-protocol releasetooltest
 	@echo "All gateware testbenches passed."
 
 clean:

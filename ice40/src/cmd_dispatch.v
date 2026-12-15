@@ -771,6 +771,9 @@ module cmd_dispatch #(
                 case (state)
                     S_IDLE: begin
                         current_cmd <= rx_byte;
+                        // Load on every opcode. Only the low nibble needs
+                        // decoding for fixed-length argument collection.
+                        arg_rem <= 16'd0;
                         case (rx_byte)
                             OP_PING:    begin tx_byte <= 8'hA5;            state <= S_DONE; end
                             OP_VERSION: begin tx_byte <= GATEWARE_VERSION; state <= S_DONE; end
@@ -804,28 +807,28 @@ module cmd_dispatch #(
                             //  incoming 0x20/0x30/0x69 falls to `default` and is ignored.  Dropping
                             //  them left every capture/DAC config field with one source, which
                             //  removed their input muxes.)
-                            OP_START_DAC: begin arg_rem <= 16'd4; state <= S_COLLECT; end
+                            OP_START_DAC: begin arg_rem[3:0] <= 4'd4; state <= S_COLLECT; end
 `ifdef HAS_DAC_LOOP
                             // The control-loop group, loop image only (v60: all three opcodes; until
                             // v59 only INMAP, and the other images armed a loop they do not have):
                             // the deep and emulation images ignore them like any unknown opcode.
                             // Control loop arm: 8-byte [k(2)][vmin(2)][vmax(2)][tick_div(2)].
-                            OP_START_DAC_LOOP: begin arg_rem <= 16'd8; state <= S_COLLECT; end
+                            OP_START_DAC_LOOP: begin arg_rem[3:0] <= 4'd8; state <= S_COLLECT; end
                             // Loop INPUT SOURCE (v29): 5-byte [src][fixed(2)][step(2)].  Legal
                             // whether or not the loop is armed — a running loop picks the new
                             // source/value up on its next tick.
-                            OP_DAC_LOOP_SRC: begin arg_rem <= 16'd5; state <= S_COLLECT; end
+                            OP_DAC_LOOP_SRC: begin arg_rem[3:0] <= 4'd5; state <= S_COLLECT; end
                             // Loop INPUT MAP (v30): 7-byte, see cmd_loop_decode.
-                            OP_DAC_LOOP_INMAP: begin arg_rem <= 16'd7; state <= S_COLLECT; end
+                            OP_DAC_LOOP_INMAP: begin arg_rem[3:0] <= 4'd7; state <= S_COLLECT; end
 `endif
                             // DEEP DAC replay: 8-byte payload [base(3)][count(3)][div(2)];
                             // the waveform streams straight from PSRAM (up to 8 MB).
-                            OP_START_DAC_PSRAM: begin arg_rem <= 16'd8; state <= S_COLLECT; end
+                            OP_START_DAC_PSRAM: begin arg_rem[3:0] <= 4'd8; state <= S_COLLECT; end
                             // Capture-tied DAC auto-stop threshold: 4-byte payload
                             // [cyc_lo][cyc_1][cyc_2][cyc_hi] (24 MHz clk cycles; 0 = disarm).
-                            OP_SET_DAC_STOP_AFTER: begin arg_rem <= 16'd4; state <= S_COLLECT; end
+                            OP_SET_DAC_STOP_AFTER: begin arg_rem[3:0] <= 4'd4; state <= S_COLLECT; end
                             // DAC frame control byte (v49): [flags][ctrl][code(2)].
-                            OP_DAC_CTRL: begin arg_rem <= 16'd4; state <= S_COLLECT; end
+                            OP_DAC_CTRL: begin arg_rem[3:0] <= 4'd4; state <= S_COLLECT; end
                             // ADC_PROBE: latch the live sample and shift out its 2
                             // bytes (LE) with NO PSRAM/CDC/orchestrator in the path.
                             OP_ADC_PROBE: begin
@@ -863,7 +866,7 @@ module cmd_dispatch #(
                                 strobe_arm_begin <= 1'b1;
                                 state            <= S_STROBE_ARM;
                             end
-                            OP_STROBE_EDGE: begin arg_rem <= 16'd1; state <= S_COLLECT; end
+                            OP_STROBE_EDGE: begin arg_rem[3:0] <= 4'd1; state <= S_COLLECT; end
                             OP_GPIO_GET: begin
                                 adc_dbg_latch <= {2'b00, la_levels};
                                 tx_byte       <= la_levels[7:0];
@@ -878,26 +881,26 @@ module cmd_dispatch #(
                                 state   <= S_DONE;
                             end
                             // Capture trigger (v35): [channel][mode][flags(reserved)].
-                            OP_SET_TRIGGER: begin arg_rem <= 16'd3; state <= S_COLLECT; end
+                            OP_SET_TRIGGER: begin arg_rem[3:0] <= 4'd3; state <= S_COLLECT; end
                             // 10-byte payload: [adc_cnt(3)][adc_div(2)][la_cnt(3)][la_div(2)]
                             // — both counts 24-bit so a single unified capture can span
                             // the multi-MB ADC region AND the multi-MB LA region.
-                            OP_CAPTURE: begin arg_rem <= 16'd10; state <= S_COLLECT; end
+                            OP_CAPTURE: begin arg_rem[3:0] <= 4'd10; state <= S_COLLECT; end
                             // Runtime PSRAM bases for tri-capture (0x32): 6-byte payload.
-                            OP_SET_CAPTURE_BASES: begin arg_rem <= 16'd6; state <= S_COLLECT; end
+                            OP_SET_CAPTURE_BASES: begin arg_rem[3:0] <= 4'd6; state <= S_COLLECT; end
 
                             // ---- LA GPIO bank ----
-                            OP_GPIO_SET:  begin arg_rem <= 16'd2; state <= S_COLLECT; end
-                            OP_SET_LED:   begin arg_rem <= 16'd1; state <= S_COLLECT; end
+                            OP_GPIO_SET:  begin arg_rem[3:0] <= 4'd2; state <= S_COLLECT; end
+                            OP_SET_LED:   begin arg_rem[3:0] <= 4'd1; state <= S_COLLECT; end
                             // OP_WARMBOOT (0x17) removed in v24 — SB_WARMBOOT is HW-dead on this
                             // board (config-SPI = shared PSRAM bus).  An incoming 0x17 now falls
                             // through to `default: state <= S_DONE` and is safely ignored.
-                            OP_CAPTURE_TEST: begin arg_rem <= 16'd1; state <= S_COLLECT; end
-                            OP_PSRAM_CS:     begin arg_rem <= 16'd1; state <= S_COLLECT; end
-                            OP_GPIO_STEP: begin arg_rem <= 16'd5; state <= S_COLLECT; end
+                            OP_CAPTURE_TEST: begin arg_rem[3:0] <= 4'd1; state <= S_COLLECT; end
+                            OP_PSRAM_CS:     begin arg_rem[3:0] <= 4'd1; state <= S_COLLECT; end
+                            OP_GPIO_STEP: begin arg_rem[3:0] <= 4'd5; state <= S_COLLECT; end
 
                             // ---- SWD ----
-                            OP_SWD_ARM:    begin arg_rem <= 16'd3; state <= S_COLLECT; end
+                            OP_SWD_ARM:    begin arg_rem[3:0] <= 4'd3; state <= S_COLLECT; end
                             OP_SWD_FEED,
                             OP_SWD_QFEED:  begin swd_feed_begin <= 1'b1; state <= S_READ_LEN0; end
                             // (reply BRAM addr 0 = arg_count, cleared above, is preloaded
@@ -906,15 +909,15 @@ module cmd_dispatch #(
                             OP_SWD_DISARM: begin swd_disarm_stb <= 1'b1; state <= S_DONE; end
 
                             // ---- SPI master (v44) ----
-                            OP_SPI_ARM:    begin arg_rem <= 16'd6; state <= S_COLLECT; end
-                            OP_SPI_CS:     begin arg_rem <= 16'd1; state <= S_COLLECT; end
+                            OP_SPI_ARM:    begin arg_rem[3:0] <= 4'd6; state <= S_COLLECT; end
+                            OP_SPI_CS:     begin arg_rem[3:0] <= 4'd1; state <= S_COLLECT; end
                             OP_SPI_STATUS: begin
                                 tx_byte <= {6'b0, spi_busy, spi_mode};
                                 state   <= S_DONE;
                             end
 
                             // ---- SWD transfer queue (v45) ----
-                            OP_SWD_QCONFIG: begin arg_rem <= 16'd2; state <= S_COLLECT; end
+                            OP_SWD_QCONFIG: begin arg_rem[3:0] <= 4'd2; state <= S_COLLECT; end
                             // [qptr_lo][flags], one snapshot (the ADC_PROBE 2-byte path)
                             OP_SWD_QSTATUS: begin
                                 adc_dbg_latch <= {q_flags, q_done};
@@ -924,17 +927,17 @@ module cmd_dispatch #(
 
 `ifdef HAS_EMULATION
                             // ---- emulated sensors (emulation image only, v54) ----
-                            OP_I2C_CONFIG:   begin arg_rem <= 16'd8; state <= S_COLLECT; end
-                            OP_I2C_DISABLE:  begin arg_rem <= 16'd1; state <= S_COLLECT; end
+                            OP_I2C_CONFIG:   begin arg_rem[3:0] <= 4'd8; state <= S_COLLECT; end
+                            OP_I2C_DISABLE:  begin arg_rem[3:0] <= 4'd1; state <= S_COLLECT; end
                             OP_I2C_LOAD_REGS, OP_I2C_READ_REGS,
                             OP_I2C_LOAD_ATTRS, OP_I2C_READ_ATTRS,
                             OP_I2C_READ_LOG: state <= S_REG_TGT;
                             OP_I2C_STATUS:   state <= S_STAT_TGT;
-                            OP_I2C_TIMES:    begin arg_rem <= 16'd4; state <= S_COLLECT; end
-                            OP_I2C_DRDY:     begin arg_rem <= 16'd2; state <= S_COLLECT; end
-                            OP_EMU_PINMAP:   begin arg_rem <= 16'd7; state <= S_COLLECT; end
-                            OP_EMU_CONFIG:   begin arg_rem <= 16'd2; state <= S_COLLECT; end
-                            OP_SPIT_CONFIG:  begin arg_rem <= 16'd7; state <= S_COLLECT; end
+                            OP_I2C_TIMES:    begin arg_rem[3:0] <= 4'd4; state <= S_COLLECT; end
+                            OP_I2C_DRDY:     begin arg_rem[3:0] <= 4'd2; state <= S_COLLECT; end
+                            OP_EMU_PINMAP:   begin arg_rem[3:0] <= 4'd7; state <= S_COLLECT; end
+                            OP_EMU_CONFIG:   begin arg_rem[3:0] <= 4'd2; state <= S_COLLECT; end
+                            OP_SPIT_CONFIG:  begin arg_rem[3:0] <= 4'd7; state <= S_COLLECT; end
                             OP_EMU_FIFO_WRITE: state <= S_READ_LEN0;
                             // [level_lo][flags], one snapshot (the ADC_PROBE 2-byte path); clears the sticky flags
                             OP_EMU_FIFO_STATUS: begin
@@ -943,7 +946,7 @@ module cmd_dispatch #(
                                 emu_fifo_stat_clr <= 1'b1;
                                 state             <= S_ADC_PROBE_HI;
                             end
-                            OP_UART2_CONFIG: begin arg_rem <= 16'd6; state <= S_COLLECT; end
+                            OP_UART2_CONFIG: begin arg_rem[3:0] <= 4'd6; state <= S_COLLECT; end
                             OP_UART2_WRITE,
                             OP_UART2_READ:   state <= S_READ_LEN0;
                             OP_UART2_STATUS: begin
@@ -956,8 +959,8 @@ module cmd_dispatch #(
 `endif
 
                             // ---- UART proxy ----
-                            OP_UART_CONFIG:  begin arg_rem <= 16'd6; state <= S_COLLECT; end
-                            OP_UART_CONFIG2: begin arg_rem <= 16'd8; state <= S_COLLECT; end
+                            OP_UART_CONFIG:  begin arg_rem[3:0] <= 4'd6; state <= S_COLLECT; end
+                            OP_UART_CONFIG2: begin arg_rem[3:0] <= 4'd8; state <= S_COLLECT; end
                             OP_UART_DISABLE: begin uart_disable_stb <= 1'b1; state <= S_DONE; end
                             OP_UART_WRITE,
                             OP_UART_READ:    state <= S_READ_LEN0;
@@ -974,7 +977,7 @@ module cmd_dispatch #(
                     end
 
                     S_READ_LEN0: begin
-                        arg_rem[7:0] <= rx_byte;   // length low byte (arg_rem is reloaded whole in S_READ_LEN1)
+                        arg_rem[7:0] <= rx_byte;   // low byte holds through S_READ_LEN1
                         state        <= S_READ_LEN1;
                     end
 
@@ -983,7 +986,7 @@ module cmd_dispatch #(
                         // Full 16-bit length is the byte just received (hi) with
                         // the low byte latched in S_READ_LEN0.  Loading arg_rem
                         // here covers every length-prefixed streaming state.
-                        arg_rem       <= {rx_byte, arg_rem[7:0]};
+                        arg_rem[15:8] <= rx_byte;
                         // Dispatch on the latched command.  Empty-payload reads
                         // (len==0) skip straight to S_DONE.  The read paths preload
                         // their first BRAM/FIFO byte here to hide the 1-cycle read

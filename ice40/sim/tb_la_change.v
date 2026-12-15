@@ -170,6 +170,12 @@ module tb_la_change;
             @(negedge clk); start = 1'b0;
         end
     endtask
+    task drain;
+        begin
+            wait (cdone && rempty);
+            @(posedge clk); #1; // last ostb has reached the scoreboard
+        end
+    endtask
     task wait_done;
         begin
             while (!cdone) @(posedge clk);
@@ -203,11 +209,28 @@ module tb_la_change;
         repeat (8) @(posedge clk); rst = 1'b0; repeat (4) @(posedge clk);
 
         // A: max rate burst (1 event per tick on LA1) for 4 x 256 ticks
-        pat = 1; arm(24'd4); wait_done; pat = 0;
+        pat = 1; arm(24'd4); drain; pat = 0;
 `ifdef SMALL_RING
         check("burst, small ring", 1024, 1'b1);
         if (end_cause != 1) begin $display("FAIL burst, small ring: END cause %0d, want 1 (ring full)", end_cause); errors = errors + 1; end
 
+`else
+        check("burst", 1024, 1'b0);
+        if (end_cause != 0) begin $display("FAIL burst: END cause %0d, want 0", end_cause); errors = errors + 1; end
+
+`endif
+        // Restart as soon as the last output byte has been collected.
+        // On the small ring the first restart must clear the overflow.
+        repeat (6) begin
+            k = 0; pat = 4;
+            arm(1);
+            drain;
+            pat = 0;
+            check("rapid restart", 256, 1'b0);
+            if (end_cause != 0 || nb % 3 != 0) $fatal(1, "bad restart trailer");
+        end
+
+`ifdef SMALL_RING
         // H: PRE-TRIGGER through a 16-word ring (an 8-word window): 400 clk of 4 M edges/s before
         // the trigger, so the window drops its oldest words; the tail must still line up exactly.
         pretrig = 1'b1; slow = 0; pat = 4; hold = 1'b1; arm(24'd2);
@@ -223,9 +246,6 @@ module tb_la_change;
         check("sustained, small ring", 64 * 256, 1'b0);
         if (nb / 3 < 1300) begin $display("FAIL sustained: only %0d events", nb / 3); errors = errors + 1; end
 `else
-        check("burst", 1024, 1'b0);
-        if (end_cause != 0) begin $display("FAIL burst: END cause %0d, want 0", end_cause); errors = errors + 1; end
-
         // B: sparse changes, gaps > 1023 ticks
         pat = 0; k = 0; arm(24'd24);
         pat = 2;
