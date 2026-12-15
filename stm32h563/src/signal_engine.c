@@ -167,11 +167,11 @@ static int spi_read_blocking(SPI_HandleTypeDef *p, uint8_t tx, uint8_t *dst, siz
     return XFER_OK;
 }
 
-/* BUSY input: FPGA holds it low while busy, high when idle/done.  Polled by the
-   PSRAM capture flush spins; no interrupt is used. */
+/* BUSY is multiplexed with the strobe edge latch. Sample the input
+   directly in the edge poll path. Capture ownership uses STATUS below. */
 static inline bool busy_read(void)
 {
-    return HAL_GPIO_ReadPin(ICE_BUSY_PORT, ICE_BUSY_PIN) == GPIO_PIN_SET;
+    return (ICE_BUSY_PORT->IDR & ICE_BUSY_PIN) != 0;
 }
 /* The BUSY line as it is (gateware v71: the edge latch while STROBE_EDGE bit 6 is set, high once it fired) */
 bool signal_engine_busy_line(void) { return busy_read(); }
@@ -710,7 +710,7 @@ int fpga_ping(int attempts, uint8_t *out_version) {
 
 int fpga_status_read(uint8_t *out_status) {
     uint8_t status = 0xFF;
-    spi_cmd_read(CMD_STATUS, NULL, 0, &status, 1);
+    if (spi_cmd_read(CMD_STATUS, NULL, 0, &status, 1) != 0) status = 0xFF;
     if (out_status) *out_status = status;
     /* STATUS uses the bottom 7 bits (DAC_RUN, CAP_BUSY, CAP_DONE, STEP_BUSY, SWD_ARMED,
        CAP_OVF on gateware >= 9, LOOP_TRIPPED on >= 30).  Only bit 7 is reserved, so a
@@ -2397,26 +2397,19 @@ static int psram_read_settled(uint32_t addr, uint8_t *buf, uint32_t len, bool se
     return -1;
 }
 
+/* STATUS snapshots CAP_BUSY (cap_active or writer not idle) with
+   CAP_DONE. The GPIO can instead show a trigger latch or another engine.
+   A busy writer stays pending under the existing capture deadline. Never
+   take the PSRAM bus merely because a spin count expired. */
+static bool capture_drained(uint8_t st) {
+    return (st & (STATUS_CAP_BUSY | STATUS_CAP_DONE)) == STATUS_CAP_DONE;
+}
+
 static int adc_poll(uint16_t *out16, size_t samples, bool seq) {
     uint8_t st = 0;
-    fpga_status_read(&st);
-    if (st & STATUS_CAP_DONE) {
+    if (fpga_status_read(&st) != 0) { (void)cap_overflowed(st, "capture"); return -1; }
+    if (capture_drained(st)) {
         if (cap_overflowed(st, "ADC PSRAM capture")) return -1;
-        /* CAP_DONE latches the instant the last sample is captured, but the
-           PSRAM writer may still be flushing its final tCEM chunk — BUSY stays
-           low until it goes idle.  Drain that (µs-scale, bounded) before we
-           grab the shared bus, otherwise tristating the writer mid-flush would
-           drop the last samples.  This is the only spin in the capture, and it
-           is the writer tail, not the (fully async) capture itself. */
-        uint32_t spin = 0;
-        while (!busy_read() && spin < 100000u) spin++;   /* ~µs flush; ~4 ms cap */
-        /* Settle: the v2 drain controller raises CAP_DONE only once the writer has
-           fully drained + idled, so BUSY is already high here and the flush spin
-           above is a no-op — unlike the old single-writer path where CAP_DONE fired
-           early and the spin gave the shared bus a real settle before the read-back.
-           A short explicit settle lets the iCE40's last QPI write / CS-deassert land
-           on the shared bus before the STM32 grabs it, else the first read-back
-           transaction races the hand-off and the OCTOSPI transfer errors. */
         /* Take the bus back and read the samples out of PSRAM (QPI, GPIO-CS,
            settle + retry), then hand it back so the iCE40 owns it again at idle. */
         int rc = psram_read_settled(s_adc_cap_base, (uint8_t *)out16, (uint32_t)(samples * 2u), seq);
@@ -2433,7 +2426,7 @@ static int adc_poll(uint16_t *out16, size_t samples, bool seq) {
         return 1;
     }
     if (time_reached(psram_cap_deadline)) {
-        LOG_E("[sig] ERROR: PSRAM capture timed out (CAP_DONE never set)\n");
+        LOG_E("[sig] ERROR: PSRAM capture timed out (capture did not drain)\n");
         return -1;
     }
     return 0;
@@ -2597,17 +2590,14 @@ uint32_t signal_engine_la_change_units(void) { return s_la_change_units; }
    1 = done (the shared bus is now held), 0 = running, -1 = timeout or an unresponsive iCE40. */
 int fpga_la_change_wait(void) {
     uint8_t st = 0;
-    fpga_status_read(&st);
-    if (st & STATUS_CAP_DONE) {
-        if (st & 0x80u) { (void)cap_overflowed(st, "LA change capture"); return -1; }
+    if (fpga_status_read(&st) != 0) { (void)cap_overflowed(st, "capture"); return -1; }
+    if (capture_drained(st)) {
         s_cap_overflowed = (st & STATUS_CAP_OVF) != 0;
-        uint32_t spin = 0;
-        while (!busy_read() && spin < 100000u) spin++;
         psram_bus_acquire();
         return 1;
     }
     if (time_reached(psram_cap_deadline)) {
-        LOG_E("[la] ERROR: change capture timed out (CAP_DONE never set)\n");
+        LOG_E("[la] ERROR: change capture timed out (capture did not drain)\n");
         return -1;
     }
     return 0;
@@ -2615,20 +2605,14 @@ int fpga_la_change_wait(void) {
 
 int fpga_la_capture_psram_wait(void) {
     uint8_t st = 0;
-    fpga_status_read(&st);
-    if (st & STATUS_CAP_DONE) {
+    if (fpga_status_read(&st) != 0) { (void)cap_overflowed(st, "capture"); return -1; }
+    if (capture_drained(st)) {
         if (cap_overflowed(st, "LA PSRAM capture")) return -1;
-        /* CAP_DONE latches at the last sample, but the writer may still be flushing
-           its final tCEM chunk — BUSY stays low until idle.  Drain that before we
-           grab the bus (same as adc_capture_psram_poll), then take the bus and hold
-           it for the chunked read-back. */
-        uint32_t spin = 0;
-        while (!busy_read() && spin < 100000u) spin++;
         psram_bus_acquire();
         return 1;
     }
     if (time_reached(psram_cap_deadline)) {
-        LOG_E("[la] ERROR: PSRAM LA capture timed out (CAP_DONE never set)\n");
+        LOG_E("[la] ERROR: PSRAM LA capture timed out (capture did not drain)\n");
         return -1;
     }
     return 0;
@@ -2656,19 +2640,14 @@ void fpga_la_psram_release(void) {
    read chunks, release. */
 int fpga_capture_psram_wait(void) {
     uint8_t st = 0;
-    fpga_status_read(&st);
-    if (st & STATUS_CAP_DONE) {
+    if (fpga_status_read(&st) != 0) { (void)cap_overflowed(st, "capture"); return -1; }
+    if (capture_drained(st)) {
         if (cap_overflowed(st, "capture")) return -1;
-        /* CAP_DONE latches at the last sample; the v2 drain controller only raises it
-           once the writer has fully drained + idled, but keep the bounded flush spin
-           for parity with the LA/ADC poll paths before grabbing the shared bus. */
-        uint32_t spin = 0;
-        while (!busy_read() && spin < 100000u) spin++;
         psram_bus_acquire();   /* hold the bus for the whole chunked read-back */
         return 1;
     }
     if (time_reached(psram_cap_deadline)) {
-        LOG_E("[sig] ERROR: capture timed out (CAP_DONE never set)\n");
+        LOG_E("[sig] ERROR: capture timed out (capture did not drain)\n");
         return -1;
     }
     return 0;
@@ -2805,10 +2784,9 @@ int fpga_dual_change_start(uint32_t adc_count, float adc_req_hz, size_t la_sampl
 int fpga_dual_capture_poll(uint16_t *out_adc, uint16_t adc_count,
                            uint16_t *out_la,  uint16_t la_count) {
     uint8_t st = 0;
-    fpga_status_read(&st);
-    if (st & STATUS_CAP_DONE) {
+    if (fpga_status_read(&st) != 0) { (void)cap_overflowed(st, "capture"); return -1; }
+    if (capture_drained(st)) {
         if (cap_overflowed(st, "capture")) return -1;
-        uint32_t spin = 0; while (!busy_read() && spin < 100000u) spin++;   /* writer flush */
         int rc = 0;
         if (adc_count && out_adc)
             rc |= psram_read_settled(s_adc_cap_base, (uint8_t *)out_adc, (uint32_t)adc_count * 2u, false);
@@ -2817,7 +2795,7 @@ int fpga_dual_capture_poll(uint16_t *out_adc, uint16_t adc_count,
         if (rc != 0) { LOG_E("[sig] capture PSRAM read-back failed\n"); return -1; }
         return 1;
     }
-    if (time_reached(psram_cap_deadline)) { LOG_E("[sig] capture timed out (CAP_DONE never set)\n"); return -1; }
+    if (time_reached(psram_cap_deadline)) { LOG_E("[sig] capture timed out (capture did not drain)\n"); return -1; }
     return 0;
 }
 
@@ -3070,10 +3048,11 @@ int fpga_seq_write(const uint8_t *b, unsigned len) {
         const uint32_t eot_ticks = SEQ_W_EOT_BASE_TICKS + n * SEQ_W_EOT_BYTE_TICKS;
         for (; i < n; i++) {   /* a longer frame (an ADC capture, 11 bytes): the rest as the FIFO drains */
             while (!(spi->SR & SPI_SR_TXP) && TIM5->CNT - t0 < eot_ticks) { }
+            if (TIM5->CNT - t0 >= eot_ticks) break;
             *(volatile uint8_t *)&spi->TXDR = p[i];
         }
-        bool done;
-        while (!(done = (spi->SR & SPI_SR_EOT) != 0u) && TIM5->CNT - t0 < eot_ticks) { }
+        bool done = false;
+        while (i == n && !(done = (spi->SR & SPI_SR_EOT) != 0u) && TIM5->CNT - t0 < eot_ticks) { }
         SEQ_W_STAMP(2, TIM5->CNT);
         spi->IFCR = SPI_IFCR_EOTC | SPI_IFCR_TXTFC;
         spi->CR1 &= ~SPI_CR1_SPE;
