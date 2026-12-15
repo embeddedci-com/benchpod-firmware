@@ -710,7 +710,14 @@ int fpga_ping(int attempts, uint8_t *out_version) {
 
 int fpga_status_read(uint8_t *out_status) {
     uint8_t status = 0xFF;
-    if (spi_cmd_read(CMD_STATUS, NULL, 0, &status, 1) != 0) status = 0xFF;
+    /* spi_slave shifts STATUS during the next byte. One full-duplex
+       frame, including the original zero padding, takes < 9 us even
+       at the boot divider. Keep millisecond margin for preemption. */
+    uint8_t tx[2] = { CMD_STATUS, 0 }, rx[2];
+    cs_select();
+    HAL_StatusTypeDef rc = HAL_SPI_TransmitReceive(SPI_PORT, tx, rx, 2, 2u);
+    cs_deselect();
+    if (rc == HAL_OK) status = rx[1];
     if (out_status) *out_status = status;
     /* STATUS uses the bottom 7 bits (DAC_RUN, CAP_BUSY, CAP_DONE, STEP_BUSY, SWD_ARMED,
        CAP_OVF on gateware >= 9, LOOP_TRIPPED on >= 30).  Only bit 7 is reserved, so a
