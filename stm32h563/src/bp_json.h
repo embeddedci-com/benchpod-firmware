@@ -40,6 +40,17 @@
    Trailing bytes after the closing brace are ignored (the line framing owns them). */
 int bp_json_check(const char *json, char *dup_key, size_t cap);
 
+/* The worker can reuse the first array boundary from duplicate checking
+   during one dispatch (notably a timeline's items). Keep the line immutable
+   until leave, including on error. Scopes may nest. */
+typedef struct bp_json_scope {
+    const char *json, *array, *end;
+    struct bp_json_scope *previous;
+} bp_json_scope_t;
+int bp_json_enter(bp_json_scope_t *scope, const char *json, char *dup_key, size_t cap);
+void bp_json_leave(bp_json_scope_t *scope);
+
+
 /* Copy the value of `key` (string or scalar) into out as a NUL-terminated string.
    String values are unescaped (\" \\ \/ \n \r \t \b \f, and \uXXXX -> '?').
    Returns true if the key was found (a present empty string "" counts as found);

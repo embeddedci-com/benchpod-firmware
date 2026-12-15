@@ -4138,6 +4138,7 @@ static unsigned g_sim_reply_n[256], g_sim_rh, g_sim_rt;
 static unsigned g_sim_items, g_sim_next_n, g_sim_push_fl, g_sim_poll_fl, g_sim_done_known, g_sim_late, g_sim_lmax, g_sim_wl, g_sim_srv;
 static unsigned g_sim_len[2] = { 950u, 163u };
 static unsigned g_sim_batch = 8;
+static unsigned g_sim_prefill;
 extern uint32_t seq_serve_rate;
 static void sim_send(int kind, unsigned n0, unsigned cnt, uint64_t at)
 {
@@ -4226,7 +4227,11 @@ static void h_sim_sleep(void *c, uint32_t at)
 static void h_sim_idle(void *c)
 {
     (void)c;
-    while (sim_head()) { sim_answer(); g_sim_wl++; }   /* the worker's loop drains the queue (a bounded batch) */
+    while (sim_head()) {
+        sim_answer();
+        if (g_clock < g_sim_t1) g_sim_prefill++;
+        g_sim_wl++;
+    }   /* the worker's loop drains the queue (a bounded batch) */
     const uint64_t tick = SEQ_TICKS_PER_S / 1000u;   /* then vTaskDelay(1): to the next 1 ms tick */
     g_clock = (g_clock / tick + 1u) * tick;
 }
@@ -4244,7 +4249,7 @@ static void sim_run(unsigned n, unsigned spacing_us, unsigned cost_push_us, unsi
     g_sim_dt = spacing_us * us; g_sim_lead = 50000u * us; g_sim_lat = 300u * us;
     g_sim_cost[SIM_PUSH] = cost_push_us * us; g_sim_cost[SIM_POLL] = cost_poll_us * us;
     g_sim_host = g_clock; g_sim_t1 = g_clock + 60000u * us; g_sim_poll_next = g_clock;
-    g_sim_late = g_sim_lmax = g_sim_wl = g_sim_srv = 0;
+    g_sim_late = g_sim_lmax = g_sim_wl = g_sim_prefill = g_sim_srv = 0;
     seq_serve_est = 0; seq_serve_est_s = 0; seq_serve_rate = 0;
     g_sim_exec = calloc(n + 8u, sizeof(uint64_t)); g_sim_nexec = 0;
     g_execs = 0;
@@ -4262,7 +4267,11 @@ static void sim_run(unsigned n, unsigned spacing_us, unsigned cost_push_us, unsi
     CHECK(g_sim_nexec >= n && g_sim_late == 0, "sim %u us apart: %u of %u items late (max %u us)", spacing_us, g_sim_late, n, g_sim_lmax);
     /* the pushes answered between the items where they fit, not left to the worker's loop (it answers a batch with no
        eye on the next item) */
-    CHECK(g_sim_wl <= 8u, "sim %u us apart: %u commands left to the worker's loop", spacing_us, g_sim_wl);
+    /* Five-item pushes need six prefill requests for a 32-slot queue.
+       Require all worker-loop answers to finish before the first deadline. */
+    if (g_sim_batch < 8u)
+        CHECK(g_sim_wl == g_sim_prefill, "worker handled %u commands during playback", g_sim_wl - g_sim_prefill);
+    else CHECK(g_sim_wl <= 8u, "sim %u us apart: %u commands left to the worker's loop", spacing_us, g_sim_wl);
     char cl[48];
     snprintf(cl, sizeof(cl), "{\"drain\":false}");
     (void)tl_op(&r, SEQ_TL_OP_CLOSE, cl, buf, sizeof(buf));
@@ -4327,6 +4336,13 @@ static void test_timeline_sim(void)
     sim_run(2000, 2000, 935, 370);
     sim_run(500, 1500, 935, 370);
     sim_run(500, 1000, 935, 370);
+    /* Retain the eight-item compatibility cases above. Also exercise the
+       advertised push size at 1 kHz with the measured USB dispatch cost. */
+    g_sim_batch = SEQ_TL_BATCH_ANN;
+    g_sim_len[SIM_PUSH] = 650u;
+    sim_run(2000, 1000, 810, 370);
+    g_sim_batch = 8;
+    g_sim_len[SIM_PUSH] = 950u;
 }
 static void test_timeline_guard(void)
 {

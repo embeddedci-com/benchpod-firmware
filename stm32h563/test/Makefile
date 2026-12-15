@@ -267,7 +267,7 @@ build/test_seq_run: $(SEQ_RUN_SRCS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -O1 -g -ffp-contract=off $(SANITIZE) $(SEQ_RUN_SRCS) -lm -o $@
 
-build/test_seq_cmd: $(SEQ_CMD_SRCS)
+build/test_seq_cmd: $(SEQ_CMD_SRCS) ../src/seq_tl.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -DSEQ_CMD_TEST -O1 -g -ffp-contract=off $(SANITIZE) $(SEQ_CMD_SRCS) -lm -o $@
 
@@ -874,7 +874,7 @@ build/seqt/%.o: ../src/%.c ../src/seq_split_pod.c ../src/seq_split.c ../src/seq_
 	@mkdir -p build/seqt
 	$(CC) $(CFLAGS) -DSEQ_HOST_COST -DSEQ_EVAL_T=1 -Ishim_pull -c $< -o $@
 
-build/test_seq_split: $(SEQSPLIT_SRCS) $(SEQSPLIT_X) $(wildcard shim_pull/*.h) ../src/seq_run.h ../src/seq_split.h ../src/seq_pod.h
+build/test_seq_split: $(SEQSPLIT_SRCS) ../src/seq_tl.h $(SEQSPLIT_X) $(wildcard shim_pull/*.h) ../src/seq_run.h ../src/seq_split.h ../src/seq_pod.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -DSEQ_HOST_COST -Ishim_pull $(SEQSPLIT_SRCS) $(SEQSPLIT_X) -lm -o $@
 

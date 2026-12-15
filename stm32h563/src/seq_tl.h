@@ -29,7 +29,9 @@ struct seq_run;
 
 #define SEQ_TL_DEPTH      32u     /* slots (a power of two); 16 when the heap is short at open */
 #define SEQ_TL_BATCH      8u      /* items in one push, at most */
-#define SEQ_TL_BATCH_ANN  8u      /* the batch_max open announces: planning 8 (about 0.3 ms) fits between items 1 ms apart */
+/* Keep accepting eight for existing and high-latency clients. On USB,
+   five leaves room to dispatch the whole request inside a 1 ms gap. */
+#define SEQ_TL_BATCH_ANN  5u
 #define SEQ_TL_LOW        8u      /* this few queued: a push is answered before the next item even where it does not fit */
 #define SEQ_TL_PLAN_BYTES 256u   /* the plan after the queued items (seq_pod_tl_plan) */
 #define SEQ_TL_MEMO_BYTES 296u   /* what the last two requests planned to that is the request's alone (seq_tl.c) */

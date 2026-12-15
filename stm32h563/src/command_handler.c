@@ -573,21 +573,16 @@ bool command_handler_seq_gate(int conn_id, const char *verb, const char *json, c
 /* A command that repeats a key is refused whole (BP0094): two readers could pick different
    copies, and a shadowed parameter is how a command gets past a check that read the other one.
    A line that is merely malformed keeps the older behavior: the handlers read what they can. */
-static bool refuse_duplicate_key(int conn_id, const char *buf) {
-    char key[24];
-    if (bp_json_check(buf, key, sizeof(key)) != BP_JSON_DUP_KEY) return false;
-    bp_err_duplicate_json_key(conn_id, key);
-    return true;
-}
-
 void dispatch_line(int conn_id, const char *buf) {
-    if (refuse_duplicate_key(conn_id, buf)) return;
-    char cmd[32] = {0};
-    if (!json_get_value(buf, "cmd", cmd, sizeof(cmd))) {
+    char key[24], cmd[32] = {0};
+    bp_json_scope_t scope;
+    if (bp_json_enter(&scope, buf, key, sizeof(key)) == BP_JSON_DUP_KEY)
+        bp_err_duplicate_json_key(conn_id, key);
+    else if (!json_get_value(buf, "cmd", cmd, sizeof(cmd)))
         send_error(conn_id, "missing cmd");
-        return;
-    }
-    dispatch_row(conn_id, cmd, cmd_find(cmd), buf);
+    else
+        dispatch_row(conn_id, cmd, cmd_find(cmd), buf);
+    bp_json_leave(&scope);
 }
 
 size_t command_handler_dispatch_cloud(const char *command_json, char *out, size_t out_cap) {
