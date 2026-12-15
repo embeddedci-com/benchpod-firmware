@@ -30,6 +30,7 @@ static void test_versions(void)
         GATE(dac_cotrig, DAC_COTRIG_MIN_GW);
         GATE(dac_loop_source, DAC_LOOP_SOURCE_MIN_GW);
         GATE(dac_loop_inmap, DAC_LOOP_INMAP_MIN_GW);
+        GATE(adc_fast, ADC_FAST_MIN_GW);
         GATE(exact_cap_divider, EXACT_CAP_DIVIDER_MIN_GW);
         GATE(gpio_get, GPIO_GET_MIN_GW);
         GATE(capture_trigger, CAPTURE_TRIGGER_MIN_GW);

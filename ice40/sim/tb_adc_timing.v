@@ -167,7 +167,7 @@ module tb_adc_timing;
         show("zero delay (hold)     ", pZ,  0.0,  0.0,  0.0,  hZ.su_bit,  hZ.su_msb,  hZ.hold,  hZ.meas_period_ns);
         show("28+28 ns (must FAIL)  ", pF,  28.0, 9.5,  28.0, hF.su_bit,  hF.su_msb,  hF.hold,  hF.meas_period_ns);
         $display("");
-        $display("  Shipping config: max sample rate ~= %0.0f kSPS (back to back; the firmware floors the period at 60 clk = 400 kSPS)",
+        $display("  Shipping config: max sample rate ~= %0.0f kSPS (back to back; fast capture floor 54 clk = 444.4 kSPS)",
                  1.0e6/hP.meas_period_ns);
         $display("");
 

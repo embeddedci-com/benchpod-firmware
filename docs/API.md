@@ -563,7 +563,7 @@ Capture a fixed number of ADC samples (16-bit MCP33131, through the iCE40 into P
 
 For more than 32768 samples use `capture_dual` with `la_samples` 0 (millions of samples, read back from PSRAM).
 
-`sample_rate_hz` sets the ADC sample clock. Omit it for the maximum ~400 kSPS rate; a **lower** rate stretches the capture window so a slow waveform fits in the 32768-sample buffer. For example, 32768 samples at ~400 kSPS spans ~82 ms, and `80000` (80 kS/s) spans ~410 ms — enough to see a motor current waveform or other low-frequency signal. The v2 MCP33131 ADC runs in the 24 MHz domain and its divider is floored at 60, so the maximum rate is 24 MHz ÷ 60 ≈ 400 kSPS; the firmware snaps to the nearest achievable divider and logs the actual rate.
+`sample_rate_hz` requests an ADC sample rate. The default remains 400 kS/s. Gateware v75 or later supports an explicit request of `444444` S/s (24 MHz divided by 54). Earlier images support up to 400 kS/s. Use the returned rate for the time axis because the divider is an integer. Lower rates extend the capture window. For example, 32,768 samples span about 82 ms at 400 kS/s and 410 ms at 80 kS/s.
 
 #### Response
 
@@ -4514,8 +4514,11 @@ def handshake(bp):
 
 `bp.wait_for(pin, edge="rising", timeout=...)` is the same call without the edge form. The timeout is
 required (above 0, at most 600 s). The FPGA latches the first matching edge after the wait starts and
-timestamps it on its 24 MHz counter (2 to 3 clocks after the pin, the input's synchronizer); the pod polls
-for it. Every step after the wait keeps its planned offset from the edge (on the sequence clock), and runs
+timestamps it on its 24 MHz counter. From gateware v75 the pod also uses a 48 MHz LA sample
+to distinguish the two halves of that tick. This gives 20.83 ns timestamp resolution. Detection
+still requires a transition visible at 24 MHz. The reference strobe and pin share the same
+synchronizer delay, so the pod centers the timestamp within the indicated half tick before
+converting to sequence time. Absolute accuracy also depends on clock alignment and capture timing. Every step after the wait keeps its planned offset from the edge (on the sequence clock), and runs
 `hard` where it fits ([Hard timing](#hard-timing)), so a step 100 us after the edge happens 100 us after
 the edge within the hard bound, however long the wait took.
 
@@ -5068,7 +5071,7 @@ for a body with waits: when the window is longer than the memory holds, the capt
 | `rate_hz` | the LA sample rate: 24 MHz divided by a whole number, at most 12 MS/s | the fastest rate whose memory holds the whole window |
 | `pre_us` | how long before t0 the capture starts, 0 to 1 000 000 | 100 |
 | `post_us` | how long after the body's last step it goes on, 0 to 10 000 000 | 1000 |
-| `adc` | `{"source": "ext", "rate_hz": 400000}`, a source (`"ext"`), or `true` (as routed). `source` is `ext`, `cal1`, `cal2` or `current_in`; the pod routes it and waits 20 ms before t0. `rate_hz` is at most 400 kS/s (24 MHz divided by 60 or more). | no ADC |
+| `adc` | `{"source": "ext", "rate_hz": 400000}`, a source (`"ext"`), or `true` (as routed). `source` is `ext`, `cal1`, `cal2` or `current_in`; the pod routes it and waits 20 ms before t0. Omitting `rate_hz` selects 400 kS/s. The maximum request is 444444 S/s from v75 and 400000 S/s on older images. | no ADC |
 
 `la` or `adc` must be there. The object is at most 191 bytes.
 
@@ -5096,7 +5099,7 @@ Planned against the memory, before anything moves:
 | 4.8 MS/s | 131 072 | 27.3 ms |
 | 4 MS/s | 196 608 | 49.1 ms |
 | 3 MS/s and below | 2 097 152 | 0.69 s at 3 MS/s, 2.1 s at 1 MS/s, 21 s at 100 kS/s |
-| ADC, 400 kS/s and below | 2 097 152 | 5.2 s at 400 kS/s |
+| ADC, up to 444.4 kS/s from v75 | 2 097 152 | 5.2 s at 400 kS/s |
 
 Above 3 MS/s the LA fills a burst buffer faster than it drains into the PSRAM, so the window is short; from
 3 MS/s down a stream holds 2 097 152 samples (4 MB). The two streams and a resident DAC waveform share the
@@ -5108,7 +5111,7 @@ Refused before anything moves, with `BP0112` (`seq_capture_unavailable`; `reason
 
 | `reason` | When |
 |----------|------|
-| `rate` | the LA above 12 MS/s (a run's capture has no change capture), or above 8 MS/s with the ADC on gateware before v53; the ADC above 400 kS/s |
+| `rate` | the LA above 12 MS/s (a run's capture has no change capture), or above 8 MS/s with the ADC on gateware before v53; the ADC above 444444 S/s (400000 before v75) |
 | `memory` | the memory at this rate does not reach t0 (`pre_us` is longer than the window the rate holds) |
 | `bandwidth` | the streams together, with a DAC waveform playing from the PSRAM, are more than the PSRAM bus takes |
 | `engine` | a capture, upload, DAC stream or loop holds the capture engine; or a step needs it: `adc_read` or `adc_range` in the body or `finally` (they can run in `setup`) |
@@ -5187,7 +5190,7 @@ def alarm_latency(bp):
 |----------|-------|---------|
 | `la` | a list of LA channels: numbers, `"LA5"` or wiring names | none |
 | `adc` | `True` (as routed) or a source: `"ext"`, `"cal1"`, `"cal2"`, `"current_in"` | no ADC |
-| `rate_hz`, `adc_rate_hz` | the LA and ADC rates, as `rate_hz` above (at most 12 MS/s, 400 kS/s) | the fastest LA rate that holds the window; ADC 400 kS/s |
+| `rate_hz`, `adc_rate_hz` | the LA and ADC rates, as `rate_hz` above (at most 12 MS/s, 444444 S/s from v75 or 400000 S/s earlier) | the fastest LA rate that holds the window; ADC 400 kS/s |
 | `pre`, `post` | seconds before and after (`1 * ms`): without a trigger the window is `[T - pre, T + post]`; with one, `post` after the edge and up to `pre` before it | 0, 1 ms |
 | `trigger` | `rising(pin)`, `falling(pin)` or `edge(pin)` on the gateware's edge latch | none |
 | `timeout` | with `trigger`: how long from `T` it waits for the edge (needed with `trigger`) | |
@@ -5780,7 +5783,7 @@ The capture / replay / waveform-upload features have SCPI equivalents that reuse
 
 | SCPI | Equivalent JSON | Notes |
 |---|---|---|
-| `SENSe:SRATe <MHz>` / `?` | `capture` `sample_rate_hz` (SCPI keeps MHz) | ADC capture clock; `0` = max ~400 kSPS (24 MHz ÷ divider, divider ≥ 60). Lower stretches the window (e.g. `0.08` → 80 kS/s → 32768 samples ≈ 410 ms). |
+| `SENSe:SRATe <MHz>` / `?` | `capture` `sample_rate_hz` (SCPI keeps MHz) | ADC capture rate. `0` selects 400 kS/s. Explicit rates up to 444444 S/s require v75. Lower stretches the window (e.g. `0.08` → 80 kS/s → 32768 samples ≈ 410 ms). |
 | `SENSe:SWEep:POINts <n>` / `?` | `capture` `samples` | Default acquisition length for `READ?`. |
 | `READ? [<n>]` | `capture` | Capture `n` (or the `POINts` default) samples at `SENSe:SRATe` and return CSV. Also loads the replay buffer (its first 2048 samples, the DAC BRAM size). |
 | `TRACe[:DATA] <offset>,"<base64url>"` | `load` | Upload one chunk of a replay waveform: 16-bit little-endian samples (2 bytes each, as the JSON `load`), at most 4096 bytes. `offset` is in bytes. Send `offset` 0 first, then successive offsets (≤150 bytes/chunk to fit the 256-byte line). |
@@ -7978,4 +7981,4 @@ connections, each an owner only while it is open.
 - **No authentication:** Any TCP client that can reach port 8080 (or 8443, its TLS form) has the full command set (target power, SWD access to an attached target, and pod OTA) unless the LAN policy is `locked` or `off`. Restrict access at the firewall/VLAN level. The cloud channel is unaffected (TLS + Ed25519 device auth). See [Security model](#security-model).
 - **Concurrent commands:** Up to 5 LAN connections are served at once. Commands run one at a time on one worker task, and the commands that use the capture hardware take turns: a second one gets `BP0047` (`pod_busy`) until the first one's reply is complete.
 - **DAC runs until stopped:** A `generate` with `duration_ms` 0 runs the DAC until `dac_stop`, the next `generate`, `measure` or `replay`, or `OUTPut OFF` over SCPI.
-- **Separate DAC and ADC sample-clock domains:** the DAC8551 engine runs on the 48 MHz `clk48` domain (SPI-limited) while the MCP33131 ADC runs in the 24 MHz domain with its divider floored at 60 (max ~400 kSPS). Each is selected per command via `sample_rate_hz`; the firmware snaps to the nearest achievable divider and logs the actual rate.
+- **Separate DAC and ADC sample-clock domains:** the DAC8551 engine runs on the 48 MHz `clk48` domain (SPI-limited) while the MCP33131 ADC runs in the 24 MHz domain with a minimum capture divider of 54 from v75 (60 previously). Synchronized DAC/ADC measurement keeps its minimum divider of 60. Each is selected per command via `sample_rate_hz`; the firmware snaps to the nearest achievable divider and logs the actual rate.

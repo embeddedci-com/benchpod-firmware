@@ -404,28 +404,18 @@ static uint32_t adc_capture_hz(void) {
     return FPGA_HFOSC_HZ;   /* 24 MHz — the ADC engine's actual clock (v1 and v2) */
 }
 
-/* Minimum ADC sample-period divider.  The 24 MHz serial-ADC engine is busy ~59
-   clocks/sample (1 us conversion = 24 clks + a 16-bit readout at 12 MHz SCLK = 32
-   clks + transitions), so the gateware physically floors the sample period at
-   ADC_CAP_MIN_DIVIDER — matching adc_mcp33131.v's floor (60 -> ~400 kSPS max, the
-   MCP33131D-10 is a 1 MSPS part).  Requesting faster just makes the gateware floor
-   it while firmware over-reports the rate (a wrong timebase), so clamp here. */
-#define ADC_CAP_MIN_DIVIDER 60u
-
-/* Shortest real ADC sample period for the connected gateware.  Gateware older than
-   EXACT_CAP_DIVIDER_MIN_GW takes divider + 1 clocks, so firmware sends period - 1
-   (cap_divider_wire) — and that wire value is still floored at 60, so the fastest
-   real period there is 61. */
+/* Old gateware counts one extra cycle and requires a wire divider >= 60.
+ * v75 can use periods 54..59 when explicitly requested. */
 static uint32_t adc_min_divider(void) {
-    return (gw_caps()->exact_cap_divider) ? ADC_CAP_MIN_DIVIDER
-                                                        : ADC_CAP_MIN_DIVIDER + 1u;
+    return gw_caps()->exact_cap_divider ? ADC_DEFAULT_DIV : ADC_DEFAULT_DIV + 1u;
 }
 
 /* divider_from_rate_hz against the ADC capture clock (see adc_capture_hz).  Returns
    the sample PERIOD in clocks; encode it with cap_divider_wire() when sending. */
 static uint32_t adc_divider_from_rate_hz(float sample_rate_hz) {
     uint32_t min = adc_min_divider();
-    if (sample_rate_hz <= 0.0f) return min;   /* default = max rate */
+    if (sample_rate_hz <= 0.0f) return min;
+    if (gw_caps()->adc_fast) min = ADC_FAST_DIV;
     uint32_t d = (uint32_t)((float)adc_capture_hz() / sample_rate_hz + 0.5f);
     if (d < min)   d = min;
     if (d > 65535) d = 65535;
@@ -2372,8 +2362,9 @@ int measure_psram_start(const char *waveform, float freq, uint8_t amplitude,
          DAC_CLK/(dac_div+K) == HFOSC/cap_div,  and DAC_CLK = 2*HFOSC
          => dac_div = 2*cap_div - K.
        The ADC then captures exactly one played waveform period with no drift.
-       cap_div is floored at ADC_CAP_MIN_DIVIDER (>= 60), so dac_div stays >= DAC_MIN_DIVIDER. */
+       Keep cap_div >= 60 for the DAC/ADC measurement, so dac_div stays >= DAC_MIN_DIVIDER. */
     uint32_t cap_div = adc_divider_from_rate_hz(fs);
+    if (cap_div < ADC_DEFAULT_DIV) cap_div = ADC_DEFAULT_DIV;
     uint32_t two_cap = 2u * cap_div;
     s_dac_sclk24 = dac_fast_io();   /* measure's rates (<= the ADC's 400 kS/s) are 16 MHz rates */
     uint32_t dac_k   = dac_overhead();

@@ -567,7 +567,7 @@ static int h_hard_wait(void *c, uint32_t at)
     if (g_clock < g_fire) g_clock = g_fire + 10u;
     if (!g_is_armed) {   /* a latched edge before the sync edge: its timestamp is replaced (PROTOCOL.md 0x49) */
         edge_check();
-        g_hflags |= SEQ_HS_UNARMED; g_ts_apply = fpga_at(g_fire); g_unarmed_edges++;
+        g_hflags |= SEQ_HS_UNARMED; g_ts_apply = (fpga_at(g_fire) + 2u) & 0xFFFFu; g_unarmed_edges++;
         if (g_unarmed_edges < 16u) g_sync_clock[g_unarmed_edges] = g_fire;
         return 1;
     }
@@ -579,7 +579,7 @@ static int h_hard_wait(void *c, uint32_t at)
     g_replay_end = g_fire + (clocks * 250u + 23u) / 24u;
     g_is_armed = false;
     g_hcount = (uint8_t)((g_hcount + 1u) & 0x0Fu);
-    g_ts_apply = (fpga_at(g_fire) + (uint32_t)g_skew_clk) & 0xFFFFu;
+    g_ts_apply = (fpga_at(g_fire) + 2u + (uint32_t)g_skew_clk) & 0xFFFFu;
     g_skew_clk = 0;
     if (g_hard_defer) { g_hflags |= SEQ_HS_DEFERRED; g_hard_defer = false; }
     if (g_applies < 64u) g_edge_clock[g_applies] = g_fire;
@@ -615,6 +615,10 @@ static int h_hard_status(void *c, uint8_t st[4])
     }
     st[0] = (uint8_t)(g_hflags | (g_is_armed ? SEQ_HS_ARMED : 0u) | (g_ehit ? SEQ_HS_EDGE : 0u));
     st[1] = g_hcount;
+    if (g_ehit && (g_ecfg & SEQ_EDGE_FINE)) {
+        const double clocks = (double)g_edge_at * 0.096 * (1 + g_ppm * 1e-6);
+        st[1] |= SEQ_PHASE_VALID | (clocks - (uint64_t)clocks < 0.5 ? SEQ_PHASE_EARLY : 0u);
+    }
     if (g_applies && g_bad_reads) {
         g_bad_reads--;
         if (g_status_io_error) return -1;
@@ -1668,6 +1672,24 @@ static void test_cap_plan(void)
     char names[14][SEQ_CAP_NAME_MAX], m[SEQ_MSG_MAX], why[96], reason[12];
     unsigned nn;
     seq_frame_t fr;
+    CHECK(seq_edge_q16(0, 0x60) == -16384 && seq_edge_q16(0, 0x40) == 16384,
+          "edge phase centers straddle zero");
+    CHECK(seq_edge_q16(65536, 0x60) - seq_edge_q16(65535, 0x40) == 32768,
+          "phase across the 16-bit wrap");
+    CHECK(seq_edge_q16(3, 0) == 32768, "pre-v75 legacy edge correction");
+    for (unsigned gw = 74; gw <= 75; gw++) {
+        const seq_cap_facts_t facts = { gw, true, 0 };
+        const unsigned rates[] = { 0, 400000, 420000, 444444, 450000 };
+        for (unsigned j = 0; j < sizeof(rates) / sizeof(*rates); j++) {
+            CHECK(seq_cap_parse("{\"adc\":true}", &c, names, &nn, m, sizeof(m)) == 0, "parse ADC");
+            c.adc_req_hz = rates[j];
+            const int rc = seq_cap_plan(&c, &facts, 0, 0, &fr, reason, sizeof(reason), why, sizeof(why));
+            if (rates[j] > (gw == 75 ? 444444u : 400000u))
+                CHECK(rc != 0 && !strcmp(reason, "rate"), "unsupported ADC rate");
+            else
+                CHECK(rc == 0 && c.adc_div == (j < 2 ? 60 : j == 2 ? 57 : 54), "ADC divider v%u %u", gw, rates[j]);
+        }
+    }
     /* the option */
     CHECK(seq_cap_parse("{\"la\":[1,\"LA6\",\"CLK\"],\"rate_hz\":12000000,\"pre_us\":50,\"post_us\":200,\"adc\":{\"source\":\"cal1\",\"rate_hz\":100000}}",
                         &c, names, &nn, m, sizeof(m)) == 0, "parse: %s", m);
@@ -2554,11 +2576,11 @@ static void test_wait(void)
     CHECK(g_edge_writes == 2 && g_ecfg == 0, "the latch set, then off (%u writes, cfg %02x)", g_edge_writes, g_ecfg);
     {
         /* the steps after it on the edge: the plan offset (sequence clock, at the FPGA's ratio) from the edge's timestamp */
-        const double base = (double)r.res[2].fpga_ts - 2.0 - 2.5;   /* the edge, without the synchronizer */
+        const double base = (double)r.res[2].fpga_ts;   /* the two synchronizers cancel in the difference */
         for (unsigned i = 3; i < 8; i++) {
             if (r.steps[i].kind != SQ_K_CALL) continue;
             CHECK(r.res[i].hard == SEQ_HR_APPLIED && r.res[i].ran == 1, "step %u: hard %u", i, r.res[i].hard);
-            const double want = base + 2.0 + (double)(r.steps[i].t - r.steps[2].t) * 0.096 * (1 + g_ppm * 1e-6);
+            const double want = base + (double)(r.steps[i].t - r.steps[2].t) * 0.096 * (1 + g_ppm * 1e-6);
             const double d = (double)r.res[i].fpga_ts - want;
             CHECK(d > -1.5 && d < 1.5, "step %u: fpga_ts %lld want %.1f", i, (long long)r.res[i].fpga_ts, want);
         }
@@ -2615,7 +2637,7 @@ static void test_wait(void)
         const char *ro = r.result ? r.result : "";
         CHECK(!r.failed && r.res[1].ran == 1 && r.res[1].hard == 0, "over: the wait ran, not exact (hard %u): %s", r.res[1].hard, ro);
         {
-            const double d = (double)(int16_t)(uint16_t)((uint32_t)r.res[1].fpga_ts - fpga_at(sync3));
+            const double d = (double)(int16_t)(uint16_t)((uint32_t)r.res[1].fpga_ts - (fpga_at(sync3) + 2u));
             CHECK(d > -3.0 && d < 3.0, "over: the edge at the sync edge (%+.1f clocks)", d);
         }
         CHECK(r.res[2].hard == SEQ_HR_APPLIED && r.res[2].late_ns < 2000, "over: the step after it: hard %u late %d", r.res[2].hard, (int)r.res[2].late_ns);
@@ -2651,7 +2673,7 @@ static void test_wait(void)
         const seq_frame_t *f = (const seq_frame_t *)(const void *)(r.pool + r.steps[0].frame);
         CHECK((r.steps[0].xf & SEQ_XF_LATCH) && (r.steps[1].xf & SEQ_XF_ARMED) && r.steps[0].level == SEQ_LV_BOUNDED, "pre-armed: xf %02x %02x level %u",
               r.steps[0].xf, r.steps[1].xf, r.steps[0].level);
-        CHECK(f->b[0] == 2 && f->b[1] == 0x48 && f->b[2] == (5u | SEQ_EDGE_EITHER << 4) && f->b[4] == CMD_GPIO_SET, "the latch first: %02x %02x %02x", f->b[0], f->b[1], f->b[2]);
+        CHECK(f->b[0] == 2 && f->b[1] == 0x48 && f->b[2] == (SEQ_EDGE_FINE | 5u | SEQ_EDGE_EITHER << 4) && f->b[4] == CMD_GPIO_SET, "the latch first: %02x %02x %02x", f->b[0], f->b[1], f->b[2]);
     }
     g_edge_delay = 400000u;
     seq_run_sync(&r);
@@ -2707,7 +2729,7 @@ static void test_wait(void)
     CHECK(strstr(res, "\"t0_source\":\"start_on\",\"start_on\":{\"la\":6,\"edge\":\"falling\",\"timeout_us\":50000,\"seen\":true,\"waited_us\":") &&
           strstr(res, "\"t0_edge_fpga_ts\":"), "start_on json: %s", res);
     {
-        const double want = (double)r.start_ts - 2.5 + (double)r.steps[0].t * 0.096;
+        const double want = (double)r.start_ts + (double)r.steps[0].t * 0.096;
         CHECK((double)r.res[0].fpga_ts - want > -1.5 && (double)r.res[0].fpga_ts - want < 1.5, "first step on the edge: %lld want %.1f", (long long)r.res[0].fpga_ts, want);
         const long w = json_long(res, "\"waited_us\":", "\"start_on\":{");
         CHECK(w >= 11990 && w <= 12010, "start waited_us %ld", w);
@@ -2731,7 +2753,7 @@ static void test_wait(void)
             g_edge_delay = 60ull * SEQ_TICKS_PER_S + k * 31250u;   /* 125 us steps over the 1 ms poll */
             seq_run_sync(&r);
             /* the edge on the extended FPGA counter, from the first sync edge (hs) at the fake's true rate */
-            const double want = (double)r.hs_ts + ((double)g_edge_last * 0.096 * (1 + g_ppm * 1e-6) - (double)r.hs_tick * 0.096 * (1 + g_ppm * 1e-6)) + 2.0;
+            const double want = (double)r.hs_ts + ((double)g_edge_last * 0.096 * (1 + g_ppm * 1e-6) - (double)r.hs_tick * 0.096 * (1 + g_ppm * 1e-6));
             const double off = (double)r.start_ts - want;
             if (r.start_ok != 1 || off < -2.5 || off > 2.5) {
                 bad++;
