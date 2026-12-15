@@ -288,19 +288,13 @@ $(OUT).json: $(SRC) $(SYNTH_AUX)
 # --pcf-allow-unconstrained: a board .pcf may intentionally leave some ports
 # (e.g. DAC/ADC on a board whose analog wiring isn't pinned down yet)
 # unconstrained — nextpnr auto-places those on free pins instead of erroring.
-# Record flags as an input. A divider or seed change must reroute even
-# when the logic netlist is unchanged. Preserve mtime on identical runs.
-.PHONY: force-pnr-config
-PNR_INPUTS = $(PCF) clocks.py pin_clkdiv.py synth/clkdiv_lag.py synth/timing_report.py $(OUT).pnr.config
-$(OUT).pnr.config: force-pnr-config
-	@echo "$(NEXTPNR_FLAGS) $(SEED) $(SEED_LOOP) $(SEED_DEEP) $(SEED_EMU) $(PNR_STRICT) $(MIN_CLK48_MHZ) $(MIN_CLK_MHZ) $(MAX_X48_NS) $(MAX_X24_NS)" > $@.tmp
-	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
-
+PNR_INPUTS = $(PCF) clocks.py pin_clkdiv.py synth/clkdiv_lag.py synth/timing_report.py
 $(OUT).asc: $(OUT).json $(PNR_INPUTS)
 	$(call pnr,$(OUT).json,$(OUT).asc,$(SEED),$(SEED_FALLBACK))
 
 $(OUT).bin: $(OUT).asc
 	icepack $(OUT).asc $(OUT).bin
+	@echo "$(PNR_CONFIG) seed=$(SEED)" > $(OUT).pnr.config
 
 # ---- Multi-image WARMBOOT build (SB_WARMBOOT + icemulti) ----
 # Packs TWO gateware images into one config-flash image: slot 0 = the closed-loop image
@@ -318,6 +312,23 @@ SEED_DEEP_FALLBACK ?= 5 1
 SEED_EMU ?= 7
 SEED_EMU_FALLBACK ?= 8 3 5
 MULTI = $(OUT)_multi.bin
+
+# Compare per-image settings directly. Make 3.81 can see two writes
+# within a second as the same mtime. Building only one image must not
+# mark the other images as current. Record the settings after packing.
+PNR_CONFIG = $(NEXTPNR_FLAGS) pin=$(PIN_CLKDIV) dff=$(PIN_DFF_BEL) gb=$(PIN_GB_BEL) \
+             strict=$(PNR_STRICT) $(MIN_CLK48_MHZ) $(MIN_CLK_MHZ) $(MAX_X48_NS) $(MAX_X24_NS)
+.PHONY: force-pnr-config
+define track_placement
+ifneq ($$(PNR_CONFIG) seed=$(2),$$(shell cat $(1).pnr.config 2>/dev/null))
+$(1).bin $(3): force-pnr-config
+endif
+endef
+$(eval $(call track_placement,$(OUT),$(SEED),$(OUT).asc))
+$(eval $(call track_placement,$(OUT)_loop,$(SEED_LOOP),$(MULTI)))
+$(eval $(call track_placement,$(OUT)_deep,$(SEED_DEEP),$(MULTI)))
+$(eval $(call track_placement,$(OUT)_emu,$(SEED_EMU),))
+
 # The GATEWARE_VERSION the images are built with, read from the source they are built from and
 # written next to each .bin (<image>.bin.gwversion). The firmware embeds it so a pod can tell
 # that the gateware in its iCE40 config flash is not the one its firmware shipped with.
@@ -332,14 +343,17 @@ $(OUT)_emu.json: $(SRC) $(SYNTH_AUX)
 $(OUT)_loop.bin: $(OUT)_loop.json $(PNR_INPUTS)
 	$(call pnr,$<,$(OUT)_loop.asc,$(SEED_LOOP),$(SEED_LOOP_FALLBACK))
 	icepack $(OUT)_loop.asc $@
+	@echo "$(PNR_CONFIG) seed=$(SEED_LOOP)" > $(OUT)_loop.pnr.config
 	echo $(GW_VERSION) > $@.gwversion
 $(OUT)_deep.bin: $(OUT)_deep.json $(PNR_INPUTS)
 	$(call pnr,$<,$(OUT)_deep.asc,$(SEED_DEEP),$(SEED_DEEP_FALLBACK))
 	icepack $(OUT)_deep.asc $@
+	@echo "$(PNR_CONFIG) seed=$(SEED_DEEP)" > $(OUT)_deep.pnr.config
 	echo $(GW_VERSION) > $@.gwversion
 $(OUT)_emu.bin: $(OUT)_emu.json $(PNR_INPUTS)
 	$(call pnr,$<,$(OUT)_emu.asc,$(SEED_EMU),$(SEED_EMU_FALLBACK))
 	icepack $(OUT)_emu.asc $@
+	@echo "$(PNR_CONFIG) seed=$(SEED_EMU)" > $(OUT)_emu.pnr.config
 	echo $(GW_VERSION) > $@.gwversion
 # -p0: power-on image = slot 0 (loop).  -a16: align images at 64 KB (SB_WARMBOOT jumps here).
 multiboot: $(OUT)_loop.bin $(OUT)_deep.bin

@@ -52,6 +52,43 @@ EOF
                 self.assertIn("clk critical path", result.stdout)
                 self.assertEqual("::warning::loop:" in result.stdout, 20.833 - 1.39 - float(route) - forward < 2)
 
+    def test_placement_settings_invalidate_each_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = Path(__file__).resolve().parents[1]
+            (root / "src").symlink_to(source / "src")
+            (root / "Makefile").write_text((source / "Makefile").read_text())
+            prefix = "bench_pod_fpga_vbench_pod_"
+            for kind in ("loop", "deep", "emu"):
+                for ext in ("json", "bin"):
+                    path = root / (prefix + kind + "." + ext)
+                    path.touch()
+                    os.utime(path, (1000, 1000))
+
+            def commands(*flags):
+                return subprocess.check_output(
+                    ["make", "-n", "images", "SRC=", "SYNTH_AUX=", "PNR_INPUTS=", *flags],
+                    cwd=root, text=True, stderr=subprocess.STDOUT,
+                )
+
+            # Reproduce the exact setting records the packing recipes would write.
+            def record(line):
+                _, settings, dest = line.split('"')
+                path = root / dest.split()[-1]
+                path.write_text(settings + "\n")
+                os.utime(path, (1000, 1000))
+
+            for line in commands().splitlines():
+                if line.endswith(".pnr.config"):
+                    record(line)
+            self.assertNotIn("if LAG_OUT=", commands())
+            self.assertEqual(commands("SEED_LOOP=999").count("if LAG_OUT="), 1)
+            changed = commands("PIN_CLKDIV=0")
+            self.assertEqual(changed.count("if LAG_OUT="), 3)
+            record(next(line for line in changed.splitlines() if line.endswith("_loop.pnr.config")))
+            self.assertEqual(commands("PIN_CLKDIV=0").count("if LAG_OUT="), 2)
+            self.assertEqual(commands().count("if LAG_OUT="), 1)
+
     def test_divider(self):
         self.check_report([52, 27, 14, 14], False, True, route="")
         self.check_report([52, 27, 14, 14], False, False, route="5.600")
