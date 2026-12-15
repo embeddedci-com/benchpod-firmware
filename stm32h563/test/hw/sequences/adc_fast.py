@@ -1,9 +1,10 @@
-"""v75 internal DAC-to-ADC check. Take podlock, power off the DUT and stop other activity.
+"""v75+ internal DAC-to-ADC check. Take podlock, power off the DUT and stop other activity.
 
 Run with an analog BenchPod, embeddedci and numpy. Uses cal1 only.
-The independent host-clock check should also run during board qualification.
+Includes a host-clock comparison on the loop image.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import time
 
@@ -17,17 +18,17 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def check_square(bp, request, divider):
+def check_square(bp, request, divider, count=64_000):
     expected = 24_000_000 / divider
-    cap = bp.capture_adc(64_000, sample_rate_hz=request)
+    cap = bp.capture_adc(count, sample_rate_hz=request)
     require(abs(cap.sample_rate_hz - expected) <= 1, f"reported {cap.sample_rate_hz} vs {expected}")
     data = np.asarray(cap.counts, dtype=np.int64)
     low, high = np.percentile(data, [10, 90])
-    require(len(data) == 64_000 and high - low > 800, "missing cal1 square")
+    require(len(data) == count and high - low > 800, "missing cal1 square")
     state = data > (low + high) / 2
     rises = np.flatnonzero(~state[:-1] & state[1:]) + 1
     rises = rises[np.insert(np.diff(rises) > 100, 0, True)]
-    require(len(rises) >= 140, "missing cycles")
+    require(len(rises) >= count * 1000 / expected - 2, "missing cycles")
     # A 1 kHz square has 400 samples per cycle at the default rate.
     # Check each period too so a dropped conversion cannot hide in a mean.
     periods = np.diff(rises)
@@ -35,6 +36,36 @@ def check_square(bp, request, divider):
     require(abs(measured / expected - 1) < 0.002 and
             np.max(abs(periods - expected / 1000)) < 3, f"bad periods at {request} Hz")
     print(f"requested {request} reported {cap.sample_rate_hz:.2f} measured {measured:.2f} S/s")
+
+
+def check_host_clock(bp):
+    """Compare two million samples with independently timed DAC changes.
+
+    Capture and generation share the oscillator, so counting periods
+    alone cannot reveal common clock error. USB latency limits this
+    check to gross rate errors, not oscillator calibration.
+    """
+    stamps = []
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        capture = pool.submit(bp.capture_adc, 2_000_000, sample_rate_hz=444_444)
+        start = time.monotonic() + 0.4
+        for i in range(16):
+            time.sleep(max(0, start + 0.25 * i - time.monotonic()))
+            stamps.append(time.monotonic())
+            if i % 2:
+                bp.dac_stop()
+            else:
+                bp.generate("square", freq_hz=5000, amplitude=0.8, offset=1.5, route=False)
+        cap = capture.result()
+    data = np.asarray(cap.counts, dtype=np.int64).reshape(20_000, 100)
+    # A 100-sample bin spans a cycle. Unwrap codes before testing swing.
+    centered = (data - np.median(data, axis=1, keepdims=True) + 32768) % 65536 - 32768
+    active = np.ptp(centered, axis=1) > 800
+    events = (np.flatnonzero(active[1:] != active[:-1]) + 1) * 100
+    require(len(events) == len(stamps), f"expected 16 DAC transitions, saw {len(events)}")
+    rate = np.polyfit(np.array(stamps) - stamps[0], events, 1)[0]
+    print(f"Host clock {rate:.2f} S/s over {len(events)} transitions")
+    require(abs(rate / (24_000_000 / 54) - 1) < 0.005, "host rate mismatch")
 
 
 def run(bp):
@@ -51,15 +82,22 @@ def run(bp):
             bp.analog_path("cal1")
             with bp.generate("square", freq_hz=1000, amplitude=0.8, offset=1.5, route=False):
                 time.sleep(0.05)
-                for request, divider in [(400_000, 60), (444_444, 54), (420_000, 57), (400_000, 60)]:
-                    check_square(bp, request, divider)
+                for divider in (60, 54, 59, 55, 58, 56, 57, 60):
+                    check_square(bp, round(24_000_000 / divider), divider)
+                check_square(bp, 444_444, 54, count=1_000_000)
             wire = SequenceWire(bp)
             wire.compile("def f(bp):\n    sleep(1 * ms)\n")
             capture = {"adc": {"source": "cal1", "rate_hz": 444444}, "post_us": 2000}
-            result = wire.run({}, async_=False, timeout_s=10, options={"capture": capture})
+            # Passive LA input, internal DAC, and fastest ADC together.
+            capture.update(la=[6], rate_hz=3_000_000)
+            with bp.generate("square", freq_hz=1000, amplitude=0.8, offset=1.5, route=False):
+                result = wire.run({}, async_=False, timeout_s=10, options={"capture": capture})
             c = result.get("capture") or {}
-            require(result.get("status") == "done" and c.get("adc_samples", 0) > 0 and not c.get("error")
+            require(result.get("status") == "done" and c.get("adc_samples", 0) > 1000
+                    and c.get("la_samples", 0) > 8000 and c.get("la_rate_hz") == 3_000_000 and not c.get("error")
                     and abs(c.get("adc_rate_hz", 0) - 24_000_000 / 54) < 1, str(result)[:500])
+        bp.analog_path("cal1")
+        check_host_clock(bp)
     print("PASS fast ADC")
 
 

@@ -706,7 +706,7 @@ test: phaseskew timingstress timestamp48test i2cemutest uarttest cdctest dactest
 clean:
 	# no underscore in the glob: also catches legacy non-suffixed artifacts
 	# (bench_pod_fpga.json/.asc/.bin) from before the per-board naming scheme.
-	rm -f $(PROJECT)*.json $(PROJECT)*.asc $(PROJECT)*.bin $(PROJECT)*.pnr.log
+	rm -f $(PROJECT)*.json $(PROJECT)*.asc $(PROJECT)*.bin $(PROJECT)*.pnr.log $(PROJECT)*.pnr.log.lag
 
 help:
 	@echo "Usage: make [target]        (BOARD defaults to vbench_pod, the STM32 carrier)"

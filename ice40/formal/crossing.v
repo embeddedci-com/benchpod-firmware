@@ -22,4 +22,26 @@ module crossing;
             if (out) assert(payload == saved);
         end
     end
+
+    // Reverse path (loop telemetry). The source publishes at most once
+    // in eight fast clocks. Its toggle can meet either destination phase.
+    (* anyseq *) reg publish;
+    (* anyseq *) reg [7:0] telemetry;
+    wire received;
+    wire [7:0] copy;
+    cdc_pulse_payload #(.W(8)) back(dst,publish,telemetry,src,received,copy);
+    reg [14:0] updates = 0;
+    reg [7:0] last;
+    always @($global_clock) begin
+        updates <= {updates[13:0], !phase[0] && publish};
+        if (!phase[0] && publish) begin
+            assume(!(|updates));
+            last <= telemetry;
+        end
+        if (|updates[10:0]) assume(telemetry == last);
+        if (phase == 1) begin
+            assert(received == (updates[12] || updates[14]));
+            if (received) assert(copy == last);
+        end
+    end
 endmodule

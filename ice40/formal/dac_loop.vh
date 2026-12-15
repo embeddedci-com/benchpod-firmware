@@ -1,6 +1,14 @@
     initial assume(rst48);
     reg f_valid = 0;
+    reg [6:0] f_pub = 0;
     always @(posedge clk48) begin
+        if (rst48) f_pub <= 0;
+        else begin
+            if (tlm_stb) assert(!(|f_pub));
+            f_pub <= {f_pub[5:0],tlm_stb};
+            if (!tlm_stb && !$past(rst48))
+                assert({v_out,in_used,tripped} == $past({v_out,in_used,tripped}));
+        end
         f_valid <= 1;
         if (f_valid) begin
             assert(tick_z == (tick_cnt == 0));
