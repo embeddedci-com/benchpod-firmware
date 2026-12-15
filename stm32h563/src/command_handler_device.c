@@ -572,7 +572,7 @@ void handle_reboot(int conn_id, const char *json) {
 }
 
 /* {"cmd":"psram_ping"[,"count":N]} → {"pass":bool,"count":N,"first_bad":i}
-   Shared-bus write solidity check: the iCE40 streams a known +0x0101 ramp through
+   Shared-bus write solidity check: the iCE40 streams a replicated 8-bit counter through
    the REAL capture datapath (writer -> shared quad bus -> PSRAM) and the STM32
    reads it back.  PASS => the iCE40 writes PSRAM and the STM32 sees it identically;
    FAIL => the iCE40->PSRAM write path is broken (NOT the analog ADC).  Cheap,

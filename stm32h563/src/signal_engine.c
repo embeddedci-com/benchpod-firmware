@@ -14,6 +14,7 @@
  * ========================================================================== */
 
 #include "signal_engine.h"
+#include "capture_ramp.h"
 #include "clk_sel.h"
 #include "boot_policy.h"
 #include "fpga_emu.h"     /* the emulation image's sensor blocks (sensor_mgr.c drives them) */
@@ -835,13 +836,9 @@ void signal_engine_adc_spi_diag(int n) {
 }
 
 /* ---- ADC->PSRAM capture-path self-test (CAPTURE_TEST) ---------------------
-   The iCE40 substitutes a known +0x0101 ramp for the real ADC sample and streams
-   it through the EXACT datapath the ADC capture uses: the 24->48 MHz sample CDC,
-   the psram_writer, PSRAM, and the STM32 XSPI read-back.  If the ramp returns
-   clean, that whole path (including the CDC that once corrupted stable samples
-   into the 0x5555 family) is healthy; if it returns broken, it is an iCE40
-   capture/timing fault — NOT the analog ADC.  This is the oracle that answers
-   "is a bad capture the ADC or the path?" without guesswork. */
+   The FPGA replaces the ADC sample with a replicated byte counter. This
+   exercises the capture writer, PSRAM and STM32 readback independently
+   of the analog front end. */
 /* An ADC capture never ends while the module is off (its engine is in reset), except the ramp
    self-test, which needs no module. */
 static bool s_cap_test_on;
@@ -853,23 +850,15 @@ int signal_engine_capture_test_mode(int mode) {
     return spi_cmd_write(CMD_CAPTURE_TEST, &b, 1);
 }
 
-/* Capture n ramp samples in the given injection mode and return the index of the
-   first sample whose step != +0x0101 (dropped/dup/corrupt), or -1 if the whole
-   ramp is clean, or -2 on a transport error.  buf[] (>= n) gets the samples. */
+/* Return the first bad index, -1 for a good ramp or -2 for transport failure. */
 static int capture_selftest_one(int mode, int n, uint16_t *buf) {
     int rc = signal_engine_capture_test_mode(mode);
     if (rc == 0) rc = adc_capture_psram(buf, (size_t)n, 0.0f);
     signal_engine_capture_test_mode(0);                /* always restore real ADC */
     if (rc != 0) return -2;
-    for (int i = 1; i < n; i++)
-        if ((uint16_t)(buf[i] - buf[i - 1]) != 0x0101u) return i;
-    return -1;
+    return capture_ramp_bad_index(buf, n);
 }
 
-/* Push a known +0x0101 ramp through the real ADC->PSRAM capture path (single
-   24 MHz domain now — writer + PSRAM + read-back; there is no CDC any more) and
-   verify it comes back clean.  Returns 0 = PASS, -1 = FAIL (first bad index in
-   *bad_idx).  A FAIL is always the iCE40 capture path, never the analog ADC. */
 /* The level of the self-test's lines: error (they always print: the console cap-selftest and the
    JSON test commands show them as their result), debug while an image swap runs it. */
 static bp_log_level_t s_selftest_lv = BP_LOG_ERROR;
@@ -904,9 +893,8 @@ SE_COLD static int capture_selftest_print(int n, int *bad_idx) {
         log_lprintf(s_selftest_lv, "\n[cap-selftest]   => FAIL: capture transport error (SPI/PSRAM).\n");
         return -1;
     }
-    log_lprintf(s_selftest_lv, "\n[cap-selftest]   => FAIL at sample %d (step 0x%04x, want 0x0101): iCE40 "
-           "capture path is corrupting KNOWN data — NOT the analog ADC.\n",
-           bad, (uint16_t)(buf[bad] - buf[bad - 1]));
+    log_lprintf(s_selftest_lv, "\n[cap-selftest]   => FAIL at sample %d (0x%04x, start 0x%04x): "
+                "invalid capture ramp\n", bad, buf[bad], buf[0]);
     if (bad_idx) *bad_idx = bad;
     return -1;
 }

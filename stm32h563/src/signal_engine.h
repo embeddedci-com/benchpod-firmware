@@ -508,7 +508,7 @@ int      signal_engine_adc_spi(uint16_t *out);
 void     signal_engine_adc_spi_diag(int n);
 
 /* ADC->PSRAM capture-path self-test (CMD_CAPTURE_TEST): the iCE40 streams a known
-   +0x0101 ramp through the real capture datapath (24->48 CDC + writer + PSRAM +
+   replicated 8-bit counter through the real capture datapath (writer + PSRAM +
    read-back).  _selftest returns 0=PASS / -1=FAIL (first bad index in *bad_idx),
    distinguishing an iCE40 capture/timing fault from an actual ADC problem. */
 int      signal_engine_capture_test_mode(int mode);   /* 0=ADC 1=ramp@24MHz 2=ramp@48MHz */
