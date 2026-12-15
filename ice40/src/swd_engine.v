@@ -184,7 +184,10 @@ module swd_engine #(
     reg [REPLY_AW-1:0] wptr;              // next reply index
 
     // ---- transmit queue (inferred BRAM): SPI bytes / SWD transfers ----
-    reg [7:0]  tmem [0:(1<<REPLY_AW)-1];
+    // A same-address read during a push means qptr == fptr. That edge also
+    // clears qready, so no engine can consume the undefined RAM output.
+    // The following read returns the pushed byte alongside qready.
+    (* no_rw_check *) reg [7:0] tmem [0:(1<<REPLY_AW)-1];
     reg [REPLY_AW-1:0] fptr;              // next free queue index
     reg [REPLY_AW-1:0] qptr;              // next queue byte to run; qptr..fptr-1 are pending
     reg [7:0]  t_rd;                      // tmem[qptr], one edge late

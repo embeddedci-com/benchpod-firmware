@@ -51,6 +51,21 @@ module tb_top_swdq;
 
     integer errors = 0;
 
+    // Model an undefined block RAM read when pushing to an empty queue.
+    // Poison only the colliding read after the NBA update. The next read must
+    // supply the byte before any engine consumes it.
+    integer collisions = 0;
+    always @(posedge dut.clk) begin
+        if (dut.engines_i.swd_i.run && dut.engines_i.swd_i.feed_stb &&
+            dut.engines_i.swd_i.fptr == dut.engines_i.swd_i.qptr) begin
+            #1;
+            if (dut.engines_i.swd_i.qready !== 1'b0)
+                $fatal(1, "queue marked a colliding read valid");
+            dut.engines_i.swd_i.t_rd = 8'hxx;
+            collisions = collisions + 1;
+        end
+    end
+
     // ------------------------------------------------------------------------
     // Behavioural SW-DP
     // ------------------------------------------------------------------------
@@ -200,7 +215,7 @@ module tb_top_swdq;
     initial begin
         qn = 0;
         #5000;
-        cs_lo; spi_byte(8'h02, junk); spi_byte(8'h00, r); cs_hi; check8(r, 8'd72, "VERSION");
+        cs_lo; spi_byte(8'h02, junk); spi_byte(8'h00, r); cs_hi; check8(r, 8'd73, "VERSION");
         // SWD_ARM SWCLK=LA11 SWDIO=LA12, then half 2 (6 MHz at the real clk), 2 idle cycles
         cs_lo; spi_byte(8'h50, junk); spi_byte(8'd10, junk); spi_byte(8'd11, junk); spi_byte(8'hFF, junk); cs_hi;
         cs_lo; spi_byte(8'h59, junk); spi_byte(8'd2, junk); spi_byte(8'd2, junk); cs_hi;
@@ -264,6 +279,7 @@ module tb_top_swdq;
         #1000;
         if (la[10] !== 1'b1 || la[11] !== 1'b1) begin $display("FAIL: bit-bang 'g' after the queue"); errors = errors + 1; end
 
+        if (!collisions) $fatal(1, "empty queue push was not exercised");
         if (errors == 0)
             $display("PASS tb_top_swdq: SWD queue writes/reads a SW-DP model at 6 and 3 MHz, stops on WAIT/parity/no target, re-queues, bit-bang still works");
         else

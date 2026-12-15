@@ -264,14 +264,16 @@ all: $(OUT).bin
 # synth/check_la_pads.py (v64) likewise fails it unless every LA pad is a registered-output,
 # registered-enable SB_IO (la_bank.v: a combinational pad let a hand-over glitch reach the DUT).
 SYNTH_FLAGS = -abc9 -dsp -spram -top top
-SYNTH_AUX   = Makefile synth/sb_mac16_keep.v synth/check_dsp.py synth/check_la_pads.py
+# Yosys 0.71 ABC9 iCE40 script with extra area-flow and exact-area
+# iterations (-F 3 -A 4). Recheck the default script and wire delay on upgrades.
+SYNTH_AUX   = Makefile synth/area.abc synth/sb_mac16_keep.v synth/check_dsp.py synth/check_la_pads.py
 # Yosys 0.71 can retain only a flattened alias such as adc_cdc.src_clk.
 # Keep the name clocks.py constrains or nextpnr silently targets 12 MHz.
 define synth
 	yosys -p "read_verilog -lib synth/sb_mac16_keep.v; read_verilog -Isrc $(DEFINES) $(1) $(or $(3),$(SRC)); \
 	  setattr -set keep 1 top/clk; synth_ice40 $(SYNTH_FLAGS) -run :coarse; chtype -set SB_MAC16_KEEP t:SB_MAC16; \
 	  synth_ice40 $(SYNTH_FLAGS) -run coarse:map_ram; chtype -set SB_MAC16 t:SB_MAC16_KEEP; \
-	  synth_ice40 $(SYNTH_FLAGS) -run map_ram: -json $(2)"
+	  scratchpad -set abc9.script synth/area.abc; synth_ice40 $(SYNTH_FLAGS) -run map_ram: -json $(2)"
 	python3 synth/check_dsp.py $(2) src || { rm -f $(2); exit 1; }
 	python3 synth/check_la_pads.py $(2) || { rm -f $(2); exit 1; }
 endef
@@ -294,14 +296,14 @@ $(OUT).bin: $(OUT).asc
 # different netlist (USE_DEEP_REPLAY), so each needs its OWN placing+clk48 seed.
 # NOTE: keep these assignments free of trailing comments — the value is compared against the
 # seed actually used, and make would keep the trailing whitespace in it.
-# v72, Yosys 0.71. Pins and fallbacks passed all four timing gates
-# in both toolchains (Linux sweep 49408780568). See docs/design/ice40-seed-history.md.
-SEED_LOOP ?= 55
-SEED_LOOP_FALLBACK ?= 11 37
-SEED_DEEP ?= 50
-SEED_DEEP_FALLBACK ?= 59 48 37
-SEED_EMU ?= 8
-SEED_EMU_FALLBACK ?= 5 4 6
+# v73, Yosys 0.71. Pins and fallbacks passed all four timing gates
+# in both toolchains (Linux sweep 49462037743). See docs/design/ice40-seed-history.md.
+SEED_LOOP ?= 34
+SEED_LOOP_FALLBACK ?= 59 43
+SEED_DEEP ?= 19
+SEED_DEEP_FALLBACK ?= 37 14 40
+SEED_EMU ?= 61
+SEED_EMU_FALLBACK ?= 35 40 19
 MULTI = $(OUT)_multi.bin
 # The GATEWARE_VERSION the images are built with, read from the source they are built from and
 # written next to each .bin (<image>.bin.gwversion). The firmware embeds it so a pod can tell
@@ -515,7 +517,7 @@ dsptest:
 # Closed-loop DAC control engine: convergence + clamp + strm + determinism.
 looptest:
 	iverilog -g2012 -I src -o /tmp/$(PROJECT)_loop.vvp \
-	         sim/tb_dac_loop.v src/dac_loop.v
+	         sim/tb_dac_loop.v src/dac_loop.v src/lc_counter.v $(CELLS_SIM)
 	$(VVP) /tmp/$(PROJECT)_loop.vvp
 	@rm -f /tmp/$(PROJECT)_loop.vvp
 
@@ -523,7 +525,7 @@ looptest:
 # never {new high byte, old low byte} (v38; 176 of 1111 frames were torn before).
 loopframetest:
 	iverilog -g2012 -I src -o /tmp/$(PROJECT)_loopframe.vvp \
-	         sim/tb_dac_loop_frames.v src/dac_loop.v src/dac8551_engine.v src/dac_pads.v $(CELLS_SIM)
+	         sim/tb_dac_loop_frames.v src/dac_loop.v src/lc_counter.v src/dac8551_engine.v src/dac_pads.v $(CELLS_SIM)
 	$(VVP) /tmp/$(PROJECT)_loopframe.vvp
 	@rm -f /tmp/$(PROJECT)_loopframe.vvp
 
@@ -538,7 +540,7 @@ lapsramtest:
 # The deep image's decoder: START_DAC_PSRAM is decoded only there (v60).
 measuretest:
 	iverilog -g2012 -I src $(DEEP_DEFINES) -o /tmp/$(PROJECT)_meas.vvp \
-	         sim/tb_measure.v src/cmd_dispatch.v
+	         sim/tb_measure.v src/cmd_dispatch.v src/lc_counter.v $(CELLS_SIM)
 	$(VVP) /tmp/$(PROJECT)_meas.vvp
 	@rm -f /tmp/$(PROJECT)_meas.vvp
 
@@ -548,7 +550,7 @@ measuretest:
 argtest:
 	@set -e; for d in "" "$(DEEP_DEFINES)" "$(EMU_DEFINES)"; do \
 	  echo "== tb_dispatch_args $$d"; \
-	  iverilog -g2012 -I src $$d -o /tmp/$(PROJECT)_args.vvp sim/tb_dispatch_args.v src/cmd_dispatch.v; \
+	  iverilog -g2012 -I src $$d -o /tmp/$(PROJECT)_args.vvp sim/tb_dispatch_args.v src/cmd_dispatch.v src/lc_counter.v $(CELLS_SIM); \
 	  $(VVP) /tmp/$(PROJECT)_args.vvp; \
 	done
 	@rm -f /tmp/$(PROJECT)_args.vvp

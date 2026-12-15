@@ -211,7 +211,18 @@ module tb_i2c_emu;
     reg ok;  reg [63:0] d;  reg [7:0] b8;  reg [31:0] st;
     realtime t0, t1;
     integer i, k;
+    // Compare all 4-bit channel pairs and enable combinations against the
+    // original shift masks before the first clock. Includes invalid channels,
+    // simultaneous pulls and SDA/SCL aliases.
+    integer pins;
     initial begin
+        for (pins = 0; pins < 1024; pins = pins + 1) begin
+            {dut.pc_sdal, dut.pc_scll, dut.pc_sda, dut.pc_scl} = pins[9:0];
+            #0;
+            if (dut.pull_next !== ((14'd1 & pins[9]) << pins[7:4] |
+                                   (14'd1 & pins[8]) << pins[3:0]))
+                $fatal(1, "I2C pull decode mismatch %h", pins);
+        end
         repeat (10) @(posedge clk); rst = 0; repeat (10) @(posedge clk);
         // bus 0: t0 = 0x76 (BMP280-like), t1 = 0x44 (level data ready on DRDY_CH... pin only)
         config_t(0, 1, 7'h76, 0, 2'd0, 0, 0, 8'h00, 8'h08, SDA0, SCL0, 2'd1, 1'b1, 1'b1);

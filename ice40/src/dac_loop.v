@@ -198,10 +198,20 @@ module dac_loop #(
     // clk48 seed-fragile (mirrors dac8551_engine `dz` / adc_mcp33131 `period_zero`).
     // Cycle-exact with the old up-counter (dwell = tick_div+1 S_IDLE cycles) for all
     // tick_div incl. 0/1, so tb_dac_loop timing is unchanged.
-    reg [15:0] tick_cnt;
+    wire [15:0] tick_cnt;
     reg        tick_z;                    // registered (tick_cnt == 0): fire next S_IDLE
+    wire tick_reload = rst48 || !arm || (st == S_IDLE && tick_z);
+    // Keep the arm/reset-to-load path off a 16-bit carry chain. Both
+    // bytes reload together. A low-byte borrow enables the high byte.
+    lc_counter #(.W(8)) tick_lo (
+        .clk(clk48), .rst(1'b0), .load(tick_reload), .val(tick_div[7:0]),
+        .en(st == S_IDLE), .hold0(1'b0), .q(tick_cnt[7:0]), .co()
+    );
+    lc_counter #(.W(8)) tick_hi (
+        .clk(clk48), .rst(1'b0), .load(tick_reload), .val(tick_div[15:8]),
+        .en(st == S_IDLE && tick_cnt[7:0] == 0), .hold0(1'b0), .q(tick_cnt[15:8]), .co()
+    );
     reg [7:0]  lo;
-    reg [15:0] target;
     reg signed [16:0] delta17;
 
     // ---- loop input selection (v29) -------------------------------------------
@@ -247,8 +257,8 @@ module dac_loop #(
 
     always @(posedge clk48) begin
         if (rst48 || !arm) begin
-            st <= S_IDLE; tick_cnt <= tick_div; tick_z <= (tick_div == 16'd0); v <= vmin;
-            lut_raddr <= {ADDR_W{1'b0}}; lo <= 8'd0; target <= 16'd0;
+            st <= S_IDLE; tick_z <= (tick_div == 16'd0); v <= vmin;
+            lut_raddr <= {ADDR_W{1'b0}}; lo <= 8'd0;
             delta_q <= 16'sd0; k_s <= 16'sd0; delta17 <= 17'sd0;
             prod_r <= 32'sd0; vsum <= 18'sd0;
             lt_min <= 1'b0; gt_max <= 1'b0;
@@ -265,7 +275,6 @@ module dac_loop #(
                 // Harmless — the loop owns the curve BRAM's read port while armed, and the
                 // held address just re-reads a byte nothing samples until the next tick.
                 if (tick_z) begin
-                    tick_cnt <= tick_div;                // reload for the next tick
                     tick_z   <= (tick_div == 16'd0);
                     in_lat   <= in_now;                  // telemetry: what this tick used
                     d_r      <= d_now;                   // conditioner: distance from zero
@@ -275,7 +284,6 @@ module dac_loop #(
                     sweep_acc <= (src_sel[1] ? sweep_acc + sweep_step : in_fixed);
                     st <= S_IMUL;
                 end else begin
-                    tick_cnt <= tick_cnt - 16'd1;
                     tick_z   <= (tick_cnt == 16'd1);     // reaches 0 next cycle
                 end
             end
@@ -304,15 +312,15 @@ module dac_loop #(
                 st <= S_ASM;
             end
             S_ASM: begin
-                target  <= {lut_rdata, lo};              // {hi, lo}
                 // delta = clamp16(target - v)
                 delta17 <= $signed({1'b0, {lut_rdata, lo}}) - $signed({1'b0, v});
                 st <= S_MUL;
             end
             S_MUL: begin
                 // slew-bound the error to signed 16-bit for the DSP
-                delta_q <= (delta17 > 17'sd32767)  ? 16'sd32767 :
-                           (delta17 < -17'sd32768) ? -16'sd32768 : delta17[15:0];
+                // Sign extension agrees iff the result fits in signed 16 bits.
+                delta_q <= (delta17[16] == delta17[15]) ? delta17[15:0] :
+                           {delta17[16], {15{delta17[15]}}};
                 k_s     <= $signed({1'b0, k_q15[14:0]}); // Q15 magnitude (>=0)
                 st <= S_MAC;
             end

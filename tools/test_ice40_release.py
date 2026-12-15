@@ -26,6 +26,7 @@ class Ice40ReleaseTest(unittest.TestCase):
         ice40 = root / "ice40"
         (ice40 / "src").mkdir(parents=True)
         (ice40 / "synth").mkdir()
+        (ice40 / "synth" / "area.abc").write_text("&if -W 250\n")
         (ice40 / "src" / "top_v2.v").write_text("engine_block #(.GATEWARE_VERSION(8'd47)) e ();\n")
         (ice40 / "src" / "a.vh").write_text("`define A 1\n")
         (ice40 / "vbench_pod.pcf").write_text("set_io clk48 35\n")
@@ -81,6 +82,13 @@ class Ice40ReleaseTest(unittest.TestCase):
             self.promote()
         self.assertIn("older than ice40/src/a.vh", str(e.exception))
         self.assertFalse(rel.MANIFEST.exists())
+
+    def test_mapping_script_change_invalidates_release(self):
+        self.promote()
+        (rel.ICE40 / "synth" / "area.abc").write_text("&if -W 250 -F 3 -A 4\n")
+        self.assertTrue(rel.check())
+        with self.assertRaisesRegex(SystemExit, "area.abc"):
+            self.promote()
 
     def test_promote_refuses_an_image_older_than_a_synth_helper(self):
         os.utime(rel.ICE40 / "synth" / "check_dsp.py")

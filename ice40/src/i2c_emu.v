@@ -475,9 +475,6 @@ module i2c_emu #(
     // registered side effects of stage B
     // ------------------------------------------------------------------------------------------
     reg [N-1:0] pv [0:3];              // each target's pull-low requests, per LA channel
-    function [N-1:0] onehot(input [3:0] ch);
-        onehot = ({{(N-1){1'b0}}, 1'b1} << ch);
-    endfunction
     // Stage C: the pull vector and the data-ready pin of the target stage B just computed, from
     // registered copies (this keeps the channel decode off the bus state machine's clk path).
     reg  [3:0] pc_sda, pc_scl;  reg pc_sdal, pc_scll, pc_dpin;
@@ -486,7 +483,11 @@ module i2c_emu #(
         pc_sdal <= c_en & (n_sdal | c_stuck);  pc_scll <= c_en & n_scll;
         pc_dpin <= n_drl ~^ c_dpol;        // active high: the level; active low: inverted
     end
-    wire [N-1:0] pull_next = (onehot(pc_sda) & {N{pc_sdal}}) | (onehot(pc_scl) & {N{pc_scll}});
+    wire [N-1:0] pull_next;
+    genvar pin;
+    generate for (pin = 0; pin < N; pin = pin + 1) begin : g_pull
+        assign pull_next[pin] = (pc_sdal && pc_sda == pin) || (pc_scll && pc_scl == pin);
+    end endgenerate
     assign pull = pv[0] | pv[1] | pv[2] | pv[3];
 
     reg [15:0] st_snap;

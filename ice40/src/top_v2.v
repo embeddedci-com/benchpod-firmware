@@ -825,7 +825,7 @@ module top (
         .psram_io0(psram_io0), .psram_io1(psram_io1), .psram_io2(psram_io2), .psram_io3(psram_io3));
 
     // ---- shared signal-engine control plane (v2: 14 LA channels; GATEWARE_VERSION below) ----
-    // GATEWARE_VERSION 72 rejects incomplete STROBE_ARM lists before replay.
+    // GATEWARE_VERSION 73 reduces logic use with the v72 wire protocol. v72 rejects incomplete STROBE_ARM lists before replay.
     // GATEWARE_VERSION 71 = v70 + EDGE-SWITCHED REPLAY FIXES (timed sequences 5c, fault sets switched by an
     // edge with STROBE_EDGE bit 6): a replay the edge latch started and the STM32's chip select deferred
     // keeps the edge's timestamp (v70 overwrote it with the replay start); while bit 6 is set, BUSY (PG1)
@@ -1366,7 +1366,7 @@ module top (
     wire mcu_strobe_i = (mcu_strobe === 1'b1);   // benches that leave the pin unconnected
 `endif
     wire strobe_edge_sel, strobe_edge_hit;   // v71: BUSY shows the edge latch (see the busy assign)
-    engine_block #(.N(14), .GATEWARE_VERSION(8'd72), .FEATURES(IMG_FEATURES)) engines_i (
+    engine_block #(.N(14), .GATEWARE_VERSION(8'd73), .FEATURES(IMG_FEATURES)) engines_i (
         .clk(clk), .rst(rst),
         .sck(sck), .mosi(mosi), .miso(miso), .csn(csn),
         .la(la), .mcu_strobe(mcu_strobe_i),

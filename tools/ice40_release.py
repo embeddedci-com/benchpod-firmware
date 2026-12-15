@@ -27,7 +27,7 @@ Three images: loop (closed-loop DAC), deep (deep DAC replay) and, from gateware 
 sensor emulation image, W25Q slot gw2).
 
 The source hash covers what determines the bitstream's logic: ice40/src/*.v and *.vh, the pin
-constraints and clocks.py.  It does not cover the Makefile (seeds, synthesis flags): a seed
+constraints, ABC9 mapping script and clocks.py.  It does not cover the Makefile (seeds, synthesis flags): a seed
 change alone does not invalidate a promoted image, which stays the tested one.  `check` only
 notes when the Makefile's flags no longer match the ones the promoted images were built with.
 """
@@ -58,7 +58,7 @@ def sha256(path):
 
 def source_files():
     files = sorted((ICE40 / "src").glob("*.v")) + sorted((ICE40 / "src").glob("*.vh"))
-    files += [ICE40 / "vbench_pod.pcf", ICE40 / "clocks.py"]
+    files += [ICE40 / "vbench_pod.pcf", ICE40 / "clocks.py", ICE40 / "synth" / "area.abc"]
     return files
 
 
