@@ -189,7 +189,48 @@ static void test_corruption_detected(void) {
     CHECK(!blob_store_present(BLOB_GW1), "a slot without its commit word reads as present");
 }
 
-/* Cut the power after every possible operation of a write: the slot must come back either empty
+/* Replacement starts with a valid boot slot. Interrupt every erase and
+   program operation of a full iCE40 image, reboot, then retry the upload. */
+static void test_gateware_replace_power_cut(void) {
+    enum { N = 104090 };
+    static uint8_t old[N], next[N];
+    uint8_t before[32], after[32];
+    fill(old, N, 71); sha(old, N, before);
+    fill(next, N, 72); sha(next, N, after);
+    mock_w25q_reset();
+    blob_store_load();
+    CHECK(blob_store_write(BLOB_GW0, N, 72, after, mem_src, next) == 0, "reference install");
+    const int total = mock_w25q_ops;
+    CHECK(total > 0, "no flash operations");
+    for (int cut = 1; cut <= total; cut++) {
+        mock_w25q_reset();
+        blob_store_load();
+        CHECK(blob_store_write(BLOB_GW0, N, 71, before, mem_src, old) == 0, "original image");
+        if (setjmp(mock_w25q_power_jmp) == 0) {
+            mock_w25q_cut_after = cut;
+            blob_store_write(BLOB_GW0, N, 72, after, mem_src, next);
+            CHECK(0, "did not interrupt operation %d", cut);
+        }
+        mock_w25q_cut_after = 0;
+        mock_w25q_open_depth = 0;   /* power-on resets the controller, not flash */
+        blob_store_load();
+        const blob_info_t *info = blob_store_info(BLOB_GW0);
+        if (cut == 1) {
+            CHECK(info->present && info->version == 71 && !memcmp(info->sha256, before, 32)
+                  && blob_store_verify(BLOB_GW0) == 0, "lost original before first erase");
+        } else {
+            CHECK(!info->present, "cut %d exposed an incomplete replacement", cut);
+        }
+        CHECK(blob_store_write(BLOB_GW0, N, 72, after, mem_src, next) == 0, "retry at %d", cut);
+        blob_store_load();
+        info = blob_store_info(BLOB_GW0);
+        CHECK(info->present && info->version == 72 && !memcmp(info->sha256, after, 32)
+              && blob_store_verify(BLOB_GW0) == 0 && !mock_w25q_bad_programs, "recovery at %d", cut);
+    }
+    printf("gateware replacement: %d interruption points checked\n", total);
+}
+
+/* Cut the power before every operation of a write: the slot must come back either empty
    (cut before the commit word) or complete and intact, and the other slot must be unharmed. */
 static void test_power_cut_anywhere(void) {
     const uint32_t n = 9000;
@@ -345,6 +386,7 @@ int main(void) {
     test_clear();
     test_corruption_detected();
     test_power_cut_anywhere();
+    test_gateware_replace_power_cut();
     test_no_flash();
     test_fw_slot();
     test_emi_log_range();

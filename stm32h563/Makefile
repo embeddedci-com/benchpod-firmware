@@ -960,7 +960,9 @@ $(DEFS_STAMP): FORCE | $(BUILD_DIR)
 	@printf '%s\n' '$(subst ','\'',$(DEFS_STAMP_TEXT))' > $@.tmp; \
 	 if cmp -s $@.tmp $@; then rm -f $@.tmp; \
 	 else if [ -f $@ ]; then echo "compile flags changed: rebuilding every object"; fi; mv $@.tmp $@; fi
-$(OBJECTS): $(DEFS_STAMP)
+# The stamp tracks global flags only. Changes to target-specific options
+# (for example, moving a file into COLD_OS_OBJS6) must recompile it too.
+$(OBJECTS): $(DEFS_STAMP) Makefile
 
 # Header-dependency files emitted by -MMD (one .d per .o); the leading '-' ignores
 # them on a first/clean build when they don't exist yet.

@@ -4477,15 +4477,18 @@ read that code into the cache before a hard step because other work ran since (a
 of a sync run, the wait to a monitor sample), when the step was at least 40 us away. `lead_min_ns` is the least time from the executor reaching a hard step
 (its spin, the read into the cache and the arm still ahead) to its edge, and `lead_min_step` that step. With a
 hard step off its guarantee, `broken` counts them by cause: `off_plan` (its edge further off the plan than the
-tolerance), `flags` (the FPGA deferred, replaced or collided it), `not_applied` (the edge did not apply it: it ran
-bounded, late) and `failed` (its arm or status read failed); `off_max_ns` is the most an off-plan one was off.
+tolerance), `flags` (the FPGA deferred, replaced or collided it), `not_applied` (retained for older firmware)
+and `failed` (arm, strobe or acknowledgement failure). `off_max_ns` is the largest timing error.
 `bounded_steps` counts the bounded ones only.
 
 A hard step whose timestamp is off its plan by more than 84 ns (one FPGA clock plus the counter's sync, plus the
 ratio's uncertainty since it was last refined), whose edge came while another frame was on the link
 (deferred), or which was not applied as armed, adds a `timing` fault with `"guarantee_broken":true`, and the
 step says `guarantee_broken` too. A step whose arm failed or ended too late runs bounded at once (late) and
-says `"ran_bounded":true`. The run still completes; clients fail on a broken guarantee by default.
+says `"ran_bounded":true`. Clients fail on a broken guarantee by default.
+Once the timer compare is armed, the pod reads status up to three times. If the strobe fails or the
+pod cannot confirm completion, the run reports an FPGA fault. The command may already have taken
+effect, so the executor does not send it again.
 
 The edge reaches the step's effect a fixed time later, which the pod subtracts: 7.5 clocks plus 8 clocks for
 each byte of the frames up to the effect (16 clocks a frame in front of it). `SEQ_HARD_*` in

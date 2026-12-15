@@ -499,6 +499,9 @@ static seq_frame_t g_armed;
 static bool     g_is_armed;
 static uint8_t  g_hcount, g_hflags;
 static uint32_t g_ts_apply;
+static unsigned g_bad_reads, g_ack_reads;
+static uint8_t g_bad_flags, g_bad_count;
+static bool g_status_io_error, g_wait_error;
 static unsigned g_early_status, g_drop_edge, g_stale_edge, g_drop_restore;
 static uint64_t g_replay_end;
 static unsigned g_unarmed_edges, g_applies;
@@ -585,7 +588,7 @@ static int h_hard_wait(void *c, uint32_t at)
         wire(g_armed.b + o + 1, g_armed.b[o]);
         if (g_armed.b[o + 1] == CMD_GPIO_STEP) g_busy = true;
     }
-    return 1;
+    return g_wait_error ? -1 : 1;
 }
 static int h_hard_status(void *c, uint8_t st[4])
 {
@@ -604,6 +607,7 @@ static int h_hard_status(void *c, uint8_t st[4])
         memset(st, 0, 4);
         return 0;
     }
+    if (g_applies) g_ack_reads++;
     if (g_applies && g_drop_restore) {
         g_drop_restore--;
         memset(st, 0, 4);
@@ -611,6 +615,12 @@ static int h_hard_status(void *c, uint8_t st[4])
     }
     st[0] = (uint8_t)(g_hflags | (g_is_armed ? SEQ_HS_ARMED : 0u) | (g_ehit ? SEQ_HS_EDGE : 0u));
     st[1] = g_hcount;
+    if (g_applies && g_bad_reads) {
+        g_bad_reads--;
+        if (g_status_io_error) return -1;
+        st[0] |= g_bad_flags;
+        st[1] ^= g_bad_count;
+    }
     if (g_ehit && g_stale_edge) { g_stale_edge--; st[1] ^= 1u; }
     st[2] = (uint8_t)g_ts_apply; st[3] = (uint8_t)(g_ts_apply >> 8);
     g_hflags = 0;
@@ -642,6 +652,8 @@ static void hard_reset(void)
 {
     g_ecfg = 0; g_ehit = false; g_edge_delay = g_edge_at = 0; g_edge_writes = 0; g_drives = 0;
     g_hard = true; g_skew_clk = 0; g_arm_fail = g_disarm_fail_once = g_hard_defer = false; g_is_armed = false; g_hflags = 0;
+    g_bad_reads = g_ack_reads = g_bad_flags = g_bad_count = 0;
+    g_wait_error = g_status_io_error = false;
     g_miss_val = g_miss_clears = 0;
     g_unarmed_edges = g_applies = 0; seq_hard_k_cache = 0;
     g_replay_end = g_early_status = g_drop_edge = g_stale_edge = g_drop_restore = 0;
@@ -1859,6 +1871,58 @@ static void test_hard(void)
     seq_run_sync(&r);
     CHECK(r.res[0].hard == (SEQ_HR_APPLIED | SEQ_HR_BROKEN), "deferred: %u", r.res[0].hard);
     seq_run_free(&r);
+
+    /* Ordinary hard steps, including apply count 15 -> 0. Retry the
+       observation only. A second execution would write eight bytes. */
+    for (unsigned trial = 0; trial < 12; trial++) {
+        hard_reset();
+        g_hcount = 15;
+        CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n", NULL, &e) == 0, "ack prepare: %s", e.msg);
+        g_wn = 0;
+        switch (trial) {
+        case 0: break;
+        case 1: g_drop_restore = 1; break;
+        case 2: g_bad_reads = 2; g_bad_count = 15; break;
+        case 3: g_bad_reads = 1; g_status_io_error = true; break;
+        case 4: g_bad_reads = 1; g_bad_flags = SEQ_HS_RUNNING | SEQ_HS_REPLACED; break;
+        case 5: g_drop_restore = 3; break;
+        case 6: g_bad_reads = 3; g_bad_count = 15; break;
+        case 7: g_bad_reads = 3; g_bad_count = 0x10; break; /* v72 rejection */
+        case 8: g_bad_reads = 3; g_bad_flags = SEQ_HS_ARMED; break;
+        case 9: g_bad_reads = 3; g_bad_flags = SEQ_HS_RUNNING; break;
+        case 10: g_bad_reads = 3; g_status_io_error = true; break;
+        case 11: g_wait_error = true; break;
+        }
+        seq_run_sync(&r);
+        CHECK(g_applies == 1 && g_wn == 4 && !g_is_armed, "ack %u duplicate or armed: %u bytes", trial, g_wn);
+        CHECK(g_ack_reads == (trial == 0 || trial == 11 ? 1u : trial == 1 || trial == 3 || trial == 4 ? 2u : 3u),
+              "ack %u reads: %u", trial, g_ack_reads);
+        if (trial < 5) {
+            CHECK(!r.failed && r.hcount == 0 && r.res[0].hard == (SEQ_HR_APPLIED | (trial == 4 ? SEQ_HR_BROKEN : 0)),
+                  "ack %u lost completion or sticky flag: %u", trial, r.res[0].hard);
+        } else {
+            CHECK(r.failed && r.fault_id == SEQ_FM_FPGA && r.res[0].hard == SEQ_HR_BROKEN && r.res[0].ran == 2,
+                  "ack %u uncertain completion reported as success", trial);
+        }
+        seq_run_free(&r);
+    }
+
+    /* Shift the free-running clock by the first run's timestamp so the
+       second run has both count and timestamp zero. A failed read is
+       not evidence for the wrap, so require two successful zero replies. */
+    const uint32_t saved_off = g_fpga_off;
+    for (unsigned pass = 0; pass < 2; pass++) {
+        hard_reset();
+        g_hcount = 15;
+        CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n", NULL, &e) == 0, "wrap prepare: %s", e.msg);
+        if (pass) { g_bad_reads = 1; g_status_io_error = true; }
+        seq_run_sync(&r);
+        CHECK(!r.failed && r.res[0].hard == SEQ_HR_APPLIED && g_applies == 1, "wrap pass %u", pass);
+        if (!pass) g_fpga_off = (saved_off - g_ts_apply) & 0xFFFFu;
+        else CHECK(!g_ts_apply && !g_hcount && g_ack_reads == 3, "double wrap: ts %u reads %u", g_ts_apply, g_ack_reads);
+        seq_run_free(&r);
+    }
+    g_fpga_off = saved_off;
 
     /* the arm fails: the frame runs bounded right away, late, guarantee_broken + ran_bounded */
     hard_reset();
