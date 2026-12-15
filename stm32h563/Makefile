@@ -292,7 +292,8 @@ C_SOURCES := \
   src/esp_part_table.c \
   src/dfu_boot.c \
   $(LAN8742)/lan8742.c \
-  port/pico_compat.c
+  port/pico_compat.c \
+  port/pico_delay.c
 
 # libscpi (SCPI parser) + monocypher (Ed25519) — vendored submodules.
 SCPI := lib/scpi-parser/libscpi

@@ -46,7 +46,10 @@ static inline bool time_reached(absolute_time_t t)
 /* Delays.  sleep_ms() yields to FreeRTOS once the scheduler is running, and
    busy-waits (HAL_Delay) before that.  busy_wait_us() always spins. */
 void sleep_ms(uint32_t ms);
+/* sleep_ms is tick-relative for polling. For physical minimum durations
+   use these after pico_compat_init, from task context or during startup. */
 void sleep_us(uint64_t us);
+void sleep_min_ms(uint32_t ms);
 void busy_wait_us(uint64_t us);
 
 static inline void tight_loop_contents(void) { __asm volatile("nop"); }

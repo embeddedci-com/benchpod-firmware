@@ -23,7 +23,7 @@
 #include "current_out.h"   /* 4-20 mA output (J9): uA <-> DAC code */
 #include "adc_scale.h"     /* circular-mean + unwrap for adc_read's sample burst */
 #include "adc_cal.h"       /* per-pod ADC calibration on top of cal_data.h */
-#include "pico_compat.h"   /* sleep_ms (yields to FreeRTOS) */
+#include "pico_compat.h"   /* sleep_min_ms (yields to FreeRTOS) */
 #include "cloud_client.h"  /* cloud_client_request_caps_resend: the server scales captures with the fit */
 #include "dac_limits.h"    /* dac_limits_path_index: "3v3"/"5v"/"12v" */
 #include "dac_quad.h"      /* analog v3r2: a DAC8554 channel per output */
@@ -295,7 +295,7 @@ void handle_adc_read(int conn_id, const char *json) {
     /* the G6K relays (~4 ms) and the front-end RC settle after a route change: only what is left of it (a read
        on an unchanged route, or after a DAC level change on it, does not wait). Yields to FreeRTOS. */
     const uint32_t settle = analog_path_settle_ms();
-    if (settle) sleep_ms(settle);
+    if (settle) sleep_min_ms(settle);
     uint16_t s16[16] = {0};
     int rc = adc_capture_psram(s16, 16, 0.0f);
     heavy_release(conn_id);

@@ -166,7 +166,7 @@ bool command_handler_acquire_adc(int c) { if (g_owner != -1) return false; g_own
 int heavy_owner_conn(void) { return g_owner; }
 int load_bin_owner(void) { return -1; }
 bool module_is_off(void) { return false; }
-void sleep_ms(uint32_t ms) { g_sleeps += (int)ms; }
+void sleep_min_ms(uint32_t ms) { g_sleeps += (int)ms; }
 int analog_path_set(analog_path_t p) { g_path_set = (int)p; return 0; }
 adc_range_t adc_range_get(void) { return ADC_RANGE_NORMAL; }
 void fpga_seq_capture_arm(uint32_t adc_n, uint32_t la_n) { g_seq_arms++; g_seq_adc_n = adc_n; g_seq_la_n = la_n; }

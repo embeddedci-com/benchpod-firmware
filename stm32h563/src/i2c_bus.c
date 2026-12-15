@@ -429,7 +429,7 @@ static analog_path_t s_path = ANALOG_PATH_OFF;   /* the last path that moved the
 /* The last path set (any switch) and when it changed or K5 moved: an adc_read settles only what is left of
    ADC_ROUTE_SETTLE_MS since (a read on an unchanged route, or after a DAC level change, does not wait). */
 static int8_t   s_set_path = -1;
-static uint32_t s_route_ms;
+static uint64_t s_route_us;
 /* Where U55/U58 sit: the main bus on the one-piece analog boards, the module bus (I2C2) when the
    analog section is a plug-in module (module_link.h).  Set once at boot, before
    analog_switch_init(). */
@@ -665,16 +665,24 @@ static int path_set(analog_path_t path, bool ranged)
     if (sw.relays) r |= calsw_set(sw.cal1, sw.cal2, sw.current_in, sw.cal_path);
     else if (k5_moved) r |= u58_apply(s_u58_out);
     if (sw.relays) s_path = path;
-    if (k5_moved || s_set_path != (int8_t)path) { s_set_path = (int8_t)path; s_route_ms = HAL_GetTick(); }
-    if (k5_moved) sleep_ms(ADC_RANGE_SETTLE_MS);
+    /* A failed write can leave the latch in either state. Even a retry of
+       the same route must settle from the successful write. */
+    if (r) s_set_path = -1;
+    else if (k5_moved || s_set_path != (int8_t)path) {
+        s_set_path = (int8_t)path;
+        s_route_us = time_us_64();
+    }
+    if (k5_moved) sleep_min_ms(ADC_RANGE_SETTLE_MS);
     return r;
 }
 
 uint32_t analog_path_settle_ms(void)
 {
     if (s_set_path < 0) return ADC_ROUTE_SETTLE_MS;
-    const uint32_t d = HAL_GetTick() - s_route_ms;
-    return d >= ADC_ROUTE_SETTLE_MS ? 0u : ADC_ROUTE_SETTLE_MS - d;
+    /* Subtract before rounding so crossing a tick never credits a full ms. */
+    const uint64_t elapsed = time_us_64() - s_route_us;
+    if (elapsed > ADC_ROUTE_SETTLE_MS * 1000u) return 0u;
+    return ADC_ROUTE_SETTLE_MS - (uint32_t)(elapsed ? elapsed - 1u : 0u) / 1000u;
 }
 
 int analog_path_set(analog_path_t path) { return path_set(path, false); }
@@ -702,7 +710,7 @@ int adc_range_set(adc_range_t r)
     s_low_auto = false;                                 /* the caller's choice from now on */
     if (!low_range_shadow(low)) return 0;
     int rc = u58_apply(s_u58_out);
-    sleep_ms(ADC_RANGE_SETTLE_MS);   /* K5: 1.4 ms operate / 1.3 ms release, then the divider RC */
+    sleep_min_ms(ADC_RANGE_SETTLE_MS);   /* K5: 1.4 ms operate / 1.3 ms release, then the divider RC */
     return rc == 0 ? 0 : -3;
 }
 

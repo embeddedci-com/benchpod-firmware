@@ -131,15 +131,16 @@ int bridge_power_set(bool on)
 
 static module_power_t s_power;
 
-static uint32_t s_rail_on_ms;   /* when op_rail switched the 5 V on */
+static uint64_t s_rail_on_us;   /* when op_rail switched the 5 V on */
 
 static bool op_rail_is_on(void) { return module_power_on(); }
 
 static void op_rail(bool on)
 {
     /* Switching on again after ERR_NOT_UP finds it on already: the ADC's time keeps running. */
-    if (on && !module_power_on()) s_rail_on_ms = HAL_GetTick();
+    const bool rising = on && !module_power_on();
     rail_drive(MOD_PWR_EN_PIN, on);
+    if (rising) s_rail_on_us = time_us_64();
     log_printf("[module] module power %s\n", on ? "on" : "off");
 }
 
@@ -188,12 +189,13 @@ static module_power_rc_t op_analog_on(void)
     return MODULE_POWER_OK;
 }
 
-static void op_settle(void) { sleep_ms(MOD_POWER_SETTLE_MS); }
+static void op_settle(void) { sleep_min_ms(MOD_POWER_SETTLE_MS); }
 
 static void op_adc_ready(void)
 {
-    const uint32_t since = HAL_GetTick() - s_rail_on_ms;
-    if (since < MOD_ADC_READY_MS) sleep_ms(MOD_ADC_READY_MS - since);
+    const uint64_t since = time_us_64() - s_rail_on_us;
+    const uint32_t ready_us = MOD_ADC_READY_MS * 1000u;
+    if (since <= ready_us) sleep_us(ready_us + 1u - since);
 }
 
 static void op_lines_lost(bool lost)

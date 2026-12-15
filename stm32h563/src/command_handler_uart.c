@@ -17,7 +17,7 @@
 #include "la_pins.h"
 #include "bp_errors.h"
 #include "nrst_ctrl.h"       /* the entry sequence's target reset */
-#include "pico_compat.h"     /* sleep_ms */
+#include "pico_compat.h"     /* sleep_min_ms */
 
 #if defined(BENCHPOD_USB_HOST)
 #include "usb_host.h"
@@ -326,9 +326,9 @@ static void uart_entry_reset(const uart_cfg_t *cfg) {
     if (!cfg->entry.on) return;
     if (cfg->entry.tx_low) (void)fpga_la_set(cfg->tx, 0);
     nrst_ctrl_assert(true);
-    sleep_ms(cfg->entry.reset_ms);
+    sleep_min_ms(cfg->entry.reset_ms);
     nrst_ctrl_assert(false);
-    sleep_ms(cfg->entry.hold_ms);
+    sleep_min_ms(cfg->entry.hold_ms);
 }
 
 /* Arm the soft UART.  Arming takes the pin over from the entry's static low (la_bank: uart above
@@ -342,7 +342,7 @@ static int uart_arm(const uart_cfg_t *cfg) {
 /* Entry, part 2: the line idles high (released), then the first bytes, timed on the pod. */
 static void uart_entry_send(const uart_cfg_t *cfg) {
     if (!cfg->entry.on) return;
-    sleep_ms(cfg->entry.idle_ms);
+    sleep_min_ms(cfg->entry.idle_ms);
     if (cfg->entry.nhex) {
         (void)fpga_uart_write(cfg->entry.hex, cfg->entry.nhex);
         fpga_uart_tx_pump();

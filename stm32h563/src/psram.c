@@ -312,10 +312,10 @@ void psram_reset_to_spi(void)
               HAL_XSPI_DATA_NONE, 0, NULL, 0, 0);   /* QPI RSTEN (recovers a QPI-stuck part) */
     xspi_xfer(0x99, HAL_XSPI_INSTRUCTION_4_LINES, HAL_XSPI_ADDRESS_NONE, 0,
               HAL_XSPI_DATA_NONE, 0, NULL, 0, 0);   /* QPI RST  */
-    sleep_ms(1);
+    sleep_min_ms(1);
     cmd_simple(0x66);                               /* SPI RSTEN */
     cmd_simple(0x99);                               /* SPI RST  */
-    sleep_ms(1);
+    sleep_min_ms(1);
     /* left in standard SPI mode (no 0x35) */
 }
 
@@ -422,9 +422,9 @@ PSRAM_COLD int psram_init(void)
                   HAL_XSPI_DATA_NONE, 0, NULL, 0, 0) ||
         xspi_xfer(0x99, HAL_XSPI_INSTRUCTION_4_LINES, HAL_XSPI_ADDRESS_NONE, 0,
                   HAL_XSPI_DATA_NONE, 0, NULL, 0, 0)) return -1;
-    sleep_ms(1);
+    sleep_min_ms(1);
     if (cmd_simple(0x66) || cmd_simple(0x99)) return -1;
-    sleep_ms(1);
+    sleep_min_ms(1);
 
     uint8_t id[8] = {0};
     if (xspi_xfer(0x9F, HAL_XSPI_INSTRUCTION_1_LINE, HAL_XSPI_ADDRESS_1_LINE,
@@ -483,7 +483,7 @@ static void hold_ice40_reset(void)
     HAL_GPIO_WritePin(ICE_CRESET_PORT, ICE_CRESET_PIN, GPIO_PIN_RESET);
     g.Pin = ICE_CRESET_PIN; HAL_GPIO_Init(ICE_CRESET_PORT, &g);
     HAL_GPIO_WritePin(ICE_CRESET_PORT, ICE_CRESET_PIN, GPIO_PIN_RESET);
-    sleep_ms(2);
+    sleep_min_ms(2);
 }
 
 /* One-shot, all-in-one diagnostic for the '0xFF ID' failure.  In one run it

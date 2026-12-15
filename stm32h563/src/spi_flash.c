@@ -103,14 +103,14 @@ int spi_flash_read_status(const spi_flash_io_t *io, uint8_t *sr) {
     return command(io, &op, 1, NULL, sr, 1);
 }
 
-static int wait_idle(const spi_flash_io_t *io, uint32_t timeout_us, uint32_t sleep_us) {
-    uint64_t deadline = io->now_us(io->ctx) + timeout_us;
+static int wait_idle(const spi_flash_io_t *io, uint64_t timeout_us, uint32_t sleep_us) {
+    const uint64_t start = io->now_us(io->ctx);
     for (;;) {
         uint8_t sr = 0xFF;
         int rc = spi_flash_read_status(io, &sr);
         if (rc) return rc;
         if (!(sr & SR_WIP)) return SPI_FLASH_OK;
-        if (io->now_us(io->ctx) > deadline) return SPI_FLASH_E_TIMEOUT;
+        if (io->now_us(io->ctx) - start >= timeout_us) return SPI_FLASH_E_TIMEOUT;
         if (sleep_us) io->sleep_us(io->ctx, sleep_us);
     }
 }
@@ -173,7 +173,7 @@ int spi_flash_chip_erase(const spi_flash_io_t *io, uint32_t timeout_ms) {
     if (rc) return rc;
     rc = simple(io, OP_CE);
     if (rc) return rc;
-    return wait_idle(io, timeout_ms * 1000u, 10u * POLL_SLEEP_ERASE_US);
+    return wait_idle(io, timeout_ms * 1000ull, 10u * POLL_SLEEP_ERASE_US);
 }
 
 int spi_flash_program(const spi_flash_io_t *io, uint32_t addr, const uint8_t *data, size_t len) {

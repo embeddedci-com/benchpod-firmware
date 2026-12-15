@@ -1,5 +1,6 @@
 /* xip_session.c — see xip_session.h. Internal flash. */
 #include "xip_session.h"
+#include "pico_compat.h"
 #include "xip_image.h"
 #include "xspi_guard.h"
 #include "blob_store.h"
@@ -107,13 +108,6 @@ bool xip_session_last_reused(void) { return false; }
 void xip_session_trust_kept(bool on) { (void)on; }
 #endif
 
-static uint32_t now_us(void)
-{
-    /* The DWT cycle counter (enabled at boot, stm32h5xx_hal_timebase_tim.c): wraps after ~17 s at
-       250 MHz, plenty for a begin. */
-    return DWT->CYCCNT / (SystemCoreClock / 1000000u);
-}
-
 /* ---- memory-mapped mode (the guard's hooks) ------------------------------------------------ */
 #if !defined(BENCHPOD_XIP_RAM)
 
@@ -210,7 +204,7 @@ xip_err_t xip_image_check_slot(xip_img_t img)
 
 xip_err_t xip_session_begin(xip_img_t img)
 {
-    const uint32_t t0 = now_us();
+    const uint32_t t0 = time_us_32();
     if (s_active) return XIP_ERR_ACTIVE;
     xip_err_t ce = xip_image_check_slot(img);
     if (ce != XIP_OK) return ce;
@@ -240,7 +234,7 @@ xip_err_t xip_session_begin(xip_img_t img)
         s_kept_img = (int)img;
         s_kept_gen = adc_pool_gen();
         s_kept_scratch = adc_pool_scratch_n;
-        s_begin_us = now_us() - t0;
+        s_begin_us = time_us_32() - t0;
         return XIP_OK;
     }
 #endif
@@ -272,7 +266,7 @@ xip_err_t xip_session_begin(xip_img_t img)
     s_kept_scratch = adc_pool_scratch_n;
     s_kept_crc = ram_crc((const uint8_t *)(uintptr_t)im->table, want->m.len);
 #endif
-    s_begin_us = now_us() - t0;
+    s_begin_us = time_us_32() - t0;
     return XIP_OK;
 }
 

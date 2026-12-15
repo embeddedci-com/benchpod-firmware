@@ -100,6 +100,11 @@ static void test_dwt(void)
     CHECK(dwt_tick_advance(&t, 0x00001000u, cpm) == 0x2000u / cpm);   /* 8192 cycles: 0 ms */
     uint32_t ms = t.ms;
     CHECK(dwt_tick_advance(&t, 0x00001000u + 250000u * 10u, cpm) == ms + 10u);
+    /* Just under a wrap since the last read, plus a nearly full ms carried in. */
+    t = (dwt_tick_t){ .last_cyc = 1000u, .rem = cpm - 1u };
+    uint64_t total = (uint64_t)UINT32_MAX + cpm - 1u;
+    CHECK(dwt_tick_advance(&t, 999u, cpm) == total / cpm);
+    CHECK(t.rem == total % cpm);
     /* The documented limit: a gap over one counter wrap (2^32 cycles = ~17 s) loses whole wraps. */
     t = (dwt_tick_t){0};
     uint32_t got = dwt_tick_advance(&t, 100u, cpm);  /* 2^32 + 100 cycles elapsed, seen as 100 */
