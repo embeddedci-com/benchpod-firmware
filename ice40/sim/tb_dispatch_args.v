@@ -145,8 +145,8 @@ module tb_dispatch_args;
 
     // ---- monitors (reset per subtest) -------------------------------------
     integer          wr_n;                  // LOAD_WAVE write count
-    reg [ADDR_W-1:0] wr_a [0:63];
-    reg [7:0]        wr_d [0:63];
+    reg [ADDR_W-1:0] wr_a [0:(1<<ADDR_W)-1];
+    reg [7:0]        wr_d [0:(1<<ADDR_W)-1];
     always @(posedge clk) if (!rst && wave_we) begin
         wr_a[wr_n] = wave_waddr; wr_d[wr_n] = wave_wdata; wr_n = wr_n + 1;
     end
@@ -577,6 +577,8 @@ module tb_dispatch_args;
         test_load_wave(1);     // boundary: single-byte payload
         test_load_wave(3);
         test_load_wave(8);
+        test_load_wave(1 << ADDR_W);  // exercise every carry and the last address
+        test_load_wave(1);            // CS release must leave the next write at zero
 `ifdef USE_EMULATION   // the I2C_* commands: the emulation image only (v54)
         test_load_regs(8'h10, 3);
         test_read_regs(8'hD0, 5);   // BMP280 chip-id window + the duplicated lead byte
