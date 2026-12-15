@@ -969,3 +969,129 @@ LA6, `wait_bench.py --no-dut --unwired` drives it low briefly before
 releasing it to input. All three runs passed. The wired 30a9f1 passed
 eight SDK tests and 12 passive image switches and captures. Active
 edge stimulus was restricted to c2f662.
+
+## v76 loop and crossing hardening (Yosys 0.71, 2026-12-15)
+
+The loop tick flag now follows the two counter bytes' load and enable
+priority outside the state machine. The loop compares the trip threshold
+in RDLO, latches the result in RDHI and still forces the output to its
+minimum at the same CLAMP. Reset only initializes the externally visible
+state and registers that need a known value or a particular mapping.
+In an early version, clearing fewer registers let synthesis fold the
+input subtraction register into a DSP. Long routes from source selection
+to that DSP limited the clock. Only 3 of 16 local seeds passed. Keeping
+the reset on that register raised the count to 13 on the same unpinned
+seeds. The selected loop's local 48 MHz critical path now ends at the
+DAC divider enable. No clock, command, replay schedule or ADC rate changed.
+
+| Image | Packed cells | Change from v75 | LUT4 | Change from v75 |
+|---|---:|---:|---:|---:|
+| Loop | 4577 | −52 | 3267 | −42 |
+| Deep | 4306 | −16 | 3131 | −15 |
+| Emulation | 4765 | +12 | 3495 | +13 |
+
+Counts are from macOS. Deep and emulation omit the loop. Their mapping
+also changes with the version byte. The divider flop and global buffer
+are now constrained with `pin_clkdiv.py`. For the Linux comparisons see
+[unconstrained divider](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/49612015159)
+and [pinned divider](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/49612782575).
+To reproduce, use `make -C ice40 seed-sweep IMAGE=loop SWEEP="1 64"`
+and repeat for deep and emu. Set `PIN_CLKDIV=0` for the comparison.
+
+The preferred gates are 52/27 MHz and 14 ns in both directions. Mandatory
+limits remain 50/25.5 MHz and 15 ns. The extra screen below counts
+placements with at least 2 ns estimated setup on both platforms after
+allowing for the divider route. It is advisory. See the timing estimates
+and assumptions in [the gateware README](../../ice40/README.md#timing-regression-checks).
+
+| Image | Divider | macOS /64 | Linux /64 | Joint /64 | Joint preferred | Joint mandatory + screen |
+|---|---|---:|---:|---:|---:|---:|
+| loop | free | 50 | 51 | 40 | 6 | 3 |
+| loop | pinned | 50 | 49 | 41 | 6 | 41 |
+| deep | free | 32 | 36 | 19 | 3 | 4 |
+| deep | pinned | 28 | 35 | 19 | 2 | 19 |
+| emu | free | 59 | 56 | 51 | 42 | 20 |
+| emu | pinned | 60 | 62 | 58 | 39 | 58 |
+
+| Image | Seed | Toolchain | clk48 MHz | clk MHz | 24→48 ns | 48→24 ns | Route ns | Est. 24→48 setup ns |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| loop | 26 | macOS | 54.53 | 27.82 | 12.9 | 7.64 | 1.099 | 5.444 |
+| loop | 26 | Linux | 54.29 | 28.47 | 12.78 | 8.17 | 1.099 | 5.564 |
+| deep | 51 | macOS | 52.45 | 28.34 | 12.68 | 6.22 | 1.099 | 5.664 |
+| deep | 51 | Linux | 55.6 | 28.31 | 13.39 | 5.58 | 1.099 | 4.954 |
+| emu | 7 | macOS | 60.67 | 28.55 | 12.01 | 5.68 | 1.099 | 6.334 |
+| emu | 7 | Linux | 60.45 | 28.91 | 11.82 | 6.22 | 1.099 | 6.524 |
+
+The loop gained 29 joint passes over v75 (12 → 41), and deep gained
+five (14 → 19). The divider route for every chosen placement measured
+1.099 ns in both builds. Of the 40 free-divider loop placements passing both toolchains, only
+three also cleared the 2 ns screen. All 41 jointly passing constrained
+placements cleared it. Emulation went from 59 joint passes in v75 to
+58 in v76. It uses 12 more cells than
+v75, and deep's local fast-clock maximum decreased from 57.33 to
+52.45 MHz. All three selected images still meet the preferred limits
+in both builds. No operating frequency changed.
+
+### Checks
+
+- `make -C ice40 test images PNR_STRICT=1` includes the phase and ADC
+  regressions and reports both clock paths. Also run `make -C ice40 formal`.
+  CI runs these on gateware changes. The small PR placement sample is
+  advisory. The comparison baseline uses Linux seeds 1–4 of v75.
+- The phase test exercised 2,530 combinations and 268 wraps. A separate
+  deferred replay straddled rollover. The nearest simulated transitions
+  were 1 ps from sampling boundaries. This is a digital ordering check.
+- ADC restarts cover every offset for dividers 54–60 and 100. At the
+  fastest supported rate the model accepted conversion times of 600,
+  710 and 760 ns and rejected the 820 ns negative control. The model
+  checks one output per conversion and compares the changing sample
+  values, including the existing delay and hold corners.
+- The formal jobs cover loop timer state, trip retention and clamp,
+  event consumption and deferred timestamps, ADC conversion and serial
+  lengths, both clock directions, the memory arbiter and three FIFOs.
+  Digital proofs do not establish pad timing or analog accuracy.
+- To reproduce the hardware checks, acquire podlock, confirm the DUT
+  supplies are off and use the hardware sequence scripts under
+  `stm32h563/test/hw/sequences`. Run `adc_fast.py` on each analog pod.
+  With LA6, LA7 and LA13 disconnected, run `edge_bench.py --runs=1100`
+  once per image, `wait_bench.py --no-dut --unwired`, `capstep_bench.py`
+  and `hard_soak.py --cycles 40`. Pass the USB connection explicitly.
+
+### Hardware qualification
+
+Development build f18be140 ran with verified hashes for all six gateware
+and XIP slots on both pods. Changes after this build were confined to
+tests and records. The DUT rails were off. Only the unwired pod c2f662
+received active digital stimuli.
+
+| Image | Trials | Deferred | Switch timestamp minus LA13 capture (ns) |
+|---|---:|---:|---:|
+| Loop | 3400 | 970 | −114 to +84 |
+| Deep | 3400 | 967 | −119 to +82 |
+| Emulation | 3400 | 980 | −123 to +83 |
+
+All 10,200 trials passed. The direct rising-edge response was 1.333 µs.
+The worst observed difference leaves 77 ns against the 200 ns limit.
+It exceeds the 100 ns improvement target. The v75 sample had only 600
+trials, so the extremes cannot establish a regression. The LA comparison
+uses a shared timebase at 12 MS/s. No external instrument was used.
+
+Both pods passed the ADC tests on every image, including one million
+samples at 444,444 S/s, all fast periods, and simultaneous internal DAC,
+3 MS/s LA and fast ADC. The concurrent sequence returned exactly 6,302
+LA samples and 934 ADC samples. The original test counted a sleep as a
+scheduled step. The actual window for this program spans 100 µs before
+t0 to 2 ms after t0 with sample alignment as in seq_cap_plan.
+
+In the separate two-million-sample test, 16 DAC transitions gave host
+estimates of 444,217 S/s on 30a9f1 and 444,458 S/s on c2f662. A second
+check gave 444,355 and 444,388 S/s respectively. One earlier 30a9f1 run
+estimated 388,207 S/s. Its cause remains unknown. Four standalone checks
+and two full reruns passed the same 0.5% tolerance. The test now includes
+send times and event positions on rate failure. Host timing includes USB
+and scheduling delays and does not calibrate the ADC.
+
+c2f662 passed 25 SDK tests, 3,840 hard steps, 40 deep replay and ADC
+cycles, the unwired wait and capture-step benches, SPI and empty-bus I²C
+checks. The wired 30a9f1 passed eight SDK tests and 12 passive image
+switches and captures.
