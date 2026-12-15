@@ -41,6 +41,8 @@ for _ in range(200):
     total += ns(ctx.getPipDelay(pip))
     hops.append(str(ctx.getPipName(pip)) if hasattr(ctx, "getPipName") else str(pip))
     wire = ctx.getPipSrcWire(pip)
+if not hops or not (0 < total < 100):
+    raise ValueError("Invalid divider route")
 lines.append("route_ns %.3f hops %d" % (total, len(hops)))
 lines.append("path " + " | ".join(reversed(hops)))
 with open(out, "a") as f:

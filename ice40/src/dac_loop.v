@@ -214,6 +214,12 @@ module dac_loop #(
     reg [7:0]  lo;
     reg signed [16:0] delta17;
 
+    // Match the counter's load/enable priority, without the FSM reset mux.
+    always @(posedge clk48) begin
+        if (tick_reload) tick_z <= (tick_div == 0);
+        else if (st == S_IDLE) tick_z <= (tick_cnt == 1);
+    end
+
     // ---- loop input selection (v29) -------------------------------------------
     // The sweep accumulator holds `in_fixed` while disarmed, so a sweep always STARTS
     // from the host-set point (and a fixed->sweep switch continues from where the fixed
@@ -249,6 +255,8 @@ module dac_loop #(
                                  idx_ovf ? {(ADDR_W-1){1'b1}} : idx_s[ADDR_W-2:0];
     wire [ADDR_W-2:0]  idx_next = map_en ? idx_sat : idx_leg;
 
+    // Capture the decision at RDLO. The clamp consumes it several clocks later.
+    reg trip_pending;
     reg trip_l;                              // latched until disarm
     reg trip_pub;                            // ...published with the tick's v at S_CLAMP
     // (The curve index a tick resolved to is lut_raddr[ADDR_W-1:1]; the idx_used port that
@@ -257,15 +265,12 @@ module dac_loop #(
 
     always @(posedge clk48) begin
         if (rst48 || !arm) begin
-            st <= S_IDLE; tick_z <= (tick_div == 16'd0); v <= vmin;
-            lut_raddr <= {ADDR_W{1'b0}}; lo <= 8'd0;
-            delta_q <= 16'sd0; k_s <= 16'sd0; delta17 <= 17'sd0;
-            prod_r <= 32'sd0; vsum <= 18'sd0;
-            lt_min <= 1'b0; gt_max <= 1'b0;
+            st <= S_IDLE; v <= vmin;
+            lut_raddr <= {ADDR_W{1'b0}};
+            // Private arithmetic stages are overwritten before use on every tick.
             sweep_acc <= in_fixed;        // a sweep starts from the host-set point
             in_lat    <= 16'd0;
             in_pub    <= 16'd0;  trip_pub <= 1'b0;
-            d_r <= 16'sd0; prod_i <= 17'sd0;
             trip_l <= 1'b0;               // the trip clears only on disarm/reset
         end else begin
             case (st)
@@ -275,7 +280,6 @@ module dac_loop #(
                 // Harmless — the loop owns the curve BRAM's read port while armed, and the
                 // held address just re-reads a byte nothing samples until the next tick.
                 if (tick_z) begin
-                    tick_z   <= (tick_div == 16'd0);
                     in_lat   <= in_now;                  // telemetry: what this tick used
                     d_r      <= d_now;                   // conditioner: distance from zero
                     // Advance the time sweep once per tick.  Free-running (mod 65536) in
@@ -283,8 +287,6 @@ module dac_loop #(
                     // fixed/ADC source is selected the accumulator is held at in_fixed.
                     sweep_acc <= (src_sel[1] ? sweep_acc + sweep_step : in_fixed);
                     st <= S_IMUL;
-                end else begin
-                    tick_z   <= (tick_cnt == 16'd1);     // reaches 0 next cycle
                 end
             end
             S_IMUL: begin
@@ -304,10 +306,11 @@ module dac_loop #(
                 // multiplier, and hanging an 11-bit comparator's carry chain on the end of
                 // it was the clk48 critical path (42 MHz, FAIL at 48).  The output is still
                 // parked before the curve value can reach it — S_CLAMP is five states away.
-                if (map_en && trip_en && (lut_raddr[ADDR_W-1:1] >= in_trip)) trip_l <= 1'b1;
+                trip_pending <= map_en && trip_en && (lut_raddr[ADDR_W-1:1] >= in_trip);
                 st <= S_RDHI;
             end
             S_RDHI: begin
+                if (trip_pending) trip_l <= 1'b1;
                 lo <= lut_rdata;                         // low byte captured
                 st <= S_ASM;
             end
