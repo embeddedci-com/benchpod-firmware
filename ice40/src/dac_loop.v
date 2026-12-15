@@ -201,9 +201,15 @@ module dac_loop #(
     wire [15:0] tick_cnt;
     reg        tick_z;                    // registered (tick_cnt == 0): fire next S_IDLE
     wire tick_reload = rst48 || !arm || (st == S_IDLE && tick_z);
-    lc_counter #(.W(16)) tick_timer (
-        .clk(clk48), .rst(1'b0), .load(tick_reload), .val(tick_div),
-        .en(st == S_IDLE), .hold0(1'b0), .q(tick_cnt), .co()
+    // Keep the arm/reset-to-load path off a 16-bit carry chain. Both
+    // bytes reload together. A low-byte borrow enables the high byte.
+    lc_counter #(.W(8)) tick_lo (
+        .clk(clk48), .rst(1'b0), .load(tick_reload), .val(tick_div[7:0]),
+        .en(st == S_IDLE), .hold0(1'b0), .q(tick_cnt[7:0]), .co()
+    );
+    lc_counter #(.W(8)) tick_hi (
+        .clk(clk48), .rst(1'b0), .load(tick_reload), .val(tick_div[15:8]),
+        .en(st == S_IDLE && tick_cnt[7:0] == 0), .hold0(1'b0), .q(tick_cnt[15:8]), .co()
     );
     reg [7:0]  lo;
     reg signed [16:0] delta17;

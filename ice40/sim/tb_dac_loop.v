@@ -120,6 +120,19 @@ module tb_dac_loop;
         end
     endtask
 
+    // The first update uses vmin as the previous output. Check the signed
+    // input to the multiplier before the output clamp can hide a bad delta.
+    task check_delta(input [15:0] previous, input [15:0] goal, input signed [15:0] expected);
+        begin
+            @(negedge clk48); arm = 0; tick_div = 0; vmin = previous;
+            load_flat(goal);
+            @(negedge clk48); arm = 1;
+            while (dut.st !== dut.S_MAC) @(negedge clk48);
+            if (dut.delta_q !== expected)
+                $fatal(1, "delta %d - %d produced %d, expected %d", goal, previous, dut.delta_q, expected);
+        end
+    endtask
+
     initial begin
         errors = 0;
         repeat (5) @(posedge clk48); rst48 = 0;
@@ -127,6 +140,13 @@ module tb_dac_loop;
         check_tick(0);
         check_tick(1);
         check_tick(16'hffff);
+        check_delta(0, 32767, 32767);
+        check_delta(0, 32768, 32767);
+        check_delta(0, 65535, 32767);
+        check_delta(32767, 0, -32767);
+        check_delta(32768, 0, -32768);
+        check_delta(32769, 0, -32768);
+        check_delta(65535, 0, -32768);
         @(negedge clk48); arm = 0;
 
         // ---- 1. convergence to a flat curve ----
