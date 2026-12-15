@@ -95,6 +95,16 @@ static void console_task(void *arg)
 }
 
 /* --- net task: LwIP (NO_SYS=1) bring-up + poll loop ---------------------- */
+static TaskHandle_t s_net_task;
+
+/* Called from task context after publishing an RX frame or reply. The
+   notification survives a race with the final poll before sleeping. */
+void net_wake(void)
+{
+    if (s_net_task && s_net_task != xTaskGetCurrentTaskHandle())
+        xTaskNotifyGiveIndexed(s_net_task, 1);
+}
+
 static void net_task(void *arg)
 {
     (void)arg;
@@ -122,7 +132,7 @@ static void net_task(void *arg)
             fw_boot_healthy();   /* a new firmware on trial is confirmed (fw_boot.h) */
             healthy = true;
         }
-        vTaskDelay(pdMS_TO_TICKS(1));
+        (void)ulTaskNotifyTakeIndexed(1, pdTRUE, 1);   /* poll timers and other interfaces too */
     }
 }
 
@@ -237,9 +247,7 @@ int main(void)
        read about 12 KB free of 16 KB at worst with TLS 1.3, the PKA and the cloud tunnel, 4.4 KB
        used. Adding up the largest -fstack-usage frames on its paths (cloud_client_tunnel_out 2.4 KB
        over a TLS write, a TLS 1.3 PSK ticket parse, mDNS probe tie-breaking) gives 5 to 6 KB, so
-       10 KB leaves about 4 KB over that. The console task gets 4 KB: every USB-console command puts a
-       1.6 KB cmd_work_t on its stack (hw_worker.c submit_u), and with 3 KB it was measured down
-       to 1296 B free (status "stacks", 2026-10-04). */
+       10 KB leaves about 4 KB over that. The console task gets 4 KB. */
     if (xTaskCreate(console_task, "console", 1024, NULL,
                     tskIDLE_PRIORITY + 1, NULL) != pdPASS ||
         /* The same priority as the hw worker (hw_worker.c), time-sliced on the 1 ms tick: a TLS
@@ -248,7 +256,7 @@ int main(void)
            data-ready pulses stretched to 128 ms, a UPDI reply was given up as late. Shared, the
            hw worker keeps running every other tick and the network waits at most one tick. */
         xTaskCreate(net_task, "net", 2560, NULL,
-                    tskIDLE_PRIORITY + 1, NULL) != pdPASS) {
+                    tskIDLE_PRIORITY + 1, &s_net_task) != pdPASS) {
         LOG_E("[fatal] task create failed\n");
         fault_sw_panic(FAULT_SW_TASKCREATE, "main");
     }
@@ -256,7 +264,7 @@ int main(void)
     /* The hw worker owns all instrument hardware + command execution; the console
        and net tasks feed it work and drain its replies.  Create it after the
        subsystems it drives are initialised. */
-    hw_worker_init();
+    if (!hw_worker_init()) fault_sw_panic(FAULT_SW_TASKCREATE, "hw");
 
     /* Arm the IWDG last, just before handing control to the scheduler: if the
        scheduler never starts (out of heap) the watchdog still resets the pod.

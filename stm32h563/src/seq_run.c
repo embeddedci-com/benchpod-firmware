@@ -2709,6 +2709,7 @@ SEQ_COLD static int tl_body(seq_run_t *r)
     const unsigned i = tl->base + (tl->tail & (tl->depth - 1u));
     seq_pstep_t *st = &r->steps[i];
     const uint64_t at = st->t;   /* queued: ticks from the epoch (the clock's zero) */
+    size_t head = SIZE_MAX;
     if (r->h.serve) {   /* a queued command (the next push) where it fits before the item, else at the next gap */
         const uint64_t now = now_ext(r), m = ns_ticks(SEQ_TL_SERVE_NS);
         const uint32_t y = r->y_served;
@@ -2716,7 +2717,8 @@ SEQ_COLD static int tl_body(seq_run_t *r)
            #357: once behind, no gap fit, the pushes waited for the 20 ms yield and the host never caught up) */
         /* low still waits for a gap the answer fits (without the margin): a push answered 0.2 ms before an item made
            it up to 0.6 ms late (bench round 6, items 2 ms apart: 2 late, max 516 us) */
-        const uint32_t est = serve_est(serve_head(r));
+        head = serve_head(r);
+        const uint32_t est = serve_est(head);
         const uint64_t need = est > m ? est : m;
         const bool fits = at > now + need + ns_ticks(SEQ_TL_SERVE_NS / 2u);
         const bool low = tl->head - tl->tail <= SEQ_TL_LOW && at > now + need;
@@ -2735,7 +2737,9 @@ SEQ_COLD static int tl_body(seq_run_t *r)
         if (at > now + w + ns_ticks(SEQ_WAKE_MIN_NS) && at < now + SEQ_SPIN_TICKS + (r->bg ? ns_ticks(SEQ_ASYNC_LOOP_NS) : 0u)) {
             if (next_window(r, now) > POST_GAP_TICKS) posts(r);
             seq_sleep_kick = 1;   /* a command queued meanwhile wakes it: answered where it fits, not after the item */
-            r->h.sleep_until(r->h.ctx, (uint32_t)(at - w));
+            /* A push arriving after the empty peek but before enabling kicks
+               could otherwise wait through this entire gap. */
+            if (head || !serve_head(r)) r->h.sleep_until(r->h.ctx, (uint32_t)(at - w));
             clock_sync(r);
             seq_sleep_kick = 0;
             r->pump_in = 0;

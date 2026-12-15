@@ -73,14 +73,4 @@ void psram_cs_park_high(void);
    with psram_init() after the warmboot to restore QPI. */
 void psram_reset_to_spi(void);
 
-/* Boot /CE-net probe: hand the shared bus to the iCE40 but sense PE4 (PSRAM /CS on
-   the /CE net) as an input+pull-up.  _read() returns 1 if the net is high (the
-   iCE40 does NOT reach it) or 0 if the iCE40 pulled it low.  See signal_engine's
-   psram_boot_selftest / CMD_PSRAM_CS. */
-void psram_ce_probe_begin(void);
-int  psram_ce_probe_read(void);
-void psram_ce_probe_end(void);
-/* Read all six shared PSRAM-bus lines: b0=/CS b1=SCLK b2=IO0 b3=IO1 b4=IO2 b5=IO3. */
-uint8_t psram_bus_read_lines(void);
-
 #endif /* PSRAM_H */

@@ -270,8 +270,11 @@ int at_send_data(int conn_id, const uint8_t *buf, size_t len)
        take the whole buffer nothing is queued and this fails, so the peer never sees a
        torn line or frame.  Callers that may meet a full ring check at_send_avail()
        first (bulk senders, DAP, UART proxy); the others close the stuck connection. */
-    if (conn_tx_slot(conn_id) >= 0)
-        return (conn_tx_write(conn_id, buf, len) == len) ? 0 : -1;
+    if (conn_tx_slot(conn_id) >= 0) {
+        if (conn_tx_write(conn_id, buf, len) != len) return -1;
+        net_wake();
+        return 0;
+    }
     return -1;
 }
 

@@ -6,6 +6,7 @@
 #include "pico_compat.h"   /* time_us_64 */
 extern volatile uint8_t seq_sleep_kick;   /* seq_run.c */
 
+static SemaphoreHandle_t s_wake;
 static volatile uint8_t s_owner;
 static uint64_t s_epoch_us;   /* 0 free, 1 a sequence, 2 the refclk measurement */
 
@@ -14,8 +15,18 @@ static bool take(uint8_t who) { return __sync_bool_compare_and_swap(&s_owner, 0,
 bool seq_clock_acquire(void)
 {
     if (!take(1)) return false;
+    /* Complete allocation before starting the epoch or arming any steps. */
+    if (!s_wake) {
+        s_wake = xSemaphoreCreateBinary();
+        if (!s_wake) {
+            s_owner = 0;
+            return false;
+        }
+    }
     __HAL_RCC_TIM5_CLK_ENABLE();
     TIM5->CR1 = 0;
+    NVIC_SetPriority(TIM5_IRQn, configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY);
+    NVIC_EnableIRQ(TIM5_IRQn);
     TIM5->PSC = 0;
     TIM5->ARR = 0xFFFFFFFFu;
     TIM5->SMCR = 0;                 /* internal clock */
@@ -64,18 +75,12 @@ SEQ_PATH_TEXT uint32_t seq_clock_misses(bool clear)
     return n;
 }
 
-static SemaphoreHandle_t s_wake;   /* created once, at the first wake (the heap's: no static allocation here) */
-
 void seq_clock_sleep_until(uint32_t at)
 {
     if (s_owner != 1) return;
-    if (!s_wake) {
-        s_wake = xSemaphoreCreateBinary();
-        if (!s_wake) return;
-        NVIC_SetPriority(TIM5_IRQn, configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY);   /* may give a semaphore */
-        NVIC_EnableIRQ(TIM5_IRQn);
-    }
-    (void)xSemaphoreTake(s_wake, 0);   /* a give left from an earlier wake */
+    /* A command may have arrived since the executor enabled kicks. A
+       stale token merely causes one early return and a deadline recheck. */
+    if (!seq_sleep_kick) (void)xSemaphoreTake(s_wake, 0);
     TIM5->CCMR2 &= ~(TIM_CCMR2_OC3M | TIM_CCMR2_OC3PE | TIM_CCMR2_CC3S);   /* output compare, frozen, no pin */
     TIM5->CCR3 = at;
     TIM5->SR = ~TIM_SR_CC3IF;

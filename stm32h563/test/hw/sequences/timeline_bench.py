@@ -6,7 +6,8 @@
     python timeline_bench.py embeddedci:<pod-name> --only 1 4 6 9
     python timeline_bench.py --selftest                          # offline, against the SDK's fake pod
 
-Needs exclusive use of the pod while it runs. Pins: LA13 and LA6 are driven (released at the end),
+Needs exclusive use of the pod while it runs. With --only 1 no GPIO is touched.
+Otherwise LA13 and LA6 are driven (released at the end),
 DUT power stays off. All numbers are the pod's own (clock replies, issued_ns/late_ns of the poll), nothing
 needs external wiring. Items:
 
@@ -775,7 +776,7 @@ def selftest_pod():
     from tl_fake import FakeTime, TlPod  # noqa: E402
 
     class SelfPod(TlPod):
-        """tl_fake plus: features_rev 42, heap fields, a connection that can be broken, silent-link trips with
+        """tl_fake plus: features_rev 47, heap fields, a connection that can be broken, silent-link trips with
         a pod-side step time, gpio read, la_step trains that refuse a gpio item on their pin."""
 
         def __init__(self, t, **kw):
@@ -795,7 +796,7 @@ def selftest_pod():
             cmd = req["cmd"]
             if cmd == "status":
                 d = super()._handle(req)
-                d["features_rev"] = 42
+                d["features_rev"] = 47
                 used = 13640 if self.state in ("open", "closing") else 0
                 d["heap_free"] = self.heap_base - used
                 d["heap_min"] = self.heap_base - 13640
@@ -863,10 +864,7 @@ def selftest_pod():
 # ---------------------------------------------------------------------------------------------------------
 if SELFTEST:
     bp = selftest_pod()
-    # the shim must be what lets this pod in: features_rev 42 against the SDK's map
-    tl_mod.pod_has_timeline = _real_pod_has_timeline
-    check("selftest: without the shim the SDK refuses a rev-42 pod", not _real_pod_has_timeline(bp))
-    tl_mod.pod_has_timeline = _shim_pod_has_timeline
+    check("selftest: SDK recognizes the timeline feature", tl_mod.pod_has_timeline(bp))
 else:
     bp = BenchPod(args.connection)
 
@@ -898,8 +896,7 @@ try:
     if isinstance(run_state, dict) and run_state.get("running"):
         print(f"  FAIL a run is active on the pod ({run_state}): not touching it")
         sys.exit(1)
-    pin13 = bp.gpio(13)
-    pin6 = bp.gpio(6)
+    pin13, pin6 = (None, None) if selected == {1} else (bp.gpio(13), bp.gpio(6))
     for num, title, fn in ITEMS:
         if num not in selected:
             continue
@@ -912,10 +909,12 @@ try:
             traceback.print_exc(limit=4)
         # leave the pins low between items
         for p in (pin13, pin6):
+            if p is None:
+                continue
             with contextlib.suppress(Exception):
                 p.low()
 finally:
-    for pin_no in (13, 6):
+    for pin_no in (() if selected == {1} else (13, 6)):
         with contextlib.suppress(Exception):
             bp.gpio(pin_no).release()
     with contextlib.suppress(Exception):

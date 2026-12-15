@@ -47,6 +47,8 @@
 #define configMAX_TASK_NAME_LEN                 (16)
 #define configUSE_16_BIT_TICKS                  0
 #define configIDLE_SHOULD_YIELD                 1
+/* Index zero is reserved for USB TX-space waits. */
+#define configTASK_NOTIFICATION_ARRAY_ENTRIES   2
 #define configUSE_TASK_NOTIFICATIONS            1
 #define configUSE_MUTEXES                       1
 #define configUSE_RECURSIVE_MUTEXES             1

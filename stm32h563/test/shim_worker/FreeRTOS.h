@@ -4,6 +4,8 @@
 #define SHIM_WORKER_FREERTOS_H
 
 #include <stddef.h>
+#include <stdlib.h>
+#define pvPortMalloc malloc
 #include <stdint.h>
 
 typedef uint32_t TickType_t;
