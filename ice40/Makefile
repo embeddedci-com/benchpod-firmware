@@ -699,7 +699,7 @@ topstrobetest:
 releasetooltest:
 	python3 ../tools/test_ice40_release.py
 
-# Run every self-checking testbench, then smoke-build the v1 gateware.
+# Run simulation regressions and build the multiboot images.
 test: phaseskew timingstress timestamp48test i2cemutest uarttest cdctest dactest dac8554test daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topmodlowtest topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest topstrobetest jtagtest swimtest i2cmastertest check-protocol releasetooltest
 	@echo "All gateware testbenches passed."
 
@@ -713,7 +713,7 @@ help:
 	@echo ""
 	@echo "Targets:"
 	@echo "  all          Build bitstream for BOARD (default; one image, the loop netlist)"
-	@echo "  images       Build the loop + deep images the firmware embeds (what pods run)"
+	@echo "  images       Build the loop, deep and emulation images the firmware embeds (what pods run)"
 	@echo "               PNR_STRICT=1 fails on a fallback seed, clk48 < MIN_CLK48_MHZ (50) or clk < MIN_CLK_MHZ (25.5)"
 	@echo "  promote      Copy a HARDWARE-TESTED images build to release/ (HW_VERIFIED=\"...\")"
 	@echo "               (refuses images older than the sources; records toolchain + flags)"

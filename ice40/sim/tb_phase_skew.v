@@ -25,7 +25,7 @@ module tb_phase_skew;
         .s_rx_valid(1'b0), .s_cs_active(cs), .arm_begin(arm), .ld_we(load),
         .edge_stb(cfg), .edge_cfg({1'b1,apply_edge,mode,4'd0}), .la_levels({13'b0,q2}),
         .la_half({13'b0,half_in}), .cap_go(1'b0), .rd_adv(1'b0));
-    integer i, j, k, trial, wraps, delta, err;
+    integer i, j, k, pos, trial, wraps, delta, err;
     reg [5:0] base;
     time t0, te;
     initial begin
@@ -37,7 +37,15 @@ module tb_phase_skew;
             repeat(8) @(negedge clk);
             rst = 0;
             for (i=1; i<T; i=i+4000)
-            for (j=1; j<T; j=j+1000) begin
+            for (pos=0; pos<46; pos=pos+1) begin
+                // Approach both sample boundaries from either side.
+                case (pos)
+                    42: j = T/2 - lag - 1;
+                    43: j = T/2 - lag + 1;
+                    44: j = T - 1;
+                    45: j = T/2 - lag + 100;
+                    default: j = 1 + pos*1000;
+                endcase
                 // Reference and LA clocks are deliberately not phase matched.
                 @(posedge clk); #(i); strobe = 1; t0 = $time;
                 repeat(4) @(negedge clk);
@@ -49,7 +57,8 @@ module tb_phase_skew;
                 repeat(2) @(posedge clk);
                 #(j); pin = !pin; te = $time;
                 repeat(5) @(negedge clk);
-                if (dut.e_hit !== 1 || dut.phase !== {1'b1, j < T/2-lag})
+                if (^base === 1'bx || ^dut.ts_apply === 1'bx ||
+                    dut.e_hit !== 1 || dut.phase !== {1'b1, j < T/2-lag})
                     $fatal(1,"phase lag=%d transport=%d j=%d",lag,transport,j);
                 if (dut.ts_apply < base) wraps = wraps + 1;
                 delta = (dut.ts_apply - base) & 63;
