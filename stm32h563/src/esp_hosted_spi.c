@@ -162,13 +162,14 @@ int esp_hosted_spi_init(void) {
     }
 
 #if ESP_SPI_USE_DMA
+    s_esp_dma_ok = false;
     if (dma_wait_channel_init(&hdma_esp_rx, GPDMA1_Channel2, GPDMA1_REQUEST_SPI4_RX,
                               DMA_PERIPH_TO_MEMORY, GPDMA1_Channel2_IRQn) == 0 &&
         dma_wait_channel_init(&hdma_esp_tx, GPDMA1_Channel3, GPDMA1_REQUEST_SPI4_TX,
-                              DMA_MEMORY_TO_PERIPH, GPDMA1_Channel3_IRQn) == 0) {
+                              DMA_MEMORY_TO_PERIPH, GPDMA1_Channel3_IRQn) == 0 &&
+        dma_wait_setup(&s_esp_waiter, ESP_SPI)) {
         __HAL_LINKDMA(&hspi_esp, hdmarx, hdma_esp_rx);
         __HAL_LINKDMA(&hspi_esp, hdmatx, hdma_esp_tx);
-        dma_wait_setup(&s_esp_waiter, ESP_SPI);
         HAL_NVIC_SetPriority(SPI4_IRQn, configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY, 0);
         HAL_NVIC_EnableIRQ(SPI4_IRQn);
         s_esp_dma_ok = true;

@@ -184,7 +184,7 @@ static void test_parked_close_then_reset(void) {
     hw_worker_submit_closed(7);
     /* one item drained: the queue has room now, but the reset must not overtake the close */
     cmd_work_t w;
-    CHECK(xQueueReceive(s_q, &w, 0) == pdTRUE, "receive");
+    CHECK(receive_work(&w), "receive");
     handle_work(&w);
     hw_worker_submit_tunnel_reset(7);
     CHECK(s_parked[7] == (PEND_CLOSED | PEND_RESET), "reset not parked behind the close: %u", s_parked[7]);
@@ -200,7 +200,7 @@ static void test_parked_waits_for_older_work(void) {
     hw_worker_submit_closed(2);
     /* the worker can only take part of the queue in one pass: the parked close waits */
     cmd_work_t w;
-    for (int i = 0; i < 4; i++) { CHECK(xQueueReceive(s_q, &w, 0) == pdTRUE, "receive"); handle_work(&w); }
+    for (int i = 0; i < 4; i++) { CHECK(receive_work(&w), "receive"); handle_work(&w); }
     apply_parked_teardowns();
     CHECK(ev_find("closed2") < 0, "parked close ran before the older queued work");
     CHECK(hw_worker_conn_busy(2), "slot freed early");
@@ -408,8 +408,16 @@ uint32_t seq_clock_ticks(void) { static uint32_t t; return t += 25u; }   /* 100 
 void seq_clock_kick(void) { g_kicks++; }
 
 int main(void) {
-    hw_worker_init();
+    CHECK(hw_worker_init(), "worker init");
     CHECK(s_q != NULL, "queue not created");
+    CHECK(s_q->item == 1, "only indices may be copied under the queue lock");
+    int pending = claim_slot(false);
+    CHECK(pending >= 0 && !hw_worker_reserve(HW_WORK_QUEUE_DEPTH * HW_WORK_DATA_MAX),
+          "an unpublished producer must count against capacity");
+    CHECK(hw_worker_reserve((HW_WORK_QUEUE_DEPTH - 1) * HW_WORK_DATA_MAX), "reserve remaining slots");
+    CHECK(claim_slot(false) < 0, "producer stole a reservation");
+    release_slot((uint8_t)pending);
+    hw_worker_unreserve(HW_WORK_QUEUE_DEPTH - 1);
     test_close_fits();
     test_close_parked_when_full();
     test_parked_close_then_reset();

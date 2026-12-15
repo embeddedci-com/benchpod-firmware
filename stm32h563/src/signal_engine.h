@@ -516,9 +516,7 @@ int      signal_engine_capture_selftest(int n, int *bad_idx);
 /* The same with its console lines at lv (debug when the caller reports the outcome itself). */
 int      signal_engine_capture_selftest_at(bp_log_level_t lv, int n, int *bad_idx);
 
-/* Layered PSRAM datapath self-test: STM32<->PSRAM, iCE40->PSRAM write, and (if that
-   fails) whether the iCE40 even reaches the /CE net.  Run at boot + console. */
-int      signal_engine_psram_bus_reach(uint8_t *lines);  /* # of 6 lines reaching PSRAM, <0=err */
+/* Test STM32 writes and the FPGA capture ramp without forcing PSRAM CE. */
 void     psram_boot_selftest(void);
 
 /* Cached psram_boot_selftest result, surfaced on the console 'status' line. */
@@ -526,7 +524,6 @@ void     psram_boot_selftest(void);
 #define PSRAM_ST_OK                0
 #define PSRAM_ST_STM32_FAIL        1
 #define PSRAM_ST_ICE40_WRITE_FAIL  2
-#define PSRAM_ST_ICE40_REACH_FAIL  3
 int          psram_selftest_result(void);   /* one of PSRAM_ST_* */
 const char  *psram_selftest_str(void);       /* human-readable for 'status' */
 bool         signal_engine_psram_operable(void);        /* status.psram_ok — true iff last selftest passed */

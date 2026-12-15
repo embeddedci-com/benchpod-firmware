@@ -172,52 +172,6 @@ void psram_cs_park_high(void)
     HAL_GPIO_WritePin(PSRAM_CS_PORT, PSRAM_CS_PIN, GPIO_PIN_SET);   /* PSRAM /CS = high */
 }
 
-/* ---- boot /CE-net probe (iCE40-reaches-PSRAM self-test) ------------------
-   Release the STM32's drive of the shared bus and hand it to the iCE40 (PG0=0),
-   but keep the PSRAM /CS pin (on the shared /CE net) as an INPUT with a pull-up.
-   With the iCE40 told to force its /CS low (CMD_PSRAM_CS), the STM32 can then sense
-   whether that drive reaches the net: read 0 => the iCE40 pulls /CE low (pad45
-   reaches the net); read 1 => the pull-up wins, the iCE40's drive never arrives
-   (pad45 -> U7 /CE open) — the "iCE40 can't write PSRAM" root cause. */
-void psram_ce_probe_begin(void)
-{
-    GPIO_InitTypeDef g = {0};
-    octospi_pins(0);                                                          /* SCLK/IO -> Hi-Z */
-    HAL_GPIO_WritePin(ICE_FLASH_OWN_PORT, ICE_FLASH_OWN_PIN, GPIO_PIN_RESET); /* PG0=0: iCE40 owns bus */
-    g.Mode = GPIO_MODE_INPUT; g.Pull = GPIO_PULLUP; g.Speed = GPIO_SPEED_FREQ_LOW;
-    g.Pin = PSRAM_CS_PIN; HAL_GPIO_Init(PSRAM_CS_PORT, &g);                   /* PSRAM CS -> input + pull-up */
-}
-int  psram_ce_probe_read(void)   /* 1 = net high (iCE40 does NOT reach it), 0 = net low (reaches it) */
-{
-    return (HAL_GPIO_ReadPin(PSRAM_CS_PORT, PSRAM_CS_PIN) == GPIO_PIN_SET) ? 1 : 0;
-}
-/* Read all six shared PSRAM-bus lines as GPIO inputs (call between
-   psram_ce_probe_begin/_end, with the iCE40 forcing its known pattern).
-   Bit layout: b0=/CS (PSRAM CS pin) b1=SCLK b2=IO0 b3=IO1 b4=IO2 b5=IO3. */
-uint8_t psram_bus_read_lines(void)
-{
-    GPIO_InitTypeDef g = {0};
-    g.Mode = GPIO_MODE_INPUT; g.Pull = GPIO_NOPULL; g.Speed = GPIO_SPEED_FREQ_LOW;
-    g.Pin = XSPI_SCLK_PIN; HAL_GPIO_Init(XSPI_SCLK_PORT, &g);
-    g.Pin = XSPI_IO0_PIN;  HAL_GPIO_Init(XSPI_IO0_PORT,  &g);
-    g.Pin = XSPI_IO1_PIN;  HAL_GPIO_Init(XSPI_IO1_PORT,  &g);
-    g.Pin = XSPI_IO2_PIN;  HAL_GPIO_Init(XSPI_IO2_PORT,  &g);
-    g.Pin = XSPI_IO3_PIN;  HAL_GPIO_Init(XSPI_IO3_PORT,  &g);
-    uint8_t v = 0;
-    if (HAL_GPIO_ReadPin(PSRAM_CS_PORT, PSRAM_CS_PIN)) v |= 0x01;
-    if (HAL_GPIO_ReadPin(XSPI_SCLK_PORT, XSPI_SCLK_PIN)) v |= 0x02;
-    if (HAL_GPIO_ReadPin(XSPI_IO0_PORT,  XSPI_IO0_PIN))  v |= 0x04;
-    if (HAL_GPIO_ReadPin(XSPI_IO1_PORT,  XSPI_IO1_PIN))  v |= 0x08;
-    if (HAL_GPIO_ReadPin(XSPI_IO2_PORT,  XSPI_IO2_PIN))  v |= 0x10;
-    if (HAL_GPIO_ReadPin(XSPI_IO3_PORT,  XSPI_IO3_PIN))  v |= 0x20;
-    return v;
-}
-
-void psram_ce_probe_end(void)
-{
-    pins_to_stm32();       /* restore: PG0=1, OCTOSPI AF, PSRAM CS driven high */
-}
-
 /* GPIO CE cannot be released automatically by OCTOSPI. Keep setup, copies,
  * abort and XIP transitions outside the pulse. Use the 4-byte FIFO threshold
  * instead of HAL byte polling or waiting for DMA completion interrupts.

@@ -38,7 +38,7 @@ typedef struct dma_waiter {
 
 /* Create the waiter's semaphore and register it so the shared HAL SPI/XSPI
    completion callbacks can find it by `instance`.  Call once at driver init. */
-void dma_wait_setup(dma_waiter_t *w, void *instance);
+bool dma_wait_setup(dma_waiter_t *w, void *instance);
 
 /* Clear completion state before starting a DMA transfer (drains any stale
    signal so the following dma_wait_block can't return early). */

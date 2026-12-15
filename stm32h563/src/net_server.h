@@ -14,6 +14,7 @@
  */
 void        net_init(void);
 void        net_poll(void);
+void        net_wake(void);   /* task context only */
 const char *net_ip_str(void);
 const char *net_mac_str(void);
 void        net_mac_fmt(char out[18]);

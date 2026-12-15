@@ -889,34 +889,6 @@ SE_COLD static int capture_selftest_print(int n, int *bad_idx) {
     return -1;
 }
 
-/* Boot self-test 3: does the iCE40 reach EVERY shared PSRAM-bus line?  Force the
-   iCE40 (CMD_PSRAM_CS) to statically drive a known pattern on /CS+SCLK+IO0-3, then
-   read all six back over GPIO.  *lines gets the raw reading (bit layout as
-   psram_bus_read_lines); returns the count of lines that match the driven pattern
-   (6 = all reach the PSRAM; a mismatch = that iCE40 pad->net is open), <0 error.
-   Only drives static levels, never clocks a transfer, so it can't corrupt PSRAM. */
-#define PSRAM_BUS_EXPECT  0x0Eu   /* /CS=0 SCLK=1 IO0=1 IO1=1 IO2=0 IO3=0 */
-int signal_engine_psram_bus_reach(uint8_t *lines) {
-    uint8_t on = 1u, off = 0u;
-    if (spi_cmd_write(CMD_PSRAM_CS, &on, 1) != 0) return -1;
-    psram_ce_probe_begin();
-    sleep_min_ms(2);
-    uint8_t rd = psram_bus_read_lines();
-    psram_ce_probe_end();
-    spi_cmd_write(CMD_PSRAM_CS, &off, 1);
-    if (lines) *lines = rd;
-    int match = 0;
-    for (int b = 0; b < 6; b++)
-        if (((rd ^ PSRAM_BUS_EXPECT) >> b & 1u) == 0) match++;
-    return match;
-}
-
-/* Layered PSRAM datapath self-test (console 'psram-selftest' + once at boot):
-     1) STM32<->PSRAM      — psram_test(): STM32 writes+reads a pattern.
-     2) iCE40->PSRAM write — capture_selftest(): iCE40 writes a ramp, STM32 reads it.
-     3) if 2 fails: does the iCE40 even REACH the /CE net? — psram_cs_reaches().
-   Localises any fault to the STM32 side, the iCE40 write, or the iCE40 pad45->/CE
-   joint — never mis-blaming the analog ADC. */
 /* Cached result of the last psram_boot_selftest, surfaced on the console 'status'
    line (see psram_selftest_str).  Runs at boot and on 'psram-selftest'. */
 static int s_psram_selftest_rc = PSRAM_ST_NOT_RUN;
@@ -928,7 +900,7 @@ const char *psram_selftest_str(void) {
     case PSRAM_ST_OK:              return "ok";
     case PSRAM_ST_STM32_FAIL:      return "inoperable (STM32<->PSRAM)";
     case PSRAM_ST_ICE40_WRITE_FAIL:return "inoperable (iCE40 write)";
-    case PSRAM_ST_ICE40_REACH_FAIL:return "inoperable (iCE40 pad open)";
+
     default:                       return "not run";
     }
 }
@@ -1135,31 +1107,9 @@ SE_COLD void psram_boot_selftest(void) {
         return;
     }
     printf("[psram-selftest] 2) iCE40->PSRAM write   : FAIL\n");
-    uint8_t lines = 0;
-    int reach = signal_engine_psram_bus_reach(&lines);
-    if (reach < 0) {
-        printf("[psram-selftest] 3) iCE40 bus-reach     : ERR\n");
-        s_psram_selftest_rc = PSRAM_ST_ICE40_WRITE_FAIL;
-        return;
-    }
-    static const char *nm[6] = { "/CS ", "SCLK", "IO0 ", "IO1 ", "IO2 ", "IO3 " };
-    printf("[psram-selftest] 3) iCE40 bus-reach     : %d/6 lines reach the PSRAM\n", reach);
-    for (int b = 0; b < 6; b++) {
-        int got = (lines >> b) & 1, exp = (PSRAM_BUS_EXPECT >> b) & 1;
-        printf("[psram-selftest]      %s drive=%d read=%d %s\n", nm[b], exp, got,
-               got == exp ? "reaches" : "*** OPEN / not reaching ***");
-    }
-    if (reach == 6) {
-        printf("[psram-selftest]    => all iCE40 pads reach the PSRAM; the write fault is the\n"
-               "[psram-selftest]       iCE40 write timing/protocol or the PSRAM (U7). Scope during psram_ping.\n"
-               "[psram-selftest]       (FIRMWARE FIRST: the board is known-good — see psram_writer.v SCLK note.)\n");
-        s_psram_selftest_rc = PSRAM_ST_ICE40_WRITE_FAIL;
-    } else {
-        printf("[psram-selftest]    => the OPEN line(s) above don't reach the PSRAM. This is rare —\n"
-               "[psram-selftest]       the board has tested good repeatedly; re-check gateware pin map\n"
-               "[psram-selftest]       and bus_own/OE before reflowing the iCE40 pad. NOT the ADC.\n");
-        s_psram_selftest_rc = PSRAM_ST_ICE40_REACH_FAIL;
-    }
+    /* A static low CE would starve PSRAM refresh. Report the failed ramp
+       and let the normal bounded FPGA reload/retry path handle it. */
+    s_psram_selftest_rc = PSRAM_ST_ICE40_WRITE_FAIL;
 }
 
 /* ---- Quad DAC8554, analog v3r2 (dac_quad.h) ------------------------------------------------- */
@@ -1472,13 +1422,14 @@ SE_COLD void signal_engine_init(void) {
     /* GPDMA for the big capture read-backs / waveform loads.  SPI1 DMA completes
        through the SPI EOT interrupt (the GPDMA channel IRQ only arms it), so the
        SPI1 NVIC line must be enabled and routed to HAL_SPI_IRQHandler too. */
+    s_ice_dma_ok = false;
     if (dma_wait_channel_init(&hdma_ice_rx, GPDMA1_Channel0, GPDMA1_REQUEST_SPI1_RX,
                               DMA_PERIPH_TO_MEMORY, GPDMA1_Channel0_IRQn) == 0 &&
         dma_wait_channel_init(&hdma_ice_tx, GPDMA1_Channel1, GPDMA1_REQUEST_SPI1_TX,
-                              DMA_MEMORY_TO_PERIPH, GPDMA1_Channel1_IRQn) == 0) {
+                              DMA_MEMORY_TO_PERIPH, GPDMA1_Channel1_IRQn) == 0 &&
+        dma_wait_setup(&s_ice_waiter, ICE_SPI)) {
         __HAL_LINKDMA(&hspi_ice, hdmarx, hdma_ice_rx);
         __HAL_LINKDMA(&hspi_ice, hdmatx, hdma_ice_tx);
-        dma_wait_setup(&s_ice_waiter, ICE_SPI);
         HAL_NVIC_SetPriority(SPI1_IRQn, configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY, 0);
         HAL_NVIC_EnableIRQ(SPI1_IRQn);
         s_ice_dma_ok = true;
