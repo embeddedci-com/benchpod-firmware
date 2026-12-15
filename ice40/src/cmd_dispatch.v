@@ -478,7 +478,7 @@ module cmd_dispatch #(
 
     reg [4:0]  state;
     reg [7:0]  current_cmd;
-    reg [11:0] arg_count;   // the payload ADDRESS pointer, and itself the address outputs
+    wire [11:0] arg_count;   // the payload ADDRESS pointer, and itself the address outputs
                             // (wave_waddr, swd_rd_addr, i2c_reg_waddr/raddr are wires off it).
                             // Cleared at the opcode; S_REG_ADDR loads it with the register
                             // file start address.  12-bit: the widest address is the 4 KB
@@ -626,6 +626,16 @@ module cmd_dispatch #(
     // an S_COLLECT payload, and the S_REG_TGT / S_STAT_TGT byte.
     // ------------------------------------------------------------------------
     wire fsm_step = ~rst & ~cs_release & rx_valid;
+    // Increment reads on a non-final byte and writes on the subsequent
+    // strobe. CS release takes priority over either, including a final write.
+    wire read_next = (state == S_SWD_READ || state == S_REG_READ) && !last_byte;
+    wire addr_step = rx_valid ? read_next : (wave_we || i2c_reg_we);
+    lc_counter #(.W(12), .UP(1)) payload_addr (
+        .clk(clk), .rst(rst || cs_release || (rx_valid && state == S_IDLE)),
+        .load(rx_valid && state == S_REG_ADDR), .val({4'd0, rx_byte}),
+        .en(addr_step), .hold0(1'b0), .q(arg_count), .co()
+    );
+
     wire col_last = fsm_step & (state == S_COLLECT) & last_byte;
     wire tgt_byte = fsm_step & ((state == S_REG_TGT) | (state == S_STAT_TGT));
 `ifdef HAS_DAC_LOOP
@@ -655,7 +665,6 @@ module cmd_dispatch #(
         if (rst) begin
             state       <= S_IDLE;
             current_cmd <= 8'h00;
-            arg_count   <= 16'd0;
             arg_rem     <= 16'd0;
             for (i = 0; i < 9; i = i + 1) arg_buf[i] <= 8'h00;
 
@@ -756,14 +765,12 @@ module cmd_dispatch #(
             // CSn↑ resets the FSM
             if (cs_release) begin
                 state     <= S_IDLE;
-                arg_count <= 16'd0;
                 arg_rem   <= 16'd0;
                 tx_byte   <= 8'h00;
             end else if (rx_valid) begin
                 case (state)
                     S_IDLE: begin
                         current_cmd <= rx_byte;
-                        arg_count   <= 16'd0;
                         case (rx_byte)
                             OP_PING:    begin tx_byte <= 8'hA5;            state <= S_DONE; end
                             OP_VERSION: begin tx_byte <= GATEWARE_VERSION; state <= S_DONE; end
@@ -1195,7 +1202,6 @@ module cmd_dispatch #(
                         // Mirror of the length-prefixed read-back loop for the SWD reply buffer.
                         if (!last_byte) begin
                             tx_byte     <= swd_rd_data;   // swd_rd_addr = arg_count + 1 next
-                            arg_count   <= arg_count + 12'd1;
                             arg_rem     <= arg_rem   - 16'd1;
                         end else begin
                             state <= S_DONE;
@@ -1214,7 +1220,6 @@ module cmd_dispatch #(
                         state   <= S_I2C_STATUS;
                     end
                     S_REG_ADDR: begin
-                        arg_count     <= {4'd0, rx_byte};   // start address (+ READ_REGS preload)
                         state         <= S_READ_LEN0;
                     end
 
@@ -1227,7 +1232,6 @@ module cmd_dispatch #(
                     S_REG_READ: begin
                         if (!last_byte) begin
                             tx_byte       <= i2c_reg_rdata;   // i2c_reg_raddr = arg_count + 1 next
-                            arg_count     <= arg_count + 12'd1;
                             arg_rem       <= arg_rem   - 16'd1;
                         end else begin
                             state <= S_DONE;
@@ -1299,10 +1303,6 @@ module cmd_dispatch #(
 
                     default: state <= S_IDLE;
                 endcase
-            end else if (wave_we | i2c_reg_we) begin
-                // Write streams: the strobe cycle wrote the byte at arg_count; step to the
-                // next.  rx_valid is >= 16 clk apart, so this never meets a byte.
-                arg_count <= arg_count + 12'd1;
             end
         end
     end
