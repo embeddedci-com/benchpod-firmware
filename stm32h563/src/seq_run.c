@@ -2718,7 +2718,11 @@ SEQ_COLD static int tl_body(seq_run_t *r)
         /* low still waits for a gap the answer fits (without the margin): a push answered 0.2 ms before an item made
            it up to 0.6 ms late (bench round 6, items 2 ms apart: 2 late, max 516 us) */
         head = serve_head(r);
-        const uint32_t est = serve_est(head);
+        /* Before the first measured serve, a full batch can cost most of
+           a millisecond. A poll sample says nothing about a push. */
+        uint32_t est = serve_est(head);
+        if (head && head != SIZE_MAX && !est)
+            est = (uint32_t)ns_ticks(head <= SEQ_SERVE_SHORT ? 400000u : head <= 700u ? 850000u : 950000u);
         const uint64_t need = est > m ? est : m;
         const bool fits = at > now + need + ns_ticks(SEQ_TL_SERVE_NS / 2u);
         const bool low = tl->head - tl->tail <= SEQ_TL_LOW && at > now + need;
@@ -2745,6 +2749,18 @@ SEQ_COLD static int tl_body(seq_run_t *r)
             r->pump_in = 0;
             r->cold = true;
             return 1;   /* again: what came in meanwhile is answered first */
+        }
+        /* Once the last admission check is over, let USB and the network
+           finish their handoff. No new work can be admitted by this wait.
+           Keep the final 160 us for wakeup, cache warmup and the step. */
+        const uint64_t final = ns_ticks(160000u) +
+            (st->level == SEQ_LV_BOUNDED ? ns_ticks(st->comp_ns) + GUARD_TICKS : 0u);
+        if (st->level != SEQ_LV_HARD && at <= now + w + ns_ticks(SEQ_WAKE_MIN_NS) &&
+            at > now + final + ns_ticks(SEQ_WAKE_MIN_NS)) {
+            r->h.sleep_until(r->h.ctx, (uint32_t)(at - final));
+            clock_sync(r);
+            r->pump_in = 0;
+            r->cold = true;
         }
     }
     st->t = at > r->t0 ? at - r->t0 : 0u;   /* from the body's t0, as the executor has them */

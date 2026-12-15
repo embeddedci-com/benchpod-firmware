@@ -76,6 +76,19 @@ static const char *skip_member(const char *json, const char *p) {
    disagree about what the command says.  No allocation, one pass, no recursion. */
 static const char *find_key(const char *json, const char *key, int *status) {
     if (status) *status = BP_JSON_OK;
+#ifdef STM32H563xx
+    if (hw_worker_is_current())
+#endif
+    {
+        const bp_json_scope_t *scope = active;
+        if (scope && scope->json == json && scope->count) {
+            const size_t len = strlen(key);
+            for (size_t i = 0; i < scope->count; ++i)
+                if (scope->fields[i].len == len && !memcmp(scope->fields[i].key, key, len))
+                    return scope->fields[i].value;
+            return NULL;
+        }
+    }
     const char *p = skip_ws(json);
     if (*p != '{') return NULL;
     p++;
@@ -119,7 +132,10 @@ static int check(const char *json, char *dup_key, size_t cap, bp_json_scope_t *s
     for (;;) {
         p = skip_ws(p);
         if (*p == ',') { p++; continue; }
-        if (*p == '}') return BP_JSON_OK;
+        if (*p == '}') {
+            if (scope && n <= BP_JSON_INDEX_KEYS) scope->count = n;
+            return BP_JSON_OK;
+        }
         if (*p != '"') return BP_JSON_MALFORMED;
         const char *k = ++p;
         while (*p && *p != '"') { if (*p == '\\' && p[1]) p++; p++; }
@@ -137,6 +153,11 @@ static int check(const char *json, char *dup_key, size_t cap, bp_json_scope_t *s
                 }
                 return BP_JSON_DUP_KEY;
             }
+        }
+        if (scope && n < BP_JSON_INDEX_KEYS) {
+            scope->fields[n].key = k;
+            scope->fields[n].len = len;
+            scope->fields[n].value = p;
         }
         if (n < BP_JSON_MAX_KEYS) { ks[n] = k; kl[n] = len; n++; }
         const char *start = p;

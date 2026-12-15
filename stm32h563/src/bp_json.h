@@ -43,7 +43,11 @@ int bp_json_check(const char *json, char *dup_key, size_t cap);
 /* The worker can reuse the first array boundary from duplicate checking
    during one dispatch (notably a timeline's items). Keep the line immutable
    until leave, including on error. Scopes may nest. */
+/* Reuse key spans only for a complete, duplicate-free small object. */
+#define BP_JSON_INDEX_KEYS 8u
 typedef struct bp_json_scope {
+    struct { const char *key, *value; size_t len; } fields[BP_JSON_INDEX_KEYS];
+    size_t count;
     const char *json, *array, *end;
     struct bp_json_scope *previous;
 } bp_json_scope_t;
