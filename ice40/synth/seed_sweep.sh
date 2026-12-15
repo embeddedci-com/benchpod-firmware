@@ -1,6 +1,6 @@
 #!/bin/sh
 # Place-and-route one synthesized image on a range of seeds and print a table:
-#   seed  result  clk48_MHz  clk_MHz  x48_ns  x24_ns
+#   seed  result  clk48_MHz  clk_MHz  x48_ns  x24_ns  route_ns  setup_est_ns
 # (x48_ns: nextpnr's max delay of the clk -> clk48 paths.  clocks.py declares the two unrelated,
 #  so nextpnr does not time these gearbox paths; they must fit in one clk48 period minus how far
 #  clk lags clk48 through its divider flop and global buffer.)
@@ -20,7 +20,7 @@
 #
 # Run it on the FINAL netlist (after the GATEWARE_VERSION bump, which re-rolls placement), in each
 # toolchain that builds the image (make -C ice40 seed-sweep; CI: the ice40-seed-sweep workflow).
-# PIN_CLKDIV=1 in the environment adds the Makefile's opt-in divider pin (pin_clkdiv.py); it is
+# PIN_CLKDIV=0 disables the v76 divider pin for comparison sweeps. It is
 # also in the header line of the table.  NEXTPNR_EXTRA="--opt-timing" adds a nextpnr flag for a trial
 # (header line too; not what the Makefile builds).  Same nextpnr flags as the Makefile's pnr macro, so a seed's result here is its result there.
 set -eu
@@ -43,7 +43,7 @@ if [ "${1:-}" = --one ]; then
   s=$2
   log=$out/$s.log
   pin=
-  [ "${PIN_CLKDIV:-0}" = 1 ] && pin="--pre-pack pin_clkdiv.py"
+  [ "${PIN_CLKDIV:-1}" = 1 ] && pin="--pre-pack pin_clkdiv.py"
   # NEXTPNR_EXTRA: extra nextpnr flags for a trial (unquoted on purpose: word splitting)
   extra=${NEXTPNR_EXTRA:-}
   if LAG_OUT="$out/$s.lag" nextpnr-ice40 --post-route synth/clkdiv_lag.py --up5k --package sg48 --pcf vbench_pod.pcf --pcf-allow-unconstrained \
@@ -93,7 +93,7 @@ export SWEEP_JSON=$json SWEEP_OUT=$out
 # rolling pool: at most $jobs nextpnr runs at a time, a new seed starts as soon as one finishes
 seq "$first" "$last" | xargs -P "$jobs" -I{} sh "$self" --one {}
 
-echo "# $json: seeds $first..$last, MIN_CLK48_MHZ=$MIN_CLK48_MHZ MIN_CLK_MHZ=$MIN_CLK_MHZ MAX_X48_NS=$MAX_X48_NS MAX_X24_NS=$MAX_X24_NS PIN_CLKDIV=${PIN_CLKDIV:-0}${NEXTPNR_EXTRA:+ NEXTPNR_EXTRA=$NEXTPNR_EXTRA} ($(yosys -V 2>/dev/null | cut -d' ' -f1-2))"
+echo "# $json: seeds $first..$last, MIN_CLK48_MHZ=$MIN_CLK48_MHZ MIN_CLK_MHZ=$MIN_CLK_MHZ MAX_X48_NS=$MAX_X48_NS MAX_X24_NS=$MAX_X24_NS PIN_CLKDIV=${PIN_CLKDIV:-1}${NEXTPNR_EXTRA:+ NEXTPNR_EXTRA=$NEXTPNR_EXTRA} ($(yosys -V 2>/dev/null | cut -d' ' -f1-2))"
 if [ -n "${RAW:-}" ]; then
   cat "$out"/*.res
   exit 0

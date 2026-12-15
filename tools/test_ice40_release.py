@@ -30,6 +30,7 @@ class Ice40ReleaseTest(unittest.TestCase):
         (ice40 / "src" / "top_v2.v").write_text("engine_block #(.GATEWARE_VERSION(8'd47)) e ();\n")
         (ice40 / "src" / "a.vh").write_text("`define A 1\n")
         (ice40 / "vbench_pod.pcf").write_text("set_io clk48 35\n")
+        (ice40 / "pin_clkdiv.py").write_text("# pin divider\n")
         (ice40 / "clocks.py").write_text("ctx.addClock('clk48', 48)\n")
         (ice40 / "synth" / "sb_mac16_keep.v").write_text("module SB_MAC16_KEEP; endmodule\n")
         (ice40 / "synth" / "check_dsp.py").write_text("\n")
@@ -61,6 +62,26 @@ class Ice40ReleaseTest(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             rel.cmd_promote(self.args(**kw))
         return out.getvalue()
+
+    def test_divider_report(self):
+        src = rel.ICE40 / "src" / "top_v2.v"
+        src.write_text(src.read_text().replace("8'd47", "8'd76"))
+        for kind in rel.IMAGES:
+            img = rel.image_path(kind)
+            pathlib.Path(str(img) + ".gwversion").write_text("76")
+            img.touch()
+            seed = getattr(self.args(), f"seed_{kind}")
+            pathlib.Path(str(rel.pnr_log(kind)) + ".lag").write_text(
+                f"route_ns 1.099 hops 2\nplaced_seed {seed} pin_clkdiv 1\n")
+        with self.assertRaisesRegex(SystemExit, "divider report"):
+            self.promote()
+        flags = FLAGS["pnr_flags"] + " --pre-pack pin_clkdiv.py"
+        with self.assertRaisesRegex(SystemExit, "divider report"):
+            self.promote(pnr_flags=flags, seed_loop="99")
+        self.promote(pnr_flags=flags)
+        self.assertEqual(rel.read_manifest()["loop.divider_route_ns"], "1.099")
+        (rel.ICE40 / "pin_clkdiv.py").write_text("# different placement\n")
+        self.assertTrue(rel.check())
 
     def test_promote_records_toolchain_and_flags(self):
         self.promote()

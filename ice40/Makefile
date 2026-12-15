@@ -68,10 +68,9 @@ DEEP_DEFINES = -DUSE_DEEP_REPLAY
 # v54: the emulation image (the emulated sensors; no control loop, no deep replay). src/image_config.vh.
 EMU_DEFINES = -DUSE_EMULATION
 # Per-clock timing constraints for the two v2 clock domains (clk48 / clk).
-# PIN_CLKDIV=1 (opt-in, default off: builds are unchanged) also pins the clk divider flop and its
-# SB_GB (pin_clkdiv.py), which makes clk's lag behind clk48 constant.  Turn it on with a
-# GATEWARE_VERSION bump, then re-sweep seeds; see ../docs/design/ice40-seed-history.md.
-PIN_CLKDIV ?= 0
+# Keep the divider near its global buffer (v76). Use PIN_CLKDIV=0 only
+# for comparison sweeps. See docs/design/ice40-seed-history.md.
+PIN_CLKDIV ?= 1
 PREPACK = --pre-pack clocks.py$(if $(filter 1,$(PIN_CLKDIV)), --pre-pack pin_clkdiv.py)
 # Pinned PnR seeds.  Every image has its own netlist and so its own pinned seed: placement, not
 # the 24 MHz `clk` target, is what moves from seed to seed, and the clk48 margin and the untimed
@@ -209,6 +208,7 @@ define pnr
 	      echo "ERROR: PNR_STRICT=1: $(2) failed the placement gate ($$bad)."; \
 	      exit 1; \
 	    fi; \
+	    echo "placed_seed $$s pin_clkdiv $(PIN_CLKDIV)" >> $$log.lag; \
 	    exit 0; \
 	  fi; \
 	  rm -f $(2).tmp; \
@@ -288,7 +288,15 @@ $(OUT).json: $(SRC) $(SYNTH_AUX)
 # --pcf-allow-unconstrained: a board .pcf may intentionally leave some ports
 # (e.g. DAC/ADC on a board whose analog wiring isn't pinned down yet)
 # unconstrained — nextpnr auto-places those on free pins instead of erroring.
-$(OUT).asc: $(OUT).json $(PCF)
+# Record flags as an input. A divider or seed change must reroute even
+# when the logic netlist is unchanged. Preserve mtime on identical runs.
+.PHONY: force-pnr-config
+PNR_INPUTS = $(PCF) clocks.py pin_clkdiv.py synth/clkdiv_lag.py synth/timing_report.py $(OUT).pnr.config
+$(OUT).pnr.config: force-pnr-config
+	@echo "$(NEXTPNR_FLAGS) $(SEED) $(SEED_LOOP) $(SEED_DEEP) $(SEED_EMU) $(PNR_STRICT) $(MIN_CLK48_MHZ) $(MIN_CLK_MHZ) $(MAX_X48_NS) $(MAX_X24_NS)" > $@.tmp
+	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
+
+$(OUT).asc: $(OUT).json $(PNR_INPUTS)
 	$(call pnr,$(OUT).json,$(OUT).asc,$(SEED),$(SEED_FALLBACK))
 
 $(OUT).bin: $(OUT).asc
@@ -301,14 +309,14 @@ $(OUT).bin: $(OUT).asc
 # different netlist (USE_DEEP_REPLAY), so each needs its OWN placing+clk48 seed.
 # NOTE: keep these assignments free of trailing comments — the value is compared against the
 # seed actually used, and make would keep the trailing whitespace in it.
-# v75, Yosys 0.71. Pins and fallbacks meet all four release gates
-# in both toolchains (Linux sweeps 49589354259 and 49593687027). See docs/design/ice40-seed-history.md.
-SEED_LOOP ?= 57
-SEED_LOOP_FALLBACK ?= 45 43
+# v76, Yosys 0.71, pinned clkdiv. All three first choices pass
+# the preferred gates on macOS and Linux (sweep 49612782575).
+SEED_LOOP ?= 26
+SEED_LOOP_FALLBACK ?= 15 8
 SEED_DEEP ?= 51
-SEED_DEEP_FALLBACK ?= 35 28 9
-SEED_EMU ?= 59
-SEED_EMU_FALLBACK ?= 43 11 44
+SEED_DEEP_FALLBACK ?= 5 1
+SEED_EMU ?= 7
+SEED_EMU_FALLBACK ?= 8 3 5
 MULTI = $(OUT)_multi.bin
 # The GATEWARE_VERSION the images are built with, read from the source they are built from and
 # written next to each .bin (<image>.bin.gwversion). The firmware embeds it so a pod can tell
@@ -321,15 +329,15 @@ $(OUT)_deep.json: $(SRC) $(SYNTH_AUX)
 	$(call synth,$(DEEP_DEFINES),$@)
 $(OUT)_emu.json: $(SRC) $(SYNTH_AUX)
 	$(call synth,$(EMU_DEFINES),$@)
-$(OUT)_loop.bin: $(OUT)_loop.json $(PCF)
+$(OUT)_loop.bin: $(OUT)_loop.json $(PNR_INPUTS)
 	$(call pnr,$<,$(OUT)_loop.asc,$(SEED_LOOP),$(SEED_LOOP_FALLBACK))
 	icepack $(OUT)_loop.asc $@
 	echo $(GW_VERSION) > $@.gwversion
-$(OUT)_deep.bin: $(OUT)_deep.json $(PCF)
+$(OUT)_deep.bin: $(OUT)_deep.json $(PNR_INPUTS)
 	$(call pnr,$<,$(OUT)_deep.asc,$(SEED_DEEP),$(SEED_DEEP_FALLBACK))
 	icepack $(OUT)_deep.asc $@
 	echo $(GW_VERSION) > $@.gwversion
-$(OUT)_emu.bin: $(OUT)_emu.json $(PCF)
+$(OUT)_emu.bin: $(OUT)_emu.json $(PNR_INPUTS)
 	$(call pnr,$<,$(OUT)_emu.asc,$(SEED_EMU),$(SEED_EMU_FALLBACK))
 	icepack $(OUT)_emu.asc $@
 	echo $(GW_VERSION) > $@.gwversion
@@ -706,7 +714,7 @@ test: phaseskew timingstress timestamp48test i2cemutest uarttest cdctest dactest
 clean:
 	# no underscore in the glob: also catches legacy non-suffixed artifacts
 	# (bench_pod_fpga.json/.asc/.bin) from before the per-board naming scheme.
-	rm -f $(PROJECT)*.json $(PROJECT)*.asc $(PROJECT)*.bin $(PROJECT)*.pnr.log $(PROJECT)*.pnr.log.lag
+	rm -f $(PROJECT)*.json $(PROJECT)*.asc $(PROJECT)*.bin $(PROJECT)*.pnr.log $(PROJECT)*.pnr.log.lag $(PROJECT)*.pnr.config
 
 help:
 	@echo "Usage: make [target]        (BOARD defaults to vbench_pod, the STM32 carrier)"
