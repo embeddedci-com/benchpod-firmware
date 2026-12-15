@@ -701,3 +701,45 @@ including 82 deferred edges and 90 two-output restores. Direct latency was
 1.333 µs and the largest absolute timestamp error was 0.115 µs. All seven
 SDK checks passed, including deep DAC replay during capture. The promoted
 binaries match the three tested firmware blobs byte for byte.
+
+## v73 with Yosys 0.71 (2026-12-14)
+
+The command payload address uses the existing carry counter. The bus transmit
+RAM can omit read-first emulation because a same-address push clears the
+registered valid bit. The reply RAM keeps its original read semantics.
+The I²C emulator decodes SDA and SCL by pin, and DAC saturation checks
+the two sign bits. The LA bank keeps the old priority chain. A trial with
+separate write enables used more packed cells.
+
+The first DAC timer put the arm and reset signals on a 16-bit carry path.
+Only 5 of the first 28 completed local loop placements met all four gates.
+Two 8-bit counters now load together. A borrow enables the upper byte.
+The registered zero flag and the number of idle cycles stay unchanged.
+
+ABC9 uses the Yosys 0.71 iCE40 mapping sequence with three area-flow and
+four exact-area iterations. Revisit synth/area.abc when upgrading Yosys.
+The promoted source hash includes the script.
+
+| Image | v72 LUTs | v73 LUTs | v72 cells | v73 cells | Cells freed |
+|---|---:|---:|---:|---:|---:|
+| Loop | 3288 | 3238 | 4619 | 4549 | 70 |
+| Deep | 3162 | 3072 | 4341 | 4234 | 107 |
+| Emulation | 3496 | 3460 | 4750 | 4716 | 34 |
+
+Seeds 1 through 64, local Homebrew and [Linux OSS CAD Suite](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/49462037743).
+Both clocks must reach 50 and 25.5 MHz respectively. Both crossings must stay at or below 15 ns.
+
+| Image | Local passes | Linux passes | Joint passes | Pin | Fallbacks |
+|---|---:|---:|---:|---:|---|
+| loop | 41 | 43 | 29 | 34 | 59, 43 |
+| deep | 29 | 25 | 12 | 19 | 37, 14, 40 |
+| emu | 59 | 59 | 55 | 61 | 35, 40, 19 |
+
+| Image | Seed | Toolchain | clk48 MHz | clk MHz | clk → clk48 ns | clk48 → clk ns |
+|---|---:|---|---:|---:|---:|---:|
+| loop | 34 | local | 58.39 | 29.08 | 13.32 | 5.68 |
+| loop | 34 | Linux | 54.09 | 28.86 | 13.52 | 10.01 |
+| deep | 19 | local | 57.29 | 29.10 | 13.39 | 8.08 |
+| deep | 19 | Linux | 54.95 | 27.27 | 13.83 | 5.68 |
+| emu | 61 | local | 61.45 | 30.66 | 10.41 | 5.68 |
+| emu | 61 | Linux | 60.45 | 29.28 | 13.09 | 5.03 |
