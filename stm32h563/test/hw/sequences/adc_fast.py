@@ -63,9 +63,11 @@ def check_host_clock(bp):
     active = np.ptp(centered, axis=1) > 800
     events = (np.flatnonzero(active[1:] != active[:-1]) + 1) * 100
     require(len(events) == len(stamps), f"expected 16 DAC transitions, saw {len(events)}")
-    rate = np.polyfit(np.array(stamps) - stamps[0], events, 1)[0]
+    elapsed = np.array(stamps) - stamps[0]
+    rate = np.polyfit(elapsed, events, 1)[0]
     print(f"Host clock {rate:.2f} S/s over {len(events)} transitions")
-    require(abs(rate / (24_000_000 / 54) - 1) < 0.005, "host rate mismatch")
+    require(abs(rate / (24_000_000 / 54) - 1) < 0.005,
+            f"host rate mismatch: {rate}, send times {elapsed}, observed samples {events}")
 
 
 def run(bp):
@@ -93,9 +95,18 @@ def run(bp):
             with bp.generate("square", freq_hz=1000, amplitude=0.8, offset=1.5, route=False):
                 result = wire.run({}, async_=False, timeout_s=10, options={"capture": capture})
             c = result.get("capture") or {}
-            require(result.get("status") == "done" and c.get("adc_samples", 0) > 1000
-                    and c.get("la_samples", 0) > 8000 and c.get("la_rate_hz") == 3_000_000 and not c.get("error")
-                    and abs(c.get("adc_rate_hz", 0) - 24_000_000 / 54) < 1, str(result)[:500])
+            require(result.get("status") == "done" and not c.get("error") and not c.get("truncated"),
+                    str((result.get("faults"), c))[:800])
+            # A sleep-only program has no scheduled steps. The window is
+            # anchored to t0, not to the return time of the program.
+            require(c["pre_us"] == 100 and c["post_us"] == 2000, str(c))
+            # seq_cap_plan includes the first sample at or beyond the end.
+            # LA sample 0 starts at -100 us, ADC sample 0 follows 46 clocks later.
+            for stream, divider in (("la", 8), ("adc", 54)):
+                clocks = 2100 * 24 - (divider - 8)
+                require(abs(c[f"{stream}_rate_hz"] - 24_000_000 / divider) < 1, str(c))
+                require(c[f"{stream}_samples"] == clocks // divider + 2, str(c))
+            print(f"Concurrent LA {c['la_samples']} ADC {c['adc_samples']} samples")
         bp.analog_path("cal1")
         check_host_clock(bp)
     print("PASS fast ADC")
