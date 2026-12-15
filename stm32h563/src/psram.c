@@ -29,8 +29,7 @@
 #include "ice40_flash.h"
 #include "pico_compat.h"
 #include "stm32h5xx_hal.h"
-#include "xfer.h"        /* XFER_OK */
-#include "dma_wait.h"    /* GPDMA completion for the read data phase */
+#include "psram_timing.h"
 #include "bus_owner.h"   /* owner token + depth for the shared bus */
 #include "xspi_guard.h"  /* indirect commands while the W25Q is memory-mapped */
 #include "psram_regions.h"   /* an STM32 write may land on the last capture */
@@ -49,44 +48,18 @@
 
 #define PSRAM_AF_CLK   GPIO_AF9_OCTOSPI1
 #define PSRAM_AF_IO    GPIO_AF10_OCTOSPI1
-/* Read data phase is DMA (fast FIFO drain), so a big burst clears in ~20 us of
-   CS-low — at/under the ~34 us the old 64-B CPU path already ran safely, but
-   moving 8x the data per HAL_XSPI_Command.  Writes are CPU/blocking + diagnostic
-   only, so they keep the small 64-B burst.  Operation clock is raised to 50 MHz
-   after init (shortens CS-low → tCEM margin; the rate is clock-independent — it's
-   the per-chunk overhead that dominates, see psram_bench). */
-#define TCEM_CHUNK_WRITE   64u    /* CPU write burst — keep CS-low short          */
-#define PSRAM_READ_CHUNK  512u    /* DMA read burst (tuned via psram-bench)       */
-#define PSRAM_OP_PRESCALER  4u    /* 250/(4+1) = 50 MHz operation clock (0xEB ok) */
-static uint32_t s_tcem_chunk = PSRAM_READ_CHUNK;   /* read burst (psram-chunk)    */
-#define QREAD_DUMMY    6u      /* APS6404 fast-quad-read (0xEB) wait cycles */
-
+/* The old second HAL_XSPI_Init skipped setup on a READY handle. Preserve
+ * the actual /10 clock shared with the flash and iCE40 slave loader. */
+#define PSRAM_BOOT_PRESCALER 9u
+static uint32_t s_tcem_chunk = PSRAM_MAX_BURST;
 static XSPI_HandleTypeDef hxspi;
-
-/* ---- read DMA (GPDMA1 ch4) ------------------------------------------------
-   The read data phase was CPU-bound: HAL_XSPI_Receive drains the FIFO in a byte
-   polling loop (~0.37 us/byte, clock-independent → ~2.7 MB/s ceiling).  DMA
-   drains it at the bus rate instead, and (bonus) shortens CS-low time so bigger
-   tCEM-safe chunks fit.  Only the read (0xEB) uses DMA; the rare writes and the
-   tiny init reads (ID/reset, < PSRAM_DMA_MIN) stay blocking, as does everything
-   before the RTOS scheduler starts (dma_sched_ready()==false). */
-#ifndef PSRAM_USE_DMA
-#define PSRAM_USE_DMA   1
-#endif
-#define PSRAM_DMA_MIN   32u    /* reads smaller than this stay blocking */
-
-static DMA_HandleTypeDef hdma_psram;
-static dma_waiter_t      s_psram_waiter;
-static bool              s_psram_dma_ok;
-
 void *psram_xspi(void) { return &hxspi; }
+#define CS_HIGH() HAL_GPIO_WritePin(PSRAM_CS_PORT, PSRAM_CS_PIN, GPIO_PIN_SET)
 
-/* From the OCTOSPI1 completion ISR (dma_wait.h on_done): the read is complete, end the CS-low
-   window now instead of when the waiting task next gets the CPU. */
-static void psram_dma_done(void) { HAL_GPIO_WritePin(PSRAM_CS_PORT, PSRAM_CS_PIN, GPIO_PIN_SET); }
-
-#define CS_LOW()   HAL_GPIO_WritePin(PSRAM_CS_PORT, PSRAM_CS_PIN, GPIO_PIN_RESET)
-#define CS_HIGH()  HAL_GPIO_WritePin(PSRAM_CS_PORT, PSRAM_CS_PIN, GPIO_PIN_SET)
+static uint32_t burst_limit(void)
+{
+    return psram_limit(HAL_RCC_GetHCLKFreq(), hxspi.Init.ClockPrescaler);
+}
 
 /* ---- pin setup -------------------------------------------------------- */
 /* One pin's mode in its registers, as HAL_GPIO_Init sets them for these modes (no EXTI): mode 1 output push-pull, 2 AF
@@ -245,69 +218,78 @@ void psram_ce_probe_end(void)
     pins_to_stm32();       /* restore: PG0=1, OCTOSPI AF, PSRAM CS driven high */
 }
 
-/* ---- low-level OCTOSPI indirect transfer (GPIO-CS framed) -------------
- * The data phase below is intentionally BLOCKING, not GPDMA — unlike SPI1/SPI4.
- * Every psram_read/psram_write call is split by the tCEM loop into ≤TCEM_CHUNK
- * (64-byte) CS-low bursts, so the largest transfer the HAL ever sees is 64 B.
- * At the 25 MHz quad clock a 64-byte burst is ~5 µs, and HAL_XSPI_Receive already
- * moves the whole burst in ONE call (there is no per-byte HAL overhead like the
- * SPI1 read-loop had).  Driving each 64-byte burst over DMA would add an ISR +
- * completion-semaphore + context-switch (~a few µs) PER burst — comparable to
- * the transfer itself — making the deep read-back slower for no throughput gain.
- * DMA cannot span bursts either: the CS is a GPIO toggled between chunks (PE4 is
- * not the controller NCS), which DMA can't drive.  So blocking is the correct
- * choice here; the tCEM chunk is below the DMA break-even.  (If TCEM_CHUNK could
- * ever grow far past ~256 B this decision should be revisited.) */
+/* GPIO CE cannot be released automatically by OCTOSPI. Keep setup, copies,
+ * abort and XIP transitions outside the pulse. Use the 4-byte FIFO threshold
+ * instead of HAL byte polling or waiting for DMA completion interrupts.
+ * The system timebase enables CYCCNT before PSRAM initialization. */
 static int xspi_xfer(uint8_t instr, uint32_t inst_mode, uint32_t addr_mode,
                      uint32_t addr, uint32_t data_mode, uint32_t dummy,
                      uint8_t *buf, uint32_t len, int is_read)
 {
-    XSPI_RegularCmdTypeDef c = {0};
-    c.OperationType = HAL_XSPI_OPTYPE_COMMON_CFG;
-    c.Instruction = instr;
-    c.InstructionMode = inst_mode;
-    c.InstructionWidth = HAL_XSPI_INSTRUCTION_8_BITS;
-    c.AddressMode = addr_mode;
-    c.Address = addr;
-    c.AddressWidth = HAL_XSPI_ADDRESS_24_BITS;
-    c.DataMode = data_mode;
-    c.DataLength = len;
-    c.DummyCycles = dummy;
+    uint32_t words[PSRAM_MAX_BURST / 4u];
+    GPIO_TypeDef *port = PSRAM_CS_PORT;
+    const uint32_t pin = PSRAM_CS_PIN;
+    XSPI_TypeDef *x = hxspi.Instance;
+    const uint32_t budget = (SystemCoreClock / 1000000u) * 13u / 2u;
+    if (!x || !budget || !(DWT->CTRL & DWT_CTRL_CYCCNTENA_Msk) ||
+        !(CoreDebug->DEMCR & CoreDebug_DEMCR_TRCENA_Msk) ||
+        len > sizeof(words) || (len && !buf)) return -1;
+    if (len && !is_read) memcpy(words, buf, len);
 
-    /* tCEM: the APS6404L must see CS high within ~8 us. A task switch while CS is low (the
-       worker is time-sliced with the net task) used to stretch that to a whole time slice or more, so the
-       scheduler is held off from CS-low until the data phase is either done (blocking) or
-       running on DMA, whose completion ISR raises CS itself (psram_dma_done). Interrupts still
-       run; they are microseconds. */
-    /* Leave memory-mapped mode first when the W25Q is mapped for XIP (xspi_guard.h). */
     const xspi_guard_tok_t g = xspi_guard_enter();
-    if (!g.ok) { xspi_guard_exit(g); return -1; }
-    const bool sched = dma_sched_ready();
-    const bool use_dma = is_read && s_psram_dma_ok && len >= PSRAM_DMA_MIN && sched;
-    if (use_dma) dma_wait_arm(&s_psram_waiter);
-    if (sched) vTaskSuspendAll();
-    CS_LOW();
-    HAL_StatusTypeDef s = HAL_XSPI_Command(&hxspi, &c, HAL_XSPI_TIMEOUT_DEFAULT_VALUE);
-    bool dma_started = false;
-    if (s == HAL_OK && len) {
-        if (use_dma) {
-            dma_started = HAL_XSPI_Receive_DMA(&hxspi, buf) == HAL_OK;
-            if (!dma_started)   /* couldn't start DMA — fall back to blocking */
-                s = HAL_XSPI_Receive(&hxspi, buf, HAL_XSPI_TIMEOUT_DEFAULT_VALUE);
+    int result = -1;
+    if (!g.ok) goto out;
+    uint32_t irq = __get_PRIMASK();
+    __disable_irq();
+    if (hxspi.State != HAL_XSPI_STATE_READY || (x->SR & XSPI_SR_BUSY) ||
+        (x->DCR2 & XSPI_DCR2_PRESCALER) != hxspi.Init.ClockPrescaler) {
+        __set_PRIMASK(irq);
+        goto out;
+    }
+    x->FCR = XSPI_FCR_CTCF | XSPI_FCR_CTEF;
+    MODIFY_REG(x->CR, XSPI_CR_FMODE | XSPI_CR_MSEL, is_read ? XSPI_CR_FMODE_0 : 0u);
+    if (len) x->DLR = len - 1u;
+    x->CCR = inst_mode | addr_mode | data_mode |
+             (addr_mode ? HAL_XSPI_ADDRESS_24_BITS : 0u);
+    MODIFY_REG(x->TCR, XSPI_TCR_DCYC, dummy);
+
+    uint32_t off = 0;
+    uint32_t start = DWT->CYCCNT;
+    port->BSRR = pin << 16;
+    __DSB();
+    x->IR = instr;
+    if (addr_mode) x->AR = addr;
+    for (;;) {
+        uint32_t sr = x->SR;
+        if ((sr & XSPI_SR_TEF) || DWT->CYCCNT - start >= budget) break;
+        if (off == len) {
+            if (!(sr & XSPI_SR_TCF)) continue;
+            result = 0;
+            break;
+        }
+        /* At end-of-read TCF can leave fewer than four bytes in FIFO. */
+        if (!(sr & XSPI_SR_FTF) && !(is_read && (sr & XSPI_SR_TCF))) continue;
+        if (is_read && !(sr & XSPI_SR_FLEVEL)) continue;
+        if (len - off >= 4u) {
+            if (is_read) words[off / 4u] = x->DR;
+            else x->DR = words[off / 4u];
+            off += 4u;
         } else {
-            s = is_read ? HAL_XSPI_Receive(&hxspi, buf, HAL_XSPI_TIMEOUT_DEFAULT_VALUE)
-                        : HAL_XSPI_Transmit(&hxspi, buf, HAL_XSPI_TIMEOUT_DEFAULT_VALUE);
+            volatile uint8_t *dr = (volatile uint8_t *)&x->DR;
+            if (is_read) ((uint8_t *)words)[off] = *dr;
+            else *dr = ((uint8_t *)words)[off];
+            ++off;
         }
     }
-    if (!dma_started) CS_HIGH();
-    if (sched) (void)xTaskResumeAll();
-    if (dma_started && dma_wait_block(&s_psram_waiter, 100) != XFER_OK) {
-        HAL_XSPI_Abort(&hxspi);
-        s = HAL_ERROR;
-    }
-    CS_HIGH();   /* already high after DMA (the ISR raised it); covers the abort path */
+    port->BSRR = pin;
+    __DSB();
+    __set_PRIMASK(irq);
+    if (result) HAL_XSPI_Abort(&hxspi);
+    else x->FCR = XSPI_FCR_CTCF;
+out:
     xspi_guard_exit(g);
-    return (s == HAL_OK) ? 0 : -1;
+    if (!result && is_read && len) memcpy(buf, words, len);
+    return result;
 }
 
 static int cmd_simple(uint8_t instr)   /* single-line, instruction only */
@@ -339,8 +321,10 @@ void psram_reset_to_spi(void)
 
 int psram_read(uint32_t addr, uint8_t *buf, uint32_t len)   /* QPI 0xEB, chunked */
 {
-    for (uint32_t off = 0; off < len; off += s_tcem_chunk) {
-        uint32_t n = (len - off < s_tcem_chunk) ? (len - off) : s_tcem_chunk;
+    const uint32_t chunk = psram_chunk(s_tcem_chunk, burst_limit());
+    if (!chunk) return -1;
+    for (uint32_t off = 0; off < len; off += chunk) {
+        uint32_t n = len - off < chunk ? len - off : chunk;
         if (xspi_xfer(0xEB, HAL_XSPI_INSTRUCTION_4_LINES, HAL_XSPI_ADDRESS_4_LINES,
                       addr + off, HAL_XSPI_DATA_4_LINES, QREAD_DUMMY,
                       buf + off, n, 1) != 0)
@@ -352,8 +336,10 @@ int psram_read(uint32_t addr, uint8_t *buf, uint32_t len)   /* QPI 0xEB, chunked
 int psram_write(uint32_t addr, const uint8_t *buf, uint32_t len)  /* QPI 0x38; bus must be acquired */
 {
     psram_regions_dirty(addr, len, "a PSRAM write by the firmware");   /* callers may name it first */
-    for (uint32_t off = 0; off < len; off += TCEM_CHUNK_WRITE) {
-        uint32_t n = (len - off < TCEM_CHUNK_WRITE) ? (len - off) : TCEM_CHUNK_WRITE;
+    const uint32_t chunk = burst_limit();
+    if (!chunk) return -1;
+    for (uint32_t off = 0; off < len; off += chunk) {
+        uint32_t n = len - off < chunk ? len - off : chunk;
         if (xspi_xfer(0x38, HAL_XSPI_INSTRUCTION_4_LINES, HAL_XSPI_ADDRESS_4_LINES,
                       addr + off, HAL_XSPI_DATA_4_LINES, 0,
                       (uint8_t *)(buf + off), n, 0) != 0)
@@ -407,11 +393,15 @@ PSRAM_COLD int psram_init(void)
        wait cycles, so an over-fast clock samples SO before the PSRAM drives it
        and reads 0xFF.  /10 = 25 MHz stays in spec for every command we issue
        (0xEB/0x38 allow 84-133 MHz) with margin for the shared, series-R bus. */
-    hxspi.Init.ClockPrescaler = 9;
+    hxspi.Init.ClockPrescaler = PSRAM_BOOT_PRESCALER;
     hxspi.Init.SampleShifting = HAL_XSPI_SAMPLE_SHIFT_NONE;
     hxspi.Init.DelayHoldQuarterCycle = HAL_XSPI_DHQC_DISABLE;
     hxspi.Init.ChipSelectBoundary = HAL_XSPI_BONDARYOF_NONE;
-    if (HAL_XSPI_Init(&hxspi) != HAL_OK) {
+    const xspi_guard_tok_t guard = xspi_guard_enter();
+    int ready = guard.ok && HAL_XSPI_Init(&hxspi) == HAL_OK &&
+                HAL_XSPI_SetClockPrescaler(&hxspi, PSRAM_BOOT_PRESCALER) == HAL_OK;
+    xspi_guard_exit(guard);
+    if (!ready) {
         LOG_E("[psram] OCTOSPI init failed\n");
         return -1;
     }
@@ -428,13 +418,12 @@ PSRAM_COLD int psram_init(void)
        first (recovers a QPI-stuck device, datasheet Fig.18), then in single-line
        framing (the normal power-up SPI case).  A quad command sent to an SPI-mode
        device is just an aborted partial command on CS-high — harmless. */
-    xspi_xfer(0x66, HAL_XSPI_INSTRUCTION_4_LINES, HAL_XSPI_ADDRESS_NONE, 0,
-              HAL_XSPI_DATA_NONE, 0, NULL, 0, 0);   /* QPI RSTEN */
-    xspi_xfer(0x99, HAL_XSPI_INSTRUCTION_4_LINES, HAL_XSPI_ADDRESS_NONE, 0,
-              HAL_XSPI_DATA_NONE, 0, NULL, 0, 0);   /* QPI RST  */
+    if (xspi_xfer(0x66, HAL_XSPI_INSTRUCTION_4_LINES, HAL_XSPI_ADDRESS_NONE, 0,
+                  HAL_XSPI_DATA_NONE, 0, NULL, 0, 0) ||
+        xspi_xfer(0x99, HAL_XSPI_INSTRUCTION_4_LINES, HAL_XSPI_ADDRESS_NONE, 0,
+                  HAL_XSPI_DATA_NONE, 0, NULL, 0, 0)) return -1;
     sleep_ms(1);
-    cmd_simple(0x66);                               /* SPI RSTEN */
-    cmd_simple(0x99);                               /* SPI RST  */
+    if (cmd_simple(0x66) || cmd_simple(0x99)) return -1;
     sleep_ms(1);
 
     uint8_t id[8] = {0};
@@ -451,48 +440,13 @@ PSRAM_COLD int psram_init(void)
     }
     if (cmd_simple(0x35) != 0) return -1;   /* enter QPI */
 
-#if PSRAM_USE_DMA
-    /* GPDMA for the read data phase.  XSPI DMA completes through the OCTOSPI1 TC
-       interrupt (the GPDMA channel IRQ only arms it), so OCTOSPI1_IRQn is enabled
-       + routed to HAL_XSPI_IRQHandler below.  Idempotent (psram_init may re-run
-       via psram-test / psram_diag). */
-    if (!s_psram_dma_ok) {
-        if (dma_wait_channel_init(&hdma_psram, GPDMA1_Channel4, GPDMA1_REQUEST_OCTOSPI1,
-                                  DMA_PERIPH_TO_MEMORY, GPDMA1_Channel4_IRQn) == 0) {
-            __HAL_LINKDMA(&hxspi, hdmarx, hdma_psram);
-            dma_wait_setup(&s_psram_waiter, OCTOSPI1);
-            s_psram_waiter.on_done = psram_dma_done;   /* CS high the moment the data is in */
-            HAL_NVIC_SetPriority(OCTOSPI1_IRQn, configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY, 0);
-            HAL_NVIC_EnableIRQ(OCTOSPI1_IRQn);
-            s_psram_dma_ok = true;
-            LOG_BOOT("[psram] read DMA enabled (GPDMA1 ch4)\n");
-        } else {
-            LOG_W("[psram] read DMA init failed — using blocking reads\n");
-        }
-    }
-#endif
-
-    /* Raise the operation clock now that ID (0x9F, ≤33 MHz) + QPI are done.  0xEB
-       reads / 0x38 writes are rated well above this.  Doesn't speed the read up
-       (overhead-bound), but halves the DMA transfer time → shorter CS-low. */
-    hxspi.Init.ClockPrescaler = PSRAM_OP_PRESCALER;
-    if (HAL_XSPI_Init(&hxspi) != HAL_OK) {
-        LOG_W("[psram] WARN: op-clock re-init failed, staying at init clock\n");
-    }
-
     LOG_BOOT("[psram] APS6404L up (QPI, GPIO-CS indirect, %lu MB, SCLK %lu MHz, "
-             "read %luB DMA%s)\n",
+             "read %luB FIFO)\n",
              (unsigned long)(PSRAM_SIZE >> 20),
              (unsigned long)(HAL_RCC_GetHCLKFreq() / (hxspi.Init.ClockPrescaler + 1) / 1000000u),
-             (unsigned long)s_tcem_chunk, s_psram_dma_ok ? "" : " (DMA off)");
+             (unsigned long)psram_chunk(s_tcem_chunk, burst_limit()));
     return 0;
 }
-
-/* ---- read-DMA IRQs (see psram_init) -------------------------------------- */
-#if PSRAM_USE_DMA
-void GPDMA1_Channel4_IRQHandler(void) { HAL_DMA_IRQHandler(&hdma_psram); }
-void OCTOSPI1_IRQHandler(void)        { HAL_XSPI_IRQHandler(&hxspi); }
-#endif
 
 /* ---- bus/CS diagnostics ---------------------------------------------- */
 
@@ -674,7 +628,7 @@ int psram_bench(uint32_t total_kb)
     uint32_t kbps = (uint32_t)(((uint64_t)total * 1000u) / us);
     printf("[psram-bench] SCLK %lu MHz quad, %u-B chunks: integrity=%s, "
            "read %lu KB in %lu us => %lu.%02lu MB/s\n",
-           (unsigned long)(sclk / 1000000u), (unsigned)s_tcem_chunk, ok ? "OK" : "FAIL",
+           (unsigned long)(sclk / 1000000u), (unsigned)psram_chunk(s_tcem_chunk, burst_limit()), ok ? "OK" : "FAIL",
            (unsigned long)total_kb, (unsigned long)us,
            (unsigned long)(kbps / 1000), (unsigned long)((kbps % 1000) / 10));
     return ok ? 0 : -1;
@@ -684,23 +638,18 @@ int psram_bench(uint32_t total_kb)
    Hz or 0.  For sweeping the PSRAM read clock from the console (psram-clk). */
 uint32_t psram_set_prescaler(uint32_t presc)
 {
-    if (presc > 255) return 0;
+    uint32_t hclk = HAL_RCC_GetHCLKFreq();
+    if (!hxspi.Instance || !psram_limit(hclk, presc)) return 0;
     psram_bus_acquire();
-    hxspi.Init.ClockPrescaler = presc;
-    HAL_StatusTypeDef s = HAL_XSPI_Init(&hxspi);
+    const xspi_guard_tok_t g = xspi_guard_enter();
+    int ok = g.ok && HAL_XSPI_SetClockPrescaler(&hxspi, presc) == HAL_OK;
+    xspi_guard_exit(g);
     psram_bus_release();
-    if (s != HAL_OK) return 0;
-    return HAL_RCC_GetHCLKFreq() / (presc + 1);
+    return ok ? hclk / (presc + 1u) : 0;
 }
 
-/* Set the tCEM CS-low burst size (bytes).  Bigger chunks amortise the per-chunk
-   HAL_XSPI_Command overhead (the real bottleneck) but must stay under the ~8 µs
-   APS6404 tCEM at the current SCLK — psram_bench's integrity check catches an
-   over-long burst.  Returns the value set (clamped 1..1024). */
 uint32_t psram_set_chunk(uint32_t n)
 {
-    if (n < 1)    n = 1;
-    if (n > 1024) n = 1024;
-    s_tcem_chunk = n;
-    return n;
+    s_tcem_chunk = psram_chunk(n, burst_limit());
+    return s_tcem_chunk;
 }
