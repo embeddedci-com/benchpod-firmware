@@ -41,6 +41,25 @@ static const char *skip_value(const char *p) {
     return p;
 }
 
+/* Only the hardware worker dispatches commands. Other tasks (notably
+   the cloud parser) never access its stack or its active scope. */
+#ifdef STM32H563xx
+#include "hw_worker.h"
+static bp_json_scope_t *active;
+#else
+static _Thread_local bp_json_scope_t *active;
+#endif
+
+static const char *skip_member(const char *json, const char *p) {
+    if (*p == '[') {
+#ifdef STM32H563xx
+        if (!hw_worker_is_current()) return skip_value(p);
+#endif
+        if (active && json == active->json && p == active->array) return active->end;
+    }
+    return skip_value(p);
+}
+
 /* Walk the OUTERMOST object one member at a time, skipping each value wholesale, so a key
    nested inside a member can never match.  Every getter below goes through here: the plain and
    the _top variants are the same strict lookup.
@@ -78,7 +97,7 @@ static const char *find_key(const char *json, const char *key, int *status) {
             if (hit) { if (status) *status = BP_JSON_DUP_KEY; return NULL; }
             hit = p;
         }
-        p = skip_value(p);
+        p = skip_member(json, p);
         if (!p) break;
     }
     return hit;
@@ -89,7 +108,7 @@ static bool key_eq(const char *a, size_t al, const char *b, size_t bl) {
     return al == bl && memcmp(a, b, al) == 0;
 }
 
-int bp_json_check(const char *json, char *dup_key, size_t cap) {
+static int check(const char *json, char *dup_key, size_t cap, bp_json_scope_t *scope) {
     if (dup_key && cap) dup_key[0] = '\0';
     const char *p = skip_ws(json);
     if (*p != '{') return BP_JSON_MALFORMED;
@@ -120,9 +139,30 @@ int bp_json_check(const char *json, char *dup_key, size_t cap) {
             }
         }
         if (n < BP_JSON_MAX_KEYS) { ks[n] = k; kl[n] = len; n++; }
+        const char *start = p;
         p = skip_value(p);
         if (!p) return BP_JSON_MALFORMED;
+        if (scope && !scope->array && *start == '[') {
+            scope->array = start;
+            scope->end = p;
+        }
     }
+}
+
+int bp_json_check(const char *json, char *dup_key, size_t cap) {
+    return check(json, dup_key, cap, NULL);
+}
+
+int bp_json_enter(bp_json_scope_t *scope, const char *json, char *dup_key, size_t cap) {
+    *scope = (bp_json_scope_t){ .json = json, .previous = active };
+    int rc = check(json, dup_key, cap, scope);
+    if (rc != BP_JSON_OK) scope->array = NULL;
+    active = scope;
+    return rc;
+}
+
+void bp_json_leave(bp_json_scope_t *scope) {
+    active = scope->previous;
 }
 
 /* Decode one backslash escape.  *pp points just past the backslash; on return it

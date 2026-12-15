@@ -309,7 +309,11 @@ def item2(bp, pin):
     info(f"{n} items 1 ms apart, {len(loaded)} clock reads while they run")
     info(f"RTT ms idle: p50 {pct(idle_ms, 50):.3f} p99 {pct(idle_ms, 99):.3f};  loaded: p50 {pct(load_ms, 50):.3f} "
          f"p99 {pct(load_ms, 99):.3f}  max {max(load_ms):.3f};  late arrivals {res.late_arrivals}, warnings {len(w)}")
-    check("clock under load: p99 RTT grows <= 1 ms", grow <= 1.0, f"+{grow:.3f} ms")
+    check("clock under load: p99 RTT grows <= 1 ms", grow <= 1.0, f"{grow:+.3f} ms")
+    late = timing_faults(res)
+    check("clock under load: all items sent without timing faults",
+          res.items >= n and not late and res.late_arrivals == 0,
+          f"{res.items} items, {len(late)} timing faults, {res.late_arrivals} late arrivals")
 
 
 def item3(bp, pin):

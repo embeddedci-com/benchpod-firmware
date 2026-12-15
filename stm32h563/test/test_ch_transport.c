@@ -145,6 +145,8 @@ static void test_lines(void) {
         CHECK(LIGHT(0, push) && LIGHT(0, "{\"cmd\":\"sequence\",\"op\":\"clock\"}\n") &&
               LIGHT(0, "{\"cmd\": \"sequence\", \"op\": \"tl_poll\", \"run_id\": 7, \"ack\": 0}\n") &&
               LIGHT(0, "{\"cmd\":\"sequence\",\"op\":\"tl_close\",\"run_id\":7,\"drain\":true}\n"), "timeline ops not light");
+        strcat(push, "{\"cmd\":\"status\"}\n");
+        CHECK(!LIGHT(0, push), "long timeline prefix hid a heavy second line");
         CHECK(!LIGHT(0, "{\"cmd\":\"gpio\",\"op\":\"tl_push\"}\n") && !LIGHT(0, "{\"cmd\":\"sequence\",\"x\":{\"op\":\"tl_poll\"}}\n") &&
               !LIGHT(0, "{\"cmd\":\"sequence\",\"op\":\"clocks\"}\n"), "not a timeline op, but light");
     }

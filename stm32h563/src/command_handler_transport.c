@@ -138,8 +138,13 @@ bool command_handler_light(int conn_id, const uint8_t *buf, size_t len) {
         bool big = false;
         for (; buf[i] != '\n'; i++) {
             if (buf[i] == ' ' || buf[i] == '\t' || buf[i] == '\r') continue;
-            if (n + 1u >= sizeof(l)) big = true;
-            else l[n++] = (char)buf[i];
+            if (n + 1u >= sizeof(l)) {
+                big = true;
+                /* The prefix is full. Still check every subsequent line. */
+                i = (size_t)((const uint8_t *)memchr(buf + i, '\n', len - i) - buf);
+                break;
+            }
+            l[n++] = (char)buf[i];
         }
         i++;
         /* or a resend of the running command (req_ids.h): it answers "running" with the run_id. A sync
@@ -188,7 +193,17 @@ void command_handler_process(int conn_id, const uint8_t *json_buf, size_t len) {
     /* A SCPI reply still going out on this conn: its next lines wait for it. */
     if (scpi_out_hold(conn_id, json_buf, len)) return;
     line_asm_t *la = &line_asm[conn_id];
+    /* A complete JSON command in an established session. Copy the payload
+       together and leave the newline to the normal permission/dispatch path.
+       Mixed protocols, split lines, CRLF and overlong input use the byte loop. */
     size_t i = 0;
+    if (proto[conn_id] == PROTO_JSON && !la->len && !la->discarding &&
+        len > 1 && len <= LINE_ASM_SIZE && json_buf[len - 1] == '\n' &&
+        !memchr(json_buf, '\n', len - 1) && !memchr(json_buf, '\r', len - 1)) {
+        i = len - 1;
+        memcpy(la->buf, json_buf, i);
+        la->len = i;
+    }
     while (i < len) {
         /* Cloud speed-test sink (command_handler_net.c). */
         if (proto[conn_id] == PROTO_SPEEDTEST) {
