@@ -139,7 +139,7 @@ int seq_cap_parse(const char *json, seq_cap_t *c, char names[][SEQ_CAP_NAME_MAX]
             if (!c->adc_src) return perr(msg, mcap, "adc source must be ext, cal1, cal2 or current_in");
         }
         if (num_opt(obj, "rate_hz", 1000000000u, 0, &c->adc_req_hz) || (c->adc_req_hz && c->adc_req_hz < 367u))
-            return perr(msg, mcap, "adc rate_hz must be 367 to 400000");
+            return perr(msg, mcap, "adc rate_hz must be 367 to 444444 (400000 before v75)");
     } else if (bp_json_get(json, "adc", v, sizeof(v)) && strcmp(v, "null") && strcmp(v, "false")) {
         c->adc_on = 1;
         if (strcmp(v, "true")) {

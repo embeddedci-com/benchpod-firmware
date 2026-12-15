@@ -28,7 +28,6 @@
 #define SEQ_CAP_CLK_HZ          24000000u   /* FPGA_HFOSC_HZ: the producers' clock */
 #define SEQ_CAP_LA_MAX_HZ       12000000u   /* the raw LA's top rate (period 2) */
 #define SEQ_CAP_LA_OLD_DUAL_HZ  8000000u    /* the raw LA with the ADC on gateware before SEQ_CAP_FULL_GW */
-#define SEQ_CAP_ADC_MIN_DIV     60u         /* the ADC's shortest period: about 400 kS/s */
 #define SEQ_CAP_DIV_MAX         65535u
 #define SEQ_CAP_WAIT_DIV_MAX    24u         /* 1 MS/s: the slowest automatic LA rate of a body with waits */
 #define SEQ_CAP_STREAM_MAX_N    2097152u    /* samples per stream (4 MB): LA_PSRAM_MAX_SAMPLES, ADC_CAP_MAX_SAMPLES */
@@ -52,6 +51,7 @@
 #define SEQ_CAP_T0_UNC_NS       100u
 /* The ADC's sample of a conversion reaches the writer this long after the conversion starts (59 clocks). */
 #define SEQ_CAP_ADC_LAT_CLK     59u
+#define SEQ_CAP_ADC_FAST_LAT_CLK 53u
 
 enum { SEQ_CAPS_OFF = 0, SEQ_CAPS_PLANNED, SEQ_CAPS_ARMED, SEQ_CAPS_STARTED, SEQ_CAPS_DONE,
        SEQ_CAPS_STEP };   /* a capture step's: armed before t0, its start write is an executor item (c->due) */

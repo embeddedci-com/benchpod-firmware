@@ -687,7 +687,7 @@ SEQ_COLD static void fs_edge_sync(seq_run_t *r, bool live)
         return;
     }
     memcpy(f.b, x->eimg[d], f.len);
-    if (r->h.hard_arm(r->h.ctx, f.len ? &f : NULL) != 0 || (want && want != SEQ_FSA_TIMED && r->h.hard_edge(r->h.ctx, x->ecfg[d]) != 0)) {
+    if (r->h.hard_arm(r->h.ctx, f.len ? &f : NULL) != 0 || (want && want != SEQ_FSA_TIMED && r->h.hard_edge(r->h.ctx, x->ecfg[d] | SEQ_EDGE_FINE) != 0)) {
         faultm(r, x->s[r->fs_edge].fset, SEQ_FM_FPGA);
         (void)r->h.hard_edge(r->h.ctx, 0);
         (void)r->h.hard_arm(r->h.ctx, NULL);
@@ -709,7 +709,11 @@ SEQ_PATH_TEXT SEQ_COLD static bool hard_ack(seq_run_t *r, uint8_t b[4], bool edg
         sticky |= b[0] & (SEQ_HS_DEFERRED | SEQ_HS_COLLISION | SEQ_HS_REPLACED);
         if (b[0] & (SEQ_HS_RUNNING | SEQ_HS_ARMED)) continue;
         if (edge && !(b[0] & SEQ_HS_EDGE)) continue;
-        if (b[1] != expected) continue;   /* includes v72 rejection bit */
+        /* Ignore only valid edge phase metadata. Keep checking the
+           rejection bit, reserved bit and all four count bits. */
+        unsigned count = b[1];
+        if (edge && (count & SEQ_PHASE_VALID)) count &= ~(SEQ_PHASE_VALID | SEQ_PHASE_EARLY);
+        if (count != expected) continue;
         if (!(b[0] | b[1] | b[2] | b[3])) {
             /* A valid all-zero reply requires BOTH counters to wrap. Retry
                and corroborate with the independent deadline clock. */
@@ -766,7 +770,7 @@ SEQ_COLD static uint64_t edge_tick(seq_run_t *r, uint64_t s1, const uint8_t *b)
 {
     const int64_t ref = ((h_q_at(r, s1) + 32768) >> 16) + 64;
     const int64_t ts = ref - (int64_t)(uint16_t)((uint32_t)ref - h_ts16(b));
-    return h_tick_at(r, (ts << 16) - (int64_t)SEQ_EDGE_SYNC_HCLK * 32768);
+    return h_tick_at(r, seq_edge_q16(ts, b[1]));
 }
 
 /* The edge set's latch poll (BUSY, a GPIO read): when it fired, the replay's end, the edge's FPGA timestamp, and the
@@ -1082,7 +1086,7 @@ static uint64_t h_tick_at(const seq_run_t *r, int64_t q)
 /* Set the latch (unless the step before did, in its write) and start polling. */
 SEQ_COLD static int wait_begin(seq_run_t *r, int la, uint8_t edge, uint32_t to_us, bool armed, uint64_t set_at)
 {
-    if (!armed && (!r->h.hard_edge || r->h.hard_edge(r->h.ctx, (uint8_t)((la - 1) | (edge << 4))) != 0)) return -1;
+    if (!armed && (!r->h.hard_edge || r->h.hard_edge(r->h.ctx, (uint8_t)(SEQ_EDGE_FINE | (la - 1) | (edge << 4))) != 0)) return -1;
     r->w_set = r->w_poll = armed ? set_at : now_ext(r);
     r->w_sync = 0;
     r->w_dl = r->w_set + (uint64_t)to_us * (SEQ_TICKS_PER_S / 1000000u);
@@ -1220,7 +1224,7 @@ SEQ_COLD static int wait_poll(seq_run_t *r)
                 const int64_t ref = ((h_q_at(r, s1) + 32768) >> 16) + 64;
                 ts = ref - (int64_t)(uint16_t)((uint32_t)ref - e16);
             }
-            eq = (ts << 16) - (int64_t)SEQ_EDGE_SYNC_HCLK * 32768;
+            eq = seq_edge_q16(ts, b[1]);
             tick = h_tick_at(r, eq);
         } else if (r->hard_ok) {   /* seen at the read: the FPGA counter there, for the hard steps after it */
             eq = h_q_at(r, s1);
@@ -1305,7 +1309,8 @@ SEQ_COLD static void cap_stop(seq_run_t *r, int err, bool keep)
         const uint64_t now = now_ext(r), edge = c->issued + c->comp_ns / NS_PER_TICK;
         const uint64_t clk = now > edge ? (now - edge) * (SEQ_CAP_CLK_HZ / 1000000u) / (SEQ_TICKS_PER_S / 1000000u) : 0u;
         c->la_got = seq_cap_recorded(clk, c->la_div, c->la_n, 0u);
-        c->adc_got = seq_cap_recorded(clk, c->adc_div, c->adc_n, SEQ_CAP_ADC_LAT_CLK);
+        c->adc_got = seq_cap_recorded(clk, c->adc_div, c->adc_n,
+            c->adc_div < 60u ? SEQ_CAP_ADC_FAST_LAT_CLK : SEQ_CAP_ADC_LAT_CLK);
     }
     if (r->h.cap) (void)r->h.cap(r->h.ctx, SEQ_CAP_STOP, c);
     c->state = SEQ_CAPS_DONE;
@@ -1410,7 +1415,7 @@ SEQ_COLD static int cap_write(seq_run_t *r, uint64_t target)
     c->due = UINT64_MAX;
     c->sphase = SEQ_CSP_END;
     if (!c->trig) return 0;
-    if (!r->h.hard_edge || r->h.hard_edge(r->h.ctx, c->trig) != 0) {
+    if (!r->h.hard_edge || r->h.hard_edge(r->h.ctx, c->trig | SEQ_EDGE_FINE) != 0) {
         faultm(r, c->cstep, SEQ_FM_CAP_LATCH);
         cap_stop(r, SEQ_CAPE_START, true);
         return 0;
@@ -2559,7 +2564,7 @@ SEQ_COLD static void pump_prelatch(seq_run_t *r, const seq_pstep_t *st, uint64_t
 {
     const seq_pstep_t *w = &r->steps[r->next + 1u];
     while (now_ext(r) + ns_ticks(SEQ_WAIT_LATCH_LEAD_NS) < start) { }
-    if ((st->xf & SEQ_XF_LATCH) || (r->h.hard_edge && r->h.hard_edge(r->h.ctx, (uint8_t)((w->pin - 1) | (w->wedge << 4))) == 0))
+    if ((st->xf & SEQ_XF_LATCH) || (r->h.hard_edge && r->h.hard_edge(r->h.ctx, (uint8_t)(SEQ_EDGE_FINE | (w->pin - 1) | (w->wedge << 4))) == 0))
         r->w_pre = now_ext(r);
 }
 

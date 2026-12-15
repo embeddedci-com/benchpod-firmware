@@ -3,7 +3,7 @@
 //
 // STROBE_ARM (0x4A) loads command frames; an asynchronous mcu_strobe edge (never aligned to clk)
 // replays them into cmd_dispatch.  Checks, per image:
-//   - VERSION 74, FPGA_FEATURES bit6
+//   - VERSION 75, FPGA_FEATURES bit6
 //   - arming alone changes nothing; GPIO_SET lands at a fixed latency after the edge (printed: the
 //     firmware's model, seq_split.h SEQ_HARD_*), timestamp = the replay start
 //   - two frames in one arm land (3 + 2) * P clk apart, in order; a 0 length byte ends the set
@@ -155,7 +155,7 @@ module tb_top_strobe;
         la_q = 14'bx; oe_q2 = 14'bx;
         #2000;
         cmd1(8'h01, r);  check(r == 8'hA5, "PING");
-        cmd1(8'h02, r);  check(r == 8'd74, "VERSION 74");
+        cmd1(8'h02, r);  check(r == 8'd75, "VERSION 75");
         cmd1(8'h18, r);  check(r[6] == 1'b1, "FPGA_FEATURES bit6: hard timing");
 
         // ---- idle
@@ -306,6 +306,30 @@ module tb_top_strobe;
         cmdn({8'd1, 8'd12, 8'h40}, 3);                          // the next frame works again
         check(oe[12] && la[12] === 1'b1, "the frame after it works");
 
+        // Matched-phase reference and LA edges have identical pipeline
+        // delay. Alternate polarity and resolve the midpoint at 20 ns.
+        for (phase = 1; phase < TCLK; phase = phase+1) if (phase != TCLK/2) begin
+            in9 = phase[0];
+            cmdn({phase[0] ? 8'hA9 : 8'h99, 8'h48}, 2);
+            @(posedge dut.clk); #(phase);
+            mcu_strobe = 1; te1 = $realtime;
+            repeat(6) @(posedge dut.clk);
+            mcu_strobe = 0;
+            strobe_status;
+            ts1 = st_ts;
+            check(st[0][0] && st[1][6:5] == 0, "reference has no phase");
+            repeat (4) @(posedge dut.clk);
+            #(phase); in9 = ~in9; te2 = $realtime;
+            repeat(8) @(posedge dut.clk);
+            strobe_status;
+            d16 = st_ts - ts1;
+            check(st[0][5] && st[1][6:5] == {1'b1, phase < TCLK/2}, "48 MHz phase");
+            check(d16 == (te2-te1)/TCLK, "synchronizer delays cancel across wrap");
+        end
+        cmdn({8'h00, 8'h48}, 2);
+        strobe_status;
+        check(st[1][6:5] == 0, "phase cleared on disarm");
+
         // ---- edge latch: rising on wire 9, then falling; timestamps
         in9 = 1'b0; #(20 * TCLK);
         cmdn({8'h19, 8'h48}, 2);                                // rising, wire 9
@@ -357,10 +381,10 @@ module tb_top_strobe;
         check(oe[5] && la[5] === 1'b1, "wire 5 high from the first case");
         arm1(8'h40, 8'd5, 8'd0);
         in9 = 1'b0; #(20 * TCLK);
-        cmdn({8'h59, 8'h48}, 2);                                // rising, wire 9, apply
+        cmdn({8'hD9, 8'h48}, 2);                                // rising, wire 9, apply
         strobe_status;                                          // clear the sticky flags
         cs_lo; spi_byte(8'h01, junk);                           // a PING in progress
-        #(333); in9 = 1'b1; te1 = $realtime;
+        @(posedge dut.clk); #5; in9 = 1'b1; te1 = $realtime;
         #(40 * TCLK);
         check(la[5] === 1'b1, "v71: the bit6 replay waits for the chip select");
         check(busy === 1'b1, "v71: BUSY high at the edge, before the replay");
@@ -370,6 +394,7 @@ module tb_top_strobe;
         check(la[5] === 1'b0, "v71: the deferred bit6 replay applied after the chip select rise");
         strobe_status;
         check(st[0][3] == 1'b1 && st[0][5] == 1'b1, "v71: deferred and edge flags");
+        check(st[1][6:5] == 2'b11, "deferred replay preserves early phase");
         ts1 = st_ts;
         pulse(3); te2 = t_edge; #(10 * TCLK);                   // an unarmed strobe edge: the reference
         strobe_status;

@@ -244,7 +244,19 @@ static inline uint16_t seq_replay_ns(const uint8_t *b, unsigned len)
 #define SEQ_WAIT_CPU_NS          2000u      /* the executor from the status read to the next step's work */
 #define SEQ_WAIT_LATCH_LEAD_NS   6000u      /* a step right before a wait: its latch is written this long before the step */
 #define SEQ_WAIT_TIMEOUT_MAX_US  600000000u /* 600 s, the longest run */
-#define SEQ_EDGE_SYNC_HCLK 5u   /* the latch's timestamp is 2 to 3 clocks after the pin's edge (la_levels' synchronizer) */
+/* STROBE_EDGE opt-in. Earlier images ignore bit 7 and return zero phase. */
+#define SEQ_EDGE_FINE 0x80u
+#define SEQ_PHASE_VALID 0x40u
+#define SEQ_PHASE_EARLY 0x20u
+/* The reference strobe and the pin both traverse two synchronizer stages.
+ * Center each half of the coarse tick around the reference midpoint.
+ * Retain the old mapping on images without phase information. */
+static inline int64_t seq_edge_q16(int64_t ts, uint8_t status1)
+{
+    const int32_t offset = !(status1 & SEQ_PHASE_VALID) ? -5 * 32768 :
+                           (status1 & SEQ_PHASE_EARLY) ? -16384 : 16384;
+    return ts * 65536 + offset;
+}
 #define SEQ_EDGE_RISING  1u
 #define SEQ_EDGE_FALLING 2u
 #define SEQ_EDGE_EITHER  3u

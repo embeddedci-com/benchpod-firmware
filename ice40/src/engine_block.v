@@ -38,6 +38,7 @@ module engine_block #(
 
     // ---- the spare MCU-FPGA line (v70): hard timing, see strobe_apply ----
     input  wire         mcu_strobe,
+    input  wire [13:0]  la_half,     // second sample in the 48 MHz pair
 
     // ---- BUSY composition: each top OR's this into its own busy output, since
     //      the rest of the busy term (ADC capture / PSRAM idle) is version-specific.
@@ -148,14 +149,14 @@ module engine_block #(
 
     // ---- hard timing (v70): the armed frames replayed into cmd_dispatch on the mcu_strobe edge ----
     wire        strobe_arm_begin, strobe_ld_we, strobe_edge_stb, strobe_rd_adv;
-    wire [6:0]  strobe_edge_cfg;
+    wire [7:0]  strobe_edge_cfg;
     wire [7:0]  strobe_rd_byte;
     strobe_apply strobe_i (
         .clk(clk), .rst(rst), .strobe_in(mcu_strobe),
         .s_rx_byte(s_rx_byte), .s_rx_valid(s_rx_valid), .s_cs_active(s_cs_active),
         .d_rx_byte(rx_byte), .d_rx_valid(rx_valid), .d_cs_active(cs_active),
         .arm_begin(strobe_arm_begin), .ld_we(strobe_ld_we),
-        .edge_stb(strobe_edge_stb), .edge_cfg(strobe_edge_cfg), .la_levels(la_s2),
+        .edge_stb(strobe_edge_stb), .edge_cfg(strobe_edge_cfg), .la_levels(la_s2), .la_half(la_half),
         .cap_go(la_cap_start),
         .rd_adv(strobe_rd_adv), .rd_byte(strobe_rd_byte),
         .edge_sel(strobe_edge_sel), .edge_hit(strobe_edge_hit)

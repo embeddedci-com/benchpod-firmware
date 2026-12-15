@@ -853,14 +853,14 @@ static int cap_step(seq_run_t *r, const seq_env_t *env, seq_pstep_t *st, unsigne
     }
     /* the numbers: rates (Hz), pre, post, timeout (s) */
     double num[5] = { 0, 0, 0, 1e-3, 0 };
-    static const double lim[5] = { 12e6, 400e3, 1.0, 10.0, (double)SEQ_MAX_RUN_S };
+    static const double lim[5] = { 12e6, 444444.0, 1.0, 10.0, (double)SEQ_MAX_RUN_S };
     static const char *const nm[5] = { "rate_hz", "adc_rate_hz", "pre", "post", "timeout" };
     for (unsigned k = 0; k < 5u; k++) {
         const uint16_t x = sq_u16(rec + 8 + 2 * k);
         if (x == SQ_NONE) continue;
         seq_val_t v;
         if (seq_eval(env, x, &v, et, sizeof(et)) != SEQ_EV_OK || v.t != SQ_TY_NUM || !(v.num >= (k < 2u ? 367.0 : 0.0)) || v.num > lim[k] * 1.001) {
-            snprintf(m, sizeof(m), "capture: %s is %s", nm[k], k == 0 ? "the LA rate in Hz, 367 to 12000000" : k == 1 ? "the ADC rate in Hz, 367 to 400000" :
+            snprintf(m, sizeof(m), "capture: %s is %s", nm[k], k == 0 ? "the LA rate in Hz, 367 to 12000000" : k == 1 ? "the ADC rate in Hz, 367 to 444444" :
                      k == 2 ? "a time 0 to 1 s" : k == 3 ? "a time 0 to 10 s" : "a time 0 to an hour");
             fix = k < 2u ? "rate_hz=1_000_000" : "use units: post=2 * ms";
             goto refuse;
@@ -1298,7 +1298,7 @@ static int wait_step(seq_run_t *r, seq_sp_t *sp, seq_pstep_t *st, unsigned idx, 
             seq_frame_t a, mg;
             memset(&a, 0, sizeof(a));
             a.kind = SEQ_FK_FPGA; a.res = SEQ_RES_FPGA;
-            const uint8_t fr[2] = { 0x48u /* CMD_STROBE_EDGE */, (uint8_t)((la - 1) | (st->wedge << 4)) };
+            const uint8_t fr[2] = { 0x48u /* CMD_STROBE_EDGE */, (uint8_t)(SEQ_EDGE_FINE | (la - 1) | (st->wedge << 4)) };
             if (f->kind == SEQ_FK_FPGA && !(f->flags & SEQ_FF_PRE) && seq_frame_add(&a, fr, 2) && frame_merge(&mg, &a, f)) {
                 const uint16_t off = frame_store(r, &mg);
                 if (off != SQ_NONE) {

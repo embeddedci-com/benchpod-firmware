@@ -89,7 +89,7 @@ def sweep(root):
     orig = adc.read_text()
     previous = 0
     for cycles in (24, 22, 20, 18, 15):
-        adc.write_text(replace(orig, "CONV_CYCLES = 8'd24", f"CONV_CYCLES = 8'd{cycles}"))
+        adc.write_text(replace(orig, "FAST_CONV_CYCLES = 8'd18", f"FAST_CONV_CYCLES = 8'd{cycles}"))
         out = run(root, "adctimingtest", "shipping 3.3V config FAILED" if cycles == 15 else None)
         row = next(s for s in out.splitlines() if "(ship)" in s)
         rate = int(re.search(r"(\d+) kSPS", row).group(1))
@@ -97,11 +97,19 @@ def sweep(root):
             raise RuntimeError(f"ADC throughput failed to increase: {row}")
         previous = rate
         print(cycles, row)
-        if cycles == 18:
-            # Fastest passing wait must preserve sample zero at the shipping
-            # divider, including phase changes and simultaneous LA capture.
-            run(root, "topadct0test")
-            print("18-cycle wait preserved ADC/LA alignment in loop and deep")
+
+    # Test the production selection logic at both supported floors. The
+    # top-level alignment sweep is a separate dependency of make test.
+    adc.write_text(orig)
+    tb = root / "sim/tb_adc_timing.v"
+    model = tb.read_text()
+    for divider, expected_rate in ((60, 400), (54, 444)):
+        tb.write_text(replace(model, "DIVIDER      = 16'd2", f"DIVIDER      = 16'd{divider}"))
+        out = run(root, "adctimingtest")
+        row = next(s for s in out.splitlines() if "(ship)" in s)
+        if f"{expected_rate} kSPS" not in row:
+            raise RuntimeError(f"Wrong ADC period at divider {divider}: {row}")
+        print(divider, row)
 
 
 if __name__ == "__main__":

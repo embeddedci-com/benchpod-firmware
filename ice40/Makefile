@@ -299,14 +299,14 @@ $(OUT).bin: $(OUT).asc
 # different netlist (USE_DEEP_REPLAY), so each needs its OWN placing+clk48 seed.
 # NOTE: keep these assignments free of trailing comments — the value is compared against the
 # seed actually used, and make would keep the trailing whitespace in it.
-# v74, Yosys 0.71. Pins and fallbacks meet the preferred margins
-# in both toolchains (Linux sweep 49580424272). See docs/design/ice40-seed-history.md.
-SEED_LOOP ?= 6
-SEED_LOOP_FALLBACK ?= 45 54 28
+# v75, Yosys 0.71. Pins and fallbacks meet all four release gates
+# in both toolchains (Linux sweeps 49589354259 and 49593687027). See docs/design/ice40-seed-history.md.
+SEED_LOOP ?= 57
+SEED_LOOP_FALLBACK ?= 45 43
 SEED_DEEP ?= 51
-SEED_DEEP_FALLBACK ?= 56 50
-SEED_EMU ?= 5
-SEED_EMU_FALLBACK ?= 3 25 7
+SEED_DEEP_FALLBACK ?= 35 28 9
+SEED_EMU ?= 59
+SEED_EMU_FALLBACK ?= 43 11 44
 MULTI = $(OUT)_multi.bin
 # The GATEWARE_VERSION the images are built with, read from the source they are built from and
 # written next to each .bin (<image>.bin.gwversion). The firmware embeds it so a pod can tell
