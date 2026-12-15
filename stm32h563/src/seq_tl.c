@@ -678,23 +678,41 @@ static void stop_on(seq_run_t *r, seq_tl_t *tl, unsigned cat, unsigned step, con
     snprintf(r->fault_msg, sizeof(r->fault_msg), "%.95s", msg);
 }
 
+/* Avoid a trip through the printf formatter per field on the worker.
+   These counters are unsigned and need at most ten decimal digits. */
+static void stat_u32(bp_emit_t *e, const char *prefix, uint32_t v)
+{
+    char digits[11], *p = digits + sizeof(digits);
+    *--p = 0;
+    do { *--p = (char)('0' + v % 10u); v /= 10u; } while (v);
+    bp_emit_raw(e, prefix);
+    bp_emit_raw(e, p);
+}
+
 /* The pod's own numbers for an op: its XIP session's begin (us) and reuse, the op's time, the serve estimate and how
    many queued commands the run answered between its steps. */
 static void pod_stats(const seq_tl_args_t *a, uint32_t t0, bool push)
 {
     const seq_run_t *r = a->r;
     const uint32_t op = r->h.ticks ? r->h.ticks(r->h.ctx) - t0 : 0u, us = SEQ_TICKS_PER_S / 1000000u;
-    bp_emit(a->e, ",\"pod\":{\"xip_us\":%lu,\"reused\":%s,\"op_us\":%lu,\"srv_est_us\":%lu,\"srv_est_short_us\":%lu,\"served\":%lu",
-            (unsigned long)a->xip_us, a->xip_reused ? "true" : "false", (unsigned long)(op / us),
-            (unsigned long)(seq_serve_est / us), (unsigned long)(seq_serve_est_s / us), (unsigned long)r->y_served);
-    if (push) bp_emit(a->e, ",\"gate_us\":%lu,\"split_us\":%lu", (unsigned long)(r->tl->gate_t / us), (unsigned long)(r->tl->split_t / us));
-    /* the executor's tries to answer a command between items that found other work first: how many, its kind
-       (hw_worker_serve_light: 12 held, 13 more queued, 14 the run's own connection, 15 not a light command, below 12
-       the worker's other work) and its first bytes */
-    /* the slowest answer between items so far, in parts (us): before it, taking it off the queue, handling it */
-    bp_emit(a->e, ",\"srv_parts_us\":[%lu,%lu,%lu]", (unsigned long)(r->y_parts[0] / 1000u), (unsigned long)(r->y_parts[1] / 1000u),
-            (unsigned long)(r->y_parts[2] / 1000u));
-    bp_emit(a->e, ",\"busy\":%lu,\"busy_kind\":%u,\"busy_head\":", (unsigned long)r->y_busy, (unsigned)r->y_busy_kind);
+    bp_emit_t *e = a->e;
+    stat_u32(e, ",\"pod\":{\"xip_us\":", a->xip_us);
+    bp_emit_raw(e, a->xip_reused ? ",\"reused\":true" : ",\"reused\":false");
+    stat_u32(e, ",\"op_us\":", op / us);
+    stat_u32(e, ",\"srv_est_us\":", seq_serve_est / us);
+    stat_u32(e, ",\"srv_est_short_us\":", seq_serve_est_s / us);
+    stat_u32(e, ",\"served\":", r->y_served);
+    if (push) {
+        stat_u32(e, ",\"gate_us\":", r->tl->gate_t / us);
+        stat_u32(e, ",\"split_us\":", r->tl->split_t / us);
+    }
+    /* Slowest answer in us, then the head that prevented service (hw_worker_serve_light). */
+    stat_u32(e, ",\"srv_parts_us\":[", r->y_parts[0] / 1000u);
+    stat_u32(e, ",", r->y_parts[1] / 1000u);
+    stat_u32(e, ",", r->y_parts[2] / 1000u);
+    stat_u32(e, "],\"busy\":", r->y_busy);
+    stat_u32(e, ",\"busy_kind\":", r->y_busy_kind);
+    bp_emit_raw(e, ",\"busy_head\":");
     bp_emit_jstr(a->e, r->y_head);
     bp_emit_raw(a->e, "}");
 }
