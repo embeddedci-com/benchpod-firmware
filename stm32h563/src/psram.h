@@ -29,12 +29,11 @@ int psram_test(void);
    the effective MB/s + a 4 KB integrity check.  Returns 0 if integrity ok. */
 int psram_bench(uint32_t total_kb);
 
-/* Re-init OCTOSPI1 at a new clock prescaler (SCLK = HCLK/(presc+1)); returns the
-   resulting SCLK Hz, or 0 on failure.  For the psram-clk read-clock sweep. */
+/* Set OCTOSPI1 at a new clock prescaler (SCLK = HCLK/(presc+1)); returns the
+   resulting SCLK Hz, or 0 on failure.  Supported prescalers 4..9. */
 uint32_t psram_set_prescaler(uint32_t presc);
 
-/* Set the tCEM CS-low burst size in bytes (clamped 1..1024); returns the value.
-   For the psram-chunk sweep — bigger chunks cut the per-chunk HAL overhead. */
+/* Read burst in bytes, clamped to the current clock limit (at most 64). */
 uint32_t psram_set_chunk(uint32_t n);
 
 /* Bus/CS/arbitration diagnostic for the '0xFF ID' failure: reports arbitration
