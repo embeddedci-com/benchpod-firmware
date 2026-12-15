@@ -169,7 +169,7 @@ module cmd_dispatch #(
     output reg               strobe_arm_begin,   // STROBE_ARM opcode: a new armed frame set starts
     output reg               strobe_ld_we,       // one per STROBE_ARM payload byte (rx_byte still holds it)
     output reg               strobe_edge_stb,    // STROBE_EDGE: its payload is strobe_edge_cfg, valid in this clk
-    output wire [6:0]        strobe_edge_cfg,
+    output wire [7:0]        strobe_edge_cfg,
     output reg               strobe_rd_adv,      // tx_byte took strobe_rd_byte: the next status byte
     input  wire [7:0]        strobe_rd_byte,
 
@@ -512,7 +512,7 @@ module cmd_dispatch #(
     // registered copy cost 1 LC per bit for ~145 bits.
     assign gpio_set_ch       = arg_buf[8][3:0];
     assign gpio_set_mode     = rx_byte[1:0];
-    assign strobe_edge_cfg   = rx_byte[6:0];    // STROBE_EDGE's one payload byte
+    assign strobe_edge_cfg   = rx_byte;    // STROBE_EDGE's one payload byte
     assign step_channel      = arg_buf[5][3:0];
     assign step_steps        = {arg_buf[7], arg_buf[6]};
     assign step_delay        = {rx_byte, arg_buf[8]};

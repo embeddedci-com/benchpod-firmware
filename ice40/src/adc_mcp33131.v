@@ -84,6 +84,11 @@ module adc_mcp33131 (
     // 24 MHz = 1.0 us gives ~40% margin.  With the idle clk after CNVST falls (v63) and the
     // 16-bit read (32 cycles @ 12 MHz SCLK) one conversion is 59 clk start to strobe, so the
     // firmware's sample-period floor of 60 -> ~400 kS/s still holds.
+    // Only explicit periods below 60 select the 18-cycle wait.
+    // Latch at conversion start. Normal captures and loop timing stay
+    // unchanged. Fast reads retain the same serial and pad timing.
+    localparam [7:0] FAST_CONV_CYCLES = 8'd18;
+    reg fast_conv;
     localparam [7:0] CONV_CYCLES = 8'd24;   // ~1.0 us at 24 MHz (> tCNV 710 ns)
     localparam S_IDLE = 2'd0, S_CONV = 2'd1, S_READ = 2'd2, S_LEAD = 2'd3;
 
@@ -106,11 +111,11 @@ module adc_mcp33131 (
             st <= S_IDLE; adc_cnvst <= 1'b0; adc_sclk <= 1'b0;
             period_cnt <= 16'd0; period_zero <= 1'b1; cnt <= 5'd0; sclk_ph <= 1'b0; first_p <= 1'b0;
         end else begin
-            // Sample period = EXACTLY max(divider, 60) clocks.  period_cnt loads the
+            // Sample period = exactly divider for supported periods >= 54 clocks.  period_cnt loads the
             // period at a conversion start and counts down; the registered flag is set
             // as the count goes 2 -> 1, so S_IDLE sees it `period` clocks after that
             // start.  (Gateware <= v31 set it at 1 -> 0 and the flag's register delay
-            // made every period divider + 1 clocks.)  Safe because the load is >= 60.
+            // made every period divider + 1 clocks.)  Safe because the load is >= 54.
             if (!period_zero) begin
                 period_cnt  <= period_cnt - 16'd1;
                 // Set as the count leaves 2 (normally) or 5 (the first period after a restart).
@@ -130,7 +135,7 @@ module adc_mcp33131 (
                 // conversion start would, so the first conversion of the capture starts exactly
                 // `divider` clocks after t0, like the LA producer's first sample, and every later
                 // one `divider` after that.  CNVST drops here; the next rise is >= divider clk
-                // later, which meets the ADC's 1 us tCYC for any divider >= 27 (firmware floors 60).
+                // later, which meets the ADC's 1 us tCYC for any divider >= 27 (firmware floors 54).
                 // The first period is 3 clk short: the LA producer's sample is the pad as its
                 // 2-flop synchroniser saw it, 3 clk before the edge that latches it, so with
                 // divider - 3 the ADC's first conversion starts on the very edge the LA's first
@@ -148,6 +153,7 @@ module adc_mcp33131 (
                     adc_cnvst   <= ~quiet;            // start conversion
                     cnt         <= 5'd0;
                     conv_done   <= 1'b0;
+                    fast_conv   <= divider < 16'd60;
                     // Floor the sample period at the engine's own min duration
                     // (59 clk: 1 idle + 24 conv + 1 lead + 32 read + transitions) so a small
                     // requested divider can't ask for a rate the FSM can't sustain.
@@ -171,7 +177,8 @@ module adc_mcp33131 (
                     st        <= S_LEAD;
                 end else begin
                     cnt       <= cnt + 5'd1;
-                    conv_done <= (cnt == CONV_CYCLES[4:0] - 5'd1);
+                    conv_done <= fast_conv ? (cnt == FAST_CONV_CYCLES[4:0] - 5'd1)
+                                           : (cnt == CONV_CYCLES[4:0] - 5'd1);
                 end
             end
             // v63: one idle clk after CNVST falls, so the MSB (valid tEN after the fall) gets

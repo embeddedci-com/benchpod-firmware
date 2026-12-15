@@ -74,8 +74,9 @@ module strobe_apply #(
     input  wire        ld_we,
     // STROBE_EDGE (payload wires off cmd_dispatch, valid in edge_stb's clk)
     input  wire        edge_stb,
-    input  wire [6:0]  edge_cfg,
+    input  wire [7:0]  edge_cfg,
     input  wire [13:0] la_levels,
+    input  wire [13:0] la_half,
     // CAPTURE started the producers
     input  wire        cap_go,
 
@@ -153,6 +154,15 @@ module strobe_apply #(
     reg        e_apply, e_new, e_prev, e_hit;
     wire [15:0] lv16 = {2'b00, la_levels};
     wire       e_lvl = lv16[e_ch];
+    // At the firing edge la_levels holds the pad from two rising edges
+    // ago. The preceding pair's B sample lies half a tick before that
+    // pad sample. Register the pair before indexing it so the crossing
+    // ends at a flop. The phase never controls replay or edge detection.
+    reg [13:0] half_q;
+    always @(posedge clk) half_q <= la_half;
+    wire [15:0] half16 = {2'b00, half_q};
+    reg fine;
+    always @(posedge clk) if (edge_stb) fine <= edge_cfg[7];
     assign edge_sel = e_apply;
     assign edge_hit = e_hit;
     wire       e_fire = ~e_new & ~e_hit & ((e_mode[0] & e_lvl & ~e_prev) | (e_mode[1] & ~e_lvl & e_prev));
@@ -203,7 +213,17 @@ module strobe_apply #(
     // one latch (the loop image is full): the replay start, an unarmed edge, or the edge latch's edge.
     // A replay the edge latch started and the chip select deferred keeps the edge's time (v71).
     reg [TW-1:0] ts_apply;
-    always @(posedge clk) if ((go & ~(pend & e_hit & e_apply)) | (rise & ~armed) | e_fire) ts_apply <= now;
+    // Status b1[6:5] = {valid, early}. Clear both when a different
+    // timestamp replaces this one. A deferred edge keeps its phase.
+    reg [1:0] phase = 0;
+    always @(posedge clk) begin
+        if ((go & ~(pend & e_hit & e_apply)) | (rise & ~armed) | e_fire)
+            ts_apply <= now;
+        if (rst || edge_stb) phase <= 0;
+        else if (e_fire && fine) phase <= {1'b1, half16[e_ch] == e_lvl};
+        else if ((go & ~(pend & e_hit & e_apply)) | (rise & ~armed) | e_fire)
+            phase <= 0;
+    end
 
     // ---- replay ----
     localparam [1:0] R_GAP = 2'd0, R_BYTE = 2'd1, R_HOLD = 2'd2;
@@ -286,7 +306,7 @@ module strobe_apply #(
     always @* begin
         case (ri)
             2'd0:  rd_byte = {active, f_cap, e_hit, f_coll, f_def, f_repl, armed, f_miss};
-            2'd1:  rd_byte = {3'd0, rejected, n_apply};
+            2'd1:  rd_byte = {1'b0, phase, rejected, n_apply};
             2'd2:  rd_byte = ta[7:0];
             default: rd_byte = ta[15:8];
         endcase

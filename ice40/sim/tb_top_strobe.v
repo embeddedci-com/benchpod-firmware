@@ -3,7 +3,7 @@
 //
 // STROBE_ARM (0x4A) loads command frames; an asynchronous mcu_strobe edge (never aligned to clk)
 // replays them into cmd_dispatch.  Checks, per image:
-//   - VERSION 74, FPGA_FEATURES bit6
+//   - VERSION 75, FPGA_FEATURES bit6
 //   - arming alone changes nothing; GPIO_SET lands at a fixed latency after the edge (printed: the
 //     firmware's model, seq_split.h SEQ_HARD_*), timestamp = the replay start
 //   - two frames in one arm land (3 + 2) * P clk apart, in order; a 0 length byte ends the set
@@ -155,7 +155,7 @@ module tb_top_strobe;
         la_q = 14'bx; oe_q2 = 14'bx;
         #2000;
         cmd1(8'h01, r);  check(r == 8'hA5, "PING");
-        cmd1(8'h02, r);  check(r == 8'd74, "VERSION 74");
+        cmd1(8'h02, r);  check(r == 8'd75, "VERSION 75");
         cmd1(8'h18, r);  check(r[6] == 1'b1, "FPGA_FEATURES bit6: hard timing");
 
         // ---- idle
