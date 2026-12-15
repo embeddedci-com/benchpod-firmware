@@ -27,7 +27,7 @@ Three images: loop (closed-loop DAC), deep (deep DAC replay) and, from gateware 
 sensor emulation image, W25Q slot gw2).
 
 The source hash covers what determines the bitstream's logic: ice40/src/*.v and *.vh, the pin
-constraints, ABC9 mapping script and clocks.py.  It does not cover the Makefile (seeds, synthesis flags): a seed
+constraints, ABC9 mapping script, clocks.py and pin_clkdiv.py.  It does not cover the Makefile (seeds, synthesis flags): a seed
 change alone does not invalidate a promoted image, which stays the tested one.  `check` only
 notes when the Makefile's flags no longer match the ones the promoted images were built with.
 """
@@ -58,7 +58,7 @@ def sha256(path):
 
 def source_files():
     files = sorted((ICE40 / "src").glob("*.v")) + sorted((ICE40 / "src").glob("*.vh"))
-    files += [ICE40 / "vbench_pod.pcf", ICE40 / "clocks.py", ICE40 / "synth" / "area.abc"]
+    files += [ICE40 / "vbench_pod.pcf", ICE40 / "clocks.py", ICE40 / "pin_clkdiv.py", ICE40 / "synth" / "area.abc"]
     return files
 
 
@@ -163,7 +163,7 @@ def git_commit():
         rev = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"],
                              capture_output=True, text=True, check=True).stdout.strip()
         dirty = subprocess.run(["git", "-C", str(ROOT), "status", "--porcelain", "--", "ice40/src",
-                                "ice40/vbench_pod.pcf", "ice40/clocks.py"],
+                                "ice40/vbench_pod.pcf", "ice40/clocks.py", "ice40/pin_clkdiv.py"],
                                capture_output=True, text=True, check=True).stdout.strip()
         return rev + (" (gateware sources modified)" if dirty else "")
     except Exception:
@@ -174,6 +174,7 @@ def cmd_promote(args):
     if not args.hw_verified.strip():
         sys.exit("ice40_release promote: --hw-verified is required (what hardware test this exact build passed)")
     gw = source_gw_version()
+    routes = {}
     for kind in IMAGES:
         img = image_path(kind)
         if not img.exists():
@@ -187,6 +188,17 @@ def cmd_promote(args):
             sys.exit(f"ice40_release promote: {img.relative_to(ROOT)} is older than {newer.relative_to(ROOT)}, "
                      f"so it was not built from the current sources; rebuild with `make -C ice40 images`, "
                      f"test that build on hardware, then promote")
+        if int(gw) >= 76:
+            path = pathlib.Path(str(pnr_log(kind)) + ".lag")
+            report = path.read_text() if path.exists() else ""
+            placed = re.search(r"^placed_seed (\d+) pin_clkdiv ([01])$", report, re.M)
+            route = re.search(r"^route_ns ([0-9]+\.[0-9]+) hops", report, re.M)
+            pin = "1" if "pin_clkdiv.py" in args.pnr_flags.split() else "0"
+            if not (placed and route and float(route[1]) > 0 and
+                    placed.groups() == (str(getattr(args, f"seed_{kind}")), pin)):
+                sys.exit(f"ice40_release promote: {kind} missing or mismatched divider report, "
+                         "rebuild with PNR_STRICT=1 and retest")
+            routes[kind] = route[1]
     REL.mkdir(exist_ok=True)
     lines = [
         "# Hardware-verified iCE40 images that firmware releases install as config-flash blobs (tools/ice40_release.py).",
@@ -212,6 +224,8 @@ def cmd_promote(args):
                   f"{kind}.defines={defines.strip() or 'unknown'}",
                   f"{kind}.clk48_mhz={clk48_fmax(kind)}",
                   f"{kind}.x48_ns={x48}", f"{kind}.x24_ns={x24}"]
+        if kind in routes:
+            lines.append(f"{kind}.divider_route_ns={routes[kind]}")
     MANIFEST.write_text("\n".join(lines) + "\n")
     print(f"promoted gateware v{gw} to {REL.relative_to(ROOT)}/ (commit it with the sources)")
 

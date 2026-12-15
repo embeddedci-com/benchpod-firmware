@@ -1368,7 +1368,7 @@ module top (
     wire mcu_strobe_i = (mcu_strobe === 1'b1);   // benches that leave the pin unconnected
 `endif
     wire strobe_edge_sel, strobe_edge_hit;   // v71: BUSY shows the edge latch (see the busy assign)
-    engine_block #(.N(14), .GATEWARE_VERSION(8'd75), .FEATURES(IMG_FEATURES)) engines_i (
+    engine_block #(.N(14), .GATEWARE_VERSION(8'd76), .FEATURES(IMG_FEATURES)) engines_i (
         .clk(clk), .rst(rst),
         .sck(sck), .mosi(mosi), .miso(miso), .csn(csn),
         .la(la), .mcu_strobe(mcu_strobe_i), .la_half(la48_b),

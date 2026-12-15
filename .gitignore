@@ -29,6 +29,9 @@ ice40/*.asc
 # nextpnr per-target place & route logs (Makefile keeps the last run's log
 # next to the .asc so a failed seed can be inspected).
 ice40/*.pnr.log
+ice40/*.pnr.log.lag
+ice40/*.pnr.config
+ice40/*.pnr.config.tmp
 
 # ESP32-C3 esp-hosted slave: 'make fetch' builds the merged image into
 # prebuilt/ (a *.bin, already ignored above) using the ESP-IDF Docker image,

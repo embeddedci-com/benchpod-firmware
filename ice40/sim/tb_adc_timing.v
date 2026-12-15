@@ -105,10 +105,15 @@ module adc_timing_harness #(
     end
 
     // data check + steady-state sample-period measurement (ns between strobes)
-    integer got = 0, bad = 0;
+    integer got = 0, bad = 0, starts = 0;
+    always @(posedge cnvst_at_adc) begin
+        if (starts != got) bad = bad + 1;
+        starts = starts + 1;
+    end
     real    t_prev = 0.0, meas_period_ns = 0.0;
     always @(posedge clk) begin
         if (sample_stb) begin
+            if (starts != got + 1) bad = bad + 1;
             if (sample === expected) ; else bad = bad + 1;
             if (got >= 3) meas_period_ns = $realtime - t_prev;  // ignore warm-up
             t_prev = $realtime;

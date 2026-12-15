@@ -98,18 +98,27 @@ def sweep(root):
         previous = rate
         print(cycles, row)
 
-    # Test the production selection logic at both supported floors. The
+    # Test the production selection logic at all fast periods and the default. The
     # top-level alignment sweep is a separate dependency of make test.
     adc.write_text(orig)
     tb = root / "sim/tb_adc_timing.v"
     model = tb.read_text()
-    for divider, expected_rate in ((60, 400), (54, 444)):
+    for divider in range(54, 61):
+        expected_rate = round(24000 / divider)
         tb.write_text(replace(model, "DIVIDER      = 16'd2", f"DIVIDER      = 16'd{divider}"))
         out = run(root, "adctimingtest")
         row = next(s for s in out.splitlines() if "(ship)" in s)
         if f"{expected_rate} kSPS" not in row:
             raise RuntimeError(f"Wrong ADC period at divider {divider}: {row}")
         print(divider, row)
+
+    # Sweep conversion completion independently of data-valid and cable
+    # delay. At divider 54 CNVST is high for 19 clocks (~792 ns).
+    for conv in (600, 710, 760, 820):
+        fast = replace(model, "DIVIDER      = 16'd2", "DIVIDER      = 16'd54")
+        tb.write_text(replace(fast, ".TDO_NS(TDO_NS)", f".TDO_NS(TDO_NS), .TCONV_NS({conv}.0)"))
+        run(root, "adctimingtest", "shipping 3.3V config FAILED" if conv == 820 else None)
+        print("conversion ns", conv, "rejected" if conv == 820 else "passed")
 
 
 if __name__ == "__main__":

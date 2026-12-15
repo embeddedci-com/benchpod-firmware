@@ -169,6 +169,17 @@ jobs:
         # side by side; every result is the same as a serial run (fixed seeds, self-checking
         # benches). --output-sync keeps each target's log together.
         run: make -C ice40 -j"$(nproc)" --output-sync=target test images PNR_STRICT=1
+      - name: Prove timing, replay and ownership invariants
+        run: make -C ice40 formal
+      - name: Compare four placements per image with the v75 Linux sample
+        if: github.event_name == 'pull_request'
+        working-directory: ice40
+        run: |
+          for image in loop deep emu; do
+            make -s seed-sweep IMAGE="$image" SWEEP="1 4 4" > "$RUNNER_TEMP/$image.txt"
+            cat "$RUNNER_TEMP/$image.txt"
+            python3 synth/timing_report.py --sample "$image" "$RUNNER_TEMP/$image.txt"
+          done
       # Releases embed ice40/release/ (hardware-verified), not the images built above.  Every
       # gateware change is unpromoted until it has been tested on a bench, so on a PR or main this
       # only warns; called by the release workflow it fails.
