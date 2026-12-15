@@ -758,3 +758,104 @@ build from c7e50cb0. The release images match the tested blobs byte for byte.
   0 and 3 on each image.
 - Wired 30a9f1 passed eight SDK checks and twelve passive logic captures
   across the three images with DUT power off. No digital stimulus on that pod.
+
+## v74 with Yosys 0.71 (2026-12-15)
+
+The 48 MHz oscillator, 24 MHz control domain, ADC and DAC rates and wire
+format are unchanged. Prefer placements that reach 52 and 27 MHz with both
+crossings at or below 14 ns. The advisory is independent of the strict gates
+of 50 and 25.5 MHz and 15 ns each way. These figures describe the routed
+logic. They do not change the clock constraints or qualify a faster device.
+
+Fixed argument collection clears the count at opcode receipt and decodes
+only the low four bits (currently 1–10 bytes). Keep longer fixed lengths
+out of this nibble or widen it when extending the command set. Streaming
+commands still use all 16 bits and load each byte once. In local mapped
+netlists the longest LUT-only path from the received byte into the upper
+12 remaining-count flops fell from 8–9 LUTs to two. The low nibble still
+reaches eight. Routing delay and paths outside this decoder can dominate.
+
+| Image | v73 LUTs | v74 LUTs | v73 packed cells | v74 packed cells |
+|---|---:|---:|---:|---:|
+| Loop | 3238 | 3238 | 4549 | 4547 |
+| Deep | 3072 | 3104 | 4234 | 4264 |
+| Emulation | 3460 | 3466 | 4716 | 4720 |
+
+### Repeat the timing checks
+
+Run `make -C ice40 timingstress timestamp48test argtest` for the focused
+checks. CI runs these through `make -C ice40 test`.
+
+- The stress script copies sources into a temporary directory. It sweeps
+  eight divider delays from 0 to 19 ns on the PSRAM writer, replay reader,
+  arbiter and LA. It then delays one registered output at a time. With
+  15 ns of delay on the first nibble, SCLK enable or toggle, the writer
+  and reader must work at 4 and 5.8 ns of divider lag. A 6 ns lag must
+  corrupt data for the late nibble and SCLK cases. A late toggle alone
+  can move the whole cell together.
+- LA pairs go the other way, so positive divider lag adds setup time.
+  Delaying either half by 26 ns at 4 ns lag must break the reconstructed
+  pin sequence. Passing cases cover immediate restart after ring overflow.
+  Functional simulation cannot establish physical skew, hold margins or
+  metastability behavior.
+- ADC waits of 24, 22, 20 and 18 cycles at the same serial clock yielded
+  407, 421, 436 and 453 kS/s in the unconstrained model. At 15 cycles
+  the model must reject the conversion. The 18-cycle test also checks
+  first-sample alignment with LA at the production divider. Hardware
+  retains 24 cycles and firmware retains the 60-clock minimum period
+  (400 kS/s). A shorter wait would require module qualification.
+- `sim/timestamp48.v` is an isolated rising-edge experiment. Its 17-bit
+  counter counts from arm at 20.83 ns resolution and wraps after 2.73 ms.
+  It subtracts the synchronizer pipeline delay. A held payload crosses via
+  `cdc_pulse_payload` and stays busy until acknowledgment. A second edge
+  or re-arm while busy raises a sticky overrun. The bench covers input
+  phase, deferred consumption, collisions and wrap. Production still uses
+  the 16-bit free-running strobe timestamp, with the same command latency.
+  Integration would need an epoch and protocol decision and hardware tests.
+
+### Placement and qualification
+
+Seeds 1–64 on local Homebrew and [Linux OSS CAD Suite](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/49580424272).
+
+| Image | Local passes | Linux passes | Joint passes | Joint preferred | Pin | Fallbacks |
+|---|---:|---:|---:|---:|---:|---|
+| loop | 51 | 46 | 36 | 6 | 6 | 45, 54, 28 |
+| deep | 30 | 37 | 18 | 3 | 51 | 56, 50 |
+| emu | 61 | 64 | 61 | 50 | 5 | 3, 25, 7 |
+
+| Image | Seed | Toolchain | clk48 MHz | clk MHz | clk → clk48 ns | clk48 → clk ns |
+|---|---:|---|---:|---:|---:|---:|
+| loop | 6 | local | 54.37 | 27.79 | 12.22 | 6.87 |
+| loop | 6 | Linux | 56.40 | 28.06 | 13.33 | 6.12 |
+| deep | 51 | local | 56.27 | 27.74 | 13.43 | 7.62 |
+| deep | 51 | Linux | 57.33 | 27.05 | 12.20 | 5.47 |
+| emu | 5 | local | 64.37 | 30.54 | 10.84 | 5.03 |
+| emu | 5 | Linux | 63.33 | 29.46 | 10.08 | 7.01 |
+
+The number of seeds passing all hard gates on both toolchains rose from
+29 to 36 for loop, 12 to 18 for deep and 55 to 61 for emulation. Among
+placements meeting all preferred thresholds, pick the highest minimum
+across the two clk48 results. All listed fallbacks also meet the preferred
+thresholds. Deep has the least control margin, reaching 27.05 MHz on
+Linux against 27 MHz preferred and 25.5 MHz required.
+
+For the selected local placements the control paths now end in the LA
+ring output enable (loop) or the change encoder room counter (deep and
+emulation). The fast paths end in the loop timer zero flag (loop), DAC
+divider zero flag (deep) and DAC divider enable (emulation). The available
+placement choices improved even though individual clock results vary.
+
+Both pods verified all six gateware and XIP hashes on development build
+896054b3. The promoted binaries match the tested gateware blobs byte for byte.
+
+- Unwired c2f662 passed 25 SDK checks and 600 edge trials across all three
+  images, including 137 deferred switches. Direct latency stayed at
+  1.333 µs. The worst absolute timestamp error was 0.193 µs against a
+  0.200 µs limit (v73 observed 0.180 µs). This leaves little measured
+  margin. The 40-cycle soak passed 3,840 hard steps including deep DAC
+  replay during ADC capture.
+- Loop and deep both gave expected empty-bus I²C NACKs at 100 and 400 kHz
+  and passed 6 MHz SPI checks in modes 0–3 with pulled-high MISO, including
+  768 and 769 bytes. LA recovered 257 MOSI bytes per run in modes 0 and 3.
+- DUT-connected 30a9f1 passed eight SDK checks and twelve passive image
+  switches with captures, with DUT supplies off and no digital stimulus.
