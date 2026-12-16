@@ -88,7 +88,10 @@ static void scan_networks(void)
     if (!scan_failed) {
         n_networks = 0;
         for (unsigned i = 0; i < count; ++i) {
-            const char *name = (const char *)aps[i].ssid;
+            // Bound string operations even for a full 32-byte SSID.
+            char name[sizeof(networks[0])] = {0};
+            _Static_assert(sizeof(aps[i].ssid) >= sizeof(name) - 1, "scan record SSID capacity");
+            memcpy(name, aps[i].ssid, sizeof(name) - 1);
             if (!*name || strpbrk(name, "\r\n"))
                 continue;
             unsigned j = 0;
