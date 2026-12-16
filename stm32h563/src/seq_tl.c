@@ -399,7 +399,7 @@ static int plan_item(seq_run_t *r, seq_tl_t *tl, unsigned k, unsigned bi, const 
         memcpy(r->pool + fo, &f, fn);
         st->frame = (uint16_t)fo;
     }
-    tl->pend[k] = tl->pwr;
+    tl->slots[k].pend = tl->pwr;
     return 0;
 }
 
@@ -571,7 +571,8 @@ static void guard_faults(seq_run_t *r, seq_tl_t *tl)
 static const char *const k_opt[] = { "timeline", "async", "link_timeout_ms", "report", "stop_on" };
 static int bad_opt(seq_tl_args_t *a, int32_t k, const char *msg) { return fail(a, SEQ_TL_E_OPTION, msg, k, 0); }
 
-_Static_assert(SEQ_TL_DEPTH == 64u, "the deep ring and its late bitmap require 64 slots");
+_Static_assert((SEQ_TL_LONG_DEPTH & (SEQ_TL_LONG_DEPTH - 1u)) == 0u, "slot indexing masks the counter");
+_Static_assert(SEQ_TL_LONG_DEPTH / 32u * SEQ_TL_OUTBOX < UINT16_MAX, "outbox offsets are 16 bits");
 _Static_assert(SEQ_TL_DEPTH * sizeof(seq_tlr_t) < 2u * SEQ_TL_OUTBOX,
                "the deep outbox must retain a ring of late arrivals");
 
@@ -613,6 +614,12 @@ static int op_open(seq_tl_args_t *a)
        the heap has enough total space but no large contiguous block. */
     if (!report_all && a->heap_free >= SEQ_TL_HEAP_64 && p0 + 2u * SEQ_TL_POOL < SQ_NONE - 1u)
         depth = SEQ_TL_DEPTH;
+    /* A long USB lead is useful only if the ring can hold it. The SDK
+       explicitly requests this layout. Keep 40 KiB for other tasks and
+       allow the normal layout if the heap or 16-bit pool cannot fit it. */
+    char hint[8];
+    if (depth == SEQ_TL_DEPTH && bp_json_get_fit(obj, "depth", hint, sizeof(hint)) > 0 && !strcmp(hint, "256"))
+        depth = SEQ_TL_LONG_DEPTH;
     seq_tl_t *tl;
     seq_pstep_t *steps;
     seq_sres_t *res;
@@ -620,22 +627,29 @@ static int op_open(seq_tl_args_t *a)
     unsigned ns, cap, outbox;
     for (;;) {
         ns = r->nsteps + depth;
-        const unsigned scale = depth == SEQ_TL_DEPTH ? 2u : 1u;
+        const unsigned scale = depth > 32u ? depth / 32u : 1u;
         cap = p0 + scale * SEQ_TL_POOL;
         outbox = scale * SEQ_TL_OUTBOX;
-        tl = r->h.alloc(sizeof(*tl) + outbox);
+        const size_t meta = sizeof(*tl) + depth * sizeof(seq_tl_slot_t) + outbox;
+        const size_t need = meta + ns * (sizeof(*steps) + sizeof(*res)) + cap;
+        if (depth == SEQ_TL_LONG_DEPTH && (cap >= SQ_NONE - 1u || need + 40960u > a->heap_free)) {
+            depth = SEQ_TL_DEPTH;
+            continue;
+        }
+        tl = r->h.alloc(meta);
         steps = r->h.alloc(ns * sizeof(seq_pstep_t));
         res = r->h.alloc(ns * sizeof(seq_sres_t));
         pool = r->h.alloc(cap);
         if (tl && steps && res && pool) break;
         r->h.release(tl); r->h.release(steps); r->h.release(res); r->h.release(pool);
-        if (depth != SEQ_TL_DEPTH) {
+        if (depth <= 32u) {
             return fail(a, SEQ_E_TOO_LONG, "out of memory for the timeline's ring", 0, 0);
         }
-        depth = 32u;
+        depth = depth == SEQ_TL_LONG_DEPTH ? SEQ_TL_DEPTH : 32u;
     }
     memset(tl, 0, sizeof(*tl));
     tl->ob_cap = (uint16_t)outbox;
+    tl->ob = (uint8_t *)(tl->slots + depth);
     memset(steps, 0, ns * sizeof(seq_pstep_t));
     memset(res, 0, ns * sizeof(seq_sres_t));
     if (r->nsteps) { memcpy(steps, r->steps, r->nsteps * sizeof(seq_pstep_t)); memcpy(res, r->res, r->nsteps * sizeof(seq_sres_t)); }
@@ -644,7 +658,7 @@ static int op_open(seq_tl_args_t *a)
     r->steps = steps; r->res = res; r->pool = pool;
     r->pool_cap = cap;
     tl->base = r->nsteps;
-    tl->depth = (uint8_t)depth;
+    tl->depth = (uint16_t)depth;
     tl->report_all = report_all;
     tl->stop = stop;
     tl->pool0 = tl->prd = tl->pwr = (uint16_t)p0;
@@ -652,7 +666,7 @@ static int op_open(seq_tl_args_t *a)
     r->tl = tl;
     char b1[24], b2[24];
     bp_emit(a->e, ",\"timeline\":{\"epoch_us\":%s,\"now_us\":%s,\"depth\":%u,\"batch_max\":%u}", u64s(a->epoch_us, b1), u64s(a->now_us, b2),
-            depth, SEQ_TL_BATCH_ANN);
+            depth, depth == SEQ_TL_LONG_DEPTH ? SEQ_TL_BATCH : SEQ_TL_BATCH_ANN);
     return 0;
 }
 
@@ -849,7 +863,8 @@ static int op_push(seq_tl_args_t *a)
             const unsigned k = tl->head & (tl->depth - 1u);
             const int rc = plan_item(r, tl, k, (unsigned)bi, req, rl, verb, mo, tk, code, sizeof(code), why, sizeof(why));
             if (rc != 0) { if (!code[0]) nm = rc == -2 ? "seq_too_long" : "seq_bad_argument"; goto refuse; }
-            tl->n[k] = n;
+            tl->slots[k].n = n;
+            tl->slots[k].late = false;
             const uint64_t prev_tick = tl->last_tick;
             tl->last_tick = tk;
             tl->head++;
@@ -879,7 +894,7 @@ static int op_push(seq_tl_args_t *a)
             if (now_tick + lead > tk) {
                 const int64_t late_us = now_tick > tk ? (int64_t)(now_tick - tk) / (int64_t)(SEQ_TICKS_PER_S / 1000000u) : 0;
                 tl->late_arrivals++;
-                tl->late_slots |= UINT64_C(1) << k;   /* its late_arrival is its timing fault: not again when it runs */
+                tl->slots[k].late = true;   /* its late_arrival is its timing fault: not again when it runs */
                 put_fault(tl, n, SEQ_TLC_TIMING, SEQ_TLF_LATE_ARR, late_us > INT32_MAX ? INT32_MAX : (int32_t)late_us, "", NULL);
                 if (tl->stop & (1u << SEQ_TLC_TIMING)) stop_on(r, tl, SEQ_TLC_TIMING, tl->base + k, "a command arrived after its time (stop_on timing)");
             }

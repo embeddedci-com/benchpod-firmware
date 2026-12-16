@@ -27,7 +27,8 @@
 
 struct seq_run;
 
-#define SEQ_TL_DEPTH      64u     /* maximum, a power of two; also fits the late bitmap */
+#define SEQ_TL_DEPTH      64u     /* default maximum for faults-only timelines */
+#define SEQ_TL_LONG_DEPTH 256u    /* optional long lead; all depths must be powers of two */
 #define SEQ_TL_BATCH      8u      /* items in one push, at most */
 /* Keep accepting eight for existing and high-latency clients. On USB,
    five leaves room to dispatch the whole request inside a 1 ms gap. */
@@ -80,9 +81,15 @@ typedef struct {
     double   value;
 } seq_tlr_t;
 
+typedef struct {
+    uint32_t n;
+    uint16_t pend;                /* request ring read position after retiring this slot */
+    bool late;                    /* a late-arrival fault already covers any execution miss */
+} seq_tl_slot_t;
+
 typedef struct seq_tl {
     uint16_t base;                /* the ring's first slot in r->steps and r->res (r->nsteps) */
-    uint8_t  depth;
+    uint16_t depth;
     uint8_t  state;               /* SEQ_TL_* */
     uint8_t  report_all;
     uint8_t  busy;                /* the executor took the item at `tail` (it runs or ran) */
@@ -95,12 +102,9 @@ typedef struct seq_tl {
     uint32_t dup, late_arrivals, refused;
     uint32_t gate_t, split_t;     /* this push: ticks in the gate and in the split (the pod's numbers in the reply) */
     uint32_t pushes;              /* pushes planned */
-    uint64_t late_slots;          /* slots (UINT64_C(1) << k) whose item arrived late: that fault is sent, its run's lateness is not again */
     uint64_t last_tick;           /* the last item's time (ticks from the epoch) */
     int64_t  fpga_end_ns;         /* the last bounded FPGA item's window ends here (ns from the epoch) */
     uint32_t fpga_n;              /* that item's n (0: none yet) */
-    uint32_t n[SEQ_TL_DEPTH];
-    uint16_t pend[SEQ_TL_DEPTH];  /* a slot's end in the request ring: the read pointer once it ran */
     uint16_t pool0, pool1;        /* the request ring in r->pool: [pool0, pool1) */
     uint16_t prd, pwr;            /* its read and write offsets */
     uint16_t ob_rd, ob_wr;        /* the outbox: records in [ob_rd, ob_wr), a SKIP record where it wraps */
@@ -113,8 +117,9 @@ typedef struct seq_tl {
     uint8_t  memo_next;
     _Alignas(8) uint8_t memo[SEQ_TL_MEMO_BYTES];
     _Alignas(8) uint8_t xmemo[SEQ_TL_XMEMO_BYTES];
-    uint16_t ob_cap;              /* double the outbox with the 64-slot input ring */
-    uint8_t  ob[];
+    uint16_t ob_cap;
+    uint8_t *ob;                  /* follows the slots in this allocation */
+    seq_tl_slot_t slots[];
 } seq_tl_t;
 
 /* The run's first fault is one tl_poll reports (an item's, a monitor's, a task step's): the result leaves it out

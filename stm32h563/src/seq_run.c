@@ -2643,15 +2643,14 @@ SEQ_COLD static void tl_retire(seq_run_t *r, seq_tl_t *tl)
     posts(r);
     tl->busy = 0;
     tl->tail++;
-    tl->prd = tl->pend[k];
-    tl->done_n = tl->n[k];
+    tl->prd = tl->slots[k].pend;
+    tl->done_n = tl->slots[k].n;
     const bool ok = rs->ran == 1, mine = r->failed && r->fault_step == i;
-    const bool miss = ok && (rs->hard & SEQ_HR_MISS) && !(tl->late_slots & (UINT64_C(1) << k));   /* step_done's; a late arrival's is sent */
-    tl->late_slots &= ~(UINT64_C(1) << k);
+    const bool miss = ok && (rs->hard & SEQ_HR_MISS) && !tl->slots[k].late;   /* step_done's; a late arrival's is sent */
     seq_tlr_t h;
     memset(&h, 0, sizeof(h));
     h.kind = SEQ_TLR_ITEM;
-    h.n = tl->n[k];
+    h.n = tl->slots[k].n;
     h.cat = st->level;
     h.late = rs->late_ns;
     h.issued_ns = (int64_t)(r->t0 + st->t) * 4 + rs->late_ns;   /* 4 ns a tick */

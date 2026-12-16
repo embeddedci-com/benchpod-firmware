@@ -5444,6 +5444,13 @@ request space, `report: "faults"` allows 64 queued commands. Otherwise the pod p
 or 16 on a short heap. Below that it refuses the run with `BP0103`. Reporting every item keeps
 the 32-slot maximum so the client can drain the results frequently.
 
+For dense streams with a long lead, a client can request `"depth":256` inside `timeline` with
+`"report":"faults"`. This reserves about 80 KiB more than the 64-slot queue. The pod checks
+available heap and request space and falls back to the normal depths if necessary. Older
+firmware can ignore the hint. A slot is one command, so at 1 kHz even a full 256-slot queue
+covers only about a quarter second. The lead and link timeout still apply. The 256-slot queue advertises eight commands per
+push to refill quickly after host pauses. Smaller queues advertise five.
+
 **`tl_push`** queues commands, up to 8 in one push; `batch_max` is the push size the pod serves best between
 queued commands, so send that many and keep up to two pushes in flight:
 

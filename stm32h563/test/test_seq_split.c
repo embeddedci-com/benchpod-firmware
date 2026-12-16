@@ -4564,7 +4564,7 @@ static void test_review_410_lows(void)
     CHECK(seq_tl_op(&a) == 0 && strstr(buf, "{\"n\":2,\"code\":\"BP0103\"") && strstr(buf, "{\"n\":3,\"code\":\"BP0103\""), "push 2: %s", buf);
     CHECK(!memcmp(plan0, tl->plan, sizeof(plan0)), "a refused item changed the plan's pin table");
     CHECK(tl->unknown == unk0 && tl->pwr == pwr0 && tl->prd == prd0, "unknown %x (was %x), pwr %u (was %u)", tl->unknown, unk0, tl->pwr, pwr0);
-    tl->pwr = (uint16_t)(tl->pend[0]);   /* back to item 1's end */
+    tl->pwr = (uint16_t)(tl->slots[0].pend);   /* back to item 1's end */
     /* a step train over 4.29 s: its frame caps dur_ns, the item still holds the stepper for its whole length */
     bp_emit_init(&em, buf, sizeof(buf));
     snprintf(items, sizeof(items), "{\"items\":[{\"n\":4,\"t_ns\":%llu,\"bi\":\"la_step\",\"req\":{\"cmd\":\"la_step\",\"la\":6,\"steps\":10000,\"delay_us\":500}}]}",
