@@ -49,7 +49,9 @@ static uint8_t *bootp(uint8_t *f, bool request)
 }
 bool mat_out(mat_t *m, uint8_t *f, size_t n, uint32_t now)
 {
-    if (n < 14 || n > 1514 || !unicast(f + 6) || !memcmp(f + 6, m->station, 6) || !memcmp(f + 6, f, 6) ||
+    if (!f || !m || n < 14 || n > 1514)
+        return false;
+    if (!unicast(f + 6) || !memcmp(f + 6, m->station, 6) || !memcmp(f, f + 6, 6) ||
         !memcmp(f, (uint8_t[]){1, 0x80, 0xc2, 0, 0}, 5))
         return false;
     uint8_t *src;
@@ -86,7 +88,9 @@ bool mat_out(mat_t *m, uint8_t *f, size_t n, uint32_t now)
 }
 bool mat_in(mat_t *m, uint8_t *f, size_t n, uint32_t now)
 {
-    if (n < 14 || n > 1514 || !unicast(f + 6) || !memcmp(f + 6, m->station, 6))
+    if (!f || !m || n < 14 || n > 1514)
+        return false;
+    if (!unicast(f + 6) || !memcmp(f + 6, m->station, 6))
         return false;
     bool group = f[0] & 1;
     if (!group && memcmp(f, m->station, 6))

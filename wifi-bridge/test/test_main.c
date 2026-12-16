@@ -1014,6 +1014,8 @@ static void test_mat(void)
     f[27] = 168;
     f[28] = 1;
     f[29] = 44;
+    CHECK(!mat_out(&m, NULL, sizeof(f), 1));
+    CHECK(!mat_in(&m, NULL, sizeof(f), 1));
     CHECK(mat_out(&m, f, sizeof(f), 1));
     CHECK(!memcmp(f + 6, BRIDGE, 6));
     memcpy(f + 6, b, 6);
