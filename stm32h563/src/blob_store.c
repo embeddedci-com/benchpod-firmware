@@ -44,7 +44,7 @@ static uint32_t    s_capacity;        /* W25Q bytes, from the last blob_store_lo
 /* A slot exists when its id is known and it fits the chip (the FW slot needs >= 7 MB). */
 static bool slot_ok(blob_id_t id)
 {
-    return (unsigned)id < BLOB_SLOT_COUNT && k_slots[id].base + k_slots[id].size <= s_capacity;
+    return id != BLOB_BRIDGE && (unsigned)id < BLOB_SLOT_COUNT && k_slots[id].base + k_slots[id].size <= s_capacity;
 }
 
 uint32_t blob_slot_base(blob_id_t id)     { return id < BLOB_SLOT_COUNT ? k_slots[id].base : 0u; }
@@ -67,9 +67,6 @@ void blob_store_set_xip_listed(bool listed) { s_xip_listed = listed; }
 
 bool blob_listed(blob_id_t id)
 {
-#if defined(BENCHPOD_WIFI_BRIDGE)
-    if (id == BLOB_BRIDGE) return true;
-#endif
     if (id == BLOB_ESP) return s_esp_listed;
     if (id == BLOB_XIP || id == BLOB_XIP_PROG || id == BLOB_XIP_SEQ) return s_xip_listed;
     return id < BLOB_COUNT || id == BLOB_GW2;

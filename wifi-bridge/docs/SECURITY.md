@@ -1,5 +1,11 @@
 # Wi-Fi bridge security
 
+The sections below describe pod mode. The same application can start
+[standalone mode](STANDALONE.md#lan-updates) on a labeled board. That mode uses
+a dedicated IP, read-only HTTP status, mDNS and authenticated HTTPS updates.
+The setup secret and server key are readable with physical flash access on
+unlocked boards. Keep the per-board setup partition private.
+
 The claim we want to be able to make (design: benchpod-private `enclosure/wifi-bridge.md`):
 
 > The bridge only forwards encrypted traffic, runs only our signed firmware, keeps your Wi-Fi

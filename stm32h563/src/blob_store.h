@@ -39,10 +39,7 @@
  *             installs it from there (docs/design/ota-fallback.md). Not release blobs:
  *             listings (blob_status, the console, the manifest) stop at BLOB_COUNT. Only on a
  *             W25Q of at least 7 MB.
- *   0x700000  slot BRIDGE: the Wi-Fi bridge's firmware, 1 MB, with the pod's signed manifest kept
- *             in its header sector (BLOB_EXTRA_OFF): wifi_bridge_ota.c relays both to the bridge.
- *             A release blob, listed (blob_status, the console) in builds with
- *             BENCHPOD_WIFI_BRIDGE: every pod keeps it ready in case a bridge is plugged in.
+ *   0x700000  retired BRIDGE slot, 1 MB. Leave old contents untouched.
  *
  * A slot is a 4 KB header sector followed by the data. A write erases the slot (header first,
  * so it reads as empty from that moment), programs and read-back-hashes the data, then programs
@@ -68,9 +65,7 @@ typedef enum {
     BLOB_FW = BLOB_COUNT,   /* internal: STM32 firmware copy written at OTA commit */
     BLOB_CA,                /* internal: the company CA for the cloud link (cloud_extras.h) */
     BLOB_PROXY,             /* internal: the HTTP proxy for the cloud link (cloud_extras.h) */
-    BLOB_BRIDGE,            /* the Wi-Fi bridge's firmware: a release blob in BENCHPOD_WIFI_BRIDGE
-                               builds (blob_listed), after the internal slots so their ids, stored in
-                               the W25Q headers, do not move */
+    BLOB_BRIDGE,            /* retired, keep the IDs stored in W25Q headers stable */
     BLOB_GW2,               /* gateware image 2: sensor emulation (v54+). A release blob like gw0/gw1,
                                listed by blob_listed, but numbered after the internal slots for the
                                same reason as BLOB_BRIDGE */
@@ -125,8 +120,7 @@ uint32_t    blob_slot_base(blob_id_t id);
 uint32_t    blob_slot_capacity(blob_id_t id);    /* data bytes the slot can hold */
 const char *blob_name(blob_id_t id);             /* "gw0", "gw1", "gw2", "esp" */
 int         blob_from_name(const char *name);    /* blob_id_t of a listed blob, or -1 */
-/* The blobs a release carries and listings show: gw0, gw1, esp, gw2, plus bridge in
-   BENCHPOD_WIFI_BRIDGE builds. esp only on a board with the ESP32-C3. */
+/* Only pod-installable blobs are listed. */
 bool        blob_listed(blob_id_t id);
 /* Whether this board has the ESP32-C3, so lists and accepts the esp blob (default true; set at
    boot from board_has_wifi_module). */

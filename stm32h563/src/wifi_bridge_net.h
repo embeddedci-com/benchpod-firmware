@@ -58,13 +58,4 @@ int wifi_bridge_set_wifi(const char *ssid, const char *pass, wb_reply_t *out, co
 /* hw worker only: the bridge's identity key from its HELLO (false: none, older bridge firmware). */
 bool wifi_bridge_identity(uint8_t id_pub[BWP_ID_PUB_LEN]);
 
-/* Bridge firmware updates (wifi_bridge_ota.c) on the hw worker: one step per call, from its loop. */
-void wifi_bridge_ota_poll(void);
-bool wifi_bridge_ota_busy(void);          /* an update holds the image bus (bus_busy_reason) */
-const char *wifi_bridge_ota_status(void);
-void wifi_bridge_ota_force(void);         /* `bridge update`: now, whatever the versions */
-/* Slot "bridge" holds an image with its manifest; `version` = the version the image reports
-   itself ("0.1.3-emc"), else the manifest's ("0.1.3"). */
-bool wifi_bridge_image(char version[16]);
-
 #endif /* WIFI_BRIDGE_NET_H */

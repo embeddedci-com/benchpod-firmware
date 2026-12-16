@@ -17,10 +17,6 @@ that slot's expected blob as unknown instead of failing the build.
 "gw2"). It is listed like gw0, gw1 and esp (size 0 when the build has none), and the C header
 carries it last: gw0, gw1, esp, gw2 (src/blob_manifest.c).
 
---bridge adds the Wi-Fi bridge's firmware (blob-bridge.bin, slot "bridge") to the JSON manifest
-only: the pod relays it to the bridge box, it is not part of what this firmware expects in its
-own slots, so the C header keeps gw0, gw1 and esp. Its version is the bridge's PROJECT_VER packed
-as major << 16 | minor << 8 | patch, the number the pod compares with what the bridge runs.
 """
 import argparse
 import hashlib
@@ -55,8 +51,6 @@ def main():
     ap.add_argument("--gw2", help="gateware image 2 (sensor emulation, v54+)")
     ap.add_argument("--esp", help="ESP32-C3 esp-hosted merged image")
     ap.add_argument("--gw-version", type=int, default=0, help="GATEWARE_VERSION of the gateware images")
-    ap.add_argument("--bridge", help="Wi-Fi bridge firmware (wifi-bridge/build/benchpod-wifi-bridge.bin)")
-    ap.add_argument("--bridge-version", default="0.0.0", help="its PROJECT_VER, X.Y.Z")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--header", required=True)
     a = ap.parse_args()
@@ -68,20 +62,15 @@ def main():
         (describe("gw2", a.gw2, a.gw_version), a.gw2),
     ]
 
-    extra = []
-    if a.bridge and os.path.isfile(a.bridge):
-        major, minor, patch = (int(x) for x in a.bridge_version.split("."))
-        extra.append((describe("bridge", a.bridge, major << 16 | minor << 8 | patch), a.bridge))
-
     os.makedirs(a.out_dir, exist_ok=True)
     for name in ("gw0", "gw1", "esp", "gw2", "bridge"):
         stale = os.path.join(a.out_dir, "blob-" + name + ".bin")
-        if not any(e["name"] == name and e["file"] for e, _ in entries + extra) and os.path.exists(stale):
+        if not any(e["name"] == name and e["file"] for e, _ in entries) and os.path.exists(stale):
             os.remove(stale)
-    for e, src in entries + extra:
+    for e, src in entries:
         if e["file"]:
             shutil.copyfile(src, os.path.join(a.out_dir, e["file"]))
-    manifest = {"format": 1, "gateware_version": a.gw_version, "blobs": [e for e, _ in entries + extra]}
+    manifest = {"format": 1, "gateware_version": a.gw_version, "blobs": [e for e, _ in entries]}
     with open(os.path.join(a.out_dir, "blobs-manifest.json"), "w") as f:
         json.dump(manifest, f, indent=2)
         f.write("\n")

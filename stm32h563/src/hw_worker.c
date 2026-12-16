@@ -621,9 +621,6 @@ static void worker_task(void *arg) {
         usb_hid_poll();           /* a HID capture ends with host mode */
         usb_check_poll();         /* a USB check (usb_check): one step */
 #endif
-#if defined(BENCHPOD_WIFI_BRIDGE)
-        wifi_bridge_ota_poll();   /* a Wi-Fi bridge update: one step, never a wait */
-#endif
         {
             extern volatile uint32_t g_malloc_failures;   /* main.c */
             static uint32_t seen;

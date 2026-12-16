@@ -3,7 +3,7 @@
 #
 #   ./bringup.sh               bridge + pod: build both, flash the bridge, flash the pod
 #   ./bringup.sh bridge        build and flash the bridge only (programmer + TC2030 on J2)
-#   ./bringup.sh pod           build and flash the pod only (USB), with the bridge client and image
+#   ./bringup.sh pod           build and flash the pod only (USB), with the bridge client
 #   ./bringup.sh -n ...        print the commands instead of running them
 #
 # Options:
@@ -13,8 +13,7 @@
 #   --connection C             how benchpod reaches the pod (default: usb / the saved connection)
 #
 # Bridge: ./build.sh (Docker), then ./flash.sh --erase. Pod: a development build of ../stm32h563,
-# which carries the bridge client and puts
-# this bridge build into its blob slot "bridge"; then `benchpod flash-self` writes the firmware
+# which carries the bridge client. Then `benchpod flash-self` writes the firmware
 # over USB DFU and installs the blobs from the same build.
 #
 # Afterwards: cable the bridge to the pod's RJ45 and power both; the steps from "Boot" on in the
@@ -75,9 +74,6 @@ bridge_flash() {
 }
 
 pod_build() {
-  # After the bridge build, so build/benchpod-wifi-bridge.bin joins the pod's blobs.
-  [ "$dry" = 1 ] || [ -f build/benchpod-wifi-bridge.bin ] ||
-    { echo "no bridge build (build/benchpod-wifi-bridge.bin): run ./bringup.sh bridge first" >&2; exit 1; }
   # What the pod build needs besides its sources, as CI sets it up (stm32-build.yml): the
   # submodules, the released gateware (copied from ../ice40/release/) and the ESP32-C3 image.
   [ -f "$pod_dir/lib/FreeRTOS-Kernel/include/FreeRTOS.h" ] ||
@@ -92,7 +88,7 @@ pod_build() {
 import json, sys
 m = json.load(open(sys.argv[1]))
 missing = [b["name"] for b in m["blobs"] if not b.get("file")]
-want = {"gw0", "gw1", "esp", "bridge"} - {b["name"] for b in m["blobs"]}
+want = {"gw0", "gw1", "esp", "gw2"} - {b["name"] for b in m["blobs"]}
 if missing or want:
     sys.exit("the pod build lacks blobs: %s" % ", ".join(sorted(set(missing) | want)))
 print("=== pod blobs: " + ", ".join(b["name"] for b in m["blobs"]) + " ===")
@@ -101,13 +97,6 @@ PY
 
 pod_flash() {
   need benchpod dfu-util
-  # benchpod before 0.8.3 does not know the "bridge" blob: it sends it without its signature and
-  # the pod refuses it ("signature: none"). A development build ("dev") is taken as new enough.
-  v=$(benchpod --version 2>/dev/null | sed -n 's/^benchpod version v\{0,1\}\([0-9][0-9.]*\).*/\1/p')
-  if [ -n "$v" ] && [ "$(printf '%s\n0.8.3\n' "$v" | sort -t. -k1,1n -k2,2n -k3,3n | head -1)" != 0.8.3 ]; then
-    echo "benchpod $v cannot install the bridge blob: brew upgrade benchpod (0.8.3 or later)" >&2
-    [ "$dry" = 1 ] || exit 1
-  fi
   run benchpod "${conn[@]}" flash-self "$pod_bin" --blobs-dir "$pod_blobs" --enter-dfu
 }
 
