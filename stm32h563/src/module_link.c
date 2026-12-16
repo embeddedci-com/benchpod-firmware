@@ -229,6 +229,7 @@ static const module_power_ops_t k_power_ops = {
     .lines_low = fpga_module_lines_low, .i2c_low = op_i2c_low, .analog_off = op_analog_off,
     .analog_parked = op_analog_parked, .analog_on = op_analog_on, .settle = op_settle,
     .adc_ready = op_adc_ready, .lines_lost = op_lines_lost,
+    .now_us = time_us_64, .sleep_min_ms = sleep_min_ms,
 };
 
 module_power_rc_t module_power_set(bool on)

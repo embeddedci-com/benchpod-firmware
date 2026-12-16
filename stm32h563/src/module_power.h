@@ -15,7 +15,7 @@
  *   off: check that the FPGA can do it (nothing is touched if it cannot)
  *        -> DAC and +-14 V off (the I2C still works) -> block every use of the module
  *        -> FPGA lines low, read back -> SCL and SDA held low -> 5 V off
- *   on:  5 V on -> settle -> SCL, then SDA released (an I2C stop), I2C set up again
+ *   on:  finish the 100 ms off interval -> 5 V on -> settle -> SCL, then SDA released (an I2C stop), I2C set up again
  *        -> FPGA lines active, read back -> unblock -> set the module up as at boot
  *        -> wait until the ADC has calibrated itself (the hw worker is busy until then, so
  *           nothing reads it earlier)
@@ -56,12 +56,15 @@ typedef struct {
     void (*settle)(void);             /* the module's rails after its 5 V comes on */
     void (*adc_ready)(void);          /* wait out the ADC's power-up self-calibration */
     void (*lines_lost)(bool lost);    /* log: the FPGA does not hold the lines low / does again */
+    uint64_t (*now_us)(void);
+    void (*sleep_min_ms)(uint32_t ms);
 } module_power_ops_t;
 
 typedef struct {
     bool     blocked;    /* nothing may use the module (module_is_off) */
     bool     lines_ok;   /* off: the FPGA confirmed "low" at the last read */
     uint32_t next_ms;    /* the next poll */
+    uint64_t off_us;     /* rail cut time, valid while blocked with the rail off */
 } module_power_t;
 
 #define MODULE_POWER_POLL_MS 1000u
