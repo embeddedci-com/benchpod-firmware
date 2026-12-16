@@ -1,5 +1,9 @@
 # BenchPod Wi-Fi bridge firmware
 
+One application serves both roles. Pre-flash each bridge before use. A paired pod
+controls the bridge directly. With a per-board label a new bridge can also start
+[phone setup](docs/STANDALONE.md) after 12 seconds without a pod.
+
 Firmware for the small Ethernet-to-Wi-Fi box that gives a BenchPod v4 (which has no radio) a
 Wi-Fi uplink: an **ESP32-WROOM-32E-N8** with a **LAN8742A** PHY, clipped to the pod, powered from
 its USB-A port. The bridge's USB-C is **power only**; everything else goes through the pod.
@@ -7,9 +11,6 @@ Hardware: benchpod-private `pcb/wifi-bridge`; design: benchpod-private `enclosur
 The board revisions so far (tags `wifi-bridge-rev1`, `wifi-bridge-rev2`) differ only in Ethernet
 protection parts: same pins, same firmware, and the firmware cannot tell them apart, so it reports
 no hardware revision (`CONFIG_BRIDGE_HW_REV` is empty) until a revision it can identify.
-
-> **Status: build-verified and host-tested only. Nothing here has run on hardware yet** (the first
-> boards are ordered). See "What is verified".
 
 ## What it does
 
@@ -20,7 +21,7 @@ no hardware revision (`CONFIG_BRIDGE_HW_REV` is empty) until a revision it can i
  USB-C: 5 V only
 ```
 
-- **Layer-2 bridge for one MAC.** The source of the first Ethernet frame becomes the pod MAC.
+- **Layer-2 bridge for one MAC.** The bridge learns the pod MAC from the control protocol, requiring authentication when paired.
   The Wi-Fi station takes that MAC and joins the stored network, so the router sees the pod
   itself: DHCP, ARP, mDNS and the cloud connection behave as on a wire. Frames to and from any
   other MAC are dropped. After an Ethernet link-down a different device may take over.
@@ -156,27 +157,18 @@ updates from release CI and from any dev build signed with the same dev key.
 ## New boards: bringup.sh
 
 `bringup.sh` runs the flashing for a new bridge and the pod it goes with, in order. It needs
-esptool, dfu-util, Docker and `benchpod` 0.8.3 or later (older versions install the pod's
-`bridge` blob without its signature, which the pod refuses):
+esptool, dfu-util, Docker and the current `benchpod` CLI.
 
 ```sh
 ./bringup.sh                 # bridge + pod
 ./bringup.sh bridge          # bridge only: ./build.sh, ./flash.sh --erase
-./bringup.sh pod             # pod only: a dev build of ../stm32h563 with this image, then benchpod flash-self
+./bringup.sh pod             # pod only: a dev build of ../stm32h563 with bridge control, then benchpod flash-self
 ./bringup.sh -n              # print the commands without running them
 ./bringup.sh pod --connection usb:benchpod-baea06   # pick one of several pods
 ```
 
 Options: `--no-build` flashes what is already built, `--no-erase` keeps the bridge's settings and
-pairing, `-p PORT` picks the programmer port. The pod part needs the bridge build first (its image
-goes into the pod's blob slot `bridge`) and sets up what CI sets up for a pod build: the
-submodules, the released gateware (`make -C ../ice40 release-images`) and the ESP32-C3 image (if
-it is missing it stops and asks for `make -C ../stm32h563 fetch`). It then insists that the pod
-build has all four blobs (gw0, gw1, esp, bridge) and flashes with `benchpod flash-self
-../stm32h563/build/bench_pod_stm32.bin --blobs-dir ../stm32h563/build/blobs --enter-dfu`, which
-writes the firmware over USB DFU and installs the blobs. Release pod firmware has the bridge client
-too, and carries the bridge's firmware as a release blob (slot "bridge"), ready for when a bridge
-is plugged in.
+pairing, `-p PORT` picks the programmer port. The pod includes only the control client.
 
 Wiring for the bridge as in "Flash" above. When it finishes, cable the bridge to the pod's RJ45
 and follow the checklist below from step 3.
@@ -237,30 +229,13 @@ Record results, and anything changed, in this section or in the PR that fixes it
 
 ## Firmware updates
 
-The pod keeps the bridge's firmware in its W25Q blob slot `bridge` (installed like its other
-blobs: `blob-bridge.bin` with its signed manifest, OTA target `bridge`). When that image is newer
-than what the bridge reports in HELLO, the pod updates the bridge by itself (JSON `{"cmd":"wifi_bridge","action":"update"}` forces it; the console's `bridge update` up to pod firmware 3.10.13): OTA_BEGIN with the manifest (the bridge
-checks the Ed25519 signature, target and size, then erases the inactive slot), 1024-byte
-OTA_DATA chunks in order (a lost ack is safe to retry, a gap is answered with the expected
-offset), OTA_END (SHA-256 against the manifest, the project name and, in production, the secure
-boot signature; then the new slot is selected), REBOOT.
-
-```
-ota_0 [running, confirmed] --OTA--> ota_1 [new] --reboot--> ota_1 on trial (FLAGS 0x10 in HELLO)
-   pod sends any request within 120 s  -> ota_1 confirmed, ota_0 kept as the fallback
-   no request (Ethernet or control path broken, crash loop) -> reboot -> bootloader runs ota_0
-(the first update after the factory flash goes factory -> ota_0, with the factory image as fallback)
-```
-
-A crash or watchdog reset during the trial also falls back, because the bootloader only gives a
-pending image one boot. The pod confirms simply by talking to the bridge after the reboot (it
-sends STATUS anyway to read the new version); if HELLO still shows the old FW_VERSION, the
-update rolled back. The trial timeout is `CONFIG_BRIDGE_CONFIRM_TIMEOUT_S`.
-
-`tools/bridgectl.py -i eth0 ota build/benchpod-wifi-bridge.bin` does the same from a Linux
-machine wired to the bridge (it sends `build/benchpod-wifi-bridge.bin.sig` as the manifest). A
-version that failed or rolled back is not retried by the pod until it restarts or is forced.
-
+The shared release application is `blob-bridge.bin` with a detached Ed25519
+signature. The pod never stages or relays it. For standalone operation use
+[authenticated Wi-Fi updates](docs/STANDALONE.md#lan-updates).
+A pod-managed bridge has no management IP. Use the programming pads or a paired
+Linux host with `tools/bridgectl.py -i eth0 ota build/benchpod-wifi-bridge.bin`.
+The bridge verifies the signed manifest and image before selecting its inactive
+OTA partition. A failed trial rolls back after `CONFIG_BRIDGE_CONFIRM_TIMEOUT_S`.
 ## EMC test build
 
 For the EMC lab (benchpod-compliance `emc/test-plan.md`): a development-only image that runs the
@@ -270,44 +245,16 @@ never released: `RELEASE=1 ./build.sh emc` and the production overlay (secure bo
 encryption) both refuse it. `build.sh` signs it with the developer key only, which release
 images do not trust; the manual workflow `sign-bridge-emc.yml` signs it with the release key.
 It takes signed updates like a dev image (the pod's release keys and the
-dev key), so the pod can put a newer EMC build or the normal firmware on it. After an update it
+dev key), so a paired host can update it. After an update it
 confirms itself as soon as Ethernet has started and its first frame went out, without waiting
 for the pod, so it never rolls back on its own (an image whose Ethernet or radio does not come
 up still rolls back after 120 s). It reports its version as `<version>-emc` (`version`, HELLO), and its
-signature carries asset version 0, so the pod never installs or replaces it on its own: a bridge
-that reports `-emc` is never updated automatically, even when the pod holds a newer release image
-(`bridge` shows "no automatic update: the bridge runs an EMC test build"); `bridge update` still
-replaces it.
+signature carries asset version 0.
 
 ```sh
 ./build.sh emc                 # -> build-emc/ (sdkconfig.defaults + sdkconfig.defaults.emc)
 ./flash.sh --emc               # TC2030 pads, as in "Flash"; opens the console
 ./flash.sh                     # afterwards: back to the normal dev build
-```
-
-Without a programmer, through the pod: the pod must run a dev build too if you use a dev-signed
-image (release pod firmware refuses it with `unknown-key`; the pod's EMI build, `make EMI_TEST=1`,
-is one), and the bridge must be paired with that pod. A bridge that runs a **release** image trusts
-only the release keys, so it needs the release-signed EMC image: push a tag
-`bridge-emc-<bridge version>-<n>` (for example `bridge-emc-0.1.3-1`), which starts
-`.github/workflows/sign-bridge-emc.yml`; a reviewer approves it in the `release` environment. Then
-download the artifact `bridge-emc-<version>`. The repo is public, so the artifact is encrypted with
-age to the keys in `emc-artifact-recipients.txt`; decrypt it on a machine that holds one (below)
-and use that folder instead of `build-emc/blobs`. A
-dev-signed image from `./build.sh emc` works only on a bridge that runs a dev image (it trusts the
-dev key) and is paired with a pod that trusts the dev key too. The pod's EMI loop keeps it busy, so
-`emi stop` on the pod console first and `emi start` after. Put the image into the pod's blob slot
-`bridge` and force the update; a release `benchpod flash-self` puts the pod's release firmware and
-bridge blob back. The pod confirms the new image by talking to it, and an EMC image also confirms
-itself, so either stays after reboots.
-
-```sh
-# release-signed image: decrypt the artifact first
-age -d -i ~/.config/benchpod/bridge-emc-artifact.agekey bridge-emc.tar.gz.age | tar -xz -C bridge-emc
-benchpod install-blobs --dir build-emc/blobs --only bridge --force   # (or bridge-emc) slot "bridge" := EMC build
-# pod JSON: {"cmd":"wifi_bridge","action":"update"}, then wifi_status until bridge.fw is 0.1.1-emc
-benchpod install-blobs --only bridge --force                        # afterwards: the release blob
-# pod JSON: {"cmd":"wifi_bridge","action":"update"} again
 ```
 
 What it does (`main/emc_test.c`):
@@ -384,7 +331,7 @@ firmware). Build-verified only: not yet run on a bridge.
 
 ## Buttons and recovery
 
-Two buttons, so pairing a new pod can never wipe settings by accident:
+In standalone mode a short PAIR press approves a pending client and holding PAIR for three seconds starts phone setup. The following describes pod operation.
 
 | Button | Gesture | Done by | Effect |
 |---|---|---|---|

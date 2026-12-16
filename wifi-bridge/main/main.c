@@ -5,10 +5,11 @@
 //   EtherType 0x88B5 from the pod --> control.c (docs/PROTOCOL.md)
 //   UART0 (TC2030 pads) --> console.c (factory/debug only)
 //
-// No IP address, no esp_netif, no open ports, no SoftAP.
+// The standard pod path has no IP stack. Standalone mode uses its own network stack.
 #include <string.h>
 
 #include "bridge.h"
+#include "uplink.h"
 #include "esp_app_desc.h"
 #include "esp_event.h"
 #include "esp_log.h"
@@ -155,6 +156,12 @@ void app_main(void)
         ESP_LOGE(TAG, "EMC test: the radio did not start");
     }
 #else
+#if CONFIG_BRIDGE_SWITCH
+    if (uplink_boot()) {
+        board_start_tasks();
+        return;
+    }
+#endif
     ESP_ERROR_CHECK(wifi_start());
 #endif
     control_start();  // after Wi-Fi: the RF noise makes esp_random() a true RNG for the nonce
@@ -170,4 +177,7 @@ void app_main(void)
 #endif
     board_start_tasks();
     console_start();
+#if CONFIG_BRIDGE_SWITCH
+    uplink_wait_for_pod();
+#endif
 }

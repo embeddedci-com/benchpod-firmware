@@ -1,5 +1,12 @@
 menu "BenchPod Wi-Fi bridge"
 
+    config BRIDGE_SWITCH
+        bool
+        depends on !BRIDGE_EMC_TEST
+        select ESP_HTTPS_SERVER_ENABLE
+        select ESP_TLS_SERVER_MIN_AUTH_MODE_OPTIONAL
+        default y
+
     config BRIDGE_HW_REV
         string "Hardware revision reported in HELLO"
         default ""

@@ -79,17 +79,13 @@ uint32_t ota_max_size(void) {
 static const char *const k_target_names[] = { "firmware", "gw0", "gw1", "esp", "ca", "tls", "bridge", "gw2",
                                                "-", "xip", "xip_prog", "xip_seq" };
 
-/* Targets this build takes: the Wi-Fi bridge's image only with BENCHPOD_WIFI_BRIDGE. */
+/* Targets this build takes: target 6 is reserved for direct bridge updates. */
 static bool target_known(ota_target_t t) {
     if (t == OTA_TARGET_GW2) return true;
     if (t == OTA_TARGET_XIP) return blob_listed(BLOB_XIP);
     if (t == OTA_TARGET_XIP_PROG) return blob_listed(BLOB_XIP_PROG);
     if (t == OTA_TARGET_XIP_SEQ) return blob_listed(BLOB_XIP_SEQ);
-#if defined(BENCHPOD_WIFI_BRIDGE)
-    return (unsigned)t <= OTA_TARGET_BRIDGE;
-#else
     return (unsigned)t <= OTA_TARGET_TLS;
-#endif
 }
 
 int ota_target_from_name(const char *name) {
@@ -107,7 +103,6 @@ ota_target_t ota_target(void) { return s_target; }
 
 /* The blob slot a target writes (only for a blob target). */
 static blob_id_t target_blob(ota_target_t t) {
-    if (t == OTA_TARGET_BRIDGE) return BLOB_BRIDGE;
     if (t == OTA_TARGET_GW2) return BLOB_GW2;
     if (t == OTA_TARGET_XIP) return BLOB_XIP;
     if (t == OTA_TARGET_XIP_PROG) return BLOB_XIP_PROG;
@@ -115,8 +110,8 @@ static blob_id_t target_blob(ota_target_t t) {
     return t == OTA_TARGET_CA ? BLOB_CA : (blob_id_t)(t - OTA_TARGET_GW0);
 }
 
-/* The manifest of the bridge or firmware image being received: kept with it in its W25Q slot,
-   where the bridge, or the loader (docs/design/ota-fallback.md), checks it again. */
+/* The manifest of the firmware image being received: kept with it in its W25Q slot,
+   where the loader (docs/design/ota-fallback.md) checks it again. */
 static uint8_t s_sig_copy[FW_SIGN_MANIFEST_LEN];
 /* A format 2 head came with the begin: the client sends the LMS part (FW_SIGN_PQ_TAIL_LEN bytes)
    right after the image, staged at OTA_PSRAM_BASE + s_size, and ota_end checks it. */
@@ -199,10 +194,8 @@ __attribute__((weak)) const char *pod_policy_raise_floor(uint32_t release) {
    the USB network adapter, the console or the cloud. */
 static const char *signature_refusal(bool external_lan, char *e, size_t cap) {
     const char *res = fw_sign_result_name(s_sig);
-    if (s_target == OTA_TARGET_BRIDGE || s_target == OTA_TARGET_ESP) {
-        /* The bridge refuses an update without a good manifest whatever our policy, so do not
-           store one. The C3 image sees the Wi-Fi password and every Wi-Fi frame: same rule
-           (security review 2026-11, M6). */
+    if (s_target == OTA_TARGET_ESP) {
+        /* The C3 sees credentials and all Wi-Fi frames. Always require a signature. */
         if (s_sig == FW_SIG_OK) return NULL;
         snprintf(e, cap, "signature: %s (%s images must be signed)", res, ota_target_name(s_target));
         return e;
@@ -250,8 +243,6 @@ static int check_signature(const uint8_t *sig, size_t sig_len, const uint8_t exp
     if (why && s_sig == FW_SIG_FORMAT && fw_sign_require_pq() && sig && sig_len >= 6u && sig[4] == 1u &&
         sig[5] == 0u)   /* sig_lock latched format 2 (fw_boot.h) */
         why = "signature: format (this pod requires format 2: send the .sig2)";
-    if (!why && s_pq && s_target == OTA_TARGET_BRIDGE)   /* the bridge checks format 1 itself */
-        why = "signature: format (the bridge takes format 1 manifests)";
     if (!why) {
         if (s_sig == FW_SIG_OK) memcpy(s_sig_copy, sig, FW_SIGN_MANIFEST_LEN);
         return 0;
@@ -818,10 +809,7 @@ int ota_install_blob(void) {
        quiesces them like every runtime bus grab. blob_store_write hashes what it wrote back against the
        verified digest, so anything that wrote into the staging area since ota_end is caught. */
     w25q_session_open();
-    int rc = id == BLOB_BRIDGE   /* the manifest goes with it: the bridge checks it again */
-                 ? blob_store_write_ext(id, s_size, s_version, s_expect, staged_src, NULL,
-                                        s_sig_copy, sizeof(s_sig_copy))
-                 : blob_store_write(id, s_size, s_version, s_expect, staged_src, NULL);
+    int rc = blob_store_write(id, s_size, s_version, s_expect, staged_src, NULL);
     w25q_session_close();
     if (rc != 0) { set_err("blob write failed"); return -1; }
     s_state = OTA_INSTALLED;

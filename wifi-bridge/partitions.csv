@@ -15,3 +15,4 @@ nvs_keys,   data, nvs_keys, 0x1A000,  0x1000,   encrypted
 factory,    app,  factory,  0x20000,  0x200000,
 ota_0,      app,  ota_0,    0x220000, 0x2E0000,
 ota_1,      app,  ota_1,    0x500000, 0x2E0000,
+setup, data, 0x40, 0x7e0000, 0x1000,

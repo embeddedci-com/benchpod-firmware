@@ -7,7 +7,14 @@ if(CONFIG_BRIDGE_EMC_TEST)
     endif()
     list(APPEND srcs "emc_test.c")
 endif()
+if(CONFIG_BRIDGE_SWITCH)
+    list(APPEND srcs "uplink.c" "portal.c" "management.c")
+endif()
 idf_component_register(SRCS ${srcs}
                        INCLUDE_DIRS "."
+                       PRIV_REQUIRES esp-tls mbedtls esp_https_server esp_http_server esp_netif esp_partition lwip
                        REQUIRES bridge_core esp_eth esp_wifi esp_event nvs_flash app_update esp_driver_gpio
                                 esp_driver_uart esp_timer esp_app_format)
+if(CONFIG_BRIDGE_SWITCH)
+    target_link_libraries(${COMPONENT_LIB} PRIVATE idf::switch_mdns)
+endif()

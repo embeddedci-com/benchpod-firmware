@@ -8,3 +8,4 @@ managed_components/
 build-prod/
 build-emc/
 factory/
+build-switch/

@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "bridge.h"
+#include "uplink.h"
 #include "bridge_util.h"
 #include "esp_check.h"
 #include "esp_eth.h"
@@ -46,6 +47,13 @@ static esp_err_t eth_input(esp_eth_handle_t h, uint8_t *buf, uint32_t len, void 
 {
     l2_event_t ev;
     g_bridge.eth_rx++;
+#if CONFIG_BRIDGE_SWITCH
+    if (uplink_active()) {
+        uplink_tx(buf, len);
+        free(buf);
+        return ESP_OK;
+    }
+#endif
     portENTER_CRITICAL(&g_bridge.lock);
     bool waiting = g_bridge.fwd.relearn;
     l2_action_t a = l2fwd_from_eth(&g_bridge.fwd, buf, len, wifi_is_connected(), &ev);
@@ -101,6 +109,12 @@ static void eth_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         l2fwd_link_down(&g_bridge.fwd);  // a different pod may be plugged in next
         portEXIT_CRITICAL(&g_bridge.lock);
         ESP_LOGI(TAG, "link down");
+#if CONFIG_BRIDGE_SWITCH
+        if (uplink_active()) {
+            uplink_reset_map();
+            break;
+        }
+#endif
         wifi_pod_gone();
         break;
     default:

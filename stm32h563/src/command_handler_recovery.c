@@ -4,7 +4,7 @@
  *
  *   identity_wipe   erase the device key and make a new one (USB link only: physical presence)
  *   usb_reattach    drop off the USB bus and enumerate again (macOS and a locked screen)
- *   wifi_bridge     the external Wi-Fi bridge: update, reboot, factory_reset, cert (cert: USB link)
+ *   wifi_bridge     the external Wi-Fi bridge: reboot, factory_reset, cert (cert: USB link)
  *
  * The console had these as identity-wipe, usb-reattach and bridge. Its flash-esp32 has no command
  * of its own: the pod keeps no copy of the Wi-Fi module image, so OTA target esp installs it.
@@ -113,8 +113,7 @@ void handle_wifi_bridge(int conn_id, const char *json) {
     const char *err = NULL;
     int rc;
     if (!strcmp(action, "update")) {
-        wifi_bridge_ota_force();   /* the hw worker's loop runs it; wifi_status bridge.update follows it */
-        send_ok_str(conn_id, "{\"update\":\"requested\"}");
+        send_error(conn_id, "Pre-flashed bridge: update directly with benchpod wifi-bridge update in standalone mode");
     } else if (!strcmp(action, "reboot")) {
         rc = wifi_bridge_call(BWP_REBOOT, NULL, 0, 1000, &g_wifi_bridge_reply, &err);
         if (!bridge_refused(conn_id, rc, err)) send_ok_str(conn_id, "{\"rebooting\":true}");

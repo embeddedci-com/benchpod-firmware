@@ -6,6 +6,7 @@
 #   ./flash.sh --erase         erase the whole flash first: no Wi-Fi settings, no pairing, factory state
 #   ./flash.sh --no-monitor    flash only
 #   ./flash.sh --monitor       only open the log (115200 8N1, Ctrl-] quits)
+#   ./flash.sh --label LABEL -p PORT   standard image plus its unique QR setup partition
 #   ./flash.sh --emc           flash the EMC test build (build-emc/, from ./build.sh emc) instead
 #
 # Wiring: README.md, "Flash". Espressif ESP-Prog: TC2030-IDC cable into its PROG header, pin 1 =
@@ -18,7 +19,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-port="" erase=0 flash=1 monitor=1 baud=460800 dir=build
+label="" port="" erase=0 flash=1 monitor=1 baud=460800 dir=build
 while [ $# -gt 0 ]; do
   case "$1" in
     -p|--port) port="$2"; shift 2 ;;
@@ -26,12 +27,28 @@ while [ $# -gt 0 ]; do
     --erase) erase=1; shift ;;
     --no-monitor) monitor=0; shift ;;
     --monitor) flash=0; shift ;;
+    --label) label="${2:?missing board label}"; shift 2 ;;
     --emc) dir=build-emc; shift ;;
     -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
     *) echo "unknown option $1 (try --help)" >&2; exit 2 ;;
   esac
 done
 
+extra=()
+if [ -n "$label" ]; then
+  if [[ "$dir" != build || ! "$label" =~ ^[a-zA-Z0-9_-]+$ || -z "$port" ]]; then
+    echo "Use --label LABEL with an explicit -p PORT and no --emc" >&2
+    exit 2
+  fi
+  file="$PWD/factory/$label/setup.bin"
+  python3 - "$file" <<'PYLABEL'
+import pathlib, re, sys
+data = pathlib.Path(sys.argv[1]).read_bytes()
+if len(data) != 4096 or data[32:36] != b"TLS1" or not re.fullmatch(rb"BPS1[0-9a-f]{26}", data[:30]):
+    sys.exit("Invalid setup partition")
+PYLABEL
+  extra=(0x7e0000 "$file")
+fi
 esptool=()
 if command -v esptool >/dev/null 2>&1; then  # esptool v5 (Homebrew, pipx)
   esptool=(esptool)
@@ -78,7 +95,7 @@ if [ "$flash" = 1 ]; then
   fi
   echo "=== flashing $dir: bootloader, partition table, otadata, app (factory slot) ==="
   # Defaults: reset into the ROM loader via DTR/RTS before, hard reset after (esptool v4 and v5).
-  (cd "$dir" && "${esptool[@]}" --chip esp32 -p "$port" -b "$baud" write_flash @flash_args)
+  (cd "$dir" && "${esptool[@]}" --chip esp32 -p "$port" -b "$baud" write_flash @flash_args ${extra[@]+"${extra[@]}"})
 fi
 
 if [ "$monitor" = 1 ]; then

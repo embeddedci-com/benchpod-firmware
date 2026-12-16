@@ -1,6 +1,7 @@
 // Board support: RMII clock enable, PHY reset line, FACTORY and PAIR buttons,
 // and the STATUS test pad (TP8). The board has no LEDs; Ethernet link/activity are the RJ45's.
 #include "bridge.h"
+#include "uplink.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -115,27 +116,47 @@ static void button_task(void *arg)
         }
         if (factory_since && !factory_done && now - factory_since >= CONFIG_BRIDGE_FACTORY_RESET_HOLD_MS) {
             ESP_LOGW(TAG, "FACTORY button held: clearing Wi-Fi credentials");
+#if CONFIG_BRIDGE_SWITCH
+            if (uplink_active()) {
+                uplink_clear();
+            }
+#endif
             bridge_clear_wifi();
             factory_done = true;
             feedback_until = now + 2000;
         }
 
         // PAIR button: a press (50 ms, debounced; C27 filters bounce too) forgets the pairing.
-        // Separate from FACTORY so pairing can never wipe settings.
+        // In the switch build, wait for release to distinguish a setup hold.
         bool pair = gpio_get_level(PIN_BTN_PAIR) == 0;
         if (pair && !pair_since) {
             pair_since = now;
             pair_done = false;
         } else if (!pair) {
+#if CONFIG_BRIDGE_SWITCH
+            if (pair_since && !pair_done && now - pair_since >= 50) {
+                if (uplink_active())
+                    management_press(pair_since);
+                else
+                    control_forget_pairing();
+                feedback_until = now + 2000;
+            }
+#endif
             pair_since = 0;
         }
+#if CONFIG_BRIDGE_SWITCH
+        if (pair_since && !pair_done && now - pair_since >= 3000) {
+            pair_done = true;
+            uplink_setup();
+        }
+#else
         if (pair_since && !pair_done && now - pair_since >= 50) {
             ESP_LOGW(TAG, "PAIR button: forgetting the paired pod");
             control_forget_pairing();
             pair_done = true;
             feedback_until = now + 2000;
         }
-
+#endif
         bool held = factory_since && !factory_done && now - factory_since >= 1000;
         gpio_set_level(PIN_STATUS, status_level(now, held || now < feedback_until));
         vTaskDelay(pdMS_TO_TICKS(25));

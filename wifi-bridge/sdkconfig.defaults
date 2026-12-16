@@ -30,8 +30,8 @@ CONFIG_BOOTLOADER_HOLD_TIME_GPIO=5
 # fw_keys_gen.h), the same keys the pod uses for its own firmware. Production adds ESP32 secure
 # boot v2 (RSA-3072, sdkconfig.defaults.production).
 
-# Wi-Fi: station only (no SoftAP code at all), credentials kept by our app in NVS only.
-CONFIG_ESP_WIFI_SOFTAP_SUPPORT=n
+# Wi-Fi: SoftAP only during phone setup, credentials kept by our app in NVS only.
+CONFIG_ESP_WIFI_SOFTAP_SUPPORT=y
 CONFIG_ESP_WIFI_NVS_ENABLED=n
 CONFIG_ESP_WIFI_ENABLE_WPA3_SAE=y
 # Throughput: more buffers and bigger block-ack windows than the defaults.

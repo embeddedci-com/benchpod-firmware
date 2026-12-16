@@ -280,11 +280,6 @@ const char *bus_busy_reason(void) {
         return bp_tag_storage_bus_busy("busy: a board on the USB host port is being flashed (usb_flash); "
                                        "try again when it ends", "a flash over USB is running");
 #endif
-#if defined(BENCHPOD_WIFI_BRIDGE)
-    if (wifi_bridge_ota_busy())
-        return bp_tag_storage_bus_busy("busy: the Wi-Fi bridge is being updated (about a minute); try again "
-                                       "when it ends", "the Wi-Fi bridge is being updated");
-#endif
     return heavy_or_claimed()
         ? bp_tag_storage_bus_busy("busy: a capture, upload or update is using the PSRAM bus; try again "
                                   "when it ends", "a capture, upload or update is running")
