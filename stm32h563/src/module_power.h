@@ -25,7 +25,8 @@
  * (module_power_reloaded), and the poll reads it back once a second: an FPGA that restarted by
  * itself is caught there.  Between a load's end and that write the lines are active.
  *
- * ADC_SDO's pull-up in the iCE40 (11 to 128 uA) stays on: it is part of the configuration.
+ * ADC_SDO bias is static. Legacy configurations retain the internal pull-up
+ * (11 to 128 uA). The R194 trial selects external bias before allowing power-off.
  * Runs on the hw worker only, like everything that uses the FPGA and the module.
  * ==========================================================================*/
 

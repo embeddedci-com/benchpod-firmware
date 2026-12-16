@@ -365,6 +365,10 @@ DEFS := -DUSE_HAL_DRIVER -DSTM32H563xx -DHSE_VALUE=25000000 \
 # (non-TLS) cloud connection (cloud-hardening.md section 1). This must come before CFLAGS below
 # (`:=` expands DEFS there): appended further down, -DBENCHPOD_RELEASE=1 never reached the compiler.
 RELEASE ?= 0
+ifeq ($(ADC_SDO_TRIAL),1)
+DEFS += -DADC_SDO_TRIAL
+C_SOURCES += src/sdo_bias.c
+endif
 # The flash floor (tools/flash_left.sh): with FLASH_FLOOR_KB=N the link fails when less than N KB
 # of the code region is left; unset, below 24 KB only warns. CI sets it for the release build.
 FLASH_FLOOR_KB ?=
