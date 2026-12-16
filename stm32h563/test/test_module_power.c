@@ -77,9 +77,19 @@ static void op_ready(void)
 }
 static void op_lost(bool lost) { lost_calls++; lost_last = lost; }
 
+static uint64_t now_us;
+static uint32_t waited_ms;
+static uint64_t op_now(void) { return now_us; }
+static void op_sleep(uint32_t ms)
+{
+    CHECK(!rail_on && m.blocked && i2c_held, "wait with module off and bus parked");
+    now_us += (uint64_t)ms * 1000;
+    waited_ms += ms;
+}
+
 static const module_power_ops_t ops = {
     op_rail_is_on, op_rail, op_supported, op_lines, op_i2c, op_analog_off, op_parked, op_analog_on,
-    op_settle, op_ready, op_lost,
+    op_settle, op_ready, op_lost, op_now, op_sleep,
 };
 
 static void fresh(void)
@@ -256,8 +266,27 @@ static void test_poll(void)
     CHECK(log_is("low"), "after it");
 }
 
+static void test_min_off(void)
+{
+    const uint32_t elapsed[] = {0, 42500, 99999, 100000, 500000};
+    const uint32_t expected[] = {100, 58, 1, 0, 0};
+    fresh();
+    now_us = UINT32_MAX - 500;
+    for (size_t i = 0; i < sizeof(elapsed) / sizeof(elapsed[0]); i++) {
+        waited_ms = 0;
+        CHECK(module_power_seq_off(&m, &ops) == MODULE_POWER_OK, "off");
+        CHECK(waited_ms == 0, "off does not wait");
+        now_us += elapsed[i];
+        CHECK(module_power_seq_off(&m, &ops) == MODULE_POWER_OK, "repeat off");
+        CHECK(module_power_seq_on(&m, &ops) == MODULE_POWER_OK, "on");
+        CHECK(waited_ms == expected[i], "only round up the remaining off interval");
+        g_log[0] = 0;
+    }
+}
+
 int main(void)
 {
+    test_min_off();
     test_order();
     test_refusals();
     test_on_problems();
