@@ -16,6 +16,11 @@ static const struct {
     uint32_t    base;
     uint32_t    size;         /* header + data */
 } k_slots[BLOB_SLOT_COUNT] = {
+#ifdef ADC_SDO_TRIAL
+    [BLOB_SDO0] = { "sdo-loop", 0x080000u, 0x020000u },
+    [BLOB_SDO1] = { "sdo-deep", 0x0A0000u, 0x020000u },
+    [BLOB_SDO2] = { "sdo-emu",  0x0C0000u, 0x020000u },
+#endif
     [BLOB_GW0] = { "gw0", 0x100000u, 0x040000u },
     [BLOB_GW1] = { "gw1", 0x140000u, 0x040000u },
     [BLOB_ESP] = { "esp", 0x200000u, 0x400000u },

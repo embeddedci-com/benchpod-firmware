@@ -171,7 +171,7 @@ int ice40_flash_program_src(ice40_src_read_fn rd, void *ctx, size_t len)
 
 int ice40_flash_program_src_ident(ice40_src_read_fn rd, void *ctx, size_t len, const gw_ident_t *ident)
 {
-    if (!rd || len == 0 || len > GW_IDENT_OFF) return -1;
+    if (!rd || len == 0 || len > GW_BOOT_LIMIT) return -1;
     bool erased = false;   /* from the first erase on, the flash holds no whole image */
     uint8_t *pg = s_pg, *rb = s_rb;   /* source page, read-back page */
 

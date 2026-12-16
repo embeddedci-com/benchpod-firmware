@@ -224,7 +224,7 @@ MBEDTLS_ALL := $(wildcard $(MBEDTLS)/library/*.c)
 # The ESP32-C3 ROM-loader write job (src/xip_mod_esp_rom.c) checks its write with the C3's MD5.
 ESPROMJOB_SRCS := test_esp_rom_job.c ../src/xip_mod_esp_rom.c ../src/esp_rom_names.c $(MBEDTLS)/library/md5.c $(MBEDTLS)/library/platform_util.c
 ifneq ($(HAVE_MBEDTLS),)
-OTA_TARGET := build/test_ota build/test_ota_pq build/test_blob_store build/test_xip_keep build/test_c3_image build/test_cloud_extras build/test_esp_rom_job
+OTA_TARGET := build/test_ota build/test_ota_pq build/test_blob_store build/test_sdo_bias build/test_xip_keep build/test_c3_image build/test_cloud_extras build/test_esp_rom_job
 endif
 
 .PHONY: all clean run docs-check
@@ -717,6 +717,11 @@ build/test_can_timing: $(CANTIM_SRCS) ../src/can_timing.h ../src/can_ring.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(CANTIM_SRCS) -o $@
 
+SDO_SRCS := test_sdo_bias.c ../src/sdo_bias.c ../src/boot_policy.c ../src/blob_store.c mocks/mock_w25q.c $(MBEDTLS_SHA256)
+build/test_sdo_bias: $(SDO_SRCS) ../src/sdo_images.inc ../src/sdo_bias.h ../src/module_eeprom.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -DADC_SDO_TRIAL -I$(MBEDTLS)/include $(SDO_SRCS) -lm -o $@
+
 build/test_blob_store: $(BLOB_SRCS) mocks/mock_w25q.h ../src/emi_log.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -I$(MBEDTLS)/include $(BLOB_SRCS) -lm -o $@
@@ -1094,6 +1099,7 @@ ifneq ($(HAVE_MBEDTLS),)
 	@./build/test_ota
 	@./build/test_ota_pq
 	@./build/test_blob_store
+	@./build/test_sdo_bias
 	@./build/test_xip_keep
 	@./build/test_c3_image
 	@./build/test_cloud_extras > build/test_cloud_extras.log || { cat build/test_cloud_extras.log; exit 1; }
