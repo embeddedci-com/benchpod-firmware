@@ -19,7 +19,7 @@ needs external wiring. Items:
   6  host stall 200 ms at lead 50 ms: late_us about 150 ms
   7  connection killed -> finally; host silent -> link_timeout trip
   8  read -> next command on the pod
-  9  heap min free during --minutes at depth 32; --cycles open/close, no leak
+  9  heap min free during --minutes at the negotiated depth; --cycles open/close, no leak
   10 bounded GPIO levels and lateness in tl_poll
   11 gpio item on a pin a queued la_step drives: refused; accepted after
 
@@ -625,7 +625,7 @@ def item9(bp, pin):
         skip("heap", "status carries no heap_free")
         return
     info(f"heap before: free {h0[0]}, min since boot {h0[1]}")
-    # a) one long timeline at depth 32
+    # a) one long timeline at the negotiated depth
     secs = min(args.minutes * 60, 590.0)
     if args.minutes * 60 > 590:
         info("timeline length clipped to 590 s (a timeline lives at most 600 s)")
@@ -653,7 +653,7 @@ def item9(bp, pin):
     if samples:
         info(f"heap free while open: min {min(samples)} max {max(samples)} ({len(samples)} samples); after: "
              f"free {h1[0]}, min since boot {h1[1]}")
-        check("depth 32 (heap was enough)", depth in (32, "?"), f"depth {depth}")
+        check("at least 32 slots (heap was enough)", depth in (32, 64, "?"), f"depth {depth}")
         check("heap free while the timeline is open >= 16 KB", min(samples) >= 16384, f"{min(samples)} B")
         check("heap_min did not set a new low under 16 KB", not (h1[1] < h0[1] and h1[1] < 16384),
               f"min {h0[1]} -> {h1[1]}")

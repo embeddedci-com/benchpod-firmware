@@ -2618,9 +2618,9 @@ bool seq_tl_put(seq_tl_t *tl, seq_tlr_t *h, const char *text)
     const size_t len = (sizeof(*h) + tn + 7u) & ~(size_t)7u;
     size_t at = tl->ob_wr;
     if (at >= tl->ob_rd) {   /* [rd, wr) used: after wr, else from 0 up to rd (never onto it: rd == wr is empty) */
-        if (at + len > SEQ_TL_OUTBOX) {
+        if (at + len > tl->ob_cap) {
             if (len >= tl->ob_rd) { tl->lost++; return false; }
-            if (at < SEQ_TL_OUTBOX) { const uint16_t k = (uint16_t)(SEQ_TL_OUTBOX - at); memcpy(tl->ob + at, &k, 2); tl->ob[at + 2u] = SEQ_TLR_SKIP; }
+            if (at < tl->ob_cap) { const uint16_t k = (uint16_t)(tl->ob_cap - at); memcpy(tl->ob + at, &k, 2); tl->ob[at + 2u] = SEQ_TLR_SKIP; }
             at = 0;
         }
     } else if (at + len >= tl->ob_rd) { tl->lost++; return false; }
@@ -2646,8 +2646,8 @@ SEQ_COLD static void tl_retire(seq_run_t *r, seq_tl_t *tl)
     tl->prd = tl->pend[k];
     tl->done_n = tl->n[k];
     const bool ok = rs->ran == 1, mine = r->failed && r->fault_step == i;
-    const bool miss = ok && (rs->hard & SEQ_HR_MISS) && !(tl->late_slots & (1u << k));   /* step_done's; a late arrival's is sent */
-    tl->late_slots &= ~(1u << k);
+    const bool miss = ok && (rs->hard & SEQ_HR_MISS) && !(tl->late_slots & (UINT64_C(1) << k));   /* step_done's; a late arrival's is sent */
+    tl->late_slots &= ~(UINT64_C(1) << k);
     seq_tlr_t h;
     memset(&h, 0, sizeof(h));
     h.kind = SEQ_TLR_ITEM;

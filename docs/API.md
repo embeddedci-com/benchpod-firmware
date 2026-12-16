@@ -5439,8 +5439,10 @@ from it. `{"cmd":"sequence","op":"clock"}` samples the uptime clock at any time 
 `run_id`, 0 when none runs): the host maps its own clock onto the pod's with a few of them. `report`:
 `"faults"` (default) reports reads and failures, `"all"` every command. `stop_on` lists the fault
 categories that stop the timeline (`step_error`, `timing`); a failed command in another category is
-reported and the rest run. `depth` is the queue's length (32, 16 when the pod's heap is short; `BP0103`
-below that).
+reported and the rest run. Use the returned `depth` as the queue limit. With enough heap and
+request space, `report: "faults"` allows 64 queued commands. Otherwise the pod provides 32 slots,
+or 16 on a short heap. Below that it refuses the run with `BP0103`. Reporting every item keeps
+the 32-slot maximum so the client can drain the results frequently.
 
 **`tl_push`** queues commands, up to 8 in one push; `batch_max` is the push size the pod serves best between
 queued commands, so send that many and keep up to two pushes in flight:

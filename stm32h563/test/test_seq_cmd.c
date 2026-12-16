@@ -41,7 +41,13 @@ static uint32_t p_ticks(void) { g_clock += 1000; return (uint32_t)g_clock; }
 static int g_close_after, g_close_conn;   /* the net task's close, during a sync run's idle calls */
 static void p_idle(void) { g_clock += SEQ_TICKS_PER_S / 1000; if (g_close_after > 0 && --g_close_after == 0) seq_link_lost(g_close_conn); }
 static int p_wire(const char *n, char *o, size_t c) { if (!strcmp(n, "WAKE")) { snprintf(o, c, "3"); return 0; } return -1; }
-static void *p_alloc(size_t n) { g_live++; return calloc(1, n); }
+static bool g_refuse_deep_pool;
+static void *p_alloc(size_t n) {
+    if (g_refuse_deep_pool && n >= 12288u) return NULL;
+    void *p = calloc(1, n);
+    if (p) g_live++;
+    return p;
+}
 static void p_free(void *p) { if (p) g_live--; free(p); }
 static size_t p_result(const seq_run_t *r, char *out, size_t cap) { return seq_result_json(r, out, cap); }
 int (*seq_cmd_serve_hook(void))(void *);   /* seq_cmd.c, built with SEQ_CMD_TEST */
@@ -696,6 +702,52 @@ static void test_timeline(void)
     CHECK(tcmd(q) == 0, "close 5");
     tl_pump(100);
     CHECK(!seq_cmd_running(), "ended 5");
+
+    /* A faults-only timeline can buffer a long USB round trip. Fill the
+       upper half, exercise bit 63 on a late arrival, then reuse slot zero. */
+    g_heap = 98304;
+    CHECK(tl_open("") == 0 && strstr(g_reply, "\"depth\":64"), "deep open: %s", g_reply);
+    tl_pump(3);
+    const char *high = "{\"cmd\":\"gpio\",\"la\":2,\"mode\":\"output\",\"level\":1}";
+    for (unsigned j = 1; j <= 64; j++)
+        CHECK(tl_push(item(0, j, tl_at(50 + j), "gpio.high", high)) == 0 && strstr(g_reply, "\"refused\":[]"),
+              "deep slot %u: %s", j, g_reply);
+    CHECK(strstr(g_reply, "\"free\":0"), "deep full: %s", g_reply);
+    CHECK(tl_push(item(0, 65, tl_at(120), "gpio.high", high)) < 0 && g_fail.err.code == SEQ_E_TL_FULL, "deep overflow");
+    tl_pump(250);
+    CHECK(tl_poll(0) == 0 && strstr(g_reply, "\"done\":64"), "deep drain: %s", g_reply);
+    /* One full ring of late items must survive until the next poll,
+       including the upper 32 slots. Drain all the pages in order. */
+    for (unsigned j = 65; j <= 128; j++)
+        CHECK(tl_push(item(0, j, tl_at(-1), "gpio.high", high)) == 0 && strstr(g_reply, "\"refused\":[]"),
+              "late slot %u: %s", j, g_reply);
+    tl_pump(100);
+    unsigned seen_late = 0;
+    for (unsigned page = 0; page < 64; page++) {
+        CHECK(tl_poll(2 * seen_late) == 0 && strstr(g_reply, "\"done\":128") && strstr(g_reply, "\"lost\":0"),
+              "upper slot poll: %s", g_reply);
+        const char *key = "\"cat\":\"timing\",\"n\":";
+        for (const char *f = strstr(g_reply, key); f; f = strstr(f + 1, key)) {
+            unsigned number = (unsigned)atoi(f + strlen(key));
+            seen_late++;
+            CHECK(number == 64 + seen_late, "late number %u, record %u", number, seen_late);
+        }
+        if (!strstr(g_reply, "\"more\":true")) break;
+    }
+    CHECK(seen_late == 64, "retained %u late records", seen_late);
+    CHECK(tl_push(item(0, 129, tl_at(5), "gpio.high", high)) == 0, "reuse slot zero");
+    snprintf(q, sizeof(q), "{\"cmd\":\"sequence\",\"op\":\"tl_close\",\"run_id\":%u,\"drain\":true}", g_run_id);
+    CHECK(tcmd(q) == 0, "close deep");
+    tl_pump(50);
+    CHECK(!seq_cmd_running(), "ended deep");
+    g_refuse_deep_pool = true;
+    CHECK(tl_open("") == 0 && strstr(g_reply, "\"depth\":32"), "fragmented heap fallback: %s", g_reply);
+    g_refuse_deep_pool = false;
+    snprintf(q, sizeof(q), "{\"cmd\":\"sequence\",\"op\":\"tl_close\",\"run_id\":%u,\"drain\":true}", g_run_id);
+    CHECK(tcmd(q) == 0, "close fallback");
+    tl_pump(50);
+    CHECK(tl_open_r("all", "") == 0 && strstr(g_reply, "\"depth\":32"), "all stays at 32: %s", g_reply);
+    g_heap = 65536;
     seq_cmd_reset(&k_tports);
 }
 

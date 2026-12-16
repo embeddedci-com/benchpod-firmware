@@ -27,7 +27,7 @@
 
 struct seq_run;
 
-#define SEQ_TL_DEPTH      32u     /* slots (a power of two); 16 when the heap is short at open */
+#define SEQ_TL_DEPTH      64u     /* maximum, a power of two; also fits the late bitmap */
 #define SEQ_TL_BATCH      8u      /* items in one push, at most */
 /* Keep accepting eight for existing and high-latency clients. On USB,
    five leaves room to dispatch the whole request inside a 1 ms gap. */
@@ -38,6 +38,7 @@ struct seq_run;
 #define SEQ_TL_XMEMO_BYTES 212u  /* the pod split's own: its last two gpio requests as read (seq_split_pod.c) */
 #define SEQ_TL_POOL       6144u   /* the queued items' requests and frames */
 #define SEQ_TL_OUTBOX     2048u
+#define SEQ_TL_HEAP_64    98304u  /* reserve space for the larger step, result and request rings */
 #define SEQ_TL_HEAP_32    40960u  /* free heap at open for 32 slots */
 #define SEQ_TL_HEAP_16    24576u  /* and for 16 */
 #define SEQ_TL_IDLE_NS    2000000u /* a guard's monitors or tasks run: the body looks at the empty queue this often (past the spin range: serves) */
@@ -94,7 +95,7 @@ typedef struct seq_tl {
     uint32_t dup, late_arrivals, refused;
     uint32_t gate_t, split_t;     /* this push: ticks in the gate and in the split (the pod's numbers in the reply) */
     uint32_t pushes;              /* pushes planned */
-    uint32_t late_slots;          /* slots (1 << k) whose item arrived late: that fault is sent, its run's lateness is not again */
+    uint64_t late_slots;          /* slots (UINT64_C(1) << k) whose item arrived late: that fault is sent, its run's lateness is not again */
     uint64_t last_tick;           /* the last item's time (ticks from the epoch) */
     int64_t  fpga_end_ns;         /* the last bounded FPGA item's window ends here (ns from the epoch) */
     uint32_t fpga_n;              /* that item's n (0: none yet) */
@@ -112,7 +113,8 @@ typedef struct seq_tl {
     uint8_t  memo_next;
     _Alignas(8) uint8_t memo[SEQ_TL_MEMO_BYTES];
     _Alignas(8) uint8_t xmemo[SEQ_TL_XMEMO_BYTES];
-    uint8_t  ob[SEQ_TL_OUTBOX];
+    uint16_t ob_cap;              /* double the outbox with the 64-slot input ring */
+    uint8_t  ob[];
 } seq_tl_t;
 
 /* The run's first fault is one tl_poll reports (an item's, a monitor's, a task step's): the result leaves it out
