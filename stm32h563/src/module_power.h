@@ -16,17 +16,17 @@
  *        -> DAC and +-14 V off (the I2C still works) -> block every use of the module
  *        -> FPGA lines low, read back -> SCL and SDA held low -> 5 V off
  *   on:  finish the 100 ms off interval -> 5 V on -> settle -> SCL, then SDA released (an I2C stop), I2C set up again
- *        -> FPGA lines active, read back -> unblock -> set the module up as at boot
+ *        -> check U58 and PG when fitted -> FPGA lines active, read back -> unblock -> set the module up as at boot
  *        -> wait until the ADC has calibrated itself (the hw worker is busy until then, so
  *           nothing reads it earlier)
  *
  * An FPGA that does not confirm "low" leaves the module on, and the DAC outputs parked.
  * The iCE40 loses the setting with every load, so it is set again after each one
  * (module_power_reloaded), and the poll reads it back once a second: an FPGA that restarted by
- * itself is caught there.  Between a load's end and that write the lines are active.
+ * itself is caught there.  Through v76 the lines can be active during that gap.
  *
  * ADC_SDO bias is static. Legacy configurations retain the internal pull-up
- * (11 to 128 uA). The R194 trial selects external bias before allowing power-off.
+ * (11 to 128 uA). Revision 4.1 selects external bias before allowing power-off.
  * Runs on the hw worker only, like everything that uses the FPGA and the module.
  * ==========================================================================*/
 
@@ -58,6 +58,7 @@ typedef struct {
     void (*lines_lost)(bool lost);    /* log: the FPGA does not hold the lines low / does again */
     uint64_t (*now_us)(void);
     void (*sleep_min_ms)(uint32_t ms);
+    bool (*interface_ready)(void);   /* I2C up, FPGA still parked */
 } module_power_ops_t;
 
 typedef struct {

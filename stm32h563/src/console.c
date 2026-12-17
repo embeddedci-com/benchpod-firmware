@@ -110,11 +110,7 @@ uint8_t ice40_embedded_gw_version(void) { return (uint8_t)blob_manifest_gw_versi
 
 static blob_id_t selected_image(int n)
 {
-#ifdef ADC_SDO_TRIAL
     return sdo_select((blob_id_t)ice40_image_slot(n), module_external_sdo_bias());
-#else
-    return (blob_id_t)ice40_image_slot(n);
-#endif
 }
 
 int ice40_reflash_image(int n)

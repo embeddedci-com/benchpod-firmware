@@ -11,10 +11,8 @@
 #include "bp_log.h"
 #include "board_caps.h"
 #include "dac_link.h"
-#ifdef ADC_SDO_TRIAL
 #include "ice40_flash.h"
 #include "sdo_bias.h"
-#endif
 
 #include <stdio.h>
 
@@ -29,10 +27,8 @@
 #define MOD_ADC_READY_MS    700u
 
 static bool s_link;            /* digital v3r3 */
-#ifdef ADC_SDO_TRIAL
 static bool s_external_sdo;
 bool module_external_sdo_bias(void) { return s_external_sdo; }
-#endif
 static bool s_present;         /* MOD_PRESENT# low at boot */
 static int  s_id_rc = MOD_EE_NO_CHIP;
 static module_id_t s_id;
@@ -101,12 +97,13 @@ void module_link_init(void)
     log_printf("[module] digital v3r3: module %s, module power %s, bridge power %s\n",
            s_present ? "present" : "not plugged in",
            module_power_on() ? "on" : "off", bridge_power_on() ? "on" : "off");
-    (void)i2c_bus_init_on(I2C_BUS_MODULE);
     if (s_present) {
+        /* U66 delays the module's U30. PF0/PF1 have no host pull-ups.
+           This runs before the scheduler, including on a warm MCU reset. */
+        busy_wait_us(MOD_POWER_SETTLE_MS * 1000u);
+        (void)i2c_bus_init_on(I2C_BUS_MODULE);
         int rc = ee_read_hdr();
-#ifdef ADC_SDO_TRIAL
         s_external_sdo = module_ee_has_sdo_bias(rc, &s_id);
-#endif
         if (rc == MOD_EE_OK) {
             log_printf("[module] EEPROM: %s rev %u.%u serial \"%s\", calibration %s (%u bytes)\n",
                    module_ee_type_str(s_id.type), s_id.rev_major, s_id.rev_minor, s_id.serial,
@@ -157,22 +154,42 @@ static void op_rail(bool on)
 
 static module_power_rc_t op_lines_supported(void)
 {
-#ifdef ADC_SDO_TRIAL
     /* Do not report a clean shutdown while a partial install still boots
        legacy gateware. Runtime loads use the same immutable boot decision. */
     if (s_external_sdo && !sdo_boot_ready(ice40_ident())) {
         LOG_W("[module] R194 gateware not confirmed, leaving power on\n");
         return MODULE_POWER_ERR_GATEWARE;
     }
-#endif
     const int rc = fpga_module_lines_supported();
     return rc == 0 ? MODULE_POWER_OK : rc == -2 ? MODULE_POWER_ERR_GATEWARE : MODULE_POWER_ERR_FPGA;
 }
 
 static void op_i2c_low(bool low)
 {
+    if (!s_present) return;
     if (low) i2c_bus_hold_low(I2C_BUS_MODULE);
     else     (void)i2c_bus_release_low(I2C_BUS_MODULE);
+}
+
+/* Check the module side after releasing I2C, before allowing any FPGA
+   high level. PG monitors U50, so allow downstream AVDD to settle too.
+   Older integrated boards have no module switch or PG indication. */
+static bool interface_ready(void)
+{
+    if (!s_link) return true;
+    if (!s_present) return true;  /* the empty connector stays parked */
+    if (!module_present_now() || !module_power_on() ||
+        !board_caps()->analog.module) return false;
+    if (!board_caps()->analog.ana_5v5_pg && !s_external_sdo)
+        return i2c_bus_probe_on(I2C_BUS_MODULE, I2C_ADDR_TCA9554_ANASW);
+    if (ana_5v5_read() != ANA_5V5_GOOD) return false;
+    busy_wait_us(1000);
+    return ana_5v5_read() == ANA_5V5_GOOD;
+}
+
+static int op_lines_low(bool low)
+{
+    return fpga_module_lines_low(low || (s_link && !s_present));
 }
 
 static void op_analog_off(void)
@@ -190,6 +207,7 @@ static void op_analog_parked(void)
 
 static module_power_rc_t op_analog_on(void)
 {
+    if (!s_present) return MODULE_POWER_OK;
     (void)ee_read_hdr();
     board_variant_module_reread();   /* the module's facts for analog_switch_init */
     if (!board_caps()->analog.module) return MODULE_POWER_OK;
@@ -226,10 +244,10 @@ static void op_lines_lost(bool lost)
 
 static const module_power_ops_t k_power_ops = {
     .rail_is_on = op_rail_is_on, .rail = op_rail, .lines_supported = op_lines_supported,
-    .lines_low = fpga_module_lines_low, .i2c_low = op_i2c_low, .analog_off = op_analog_off,
+    .lines_low = op_lines_low, .i2c_low = op_i2c_low, .analog_off = op_analog_off,
     .analog_parked = op_analog_parked, .analog_on = op_analog_on, .settle = op_settle,
     .adc_ready = op_adc_ready, .lines_lost = op_lines_lost,
-    .now_us = time_us_64, .sleep_min_ms = sleep_min_ms,
+    .interface_ready = interface_ready, .now_us = time_us_64, .sleep_min_ms = sleep_min_ms,
 };
 
 module_power_rc_t module_power_set(bool on)
@@ -243,7 +261,17 @@ bool module_lines_ok(void) { return !s_power.blocked || s_power.lines_ok; }
 
 void module_on_gateware_reconfigured(void)
 {
-    if (s_link) module_power_reloaded(&s_power, &k_power_ops);
+    if (s_power.blocked && !module_power_on()) {
+        module_power_reloaded(&s_power, &k_power_ops);
+        return;
+    }
+    /* All three parked images need an explicit release, including on
+       integrated pods. Keep a missing module parked without disabling LA. */
+    bool park = s_power.blocked || !interface_ready();
+    if (op_lines_low(park) != 0 || park) {
+        LOG_W("[module] interface not ready after FPGA configuration\n");
+        if (s_link && s_present) s_power.blocked = true;
+    }
 }
 
 void module_link_poll(uint32_t now_ms, bool fpga_free)

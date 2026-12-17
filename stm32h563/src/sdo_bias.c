@@ -1,12 +1,15 @@
 #include "sdo_bias.h"
-#ifdef ADC_SDO_TRIAL
 #include "w25q.h"
 #include <string.h>
 
 /* The W25Q drives the FPGA directly during slave loads. Materialize one
    private, committed copy per image, leaving the OTA slots unmodified. */
 static const struct { uint8_t legacy[32], external[32]; } hashes[] = {
+#ifdef PARKED_QUALIFICATION
+#include "sdo_parked.inc"
+#else
 #include "sdo_images.inc"
+#endif
 };
 
 bool sdo_boot_ready(const gw_ident_t *ident)
@@ -52,4 +55,3 @@ blob_id_t sdo_select(blob_id_t source, bool external)
     w25q_close();
     return ok ? dst : BLOB_SLOT_COUNT;
 }
-#endif

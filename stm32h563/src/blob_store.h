@@ -5,7 +5,7 @@
  * W25Q layout (8 MB W25Q64; a 16 MB W25Q128 has the same layout plus free space):
  *
  *   0x000000  the gateware the iCE40 boots from (ice40_flash.c rewrites it)
- *   0x080000, 0x0A0000, 0x0C0000  R194 trial only, 128 KiB each inside
+ *   0x080000, 0x0A0000, 0x0C0000  R194 caches, 128 KiB each inside
  *             the old boot reservation. A downgrade can discard these caches.
  *   0x0FF000  the identity of that image: the slot it was copied from, its sha256 and length
  *             (gw_ident_t in boot_policy.h, GW_IDENT_OFF in ice40_flash.h)
@@ -88,9 +88,7 @@ typedef enum {
     BLOB_XIP_SEQ,           /* the third W25Q image: the timed-sequence compiler. Listed like BLOB_XIP, at W25Q 0x500000 */
     BLOB_XIP_SEQ_K0,        /* internal: its copies with firmware slot fw (0x540000) and fw-b (0x580000) */
     BLOB_XIP_SEQ_K1,
-#ifdef ADC_SDO_TRIAL
     BLOB_SDO0, BLOB_SDO1, BLOB_SDO2, /* private derivatives, never listed */
-#endif
     BLOB_SLOT_COUNT
 } blob_id_t;
 

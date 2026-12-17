@@ -73,7 +73,7 @@ const char *module_ee_result_str(int rc);
 /* "analog" for MOD_TYPE_ANALOG, else "unknown". */
 const char *module_ee_type_str(uint8_t type);
 
-/* Only the R194 pilot BOM. Unknown layouts and later revisions need review. */
+/* Only the verified R194 BOM. Unknown layouts and later revisions need review. */
 static inline bool module_ee_has_sdo_bias(int rc, const module_id_t *id)
 {
     return rc == MOD_EE_OK && id && id->version == MOD_EE_VERSION &&

@@ -1032,7 +1032,6 @@ SE_COLD void signal_engine_gateware_update(void) {
     /* Offset 0 (what the iCE40 powers up with) always holds the loop image from 4.0.6 on: compare
        its record with slot gw0, whatever kind runs (boot_policy_gateware_plan). */
     blob_id_t boot = BLOB_GW0;
-#ifdef ADC_SDO_TRIAL
     if (module_external_sdo_bias()) {
         signal_engine_quiesce_psram_masters();
         boot = sdo_select(BLOB_GW0, true);
@@ -1041,15 +1040,12 @@ SE_COLD void signal_engine_gateware_update(void) {
             return;
         }
     }
-#endif
     const blob_info_t *g0 = blob_store_info(boot);
     gw_ident_match_t ident = gw_ident_match(ice40_ident(), blob_state(BLOB_GW0) == BLOB_STATE_OK,
                                             (uint16_t)boot, g0->len, g0->sha256);
     gw_plan_t plan = boot_policy_gateware_plan(running, embedded, kind, configured, ident);
-#ifdef ADC_SDO_TRIAL
     /* A same-version deep/emu blob may just have arrived after gw0. */
     if (module_external_sdo_bias() && kind != 0) plan.load = kind;
-#endif
     if (plan.boot == GW_ACT_COMPARE) {
         /* No record yet: read-compare once, record when equal. The compare reconfigures the iCE40
            from offset 0, so plan.load brings back a deep or emulation image. */
@@ -1482,9 +1478,8 @@ SE_COLD void signal_engine_init(void) {
    Each is an idempotent opcode; nothing here touches PSRAM. */
 void signal_engine_fabric_to_idle(void) {
     /* An MCU reset switches the module on again (its enable has a pull-up) but leaves the FPGA as
-       it was, possibly with the module lines low.  Only a two-board pod ever sets that. */
-    if (module_link_board() && gw_caps()->module_lines_low && fpga_module_lines_low(false) != 0)
-        LOG_W("[sig] WARNING: the FPGA did not make the analog module's lines active\n");
+       it was. A newly configured parked image also needs an explicit release. */
+    if (gw_caps()->module_lines_low) module_on_gateware_reconfigured();
     spi_cmd_write(CMD_STOP_DAC, NULL, 0);          /* also leaves loop + PSRAM-replay mode */
     if (gw_caps()->capture_opcode_only) {
         uint8_t zero[10] = {0};                    /* CAPTURE with both counts 0 = abort */
