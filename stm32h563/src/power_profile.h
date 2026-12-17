@@ -99,6 +99,10 @@ void pp_decim_finish(pp_decim_t *d);
 /* 0 = started; otherwise err holds the client-facing message.  A previous result is discarded. */
 int  power_profile_start(int efuse, uint32_t rate_hz, uint32_t max_duration_ms,
                          uint32_t keep_samples, char *err, size_t cap);
+int power_profile_sequence_start(int rail, uint32_t id, char *why, size_t len);
+bool power_profile_sequence_poll(void);
+void power_profile_sequence_end(uint64_t t0_us);
+uint32_t power_profile_sequence_id(void);
 void power_profile_poll(void);       /* every worker pass */
 void power_profile_stop(void);       /* stop if running; the result is kept */
 bool power_profile_running(void);

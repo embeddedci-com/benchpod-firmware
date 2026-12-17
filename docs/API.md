@@ -5072,8 +5072,31 @@ for a body with waits: when the window is longer than the memory holds, the capt
 | `pre_us` | how long before t0 the capture starts, 0 to 1 000 000 | 100 |
 | `post_us` | how long after the body's last step it goes on, 0 to 10 000 000 | 1000 |
 | `adc` | `{"source": "ext", "rate_hz": 400000}`, a source (`"ext"`), or `true` (as routed). `source` is `ext`, `cal1`, `cal2` or `current_in`; the pod routes it and waits 20 ms before t0. Omitting `rate_hz` selects 400 kS/s. The maximum request is 444444 S/s from v75 and 400000 S/s on older images. | no ADC |
+| `power` | Optional metered supply, `"5v"` or `"external"`. Requires `sequence_power_capture`. | off |
 
 `la` or `adc` must be there. The object is at most 191 bytes.
+
+**UART and supply current.** Include the DUT's TX line (pod RX) in `la`. Decode its recorded
+levels after the run using the UART baud and framing, with the same t0 and FPGA rate correction
+as other LA signals. This works alongside `uart.wait_for`. Its match time records when the
+executor observed the pattern. The waveform shows when the bits arrived.
+
+With `capture.power` the pod reserves the monitor before starting and returns the rail in
+`capture.power`. Read the existing chunked profile on a stream connection after the run,
+using its ID, for example `{"cmd":"power_profile","action":"stop","run_id":17}`.
+A mismatched ID cannot stop another profile. The last chunk has `stats.run_id` and signed
+`stats.start_us`. Add `start_us` to each `t_us` to get microseconds from the original body t0.
+These are MCU register read times. Apply the FPGA clock correction only to the LA and ADC.
+Read back before starting another profile. An active or unread profile blocks a new sequence
+power capture. An ordinary `power_profile stop` can recover it if the client disconnects.
+
+The monitor targets 200 Hz. Each executor yield can read at most one register with a 750 µs
+polling budget in place of the idle tick. The voltage refresh runs about every 10 ms when
+there is room. Shunt readings retain the latest voltage. Gaps are expected during dense
+steps and short waits. Check timestamps and sample count before inferring event order.
+The first 2048 readings are kept without binning. The time limit, a full buffer or a failed
+read stops sampling and sets `stats.truncated`. The monitor is restored after the run.
+Power capture does not switch the supply. It is separate from ADC `current_in`.
 
 How it runs:
 

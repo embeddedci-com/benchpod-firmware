@@ -341,6 +341,7 @@ uint32_t     analog_path_settle_ms(void);
    is not free. Then poll with interrupts on: it feeds the next byte when the peripheral asks for it; 1 still
    running, 0 done (STOP sent), -1 failed or stopped (stop = true: give up), the peripheral is reset as after
    a failed transfer. b must stay valid until the poll returns 0 or -1. Hw worker. */
+int i2c_bus_seq_read16(uint8_t addr, uint8_t reg, uint16_t *out);
 int i2c_bus_seq_start(uint8_t addr, const uint8_t *b, unsigned n);
 int i2c_bus_seq_poll(bool stop);
 /* The last path that moved the relays (every path but current_out). */

@@ -11,6 +11,7 @@
 #include "bp_limits.h"
 #include "bp_log.h"
 #include "seq_clock.h"
+#include "power_profile.h"
 #include "stm32h5xx.h"        /* TIM2: the microsecond clock the run checks the counter against */
 #include "seq_cmd.h"
 #include "sensor_mgr.h"
@@ -212,11 +213,12 @@ static seq_ports_t k_ports = {
     .fs_edge_avail = p_fs_edge_avail, .fs_edge_hit = p_fs_edge_hit,
     .sensor_param = p_sensor_param, .sensor_tick = p_sensor_tick, .sensor_cost = p_sensor_cost,
     .dac_plan = p_dac_plan, .dac_code = p_dac_code, .dac_load = p_dac_load,
+    .power_start = power_profile_sequence_start, .power_poll = power_profile_sequence_poll, .power_end = power_profile_sequence_end,
     .now_us = time_us_64, .epoch_us = seq_clock_epoch_us, .heap_free = p_heap_free, .tl = seq_port_tl,
     .sleep_until = p_sleep_until, .serve = hw_worker_serve_light, .head_len = hw_worker_head_len, .busy_head = hw_worker_busy_head, .serve_parts = hw_worker_serve_parts, .warm = seq_clock_warm, .misses = seq_clock_misses,
 };
 
-void seq_poll(void) { seq_cmd_poll(&k_ports); }
+bool seq_poll(void) { return seq_cmd_poll(&k_ports); }
 
 /* A seq_err_t's BP code and args, from a table (one bp_err_seq_* call each took more internal flash): the same
    keys, order and values as those functions (errors/catalog.toml). */

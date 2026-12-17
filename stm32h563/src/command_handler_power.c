@@ -27,6 +27,7 @@
    header and the final frame's stats (~330 B) stay under the 1600 B frame buffer. */
 #define PP_FRAME_SAMPLES   48u
 #define PP_FRAME_OVERHEAD  400u
+#define PP_SEQUENCE_EXTRA  100u   /* run_id and signed start_us on the last frame */
 #define PP_SAMPLE_BYTES    25u
 
 static struct {
@@ -77,9 +78,12 @@ static void reply_begin(int conn_id) {
 static void reply_pump(void) {
     int conn = s_reply.conn_id;
     uint32_t total = power_profile_kept();
+    const uint32_t extra = power_profile_sequence_id() ? PP_SEQUENCE_EXTRA : 0;
+    const uint32_t overhead = PP_FRAME_OVERHEAD + extra;
+    const uint32_t limit = PP_FRAME_SAMPLES - extra / PP_SAMPLE_BYTES;
     for (;;) {
         size_t avail = at_send_avail(conn);
-        if (avail < PP_FRAME_OVERHEAD + PP_SAMPLE_BYTES) {
+        if (avail < overhead + PP_SAMPLE_BYTES) {
             if (time_reached(s_reply.stall_deadline)) {
                 log_printf("[power] reply stalled %u ms on conn %d at %lu/%lu: ending it (result kept)\n",
                        (unsigned)PP_REPLY_STALL_MS, conn, (unsigned long)s_reply.next,
@@ -91,8 +95,8 @@ static void reply_pump(void) {
         }
         s_reply.stall_deadline = make_timeout_time_ms(PP_REPLY_STALL_MS);
         uint32_t k = total - s_reply.next;
-        if (k > PP_FRAME_SAMPLES) k = PP_FRAME_SAMPLES;
-        uint32_t room = (uint32_t)((avail - PP_FRAME_OVERHEAD) / PP_SAMPLE_BYTES);
+        if (k > limit) k = limit;
+        uint32_t room = (uint32_t)((avail - overhead) / PP_SAMPLE_BYTES);
         if (k > room) k = room;
         bool last = (s_reply.next + k >= total);
 
@@ -177,6 +181,18 @@ void handle_power_profile(int conn_id, const char *json) {
         return;
     }
 
+    char id[16], expected[16];
+    const int has_id = bp_json_get_fit(json, "run_id", id, sizeof(id));
+    uint32_t owner = power_profile_sequence_id();
+    snprintf(expected, sizeof(expected), "%lu", (unsigned long)owner);
+    if (has_id && (has_id < 0 || !owner || strcmp(id, expected) || strcmp(action, "stop"))) {
+        send_error(conn_id, "power capture for this run is unavailable");
+        return;
+    }
+    if (owner && power_profile_running()) {
+        send_error(conn_id, "sequence owns the power monitor");
+        return;
+    }
     if (strcmp(action, "stop") == 0) {
         if (s_reply.active) { send_error(conn_id, "the power profile result is already being sent"); return; }
         if (!power_profile_running() && !power_profile_has_result()) {

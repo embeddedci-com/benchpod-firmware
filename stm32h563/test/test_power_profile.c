@@ -100,6 +100,13 @@ int i2c_bus_write_read(uint8_t addr, const uint8_t *wbuf, size_t wlen,
     return 0;
 }
 
+int i2c_bus_seq_read16(uint8_t addr, uint8_t reg, uint16_t *out) {
+    uint8_t b[2];
+    if (i2c_bus_write_read(addr, &reg, 1, b, 2)) return -1;
+    *out = (uint16_t)((b[0] << 8) | b[1]);
+    return 0;
+}
+
 /* ---- 1. rate selection --------------------------------------------------- */
 
 static void test_rate_select(void) {
@@ -555,7 +562,50 @@ static void test_ina226_sampler(void) {
     power_profile_discard();
 }
 
+static void test_sequence_profile(void) {
+    power_profile_discard();
+    mock_reset();
+    char err[160], buf[600];
+    bp_emit_t e;
+    g_now_us = 5000000000ull;
+    CHECK(power_profile_sequence_start(1, 73, err, sizeof(err)) == 0);
+    CHECK(power_profile_sequence_start(2, 74, err, sizeof(err)) != 0);
+    CHECK(!power_profile_sequence_poll());
+    g_now_us += 6000;
+    power_profile_poll();
+    CHECK(ina.shunt_reads == 0);
+    CHECK(power_profile_sequence_poll());
+    CHECK(ina.shunt_reads == 1);
+    g_now_us += 50000;
+    CHECK(power_profile_sequence_poll()); /* voltage refresh first */
+    CHECK(power_profile_sequence_poll());
+    CHECK(!power_profile_sequence_poll()); /* no fabricated catch-up samples */
+    power_profile_sequence_end(5000001500ull);
+    CHECK(power_profile_kept() == 2 && power_profile_sequence_id() == 73);
+    uint32_t t; int32_t ua; uint16_t mv;
+    power_profile_sample(1, &t, &ua, &mv);
+    CHECK(t == 56000);
+    bp_emit_init(&e, buf, sizeof(buf));
+    power_profile_emit_stats(&e);
+    CHECK(strstr(buf, "\"start_us\":-1500") && strstr(buf, "\"run_id\":73"));
+    CHECK(!power_profile_running() && ina.reg[REG_ADC_CONFIG] == INA238_ADC_CONFIG_RESET);
+    power_profile_discard();
+    CHECK(power_profile_sequence_id() == 0);
+    CHECK(power_profile_sequence_start(2, 75, err, sizeof(err)) == 0);
+    ina.dead = true;
+    g_now_us += 6000;
+    CHECK(power_profile_sequence_poll());
+    CHECK(!power_profile_sequence_poll());
+    ina.dead = false;
+    power_profile_sequence_end(g_now_us);
+    bp_emit_init(&e, buf, sizeof(buf));
+    power_profile_emit_stats(&e);
+    CHECK(strstr(buf, "\"truncated\":true") != NULL);
+    power_profile_discard();
+}
+
 int main(void) {
+    test_sequence_profile();
     test_rate_select();
     test_stats();
     test_decim();

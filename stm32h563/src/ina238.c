@@ -45,11 +45,11 @@
    (internal 50, external 30). INA226 boards have smaller ones (internal 30, external 20) so the
    INA226's ±81.92 mV range still covers the eFuse limits: 2.73 A over the 2.03 A internal
    limit, 4.10 A over the 3.03 A external limit. */
-static int shunt_mohm_for(uint8_t addr)
+static int shunt_mohm(uint8_t addr, ina_chip_t chip)
 {
     if (addr == I2C_ADDR_INA_POD) return 30;   /* R138, whichever chip is fitted */
     int ext = (addr == I2C_ADDR_INA238_EXTERNAL);
-    if (ina238_chip(addr) == INA_CHIP_INA226) return ext ? 20 : 30;
+    if (chip == INA_CHIP_INA226) return ext ? 20 : 30;
     return ext ? 30 : 50;
 }
 
@@ -148,7 +148,7 @@ int ina238_read(uint8_t addr, int *bus_mv, int *shunt_uv, int *current_ua)
     int32_t bus_mv_v   = (int32_t)(((uint32_t)vbus_raw * vbus_lsb_uv(c)) / 1000u); /* µV -> mV */
 
     /* I[µA] = Vshunt[µV] / R[Ω] = Vshunt_uv * 1000 / R_mohm. */
-    int32_t cur_ua = (shunt_uv_v * 1000) / shunt_mohm_for(addr);
+    int32_t cur_ua = (shunt_uv_v * 1000) / shunt_mohm(addr, c);
 
     if (shunt_uv)   *shunt_uv = (int)shunt_uv_v;
     if (bus_mv)     *bus_mv = (int)bus_mv_v;
@@ -187,14 +187,29 @@ int ina238_restore_adc_config(uint8_t addr)
     return ina238_write_adc_config(addr, c == INA_CHIP_INA226 ? INA226_CONFIG_RESET : INA238_ADC_CONFIG_RESET);
 }
 
+static int32_t to_ua(uint8_t addr, ina_chip_t c, uint16_t raw)
+{
+    int32_t uv = ((int32_t)(int16_t)raw * vshunt_lsb_nv(c)) / 1000;
+    return (uv * 1000) / shunt_mohm(addr, c);
+}
+
+/* Chip detection already completed when the profile started. */
+int ina238_seq_sample(uint8_t addr, ina_chip_t c, int32_t *ua, uint16_t *mv)
+{
+    uint16_t raw;
+    if (c == INA_CHIP_NONE || i2c_bus_seq_read16(addr, ua ? reg_vshunt(c) : reg_vbus(c), &raw)) return -1;
+    if (ua) *ua = to_ua(addr, c, raw);
+    else *mv = (uint16_t)(((uint32_t)raw * vbus_lsb_uv(c)) / 1000u);
+    return 0;
+}
+
 int ina238_read_shunt_ua(uint8_t addr, int32_t *current_ua)
 {
     ina_chip_t c = ina238_chip(addr);
     if (c == INA_CHIP_NONE) return -1;
     uint16_t raw = 0;
     if (read_reg16(addr, reg_vshunt(c), &raw) != 0) return -1;
-    int32_t shunt_uv = ((int32_t)(int16_t)raw * vshunt_lsb_nv(c)) / 1000;
-    if (current_ua) *current_ua = (shunt_uv * 1000) / shunt_mohm_for(addr);
+    if (current_ua) *current_ua = to_ua(addr, c, raw);
     return 0;
 }
 

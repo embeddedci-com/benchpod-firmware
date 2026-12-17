@@ -53,6 +53,9 @@ typedef struct {
     /* The run's capture (seq_hooks_t, phase 3); NULL: a run with `capture` is refused. */
     int  (*cap_facts)(void *ctx, seq_cap_facts_t *f, char *why, size_t wcap);
     int  (*cap)(void *ctx, int op, seq_cap_t *c);
+    int (*power_start)(int rail, uint32_t id, char *why, size_t len);
+    bool (*power_poll)(void);
+    void (*power_end)(uint64_t t0_us);
     /* Hard timing (seq_hooks_t, phase 4); NULL: no step runs hard. */
     bool (*hard_avail)(void *ctx);
     int  (*hard_arm)(void *ctx, const seq_frame_t *f);
@@ -115,8 +118,8 @@ int seq_cmd(const seq_ports_t *ports, int conn, const char *json, bp_emit_t *e, 
 bool seq_cmd_running(void);
 /* The run going on now (sync or async), 0 for none: a resent run's request id reports it (req_ids.h). */
 uint32_t seq_cmd_live_run(void);
-/* One step of the async run; the hw worker calls it every loop. */
-void seq_cmd_poll(const seq_ports_t *ports);
+/* One step of the async run; the hw worker calls it every loop. True replaces its idle tick. */
+bool seq_cmd_poll(const seq_ports_t *ports);
 /* A connection closed (from the worker's queue): the run it started trips (reason link). */
 void seq_cmd_conn_closed(int conn);
 /* The net task, at once (no queue: a sync run holds the worker): the connection closed (its FIN, reset or error), and a

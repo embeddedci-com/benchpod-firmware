@@ -90,6 +90,7 @@ typedef struct {
     uint32_t adc_base;            /* PSRAM byte address of the ADC region (the LA's is 0) */
     uint32_t pre_req_us, post_us; /* as asked */
     uint32_t pre_ns;              /* sample 0 this long before t0 (raised when the start write needs room) */
+    uint8_t  power;               /* optional supply profile: 1 = 5v, 2 = external (uses alignment padding) */
     int64_t  start_ns;            /* planned start edge, from t0 (negative) */
     int64_t  body_end_ns;         /* the body's last step (its planned effect + its resource's busy time) */
     uint32_t comp_ns, win_ns;     /* the start write: issue to start edge; its masked window */
