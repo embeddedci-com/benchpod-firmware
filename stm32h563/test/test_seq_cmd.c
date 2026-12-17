@@ -817,6 +817,61 @@ static void test_review(void)
     g_bus_busy = false;
 }
 
+static unsigned samples, starts, stops;
+static uint64_t first_t0;
+static int trace_cap(void *ctx, int op, seq_cap_t *c) {
+    (void)ctx;
+    if (op == SEQ_CAP_POLL) c->la_got = c->la_n;
+    return 0;
+}
+static int trace_exec(void *ctx, const seq_frame_t *frame) { (void)ctx; (void)frame; return 0; }
+static int trace_start(int rail, uint32_t id, char *why, size_t cap) {
+    (void)why; (void)cap;
+    CHECK(rail == 1 && id != 0, "power rail and run id");
+    starts++;
+    return 0;
+}
+static void trace_stop(uint64_t t0) { first_t0 = t0; stops++; }
+static bool trace_poll(void) {
+    samples++;
+    g_clock += SEQ_TICKS_PER_S * 750 / 1000000;
+    return true;
+}
+static void test_trace(void) {
+    int rc;
+    g_clock = 10000;
+    upload("def f(bp):\n    sleep(20 * ms)\n    bp.ping()\n", false, &rc);
+    CHECK(!rc, "trace compile");
+    seq_ports_t ports = k_ports;
+    ports.cap = trace_cap;
+    ports.split_exec = trace_exec;
+    ports.power_start = trace_start;
+    ports.power_poll = trace_poll;
+    ports.power_end = trace_stop;
+    for (int async = 0; async <= 1; async++) {
+        char req[180];
+        snprintf(req, sizeof(req), "{\"op\":\"run\",\"cmd\":\"sequence\",\"async\":%s,\"capture\":{\"la\":[1],\"power\":\"5v\"}}", async ? "true" : "false");
+        bp_emit_t e;
+        bp_emit_init(&e, g_reply, sizeof(g_reply));
+        samples = 0;
+        rc = seq_cmd(&ports, 1, req, &e, &g_fail);
+        CHECK(!rc, "trace refused: %s %s", g_fail.msg, g_fail.err.msg);
+        for (int i = 0; i < 80 && seq_cmd_running(); i++) if (!seq_cmd_poll(&ports)) p_idle();
+        CHECK(!seq_cmd_running() && starts == (unsigned)async + 1 && starts == stops, "balanced trace");
+        CHECK(samples && first_t0 && first_t0 < p_now_us(), "trace anchored at body t0");
+    }
+    /* A dense run never grants the sampler a slot, even when a reading is due. */
+    upload("def f(bp):\n    bp.ping()\n    sleep(50 * us)\n    bp.ping()\n", false, &rc);
+    samples = 0;
+    bp_emit_t e;
+    bp_emit_init(&e, g_reply, sizeof(g_reply));
+    rc = seq_cmd(&ports, 1, "{\"op\":\"run\",\"capture\":{\"la\":[1],\"power\":\"5v\"}}", &e, &g_fail);
+    CHECK(!rc && starts == 3 && stops == 3 && samples == 0, "no reads inside a dense stretch");
+    bp_emit_init(&e, g_reply, sizeof(g_reply));
+    rc = seq_cmd(&ports, 1, "{\"op\":\"run\",\"capture\":{\"la\":[1],\"power\":\"3v3\"}}", &e, &g_fail);
+    CHECK(rc < 0 && starts == 3, "refuse unmetered rail before sampler start");
+}
+
 int main(void)
 {
     g_clock = 0x1000;
@@ -828,6 +883,7 @@ int main(void)
     test_utf8_and_hash();
     test_timeline();
     test_review();
+    test_trace();
     seq_cmd_reset(&k_ports);
     CHECK(g_live == 0, "leak %u", g_live);
     if (fails) { printf("test_seq_cmd: %d FAILED\n", fails); return 1; }

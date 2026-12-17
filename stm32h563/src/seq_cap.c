@@ -88,15 +88,22 @@ static int perr(char *msg, size_t mcap, const char *m)
 
 int seq_cap_parse(const char *json, seq_cap_t *c, char names[][SEQ_CAP_NAME_MAX], unsigned *nnames, char *msg, size_t mcap)
 {
-    static const char *const keys[] = { "la", "rate_hz", "pre_us", "post_us", "adc", 0 };
+    static const char *const keys[] = { "la", "rate_hz", "pre_us", "post_us", "adc", "power", 0 };
     static const char *const akeys[] = { "source", "rate_hz", 0 };
     static const char *const srcs[] = { "", "ext", "cal1", "cal2", "current_in", 0 };
     char bad[28] = "", m[96];
     memset(c, 0, sizeof(*c));
     *nnames = 0;
     if (!keys_ok(json, keys, bad, sizeof(bad))) {
-        snprintf(m, sizeof(m), bad[0] ? "unknown member `%s` (use la, rate_hz, pre_us, post_us, adc)" : "must be a JSON object", bad);
+        snprintf(m, sizeof(m), bad[0] ? "unknown member `%s` (use la, rate_hz, pre_us, post_us, adc, power)" : "must be a JSON object", bad);
         return perr(msg, mcap, m);
+    }
+    char rail[12];
+    int present = bp_json_get_fit(json, "power", rail, sizeof(rail));
+    if (present) {
+        if (present > 0 && !strcmp(rail, "5v")) c->power = 1;
+        else if (present > 0 && !strcmp(rail, "external")) c->power = 2;
+        else return perr(msg, mcap, "power must be 5v or external");
     }
     /* la: [1, "LA2", "SDA"] */
     const char *p = strstr(json, "\"la\"");

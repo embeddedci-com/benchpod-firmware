@@ -370,6 +370,47 @@ static int i2c_transfer(i2c_ctx_t *b, uint16_t addr, uint8_t *buf, uint16_t len,
 /* i2c_bus_seq_start / _poll (i2c_bus.h). The HAL handle stays READY: every HAL transfer writes CR2 again. */
 static struct { const uint8_t *p; uint8_t left; } s_seq;
 
+/* One monitor register during a worker yield. At 100 kHz this needs about
+   500 us. Use one absolute budget across both legs, including clock stretch.
+   No interrupt masking, RTOS wait, logging or bus recovery inside a run. */
+int i2c_bus_seq_read16(uint8_t addr, uint8_t reg, uint16_t *out)
+{
+    i2c_ctx_t *c = &s_bus[I2C_BUS_MAIN];
+    I2C_TypeDef *i = c->inst;
+    if (!c->ready || c->held_low || c->owner || !(i->CR1 & I2C_CR1_PE) || (i->ISR & I2C_ISR_BUSY)) return -1;
+    const uint32_t t = TIM2->CNT, a = (uint32_t)addr << 1;
+    const uint32_t clear = I2C_ICR_STOPCF | I2C_ICR_NACKCF | I2C_ICR_BERRCF | I2C_ICR_ARLOCF;
+    i->ICR = clear;
+    i->ISR = I2C_ISR_TXE;
+    i->TXDR = reg;
+    i->CR2 = a | (1u << I2C_CR2_NBYTES_Pos) | I2C_CR2_START;
+    unsigned n = 0;
+    uint16_t v = 0;
+    bool reading = false;
+    while ((uint32_t)(TIM2->CNT - t) < 750u) {
+        uint32_t flags = i->ISR;
+        if (flags & (I2C_ISR_NACKF | I2C_ISR_BERR | I2C_ISR_ARLO)) break;
+        if (!reading && (flags & I2C_ISR_TC)) {
+            i->CR2 = a | (2u << I2C_CR2_NBYTES_Pos) | I2C_CR2_RD_WRN | I2C_CR2_AUTOEND | I2C_CR2_START;
+            reading = true;
+        } else if (flags & I2C_ISR_RXNE) {
+            v = (uint16_t)((v << 8) | i->RXDR);
+            n++;
+        } else if (flags & I2C_ISR_STOPF) {
+            i->ICR = clear;
+            *out = v;
+            return n == 2 ? 0 : -1;
+        }
+    }
+    /* Release the peripheral even on a stuck line. Leave full recovery to
+       the normal driver after the sequence. */
+    i->CR1 &= ~I2C_CR1_PE;
+    i->CR2 = 0;
+    i->ICR = clear;
+    i->CR1 |= I2C_CR1_PE;
+    return -1;
+}
+
 int i2c_bus_seq_start(uint8_t addr, const uint8_t *b, unsigned n)
 {
     i2c_ctx_t *c = &s_bus[I2C_BUS_MAIN];

@@ -612,7 +612,7 @@ static void worker_task(void *arg) {
         lan_tls_poll();           /* the LAN TLS certificate a first boot still needs (XIP) */
         c3_update_poll();         /* an esp update: start writing it into the C3 when due */
         esp_rom_flash_poll();     /* a C3 flash: one step, never a wait */
-        seq_poll();               /* a timed sequence started with async: one step, never a long wait */
+        const bool sampled = seq_poll();               /* a timed sequence started with async: one step, never a long wait */
         prog_flash_poll();        /* a chip flash over its programming pins (prog_flash): one step */
         esp_dut_flash_poll();     /* an ESP32 DUT flash (esp_flash): one step, never a wait */
 #if defined(BENCHPOD_USB_HOST)
@@ -649,7 +649,7 @@ static void worker_task(void *arg) {
         emi_test_poll();          /* the EMC test build's activity loop (emi_test.h)    */
 #endif
         ota_watchdog(HAL_GetTick()); /* drop a staging session that stopped receiving   */
-        (void)ulTaskNotifyTakeIndexed(1, pdTRUE, 1);
+        (void)ulTaskNotifyTakeIndexed(1, pdTRUE, sampled ? 0 : 1);
     }
 }
 

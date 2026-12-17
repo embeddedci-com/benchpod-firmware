@@ -72,6 +72,7 @@ void seq_cap_json(const seq_cap_t *c, bp_emit_t *e, bool result, int64_t body_la
     for (unsigned la = 1, first = 1; la <= 14u; la++)
         if (c->la_mask & (1u << (la - 1u))) { bp_emit(e, "%s%u", first ? "" : ",", la); first = 0; }
     bp_emit_raw(e, "]");
+    if (c->power) bp_emit(e, ",\"power\":\"%s\"", c->power == 2 ? "external" : "5v");
     if (c->la_div) { num(e, "la_rate_hz", (double)SEQ_CAP_CLK_HZ / c->la_div); bp_emit(e, ",\"la_samples\":%lu", (unsigned long)la_n); num(e, "la_t0_sample", seq_cap_t0_sample(c, late, c->la_div) - off / (SEQ_CAP_CLK_NS * c->la_div)); }
     else bp_emit_raw(e, ",\"la_rate_hz\":null,\"la_samples\":0,\"la_t0_sample\":null");
     if (c->adc_div) { num(e, "adc_rate_hz", (double)SEQ_CAP_CLK_HZ / c->adc_div); bp_emit(e, ",\"adc_samples\":%lu", (unsigned long)adc_n); num(e, "adc_t0_sample", seq_cap_t0_sample(c, late, c->adc_div) - off / (SEQ_CAP_CLK_NS * c->adc_div)); }

@@ -17,6 +17,6 @@ size_t seq_port_result(const seq_run_t *r, char *out, size_t cap);
 struct seq_tl_args;
 int seq_port_tl(struct seq_tl_args *a);
 /* The hw worker's loop: one step of an async run. */
-void seq_poll(void);
+bool seq_poll(void);   /* true when a supply reading used the idle tick */
 
 #endif
