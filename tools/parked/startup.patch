@@ -1,0 +1,59 @@
+--- a/ice40/Makefile
++++ b/ice40/Makefile
+@@ -307,3 +307,3 @@
+ # the preferred gates on macOS and Linux (sweep 49612782575).
+-SEED_LOOP ?= 26
++SEED_LOOP ?= 1
+ SEED_LOOP_FALLBACK ?= 15 8
+--- a/ice40/src/cmd_dispatch.v
++++ b/ice40/src/cmd_dispatch.v
+@@ -74,3 +74,3 @@
+-    // (1 = low).  Persistent, at once; reset: 0 (active).  Read back in TRIGGER_STATUS bit2.
++    // (1 = low).  Persistent, at once; reset: 1 (parked).  Read back in TRIGGER_STATUS bit2.
+-    output reg               lines_low,
++    output reg               lines_low = 1'b1,
+     output reg               dac_wr_stb,
+@@ -684,3 +684,3 @@
+             dac_sclk24     <= 1'b0;    // v68: 16 MHz SCLK until DAC_CTRL asks for 24 MHz
+-            lines_low      <= 1'b0;    // v69: the DAC and ADC pins are driven as before until asked
++            lines_low      <= 1'b1;    // park until the host explicitly releases the interface
+             dac_wr_stb     <= 1'b0;
+--- a/ice40/src/top_v2.v
++++ b/ice40/src/top_v2.v
+@@ -159,3 +159,3 @@
+     wire        lines_low;                   // cmd_dispatch, clk
+-    reg  [1:0]  lines_low_s = 2'b00;
++    reg  [1:0]  lines_low_s = 2'b11;
+     always @(posedge clk48) lines_low_s <= {lines_low_s[0], lines_low};
+@@ -1370,3 +1370,3 @@
+     wire strobe_edge_sel, strobe_edge_hit;   // v71: BUSY shows the edge latch (see the busy assign)
+-    engine_block #(.N(14), .GATEWARE_VERSION(8'd76), .FEATURES(IMG_FEATURES)) engines_i (
++    engine_block #(.N(14), .GATEWARE_VERSION(8'd77), .FEATURES(IMG_FEATURES)) engines_i (
+         .clk(clk), .rst(rst),
+--- a/ice40/src/adc_mcp33131.v
++++ b/ice40/src/adc_mcp33131.v
+@@ -68,3 +68,3 @@
+     // quiet ends.
+-    reg quiet_q = 1'b0, quiet_q2 = 1'b0;
++    reg quiet_q = 1'b1, quiet_q2 = 1'b1;
+     always @(posedge clk) begin quiet_q <= quiet; quiet_q2 <= quiet_q; end
+--- a/ice40/sim/tb_top_lineslow.v
++++ b/ice40/sim/tb_top_lineslow.v
+@@ -6,3 +6,3 @@
+ // the pins:
+-//   * after configuration the lines are as they always were (SDI and SYNC high, the ADC running),
++//   * after configuration the pins stay low until explicitly released,
+ //     and other DAC_CTRL flags, or bit5 without bit4, change nothing;
+@@ -208,5 +208,9 @@
+     initial begin
+-        #5000;
+-        // 1. after configuration: as before v69
+-        rd(8'h34, st); check("power-up: TRIGGER_STATUS", st, 8'h00);
++        repeat (250) begin
++            @(negedge clk48);
++            if (any_high === 1'b1) $fatal(1, "module driven during configuration startup");
++        end
++        rd(8'h34, st); check("power-up: TRIGGER_STATUS", st, 8'h04);
++        check("all pins parked", any_high, 0);
++        lines(0);
+         expect_active(60);

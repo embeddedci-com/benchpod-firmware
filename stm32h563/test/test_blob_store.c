@@ -355,8 +355,10 @@ static void test_emi_log_range(void) {
         if (i == BLOB_ESP) continue;
         const uint32_t b = blob_slot_base((blob_id_t)i);
         const uint32_t e = b + BLOB_HDR_SIZE + blob_slot_capacity((blob_id_t)i);
+        const bool cache = i >= BLOB_SDO0 && i <= BLOB_SDO2;
         CHECK(b % BLOB_HDR_SIZE == 0 && e % BLOB_HDR_SIZE == 0 &&
-              b >= GW_IDENT_OFF + BLOB_HDR_SIZE && e > b && e <= MOCK_W25Q_BYTES,
+              (cache ? b >= GW_BOOT_LIMIT && e <= GW_IDENT_OFF : b >= GW_IDENT_OFF + BLOB_HDR_SIZE) &&
+              e > b && e <= MOCK_W25Q_BYTES,
               "invalid slot bounds %s", blob_name(i));
         CHECK(!overlaps(b, e, C3_IMAGE_REC_ADDR, C3_IMAGE_REC_ADDR + BLOB_HDR_SIZE),
               "slot %s overlaps C3 record", blob_name(i));

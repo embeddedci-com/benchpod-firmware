@@ -87,14 +87,22 @@ static void op_sleep(uint32_t ms)
     waited_ms += ms;
 }
 
+static bool interface_ok;
+static bool op_interface_ready(void)
+{
+    CHECK(rail_on && !i2c_held && m.blocked, "check PG before unblocking");
+    return interface_ok;
+}
+
 static const module_power_ops_t ops = {
     op_rail_is_on, op_rail, op_supported, op_lines, op_i2c, op_analog_off, op_parked, op_analog_on,
-    op_settle, op_ready, op_lost, op_now, op_sleep,
+    op_settle, op_ready, op_lost, op_now, op_sleep, op_interface_ready,
 };
 
 static void fresh(void)
 {
     memset(&m, 0, sizeof(m));
+    interface_ok = true;
     rail_on = fpga_alive = u58_ok = rule_on = true;
     fpga_low = i2c_held = fpga_keeps_failed_write = retry = false;
     gw = GW_NEW;
@@ -190,6 +198,15 @@ static void test_on_problems(void)
     (void)module_power_seq_off(&m, &ops);
     u58_ok = false;
     g_log[0] = 0;
+    interface_ok = false;
+    CHECK(module_power_seq_on(&m, &ops) == MODULE_POWER_ERR_NOT_UP && m.blocked && fpga_low,
+          "bad PG keeps pins parked");
+    CHECK(log_is("rail+ settle i2c+"), "no FPGA release or analog init");
+    low_fails = 1;
+    CHECK(module_power_seq_off(&m, &ops) == MODULE_POWER_ERR_NOT_LOW &&
+          m.blocked && rail_on && log_is("low?"), "failed off cannot undo a PG block");
+    retry = true;  /* I2C is already released on retry */
+    interface_ok = true;
     CHECK(module_power_seq_on(&m, &ops) == MODULE_POWER_ERR_U58 && !m.blocked, "no U58: on, reported");
     CHECK(log_is("rail+ settle i2c+ up ana+"), "the same order");
 

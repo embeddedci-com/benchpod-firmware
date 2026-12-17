@@ -365,9 +365,13 @@ DEFS := -DUSE_HAL_DRIVER -DSTM32H563xx -DHSE_VALUE=25000000 \
 # (non-TLS) cloud connection (cloud-hardening.md section 1). This must come before CFLAGS below
 # (`:=` expands DEFS there): appended further down, -DBENCHPOD_RELEASE=1 never reached the compiler.
 RELEASE ?= 0
-ifeq ($(ADC_SDO_TRIAL),1)
-DEFS += -DADC_SDO_TRIAL
 C_SOURCES += src/sdo_bias.c
+ifdef PARKED_DIR
+ifeq ($(RELEASE),1)
+$(error Parked images require hardware verification before promotion)
+endif
+DEFS += -DPARKED_QUALIFICATION
+BUILD_DIR := $(PARKED_DIR)/fw
 endif
 # The flash floor (tools/flash_left.sh): with FLASH_FLOOR_KB=N the link fails when less than N KB
 # of the code region is left; unset, below 24 KB only warns. CI sets it for the release build.
@@ -784,9 +788,10 @@ $(filter-out $(addprefix $(BUILD_DIR)/mbedtls/,$(addsuffix .o,$(MBEDTLS_HOT))),$
 
 # The iCE40 gateware images are not embedded: the pod keeps them in W25Q blob slots
 # (src/blob_store.h), and an installer sends them from build/blobs/ (below).
-ICE40_LOOP_BIN := ../ice40/bench_pod_fpga_vbench_pod_loop.bin
-ICE40_DEEP_BIN := ../ice40/bench_pod_fpga_vbench_pod_deep.bin
-ICE40_EMU_BIN  := ../ice40/bench_pod_fpga_vbench_pod_emu.bin
+ICE40_DIR := $(if $(PARKED_DIR),$(PARKED_DIR)/ice40,../ice40)
+ICE40_LOOP_BIN := $(ICE40_DIR)/bench_pod_fpga_vbench_pod_loop.bin
+ICE40_DEEP_BIN := $(ICE40_DIR)/bench_pod_fpga_vbench_pod_deep.bin
+ICE40_EMU_BIN  := $(ICE40_DIR)/bench_pod_fpga_vbench_pod_emu.bin
 
 # The blobs that go with this firmware, as the pod's W25Q slots hold them (src/blob_store.h):
 # build/blobs/blob-{gw0,gw1,gw2,esp}.bin (gw2 = the emulation image, gateware v54+) + blobs-manifest.json for installers, and blob_manifest_gen.h so the

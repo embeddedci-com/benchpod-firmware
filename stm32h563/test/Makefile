@@ -720,7 +720,14 @@ build/test_can_timing: $(CANTIM_SRCS) ../src/can_timing.h ../src/can_ring.h
 SDO_SRCS := test_sdo_bias.c ../src/sdo_bias.c ../src/boot_policy.c ../src/blob_store.c mocks/mock_w25q.c $(MBEDTLS_SHA256)
 build/test_sdo_bias: $(SDO_SRCS) ../src/sdo_images.inc ../src/sdo_bias.h ../src/module_eeprom.h
 	@mkdir -p build
-	$(CC) $(CFLAGS) -DADC_SDO_TRIAL -I$(MBEDTLS)/include $(SDO_SRCS) -lm -o $@
+	$(CC) $(CFLAGS) -I$(MBEDTLS)/include $(SDO_SRCS) -lm -o $@
+
+ifdef PARKED_DIR
+.PHONY: test-parked
+test-parked:
+	$(CC) $(CFLAGS) -DPARKED_QUALIFICATION -DPARKED_IMAGE_DIR='"$(PARKED_DIR)/ice40"' -I$(MBEDTLS)/include $(SDO_SRCS) -lm -o $(PARKED_DIR)/test_sdo
+	$(PARKED_DIR)/test_sdo
+endif
 
 build/test_blob_store: $(BLOB_SRCS) mocks/mock_w25q.h ../src/emi_log.h
 	@mkdir -p build

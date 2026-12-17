@@ -19,15 +19,24 @@ static int read_image(void *ctx, uint32_t off, uint8_t *buf, uint32_t n)
 
 static void check_image(blob_id_t source, blob_id_t cache, const char *kind)
 {
-    char path[128];
-    snprintf(path, sizeof(path), "../../ice40/release/bench_pod_fpga_vbench_pod_%s.bin", kind);
+    char path[1024];
+#ifdef PARKED_QUALIFICATION
+    const char *dir = PARKED_IMAGE_DIR;
+#else
+    const char *dir = "../../ice40/release";
+#endif
+    snprintf(path, sizeof(path), "%s/bench_pod_fpga_vbench_pod_%s.bin", dir, kind);
     FILE *f = fopen(path, "rb");
     static uint8_t data[104090];
     assert(f && fread(data, 1, sizeof(data), f) == sizeof(data) && fgetc(f) == EOF);
     fclose(f);
     blob_manifest_t *m = &manifest[source];
     m->len = sizeof(data);
+#ifdef PARKED_QUALIFICATION
+    m->version = 77;
+#else
     m->version = 76;
+#endif
     assert(mbedtls_sha256(data, sizeof(data), m->sha256, 0) == 0);
     assert(blob_store_write(source, m->len, m->version, m->sha256, read_image, data) == 0);
     int ops = mock_w25q_ops;
