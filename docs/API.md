@@ -2272,10 +2272,10 @@ The strength is 10k (about 170 ns to 3.5 V, fine to about 1 MHz, and the least c
 something else drives the line); the SPI clock and data get 2.2k (about 40 ns) while the SPI clock
 is above 1 MHz. It goes on when the pin is claimed and off when it is released, and it is a real
 pull: `la_pins` shows it (`"on": true`) and `la_pull` reports it, and it follows the rules
-below (held with pin 21, suspended with the DUT's power). The pod never pulls up a line the DUT
+below (held with pin 21, suspended with the DUT's power). This automatic output rule does not pull up a line the DUT
 drives (captured inputs, UART RX, MISO, `gpio` `input`), a line nothing uses, a line the wiring marks `bidir` or `dut_output`,
 or SWDIO. I2C, one-wire UART and `open_drain` gpio lines keep their own rules (they are pulled up
-by the host, 2.2k). **A pull you set always wins**, `"off"` too: after any `la_pull` with `up`,
+by the host, 2.2k). **A pull you set always wins over this automatic output rule**, `"off"` too: after any `la_pull` with `up`,
 `down` or `off` on a channel, the pod leaves that channel alone until you give it back with
 `"pull":"auto"` (or the pod restarts). The setting persists after the pin is released, as
 pulls always did.
@@ -3294,7 +3294,7 @@ Like `dap_start`, this is **connection-scoped** and changes how the connection's
 | `baud` | integer | no | 115200 | Line rate; the firmware computes the FPGA bit-period divisor. ≤115200 solid, higher best-effort. |
 | `parity` | string | no | `"none"` | `"none"`, `"even"` or `"odd"`: a parity bit after the 8 data bits, sent and checked. A received frame with a wrong parity bit is still delivered, and `status` reports `uart_rx_parity_error: true` until the next session. Gateware v56+. |
 | `stop_bits` | integer | no | `1` | `1` or `2`. The pod sends this many; when receiving it checks the first one, as most UARTs do. Gateware v56+. |
-| `half_duplex` | boolean | no | `false` | A one-wire UART: `rx` and `tx` are the same LA channel. The pod only pulls the line low and lets the pull-up hold it high, so the device can answer on the same wire, and it does not read back its own bytes. Use LA1 to LA6 (the pod's pull-up is turned on for the session) or a pull-up on the board. Gateware v57+ (`uart_hd` in the [features table](#features-table)). |
+| `half_duplex` | boolean | no | `false` | A one-wire UART: `rx` and `tx` are the same LA channel. The pod only pulls the line low and lets the pull-up hold it high, so the device can answer on the same wire, and it does not read back its own bytes. Use LA1 to LA14 on digital v4 or LA1 to LA6 on earlier boards (the pod holds the pull-up for the session) or a pull-up on the board. Gateware v57+ (`uart_hd` in the [features table](#features-table)). |
 | `de` | integer | no | none | An RS-485 transceiver's DE (tied to /RE) on this LA channel. The pod drives it high from the moment it has a byte to send, before the start bit, to the end of the last stop bit, and low otherwise, so the transceiver listens whenever the pod is not sending. A pin of its own, not `rx` or `tx`. Gateware v58+ (`uart_de` in the [features table](#features-table)). |
 | `de_active_low` | boolean | no | `false` | Drive `de` low while sending, for a transceiver whose enable is active low. |
 | `entry` | object | no | none | A boot-mode entry the pod runs before the ack, timed on the pod so no network delay sits between the reset and the first byte. See [boot-mode entry](#boot-mode-entry). Needs the pod's reset pin (`nrst_pin` in `caps`). |
@@ -3400,8 +3400,10 @@ when the proxy ends, so nothing else can be armed onto them meanwhile.
 > happens on **LA1-LA6**, whose resistors pull **up** (to the bank rail, so at 1.8 V too;
 > firmware before `la_pull_1v8` skipped it at a 1.8 V bank): LA7/LA8 pull *down* (engaging theirs
 > would guarantee the very flood it prevents) and LA9-LA14 have no resistor. On the digital
-> v4 board every channel pulls up (10k, 2.2k on a one-wire line). The previous state
-> is restored when the proxy ends, and a failure to restore it is logged on the console.
+> v4 board every channel pulls up (10k, 2.2k on a one-wire line). This session hold is separate from the 5 V output rule and
+> temporarily replaces even an explicit off setting. When the proxy ends the previous state
+> is restored unless a new pull command succeeded on that channel during the session.
+> A failure to restore it is logged on the console.
 
 ---
 
@@ -3758,7 +3760,7 @@ command and reply fits one cloud frame. From gateware v65 that engine is not in 
 |---|---|
 | `sda`, `scl` | LA pins 1..14, different |
 | `clock_hz` | 10000..1000000 (Hz), default 100000. 100 kHz runs at 100 kHz, 400 kHz at about 364 kHz, 1 MHz at about 923 kHz: each speed keeps SCL low as long as its I2C mode needs. The pod counts SCL high only once SCL reads high, which lets a target stretch the clock, so the SCL rise time adds to each period: the bus never runs faster than the reply's `hz`, and somewhat slower with slow edges (with the pod's 4.7 kOhm pull-ups on a short cable, 400 kHz measured about 333 kHz and 1 MHz about 774 kHz). Stronger pull-ups bring it closer |
-| `pullups` | `pod` (default): both pins need a pod pull-up (LA1..LA6 on today's boards) switched on (`{"cmd":"la_pull","la":1,"pull":"up"}`); they go to the LA bank rail, so they work at 1.8 V and 3.3 V (firmware before `la_pull_1v8`: 3.3 V only). `external`: the board has its own pull-ups |
+| `pullups` | `pod` (default): both pins need a pod pull-up (LA1..LA14 on digital v4, LA1..LA6 on earlier boards) switched on (`{"cmd":"la_pull","la":1,"pull":"up"}`); they go to the LA bank rail, so they work at 1.8 V and 3.3 V (firmware before `la_pull_1v8`: 3.3 V only). `external`: the board has its own pull-ups |
 
 The pod never switches a pull-up by itself; the error says which command does.
 Reply: `{"sda":1,"scl":2,"clock_hz":363636,"pullups":"pod"}` with the rate actually used.

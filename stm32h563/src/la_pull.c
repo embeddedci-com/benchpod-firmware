@@ -53,6 +53,14 @@ static bool                     s_both_ways;
    pod engaged by itself, and channels the host set (any state, "off" too), which the pod never
    changes by itself.  bit la-1. */
 static uint16_t                 s_auto, s_explicit;
+/* A host request can supersede a temporary session pull, even when the
+   setting happens to match it. Pin claims serialize holds on each channel. */
+static uint32_t s_revision[LA_PULL_CHANNELS + 1];
+
+static void invalidate_holds(void)
+{
+    for (unsigned la = 1; la <= LA_PULL_CHANNELS; ++la) ++s_revision[la];
+}
 static void                   (*s_poll_hook)(void);
 
 static bool la_ok(unsigned la) { return la >= 1u && la <= LA_PULL_CHANNELS; }
@@ -64,6 +72,7 @@ void la_pull_init(void)
     s_caps = exp ? s_caps_exp : s_caps_tca9554;
     s_both_ways = true;
     s_auto = s_explicit = 0;
+    invalidate_holds();
     for (unsigned la = 1; la <= LA_PULL_CHANNELS; la++)
         if (s_caps[la].dirs != (LA_PULL_BIT(LA_PULL_UP) | LA_PULL_BIT(LA_PULL_DOWN))) s_both_ways = false;
     if (s_be->init) s_be->init();
@@ -117,6 +126,7 @@ int la_pull_set(unsigned la, la_pull_dir_t dir, pull_str_t str)
     if (!la_ok(la)) return LA_PULL_ERR_IO;
     int rc = s_be->set(la, dir, str);
     if (rc == 0) {   /* the host's word from now on, "off" included: the pod no longer touches it */
+        ++s_revision[la];
         s_explicit = (uint16_t)(s_explicit | AUTO_BIT(la));
         s_auto     = (uint16_t)(s_auto & ~AUTO_BIT(la));
     }
@@ -150,9 +160,12 @@ int la_pull_auto_set(unsigned la, pull_str_t str)
 int la_pull_auto_give_back(unsigned la)
 {
     if (!la_ok(la)) return LA_PULL_ERR_IO;
+    int rc = s_caps[la].dirs ? s_be->set(la, LA_PULL_NONE, PULL_STR_NONE) : 0;
+    if (rc != 0) return rc;
+    ++s_revision[la];
     s_explicit = (uint16_t)(s_explicit & ~AUTO_BIT(la));
     s_auto     = (uint16_t)(s_auto & ~AUTO_BIT(la));
-    return s_caps[la].dirs ? s_be->set(la, LA_PULL_NONE, PULL_STR_NONE) : 0;   /* the rule decides next */
+    return 0;   /* the rule decides next */
 }
 
 la_pull_dir_t la_pull_asked(unsigned la)
@@ -170,7 +183,7 @@ pull_str_t la_pull_asked_str(unsigned la)
 
 bool        la_pull_live(unsigned la) { return la_ok(la) && s_be->live(la); }
 bool        la_pull_available(void)   { return s_be->available(); }
-void        la_pull_all_off(void)     { s_be->all_off(); s_auto = 0; s_explicit = 0; }
+void        la_pull_all_off(void)     { s_be->all_off(); invalidate_holds(); s_auto = 0; s_explicit = 0; }
 const char *la_pull_held(void)        { return s_be->held ? s_be->held() : NULL; }
 
 uint16_t la_pull_mask_now(void)
@@ -199,6 +212,7 @@ int la_pull_hold(unsigned la, la_pull_dir_t dir, pull_str_t str, la_pull_token_t
     la_pull_dir_t prev = s_be->asked(la, &prev_str);
     int rc = s_be->set(la, dir, str);
     if (rc != 0) return rc;
+    tok->revision = s_revision[la];
     tok->la  = (uint8_t)la;
     tok->dir = (uint8_t)prev;
     tok->str = (uint8_t)(prev == LA_PULL_NONE ? PULL_STR_NONE : prev_str);
@@ -210,6 +224,7 @@ int la_pull_release(la_pull_token_t *tok)
     if (!la_pull_token_held(tok)) return 0;
     la_pull_token_t t = *tok;
     *tok = LA_PULL_TOKEN_NONE;
+    if (t.revision != s_revision[t.la]) return 0;
     return s_be->set(t.la, (la_pull_dir_t)t.dir, (pull_str_t)t.str);   /* not the host's word: la_pull_set would mark it */
 }
 
