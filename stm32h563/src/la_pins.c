@@ -181,7 +181,12 @@ bool la_pins_pull_auto(unsigned la, int io_mv, pull_str_t *str) {
     if (!la_fn_drives(fn, la_pins_gpio(la)) || fn == LA_FN_SWD_DIO) return false;   /* SWDIO: the DUT drives it too */
     la_dir_t d = (la_dir_t)s_dir[la];
     if (d == LA_DIR_BIDIR || d == LA_DIR_DUT_OUTPUT) return false;
-    *str = la_pull_strength_for(la, io_mv);
+    /* Only the automatic 5 V master outputs use the stronger SPI pulls.
+       Keep explicit pulls without a strength on the original function defaults. */
+    if (s_spi_hz && (fn == LA_FN_SPI_SCK || fn == LA_FN_SPI_MOSI || fn == LA_FN_SPI_CS))
+        *str = s_spi_hz > 4000000u ? PULL_STR_BOTH : PULL_STR_2K2;
+    else
+        *str = la_pull_strength_for(la, io_mv);
     return true;
 }
 

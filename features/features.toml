@@ -1164,7 +1164,7 @@ firmware = "4.0.12"
 requires = ["vref_out"]
 docs = "API.md#pull-resistors-on-digital-v4"
 dated = "code"
-note = "In 5 V mode the pod pulls up, by itself, the lines it drives push-pull (UART TX, SPI clock, data and chip select, GPIO output, step, SWD and JTAG clocks, an emulated sensor's TX): 10k, 2.2k for SPI clock and data above 1 MHz. The pull shows in la_pins. A pull you set (la pull, set_pull, a profile's pulls), off included, always wins; la pull takes auto to give a channel back. I2C, one-wire and open-drain lines are not touched."
+note = "In 5 V mode the pod pulls up, by itself, the lines it drives push-pull (UART TX, SPI clock, data and chip select, GPIO output, step, SWD and JTAG clocks, an emulated sensor's TX): 10k except for SPI master SCK, MOSI and CS, which use 2.2k through 4 MHz and both resistors above 4 MHz. The pull shows in la_pins. A pull you set (la pull, set_pull, a profile's pulls), off included, always wins; la pull takes auto to give a channel back. I2C, one-wire and open-drain lines are not touched."
 
 [features.sequences]
 rev = 30

@@ -388,20 +388,27 @@ static void test_v4_auto(void) {
     release_all();
     la_pins_set_dir(3, LA_DIR_UNKNOWN);
 
-    /* SPI: 2.2k on clock and data above 1 MHz only; CS 10k, MISO none */
-    la_pins_set_spi_hz(1000000);
-    claim1(LA_FN_SPI_SCK, LA_GPIO_NONE, 1); claim1(LA_FN_SPI_MOSI, LA_GPIO_NONE, 2);
-    claim1(LA_FN_SPI_MISO, LA_GPIO_NONE, 3); claim1(LA_FN_SPI_CS, LA_GPIO_NONE, 4);
-    CHECK(la_pull_asked_str(1) == PULL_STR_10K && la_pull_asked_str(2) == PULL_STR_10K, "SPI at 1 MHz: 10k");
-    release_all();
-    la_pins_set_spi_hz(4000000);
-    claim1(LA_FN_SPI_SCK, LA_GPIO_NONE, 1); claim1(LA_FN_SPI_MOSI, LA_GPIO_NONE, 2);
-    claim1(LA_FN_SPI_MISO, LA_GPIO_NONE, 3); claim1(LA_FN_SPI_CS, LA_GPIO_NONE, 4);
-    CHECK(la_pull_asked_str(1) == PULL_STR_2K2 && la_pull_asked_str(2) == PULL_STR_2K2, "SPI at 4 MHz: SCK and MOSI 2.2k");
-    CHECK(la_pull_asked(3) == LA_PULL_NONE, "SPI: MISO high-Z");
-    CHECK(la_pull_asked(4) == LA_PULL_UP && la_pull_asked_str(4) == PULL_STR_10K, "SPI: CS 10k");
-    la_pins_set_spi_hz(0);
-    release_all();
+    /* Reclaim the same pins on both sides of the boundary. */
+    const uint32_t rates[] = { 1000000, 4000000, 4000001, 6000000, 200000 };
+    for (unsigned i = 0; i < sizeof rates / sizeof rates[0]; ++i) {
+        pull_str_t expected = (i == 2 || i == 3) ? PULL_STR_BOTH : PULL_STR_2K2;
+        la_pins_set_spi_hz(rates[i]);
+        claim1(LA_FN_SPI_SCK, LA_GPIO_NONE, 1); claim1(LA_FN_SPI_MOSI, LA_GPIO_NONE, 2);
+        claim1(LA_FN_SPI_MISO, LA_GPIO_NONE, 3); claim1(LA_FN_SPI_CS, LA_GPIO_NONE, 4);
+        CHECK(la_pull_asked_str(1) == expected && la_pull_asked_str(2) == expected, "SPI clock and MOSI");
+        CHECK(la_pull_asked(3) == LA_PULL_NONE, "SPI MISO high-Z");
+        CHECK(la_pull_asked(4) == LA_PULL_UP && la_pull_asked_str(4) == expected, "SPI CS");
+        pull_str_t str;
+        CHECK(!la_pins_pull_auto(1, 3300, &str) && !la_pins_pull_auto(4, 1800, &str), "SPI outside 5 V");
+        la("{\"cmd\":\"la_pull\",\"la\":1,\"pull\":\"off\"}");
+        la("{\"cmd\":\"la_pull\",\"la\":4,\"pull\":\"up\",\"strength\":\"10k\"}");
+        CHECK(la_pull_asked(1) == LA_PULL_NONE && la_pull_asked_str(4) == PULL_STR_10K, "SPI overrides");
+        la("{\"cmd\":\"la_pull\",\"la\":1,\"pull\":\"auto\"}");
+        la("{\"cmd\":\"la_pull\",\"la\":4,\"pull\":\"auto\"}");
+        CHECK(la_pull_asked_str(1) == expected && la_pull_asked_str(4) == expected, "SPI auto restored");
+        la_pins_set_spi_hz(0);
+        release_all();
+    }
     CHECK(la_pull_mask_now() == 0, "SPI session over: all pulls off");
 
     /* an explicit pull always wins, "off" included, until the host gives the channel back */
