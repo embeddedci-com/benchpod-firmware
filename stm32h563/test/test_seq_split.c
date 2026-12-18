@@ -125,8 +125,10 @@ void HAL_Delay(uint32_t ms) { (void)ms; }
 static uint8_t  g_pwr_regs[4] = { 0, 0, 0, 0x7E };
 static uint8_t  g_i2cw[64];
 static unsigned g_i2cn;
+static bool g_fail_pwr_write;
 int  i2c_bus_write(uint8_t addr, const uint8_t *buf, size_t len) {
     if (addr == I2C_ADDR_TCA9554_PWR && len == 2) {
+        if (g_fail_pwr_write) return -1;
         g_pwr_regs[buf[0] & 3u] = buf[1];
         if (g_i2cn + 2u <= sizeof(g_i2cw)) { g_i2cw[g_i2cn++] = buf[0]; g_i2cw[g_i2cn++] = buf[1]; }
     }
@@ -981,6 +983,30 @@ static void test_power(void)
 {
     printf("  power: the expander write = the handler's, schedule, async end, state after\n");
     target_power_init();
+    /* A delayed USB1 power-on must not revive a DUT after immediate cleanup. */
+    CHECK(target_power_schedule(1, true, 50) == 0, "arm 5v");
+    CHECK(target_power_schedule(2, true, 50) == 0, "arm external");
+    CHECK(target_power_schedule(1, false, 0) == 0, "immediate off");
+    CHECK(!target_power_pending(1) && target_power_pending(2), "cancel only 5v");
+    g_time_us += 51000;
+    target_power_poll();
+    CHECK(g_pwr_regs[1] == 0x01, "only external fires: %02x", g_pwr_regs[1]);
+    CHECK(target_power_schedule(2, false, 50) == 0, "arm delayed off");
+    CHECK(target_power_schedule(2, true, 0) == 0, "immediate on");
+    g_time_us += 51000;
+    target_power_poll();
+    CHECK(g_pwr_regs[1] == 0x01 && !target_power_pending(2), "stale off cancelled");
+    target_power_init();
+    CHECK(target_power_schedule(1, true, 50) == 0, "queue on before NACK");
+    CHECK(target_power_schedule(2, false, 50) == 0, "queue off before NACK");
+    g_fail_pwr_write = true;
+    CHECK(target_power_schedule(1, false, 0) != 0, "off NACK");
+    CHECK(target_power_schedule(2, true, 0) != 0, "on NACK");
+    g_fail_pwr_write = false;
+    CHECK(!target_power_pending(1) && target_power_pending(2), "only queued off survives NACK");
+    g_time_us += 51000;
+    target_power_poll();
+    CHECK(g_pwr_regs[1] == 0, "both off after deadline");
     /* every register state x every request: the frame's write is the handler's (tca9554_write_pin's RMW) */
     static const char *const req[] = {
         "{\"cmd\":\"target_power\",\"supply\":\"5v\",\"enabled\":true}",
