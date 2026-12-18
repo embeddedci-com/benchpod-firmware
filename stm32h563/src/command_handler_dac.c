@@ -12,6 +12,7 @@
 #include "command_handler.h"
 #include "command_handler_internal.h"
 #include "bp_errors.h"
+#include "load_bin.h"
 #include "gw_caps.h"
 #include "at_driver.h"
 #include "bp_json.h"
@@ -444,11 +445,7 @@ void handle_load_bin(int conn_id, const char *json) {
     /* Deep replay: stream straight into PSRAM (up to the full 8 MB region) instead
        of the 4 KB DAC BRAM buffer.  The server sets "psram":1 for waveforms that
        exceed the shallow BRAM depth (e.g. a whole stored ADC recording). */
-    char psram_s[8] = {0};
-    /* Accept the JSON boolean true (json_get_value returns the token "true") as well
-       as "1" — the server sends `"psram": true`. */
-    bool to_psram = json_get_value(json, "psram", psram_s, sizeof(psram_s)) &&
-                    (psram_s[0] == 't' || psram_s[0] == 'T' || psram_s[0] == '1');
+    bool to_psram = cmd_load_bin_psram(json);
     if (to_psram && signal_engine_image_kind() == 2) { send_error(conn_id, image_hint("deep replay", 1)); return; }
 
     /* Shallow cap is what `replay` can actually play out the DAC BRAM
