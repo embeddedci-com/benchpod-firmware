@@ -123,8 +123,8 @@ void           la_pull_set_poll_hook(void (*hook)(void));
 /* ---- a temporary pull (a UART's RX held high for a session) ----
    la_pull_hold remembers what the channel did before and engages dir/str; la_pull_release puts
    the earlier state back unless a later host request superseded it.  A token that holds nothing (la 0) releases to nothing. */
-typedef struct { uint8_t la; uint8_t dir; uint8_t str; uint32_t revision; } la_pull_token_t;
-#define LA_PULL_TOKEN_NONE ((la_pull_token_t){ 0 })
+typedef struct { uint8_t la; uint8_t dir; uint8_t str; } la_pull_token_t;
+#define LA_PULL_TOKEN_NONE ((la_pull_token_t){ 0, 0, 0 })
 /* 0 held; LA_PULL_ERR_NOT_HERE (the channel can't pull `dir`, or la_pull_available() is false:
    nothing tried); else la_pull_set's error.  *tok holds the channel only on 0. */
 int            la_pull_hold(unsigned la, la_pull_dir_t dir, pull_str_t str, la_pull_token_t *tok);
