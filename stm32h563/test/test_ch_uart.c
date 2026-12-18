@@ -351,6 +351,25 @@ static void test_v4_pulls(void) {
     uart_proxy_conn_closed(3);
     CHECK(fake_pull_dir[3] == LA_PULL_UP && fake_pull_str[3] == PULL_STR_2K2,
           "v4: the earlier pull-up not restored (%d, %d)", (int)fake_pull_dir[3], (int)fake_pull_str[3]);
+    /* A second connection may change RX during a proxy session. The accepted
+       request must survive close, even if it matched the temporary hold. */
+    const char *proxy = "{\"cmd\":\"uart_proxy_start\",\"rx\":3,\"tx\":4}";
+    start(3, proxy);
+    CHECK(la_pull_set(3, LA_PULL_NONE, PULL_STR_NONE) == 0, "RX off");
+    uart_proxy_conn_closed(3);
+    CHECK(fake_pull_dir[3] == LA_PULL_NONE && la_pull_is_explicit(3), "stale RX restore after off");
+    start(3, proxy);
+    CHECK(la_pull_set(3, LA_PULL_UP, PULL_STR_BOTH) == 0, "new RX strength");
+    uart_proxy_conn_closed(3);
+    CHECK(fake_pull_dir[3] == LA_PULL_UP && fake_pull_str[3] == PULL_STR_BOTH, "new RX pull lost");
+    start(3, proxy);
+    CHECK(la_pull_auto_give_back(3) == 0, "RX auto");
+    uart_proxy_conn_closed(3);
+    CHECK(fake_pull_dir[3] == LA_PULL_NONE && !la_pull_is_explicit(3), "stale RX restore after auto");
+    start(3, proxy);
+    CHECK(la_pull_set(4, LA_PULL_NONE, PULL_STR_NONE) == 0, "change another pin");
+    uart_proxy_conn_closed(3);
+    CHECK(fake_pull_dir[3] == LA_PULL_NONE, "TX write prevented RX restore");
     /* an engaged pull-down refuses RX on that pin (the line idles high), before anything moves */
     CHECK(la_pull_set(3, LA_PULL_DOWN, PULL_STR_10K) == 0, "LA3 down");
     start(3, "{\"cmd\":\"uart_proxy_start\",\"rx\":3,\"tx\":4,\"entry\":{}}");
