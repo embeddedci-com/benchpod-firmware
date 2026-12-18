@@ -2260,7 +2260,7 @@ or both (about 1.8k). The pull-ups go to J1 pin 21, which follows the I/O voltag
 3.3 V, or 5 V in [5 V I/O](https://embeddedci.com/docs/benchpod-targets/5v-rs485#5v-io)), so they work at every
 voltage.
 
-The pod picks the strength from the pin's function unless the host names one:
+For an explicit pull without a strength, the pod uses these defaults.
 
 | Pin function | Strength |
 |---|---|
@@ -2273,9 +2273,10 @@ only pull low, so in 5 V mode a pod output has no way to reach 5 V without a pul
 When the I/O voltage is 5 V, the pod pulls up by itself every line it drives push-pull: UART TX,
 SPI clock, data and chip select, a gpio `output`, step and direction, the SWD and JTAG clocks,
 the other JTAG outputs, an emulated sensor's TX, MISO and data-ready, and the RS-485 DE line.
-The strength is 10k (about 170 ns to 3.5 V, fine to about 1 MHz, and the least current if
-something else drives the line); the SPI clock and data get 2.2k (about 40 ns) while the SPI clock
-is above 1 MHz. It goes on when the pin is claimed and off when it is released, and it is a real
+Automatic pulls use 10k except on SPI master SCK, MOSI and CS. On these outputs the pod
+uses 2.2k through 4 MHz inclusive and both resistors in parallel above 4 MHz, based on the
+actual clock returned by `spi_start`. These settings do not guarantee a usable clock rate.
+The automatic pull goes on when the pin is claimed and off when it is released, and it is a real
 pull: `la_pins` shows it (`"on": true`) and `la_pull` reports it, and it follows the rules
 below (held with pin 21, suspended with the DUT's power). This automatic output rule does not pull up a line the DUT
 drives (captured inputs, UART RX, MISO, `gpio` `input`), a line nothing uses, a line the wiring marks `bidir` or `dut_output`,

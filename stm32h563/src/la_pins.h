@@ -114,7 +114,7 @@ uint16_t       la_pins_owned_mask(void);       /* pins whose function is not non
    runs above LA_PULL_FAST_SPI_HZ (la_pins_set_spi_hz); 10k otherwise (pod outputs in 5 V mode, UART
    RX hold, straps, idle levels, DE bias). */
 pull_str_t    la_pull_strength_for(unsigned la, int io_mv);   /* io_mv: unused since the 5 V rule moved */
-/* The one threshold: an SPI clock above this gets the 2.2k pull-up in 5 V mode. */
+/* Threshold for explicit pulls with no strength on SCK and MOSI. */
 #define LA_PULL_FAST_SPI_HZ 1000000u
 /* The SPI master's clock while a session runs (0 = none).  Set before the session claims its pins
    and cleared before it releases them. */
