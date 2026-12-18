@@ -149,7 +149,14 @@ int target_power_schedule(int efuse, bool on, uint32_t delay_ms)
 {
     int idx = efuse_index(efuse);
     if (idx < 0) return -1;
-    if (delay_ms == 0) return target_power_enable(efuse, on);
+    if (delay_ms == 0) {
+        /* Cancel queued ON even if the immediate write fails. Preserve a
+           scheduled shutdown until its replacement actually succeeds. */
+        if (pending[idx].on) pending[idx].armed = false;
+        int rc = target_power_enable(efuse, on);
+        if (rc == 0) pending[idx].armed = false;
+        return rc;
+    }
     pending[idx].armed = true;
     pending[idx].on = on;
     pending[idx].at = make_timeout_time_ms(delay_ms);
