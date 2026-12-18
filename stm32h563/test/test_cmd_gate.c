@@ -294,6 +294,22 @@ static void test_digital_board(void) {
     }
     CHECK(gate("{\"cmd\":\"dac_stop\"}", &c) == NULL, "dac_stop refused (cleanup must work)");
     CHECK(gate("{\"cmd\":\"la_capture\"}", &c) == NULL, "LA refused on the digital board");
+    const char *stage = "{\"cmd\":\"load_bin\",\"psram\":true,\"total\":256}";
+    CHECK(gate(stage, &c) == NULL, "digital USB staging");
+    CHECK(gate("{\"cmd\":\"load_bin\",\"psram\":1}", &c) == NULL, "numeric PSRAM");
+    CHECK(gate("{\"cmd\":\"load_bin\"}", &c) != NULL, "digital RAM");
+    CHECK(gate("{\"cmd\":\"load_bin\",\"psram\":false}", &c) != NULL, "false PSRAM");
+    CHECK(gate("{\"cmd\":\"load_bin\",\"nested\":{\"psram\":true}}", &c) != NULL, "nested PSRAM");
+    CHECK(gate("{\"cmd\":\"replay\",\"psram\":true}", &c) != NULL, "digital replay");
+    c.skip_hw = true;
+    CHECK(starts(gate(stage, &c), "safe mode:"), "safe mode staging");
+    c.has_analog = true;
+    c.module_off = true;
+    c.skip_hw = false;
+    CHECK(gate(stage, &c) == NULL, "module off staging");
+    CHECK(gate("{\"cmd\":\"load_bin\"}", &c) != NULL, "module off RAM");
+    c.has_analog = false;
+    c.module_off = false;
     /* capture_dual: LA-only is fine, any ADC samples is not */
     CHECK(gate("{\"cmd\":\"capture_dual\",\"la_samples\":1000}", &c) == NULL, "LA-only capture_dual");
     CHECK(gate("{\"cmd\":\"capture_dual\",\"adc_samples\":0,\"la_samples\":10}", &c) == NULL, "adc_samples 0");

@@ -1,4 +1,5 @@
 #include "cmd_gate.h"
+#include "load_bin.h"
 #include "cmd_table.h"
 #include "bp_json.h"
 #include "bp_errors.h"
@@ -87,6 +88,9 @@ const char *cmd_gate_device_row(const cmd_desc_t *d, const char *json, bool skip
         return "safe mode: iCE40/PSRAM are off. Unplug and replug the pod";
 
     if (!has_analog || module_off) {
+        /* USB and pin programmers stage their binaries here without using the DAC.
+           RAM uploads and replay still require the analog module. */
+        if (d && !strcmp(d->key.name, "load_bin") && cmd_load_bin_psram(json)) return NULL;
         bool adc_capture = false;
         if (cmd_has(d, CMD_F_ADC_SAMPLES)) {
             char n[16] = {0};

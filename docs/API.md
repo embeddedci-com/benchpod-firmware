@@ -428,7 +428,7 @@ that applies answers with its code (or, for safe mode, its message) and the comm
 | A cloud job holds the pod (lease) | anything but a light read, a `lease_*` command or [pod administration](#pod-administration-passes-a-lease) on a LAN connection | `BP0025` (`lease_busy`, holder `a cloud job`, purpose the cloud holder) |
 | Cloud tunnel tier | a command above the tier the server allowed the tunnel's user (its `tunnel.open` `max_tier`; a tunnel opened without one gets T1 from firmware 4.0.0, everything up to 3.10.13) | `BP0045` (`role_required`, args `cmd`) |
 | Safe mode | everything except network, status, identity, target power, `dac_limits` and CAN, while the iCE40/PSRAM are off | `safe mode: iCE40/PSRAM are off. Unplug and replug the pod` |
-| Digital-only board | the analog commands (`generate`, `capture`, `measure`, `load`, `load_bin`, `replay`, `dac_limits`, `dac_set`, `dac_mux`, `cal_switch`, `analog_path`, `dac_out`, `current_out`, `adc_read`, `calibrate`, `dac_control_loop`, `dac_loop_probe`, `dac_loop_input`) and a `capture_dual` with ADC samples | `BP0046` (`no_analog_front_end`, args `cmd`; SCPI shows the text `this BenchPod has no analog front end (digital board): ...`) |
+| Digital-only board | the analog commands (`generate`, `capture`, `measure`, `load`, RAM-only `load_bin`, `replay`, `dac_limits`, `dac_set`, `dac_mux`, `cal_switch`, `analog_path`, `dac_out`, `current_out`, `adc_read`, `calibrate`, `dac_control_loop`, `dac_loop_probe`, `dac_loop_input`) and a `capture_dual` with ADC samples | `BP0046` (`no_analog_front_end`, args `cmd`; SCPI shows the text `this BenchPod has no analog front end (digital board): ...`) |
 | [Pod lease](#pod-lease) held by someone else | anything but a light read, a `lease_*` command or [pod administration](#pod-administration-passes-a-lease), on any connection that does not own the lease (LAN, USB, the cloud) and without the held id in its `lease` field | `BP0025` (`lease_busy`, args `holder`, `purpose`, `left_s`) |
 | [Pod lease](#pod-lease) stopped | the next command of each connection that owned it (once), and for 30 minutes any command whose `lease` field is the stopped id | `BP0026` (`lease_lost`, args `by`) |
 | [DAC pinout](#dac-pinout-on-the-flat-cable) mismatch | the commands that drive the DAC (`generate`, `measure`, `replay`, `dac_set`, `dac_out`, `dac_control_loop`, `current_out` with `ua`, `calibrate` with `dac` or `adc`, `adc_range` with `test`) on a digital board and an analog module with different flat-cable pinouts | `BP0080` (`dac_pinout_mismatch`, args `cmd`, `digital`, `module`) |
@@ -1041,6 +1041,11 @@ The buffer is held (gated, like `capture`) from the first `offset:0` chunk until
 
 <a id="load_bin--raw-binary-waveform-upload"></a>
 ### `load_bin` — raw binary waveform upload
+
+The PSRAM destination also stages binary images for programmers such as `usb_flash`.
+With this fix a digital-only pod or a pod with its analog module powered off accepts
+`"psram":true` or `"psram":1` at the top level. Firmware 4.2.1 refuses both with BP0046 on
+a digital-only board. RAM uploads and DAC replay still require a powered analog front end.
 
 Arms a raw upload: after the reply the connection's next `total` bytes are the waveform (16-bit
 little-endian samples), with no JSON or base64 around them. Then the connection returns to JSON and
