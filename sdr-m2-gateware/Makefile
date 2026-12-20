@@ -71,3 +71,10 @@ sim-nbiot: build/tb_sdr_timing.vvp
 build/tb_sdr_rx_dma.vvp: sim/tb_sdr_rx_dma.v sim/models/async_fifo.v src/sdr_rx_stamp.v src/sdr_rx_framer.v
 	@mkdir -p build
 	$(IVERILOG) -g2012 -o $@ -s tb_sdr_rx_dma $^
+
+# Exercise the generated reset paths in isolation.
+.PHONY: sim-reset
+sim-reset: gen
+	cd build/sdr_m2/gateware && $(PYTHON) ../../../sim/fifo_resets.py > fifo_resets.vh && \
+	    $(IVERILOG) -g2012 -s tb_generated_reset -o reset.vvp reset_paths.v ../../../sim/tb_generated_reset.v && \
+	    sh ../../../sim/run_vvp.sh reset.vvp

@@ -102,6 +102,7 @@ Order: enable the DMA writer, then `rx_en`; stop: clear `rx_en`, then the DMA. T
 - RESET_N: write `ad9363_ctrl.reset_n = 1` only after PG_ALL is high (`ad9363_ctrl_status.pg_ok`; PG_ALL is on
   R1, bank 34, 1.8 V since 2026-12-05).
 - SPI: defaults to mode 1 (data launched on SCLK rise, sampled on fall, UG-570) at 12.5 MHz.
+  Divider settings 0 through 4 all give 12.5 MHz at 125 MHz sys.
 - RX timing with reg 0x006 at its default (0x00): the fixed DATA_CLK delay in the FPGA
   (`--ad-clk-dly`, 20 taps) puts the sampling point in the eye. Each word is captured by the clock
   edge that launched it.
@@ -148,8 +149,8 @@ A frame: write the command bytes into the buffer, write `xfer` (len, start), wai
 out replaces byte i). The engine handles BUSY: after each frame it waits 1 us (BUSY rises up to
 600 ns after NSS), then for BUSY low before NSS falls. If BUSY stays high for 100 ms the frame is not
 sent and `status.timeout` is set (a sleeping chip, or one held in reset). `wake` drops NSS first and
-then waits for BUSY low (the NSS edge wakes the chip from SLEEP). MISO is sampled a full SCK period
-after the falling edge that launched it, not half, so board delay has room.
+then waits for BUSY low (the NSS edge wakes the chip from SLEEP). The falling edge consumes MISO through a
+two-stage synchronizer. At divider 3 the return path gets six sys cycles (48 ns).
 
 A DIO1 rising edge sets `status.irq_pending` and raises MSI vector `SX1262_INTERRUPT` (2; the DMA MSIs
 stay at 0 and 1). DIO1 stays high until ClearIrqStatus: clear only the IRQ bits that were read, then
@@ -191,8 +192,8 @@ Simulation (iverilog only):
 
 LiteX (Python 3, in a venv):
 
-    pip install git+https://github.com/m-labs/migen git+https://github.com/enjoy-digital/litex \
-                git+https://github.com/enjoy-digital/litepcie
+    pip install -r requirements-gateware.txt
+    make sim-reset PYTHON=<venv>/bin/python # generate the PCIe design and exercise reset paths
     make gen PYTHON=<venv>/bin/python       # writes build/sdr_m2/gateware (Vivado Tcl, Verilog, XDC)
 
 Tested with migen e19524c, litex 9feb39a, litepcie 2d7377a.
@@ -205,8 +206,9 @@ Set `VIVADO_HOST` and, if needed, `VIVADO_SSH_KEY` and `VIVADO_RUN` as described
 in the script. Each build uses its own server directory under `~/sdr-m2-pincheck`.
 Set `VIVADO_FETCH_IMAGE=1` to retrieve both images alongside the reports.
 The previous report directory is retained with a suffix. The script fails
-on build, report or timing failure. Passing this check still requires manual
-clock-domain crossing (CDC) and constraint review.
+on build or timing failure, absent or incomplete CDC detail and any critical
+CDC finding. The report script also checks for a 6 ns requirement at each
+SPI clock output and MISO input. Review warnings and constraints separately.
 
 ### Timed DMA build, 2026-12-20 UTC
 
@@ -232,23 +234,60 @@ The unused LiteX sys/PCIe clock group was removed because the IP clock
 does not exist yet when that XDC is read. The build retains individual
 synchronizer constraints and generated PCIe IP constraints.
 
-**Unqualified image.** Critical CDC entries fell from 602 to 13 across
-four reroutes. No CDC waiver was added. These items remain open.
+### Reset and SPI follow-up
 
-* Two CDC-1 entries are SPI MISO inputs on the AD9363 and SX1262.
-  Check SCK-relative input setup and hold against the board and peripherals.
-* Eleven CDC-10 entries involve the generated SoC, PCIe and reset paths.
-  Review the reset trees, 34 CDC-6 and 16 CDC-26 warnings as well as IP
-  constraint overrides, synth_ip warning and routed RTSTAT-10.
-* Confirm clocks, PCIe DMA, AD9363 digital loopback, delay calibration and
-  timestamp alignment on the physical card. No board has been programmed.
+The earlier four routes reduced critical clock-domain crossing (CDC) entries
+from 602 to 13. The next changes address the remaining paths without waivers.
+
+* Register the reboot request in sys and capture it with asynchronous assertion
+  and synchronous release at 80 MHz. This catches an 8 ns pulse between
+  oscillator edges. Keep the eight reference-clock delay stages ahead of the
+  MMCM so the requesting register can clear before sys stops.
+* For two JTAGBone and three PCIe stream FIFOs, synchronize each reset source
+  once per destination clock, then combine the synchronized releases locally.
+  Reuse JTAGBone's existing sys-to-TCK reset. Per-FIFO synchronizers caused
+  CDC-11 fanout on an intermediate route. Generation checks the pinned LiteX
+  topology and fails if the expected FIFO pairs or JTAG reset disappear.
+* Both SPI masters consume a two-stage MISO synchronizer. At 125 MHz the
+  minimum launch-to-first-capture times are 24 ns for AD9363 and 48 ns for
+  SX1262. Allowing 6 ns each for FPGA SCK output and MISO input leaves 12 ns
+  and 36 ns respectively for board propagation and chip response. These are
+  budgets. Measure the real round trip at the fastest supported settings.
+
+Run `make sim-reset` to test the generated reset primitives in isolation.
+The test models the request register, FDPE and FDCE behavior and forces
+upstream clocks and resets. It checks stopped TCK, overlapping resets and
+a short reboot pulse. It excludes the PCIe hard block and analog MMCM
+behavior. The AD9363 bench exercises all four SPI modes with a 22 ns
+simulated return and divider writes of 0, 4 and 7.
+
+Vivado 2026.2 post-route results for the shared reset design follow.
+
+| Check | Result |
+|---|---|
+| Critical CDC findings | 0 |
+| CDC warnings | 34 CDC-6 multi-bit crossings and 16 CDC-26 LUTRAM collision checks |
+| Worst setup / hold / pulse-width slack | +0.329 / +0.009 / 0.000 ns |
+| AD9363 SCK / MISO slack against 6 ns | +1.834 / +4.229 ns |
+| SX1262 SCK / MISO slack against 6 ns | +0.438 / +3.874 ns |
+| Unclocked pins / unconstrained internal endpoints | 0 / 0 |
+| Slice LUTs / registers / BRAM tiles | 8,084 / 10,694 / 34 |
+
+The hold margin is small. Recheck timing on every route. Review multi-bit
+coherence and FIFO memory access assumptions separately. The build log
+still contains nine constraint override critical warnings and one synth_ip
+critical warning. The routed DRC also flags RTSTAT-10.
+
+**Unqualified image.** Confirm clock startup and restart, PCIe reset and DMA,
+SPI readback, AD9363 digital loopback, delay calibration and timestamp
+alignment on the physical card. No board has been programmed.
 
 ### Host-selected images
 
 The companion `sdr-m2/tools/sdrm2_image.py` uses the existing flash and
 ICAP CSRs. The proposed 4 MiB layout keeps a power-on recovery image at
 zero and a replaceable application at 0x200000. The final compressed
-SPI image is 1,316,464 bytes. Check each build against its 2 MiB limit.
+SPI image is 1,312,156 bytes. Check each build against its 2 MiB limit.
 Host storage holds other builds. Verify recovery and link re-enumeration
 in hardware before relying on reload. This is full reconfiguration and
 interrupts PCIe. It does not preserve active radio streams.

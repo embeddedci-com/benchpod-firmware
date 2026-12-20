@@ -12,7 +12,7 @@ module tb_ad9363_spi;
     always #4000 clk = ~clk;   // 125 MHz
 
     reg        rst = 1'b1;
-    reg [7:0]  div = 8'd3;
+    reg [7:0]  div = 8'd0;  // deliberately below minimum
     reg        cpol = 1'b0, cpha = 1'b1;
     reg        start = 1'b0, hold_cs = 1'b0;
     reg [5:0]  nbits = 6'd0;
@@ -76,7 +76,7 @@ module tb_ad9363_spi;
     // sample edge: leading for CPHA 0, trailing for CPHA 1
     always @(sclk) if (!cs_n) begin
         if ((sclk != cpol) ^ cpha) sample_bit;
-        else                       #1000 drive_bit;
+        else                       #22000 drive_bit;  // model a 22 ns total return delay
     end
 
     // timing: CS_N to first edge and last edge to CS_N
@@ -86,6 +86,8 @@ module tb_ad9363_spi;
     always @(negedge cs_n) begin t_cs_fall = $realtime; first_edge = 1'b1; end
     always @(sclk) if (!cs_n) begin
         if (first_edge && $realtime - t_cs_fall < min_lead) min_lead = $realtime - t_cs_fall;
+        if (!first_edge && $realtime - t_last_edge < (div < 4 ? 40000 : (div+1)*8000))
+            $fatal(1, "unexpected half-period at div %0d", div);
         first_edge = 1'b0;
         t_last_edge = $realtime;
     end
@@ -106,7 +108,8 @@ module tb_ad9363_spi;
     integer m;
     initial begin
         #20000 rst = 1'b0;
-        for (m = 0; m < 4; m = m + 1) begin
+        for (m = 0; m < 12; m = m + 1) begin
+            div = m < 4 ? 0 : m < 8 ? 4 : 7;
             cpol = m[1]; cpha = m[0];
             #20000;
             // write 3 bytes at 0x123 down: instr W, NB=2, addr 0x123; data A5 5A C3
@@ -122,13 +125,13 @@ module tb_ad9363_spi;
                 $display("FAIL: mode %0d read: %h", m, rdata[15:0]);
                 fails = fails + 1;
             end else
-                $display("mode %0d (cpol %0d cpha %0d): write+read ok, rdata %h", m, cpol, cpha, rdata[15:0]);
+                $display("mode %0d (div %0d cpol %0d cpha %0d): write+read ok, rdata %h", m%4, div, cpol, cpha, rdata[15:0]);
             regs[10'h123] = 0; regs[10'h122] = 0; regs[10'h121] = 0;
         end
-        $display("CS_N lead %0.0f ps, lag %0.0f ps (half SCLK period = %0d ps)",
-                 min_lead, min_lag, (div + 1) * 8000);
-        if (min_lead < (div + 1) * 8000 || min_lag < (div + 1) * 8000) begin
-            $display("FAIL: CS_N lead/lag shorter than half a period");
+        $display("CS_N lead %0.0f ps, lag %0.0f ps (minimum half SCLK period = %0d ps)",
+                 min_lead, min_lag, 40000);
+        if (min_lead < 40000 || min_lag < 40000) begin
+            $display("FAIL: CS_N lead/lag shorter than 40 ns");
             fails = fails + 1;
         end
         if (fails == 0) $display("PASS tb_ad9363_spi");

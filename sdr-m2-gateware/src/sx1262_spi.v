@@ -19,10 +19,9 @@
 // wake: drop NSS first, then wait for BUSY low, then clock (wake-up from SLEEP: the NSS falling edge
 // wakes the chip and BUSY stays high until it can take a command, 8.2.2, 13.1.1). len may be 0.
 //
-// MISO sampling: the chip changes MISO only after our SCK falling edge reaches it, so the engine
-// samples MISO (registered at the pad) in the cycle where it drives the next SCK falling edge: a full
-// SCK period after the previous falling edge, not half. Round trip FPGA out + t7 + FPGA in is about
-// 25 ns: div 3 (15.6 MHz at 125 MHz sys, under the 16 MHz max) still leaves about 30 ns.
+// Each falling edge consumes the sample from two sys cycles earlier.
+// At div 3 this gives (8 - 2) * 8 = 48 ns from the previous fall for
+// the complete outbound pad, chip t7 and input path.
 //
 // NRESET: follows sw_nreset, but once low it stays low for at least RESET_MIN cycles (8.1: "held low
 // for typically 100 us"). sys reset (FPGA configuration) drives it low; the host releases it.
@@ -89,12 +88,12 @@ module sx1262_spi #(
     (* ASYNC_REG = "TRUE" *) reg [1:0] busy_sync = 2'b11;
     (* ASYNC_REG = "TRUE" *) reg [1:0] dio1_sync = 2'b00;
     reg dio1_d = 1'b0;
-    (* IOB = "TRUE" *) reg miso_q = 1'b0;
+    (* ASYNC_REG = "TRUE" *) reg [1:0] miso_sync = 2'b00;
     always @(posedge clk) begin
         busy_sync <= {busy_sync[0], busy_pad};
         dio1_sync <= {dio1_sync[0], dio1_pad};
         dio1_d    <= dio1_sync[1];
-        miso_q    <= spi_miso;
+        miso_sync <= {miso_sync[0], spi_miso};
     end
     assign busy_s    = busy_sync[1];
     assign dio1_s    = dio1_sync[1];
@@ -235,10 +234,10 @@ module sx1262_spi #(
                 end else begin
                     spi_sck <= 1'b0;             // falling: sample MISO (see header), shift MOSI
                     if (bitn == 3'd0) begin
-                        eng_byte <= {sh_in[6:0], miso_q};
+                        eng_byte <= {sh_in[6:0], miso_sync[1]};
                         eng_we   <= 1'b1;        // written at bi before it moves (next cycle)
                     end else begin
-                        sh_in    <= {sh_in[6:0], miso_q};
+                        sh_in    <= {sh_in[6:0], miso_sync[1]};
                         sh_out   <= {sh_out[6:0], 1'b0};
                         spi_mosi <= sh_out[6];
                         bitn     <= bitn - 3'd1;

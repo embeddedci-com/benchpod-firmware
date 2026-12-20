@@ -77,3 +77,4 @@ fi
 if [ -n "${VIVADO_FETCH_IMAGE:-}" ]; then
     test -s "$OUT/sdr_m2.bit" && test -s "$OUT/sdr_m2.bin" || exit 1
 fi
+sh "$HERE/vivado/check_cdc.sh" "$OUT/rpt_cdc.rpt"

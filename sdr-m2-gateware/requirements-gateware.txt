@@ -1,0 +1,4 @@
+# The platform checks LiteX's stream and JTAG reset topology during generation.
+git+https://github.com/m-labs/migen@e19524c963a8342952840983047557707fbe0b6a
+git+https://github.com/enjoy-digital/litex@9feb39a841f1978a68fe0a26fbdd0f799b3a1cb6
+git+https://github.com/enjoy-digital/litepcie@2d7377ad52eac5a0f17871f23d98e08a7cad3faf

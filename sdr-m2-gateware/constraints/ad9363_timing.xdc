@@ -67,15 +67,17 @@ create_clock -name ad_clk_out -period 16.276 [get_ports ad9363_clk_out]
 set_clock_groups -asynchronous -group [get_clocks ad_clk_out]
 
 # ---------------------------------------------------------------------------------------------
-# Slow pins. SPI: SCLK <= 25 MHz from sys flops; MISO is sampled a half SCLK period after the
-# launching edge (AD9363 tCO <= 8 ns), MOSI changes a half period before the sampling edge.
+# Slow pins. Two-stage MISO synchronizers. Budget at most 6 ns each
+# for FPGA SCK launch and MISO capture, leaving 12 ns (AD9363) or
+# 36 ns (SX1262) for board flight time and slave response at minimum div.
+set_max_delay -datapath_only 6.0 -from [get_pins -hierarchical -filter {NAME =~ */spi_clk_reg/C || NAME =~ */spi_sck_reg/C}] -to [get_ports {ad9363_spi_clk lora_sck}]
+set_max_delay -datapath_only 6.0 -from [get_ports {ad9363_spi_miso lora_miso}]
 # Control pins are levels (ENABLE/TXNRX are edge-detected by FB_CLK inside the AD9363; in SPI ENSM
 # mode they are ignored).
-set_false_path -to   [get_ports {ad9363_spi_cs_n ad9363_spi_clk ad9363_spi_mosi}]
-set_false_path -from [get_ports ad9363_spi_miso]
+set_false_path -to   [get_ports {ad9363_spi_cs_n ad9363_spi_mosi}]
 set_false_path -to   [get_ports {ad9363_enable ad9363_txnrx ad9363_reset_n ad9363_en_agc ad9363_sync_in}]
 set_false_path -from [get_ports {pg_all pcie_x1_rst_n}]
 set_false_path -to   [get_ports {user_led* fan_pwm pps_out}]
-# SX1262 (sys flops, SCK <= 8 MHz) and its level/IRQ pins.
-set_false_path -to   [get_ports {lora_nss lora_sck lora_mosi lora_nreset}]
-set_false_path -from [get_ports {lora_miso lora_busy lora_dio1}]
+# SX1262 (sys flops, SCK <= 15.625 MHz) and its level/IRQ pins.
+set_false_path -to   [get_ports {lora_nss lora_mosi lora_nreset}]
+set_false_path -from [get_ports {lora_busy lora_dio1}]

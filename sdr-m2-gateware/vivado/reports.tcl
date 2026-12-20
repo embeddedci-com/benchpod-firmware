@@ -44,3 +44,13 @@ foreach c [get_cells -hierarchical -filter {REF_NAME =~ PCIE_2_1 || REF_NAME =~ 
 }
 close $f
 report_cdc -details -file rpt_cdc.rpt
+
+# Verify the round-trip budgets are actually applied at all four pads.
+foreach port {ad9363_spi_clk lora_sck ad9363_spi_miso lora_miso} {
+    set direction [expr {[string match "*miso" $port] ? "-from" : "-to"}]
+    set path [get_timing_paths $direction [get_ports $port] -delay_type max -max_paths 1]
+    if {![llength $path] || [get_property REQUIREMENT $path] != 6.0} {
+        error "Missing 6 ns SPI timing budget on $port"
+    }
+    report_timing $direction [get_ports $port] -delay_type max -file rpt_$port.rpt
+}

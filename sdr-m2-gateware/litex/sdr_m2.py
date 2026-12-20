@@ -16,6 +16,7 @@ import argparse
 import os
 
 from migen import *
+from migen.genlib.resetsync import AsyncResetSynchronizer
 from migen.genlib.cdc import MultiReg, BusSynchronizer, PulseSynchronizer
 
 from litex.gen import LiteXModule
@@ -48,12 +49,20 @@ class CRG(LiteXModule):
 
         # 80 MHz oscillator on CLK_FPGA (P14, MRCC). Not EMCCLK (K18): that one is not clock-capable.
         self.mmcm = mmcm = S7MMCM(speedgrade=-2)
-        self.comb += mmcm.reset.eq(self.rst)
+
         # Supply both CLKIN1 and LiteX's eight reset-delay FDCEs from
         # the same global buffer. A kept alias of the raw port otherwise
         # becomes a LUT1 on the clock tree during Vivado synthesis.
         ref = Signal()
         self.specials += Instance("BUFG", i_I=platform.request("clk80"), o_O=ref)
+        # Capture even a single 8 ns CSR pulse between 80 MHz edges. Register
+        # the decode before asynchronous assertion. LiteX's eight reference
+        # delay stages let the request clear before the MMCM stops sys.
+        request = Signal()
+        self.sync += request.eq(self.rst)
+        self.cd_reboot = ClockDomain()
+        self.comb += [self.cd_reboot.clk.eq(ref), mmcm.reset.eq(self.cd_reboot.rst)]
+        self.specials += AsyncResetSynchronizer(self.cd_reboot, request)
         mmcm.register_clkin(ref, 80e6)
         mmcm.create_clkout(self.cd_sys,    sys_clk_freq)
         mmcm.create_clkout(self.cd_idelay, 200e6)
@@ -120,7 +129,7 @@ class AD9363(LiteXModule):
 
         # SPI -------------------------------------------------------------------------------------
         self._spi_cfg = CSRStorage(fields=[
-            CSRField("div",  size=8, reset=4, description="SCLK = sys / (2 * (div + 1)); 4 -> 12.5 MHz."),
+            CSRField("div",  size=8, reset=4, description="SCLK = sys / (2 * (max(div, 4) + 1)); maximum 12.5 MHz."),
             CSRField("cpol", size=1, reset=0),
             CSRField("cpha", size=1, reset=1, description="AD936x: data launched on SCLK rise, sampled on fall (mode 1)."),
         ])

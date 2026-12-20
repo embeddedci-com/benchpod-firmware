@@ -8,6 +8,10 @@ is written here: data pairs are reordered during routing and only the XDC follow
 import os
 import re
 
+from migen import ClockDomain, ResetSignal
+from migen.fhdl.structure import _Assign, _Operator
+from migen.genlib.resetsync import AsyncResetSynchronizer
+
 from litex.build.generic_platform import Pins, IOStandard, Subsignal, Misc
 from litex.build.xilinx import Xilinx7SeriesPlatform
 
@@ -130,6 +134,67 @@ def _io(p, ad_drive):
     ]
 
 
+def split_fifo_resets(fragment):
+    """Move LiteX common FIFO reset ORs behind independent release chains.
+
+    ClockDomainCrossing(with_common_rst=True) creates two private FIFO
+    domains sharing a combinational reset. Match that fragment shape only,
+    before Migen lowers ResetSignal. Keep the same assertion and two-edge
+    release on both sides even if one clock stops.
+    """
+    resets = {}
+    for special in fragment.specials:
+        if isinstance(special, AsyncResetSynchronizer):
+            resets.setdefault(id(special.async_reset), []).append(special)
+    if not any(isinstance(s, AsyncResetSynchronizer) and s.cd.name == "jtag"
+               and isinstance(s.async_reset, ResetSignal) and s.async_reset.cd == "sys"
+               for s in fragment.specials):
+        raise ValueError("JTAGBone no longer synchronizes sys reset into TCK")
+    counts = {"jtag": 0, "pcie": 0}
+    chains = {}
+    for stmt in list(fragment.comb):
+        if not isinstance(stmt, _Assign) or id(stmt.l) not in resets:
+            continue
+        expr = stmt.r
+        if not isinstance(expr, _Operator) or expr.op != "|":
+            continue
+        if not all(isinstance(r, ResetSignal) for r in expr.operands):
+            continue
+        names = {r.cd for r in expr.operands}
+        if names not in ({"sys", "jtag"}, {"sys", "pcie"}):
+            continue
+        pair = sorted(resets[id(stmt.l)], key=lambda x: x.duid)
+        if len(pair) != 2 or {re.sub(r"[0-9]+$", "", x.cd.name) for x in pair} != {"from", "to"}:
+            raise ValueError("Unexpected LiteX FIFO reset topology")
+        counts[next(iter(names - {"sys"}))] += 1
+        fragment.comb.remove(stmt)
+        for old in pair:
+            fragment.specials.remove(old)
+            # Resolve the destination from its actual clock alias.
+            clocks = [x.r.cd for x in fragment.comb
+                      if isinstance(x, _Assign) and x.l is old.cd.clk]
+            if len(clocks) != 1 or clocks[0] not in names:
+                raise ValueError("Unexpected LiteX FIFO clock")
+            target = clocks[0]
+            released = []
+            for source in expr.operands:
+                # JTAGBone already derives jtag_rst from sys_rst with an
+                # async-assert synchronizer. Reuse it on the TCK side.
+                if target == "jtag" and source.cd == "sys":
+                    continue
+                key = (source.cd, target)
+                if key not in chains:
+                    branch = ClockDomain(f"fifo_{source.cd}_in_{target}")
+                    branch.clk = old.cd.clk
+                    fragment.specials.add(AsyncResetSynchronizer(branch, source))
+                    chains[key] = branch.rst
+                released.append(chains[key])
+            reset = released[0] if len(released) == 1 else released[0] | released[1]
+            fragment.comb.append(old.cd.rst.eq(reset))
+    if counts["jtag"] != 2 or counts["pcie"] != (3 if "pcie" in {d.name for d in fragment.clock_domains} else 0):
+        raise ValueError(f"Review LiteX common reset topology: {counts}")
+
+
 class Platform(Xilinx7SeriesPlatform):
     default_clk_name   = "clk80"
     default_clk_period = 1e9 / 80e6
@@ -157,5 +222,6 @@ class Platform(Xilinx7SeriesPlatform):
         self.add_platform_command("set_property CONFIG_VOLTAGE 3.3 [current_design]")
 
     def do_finalize(self, fragment):
+        split_fifo_resets(fragment)
         Xilinx7SeriesPlatform.do_finalize(self, fragment)
         self.add_period_constraint(self.lookup_request("clk80", loose=True), 1e9 / 80e6)
