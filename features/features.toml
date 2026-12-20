@@ -294,6 +294,11 @@ firmware = "4.2.1"
 gateware = 76
 date = "2026-12-15"
 
+[[releases]]
+firmware = "4.2.2"
+gateware = 76
+date = "2026-12-20"
+
 [features.gpio]
 rev = 1
 firmware = "3.9.2"
