@@ -201,8 +201,57 @@ Vivado (2026.2, on the build server):
 
     sh vivado/run_remote.sh sdr_m2           # synth, impl, bitstream, reports -> build/sdr_m2/reports
 
-Vivado results below are from before the timebase and DMA frame blocks were added; they have not been
-re-run with them yet.
+Set `VIVADO_HOST` and, if needed, `VIVADO_SSH_KEY` and `VIVADO_RUN` as described
+in the script. Each build uses its own server directory under `~/sdr-m2-pincheck`.
+Set `VIVADO_FETCH_IMAGE=1` to retrieve both images alongside the reports.
+The previous report directory is retained with a suffix. The script fails
+on build, report or timing failure. Passing this check still requires manual
+clock-domain crossing (CDC) and constraint review.
+
+### Timed DMA build, 2026-12-20 UTC
+
+Vivado 2026.2 routed the design and wrote the bitstream and flash binary.
+The first run missed setup by 2.193 ns. Computing the timebase limit in
+parallel with the increment, defining the DNA and ICAP clocks and buffering
+CLK_FPGA gave these final post-route results.
+
+| Check | Result |
+|---|---|
+| Worst setup / hold / pulse-width slack | +0.453 / +0.053 / 0.000 ns |
+| Unclocked pins / unconstrained internal endpoints | 0 / 0 |
+| Slice LUTs / registers / BRAM tiles | 8,112 / 9,871 / 34 |
+| Pin plan / host CSR map | Match, except generated timestamps in the CSR file |
+
+**Unqualified image.** Review these before hardware use.
+
+* `rpt_cdc.rpt` flags 584 CDC-1, 15 CDC-10 and 3 CDC-11 critical findings.
+  CDC-1 sources include PPS polarity (281), RX start timestamp (132), RF
+  snapshot and word flag (136), PPS period (33) and both SPI inputs (2).
+  Verify stable configuration windows and snapshot handshakes, and add
+  synchronization where required. Timing closure alone cannot verify these.
+* LiteX `add_pcie` emits a sys/PCIe clock group that cannot resolve
+  `pcie_clk` when the top-level XDC is read. Review the generated PCIe IP
+  overrides and actual clock interactions before relying on exceptions.
+  The routed DRC also reports RTSTAT-10 (no routable loads).
+* Confirm clocks, PCIe DMA, AD9363 digital loopback, delay calibration and
+  timestamp alignment on the physical card. No board has been programmed.
+
+### NB-IoT simulation
+
+`make sim` includes a queued TX burst skipped by a forward time load. The
+scheduler drops the stale burst and accepts the next one. A full 1 ms
+1R1T subframe at 3.84 MS/s uses 1,022 + 898 payload words across two DMA
+frames. The bench accelerates the sample clock and checks word order and
+continuity. To substitute a real NPSS vector with the Python dependencies
+from the sibling `benchpod-rf/nbiot` project installed, run
+
+    PYTHONPATH=../../benchpod-rf/nbiot/src make sim-nbiot PYTHON=python3
+
+The optional check compares all 3,840 scheduler output samples to the
+modulator and every second sample to the 1.92 MS/s reference. This tests
+an isolated burst. The host still needs a continuous radio adapter.
+
+### Historical build before timebase and DMA framing
 
 Vivado results (2026-12-07 17:38 UTC, routed-board pin plan, no PERST# pull-up, 2026.2, DRIVE 4 / SLEW SLOW, 20-tap DATA_CLK delay,
 AD9363 reg 0x006 = 0x00, reg 0x007 = 0x70): routed, bitstream written, every setup, hold and pulse-width

@@ -92,20 +92,23 @@ module sdr_timebase_sys #(
     reg [31:0] acc;
     wire [32:0] acc_n = {1'b0, acc} + {1'b0, inc};
     wire       tick = acc_n[32];
-    reg [63:0] last_snap;
+    // Compute the limit only when a snapshot is accepted. Keep its adder,
+    // the time increment and the two comparisons on parallel paths.
+    reg [64:0] lead_limit;
     reg [31:0] alive_t;
     reg        at_pps;
     assign alive = alive_t != 32'd0;
 
     wire       do_load  = set_pending && (!at_pps || pps_edge);
-    wire       may_tick = !alive || (time_now < last_snap + MAX_LEAD);
-    wire [63:0] time_inc = time_now + {63'd0, tick & may_tick};
+    wire       may_tick = !alive || ({1'b0, time_now} < lead_limit);
+    wire [63:0] incremented = time_now + 64'd1;
+    wire [63:0] time_inc = tick && may_tick ? incremented : time_now;
 
     always @(posedge clk) begin
         if (rst) begin
             acc         <= 32'd0;
             time_now    <= 64'd0;
-            last_snap   <= 64'd0;
+            lead_limit  <= MAX_LEAD;
             alive_t     <= 32'd0;
             rf_ack      <= 1'b0;
             set_pending <= 1'b0;
@@ -123,8 +126,10 @@ module sdr_timebase_sys #(
                 rf_ack <= s2[1];
                 if (rf_words) begin
                     alive_t   <= ALIVE_CYCLES;
-                    last_snap <= rf_snap;
-                    if (rf_snap > time_inc)
+                    lead_limit <= {1'b0, rf_snap} + MAX_LEAD;
+                    // If the snapshot is one sample ahead, both choices
+                    // give that sample even on a simultaneous tick.
+                    if (rf_snap > time_now)
                         time_now <= rf_snap;
                 end
             end
@@ -139,7 +144,7 @@ module sdr_timebase_sys #(
             end
             if (do_load) begin
                 time_now    <= set_value;
-                last_snap   <= set_value;
+                lead_limit  <= {1'b0, set_value} + MAX_LEAD;
                 set_pending <= 1'b0;
                 set_count   <= set_count + 16'd1;
                 if (pps_edge) pps_ts <= set_value;

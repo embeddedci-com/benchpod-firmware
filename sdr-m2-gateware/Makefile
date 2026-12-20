@@ -59,3 +59,10 @@ check-pins:
 
 clean:
 	rm -rf build
+
+# Optional cross-repository IQ test. PYTHON needs the nbiot package installed.
+.PHONY: sim-nbiot
+sim-nbiot: build/tb_sdr_timing.vvp
+	$(PYTHON) -m nbiot.sim.sdr_m2 build/nbiot.hex
+	sh sim/run_vvp.sh build/tb_sdr_timing.vvp +nbiot
+	$(PYTHON) -m nbiot.sim.sdr_m2 --check build/nbiot-out.hex

@@ -50,7 +50,12 @@ class CRG(LiteXModule):
         # 80 MHz oscillator on CLK_FPGA (P14, MRCC). Not EMCCLK (K18): that one is not clock-capable.
         self.mmcm = mmcm = S7MMCM(speedgrade=-2)
         self.comb += mmcm.reset.eq(self.rst)
-        mmcm.register_clkin(platform.request("clk80"), 80e6)
+        # Supply both CLKIN1 and LiteX's eight reset-delay FDCEs from
+        # the same global buffer. A kept alias of the raw port otherwise
+        # becomes a LUT1 on the clock tree during Vivado synthesis.
+        ref = Signal()
+        self.specials += Instance("BUFG", i_I=platform.request("clk80"), o_O=ref)
+        mmcm.register_clkin(ref, 80e6)
         mmcm.create_clkout(self.cd_sys,    sys_clk_freq)
         mmcm.create_clkout(self.cd_idelay, 200e6)
         platform.add_false_path_constraints(self.cd_sys.clk, mmcm.clkin)
@@ -707,6 +712,12 @@ class SDRM2SoC(SoCMini):
         self.xadc = S7SystemMonitor()
         self.icap = ICAP()
         self.icap.add_reload()
+        # These two LiteX clock domains are divided by sys-clocked flops.
+        # Preserve their timing relationship to sys, including CSR crossings.
+        for name, divisor in (("dna", 2), ("icap", 16)):
+            platform.add_platform_command(
+                f"create_generated_clock -name {name}_clk -divide_by {divisor} "
+                f"-source [get_pins {name}_clk_reg/C] [get_pins {name}_clk_reg/Q]")
         flash_pads = platform.request("spiflash")
         self.flash = S7SPIFlash(flash_pads, sys_clk_freq, 25e6)
         self.comb += [flash_pads.wp.eq(1), flash_pads.hold.eq(1)]   # x1 use: /WP and /HOLD high
@@ -752,7 +763,8 @@ class SDRM2SoC(SoCMini):
                 with_dma_loopback  = True,
                 with_msi           = True,
                 msis               = {"SX1262": self.lora.irq})   # sorts after the DMA MSIs
-            platform.add_false_path_constraints(self.crg.cd_sys.clk, self.pcie_phy.cd_pcie.clk)
+            # LiteX add_pcie already emits the sys/pcie clock group.
+            # See README for the unresolved clock lookup in Vivado.
             self.comb += [
                 self.ad9363.source.connect(self.pcie_dma0.sink),
                 self.pcie_dma0.source.connect(self.ad9363.sink),

@@ -43,3 +43,4 @@ foreach c [get_cells -hierarchical -filter {REF_NAME =~ PCIE_2_1 || REF_NAME =~ 
     puts $f "[get_property REF_NAME $c] [get_property LOC $c] $c"
 }
 close $f
+report_cdc -details -file rpt_cdc.rpt

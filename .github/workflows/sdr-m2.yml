@@ -1,0 +1,17 @@
+name: SDR M.2 RTL
+on:
+  push:
+    paths: ['sdr-m2-gateware/**', '.github/workflows/sdr-m2.yml']
+  pull_request:
+    paths: ['sdr-m2-gateware/**', '.github/workflows/sdr-m2.yml']
+permissions:
+  contents: read
+jobs:
+  simulation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y iverilog
+      - run: make -C sdr-m2-gateware sim
+      - run: cd sdr-m2-gateware && sh sim/test_remote.sh

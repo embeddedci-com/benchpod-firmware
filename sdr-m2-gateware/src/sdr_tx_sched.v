@@ -4,7 +4,7 @@
 //   IDLE: the next word starts a burst. Untimed: go. Timed (ts = its timestamp):
 //           count >= ts + spw   late: the whole burst is dropped (never sent late), late counted
 //           count >= ts         go at once
-//           else                wait until count >= ts
+//           else                wait until count >= ts, recheck lateness after a time load
 //   RUN:  words go to the framer whenever it takes one. If it wants one and none is there, it
 //         sends zeros and the burst underflow counter increments. A word with end of burst ends
 //         the burst (back to IDLE). Between bursts the framer sends zeros and nothing is counted.
@@ -51,6 +51,7 @@ module sdr_tx_sched (
     localparam IDLE = 2'd0, WAIT = 2'd1, RUN = 2'd2, DROP = 2'd3;
     reg [1:0]  state;
     reg [63:0] wait_ts;
+    reg [64:0] wait_limit;
     assign state_o = state;
 
     wire run = (state == RUN);
@@ -60,7 +61,8 @@ module sdr_tx_sched (
 
     wire timed     = i_flags[1];
     wire eob       = i_flags[2];
-    wire is_late   = count >= i_ts + {62'd0, spw};
+    wire [64:0] limit = {1'b0, i_ts} + {63'd0, spw};
+    wire is_late   = {1'b0, count} >= limit;
     wire is_due    = count >= i_ts;
 
     always @(posedge clk) begin
@@ -88,10 +90,16 @@ module sdr_tx_sched (
                     end else begin
                         state   <= WAIT;
                         wait_ts <= i_ts;
+                        wait_limit <= limit;
                     end
                 end
             WAIT:
-                if (count >= wait_ts) begin
+                if ({1'b0, count} >= wait_limit) begin
+                    // A new timebase epoch can skip over a queued timestamp.
+                    state    <= DROP;
+                    late     <= 1'b1;
+                    late_cnt <= late_cnt + 32'd1;
+                end else if (count >= wait_ts) begin
                     state     <= RUN;
                     start     <= 1'b1;
                     burst_cnt <= burst_cnt + 32'd1;

@@ -155,7 +155,7 @@ module tb_sdr_timing;
         end
 
     // ------------------------------------------------------------ TX path
-    reg  [63:0] txm [0:1023];
+    reg  [63:0] txm [0:4095];
     integer     tx_len = 0, tx_ptr = 0;
     reg         tx_en = 1'b0;
     wire        td_iready;
@@ -167,8 +167,9 @@ module tb_sdr_timing;
     wire        td_valid, td_ready;
     wire [15:0] hdr_errs;
     wire [31:0] td_bursts;
+    reg [15:0] tx_frame_words = F;
     sdr_tx_deframer deframer (
-        .clk (sclk), .rst (rst), .en (tx_en), .hdr_en (hdr_en), .frame_words (F),
+        .clk (sclk), .rst (rst), .en (tx_en), .hdr_en (hdr_en), .frame_words (tx_frame_words),
         .i_data (txm[tx_ptr]), .i_valid (td_ivalid), .i_ready (td_iready),
         .o_data (td_data), .o_ts (td_ts), .o_flags (td_flags), .o_valid (td_valid), .o_ready (td_ready),
         .hdr_errs (hdr_errs), .bursts (td_bursts)
@@ -198,9 +199,11 @@ module tb_sdr_timing;
     );
 
     // What the framer takes, with the count at that moment.
-    reg [63:0] txo [0:1023];
-    reg [63:0] txc [0:1023];
+    reg [63:0] txo [0:2047];
+    reg [63:0] txc [0:2047];
     integer    ntx = 0;
+    integer    vector_fd, vector_start;
+    reg [63:0] vector_in [0:2047];
     always @(posedge rclk) begin
         cph <= ~cph;
         if (tx_ready && tx_wvalid) begin
@@ -237,8 +240,8 @@ module tb_sdr_timing;
         begin
             txm[tx_len]   = {16'd0, nvalid, 14'd0, eob, timed, 16'h5354};
             txm[tx_len+1] = ts;
-            for (k = 0; k < F - 2; k = k + 1) txm[tx_len+2+k] = base + k;
-            tx_len = tx_len + F;
+            for (k = 0; k < tx_frame_words - 2; k = k + 1) txm[tx_len+2+k] = base + k;
+            tx_len = tx_len + tx_frame_words;
         end
     endtask
 
@@ -421,6 +424,50 @@ module tb_sdr_timing;
         if (late_cnt != 1 || !late) fail("late burst not counted");
         if (ntx != 4) fail("late burst: wrong words sent");
         for (i = 0; i < 4; i = i + 1) if (txo[i] != 64'h500 + i) fail("untimed burst after a late one");
+
+        // At 3.84 MS/s a 1 ms subframe spans 3840 samples. A time load
+        // across an already queued subframe must discard the whole burst.
+        ntx = 0; npo = 0;
+        t0 = count + 64'd3840;
+        put_frame(1'b1, 1'b0, 16'd0, t0, 64'h510);
+        put_frame(1'b0, 1'b1, 16'd2, 0, 64'h520);
+        put_frame(1'b1, 1'b1, 16'd2, t0 + 64'd3840, 64'h530);
+        rwait(100);
+        if (sched_state != 1) fail("time jump: burst not waiting");
+        load_now(t0 + 64'd100);
+        rwait(4000);
+        if (late_cnt != 2 || burst_cnt != 3 || npo != 1) fail("time jump: counters or trigger");
+        if (ntx != 2 || txo[0] != 64'h530 || txo[1] != 64'h531) fail("time jump: stale TX");
+        if (txc[0] < t0 + 3840 || txc[0] > t0 + 3844) fail("time jump: next subframe");
+
+        // Production DMA geometry, 1R1T: one 3840-sample subframe
+        // in 1022 + 898 payload words. Run at the bench's accelerated rate.
+        ntx = 0; tx_frame_words = 1024;
+        t0 = count + 64'd300;
+        vector_start = tx_len;
+        if ($test$plusargs("nbiot")) begin
+            // Optional external DMA input from nbiot.sim.sdr_m2.
+            $readmemh("build/nbiot.hex", vector_in);
+            for (i = 0; i < 2048; i = i + 1) txm[vector_start+i] = vector_in[i];
+            txm[vector_start+1] = vector_in[1] + count;
+            tx_len = tx_len + 2048;
+        end else begin
+            put_frame(1'b1, 1'b0, 16'd0, t0, 64'h1000);
+            put_frame(1'b0, 1'b1, 16'd898, 0, 64'h1000 + 1022);
+        end
+        rwait(4300);
+        if (ntx != 1920 || uf_cnt != 0 || sched_state != 0) fail("NB-IoT: length or underflow");
+        if (txc[0] < t0 || txc[0] > t0 + 4) fail("NB-IoT: launch time");
+        for (i = 0; i < 1920; i = i + 1)
+            if (txo[i] !== txm[vector_start+i+(i < 1022 ? 2 : 4)] || txc[i] !== txc[0] + 2*i)
+                fail("NB-IoT: data or timestamp discontinuity");
+        if ($test$plusargs("nbiot")) begin
+            vector_fd = $fopen("build/nbiot-out.hex", "w");
+            if (!vector_fd) fail("NB-IoT: cannot open output");
+            for (i = 0; i < ntx; i = i + 1) $fdisplay(vector_fd, "%016h", txo[i]);
+            $fclose(vector_fd);
+        end
+        tx_frame_words = F;
 
         // ---------------------------------------------------- bad magic, underflow inside a burst
         ntx = 0;
