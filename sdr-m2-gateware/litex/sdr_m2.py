@@ -17,7 +17,6 @@ import os
 
 from migen import *
 from migen.genlib.cdc import MultiReg, BusSynchronizer, PulseSynchronizer
-from migen.genlib.resetsync import AsyncResetSynchronizer
 
 from litex.gen import LiteXModule
 from litex.soc.integration.soc_core import SoCMini
@@ -194,7 +193,14 @@ class AD9363(LiteXModule):
         prbs_words    = Signal(32)
         rfic_clk      = Signal()
 
+        # Register the two sys controls before asynchronous assertion into
+        # DATA_CLK. This does not delay the physical RESET_N output.
+        datapath_reset = Signal(reset=1)
+        self.sync += datapath_reset.eq(self._phy.fields.rst | ~reset_n)
+        self.r2 = Signal()
         self.specials += Instance("ad9363_core",
+            o_r2_active      = self.r2,
+            o_reset_active   = self.cd_rfic.rst,
             p_CLK_BUF        = clk_buf,
             p_CLK_DLY_TAPS   = clk_dly_taps,
             i_data_clk_pad   = pads.data_clk,
@@ -204,7 +210,7 @@ class AD9363(LiteXModule):
             o_tx_frame_pad   = pads.tx_frame,
             o_tx_data_pad    = pads.tx_data,
             o_clk            = rfic_clk,
-            i_rst_async      = self._phy.fields.rst | ~reset_n,
+            i_rst_async      = datapath_reset,
             i_cfg_r2         = self._phy.fields.r2,
             i_cfg_rx_neg     = self._phy.fields.rx_neg,
             i_cfg_tx_neg     = self._phy.fields.tx_neg,
@@ -228,7 +234,6 @@ class AD9363(LiteXModule):
             o_dly_cnt        = self._dly_cnt.status,
         )
         self.comb += self.cd_rfic.clk.eq(rfic_clk)
-        self.specials += AsyncResetSynchronizer(self.cd_rfic, self._phy.fields.rst | ~reset_n)
 
         # Status crossing (rfic -> sys).
         self.specials += MultiReg(rx_locked, self._status.fields.rx_locked)
@@ -256,7 +261,6 @@ class AD9363(LiteXModule):
         self.tb_sets  = Signal(16)         # counter loads
         self.rx_start = Signal()           # pulses: stream start (PPS_OUT trigger)
         self.tx_start = Signal()
-        self.r2       = self._phy.fields.r2
 
         # Streams: frames with 16-byte headers, one per DMA buffer (README "DMA frames") ------------
         self._stream = CSRStorage(description="RX/TX streams (see README, DMA frames).", fields=[
@@ -280,20 +284,23 @@ class AD9363(LiteXModule):
             CSRField("state", size=2, description="Scheduler: 0 idle, 1 waiting for its time, 2 sending, 3 dropping."),
         ])
 
-        r2_rfic = Signal()
-        self.specials += MultiReg(self._phy.fields.r2, r2_rfic, "rfic")
 
         # RX: rfic stamp -> crossing -> sys framer -> DMA writer.
         rx_layout = [("data", 64), ("ts", 64), ("flags", 16)]
         self.rx_cdc = rx_cdc = stream.ClockDomainCrossing(rx_layout, cd_from="rfic", cd_to="sys", depth=64)
+        # Host holds the timestamp stable before arming and throughout RX.
+        # rx_en goes through two stages plus the waiting cycle in rx_stamp.
+        timed_rf, start_rf = Signal(), Signal(64)
+        self.specials += [MultiReg(self._stream.fields.rx_timed, timed_rf, "rfic"),
+                          MultiReg(self._rx_start_ts.storage, start_rf, "rfic")]
         rx_drops = Signal(32)
         self.specials += Instance("sdr_rx_stamp",
             i_clk       = ClockSignal("rfic"),
             i_rst       = ResetSignal("rfic"),
             i_en        = self._stream.fields.rx_en,
-            i_timed     = self._stream.fields.rx_timed,
-            i_start_ts  = self._rx_start_ts.storage,
-            i_r2        = r2_rfic,
+            i_timed     = timed_rf,
+            i_start_ts  = start_rf,
+            i_r2        = self.r2,
             i_spw       = self.tb_spw,
             i_count     = self.tb_count,
             i_pps_cnt   = self.tb_pps,
@@ -383,10 +390,11 @@ class AD9363(LiteXModule):
             bs = BusSynchronizer(len(sig), "rfic", "sys")
             self.submodules += bs
             self.comb += [bs.i.eq(sig), dst.eq(bs.o)]
-        self.specials += [
-            MultiReg(tx_late_flag, self._tx_status.fields.late),
-            MultiReg(tx_state, self._tx_status.fields.state),
-        ]
+        self.specials += MultiReg(tx_late_flag, self._tx_status.fields.late)
+
+        self.tx_state_sync = BusSynchronizer(2, "rfic", "sys")
+        self.comb += [self.tx_state_sync.i.eq(tx_state),
+                      self._tx_status.fields.state.eq(self.tx_state_sync.o)]
 
         for f in ["ad9363_core.v", "ad9363_cmos_phy.v", "ad9363_rx_deframer.v", "ad9363_tx_framer.v",
                   "ad9363_prbs.v", "ad9363_spi.v", "ad9363_ctrl.v", "clk_meter.v",
@@ -470,6 +478,17 @@ class TimeBase(LiteXModule):
         alive    = Signal()
         fire     = Signal(self.N_CMP)
         ext_fire = Signal(self.N_CMP)
+        # Program period and width with output disabled. Transfer as a
+        # coherent bundle, including the enable mode, across the two clocks.
+        pps_bundle = Cat(self._pps_out.fields.mode, self._pps_out_width.storage,
+                         self._pps_out_period.storage)
+        self.pps_sync = BusSynchronizer(len(pps_bundle), "sys", "rfic")
+        self.comb += self.pps_sync.i.eq(pps_bundle)
+        pps_rf = self.pps_sync.o
+        fall_rf = Signal()
+        self.specials += MultiReg(self._ctrl.fields.pps_fall, fall_rf, "rfic")
+        follow_sys = Signal()
+        self.sync += follow_sys.eq(~alive)
         self.specials += Instance("sdr_timebase",
             i_clk            = ClockSignal("rfic"),
             i_rst            = ResetSignal("rfic"),
@@ -482,7 +501,7 @@ class TimeBase(LiteXModule):
             i_set_tog        = set_tog,
             o_set_count      = sets,
             i_pps_in         = pps_in,
-            i_pps_fall       = self._ctrl.fields.pps_fall,
+            i_pps_fall       = fall_rf,
             o_pps_ts         = pps_ts,
             o_pps_cnt        = pps_cnt,
             o_pps_clks       = pps_clks,
@@ -493,11 +512,11 @@ class TimeBase(LiteXModule):
             i_fol_snap       = fol_snap,
             i_fol_req        = fol_req,
             o_fol_ack        = fol_ack,
-            i_follow         = ~alive,
+            i_follow         = follow_sys,
             i_ext_fire       = ext_fire,
-            i_pps_out_mode   = self._pps_out.fields.mode,
-            i_pps_out_width  = self._pps_out_width.storage,
-            i_pps_out_period = self._pps_out_period.storage,
+            i_pps_out_mode   = pps_rf[:3],
+            i_pps_out_width  = pps_rf[3:35],
+            i_pps_out_period = pps_rf[35:67],
             i_tx_start       = ad9363.tx_start,
             i_rx_start       = ad9363.rx_start,
             o_pps_out        = pps_out,
@@ -763,8 +782,11 @@ class SDRM2SoC(SoCMini):
                 with_dma_loopback  = True,
                 with_msi           = True,
                 msis               = {"SX1262": self.lora.irq})   # sorts after the DMA MSIs
-            # LiteX add_pcie already emits the sys/pcie clock group.
-            # See README for the unresolved clock lookup in Vivado.
+            # The PCIe IP creates clocks after the board XDC is parsed.
+            # Omit the unusable clock group. Keep per-synchronizer exceptions.
+            clocks = (self.crg.cd_sys.clk, self.pcie_phy.cd_pcie.clk)
+            platform.toolchain.false_paths.discard(clocks)
+            platform.toolchain.false_paths.discard(clocks[::-1])
             self.comb += [
                 self.ad9363.source.connect(self.pcie_dma0.sink),
                 self.pcie_dma0.source.connect(self.ad9363.sink),

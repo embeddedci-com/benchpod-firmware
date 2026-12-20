@@ -49,6 +49,8 @@ module ad9363_core #(
     output reg  [15:0] tx_underflows,
     output wire [31:0] prbs_errs,
     output wire [31:0] prbs_words,
+    output wire        reset_active, // same synchronized release as the RX and TX paths
+    output wire        r2_active,  // share the synchronized mode with timestamp logic
 
     // delays (dly_clk domain)
     input  wire        dly_clk,
@@ -63,6 +65,7 @@ module ad9363_core #(
         if (rst_async) rst_s <= 2'b11;
         else           rst_s <= {rst_s[0], 1'b0};
     wire rst = rst_s[1];
+    assign reset_active = rst;
 
     localparam NCFG = 10;
     wire [NCFG-1:0] cfg_in = {cfg_prbs_clr, cfg_tx_src, cfg_tx_en, cfg_fb_clk_inv,
@@ -73,6 +76,7 @@ module ad9363_core #(
         cfg_s <= cfg_m;
     end
     wire       r2       = cfg_s[0];
+    assign r2_active = r2;
     wire [1:0] rx_neg   = cfg_s[2:1];
     wire [1:0] tx_neg   = cfg_s[4:3];
     wire       fb_inv   = cfg_s[5];

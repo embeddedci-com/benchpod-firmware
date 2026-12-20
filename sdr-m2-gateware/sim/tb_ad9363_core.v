@@ -45,7 +45,7 @@ module tb_ad9363_core;
 
     wire        clk;
     wire [63:0] rx_word;
-    wire        rx_valid, tx_ready, locked;
+    wire        rx_valid, tx_ready, locked, reset_active, r2_active;
     reg  [63:0] tx_word;
     wire [15:0] frame_errs, underflows;
     wire [31:0] prbs_errs, prbs_words;
@@ -55,6 +55,7 @@ module tb_ad9363_core;
         .data_clk_pad (data_clk), .fb_clk_pad (fb_clk), .rx_frame_pad (rx_frame),
         .rx_data_pad (rx_data), .tx_frame_pad (tx_frame), .tx_data_pad (tx_data),
         .clk (clk), .rst_async (rst),
+        .reset_active (reset_active), .r2_active (r2_active),
         .cfg_r2 (r2), .cfg_rx_neg (rx_neg), .cfg_tx_neg (tx_neg), .cfg_fb_clk_inv (fb_inv),
         .cfg_tx_en (tx_en), .cfg_tx_src (tx_src), .cfg_prbs_clr (prbs_clr),
         .rx_data (rx_word), .rx_valid (rx_valid),
@@ -186,7 +187,13 @@ module tb_ad9363_core;
             model.widx = 0; model.skip = 0; model.lb_wr = 0; model.lb_rd = 0;
             run = 1'b1;
             #200000;
+            if (reset_active !== 1'b1) fail("shared reset did not assert");
+            @(negedge clk);
             rst = 1'b0;
+            @(negedge clk);
+            if (reset_active !== 1'b1) fail("early shared reset release");
+            @(negedge clk);
+            if (reset_active !== 1'b0 || r2_active !== r2) fail("shared reset or mode");
             #500000;
         end
     endtask

@@ -32,7 +32,7 @@ module sdr_timebase (
     input  wire                 clk,
     input  wire                 rst,
 
-    input  wire                 r2,              // 0: 1R1T, 1: 2R2T (any domain)
+    input  wire                 r2,              // 0: 1R1T, 1: 2R2T (clk domain, from the RX core)
     input  wire                 rx_word,         // one pulse per RX word (clk domain)
     output reg  [63:0]          count,
     output wire [1:0]           spw,             // samples per word
@@ -74,19 +74,36 @@ module sdr_timebase (
 
     // ------------------------------------------------------------ synchronisers
     localparam NS = 7;
-    (* ASYNC_REG = "TRUE" *) reg [NS-1:0] s1, s2;
-    reg [NS-1:0] s3;
+    (* ASYNC_REG = "TRUE" *) reg [NS-1:1] s1, s2;
+    reg [NS-1:1] s3;
     always @(posedge clk) begin
-        s1 <= {follow, fol_req, rf_ack, set_tog, pps_in, set_at_pps, r2};
+        s1 <= {follow, fol_req, rf_ack, set_tog, pps_in, set_at_pps};
         s2 <= s1;
         s3 <= s2;
     end
-    wire r2_s     = s2[0];
+    wire r2_s     = r2;
     wire pps_s    = s2[2];
     wire pps_d    = s3[2];
-    wire set_ev   = s2[3] ^ s3[3];
+    // The host writes the complete time before toggling the load strobe
+    // and holds it until set_count advances. Give data an extra cycle.
+    (* ASYNC_REG = "TRUE" *) reg [63:0] value_meta, value_sync;
+    reg set_d;
+    always @(posedge clk) begin
+        value_meta <= set_value;
+        value_sync <= value_meta;
+        set_d <= s3[3];
+    end
+    wire set_ev   = s3[3] ^ set_d;
     wire rf_ack_s = s2[4];
-    wire fol_ev   = s2[5] ^ s3[5];
+    // Reverse direction of the acknowledged snapshot in sdr_timebase_sys.
+    (* ASYNC_REG = "TRUE" *) reg [63:0] fol_m, fol_s;
+    reg fol_d;
+    always @(posedge clk) begin
+        fol_m <= fol_snap;
+        fol_s <= fol_m;
+        fol_d <= s3[5];
+    end
+    wire fol_ev = s3[5] ^ fol_d;
     wire follow_s = s2[6];
 
     assign spw = r2_s ? 2'd1 : 2'd2;
@@ -122,7 +139,7 @@ module sdr_timebase (
             if (follow_s) begin
                 // the sys block does loads while it leads; drop a load still waiting for its PPS
                 set_pending <= 1'b0;
-                if (fol_ev) count <= fol_snap;
+                if (fol_ev) count <= fol_s;
             end
             if (pps_edge) begin
                 pps_ts   <= next_count;
@@ -132,10 +149,10 @@ module sdr_timebase (
             end
             // A load wins over the increment. "At once" loads one cycle after the toggle arrives.
             if (set_pending && (!at_pps || pps_edge)) begin
-                count       <= set_value;
+                count       <= value_sync;
                 set_pending <= 1'b0;
                 set_count   <= set_count + 16'd1;
-                if (pps_edge) pps_ts <= set_value;
+                if (pps_edge) pps_ts <= value_sync;
             end
         end
     end
@@ -157,7 +174,7 @@ module sdr_timebase (
                 words_seen <= 1'b0;
                 rf_req     <= ~rf_req;
             end
-            if (fol_ev) fol_ack <= s2[5];
+            if (fol_ev) fol_ack <= s3[5];
         end
     end
 
@@ -185,7 +202,7 @@ module sdr_timebase (
             pps_out    <= 1'b0;
         end else begin
             if (set_pending && (!at_pps || pps_edge))
-                next_pulse <= set_value;
+                next_pulse <= value_sync;
             else if (per_hit)
                 // More than one period behind (the period was set or changed late): restart
                 // from now instead of sending a burst of catch-up pulses.

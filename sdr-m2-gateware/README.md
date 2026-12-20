@@ -21,7 +21,7 @@ gateware needs. Not tested on hardware.
 | `src/sdr_rx_stamp.v`, `src/sdr_rx_framer.v` | RX: tag each word with its sample index, cut the stream into DMA-buffer frames with a 16-byte header (timestamp, sequence, overflow flag), timed RX start |
 | `src/sdr_tx_deframer.v`, `src/sdr_tx_sched.v` | TX: read frame headers from the DMA reader, start each burst at a sample index of the RX counter, drop late bursts (never sent late), count underflow inside bursts |
 | `src/clk_meter.v` | Frequency of DATA_CLK and CLK_OUT in kHz (0 when the clock is stopped) |
-| `litex/sdr_m2.py` | LiteX SoC without CPU: LitePCIe on the 7-series hard block (`S7PCIEPHY`, Gen2 x1, 64-bit), one DMA channel with MSI, CSRs over BAR0; the blocks above; QSPI flash (W25Q32JV, 32 Mbit: one bitstream, no fallback or multiboot; x1 through STARTUPE2), XADC, DNA, ICAP reload, JTAGBone (the card has no debug UART), SX1262 LoRa (`src/sx1262_spi.v`), one user LED (blinks until the PCIe link is up), fan PWM |
+| `litex/sdr_m2.py` | LiteX SoC without CPU: LitePCIe on the 7-series hard block (`S7PCIEPHY`, Gen2 x1, 64-bit), one DMA channel with MSI, CSRs over BAR0; the blocks above; QSPI flash (W25Q32JV, 32 Mbit, x1 through STARTUPE2, experimental host-selected MultiBoot), XADC, DNA, ICAP reload, JTAGBone (the card has no debug UART), SX1262 LoRa (`src/sx1262_spi.v`), one user LED (blinks until the PCIe link is up), fan PWM |
 | `litex/sdr_m2_platform.py` | LiteX platform. Reads the ball assignments from `constraints/pin-plan.xdc` |
 | `constraints/pin-plan.xdc` | Copy of the hardware repo's `docs/sdr-m2-card/pin-plan.xdc` (2026-12-04: I2C, TCXO_EN, RF_CTL0-3 removed as unconnected spares; 9 bank-34 swaps from PCB routing: P0_D3/D4/D5/D7/D10/D11, P1_D7, TX_FRAME, TXNRX; debug header removed, SX1262 on bank 14; 2026-12-06 routed board: 46 pins moved within their banks, clock pins unchanged). `make check-pins` diffs them |
 | `constraints/ad9363_timing.xdc` | AD9363 interface timing (data sheet Rev. D CMOS numbers) and false paths on slow pins |
@@ -217,24 +217,41 @@ CLK_FPGA gave these final post-route results.
 
 | Check | Result |
 |---|---|
-| Worst setup / hold / pulse-width slack | +0.453 / +0.053 / 0.000 ns |
+| Worst setup / hold / pulse-width slack | +0.308 / +0.050 / 0.000 ns |
 | Unclocked pins / unconstrained internal endpoints | 0 / 0 |
-| Slice LUTs / registers / BRAM tiles | 8,112 / 9,871 / 34 |
+| Slice LUTs / registers / BRAM tiles | 8,155 / 10,693 / 34 |
 | Pin plan / host CSR map | Match, except generated timestamps in the CSR file |
 
-**Unqualified image.** Review these before hardware use.
+The final run added synchronized load and snapshot data with a delayed
+request and acknowledgment in both directions, coherent PPS output
+settings and TX state, and a common RF mode and reset release. Hold the
+load value stable until both domains have accepted the load. Keep RX
+start time stable from before arming until RX stops. Change the PPS
+period and width with output disabled and allow for CDC latency.
+The unused LiteX sys/PCIe clock group was removed because the IP clock
+does not exist yet when that XDC is read. The build retains individual
+synchronizer constraints and generated PCIe IP constraints.
 
-* `rpt_cdc.rpt` flags 584 CDC-1, 15 CDC-10 and 3 CDC-11 critical findings.
-  CDC-1 sources include PPS polarity (281), RX start timestamp (132), RF
-  snapshot and word flag (136), PPS period (33) and both SPI inputs (2).
-  Verify stable configuration windows and snapshot handshakes, and add
-  synchronization where required. Timing closure alone cannot verify these.
-* LiteX `add_pcie` emits a sys/PCIe clock group that cannot resolve
-  `pcie_clk` when the top-level XDC is read. Review the generated PCIe IP
-  overrides and actual clock interactions before relying on exceptions.
-  The routed DRC also reports RTSTAT-10 (no routable loads).
+**Unqualified image.** Critical CDC entries fell from 602 to 13 across
+four reroutes. No CDC waiver was added. These items remain open.
+
+* Two CDC-1 entries are SPI MISO inputs on the AD9363 and SX1262.
+  Check SCK-relative input setup and hold against the board and peripherals.
+* Eleven CDC-10 entries involve the generated SoC, PCIe and reset paths.
+  Review the reset trees, 34 CDC-6 and 16 CDC-26 warnings as well as IP
+  constraint overrides, synth_ip warning and routed RTSTAT-10.
 * Confirm clocks, PCIe DMA, AD9363 digital loopback, delay calibration and
   timestamp alignment on the physical card. No board has been programmed.
+
+### Host-selected images
+
+The companion `sdr-m2/tools/sdrm2_image.py` uses the existing flash and
+ICAP CSRs. The proposed 4 MiB layout keeps a power-on recovery image at
+zero and a replaceable application at 0x200000. The final compressed
+SPI image is 1,316,464 bytes. Check each build against its 2 MiB limit.
+Host storage holds other builds. Verify recovery and link re-enumeration
+in hardware before relying on reload. This is full reconfiguration and
+interrupts PCIe. It does not preserve active radio streams.
 
 ### NB-IoT simulation
 
@@ -249,7 +266,8 @@ from the sibling `benchpod-rf/nbiot` project installed, run
 
 The optional check compares all 3,840 scheduler output samples to the
 modulator and every second sample to the 1.92 MS/s reference. This tests
-an isolated burst. The host still needs a continuous radio adapter.
+an isolated burst. Continuous DMA conversion has separate offline tests
+in `benchpod-rf/nbiot`. Live transport and latency remain open.
 
 ### Historical build before timebase and DMA framing
 
@@ -275,7 +293,7 @@ PCIe hard block: PIPECLK/USERCLK max skew 0.504 ns (limit 0.560), USERCLK/USERCL
 min period 4.000 ns at 250 MHz (slack 0, the block's limit). This needs `pclk_mux_direct_from_mmcm`: with
 the PIPECLK mux fed from the clk125/clk250 BUFGs the skew was 0.579 ns (-0.019). 5,825 LUT (28.0 %),
 6,079 FF (14.6 %), 32 BRAM tiles (64 %), 0 DSP, 2 MMCM, 12 BUFG, 56 IOB, 14 IDELAYE2, about 0.74 W.
-Bitstream 1.28 MB (compressed): fits the 4 MB W25Q32JV once.
+This historical bitstream was 1.28 MB compressed.
 
 `S7PCIEPHY` generates AMD's `pcie_7x` core with `create_ip` during the Vivado run. Nothing generated by
 Vivado (core, bitstream, checkpoints, logs) is committed: `build/` is ignored.

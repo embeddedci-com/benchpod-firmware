@@ -82,7 +82,16 @@ module sdr_timebase_sys #(
     end
     wire pps_s  = s2[0];
     wire pps_d  = s3[0];
-    wire rf_ev  = s2[1] ^ s3[1];
+    // The sender holds {words,snap} until ack. Let the two data
+    // stages settle for one extra cycle before consuming the bundle.
+    (* ASYNC_REG = "TRUE" *) reg [64:0] snap_m, snap_s;
+    reg req_d;
+    always @(posedge clk) begin
+        snap_m <= {rf_words, rf_snap};
+        snap_s <= snap_m;
+        req_d  <= s3[1];
+    end
+    wire rf_ev = s3[1] ^ req_d;
     wire fol_ack_s = s2[2];
     wire [N_CAP-1:0] cap_s = s2[3 +: N_CAP];
     wire [N_CAP-1:0] cap_d = s3[3 +: N_CAP];
@@ -123,14 +132,14 @@ module sdr_timebase_sys #(
 
             time_now <= time_inc;
             if (rf_ev) begin
-                rf_ack <= s2[1];
-                if (rf_words) begin
+                rf_ack <= s3[1];
+                if (snap_s[64]) begin
                     alive_t   <= ALIVE_CYCLES;
-                    lead_limit <= {1'b0, rf_snap} + MAX_LEAD;
+                    lead_limit <= {1'b0, snap_s[63:0]} + MAX_LEAD;
                     // If the snapshot is one sample ahead, both choices
                     // give that sample even on a simultaneous tick.
-                    if (rf_snap > time_now)
-                        time_now <= rf_snap;
+                    if (snap_s[63:0] > time_now)
+                        time_now <= snap_s[63:0];
                 end
             end
 
