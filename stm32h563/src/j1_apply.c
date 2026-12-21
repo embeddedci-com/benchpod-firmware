@@ -19,6 +19,8 @@ bool j1_profile_idle(void)
     if (la_pins_owned_mask() & ~la_pins_mask_fn(LA_FN_GPIO)) return false;
     for (unsigned i = 1; i <= LA_PINS_COUNT; ++i)
         if (la_pins_owner(i)) return false;
+    /* release_pins() disables CAN and drops its termination: never under an open CAN session. */
+    if (can_is_enabled()) return false;
     return true;
 }
 

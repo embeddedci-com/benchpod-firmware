@@ -34,7 +34,9 @@ int la_pull_set(unsigned i,la_pull_dir_t d,pull_str_t s){
     if (d==LA_PULL_UP) up |= 1u<<(i-1); else down |= 1u<<(i-1);
     return 0;
 }
+static bool can_open;
 void can_disable(void){can=false;}
+bool can_is_enabled(void){return can_open;}
 void can_transceiver_set(bool on){can=on;}
 int can_set_term(bool on){term=on;return 0;}
 void nrst_ctrl_assert(bool on){reset=on;}
@@ -57,7 +59,10 @@ int main(void){
     assert(!a && b && can && voltage==3300 && up==65 && down==0);
     j1_profile_t next={.mv=1800,.aux_3v3=true,.up=2};
     busy=true;assert(!j1_profile_apply(&next) && b && can && voltage==3300);
-    busy=false;gpio=1;term=reset=true;
+    busy=false;
+    can_open=true;assert(!j1_profile_idle() && !j1_profile_apply(&next) && b && can && voltage==3300);
+    can_open=false;assert(j1_profile_idle());
+    gpio=1;term=reset=true;
     assert(j1_profile_apply(&next) && !gpio && a && !b && !can && voltage==1800 && up==2 && !down && !term && !reset);
     assert(j1_profile_apply(NULL));off();
     fail_pull=true;assert(!j1_profile_apply(&next));off();

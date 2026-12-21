@@ -114,6 +114,8 @@ int  can_get_status(can_status_t *out);
    is disabled — it is a plain GPIO (PA4 -> U24).  Returns 0. */
 int  can_set_term(bool on);
 bool can_get_term(void);
+/* True while FDCAN is started (a CAN session is open). */
+bool can_is_enabled(void);
 
 /* ---- Autonomous responder (ECU simulation) ------------------------------
  * The firmware watches every received frame and, when one matches a rule's
