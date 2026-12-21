@@ -507,51 +507,20 @@ static void test_la_voltage(void) {
 /* la_voltage "vref": pin 21 from the DUT (digital v4) or from the pod. */
 static void test_la_voltage_vref(void) {
     printf("  la_voltage vref\n");
-    /* a board without pin 21: dut is refused, pod is a no-op */
-    board(BOARD_REV_V3);
-    la_voltage("{\"cmd\":\"la_voltage\",\"mv\":3300,\"vref\":\"dut\"}");
-    REPLY("err:pin 21 from the DUT needs a digital v4 pod");
-    la_voltage("{\"cmd\":\"la_voltage\",\"mv\":3300,\"vref\":\"pod\"}");
-    REPLY("ok:{\"mv\":3300,\"st\":1,\"readback_mv\":3290}");
-
     board(BOARD_REV_V4);
-    g_src = VREF_SRC_BANK; g_dut_rc = 0; g_vref_calls = 0; g_restored = -1;
-    la_voltage("{\"cmd\":\"la_voltage\",\"mv\":3300,\"vref\":\"x\"}");
-    REPLY("err:vref must be pod or dut");
-    /* accepted: the voltage, then the source */
+    g_io = g_vccio = LA_VCCIO_3V3;
+    g_src = VREF_SRC_BANK; g_vref_calls = 0; g_restored = -1;
     la_voltage("{\"cmd\":\"la_voltage\",\"mv\":1800,\"vref\":\"dut\"}");
-    REPLY("ok:{\"mv\":1800,\"st\":1,\"readback_mv\":3290,\"vref_out\":{\"mv\":3300}}");
-    CHECK(g_src == VREF_SRC_DUT && g_io == LA_VCCIO_1V8, "dut taken with 1.8 V");
-    /* the source alone, with the voltage that is set */
+    REPLY("err:" VREF_OUTPUT_ONLY);
     la_voltage("{\"cmd\":\"la_voltage\",\"vref\":\"dut\"}");
-    CHECK(strncmp(g_reply, "ok:", 3) == 0, "dut alone: %s", g_reply);
-    /* 5 V is the pod's source */
-    la_voltage("{\"cmd\":\"la_voltage\",\"mv\":5000}");
-    CHECK(strncmp(g_reply, "err:5 V I/O is supplied by the pod", 34) == 0 && g_io == LA_VCCIO_1V8, "5 V while dut: %s", g_reply);
+    REPLY("err:" VREF_OUTPUT_ONLY);
     la_voltage("{\"cmd\":\"la_voltage\",\"mv\":5000,\"vref\":\"dut\"}");
-    CHECK(strncmp(g_reply, "err:5 V I/O is supplied by the pod", 34) == 0, "5 V with dut: %s", g_reply);
-    /* back to the pod, with 5 V in the same command */
-    la_voltage("{\"cmd\":\"la_voltage\",\"mv\":5000,\"vref\":\"pod\"}");
-    CHECK(strncmp(g_reply, "ok:{\"mv\":5000", 13) == 0 && g_src == VREF_SRC_BANK, "pod with 5 V: %s", g_reply);
-    la_voltage("{\"cmd\":\"la_voltage\",\"vref\":\"dut\"}");
-    CHECK(strncmp(g_reply, "err:5 V I/O is supplied by the pod", 34) == 0, "dut alone at 5 V: %s", g_reply);
-    g_vccio = g_io = LA_VCCIO_3V3;
-
-    /* the DUT does not supply it: BP0096 with the reading, the previous voltage back */
-    g_src = VREF_SRC_BANK; g_dut_rc = -3; g_vref_mv = 480; g_io = g_vccio = LA_VCCIO_3V3; g_restored = -1;
-    la_voltage("{\"cmd\":\"la_voltage\",\"mv\":1800,\"vref\":\"dut\"}");
-    CHECK(g_code == BP_E_VREF_DUT_MISSING && strcmp(g_arg0, "480") == 0, "BP0096 (%d %s)", g_code, g_arg0);
-    CHECK(g_restored == LA_VCCIO_3V3 && g_io == LA_VCCIO_3V3 && g_src == VREF_SRC_BANK, "previous voltage restored");
-    g_restored = -1;
-    la_voltage("{\"cmd\":\"la_voltage\",\"vref\":\"dut\"}");
-    CHECK(g_code == BP_E_VREF_DUT_MISSING && g_restored == -1, "BP0096 without a voltage change");
-
-    /* the first LA use applying a profile's "vref":"dut" with nothing on pin 21 (la_voltage_from_profile
-       noted it): the LA operation is refused with BP0096, not the misleading BP0001 */
-    la_voltage_note_vref_missing(480);
+    REPLY("err:" VREF_OUTPUT_ONLY);
+    CHECK(g_io == LA_VCCIO_3V3 && g_src == VREF_SRC_BANK && !g_vref_calls && g_restored == -1, "no switching");
+    la_voltage_note_external(true);
     la_voltage_refuse(0);
-    CHECK(g_code == BP_E_VREF_DUT_MISSING && strcmp(g_arg0, "480") == 0, "profile vref dut: BP0096 (%d %s)", g_code, g_arg0);
-    la_voltage_note_vref_missing(-1);
+    REPLY("err:" VREF_OUTPUT_ONLY);
+    la_voltage_note_external(false);
     la_voltage_refuse(0);
     CHECK(g_code == BP_E_LA_VOLTAGE_NOT_SET, "no voltage, no DUT rail issue: BP0001 (%d)", g_code);
 
@@ -560,7 +529,7 @@ static void test_la_voltage_vref(void) {
     uint8_t p = 4;
     la_pins_claim(LA_FN_GPIO, LA_GPIO_OUTPUT, 0, &p, 1);
     la_voltage("{\"cmd\":\"la_voltage\",\"vref\":\"dut\"}");
-    CHECK(strncmp(g_reply, "err:", 4) == 0 && strstr(g_reply, "LA4") != NULL && g_src == VREF_SRC_BANK,
+    CHECK(strncmp(g_reply, "err:", 4) == 0 && strstr(g_reply, "VREF OUT") != NULL && g_src == VREF_SRC_BANK,
           "pin in use: %s", g_reply);
     la_voltage("{\"cmd\":\"la_voltage\",\"vref\":\"pod\"}");
     CHECK(strncmp(g_reply, "ok:", 3) == 0, "pod again is a no-op: %s", g_reply);

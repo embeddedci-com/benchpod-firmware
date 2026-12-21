@@ -19,7 +19,6 @@
 #include "bp_json.h"     /* shared flat-JSON parser + bounds-tracked emitter */
 #include "signal_engine.h"
 #include "la_io.h"
-#include "vref_out.h"      /* la_voltage_from_profile: "vref":"dut" */
 #include "stm32h5xx_hal.h"   /* NVIC_SystemReset for the reboot command, HAL_GetTick */
 #include "boot_guard.h"       /* boot_guard_planned_reset before the reboot */
 #include "wifi_manager.h"
@@ -153,6 +152,18 @@ void handle_target_power(int conn_id, const char *json) {
         bp_err_wiring_bad_name(conn_id, profile);
         return;
     }
+    if (on) {
+        const wiring_index_t *idx = wiring_store_index();
+        const uint8_t *doc = wiring_store_doc();
+        if (idx && doc) {
+            int at = profile[0] ? wiring_index_find(idx, profile) : idx->def;
+            if (at >= 0 && at < idx->count &&
+                wiring_doc_json_vref_dut(doc + idx->e[at].off, idx->e[at].len)) {
+                send_error(conn_id, VREF_OUTPUT_ONLY);
+                return;
+            }
+        }
+    }
     uint32_t delay_ms = 0;
     if (json_get_value(json, "delay_ms", delay_s, sizeof(delay_s)))
         delay_ms = (uint32_t)strtoul(delay_s, NULL, 0);
@@ -180,7 +191,7 @@ void handle_target_power(int conn_id, const char *json) {
    this never touches the bus. Hw worker (with every LA operation and every profile save). */
 bool la_voltage_from_profile(void) {
     if (la_vccio_get_mv() != LA_VCCIO_UNSET) return true;
-    la_voltage_note_vref_missing(-1);   /* the refusal below says why, when it is the DUT's rail */
+    la_voltage_note_external(false);
     const wiring_index_t *idx = wiring_store_index();
     const uint8_t *doc = wiring_store_doc();
     if (!idx || !doc || idx->count == 0) return false;
@@ -193,16 +204,14 @@ bool la_voltage_from_profile(void) {
     if (at < 0 && idx->def != WIRING_NO_DEFAULT) at = idx->def;
     if (at < 0) return false;
     const wiring_entry_t *e = &idx->e[at];
+    if (wiring_doc_json_vref_dut(doc + e->off, e->len)) {
+        la_voltage_note_external(true);
+        return false;
+    }
     uint16_t mv = wiring_doc_json_la_mv(doc + e->off, e->len);
     /* A 5 V profile on a board without 5 V I/O counts as no voltage, as before 5 V existed. */
     if (mv == LA_VCCIO_5V0 && !board_caps()->la_5v) mv = 0;
     if (!mv) return false;
-    /* "vref":"dut" (digital v4): the DUT's rail is on pin 21, applied after the voltage. */
-    const bool dut = board_caps()->vref_out && wiring_doc_json_vref_dut(doc + e->off, e->len);
-    if (dut && mv == LA_VCCIO_5V0) {
-        LOG_W("[la] profile %s: 5 V I/O and vref dut exclude each other; no I/O voltage taken\n", e->name);
-        return false;
-    }
     char why[LA_PINS_ERR_MAX];
     if (!la_pins_check_voltage_change(LA_VCCIO_UNSET, mv, why, sizeof(why))) {
         LOG_W("[la] I/O voltage from profile %s refused: %s\n", e->name, why);
@@ -210,13 +219,6 @@ bool la_voltage_from_profile(void) {
     }
     if (la_vccio_set_mv(mv) != 0) {
         LOG_W("[la] I/O voltage %u mV from profile %s refused by the board\n", (unsigned)mv, e->name);
-        return false;
-    }
-    if (dut && la_io_set_vref_dut() != 0) {
-        LOG_W("[la] profile %s: the DUT does not supply pin 21 (%d mV); no I/O voltage taken\n",
-              e->name, vref_out_last_mv());
-        la_voltage_note_vref_missing(vref_out_last_mv());
-        la_vccio_init();
         return false;
     }
     LOG_D("[la] I/O voltage %u mV from wiring profile %s\n", (unsigned)mv, e->name);

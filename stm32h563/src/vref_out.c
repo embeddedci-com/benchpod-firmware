@@ -102,15 +102,8 @@ int vref_out_set_source(vref_src_t src)
 {
     if (!s_present) return -1;
     if (src == s_src) return 0;
-    if (src == VREF_SRC_DUT) {
-        /* Both pod sources off: U68 stays off (it is, from the bank; from 5 V it goes off now), PR1
-           low points U67 at VIN2, which has no power.  The expanders go in reset before pin 21
-           stops following the bank, and no hold is needed: pin 21 is read before it counts as up. */
-        s_hold = false;
-        set_up(false);
-        sw_5v(false);
-        sel_5v();
-    } else if (src == VREF_SRC_5V) {
+    if (src != VREF_SRC_BANK && src != VREF_SRC_5V) return -1;
+    if (src == VREF_SRC_5V) {
         sw_5v(true);
         HAL_Delay(3);        /* the switch's soft start (datasheet, not measured), before U67 is pointed at it */
         sel_5v();
