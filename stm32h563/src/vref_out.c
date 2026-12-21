@@ -135,8 +135,17 @@ int vref_out_set_source(vref_src_t src)
         sleep_ms(42);
         int mv = vref_out_measure_mv();
         if (mv < 0 || mv > 200) return -1;
-        if (src == VREF_SRC_5V) { sw_5v(true); HAL_Delay(3); }
-        HAL_GPIO_WritePin(GPIOG, VREF_MODE_PIN | (src == VREF_SRC_5V ? VREF_SEL_PIN : 0), GPIO_PIN_SET);
+        if (src == VREF_SRC_5V) {
+            /* PR1 low before MODE high. Q3 lags PG5, so setting both at once
+               can pass MODE high with PR1 still high: the bank on pin 21
+               before 5 V. MODE low and PR1 low passes the higher input,
+               which is VREF_5V once U68 is up. */
+            sw_5v(true);
+            HAL_Delay(3);
+            HAL_GPIO_WritePin(GPIOG, VREF_SEL_PIN, GPIO_PIN_SET);
+            HAL_Delay(1);
+        }
+        HAL_GPIO_WritePin(GPIOG, VREF_MODE_PIN, GPIO_PIN_SET);
         s_src = src;
         s_switched_ms = HAL_GetTick();
         s_hold = true;
