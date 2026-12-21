@@ -10,6 +10,7 @@
  * classic CAN, PLL2Q (80 MHz from HSE) for CAN FD (see can_timing.h).
  */
 #include "can_bus.h"
+#include "board_caps.h"
 #include "clk_sel.h"
 #include "can_timing.h"
 #include "can_ring.h"
@@ -176,6 +177,12 @@ int can_responder_count(void)
     return n;
 }
 
+void can_transceiver_set(bool normal)
+{
+    if (board_caps()->j1_isolation)
+        HAL_GPIO_WritePin(CAN_STB_PORT, CAN_STB_PIN, normal ? GPIO_PIN_RESET : GPIO_PIN_SET);
+}
+
 void can_bus_init(void)
 {
     GPIO_InitTypeDef gpio = {0};
@@ -186,6 +193,12 @@ void can_bus_init(void)
     gpio.Pull  = GPIO_NOPULL;
     gpio.Speed = GPIO_SPEED_FREQ_LOW;
     HAL_GPIO_Init(CAN_TERM_PORT, &gpio);
+    if (board_caps()->j1_isolation) {
+        __HAL_RCC_GPIOG_CLK_ENABLE();
+        can_transceiver_set(false);
+        gpio.Pin = CAN_STB_PIN;
+        HAL_GPIO_Init(CAN_STB_PORT, &gpio);
+    }
     s_term    = false;
     s_enabled = false;
     can_ring_init(&s_ring, s_ring_buf, sizeof(s_ring_buf));
@@ -212,6 +225,7 @@ static int can_gpio_init(void)
 
 void can_disable(void)
 {
+    can_transceiver_set(false);
     if (s_enabled) {
         HAL_NVIC_DisableIRQ(CAN_IRQn);
         HAL_FDCAN_Stop(&hfdcan);
@@ -347,6 +361,7 @@ int can_configure(uint32_t bitrate, uint32_t data_bitrate, can_mode_t mode, bool
     HAL_NVIC_SetPriority(CAN_IRQn, 6, 0);
     HAL_NVIC_EnableIRQ(CAN_IRQn);
 
+    can_transceiver_set(mode != CAN_MODE_LOOPBACK_INTERNAL);
     s_enabled      = true;
     s_mode         = mode;
     s_bitrate      = bitrate;

@@ -20,7 +20,7 @@
  *   short  under half the setting: shorted or held down.  At 3.3 V the LA bank goes down with
  *          pin 21, but not +3V3: a current-limited switch (about 0.68 A) feeds the bank's 3.3 V,
  *          so the pod keeps running and reports it
- * Pin 21 is on whenever the pod is on.
+ * On v4r1 OFF means U67 is disabled, even when the ADC sees external voltage.
  *
  * Everything here does nothing (and reports "not present") unless board_caps()->vref_out: on
  * every older board PG5, PG6 and PF11 are never touched.
@@ -28,8 +28,8 @@
  * Not thread-safe: hw worker and boot only (the MCU ADC is shared, mcu_adc.h).
  * ==========================================================================*/
 
-typedef enum { VREF_SRC_BANK = 0, VREF_SRC_5V, VREF_SRC_DUT } vref_src_t;
-typedef enum { VREF_OK = 0, VREF_HIGH, VREF_LOW, VREF_SHORT, VREF_UNKNOWN, VREF_DUT_MISSING } vref_state_t;
+typedef enum { VREF_SRC_BANK = 0, VREF_SRC_5V, VREF_SRC_DUT, VREF_SRC_OFF } vref_src_t;
+typedef enum { VREF_OK = 0, VREF_HIGH, VREF_LOW, VREF_SHORT, VREF_UNKNOWN, VREF_DUT_MISSING, VREF_OFF } vref_state_t;
 
 /* Bands (mV).  5 V comes from the USB supply through a switch: 4.4 to 5.1 V is normal. */
 #define VREF_HIGH_MARGIN_MV   200

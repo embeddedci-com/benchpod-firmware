@@ -75,7 +75,7 @@ static void detect(void)
         if (board_rev_strap_says_v4(mv, vref)) {
             s_rev2_mv = read_rev2_mv();
             s_rev = board_rev_decide(mv, vref, s_rev2_mv);
-            if (s_rev != BOARD_REV_V4) {
+            if (s_rev != BOARD_REV_V4 && s_rev != BOARD_REV_V4R1) {
                 LOG_W("[board] strap %d mV says v4 but the second strap reads %d mV "
                       "(expected ~%d mV); running as v3\n", mv, s_rev2_mv, BOARD_REV2_V4_NOMINAL_MV);
                 return;
@@ -119,6 +119,7 @@ const char *board_rev_str(void)
     case BOARD_REV_V3: return "v3";
     case BOARD_REV_V3R2: return "v3r2";
     case BOARD_REV_V4: return "v4";
+    case BOARD_REV_V4R1: return "v4r1";
     default:           return "unknown";
     }
 }

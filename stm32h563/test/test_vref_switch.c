@@ -40,6 +40,7 @@ static int checks, fails;
                                                    printf(__VA_ARGS__); printf("\n"); } } while (0)
 
 /* ---- the circuit (volts, farads, seconds) ---- */
+GPIO_TypeDef shim_gpioe;
 GPIO_TypeDef shim_gpiof, shim_gpiog;
 
 #define DT        10e-6
@@ -49,6 +50,7 @@ GPIO_TypeDef shim_gpiof, shim_gpiog;
 #define R_BLEED   1000.0
 #define I_LA      0.68        /* the +3V3_LA switch's limit (nominal) */
 
+static bool mode, lines;
 static double   t_s, v_pin, v_5v, v_sense, v_bank;
 static double   c_dut, v_feed;        /* DUT capacitance on pin 21; > 0: the DUT holds pin 21 there */
 static bool     sel_bank_, en_5v, bank_1v8, pin_short, no_5v, adc_dead;
@@ -80,7 +82,8 @@ static void step(void)
     if (pin_short)  v_pin = 0;
 
     /* U67: the selected channel, unless it blocks */
-    if (sel_bank_ && v_pin <= v_bank + BLOCK_V) {
+    if (board_caps()->j1_isolation && !mode && sel_bank_) { /* shutdown */ }
+    else if (sel_bank_ && v_pin <= v_bank + BLOCK_V) {
         v_bank = v_pin = pin_short ? 0.0 : (v_pin * cp + v_bank * C_BANK) / (cp + C_BANK);
     } else if (!sel_bank_ && v_pin <= v_5v + BLOCK_V) {
         v_5v = v_pin = pin_short ? 0.0 : (v_pin * cp + v_5v * c5) / (cp + c5);
@@ -110,7 +113,14 @@ static void run_ms(double ms) { for (double e = t_s + ms / 1e3; t_s < e; ) step(
 /* ---- the firmware's side ---- */
 void HAL_GPIO_WritePin(GPIO_TypeDef *port, uint32_t pin, GPIO_PinState s)
 {
+    if (port == LA_CONNECT_PORT && pin == LA_CONNECT_PIN) lines = s;
     if (port != GPIOG) return;
+    if (board_caps()->j1_isolation) {
+        if (pin & VREF_MODE_PIN) mode = s;
+        if (pin & VREF_SEL_PIN) sel_bank_ = !s;
+        if (pin & VREF_5V_EN_PIN) en_5v = s;
+        CHECK(mode || sel_bank_, "never command automatic selection");
+    }
     if (pin == VREF_5V_EN_PIN) { if (en_5v && !s) t_off = t_s; en_5v = (s == GPIO_PIN_SET); }
     if (pin == LA_VCCIO_SW_PIN) bank_1v8 = !s;
     if (pin == PULL_RST_PIN) {
@@ -454,6 +464,22 @@ int main(void)
     on_bank(3300);
     CHECK(vref_out_set_source(VREF_SRC_DUT) == -1 && vref_out_source() == VREF_SRC_BANK &&
           chips_have(PULL_EXP_UP, PULL_EXP_DOWN), "retired source leaves bank and pulls alone");
+    board_caps_init(BOARD_REV_V4R1);
+    vref_out_init();
+    la_vccio_init();
+    run_ms(50);
+    CHECK(!mode && !lines && !en_5v && !vref_out_rail_up() && v_pin < .1, "v4r1 passive boot");
+    CHECK(la_vccio_set_mv(1800)==0 && lines && mode && sel_bank_ && !en_5v, "1.8 V enabled");
+    CHECK(la_vccio_set_mv(5000)==0 && lines && mode && !sel_bank_ && en_5v, "5 V enabled");
+    CHECK(la_vccio_set_mv(3300)==0 && lines && mode && sel_bank_ && !en_5v, "3.3 V enabled");
+    la_vccio_init();
+    v_feed = 1.8;
+    run_ms(50);
+    CHECK(la_vccio_set_mv(3300)<0 && !mode && !lines && !en_5v, "prebiased REF refusal");
+    CHECK(!vref_out_rail_up() && vref_out_state()==VREF_OFF, "external voltage cannot enable pulls");
+    v_feed = 0;
+    adc_dead = true;
+    CHECK(la_vccio_set_mv(5000)<0 && !mode && !lines && !en_5v, "ADC failure stays passive");
     printf("test_vref_switch: %d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

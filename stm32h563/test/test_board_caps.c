@@ -86,6 +86,7 @@ static void test_straps(void)
         { "analog-v3r2",     2200,   10000, 0, 0, 0,      BOARD_REV_V3R2, 1 },
         /* digital v4: 1k over 100k, PC3 10k over 10k */
         { "digital-v4",    1000,  100000, 1, 10000, 10000, BOARD_REV_V4, 0 },
+        { "digital-v4r1", 1000, 100000, 1, 33000, 10000, BOARD_REV_V4R1, 0 },
         /* PA3 says v4 but PC3 is not what v4 has: run as v3 */
         { "v4, PC3 0 V",   1000,  100000, 0, 0, 0.0001, BOARD_REV_V3, 0 },
         { "v4, PC3 rail",  1000,  100000, 0, 0, 3300,   BOARD_REV_V3, 0 },
@@ -133,14 +134,14 @@ static void test_rev_gates(void)
     const board_caps_t z = *board_caps();
     CHECK(caps_v2(z) && !z.dac_quad && z.cal_set == BOARD_CAL_V2, "before init: as v2");
     static const int revs[] = { BOARD_REV_UNKNOWN, 1, BOARD_REV_V2, BOARD_REV_V3, BOARD_REV_V3R2,
-                                BOARD_REV_V4, 6, 99, -1 };
+                                BOARD_REV_V4, BOARD_REV_V4R1, 7, 99, -1 };
     for (unsigned i = 0; i < sizeof(revs) / sizeof(revs[0]); i++) {
         const int r = revs[i];
         const board_caps_t c = board_caps_for_rev(r);
         CHECK(r >= BOARD_REV_V3 ? caps_v3(c) : caps_v2(c), "rev %d v3 gates", r);
         CHECK(c.dac_quad == (r == BOARD_REV_V3R2), "rev %d dac_quad", r);
         const board_cal_set_t want = r == BOARD_REV_V3R2 ? BOARD_CAL_V3R2
-                                   : (r == BOARD_REV_V3 || r == BOARD_REV_V4) ? BOARD_CAL_V3 : BOARD_CAL_V2;
+                                   : (r == BOARD_REV_V3 || r == BOARD_REV_V4 || r == BOARD_REV_V4R1) ? BOARD_CAL_V3 : BOARD_CAL_V2;
         CHECK(c.cal_set == want, "rev %d cal_set %d, want %d", r, c.cal_set, want);
     }
 }
@@ -149,10 +150,11 @@ static void test_caps(void)
 {
     /* Before board_caps_init(): nothing new. */
     CHECK(caps_none(*board_caps()), "caps before init");
-    static const int old[] = { BOARD_REV_UNKNOWN, BOARD_REV_V2, BOARD_REV_V3, BOARD_REV_V3R2, 1, 6, 99, -1 };
+    static const int old[] = { BOARD_REV_UNKNOWN, BOARD_REV_V2, BOARD_REV_V3, BOARD_REV_V3R2, 1, 7, 99, -1 };
     for (unsigned i = 0; i < sizeof(old) / sizeof(old[0]); i++)
         CHECK(caps_none(board_caps_for_rev(old[i])), "rev %d has no v4 caps", old[i]);
     board_caps_t c = board_caps_for_rev(BOARD_REV_V4);
+    CHECK(!c.j1_isolation && board_caps_for_rev(BOARD_REV_V4R1).j1_isolation, "only v4r1 has J1 isolation");
     CHECK(c.vref_out && c.la_5v && c.la_clamps && c.pull_expanders && c.usb_sel && c.supply_3v3_1v8 && c.cn1_dac_swap && c.qspi_cs_ncs_pins && c.power_cycle && c.input_alert, "v4 caps");
 }
 

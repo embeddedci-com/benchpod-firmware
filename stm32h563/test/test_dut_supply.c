@@ -1,4 +1,4 @@
-/* test_dut_supply.c — host test for dut_supply.c: gated on board_caps()->supply_3v3_1v8, both rails on
+/* test_dut_supply.c — host test for dut_supply.c: gated on board_caps()->supply_3v3_1v8, both rails off
    at boot (level before mode), switchable.  Also the PE3/PE4 split with qspi_cs.c: on digital v4
    (both revision straps agree) they are the DUT supply enables and the quad bus chip-selects are
    on PB6/PC11; on every other revision (v3r3 and older, unknown, a misread) they stay the
@@ -49,7 +49,7 @@ int main(void)
 {
     /* Every revision but v4 (BOARD_REV_UNKNOWN is also what a failed strap read latches; 1, 6
        and 99 stand for a misread): PE3/PE4 stay the chip-selects, nothing touched, nothing present. */
-    static const int old[] = { BOARD_REV_UNKNOWN, BOARD_REV_V2, BOARD_REV_V3, BOARD_REV_V3R2, 1, 6, 99, -1 };
+    static const int old[] = { BOARD_REV_UNKNOWN, BOARD_REV_V2, BOARD_REV_V3, BOARD_REV_V3R2, 1, 7, 99, -1 };
     for (unsigned i = 0; i < sizeof old / sizeof old[0]; i++) {
         reset_qspi_cs();
         board_caps_init(old[i]);
@@ -77,12 +77,15 @@ int main(void)
     CHECK(DUT_3V3_EN_PIN != DUT_1V8_EN_PIN);
     CHECK(qspi_cs.flash_port != GPIOE && qspi_cs.psram_port != GPIOE);
 
-    /* v4: both on, levels written before the pins become outputs. */
+    /* v4: both off, levels written before the pins become outputs. */
     dut_supply_init();
     CHECK(dut_supply_present());
     CHECK(s_inits == 1 && s_init_at == 2);
     CHECK(s_init_port == GPIOE && s_init_pins == (GPIO_PIN_3 | GPIO_PIN_4));   /* PE4 3V3, PE3 1V8 */
-    CHECK((s_level & DUT_3V3_EN_PIN) && (s_level & DUT_1V8_EN_PIN));
+    CHECK(!(s_level & (DUT_3V3_EN_PIN | DUT_1V8_EN_PIN)));
+    CHECK(!dut_supply_get(DUT_SUPPLY_3V3) && !dut_supply_get(DUT_SUPPLY_1V8));
+    CHECK(dut_supply_set(DUT_SUPPLY_3V3, true) == 0);
+    CHECK(dut_supply_set(DUT_SUPPLY_1V8, true) == 0);
     CHECK(dut_supply_get(DUT_SUPPLY_3V3) && dut_supply_get(DUT_SUPPLY_1V8));
 
     /* Independent switching. */
