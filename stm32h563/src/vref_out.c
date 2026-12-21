@@ -88,13 +88,18 @@ void vref_out_init(void)
     __HAL_RCC_GPIOG_CLK_ENABLE();
     GPIO_InitTypeDef gp = {0};
     if (board_caps()->j1_isolation) {
-        /* PG5 controls an inverting FET. PG8=0 and PG5=0 gives MODE low,
-           PR1 high. Use a single GPIOG BSRR write before changing MODER. */
-        gp.Pin = VREF_SEL_PIN | VREF_MODE_PIN | VREF_5V_EN_PIN;
-        HAL_GPIO_WritePin(GPIOG, gp.Pin, GPIO_PIN_RESET);
+        /* PG5 controls an inverting FET. MODE (PE0) low and PG5 low give
+           MODE low, PR1 high: off, as R257 and R256 already hold it. Each
+           output level is set before its MODER, MODE first. */
+        __HAL_RCC_GPIOE_CLK_ENABLE();
         gp.Mode = GPIO_MODE_OUTPUT_PP;
         gp.Pull = GPIO_NOPULL;
         gp.Speed = GPIO_SPEED_FREQ_LOW;
+        gp.Pin = VREF_MODE_PIN;
+        HAL_GPIO_WritePin(VREF_MODE_PORT, VREF_MODE_PIN, GPIO_PIN_RESET);
+        HAL_GPIO_Init(VREF_MODE_PORT, &gp);
+        gp.Pin = VREF_SEL_PIN | VREF_5V_EN_PIN;
+        HAL_GPIO_WritePin(GPIOG, gp.Pin, GPIO_PIN_RESET);
         HAL_GPIO_Init(GPIOG, &gp);
         pin_mode(VREF_SENSE_PORT, VREF_SENSE_PIN, GPIO_MODE_ANALOG, GPIO_NOPULL);
         s_src = VREF_SRC_OFF;
@@ -124,7 +129,10 @@ int vref_out_set_source(vref_src_t src)
         if (src != VREF_SRC_BANK && src != VREF_SRC_5V && src != VREF_SRC_OFF) return -1;
         if (src == s_src) return 0;
         set_up(false);
-        HAL_GPIO_WritePin(GPIOG, VREF_MODE_PIN | VREF_SEL_PIN, GPIO_PIN_RESET);
+        /* MODE low first: from 5 V that passes the higher input (still
+           VREF_5V), then PR1 high shuts U67 down, then U68 off. */
+        HAL_GPIO_WritePin(VREF_MODE_PORT, VREF_MODE_PIN, GPIO_PIN_RESET);
+        HAL_GPIO_WritePin(GPIOG, VREF_SEL_PIN, GPIO_PIN_RESET);
         sw_5v(false);
         s_src = VREF_SRC_OFF;
         s_hold = false;
@@ -150,7 +158,7 @@ int vref_out_set_source(vref_src_t src)
             HAL_GPIO_WritePin(GPIOG, VREF_SEL_PIN, GPIO_PIN_SET);
             HAL_Delay(1);
         }
-        HAL_GPIO_WritePin(GPIOG, VREF_MODE_PIN, GPIO_PIN_SET);
+        HAL_GPIO_WritePin(VREF_MODE_PORT, VREF_MODE_PIN, GPIO_PIN_SET);
         s_src = src;
         s_switched_ms = HAL_GetTick();
         s_hold = true;
