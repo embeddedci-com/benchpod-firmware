@@ -130,6 +130,7 @@ int can_set_term(bool on)
 }
 
 bool can_get_term(void) { return s_term; }
+bool can_is_enabled(void) { return s_enabled; }
 
 /* ---- autonomous responder ----------------------------------------------- */
 
