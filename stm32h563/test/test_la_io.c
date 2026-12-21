@@ -17,6 +17,7 @@ static int checks, fails;
                                                    printf(__VA_ARGS__); printf("\n"); } } while (0)
 
 /* ---- fakes ---------------------------------------------------------------------------- */
+GPIO_TypeDef shim_gpioe;
 GPIO_TypeDef shim_gpiog;
 static vref_src_t g_src = VREF_SRC_BANK;
 static int g_vref_mv = 5000;     /* what pin 21 measures once it is on 5 V */

@@ -60,6 +60,7 @@
    direction and a strength per channel (board_caps.h has the list).  It has every v3
    capability, and everything that is v3 on a digital board stays as it is. */
 #define BOARD_REV_V4    5
+#define BOARD_REV_V4R1  6
 
 /* The strap voltage bands (mV), host-tested through board_rev_from_strap_mv(). */
 #define BOARD_REV_V3R2_MIN_MV  2450   /* nominal 2700 - 250 */
@@ -105,11 +106,13 @@ static inline bool board_rev_strap_says_v4(int mv, int vref_mv)
     return pm >= BOARD_REV_V4_MIN_PERMILLE && pm <= BOARD_REV_V4_MAX_PERMILLE;
 }
 
-/* The second strap (PF12) of a board whose first strap says v4: BOARD_REV_V4 inside its band,
+/* The second strap (PF12) of a board whose first strap says v4: BOARD_REV_V4 or BOARD_REV_V4R1 inside their bands,
    else BOARD_REV_V3 (not recognised: run as before v4).  rev2_mv < 0 = not read.  Pure. */
 static inline int board_rev_from_rev2_mv(int rev2_mv, int vref_mv)
 {
     int pm = board_rev_permille(rev2_mv, vref_mv);
+    /* R226 33k over R227 10k. Keep guard bands on both sides. */
+    if (pm >= 200 && pm <= 270) return BOARD_REV_V4R1;
     return (pm >= BOARD_REV2_V4_MIN_PERMILLE && pm <= BOARD_REV2_V4_MAX_PERMILLE)
            ? BOARD_REV_V4 : BOARD_REV_V3;
 }

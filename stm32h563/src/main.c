@@ -58,6 +58,7 @@
 #include "pod_policy.h"
 #include "cloud_extras.h"
 #include "wiring_store.h"
+#include "j1_profile.h"
 #include "adc_cal.h"
 #include "blob_store.h"
 #include "c3_image.h"
@@ -201,10 +202,10 @@ int main(void)
     qspi_cs_init();         /* quad bus chip-selects: PE3/PE4, or PB6/PC11 on digital v4 */
     fw_boot_init();         /* the loader's boot log: a trial image in safe mode rolls back */
     cal_data_use(board_caps()->cal_set);   /* DAC/ADC fits for this revision (cal_data.h) */
-    nrst_ctrl_init();       /* PF4 open-drain, released (no-op on v2)       */
+    nrst_ctrl_init();       /* DUT reset released (no-op on v2)       */
     usb_cc_init();          /* CC1/CC2 analog pins   (no-op on v2)          */
-    vref_out_init();        /* J1 pin 21 on the bank, 5 V off (digital v4 only) */
-    dut_supply_init();       /* J1 pins 17 (3.3 V) and 18 (1.8 V) on, as on older boards (v4 only) */
+    vref_out_init();        /* J1 pin 21 off on v4r1, bank on v4 */
+    dut_supply_init();       /* J1 pins 17 (3.3 V) and 18 (1.8 V) off until requested */
     /* Bring the I2C bus + expander outputs up FIRST, before the slower SPI/XSPI
        init, so every TCA9554 output is driven to its safe (OFF) state as early as
        possible.  Both expanders power up with pins high-Z and output latch 0xFF,
@@ -324,6 +325,7 @@ void boot_deferred_hw_init(void)
     dac_quad_boot();
     if (dac_limits_get()->enabled) (void)dac_limits_park_now();
     boot_guard_sub_done(BOOT_SUB_HW);
+    j1_profile_boot();
     boot_guard_set_hw_ready();
     boot_guard_stage(BOOT_STAGE_RUNNING);
     cloud_client_request_caps_resend();   /* a cloud session may have announced before this */

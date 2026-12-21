@@ -108,8 +108,8 @@ bool wiring_doc_json_object_ok(const uint8_t *t, size_t len) {
 }
 
 wiring_result_t wiring_doc_check(const wiring_index_t *idx, const wiring_op_t *op) {
-    if (!wiring_name_ok(op->name)) return WIRING_E_NAME;
-    int at = wiring_index_find(idx, op->name);
+    if (op->kind != WIRING_OP_CLEAR && !wiring_name_ok(op->name)) return WIRING_E_NAME;
+    int at = op->kind == WIRING_OP_CLEAR ? -1 : wiring_index_find(idx, op->name);
     switch (op->kind) {
     case WIRING_OP_PUT:
         if (op->json_len > WIRING_PROFILE_MAX) return WIRING_E_TOO_LARGE;
@@ -121,6 +121,7 @@ wiring_result_t wiring_doc_check(const wiring_index_t *idx, const wiring_op_t *o
         if (at < 0) return WIRING_E_NOT_FOUND;
         if ((uint8_t)at == idx->def) return WIRING_E_DEFAULT;
         return WIRING_OK;
+    case WIRING_OP_CLEAR: return WIRING_OK;
     case WIRING_OP_DEFAULT:
         return at < 0 ? WIRING_E_NOT_FOUND : WIRING_OK;
     }
@@ -131,7 +132,7 @@ static size_t rec_size(size_t name_len, size_t json_len) { return 1 + name_len +
 
 size_t wiring_doc_size_after(const wiring_index_t *idx, const wiring_op_t *op) {
     size_t n = WIRING_DOC_HDR;
-    int at = wiring_index_find(idx, op->name);
+    int at = op->kind == WIRING_OP_CLEAR ? -1 : wiring_index_find(idx, op->name);
     for (uint8_t i = 0; i < idx->count; i++) {
         if ((int)i == at && op->kind == WIRING_OP_DELETE) continue;
         size_t jl = ((int)i == at && op->kind == WIRING_OP_PUT) ? op->json_len : idx->e[i].len;
@@ -155,13 +156,14 @@ size_t wiring_doc_build(const uint8_t *old, const wiring_index_t *idx, const wir
                         uint8_t *out, size_t cap) {
     size_t need = wiring_doc_size_after(idx, op);
     if (need > cap) return 0;
-    int at = wiring_index_find(idx, op->name);
+    int at = op->kind == WIRING_OP_CLEAR ? -1 : wiring_index_find(idx, op->name);
     uint8_t count = 0, def = WIRING_NO_DEFAULT;
     size_t p = WIRING_DOC_HDR;
     for (uint8_t i = 0; i < idx->count; i++) {
         const wiring_entry_t *e = &idx->e[i];
         if ((int)i == at && op->kind == WIRING_OP_DELETE) continue;
-        bool is_def = op->kind == WIRING_OP_DEFAULT ? (int)i == at : i == idx->def;
+        bool is_def = op->kind != WIRING_OP_CLEAR &&
+                      (op->kind == WIRING_OP_DEFAULT ? (int)i == at : i == idx->def);
         if (is_def) def = count;
         if ((int)i == at && op->kind == WIRING_OP_PUT)
             p += put_rec(out + p, e->name, e->rev + 1u, op->json, op->json_len);
@@ -171,7 +173,6 @@ size_t wiring_doc_build(const uint8_t *old, const wiring_index_t *idx, const wir
     }
     if (at < 0 && op->kind == WIRING_OP_PUT) {
         p += put_rec(out + p, op->name, 1, op->json, op->json_len);
-        if (def == WIRING_NO_DEFAULT) def = count;   /* the first profile becomes the default */
         count++;
     }
     memcpy(out, k_magic, 4);

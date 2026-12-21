@@ -2938,8 +2938,8 @@ What the DUT gets from the pod has one name, `supply`, in every command, reply a
 | `"3v3"` | switched 3.3 V on J1 pin 17, BenchPod v4 only | load switch, limit about 1.45 A, reverse blocking | no |
 | `"1v8"` | switched 1.8 V on J1 pin 18, BenchPod v4 only | its own regulator | no |
 
-`"3v3"` and `"1v8"` come on at boot, so a DUT powered from J1 works as on older boards. They are
-independent of the eFuses and of every reset, so a target power cycle does not touch them. Older
+`"3v3"` and `"1v8"` start off on v4 and later with profile-aware firmware. The active
+profile can enable them independently at boot. Earlier firmware enabled both at boot. Older
 boards have both pins always on: the hw fact `supply_3v3_1v8` (`status` `hw`) says which pods can
 switch them, and `target_power` for `"3v3"` or `"1v8"` on any other pod is refused with `BP0092`.
 
@@ -2978,8 +2978,8 @@ Switches one target-power supply on or off (see [Target power supplies](#target-
 This is how a host powers the DUT before flashing/debugging it (the CLI's `flash --target-power`,
 for example, enables a supply, lets the target boot, then connects over SWD).
 
-State is **not** persisted: after a reset the 5v and external supplies return to off (3v3 and 1v8
-come on at boot, as on older boards).
+After a pod reset the 5v and external supplies return to off. The saved active profile
+determines initial switched auxiliary outputs. Direct overrides are temporary.
 
 #### Request
 
@@ -6951,15 +6951,28 @@ BP0048 while something else holds the storage bus.
 
 The pod keeps its wiring profiles (which board signal is on which LA channel, the I/O voltage, the
 power rail) itself, so every connection sees the same ones: LAN, USB and the cloud, from any
-computer (firmware 3.10.8 and later). Up to 16 named profiles of at most 4096 bytes of JSON each, 16 KB in all, and one of them
-is the default (the one a tool uses when it names none). Names are 1 to 40 characters: lowercase
+computer (firmware 3.10.8 and later). Up to 16 named profiles of at most 4096 bytes of JSON each, 16 KB in all. At most one
+is active as the default (the one a tool uses when it names none). Names are 1 to 40 characters: lowercase
 letters, digits and dashes, not starting with a dash. The SDK, CLI, MCP server and apps read and
 write them for you (`bp.load_wiring`, `bp.save_wiring`, `benchpod wiring`); this is the protocol
 underneath.
 
-The pod treats a profile as opaque JSON: it checks that it is one JSON object and, with firmware
-4.0.7 and later, the profile's target-power supply; the tools validate the rest. Every save gives
-the profile the next revision number.
+Saving a new profile leaves it inactive, including the first save. Activating a profile
+applies the saved settings immediately and at each normal boot, including profiles saved
+before an upgrade. Editing active electrical settings applies them on save. Deactivate to
+clear the boot selection without deleting anything. Explicit commands can override idle settings.
+
+When `wiring_list` reports `j1_profiles: true`, firmware owns boot restoration.
+Clients must not reapply a cached voltage on connection. A failed storage write after
+an electrical change leaves outputs passive. The previous selection remains stored for
+the next normal boot. Read back the selection before reconnecting a DUT.
+
+On v4 and later, `j1_3v3` (17), `j1_1v8` (18) and `can_enabled` (19–20 transceiver ready)
+are optional booleans, initially false. CAN start wakes the transceiver. Set `la_mv` to 1800,
+3300 or 5000 to drive REF (21) and enable digital I/O. Pulls need a voltage. Pin assignments
+alone do not drive signals. Pin 22 is released except during reset. Only v4.1 has hardware
+for REF off, signal isolation and CAN standby. Never connect a DUT supply to REF.
+Activation leaves main DUT power unchanged. Each save increments the profile revision.
 
 The supply is the profile's `supply` key: `"5v"`, `"external"`, and on a pod that switches them
 (hw fact `supply_3v3_1v8`) `"3v3"` and `"1v8"` (see [Target power supplies](#target-power-supplies)).
@@ -6992,15 +7005,16 @@ Send the pieces in order, starting at `offset` 0; the save happens with the last
 runs at a time for the whole pod: a new piece at offset 0 replaces an unfinished upload.
 `if_revision` (optional, on the first piece) is the revision you loaded, or 0 for a new name: when
 the pod's copy moved on since then the save is refused with `BP0009` instead of overwriting someone
-else's change. The first profile stored becomes the default.
+else's change. The first save leaves the default unset.
 
 ```json
 {"cmd":"wiring_delete","name":"nrf52840-dk"}  -> {"status":"ok","data":{"name":"nrf52840-dk","deleted":true}}
+{"cmd":"wiring_default","clear":true}           -> {"status":"ok","data":{"default":null}}
 {"cmd":"wiring_default"}                       -> {"status":"ok","data":{"default":"k66"}}
 {"cmd":"wiring_default","name":"nrf52840-dk"}  -> {"status":"ok","data":{"default":"nrf52840-dk"}}
 ```
 
-The default profile cannot be deleted (`BP0013`): make another one the default first. Reading never
+The default profile cannot be deleted (`BP0013`): deactivate or choose another first. Reading never
 touches the pod's flash bus. Saving, deleting and changing the default do, so they are refused with
 `BP0016` while the DAC runs or a capture holds the bus; stop the DAC first. A save survives a power
 loss: the pod keeps two copies and writes the older one. Refusals: `BP0006` (a missing value),

@@ -70,6 +70,7 @@ typedef struct {
 /* Set the termination GPIO to a safe default (off) and mark CAN down.  Called
    once at boot; does NOT bring up FDCAN (that happens lazily on can_configure). */
 void can_bus_init(void);
+void can_transceiver_set(bool normal);
 
 /* Bring up FDCAN1 with the given bitrate + mode and (re)apply termination.
    data_bitrate = 0: classic CAN.  data_bitrate > 0: CAN FD, with bit-rate

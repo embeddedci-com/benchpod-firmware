@@ -561,7 +561,10 @@ void handle_la_voltage(int conn_id, const char *json) {
     if (has_mv) {
         int rc = la_vccio_set_mv(atoi(mv_s));
         if (rc == -3) {
-            bp_err_vref_5v_missing(conn_id, (int32_t)vref_out_last_mv());
+            if (board_caps()->j1_isolation)
+                send_error(conn_id, "REF stayed off: check J1.21 for an existing supply, short or ADC fault");
+            else
+                bp_err_vref_5v_missing(conn_id, (int32_t)vref_out_last_mv());
             return;
         }
         if (rc == -2) {

@@ -4,6 +4,7 @@
  * and that a corrupt document reads as empty.
  */
 #include "wiring_doc.h"
+#include "j1_profile.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -67,9 +68,9 @@ static void test_put_default_revisions(void) {
     reset();
     CHECK(g_idx.count == 0 && g_idx.def == WIRING_NO_DEFAULT);
     CHECK(apply(WIRING_OP_PUT, "default", "{\"la_mv\":3300}") == WIRING_OK);
-    CHECK(g_idx.count == 1 && g_idx.def == 0 && g_idx.e[0].rev == 1);   /* first = default */
+    CHECK(g_idx.count == 1 && g_idx.def == WIRING_NO_DEFAULT && g_idx.e[0].rev == 1);
     CHECK(apply(WIRING_OP_PUT, "k66", "{\"la_mv\":1800}") == WIRING_OK);
-    CHECK(g_idx.count == 2 && g_idx.def == 0 && g_idx.e[1].rev == 1);
+    CHECK(g_idx.count == 2 && g_idx.def == WIRING_NO_DEFAULT && g_idx.e[1].rev == 1);
     CHECK(apply(WIRING_OP_PUT, "default", "{\"la_mv\":3300,\"uart_baud\":9600}") == WIRING_OK);
     CHECK(g_idx.e[wiring_index_find(&g_idx, "default")].rev == 2);
     CHECK(!strcmp(json_of("default"), "{\"la_mv\":3300,\"uart_baud\":9600}"));
@@ -77,11 +78,15 @@ static void test_put_default_revisions(void) {
     CHECK(apply(WIRING_OP_DEFAULT, "k66", NULL) == WIRING_OK);
     CHECK(!strcmp(g_idx.e[g_idx.def].name, "k66"));
     CHECK(g_idx.e[wiring_index_find(&g_idx, "k66")].rev == 1);   /* default does not bump */
+    CHECK(apply(WIRING_OP_CLEAR, "", NULL) == WIRING_OK);
+    CHECK(g_idx.def == WIRING_NO_DEFAULT && g_idx.count == 2);
+    CHECK(apply(WIRING_OP_PUT,"third","{}")==WIRING_OK && g_idx.def==WIRING_NO_DEFAULT);
 }
 
 static void test_delete(void) {
     reset();
     apply(WIRING_OP_PUT, "default", "{}");
+    apply(WIRING_OP_DEFAULT, "default", NULL);
     apply(WIRING_OP_PUT, "a", "{\"x\":1}");
     apply(WIRING_OP_PUT, "b", "{\"x\":2}");
     CHECK(apply(WIRING_OP_DELETE, "default", NULL) == WIRING_E_DEFAULT);
@@ -205,7 +210,27 @@ static void test_supply(void) {
     CHECK(supply_of("{\"supply\":\"3v3\"}", NULL, bad) == WIRING_SUPPLY_OK);            /* out may be NULL */
 }
 
+static void test_j1(void) {
+    j1_profile_t p;
+#define PARSE(s) j1_profile_parse((const uint8_t *)(s), strlen(s), &p)
+    CHECK(PARSE("{}") && !p.mv && !p.aux_1v8 && !p.aux_3v3 && !p.can);
+    CHECK(PARSE("{\"supply\":\"3v3\",\"la_mv\":null,\"pins\":[{\"j1_1v8\":true}]}") && !p.aux_1v8 && !p.aux_3v3);
+    CHECK(PARSE("{\"j1_3v3\":true,\"j1_1v8\":false,\"can_enabled\":true}") && p.can && p.aux_3v3 && !p.aux_1v8);
+    CHECK(PARSE("{\"la_mv\":3300,\"pulls\":[1,7]}") && p.up == 65 && p.down == 0);
+    CHECK(PARSE("{\"la_mv\":1800,\"pulls\":{\"14\":\"down\",\"7\":\"up\"}}") && p.up == 64 && p.down == 8192);
+    CHECK(!PARSE("{\"j1_3v3\":\"true\"}"));
+    CHECK(!PARSE("{\"j1_1v8\":false,\"j1_1v8\":true}"));
+    CHECK(!PARSE("{\"vref\":\"dut\"}"));
+    CHECK(!PARSE("{\"la_mv\":2500}"));
+    CHECK(!PARSE("{\"pulls\":[1]}"));
+    CHECK(!PARSE("{\"la_mv\":5000,\"pulls\":[15]}"));
+    CHECK(!PARSE("{\"la_mv\":5000,\"pulls\":[1,1]}"));
+    CHECK(!p.mv && !p.up && !p.down);
+#undef PARSE
+}
+
 int main(void) {
+    test_j1();
     test_supply();
     test_la_mv();
     test_vref();

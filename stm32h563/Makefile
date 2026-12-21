@@ -190,6 +190,8 @@ C_SOURCES := \
   src/b64url.c \
   src/bp_json.c \
   src/bp_errors.c \
+  src/j1_apply.c \
+  src/j1_profile.c \
   src/wiring_doc.c \
   src/wiring_store.c \
   src/command_handler_wiring.c \
