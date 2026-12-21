@@ -114,14 +114,16 @@ static void run_ms(double ms) { for (double e = t_s + ms / 1e3; t_s < e; ) step(
 void HAL_GPIO_WritePin(GPIO_TypeDef *port, uint32_t pin, GPIO_PinState s)
 {
     if (port == LA_CONNECT_PORT && pin == LA_CONNECT_PIN) lines = s;
-    if (port != GPIOG) return;
-    if (board_caps()->j1_isolation) {
-        /* One BSRR write reaches MODE at once but PR1 only after Q3, so MODE
-           goes first, then PR1, then U68's enable. After each: off, the bank
-           with U68 off, or 5 V with U68 on (automatic then passes VREF_5V). */
-        if (pin & VREF_MODE_PIN) mode = s;
+    /* U67's state after every change: off, the bank with U68 off, or 5 V
+       with U68 on (automatic then passes VREF_5V). MODE is on its own port;
+       within one GPIOG write PR1 goes before U68's enable (Q3 lags PG5). */
+    if (board_caps()->j1_isolation && port == VREF_MODE_PORT && (pin & VREF_MODE_PIN)) {
+        mode = s;
         CHECK(mode || sel_bank_ || en_5v, "automatic selection only with U68 on");
         CHECK(!(mode && sel_bank_ && en_5v), "never the bank on pin 21 with U68 on");
+    }
+    if (port != GPIOG) return;
+    if (board_caps()->j1_isolation) {
         if (pin & VREF_SEL_PIN) sel_bank_ = !s;
         CHECK(mode || sel_bank_ || en_5v, "automatic selection only with U68 on");
         CHECK(!(mode && sel_bank_ && en_5v), "never the bank on pin 21 with U68 on");

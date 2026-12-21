@@ -137,13 +137,14 @@
  * LA bank Vio control
  *   PG3 = /LA_VCCIO_SWITCH (-> TPS2116 mux),  PG4 = /LA_VCCIO_ST (status)
  * ------------------------------------------------------------------------- */
-/* v4r1 only. PG5 high pulls PR1 low through Q3. PF4 high sinks reset via Q7. */
-#define VREF_MODE_PORT GPIOG
-#define VREF_MODE_PIN GPIO_PIN_8
-#define CAN_STB_PORT GPIOG
-#define CAN_STB_PIN GPIO_PIN_2
+/* v4r1 only. PE0 = REF_MODE (U67 MODE), PE5 = CAN_STB, PE7 = LA_CONNECT.
+   PG5 high pulls PR1 low through Q3. PF4 high sinks reset via Q7. */
+#define VREF_MODE_PORT GPIOE
+#define VREF_MODE_PIN GPIO_PIN_0
+#define CAN_STB_PORT GPIOE
+#define CAN_STB_PIN GPIO_PIN_5
 #define LA_CONNECT_PORT GPIOE
-#define LA_CONNECT_PIN GPIO_PIN_5
+#define LA_CONNECT_PIN GPIO_PIN_7
 #define LA_VCCIO_SW_PORT             GPIOG
 #define LA_VCCIO_SW_PIN              GPIO_PIN_3
 #define LA_VCCIO_ST_PORT             GPIOG
@@ -249,7 +250,7 @@
  *   The bank's own mux (U8) gets its 3.3 V input (+3V3_LA) from +3V3 through a current-limited
  *   SY6280 (about 0.68 A, always on, no MCU pin): a short on pin 21 at 3.3 V takes the LA bank
  *   down with it, not the MCU's +3V3.
- *   v4r1: PG8 high enables U67 and PG5 high selects 5 V via Q3. Both low = off.
+ *   v4r1: PE0 high enables U67 and PG5 high selects 5 V via Q3. Both low = off.
  *   v4: PG5 VREF_SEL  -> U67 PR1, R208 100 k to +3V3: high or released = VIN1 (follow the bank),
  *                    low = VIN2 (5 V).  [MCU pin 90]
  *   PG6 VREF_5V_EN -> U68 EN, R209 100 k to GND: high = 5 V switch on.  [MCU pin 91]
