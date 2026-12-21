@@ -187,7 +187,7 @@ module engine_block #(
     wire [4:0]  spi_flags;
     wire [3:0]  spi_sck_ch, spi_mosi_ch, spi_miso_ch, spi_cs_ch_arg;
     wire [6:0]  spi_half;
-    wire        spi_mode, spi_busy, swd_cs_on, swd_cs_val;
+    wire        spi_mode, spi_busy, swd_cs_on, swd_cs_val, swd_cs_spi;
     wire [3:0]  swd_in_ch, swd_cs_ch;
     wire        swd_feed_q, q_cfg_stb;
     wire [5:0]  q_cfg_half;
@@ -450,7 +450,7 @@ module engine_block #(
     assign spi_mode = 1'b0; assign spi_busy = 1'b0; assign q_done = 8'd0; assign q_flags = 8'd0;
     assign swd_clk_ch = 4'd0; assign swd_clk_val = 1'b0; assign swd_clk_oe = 1'b0;
     assign swd_dio_ch = 4'd0; assign swd_dio_val = 1'b0; assign swd_dio_oe = 1'b0;
-    assign swd_in_ch = 4'd0; assign swd_cs_ch = 4'd0; assign swd_cs_val = 1'b1; assign swd_cs_on = 1'b0;
+    assign swd_in_ch = 4'd0; assign swd_cs_ch = 4'd0; assign swd_cs_val = 1'b1; assign swd_cs_on = 1'b0; assign swd_cs_spi = 1'b0;
 `else
 `ifdef HAS_DAC_LOOP
     localparam SWD_HAS_JTAG = 1;
@@ -475,7 +475,7 @@ module engine_block #(
         .spi_mode(spi_mode), .spi_busy(spi_busy), .q_done(q_done), .q_flags(q_flags),
         .clk_ch(swd_clk_ch), .clk_val(swd_clk_val), .clk_oe(swd_clk_oe),
         .dio_ch(swd_dio_ch), .dio_val(swd_dio_val), .dio_oe(swd_dio_oe),
-        .in_ch(swd_in_ch), .cs_ch(swd_cs_ch), .cs_val(swd_cs_val), .cs_on(swd_cs_on)
+        .in_ch(swd_in_ch), .cs_ch(swd_cs_ch), .cs_val(swd_cs_val), .cs_on(swd_cs_on), .cs_spi(swd_cs_spi)
     );
 `endif
 
@@ -491,7 +491,7 @@ module engine_block #(
         .swd_active(swd_armed),
         .swd_clk_ch(swd_clk_ch), .swd_clk_val(swd_clk_val), .swd_clk_oe(swd_clk_oe),
         .swd_dio_ch(swd_dio_ch), .swd_dio_val(swd_dio_val), .swd_dio_oe(swd_dio_oe),
-        .swd_cs_active(swd_cs_on), .swd_cs_ch(swd_cs_ch), .swd_cs_val(swd_cs_val),
+        .swd_cs_active(swd_cs_on), .swd_cs_spi(swd_cs_spi), .swd_cs_ch(swd_cs_ch), .swd_cs_val(swd_cs_val),
         .la(la), .la_in(la_in)
     );
 

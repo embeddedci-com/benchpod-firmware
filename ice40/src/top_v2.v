@@ -825,6 +825,7 @@ module top (
         .psram_io0(psram_io0), .psram_io1(psram_io1), .psram_io2(psram_io2), .psram_io3(psram_io3));
 
     // ---- shared signal-engine control plane (v2: 14 LA channels; GATEWARE_VERSION below) ----
+    // GATEWARE_VERSION 77 stages SPI CS data around output enable. No wire protocol change.
     // GATEWARE_VERSION 75 adds opt-in edge phase and ADC periods down to 54 clocks.
     // GATEWARE_VERSION 74 simplifies command length loading. No protocol or clock changes.
     // GATEWARE_VERSION 73 reduces logic use with the v72 wire protocol. v72 rejects incomplete STROBE_ARM lists before replay.
@@ -1368,7 +1369,7 @@ module top (
     wire mcu_strobe_i = (mcu_strobe === 1'b1);   // benches that leave the pin unconnected
 `endif
     wire strobe_edge_sel, strobe_edge_hit;   // v71: BUSY shows the edge latch (see the busy assign)
-    engine_block #(.N(14), .GATEWARE_VERSION(8'd76), .FEATURES(IMG_FEATURES)) engines_i (
+    engine_block #(.N(14), .GATEWARE_VERSION(8'd77), .FEATURES(IMG_FEATURES)) engines_i (
         .clk(clk), .rst(rst),
         .sck(sck), .mosi(mosi), .miso(miso), .csn(csn),
         .la(la), .mcu_strobe(mcu_strobe_i), .la_half(la48_b),

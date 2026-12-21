@@ -303,14 +303,14 @@ $(OUT).bin: $(OUT).asc
 # different netlist (USE_DEEP_REPLAY), so each needs its OWN placing+clk48 seed.
 # NOTE: keep these assignments free of trailing comments — the value is compared against the
 # seed actually used, and make would keep the trailing whitespace in it.
-# v76, Yosys 0.71, pinned clkdiv. All three first choices pass
-# the preferred gates on macOS and Linux (sweep 49612782575).
-SEED_LOOP ?= 26
-SEED_LOOP_FALLBACK ?= 15 8
-SEED_DEEP ?= 51
-SEED_DEEP_FALLBACK ?= 5 1
-SEED_EMU ?= 7
-SEED_EMU_FALLBACK ?= 8 3 5
+# v77, pinned clkdiv. First choices and fallbacks pass strict timing on
+# macOS and Linux (sweeps 50722330097 and 50724043908).
+SEED_LOOP ?= 13
+SEED_LOOP_FALLBACK ?= 45 53
+SEED_DEEP ?= 10
+SEED_DEEP_FALLBACK ?= 72 111
+SEED_EMU ?= 32
+SEED_EMU_FALLBACK ?= 50 20 28
 MULTI = $(OUT)_multi.bin
 
 # Compare per-image settings directly. Make 3.81 can see two writes
