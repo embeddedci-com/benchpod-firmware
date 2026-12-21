@@ -315,7 +315,8 @@ const char *adc_cal_src_name(int src);
 int         adc_cal_src_index(const char *name);
 
 /* Remove the per-pod calibration (flash and active copy), or one part of it: "offset", "dac"
-   or "adc" (the gains, the low range's included) (NULL = all). 0 on success, -1 failed, -2 unknown part. */
+   or "adc" (the gains, the low range's included) (NULL = all). 0 on success, -1 failed, -2 unknown part,
+   -3 module save failed, -4 legacy offset backup failed after saving. */
 int adc_cal_clear(void);
 int adc_cal_clear_part(const char *part);
 

@@ -143,7 +143,7 @@ static bool bipolar_ok(const bipolar_curve_t *p) {
 
 /* The record turned into what the readers use, with the compiled fits of the running firmware.
    false = something in it is out of range (nothing is changed then). */
-static bool derive(const adc_cal_t *r) {
+static bool derive(const adc_cal_t *r, bool publish) {
     if (r->bipolar.count) {
         const bipolar_curve_t *p = &r->bipolar;
         if (!(r->dac_set & 4) || !bipolar_ok(p) ||
@@ -179,6 +179,7 @@ static bool derive(const adc_cal_t *r) {
         if (!low_gain_ok(g)) return false;
         gain_low = (float)g;
     }
+    if (!publish) return true;
     s_der.offset_v = offset;
     s_der.gain_low = gain_low;
     memcpy(s_der.dac, dac, sizeof(dac));
@@ -193,7 +194,7 @@ static bool record_empty(const adc_cal_t *r) { return !r->comp_hf_dc_e4 && !r->z
 static void derive_nothing(void) {
     adc_cal_t empty;
     memset(&empty, 0, sizeof(empty));
-    (void)derive(&empty);
+    (void)derive(&empty, true);
 }
 
 /* The version-1 copy of a record: the offset in uV from its zero and the current cal1 fit. */
@@ -229,8 +230,10 @@ static int mirror_save(const adc_cal_t *rec) {
 
 /* Save a record (the version-2 or -3 record, then its version-1 copy, then the module copy) and use it.
    An empty record clears the stores instead. The record has passed derive() already.
-   0, -1 = the pod's flash failed (nothing changed), -2 = saved on the pod but not on the module. */
+   0, -1 = the pod's flash failed (nothing changed), -2 = saved on the pod but not on the module,
+   -4 = saved and active but the downgrade copy failed. */
 static int commit(const adc_cal_t *rec) {
+    int backup = 0;
     if (record_empty(rec)) {
         if (ab_store_clear(&s_store) != 0) return -1;
     } else {
@@ -238,18 +241,21 @@ static int commit(const adc_cal_t *rec) {
         ab_store_t store = s_store;
         if (!rec->bipolar.count) store.version = 2;
         if (ab_store_save(&store, rec, rec->bipolar.count ? sizeof(*rec) : ADC_CAL_V2_SIZE) != 0) return -1;
-        if (ab_store_save(&s_store_v1, &v1, sizeof(v1)) != 0) return -1;
+        /* The full record is durable now. Even if the downgrade copy fails,
+           keep RAM and the module in sync with what a reboot will load. */
+        backup = ab_store_save(&s_store_v1, &v1, sizeof(v1));
     }
-    (void)derive(rec);
+    (void)derive(rec, true);
     s_from = record_empty(rec) ? ADC_CAL_FROM_NONE : s_mirror ? ADC_CAL_FROM_MODULE : ADC_CAL_FROM_POD;
     if (mirror_save(rec) != 0) {
         if (!record_empty(rec)) s_from = ADC_CAL_FROM_POD;
         return -2;
     }
-    return 0;
+    return backup ? -4 : 0;
 }
 
 static const char *commit_msg(int rc) {
+    if (rc == -4) return "calibrate: saved and active, but the legacy offset backup failed";
     return rc == -2 ? "calibrate: saved on the pod, but not in the analog module's EEPROM (is the module "
                       "plugged in and powered?)"
                     : "calibrate: could not save to flash";
@@ -258,9 +264,7 @@ static const char *commit_msg(int rc) {
 /* Check a changed record and save it. NULL = done, else why not (range_msg when it is out of
    range). The old calibration stays in use on a refusal. */
 static const char *apply(const adc_cal_t *rec, const char *range_msg) {
-    adc_cal_t keep = s_rec;
-    if (!derive(rec)) return range_msg;
-    (void)derive(&keep);   /* derive() made it current: back to the old one until it is saved */
+    if (!derive(rec, false)) return range_msg;
     int rc = commit(rec);
     return rc == 0 ? NULL : commit_msg(rc);
 }
@@ -555,7 +559,7 @@ int adc_cal_load(void) {
     s_mirror_ok = false;
     int mrc = (s_mirror && s_mirror->load) ? s_mirror->load(&mod) : -2;
     if (mrc == 0 && !record_empty(&mod)) {
-        if (derive(&mod)) {
+        if (derive(&mod, true)) {
             s_from = ADC_CAL_FROM_MODULE;
             s_mirror_ok = true;
             LOG_I("[adc-cal] calibration from the analog module's EEPROM\n");
@@ -569,7 +573,7 @@ int adc_cal_load(void) {
         derive_nothing();
         return -1;
     }
-    if (!derive(&rec)) {
+    if (!derive(&rec, true)) {
         LOG_W("[adc-cal] stored calibration out of range, ignored\n");
         derive_nothing();
         return -1;

@@ -43,6 +43,7 @@ static void calibrate_write(int conn_id, const char *json) {
     char v[16] = {0};
     if (json_get_value(json, "clear", v, sizeof(v)) && strcmp(v, "false") != 0) {
         int rc = strcmp(v, "true") == 0 ? adc_cal_clear() : adc_cal_clear_part(v);
+        if (rc == -4) { send_error(conn_id, "calibrate: cleared but the legacy offset backup failed"); return; }
         if (rc == -2) { send_error(conn_id, "calibrate: clear must be true, offset, dac or adc"); return; }
         if (rc != 0) { send_error(conn_id, "could not clear the calibration"); return; }
         cloud_client_request_caps_resend();
