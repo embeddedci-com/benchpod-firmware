@@ -1132,6 +1132,19 @@ below the 52 MHz preference and 1.94 MHz above the mandatory limit.
 All selected and fallback seeds pass strict gates on both platforms.
 
 The SPI bench checks modes 0–3, both initial bit levels, re-arm and JTAG
-reuse on loop and deep. The LA bank proof covers all 14 channels. These
-are offline results. The pinned release images still require separate
-hardware qualification and promotion for v77.
+reuse on loop and deep. The LA bank proof covers all 14 channels.
+
+### v77 hardware qualification
+
+The promoted images match the SHA-256 digests read from the three slots
+on a v4 pod running firmware 4.2.1. All three images loaded and passed
+16- and 128-word PSRAM checks. Emulation coverage was limited to image
+switching and PSRAM.
+
+With a 3.3 V H753 slave in mode 0, loop and deep each passed 78 full-duplex
+eight-byte frames at rates from 200 kHz to 6 MHz. Each image passed 16
+first transfers with the slave armed before bus setup and three with the
+bus set up first, each after a separate USB power enable. The slave
+confirmed every received byte and reported zero SPI errors. The v76 loop
+control also passed all 16 first transfers and 16 retries. The earlier
+first-bit error did not recur on either version, so its cause remains open.
