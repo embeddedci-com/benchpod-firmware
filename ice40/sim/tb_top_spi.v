@@ -4,12 +4,12 @@
 // The host side is the real link: SPI_ARM / SPI_CS / SPI_STATUS / SWD_FEED / SWD_READ go
 // through the SPI pads, spi_slave and cmd_dispatch.  The target side is a behavioural
 // W25Q-style flash on four LA pads (JEDEC ID, RDSR with a busy WIP bit, WREN, page
-// program, 4 KB sector erase, read), whose MISO answers late (MISO_DELAY after SCK falls,
+// program, 4 KB sector erase, read), whose MISO answers late (MISO_DELAY after the shift edge,
 // the flash's tCLQV plus the 330 R and cable) to check the engine samples after the
 // synchroniser, not before.
 //
 // Checked on the pins, not only the data:
-//   * MOSI is stable for >= one clk before every SCK rise, and does not change within
+//   * MOSI is stable for >= one clk before each sample edge, and does not change within
 //     10 ns after it (target setup / hold);
 //   * every SCK high and low phase inside CS lasts >= half clk (the rate we asked for);
 //   * CS is driven high (released) after SPI_ARM, and high-Z again after SWD_ARM / DISARM;
@@ -17,6 +17,7 @@
 // Second run with different parameters (AGENTS.md): re-armed on other channels, mode 3 and
 // half = 40, where the engine is slower than the link so the queue actually fills.  Then
 // SWD_ARM on the same engine must drive plain SWD again, and DISARM clears SPI_STATUS.
+// Modes 1 and 2 sample on falling edges. JTAG reuses the CS pad for TMS.
 //
 // Run:  make spitest
 // ============================================================================
@@ -58,6 +59,42 @@ module tb_top_spi;
 
     integer errors = 0;
 
+    // Check the inputs sampled by the real SB_IO registers. Watching the
+    // resolved LA net alone misses simultaneous data/OE changes in zero-delay
+    // simulation. Use engine ownership, independent of the pad sequencer.
+    wire [13:0] pad_oe = dut.engines_i.la_bank_i.eff_oe;
+    wire [13:0] pad_data = dut.engines_i.la_bank_i.eff_out;
+    wire [13:0] cs_mask = dut.engines_i.swd_cs_on ?
+                          (14'b1 << dut.engines_i.swd_cs_ch) : 14'b0;
+    reg [13:0] last_cs = 0, last_data = 0;
+    reg testing_jtag = 0;
+    integer preloads = 0, releases = 0, tms_cycles = 0;
+    always @(posedge dut.clk) begin
+        if (testing_jtag) begin
+            if (cs_mask != 0) begin
+                tms_cycles = tms_cycles + 1;
+                if ((pad_oe & cs_mask) !== cs_mask ||
+                    (pad_data & cs_mask) !== (dut.engines_i.swd_cs_val ? cs_mask : 14'b0))
+                    $fatal(1, "TMS delayed or changed");
+            end else if (pad_oe[11] !== 0)
+                $fatal(1, "TMS drive after JTAG disarm");
+        end else begin
+            if (|(cs_mask & ~last_cs)) begin
+                preloads = preloads + 1;
+                if ((pad_oe & cs_mask) !== 0 || (pad_data & cs_mask) !== cs_mask)
+                    $fatal(1, "CS must preload high with driver off");
+            end else if (cs_mask != 0 && (pad_oe & cs_mask) !== cs_mask)
+                $fatal(1, "CS must stay driven after preload");
+            if (|(last_cs & ~cs_mask)) begin
+                releases = releases + 1;
+                if ((pad_oe & last_cs) !== 0 || (pad_data & last_cs) !== (last_data & last_cs))
+                    $fatal(1, "CS changed data on driver release");
+            end
+            last_cs <= cs_mask;
+            last_data <= pad_data;
+        end
+    end
+
     // ------------------------------------------------------------------------
     // Behavioural SPI flash on runtime-selected LA channels (0-based).
     // ------------------------------------------------------------------------
@@ -66,6 +103,16 @@ module tb_top_spi;
     wire    F_SCK  = la[f_sck];
     wire    F_MOSI = la[f_mosi];
     wire    F_CS   = la[f_cs];
+    // Normalize the clock so that the target always samples on a rising
+    // flash_clk. Mode 1 and 2 sample on falling physical SCK edges.
+    reg invert_flash_clock = 0;
+    reg [7:0] first_reply = 0;
+    wire flash_clk = F_SCK ^ invert_flash_clock;
+    integer tms_edges = 0;
+    always @(posedge F_SCK) if (testing_jtag) begin
+        if (F_CS !== tms_edges[0]) $fatal(1, "wrong TMS at TCK rise");
+        tms_edges = tms_edges + 1;
+    end
     reg     f_out = 1'b0, f_oe = 1'b0;
     generate
         for (gi = 0; gi < 14; gi = gi + 1) begin : g_miso
@@ -86,10 +133,17 @@ module tb_top_spi;
     realtime t_rise = 0, t_fall = 0, t_mosi = 0;
     realtime min_hi = 1e9, min_lo = 1e9;
 
-    always @(negedge F_CS) begin
-        nbits = 0; nbytes = 0; out_sr = 8'h00; f_oe = 1'b1;
+    always @(negedge F_CS) if (!testing_jtag) begin
+        nbits = 0; nbytes = 0; f_oe = 1'b1;
+        // CPHA=0 must present bit seven before the first clock. CPHA=1
+        // launches it on the first shift edge instead.
+        out_sr = first_reply;
+        if (!flash_clk) begin
+            f_out <= #(MISO_DELAY) first_reply[7];
+            out_sr = {first_reply[6:0], 1'b0};
+        end
     end
-    always @(posedge F_CS) begin
+    always @(posedge F_CS) if (!testing_jtag) begin
         f_oe = 1'b0;
         // A write finishes on CS rising after a whole number of bytes.
         if (opcode == 8'h02 || opcode == 8'h20) begin
@@ -99,17 +153,17 @@ module tb_top_spi;
         opcode = 8'h00;
     end
 
-    always @(F_MOSI) if (!F_CS) begin
+    always @(F_MOSI) if (!F_CS && !testing_jtag) begin
         if ($realtime - t_rise < 10) begin
-            $display("FAIL: MOSI changed %0t ns after SCK rose (hold)", $realtime - t_rise);
+            $display("FAIL: MOSI changed %0t ns after sample edge (hold)", $realtime - t_rise);
             errors = errors + 1;
         end
         t_mosi = $realtime;
     end
 
-    always @(posedge F_SCK) if (!F_CS) begin
+    always @(posedge flash_clk) if (!F_CS && !testing_jtag) begin
         if ($realtime - t_mosi < CLK_NS - 1) begin
-            $display("FAIL: MOSI set up only %0t ns before SCK rose", $realtime - t_mosi);
+            $display("FAIL: MOSI set up only %0t ns before sample edge", $realtime - t_mosi);
             errors = errors + 1;
         end
         if (nbits > 0 && $realtime - t_fall < min_lo) min_lo = $realtime - t_fall;
@@ -146,7 +200,7 @@ module tb_top_spi;
         end
     end
 
-    always @(negedge F_SCK) if (!F_CS) begin
+    always @(negedge flash_clk) if (!F_CS && !testing_jtag) begin
         if (nbits > 0 && $realtime - t_rise < min_hi) min_hi = $realtime - t_rise;
         t_fall = $realtime;
         f_out <= #(MISO_DELAY) out_sr[7];
@@ -263,6 +317,21 @@ module tb_top_spi;
         end
     endtask
 
+    // Give the normally unspecified command-byte response a known value.
+    // Use opposite MSBs on consecutive selects, with MOSI held low.
+    task first_byte(input [7:0] value);
+        begin
+            first_reply = value;
+            cmd_arg1(8'h56, 1);
+            txb[0] = 0;
+            xfer(1);
+            cmd_arg1(8'h56, 0);
+            check(rxb[0], value, "first response byte");
+            if (nbits != 8 || in_sr !== 0) $fatal(1, "wrong clocks or MOSI on first byte");
+            first_reply = 0;
+        end
+    endtask
+
     task jedec_id(input [255:0] tag);
         begin
             cmd_arg1(8'h56, 8'h01);
@@ -328,6 +397,8 @@ module tb_top_spi;
         cmd1(8'h57, r); check(r, 8'h01, "SPI_STATUS armed");
         pin(la[5], 1'b1, "CS driven high after SPI_ARM");
         pin(la[2], 1'b0, "SCK idles low in mode 0");
+        first_byte(8'h55);
+        first_byte(8'hAA);
         jedec_id("mode 0 half 2");
         program_and_verify(16'h0100, 16, 8'h11);
         program_and_verify(16'h0200, 256, 8'h3C);     // a full page: 260-byte feed
@@ -348,6 +419,8 @@ module tb_top_spi;
         pin(la[8], 1'b1, "SCK idles high in mode 3");
         pin(la[11], 1'b1, "new CS driven high");
         pin(la[5], 1'b0, "old CS released");
+        first_byte(8'h55);
+        first_byte(8'hAA);
         jedec_id("mode 3 half 40");
         program_and_verify(16'h0300, 32, 8'h5A);
         pin(la[8], 1'b1, "SCK back at idle high");
@@ -364,8 +437,47 @@ module tb_top_spi;
         cmd0(8'h53);
         cmd1(8'h03, r); check(r & 8'h10, 8'h00, "STATUS after DISARM");
 
+        // Same CS/TMS pin, first as SPI in both inverted-clock modes.
+        // The flash samples on the falling edge in these modes.
+        invert_flash_clock = 1;
+        spi_arm(8, 9, 10, 11, 2, 8'h02);
+        pin(F_SCK, 0, "mode 1 idle");
+        pin(F_CS, 1, "mode 1 released");
+        first_byte(8'h55);
+        first_byte(8'hAA);
+        jedec_id("mode 1 half 2");
+        check_rates;
+        cmd0(8'h53);
+        spi_arm(8, 9, 10, 11, 3, 8'h03);
+        pin(F_SCK, 1, "mode 2 idle");
+        pin(F_CS, 1, "mode 2 released");
+        first_byte(8'h55);
+        first_byte(8'hAA);
+        jedec_id("mode 2 half 3");
+        check_rates;
+        cmd_arg1(8'h56, 1);
+        pin(F_CS, 0, "held before disarm");
+        cmd0(8'h53);
+        if (preloads != 4 || releases != 4) $fatal(1, "missing CS handoff");
+
+        // JTAG uses the CS slot as TMS. Check every pad cycle from ARM
+        // through low/high TMS sequences to DISARM, including the first.
+        f_oe = 0;
+        testing_jtag = 1;
+        spi_arm(8, 9, 10, 11, 2, 8'h08);
+        pin(F_CS, 1, "TMS idle");
+        cs_lo;
+        spi_byte(8'h51, junk); spi_byte(4, junk); spi_byte(0, junk);
+        spi_byte(8'h01, junk); spi_byte(0, junk);
+        spi_byte(8'h41, junk); spi_byte(1, junk);
+        cs_hi;
+        #2000;
+        cmd0(8'h53);
+        if (!tms_cycles || tms_edges != 2) $fatal(1, "missing JTAG cycles");
+        pin(F_CS, 0, "TMS released to test pulldown");
+
         if (errors == 0)
-            $display("PASS tb_top_spi: SPI master reads ID, programs, erases and reads a flash in modes 0 and 3, re-arms, hands back to SWD");
+            $display("PASS tb_top_spi: SPI master reads ID, programs, erases and reads a flash in modes 0 and 3, reads ID in 1 and 2, checks CS, SWD and JTAG");
         else
             $display("FAIL tb_top_spi: %0d error(s)", errors);
         $finish;

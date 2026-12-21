@@ -186,6 +186,12 @@ channel indices (nRESET is the pod's own pin since v37), decodes OpenOCD
 `remote_bitbang` batches, and since v45 also runs whole SWD transfers from a queue
 (`SWD_QFEED`). Since v44 the same engine is an SPI master on four LA channels.
 
+From v77, SPI_ARM preloads inactive-high CS into its pad register one
+24 MHz clock before enabling the driver. On disarm the pad keeps its last
+data level while the driver switches off, even if CS was held low.
+SPI_CS edges during a session and JTAG TMS timing are unchanged. An
+external pull-up can keep CS inactive while the pad is high impedance.
+
 ## Sensor emulation (emulation image)
 
 The gateware is sensor-agnostic: the firmware interprets the sensor definitions and fills
