@@ -116,6 +116,7 @@ void handle_wiring_list(int conn_id, const char *json) {
     bp_emit_raw(&e, "{\"status\":\"ok\",\"data\":{\"default\":");
     if (idx->def != WIRING_NO_DEFAULT) bp_emit(&e, "\"%s\"", idx->e[idx->def].name);
     else bp_emit_raw(&e, "null");
+    if (board_caps()->supply_3v3_1v8) bp_emit_raw(&e, ",\"j1_profiles\":true");
     bp_emit_raw(&e, ",\"profiles\":[");
     for (uint8_t i = 0; i < idx->count; i++)
         bp_emit(&e, "%s{\"name\":\"%s\",\"rev\":%lu,\"bytes\":%u}", i ? "," : "", idx->e[i].name,

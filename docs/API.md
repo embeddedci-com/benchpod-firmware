@@ -6962,6 +6962,11 @@ applies the saved settings immediately and at each normal boot, including profil
 before an upgrade. Editing active electrical settings applies them on save. Deactivate to
 clear the boot selection without deleting anything. Explicit commands can override idle settings.
 
+When `wiring_list` reports `j1_profiles: true`, firmware owns boot restoration.
+Clients must not reapply a cached voltage on connection. A failed storage write after
+an electrical change leaves outputs passive. The previous selection remains stored for
+the next normal boot. Read back the selection before reconnecting a DUT.
+
 On v4 and later, `j1_3v3` (17), `j1_1v8` (18) and `can_enabled` (19–20 transceiver ready)
 are optional booleans, initially false. CAN start wakes the transceiver. Set `la_mv` to 1800,
 3300 or 5000 to drive REF (21) and enable digital I/O. Pulls need a voltage. Pin assignments
