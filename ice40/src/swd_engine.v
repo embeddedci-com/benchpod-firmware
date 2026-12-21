@@ -153,7 +153,8 @@ module swd_engine #(
     output wire [3:0]  in_ch,             // the channel dio_in must come from
     output wire [3:0]  cs_ch,
     output wire        cs_val,
-    output wire        cs_on              // CS slot active (SPI armed)
+    output wire        cs_on,             // CS slot active (SPI CS or JTAG TMS)
+    output wire        cs_spi             // SPI only: stage CS pad ownership
 );
 
     // ---- session state ----
@@ -493,5 +494,6 @@ module swd_engine #(
     assign cs_ch        = cs_ch_r;
     assign cs_val       = jtag_r ? jt_tms : cs_n;     // JTAG: the CS slot carries TMS
     assign cs_on        = armed_r & (spi_r | jtag_r);
+    assign cs_spi       = armed_r & spi_r;
 
 endmodule
