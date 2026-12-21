@@ -71,7 +71,7 @@ bool signal_engine_dac_run_bit(void);
    or a loop's stream); else waits only for no capture busy and the writer drained, and the waveform plays on. Held
    quad-DAC channels are frames, not a stream: they stay. true = it stopped the DAC. */
 bool signal_engine_quiesce_psram_keep_dac(void);
-int dac_generate16(wave16_shape_t shape, float freq, double amp, double mid,
+int dac_generate16(int bipolar, wave16_shape_t shape, float freq, double amp, double mid,
                    uint32_t duration_ms, float sample_rate_hz);
 
 /* Play an arbitrary user-supplied waveform (loop=true: until dac_stop(); false: once) with the

@@ -43,6 +43,7 @@ static void calibrate_write(int conn_id, const char *json) {
     char v[16] = {0};
     if (json_get_value(json, "clear", v, sizeof(v)) && strcmp(v, "false") != 0) {
         int rc = strcmp(v, "true") == 0 ? adc_cal_clear() : adc_cal_clear_part(v);
+        if (rc == -4) { send_error(conn_id, "calibrate: cleared but the legacy offset backup failed"); return; }
         if (rc == -2) { send_error(conn_id, "calibrate: clear must be true, offset, dac or adc"); return; }
         if (rc != 0) { send_error(conn_id, "could not clear the calibration"); return; }
         cloud_client_request_caps_resend();
@@ -50,6 +51,31 @@ static void calibrate_write(int conn_id, const char *json) {
         return;
     }
     if (json_get_value(json, "dac", v, sizeof(v))) {
+        /* A distinct selector makes older pods reject this instead of fitting points 1 and 2. */
+        if (!strcmp(v, "12v5")) {
+            bipolar_curve_t p = {.count = 5};
+            char code[] = "code1", uv[] = "uv1";
+            for (int i = 0; i < 5; i++, code[4]++, uv[2]++) {
+                long c, u;
+                if (!json_long(json, code, &c) || !json_long(json, uv, &u) ||
+                    c < 0 || c > 65535 || u < -20000000 || u > 20000000) {
+                    send_error(conn_id, "calibrate: 12v5 needs five code/uv pairs");
+                    return;
+                }
+                p.code[i] = (uint16_t)c;
+                p.uv[i] = (int32_t)u;
+            }
+            const char *why = adc_cal_bipolar_store(&p);
+            if (why) send_error(conn_id, why);
+            else calibrate_reply(conn_id, NULL, NULL);
+            return;
+        }
+        char extra[16];
+        if (json_get_value(json, "code3", extra, sizeof(extra)) ||
+            json_get_value(json, "uv3", extra, sizeof(extra))) {
+            send_error(conn_id, "calibrate: use 12v5 for five points");
+            return;
+        }
         int path = dac_limits_path_index(v);
         long c1, u1, c2, u2;
         if (path < 0) { send_error(conn_id, "calibrate: dac must be 3v3, 5v or 12v"); return; }

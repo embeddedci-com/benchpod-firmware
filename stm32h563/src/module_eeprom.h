@@ -21,8 +21,8 @@
  *   0x100  calibration blob, up to 3840 bytes (its length and CRC in the header). The pod's
  *          ADC/DAC calibration lives here (module_ee_cal_encode), so it travels with the module:
  *            0  magic "ACAL"
- *            4  record version (the adc_cal.h record version, 2)
- *            6  record length in bytes (116 for version 2)
+ *            4  record version (the adc_cal.h record version, 2 or 3)
+ *            6  record length in bytes (116 for version 2, 148 with the v3 bipolar curve)
  *            8  the record, as adc_cal.h stores it in the pod's flash
  *
  * A blank chip reads all 0xFF.

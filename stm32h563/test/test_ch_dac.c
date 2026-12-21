@@ -97,7 +97,8 @@ int analog_path_from_name(const char *n, analog_path_t *out) {
     else return -1;
     return 0;
 }
-int dac_generate16(wave16_shape_t s, float f, double amp, double mid, uint32_t d, float hz) {
+int dac_generate16(int bipolar, wave16_shape_t s, float f, double amp, double mid, uint32_t d, float hz) {
+    (void)bipolar;
     (void)f; (void)d; (void)hz; g_gen_shape = s; g_gen_amp = amp; g_gen_mid = mid; g_gen16_calls++; return 0;
 }
 static long g_held = -1;   /* the last dac_set_constant16 code */

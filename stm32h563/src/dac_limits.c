@@ -69,8 +69,7 @@ int dac_limits_path_index(const char *name) {
 /* Output range of a path from its calibration, volts (code16 0 .. 65535). DAC_CAL's slope is per
    256 codes (cal_data.h: volts = a + b * code16 / 256). */
 static void path_range(int path, float *lo, float *hi) {
-    float a = DAC_CAL[path].a, b = DAC_CAL[path].b;
-    float v0 = a, v1 = a + b * (65535.0f / 256.0f);
+    float v0 = dac_volts_for_code16(path, 0), v1 = dac_volts_for_code16(path, 65535);
     *lo = v0 < v1 ? v0 : v1;
     *hi = v0 < v1 ? v1 : v0;
 }
@@ -83,8 +82,7 @@ float dac_limits_park_volts(void) {
 }
 
 uint16_t dac_limits_park_code16(void) {
-    double a = DAC_CAL[s_active.path].a, b = DAC_CAL[s_active.path].b;
-    double c = ((double)dac_limits_park_volts() - a) / b * 256.0;
+    double c = dac_code_exact(s_active.path, dac_limits_park_volts());
     /* Round INTO the window: down from the top when inverted, up from the bottom otherwise. */
     long code = s_active.inverted ? (long)floor(c) : (long)ceil(c);
     if (code < 0) code = 0;
@@ -202,12 +200,12 @@ static const char *check_loop(const char *json) {
         return s_msg;
     }
     double vmin, vmax;
-    float a = DAC_CAL[s_active.path].a, b = DAC_CAL[s_active.path].b;
-    /* 16-bit loop code -> volts: DAC_CAL's slope is per 256 codes (cal_data.h). */
+    int path = s_active.path;
     if (!num(json, "vmin", &vmin) || !num(json, "vmax", &vmax) ||
-        a + b * (float)(vmin / 256.0) < min_v() - DAC_LIMITS_TOL_V ||
-        a + b * (float)(vmax / 256.0) > max_v() + DAC_LIMITS_TOL_V) {
-        long lo = lroundf((min_v() - a) / b * 256.0f), hi = (long)floorf((max_v() - a) / b * 256.0f);
+        dac_volts_exact(path, vmin) < min_v() - DAC_LIMITS_TOL_V ||
+        dac_volts_exact(path, vmax) > max_v() + DAC_LIMITS_TOL_V) {
+        long lo = (long)ceil(dac_code_exact(path, min_v()));
+        long hi = (long)floor(dac_code_exact(path, max_v()));
         if (lo < 0) lo = 0;
         if (hi > 65535) hi = 65535;
         snprintf(s_msg, sizeof(s_msg),
@@ -256,7 +254,8 @@ const char *dac_limits_check_command(const char *cmd, const char *json) {
         return s_msg;
     }
     if (!strcmp(cmd, "calibrate") &&
-        (bp_json_get(json, "dac", path, sizeof(path)) || bp_json_get(json, "adc", path, sizeof(path)))) {
+        (bp_json_get(json, "dac", path, sizeof(path)) || bp_json_get(json, "adc", path, sizeof(path)) ||
+         (bp_json_get(json, "clear", path, sizeof(path)) && (!strcmp(path, "dac") || !strcmp(path, "true"))))) {
         /* The DMM calibration (adc_cal.h): the ADC gain step drives the DAC itself, and a new DAC
            line moves what the window's volts mean. The J8 offset does neither and stays allowed. */
         snprintf(s_msg, sizeof(s_msg),
