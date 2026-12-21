@@ -1095,3 +1095,43 @@ c2f662 passed 25 SDK tests, 3,840 hard steps, 40 deep replay and ADC
 cycles, the unwired wait and capture-step benches, SPI and empty-bus I²C
 checks. The wired 30a9f1 passed eight SDK tests and 12 passive image
 switches and captures.
+
+## v77 SPI chip select handoff
+
+The LA bank stores the previous SPI chip select mask and data bit. SPI
+preloads CS before driving and holds its last data through driver release.
+The JTAG TMS path keeps its original cycle timing. Synthesis and packing
+also change with the version byte, including in emulation where the bus
+masters are absent.
+
+| Image | macOS cells | Δ vs v76 | LUT4 | Δ vs v76 | Seed |
+|---|---:|---:|---:|---:|---:|
+| Loop | 4638 | +61 | 3307 | +40 | 13 |
+| Deep | 4363 | +57 | 3170 | +39 | 10 |
+| Emulation | 4772 | +7 | 3501 | +6 | 32 |
+
+| Image | Platform | clk48 MHz | clk MHz | 24→48 ns | 48→24 ns | Divider ns | Est. 24→48 setup ns |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Loop | macOS | 54.91 | 27.86 | 13.54 | 8.89 | 1.099 | 4.804 |
+| Loop | Linux | 52.08 | 30.02 | 13.00 | 8.17 | 1.099 | 5.344 |
+| Deep | macOS | 51.94 | 27.60 | 13.83 | 5.58 | 1.099 | 4.514 |
+| Deep | Linux | 54.95 | 27.42 | 13.92 | 6.12 | 1.747 | 3.776 |
+| Emulation | macOS | 60.45 | 30.76 | 10.77 | 5.58 | 1.099 | 7.574 |
+| Emulation | Linux | 65.14 | 29.43 | 10.73 | 5.58 | 1.099 | 7.614 |
+
+Compared macOS Yosys 0.71 against the Linux OSS CAD Suite
+[seeds 1–64](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/50722330097)
+and extended deep to
+[seeds 65–112](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/50724043908).
+Repeat locally with `make -C ice40 seed-sweep IMAGE=deep SWEEP="1 112"`
+and use 1–64 for loop and emu. The previous deep pin missed the Linux
+crossing limit at 15.77 ns. Of 112 deep placements, 16 passed the strict
+gates on both platforms and none met all preferred margins on both.
+Seed 10 keeps both crossings below 14 ns. Its local clk48 is 0.06 MHz
+below the 52 MHz preference and 1.94 MHz above the mandatory limit.
+All selected and fallback seeds pass strict gates on both platforms.
+
+The SPI bench checks modes 0–3, both initial bit levels, re-arm and JTAG
+reuse on loop and deep. The LA bank proof covers all 14 channels. These
+are offline results. The pinned release images still require separate
+hardware qualification and promotion for v77.
