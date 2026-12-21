@@ -85,7 +85,7 @@ static bool storage_free(int conn_id) {
    hardware or the default stored in flash. Never reapply on a read. */
 static bool activate(int conn_id, const j1_profile_t *pins) {
     if (!j1_profile_idle()) {
-        send_error(conn_id, "stop active LA sessions before switching pin profiles");
+        send_error(conn_id, "stop active LA and CAN sessions before switching pin profiles");
         return false;
     }
     if (!j1_profile_apply(pins)) {
