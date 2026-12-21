@@ -133,7 +133,12 @@ int vref_out_set_source(vref_src_t src)
         /* R224/R225 and C289 take about 6.7 ms per time constant. Allow
            decay and refuse missing ADC data or a pre-powered connector. */
         sleep_ms(42);
+        /* A slow decay (a load, a bigger cap) gets more time: poll until the pin is low, bounded. */
         int mv = vref_out_measure_mv();
+        for (unsigned waited = 42; mv > 200 && waited < 250; waited += 5) {
+            sleep_ms(5);
+            mv = vref_out_measure_mv();
+        }
         if (mv < 0 || mv > 200) return -1;
         if (src == VREF_SRC_5V) { sw_5v(true); HAL_Delay(3); }
         HAL_GPIO_WritePin(GPIOG, VREF_MODE_PIN | (src == VREF_SRC_5V ? VREF_SEL_PIN : 0), GPIO_PIN_SET);

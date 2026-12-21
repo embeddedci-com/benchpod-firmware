@@ -147,7 +147,12 @@ void HAL_GPIO_Init(GPIO_TypeDef *port, GPIO_InitTypeDef *init)
         bank_1v8 = false;                             /* R151 */
 }
 void     HAL_Delay(uint32_t ms)   { run_ms(ms); }
-void     sleep_ms(uint32_t ms)    { run_ms(ms); }
+static double feed_off_t;             /* > 0: the DUT lets go of pin 21 at this time */
+void     sleep_ms(uint32_t ms)
+{
+    run_ms(ms);
+    if (feed_off_t > 0 && t_s >= feed_off_t) { v_feed = 0; feed_off_t = 0; }
+}
 uint32_t HAL_GetTick(void)        { return (uint32_t)(t_s * 1e3); }
 
 static unsigned s_adc_reads;
@@ -477,7 +482,13 @@ int main(void)
     run_ms(50);
     CHECK(la_vccio_set_mv(3300)<0 && !mode && !lines && !en_5v, "prebiased REF refusal");
     CHECK(!vref_out_rail_up() && vref_out_state()==VREF_OFF, "external voltage cannot enable pulls");
-    v_feed = 0;
+    /* A pin that is still up after the 42 ms settle but let go of within the bound: the switch waits. */
+    v_feed = 1.8;
+    feed_off_t = t_s + 0.100;
+    CHECK(la_vccio_set_mv(3300)==0 && mode && lines && vref_out_source()==VREF_SRC_BANK, "slow decay is waited for");
+    v_feed = 0; feed_off_t = 0;
+    la_vccio_init();
+    run_ms(50);
     adc_dead = true;
     CHECK(la_vccio_set_mv(5000)<0 && !mode && !lines && !en_5v, "ADC failure stays passive");
     printf("test_vref_switch: %d checks, %d failed\n", checks, fails);
