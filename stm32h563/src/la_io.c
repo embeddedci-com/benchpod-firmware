@@ -74,29 +74,7 @@ int la_io_set_5v(void) {
     return 0;
 }
 
-/* Pin 21 from the DUT (digital v4).  The user states that the DUT's rail is on pin 21; the pod
-   checks it.  Both pod sources go off, the sense settles, and pin 21 must read 1.65 to 5.5 V:
-   otherwise the pod goes back to the bank (the pulls are held off until pin 21 is down to it) and
-   returns -3 with the reading in vref_out_last_mv().  The bank voltage (the pod's own I/O side)
-   stays as it is. */
-int la_io_set_vref_dut(void) {
-    if (!board_caps()->vref_out) return -1;
-    if (s_la.io_mv == LA_VCCIO_5V0) return -2;   /* 5 V I/O is the pod's own source */
-    if (vref_out_source() == VREF_SRC_DUT) {     /* as it is: only check */
-        int mv = vref_out_measure_mv();
-        if (vref_dut_ok(mv)) return 0;
-        return -3;
-    }
-    (void)vref_out_set_source(VREF_SRC_DUT);
-    la_settle_clamps();                           /* the sense filter, as for 5 V */
-    int mv = vref_out_measure_mv();
-    if (vref_dut_ok(mv)) return 0;
-    LOG_W("[la] the DUT does not supply pin 21 (%d mV); back to the pod's %d mV\n", mv, s_la.bank_mv);
-    (void)vref_out_set_source(VREF_SRC_BANK);
-    la_settle_clamps();
-    vref_out_wait_hold();
-    return -3;
-}
+int la_io_set_vref_dut(void) { return -1; }
 
 int la_io_set_vref_pod(void) {
     if (!board_caps()->vref_out) return 0;      /* the pod always supplies pin 21 */

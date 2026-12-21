@@ -28,6 +28,7 @@
 #include "b64url.h"
 #include "bp_errors.h"
 #include "bp_json.h"
+#include "command_handler.h"
 #include "command_handler_internal.h"
 #include "board_caps.h"
 #include "sensor_port.h"
@@ -232,6 +233,11 @@ static void put_piece(int conn_id, const char *json, const char *name, long offs
         return;
     }
     if (!storage_free(conn_id)) { upload_drop(); return; }
+    if (wiring_doc_json_vref_dut(s_upp->buf, s_upp->total)) {
+        upload_drop();
+        send_error(conn_id, VREF_OUTPUT_ONLY);
+        return;
+    }
     /* The profile's supply: one of the four, "3v3" and "1v8" only on a board that has them; the older
        efuse key may be there too when it names the same supply. */
     {
@@ -275,6 +281,10 @@ void handle_wiring_default(int conn_id, const char *json) {
         const wiring_index_t *idx = wiring_store_index();
         int at = wiring_index_find(idx, name);
         if (at < 0) { bp_err_wiring_profile_not_found(conn_id, name); return; }
+        if (wiring_doc_json_vref_dut(wiring_store_doc() + idx->e[at].off, idx->e[at].len)) {
+            send_error(conn_id, VREF_OUTPUT_ONLY);
+            return;
+        }
         if ((uint8_t)at != idx->def) {   /* already the default: nothing to write */
             if (!storage_free(conn_id)) return;
             wiring_op_t op = { WIRING_OP_DEFAULT, name, NULL, 0 };

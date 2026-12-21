@@ -10,10 +10,7 @@
  * vref_out — J1 pin 21 (VREF_OUT) on digital v4: the rail the pull resistors pull up to, and
  * the reference a DUT can use.  board_pins.h has the wiring.
  *
- * Three sources: the LA bank (1.8 / 3.3 V, the default, also with no firmware running), the
- * 5 V switch (the USB supply, about 4.4 to 5.1 V) for 5 V I/O, or the DUT: both pod sources off
- * (PG6 low, PG5 low on U67's unpowered VIN2) and the DUT's own rail on pin 21, which the user
- * states (la_voltage "vref":"dut") and the pod only checks (1.65 to 5.5 V).  A sense divider reads
+ * The pod supplies the LA bank voltage or switched 5 V. A sense divider reads
  * one third of the pin, so the pod knows what pin 21 really is:
  *   ok     within the band of its setting
  *   high   more than 200 mV above it: a DUT signal above the I/O voltage lifts pin 21 through
@@ -23,8 +20,6 @@
  *   short  under half the setting: shorted or held down.  At 3.3 V the LA bank goes down with
  *          pin 21, but not +3V3: a current-limited switch (about 0.68 A) feeds the bank's 3.3 V,
  *          so the pod keeps running and reports it
- *   dut_missing  (source dut only, which has no setting) below 1.65 V: the DUT's rail is off or
- *          not wired to pin 21.  The pull expanders are in reset while it is down (rail-up hook).
  * Pin 21 is on whenever the pod is on.
  *
  * Everything here does nothing (and reports "not present") unless board_caps()->vref_out: on
@@ -107,10 +102,6 @@ bool vref_out_present(void);
      1. hold: pin 21 counts as down, so the rail hook puts the pull expanders in reset;
      2. select the bank.  U67 connects it once the bleeder has brought pin 21 down to it;
      3. wait 1 ms, then U68 off: VREF_5V goes away only after U67 has let go of it.
-   To the DUT: the pull expanders go in reset first (pin 21 counts as down), then PG5 low with U68
-   off, so pin 21 is whatever the DUT puts on it.  The caller (la_io_set_vref_dut) reads pin 21
-   once the sense has settled and goes back to the bank when it is not a DUT rail.  Between the
-   DUT and 5 V the caller goes through the bank: the pod must not switch on a rail the DUT drives.
    Returns with the hold still on, so a caller can move the bank before the pulls come back.
    The first reading from VREF_SENSE_SETTLE_MS on that is not above the setting ends it
    (vref_out_wait_hold, vref_out_measure_mv, vref_out_poll).  The last reading and state

@@ -1159,9 +1159,10 @@ note = "prog_flash warns when its data line cannot be pulled up (LA9-LA14 have n
 rev = 28
 firmware = "4.0.12"
 requires = ["vref_out"]
-docs = "API.md#pin-21-from-the-dut-external-reference"
+docs = "API.md"
 dated = "code"
-note = "la_voltage takes vref \"dut\" (and \"pod\"): both of the pod's sources for pin 21 go off and the DUT's own rail supplies it, checked at 1.65 to 5.5 V; refused with BP0096 (the pod supplies pin 21 again) when it is not. Not together with 5 V I/O. The vref_out reply has source \"dut\" (set_mv 0) and the state dut_missing while the DUT's rail is down. A wiring profile's \"vref\": \"dut\" is applied with its I/O voltage."
+status = "retired"
+note = "J1 pin 21 is VREF OUT only. Do not connect it to a DUT supply."
 
 [features.la_pull_auto]
 rev = 29
