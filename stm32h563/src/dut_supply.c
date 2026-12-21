@@ -22,8 +22,8 @@ void dut_supply_init(void)
     if (!board_caps()->supply_3v3_1v8) return;
     DUT_EN_CLK_EN();
     /* Level first (the pull-downs hold the rails off until here), then the output mode. */
-    drive(DUT_SUPPLY_3V3, true);
-    drive(DUT_SUPPLY_1V8, true);
+    drive(DUT_SUPPLY_3V3, false);
+    drive(DUT_SUPPLY_1V8, false);
     GPIO_InitTypeDef gp = {0};
     gp.Mode  = GPIO_MODE_OUTPUT_PP;
     gp.Pull  = GPIO_NOPULL;
@@ -38,7 +38,7 @@ void dut_supply_init(void)
         HAL_GPIO_Init(DUT_1V8_EN_PORT, &gp);
     }
     s_present = true;
-    log_printf("[dut] J1 pin 17 (3.3 V) and pin 18 (1.8 V) on\n");
+    log_printf("[dut] J1 pin 17 (3.3 V) and pin 18 (1.8 V) off\n");
 }
 
 bool dut_supply_present(void) { return s_present; }

@@ -79,6 +79,7 @@ typedef struct {
     /* J1 pin 21 is VREF_OUT: PG5 VREF_SEL (follow the bank / 5 V input), PG6 VREF_5V_EN (the 5 V
        switch) and the PF11 VREF_SENSE divider (one third of pin 21).  vref_out.h. */
     bool vref_out;
+    bool j1_isolation;    /* v4r1 REF_MODE, LA_CONNECT, CAN_STB and reset FET */
     /* 5 V I/O: the bank stays at 3.3 V and pin 21 (the pull-up rail) goes to 5 V. */
     bool la_5v;
     /* LSF0108 clamps on the LA lines and NRST: wait for their reference after a bank change. */

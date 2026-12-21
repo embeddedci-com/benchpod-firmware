@@ -63,6 +63,7 @@ static void set_up(bool up)
 /* A new reading: the rail-up decision, or nothing while the hold is on. */
 static void update_up(int mv)
 {
+    if (s_src == VREF_SRC_OFF) { set_up(false); return; }
     if (s_hold) {
         if (!vref_hold_over(s_src, setpoint(), mv, HAL_GetTick() - s_switched_ms)) return;
         s_hold = false;
@@ -85,6 +86,24 @@ void vref_out_init(void)
     if (!board_caps()->vref_out) return;
     __HAL_RCC_GPIOF_CLK_ENABLE();
     __HAL_RCC_GPIOG_CLK_ENABLE();
+    GPIO_InitTypeDef gp = {0};
+    if (board_caps()->j1_isolation) {
+        /* PG5 controls an inverting FET. PG8=0 and PG5=0 gives MODE low,
+           PR1 high. Use a single GPIOG BSRR write before changing MODER. */
+        gp.Pin = VREF_SEL_PIN | VREF_MODE_PIN | VREF_5V_EN_PIN;
+        HAL_GPIO_WritePin(GPIOG, gp.Pin, GPIO_PIN_RESET);
+        gp.Mode = GPIO_MODE_OUTPUT_PP;
+        gp.Pull = GPIO_NOPULL;
+        gp.Speed = GPIO_SPEED_FREQ_LOW;
+        HAL_GPIO_Init(GPIOG, &gp);
+        pin_mode(VREF_SENSE_PORT, VREF_SENSE_PIN, GPIO_MODE_ANALOG, GPIO_NOPULL);
+        s_src = VREF_SRC_OFF;
+        s_hold = false;
+        s_present = true;
+        (void)vref_out_measure_mv();
+        return;
+    }
+
     /* The 5 V switch off first (R209 already holds it off), then pin 21 on the bank. */
     sw_5v(false);
     pin_mode(VREF_5V_EN_PORT, VREF_5V_EN_PIN, GPIO_MODE_OUTPUT_PP, GPIO_NOPULL);
@@ -101,6 +120,29 @@ bool vref_out_present(void) { return s_present; }
 int vref_out_set_source(vref_src_t src)
 {
     if (!s_present) return -1;
+    if (board_caps()->j1_isolation) {
+        if (src != VREF_SRC_BANK && src != VREF_SRC_5V && src != VREF_SRC_OFF) return -1;
+        if (src == s_src) return 0;
+        set_up(false);
+        HAL_GPIO_WritePin(GPIOG, VREF_MODE_PIN | VREF_SEL_PIN, GPIO_PIN_RESET);
+        sw_5v(false);
+        s_src = VREF_SRC_OFF;
+        s_hold = false;
+        s_state = VREF_OFF;
+        if (src == VREF_SRC_OFF) return 0;
+        /* R224/R225 and C289 take about 6.7 ms per time constant. Allow
+           decay and refuse missing ADC data or a pre-powered connector. */
+        sleep_ms(42);
+        int mv = vref_out_measure_mv();
+        if (mv < 0 || mv > 200) return -1;
+        if (src == VREF_SRC_5V) { sw_5v(true); HAL_Delay(3); }
+        HAL_GPIO_WritePin(GPIOG, VREF_MODE_PIN | (src == VREF_SRC_5V ? VREF_SEL_PIN : 0), GPIO_PIN_SET);
+        s_src = src;
+        s_switched_ms = HAL_GetTick();
+        s_hold = true;
+        s_late_said = false;
+        return 0;
+    }
     if (src == s_src) return 0;
     if (src != VREF_SRC_BANK && src != VREF_SRC_5V) return -1;
     if (src == VREF_SRC_5V) {
@@ -159,7 +201,7 @@ void vref_out_poll(uint32_t now_ms)
     s_next_ms = now_ms + VREF_POLL_MS;
     vref_state_t was = s_state;
     (void)vref_out_measure_mv();
-    if (s_state != was) {
+    if (s_state != was && s_src != VREF_SRC_OFF) {
         int set = setpoint();
         if (s_src == VREF_SRC_DUT && s_state == VREF_DUT_MISSING)
             LOG_W("[vref] pin 21 at %d mV: the DUT does not supply it (the pull resistors are off "

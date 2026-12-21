@@ -6,8 +6,8 @@
 
 /* ============================================================================
  * dut_supply — the two switched DUT supplies on J1 of digital v4: pin 17 (+3V3_DUT) and pin 18
- * (+1V8_DUT).  board_pins.h has the wiring.  Both are on from boot (dut_supply_init), so a DUT
- * powered from J1 works as on older boards; the host can switch each (`target_power` supply "3v3" or "1v8", supply.h).
+ * (+1V8_DUT).  board_pins.h has the wiring.  Both start off before profile application.
+ * The host can switch each (`target_power` supply "3v3" or "1v8", supply.h).
  * Independent of the target-power eFuses and of resets: nothing else moves them.
  *
  * Does nothing (and reports "not present") unless board_caps()->supply_3v3_1v8: on every older board
@@ -16,7 +16,7 @@
 
 typedef enum { DUT_SUPPLY_3V3 = 0, DUT_SUPPLY_1V8 = 1 } dut_supply_t;
 
-/* Drive both enables high (level first, then the mode, so the pins never glitch low). */
+/* Preload both enables low before configuring the GPIOs as outputs. */
 void dut_supply_init(void);
 bool dut_supply_present(void);
 /* 0, or -1 without the hardware or for a bad rail. */

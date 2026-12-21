@@ -4,11 +4,8 @@
  * wiring_doc: the pod's wiring profiles as one document in the W25Q slot WIRING (wiring_store.h).
  * Pure: no I/O, host-tested (test/test_wiring_doc.c).
  *
- * The pod stores each profile as opaque JSON text with a name and a revision. It does not validate a
- * profile: the hosts (SDK, CLI, MCP, server, apps) do, except the target-power supply ("supply" or the older "efuse": wiring_doc_json_supply,
- * checked on save). The key it reads is la_mv, the I/O voltage
- * (wiring_doc_json_la_mv), so an LA operation can take it from the profile when none is set. The pod only checks that the
- * text is one JSON object (wiring_doc_json_object_ok), so a reply that carries it stays valid.
+ * The store preserves the original JSON. The command handler checks supply and J1
+ * settings. Boot reads only the active profile through j1_profile_parse.
  *
  * Document layout (little-endian):
  *   "BPWR" | version (1) | count | default index (0xFF = none) | 0
@@ -42,7 +39,7 @@ typedef struct {
     wiring_entry_t e[WIRING_MAX_PROFILES];
 } wiring_index_t;
 
-typedef enum { WIRING_OP_PUT, WIRING_OP_DELETE, WIRING_OP_DEFAULT } wiring_op_kind_t;
+typedef enum { WIRING_OP_PUT, WIRING_OP_DELETE, WIRING_OP_DEFAULT, WIRING_OP_CLEAR } wiring_op_kind_t;
 
 typedef struct {
     wiring_op_kind_t kind;
@@ -97,7 +94,7 @@ wiring_result_t wiring_doc_check(const wiring_index_t *idx, const wiring_op_t *o
 
 /* Build the document after op into out (cap bytes). old is the current document that idx was
    parsed from. Returns the new length, 0 when out is too small. Call wiring_doc_check first.
-   PUT gives the profile revision old + 1 (1 when new); the first profile becomes the default. */
+   PUT gives the profile revision old + 1 (1 when new); PUT preserves the active selection, including none. */
 size_t wiring_doc_build(const uint8_t *old, const wiring_index_t *idx, const wiring_op_t *op,
                         uint8_t *out, size_t cap);
 
