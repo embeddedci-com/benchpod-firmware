@@ -12,7 +12,13 @@
 //   not alive: `time` advances at `inc` (a phase accumulator: inc = rate / f_sys * 2^32, rate in
 //              samples per second of one channel). The RX counter follows `time` (fol_* handshake,
 //              sdr_timebase.v), so when RX samples come back the RX counter goes on from here.
-//   load:      set_value at once or at the next PPS edge, here and in the RX counter.
+//   load:      set_value at once or at the next PPS edge, here and in the RX counter. The RX
+//              counter loads a few DATA_CLK later, so a snapshot from before its load can arrive
+//              after ours. The first LOAD_SKIP snapshots after a load are acknowledged and
+//              dropped; `time` runs at `inc` for up to LOAD_LEAD samples meanwhile. The
+//              handshake paces the snapshots at least 3 DATA_CLK apart, so this holds for any
+//              ratio of the two clocks: the RX counter needs 5 DATA_CLK to load, or two fol_*
+//              handshakes when it follows `time`.
 //   PPS in:    the selected edge latches `time` into pps_ts and counts pps_cnt.
 //   trigger:   N_CMP one-shot compares on `time` (arm with cmp_arm). Armed when `time` is already
 //              LATE_SLACK samples past the value: not fired, `late` set until the next arm.
@@ -25,7 +31,9 @@ module sdr_timebase_sys #(
     parameter integer N_CAP        = 2,
     parameter integer ALIVE_CYCLES = 131072,   // about 1 ms at 125 MHz
     parameter integer MAX_LEAD     = 12,
-    parameter integer LATE_SLACK   = 2
+    parameter integer LATE_SLACK   = 2,
+    parameter integer LOAD_SKIP    = 4,        // 1 to 7
+    parameter integer LOAD_LEAD    = 32
 ) (
     input  wire                 clk,
     input  wire                 rst,
@@ -106,6 +114,7 @@ module sdr_timebase_sys #(
     reg [64:0] lead_limit;
     reg [31:0] alive_t;
     reg        at_pps;
+    reg [2:0]  skip;                         // snapshots still to drop after a load
     assign alive = alive_t != 32'd0;
 
     wire       do_load  = set_pending && (!at_pps || pps_edge);
@@ -123,6 +132,7 @@ module sdr_timebase_sys #(
             set_pending <= 1'b0;
             set_count   <= 16'd0;
             at_pps      <= 1'b0;
+            skip        <= 3'd0;
             pps_ts      <= 64'd0;
             pps_cnt     <= 32'd0;
         end else begin
@@ -133,7 +143,9 @@ module sdr_timebase_sys #(
             time_now <= time_inc;
             if (rf_ev) begin
                 rf_ack <= s3[1];
-                if (snap_s[64]) begin
+                if (skip != 3'd0) begin
+                    skip <= skip - 3'd1;
+                end else if (snap_s[64] && !do_load) begin
                     alive_t   <= ALIVE_CYCLES;
                     lead_limit <= {1'b0, snap_s[63:0]} + MAX_LEAD;
                     // If the snapshot is one sample ahead, both choices
@@ -153,7 +165,8 @@ module sdr_timebase_sys #(
             end
             if (do_load) begin
                 time_now    <= set_value;
-                lead_limit  <= {1'b0, set_value} + MAX_LEAD;
+                lead_limit  <= {1'b0, set_value} + LOAD_LEAD;
+                skip        <= LOAD_SKIP;
                 set_pending <= 1'b0;
                 set_count   <= set_count + 16'd1;
                 if (pps_edge) pps_ts <= set_value;

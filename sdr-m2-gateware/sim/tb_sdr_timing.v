@@ -235,6 +235,28 @@ module tb_sdr_timing;
         end
     endtask
 
+    // Load v at once or at a PPS edge, then compare card time with the RX counter every sys cycle.
+    task load_check(input [63:0] v, input at_pps);
+        integer n;
+        begin
+            set_value = v; set_at_pps = at_pps; set_tog = ~set_tog;
+            if (at_pps) begin rwait(20); pps_in = 1'b1; end
+            rwait(12);
+            for (n = 0; n < 200; n = n + 1) begin
+                @(negedge sclk);
+                if (time_now < v || time_now > v + 64'd600) begin
+                    $display("  load %0d: time=%0d count=%0d", v, time_now, count);
+                    fail("load while RX runs: sys time not at the new time"); n = 200;
+                end else if (adiff(time_now, count) > 24) begin
+                    $display("  load %0d: time=%0d count=%0d", v, time_now, count);
+                    fail("load while RX runs: sys time off the counter"); n = 200;
+                end
+            end
+            if (adiff(time_now, count) > 16) fail("load while RX runs: sys time does not follow");
+            pps_in = 1'b0; rwait(8);
+        end
+    endtask
+
     task put_frame(input timed, input eob, input [15:0] nvalid, input [63:0] ts, input [63:0] base);
         integer k;
         begin
@@ -328,6 +350,21 @@ module tb_sdr_timing;
         if (cap_ts[63:0] < t0 || cap_ts[63:0] > t0 + 8) fail("capture timestamp");
         cap_in[1] = 1'b1; swait(5); cap_in[1] = 1'b0; swait(5);
         if (cap_cnt[31:16] != 16'd1 || cap_cnt[15:0] != 16'd1) fail("capture 1 count");
+
+        // ---------------------------------------------------- loads while RX runs, both directions
+        // A snapshot taken before the load arrives after it. Vary the phase of the load against the
+        // snapshot handshake. Card time must land on the new time and keep up with the counter.
+        for (i = 0; i < 64; i = i + 1) begin
+            load_check(64'd1000000000 + i, 1'b0);
+            load_check(64'd100 + i, 1'b0);
+            #(i % 11);
+        end
+        load_check(64'd1000000000, 1'b1);
+        load_check(64'd100, 1'b1);
+        r2 = 1'b1; rwait(8);
+        load_check(64'd1000000000, 1'b0);
+        load_check(64'd100, 1'b0);
+        r2 = 1'b0; rwait(8);
 
         // ---------------------------------------------------- PPS_OUT periodic (every 100 samples, 3 cycles)
         pps_period = 32'd100; pps_width = 32'd3;
@@ -542,7 +579,7 @@ module tb_sdr_timing;
     end
 
     initial begin
-        #400000000;
+        #800000000;
         $display("FAIL tb_sdr_timing: timeout");
         $finish;
     end

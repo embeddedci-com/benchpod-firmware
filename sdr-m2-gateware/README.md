@@ -72,6 +72,10 @@ Order: enable the DMA writer, then `rx_en`; stop: clear `rx_en`, then the DMA. T
   RX counter goes on from the sys time. Triggers, captures, loads and the PPS latch keep working.
 - Load: `timebase_set_value`, then `timebase_ctrl.load` (with `at_pps` = 1 the load happens on the next
   PPS edge, as UHD's set_time_next_pps).
+  Loads may go forward or back while RX runs. The sys time drops the RX counter snapshots taken
+  before the load, and may lead by up to 32 samples until the next one arrives.
+  Arm a PPS load while RX runs. One armed while `status.alive` = 0 reaches only the sys time if RX
+  words come back before the PPS, and the two times then disagree: load again.
 - Reading: write `timebase_latch`, then read `timebase_count` (sys time), `_pps_ts` (the RX
   counter's while alive, else the sys time's), `_pps_cnt`, `_pps_clks`, `_cap*_ts`, `_cap_cnt`,
   `_status` (one snapshot; 64-bit registers are two CSR words). `_pps_clks` and `status.spw` come
@@ -277,6 +281,16 @@ The hold margin is small. Recheck timing on every route. Review multi-bit
 coherence and FIFO memory access assumptions separately. The build log
 still contains nine constraint override critical warnings and one synth_ip
 critical warning. The routed DRC also flags RTSTAT-10.
+
+### Time loads while RX runs
+
+A load that sets time back while RX ran left the sys time at the old value:
+an RX counter snapshot taken before the load arrived after it. The sys block
+now drops the first four snapshots after a load. `make sim` loads forward
+and back at many handshake phases, at once and at a PPS edge. Vivado 2026.2
+post-route: setup / hold / pulse-width slack +0.249 / +0.008 / 0.000 ns, no
+critical CDC findings, 8,200 LUTs, 10,695 registers, 34 BRAM tiles, SPI image
+1,322,736 bytes. It has not run on a card.
 
 **Unqualified image.** Confirm clock startup and restart, PCIe reset and DMA,
 SPI readback, AD9363 digital loopback, delay calibration and timestamp
