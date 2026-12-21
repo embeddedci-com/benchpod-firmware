@@ -311,7 +311,7 @@ void handle_generate(int conn_id, const char *json) {
        dac_generate16 sends START_DAC (the interleaved LOAD_WAVE doesn't disturb the pending arm). */
     bool want_cotrig = json_flag(json, "on_capture");
     bool cotrig = want_cotrig ? fpga_dac_arm_on_capture() : false;
-    if (dac_generate16(shape, freq, amp, mid, duration, sr_hz) != 0) { send_error(conn_id, "generate failed"); return; }
+    if (dac_generate16(route == ANALOG_PATH_DAC_12V, shape, freq, amp, mid, duration, sr_hz) != 0) { send_error(conn_id, "generate failed"); return; }
     send_ok_str(conn_id, want_cotrig ? (cotrig ? "{\"cotrig\":true}" : "{\"cotrig\":false}") : "null");
 }
 

@@ -118,13 +118,16 @@ static int mod_load(adc_cal_t *out) {
     int rc = module_cal_load(buf, sizeof(buf), &len);
     if (rc != 0) return rc;
     /* Another record version (newer firmware wrote it) is not this firmware's to use or replace. */
+    *out = (adc_cal_t){0};
+    if (module_ee_cal_decode(buf, len, 2, out, ADC_CAL_V2_SIZE) == 0) return 0;
     return module_ee_cal_decode(buf, len, ADC_CAL_VERSION, out, sizeof(*out)) == 0 ? 0 : -2;
 }
 
 static int mod_save(const adc_cal_t *rec) {
     if (!rec) return module_cal_save(NULL, 0);
     uint8_t buf[MOD_EE_CAL_HDR + sizeof(adc_cal_t)];
-    size_t n = module_ee_cal_encode(rec, sizeof(*rec), ADC_CAL_VERSION, buf, sizeof(buf));
+    size_t n = module_ee_cal_encode(rec, rec->bipolar.count ? sizeof(*rec) : ADC_CAL_V2_SIZE,
+                                    rec->bipolar.count ? ADC_CAL_VERSION : 2, buf, sizeof(buf));
     return n ? module_cal_save(buf, (uint16_t)n) : -1;
 }
 

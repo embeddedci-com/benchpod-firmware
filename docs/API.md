@@ -1675,6 +1675,18 @@ the firmware takes these forms.
 | `{"cmd":"calibrate","dac":"5v","code1":13069,"uv1":995900,"code2":52374,"uv2":3992900}` | Store this pod's line for a DAC output path (`3v3`, `5v`, `12v`) from two points: the 16-bit code the pod drove and what the DMM read on that output's SMA, in µV |
 | `{"cmd":"calibrate","adc":"cal1"}` | Measure and store an ADC source's gain (`cal1`, `cal2`, `ext`) through a loopback |
 
+**Five-point bipolar calibration.** When a calibration read returns `bipolar5:true`, disconnect
+the DUT and measure the `12v` output at −11.5, −5, 0, +5 and +11.5 V in order. Send
+`{"cmd":"calibrate","dac":"12v5", …}` with integer fields `code1`, `uv1` through `code5`,
+`uv5` from the actual 16-bit codes and DMM readings in microvolts. Each segment must
+increase and be within 2% of nominal gain. The pod interpolates between measured pairs,
+extends the outer segments to the DAC endpoints and rounds to the nearest available code.
+This applies to voltage commands and every calibrated waveform sample. Limits use the same map.
+`dac.12v.points` is 5 when active. The line fields summarize the two outer anchors only.
+A two-point `12v` write replaces the curve. Other paths and ADC gains are independent.
+Five-point records use version 3 in flash and module EEPROM. Firmware supporting only
+version 2 cannot read them. Restore a two-point line before downgrading.
+
 **DAC lines.** Drive each set point with [`dac_out`](#dac_out--route-an-output-path-and-set-a-calibrated-voltage)
 and keep the `code16` of its reply, read the DMM, then send both points. Use points well inside
 the range and away from the output floor near 0 V: 0.5 and 3.0 V on `3v3`, 1.0 and 4.0 V on `5v`,

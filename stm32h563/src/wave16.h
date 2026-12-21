@@ -22,6 +22,7 @@ int wave16_shape_from_name(const char *name, wave16_shape_t *shape);
    (fractional, so rounding happens once per sample). `amp` may be negative: on a path whose
    output falls as the code rises, the waveform still comes out the right way up in volts.
    Samples are rounded and clamped to 0..65535. */
+void wave16_fill_mapped(int bipolar, wave16_shape_t shape, uint32_t n, double amp, double mid, uint16_t *out);
 void wave16_fill(wave16_shape_t shape, uint32_t n, double amp, double mid, uint16_t *out);
 
 /* Volts on DAC path `path` (cal_data.h dac[] index: 0 = 3v3, 1 = 5v, 2 = 12v) -> *amp and *mid

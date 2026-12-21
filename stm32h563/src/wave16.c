@@ -35,7 +35,15 @@ static uint16_t clamp16(double v) {
 }
 
 void wave16_fill(wave16_shape_t shape, uint32_t n, double amp, double mid, uint16_t *out) {
+    wave16_fill_mapped(0, shape, n, amp, mid, out);
+}
+
+void wave16_fill_mapped(int bipolar, wave16_shape_t shape, uint32_t n, double amp, double mid, uint16_t *out) {
     if (!out || n == 0) return;
+    /* The generator works in fractional codes on the endpoint line. Recover
+       each sample's requested voltage before quantizing through the curve. */
+    int curved = bipolar && dac_bipolar_curve();
+    const cal_lin_t line = DAC_CAL[2];
     for (uint32_t i = 0; i < n; i++) {
         double v;
         switch (shape) {
@@ -52,6 +60,7 @@ void wave16_fill(wave16_shape_t shape, uint32_t n, double amp, double mid, uint1
             v = mid + amp * sd_sin(2.0 * M_PI * (double)i / (double)n);
             break;
         }
+        if (curved) v = dac_code_exact(2, line.a + line.b * v / 256.0);
         out[i] = clamp16(v);
     }
 }
@@ -71,7 +80,7 @@ const char *wave16_codes_for_volts(int path, double amplitude_v, double offset_v
     }
     /* The fit is on 8-bit codes driving the DAC's high byte: code16 = (volts - a) / b * 256. */
     const double a = DAC_CAL[path].a, b = DAC_CAL[path].b;
-    const double lo_v = a, hi_v = a + b * 65535.0 / 256.0;
+    const double lo_v = dac_volts_exact(path, 0), hi_v = dac_volts_exact(path, 65535);
     const double min_v = lo_v < hi_v ? lo_v : hi_v, max_v = lo_v < hi_v ? hi_v : lo_v;
     /* The calibrated ends sit a few mV inside the nominal range (3v3: about 0.002 to 3.305 V),
        so "0 to 3.3 V" must work: a peak up to 5% of the range past an end is clamped to it

@@ -216,6 +216,20 @@ static void test_reply_with_every_part(void) {
         handle_calibrate(0, req);
         CHECK(whole_frame() && !strstr(g_reply, "err:"), "dac %s: %s", dmm[i].path, g_reply);
     }
+    handle_calibrate(0, "{\"cmd\":\"calibrate\",\"dac\":\"12v5\",\"code1\":1592,\"uv1\":-11500000,"
+                     "\"code2\":19219,\"uv2\":-5000000,\"code3\":32780,\"uv3\":2000,"
+                     "\"code4\":46337,\"uv4\":5000000,\"code5\":63963,\"uv5\":11500000}");
+    CHECK(whole_frame() && strstr(g_reply, "\"points\":5"), "curve reply: %s", g_reply);
+    CHECK(adc_cal_load() == 0 && dac_bipolar_curve(), "curve reload");
+    CHECK(dac_code16_for_volts(2, .002f) == 32780, "measured zero anchor");
+    CHECK(dac_code16_for_volts(2, -2.5f) == 25997, "interior rounding");
+    CHECK(dac_code16_for_volts(2, 11.9f) == 65048 && dac_code16_for_volts(2, -11.9f) == 507,
+          "extrapolate outer segments");
+    CHECK(dac_code16_for_volts(2, 13) == 65535 && dac_code16_for_volts(2, -13) == 0, "clip");
+    for (int i = 0; i <= 65535; i++)
+        CHECK(dac_code16_for_volts(2, dac_volts_for_code16(2, i)) == i, "round trip %d", i);
+    handle_calibrate(0, "{\"dac\":\"12v5\",\"code1\":1592}");
+    CHECK(strstr(g_reply, "needs five") && dac_bipolar_curve(), "partial request changed curve");
     static const char *const src[3] = { "cal1", "cal2", "ext" };
     for (int i = 0; i < 3; i++) {
         char req[64];
@@ -229,6 +243,12 @@ static void test_reply_with_every_part(void) {
     printf("largest calibrate reply: %u bytes (buffer 832, cloud cap 1791)\n", (unsigned)g_reply_len);
     CHECK(g_reply_len < 800, "reply %u bytes, too close to the buffer", (unsigned)g_reply_len);
 
+    CHECK(adc_cal_load() == 0 && dac_bipolar_curve(), "ADC writes lost curve");
+    bipolar_curve_t bad = *dac_bipolar_curve();
+    bad.code[2] = bad.code[1];
+    CHECK(adc_cal_bipolar_store(&bad) && dac_bipolar_curve(), "duplicate code");
+    CHECK(!adc_cal_dac_store(2, 19219, -5000000, 46337, 5000000) &&
+          adc_cal_load() == 0 && !dac_bipolar_curve() && adc_cal_gain_is_set(2), "restore line");
     handle_calibrate(0, "{\"cmd\":\"calibrate\",\"clear\":\"dac\"}");
     CHECK(whole_frame() && strstr(g_reply, "\"3v3\":null,\"5v\":null,\"12v\":null"), "clear dac: %s", g_reply);
     handle_calibrate(0, "{\"cmd\":\"calibrate\",\"clear\":\"nonsense\"}");

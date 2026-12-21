@@ -113,6 +113,14 @@ int main(void) {
     test_volts_edges_clamped();
     test_volts_refusals();
     test_ua();
+    bipolar_curve_t curve = {{-11500000,-5000000,2000,5000000,11500000},
+                             {1592,19219,32780,46337,63963},5};
+    cal_data_set_dac_map(NULL, 0, &curve);
+    double a, m;
+    uint16_t samples[4];
+    CHECK(!wave16_codes_for_volts(2, 5, 0, &a, &m), "bipolar sine");
+    wave16_fill_mapped(1, WAVE16_SINE, 4, a, m, samples);
+    CHECK(samples[0] == 32775 && samples[1] == 46337 && samples[3] == 19219, "mapped sine");
     cal_data_select(BOARD_REV_V2);
     test_volts();
     printf(fails ? "test_wave16: %d FAILED\n" : "test_wave16: all passed\n", fails);

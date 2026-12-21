@@ -160,6 +160,14 @@ int main(void) {
     test_inverted_solar();
     test_normal_stage();
     test_store();
+    bipolar_curve_t curve = {{-11500000,-5000000,2000,5000000,11500000},
+                             {1592,19219,32780,46337,63963},5};
+    cal_data_set_dac_map(NULL, 0, &curve);
+    dac_limits_t window = {.enabled=1, .path=2, .min_mv=0, .max_mv=5000};
+    dac_limits_set_active(&window);
+    CHECK(dac_limits_park_code16() == 32775, "round up through curve");
+    CHECK(refused("calibrate", "{\"dac\":\"12v5\"}", "DMM"), "curve write allowed");
+    CHECK(refused("calibrate", "{\"clear\":\"dac\"}", "DMM"), "curve clear allowed");
     if (fails) { printf("test_dac_limits: %d FAILED\n", fails); return 1; }
     printf("test_dac_limits: all passed\n");
     return 0;

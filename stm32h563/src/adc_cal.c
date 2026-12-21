@@ -18,8 +18,9 @@
 #include <string.h>
 #include "bp_log.h"
 
+_Static_assert(sizeof(adc_cal_t) == 148, "v3 record size");
 _Static_assert(sizeof(adc_cal_t) <= AB_STORE_MAX_PAYLOAD, "adc_cal_t must fit in an A/B record");
-_Static_assert(sizeof(adc_cal_t) == 116, "the version-2 record is 116 bytes");
+_Static_assert(offsetof(adc_cal_t, bipolar) == ADC_CAL_V2_SIZE, "the version-2 record is 116 bytes");
 _Static_assert(sizeof(adc_cal_v1_t) == 32, "the version-1 record is 32 bytes");
 
 static const ab_store_t s_store = {
@@ -122,9 +123,33 @@ static double low_gain_from(const adc_cal_gain_pts_t *p, double g_cal1) {
     return dv / dr;
 }
 
+static bool bipolar_ok(const bipolar_curve_t *p) {
+    static const double target[] = {-11.5, -5, 0, 5, 11.5};
+    if (p->count != 5) return false;
+    for (int i = 0; i < 5; i++) {
+        double nominal = line_volts(DAC_CAL_COMPILED[2], p->code[i]);
+        double v = p->uv[i] / 1e6;
+        if (fabs(v - nominal) > dac_tol_v(nominal) ||
+            fabs(v - target[i]) > dac_tol_v(target[i])) return false;
+        if (i) {
+            if (p->code[i] <= p->code[i-1] || p->uv[i] <= p->uv[i-1]) return false;
+            double slope = ((double)p->uv[i] - p->uv[i-1]) * 256.0 /
+                           (p->code[i] - p->code[i-1]) / 1e6;
+            if (fabs(slope / DAC_CAL_COMPILED[2].b - 1) * 1e6 > ADC_CAL_MAX_GAIN_PPM) return false;
+        }
+    }
+    return true;
+}
+
 /* The record turned into what the readers use, with the compiled fits of the running firmware.
    false = something in it is out of range (nothing is changed then). */
 static bool derive(const adc_cal_t *r) {
+    if (r->bipolar.count) {
+        const bipolar_curve_t *p = &r->bipolar;
+        if (!(r->dac_set & 4) || !bipolar_ok(p) ||
+            r->dac[2].code16[0] != p->code[0] || r->dac[2].code16[1] != p->code[4] ||
+            r->dac[2].uv[0] != p->uv[0] || r->dac[2].uv[1] != p->uv[4]) return false;
+    }
     float offset = 0.0f;
     if (r->zero_set) {
         double off = fit_at(ADC_CAL_CAL1, (double)r->zero_count_mc / 1000.0);
@@ -159,7 +184,7 @@ static bool derive(const adc_cal_t *r) {
     memcpy(s_der.dac, dac, sizeof(dac));
     memcpy(s_der.gain, gain, sizeof(gain));
     s_rec = *r;
-    cal_data_set_pod_dac(s_der.dac, s_rec.dac_set);
+    cal_data_set_dac_map(s_der.dac, s_rec.dac_set, &s_rec.bipolar);
     return true;
 }
 
@@ -202,7 +227,7 @@ static int mirror_save(const adc_cal_t *rec) {
     return s_mirror_ok ? 0 : -1;
 }
 
-/* Save a record (the version-2 record, then its version-1 copy, then the module copy) and use it.
+/* Save a record (the version-2 or -3 record, then its version-1 copy, then the module copy) and use it.
    An empty record clears the stores instead. The record has passed derive() already.
    0, -1 = the pod's flash failed (nothing changed), -2 = saved on the pod but not on the module. */
 static int commit(const adc_cal_t *rec) {
@@ -210,7 +235,9 @@ static int commit(const adc_cal_t *rec) {
         if (ab_store_clear(&s_store) != 0) return -1;
     } else {
         adc_cal_v1_t v1 = v1_copy(rec);
-        if (ab_store_save(&s_store, rec, sizeof(*rec)) != 0) return -1;
+        ab_store_t store = s_store;
+        if (!rec->bipolar.count) store.version = 2;
+        if (ab_store_save(&store, rec, rec->bipolar.count ? sizeof(*rec) : ADC_CAL_V2_SIZE) != 0) return -1;
         if (ab_store_save(&s_store_v1, &v1, sizeof(v1)) != 0) return -1;
     }
     (void)derive(rec);
@@ -313,6 +340,15 @@ cal_lin_t adc_cal_dac_line(int path) {
     return adc_cal_dac_is_set(path) ? s_der.dac[path] : DAC_CAL_COMPILED[path_ok(path) ? path : 0];
 }
 
+const char *adc_cal_bipolar_store(const bipolar_curve_t *p) {
+    if (!bipolar_ok(p)) return "calibrate: invalid bipolar anchors or segment gain";
+    adc_cal_t rec = s_rec;
+    rec.bipolar = *p;
+    rec.dac[2] = (adc_cal_dac_pts_t){{p->code[0], p->code[4]}, {p->uv[0], p->uv[4]}};
+    rec.dac_set |= 4;
+    return apply(&rec, "calibrate: bipolar endpoints outside tolerance");
+}
+
 const char *adc_cal_dac_store(int path, uint16_t code1, int32_t uv1, uint16_t code2, int32_t uv2) {
     if (!path_ok(path)) return "calibrate: dac must be 3v3, 5v or 12v";
     const char *name = s_path_name[path];
@@ -337,6 +373,7 @@ const char *adc_cal_dac_store(int path, uint16_t code1, int32_t uv1, uint16_t co
         }
     }
     adc_cal_t rec = s_rec;
+    if (path == 2) rec.bipolar = (bipolar_curve_t){0};
     rec.dac[path] = (adc_cal_dac_pts_t){ { code1, code2 }, { uv1, uv2 } };
     rec.dac_set |= (uint8_t)(1u << path);
     cal_lin_t line = dac_line_from(&rec.dac[path]);
@@ -464,6 +501,7 @@ int adc_cal_clear_part(const char *part) {
         rec.zero_count_mc = 0;
     } else if (strcmp(part, "dac") == 0) {
         rec.dac_set = 0;
+        rec.bipolar = (bipolar_curve_t){0};
         memset(rec.dac, 0, sizeof(rec.dac));
     } else if (strcmp(part, "adc") == 0) {
         rec.gain_set = 0;
@@ -479,12 +517,22 @@ int adc_cal_clear_part(const char *part) {
     return rc == -2 ? -3 : rc;   /* -2 is "no such part" */
 }
 
-/* The record to load: the version-2 record when it is the newest or the pair of the newest
+/* The record to load: the newest version-2 or -3 record when it is the newest or the pair of the newest
    version-1 copy (one save behind it), else the newest version-1 record converted to a zero. */
 static bool pick_record(adc_cal_t *out) {
     uint32_t b2 = 0, b1 = 0;
     adc_cal_v1_t v1;
     bool has2 = ab_store_load_version(&s_store, ADC_CAL_VERSION, out, sizeof(*out), &b2) == 0;
+    if (!has2 || b2 != 0) {
+        adc_cal_t legacy = {0};
+        uint32_t age;
+        if (ab_store_load_version(&s_store, 2, &legacy, ADC_CAL_V2_SIZE, &age) == 0 &&
+            (!has2 || age < b2)) {
+            *out = legacy;
+            b2 = age;
+            has2 = true;
+        }
+    }
     bool has1 = ab_store_load_version(&s_store, ADC_CAL_VERSION_1, &v1, sizeof(v1), &b1) == 0;
     if (has2 && (b2 == 0 || (has1 && b1 == 0 && b2 == 1))) return true;
     memset(out, 0, sizeof(*out));

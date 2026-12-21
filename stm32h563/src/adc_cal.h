@@ -60,9 +60,9 @@
  *
  * Stored in its own power-loss-safe A/B store (config_store.h), sectors s116/s117
  * (0x1E8000 / 0x1EA000), carved from the top of FLASH_BLOBS, as a PAIR: every save writes the
- * version-2 record and then a version-1 record (the offset in uV from the zero and the current
+ * version-2 or version-3 record and then a version-1 record (the offset in uV from the zero and the current
  * cal1 fit) into the other slot. Firmware 3.4.0 to 3.9.3 reads only the newest record and only
- * version 1, so a downgraded pod keeps its offset. This firmware takes the version-2 record when
+ * version 1, so a downgraded pod keeps its offset. This firmware takes the version-2 or version-3 record when
  * it is the newest or exactly one save behind the version-1 copy; a version-1 record that older
  * firmware wrote after a downgrade (or its clear) is newer than that and wins. A pod that only has
  * a version-1 record converts it at load through the fit it was measured with (adc_cal1_v1); the
@@ -72,7 +72,8 @@
 #define ADC_CAL_SLOT_A_OFFSET  0x1EA000u
 #define ADC_CAL_SLOT_B_OFFSET  0x1E8000u
 #define ADC_CAL_RECORD_MAGIC   0x4C414341u   /* "ACAL" */
-#define ADC_CAL_VERSION        2u
+#define ADC_CAL_VERSION        3u
+#define ADC_CAL_V2_SIZE 116u
 #define ADC_CAL_VERSION_1      1u            /* the offset-only record, loaded for migration */
 
 /* R81, the sense resistor from J8 pin 1 to pod GND: `current_in` reads the voltage across it.
@@ -147,7 +148,8 @@ typedef struct {
                                          (was reserved, 0 before 3.9.5). Only recorded, not applied */
     uint16_t comp_c_top_ff;           /* the same sweep's fitted top-leg capacitance, femtofarads */
     uint32_t reserved[1];             /* room for more (the 4-20 mA output, ...) */
-} adc_cal_t;                          /* 116 bytes */
+    bipolar_curve_t bipolar; /* version 3 extension */
+} adc_cal_t;
 
 /* Version 1, as firmware 3.4.0 to 3.9.3 stored it. */
 typedef struct {
@@ -232,6 +234,7 @@ cal_lin_t adc_cal_dac_line(int path);
 
 /* Store this pod's line for `path` (0 3v3, 1 5v, 2 12v) from two points: the 16-bit code the pod
    drove and what the DMM read, in microvolts. NULL = stored and in use, else why it was refused. */
+const char *adc_cal_bipolar_store(const bipolar_curve_t *p);
 const char *adc_cal_dac_store(int path, uint16_t code1, int32_t uv1, uint16_t code2, int32_t uv2);
 
 /* A source's gain correction, and whether it was measured. */
