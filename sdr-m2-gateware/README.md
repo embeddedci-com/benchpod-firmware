@@ -291,10 +291,15 @@ critical warning. The routed DRC also flags RTSTAT-10.
 A load that sets time back while RX ran left the sys time at the old value:
 an RX counter snapshot taken before the load arrived after it. The sys block
 now drops the first four snapshots after a load. `make sim` loads forward
-and back at many handshake phases, at once and at a PPS edge. Vivado 2026.2
-post-route: setup / hold / pulse-width slack +0.249 / +0.008 / 0.000 ns, no
-critical CDC findings, 8,200 LUTs, 10,695 registers, 34 BRAM tiles, SPI image
-1,322,736 bytes. It has not run on a card.
+and back at many handshake phases, at once and at a PPS edge. It has not run on
+a card.
+
+### PPS loads armed while RX is idle
+
+A PPS load armed while RX was idle missed the RX counter when RX words came
+back before the edge. It now reaches both counters. Vivado 2026.2 post-route:
+setup / hold / pulse-width slack +0.088 / +0.053 / 0.000 ns, no critical CDC
+findings, 8,170 LUTs, 10,713 registers, 34 BRAM tiles. It has not run on a card.
 
 **Unqualified image.** Confirm clock startup and restart, PCIe reset and DMA,
 SPI readback, AD9363 digital loopback, delay calibration and timestamp
