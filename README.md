@@ -124,7 +124,8 @@ alternative.
 
 The **LAN command API** is encrypted and needs pairing. From firmware 4.0.0 plaintext port 8080
 and SCPI are off on Ethernet and Wi-Fi by default and the API is served over TLS on port 8443.
-From 4.0.1 a computer must be paired before it may run commands (on by default). The USB
+From 4.0.1 a computer must be paired before it may run commands other than reading status (on by
+default). The USB
 network adapter is the trusted physical channel. Exact rules:
 [`docs/API.md` § Security model](docs/API.md#security-model).
 
