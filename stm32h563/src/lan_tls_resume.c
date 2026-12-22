@@ -112,7 +112,9 @@ int lan_tls_ticket_write(void *p_ticket, const mbedtls_ssl_session *session, uns
  * (ssl_tls13_session_copy_ticket), not the peer certificate. So the parse callback parks the
  * opened certificate here under the ticket's resumption key, and lan_tls_resume_attach() (called
  * by the altcp glue after every handshake step) hangs it on the handshake's session before the
- * handshake ends. The resumption key is secret, per ticket, and copied into session_negotiate. */
+ * handshake ends. The resumption key is secret, per ticket, and copied into session_negotiate.
+ * Since mbedTLS 3.6.8 it is in session->secret (resumption_key_len bytes); the old field is still
+ * there as resumption_key_unused, always zero: comparing that would match any parked entry. */
 #if defined(MBEDTLS_SSL_PROTO_TLS1_3) && defined(MBEDTLS_SSL_KEEP_PEER_CERTIFICATE)
 #define PARKED_MAX 4
 typedef struct {
@@ -134,7 +136,7 @@ static void park(const mbedtls_ssl_session *s, unsigned char *der, size_t der_le
 {
     parked_t *p = &s_parked[s_parked_next++ % PARKED_MAX];   /* the oldest goes */
     parked_free(p);
-    memcpy(p->key, s->resumption_key, s->resumption_key_len);
+    memcpy(p->key, s->secret, s->resumption_key_len);
     p->key_len = s->resumption_key_len;
     p->der = der;
     p->der_len = der_len;
@@ -168,7 +170,7 @@ void lan_tls_resume_attach(mbedtls_ssl_context *ssl)
     for (unsigned i = 0; i < PARKED_MAX; i++) {
         parked_t *p = &s_parked[i];
         if (!p->der || p->key_len != s->resumption_key_len ||
-            memcmp(p->key, s->resumption_key, p->key_len) != 0) continue;
+            memcmp(p->key, s->secret, p->key_len) != 0) continue;
         mbedtls_x509_crt *crt = mbedtls_calloc(1, sizeof *crt);
         if (crt) {
             mbedtls_x509_crt_init(crt);

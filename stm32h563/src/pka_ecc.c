@@ -1,7 +1,7 @@
 /*
  * pka_ecc.c - the STM32H563 PKA behind mbedTLS elliptic-curve math (see pka_ecc.h).
  *
- * Which mbedTLS entry points the TLS 1.3 path reaches (mbedTLS 3.6.6, library/):
+ * Which mbedTLS entry points the TLS 1.3 path reaches (mbedTLS 3.6.8, library/):
  *   ECDHE key generation   psa_crypto_ecp.c: mbedtls_psa_ecp_export_public_key and
  *                          mbedtls_psa_ecp_load_public_part -> mbedtls_ecp_mul (k*G)
  *   ECDH shared secret     psa_crypto_ecp.c: mbedtls_psa_key_agreement_ecdh -> mbedtls_ecdh_calc_secret
