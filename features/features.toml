@@ -299,6 +299,11 @@ firmware = "4.2.2"
 gateware = 76
 date = "2026-12-20"
 
+[[releases]]
+firmware = "4.2.3"
+gateware = 77
+date = "2026-12-21"
+
 [features.gpio]
 rev = 1
 firmware = "3.9.2"
@@ -1304,7 +1309,7 @@ note = "Timed sequences, usability B2: print(...) and log(...) (the same) in set
 
 [features.sequence_power_capture]
 rev = 48
-firmware = "next"
+firmware = "4.2.3"
 dated = "code"
 docs = "API.md#capture-during-a-run"
 note = "Optional capture.power records the 5v or external supply during executor yields. Read power_profile stop with the sequence run_id. stats.start_us places the samples on the sequence clock."
