@@ -485,6 +485,8 @@ class TimeBase(LiteXModule):
         fol_req  = Signal()
         fol_ack  = Signal()
         alive    = Signal()
+        set_wait  = Signal()
+        pps_armed = Signal()
         fire     = Signal(self.N_CMP)
         ext_fire = Signal(self.N_CMP)
         # Program period and width with output disabled. Transfer as a
@@ -522,6 +524,8 @@ class TimeBase(LiteXModule):
             i_fol_req        = fol_req,
             o_fol_ack        = fol_ack,
             i_follow         = follow_sys,
+            i_set_wait       = set_wait,
+            o_pps_armed      = pps_armed,
             i_ext_fire       = ext_fire,
             i_pps_out_mode   = pps_rf[:3],
             i_pps_out_width  = pps_rf[3:35],
@@ -565,6 +569,8 @@ class TimeBase(LiteXModule):
             i_set_at_pps     = self._ctrl.fields.at_pps,
             i_set_load       = self._ctrl.fields.load,
             o_set_pending    = sset_pend,
+            o_set_wait       = set_wait,
+            i_rf_armed       = pps_armed,
             i_pps_in         = pps_in,
             i_pps_fall       = self._ctrl.fields.pps_fall,
             o_pps_ts         = spps_ts,

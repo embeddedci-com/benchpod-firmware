@@ -12,6 +12,9 @@
 // last snapshot). While `follow` is high (the sys block saw no RX words for about 1 ms), count
 // takes each sys time snapshot (fol_* handshake) and loads are left to the sys block, so when RX
 // words come back count goes on from the sys time instead of from where it stopped.
+// A load still waiting for its PPS (set_wait) when follow ends is armed here again, so it happens
+// here on the same edge. A load the sys block does while it leads also counts in set_count and
+// restarts the PPS_OUT period here (and sets pps_ts, for a PPS load). pps_armed tells the sys block that this counter will load at the next edge.
 //
 // Inputs from the sys domain are quasi-static values plus toggles: the caller changes the value
 // first, then flips the toggle; the toggle is synchronised here (two flops) and the value is read
@@ -60,6 +63,8 @@ module sdr_timebase (
     input  wire                 fol_req,         // asynchronous toggle
     output reg                  fol_ack,
     input  wire                 follow,          // asynchronous level
+    input  wire                 set_wait,        // asynchronous level: a load waits for its PPS
+    output reg                  pps_armed,       // the same here
 
     input  wire [1:0]           ext_fire,        // clk-domain pulses (triggers, for PPS_OUT 5/6)
 
@@ -73,11 +78,11 @@ module sdr_timebase (
 );
 
     // ------------------------------------------------------------ synchronisers
-    localparam NS = 7;
+    localparam NS = 8;
     (* ASYNC_REG = "TRUE" *) reg [NS-1:1] s1, s2;
     reg [NS-1:1] s3;
     always @(posedge clk) begin
-        s1 <= {follow, fol_req, rf_ack, set_tog, pps_in, set_at_pps};
+        s1 <= {set_wait, follow, fol_req, rf_ack, set_tog, pps_in, set_at_pps};
         s2 <= s1;
         s3 <= s2;
     end
@@ -105,6 +110,8 @@ module sdr_timebase (
     end
     wire fol_ev = s3[5] ^ fol_d;
     wire follow_s = s2[6];
+    wire follow_d = s3[6];
+    wire wait_s   = s2[7];
 
     assign spw = r2_s ? 2'd1 : 2'd2;
 
@@ -119,6 +126,13 @@ module sdr_timebase (
 
     reg [31:0] clks;
 
+    wire load_here = set_pending && (!at_pps || pps_edge);
+    // A load was requested and not done here yet. Done by the sys block once set_wait is low while
+    // it leads; `settle` covers set_wait arriving after set_tog.
+    reg        owed, owed_pps;
+    reg  [2:0] settle;
+    wire load_sys  = owed && settle == 3'd0 && !wait_s && follow_s;
+
     always @(posedge clk) begin
         if (rst) begin
             count       <= 64'd0;
@@ -129,12 +143,26 @@ module sdr_timebase (
             pps_cnt     <= 32'd0;
             pps_clks    <= 32'd0;
             clks        <= 32'd0;
+            pps_armed   <= 1'b0;
+            owed        <= 1'b0;
+            owed_pps    <= 1'b0;
+            settle      <= 3'd0;
         end else begin
             count <= next_count;
             clks  <= clks + 32'd1;
+            pps_armed <= set_pending && at_pps;
+            if (settle != 3'd0) settle <= settle - 3'd1;
+            if (set_ev) begin
+                owed     <= 1'b1;
+                owed_pps <= s2[1];
+                settle   <= 3'd6;
+            end
             if (set_ev && !follow_s) begin
                 set_pending <= 1'b1;
                 at_pps      <= s2[1];
+            end else if (follow_d && !follow_s && wait_s) begin
+                set_pending <= 1'b1;
+                at_pps      <= 1'b1;
             end
             if (follow_s) begin
                 // the sys block does loads while it leads; drop a load still waiting for its PPS
@@ -147,9 +175,15 @@ module sdr_timebase (
                 pps_clks <= clks + 32'd1;
                 clks     <= 32'd0;
             end
+            if (load_sys) begin
+                if (owed_pps) pps_ts <= value_sync;
+                set_count <= set_count + 16'd1;
+                owed      <= 1'b0;
+            end
             // A load wins over the increment. "At once" loads one cycle after the toggle arrives.
-            if (set_pending && (!at_pps || pps_edge)) begin
+            if (load_here) begin
                 count       <= value_sync;
+                owed        <= 1'b0;
                 set_pending <= 1'b0;
                 set_count   <= set_count + 16'd1;
                 if (pps_edge) pps_ts <= value_sync;
@@ -201,7 +235,7 @@ module sdr_timebase (
             width_left <= 32'd0;
             pps_out    <= 1'b0;
         end else begin
-            if (set_pending && (!at_pps || pps_edge))
+            if (load_here || load_sys)
                 next_pulse <= value_sync;
             else if (per_hit)
                 // More than one period behind (the period was set or changed late): restart
