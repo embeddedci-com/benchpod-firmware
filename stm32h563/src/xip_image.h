@@ -3,12 +3,12 @@
 
 /* xip_image — code that runs straight from the W25Q (XIP), and how the firmware finds it.
  *
- * Rarely used code is linked into `.xip*` output sections and runs from the W25Q. There are three
- * images, each with its own table, expected hash and blob slot:
+ * Rarely used code is linked into `.xip*` output sections and runs from the W25Q. Three slots hold
+ * these images, each with its own table and expected hash:
  *
  *   image   section     slot       code
- *   usb     .xip        xip        the USB flash protocols, the ESP32 ROM loader and the LAN TLS
- *                                  certificate writer (src/xip_mod_*.c, lan_cert.h)
+ *   usb     .xip        xip        the USB flash protocols and ESP32 ROM loader
+ *   maint   .xip_maint  xip        certificate writer and RAM-build calibration writes, at +64 KiB
  *   seq     .xip_seq    xip_seq    the timed-sequence compiler (xip_seq_mod.c, seq_compile.c, seq_lex.c,
  *                                  seq_eval_cc.c)
  *   seqp    .xip_seqp   xip_seq    the timed-sequence planner: prepare (xip_seqp_mod.c, seq_prep.c,
@@ -26,11 +26,9 @@
  * Memory-mapped (XIP_RAM=0, digital v4): OCTOSPI1 maps the W25Q at 0x90000000. The usb image runs
  * at 0x90201000 (slot "xip", W25Q 0x200000 + the 4 KB header) and the prog image at 0x90241000
  * (slot "xip_prog", W25Q 0x240000), each at its own address, no copy.
- * RAM (XIP_RAM=1, the release default): both images are linked at the SAME RAM region (an
- * overlay), the adc_pool (adc_pool.h: the 64 KB shared sample buffer, idle during a session; the
- * Makefile's XIP_RAM_KB and the linker script's POOL/XIP/XIP_PROG regions). A session names the
- * image it needs and begin copies that image's slot into the region (after
- * adc_pool_overlay_begin() took the pool). Only one session runs at a time, so one region is
+ * RAM (XIP_RAM=1, release default): images share the 64 KiB adc_pool. Maintenance
+ * starts 8 KiB in, preserving trace data. Other images take the entire pool.
+ * Only one session runs at a time, so one region is
  * enough, and each image must fit the region (up to 64 KB; the link asserts it).
  *
  * The post-link step (tools/xip_finish.py) extracts each image as build/blobs/blob-<slot>.bin,
@@ -42,8 +40,8 @@
  *  - Internal code reaches XIP code only through the table at the start of the image
  *    (xip_table_t): it reads the entry's address at run time, inside a session. No direct call,
  *    and no function pointer to XIP code in internal code or data.
- *  - XIP code passes no pointer to its own functions anywhere (a callback would be called from
- *    another task or an ISR, outside the session); only the table holds XIP function addresses.
+ *  - Only the table and the temporary sequence hooks in prepare_entry and tl_entry hold
+ *    XIP function addresses. Clear those hooks before returning from the session.
  *  - XIP objects (src/xip_mod_*.c, and the prog_<proto>.c and sensor_def_{compile,expr}.c files of the
  *    prog image) have no .data or .bss: their state lives in the session's context.
  *  - An image never refers to the other one (they share one RAM region, the adc_pool, in XIP_RAM=1 builds).
@@ -60,10 +58,12 @@
 #include <stdbool.h>
 #include "blob_store.h"
 
-typedef enum { XIP_IMG_USB = 0, XIP_IMG_PROG, XIP_IMG_SEQ, XIP_IMG_SEQP, XIP_IMG_SEQX, XIP_IMG_SEQT, XIP_IMG_COUNT } xip_img_t;
+typedef enum { XIP_IMG_USB = 0, XIP_IMG_PROG, XIP_IMG_SEQ, XIP_IMG_SEQP, XIP_IMG_SEQX, XIP_IMG_SEQT, XIP_IMG_MAINT, XIP_IMG_COUNT } xip_img_t;
 
 #define XIP_TABLE_MAGIC  0x50495842u   /* "BXIP" */
-#define XIP_ABI          4u            /* the usb image: bump when its table's entries change meaning */
+#define XIP_MAINT_ABI    1u
+#define XIP_MAINT_OFF    0x10000u
+#define XIP_ABI          5u            /* the usb image: bump when its table's entries change meaning */
 #define XIP_PROG_ABI     4u            /* the prog image */
 #define XIP_SEQ_ABI      4u            /* the seq image (2: prepare and result moved to seqp; 3: the result back; 4: the result to seqx) */
 #define XIP_SEQP_ABI     4u            /* the seqp image (2: the result moved to seq; 3: prepare in two parts; 4: the rest in seqx) */
@@ -74,9 +74,11 @@ typedef enum { XIP_IMG_USB = 0, XIP_IMG_PROG, XIP_IMG_SEQ, XIP_IMG_SEQP, XIP_IMG
 #define XIP_SEQ_PART_OFF 0x10000u
 /* And the seqx image: seqp may take up to 64 KB too. */
 #define XIP_SEQX_PART_OFF 0x20000u
-/* And the seqt image: seqx may take up to 64 KB; seqt the rest of the slot's 252 KB of data (60 KB). */
+/* And the seqt image: seqx may take up to 64 KB; seqt has 40 KB before the texts. */
 #define XIP_SEQT_PART_OFF 0x30000u
 #define XIP_SEQS_PART_OFF 0x3A000u   /* the compiler's refusal texts (seq_far_copy), up to the slot's end; read, never run */
+
+enum { XIP_MAINT_SELFTEST, XIP_MAINT_CERT, XIP_MAINT_CAL, XIP_MAINT_COUNT };
 
 /* The usb image's entries, by index. */
 enum {
@@ -86,8 +88,7 @@ enum {
     XIP_FN_SER_FLASH_STEP, /* int (*)(void *ctx): ser_flash_step, Arduino AVR and SAMD bootloaders (ser_flash.h) */
     XIP_FN_ESP_ROM_BEGIN,  /* int (*)(void *job): esp_rom_job_begin, the ESP32 ROM loader write (esp_rom_job.h) */
     XIP_FN_ESP_ROM_STEP,   /* int (*)(void *job): esp_rom_job_step */
-    XIP_FN_USB_CHECK_STEP, /* int (*)(void *job): uc_job_step, a usb_check run (usb_check_core.h); 0 in a USB_HOST=0 build */
-    XIP_FN_LAN_CERT_MAKE,  /* int (*)(void *args): lan_cert_write, the LAN TLS key and certificate (lan_cert.h) */
+    XIP_FN_USB_CHECK_STEP, /* int (*)(void *job): uc_job_step, a usb_check run (usb_check_core.h); returns -1 without USB host */
     XIP_FN_COUNT
 };
 
@@ -170,9 +171,10 @@ const xip_hash_t *xip_image_expected_of(xip_img_t img);
    and xip_prog blob slots are listed only then. */
 bool xip_supported(void);
 
-/* The tables (the first bytes of each image) and where the regions end. In RAM builds both images
+/* The tables (the first bytes of each image) and where the regions end. In RAM builds the images
    start at the same address. */
-extern const xip_table_t xip_table, xip_prog_table, xip_seq_table, xip_seqp_table, xip_seqx_table, xip_seqt_table;
+extern const xip_table_t xip_table, xip_maint_table, xip_prog_table, xip_seq_table, xip_seqp_table, xip_seqx_table, xip_seqt_table;
+extern const uint8_t __xip_maint_region_end[];
 extern const uint8_t __xip_start[], __xip_end[], __xip_region_end[];
 extern const uint8_t __xip_prog_start[], __xip_prog_end[], __xip_prog_region_end[];
 extern const uint8_t __xip_seq_start[], __xip_seq_end[], __xip_seq_region_end[];

@@ -1,7 +1,10 @@
 """Hardware bench of wait_for / start_on (waits on edges, UART bytes and conditions); needs gateware 70 or later.
 
 Needs exclusive use of the pod while it runs, and an SDK with SequenceWire (embeddedci 4.1 or later):
-    python3 wait_bench.py [connection] [--no-dut] [--wiring=FILE]
+    python3 wait_bench.py [connection] [--no-dut] [--unwired] [--wiring=FILE]
+
+--unwired requires --no-dut and a disconnected LA6. Briefly drive it low before releasing
+it to input, since a floating pin can retain a previous high and mask the pull-up edge.
 
 --wiring=FILE (or $BENCHPOD_WIRING) is the wiring profile of the DUT, the process node of the examples repository
 (examples/process-node-stm32/wiring/process-node-stm32.json); item D needs it, --no-dut skips that item.
@@ -65,11 +68,21 @@ def capture(bp, res):
     return la, t0, 1e6 / float(c["la_rate_hz"])
 
 
-SRC_A = '''
+if "--unwired" in sys.argv and not NO_DUT:
+    sys.exit("--unwired requires --no-dut and a disconnected LA6")
+
+LA6_SETUP = """
 def f(bp):
     with setup():
+"""
+if "--unwired" in sys.argv:
+    LA6_SETUP += "        bp.gpio(6).low()\n"
+LA6_SETUP += """
         bp.gpio(6).input()
         bp.pull(6, "off")
+"""
+
+SRC_A = LA6_SETUP + """
         bp.gpio(13).low()
     try:
         sleep(5 * ms)
@@ -85,7 +98,7 @@ def f(bp):
     finally:
         bp.pull(6, "off")
         bp.gpio(13).input()
-'''
+"""
 
 SRC_B = '''
 def f(bp):
@@ -100,11 +113,7 @@ def f(bp):
         bp.gpio(13).input()
 '''
 
-SRC_LA6 = '''
-def f(bp):
-    with setup():
-        bp.gpio(6).input()
-        bp.pull(6, "off")
+SRC_LA6 = LA6_SETUP + '''
     sleep(5 * ms)
     return bp.gpio(6).read()
 '''

@@ -39,6 +39,8 @@ bool module_link_board(void);
 
 /* MOD_PRESENT# read low at boot (false off digital v3r3). */
 bool module_present(void);
+/* Fixed until reset, including while the module is off or being provisioned. */
+bool module_external_sdo_bias(void);
 /* The live level of MOD_PRESENT#: a module is plugged in now. */
 bool module_present_now(void);
 

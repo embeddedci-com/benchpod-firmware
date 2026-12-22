@@ -7,8 +7,8 @@
  * The LSF0108 level shifters only pull low.  In 5 V mode the high on the J1 side comes from a
  * pull-up to pin 21, so a pod output without one floats when high.  Whenever the pod drives a
  * line push-pull (la_pins_pull_auto: the pin's function drives it and the wiring does not say
- * the DUT does too) and the I/O voltage is 5 V, the pod pulls that line up by itself: 10k, or
- * 2.2k for the SPI clock and data above LA_PULL_FAST_SPI_HZ (la_pull_strength_for).  Everything
+ * the DUT does too) and the I/O voltage is 5 V, the pod pulls that line up by itself: 10k except
+ * SPI master SCK, MOSI and CS (2.2k through 4 MHz, both resistors above).  Everything
  * else stays as it is: lines the DUT drives or shares, unclaimed lines and the open-drain rules
  * (I2C, one-wire, open-drain gpio, which the host pulls up itself).
  *

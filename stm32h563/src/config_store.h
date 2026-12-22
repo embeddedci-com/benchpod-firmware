@@ -141,6 +141,6 @@ int  config_load(config_t *out);
 int  config_save(const config_t *cfg);
 
 /* Forget the Wi-Fi config ("factory reset" for the credentials). */
-void config_clear(void);
+int config_clear(void); /* zero only after verified clear */
 
 #endif /* CONFIG_STORE_H */

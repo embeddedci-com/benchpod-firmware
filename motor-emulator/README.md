@@ -80,9 +80,9 @@ a black box; memories go to LUT RAM there, since the library's block-RAM cell ha
 The build fails if yosys reports a signal driven from two always blocks (that once simulated fine
 and synthesised to a constant).
 
-Resources and timing (yosys 0.65, nextpnr-ecp5 0.10, OSS CAD Suite): 38 % of the 24,288 LUTs,
-20 % of the flip-flops, 18 of 28 multipliers, 9 of 56 block RAMs; timing closes at 64.4-67.1 MHz
-against the 36 MHz clock on seeds 1-8. The bitstream is 256 KB (compressed). The iCE40-era area
+With OSS CAD Suite 2026-11-14 (Yosys 0.71, nextpnr-ecp5 0.11.1), the default seed on
+Apple silicon uses 9,519 of 24,288 LUTs, 5,089 flip-flops, 18 of 28 multipliers and 9 of 56
+block RAMs. Timing closes at 64.18 MHz against the 36 MHz clock. The bitstream is 256 KB (compressed). The iCE40-era area
 pass (register read-back mirror, shared sinc comb register, the model's shifter and angle advance
 on multipliers, one µs / ms time base) is kept; it costs nothing here.
 
@@ -123,7 +123,7 @@ make SEED=n          # another placement seed
 ```
 
 Needs the OSS CAD Suite (yosys, nextpnr-ecp5, prjtrellis' ecppack; `TOOLS=` points at its `bin`,
-default `/opt/oss-cad-suite/bin`) and iverilog.
+default `~/.local/opt/oss-cad-suite/bin` if present, otherwise `/opt/oss-cad-suite/bin`) and iverilog.
 
 ## Next
 

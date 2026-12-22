@@ -9,9 +9,18 @@ typedef struct { uint32_t Pin, Mode, Pull, Speed, Alternate; } GPIO_InitTypeDef;
 #define GPIO_MODE_OUTPUT_PP   1u
 #define GPIO_NOPULL           0u
 #define GPIO_SPEED_FREQ_LOW   0u
+#define GPIO_PIN_0            (1u << 0)
 #define GPIO_PIN_3            (1u << 3)
 #define GPIO_PIN_4            (1u << 4)
+#define GPIO_PIN_7            (1u << 7)
 extern GPIO_TypeDef shim_gpiog;
+#define __HAL_RCC_GPIOE_CLK_ENABLE() ((void)0)
+#define GPIO_PIN_8 (1u << 8)
+#ifndef GPIO_PIN_5
+#define GPIO_PIN_5 (1u << 5)
+#endif
+extern GPIO_TypeDef shim_gpioe;
+#define GPIOE (&shim_gpioe)
 #define GPIOG (&shim_gpiog)
 void HAL_GPIO_WritePin(GPIO_TypeDef *port, uint32_t pin, GPIO_PinState s);
 GPIO_PinState HAL_GPIO_ReadPin(GPIO_TypeDef *port, uint32_t pin);

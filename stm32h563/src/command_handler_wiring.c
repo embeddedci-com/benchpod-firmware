@@ -28,10 +28,12 @@
 #include "b64url.h"
 #include "bp_errors.h"
 #include "bp_json.h"
+#include "command_handler.h"
 #include "command_handler_internal.h"
 #include "board_caps.h"
 #include "sensor_port.h"
 #include "wiring_store.h"
+#include "j1_profile.h"
 
 #define WIRING_PIECE_MAX 600u
 
@@ -79,6 +81,34 @@ static bool storage_free(int conn_id) {
     return true;
 }
 
+/* Validate the entire electrical request before changing either the active
+   hardware or the default stored in flash. Never reapply on a read. */
+static bool activate(int conn_id, const j1_profile_t *pins) {
+    if (!j1_profile_idle()) {
+        send_error(conn_id, "stop active LA and CAN sessions before switching pin profiles");
+        return false;
+    }
+    if (!j1_profile_apply(pins)) {
+        send_error(conn_id, "pin profile activation failed: check REF voltage and pull resistors");
+        return false;
+    }
+    return true;
+}
+
+/* A failed save after the hardware was switched: put the previous profile back (passive only when
+   there was none, or it cannot be applied). */
+static void restore_j1(bool have_old, const j1_profile_t *old) {
+    if (have_old && j1_profile_apply(old)) return;
+    (void)j1_profile_apply(NULL);
+}
+
+/* The J1 settings of the current default profile, if there is one and it parses. */
+static bool current_default_j1(j1_profile_t *out) {
+    const wiring_index_t *idx = wiring_store_index();
+    if (idx->def == WIRING_NO_DEFAULT) return false;
+    return j1_profile_parse(wiring_store_doc() + idx->e[idx->def].off, idx->e[idx->def].len, out);
+}
+
 static bool apply(int conn_id, const wiring_op_t *op, size_t bytes) {
     wiring_result_t why;
     switch (wiring_store_apply(op, &why)) {
@@ -100,6 +130,7 @@ void handle_wiring_list(int conn_id, const char *json) {
     bp_emit_raw(&e, "{\"status\":\"ok\",\"data\":{\"default\":");
     if (idx->def != WIRING_NO_DEFAULT) bp_emit(&e, "\"%s\"", idx->e[idx->def].name);
     else bp_emit_raw(&e, "null");
+    if (board_caps()->supply_3v3_1v8) bp_emit_raw(&e, ",\"j1_profiles\":true");
     bp_emit_raw(&e, ",\"profiles\":[");
     for (uint8_t i = 0; i < idx->count; i++)
         bp_emit(&e, "%s{\"name\":\"%s\",\"rev\":%lu,\"bytes\":%u}", i ? "," : "", idx->e[i].name,
@@ -232,6 +263,11 @@ static void put_piece(int conn_id, const char *json, const char *name, long offs
         return;
     }
     if (!storage_free(conn_id)) { upload_drop(); return; }
+    if (wiring_doc_json_vref_dut(s_upp->buf, s_upp->total)) {
+        upload_drop();
+        send_error(conn_id, VREF_OUTPUT_ONLY);
+        return;
+    }
     /* The profile's supply: one of the four, "3v3" and "1v8" only on a board that has them; the older
        efuse key may be there too when it names the same supply. */
     {
@@ -247,7 +283,34 @@ static void put_piece(int conn_id, const char *json, const char *name, long offs
         }
     }
     wiring_op_t op = { WIRING_OP_PUT, name, s_upp->buf, (uint16_t)s_upp->total };
+    bool active = board_caps()->supply_3v3_1v8 && at >= 0 && idx->def == at;
+    j1_profile_t old;
+    bool have_old = false;
+    if (board_caps()->supply_3v3_1v8) {
+        j1_profile_t pins;
+        if (!j1_profile_parse(s_upp->buf, s_upp->total, &pins)) {
+            upload_drop();
+            send_error(conn_id, "invalid J1 voltage, supply, CAN or pull setting");
+            return;
+        }
+        wiring_result_t why = wiring_doc_check(idx, &op);
+        if (why != WIRING_OK) {
+            send_refusal(conn_id, why, name, s_upp->total);
+            upload_drop();
+            return;
+        }
+        /* Editing labels or other metadata must not power-cycle a DUT. */
+        if (active) {
+            have_old = j1_profile_parse(wiring_store_doc()+idx->e[at].off, idx->e[at].len, &old);
+            if (have_old &&
+                old.mv == pins.mv && old.up == pins.up && old.down == pins.down &&
+                old.aux_3v3 == pins.aux_3v3 && old.aux_1v8 == pins.aux_1v8 && old.can == pins.can)
+                active = false;
+            if (active && !activate(conn_id, &pins)) { upload_drop(); return; }
+        }
+    }
     bool ok = apply(conn_id, &op, s_upp->total);
+    if (!ok && active) restore_j1(have_old, &old);
     upload_drop();
     if (!ok) return;
     idx = wiring_store_index();
@@ -270,15 +333,51 @@ void handle_wiring_delete(int conn_id, const char *json) {
 
 void handle_wiring_default(int conn_id, const char *json) {
     char name[WIRING_NAME_MAX + 1];
-    if (bp_json_get_fit(json, "name", name, sizeof(name)) != 0) {
+    char clear[8];
+    int has_name = bp_json_get_fit(json, "name", name, sizeof(name));
+    if (bp_json_get_fit(json, "clear", clear, sizeof(clear)) != 0) {
+        if (has_name || strcmp(clear,"true")) {
+            send_error(conn_id, "use clear=true without a profile name");
+            return;
+        }
+        j1_profile_t prev;
+        bool have_prev = board_caps()->supply_3v3_1v8 && current_default_j1(&prev);
+        if (!storage_free(conn_id) || !activate(conn_id, NULL)) return;
+        if (wiring_store_index()->def != WIRING_NO_DEFAULT) {
+            wiring_op_t op = { WIRING_OP_CLEAR, "", NULL, 0 };
+            if (!apply(conn_id, &op, 0)) {
+                if (board_caps()->supply_3v3_1v8) restore_j1(have_prev, &prev);
+                return;
+            }
+        }
+    } else if (has_name) {
         if (!get_name(conn_id, json, name, sizeof(name))) return;
         const wiring_index_t *idx = wiring_store_index();
         int at = wiring_index_find(idx, name);
         if (at < 0) { bp_err_wiring_profile_not_found(conn_id, name); return; }
-        if ((uint8_t)at != idx->def) {   /* already the default: nothing to write */
-            if (!storage_free(conn_id)) return;
+        if (wiring_doc_json_vref_dut(wiring_store_doc() + idx->e[at].off, idx->e[at].len)) {
+            send_error(conn_id, VREF_OUTPUT_ONLY);
+            return;
+        }
+        if (!storage_free(conn_id)) return;
+        /* Already the default: nothing changes, so do not re-apply (that drops LA lines and pulls). */
+        if ((uint8_t)at != idx->def) {
+            j1_profile_t prev;
+            bool have_prev = false;
+            if (board_caps()->supply_3v3_1v8) {
+                j1_profile_t pins;
+                if (!j1_profile_parse(wiring_store_doc() + idx->e[at].off, idx->e[at].len, &pins)) {
+                    send_error(conn_id, "invalid J1 settings in saved profile");
+                    return;
+                }
+                have_prev = current_default_j1(&prev);
+                if (!activate(conn_id, &pins)) return;
+            }
             wiring_op_t op = { WIRING_OP_DEFAULT, name, NULL, 0 };
-            if (!apply(conn_id, &op, 0)) return;
+            if (!apply(conn_id, &op, 0)) {
+                if (board_caps()->supply_3v3_1v8) restore_j1(have_prev, &prev);
+                return;
+            }
         }
     }
     const wiring_index_t *idx = wiring_store_index();

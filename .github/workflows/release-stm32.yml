@@ -164,8 +164,7 @@ jobs:
         run: make -C ice40 release-images
 
       # The Wi-Fi bridge's firmware (wifi-bridge/, ESP-IDF in the pinned Docker image). RELEASE=1:
-      # it trusts only keys/release-N.pub for its updates. Built first: it is a release blob, kept
-      # in the pod's W25Q slot "bridge" so a pod has it ready if a bridge is ever plugged in.
+      # it trusts only keys/release-N.pub. Pre-flash this image and update it directly over Wi-Fi.
       - name: Build Wi-Fi bridge firmware
         working-directory: wifi-bridge
         run: RELEASE=1 ./build.sh
@@ -180,6 +179,7 @@ jobs:
           python3 - <<'PY'
           import json, sys
           m = json.load(open("stm32h563/build/blobs/blobs-manifest.json"))
+          assert all(b["name"] != "bridge" for b in m["blobs"]), "bridge must never be a pod slot"
           missing = [b["name"] for b in m["blobs"] if not b["size"]]
           if missing:
               sys.exit("no blob built for: " + ", ".join(missing) + " (make -C ice40 images, make fetch)")
@@ -191,7 +191,18 @@ jobs:
         run: |
           sha256sum bench_pod_stm32.bin | tee bench_pod_stm32.bin.sha256
           # the blobs installers put in the pod's W25Q slots, under their release asset names
-          cp blobs/blob-gw0.bin blobs/blob-gw1.bin blobs/blob-gw2.bin blobs/blob-esp.bin blobs/blob-bridge.bin blobs/blob-xip.bin blobs/blob-xip_prog.bin blobs/blob-xip_seq.bin blobs/blobs-manifest.json .
+          cp blobs/blob-gw0.bin blobs/blob-gw1.bin blobs/blob-gw2.bin blobs/blob-esp.bin blobs/blob-xip.bin blobs/blob-xip_prog.bin blobs/blob-xip_seq.bin blobs/blobs-manifest.json .
+          # Keep accessory checksums outside the list pod installers consume.
+          cp ../../wifi-bridge/build/benchpod-wifi-bridge.bin blob-bridge.bin
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          path = pathlib.Path("blobs-manifest.json")
+          manifest = json.loads(path.read_text())
+          app = pathlib.Path("blob-bridge.bin")
+          manifest["accessories"] = [{"name": "bridge", "file": app.name,
+                                      "sha256": hashlib.sha256(app.read_bytes()).hexdigest()}]
+          path.write_text(json.dumps(manifest, indent=2) + "\n")
+          PY
           # which gateware goes with this firmware, and what hardware test it passed
           cp ../../ice40/release/MANIFEST ice40-gateware-MANIFEST.txt
 
@@ -202,6 +213,7 @@ jobs:
           python3 - <<'PY'
           import json, os, sys
           m = json.load(open("blobs-manifest.json"))
+          assert all(b["name"] != "bridge" for b in m["blobs"]), "bridge must never be a pod slot"
           missing = [b["file"] for b in m["blobs"] if b.get("file") and not os.path.isfile(b["file"])]
           if missing:
               sys.exit("blobs in the manifest but not copied for release: " + ", ".join(missing))
@@ -227,9 +239,9 @@ jobs:
           $FWSIGN sign-blobs --key env:FW_SIGNING_KEY --release "${TAG#v}" blobs-manifest.json
           # the key must be one the firmware trusts
           $FWSIGN verify --pub ../keys/release-1.pub --pub ../keys/release-2.pub --target firmware bench_pod_stm32.bin
-          # blob-bridge.bin: the pod checks it when it is installed in its "bridge" slot, the bridge
-          # checks it again. blob-xip.bin, blob-xip_prog.bin and blob-xip_seq.bin: the code that runs from
-          # the W25Q (made by the firmware's own link, so only that firmware takes them).
+          # Sign the shared application with its own version and the parent release tag.
+          BV=$(python3 -c 'import sys; sys.path.insert(0,"../../tools"); import fwsign; print(fwsign.pack_version(open("blob-bridge.bin","rb").read(80)[48:].split(b"\0")[0].decode()))')
+          $FWSIGN sign --key env:FW_SIGNING_KEY --target bridge --version "$BV" --release "${TAG#v}" blob-bridge.bin
           for b in gw0 gw1 gw2 esp bridge xip xip_prog xip_seq; do
             $FWSIGN verify --pub ../keys/release-1.pub --pub ../keys/release-2.pub --target $b blob-$b.bin
           done
@@ -238,8 +250,7 @@ jobs:
       # Plain bridge factory set (no secure boot, no flash encryption): the bootloader, partition
       # table and otadata of the RELEASE=1 build above, for flashing a bridge over its TC2030 pads
       # with blob-bridge.bin in the factory slot (embeddedci-server scripts/ship-bridge). Nothing
-      # in it burns eFuses, and the pod's updates keep working: blob-bridge.bin is the app pods
-      # send. build/ is root's (the build container), readable.
+      # in it burns eFuses. The same app is available for direct updates.
       - name: Wi-Fi bridge plain factory set
         id: bridge_plain
         working-directory: wifi-bridge

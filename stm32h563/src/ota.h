@@ -55,9 +55,7 @@ typedef enum {
     OTA_TARGET_ESP,
     OTA_TARGET_CA,      /* the company CA for the cloud link: configuration, not code (no signature) */
     OTA_TARGET_TLS,     /* the LAN TLS certificate + key (lan_tls.h): configuration, internal flash */
-    OTA_TARGET_BRIDGE,  /* the Wi-Fi bridge's firmware -> W25Q slot "bridge" with its signed manifest,
-                           relayed to the bridge by wifi_bridge_ota.c. BENCHPOD_WIFI_BRIDGE builds only;
-                           always needs a good signature (the bridge checks it again). */
+    OTA_TARGET_BRIDGE,  /* reserved for direct updates, never accepted by the pod */
     OTA_TARGET_GW2,     /* gateware image 2 (sensor emulation, v54+) -> W25Q slot "gw2" */
     OTA_TARGET_BRIDGE_ID_UNUSED, /* signing target 8 is the bridge's identity: never an update */
     OTA_TARGET_XIP,     /* the code that runs from the W25Q (xip_image.h) -> W25Q slot "xip", only the
@@ -68,8 +66,7 @@ typedef enum {
                            rules as OTA_TARGET_XIP. Signing target 11. */
 } ota_target_t;
 
-/* "firmware", "gw0", "gw1", "esp", "ca", "tls", "bridge", "gw2", "xip", "xip_prog", "xip_seq" (NULL or "" = firmware; "bridge"
-   only with BENCHPOD_WIFI_BRIDGE, "xip" and "xip_prog" only where their slots are listed). -1 if unknown. */
+/* "firmware", "gw0", "gw1", "esp", "ca", "tls", "gw2", "xip", "xip_prog", "xip_seq" (NULL or "" = firmware; "xip" and "xip_prog" only where their slots are listed). -1 if unknown. */
 int         ota_target_from_name(const char *name);
 const char *ota_target_name(ota_target_t t);
 ota_target_t ota_target(void);

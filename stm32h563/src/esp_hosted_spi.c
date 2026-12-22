@@ -21,7 +21,7 @@
 
 #include "stm32h5xx_hal.h"
 #include "FreeRTOSConfig.h"
-#include "pico/time.h"        /* sleep_ms / get_absolute_time for reset timing */
+#include "pico/time.h"        /* sleep_min_ms / get_absolute_time for reset timing */
 #include "bp_log.h"
 
 #include <string.h>
@@ -162,13 +162,14 @@ int esp_hosted_spi_init(void) {
     }
 
 #if ESP_SPI_USE_DMA
+    s_esp_dma_ok = false;
     if (dma_wait_channel_init(&hdma_esp_rx, GPDMA1_Channel2, GPDMA1_REQUEST_SPI4_RX,
                               DMA_PERIPH_TO_MEMORY, GPDMA1_Channel2_IRQn) == 0 &&
         dma_wait_channel_init(&hdma_esp_tx, GPDMA1_Channel3, GPDMA1_REQUEST_SPI4_TX,
-                              DMA_MEMORY_TO_PERIPH, GPDMA1_Channel3_IRQn) == 0) {
+                              DMA_MEMORY_TO_PERIPH, GPDMA1_Channel3_IRQn) == 0 &&
+        dma_wait_setup(&s_esp_waiter, ESP_SPI)) {
         __HAL_LINKDMA(&hspi_esp, hdmarx, hdma_esp_rx);
         __HAL_LINKDMA(&hspi_esp, hdmatx, hdma_esp_tx);
-        dma_wait_setup(&s_esp_waiter, ESP_SPI);
         HAL_NVIC_SetPriority(SPI4_IRQn, configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY, 0);
         HAL_NVIC_EnableIRQ(SPI4_IRQn);
         s_esp_dma_ok = true;
@@ -189,7 +190,7 @@ void esp_hosted_spi_start(void) {
     /* Reset pulse: EN low (held by init), BOOT high already; release EN. */
     HAL_GPIO_WritePin(ESP_BOOT_PORT, ESP_BOOT_PIN, GPIO_PIN_SET);   /* normal boot */
     HAL_GPIO_WritePin(ESP_EN_PORT,   ESP_EN_PIN,   GPIO_PIN_RESET);
-    sleep_ms(10);
+    sleep_min_ms(10);
     HAL_GPIO_WritePin(ESP_EN_PORT,   ESP_EN_PIN,   GPIO_PIN_SET);   /* release reset */
     s_running = true; s_ready = false;
     s_slave_reset = false; s_boot_events = 0;

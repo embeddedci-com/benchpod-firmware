@@ -40,11 +40,52 @@ int at_close_connection(int c) { (void)c; return 0; }
 void (send_ok_str)(int c, const char *p) { (void)c; snprintf(g_reply, sizeof(g_reply), "ok:%s", p); }
 void send_ok_large(int c, const char *p) { (void)c; snprintf(g_reply, sizeof(g_reply), "ok:%s", p); }
 void send_error(int c, const char *m) { (void)c; snprintf(g_reply, sizeof(g_reply), "err:%s", m); }
-bool heavy_begin(int c) { (void)c; return true; }
-void heavy_release(int c) { (void)c; }
+static int depth;
+int heavy_owner_conn(void) { return depth ? 0 : -1; }
+bool heavy_begin(int c) { (void)c; depth = 1; return true; }
+void heavy_release(int c) { (void)c; depth--; }
+#ifdef BENCHPOD_XIP_RAM
+#include "xip_session.h"
+#include "bp_errors.h"
+#include "cal_write.h"
+static xip_err_t refusal;
+static int begins, calls, ends;
+static bp_errcode_t error_code;
+void bp_error_send(int c, bp_errcode_t code, const bp_err_arg_t *args, size_t n) {
+    (void)c; (void)args; (void)n; error_code = code;
+}
+xip_err_t xip_session_begin(xip_img_t image) {
+    CHECK(depth == 1 && image == XIP_IMG_MAINT, "maintenance gate");
+    begins++;
+    return refusal;
+}
+void xip_session_end(void) { CHECK(depth == 1, "early release"); ends++; }
+const char *xip_img_err_text(xip_img_t img, xip_err_t e) { (void)img; (void)e; return "missing"; }
+int xip_session_call_ctx(unsigned fn, void *ctx) {
+    CHECK(fn == XIP_MAINT_CAL && !refusal, "unexpected dispatch");
+    calls++;
+    return cal_write_entry(ctx);
+}
+static void test_overlay(void) {
+    refusal = XIP_ERR_SLOT;
+    handle_calibrate(0, "{}");
+    handle_calibrate(0, "{\"clear\":false}");
+    CHECK(!begins && !depth && g_reply_len, "resident reads");
+    handle_calibrate(0, "{\"clear\":true}");
+    CHECK(error_code == BP_E_XIP_UNAVAILABLE && !depth, "missing image");
+    refusal = XIP_ERR_POOL_BUSY;
+    handle_calibrate(0, "{\"clear\":true}");
+    CHECK(error_code == BP_E_POD_BUSY && begins == 2 && !depth && !calls && !ends, "pool busy");
+    refusal = XIP_OK;
+    depth = 1;
+    handle_calibrate(0, "{\"dac\":\"invalid\"}");
+    CHECK(depth == 1 && strstr(g_reply, "dac must be"), "lost load owner");
+    heavy_release(0);
+}
+#endif
 void cloud_client_request_caps_resend(void) {}
-static uint32_t g_slept, g_settle;   /* sleep_ms in all; what analog_path_settle_ms says is left */
-void sleep_ms(uint32_t ms) { g_slept += ms; }
+static uint32_t g_slept, g_settle;   /* sleep_min_ms in all; what analog_path_settle_ms says is left */
+void sleep_min_ms(uint32_t ms) { g_slept += ms; }
 uint32_t analog_path_settle_ms(void) { return g_settle; }
 
 int dacmux_set_ctrl1(bool en, uint8_t sel) { (void)en; (void)sel; return 0; }
@@ -175,6 +216,20 @@ static void test_reply_with_every_part(void) {
         handle_calibrate(0, req);
         CHECK(whole_frame() && !strstr(g_reply, "err:"), "dac %s: %s", dmm[i].path, g_reply);
     }
+    handle_calibrate(0, "{\"cmd\":\"calibrate\",\"dac\":\"12v5\",\"code1\":1592,\"uv1\":-11500000,"
+                     "\"code2\":19219,\"uv2\":-5000000,\"code3\":32780,\"uv3\":2000,"
+                     "\"code4\":46337,\"uv4\":5000000,\"code5\":63963,\"uv5\":11500000}");
+    CHECK(whole_frame() && strstr(g_reply, "\"points\":5"), "curve reply: %s", g_reply);
+    CHECK(adc_cal_load() == 0 && dac_bipolar_curve(), "curve reload");
+    CHECK(dac_code16_for_volts(2, .002f) == 32780, "measured zero anchor");
+    CHECK(dac_code16_for_volts(2, -2.5f) == 25997, "interior rounding");
+    CHECK(dac_code16_for_volts(2, 11.9f) == 65048 && dac_code16_for_volts(2, -11.9f) == 507,
+          "extrapolate outer segments");
+    CHECK(dac_code16_for_volts(2, 13) == 65535 && dac_code16_for_volts(2, -13) == 0, "clip");
+    for (int i = 0; i <= 65535; i++)
+        CHECK(dac_code16_for_volts(2, dac_volts_for_code16(2, i)) == i, "round trip %d", i);
+    handle_calibrate(0, "{\"dac\":\"12v5\",\"code1\":1592}");
+    CHECK(strstr(g_reply, "needs five") && dac_bipolar_curve(), "partial request changed curve");
     static const char *const src[3] = { "cal1", "cal2", "ext" };
     for (int i = 0; i < 3; i++) {
         char req[64];
@@ -188,6 +243,12 @@ static void test_reply_with_every_part(void) {
     printf("largest calibrate reply: %u bytes (buffer 832, cloud cap 1791)\n", (unsigned)g_reply_len);
     CHECK(g_reply_len < 800, "reply %u bytes, too close to the buffer", (unsigned)g_reply_len);
 
+    CHECK(adc_cal_load() == 0 && dac_bipolar_curve(), "ADC writes lost curve");
+    bipolar_curve_t bad = *dac_bipolar_curve();
+    bad.code[2] = bad.code[1];
+    CHECK(adc_cal_bipolar_store(&bad) && dac_bipolar_curve(), "duplicate code");
+    CHECK(!adc_cal_dac_store(2, 19219, -5000000, 46337, 5000000) &&
+          adc_cal_load() == 0 && !dac_bipolar_curve() && adc_cal_gain_is_set(2), "restore line");
     handle_calibrate(0, "{\"cmd\":\"calibrate\",\"clear\":\"dac\"}");
     CHECK(whole_frame() && strstr(g_reply, "\"3v3\":null,\"5v\":null,\"12v\":null"), "clear dac: %s", g_reply);
     handle_calibrate(0, "{\"cmd\":\"calibrate\",\"clear\":\"nonsense\"}");
@@ -394,12 +455,18 @@ static void test_dac_out_cal1(void) {
 }
 
 int main(void) {
+#ifdef BENCHPOD_XIP_RAM
+    test_overlay();
+#endif
     test_adc_read_settle();
     test_dac_out_cal1();
     test_current_in_by_revision();
     test_reply_with_every_part();
     test_low_range_calibrate();
     test_adc_range_and_read();
+#ifdef BENCHPOD_XIP_RAM
+    CHECK(!depth && calls > 0 && calls == ends && begins == calls + 2, "session leak");
+#endif
     if (fails) { printf("test_ch_calibrate: %d FAILED\n", fails); return 1; }
     printf("test_ch_calibrate: all passed\n");
     return 0;

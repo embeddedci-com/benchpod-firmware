@@ -14,6 +14,7 @@ gw_caps_t gw_caps_for(uint8_t v, uint8_t f)
     c.dac_cotrig          = v >= DAC_COTRIG_MIN_GW;
     c.dac_loop_source     = v >= DAC_LOOP_SOURCE_MIN_GW;
     c.dac_loop_inmap      = v >= DAC_LOOP_INMAP_MIN_GW;
+    c.adc_fast            = v >= ADC_FAST_MIN_GW;
     c.exact_cap_divider   = v >= EXACT_CAP_DIVIDER_MIN_GW;
     c.gpio_get            = v >= GPIO_GET_MIN_GW;
     c.capture_trigger     = v >= CAPTURE_TRIGGER_MIN_GW;

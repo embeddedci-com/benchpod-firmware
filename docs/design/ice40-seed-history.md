@@ -646,3 +646,505 @@ at most 3 seeds in either direction (CI loop 29 to 28, deep 17 to 20, local emu 
 seeds ok in both toolchains drop from 68 to 63 in total.  The flag does not fix the x48 gate that
 limits the deep image, and it adds 20 to 50 percent to every PnR.  `--opt-timing` placements are
 also different seeds, so adopting it re-rolls every pin for no net gain.  The Makefile is unchanged.
+
+## v72 — validate complete replay lists before arming
+
+The first load validator used 4667 loop logic cells. The path from the selected LA input
+through the edge detector to the byte timer took 39.71 ns on local seed 17. The revised
+serializer parks the byte timer while idle and shares the length counter between validation
+and replay. The loop image now uses 4647 cells. No placement thresholds changed.
+
+All three pins and their fallback seeds passed the local Homebrew and Linux sweeps
+([Linux results](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/49397494937)).
+Values below are final routed figures. The two cross-domain columns are maximum delays.
+
+| Image | Seed | Toolchain | clk48 MHz | clk MHz | clk → clk48 ns | clk48 → clk ns |
+|---|---:|---|---:|---:|---:|---:|
+| loop | 14 | local | 56.19 | 29.92 | 14.34 | 10.12 |
+| loop | 14 | Linux | 56.32 | 26.68 | 13.33 | 8.27 |
+| deep | 12 | local | 54.27 | 26.87 | 13.88 | 5.68 |
+| deep | 12 | Linux | 55.35 | 27.14 | 13.68 | 6.12 |
+| emu | 6 | local | 68.16 | 27.71 | 12.25 | 5.47 |
+| emu | 6 | Linux | 64.00 | 29.67 | 12.57 | 6.77 |
+
+## v72 with Yosys 0.71 (2026-12-14)
+
+The first 0.71 synthesis left only flattened aliases for the 24 MHz clock.
+nextpnr ignored the missing `clk` constraint and targeted 12 MHz. The synthesis
+script now preserves `top/clk`. Before placement, the pad checker verifies
+that this net connects the global buffer output to every LA output clock.
+ABC9, the RTL, the protocol version and all four timing limits are unchanged.
+
+Seeds 1–64 ran on Apple silicon (Homebrew Yosys 0.71, nextpnr-ice40 0.10)
+and [Linux](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/49408780568)
+(OSS CAD Suite 2026-11-14, Yosys 0.71+34). The previous loop pin 14 missed
+48 MHz on Linux. Deep pin 12 exceeded the local 15 ns crossing limit.
+Each pin and fallback below passed on both platforms.
+
+| Image | Local passes | Linux passes | Joint passes | Pin | Fallbacks |
+|---|---:|---:|---:|---:|---|
+| loop | 38 | 35 | 21 | 55 | 11, 37 |
+| deep | 24 | 35 | 12 | 50 | 59, 48, 37 |
+| emu | 60 | 61 | 57 | 8 | 5, 4, 6 |
+
+| Image | Seed | Toolchain | clk48 MHz | clk MHz | clk → clk48 ns | clk48 → clk ns |
+|---|---:|---|---:|---:|---:|---:|
+| loop | 55 | local | 54.09 | 29.72 | 11.45 | 10.55 |
+| loop | 55 | Linux | 55.05 | 29.65 | 12.80 | 6.87 |
+| deep | 50 | local | 54.95 | 28.87 | 13.97 | 8.40 |
+| deep | 50 | Linux | 52.76 | 28.89 | 13.87 | 5.58 |
+| emu | 8 | local | 58.99 | 29.11 | 11.31 | 4.39 |
+| emu | 8 | Linux | 62.91 | 28.45 | 13.13 | 6.98 |
+
+The local images from ed512532 passed 360 edge timing trials on benchpod-30a9f1,
+including 82 deferred edges and 90 two-output restores. Direct latency was
+1.333 µs and the largest absolute timestamp error was 0.115 µs. All seven
+SDK checks passed, including deep DAC replay during capture. The promoted
+binaries match the three tested firmware blobs byte for byte.
+
+## v73 with Yosys 0.71 (2026-12-14)
+
+The command payload address uses the existing carry counter. The bus transmit
+RAM can omit read-first emulation because a same-address push clears the
+registered valid bit. The reply RAM keeps its original read semantics.
+The I²C emulator decodes SDA and SCL by pin, and DAC saturation checks
+the two sign bits. The LA bank keeps the old priority chain. A trial with
+separate write enables used more packed cells.
+
+The first DAC timer put the arm and reset signals on a 16-bit carry path.
+Only 5 of the first 28 completed local loop placements met all four gates.
+Two 8-bit counters now load together. A borrow enables the upper byte.
+The registered zero flag and the number of idle cycles stay unchanged.
+
+ABC9 uses the Yosys 0.71 iCE40 mapping sequence with three area-flow and
+four exact-area iterations. Revisit synth/area.abc when upgrading Yosys.
+The promoted source hash includes the script.
+
+| Image | v72 LUTs | v73 LUTs | v72 cells | v73 cells | Cells freed |
+|---|---:|---:|---:|---:|---:|
+| Loop | 3288 | 3238 | 4619 | 4549 | 70 |
+| Deep | 3162 | 3072 | 4341 | 4234 | 107 |
+| Emulation | 3496 | 3460 | 4750 | 4716 | 34 |
+
+Seeds 1 through 64, local Homebrew and [Linux OSS CAD Suite](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/49462037743).
+Both clocks must reach 50 and 25.5 MHz respectively. Both crossings must stay at or below 15 ns.
+
+| Image | Local passes | Linux passes | Joint passes | Pin | Fallbacks |
+|---|---:|---:|---:|---:|---|
+| loop | 41 | 43 | 29 | 34 | 59, 43 |
+| deep | 29 | 25 | 12 | 19 | 37, 14, 40 |
+| emu | 59 | 59 | 55 | 61 | 35, 40, 19 |
+
+| Image | Seed | Toolchain | clk48 MHz | clk MHz | clk → clk48 ns | clk48 → clk ns |
+|---|---:|---|---:|---:|---:|---:|
+| loop | 34 | local | 58.39 | 29.08 | 13.32 | 5.68 |
+| loop | 34 | Linux | 54.09 | 28.86 | 13.52 | 10.01 |
+| deep | 19 | local | 57.29 | 29.10 | 13.39 | 8.08 |
+| deep | 19 | Linux | 54.95 | 27.27 | 13.83 | 5.68 |
+| emu | 61 | local | 61.45 | 30.66 | 10.41 | 5.68 |
+| emu | 61 | Linux | 60.45 | 29.28 | 13.09 | 5.03 |
+
+Both pods verified all three gateware and three XIP hashes on the development
+build from c7e50cb0. The release images match the tested blobs byte for byte.
+
+- Unwired c2f662 passed 25 SDK tests and 600 edge trials across all images.
+  Direct latency was 1.333 µs. The largest absolute timestamp error was
+  0.180 µs, including 138 deferred switches. The 40-cycle soak completed
+  3,840 hard steps and 40 deep DAC replays with simultaneous ADC capture.
+- Loop and deep on c2f662 returned the expected no-acknowledgment on an
+  empty I²C bus at 100 and 400 kHz. Both passed 6 MHz SPI transfers with
+  MISO pulled high in modes 0–3, including 768 and 769 bytes. A 3 MS/s
+  logic capture recovered the 257 transmitted bytes at 500 kHz in modes
+  0 and 3 on each image.
+- Wired 30a9f1 passed eight SDK checks and twelve passive logic captures
+  across the three images with DUT power off. No digital stimulus on that pod.
+
+## v74 with Yosys 0.71 (2026-12-15)
+
+The 48 MHz oscillator, 24 MHz control domain, ADC and DAC rates and wire
+format are unchanged. Prefer placements that reach 52 and 27 MHz with both
+crossings at or below 14 ns. The advisory is independent of the strict gates
+of 50 and 25.5 MHz and 15 ns each way. These figures describe the routed
+logic. They do not change the clock constraints or qualify a faster device.
+
+Fixed argument collection clears the count at opcode receipt and decodes
+only the low four bits (currently 1–10 bytes). Keep longer fixed lengths
+out of this nibble or widen it when extending the command set. Streaming
+commands still use all 16 bits and load each byte once. In local mapped
+netlists the longest LUT-only path from the received byte into the upper
+12 remaining-count flops fell from 8–9 LUTs to two. The low nibble still
+reaches eight. Routing delay and paths outside this decoder can dominate.
+
+| Image | v73 LUTs | v74 LUTs | v73 packed cells | v74 packed cells |
+|---|---:|---:|---:|---:|
+| Loop | 3238 | 3238 | 4549 | 4547 |
+| Deep | 3072 | 3104 | 4234 | 4264 |
+| Emulation | 3460 | 3466 | 4716 | 4720 |
+
+### Repeat the timing checks
+
+Run `make -C ice40 timingstress timestamp48test argtest` for the focused
+checks. CI runs these through `make -C ice40 test`.
+
+- The stress script copies sources into a temporary directory. It sweeps
+  eight divider delays from 0 to 19 ns on the PSRAM writer, replay reader,
+  arbiter and LA. It then delays one registered output at a time. With
+  15 ns of delay on the first nibble, SCLK enable or toggle, the writer
+  and reader must work at 4 and 5.8 ns of divider lag. A 6 ns lag must
+  corrupt data for the late nibble and SCLK cases. A late toggle alone
+  can move the whole cell together.
+- LA pairs go the other way, so positive divider lag adds setup time.
+  Delaying either half by 26 ns at 4 ns lag must break the reconstructed
+  pin sequence. Passing cases cover immediate restart after ring overflow.
+  Functional simulation cannot establish physical skew, hold margins or
+  metastability behavior.
+- ADC waits of 24, 22, 20 and 18 cycles at the same serial clock yielded
+  407, 421, 436 and 453 kS/s in the unconstrained model. At 15 cycles
+  the model must reject the conversion. The 18-cycle test also checks
+  first-sample alignment with LA at the production divider. Hardware
+  retains 24 cycles and firmware retains the 60-clock minimum period
+  (400 kS/s). A shorter wait would require module qualification.
+- `sim/timestamp48.v` is an isolated rising-edge experiment. Its 17-bit
+  counter counts from arm at 20.83 ns resolution and wraps after 2.73 ms.
+  It subtracts the synchronizer pipeline delay. A held payload crosses via
+  `cdc_pulse_payload` and stays busy until acknowledgment. A second edge
+  or re-arm while busy raises a sticky overrun. The bench covers input
+  phase, deferred consumption, collisions and wrap. Production still uses
+  the 16-bit free-running strobe timestamp, with the same command latency.
+  Integration would need an epoch and protocol decision and hardware tests.
+
+### Placement and qualification
+
+Seeds 1–64 on local Homebrew and [Linux OSS CAD Suite](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/49580424272).
+
+| Image | Local passes | Linux passes | Joint passes | Joint preferred | Pin | Fallbacks |
+|---|---:|---:|---:|---:|---:|---|
+| loop | 51 | 46 | 36 | 6 | 6 | 45, 54, 28 |
+| deep | 30 | 37 | 18 | 3 | 51 | 56, 50 |
+| emu | 61 | 64 | 61 | 50 | 5 | 3, 25, 7 |
+
+| Image | Seed | Toolchain | clk48 MHz | clk MHz | clk → clk48 ns | clk48 → clk ns |
+|---|---:|---|---:|---:|---:|---:|
+| loop | 6 | local | 54.37 | 27.79 | 12.22 | 6.87 |
+| loop | 6 | Linux | 56.40 | 28.06 | 13.33 | 6.12 |
+| deep | 51 | local | 56.27 | 27.74 | 13.43 | 7.62 |
+| deep | 51 | Linux | 57.33 | 27.05 | 12.20 | 5.47 |
+| emu | 5 | local | 64.37 | 30.54 | 10.84 | 5.03 |
+| emu | 5 | Linux | 63.33 | 29.46 | 10.08 | 7.01 |
+
+The number of seeds passing all hard gates on both toolchains rose from
+29 to 36 for loop, 12 to 18 for deep and 55 to 61 for emulation. Among
+placements meeting all preferred thresholds, pick the highest minimum
+across the two clk48 results. All listed fallbacks also meet the preferred
+thresholds. Deep has the least control margin, reaching 27.05 MHz on
+Linux against 27 MHz preferred and 25.5 MHz required.
+
+For the selected local placements the control paths now end in the LA
+ring output enable (loop) or the change encoder room counter (deep and
+emulation). The fast paths end in the loop timer zero flag (loop), DAC
+divider zero flag (deep) and DAC divider enable (emulation). The available
+placement choices improved even though individual clock results vary.
+
+Both pods verified all six gateware and XIP hashes on development build
+896054b3. The promoted binaries match the tested gateware blobs byte for byte.
+
+- Unwired c2f662 passed 25 SDK checks and 600 edge trials across all three
+  images, including 137 deferred switches. Direct latency stayed at
+  1.333 µs. The worst absolute timestamp error was 0.193 µs against a
+  0.200 µs limit (v73 observed 0.180 µs). This leaves little measured
+  margin. The 40-cycle soak passed 3,840 hard steps including deep DAC
+  replay during ADC capture.
+- Loop and deep both gave expected empty-bus I²C NACKs at 100 and 400 kHz
+  and passed 6 MHz SPI checks in modes 0–3 with pulled-high MISO, including
+  768 and 769 bytes. LA recovered 257 MOSI bytes per run in modes 0 and 3.
+- DUT-connected 30a9f1 passed eight SDK checks and twelve passive image
+  switches with captures, with DUT supplies off and no digital stimulus.
+
+## v75 with Yosys 0.71 (2026-12-15)
+
+The existing 48 MHz sampler supplies one additional phase bit to the
+24 MHz edge latch. The latch still detects the transition on the same
+clock as v74 and keeps the same 16-bit counter and wrap interval. On
+STROBE_EDGE bit 7 requests, the preceding sample pair's B value selects
+the midpoint of the early or late half. Relative to a reference strobe,
+both inputs traverse two synchronizer stages. Subtracting a second
+synchronizer delay made timestamps early in v74. Firmware now applies
+a quarter-tick offset in either direction when the phase is valid.
+Earlier images return no phase and retain the legacy conversion.
+
+The 20.83 ns resolution is distinct from absolute accuracy and pulse
+detection bandwidth. The 12 MS/s reference capture brackets a transition
+within 83.33 ns, and its start time and the timer-to-strobe path add
+uncertainty. Direct reaction latency still includes the whole replay.
+
+A requested ADC period of 54–59 clocks selects the shorter conversion
+wait. SCLK remains 12 MHz. Period 54 provides one clock of idle margin
+over the observed back-to-back period of 53. The default, periods of
+60 or more and synchronized measurement retain the previous timing.
+The ADC model passes through a 45.5 ns round trip. Its deliberately
+short 15-cycle wait fails the conversion check.
+
+### Verification
+
+- `make -C ice40 topstrobetest` checks both phase values, matched
+  reference and input edges, old-format reads and deferred replay.
+- `make -C ice40 adctest adctimingtest topadct0test timingstress`
+  exercises restarts at every offset for four periods, skew and
+  backpressure, ADC sample-zero alignment and both supported rate limits.
+- The STM32 host suite models the common synchronizer delay and checks
+  phase centers across wrap, the legacy conversion and v74/v75 ADC limits.
+- With podlock held and DUT power off, run
+  `stm32h563/test/hw/sequences/adc_fast.py` with the USB connection as
+  its argument to check cal1 on all images. The edge benchmark and hard
+  soak need free pins as described in their headers.
+
+### Placement
+
+The local builds use 4,629 loop, 4,322 deep and 4,753 emulation cells.
+The increases from v74 are 82, 58 and 33 cells respectively. We swept
+seeds 1–64 locally and on [Linux](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/49589354259).
+Of the original 64, the number passing both toolchains changed from
+36 to 12 on loop, 18 to 14 on deep and 61 to 59 on emulation. Two
+early loop seeds could not place. The fast path in many loop builds
+ends at the loop timer zero flag or trip latch. Seed 1 spent 17.53 ns
+routing and 6.04 ns in logic on the path from reset to the zero flag.
+
+We also ran [Linux seeds 65–96](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/49593687027)
+and routed the five loop and eight deep seeds that passed the preferred
+thresholds there on macOS. None added a jointly preferred placement.
+Counts below cover seeds 1–64. The hard limits remain 50 and 25.5 MHz
+and 15 ns each way. Loop misses the 52 MHz preference on both platforms.
+
+| Image | Local passes | Linux passes | Joint passes | Joint preferred | Pin | Fallbacks |
+|---|---:|---:|---:|---:|---:|---|
+| loop | 30 | 32 | 12 | 0 | 57 | 45, 43 |
+| deep | 36 | 30 | 14 | 1 | 51 | 35, 28, 9 |
+| emu | 63 | 60 | 59 | 45 | 59 | 43, 11, 44 |
+
+| Image | Seed | Toolchain | clk48 MHz | clk MHz | clk → clk48 ns | clk48 → clk ns |
+|---|---:|---|---:|---:|---:|---:|
+| loop | 57 | local | 51.83 | 27.31 | 13.22 | 6.85 |
+| loop | 57 | Linux | 51.23 | 26.94 | 12.22 | 6.85 |
+| deep | 51 | local | 57.33 | 29.20 | 12.68 | 5.58 |
+| deep | 51 | Linux | 52.72 | 29.23 | 13.50 | 6.33 |
+| emu | 59 | local | 62.67 | 28.18 | 11.17 | 7.62 |
+| emu | 59 | Linux | 62.77 | 28.45 | 11.57 | 6.98 |
+
+The Linux loop control result also falls just below the preferred 27 MHz.
+For local candidates we used `synth/clkdiv_lag.py` to check the route from
+the divider to the global buffer. A conservative screening estimate is
+20.833 ns minus 1.39 ns divider clock-to-Q, the divider route and the
+largest reported clk → clk48 delay. The pinned local estimates are
+2.74 ns for loop (3.481 ns route), 3.93 ns for deep (2.833 ns route)
+and 4.90 ns for emulation (3.376 ns route). This screens out candidates
+such as loop seed 64, which had a higher clk48 result but a 5.599 ns
+divider route. The estimate excludes global skew and cannot establish
+physical setup or hold margins.
+
+### Hardware qualification
+
+Both pods ran development build f7b221ec with all six gateware and XIP
+hashes verified under podlock, DUT supplies off. On each image the cal1
+waveform checks covered 400,000 → 444,444 → 420,000 → 400,000 S/s
+requests and a 444,444 S/s sequence capture. For the fast setting,
+a host-clock comparison over two million samples with 16 DAC events
+estimated 444,270 S/s on c2f662 and 444,362 S/s on 30a9f1. These are
+bench estimates, not a calibration of the sample clock.
+
+On unwired c2f662, all 600 edge trials passed, including 129 deferred
+replays. The signed differences below compare the switch timestamp
+with the LA13 capture in ns. Worst absolute error fell from 193 to
+102 ns against the 200 ns limit. Direct response stayed at 1.333 µs.
+
+| Image | v74 range (ns) | v75 range (ns) |
+|---|---:|---:|
+| loop | −163 to +20 | −102 to +76 |
+| deep | −193 to +16 | −99 to +82 |
+| emu | −169 to −12 | −100 to +79 |
+
+The unwired pod also passed 25 SDK tests, 3,840 hard steps, 40 deep
+DAC and ADC runs, capture steps, SPI and empty-bus I²C checks. LA6
+initially floated high and the pull-up produced no edge. On a free
+LA6, `wait_bench.py --no-dut --unwired` drives it low briefly before
+releasing it to input. All three runs passed. The wired 30a9f1 passed
+eight SDK tests and 12 passive image switches and captures. Active
+edge stimulus was restricted to c2f662.
+
+## v76 loop and crossing hardening (Yosys 0.71, 2026-12-15)
+
+The loop tick flag now follows the two counter bytes' load and enable
+priority outside the state machine. The loop compares the trip threshold
+in RDLO, latches the result in RDHI and still forces the output to its
+minimum at the same CLAMP. Reset only initializes the externally visible
+state and registers that need a known value or a particular mapping.
+In an early version, clearing fewer registers let synthesis fold the
+input subtraction register into a DSP. Long routes from source selection
+to that DSP limited the clock. Only 3 of 16 local seeds passed. Keeping
+the reset on that register raised the count to 13 on the same unpinned
+seeds. The selected loop's local 48 MHz critical path now ends at the
+DAC divider enable. No clock, command, replay schedule or ADC rate changed.
+
+| Image | Packed cells | Change from v75 | LUT4 | Change from v75 |
+|---|---:|---:|---:|---:|
+| Loop | 4577 | −52 | 3267 | −42 |
+| Deep | 4306 | −16 | 3131 | −15 |
+| Emulation | 4765 | +12 | 3495 | +13 |
+
+Counts are from macOS. Deep and emulation omit the loop. Their mapping
+also changes with the version byte. The divider flop and global buffer
+are now constrained with `pin_clkdiv.py`. For the Linux comparisons see
+[unconstrained divider](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/49612015159)
+and [pinned divider](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/49612782575).
+To reproduce, use `make -C ice40 seed-sweep IMAGE=loop SWEEP="1 64"`
+and repeat for deep and emu. Set `PIN_CLKDIV=0` for the comparison.
+
+The preferred gates are 52/27 MHz and 14 ns in both directions. Mandatory
+limits remain 50/25.5 MHz and 15 ns. The extra screen below counts
+placements with at least 2 ns estimated setup on both platforms after
+allowing for the divider route. It is advisory. See the timing estimates
+and assumptions in [the gateware README](../../ice40/README.md#timing-regression-checks).
+
+| Image | Divider | macOS /64 | Linux /64 | Joint /64 | Joint preferred | Joint mandatory + screen |
+|---|---|---:|---:|---:|---:|---:|
+| loop | free | 50 | 51 | 40 | 6 | 3 |
+| loop | pinned | 50 | 49 | 41 | 6 | 41 |
+| deep | free | 32 | 36 | 19 | 3 | 4 |
+| deep | pinned | 28 | 35 | 19 | 2 | 19 |
+| emu | free | 59 | 56 | 51 | 42 | 20 |
+| emu | pinned | 60 | 62 | 58 | 39 | 58 |
+
+| Image | Seed | Toolchain | clk48 MHz | clk MHz | 24→48 ns | 48→24 ns | Route ns | Est. 24→48 setup ns |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| loop | 26 | macOS | 54.53 | 27.82 | 12.9 | 7.64 | 1.099 | 5.444 |
+| loop | 26 | Linux | 54.29 | 28.47 | 12.78 | 8.17 | 1.099 | 5.564 |
+| deep | 51 | macOS | 52.45 | 28.34 | 12.68 | 6.22 | 1.099 | 5.664 |
+| deep | 51 | Linux | 55.6 | 28.31 | 13.39 | 5.58 | 1.099 | 4.954 |
+| emu | 7 | macOS | 60.67 | 28.55 | 12.01 | 5.68 | 1.099 | 6.334 |
+| emu | 7 | Linux | 60.45 | 28.91 | 11.82 | 6.22 | 1.099 | 6.524 |
+
+The loop gained 29 joint passes over v75 (12 → 41), and deep gained
+five (14 → 19). The divider route for every chosen placement measured
+1.099 ns in both builds. Of the 40 free-divider loop placements passing both toolchains, only
+three also cleared the 2 ns screen. All 41 jointly passing constrained
+placements cleared it. Emulation went from 59 joint passes in v75 to
+58 in v76. It uses 12 more cells than
+v75, and deep's local fast-clock maximum decreased from 57.33 to
+52.45 MHz. All three selected images still meet the preferred limits
+in both builds. No operating frequency changed.
+
+### Checks
+
+- `make -C ice40 test images PNR_STRICT=1` includes the phase and ADC
+  regressions and reports both clock paths. Also run `make -C ice40 formal`.
+  CI runs these on gateware changes. The small PR placement sample is
+  advisory. The comparison baseline uses Linux seeds 1–4 of v75.
+- The phase test exercised 2,530 combinations and 268 wraps. A separate
+  deferred replay straddled rollover. The nearest simulated transitions
+  were 1 ps from sampling boundaries. This is a digital ordering check.
+- ADC restarts cover every offset for dividers 54–60 and 100. At the
+  fastest supported rate the model accepted conversion times of 600,
+  710 and 760 ns and rejected the 820 ns negative control. The model
+  checks one output per conversion and compares the changing sample
+  values, including the existing delay and hold corners.
+- The formal jobs cover loop timer state, trip retention and clamp,
+  event consumption and deferred timestamps, ADC conversion and serial
+  lengths, both clock directions, the memory arbiter and three FIFOs.
+  Digital proofs do not establish pad timing or analog accuracy.
+- To reproduce the hardware checks, acquire podlock, confirm the DUT
+  supplies are off and use the hardware sequence scripts under
+  `stm32h563/test/hw/sequences`. Run `adc_fast.py` on each analog pod.
+  With LA6, LA7 and LA13 disconnected, run `edge_bench.py --runs=1100`
+  once per image, `wait_bench.py --no-dut --unwired`, `capstep_bench.py`
+  and `hard_soak.py --cycles 40`. Pass the USB connection explicitly.
+
+### Hardware qualification
+
+Development build f18be140 ran with verified hashes for all six gateware
+and XIP slots on both pods. Changes after this build were confined to
+tests and records. The DUT rails were off. Only the unwired pod c2f662
+received active digital stimuli.
+
+| Image | Trials | Deferred | Switch timestamp minus LA13 capture (ns) |
+|---|---:|---:|---:|
+| Loop | 3400 | 970 | −114 to +84 |
+| Deep | 3400 | 967 | −119 to +82 |
+| Emulation | 3400 | 980 | −123 to +83 |
+
+All 10,200 trials passed. The direct rising-edge response was 1.333 µs.
+The worst observed difference leaves 77 ns against the 200 ns limit.
+It exceeds the 100 ns improvement target. The v75 sample had only 600
+trials, so the extremes cannot establish a regression. The LA comparison
+uses a shared timebase at 12 MS/s. No external instrument was used.
+
+Both pods passed the ADC tests on every image, including one million
+samples at 444,444 S/s, all fast periods, and simultaneous internal DAC,
+3 MS/s LA and fast ADC. The concurrent sequence returned exactly 6,302
+LA samples and 934 ADC samples. The original test counted a sleep as a
+scheduled step. The actual window for this program spans 100 µs before
+t0 to 2 ms after t0 with sample alignment as in seq_cap_plan.
+
+In the separate two-million-sample test, 16 DAC transitions gave host
+estimates of 444,217 S/s on 30a9f1 and 444,458 S/s on c2f662. A second
+check gave 444,355 and 444,388 S/s respectively. One earlier 30a9f1 run
+estimated 388,207 S/s. Its cause remains unknown. Four standalone checks
+and two full reruns passed the same 0.5% tolerance. The test now includes
+send times and event positions on rate failure. Host timing includes USB
+and scheduling delays and does not calibrate the ADC.
+
+c2f662 passed 25 SDK tests, 3,840 hard steps, 40 deep replay and ADC
+cycles, the unwired wait and capture-step benches, SPI and empty-bus I²C
+checks. The wired 30a9f1 passed eight SDK tests and 12 passive image
+switches and captures.
+
+## v77 SPI chip select handoff
+
+The LA bank stores the previous SPI chip select mask and data bit. SPI
+preloads CS before driving and holds its last data through driver release.
+The JTAG TMS path keeps its original cycle timing. Synthesis and packing
+also change with the version byte, including in emulation where the bus
+masters are absent.
+
+| Image | macOS cells | Δ vs v76 | LUT4 | Δ vs v76 | Seed |
+|---|---:|---:|---:|---:|---:|
+| Loop | 4638 | +61 | 3307 | +40 | 13 |
+| Deep | 4363 | +57 | 3170 | +39 | 10 |
+| Emulation | 4772 | +7 | 3501 | +6 | 32 |
+
+| Image | Platform | clk48 MHz | clk MHz | 24→48 ns | 48→24 ns | Divider ns | Est. 24→48 setup ns |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Loop | macOS | 54.91 | 27.86 | 13.54 | 8.89 | 1.099 | 4.804 |
+| Loop | Linux | 52.08 | 30.02 | 13.00 | 8.17 | 1.099 | 5.344 |
+| Deep | macOS | 51.94 | 27.60 | 13.83 | 5.58 | 1.099 | 4.514 |
+| Deep | Linux | 54.95 | 27.42 | 13.92 | 6.12 | 1.747 | 3.776 |
+| Emulation | macOS | 60.45 | 30.76 | 10.77 | 5.58 | 1.099 | 7.574 |
+| Emulation | Linux | 65.14 | 29.43 | 10.73 | 5.58 | 1.099 | 7.614 |
+
+Compared macOS Yosys 0.71 against the Linux OSS CAD Suite
+[seeds 1–64](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/50722330097)
+and extended deep to
+[seeds 65–112](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/50724043908).
+Repeat locally with `make -C ice40 seed-sweep IMAGE=deep SWEEP="1 112"`
+and use 1–64 for loop and emu. The previous deep pin missed the Linux
+crossing limit at 15.77 ns. Of 112 deep placements, 16 passed the strict
+gates on both platforms and none met all preferred margins on both.
+Seed 10 keeps both crossings below 14 ns. Its local clk48 is 0.06 MHz
+below the 52 MHz preference and 1.94 MHz above the mandatory limit.
+All selected and fallback seeds pass strict gates on both platforms.
+
+The SPI bench checks modes 0–3, both initial bit levels, re-arm and JTAG
+reuse on loop and deep. The LA bank proof covers all 14 channels.
+
+### v77 hardware qualification
+
+The promoted images match the SHA-256 digests read from the three slots
+on a v4 pod running firmware 4.2.1. All three images loaded and passed
+16- and 128-word PSRAM checks. Emulation coverage was limited to image
+switching and PSRAM.
+
+With a 3.3 V H753 slave in mode 0, loop and deep each passed 78 full-duplex
+eight-byte frames at rates from 200 kHz to 6 MHz. Each image passed 16
+first transfers with the slave armed before bus setup and three with the
+bus set up first, each after a separate USB power enable. The slave
+confirmed every received byte and reported zero SPI errors. The v76 loop
+control also passed all 16 first transfers and 16 retries. The earlier
+first-bit error did not recur on either version, so its cause remains open.

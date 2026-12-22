@@ -535,7 +535,7 @@ module top (
         .q(adc_left_q), .flag());
     // v45: no 16-bit hold register.  The two byte writes read adc_sample_sel directly one and
     // two clk after the sample strobe: the ADC engine holds `sample` until its next conversion
-    // (>= 58 clk at the minimum divider), and the test ramp only steps on the second write.
+    // (>= 52 clk at the minimum divider), and the test ramp only steps on the second write.
     always @(posedge clk) begin
         adc_wr_stb <= 1'b0;
         if (rst) adc_test_c <= 8'd0;
@@ -825,6 +825,10 @@ module top (
         .psram_io0(psram_io0), .psram_io1(psram_io1), .psram_io2(psram_io2), .psram_io3(psram_io3));
 
     // ---- shared signal-engine control plane (v2: 14 LA channels; GATEWARE_VERSION below) ----
+    // GATEWARE_VERSION 77 stages SPI CS data around output enable. No wire protocol change.
+    // GATEWARE_VERSION 75 adds opt-in edge phase and ADC periods down to 54 clocks.
+    // GATEWARE_VERSION 74 simplifies command length loading. No protocol or clock changes.
+    // GATEWARE_VERSION 73 reduces logic use with the v72 wire protocol. v72 rejects incomplete STROBE_ARM lists before replay.
     // GATEWARE_VERSION 71 = v70 + EDGE-SWITCHED REPLAY FIXES (timed sequences 5c, fault sets switched by an
     // edge with STROBE_EDGE bit 6): a replay the edge latch started and the STM32's chip select deferred
     // keeps the edge's timestamp (v70 overwrote it with the replay start); while bit 6 is set, BUSY (PG1)
@@ -1365,10 +1369,10 @@ module top (
     wire mcu_strobe_i = (mcu_strobe === 1'b1);   // benches that leave the pin unconnected
 `endif
     wire strobe_edge_sel, strobe_edge_hit;   // v71: BUSY shows the edge latch (see the busy assign)
-    engine_block #(.N(14), .GATEWARE_VERSION(8'd71), .FEATURES(IMG_FEATURES)) engines_i (
+    engine_block #(.N(14), .GATEWARE_VERSION(8'd77), .FEATURES(IMG_FEATURES)) engines_i (
         .clk(clk), .rst(rst),
         .sck(sck), .mosi(mosi), .miso(miso), .csn(csn),
-        .la(la), .mcu_strobe(mcu_strobe_i),
+        .la(la), .mcu_strobe(mcu_strobe_i), .la_half(la48_b),
         .led_ctrl(led_ctrl),
         .i2c_la_busy(i2c_la_busy),
         .strobe_edge_sel(strobe_edge_sel), .strobe_edge_hit(strobe_edge_hit),

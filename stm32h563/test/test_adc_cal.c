@@ -645,7 +645,26 @@ static void test_module_mirror(void) {
           strcmp(adc_cal_from_str(ADC_CAL_FROM_NONE), "none") == 0, "names");
 }
 
+static void test_bipolar_backup_failure(void) {
+    mock_flash_reset();
+    mod_reset(-1);
+    adc_cal_set_mirror(&s_fake);
+    adc_cal_load();
+    adc_reading_t open = burst(65529, 65529);
+    CHECK(!adc_cal_current_in_store(&open), "setup");
+    bipolar_curve_t curve = {{-11500000,-5000000,2000,5000000,11500000},
+                             {1592,19219,32780,46337,63963},5};
+    mock_flash_ignore_erase = ADC_CAL_SLOT_B_OFFSET;
+    const char *why = adc_cal_bipolar_store(&curve);
+    mock_flash_ignore_erase = 0;
+    CHECK(why && strstr(why, "legacy") && dac_bipolar_curve(), "backup failure not reported");
+    CHECK(s_mod.bipolar.count == 5 && adc_cal_load() == 0 && dac_bipolar_curve(), "module reload");
+    adc_cal_set_mirror(NULL);
+    CHECK(adc_cal_load() == 0 && dac_bipolar_curve(), "flash reload");
+}
+
 int main(void) {
+    test_bipolar_backup_failure();
     test_uncalibrated_changes_nothing();
     test_store_apply_persist();
     test_offset_across_the_wrap();

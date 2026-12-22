@@ -34,6 +34,7 @@ static int tl_entry(void *ctx)
     a->xip_reused = xip_session_last_reused();
     a->r->h.split_prep = seq_pod_split_prep_x;
     const int rc = seq_tl_op(a);
+    a->plan = NULL;  /* no pointers into the overlay after session exit */
     a->r->h.split_prep = NULL;
     return rc;
 }

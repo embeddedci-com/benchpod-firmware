@@ -200,7 +200,7 @@ void bl_replay(bl_read_fn rd, void *ctx, bl_state_t *st)
     state_empty(st);
     /* foreign: no usable header. The sector is new, or a power cut hit a compaction (its erase,
        or before the header went in): the policy records that are still intact anywhere in it are
-       collected, since they only ever add a restriction, and the next append compacts. */
+       collected, since they only ever add a restriction, and a locked sector needs explicit maintenance. */
     bool foreign = false;
     for (uint16_t i = 0; i < BL_MAX_RECS; i++) {
         bl_rec_t r;
@@ -271,34 +271,24 @@ static int put_revoke(const bl_io_t *io, bl_state_t *st, uint8_t kind, const uin
 /* keep_policy false: bl_app_clear_policy, the same rewrite without the policy records. */
 static int compact(const bl_io_t *io, bl_state_t *st, bool keep_policy)
 {
+    /* This is the only policy sector. Never erase it automatically while
+       locked, even on a damaged header. Pending installs already reserve
+       BL_SPARE_RECS so the loader can finish a trial or roll it back. */
+    if (keep_policy && (st->policy || st->n_revoked)) return -1;
     bl_state_t old = *st;
-    if (!old.formatted) {   /* nothing readable to keep but the policy records replay found */
-        state_empty(&old);
-        old.policy = st->policy;
-        old.n_revoked = st->n_revoked;
-        for (unsigned i = 0; i < st->n_revoked; i++) old.revoked[i] = st->revoked[i];
-    }
-    if (!keep_policy) {
-        old.policy = 0;
-        old.n_revoked = 0;
-    }
+    /* A foreign sector has no trustworthy install state. Restrictions have
+       either stopped the operation above or been explicitly cleared. */
+    if (!old.formatted) state_empty(&old);
     state_empty(st);
     st->used = BL_MAX_RECS;                  /* unusable until the header is in */
     if (io->erase(io->ctx) != 0) return -1;
     st->used = 0;
     bl_rec_t h;
-    /* The policy bits go in the header itself, then the revocations right after it: the shortest
-       window in which a power cut could still lose them. */
-    bl_rec_make(&h, BL_K_HEADER, BL_NONE, old.policy, BL_MAGIC, 0);
+    bl_rec_make(&h, BL_K_HEADER, BL_NONE, 0, BL_MAGIC, 0);
     int rc = io->program(io->ctx, 0, &h);
     st->used = 1;
     if (rc != 0) { st->used = BL_MAX_RECS; return -1; }
     st->formatted = true;
-    st->policy = old.policy;
-    /* and once more as a record, which a replay finds even if the header goes bad later */
-    if (old.policy) rc |= put(io, st, BL_K_POLICY, BL_NONE, old.policy, 0);
-    for (unsigned i = 0; i < old.n_revoked; i++)
-        rc |= put_revoke(io, st, old.revoked[i].kind, old.revoked[i].id);
     if (old.board_set) rc |= put(io, st, BL_K_BOARD, BL_NONE, old.board_pins, 0);
     if (old.untracked) rc |= put(io, st, BL_K_UNTRACKED, BL_NONE, 0, 0);
     if (old.pin_slot != BL_NONE) rc |= put_pin(io, st, old.pin_slot, old.pin);
@@ -434,6 +424,28 @@ bool bl_app_needs_backup(const bl_state_t *st)
     return st->trial == BL_NONE && st->confirmed == BL_NONE;
 }
 
+unsigned bl_free_records(const bl_state_t *st)
+{
+    return st->formatted && st->used < BL_MAX_RECS ? BL_MAX_RECS - st->used : 0;
+}
+
+const char *bl_service_state(const bl_state_t *st)
+{
+    if (!st->formatted) return "unformatted";
+    if (!st->policy && !st->n_revoked) return "compactable";
+    if (!bl_app_update_room(st)) return "required";
+    /* Leave warning time for one more full trial reserve, even after a DFU backup. */
+    return bl_free_records(st) < 2u * BL_SPARE_RECS + 3u ? "low" : "ok";
+}
+
+bool bl_app_update_room(const bl_state_t *st)
+{
+    if (!st->policy && !st->n_revoked) return true;  /* can compact */
+    /* PENDING needs a full reserve after BACKUP, BACKUP_X and CONFIRM. */
+    unsigned need = BL_SPARE_RECS + (bl_app_needs_backup(st) ? 3u : 0u);
+    return bl_free_records(st) >= need;
+}
+
 uint8_t bl_app_backup_slot(const bl_state_t *st)
 {
     return bl_app_target_slot(st) == 0u ? 1u : 0u;
@@ -442,7 +454,9 @@ uint8_t bl_app_backup_slot(const bl_state_t *st)
 int bl_app_mark_backup(const bl_io_t *io, bl_state_t *st, uint8_t slot, const uint8_t sha[32])
 {
     if (slot >= BL_SLOTS || st->trial != BL_NONE) return -1;
-    if (!st->formatted || BL_MAX_RECS - st->used < BL_SPARE_RECS) {
+    /* Keep room for PENDING after both pin records and CONFIRM. A locked log
+       cannot compact. Refuse before consuming even the first record. */
+    if (bl_free_records(st) < BL_SPARE_RECS + 3u) {
         if (bl_compact(io, st) != 0) return -1;
     }
     if (put_pin(io, st, slot, sha) != 0) return -1;

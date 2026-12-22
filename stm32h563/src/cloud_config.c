@@ -47,6 +47,6 @@ int cloud_config_save(const cloud_config_t *cfg) {
     return ab_store_save(&s_cloud_store, &tmp, sizeof(tmp));
 }
 
-void cloud_config_clear(void) {
-    ab_store_clear(&s_cloud_store);
+int cloud_config_clear(void) {
+    return ab_store_clear(&s_cloud_store);
 }

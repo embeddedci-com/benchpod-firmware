@@ -678,12 +678,54 @@ SEQ_COLD static void fs_edge_sync(seq_run_t *r, bool live)
     memset(&f, 0, sizeof(f));
     f.kind = SEQ_FK_FPGA;
     f.len = want ? x->elen[d] : 0u;
-    memcpy(f.b, x->eimg[d], f.len);
-    if (r->h.hard_arm(r->h.ctx, f.len ? &f : NULL) != 0 || (want && want != SEQ_FSA_TIMED && r->h.hard_edge(r->h.ctx, x->ecfg[d]) != 0)) {
+    if (f.len > sizeof(f.b) || (want && !r->hard_ok)) {
+        if (r->h.hard_edge) (void)r->h.hard_edge(r->h.ctx, 0);
+        if (r->h.hard_arm) (void)r->h.hard_arm(r->h.ctx, NULL);
+        x->armed = SEQ_FSA_OFF;
         faultm(r, x->s[r->fs_edge].fset, SEQ_FM_FPGA);
+        md_update(r);
+        return;
+    }
+    memcpy(f.b, x->eimg[d], f.len);
+    if (r->h.hard_arm(r->h.ctx, f.len ? &f : NULL) != 0 || (want && want != SEQ_FSA_TIMED && r->h.hard_edge(r->h.ctx, x->ecfg[d] | SEQ_EDGE_FINE) != 0)) {
+        faultm(r, x->s[r->fs_edge].fset, SEQ_FM_FPGA);
+        (void)r->h.hard_edge(r->h.ctx, 0);
+        (void)r->h.hard_arm(r->h.ctx, NULL);
         x->armed = SEQ_FSA_OFF;
     } else if (want && want != SEQ_FSA_TIMED) x->epoll = now_ext(r) + ns_ticks(SEQ_FS_EDGE_POLL_NS);
     md_update(r);
+}
+
+/* BUSY means latched, not finished. During replay even STATUS is dropped.
+   Bound retries and require an independent edge indication for latch reads.
+   A latch with no FPGA actions timestamps the edge without incrementing count. */
+SEQ_PATH_TEXT SEQ_COLD static bool hard_ack(seq_run_t *r, uint8_t b[4], bool edge, bool replay, uint64_t due)
+{
+    const unsigned expected = (r->hcount + replay) & 15u;
+    uint8_t sticky = 0;
+    bool saw_zero = false;
+    for (unsigned i = 0; i < 3u; i++) {
+        if (r->h.hard_status(r->h.ctx, b) != 0) continue;
+        sticky |= b[0] & (SEQ_HS_DEFERRED | SEQ_HS_COLLISION | SEQ_HS_REPLACED);
+        if (b[0] & (SEQ_HS_RUNNING | SEQ_HS_ARMED)) continue;
+        if (edge && !(b[0] & SEQ_HS_EDGE)) continue;
+        /* Ignore only valid edge phase metadata. Keep checking the
+           rejection bit, reserved bit and all four count bits. */
+        unsigned count = b[1];
+        if (edge && (count & SEQ_PHASE_VALID)) count &= ~(SEQ_PHASE_VALID | SEQ_PHASE_EARLY);
+        if (count != expected) continue;
+        if (!(b[0] | b[1] | b[2] | b[3])) {
+            /* A valid all-zero reply requires BOTH counters to wrap. Retry
+               and corroborate with the independent deadline clock. */
+            const int16_t predicted = (int16_t)(h_q_at(r, due) >> 16);
+            if (predicted < -64 || predicted > 64) continue;
+            if (!saw_zero) { saw_zero = true; continue; }
+        }
+        b[0] |= sticky;
+        r->hcount = (uint8_t)expected;
+        return true;
+    }
+    return false;
 }
 
 /* duration='s end of the edge set, armed (SEQ_FSA_TIMED): the strobe at off_due replays the restores, as a hard step's
@@ -696,13 +738,23 @@ SEQ_COLD static void fs_hard_off(seq_run_t *r, unsigned k)
     uint8_t b[4] = { 0 };
     x->armed = SEQ_FSA_OFF;
     int ok = r->h.hard_status(r->h.ctx, b) == 0 && now_ext(r) + SEQ_HARD_FIRE_AHEAD_TICKS + ns_ticks(1000u) < due;
-    const uint8_t c0 = b[1] & 0x0Fu;
+    if (ok) ok = (b[0] & SEQ_HS_ARMED) && b[1] == r->hcount;
     if (ok) ok = r->h.hard_fire(r->h.ctx, (uint32_t)due) == 0;
     if (ok) {
         int w;
         while ((w = r->h.hard_wait(r->h.ctx, (uint32_t)due)) == 0) { }
-        while (now_ext(r) < due + ns_ticks(SEQ_HARD_REPLAY_WAIT_NS)) { }
-        ok = w > 0 && r->h.hard_status(r->h.ctx, b) == 0 && (b[1] & 0x0Fu) == ((c0 + 1u) & 0x0Fu);
+        while (now_ext(r) < due + ns_ticks(x->replay_ns[1])) { }
+        ok = hard_ack(r, b, false, true, due);
+        if (!ok || w < 0) {
+            /* Never report a hard switch or reissue an uncertain transaction.
+               Leave the set on the normal fault-cleanup list. */
+            x->s[k].off_due = UINT64_MAX;
+            x->stop = 1;
+            (void)r->h.hard_arm(r->h.ctx, NULL);
+            faultm(r, x->s[k].fset, SEQ_FM_FPGA);
+            md_update(r);
+            return;
+        }
     }
     if (ok) {
         x->etick = due;
@@ -718,7 +770,7 @@ SEQ_COLD static uint64_t edge_tick(seq_run_t *r, uint64_t s1, const uint8_t *b)
 {
     const int64_t ref = ((h_q_at(r, s1) + 32768) >> 16) + 64;
     const int64_t ts = ref - (int64_t)(uint16_t)((uint32_t)ref - h_ts16(b));
-    return h_tick_at(r, (ts << 16) - (int64_t)SEQ_EDGE_SYNC_HCLK * 32768);
+    return h_tick_at(r, seq_edge_q16(ts, b[1]));
 }
 
 /* The edge set's latch poll (BUSY, a GPIO read): when it fired, the replay's end, the edge's FPGA timestamp, and the
@@ -730,16 +782,20 @@ SEQ_COLD static void fs_edge_check(seq_run_t *r)
     if (r->h.fs_edge_hit(r->h.ctx) != 1) { x->epoll = now_ext(r) + ns_ticks(SEQ_FS_EDGE_POLL_NS); md_update(r); return; }
     const uint64_t s1 = now_ext(r);
     uint8_t b[4];
-    int sr;
-    do sr = r->h.hard_status(r->h.ctx, b); while (sr == 0 && (b[0] & SEQ_HS_RUNNING) && now_ext(r) - s1 < ns_ticks(100000u));
-    uint64_t tick = s1;
-    uint8_t fl = SEQ_FSE_EDGE;
-    if (sr == 0 && r->hard_ok) {   /* the timestamp nearest below the read (polled every 50 us: well within its 2.73 ms) */
-        tick = edge_tick(r, s1, b);
-        if (tick > s1) tick = s1;
-    }
-    if (sr == 0 && (b[0] & SEQ_HS_DEFERRED)) fl |= SEQ_FSE_DEFERRED;
     const unsigned d = x->armed == SEQ_FSA_OFF_LIST;
+    while (now_ext(r) < s1 + ns_ticks(x->replay_ns[d])) { }
+    if (!hard_ack(r, b, true, x->elen[d] != 0, 0)) {
+        faultm(r, x->s[r->fs_edge].fset, SEQ_FM_FPGA);
+        fs_edge_sync(r, false);
+        /* A lost acknowledgement may still have changed the outputs. Include
+           the set in end-of-run cleanup without claiming a successful switch. */
+        x->on |= (uint8_t)(1u << r->fs_edge);
+        return;
+    }
+    uint64_t tick = edge_tick(r, s1, b);
+    if (tick > s1) tick = s1;
+    uint8_t fl = SEQ_FSE_EDGE;
+    if (b[0] & SEQ_HS_DEFERRED) fl |= SEQ_FSE_DEFERRED;
     x->armed = SEQ_FSA_OFF;   /* the latch is one-shot: the switch's sync arms what the new state needs */
     x->epoll = UINT64_MAX;
     (void)r->h.hard_edge(r->h.ctx, 0);
@@ -942,10 +998,10 @@ SEQ_PATH_TEXT SEQ_COLD static int run_hard(seq_run_t *r, unsigned i, uint64_t fi
     }
     int w;
     while ((w = r->h.hard_wait(r->h.ctx, (uint32_t)fire)) == 0) { }
-    while (now_ext(r) < fire + ns_ticks(st->comp_ns + SEQ_HARD_REPLAY_WAIT_NS)) { }   /* the replay ends: then the status */
+    while (now_ext(r) < fire + ns_ticks(st->comp_ns + SEQ_HARD_REPLAY_WAIT_NS + st->replay_extra_ns)) { }   /* the replay ends: then the status */
     uint8_t b[4];
     const uint64_t s0 = now_ext(r);
-    const int sr = r->h.hard_status(r->h.ctx, b);
+    const bool ack = hard_ack(r, b, false, true, fire);
     const uint64_t end = now_ext(r);
     if (end - s0 > r->h_stat_max) r->h_stat_max = (uint32_t)(end - s0);
     r->h_prev_end = end;
@@ -953,14 +1009,14 @@ SEQ_PATH_TEXT SEQ_COLD static int run_hard(seq_run_t *r, unsigned i, uint64_t fi
     rs->masked_ns = 0;
     rs->issued_us = sto_us((int64_t)(fire - r->t0));
     rs->end_us = sto_us((int64_t)(end - r->t0));
-    if (sr != 0) { rs->hard = SEQ_HR_BROKEN; rs->ran = 2; r->h_br[3]++; return -1; }
-    const bool applied = w > 0 && (b[1] & 0x0Fu) == ((r->hcount + 1u) & 0x0Fu);
-    r->hcount = b[1] & 0x0Fu;
-    if (!applied) {   /* the edge did not apply it: write it now (late) */
+    if (!ack || w < 0) {
+        /* Once the compare was armed we cannot prove that a missing reply
+           means no effect. Disarm and fault without duplicating the command. */
         (void)r->h.hard_arm(r->h.ctx, NULL);
-        rs->hard = SEQ_HR_BROKEN | SEQ_HR_FALLBACK;
-        r->h_br[2]++;
-        return run_split(r, st->frame, r->t0 + st->t - ns_ticks(st->bcomp_ns), rs);
+        rs->hard = SEQ_HR_BROKEN;
+        rs->ran = 2;
+        r->h_br[3]++;
+        return -1;
     }
     CPU_COST(700u);   /* the checks below, before the next step's arm (the plan's prep) */
     const int64_t plan = hard_plan_q(r, st);
@@ -1030,7 +1086,7 @@ static uint64_t h_tick_at(const seq_run_t *r, int64_t q)
 /* Set the latch (unless the step before did, in its write) and start polling. */
 SEQ_COLD static int wait_begin(seq_run_t *r, int la, uint8_t edge, uint32_t to_us, bool armed, uint64_t set_at)
 {
-    if (!armed && (!r->h.hard_edge || r->h.hard_edge(r->h.ctx, (uint8_t)((la - 1) | (edge << 4))) != 0)) return -1;
+    if (!armed && (!r->h.hard_edge || r->h.hard_edge(r->h.ctx, (uint8_t)(SEQ_EDGE_FINE | (la - 1) | (edge << 4))) != 0)) return -1;
     r->w_set = r->w_poll = armed ? set_at : now_ext(r);
     r->w_sync = 0;
     r->w_dl = r->w_set + (uint64_t)to_us * (SEQ_TICKS_PER_S / 1000000u);
@@ -1168,7 +1224,7 @@ SEQ_COLD static int wait_poll(seq_run_t *r)
                 const int64_t ref = ((h_q_at(r, s1) + 32768) >> 16) + 64;
                 ts = ref - (int64_t)(uint16_t)((uint32_t)ref - e16);
             }
-            eq = (ts << 16) - (int64_t)SEQ_EDGE_SYNC_HCLK * 32768;
+            eq = seq_edge_q16(ts, b[1]);
             tick = h_tick_at(r, eq);
         } else if (r->hard_ok) {   /* seen at the read: the FPGA counter there, for the hard steps after it */
             eq = h_q_at(r, s1);
@@ -1253,7 +1309,8 @@ SEQ_COLD static void cap_stop(seq_run_t *r, int err, bool keep)
         const uint64_t now = now_ext(r), edge = c->issued + c->comp_ns / NS_PER_TICK;
         const uint64_t clk = now > edge ? (now - edge) * (SEQ_CAP_CLK_HZ / 1000000u) / (SEQ_TICKS_PER_S / 1000000u) : 0u;
         c->la_got = seq_cap_recorded(clk, c->la_div, c->la_n, 0u);
-        c->adc_got = seq_cap_recorded(clk, c->adc_div, c->adc_n, SEQ_CAP_ADC_LAT_CLK);
+        c->adc_got = seq_cap_recorded(clk, c->adc_div, c->adc_n,
+            c->adc_div < 60u ? SEQ_CAP_ADC_FAST_LAT_CLK : SEQ_CAP_ADC_LAT_CLK);
     }
     if (r->h.cap) (void)r->h.cap(r->h.ctx, SEQ_CAP_STOP, c);
     c->state = SEQ_CAPS_DONE;
@@ -1358,7 +1415,7 @@ SEQ_COLD static int cap_write(seq_run_t *r, uint64_t target)
     c->due = UINT64_MAX;
     c->sphase = SEQ_CSP_END;
     if (!c->trig) return 0;
-    if (!r->h.hard_edge || r->h.hard_edge(r->h.ctx, c->trig) != 0) {
+    if (!r->h.hard_edge || r->h.hard_edge(r->h.ctx, c->trig | SEQ_EDGE_FINE) != 0) {
         faultm(r, c->cstep, SEQ_FM_CAP_LATCH);
         cap_stop(r, SEQ_CAPE_START, true);
         return 0;
@@ -2507,7 +2564,7 @@ SEQ_COLD static void pump_prelatch(seq_run_t *r, const seq_pstep_t *st, uint64_t
 {
     const seq_pstep_t *w = &r->steps[r->next + 1u];
     while (now_ext(r) + ns_ticks(SEQ_WAIT_LATCH_LEAD_NS) < start) { }
-    if ((st->xf & SEQ_XF_LATCH) || (r->h.hard_edge && r->h.hard_edge(r->h.ctx, (uint8_t)((w->pin - 1) | (w->wedge << 4))) == 0))
+    if ((st->xf & SEQ_XF_LATCH) || (r->h.hard_edge && r->h.hard_edge(r->h.ctx, (uint8_t)(SEQ_EDGE_FINE | (w->pin - 1) | (w->wedge << 4))) == 0))
         r->w_pre = now_ext(r);
 }
 
@@ -2561,9 +2618,9 @@ bool seq_tl_put(seq_tl_t *tl, seq_tlr_t *h, const char *text)
     const size_t len = (sizeof(*h) + tn + 7u) & ~(size_t)7u;
     size_t at = tl->ob_wr;
     if (at >= tl->ob_rd) {   /* [rd, wr) used: after wr, else from 0 up to rd (never onto it: rd == wr is empty) */
-        if (at + len > SEQ_TL_OUTBOX) {
+        if (at + len > tl->ob_cap) {
             if (len >= tl->ob_rd) { tl->lost++; return false; }
-            if (at < SEQ_TL_OUTBOX) { const uint16_t k = (uint16_t)(SEQ_TL_OUTBOX - at); memcpy(tl->ob + at, &k, 2); tl->ob[at + 2u] = SEQ_TLR_SKIP; }
+            if (at < tl->ob_cap) { const uint16_t k = (uint16_t)(tl->ob_cap - at); memcpy(tl->ob + at, &k, 2); tl->ob[at + 2u] = SEQ_TLR_SKIP; }
             at = 0;
         }
     } else if (at + len >= tl->ob_rd) { tl->lost++; return false; }
@@ -2586,15 +2643,14 @@ SEQ_COLD static void tl_retire(seq_run_t *r, seq_tl_t *tl)
     posts(r);
     tl->busy = 0;
     tl->tail++;
-    tl->prd = tl->pend[k];
-    tl->done_n = tl->n[k];
+    tl->prd = tl->slots[k].pend;
+    tl->done_n = tl->slots[k].n;
     const bool ok = rs->ran == 1, mine = r->failed && r->fault_step == i;
-    const bool miss = ok && (rs->hard & SEQ_HR_MISS) && !(tl->late_slots & (1u << k));   /* step_done's; a late arrival's is sent */
-    tl->late_slots &= ~(1u << k);
+    const bool miss = ok && (rs->hard & SEQ_HR_MISS) && !tl->slots[k].late;   /* step_done's; a late arrival's is sent */
     seq_tlr_t h;
     memset(&h, 0, sizeof(h));
     h.kind = SEQ_TLR_ITEM;
-    h.n = tl->n[k];
+    h.n = tl->slots[k].n;
     h.cat = st->level;
     h.late = rs->late_ns;
     h.issued_ns = (int64_t)(r->t0 + st->t) * 4 + rs->late_ns;   /* 4 ns a tick */
@@ -2652,6 +2708,7 @@ SEQ_COLD static int tl_body(seq_run_t *r)
     const unsigned i = tl->base + (tl->tail & (tl->depth - 1u));
     seq_pstep_t *st = &r->steps[i];
     const uint64_t at = st->t;   /* queued: ticks from the epoch (the clock's zero) */
+    size_t head = SIZE_MAX;
     if (r->h.serve) {   /* a queued command (the next push) where it fits before the item, else at the next gap */
         const uint64_t now = now_ext(r), m = ns_ticks(SEQ_TL_SERVE_NS);
         const uint32_t y = r->y_served;
@@ -2659,7 +2716,12 @@ SEQ_COLD static int tl_body(seq_run_t *r)
            #357: once behind, no gap fit, the pushes waited for the 20 ms yield and the host never caught up) */
         /* low still waits for a gap the answer fits (without the margin): a push answered 0.2 ms before an item made
            it up to 0.6 ms late (bench round 6, items 2 ms apart: 2 late, max 516 us) */
-        const uint32_t est = serve_est(serve_head(r));
+        head = serve_head(r);
+        /* Before the first measured serve, a full batch can cost most of
+           a millisecond. A poll sample says nothing about a push. */
+        uint32_t est = serve_est(head);
+        if (head && head != SIZE_MAX && !est)
+            est = (uint32_t)ns_ticks(head <= SEQ_SERVE_SHORT ? 400000u : head <= 700u ? 850000u : 950000u);
         const uint64_t need = est > m ? est : m;
         const bool fits = at > now + need + ns_ticks(SEQ_TL_SERVE_NS / 2u);
         const bool low = tl->head - tl->tail <= SEQ_TL_LOW && at > now + need;
@@ -2678,12 +2740,26 @@ SEQ_COLD static int tl_body(seq_run_t *r)
         if (at > now + w + ns_ticks(SEQ_WAKE_MIN_NS) && at < now + SEQ_SPIN_TICKS + (r->bg ? ns_ticks(SEQ_ASYNC_LOOP_NS) : 0u)) {
             if (next_window(r, now) > POST_GAP_TICKS) posts(r);
             seq_sleep_kick = 1;   /* a command queued meanwhile wakes it: answered where it fits, not after the item */
-            r->h.sleep_until(r->h.ctx, (uint32_t)(at - w));
+            /* A push arriving after the empty peek but before enabling kicks
+               could otherwise wait through this entire gap. */
+            if (head || !serve_head(r)) r->h.sleep_until(r->h.ctx, (uint32_t)(at - w));
             clock_sync(r);
             seq_sleep_kick = 0;
             r->pump_in = 0;
             r->cold = true;
             return 1;   /* again: what came in meanwhile is answered first */
+        }
+        /* Once the last admission check is over, let USB and the network
+           finish their handoff. No new work can be admitted by this wait.
+           Keep the final 160 us for wakeup, cache warmup and the step. */
+        const uint64_t final = ns_ticks(160000u) +
+            (st->level == SEQ_LV_BOUNDED ? ns_ticks(st->comp_ns) + GUARD_TICKS : 0u);
+        if (st->level != SEQ_LV_HARD && at <= now + w + ns_ticks(SEQ_WAKE_MIN_NS) &&
+            at > now + final + ns_ticks(SEQ_WAKE_MIN_NS)) {
+            r->h.sleep_until(r->h.ctx, (uint32_t)(at - final));
+            clock_sync(r);
+            r->pump_in = 0;
+            r->cold = true;
         }
     }
     st->t = at > r->t0 ? at - r->t0 : 0u;   /* from the body's t0, as the executor has them */

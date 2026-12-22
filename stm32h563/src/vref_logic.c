@@ -3,6 +3,7 @@
 
 int vref_setpoint_mv(vref_src_t src, int bank_mv)
 {
+    if (src == VREF_SRC_OFF) return 0;
     if (src == VREF_SRC_5V) return VREF_5V_NOMINAL_MV;
     if (src == VREF_SRC_DUT) return 0;
     return (bank_mv == 1800 || bank_mv == 3300) ? bank_mv : 3300;
@@ -10,6 +11,7 @@ int vref_setpoint_mv(vref_src_t src, int bank_mv)
 
 vref_state_t vref_classify(vref_src_t src, int set_mv, int mv)
 {
+    if (src == VREF_SRC_OFF) return VREF_OFF;
     if (src == VREF_SRC_DUT) {
         if (mv < 0) return VREF_UNKNOWN;
         if (mv < VREF_DUT_MIN_MV) return VREF_DUT_MISSING;
@@ -47,6 +49,7 @@ bool vref_rail_up(bool was_up, int mv)
 const char *vref_state_name(vref_state_t s)
 {
     switch (s) {
+    case VREF_OFF: return "off";
     case VREF_OK:    return "ok";
     case VREF_HIGH:  return "high";
     case VREF_LOW:   return "low";
@@ -56,7 +59,7 @@ const char *vref_state_name(vref_state_t s)
     }
 }
 
-const char *vref_src_name(vref_src_t s) { return s == VREF_SRC_5V ? "5v" : s == VREF_SRC_DUT ? "dut" : "bank"; }
+const char *vref_src_name(vref_src_t s) { return s == VREF_SRC_OFF ? "off" : s == VREF_SRC_5V ? "5v" : s == VREF_SRC_DUT ? "dut" : "bank"; }
 
 void vref_emit_fields(bp_emit_t *e, vref_src_t src, int set_mv, int mv, vref_state_t st, bool up)
 {

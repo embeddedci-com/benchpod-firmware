@@ -63,26 +63,23 @@ uint32_t to_ms_since_boot(absolute_time_t t) { return (uint32_t)(t / 1000ull); }
 
 void busy_wait_us(uint64_t us)
 {
-    uint32_t start = DWT->CYCCNT;
-    /* SystemCoreClock counts/sec -> counts per microsecond. */
-    uint32_t cycles = (uint32_t)((SystemCoreClock / 1000000U) * (uint32_t)us);
-    while ((DWT->CYCCNT - start) < cycles) {
-        __asm volatile("nop");
-    }
-}
-
-void sleep_us(uint64_t us)
-{
-    if (us >= 2000ull && xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) {
-        vTaskDelay(pdMS_TO_TICKS((uint32_t)(us / 1000ull)));
-    } else {
-        busy_wait_us(us);
+    /* Bound each product and leave ample time to observe completion before
+       the unsigned cycle delta wraps (17.18 s at 250 MHz). */
+    const uint32_t per_us = SystemCoreClock / 1000000U;
+    while (us) {
+        const uint32_t part = us > 1000000u ? 1000000u : (uint32_t)us;
+        const uint32_t cycles = per_us * part;
+        const uint32_t start = DWT->CYCCNT;
+        while ((DWT->CYCCNT - start) < cycles) {
+            __asm volatile("nop");
+        }
+        us -= part;
     }
 }
 
 void sleep_ms(uint32_t ms)
 {
-    if (xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) {
+    if (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) {
         vTaskDelay(pdMS_TO_TICKS(ms));
     } else {
         HAL_Delay(ms);

@@ -94,12 +94,12 @@ static bool bridge_wifi_status(int conn_id) {
             i.genuine ? "true" : "false");
     if (i.problem) bp_emit_jstr(&e, i.problem); else bp_emit_raw(&e, "null");
     bp_emit_raw(&e, ",\"update\":");
-    bp_emit_jstr(&e, wifi_bridge_ota_status());
+    bp_emit_jstr(&e, "direct");
     if (wb_rssi_known(&i))
         bp_emit(&e, ",\"rssi_dbm\":%d,\"channel\":%u", i.rssi, i.channel);
     else
         bp_emit_raw(&e, ",\"rssi_dbm\":null,\"channel\":null");
-    /* What the console's `bridge` printed up to 3.10.13: identity key, the pod's bridge image, the
+    /* What the console's `bridge` printed up to 3.10.13: identity key, the
        bridge's last boot, the reboots the pod saw and the EMC radio state. */
     uint8_t id[BWP_ID_PUB_LEN];
     if (wifi_bridge_identity(id)) {
@@ -109,13 +109,7 @@ static bool bridge_wifi_status(int conn_id) {
     } else {
         bp_emit_raw(&e, ",\"identity\":null");
     }
-    char iv[16];
-    if (wifi_bridge_image(iv)) {
-        bp_emit_raw(&e, ",\"image\":");
-        bp_emit_jstr(&e, iv);
-    } else {
-        bp_emit_raw(&e, ",\"image\":null");
-    }
+    bp_emit_raw(&e, ",\"image\":null");
     if (i.have_status) {
         bp_emit(&e, ",\"boot\":\"%s\",\"reboots\":%lu,\"emc\":", wb_reset_str(i.reset), (unsigned long)i.reboots);
         if (i.emc) bp_emit(&e, "\"%s\"", wb_emc_str(i.emc)); else bp_emit_raw(&e, "null");
@@ -317,8 +311,9 @@ void handle_cloud_status(int conn_id, const char *json) {
 
 void handle_cloud_clear(int conn_id, const char *json) {
     (void)json;
-    cloud_config_clear();
+    int rc = cloud_config_clear();
     net_cloud_reload_after_reply();   /* drops to DISABLED once this reply is out */
+    if (rc != 0) { send_error(conn_id, "cloud config erase not verified"); return; }
     send_ok_str(conn_id, "\"cleared\"");
 }
 
@@ -404,12 +399,13 @@ void handle_wifi_clear(int conn_id, const char *json) {
 #if defined(BENCHPOD_WIFI_BRIDGE)
     if (bridge_wifi_clear(conn_id)) return;
 #endif
-    config_clear();
+    int clear_rc = config_clear();
     net_wifi_reload_after_reply();   /* drops Wi-Fi once this reply is out (the cloud may ride it) */
     if (esp_wifi_ctrl_module_present()) {   /* no C3 (digital v3r3): no copy to erase */
         s_c3_nvs    = C3_NVS_PENDING;    /* then wifi_clear_poll erases the C3's NVS */
         s_c3_giveup = make_timeout_time_ms(C3_WIPE_WAIT_MS);
     }
+    if (clear_rc != 0) { send_error(conn_id, "Wi-Fi flash erase unverified: retry wifi_clear"); return; }
     send_ok_str(conn_id, "\"cleared\"");
 }
 

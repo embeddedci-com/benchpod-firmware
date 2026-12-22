@@ -428,7 +428,7 @@ that applies answers with its code (or, for safe mode, its message) and the comm
 | A cloud job holds the pod (lease) | anything but a light read, a `lease_*` command or [pod administration](#pod-administration-passes-a-lease) on a LAN connection | `BP0025` (`lease_busy`, holder `a cloud job`, purpose the cloud holder) |
 | Cloud tunnel tier | a command above the tier the server allowed the tunnel's user (its `tunnel.open` `max_tier`; a tunnel opened without one gets T1 from firmware 4.0.0, everything up to 3.10.13) | `BP0045` (`role_required`, args `cmd`) |
 | Safe mode | everything except network, status, identity, target power, `dac_limits` and CAN, while the iCE40/PSRAM are off | `safe mode: iCE40/PSRAM are off. Unplug and replug the pod` |
-| Digital-only board | the analog commands (`generate`, `capture`, `measure`, `load`, `load_bin`, `replay`, `dac_limits`, `dac_set`, `dac_mux`, `cal_switch`, `analog_path`, `dac_out`, `current_out`, `adc_read`, `calibrate`, `dac_control_loop`, `dac_loop_probe`, `dac_loop_input`) and a `capture_dual` with ADC samples | `BP0046` (`no_analog_front_end`, args `cmd`; SCPI shows the text `this BenchPod has no analog front end (digital board): ...`) |
+| Digital-only board | the analog commands (`generate`, `capture`, `measure`, `load`, RAM-only `load_bin`, `replay`, `dac_limits`, `dac_set`, `dac_mux`, `cal_switch`, `analog_path`, `dac_out`, `current_out`, `adc_read`, `calibrate`, `dac_control_loop`, `dac_loop_probe`, `dac_loop_input`) and a `capture_dual` with ADC samples | `BP0046` (`no_analog_front_end`, args `cmd`; SCPI shows the text `this BenchPod has no analog front end (digital board): ...`) |
 | [Pod lease](#pod-lease) held by someone else | anything but a light read, a `lease_*` command or [pod administration](#pod-administration-passes-a-lease), on any connection that does not own the lease (LAN, USB, the cloud) and without the held id in its `lease` field | `BP0025` (`lease_busy`, args `holder`, `purpose`, `left_s`) |
 | [Pod lease](#pod-lease) stopped | the next command of each connection that owned it (once), and for 30 minutes any command whose `lease` field is the stopped id | `BP0026` (`lease_lost`, args `by`) |
 | [DAC pinout](#dac-pinout-on-the-flat-cable) mismatch | the commands that drive the DAC (`generate`, `measure`, `replay`, `dac_set`, `dac_out`, `dac_control_loop`, `current_out` with `ua`, `calibrate` with `dac` or `adc`, `adc_range` with `test`) on a digital board and an analog module with different flat-cable pinouts | `BP0080` (`dac_pinout_mismatch`, args `cmd`, `digital`, `module`) |
@@ -563,7 +563,7 @@ Capture a fixed number of ADC samples (16-bit MCP33131, through the iCE40 into P
 
 For more than 32768 samples use `capture_dual` with `la_samples` 0 (millions of samples, read back from PSRAM).
 
-`sample_rate_hz` sets the ADC sample clock. Omit it for the maximum ~400 kSPS rate; a **lower** rate stretches the capture window so a slow waveform fits in the 32768-sample buffer. For example, 32768 samples at ~400 kSPS spans ~82 ms, and `80000` (80 kS/s) spans ~410 ms — enough to see a motor current waveform or other low-frequency signal. The v2 MCP33131 ADC runs in the 24 MHz domain and its divider is floored at 60, so the maximum rate is 24 MHz ÷ 60 ≈ 400 kSPS; the firmware snaps to the nearest achievable divider and logs the actual rate.
+`sample_rate_hz` requests an ADC sample rate. The default remains 400 kS/s. Gateware v75 or later supports an explicit request of `444444` S/s (24 MHz divided by 54). Earlier images support up to 400 kS/s. Use the returned rate for the time axis because the divider is an integer. Lower rates extend the capture window. For example, 32,768 samples span about 82 ms at 400 kS/s and 410 ms at 80 kS/s.
 
 #### Response
 
@@ -1041,6 +1041,11 @@ The buffer is held (gated, like `capture`) from the first `offset:0` chunk until
 
 <a id="load_bin--raw-binary-waveform-upload"></a>
 ### `load_bin` — raw binary waveform upload
+
+The PSRAM destination also stages binary images for programmers such as `usb_flash`.
+With this fix a digital-only pod or a pod with its analog module powered off accepts
+`"psram":true` or `"psram":1` at the top level. Firmware 4.2.1 refuses both with BP0046 on
+a digital-only board. RAM uploads and DAC replay still require a powered analog front end.
 
 Arms a raw upload: after the reply the connection's next `total` bytes are the waveform (16-bit
 little-endian samples), with no JSON or base64 around them. Then the connection returns to JSON and
@@ -1583,6 +1588,8 @@ tunnels) has `adc_range` and `adc_range_fs_mv`. `cal_switch` reports K5 as `low_
 
 #### `calibrate` — calibrate the ADC offset on the `current_in` input (J8)
 
+Reading existing calibration works without code blobs. On RAM builds, measuring, saving or clearing calibration requires the matching [xip blob](#xip--code-that-runs-from-the-w25q) and an idle sample buffer.
+
 `current_in` is the 4-20 mA terminal J8: pin 1 goes through a 249 Ω resistor to pod ground and
 pin 2 is ground. The pod reads the voltage across that resistor, so 4 mA is 996 mV and
 20 mA is 4980 mV. From analog module v4 the resistor is 100 Ω behind a series diode and a
@@ -1667,6 +1674,18 @@ the firmware takes these forms.
 |---|---|
 | `{"cmd":"calibrate","dac":"5v","code1":13069,"uv1":995900,"code2":52374,"uv2":3992900}` | Store this pod's line for a DAC output path (`3v3`, `5v`, `12v`) from two points: the 16-bit code the pod drove and what the DMM read on that output's SMA, in µV |
 | `{"cmd":"calibrate","adc":"cal1"}` | Measure and store an ADC source's gain (`cal1`, `cal2`, `ext`) through a loopback |
+
+**Five-point bipolar calibration.** When a calibration read returns `bipolar5:true`, disconnect
+the DUT and measure the `12v` output at −11.5, −5, 0, +5 and +11.5 V in order. Send
+`{"cmd":"calibrate","dac":"12v5", …}` with integer fields `code1`, `uv1` through `code5`,
+`uv5` from the actual 16-bit codes and DMM readings in microvolts. Each segment must
+increase and be within 2% of nominal gain. The pod interpolates between measured pairs,
+extends the outer segments to the DAC endpoints and rounds to the nearest available code.
+This applies to voltage commands and every calibrated waveform sample. Limits use the same map.
+`dac.12v.points` is 5 when active. The line fields summarize the two outer anchors only.
+A two-point `12v` write replaces the curve. Other paths and ADC gains are independent.
+Five-point records use version 3 in flash and module EEPROM. Firmware supporting only
+version 2 cannot read them. Restore a two-point line before downgrading.
 
 **DAC lines.** Drive each set point with [`dac_out`](#dac_out--route-an-output-path-and-set-a-calibrated-voltage)
 and keep the `code16` of its reply, read the DMM, then send both points. Use points well inside
@@ -1926,7 +1945,7 @@ adapter up and a lease held), so connecting to it over the cloud failed with
 | `api` | integer | Firmware 4.0.0+: the [client API level](#client-compatibility) this firmware speaks. |
 | `min_client_api` | integer | Firmware 4.0.0+: the lowest `client_api` this firmware takes; a command from a client below it gets `BP0030`. |
 | `fpga_image` | string | The running gateware image, `"loop"`, `"deep"`, `"emu"` or `"unknown"`. |
-| `hw` | array of string | The hardware facts the features table needs: `wifi` (a built-in Wi-Fi or a Wi-Fi bridge), `usb_cc`, `pod_current`, `adc_low_range`, `vref_out` (digital v4: pin 21 switched and measured, 5 V I/O; firmware 3.10.13+; the DUT can supply pin 21 with the `vref_dut` feature), `supply_3v3_1v8` (BenchPod v4: the 3.3 V and 1.8 V supplies on J1 pins 17 and 18 switched; firmware 4.0.7+), `power_cycle` (the pod can switch its own power off and on, so `reboot` accepts `mode` `hard`; digital v4, firmware 4.0.8+). |
+| `hw` | array of string | The hardware facts the features table needs: `wifi` (a built-in Wi-Fi or a Wi-Fi bridge), `usb_cc`, `pod_current`, `adc_low_range`, `vref_out` (digital v4: pin 21 switched and measured, 5 V I/O; firmware 3.10.13+), `supply_3v3_1v8` (BenchPod v4: the 3.3 V and 1.8 V supplies on J1 pins 17 and 18 switched; firmware 4.0.7+), `power_cycle` (the pod can switch its own power off and on, so `reboot` accepts `mode` `hard`; digital v4, firmware 4.0.8+). |
 
 #### Removed in firmware 4.0.0
 
@@ -2253,7 +2272,7 @@ or both (about 1.8k). The pull-ups go to J1 pin 21, which follows the I/O voltag
 3.3 V, or 5 V in [5 V I/O](https://embeddedci.com/docs/benchpod-targets/5v-rs485#5v-io)), so they work at every
 voltage.
 
-The pod picks the strength from the pin's function unless the host names one:
+For an explicit pull without a strength, the pod uses these defaults.
 
 | Pin function | Strength |
 |---|---|
@@ -2266,14 +2285,15 @@ only pull low, so in 5 V mode a pod output has no way to reach 5 V without a pul
 When the I/O voltage is 5 V, the pod pulls up by itself every line it drives push-pull: UART TX,
 SPI clock, data and chip select, a gpio `output`, step and direction, the SWD and JTAG clocks,
 the other JTAG outputs, an emulated sensor's TX, MISO and data-ready, and the RS-485 DE line.
-The strength is 10k (about 170 ns to 3.5 V, fine to about 1 MHz, and the least current if
-something else drives the line); the SPI clock and data get 2.2k (about 40 ns) while the SPI clock
-is above 1 MHz. It goes on when the pin is claimed and off when it is released, and it is a real
+Automatic pulls use 10k except on SPI master SCK, MOSI and CS. On these outputs the pod
+uses 2.2k through 4 MHz inclusive and both resistors in parallel above 4 MHz, based on the
+actual clock returned by `spi_start`. These settings do not guarantee a usable clock rate.
+The automatic pull goes on when the pin is claimed and off when it is released, and it is a real
 pull: `la_pins` shows it (`"on": true`) and `la_pull` reports it, and it follows the rules
-below (held with pin 21, suspended with the DUT's power). The pod never pulls up a line the DUT
+below (held with pin 21, suspended with the DUT's power). This automatic output rule does not pull up a line the DUT
 drives (captured inputs, UART RX, MISO, `gpio` `input`), a line nothing uses, a line the wiring marks `bidir` or `dut_output`,
 or SWDIO. I2C, one-wire UART and `open_drain` gpio lines keep their own rules (they are pulled up
-by the host, 2.2k). **A pull you set always wins**, `"off"` too: after any `la_pull` with `up`,
+by the host, 2.2k). **A pull you set always wins over this automatic output rule**, `"off"` too: after any `la_pull` with `up`,
 `down` or `off` on a channel, the pod leaves that channel alone until you give it back with
 `"pull":"auto"` (or the pod restarts). The setting persists after the pin is released, as
 pulls always did.
@@ -2300,7 +2320,7 @@ pulls always did.
   has fallen to at most 0.2 V above its new setting. A 1 kΩ resistor to GND on the board brings
   it down. The `la_voltage` reply waits for this, up to 120 ms after the switch: by calculation
   (no v4 board is built yet), enough for 100 µF of DUT capacitance on pin 21 going to 1.8 V, or
-  250 µF going to 3.3 V. After that, or while the DUT feeds pin 21, the reply comes with the pulls
+  250 µF going to 3.3 V. After that, the reply comes with the pulls
   still off: `vref_out` has `"up": false` (and `"state": "high"` while pin 21 is above its
   setting), pull replies for a pull that was on say `"held": "pin21_down"`, and `up` / `down` are
   refused with `BP0029`, even though pin 21 reads high. The pod keeps checking and puts the pulls
@@ -2668,7 +2688,7 @@ refuses `5000` as before (`"la voltage must be 1800 or 3300 (mv)"`).
 - `mv`: the DUT's I/O voltage (`5000` in 5 V mode); `readback_mv` stays the bank (3300).
   `status.la_vccio_mv` reports the same `mv`.
 - `vref_out` (digital v4 only): pin 21. `source` `bank` (follows the bank, 1.8 or 3.3 V, also
-  at power-up), `5v` or `dut` (see [pin 21 from the DUT](#pin-21-from-the-dut-external-reference)); `set_mv` what it should be; `mv` what the pod measures (`-1` without a
+  at power-up), or `5v`; `set_mv` what it should be; `mv` what the pod measures (`-1` without a
   reading); `up` pin 21 is ready for the pull resistors (high enough, and after 5 V no longer
   above its new setting). `state`:
   - `ok`: within the band of its setting (5 V mode: 4.3 to 5.3 V).
@@ -2682,40 +2702,16 @@ refuses `5000` as before (`"la voltage must be 1800 or 3300 (mv)"`).
 - After any bank change the pod waits 30 ms before it drives: the LA clamps' reference follows
   the bank through a filter. The 30 ms is calculated from that filter, to be checked on a board.
 
-#### Pin 21 from the DUT (external reference)
+#### J1 pin 21 (VREF OUT)
 
-Digital v4 (feature `vref_dut`, hardware fact `vref_out`; firmware 4.0.12+). When the DUT has its own I/O rail and that
-rail is wired to J1 pin 21, the pod can stop supplying pin 21 and use the DUT's rail as the reference
-for its level shifters and pull resistors. Only you know that the DUT's rail is on pin 21, so it is a
-setting, `vref`, and the pod only checks it. No v4 board is built yet: this is tested on the host with a
-simulated circuit, not on a pod.
+Treat pin 21 as an output only. Leave it disconnected from the DUT supply and
+any external voltage source. The pod can drive this pin during startup and reset,
+or after a failed reference selection on older firmware. Connecting two supplies
+can back-power the target even when its own supply is off.
 
-```json
-{"cmd": "la_voltage", "mv": 3300, "vref": "dut"}
-{"status": "ok", "data": {"mv": 3300, "st": 1, "readback_mv": 3300,
-  "vref_out": {"source": "dut", "set_mv": 0, "mv": 3280, "state": "ok", "up": true}}}
-```
-
-- `vref` (optional): `"dut"` or `"pod"`. `"pod"` is the default: the pod supplies pin 21 from the bank
-  (1.8 or 3.3 V) or, in 5 V mode, from its USB supply. `"dut"` turns both of the pod's sources off.
-  `mv` is still the pod's own bank voltage (the I/O side of the pod); it can be sent with `vref`
-  or on its own, and changes while the DUT supplies pin 21. A bare `{"cmd":"la_voltage","vref":"dut"}` needs an I/O voltage already set.
-- The pod waits for the sense to settle, then reads pin 21. It accepts **1.65 to 5.5 V**. Anything
-  else (the DUT is off, not wired to pin 21, or out of range) refuses with `BP0096`
-  (`vref_dut_missing`, arg `mv`); the pod goes back to supplying pin 21 itself and the voltage in the same
-  command goes back to what it was.
-- `vref_out` in the reply: `source` `"dut"`, `set_mv` `0` (there is no setting), `mv` what the pod
-  measures, `up` and `state` as above, plus `dut_missing` (below 1.65 V: the DUT's rail is off or not wired)
-  and `high` (above 5.5 V).
-- When the DUT's rail goes away (the DUT is powered off, the pod's `target_power` off) pin 21 collapses: the pod holds
-  both pull expanders in reset, `state` is `dut_missing` and `up` is `false`, and `up`/`down` pulls are refused with `BP0029`. When the rail
-  is back the pulls come back as they were. The pod does not drive pin 21 meanwhile.
-- Not together with 5 V I/O (`mv` 5000): 5 V is the pod's own source, so `mv: 5000` with the DUT
-  supplying pin 21 is refused (send `vref: "pod"` with it), and so is `vref: "dut"` at 5 V.
-- Like a voltage change, a change of the source is refused while any LA pin is in use (`BP0037`).
-- Other boards refuse `vref: "dut"` (`"pin 21 from the DUT needs a digital v4 pod"`); `vref: "pod"` is accepted everywhere.
-- A wiring profile's `"vref": "dut"` is applied with its `la_mv`: the pod's own first-use of the profile voltage does it,
-  and the hosts do it when they apply a profile. A profile with `"vref": "dut"` and `la_mv` 5000 is not valid.
+Select the appropriate I/O voltage for the target. The pod supplies the pull-up
+reference internally. Remove legacy external reference settings from saved profiles
+with the external rail physically disconnected.
 
 > **1.8 V requires a v3 pod.** On v2 boards the TPS2116's `MODE` pin is tied to
 > GND, which puts the part in a mode with no manual 1.8 V selection at all: with
@@ -2741,7 +2737,6 @@ simulated circuit, not on a pod.
 | Condition | Message |
 |---|---|
 | `mv` not 1800 or 3300 | `"la voltage must be 1800 or 3300 (mv)"` (digital v4: `"la voltage must be 1800, 3300 or 5000 (mv)"`) |
-| `vref: "dut"` and pin 21 is not 1.65 to 5.5 V (digital v4) | `BP0096` (`vref_dut_missing`, arg `mv`) |
 | `mv: 5000` and pin 21 stayed below 4.3 V (digital v4) | `BP0028`: `"5 V did not come up on pin 21 (4120 mV); check the USB supply"` |
 | `mv: 1800` on a v2 pod | `"1.8 V needs a v3 pod; this board is v2 (its TPS2116 has no 1.8 V setting)"` |
 | any LA op before a voltage is set | `BP0001` (`la_voltage_not_set`) |
@@ -2955,8 +2950,8 @@ What the DUT gets from the pod has one name, `supply`, in every command, reply a
 | `"3v3"` | switched 3.3 V on J1 pin 17, BenchPod v4 only | load switch, limit about 1.45 A, reverse blocking | no |
 | `"1v8"` | switched 1.8 V on J1 pin 18, BenchPod v4 only | its own regulator | no |
 
-`"3v3"` and `"1v8"` come on at boot, so a DUT powered from J1 works as on older boards. They are
-independent of the eFuses and of every reset, so a target power cycle does not touch them. Older
+`"3v3"` and `"1v8"` start off on v4 and later with profile-aware firmware. The active
+profile can enable them independently at boot. Earlier firmware enabled both at boot. Older
 boards have both pins always on: the hw fact `supply_3v3_1v8` (`status` `hw`) says which pods can
 switch them, and `target_power` for `"3v3"` or `"1v8"` on any other pod is refused with `BP0092`.
 
@@ -2995,8 +2990,8 @@ Switches one target-power supply on or off (see [Target power supplies](#target-
 This is how a host powers the DUT before flashing/debugging it (the CLI's `flash --target-power`,
 for example, enables a supply, lets the target boot, then connects over SWD).
 
-State is **not** persisted: after a reset the 5v and external supplies return to off (3v3 and 1v8
-come on at boot, as on older boards).
+After a pod reset the 5v and external supplies return to off. The saved active profile
+determines initial switched auxiliary outputs. Direct overrides are temporary.
 
 #### Request
 
@@ -3292,7 +3287,7 @@ Like `dap_start`, this is **connection-scoped** and changes how the connection's
 | `baud` | integer | no | 115200 | Line rate; the firmware computes the FPGA bit-period divisor. ≤115200 solid, higher best-effort. |
 | `parity` | string | no | `"none"` | `"none"`, `"even"` or `"odd"`: a parity bit after the 8 data bits, sent and checked. A received frame with a wrong parity bit is still delivered, and `status` reports `uart_rx_parity_error: true` until the next session. Gateware v56+. |
 | `stop_bits` | integer | no | `1` | `1` or `2`. The pod sends this many; when receiving it checks the first one, as most UARTs do. Gateware v56+. |
-| `half_duplex` | boolean | no | `false` | A one-wire UART: `rx` and `tx` are the same LA channel. The pod only pulls the line low and lets the pull-up hold it high, so the device can answer on the same wire, and it does not read back its own bytes. Use LA1 to LA6 (the pod's pull-up is turned on for the session) or a pull-up on the board. Gateware v57+ (`uart_hd` in the [features table](#features-table)). |
+| `half_duplex` | boolean | no | `false` | A one-wire UART: `rx` and `tx` are the same LA channel. The pod only pulls the line low and lets the pull-up hold it high, so the device can answer on the same wire, and it does not read back its own bytes. Use LA1 to LA14 on digital v4 or LA1 to LA6 on earlier boards (the pod holds the pull-up for the session) or a pull-up on the board. Gateware v57+ (`uart_hd` in the [features table](#features-table)). |
 | `de` | integer | no | none | An RS-485 transceiver's DE (tied to /RE) on this LA channel. The pod drives it high from the moment it has a byte to send, before the start bit, to the end of the last stop bit, and low otherwise, so the transceiver listens whenever the pod is not sending. A pin of its own, not `rx` or `tx`. Gateware v58+ (`uart_de` in the [features table](#features-table)). |
 | `de_active_low` | boolean | no | `false` | Drive `de` low while sending, for a transceiver whose enable is active low. |
 | `entry` | object | no | none | A boot-mode entry the pod runs before the ack, timed on the pod so no network delay sits between the reset and the first byte. See [boot-mode entry](#boot-mode-entry). Needs the pod's reset pin (`nrst_pin` in `caps`). |
@@ -3398,8 +3393,10 @@ when the proxy ends, so nothing else can be armed onto them meanwhile.
 > happens on **LA1-LA6**, whose resistors pull **up** (to the bank rail, so at 1.8 V too;
 > firmware before `la_pull_1v8` skipped it at a 1.8 V bank): LA7/LA8 pull *down* (engaging theirs
 > would guarantee the very flood it prevents) and LA9-LA14 have no resistor. On the digital
-> v4 board every channel pulls up (10k, 2.2k on a one-wire line). The previous state
-> is restored when the proxy ends, and a failure to restore it is logged on the console.
+> v4 board every channel pulls up (10k, 2.2k on a one-wire line). This session hold is separate from the 5 V output rule and
+> temporarily replaces even an explicit off setting. When the proxy ends the previous state
+> is restored unless a new pull command succeeded on that channel during the session.
+> A failure to restore it is logged on the console.
 
 ---
 
@@ -3756,7 +3753,7 @@ command and reply fits one cloud frame. From gateware v65 that engine is not in 
 |---|---|
 | `sda`, `scl` | LA pins 1..14, different |
 | `clock_hz` | 10000..1000000 (Hz), default 100000. 100 kHz runs at 100 kHz, 400 kHz at about 364 kHz, 1 MHz at about 923 kHz: each speed keeps SCL low as long as its I2C mode needs. The pod counts SCL high only once SCL reads high, which lets a target stretch the clock, so the SCL rise time adds to each period: the bus never runs faster than the reply's `hz`, and somewhat slower with slow edges (with the pod's 4.7 kOhm pull-ups on a short cable, 400 kHz measured about 333 kHz and 1 MHz about 774 kHz). Stronger pull-ups bring it closer |
-| `pullups` | `pod` (default): both pins need a pod pull-up (LA1..LA6 on today's boards) switched on (`{"cmd":"la_pull","la":1,"pull":"up"}`); they go to the LA bank rail, so they work at 1.8 V and 3.3 V (firmware before `la_pull_1v8`: 3.3 V only). `external`: the board has its own pull-ups |
+| `pullups` | `pod` (default): both pins need a pod pull-up (LA1..LA14 on digital v4, LA1..LA6 on earlier boards) switched on (`{"cmd":"la_pull","la":1,"pull":"up"}`); they go to the LA bank rail, so they work at 1.8 V and 3.3 V (firmware before `la_pull_1v8`: 3.3 V only). `external`: the board has its own pull-ups |
 
 The pod never switches a pull-up by itself; the error says which command does.
 Reply: `{"sda":1,"scl":2,"clock_hz":363636,"pullups":"pod"}` with the rate actually used.
@@ -4475,15 +4472,18 @@ read that code into the cache before a hard step because other work ran since (a
 of a sync run, the wait to a monitor sample), when the step was at least 40 us away. `lead_min_ns` is the least time from the executor reaching a hard step
 (its spin, the read into the cache and the arm still ahead) to its edge, and `lead_min_step` that step. With a
 hard step off its guarantee, `broken` counts them by cause: `off_plan` (its edge further off the plan than the
-tolerance), `flags` (the FPGA deferred, replaced or collided it), `not_applied` (the edge did not apply it: it ran
-bounded, late) and `failed` (its arm or status read failed); `off_max_ns` is the most an off-plan one was off.
+tolerance), `flags` (the FPGA deferred, replaced or collided it), `not_applied` (retained for older firmware)
+and `failed` (arm, strobe or acknowledgement failure). `off_max_ns` is the largest timing error.
 `bounded_steps` counts the bounded ones only.
 
 A hard step whose timestamp is off its plan by more than 84 ns (one FPGA clock plus the counter's sync, plus the
 ratio's uncertainty since it was last refined), whose edge came while another frame was on the link
 (deferred), or which was not applied as armed, adds a `timing` fault with `"guarantee_broken":true`, and the
 step says `guarantee_broken` too. A step whose arm failed or ended too late runs bounded at once (late) and
-says `"ran_bounded":true`. The run still completes; clients fail on a broken guarantee by default.
+says `"ran_bounded":true`. Clients fail on a broken guarantee by default.
+Once the timer compare is armed, the pod reads status up to three times. If the strobe fails or the
+pod cannot confirm completion, the run reports an FPGA fault. The command may already have taken
+effect, so the executor does not send it again.
 
 The edge reaches the step's effect a fixed time later, which the pod subtracts: 7.5 clocks plus 8 clocks for
 each byte of the frames up to the effect (16 clocks a frame in front of it). `SEQ_HARD_*` in
@@ -4509,8 +4509,11 @@ def handshake(bp):
 
 `bp.wait_for(pin, edge="rising", timeout=...)` is the same call without the edge form. The timeout is
 required (above 0, at most 600 s). The FPGA latches the first matching edge after the wait starts and
-timestamps it on its 24 MHz counter (2 to 3 clocks after the pin, the input's synchronizer); the pod polls
-for it. Every step after the wait keeps its planned offset from the edge (on the sequence clock), and runs
+timestamps it on its 24 MHz counter. From gateware v75 the pod also uses a 48 MHz LA sample
+to distinguish the two halves of that tick. This gives 20.83 ns timestamp resolution. Detection
+still requires a transition visible at 24 MHz. The reference strobe and pin share the same
+synchronizer delay, so the pod centers the timestamp within the indicated half tick before
+converting to sequence time. Absolute accuracy also depends on clock alignment and capture timing. Every step after the wait keeps its planned offset from the edge (on the sequence clock), and runs
 `hard` where it fits ([Hard timing](#hard-timing)), so a step 100 us after the edge happens 100 us after
 the edge within the hard bound, however long the wait took.
 
@@ -5063,7 +5066,7 @@ for a body with waits: when the window is longer than the memory holds, the capt
 | `rate_hz` | the LA sample rate: 24 MHz divided by a whole number, at most 12 MS/s | the fastest rate whose memory holds the whole window |
 | `pre_us` | how long before t0 the capture starts, 0 to 1 000 000 | 100 |
 | `post_us` | how long after the body's last step it goes on, 0 to 10 000 000 | 1000 |
-| `adc` | `{"source": "ext", "rate_hz": 400000}`, a source (`"ext"`), or `true` (as routed). `source` is `ext`, `cal1`, `cal2` or `current_in`; the pod routes it and waits 20 ms before t0. `rate_hz` is at most 400 kS/s (24 MHz divided by 60 or more). | no ADC |
+| `adc` | `{"source": "ext", "rate_hz": 400000}`, a source (`"ext"`), or `true` (as routed). `source` is `ext`, `cal1`, `cal2` or `current_in`; the pod routes it and waits 20 ms before t0. Omitting `rate_hz` selects 400 kS/s. The maximum request is 444444 S/s from v75 and 400000 S/s on older images. | no ADC |
 
 `la` or `adc` must be there. The object is at most 191 bytes.
 
@@ -5091,7 +5094,7 @@ Planned against the memory, before anything moves:
 | 4.8 MS/s | 131 072 | 27.3 ms |
 | 4 MS/s | 196 608 | 49.1 ms |
 | 3 MS/s and below | 2 097 152 | 0.69 s at 3 MS/s, 2.1 s at 1 MS/s, 21 s at 100 kS/s |
-| ADC, 400 kS/s and below | 2 097 152 | 5.2 s at 400 kS/s |
+| ADC, up to 444.4 kS/s from v75 | 2 097 152 | 5.2 s at 400 kS/s |
 
 Above 3 MS/s the LA fills a burst buffer faster than it drains into the PSRAM, so the window is short; from
 3 MS/s down a stream holds 2 097 152 samples (4 MB). The two streams and a resident DAC waveform share the
@@ -5103,7 +5106,7 @@ Refused before anything moves, with `BP0112` (`seq_capture_unavailable`; `reason
 
 | `reason` | When |
 |----------|------|
-| `rate` | the LA above 12 MS/s (a run's capture has no change capture), or above 8 MS/s with the ADC on gateware before v53; the ADC above 400 kS/s |
+| `rate` | the LA above 12 MS/s (a run's capture has no change capture), or above 8 MS/s with the ADC on gateware before v53; the ADC above 444444 S/s (400000 before v75) |
 | `memory` | the memory at this rate does not reach t0 (`pre_us` is longer than the window the rate holds) |
 | `bandwidth` | the streams together, with a DAC waveform playing from the PSRAM, are more than the PSRAM bus takes |
 | `engine` | a capture, upload, DAC stream or loop holds the capture engine; or a step needs it: `adc_read` or `adc_range` in the body or `finally` (they can run in `setup`) |
@@ -5182,7 +5185,7 @@ def alarm_latency(bp):
 |----------|-------|---------|
 | `la` | a list of LA channels: numbers, `"LA5"` or wiring names | none |
 | `adc` | `True` (as routed) or a source: `"ext"`, `"cal1"`, `"cal2"`, `"current_in"` | no ADC |
-| `rate_hz`, `adc_rate_hz` | the LA and ADC rates, as `rate_hz` above (at most 12 MS/s, 400 kS/s) | the fastest LA rate that holds the window; ADC 400 kS/s |
+| `rate_hz`, `adc_rate_hz` | the LA and ADC rates, as `rate_hz` above (at most 12 MS/s, 444444 S/s from v75 or 400000 S/s earlier) | the fastest LA rate that holds the window; ADC 400 kS/s |
 | `pre`, `post` | seconds before and after (`1 * ms`): without a trigger the window is `[T - pre, T + post]`; with one, `post` after the edge and up to `pre` before it | 0, 1 ms |
 | `trigger` | `rising(pin)`, `falling(pin)` or `edge(pin)` on the gateware's edge latch | none |
 | `timeout` | with `trigger`: how long from `T` it waits for the edge (needed with `trigger`) | |
@@ -5423,7 +5426,7 @@ it with `timeline`, `async: true` and `link_timeout_ms` (required: the host's po
 
 ```json
 {"status":"ok","data":{"started":true,"run_id":12,"status":"running",
- "timeline":{"epoch_us":81234567,"now_us":81240012,"depth":32,"batch_max":8}}}
+ "timeline":{"epoch_us":81234567,"now_us":81240012,"depth":32,"batch_max":5}}}
 ```
 
 `epoch_us` is the pod's uptime clock (microseconds) at the run's clock zero: a command's time `t_ns` counts
@@ -5431,8 +5434,17 @@ from it. `{"cmd":"sequence","op":"clock"}` samples the uptime clock at any time 
 `run_id`, 0 when none runs): the host maps its own clock onto the pod's with a few of them. `report`:
 `"faults"` (default) reports reads and failures, `"all"` every command. `stop_on` lists the fault
 categories that stop the timeline (`step_error`, `timing`); a failed command in another category is
-reported and the rest run. `depth` is the queue's length (32, 16 when the pod's heap is short; `BP0103`
-below that).
+reported and the rest run. Use the returned `depth` as the queue limit. With enough heap and
+request space, `report: "faults"` allows 64 queued commands. Otherwise the pod provides 32 slots,
+or 16 on a short heap. Below that it refuses the run with `BP0103`. Reporting every item keeps
+the 32-slot maximum so the client can drain the results frequently.
+
+For dense streams with a long lead, a client can request `"depth":256` inside `timeline` with
+`"report":"faults"`. This reserves about 80 KiB more than the 64-slot queue. The pod checks
+available heap and request space and falls back to the normal depths if necessary. Older
+firmware can ignore the hint. A slot is one command, so at 1 kHz even a full 256-slot queue
+covers only about a quarter second. The lead and link timeout still apply. The 256-slot queue advertises eight commands per
+push to refill quickly after host pauses. Smaller queues advertise five.
 
 **`tl_push`** queues commands, up to 8 in one push; `batch_max` is the push size the pod serves best between
 queued commands, so send that many and keep up to two pushes in flight:
@@ -5775,7 +5787,7 @@ The capture / replay / waveform-upload features have SCPI equivalents that reuse
 
 | SCPI | Equivalent JSON | Notes |
 |---|---|---|
-| `SENSe:SRATe <MHz>` / `?` | `capture` `sample_rate_hz` (SCPI keeps MHz) | ADC capture clock; `0` = max ~400 kSPS (24 MHz ÷ divider, divider ≥ 60). Lower stretches the window (e.g. `0.08` → 80 kS/s → 32768 samples ≈ 410 ms). |
+| `SENSe:SRATe <MHz>` / `?` | `capture` `sample_rate_hz` (SCPI keeps MHz) | ADC capture rate. `0` selects 400 kS/s. Explicit rates up to 444444 S/s require v75. Lower stretches the window (e.g. `0.08` → 80 kS/s → 32768 samples ≈ 410 ms). |
 | `SENSe:SWEep:POINts <n>` / `?` | `capture` `samples` | Default acquisition length for `READ?`. |
 | `READ? [<n>]` | `capture` | Capture `n` (or the `POINts` default) samples at `SENSe:SRATe` and return CSV. Also loads the replay buffer (its first 2048 samples, the DAC BRAM size). |
 | `TRACe[:DATA] <offset>,"<base64url>"` | `load` | Upload one chunk of a replay waveform: 16-bit little-endian samples (2 bytes each, as the JSON `load`), at most 4096 bytes. `offset` is in bytes. Send `offset` 0 first, then successive offsets (≤150 bytes/chunk to fit the 256-byte line). |
@@ -6330,7 +6342,10 @@ reconnects after the reply. Reply: the stored settings. Errors: `"missing host"`
 
 ### `cloud_clear`
 
-Forgets the cloud settings and disconnects. Reply `"cleared"`.
+Forgets the cloud settings and disconnects. A successful reply contains `"cleared"`.
+If storage verification fails, keep the unit on hold even if the configuration appears
+empty. Retry the clear locally, reboot and check `cloud_status` for `configured: false`,
+an empty host and an empty device ID. Deregistration on the server is a separate step.
 
 ### `wifi_status`
 
@@ -6908,18 +6923,19 @@ another build; install the blobs).
 
 ### `xip` — code that runs from the W25Q
 
-Some rarely used code runs straight from the pod's W25Q flash instead of the MCU's own flash. There
-are two images, each a blob made by the same build as the firmware and installed with the other
-blobs (the pod runs only the ones built with its firmware): `xip` (`blob-xip.bin`), the USB flash
-protocols, the ESP32 ROM-loader protocol (`esp_flash`, `usb_flash` mode `esp`, and the pod's own
-ESP32-C3 flash) and the `usb_check` steps, and `xip_prog` (`blob-xip_prog.bin`), the `prog_flash`
-pin programmers and the compiler of `sensor_define` (a session of a few tens of milliseconds per
-definition). Only one runs at a time (a `usb_flash`, `usb_check`, `esp_flash`, C3 flash or
-`prog_flash` job holds its image until it ends; the other waits; a `sensor_define` meanwhile
-answers busy).
-While one runs, the pod's storage bus belongs to it: captures, DAC playback, uploads and updates
-are refused with BP0048 until it ends. Release builds copy the running image into one shared RAM
-region of the pod, so the two images together cost no more RAM than one.
+Install all three code blobs from the same build as the firmware, including after a development
+DFU update. A mismatched blob prevents the affected operations from running (BP0083).
+
+| Blob | Operations |
+|---|---|
+| `xip` | USB flash and checks, ESP ROM loader and C3 flash. At offset 64 KiB, a separate maintenance image handles LAN certificate creation and, in RAM builds, calibration writes. |
+| `xip_prog` | Pin programmers and sensor definition compilation |
+| `xip_seq` | Timed sequence compilation, planning, timeline operations and results |
+
+The default build checks and copies one image at a time into a shared 64 KiB RAM buffer.
+Maintenance uses only the upper 56 KiB, preserving the first 8 KiB for replay. Loading
+other images can discard a waveform saved in that buffer. Finish playback and capture before
+starting a self-test. The slot and the selected image have separate integrity checks.
 
 ```json
 {"cmd": "xip"}
@@ -6933,12 +6949,12 @@ region of the pod, so the two images together cost no more RAM than one.
 
 | Field | Description |
 |---|---|
-| `supported` | This pod can run code from its W25Q (boards whose W25Q chip-select can be memory-mapped). |
-| `mode` | `mapped` (the CPU runs it in place), `ram` (development builds that copy it to RAM first) or `none`. |
-| `image.size` | Bytes of W25Q code this firmware was built with. |
+| `supported` | The build and board support running W25Q code. |
+| `mode` | `mapped` (the CPU runs it in place), `ram` (copies the selected image to RAM first, the default) or `none`. |
+| `image.size` | Expected size of the complete `xip` blob in bytes. |
 | `image.slot` | The `xip` blob slot against that image: `ok`, `outdated`, `missing` or `unknown` (as `blob_status`). |
 | `prog_image` | The same for the `xip_prog` image (`size`, `slot`). |
-| `selftest` | With `"selftest": true` (and `"image": "prog"` for the `xip_prog` image; default the `xip` image): runs the image's self-test (constants read from the W25Q, a call back into the firmware). `ok` when `result` equals `expected`; `begin_us` is the time to check and map the image, `call_us` the run. |
+| `selftest` | Set `"selftest":true` and select `"image":"usb"` (default), `"maint"` or `"prog"`. Check the returned `selftest.image` and `ok`. Older firmware can silently test USB for an unknown name. Times are in microseconds for loading and calling the image. |
 
 Refusals: BP0083 (`xip_unavailable`, arg `why`) when the board or the slot cannot run the image,
 BP0048 while something else holds the storage bus.
@@ -6947,15 +6963,28 @@ BP0048 while something else holds the storage bus.
 
 The pod keeps its wiring profiles (which board signal is on which LA channel, the I/O voltage, the
 power rail) itself, so every connection sees the same ones: LAN, USB and the cloud, from any
-computer (firmware 3.10.8 and later). Up to 16 named profiles of at most 4096 bytes of JSON each, 16 KB in all, and one of them
-is the default (the one a tool uses when it names none). Names are 1 to 40 characters: lowercase
+computer (firmware 3.10.8 and later). Up to 16 named profiles of at most 4096 bytes of JSON each, 16 KB in all. At most one
+is active as the default (the one a tool uses when it names none). Names are 1 to 40 characters: lowercase
 letters, digits and dashes, not starting with a dash. The SDK, CLI, MCP server and apps read and
 write them for you (`bp.load_wiring`, `bp.save_wiring`, `benchpod wiring`); this is the protocol
 underneath.
 
-The pod treats a profile as opaque JSON: it checks that it is one JSON object and, with firmware
-4.0.7 and later, the profile's target-power supply; the tools validate the rest. Every save gives
-the profile the next revision number.
+Saving a new profile leaves it inactive, including the first save. Activating a profile
+applies the saved settings immediately and at each normal boot, including profiles saved
+before an upgrade. Editing active electrical settings applies them on save. Deactivate to
+clear the boot selection without deleting anything. Explicit commands can override idle settings.
+
+When `wiring_list` reports `j1_profiles: true`, firmware owns boot restoration.
+Clients must not reapply a cached voltage on connection. A failed storage write after
+an electrical change leaves outputs passive. The previous selection remains stored for
+the next normal boot. Read back the selection before reconnecting a DUT.
+
+On v4 and later, `j1_3v3` (17), `j1_1v8` (18) and `can_enabled` (19–20 transceiver ready)
+are optional booleans, initially false. CAN start wakes the transceiver. Set `la_mv` to 1800,
+3300 or 5000 to drive REF (21) and enable digital I/O. Pulls need a voltage. Pin assignments
+alone do not drive signals. Pin 22 is released except during reset. Only v4.1 has hardware
+for REF off, signal isolation and CAN standby. Never connect a DUT supply to REF.
+Activation leaves main DUT power unchanged. Each save increments the profile revision.
 
 The supply is the profile's `supply` key: `"5v"`, `"external"`, and on a pod that switches them
 (hw fact `supply_3v3_1v8`) `"3v3"` and `"1v8"` (see [Target power supplies](#target-power-supplies)).
@@ -6988,15 +7017,16 @@ Send the pieces in order, starting at `offset` 0; the save happens with the last
 runs at a time for the whole pod: a new piece at offset 0 replaces an unfinished upload.
 `if_revision` (optional, on the first piece) is the revision you loaded, or 0 for a new name: when
 the pod's copy moved on since then the save is refused with `BP0009` instead of overwriting someone
-else's change. The first profile stored becomes the default.
+else's change. The first save leaves the default unset.
 
 ```json
 {"cmd":"wiring_delete","name":"nrf52840-dk"}  -> {"status":"ok","data":{"name":"nrf52840-dk","deleted":true}}
+{"cmd":"wiring_default","clear":true}           -> {"status":"ok","data":{"default":null}}
 {"cmd":"wiring_default"}                       -> {"status":"ok","data":{"default":"k66"}}
 {"cmd":"wiring_default","name":"nrf52840-dk"}  -> {"status":"ok","data":{"default":"nrf52840-dk"}}
 ```
 
-The default profile cannot be deleted (`BP0013`): make another one the default first. Reading never
+The default profile cannot be deleted (`BP0013`): deactivate or choose another first. Reading never
 touches the pod's flash bus. Saving, deleting and changing the default do, so they are refused with
 `BP0016` while the DAC runs or a capture holds the bus; stop the DAC first. A save survives a power
 loss: the pod keeps two copies and writes the older one. Refusals: `BP0006` (a missing value),
@@ -7511,6 +7541,14 @@ keys, so a key with `false` signs nothing the pod can install until
 [`loader_update`](#loader_update--replace-the-boot-loader) brings a loader that has it.
 `loader_version` is the running loader's version.
 
+On current firmware `ota_status` includes `log_free`, the number of remaining 16-byte boot records
+including the rollback reserve, and `log_service`. Older builds omit both. Treat missing values as unknown.
+A compactable log can reclaim space. For a locked log, `ok` means at least 35 records remain,
+`low` means schedule service, and `required` means there is insufficient room for another update
+(16 records plus three when backup is needed). Hold updates on `unformatted` or `no-loader`
+and inspect the installation. Do not clear signing restrictions to reclaim space. These fields
+describe storage capacity only and never authorize an update.
+
 - **`require_pq`**: from now on only format 2 manifests (`.sig2`, Ed25519 and LMS,
   [firmware-signing.md](design/firmware-signing.md)) are accepted: an OTA with a format 1
   manifest gets `signature: format (this pod requires format 2: send the .sig2)`, and the loader
@@ -7959,4 +7997,4 @@ connections, each an owner only while it is open.
 - **Pairing, not login:** From firmware 4.0.1 a LAN client must be paired (on by default) before it gets more than a few read commands; a paired client, or any client on the USB network adapter or with pairing turned off, has the full command set (target power, SWD access to an attached target, and pod OTA) unless the LAN policy is `locked` or `off`. Restrict access at the firewall/VLAN level. The cloud channel is unaffected (TLS + Ed25519 device auth). See [Security model](#security-model).
 - **Concurrent commands:** Up to 5 LAN connections are served at once. Commands run one at a time on one worker task, and the commands that use the capture hardware take turns: a second one gets `BP0047` (`pod_busy`) until the first one's reply is complete.
 - **DAC runs until stopped:** A `generate` with `duration_ms` 0 runs the DAC until `dac_stop`, the next `generate`, `measure` or `replay`, or `OUTPut OFF` over SCPI.
-- **Separate DAC and ADC sample-clock domains:** the DAC8551 engine runs on the 48 MHz `clk48` domain (SPI-limited) while the MCP33131 ADC runs in the 24 MHz domain with its divider floored at 60 (max ~400 kSPS). Each is selected per command via `sample_rate_hz`; the firmware snaps to the nearest achievable divider and logs the actual rate.
+- **Separate DAC and ADC sample-clock domains:** the DAC8551 engine runs on the 48 MHz `clk48` domain (SPI-limited) while the MCP33131 ADC runs in the 24 MHz domain with a minimum capture divider of 54 from v75 (60 previously). Synchronized DAC/ADC measurement keeps its minimum divider of 60. Each is selected per command via `sample_rate_hz`; the firmware snaps to the nearest achievable divider and logs the actual rate.

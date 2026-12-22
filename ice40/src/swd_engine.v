@@ -153,7 +153,8 @@ module swd_engine #(
     output wire [3:0]  in_ch,             // the channel dio_in must come from
     output wire [3:0]  cs_ch,
     output wire        cs_val,
-    output wire        cs_on              // CS slot active (SPI armed)
+    output wire        cs_on,             // CS slot active (SPI CS or JTAG TMS)
+    output wire        cs_spi             // SPI only: stage CS pad ownership
 );
 
     // ---- session state ----
@@ -184,7 +185,10 @@ module swd_engine #(
     reg [REPLY_AW-1:0] wptr;              // next reply index
 
     // ---- transmit queue (inferred BRAM): SPI bytes / SWD transfers ----
-    reg [7:0]  tmem [0:(1<<REPLY_AW)-1];
+    // A same-address read during a push means qptr == fptr. That edge also
+    // clears qready, so no engine can consume the undefined RAM output.
+    // The following read returns the pushed byte alongside qready.
+    (* no_rw_check *) reg [7:0] tmem [0:(1<<REPLY_AW)-1];
     reg [REPLY_AW-1:0] fptr;              // next free queue index
     reg [REPLY_AW-1:0] qptr;              // next queue byte to run; qptr..fptr-1 are pending
     reg [7:0]  t_rd;                      // tmem[qptr], one edge late
@@ -490,5 +494,6 @@ module swd_engine #(
     assign cs_ch        = cs_ch_r;
     assign cs_val       = jtag_r ? jt_tms : cs_n;     // JTAG: the CS slot carries TMS
     assign cs_on        = armed_r & (spi_r | jtag_r);
+    assign cs_spi       = armed_r & spi_r;
 
 endmodule

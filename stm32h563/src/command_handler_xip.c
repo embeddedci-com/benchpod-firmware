@@ -50,18 +50,23 @@ void handle_xip(int conn_id, const char *json)
         const char *busy = bus_busy_reason();   /* BP0048 with what holds the bus */
         if (busy) { send_error(conn_id, busy); return; }
         char which[8] = "usb";
-        if (!bp_json_get(json, "image", which, sizeof(which))) strcpy(which, "usb");
-        const xip_img_t img = strcmp(which, "prog") == 0 ? XIP_IMG_PROG : XIP_IMG_USB;
+        int fit = bp_json_get_fit(json, "image", which, sizeof(which));
+        if (fit < 0) { send_error(conn_id, "xip: image too long"); return; }
+        if (!fit) strcpy(which, "usb");
+        xip_img_t img = XIP_IMG_USB;
+        if (strcmp(which, "prog") == 0) img = XIP_IMG_PROG;
+        else if (strcmp(which, "maint") == 0) img = XIP_IMG_MAINT;
+        else if (strcmp(which, "usb") != 0) { send_error(conn_id, "xip: image must be usb, prog or maint"); return; }
         xip_err_t rc = xip_session_begin(img);
         if (rc != XIP_OK) { bp_err_xip_unavailable(conn_id, xip_img_err_text(img, rc)); return; }
         const uint32_t seed = HAL_GetTick();
         const uint32_t t0 = DWT->CYCCNT;
-        const uint32_t got = xip_session_call_u32(img == XIP_IMG_PROG ? XIP_PROG_FN_SELFTEST : XIP_FN_SELFTEST, seed);
+        const uint32_t got = xip_session_call_u32(img == XIP_IMG_PROG ? XIP_PROG_FN_SELFTEST : img == XIP_IMG_MAINT ? XIP_MAINT_SELFTEST : XIP_FN_SELFTEST, seed);
         const uint32_t call_us = (DWT->CYCCNT - t0) / (SystemCoreClock / 1000000u);
         xip_session_end();
         const uint32_t exp = expected_selftest(seed);
-        snprintf(st, sizeof(st), ",\"selftest\":{\"ok\":%s,\"result\":%lu,\"expected\":%lu,\"begin_us\":%lu,\"call_us\":%lu,\"reused\":%s}",
-                 got == exp ? "true" : "false", (unsigned long)got, (unsigned long)exp,
+        snprintf(st, sizeof(st), ",\"selftest\":{\"image\":\"%s\",\"ok\":%s,\"result\":%lu,\"expected\":%lu,\"begin_us\":%lu,\"call_us\":%lu,\"reused\":%s}",
+                 which, got == exp ? "true" : "false", (unsigned long)got, (unsigned long)exp,
                  (unsigned long)xip_session_last_begin_us(), (unsigned long)call_us,
                  xip_session_last_reused() ? "true" : "false");
     }

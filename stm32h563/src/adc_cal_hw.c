@@ -6,7 +6,7 @@
 #include "adc_cal.h"
 #include "cal_data.h"
 #include "i2c_bus.h"         /* analog_path_set */
-#include "pico_compat.h"     /* sleep_ms */
+#include "pico_compat.h"     /* sleep_min_ms */
 #include "signal_engine.h"   /* adc_capture_psram_start / _poll */
 #include "module_link.h"     /* module_cal_load / _save */
 #include "module_eeprom.h"   /* module_ee_cal_encode / _decode */
@@ -22,7 +22,7 @@ static int take_bursts(void) {
         int r;
         while ((r = adc_capture_psram_poll(b, ADC_CAL_BURST)) == 0) { }   /* 40 us; has its own deadline */
         if (r < 0) return -2;
-        sleep_ms(ADC_CAL_GAP_MS);
+        sleep_min_ms(ADC_CAL_GAP_MS);
     }
     return 0;
 }
@@ -30,7 +30,7 @@ static int take_bursts(void) {
 int adc_cal_measure_current_in(adc_reading_t *out) {
     if (!out) return -1;
     if (analog_path_set(ANALOG_PATH_CURRENT_IN) != 0) return -1;
-    sleep_ms(20);    /* let the G6K relays (~4ms) + front-end RC settle */
+    sleep_min_ms(20);    /* let the G6K relays (~4ms) + front-end RC settle */
     if (take_bursts() != 0) return -2;
     /* The shared cal1 fit, without this pod's offset: this reading IS the offset. */
     *out = adc_scale_burst(s_buf, ADC_CAL_SAMPLES, ADC_CAL_CAL1.a, ADC_CAL_CAL1.b);
@@ -50,7 +50,7 @@ static int loop_point(int src, bool low, int path, float volts, cal_lin_t fit, u
         (src == ADC_CAL_SRC_EXT && analog_path_set(ANALOG_PATH_ADC_EXT) != 0) ||
         adc_range_set(low ? ADC_RANGE_LOW : ADC_RANGE_NORMAL) != 0 ||
         dac_set_constant16(code, 240) != 0) return -1;
-    sleep_ms(50);    /* relays, the DAC output stage and the front-end RC */
+    sleep_min_ms(50);    /* relays, the DAC output stage and the front-end RC */
     if (take_bursts() != 0) return -2;
     *rd = adc_scale_burst(s_buf, ADC_CAL_SAMPLES, fit.a, fit.b);
     *code_out = code;
@@ -118,13 +118,16 @@ static int mod_load(adc_cal_t *out) {
     int rc = module_cal_load(buf, sizeof(buf), &len);
     if (rc != 0) return rc;
     /* Another record version (newer firmware wrote it) is not this firmware's to use or replace. */
+    *out = (adc_cal_t){0};
+    if (module_ee_cal_decode(buf, len, 2, out, ADC_CAL_V2_SIZE) == 0) return 0;
     return module_ee_cal_decode(buf, len, ADC_CAL_VERSION, out, sizeof(*out)) == 0 ? 0 : -2;
 }
 
 static int mod_save(const adc_cal_t *rec) {
     if (!rec) return module_cal_save(NULL, 0);
     uint8_t buf[MOD_EE_CAL_HDR + sizeof(adc_cal_t)];
-    size_t n = module_ee_cal_encode(rec, sizeof(*rec), ADC_CAL_VERSION, buf, sizeof(buf));
+    size_t n = module_ee_cal_encode(rec, rec->bipolar.count ? sizeof(*rec) : ADC_CAL_V2_SIZE,
+                                    rec->bipolar.count ? ADC_CAL_VERSION : 2, buf, sizeof(buf));
     return n ? module_cal_save(buf, (uint16_t)n) : -1;
 }
 

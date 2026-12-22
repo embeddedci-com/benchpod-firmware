@@ -71,7 +71,7 @@ bool signal_engine_dac_run_bit(void);
    or a loop's stream); else waits only for no capture busy and the writer drained, and the waveform plays on. Held
    quad-DAC channels are frames, not a stream: they stay. true = it stopped the DAC. */
 bool signal_engine_quiesce_psram_keep_dac(void);
-int dac_generate16(wave16_shape_t shape, float freq, double amp, double mid,
+int dac_generate16(int bipolar, wave16_shape_t shape, float freq, double amp, double mid,
                    uint32_t duration_ms, float sample_rate_hz);
 
 /* Play an arbitrary user-supplied waveform (loop=true: until dac_stop(); false: once) with the
@@ -508,7 +508,7 @@ int      signal_engine_adc_spi(uint16_t *out);
 void     signal_engine_adc_spi_diag(int n);
 
 /* ADC->PSRAM capture-path self-test (CMD_CAPTURE_TEST): the iCE40 streams a known
-   +0x0101 ramp through the real capture datapath (24->48 CDC + writer + PSRAM +
+   replicated 8-bit counter through the real capture datapath (writer + PSRAM +
    read-back).  _selftest returns 0=PASS / -1=FAIL (first bad index in *bad_idx),
    distinguishing an iCE40 capture/timing fault from an actual ADC problem. */
 int      signal_engine_capture_test_mode(int mode);   /* 0=ADC 1=ramp@24MHz 2=ramp@48MHz */
@@ -516,9 +516,7 @@ int      signal_engine_capture_selftest(int n, int *bad_idx);
 /* The same with its console lines at lv (debug when the caller reports the outcome itself). */
 int      signal_engine_capture_selftest_at(bp_log_level_t lv, int n, int *bad_idx);
 
-/* Layered PSRAM datapath self-test: STM32<->PSRAM, iCE40->PSRAM write, and (if that
-   fails) whether the iCE40 even reaches the /CE net.  Run at boot + console. */
-int      signal_engine_psram_bus_reach(uint8_t *lines);  /* # of 6 lines reaching PSRAM, <0=err */
+/* Test STM32 writes and the FPGA capture ramp without forcing PSRAM CE. */
 void     psram_boot_selftest(void);
 
 /* Cached psram_boot_selftest result, surfaced on the console 'status' line. */
@@ -526,7 +524,6 @@ void     psram_boot_selftest(void);
 #define PSRAM_ST_OK                0
 #define PSRAM_ST_STM32_FAIL        1
 #define PSRAM_ST_ICE40_WRITE_FAIL  2
-#define PSRAM_ST_ICE40_REACH_FAIL  3
 int          psram_selftest_result(void);   /* one of PSRAM_ST_* */
 const char  *psram_selftest_str(void);       /* human-readable for 'status' */
 bool         signal_engine_psram_operable(void);        /* status.psram_ok — true iff last selftest passed */

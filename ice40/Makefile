@@ -1,7 +1,7 @@
 # Makefile for the bench-pod iCE40 gateware (iCE40UP5K-SG48).
 #
 # Uses the open-source IceStorm toolchain.  Install:
-#   macOS:  brew install icestorm yosys nextpnr-ice40
+#   macOS:  brew install icestorm homebrew/core/yosys nextpnr-ice40
 #   Linux:  apt install yosys nextpnr-ice40 fpga-icestorm
 #
 # BOARD selects the pin-constraint file. Only the STM32 "vbench_pod" carrier
@@ -68,10 +68,9 @@ DEEP_DEFINES = -DUSE_DEEP_REPLAY
 # v54: the emulation image (the emulated sensors; no control loop, no deep replay). src/image_config.vh.
 EMU_DEFINES = -DUSE_EMULATION
 # Per-clock timing constraints for the two v2 clock domains (clk48 / clk).
-# PIN_CLKDIV=1 (opt-in, default off: builds are unchanged) also pins the clk divider flop and its
-# SB_GB (pin_clkdiv.py), which makes clk's lag behind clk48 constant.  Turn it on with a
-# GATEWARE_VERSION bump, then re-sweep seeds; see ../docs/design/ice40-seed-history.md.
-PIN_CLKDIV ?= 0
+# Keep the divider near its global buffer (v76). Use PIN_CLKDIV=0 only
+# for comparison sweeps. See docs/design/ice40-seed-history.md.
+PIN_CLKDIV ?= 1
 PREPACK = --pre-pack clocks.py$(if $(filter 1,$(PIN_CLKDIV)), --pre-pack pin_clkdiv.py)
 # Pinned PnR seeds.  Every image has its own netlist and so its own pinned seed: placement, not
 # the 24 MHz `clk` target, is what moves from seed to seed, and the clk48 margin and the untimed
@@ -139,8 +138,9 @@ define pnr
 	@set -e; \
 	log=$(2).pnr.log; \
 	for s in $(3) $(if $(filter 1,$(PNR_STRICT)),,$(4)); do \
+	  : > $$log.lag; \
 	  echo "nextpnr: $(2): trying --seed $$s"; \
-	  if $(NEXTPNR) --seed $$s --json $(1) --asc $(2).tmp > $$log 2>&1; then \
+	  if LAG_OUT=$$log.lag $(NEXTPNR) --post-route synth/clkdiv_lag.py --seed $$s --json $(1) --asc $(2).tmp > $$log 2>&1; then \
 	    mv -f $(2).tmp $(2); \
 	    grep 'Max frequency' $$log || true; \
 	    bad=; \
@@ -176,6 +176,10 @@ define pnr
 	      echo "       used to pass here silently."; \
 	      exit 1; \
 	    fi; \
+	    python3 synth/timing_report.py $(1) $$log $$log.lag $$x48 $$x24 || { rm -f $(2); exit 1; }; \
+	    if awk -v a="$$f48" -v b="$$fclk" -v c="$$x48" -v d="$$x24" 'BEGIN { exit !(a < 52 || b < 27 || c > 14 || d > 14) }'; then \
+	      echo "::warning::$(2) below preferred timing margin (clk48 $$f48/52 MHz, clk $$fclk/27 MHz, crossings $$x48 and $$x24 ns, prefer <=14 ns)"; \
+	    fi; \
 	    if awk -v f="$$f48" -v m="$(MIN_CLK48_MHZ)" 'BEGIN { exit !(f < m) }'; then \
 	      echo "*** WARNING: $(2): clk48 closes at only $$f48 MHz (MIN_CLK48_MHZ=$(MIN_CLK48_MHZ))."; \
 	      echo "***          Static timing passes, but margin this thin has HW-regressed deep"; \
@@ -204,6 +208,7 @@ define pnr
 	      echo "ERROR: PNR_STRICT=1: $(2) failed the placement gate ($$bad)."; \
 	      exit 1; \
 	    fi; \
+	    echo "placed_seed $$s pin_clkdiv $(PIN_CLKDIV)" >> $$log.lag; \
 	    exit 0; \
 	  fi; \
 	  rm -f $(2).tmp; \
@@ -240,7 +245,7 @@ define topbench
 	done
 endef
 
-.PHONY: i2cemutest all images seed-sweep promote check-release release-images flash flash-ram prog sim uarttest cdctest dactest daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topmodlowtest topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest topstrobetest jtagtest swimtest i2cmastertest check-protocol releasetooltest test clean help
+.PHONY: timingstress timestamp48test i2cemutest all images seed-sweep promote check-release release-images flash flash-ram prog sim uarttest cdctest dactest daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topmodlowtest topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest topstrobetest jtagtest swimtest i2cmastertest check-protocol releasetooltest test clean help
 
 all: $(OUT).bin
 
@@ -250,10 +255,8 @@ all: $(OUT).bin
 #   24 MHz — that HW-REGRESSES deep DAC PSRAM replay (the dac_psram_reader QPI +
 #   dual-clock FIFO path fails; DAC stuck ~full-scale, cal1 spread 1 mV vs 2808 mV
 #   working).  Proven on the bench 2026-07-10, both gateware builds flashed and
-#   tested.  See docs/yosys-0.66-abc9-placement.md.  NOTE: yosys 0.66's abc9
-#   netlist does NOT place at this ~87% fill (0/15 seeds); staying on yosys 0.65
-#   until the design frees ~2% LC (then 0.66 -abc9 should place — do NOT use
-#   -noabc9).  Toolchain is pinned to 0.65 for this reason.
+#   tested. Yosys 0.66 failed placement at the time. The 0.71 upgrade
+#   keeps ABC9 and the original timing gates (docs/design/ice40-seed-history.md).
 # -spram: infer SB_SPRAM256KA for the 256Kbit correlated-capture ring (small
 #         RAMs still go to BRAM — SPRAM is only cheaper for the big one).
 #
@@ -266,12 +269,16 @@ all: $(OUT).bin
 # synth/check_la_pads.py (v64) likewise fails it unless every LA pad is a registered-output,
 # registered-enable SB_IO (la_bank.v: a combinational pad let a hand-over glitch reach the DUT).
 SYNTH_FLAGS = -abc9 -dsp -spram -top top
-SYNTH_AUX   = synth/sb_mac16_keep.v synth/check_dsp.py synth/check_la_pads.py
+# Yosys 0.71 ABC9 iCE40 script with extra area-flow and exact-area
+# iterations (-F 3 -A 4). Recheck the default script and wire delay on upgrades.
+SYNTH_AUX   = Makefile synth/area.abc synth/sb_mac16_keep.v synth/check_dsp.py synth/check_la_pads.py
+# Yosys 0.71 can retain only a flattened alias such as adc_cdc.src_clk.
+# Keep the name clocks.py constrains or nextpnr silently targets 12 MHz.
 define synth
 	yosys -p "read_verilog -lib synth/sb_mac16_keep.v; read_verilog -Isrc $(DEFINES) $(1) $(or $(3),$(SRC)); \
-	  synth_ice40 $(SYNTH_FLAGS) -run :coarse; chtype -set SB_MAC16_KEEP t:SB_MAC16; \
+	  setattr -set keep 1 top/clk; synth_ice40 $(SYNTH_FLAGS) -run :coarse; chtype -set SB_MAC16_KEEP t:SB_MAC16; \
 	  synth_ice40 $(SYNTH_FLAGS) -run coarse:map_ram; chtype -set SB_MAC16 t:SB_MAC16_KEEP; \
-	  synth_ice40 $(SYNTH_FLAGS) -run map_ram: -json $(2)"
+	  scratchpad -set abc9.script synth/area.abc; synth_ice40 $(SYNTH_FLAGS) -run map_ram: -json $(2)"
 	python3 synth/check_dsp.py $(2) src || { rm -f $(2); exit 1; }
 	python3 synth/check_la_pads.py $(2) || { rm -f $(2); exit 1; }
 endef
@@ -281,11 +288,13 @@ $(OUT).json: $(SRC) $(SYNTH_AUX)
 # --pcf-allow-unconstrained: a board .pcf may intentionally leave some ports
 # (e.g. DAC/ADC on a board whose analog wiring isn't pinned down yet)
 # unconstrained — nextpnr auto-places those on free pins instead of erroring.
-$(OUT).asc: $(OUT).json $(PCF)
+PNR_INPUTS = $(PCF) clocks.py pin_clkdiv.py synth/clkdiv_lag.py synth/timing_report.py
+$(OUT).asc: $(OUT).json $(PNR_INPUTS)
 	$(call pnr,$(OUT).json,$(OUT).asc,$(SEED),$(SEED_FALLBACK))
 
 $(OUT).bin: $(OUT).asc
 	icepack $(OUT).asc $(OUT).bin
+	@echo "$(PNR_CONFIG) seed=$(SEED)" > $(OUT).pnr.config
 
 # ---- Multi-image WARMBOOT build (SB_WARMBOOT + icemulti) ----
 # Packs TWO gateware images into one config-flash image: slot 0 = the closed-loop image
@@ -294,26 +303,32 @@ $(OUT).bin: $(OUT).asc
 # different netlist (USE_DEEP_REPLAY), so each needs its OWN placing+clk48 seed.
 # NOTE: keep these assignments free of trailing comments — the value is compared against the
 # seed actually used, and make would keep the trailing whitespace in it.
-# v71 seeds (edge-switched replay keeps the edge's timestamp, BUSY shows the latch): swept 1-96 in
-# both toolchains (local Yosys 0.65 + nextpnr 0.10, and CI runs 48669413755 + 48672310243).  Each pin
-# is a seed that passes the four gates in both (clk48 >= 50 MHz, clk >= 25.5 MHz, clk -> clk48 <=
-# 15 ns, clk48 -> clk <= 15 ns).
-# Per-version notes: ../docs/design/ice40-seed-history.md.
-# Still run SDK e2e test_la_sample_rate_matches_the_host_clock on hardware before pinning a new seed.
-# Loop image: seed 59 (1..48: no seed good in both; 49..96: local 9 of 48 ok, CI 7 of 48, three
-# in both: 58, 59, 94).  Local: clk48 56.95 MHz, clk 26.80 MHz, clk -> clk48 13.00 ns, clk48 -> clk
-# 8.08 ns.  CI: 51.06 / 27.14 / 12.79 / 8.64.  (v70: 40.)
-SEED_LOOP ?= 59
-SEED_LOOP_FALLBACK ?= 58 94
-# Deep image: seed 34 (1..48: local 16 ok, CI 18 ok, 7 in both; the best clk48 in both).  Local:
-# 57.67 / 27.84 / 14.56 / 5.68.  CI: 53.98 / 28.67 / 13.32 / 4.39.  (v70: 28.)
-SEED_DEEP ?= 34
-SEED_DEEP_FALLBACK ?= 16 20 26
-# Emulation image (USE_EMULATION): seed 24 (local 47 of 48 ok, CI 47 of 48).  Local: 62.26 /
-# 27.33 / 10.85 / 6.98.  CI: 65.95 / 29.28 / 12.46 / 6.12.  (v70: 24.)
-SEED_EMU ?= 24
-SEED_EMU_FALLBACK ?= 25 18 34 14
+# v77, pinned clkdiv. First choices and fallbacks pass strict timing on
+# macOS and Linux (sweeps 50722330097 and 50724043908).
+SEED_LOOP ?= 13
+SEED_LOOP_FALLBACK ?= 45 53
+SEED_DEEP ?= 10
+SEED_DEEP_FALLBACK ?= 72 111
+SEED_EMU ?= 32
+SEED_EMU_FALLBACK ?= 50 20 28
 MULTI = $(OUT)_multi.bin
+
+# Compare per-image settings directly. Make 3.81 can see two writes
+# within a second as the same mtime. Building only one image must not
+# mark the other images as current. Record the settings after packing.
+PNR_CONFIG = $(NEXTPNR_FLAGS) pin=$(PIN_CLKDIV) dff=$(PIN_DFF_BEL) gb=$(PIN_GB_BEL) \
+             strict=$(PNR_STRICT) $(MIN_CLK48_MHZ) $(MIN_CLK_MHZ) $(MAX_X48_NS) $(MAX_X24_NS)
+.PHONY: force-pnr-config
+define track_placement
+ifneq ($$(PNR_CONFIG) seed=$(2),$$(shell cat $(1).pnr.config 2>/dev/null))
+$(1).bin $(3): force-pnr-config
+endif
+endef
+$(eval $(call track_placement,$(OUT),$(SEED),$(OUT).asc))
+$(eval $(call track_placement,$(OUT)_loop,$(SEED_LOOP),$(MULTI)))
+$(eval $(call track_placement,$(OUT)_deep,$(SEED_DEEP),$(MULTI)))
+$(eval $(call track_placement,$(OUT)_emu,$(SEED_EMU),))
+
 # The GATEWARE_VERSION the images are built with, read from the source they are built from and
 # written next to each .bin (<image>.bin.gwversion). The firmware embeds it so a pod can tell
 # that the gateware in its iCE40 config flash is not the one its firmware shipped with.
@@ -325,17 +340,20 @@ $(OUT)_deep.json: $(SRC) $(SYNTH_AUX)
 	$(call synth,$(DEEP_DEFINES),$@)
 $(OUT)_emu.json: $(SRC) $(SYNTH_AUX)
 	$(call synth,$(EMU_DEFINES),$@)
-$(OUT)_loop.bin: $(OUT)_loop.json $(PCF)
+$(OUT)_loop.bin: $(OUT)_loop.json $(PNR_INPUTS)
 	$(call pnr,$<,$(OUT)_loop.asc,$(SEED_LOOP),$(SEED_LOOP_FALLBACK))
 	icepack $(OUT)_loop.asc $@
+	@echo "$(PNR_CONFIG) seed=$(SEED_LOOP)" > $(OUT)_loop.pnr.config
 	echo $(GW_VERSION) > $@.gwversion
-$(OUT)_deep.bin: $(OUT)_deep.json $(PCF)
+$(OUT)_deep.bin: $(OUT)_deep.json $(PNR_INPUTS)
 	$(call pnr,$<,$(OUT)_deep.asc,$(SEED_DEEP),$(SEED_DEEP_FALLBACK))
 	icepack $(OUT)_deep.asc $@
+	@echo "$(PNR_CONFIG) seed=$(SEED_DEEP)" > $(OUT)_deep.pnr.config
 	echo $(GW_VERSION) > $@.gwversion
-$(OUT)_emu.bin: $(OUT)_emu.json $(PCF)
+$(OUT)_emu.bin: $(OUT)_emu.json $(PNR_INPUTS)
 	$(call pnr,$<,$(OUT)_emu.asc,$(SEED_EMU),$(SEED_EMU_FALLBACK))
 	icepack $(OUT)_emu.asc $@
+	@echo "$(PNR_CONFIG) seed=$(SEED_EMU)" > $(OUT)_emu.pnr.config
 	echo $(GW_VERSION) > $@.gwversion
 # -p0: power-on image = slot 0 (loop).  -a16: align images at 64 KB (SB_WARMBOOT jumps here).
 multiboot: $(OUT)_loop.bin $(OUT)_deep.bin
@@ -526,7 +544,7 @@ dsptest:
 # Closed-loop DAC control engine: convergence + clamp + strm + determinism.
 looptest:
 	iverilog -g2012 -I src -o /tmp/$(PROJECT)_loop.vvp \
-	         sim/tb_dac_loop.v src/dac_loop.v
+	         sim/tb_dac_loop.v src/dac_loop.v src/lc_counter.v $(CELLS_SIM)
 	$(VVP) /tmp/$(PROJECT)_loop.vvp
 	@rm -f /tmp/$(PROJECT)_loop.vvp
 
@@ -534,7 +552,7 @@ looptest:
 # never {new high byte, old low byte} (v38; 176 of 1111 frames were torn before).
 loopframetest:
 	iverilog -g2012 -I src -o /tmp/$(PROJECT)_loopframe.vvp \
-	         sim/tb_dac_loop_frames.v src/dac_loop.v src/dac8551_engine.v src/dac_pads.v $(CELLS_SIM)
+	         sim/tb_dac_loop_frames.v src/dac_loop.v src/lc_counter.v src/dac8551_engine.v src/dac_pads.v $(CELLS_SIM)
 	$(VVP) /tmp/$(PROJECT)_loopframe.vvp
 	@rm -f /tmp/$(PROJECT)_loopframe.vvp
 
@@ -549,7 +567,7 @@ lapsramtest:
 # The deep image's decoder: START_DAC_PSRAM is decoded only there (v60).
 measuretest:
 	iverilog -g2012 -I src $(DEEP_DEFINES) -o /tmp/$(PROJECT)_meas.vvp \
-	         sim/tb_measure.v src/cmd_dispatch.v
+	         sim/tb_measure.v src/cmd_dispatch.v src/lc_counter.v $(CELLS_SIM)
 	$(VVP) /tmp/$(PROJECT)_meas.vvp
 	@rm -f /tmp/$(PROJECT)_meas.vvp
 
@@ -559,7 +577,7 @@ measuretest:
 argtest:
 	@set -e; for d in "" "$(DEEP_DEFINES)" "$(EMU_DEFINES)"; do \
 	  echo "== tb_dispatch_args $$d"; \
-	  iverilog -g2012 -I src $$d -o /tmp/$(PROJECT)_args.vvp sim/tb_dispatch_args.v src/cmd_dispatch.v; \
+	  iverilog -g2012 -I src $$d -o /tmp/$(PROJECT)_args.vvp sim/tb_dispatch_args.v src/cmd_dispatch.v src/lc_counter.v $(CELLS_SIM); \
 	  $(VVP) /tmp/$(PROJECT)_args.vvp; \
 	done
 	@rm -f /tmp/$(PROJECT)_args.vvp
@@ -674,6 +692,15 @@ ringtest:
 # The v50 LA change capture, sampler to bytes (tb_la_change.v), with the full ring and with a
 # 16-word ring that must overflow under a max-rate burst.
 LACHANGE_SRC = src/la48_sampler.v src/la_change_capture.v src/spram_ring48.v src/la_byte_pack.v src/lc_counter.v $(CELLS_SIM)
+timingstress:
+	python3 sim/test_pnr_margin.py
+	python3 sim/timing_stress.py
+
+timestamp48test:
+	iverilog -g2012 -s tb_timestamp48 -o /tmp/$(PROJECT)_stamp.vvp sim/tb_timestamp48.v sim/timestamp48.v src/cdc_pulse_payload.v
+	$(VVP) /tmp/$(PROJECT)_stamp.vvp
+	@rm -f /tmp/$(PROJECT)_stamp.vvp
+
 lachangetest:
 	@set -e; for d in "" -DSMALL_RING; do \
 	  echo "== tb_la_change $$d"; \
@@ -694,21 +721,21 @@ topstrobetest:
 releasetooltest:
 	python3 ../tools/test_ice40_release.py
 
-# Run every self-checking testbench, then smoke-build the v1 gateware.
-test: i2cemutest uarttest cdctest dactest dac8554test daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topmodlowtest topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest topstrobetest jtagtest swimtest i2cmastertest check-protocol releasetooltest
+# Run simulation regressions and build the multiboot images.
+test: phaseskew timingstress timestamp48test i2cemutest uarttest cdctest dactest dac8554test daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topmodlowtest topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest topstrobetest jtagtest swimtest i2cmastertest check-protocol releasetooltest
 	@echo "All gateware testbenches passed."
 
 clean:
 	# no underscore in the glob: also catches legacy non-suffixed artifacts
 	# (bench_pod_fpga.json/.asc/.bin) from before the per-board naming scheme.
-	rm -f $(PROJECT)*.json $(PROJECT)*.asc $(PROJECT)*.bin $(PROJECT)*.pnr.log
+	rm -f $(PROJECT)*.json $(PROJECT)*.asc $(PROJECT)*.bin $(PROJECT)*.pnr.log $(PROJECT)*.pnr.log.lag $(PROJECT)*.pnr.config
 
 help:
 	@echo "Usage: make [target]        (BOARD defaults to vbench_pod, the STM32 carrier)"
 	@echo ""
 	@echo "Targets:"
 	@echo "  all          Build bitstream for BOARD (default; one image, the loop netlist)"
-	@echo "  images       Build the loop + deep images the firmware embeds (what pods run)"
+	@echo "  images       Build the loop, deep and emulation images the firmware embeds (what pods run)"
 	@echo "               PNR_STRICT=1 fails on a fallback seed, clk48 < MIN_CLK48_MHZ (50) or clk < MIN_CLK_MHZ (25.5)"
 	@echo "  promote      Copy a HARDWARE-TESTED images build to release/ (HW_VERIFIED=\"...\")"
 	@echo "               (refuses images older than the sources; records toolchain + flags)"
@@ -727,3 +754,11 @@ help:
 print-src:
 	@echo $(SRC)
 .PHONY: print-src topemutest
+
+.PHONY: formal phaseskew
+formal:
+	python3 formal/run.py
+phaseskew:
+	iverilog -g2012 -s tb_phase_skew -o /tmp/$(PROJECT)_phase.vvp sim/tb_phase_skew.v src/la48_sampler.v src/strobe_apply.v src/lc_counter.v $(CELLS_SIM)
+	$(VVP) /tmp/$(PROJECT)_phase.vvp
+	@rm -f /tmp/$(PROJECT)_phase.vvp

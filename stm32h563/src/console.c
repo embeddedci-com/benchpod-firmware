@@ -26,6 +26,8 @@
 #include "can_bus.h"
 #include "psram.h"
 #include "ice40_flash.h"
+#include "module_link.h"
+#include "sdo_bias.h"
 #include "boot_guard.h"
 #include "board_uid.h"
 #include "FreeRTOS.h"
@@ -106,9 +108,14 @@ bool clock_on_hsi(void);   /* main.c */
  * Returns 0 ok, -1 fail. */
 uint8_t ice40_embedded_gw_version(void) { return (uint8_t)blob_manifest_gw_version(); }
 
+static blob_id_t selected_image(int n)
+{
+    return sdo_select((blob_id_t)ice40_image_slot(n), module_external_sdo_bias());
+}
+
 int ice40_reflash_image(int n)
 {
-    blob_id_t id = (blob_id_t)ice40_image_slot(n);
+    blob_id_t id = selected_image(n);
     if (!blob_store_present(id)) {
         LOG_W("[ice40] no gateware image %d in the W25Q (slot %s is empty)\n", n, blob_name(id));
         return -1;
@@ -151,7 +158,7 @@ int ice40_reflash_image(int n)
    write. The same PSRAM and mirror handling as the reflash above. */
 int ice40_load_image(int n)
 {
-    blob_id_t id = (blob_id_t)ice40_image_slot(n);
+    blob_id_t id = selected_image(n);
     if (!blob_store_present(id)) return -4;
     const blob_info_t *in = blob_store_info(id);
     psram_reset_to_spi();
@@ -180,7 +187,7 @@ int ice40_reload(void)
    The same PSRAM handling around the reconfiguration as ice40_reload. */
 int ice40_image_matches_slot(int n)
 {
-    blob_id_t id = (blob_id_t)ice40_image_slot(n);
+    blob_id_t id = selected_image(n);
     if (!blob_store_present(id)) return -1;
     gw_ident_t ident;
     gw_ident_make(&ident, (uint16_t)id, blob_store_info(id)->len, blob_store_info(id)->sha256);
@@ -204,7 +211,7 @@ int ice40_boot_image_intact(void)
 {
     int known = 0;
     for (int n = 0; n < 3; n++) {
-        blob_id_t id = (blob_id_t)ice40_image_slot(n);
+        blob_id_t id = selected_image(n);
         if (!blob_store_present(id)) continue;
         known = 1;
         psram_reset_to_spi();
@@ -1573,10 +1580,12 @@ static void con_net_reset(int argc, char **argv, console_out_t out, void *ctx)
     }
 #endif
     /* Drops Wi-Fi and wipes both copies: config_store, then the ESP32-C3's NVS (~3 s). */
-    config_clear();
+    int clear_rc = config_clear();
     net_wifi_reload();          /* drop Wi-Fi now, whatever happens to the C3 */
     const char *why = esp_wifi_ctrl_module_present() ? wifi_clear_c3_now() : NULL;
-    if (!esp_wifi_ctrl_module_present())   /* digital v3r3: no C3, no second copy */
+    if (clear_rc != 0)
+        op(out, ctx, "net-reset wifi failed: pod flash erase unverified, retry net-reset\r\n");
+    else if (!esp_wifi_ctrl_module_present())   /* digital v3r3: no C3, no second copy */
         op(out, ctx, "net-reset wifi cleared (pod flash; this BenchPod has no ESP32-C3)\r\n");
     else if (!why)
         op(out, ctx, "net-reset wifi cleared (pod flash and the ESP32-C3's NVS)\r\n");

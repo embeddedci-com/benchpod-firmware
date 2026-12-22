@@ -145,8 +145,8 @@ module tb_dispatch_args;
 
     // ---- monitors (reset per subtest) -------------------------------------
     integer          wr_n;                  // LOAD_WAVE write count
-    reg [ADDR_W-1:0] wr_a [0:63];
-    reg [7:0]        wr_d [0:63];
+    reg [ADDR_W-1:0] wr_a [0:(1<<ADDR_W)-1];
+    reg [7:0]        wr_d [0:(1<<ADDR_W)-1];
     always @(posedge clk) if (!rst && wave_we) begin
         wr_a[wr_n] = wave_waddr; wr_d[wr_n] = wave_wdata; wr_n = wr_n + 1;
     end
@@ -162,7 +162,7 @@ module tb_dispatch_args;
     integer uart_cfg_n; always @(posedge clk) if (uart_cfg_stb) uart_cfg_n = uart_cfg_n + 1;
 
     integer    tw_n;                        // UART_WRITE FIFO push count
-    reg [7:0]  tw_d [0:63];
+    reg [7:0]  tw_d [0:65535];
     always @(posedge clk) if (!rst && uart_tx_we) begin
         tw_d[tw_n] = uart_tx_wdata; tw_n = tw_n + 1;
     end
@@ -251,6 +251,7 @@ module tb_dispatch_args;
             tw_n = 0; cs_hi;
             feed(8'h72); feed(n[7:0]); feed(n[15:8]);
             for (k = 0; k < n; k = k + 1) feed(8'hE0 + k[7:0]);
+            feed(8'hA5); // extra byte must be ignored
             cs_lo;
             if (tw_n !== n) begin
                 $display("FAIL uart_write n=%0d: pushed %0d bytes", n, tw_n); errors = errors + 1;
@@ -577,6 +578,8 @@ module tb_dispatch_args;
         test_load_wave(1);     // boundary: single-byte payload
         test_load_wave(3);
         test_load_wave(8);
+        test_load_wave(1 << ADDR_W);  // exercise every carry and the last address
+        test_load_wave(1);            // CS release must leave the next write at zero
 `ifdef USE_EMULATION   // the I2C_* commands: the emulation image only (v54)
         test_load_regs(8'h10, 3);
         test_read_regs(8'hD0, 5);   // BMP280 chip-id window + the duplicated lead byte
@@ -584,6 +587,15 @@ module tb_dispatch_args;
         test_read_regs(8'h20, 1);   // single byte: r[start]
 `endif
         test_uart_write(5);    // length-prefixed inbound stream
+        test_uart_write(255);
+        test_uart_write(256);
+        test_uart_write(257);
+        test_uart_write(65535);
+        // Abort after a high length byte and again between length bytes.
+        cs_hi; feed(8'h72); feed(0); feed(8'hFF); feed(1); cs_lo;
+        test_set_trigger(1, 1, 1, 1, 1);
+        cs_hi; feed(8'h72); feed(8'hFF); cs_lo;
+        test_uart_write(1);
         test_uart_write_zero;  // zero-length -> straight to DONE
         test_gpio_step;
         test_gpio_set;
@@ -635,5 +647,5 @@ module tb_dispatch_args;
         $finish;
     end
 
-    initial begin #500000 $display("FAIL tb_dispatch_args: timeout"); $finish; end
+    initial begin #5000000 $display("FAIL tb_dispatch_args: timeout"); $finish; end
 endmodule

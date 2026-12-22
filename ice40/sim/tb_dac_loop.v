@@ -104,9 +104,50 @@ module tb_dac_loop;
         repeat (4000) @(posedge clk48);
     end endtask
 
+    // The first tick must start after exactly div+1 idle cycles. A disarm
+    // during the pipeline reloads the timer, even for an immediate re-arm.
+    task check_tick(input [15:0] div);
+        integer n;
+        begin
+            @(negedge clk48); arm = 0; tick_div = div;
+            @(negedge clk48); arm = 1;
+            for (n = div; n >= 0; n = n - 1) begin
+                if (dut.st !== dut.S_IDLE || dut.tick_cnt !== n[15:0] ||
+                    dut.tick_z !== (n == 0)) $fatal(1, "divider %d at %d", div, n);
+                @(negedge clk48);
+            end
+            if (dut.st !== dut.S_IMUL) $fatal(1, "divider %d missed start", div);
+        end
+    endtask
+
+    // The first update uses vmin as the previous output. Check the signed
+    // input to the multiplier before the output clamp can hide a bad delta.
+    task check_delta(input [15:0] previous, input [15:0] goal, input signed [15:0] expected);
+        begin
+            @(negedge clk48); arm = 0; tick_div = 0; vmin = previous;
+            load_flat(goal);
+            @(negedge clk48); arm = 1;
+            while (dut.st !== dut.S_MAC) @(negedge clk48);
+            if (dut.delta_q !== expected)
+                $fatal(1, "delta %d - %d produced %d, expected %d", goal, previous, dut.delta_q, expected);
+        end
+    endtask
+
     initial begin
         errors = 0;
         repeat (5) @(posedge clk48); rst48 = 0;
+
+        check_tick(0);
+        check_tick(1);
+        check_tick(16'hffff);
+        check_delta(0, 32767, 32767);
+        check_delta(0, 32768, 32767);
+        check_delta(0, 65535, 32767);
+        check_delta(32767, 0, -32767);
+        check_delta(32768, 0, -32768);
+        check_delta(32769, 0, -32768);
+        check_delta(65535, 0, -32768);
+        @(negedge clk48); arm = 0;
 
         // ---- 1. convergence to a flat curve ----
         k_q15 = 16'd8192;   // ~0.25 damping
@@ -376,5 +417,5 @@ module tb_dac_loop;
         $finish;
     end
 
-    initial begin #5000000 $display("FAIL tb_dac_loop: timeout"); $finish; end
+    initial begin #8000000 $display("FAIL tb_dac_loop: timeout"); $finish; end
 endmodule

@@ -270,8 +270,11 @@ int at_send_data(int conn_id, const uint8_t *buf, size_t len)
        take the whole buffer nothing is queued and this fails, so the peer never sees a
        torn line or frame.  Callers that may meet a full ring check at_send_avail()
        first (bulk senders, DAP, UART proxy); the others close the stuck connection. */
-    if (conn_tx_slot(conn_id) >= 0)
-        return (conn_tx_write(conn_id, buf, len) == len) ? 0 : -1;
+    if (conn_tx_slot(conn_id) >= 0) {
+        if (conn_tx_write(conn_id, buf, len) != len) return -1;
+        net_wake();
+        return 0;
+    }
     return -1;
 }
 
@@ -676,11 +679,11 @@ static err_t srv_accept(void *arg, struct altcp_pcb *newpcb, err_t err)
 /* Drain the per-connection TX rings the worker filled: real TCP conns straight
    into lwIP (bounded by tcp_sndbuf), cloud tunnels via the WS framing (bounded by
    the TLS/WS send buffer).  Net task only. */
-static void net_tx_drain(void)
+static void net_tx_drain(bool usb_only)
 {
     for (int id = 0; id < NET_MAX_CONN; id++) {
         struct altcp_pcb *pcb = conn_pcb[id];
-        if (!pcb) continue;
+        if (!pcb || (usb_only && !s_conn_usb[id])) continue;
         if (hw_worker_conn_busy(id)) continue;   /* (cannot be: accept skips busy slots) */
 #if defined(BENCHPOD_EMI_TEST)
         if (s_http[id] == HTTP_PAGE) { http_page_out(id, pcb); continue; }
@@ -712,6 +715,7 @@ static void net_tx_drain(void)
             altcp_tls_bp_kick(pcb);
         }
     }
+    if (usb_only) return;
     for (int t = 0; t < CH_CLOUD_TUNNEL_CONN_COUNT; t++) {
         int id = CH_CLOUD_TUNNEL_CONN + t;
         size_t used = conn_tx_used(id);
@@ -1389,8 +1393,6 @@ static void net_apply_reload(void)
 
 void net_poll(void)
 {
-    ethernetif_input(&s_eth.netif);
-    esp_hosted_spi_poll();           /* pump the Wi-Fi SPI transport (RX/TX)   */
     {
         /* USB networking and Wi-Fi are one or the other: stored Wi-Fi credentials
            (wifi-set) turn USB networking off, wifi-clear turns it back on. */
@@ -1407,6 +1409,12 @@ void net_poll(void)
             if (is_up) mdns_resp_announce(&s_usb_netif);
         }
     }
+    /* A worker wake can have only a fraction of a tick before the next
+       sequence step. Hand its replies to NCM before unrelated polling.
+       Still service every interface and drain again after cloud work. */
+    if (netif_is_link_up(&s_usb_netif)) net_tx_drain(true);
+    ethernetif_input(&s_eth.netif);
+    esp_hosted_spi_poll();           /* pump the Wi-Fi SPI transport (RX/TX)   */
     sys_check_timeouts();
 
     /* The net task owns lwIP; it no longer runs command_handler (that moved to
@@ -1417,7 +1425,7 @@ void net_poll(void)
 #if defined(BENCHPOD_WIFI_BRIDGE)
     wifi_bridge_net_poll();          /* Wi-Fi bridge: pairing, retries, STATUS  */
 #endif
-    net_tx_drain();                  /* worker reply rings -> lwIP              */
+    net_tx_drain(false);                  /* worker reply rings -> lwIP              */
     net_idle_sweep();                /* idle command connections (net_evict.h)  */
 #if defined(BENCHPOD_EMI_TEST)
     if (!s_eth_admin_down) emi_test_net_poll(&s_eth.netif);   /* the EMI build's UDP stream */

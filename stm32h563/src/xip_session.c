@@ -1,5 +1,6 @@
 /* xip_session.c — see xip_session.h. Internal flash. */
 #include "xip_session.h"
+#include "pico_compat.h"
 #include "xip_image.h"
 #include "xspi_guard.h"
 #include "blob_store.h"
@@ -107,13 +108,6 @@ bool xip_session_last_reused(void) { return false; }
 void xip_session_trust_kept(bool on) { (void)on; }
 #endif
 
-static uint32_t now_us(void)
-{
-    /* The DWT cycle counter (enabled at boot, stm32h5xx_hal_timebase_tim.c): wraps after ~17 s at
-       250 MHz, plenty for a begin. */
-    return DWT->CYCCNT / (SystemCoreClock / 1000000u);
-}
-
 /* ---- memory-mapped mode (the guard's hooks) ------------------------------------------------ */
 #if !defined(BENCHPOD_XIP_RAM)
 
@@ -201,7 +195,7 @@ xip_err_t xip_image_check_slot(xip_img_t img)
     const xip_hash_t *want = im->expected;
     if (want->magic != XIP_HASH_MAGIC || want->m.len == 0) return XIP_ERR_NO_IMAGE;
     const xip_hash_t *part = im->part;
-    if (part->magic != XIP_HASH_MAGIC || part->m.len == 0 || im->offset + part->m.len > want->m.len) return XIP_ERR_NO_IMAGE;
+    if (part->magic != XIP_HASH_MAGIC || part->m.len == 0 || im->offset > want->m.len || part->m.len > want->m.len - im->offset) return XIP_ERR_NO_IMAGE;
     const blob_info_t *have = blob_store_info(im->blob);
     if (!have || !have->present || have->len != want->m.len || memcmp(have->sha256, want->m.sha256, 32) != 0)
         return XIP_ERR_SLOT;
@@ -210,7 +204,7 @@ xip_err_t xip_image_check_slot(xip_img_t img)
 
 xip_err_t xip_session_begin(xip_img_t img)
 {
-    const uint32_t t0 = now_us();
+    const uint32_t t0 = time_us_32();
     if (s_active) return XIP_ERR_ACTIVE;
     xip_err_t ce = xip_image_check_slot(img);
     if (ce != XIP_OK) return ce;
@@ -221,7 +215,13 @@ xip_err_t xip_session_begin(xip_img_t img)
     /* The image runs from the adc_pool: refuse while a capture or upload uses it, and drop any kept
        trace (SCPI's scpi_trace_held() and the JSON replay see their trace gone). */
     const bool maybe_kept = s_kept_img == (int)img && adc_pool_holds(s_kept_gen);
-    if (!adc_pool_overlay_begin()) return XIP_ERR_POOL_BUSY;
+    if (img == XIP_IMG_MAINT) {
+        if (adc_pool_users_busy()) return XIP_ERR_POOL_BUSY;
+        /* Maintenance is linked entirely in scratch. Preserve replay ownership. */
+        _Static_assert(ADC_POOL_TRACE_BYTES == 8192u, "maintenance linker offset");
+        if ((uintptr_t)im->table != (uintptr_t)adc_pool + ADC_POOL_TRACE_BYTES ||
+            want->m.len > ADC_POOL_SCRATCH_BYTES) return XIP_ERR_SLOT;
+    } else if (!adc_pool_overlay_begin()) return XIP_ERR_POOL_BUSY;
     s_kept_img = -1;
     s_last_reused = false;
     const xip_table_t *kt = (const xip_table_t *)(uintptr_t)im->table;
@@ -234,7 +234,7 @@ xip_err_t xip_session_begin(xip_img_t img)
         s_kept_img = (int)img;
         s_kept_gen = adc_pool_gen();
         s_kept_scratch = adc_pool_scratch_n;
-        s_begin_us = now_us() - t0;
+        s_begin_us = time_us_32() - t0;
         return XIP_OK;
     }
 #endif
@@ -266,7 +266,7 @@ xip_err_t xip_session_begin(xip_img_t img)
     s_kept_scratch = adc_pool_scratch_n;
     s_kept_crc = ram_crc((const uint8_t *)(uintptr_t)im->table, want->m.len);
 #endif
-    s_begin_us = now_us() - t0;
+    s_begin_us = time_us_32() - t0;
     return XIP_OK;
 }
 

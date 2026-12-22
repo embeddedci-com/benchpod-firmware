@@ -18,14 +18,12 @@ const char *spi_stream_strerror(int rc) {
 int spi_stream_run(const spi_stream_io_t *io, const uint8_t *head, size_t head_len,
                    uint32_t len, bool hold_cs, uint32_t *sent) {
     if (sent) *sent = 0;
-    if (!io || !io->cs || !io->xfer || (len && !io->read) ||
+    if (!io || !io->scratch || !io->cs || !io->xfer || (len && !io->read) ||
         io->max_xfer < SPI_STREAM_HEAD_MAX + 1u || io->max_xfer > 4096u ||
         head_len > SPI_STREAM_HEAD_MAX || (head_len && !head) || (head_len == 0 && len == 0))
         return SPI_STREAM_E_ARGS;
 
-    /* static, not a 4 KB local: the only caller runs on the 12 KB hw worker stack, and
-       the worker is the only task that streams, so this is never entered twice at once. */
-    static uint8_t buf[4096];
+    uint8_t *buf = io->scratch;
     uint32_t done = 0;
     int rc = SPI_STREAM_OK;
     io->cs(io->ctx, true);

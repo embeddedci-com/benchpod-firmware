@@ -34,6 +34,7 @@ typedef struct {
     bool dac_cotrig;           /* DAC_COTRIG_MIN_GW          v27 */
     bool dac_loop_source;      /* DAC_LOOP_SOURCE_MIN_GW     v29 */
     bool dac_loop_inmap;       /* DAC_LOOP_INMAP_MIN_GW      v30 */
+    bool adc_fast;             /* ADC_FAST_MIN_GW v75 */
     bool exact_cap_divider;    /* EXACT_CAP_DIVIDER_MIN_GW   v32 */
     bool gpio_get;             /* GPIO_GET_MIN_GW            v35 */
     bool capture_trigger;      /* CAPTURE_TRIGGER_MIN_GW     v35 */

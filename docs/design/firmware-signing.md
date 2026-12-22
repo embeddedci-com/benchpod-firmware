@@ -178,14 +178,16 @@ them (`FW_INFO_FLAG_LOADER_POLICY` in the loader's `fw_info`). Commands: JSON `s
 a `confirm` word; the USB link, a paired LAN computer or the cloud) and the console's `sig-lock`;
 `ota_status` reports `sig_policy`.
 
-**Power cuts.** Every record is one flash quad-word with a check word. The log is compacted (erase,
-rewrite) every few hundred updates; compaction writes the latch into the new header itself, a
-`POLICY` record right after it, then the revocations, before anything else. Replay also collects
-intact policy records from a sector whose header is gone. What remains: a cut during the sector
-erase or the header write can lose the latch, and one in the next five writes a revocation (well
-under a millisecond after the erase). The boot log has one sector and the persistence area has no
-free one for a second copy. `sig_lock` shows what the pod enforces. Host-tested with a cut at every
-step (`test_boot_log`), and the policy end to end (`test_sig_lock`, `test_ota_pq`).
+**Power cuts and locked units.** Automatic compaction refuses to erase a sector
+with a signature requirement or revoked key, even when its header is damaged.
+The current app and loader both need this protection. Older loaders can still
+compact during recovery. Check the loader version during fleet upgrades.
+Near capacity, a locked unit continues running its current firmware but refuses
+new installs. Schedule physical maintenance before the log fills. Record the
+required policy and key IDs, isolate the unit, use the authorized USB policy
+clear, restore the restrictions and verify them before reconnecting. A power
+cut during an explicit clear requires rechecking all restrictions. USB DFU
+remains available for development. See test_boot_log for the capacity tests.
 
 **Recovering an LMS counter.** `fwsign.py lms-recover-state <key> --from-releases` reads `q` from
 every published `.sig2` of `embeddedci-com/benchpod-firmware` whose signature by that key (the
@@ -271,7 +273,7 @@ published.
 | New firmware + old server or CLI | no signature: `permissive` accepts, `required` refuses at begin with a clear error (nothing staged, no brick risk) |
 | New firmware + tampered image or unknown key | refused at begin in both policies |
 | Installing an older release | 3.5.0 and 3.5.1 get `.sig` files afterwards: installable on `permissive`, refused on `required` (no verify bit) |
-| USB DFU, SWD | unchanged. `flash-self` checks the signature on the host and needs `--allow-unsigned` for an unsigned file |
+| USB DFU, SWD | unchanged. `flash-self` checks the signature on the host and accepts developer files by default. Use `--require-signature` for local release images |
 | Web app "Upload a file" | optional `.sig` field; without one it works on `permissive` pods only |
 | Dev builds, hwe2e | dev key on dev builds; bench pods on release firmware set to `permissive` over USB |
 

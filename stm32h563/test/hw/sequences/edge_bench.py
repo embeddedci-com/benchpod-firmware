@@ -1,6 +1,6 @@
 """Hardware bench of edge-switched fault sets (`when=rising(pin)` / `until=falling(pin)`; needs gateware 71 or later).
 
-Usage: python3 edge_bench.py [connection] [--only=1,2,3,4,4g,5] [--runs=1000] [--dump=DIR] [--replay=DIR]
+Usage: python3 edge_bench.py [connection] [--only=1,2,3,4,4g,5,6] [--runs=1000] [--dump=DIR] [--replay=DIR]
   python3 edge_bench.py usb
 Needs exclusive use of the pod while it runs. Wiring: LA13, LA6 and LA7 free (no DUT wiring needed), no DUT power.
 The edge source is the body itself: it raises/lowers LA13 and the pod's latch sees its own output (a loopback).
@@ -11,7 +11,7 @@ Items:
   1  when=rising(13), the set drives LA6 low (setup drove it high), duration=1 ms. The body raises LA13 at 2 ms + j
      (j = 0..9.6 us, a different value each run, passed as the run argument). Run option capture {la:[13,6,7],
      12 MS/s}. Per run: switches [on from "when", off from "duration"], on has edge true, level "hard", not deferred;
-     LA6 fall - LA13 rise < 1 us; |switch t_us - LA13 rise (run time base)| <= 0.2 us; LA6 rise - LA6 fall = 1 ms +-20 us (item 2: minus the deferral).
+     LA6 fall - LA13 rise = 32 FPGA clocks within one LA sample; |switch t_us - LA13 rise (run time base)| <= 0.2 us; LA6 rise - LA6 fall = 1 ms +-20 us (item 2: minus the deferral).
      Prints min/p50/p99/max of the latency and the timestamp error.
   2  forced deferral: when=falling(13); the body pulses LA13 for 200 us (the FPGA times its fall) and writes LA7 so its
      frame's chip select is low at the fall (the shift is tuned run by run). Most runs report deferred:true (level
@@ -19,12 +19,13 @@ Items:
      by a few us (< 50 us), and their low time is shorter than the duration by that deferral (the duration counts
      from the edge, not from the late switch-on): asserted as 1 ms - deferral +-20 us.
   3  until=falling(13) after fault_on("x"): the restore replays on the falling edge (source "until", edge true); LA6
-     rises within 1 us of the LA13 fall; t_us within 0.2 us of the LA13 fall. min(runs, 100) runs.
+     rises 32 FPGA clocks (within one LA sample) after the LA13 fall; t_us within 0.2 us of the LA13 fall. min(runs, 100) runs.
   4  refusals (nothing runs): require="hard" -> BP0110 latch_in_use; bp.wait_for(rising) -> BP0113 latch_in_use;
      start_on -> BP0113; two edge sets -> BP0116 latch_in_use.
   4g (only with --only=4g, on a pod with gateware v70): an edge set -> BP0116 reason gateware.
   5  BUSY handed back: a run with capture of LA13+LA6 and an edge set, then capture_la right after the run works (no
      "busy"); a run whose edge never comes (no switch), latch off at the end: capture_la and a plain captured run work.
+  6  Two GPIO commands on the edge and two restores in reverse order. Check the pins and the reported deadline.
 Cleanup in finally: dac_stop, LA6/LA7/LA13 released, can off.
 --dump=DIR writes the programs (an offline compile check), --replay=DIR reads results saved elsewhere instead of using a
 pod: the checks that need the pod's pins or a capture are skipped.
@@ -78,6 +79,22 @@ P_ITEM1 = '''def f(bp, j=0 * us):
         bp.gpio(6).high()
     with fault_set("e", when=rising(13), duration=1 * ms):
         bp.gpio(6).low()
+    try:
+        sleep(2 * ms + j)
+        bp.gpio(13).high()
+        sleep(1500 * us)
+    finally:
+        pass
+'''
+
+P_ITEM6 = '''def f(bp, j=0 * us):
+    with setup():
+        bp.gpio(13).low()
+        bp.gpio(6).high()
+        bp.gpio(7).high()
+    with fault_set("e", when=rising(13), duration=1 * ms):
+        bp.gpio(6).low()
+        bp.gpio(7).low()
     try:
         sleep(2 * ms + j)
         bp.gpio(13).high()
@@ -195,7 +212,7 @@ R_TWO = '''def f(bp):
         pass
 '''
 
-PROGRAMS = {"item1": P_ITEM1, "item2": P_ITEM2, "item3": P_ITEM3, "noedge": P_NOEDGE, "plain": P_PLAIN,
+PROGRAMS = {"item6": P_ITEM6, "item1": P_ITEM1, "item2": P_ITEM2, "item3": P_ITEM3, "noedge": P_NOEDGE, "plain": P_PLAIN,
             "r_hard": R_BODY, "r_wait": R_WAIT, "r_start_on": R_BODY, "r_two": R_TWO, "r_gateware": P_ITEM1}
 
 # run options per program (the capture option is added by the items that read a capture)
@@ -207,6 +224,14 @@ CAP5 = {"la": [13, 6], "rate_hz": 12000000, "pre_us": 100, "post_us": 2000}
 
 
 # ---- helpers -----------------------------------------------------------------------------------------
+
+# LA captures at half the replay clock. Allow one sample of quantization.
+EDGE_US = 32 / 24
+FRAME_US = 40 / 24
+SAMPLE_US = 1e6 / CAP["rate_hz"]
+TS_US = 0.2
+EDGE_LIMIT = f"{EDGE_US:.3f} ± {SAMPLE_US:.3f} us"
+
 
 def stats(v, unit="us"):
     if not v:
@@ -343,6 +368,10 @@ def edge_runs(ctx, item, name, jspan_us, n):
         if len(sw) != 2 or sw[0].get("on") is not True or sw[0].get("source") != "when" or sw[1].get("on") is not False \
                 or sw[1].get("source") != "duration":
             probs.append(f"switches {[(w.get('on'), w.get('source')) for w in sw]}")
+        if len(sw) == 2:
+            delta = float(sw[1]["t_us"]) - float(sw[0]["t_us"])
+            if sw[1].get("level") != "hard" or abs(delta - 1000) > TS_US:
+                probs.append(f"restore expected hard at +1000 ± {TS_US} us, got {sw[1]} (+{delta:.3f} us)")
         deferred = bool(sw and sw[0].get("deferred"))
         if item == "2" and sw:   # the edge (switch t_us) after the LA7 write's issue: retune the shift
             s7 = next((x for x in res.get("steps") or [] if x.get("line") == ITEM2_LA7_LINE and "issued_us" in x), None)
@@ -358,10 +387,12 @@ def edge_runs(ctx, item, name, jspan_us, n):
             want_level = "bounded" if deferred else "hard"
             if sw[0].get("level") != want_level:
                 probs.append(f"level {sw[0].get('level')} (deferred {deferred}: want {want_level})")
-            if item == "1" and deferred:
+            if item in ("1", "6") and deferred:
                 probs.append("deferred true (nothing else uses the link)")
         if deferred:
             st["deferred"] += 1
+        if cap is None and not REPLAY:
+            probs.append("missing LA capture")
         if cap is not None:
             if not cap.has_la or cap.error:
                 st["cap_bad"] += 1
@@ -376,13 +407,13 @@ def edge_runs(ctx, item, name, jspan_us, n):
                     if sw:
                         terr = float(sw[0]["t_us"]) - t13 * 1e6
                         (st["terr_def"] if deferred else st["terr"]).append(terr)
-                        if abs(terr) > 0.25:
+                        if abs(terr) > TS_US:
                             probs.append(f"t_us {sw[0]['t_us']} vs LA13 rise {t13 * 1e6:.3f}: {terr:+.3f} us")
                     if deferred:
                         if not -0.2 < lat < 50:
                             probs.append(f"deferred: LA6 fall {lat:.3f} us after the LA13 rise (want a few us)")
-                    elif not -0.2 < lat < 1.5:
-                        probs.append(f"LA6 fall {lat:.3f} us after the LA13 rise (want < 1)")
+                    elif abs(lat - EDGE_US) > SAMPLE_US:
+                        probs.append(f"LA6 fall {lat:.3f} us after the LA13 rise (want {EDGE_LIMIT})")
                     if t6r is None:
                         probs.append("LA6 never rose again")
                     else:
@@ -391,9 +422,19 @@ def edge_runs(ctx, item, name, jspan_us, n):
                         # the duration counts from the edge, not from the switch: a deferred run switches on `lat` us
                         # after the edge, so its low time is shorter by that deferral (by design)
                         shorten = lat if deferred else 0.0
-                        if not 995 - shorten <= d <= 1045 - shorten:   # the off is ~20 us late, up to ~35
+                        if abs(d - (1000 - shorten)) > 20:
                             probs.append(f"LA6 low for {d:.1f} us (want {1000 - shorten:.1f}: 1000 us from the edge, minus "
                                          f"the {shorten:.1f} us deferral, +-20)")
+                        if item == "6":
+                            _, t7f, t7r = edge_times(cap, 13, "rising", 7, "falling", 0.5e-3)
+                            if t7f is None or t7r is None:
+                                probs.append("missing LA7 transition")
+                            else:
+                                for name_, sep in (("on", t7f - t6f), ("restore", t6r - t7r)):
+                                    if abs(sep * 1e6 - FRAME_US) > SAMPLE_US:
+                                        probs.append(f"{name_} frame spacing {sep * 1e6:.3f} us")
+                                if abs((t7r - t13) * 1e6 - 1000 - EDGE_US) > TS_US + SAMPLE_US:
+                                    probs.append("LA7 restore outside the timed replay window")
         if probs:
             st["bad"].append((k, "; ".join(probs)))
         if (k + 1) % 100 == 0:
@@ -407,15 +448,15 @@ def report_edge(item, st, expect_defer):
         print(f"   {st['timing_faults']} timing warnings in {n} runs (a bounded step later than its bound: expected when steps meet the edge; not a failure)")
     for k, msg in st["bad"][:8]:
         print(f"   run {k}: {msg}")
-    check(not st["bad"], f"{item}: {n} runs, {len(st['bad'])} with a wrong field, timestamp or latency (switch edge true/level/deferred, t_us within 0.2 us, LA6 fall < 1 us, off at +1 ms +-20 us)")
+    check(not st["bad"], f"{item}: {n} runs, {len(st['bad'])} with a wrong field, timestamp or latency (switch edge true/level/deferred, t_us within {TS_US} us, LA6 fall {EDGE_LIMIT}, off at +1 ms +-20 us)")
     if REPLAY:
         return
     print(f"   LA6 fall - LA13 rise (not deferred): {stats(st['lat'])}")
     print(f"   switch t_us - LA13 rise (not deferred): {stats(st['terr'])}")
     print(f"   LA6 low time: {stats(st['dur'])}")
     if st["lat"]:
-        check(max(st["lat"]) < 1.5, f"{item}: LA6 fall within 1 us of the LA13 rise on every not-deferred run (max {max(st['lat']):.3f} us)")
-        check(max(abs(x) for x in st["terr"]) <= 0.25, f"{item}: switch t_us within 0.2 us of the LA13 rise on every not-deferred run (max {max(abs(x) for x in st['terr']):.3f} us)")
+        check(all(abs(x - EDGE_US) <= SAMPLE_US for x in st["lat"]), f"{item}: LA6 fall {EDGE_LIMIT} after the LA13 edge on every not-deferred run (max {max(st['lat']):.3f} us)")
+        check(max(abs(x) for x in st["terr"]) <= TS_US, f"{item}: switch t_us within {TS_US} us of the LA13 edge on every not-deferred run (max {max(abs(x) for x in st['terr']):.3f} us)")
     elif not (expect_defer and st["lat_def"]):
         check(False, f"{item}: no run gave an LA13 edge and an LA6 fall in the capture")
     if st["cap_bad"]:
@@ -429,7 +470,7 @@ def report_edge(item, st, expect_defer):
             print(f"   edge - LA7 write issue (the tuned offset, target {ITEM2_TARGET_US} us): {stats(st['offs'])}")
         check(st["deferred"] * 2 > n, f"{item}: most runs deferred ({st['deferred']} of {n}; if few, look at the offsets above: the LA7 frame's chip select must be low at the edge)")
         if st["terr_def"]:
-            check(max(abs(x) for x in st["terr_def"]) <= 0.25, f"{item}: deferred switches keep the edge's t_us within 0.2 us (max {max(abs(x) for x in st['terr_def']):.3f} us)")
+            check(max(abs(x) for x in st["terr_def"]) <= TS_US, f"{item}: deferred switches keep the edge's t_us within {TS_US} us (max {max(abs(x) for x in st['terr_def']):.3f} us)")
         if st["lat_def"]:
             print(f"   deferred LA6 fall later than the typical: median {sorted(st['lat_def'])[len(st['lat_def']) // 2]:.3f} us vs not-deferred {sorted(st['lat'])[len(st['lat']) // 2] if st['lat'] else float('nan'):.3f} us")
 
@@ -458,6 +499,8 @@ def item3(ctx, n):
             probs.append(f"switches {[(w.get('on'), w.get('source')) for w in sw]}")
         elif sw[1].get("edge") is not True or sw[1].get("level") not in ("hard", "bounded"):
             probs.append(f"off switch edge {sw[1].get('edge')} level {sw[1].get('level')}")
+        if cap is None and not REPLAY:
+            probs.append("missing LA capture")
         if cap is not None:
             if not cap.has_la or cap.error:
                 st["cap_bad"] += 1
@@ -469,18 +512,18 @@ def item3(ctx, n):
                 else:
                     lat = (t6r - t13) * 1e6
                     st["lat"].append(lat)
-                    if not -0.2 < lat < 1.5:
-                        probs.append(f"LA6 rise {lat:.3f} us after the LA13 fall (want < 1)")
+                    if abs(lat - EDGE_US) > SAMPLE_US:
+                        probs.append(f"LA6 rise {lat:.3f} us after the LA13 fall (want {EDGE_LIMIT})")
                     if len(sw) == 2:
                         terr = float(sw[1]["t_us"]) - t13 * 1e6
                         st["terr"].append(terr)
-                        if abs(terr) > 0.25:
+                        if abs(terr) > TS_US:
                             probs.append(f"t_us {sw[1]['t_us']} vs LA13 fall {t13 * 1e6:.3f}: {terr:+.3f} us")
         if probs:
             st["bad"].append((k, "; ".join(probs)))
     for k, msg in st["bad"][:8]:
         print(f"   run {k}: {msg}")
-    check(not st["bad"], f"3: {st['runs']} runs, {len(st['bad'])} wrong (on by step, off by until with edge true, LA6 rise within 1 us, t_us within 0.2 us)")
+    check(not st["bad"], f"3: {st['runs']} runs, {len(st['bad'])} wrong (on by step, off by until with edge true, LA6 rise {EDGE_LIMIT}, t_us within {TS_US} us)")
     if not REPLAY:
         print(f"   LA6 rise - LA13 fall: {stats(st['lat'])}")
         print(f"   switch t_us - LA13 fall: {stats(st['terr'])}")
@@ -496,7 +539,7 @@ def main():
             open(os.path.join(DUMP, n + ".py"), "w").write(s)
         for n in PROGRAMS:      # the run request's options + args as a replay takes them
             ro = dict(OPTIONS.get(n, {}))
-            if n in ("item1", "item2", "item3"):
+            if n in ("item1", "item2", "item3", "item6"):
                 ro["args"] = {"j": 4.2e-6}
             open(os.path.join(DUMP, n + ".run"), "w").write(json.dumps(ro))
         print("dumped", len(PROGRAMS), "programs to", DUMP)
@@ -532,8 +575,13 @@ def main():
             reset()
             report_edge("1", edge_runs(ctx, "1", "item1", 9.6, RUNS), False)
 
+        if want(6):
+            print(f"6: LA6 and LA7 switched then restored, {RUNS} runs")
+            reset()
+            report_edge("6", edge_runs(ctx, "6", "item6", 9.6, RUNS), False)
+
         if want(2):
-            print(f"2: as 1 with a task toggling LA7 every 100 us (bounded steps, allow_overlap), edge phase 0..100 us, {RUNS} runs")
+            print(f"2: falling edge during a phase-adjusted LA7 write, {RUNS} runs")
             reset()
             report_edge("2", edge_runs(ctx, "2", "item2", 100.0, RUNS), True)
 

@@ -58,6 +58,7 @@
 #include "pod_policy.h"
 #include "cloud_extras.h"
 #include "wiring_store.h"
+#include "j1_profile.h"
 #include "adc_cal.h"
 #include "blob_store.h"
 #include "c3_image.h"
@@ -95,6 +96,16 @@ static void console_task(void *arg)
 }
 
 /* --- net task: LwIP (NO_SYS=1) bring-up + poll loop ---------------------- */
+static TaskHandle_t s_net_task;
+
+/* Called from task context after publishing an RX frame or reply. The
+   notification survives a race with the final poll before sleeping. */
+void net_wake(void)
+{
+    if (s_net_task && s_net_task != xTaskGetCurrentTaskHandle())
+        xTaskNotifyGiveIndexed(s_net_task, 1);
+}
+
 static void net_task(void *arg)
 {
     (void)arg;
@@ -122,7 +133,7 @@ static void net_task(void *arg)
             fw_boot_healthy();   /* a new firmware on trial is confirmed (fw_boot.h) */
             healthy = true;
         }
-        vTaskDelay(pdMS_TO_TICKS(1));
+        (void)ulTaskNotifyTakeIndexed(1, pdTRUE, 1);   /* poll timers and other interfaces too */
     }
 }
 
@@ -191,10 +202,10 @@ int main(void)
     qspi_cs_init();         /* quad bus chip-selects: PE3/PE4, or PB6/PC11 on digital v4 */
     fw_boot_init();         /* the loader's boot log: a trial image in safe mode rolls back */
     cal_data_use(board_caps()->cal_set);   /* DAC/ADC fits for this revision (cal_data.h) */
-    nrst_ctrl_init();       /* PF4 open-drain, released (no-op on v2)       */
+    nrst_ctrl_init();       /* DUT reset released (no-op on v2)       */
     usb_cc_init();          /* CC1/CC2 analog pins   (no-op on v2)          */
-    vref_out_init();        /* J1 pin 21 on the bank, 5 V off (digital v4 only) */
-    dut_supply_init();       /* J1 pins 17 (3.3 V) and 18 (1.8 V) on, as on older boards (v4 only) */
+    vref_out_init();        /* J1 pin 21 off on v4r1, bank on v4 */
+    dut_supply_init();       /* J1 pins 17 (3.3 V) and 18 (1.8 V) off until requested */
     /* Bring the I2C bus + expander outputs up FIRST, before the slower SPI/XSPI
        init, so every TCA9554 output is driven to its safe (OFF) state as early as
        possible.  Both expanders power up with pins high-Z and output latch 0xFF,
@@ -237,9 +248,7 @@ int main(void)
        read about 12 KB free of 16 KB at worst with TLS 1.3, the PKA and the cloud tunnel, 4.4 KB
        used. Adding up the largest -fstack-usage frames on its paths (cloud_client_tunnel_out 2.4 KB
        over a TLS write, a TLS 1.3 PSK ticket parse, mDNS probe tie-breaking) gives 5 to 6 KB, so
-       10 KB leaves about 4 KB over that. The console task gets 4 KB: every USB-console command puts a
-       1.6 KB cmd_work_t on its stack (hw_worker.c submit_u), and with 3 KB it was measured down
-       to 1296 B free (status "stacks", 2026-10-04). */
+       10 KB leaves about 4 KB over that. The console task gets 4 KB. */
     if (xTaskCreate(console_task, "console", 1024, NULL,
                     tskIDLE_PRIORITY + 1, NULL) != pdPASS ||
         /* The same priority as the hw worker (hw_worker.c), time-sliced on the 1 ms tick: a TLS
@@ -248,7 +257,7 @@ int main(void)
            data-ready pulses stretched to 128 ms, a UPDI reply was given up as late. Shared, the
            hw worker keeps running every other tick and the network waits at most one tick. */
         xTaskCreate(net_task, "net", 2560, NULL,
-                    tskIDLE_PRIORITY + 1, NULL) != pdPASS) {
+                    tskIDLE_PRIORITY + 1, &s_net_task) != pdPASS) {
         LOG_E("[fatal] task create failed\n");
         fault_sw_panic(FAULT_SW_TASKCREATE, "main");
     }
@@ -256,7 +265,7 @@ int main(void)
     /* The hw worker owns all instrument hardware + command execution; the console
        and net tasks feed it work and drain its replies.  Create it after the
        subsystems it drives are initialised. */
-    hw_worker_init();
+    if (!hw_worker_init()) fault_sw_panic(FAULT_SW_TASKCREATE, "hw");
 
     /* Arm the IWDG last, just before handing control to the scheduler: if the
        scheduler never starts (out of heap) the watchdog still resets the pod.
@@ -316,6 +325,7 @@ void boot_deferred_hw_init(void)
     dac_quad_boot();
     if (dac_limits_get()->enabled) (void)dac_limits_park_now();
     boot_guard_sub_done(BOOT_SUB_HW);
+    j1_profile_boot();
     boot_guard_set_hw_ready();
     boot_guard_stage(BOOT_STAGE_RUNNING);
     cloud_client_request_caps_resend();   /* a cloud session may have announced before this */

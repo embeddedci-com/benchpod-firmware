@@ -186,6 +186,12 @@ channel indices (nRESET is the pod's own pin since v37), decodes OpenOCD
 `remote_bitbang` batches, and since v45 also runs whole SWD transfers from a queue
 (`SWD_QFEED`). Since v44 the same engine is an SPI master on four LA channels.
 
+From v77, SPI_ARM preloads inactive-high CS into its pad register one
+24 MHz clock before enabling the driver. On disarm the pad keeps its last
+data level while the driver switches off, even if CS was held low.
+SPI_CS edges during a session and JTAG TMS timing are unchanged. An
+external pull-up can keep CS inactive while the pad is high impedance.
+
 ## Sensor emulation (emulation image)
 
 The gateware is sensor-agnostic: the firmware interprets the sensor definitions and fills
@@ -310,3 +316,37 @@ on the emulation image's sensors).
 `make check-protocol` verifies the generated files (opcode table, `sys_config.vh`,
 the firmware headers and [`PROTOCOL.md`](PROTOCOL.md)) are in sync with
 `tools/gen_protocol.py`.
+
+### Timing regression checks
+
+Run `make -C ice40 phaseskew timingstress` to exercise independent reference
+and LA transitions, ADC conversion limits, PSRAM handoffs
+and delayed sampling paths. The phase bench uses a shortened counter to
+force wraps. It approaches sampling boundaries from both sides and holds
+chip select through a wrap before allowing replay. A digital simulation
+cannot resolve metastability at the sampling instant.
+
+Run `make -C ice40 formal` with SymbiYosys, Yosys, ABC and Z3. CI runs
+these proofs separately from the Icarus simulations. The harnesses check
+the production RTL with arbitrary inputs and an initial reset for
+resettable blocks. The FIFO properties check ownership, pointer bounds,
+overflow and stalls. The memory contents and ADC data are outside those
+proofs. The ADC proof checks active mode. Simulations also cover quiet
+mode and verify sampled data. The crossing proofs use ideal 1:2 clocks,
+payload stability through the latch and the loop publisher's minimum
+spacing. These guarantees depend on the physical paths meeting timing.
+
+Each routed image reports the clock-divider route, resource counts and
+critical path endpoints. The timing report estimates the 24→48 setup
+budget by subtracting divider delay and maximum path delay from one
+fast period. For the 48→24 LA pair the launch occurs one fast period
+before the receiving edge plus divider lag. The next possible change
+is one fast period minus that lag after the receiving edge. These
+estimates omit global skew and device hold requirements. The hold
+window is not a measured minimum delay or a static hold signoff.
+
+The PR sample compares seeds 1–4 with v75 on Linux. Its small size makes
+it useful as a warning only. For placement decisions use the full
+64-seed sweeps on both toolchains, filter on the existing mandatory
+limits, then inspect the route and setup estimates on both platforms.
+For the hardware procedure see the [seed history](../docs/design/ice40-seed-history.md).

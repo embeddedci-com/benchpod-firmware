@@ -133,21 +133,24 @@ static void test_limits(void) {
 }
 
 static void test_other_slots_untouched(void) {
-    const uint32_t n1 = 104090, n2 = 1097568;
+    const uint32_t n1 = 104090, n2 = 150000;
     static uint8_t gw[104090];
     uint8_t d1[32], d2[32];
     mock_w25q_reset();
     fill(gw, n1, 11); sha(gw, n1, d1);
     fill(img, n2, 12); sha(img, n2, d2);
     CHECK(blob_store_write(BLOB_GW0, n1, 46, d1, mem_src, gw) == 0, "gw0 write");
-    CHECK(blob_store_write(BLOB_ESP, n2, 0, d2, mem_src, img) == 0, "esp write");
+    CHECK(blob_store_write(BLOB_XIP, n2, 0, d2, mem_src, img) == 0, "xip write");
     CHECK(blob_store_load() == 2, "both slots present");
-    CHECK(blob_store_verify(BLOB_GW0) == 0 && blob_store_verify(BLOB_ESP) == 0, "verify after both writes");
+    CHECK(blob_store_verify(BLOB_GW0) == 0 && blob_store_verify(BLOB_XIP) == 0, "verify after both writes");
+    CHECK(blob_store_write(BLOB_ESP, n2, 0, d2, mem_src, img) != 0, "legacy write allowed");
+    CHECK(blob_store_clear(BLOB_ESP) != 0, "legacy erase allowed");
+    CHECK(blob_store_load() == 2 && blob_store_verify(BLOB_XIP) == 0, "legacy access damaged XIP");
     /* Rewriting a slot with new content replaces it. */
     fill(gw, n1, 13); sha(gw, n1, d1);
     CHECK(blob_store_write(BLOB_GW0, n1, 47, d1, mem_src, gw) == 0, "gw0 rewrite");
     CHECK(blob_store_info(BLOB_GW0)->version == 47 && blob_store_verify(BLOB_GW0) == 0, "rewrite took");
-    CHECK(blob_store_verify(BLOB_ESP) == 0, "esp damaged by a gw0 rewrite");
+    CHECK(blob_store_verify(BLOB_XIP) == 0, "xip damaged by a gw0 rewrite");
     CHECK(mock_w25q_bad_programs == 0, "programmed over unerased bits");
 }
 
@@ -186,7 +189,48 @@ static void test_corruption_detected(void) {
     CHECK(!blob_store_present(BLOB_GW1), "a slot without its commit word reads as present");
 }
 
-/* Cut the power after every possible operation of a write: the slot must come back either empty
+/* Replacement starts with a valid boot slot. Interrupt every erase and
+   program operation of a full iCE40 image, reboot, then retry the upload. */
+static void test_gateware_replace_power_cut(void) {
+    enum { N = 104090 };
+    static uint8_t old[N], next[N];
+    uint8_t before[32], after[32];
+    fill(old, N, 71); sha(old, N, before);
+    fill(next, N, 72); sha(next, N, after);
+    mock_w25q_reset();
+    blob_store_load();
+    CHECK(blob_store_write(BLOB_GW0, N, 72, after, mem_src, next) == 0, "reference install");
+    const int total = mock_w25q_ops;
+    CHECK(total > 0, "no flash operations");
+    for (int cut = 1; cut <= total; cut++) {
+        mock_w25q_reset();
+        blob_store_load();
+        CHECK(blob_store_write(BLOB_GW0, N, 71, before, mem_src, old) == 0, "original image");
+        if (setjmp(mock_w25q_power_jmp) == 0) {
+            mock_w25q_cut_after = cut;
+            blob_store_write(BLOB_GW0, N, 72, after, mem_src, next);
+            CHECK(0, "did not interrupt operation %d", cut);
+        }
+        mock_w25q_cut_after = 0;
+        mock_w25q_open_depth = 0;   /* power-on resets the controller, not flash */
+        blob_store_load();
+        const blob_info_t *info = blob_store_info(BLOB_GW0);
+        if (cut == 1) {
+            CHECK(info->present && info->version == 71 && !memcmp(info->sha256, before, 32)
+                  && blob_store_verify(BLOB_GW0) == 0, "lost original before first erase");
+        } else {
+            CHECK(!info->present, "cut %d exposed an incomplete replacement", cut);
+        }
+        CHECK(blob_store_write(BLOB_GW0, N, 72, after, mem_src, next) == 0, "retry at %d", cut);
+        blob_store_load();
+        info = blob_store_info(BLOB_GW0);
+        CHECK(info->present && info->version == 72 && !memcmp(info->sha256, after, 32)
+              && blob_store_verify(BLOB_GW0) == 0 && !mock_w25q_bad_programs, "recovery at %d", cut);
+    }
+    printf("gateware replacement: %d interruption points checked\n", total);
+}
+
+/* Cut the power before every operation of a write: the slot must come back either empty
    (cut before the commit word) or complete and intact, and the other slot must be unharmed. */
 static void test_power_cut_anywhere(void) {
     const uint32_t n = 9000;
@@ -236,6 +280,8 @@ static void test_no_flash(void) {
     mock_w25q_reset();
     mock_w25q_id[2] = 0x16;   /* 4 MB: too small for the ESP slot */
     CHECK(blob_store_load() == -1, "a 4 MB flash was accepted");
+    int ops = mock_w25q_ops;
+    CHECK(blob_store_clear(BLOB_GW0) != 0 && mock_w25q_ops == ops, "erase after failed probe");
     mock_w25q_reset();
     mock_w25q_id[2] = 0x18;   /* W25Q128 */
     CHECK(blob_store_load() == 0, "a W25Q128 was refused");
@@ -309,6 +355,19 @@ static void test_emi_log_range(void) {
         if (i == BLOB_ESP) continue;
         const uint32_t b = blob_slot_base((blob_id_t)i);
         const uint32_t e = b + BLOB_HDR_SIZE + blob_slot_capacity((blob_id_t)i);
+        const bool cache = i >= BLOB_SDO0 && i <= BLOB_SDO2;
+        CHECK(b % BLOB_HDR_SIZE == 0 && e % BLOB_HDR_SIZE == 0 &&
+              (cache ? b >= GW_BOOT_LIMIT && e <= GW_IDENT_OFF : b >= GW_IDENT_OFF + BLOB_HDR_SIZE) &&
+              e > b && e <= MOCK_W25Q_BYTES,
+              "invalid slot bounds %s", blob_name(i));
+        CHECK(!overlaps(b, e, C3_IMAGE_REC_ADDR, C3_IMAGE_REC_ADDR + BLOB_HDR_SIZE),
+              "slot %s overlaps C3 record", blob_name(i));
+        for (int j = 0; j < i; ++j) {
+            if (j == BLOB_ESP) continue;
+            uint32_t start = blob_slot_base(j);
+            CHECK(!overlaps(b, e, start, start + BLOB_HDR_SIZE + blob_slot_capacity(j)),
+                  "slots %s and %s overlap", blob_name(i), blob_name(j));
+        }
         CHECK(!overlaps(EMI_LOG_BASE, EMI_LOG_END, b, e), "emi log 0x%lx-0x%lx overlaps slot %s 0x%lx-0x%lx",
               (unsigned long)EMI_LOG_BASE, (unsigned long)EMI_LOG_END, blob_name((blob_id_t)i),
               (unsigned long)b, (unsigned long)e);
@@ -329,6 +388,7 @@ int main(void) {
     test_clear();
     test_corruption_detected();
     test_power_cut_anywhere();
+    test_gateware_replace_power_cut();
     test_no_flash();
     test_fw_slot();
     test_emi_log_range();

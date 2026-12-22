@@ -125,8 +125,10 @@ void HAL_Delay(uint32_t ms) { (void)ms; }
 static uint8_t  g_pwr_regs[4] = { 0, 0, 0, 0x7E };
 static uint8_t  g_i2cw[64];
 static unsigned g_i2cn;
+static bool g_fail_pwr_write;
 int  i2c_bus_write(uint8_t addr, const uint8_t *buf, size_t len) {
     if (addr == I2C_ADDR_TCA9554_PWR && len == 2) {
+        if (g_fail_pwr_write) return -1;
         g_pwr_regs[buf[0] & 3u] = buf[1];
         if (g_i2cn + 2u <= sizeof(g_i2cw)) { g_i2cw[g_i2cn++] = buf[0]; g_i2cw[g_i2cn++] = buf[1]; }
     }
@@ -494,11 +496,16 @@ static bool     g_hard;                 /* hard_avail */
 static double   g_ppm = 39.0;
 static uint32_t g_fpga_off = 0xF000u;   /* the counter wraps early in a run */
 static int      g_skew_clk;             /* added to the apply timestamp of the next apply (a late edge) */
-static bool     g_arm_fail, g_hard_defer;
+static bool     g_arm_fail, g_disarm_fail_once, g_hard_defer;
 static seq_frame_t g_armed;
 static bool     g_is_armed;
 static uint8_t  g_hcount, g_hflags;
 static uint32_t g_ts_apply;
+static unsigned g_bad_reads, g_ack_reads;
+static uint8_t g_bad_flags, g_bad_count;
+static bool g_status_io_error, g_wait_error;
+static unsigned g_early_status, g_drop_edge, g_stale_edge, g_drop_restore;
+static uint64_t g_replay_end;
 static unsigned g_unarmed_edges, g_applies;
 static uint64_t g_sync_clock[16];   /* the sync edges' ticks, from index 1 */
 static uint64_t g_edge_clock[64];       /* the ticks of the applies */
@@ -536,6 +543,7 @@ static int h_hard_arm(void *c, const seq_frame_t *f)
     (void)c;
     if (f && g_slept && g_clock - g_wake_clock < 100000u) g_step_after_sleep++;
     if (f && g_stat_clock && g_applies && g_clock - g_stat_clock < g_arm_gap_min) {   /* after the run's sync edges */ g_arm_gap_min = g_clock - g_stat_clock; }
+    if (!f && g_disarm_fail_once) { g_disarm_fail_once = false; return -1; }
     if (g_arm_fail && f) return -1;
     /* the link as the bench measured it (b2c82039, arm_ns 15.8 us with the timer's 0.46 us): 15.3 us for the
        6 bytes of a GPIO_SET arm, where the model says 13.1 us */
@@ -561,13 +569,19 @@ static int h_hard_wait(void *c, uint32_t at)
     if (g_clock < g_fire) g_clock = g_fire + 10u;
     if (!g_is_armed) {   /* a latched edge before the sync edge: its timestamp is replaced (PROTOCOL.md 0x49) */
         edge_check();
-        g_hflags |= SEQ_HS_UNARMED; g_ts_apply = fpga_at(g_fire); g_unarmed_edges++;
+        g_hflags |= SEQ_HS_UNARMED; g_ts_apply = (fpga_at(g_fire) + 2u) & 0xFFFFu; g_unarmed_edges++;
         if (g_unarmed_edges < 16u) g_sync_clock[g_unarmed_edges] = g_fire;
         return 1;
     }
+    /* Independent model of the FPGA's serializer. An overlapping MCU
+       transaction loses its entire response, including the running bit. */
+    unsigned clocks = 5;
+    for (unsigned i = 0; i < g_armed.len; i += g_armed.b[i] + 1u)
+        clocks += 8u * (g_armed.b[i] + 2u);
+    g_replay_end = g_fire + (clocks * 250u + 23u) / 24u;
     g_is_armed = false;
     g_hcount = (uint8_t)((g_hcount + 1u) & 0x0Fu);
-    g_ts_apply = (fpga_at(g_fire) + (uint32_t)g_skew_clk) & 0xFFFFu;
+    g_ts_apply = (fpga_at(g_fire) + 2u + (uint32_t)g_skew_clk) & 0xFFFFu;
     g_skew_clk = 0;
     if (g_hard_defer) { g_hflags |= SEQ_HS_DEFERRED; g_hard_defer = false; }
     if (g_applies < 64u) g_edge_clock[g_applies] = g_fire;
@@ -576,7 +590,7 @@ static int h_hard_wait(void *c, uint32_t at)
         wire(g_armed.b + o + 1, g_armed.b[o]);
         if (g_armed.b[o + 1] == CMD_GPIO_STEP) g_busy = true;
     }
-    return 1;
+    return g_wait_error ? -1 : 1;
 }
 static int h_hard_status(void *c, uint8_t st[4])
 {
@@ -584,8 +598,36 @@ static int h_hard_status(void *c, uint8_t st[4])
     g_stat_clock = g_clock;
     g_clock += (SEQ_FPGA_SETUP_NS + 5u * 8u * 256u + 400u + 150u) / 4u;   /* the bench: 12.7 us */
     edge_check();
+    if (g_stat_clock < g_replay_end) {
+        g_early_status++;
+        memset(st, 0, 4);
+        return 0;
+    }
+    g_replay_end = 0;  /* prep resets the fake clock between runs */
+    if ((g_ecfg & 0x40u) && g_ehit && g_drop_edge) {
+        g_drop_edge--;
+        memset(st, 0, 4);
+        return 0;
+    }
+    if (g_applies) g_ack_reads++;
+    if (g_applies && g_drop_restore) {
+        g_drop_restore--;
+        memset(st, 0, 4);
+        return 0;
+    }
     st[0] = (uint8_t)(g_hflags | (g_is_armed ? SEQ_HS_ARMED : 0u) | (g_ehit ? SEQ_HS_EDGE : 0u));
     st[1] = g_hcount;
+    if (g_ehit && (g_ecfg & SEQ_EDGE_FINE)) {
+        const double clocks = (double)g_edge_at * 0.096 * (1 + g_ppm * 1e-6);
+        st[1] |= SEQ_PHASE_VALID | (clocks - (uint64_t)clocks < 0.5 ? SEQ_PHASE_EARLY : 0u);
+    }
+    if (g_applies && g_bad_reads) {
+        g_bad_reads--;
+        if (g_status_io_error) return -1;
+        st[0] |= g_bad_flags;
+        st[1] ^= g_bad_count;
+    }
+    if (g_ehit && g_stale_edge) { g_stale_edge--; st[1] ^= 1u; }
     st[2] = (uint8_t)g_ts_apply; st[3] = (uint8_t)(g_ts_apply >> 8);
     g_hflags = 0;
     return 0;
@@ -615,9 +657,12 @@ static uint32_t g_miss_val, g_miss_clears;
 static void hard_reset(void)
 {
     g_ecfg = 0; g_ehit = false; g_edge_delay = g_edge_at = 0; g_edge_writes = 0; g_drives = 0;
-    g_hard = true; g_skew_clk = 0; g_arm_fail = g_hard_defer = false; g_is_armed = false; g_hflags = 0;
+    g_hard = true; g_skew_clk = 0; g_arm_fail = g_disarm_fail_once = g_hard_defer = false; g_is_armed = false; g_hflags = 0;
+    g_bad_reads = g_ack_reads = g_bad_flags = g_bad_count = 0;
+    g_wait_error = g_status_io_error = false;
     g_miss_val = g_miss_clears = 0;
     g_unarmed_edges = g_applies = 0; seq_hard_k_cache = 0;
+    g_replay_end = g_early_status = g_drop_edge = g_stale_edge = g_drop_restore = 0;
     g_no_v71 = false; g_edge_replay_at = 0; g_edge_replays = 0;
 }
 
@@ -938,6 +983,30 @@ static void test_power(void)
 {
     printf("  power: the expander write = the handler's, schedule, async end, state after\n");
     target_power_init();
+    /* A delayed USB1 power-on must not revive a DUT after immediate cleanup. */
+    CHECK(target_power_schedule(1, true, 50) == 0, "arm 5v");
+    CHECK(target_power_schedule(2, true, 50) == 0, "arm external");
+    CHECK(target_power_schedule(1, false, 0) == 0, "immediate off");
+    CHECK(!target_power_pending(1) && target_power_pending(2), "cancel only 5v");
+    g_time_us += 51000;
+    target_power_poll();
+    CHECK(g_pwr_regs[1] == 0x01, "only external fires: %02x", g_pwr_regs[1]);
+    CHECK(target_power_schedule(2, false, 50) == 0, "arm delayed off");
+    CHECK(target_power_schedule(2, true, 0) == 0, "immediate on");
+    g_time_us += 51000;
+    target_power_poll();
+    CHECK(g_pwr_regs[1] == 0x01 && !target_power_pending(2), "stale off cancelled");
+    target_power_init();
+    CHECK(target_power_schedule(1, true, 50) == 0, "queue on before NACK");
+    CHECK(target_power_schedule(2, false, 50) == 0, "queue off before NACK");
+    g_fail_pwr_write = true;
+    CHECK(target_power_schedule(1, false, 0) != 0, "off NACK");
+    CHECK(target_power_schedule(2, true, 0) != 0, "on NACK");
+    g_fail_pwr_write = false;
+    CHECK(!target_power_pending(1) && target_power_pending(2), "only queued off survives NACK");
+    g_time_us += 51000;
+    target_power_poll();
+    CHECK(g_pwr_regs[1] == 0, "both off after deadline");
     /* every register state x every request: the frame's write is the handler's (tca9554_write_pin's RMW) */
     static const char *const req[] = {
         "{\"cmd\":\"target_power\",\"supply\":\"5v\",\"enabled\":true}",
@@ -1629,6 +1698,24 @@ static void test_cap_plan(void)
     char names[14][SEQ_CAP_NAME_MAX], m[SEQ_MSG_MAX], why[96], reason[12];
     unsigned nn;
     seq_frame_t fr;
+    CHECK(seq_edge_q16(0, 0x60) == -16384 && seq_edge_q16(0, 0x40) == 16384,
+          "edge phase centers straddle zero");
+    CHECK(seq_edge_q16(65536, 0x60) - seq_edge_q16(65535, 0x40) == 32768,
+          "phase across the 16-bit wrap");
+    CHECK(seq_edge_q16(3, 0) == 32768, "pre-v75 legacy edge correction");
+    for (unsigned gw = 74; gw <= 75; gw++) {
+        const seq_cap_facts_t facts = { gw, true, 0 };
+        const unsigned rates[] = { 0, 400000, 420000, 444444, 450000 };
+        for (unsigned j = 0; j < sizeof(rates) / sizeof(*rates); j++) {
+            CHECK(seq_cap_parse("{\"adc\":true}", &c, names, &nn, m, sizeof(m)) == 0, "parse ADC");
+            c.adc_req_hz = rates[j];
+            const int rc = seq_cap_plan(&c, &facts, 0, 0, &fr, reason, sizeof(reason), why, sizeof(why));
+            if (rates[j] > (gw == 75 ? 444444u : 400000u))
+                CHECK(rc != 0 && !strcmp(reason, "rate"), "unsupported ADC rate");
+            else
+                CHECK(rc == 0 && c.adc_div == (j < 2 ? 60 : j == 2 ? 57 : 54), "ADC divider v%u %u", gw, rates[j]);
+        }
+    }
     /* the option */
     CHECK(seq_cap_parse("{\"la\":[1,\"LA6\",\"CLK\"],\"rate_hz\":12000000,\"pre_us\":50,\"post_us\":200,\"adc\":{\"source\":\"cal1\",\"rate_hz\":100000}}",
                         &c, names, &nn, m, sizeof(m)) == 0, "parse: %s", m);
@@ -1832,6 +1919,58 @@ static void test_hard(void)
     seq_run_sync(&r);
     CHECK(r.res[0].hard == (SEQ_HR_APPLIED | SEQ_HR_BROKEN), "deferred: %u", r.res[0].hard);
     seq_run_free(&r);
+
+    /* Ordinary hard steps, including apply count 15 -> 0. Retry the
+       observation only. A second execution would write eight bytes. */
+    for (unsigned trial = 0; trial < 12; trial++) {
+        hard_reset();
+        g_hcount = 15;
+        CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n", NULL, &e) == 0, "ack prepare: %s", e.msg);
+        g_wn = 0;
+        switch (trial) {
+        case 0: break;
+        case 1: g_drop_restore = 1; break;
+        case 2: g_bad_reads = 2; g_bad_count = 15; break;
+        case 3: g_bad_reads = 1; g_status_io_error = true; break;
+        case 4: g_bad_reads = 1; g_bad_flags = SEQ_HS_RUNNING | SEQ_HS_REPLACED; break;
+        case 5: g_drop_restore = 3; break;
+        case 6: g_bad_reads = 3; g_bad_count = 15; break;
+        case 7: g_bad_reads = 3; g_bad_count = 0x10; break; /* v72 rejection */
+        case 8: g_bad_reads = 3; g_bad_flags = SEQ_HS_ARMED; break;
+        case 9: g_bad_reads = 3; g_bad_flags = SEQ_HS_RUNNING; break;
+        case 10: g_bad_reads = 3; g_status_io_error = true; break;
+        case 11: g_wait_error = true; break;
+        }
+        seq_run_sync(&r);
+        CHECK(g_applies == 1 && g_wn == 4 && !g_is_armed, "ack %u duplicate or armed: %u bytes", trial, g_wn);
+        CHECK(g_ack_reads == (trial == 0 || trial == 11 ? 1u : trial == 1 || trial == 3 || trial == 4 ? 2u : 3u),
+              "ack %u reads: %u", trial, g_ack_reads);
+        if (trial < 5) {
+            CHECK(!r.failed && r.hcount == 0 && r.res[0].hard == (SEQ_HR_APPLIED | (trial == 4 ? SEQ_HR_BROKEN : 0)),
+                  "ack %u lost completion or sticky flag: %u", trial, r.res[0].hard);
+        } else {
+            CHECK(r.failed && r.fault_id == SEQ_FM_FPGA && r.res[0].hard == SEQ_HR_BROKEN && r.res[0].ran == 2,
+                  "ack %u uncertain completion reported as success", trial);
+        }
+        seq_run_free(&r);
+    }
+
+    /* Shift the free-running clock by the first run's timestamp so the
+       second run has both count and timestamp zero. A failed read is
+       not evidence for the wrap, so require two successful zero replies. */
+    const uint32_t saved_off = g_fpga_off;
+    for (unsigned pass = 0; pass < 2; pass++) {
+        hard_reset();
+        g_hcount = 15;
+        CHECK(prep(&r, "def f(bp):\n    bp.gpio(3).high()\n", NULL, &e) == 0, "wrap prepare: %s", e.msg);
+        if (pass) { g_bad_reads = 1; g_status_io_error = true; }
+        seq_run_sync(&r);
+        CHECK(!r.failed && r.res[0].hard == SEQ_HR_APPLIED && g_applies == 1, "wrap pass %u", pass);
+        if (!pass) g_fpga_off = (saved_off - g_ts_apply) & 0xFFFFu;
+        else CHECK(!g_ts_apply && !g_hcount && g_ack_reads == 3, "double wrap: ts %u reads %u", g_ts_apply, g_ack_reads);
+        seq_run_free(&r);
+    }
+    g_fpga_off = saved_off;
 
     /* the arm fails: the frame runs bounded right away, late, guarantee_broken + ran_bounded */
     hard_reset();
@@ -2463,11 +2602,11 @@ static void test_wait(void)
     CHECK(g_edge_writes == 2 && g_ecfg == 0, "the latch set, then off (%u writes, cfg %02x)", g_edge_writes, g_ecfg);
     {
         /* the steps after it on the edge: the plan offset (sequence clock, at the FPGA's ratio) from the edge's timestamp */
-        const double base = (double)r.res[2].fpga_ts - 2.0 - 2.5;   /* the edge, without the synchronizer */
+        const double base = (double)r.res[2].fpga_ts;   /* the two synchronizers cancel in the difference */
         for (unsigned i = 3; i < 8; i++) {
             if (r.steps[i].kind != SQ_K_CALL) continue;
             CHECK(r.res[i].hard == SEQ_HR_APPLIED && r.res[i].ran == 1, "step %u: hard %u", i, r.res[i].hard);
-            const double want = base + 2.0 + (double)(r.steps[i].t - r.steps[2].t) * 0.096 * (1 + g_ppm * 1e-6);
+            const double want = base + (double)(r.steps[i].t - r.steps[2].t) * 0.096 * (1 + g_ppm * 1e-6);
             const double d = (double)r.res[i].fpga_ts - want;
             CHECK(d > -1.5 && d < 1.5, "step %u: fpga_ts %lld want %.1f", i, (long long)r.res[i].fpga_ts, want);
         }
@@ -2524,7 +2663,7 @@ static void test_wait(void)
         const char *ro = r.result ? r.result : "";
         CHECK(!r.failed && r.res[1].ran == 1 && r.res[1].hard == 0, "over: the wait ran, not exact (hard %u): %s", r.res[1].hard, ro);
         {
-            const double d = (double)(int16_t)(uint16_t)((uint32_t)r.res[1].fpga_ts - fpga_at(sync3));
+            const double d = (double)(int16_t)(uint16_t)((uint32_t)r.res[1].fpga_ts - (fpga_at(sync3) + 2u));
             CHECK(d > -3.0 && d < 3.0, "over: the edge at the sync edge (%+.1f clocks)", d);
         }
         CHECK(r.res[2].hard == SEQ_HR_APPLIED && r.res[2].late_ns < 2000, "over: the step after it: hard %u late %d", r.res[2].hard, (int)r.res[2].late_ns);
@@ -2560,7 +2699,7 @@ static void test_wait(void)
         const seq_frame_t *f = (const seq_frame_t *)(const void *)(r.pool + r.steps[0].frame);
         CHECK((r.steps[0].xf & SEQ_XF_LATCH) && (r.steps[1].xf & SEQ_XF_ARMED) && r.steps[0].level == SEQ_LV_BOUNDED, "pre-armed: xf %02x %02x level %u",
               r.steps[0].xf, r.steps[1].xf, r.steps[0].level);
-        CHECK(f->b[0] == 2 && f->b[1] == 0x48 && f->b[2] == (5u | SEQ_EDGE_EITHER << 4) && f->b[4] == CMD_GPIO_SET, "the latch first: %02x %02x %02x", f->b[0], f->b[1], f->b[2]);
+        CHECK(f->b[0] == 2 && f->b[1] == 0x48 && f->b[2] == (SEQ_EDGE_FINE | 5u | SEQ_EDGE_EITHER << 4) && f->b[4] == CMD_GPIO_SET, "the latch first: %02x %02x %02x", f->b[0], f->b[1], f->b[2]);
     }
     g_edge_delay = 400000u;
     seq_run_sync(&r);
@@ -2616,7 +2755,7 @@ static void test_wait(void)
     CHECK(strstr(res, "\"t0_source\":\"start_on\",\"start_on\":{\"la\":6,\"edge\":\"falling\",\"timeout_us\":50000,\"seen\":true,\"waited_us\":") &&
           strstr(res, "\"t0_edge_fpga_ts\":"), "start_on json: %s", res);
     {
-        const double want = (double)r.start_ts - 2.5 + (double)r.steps[0].t * 0.096;
+        const double want = (double)r.start_ts + (double)r.steps[0].t * 0.096;
         CHECK((double)r.res[0].fpga_ts - want > -1.5 && (double)r.res[0].fpga_ts - want < 1.5, "first step on the edge: %lld want %.1f", (long long)r.res[0].fpga_ts, want);
         const long w = json_long(res, "\"waited_us\":", "\"start_on\":{");
         CHECK(w >= 11990 && w <= 12010, "start waited_us %ld", w);
@@ -2640,7 +2779,7 @@ static void test_wait(void)
             g_edge_delay = 60ull * SEQ_TICKS_PER_S + k * 31250u;   /* 125 us steps over the 1 ms poll */
             seq_run_sync(&r);
             /* the edge on the extended FPGA counter, from the first sync edge (hs) at the fake's true rate */
-            const double want = (double)r.hs_ts + ((double)g_edge_last * 0.096 * (1 + g_ppm * 1e-6) - (double)r.hs_tick * 0.096 * (1 + g_ppm * 1e-6)) + 2.0;
+            const double want = (double)r.hs_ts + ((double)g_edge_last * 0.096 * (1 + g_ppm * 1e-6) - (double)r.hs_tick * 0.096 * (1 + g_ppm * 1e-6));
             const double off = (double)r.start_ts - want;
             if (r.start_ok != 1 || off < -2.5 || off > 2.5) {
                 bad++;
@@ -2719,7 +2858,10 @@ static void test_read(void)
         CHECK(g_reads == 2 && r.failed && r.result && strstr(r.result, "\"cat\":\"check\""), "reads %u: %.400s", g_reads, r.result ? r.result : "");
         seq_run_free(&r);
     } else CHECK(0, "prepare: %s", e.msg);
-    seq_frame_t f;
+    seq_frame_t f = { .kind = SEQ_FK_FPGA, .len = 6, .b = {3, CMD_GPIO_SET, 6, CMD_STROBE_ARM, 1, CMD_STROBE_ARM} };
+    CHECK(!seq_hard_fits(&f), "reject nested arm after an ordinary frame");
+    f.len = 4;
+    CHECK(seq_hard_fits(&f), "arm opcode in payload data is harmless");
     CHECK(seq_split_static("{\"cmd\":\"gpio\"}", &f, 0) == 1 && (f.flags & SEQ_FF_READ) && !seq_hard_fits(&f), "static read frame");
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
@@ -3250,6 +3392,43 @@ static void test_fset_edges(void)
     CHECK(g_ecfg == 0 && !g_is_armed, "the latch off and nothing armed after the run (cfg %02x)", g_ecfg);
     CHECK(la_pins_fn(6) == LA_FN_NONE, "LA6 released again: fn %d", (int)la_pins_fn(6));
     seq_run_free(&r);
+
+    const char *two = "def f(bp):\n    with fault_set(\"hi\", when=rising(13), duration=1 * ms):\n"
+                      "        bp.gpio(6).low()\n        bp.gpio(7).low()\n"
+                      "    try:\n        sleep(10 * ms)\n    finally:\n        pass\n";
+    hard_reset(); board();
+    CHECK(prep(&r, two, NULL, &e) == 0, "sync failure setup: %s", e.msg);
+    g_ecfg = 0x5c;
+    g_is_armed = g_disarm_fail_once = true;  /* the initial disarm fails during sync */
+    seq_run_sync(&r);
+    CHECK(r.failed && !g_ecfg && !g_is_armed && !r.fsx->armed && !g_edge_replays, "clear stale latch and list on failed sync");
+    seq_run_free(&r);
+
+    for (unsigned trial = 0; trial < 5; trial++) {
+        hard_reset(); board();
+        g_hcount = 14;   /* timed off rolls the count to zero */
+        g_edge_delay = SEQ_TICKS_PER_S / 200u;
+        if (trial == 1) { g_drop_edge = 1; g_stale_edge = 1; g_drop_restore = 1; }
+        if (trial == 2) g_drop_edge = 3;
+        if (trial == 3) g_stale_edge = 3;
+        if (trial == 4) g_drop_restore = 3;
+        CHECK(prep(&r, two, NULL, &e) == 0, "two GPIOs: %s", e.msg);
+        seq_run_sync(&r);
+        f = &r.fsx->s[0];
+        CHECK(g_ecfg == 0 && !g_is_armed, "cleanup after trial %u", trial);
+        if (trial < 2) {
+            CHECK(!r.failed && f->nsw == 2 && (f->sw[1].edge & SEQ_FSE_TIMED), "two outputs: %s", r.result);
+            CHECK(g_edge_replays == 1 && g_applies == 1 && !g_hcount && !g_early_status,
+                  "exactly once, no status overlap: %u early", g_early_status);
+            CHECK(!g_drop_edge && !g_drop_restore && !g_stale_edge, "missing status retry");
+        } else if (trial == 4) {
+            CHECK(r.failed && r.fault_id == SEQ_FM_FPGA && g_applies == 1 && !g_drop_restore,
+                  "three lost restore replies must fault even at count zero: %s", r.result);
+        } else {
+            CHECK(r.failed && r.fault_id == SEQ_FM_FPGA && !g_applies, "no success on missing/stale edge: %s", r.result);
+        }
+        seq_run_free(&r);
+    }
 
     /* a fault_off before duration='s end: the armed off image is dropped, the step's switch runs the restores */
     hard_reset(); board();
@@ -3985,6 +4164,7 @@ static unsigned g_sim_reply_n[256], g_sim_rh, g_sim_rt;
 static unsigned g_sim_items, g_sim_next_n, g_sim_push_fl, g_sim_poll_fl, g_sim_done_known, g_sim_late, g_sim_lmax, g_sim_wl, g_sim_srv;
 static unsigned g_sim_len[2] = { 950u, 163u };
 static unsigned g_sim_batch = 8;
+static unsigned g_sim_prefill;
 extern uint32_t seq_serve_rate;
 static void sim_send(int kind, unsigned n0, unsigned cnt, uint64_t at)
 {
@@ -4073,7 +4253,11 @@ static void h_sim_sleep(void *c, uint32_t at)
 static void h_sim_idle(void *c)
 {
     (void)c;
-    while (sim_head()) { sim_answer(); g_sim_wl++; }   /* the worker's loop drains the queue (a bounded batch) */
+    while (sim_head()) {
+        sim_answer();
+        if (g_clock < g_sim_t1) g_sim_prefill++;
+        g_sim_wl++;
+    }   /* the worker's loop drains the queue (a bounded batch) */
     const uint64_t tick = SEQ_TICKS_PER_S / 1000u;   /* then vTaskDelay(1): to the next 1 ms tick */
     g_clock = (g_clock / tick + 1u) * tick;
 }
@@ -4091,7 +4275,7 @@ static void sim_run(unsigned n, unsigned spacing_us, unsigned cost_push_us, unsi
     g_sim_dt = spacing_us * us; g_sim_lead = 50000u * us; g_sim_lat = 300u * us;
     g_sim_cost[SIM_PUSH] = cost_push_us * us; g_sim_cost[SIM_POLL] = cost_poll_us * us;
     g_sim_host = g_clock; g_sim_t1 = g_clock + 60000u * us; g_sim_poll_next = g_clock;
-    g_sim_late = g_sim_lmax = g_sim_wl = g_sim_srv = 0;
+    g_sim_late = g_sim_lmax = g_sim_wl = g_sim_prefill = g_sim_srv = 0;
     seq_serve_est = 0; seq_serve_est_s = 0; seq_serve_rate = 0;
     g_sim_exec = calloc(n + 8u, sizeof(uint64_t)); g_sim_nexec = 0;
     g_execs = 0;
@@ -4109,7 +4293,11 @@ static void sim_run(unsigned n, unsigned spacing_us, unsigned cost_push_us, unsi
     CHECK(g_sim_nexec >= n && g_sim_late == 0, "sim %u us apart: %u of %u items late (max %u us)", spacing_us, g_sim_late, n, g_sim_lmax);
     /* the pushes answered between the items where they fit, not left to the worker's loop (it answers a batch with no
        eye on the next item) */
-    CHECK(g_sim_wl <= 8u, "sim %u us apart: %u commands left to the worker's loop", spacing_us, g_sim_wl);
+    /* Five-item pushes need six prefill requests for a 32-slot queue.
+       Require all worker-loop answers to finish before the first deadline. */
+    if (g_sim_batch < 8u)
+        CHECK(g_sim_wl == g_sim_prefill, "worker handled %u commands during playback", g_sim_wl - g_sim_prefill);
+    else CHECK(g_sim_wl <= 8u, "sim %u us apart: %u commands left to the worker's loop", spacing_us, g_sim_wl);
     char cl[48];
     snprintf(cl, sizeof(cl), "{\"drain\":false}");
     (void)tl_op(&r, SEQ_TL_OP_CLOSE, cl, buf, sizeof(buf));
@@ -4174,6 +4362,13 @@ static void test_timeline_sim(void)
     sim_run(2000, 2000, 935, 370);
     sim_run(500, 1500, 935, 370);
     sim_run(500, 1000, 935, 370);
+    /* Retain the eight-item compatibility cases above. Also exercise the
+       advertised push size at 1 kHz with the measured USB dispatch cost. */
+    g_sim_batch = SEQ_TL_BATCH_ANN;
+    g_sim_len[SIM_PUSH] = 650u;
+    sim_run(2000, 1000, 810, 370);
+    g_sim_batch = 8;
+    g_sim_len[SIM_PUSH] = 950u;
 }
 static void test_timeline_guard(void)
 {
@@ -4395,7 +4590,7 @@ static void test_review_410_lows(void)
     CHECK(seq_tl_op(&a) == 0 && strstr(buf, "{\"n\":2,\"code\":\"BP0103\"") && strstr(buf, "{\"n\":3,\"code\":\"BP0103\""), "push 2: %s", buf);
     CHECK(!memcmp(plan0, tl->plan, sizeof(plan0)), "a refused item changed the plan's pin table");
     CHECK(tl->unknown == unk0 && tl->pwr == pwr0 && tl->prd == prd0, "unknown %x (was %x), pwr %u (was %u)", tl->unknown, unk0, tl->pwr, pwr0);
-    tl->pwr = (uint16_t)(tl->pend[0]);   /* back to item 1's end */
+    tl->pwr = (uint16_t)(tl->slots[0].pend);   /* back to item 1's end */
     /* a step train over 4.29 s: its frame caps dur_ns, the item still holds the stepper for its whole length */
     bp_emit_init(&em, buf, sizeof(buf));
     snprintf(items, sizeof(items), "{\"items\":[{\"n\":4,\"t_ns\":%llu,\"bi\":\"la_step\",\"req\":{\"cmd\":\"la_step\",\"la\":6,\"steps\":10000,\"delay_us\":500}}]}",

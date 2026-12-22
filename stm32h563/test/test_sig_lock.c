@@ -96,11 +96,11 @@ static void test_latch(void)
        check is what fails here, not the format) */
     CHECK(check_as(f1, 6) == FW_SIG_TARGET, "bridge: %s", fw_sign_result_name(check_as(f1, 6)));
     CHECK(check_as(f1, 8) == FW_SIG_TARGET, "bridge identity");
-    /* a compaction keeps it */
-    CHECK(bl_compact(&IO, &st) == 0, "compact");
+    /* compaction must leave it untouched */
+    CHECK(bl_compact(&IO, &st) != 0, "refuse locked compaction");
     boot();
-    CHECK(fw_sign_require_pq(), "after a compaction");
-    CHECK(check(f1) == FW_SIG_FORMAT, "format 1 after a compaction");
+    CHECK(fw_sign_require_pq(), "after refused compaction");
+    CHECK(check(f1) == FW_SIG_FORMAT, "format 1 after refused compaction");
 }
 
 static void test_revoke(void)
@@ -141,11 +141,11 @@ static void test_revoke(void)
     /* a bridge identity certificate signed in the factory still verifies its key */
     CHECK(check_as(f1, 8) == FW_SIG_TARGET, "identity certificates are not revoked");
     fw_sign_revoked_clear();
-    /* and through compactions */
+    /* and through compaction attempts */
     st = boot();
-    for (int i = 0; i < 3; i++) CHECK(bl_compact(&IO, &st) == 0, "compact");
+    for (int i = 0; i < 3; i++) CHECK(bl_compact(&IO, &st) != 0, "refuse locked compaction");
     boot();
-    CHECK(check(f1) == FW_SIG_REVOKED && check(f2) == FW_SIG_REVOKED, "after compactions");
+    CHECK(check(f1) == FW_SIG_REVOKED && check(f2) == FW_SIG_REVOKED, "after compaction attempts");
 }
 
 /* An HSS release (level-1) key: revoked by its id, though it is not built in; the root stays. */
@@ -167,9 +167,9 @@ static void test_revoke_release_key(void)
     uint8_t root[8];
     CHECK(fw_sign_key_id_at(FW_SIGN_KEY_LMS, 0, root) == 0 && !fw_sign_is_revoked(FW_SIGN_KEY_LMS, root),
           "the root stays");
-    CHECK(bl_compact(&IO, &st) == 0, "compact");
+    CHECK(bl_compact(&IO, &st) != 0, "refuse locked compaction");
     boot();
-    CHECK(check(f2) == FW_SIG_REVOKED, "after a compaction");
+    CHECK(check(f2) == FW_SIG_REVOKED, "after refused compaction");
 }
 
 int main(void)

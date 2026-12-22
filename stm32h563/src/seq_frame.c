@@ -58,12 +58,12 @@ bool seq_frame_add(seq_frame_t *f, const uint8_t *bytes, unsigned n)
 /* The hard steps' and the waits' timing (seq_split.h): the planner and the seqx part after the schedule. */
 bool seq_hard_fits(const seq_frame_t *f)
 {
-    if (f->kind != SEQ_FK_FPGA || (f->flags & SEQ_FF_READ) || f->len == 0u || f->len + 1u > SEQ_HARD_BUF) return false;
+    if (f->kind != SEQ_FK_FPGA || (f->flags & SEQ_FF_READ) || f->len == 0u || f->len > sizeof(f->b) || f->len + 1u > SEQ_HARD_BUF) return false;
     for (unsigned o = 0; o < f->len;) {   /* every frame 1..63 bytes (a 0 length would end the replay) */
         const unsigned n = f->b[o];
-        if (n == 0u || n > 63u) return false;
+        /* Replay owns the loader's RAM and counters. Never arm the loader itself. */
+        if (n == 0u || n > 63u || n >= f->len - o || f->b[o + 1u] == CMD_STROBE_ARM) return false;
         o += 1u + n;
-        if (o > f->len) return false;
     }
     return true;
 }

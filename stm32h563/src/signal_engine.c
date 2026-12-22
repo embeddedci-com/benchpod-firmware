@@ -14,6 +14,7 @@
  * ========================================================================== */
 
 #include "signal_engine.h"
+#include "capture_ramp.h"
 #include "clk_sel.h"
 #include "boot_policy.h"
 #include "fpga_emu.h"     /* the emulation image's sensor blocks (sensor_mgr.c drives them) */
@@ -166,11 +167,11 @@ static int spi_read_blocking(SPI_HandleTypeDef *p, uint8_t tx, uint8_t *dst, siz
     return XFER_OK;
 }
 
-/* BUSY input: FPGA holds it low while busy, high when idle/done.  Polled by the
-   PSRAM capture flush spins; no interrupt is used. */
+/* BUSY is multiplexed with the strobe edge latch. Sample the input
+   directly in the edge poll path. Capture ownership uses STATUS below. */
 static inline bool busy_read(void)
 {
-    return HAL_GPIO_ReadPin(ICE_BUSY_PORT, ICE_BUSY_PIN) == GPIO_PIN_SET;
+    return (ICE_BUSY_PORT->IDR & ICE_BUSY_PIN) != 0;
 }
 /* The BUSY line as it is (gateware v71: the edge latch while STROBE_EDGE bit 6 is set, high once it fired) */
 bool signal_engine_busy_line(void) { return busy_read(); }
@@ -180,6 +181,7 @@ bool signal_engine_busy_line(void) { return busy_read(); }
 #include "blob_store.h"
 #include "dac_link.h"      /* the flat cable's DAC pinout: no DAC frames on a mismatched pair */
 #include "module_link.h"
+#include "sdo_bias.h"
 #include "cloud_client.h"   /* caps resend after restoring an image */
 #include "seq_pod.h"       /* fpga_seq_write: timed sequences */
 #include "hw_worker.h"      /* hw_worker_is_current: SPI1 is the worker's */
@@ -216,10 +218,10 @@ bool signal_engine_busy_line(void) { return busy_read(); }
 #define STATUS_LOOP_TRIPPED (1u << 6)
 
 /* ---- Internal state ---- */
-static uint8_t  sample_buf[SIGNAL_BUF_SIZE];
-/* v2: 16-bit waveform staged here (8-bit shape expanded into the high byte)
-   and loaded to the DAC8551 as little-endian byte pairs. */
-static uint16_t sample_buf16[SIGNAL_BUF_SIZE];
+/* One BRAM-sized waveform. Legacy generators put the clipped 8-bit code
+   directly in the high byte. Native generators use all 16 bits. */
+static uint16_t sample_buf16[SIGNAL_MAX_SAMPLES];
+_Static_assert(sizeof(sample_buf16) == SIGNAL_BUF_SIZE, "waveform BRAM size");
 
 /* Duration timer for DAC (RP-side, identical behaviour to old impl) */
 static bool            dac_timed = false;
@@ -403,28 +405,18 @@ static uint32_t adc_capture_hz(void) {
     return FPGA_HFOSC_HZ;   /* 24 MHz — the ADC engine's actual clock (v1 and v2) */
 }
 
-/* Minimum ADC sample-period divider.  The 24 MHz serial-ADC engine is busy ~59
-   clocks/sample (1 us conversion = 24 clks + a 16-bit readout at 12 MHz SCLK = 32
-   clks + transitions), so the gateware physically floors the sample period at
-   ADC_CAP_MIN_DIVIDER — matching adc_mcp33131.v's floor (60 -> ~400 kSPS max, the
-   MCP33131D-10 is a 1 MSPS part).  Requesting faster just makes the gateware floor
-   it while firmware over-reports the rate (a wrong timebase), so clamp here. */
-#define ADC_CAP_MIN_DIVIDER 60u
-
-/* Shortest real ADC sample period for the connected gateware.  Gateware older than
-   EXACT_CAP_DIVIDER_MIN_GW takes divider + 1 clocks, so firmware sends period - 1
-   (cap_divider_wire) — and that wire value is still floored at 60, so the fastest
-   real period there is 61. */
+/* Old gateware counts one extra cycle and requires a wire divider >= 60.
+ * v75 can use periods 54..59 when explicitly requested. */
 static uint32_t adc_min_divider(void) {
-    return (gw_caps()->exact_cap_divider) ? ADC_CAP_MIN_DIVIDER
-                                                        : ADC_CAP_MIN_DIVIDER + 1u;
+    return gw_caps()->exact_cap_divider ? ADC_DEFAULT_DIV : ADC_DEFAULT_DIV + 1u;
 }
 
 /* divider_from_rate_hz against the ADC capture clock (see adc_capture_hz).  Returns
    the sample PERIOD in clocks; encode it with cap_divider_wire() when sending. */
 static uint32_t adc_divider_from_rate_hz(float sample_rate_hz) {
     uint32_t min = adc_min_divider();
-    if (sample_rate_hz <= 0.0f) return min;   /* default = max rate */
+    if (sample_rate_hz <= 0.0f) return min;
+    if (gw_caps()->adc_fast) min = ADC_FAST_DIV;
     uint32_t d = (uint32_t)((float)adc_capture_hz() / sample_rate_hz + 0.5f);
     if (d < min)   d = min;
     if (d > 65535) d = 65535;
@@ -439,7 +431,7 @@ static void fill_sine(uint32_t n, uint8_t amplitude, uint8_t offset) {
         int32_t v     = (int32_t)(sinf(angle) * amplitude) + offset;
         if (v < 0)   v = 0;
         if (v > 255) v = 255;
-        sample_buf[i] = (uint8_t)v;
+        sample_buf16[i] = (uint16_t)((uint16_t)v << 8);
     }
 }
 
@@ -449,7 +441,7 @@ static void fill_square(uint32_t n, uint8_t amplitude, uint8_t offset) {
                                  : ((int32_t)offset - amplitude);
         if (v < 0)   v = 0;
         if (v > 255) v = 255;
-        sample_buf[i] = (uint8_t)v;
+        sample_buf16[i] = (uint16_t)((uint16_t)v << 8);
     }
 }
 
@@ -459,7 +451,7 @@ static void fill_sawtooth(uint32_t n, uint8_t amplitude, uint8_t offset) {
                     + (int32_t)(2u * amplitude * i / n);
         if (v < 0)   v = 0;
         if (v > 255) v = 255;
-        sample_buf[i] = (uint8_t)v;
+        sample_buf16[i] = (uint16_t)((uint16_t)v << 8);
     }
 }
 
@@ -483,9 +475,10 @@ static void log_dac_samples(uint32_t total) {
           (unsigned long)n, (unsigned long)total);
     char bin[16];
     for (uint32_t i = 0; i < n; i++) {
-        format_bin8(bin, sample_buf[i]);
+        uint8_t code = (uint8_t)(sample_buf16[i] >> 8);
+        format_bin8(bin, code);
         LOG_D("[sig]   [%2lu] %s  (0x%02x = %3u)\n",
-              (unsigned long)i, bin, sample_buf[i], sample_buf[i]);
+              (unsigned long)i, bin, code, code);
     }
 }
 
@@ -718,7 +711,14 @@ int fpga_ping(int attempts, uint8_t *out_version) {
 
 int fpga_status_read(uint8_t *out_status) {
     uint8_t status = 0xFF;
-    spi_cmd_read(CMD_STATUS, NULL, 0, &status, 1);
+    /* spi_slave shifts STATUS during the next byte. One full-duplex
+       frame, including the original zero padding, takes < 9 us even
+       at the boot divider. Keep millisecond margin for preemption. */
+    uint8_t tx[2] = { CMD_STATUS, 0 }, rx[2];
+    cs_select();
+    HAL_StatusTypeDef rc = HAL_SPI_TransmitReceive(SPI_PORT, tx, rx, 2, 2u);
+    cs_deselect();
+    if (rc == HAL_OK) status = rx[1];
     if (out_status) *out_status = status;
     /* STATUS uses the bottom 7 bits (DAC_RUN, CAP_BUSY, CAP_DONE, STEP_BUSY, SWD_ARMED,
        CAP_OVF on gateware >= 9, LOOP_TRIPPED on >= 30).  Only bit 7 is reserved, so a
@@ -834,13 +834,9 @@ void signal_engine_adc_spi_diag(int n) {
 }
 
 /* ---- ADC->PSRAM capture-path self-test (CAPTURE_TEST) ---------------------
-   The iCE40 substitutes a known +0x0101 ramp for the real ADC sample and streams
-   it through the EXACT datapath the ADC capture uses: the 24->48 MHz sample CDC,
-   the psram_writer, PSRAM, and the STM32 XSPI read-back.  If the ramp returns
-   clean, that whole path (including the CDC that once corrupted stable samples
-   into the 0x5555 family) is healthy; if it returns broken, it is an iCE40
-   capture/timing fault — NOT the analog ADC.  This is the oracle that answers
-   "is a bad capture the ADC or the path?" without guesswork. */
+   The FPGA replaces the ADC sample with a replicated byte counter. This
+   exercises the capture writer, PSRAM and STM32 readback independently
+   of the analog front end. */
 /* An ADC capture never ends while the module is off (its engine is in reset), except the ramp
    self-test, which needs no module. */
 static bool s_cap_test_on;
@@ -852,23 +848,15 @@ int signal_engine_capture_test_mode(int mode) {
     return spi_cmd_write(CMD_CAPTURE_TEST, &b, 1);
 }
 
-/* Capture n ramp samples in the given injection mode and return the index of the
-   first sample whose step != +0x0101 (dropped/dup/corrupt), or -1 if the whole
-   ramp is clean, or -2 on a transport error.  buf[] (>= n) gets the samples. */
+/* Return the first bad index, -1 for a good ramp or -2 for transport failure. */
 static int capture_selftest_one(int mode, int n, uint16_t *buf) {
     int rc = signal_engine_capture_test_mode(mode);
     if (rc == 0) rc = adc_capture_psram(buf, (size_t)n, 0.0f);
     signal_engine_capture_test_mode(0);                /* always restore real ADC */
     if (rc != 0) return -2;
-    for (int i = 1; i < n; i++)
-        if ((uint16_t)(buf[i] - buf[i - 1]) != 0x0101u) return i;
-    return -1;
+    return capture_ramp_bad_index(buf, n);
 }
 
-/* Push a known +0x0101 ramp through the real ADC->PSRAM capture path (single
-   24 MHz domain now — writer + PSRAM + read-back; there is no CDC any more) and
-   verify it comes back clean.  Returns 0 = PASS, -1 = FAIL (first bad index in
-   *bad_idx).  A FAIL is always the iCE40 capture path, never the analog ADC. */
 /* The level of the self-test's lines: error (they always print: the console cap-selftest and the
    JSON test commands show them as their result), debug while an image swap runs it. */
 static bp_log_level_t s_selftest_lv = BP_LOG_ERROR;
@@ -903,41 +891,12 @@ SE_COLD static int capture_selftest_print(int n, int *bad_idx) {
         log_lprintf(s_selftest_lv, "\n[cap-selftest]   => FAIL: capture transport error (SPI/PSRAM).\n");
         return -1;
     }
-    log_lprintf(s_selftest_lv, "\n[cap-selftest]   => FAIL at sample %d (step 0x%04x, want 0x0101): iCE40 "
-           "capture path is corrupting KNOWN data — NOT the analog ADC.\n",
-           bad, (uint16_t)(buf[bad] - buf[bad - 1]));
+    log_lprintf(s_selftest_lv, "\n[cap-selftest]   => FAIL at sample %d (0x%04x, start 0x%04x): "
+                "invalid capture ramp\n", bad, buf[bad], buf[0]);
     if (bad_idx) *bad_idx = bad;
     return -1;
 }
 
-/* Boot self-test 3: does the iCE40 reach EVERY shared PSRAM-bus line?  Force the
-   iCE40 (CMD_PSRAM_CS) to statically drive a known pattern on /CS+SCLK+IO0-3, then
-   read all six back over GPIO.  *lines gets the raw reading (bit layout as
-   psram_bus_read_lines); returns the count of lines that match the driven pattern
-   (6 = all reach the PSRAM; a mismatch = that iCE40 pad->net is open), <0 error.
-   Only drives static levels, never clocks a transfer, so it can't corrupt PSRAM. */
-#define PSRAM_BUS_EXPECT  0x0Eu   /* /CS=0 SCLK=1 IO0=1 IO1=1 IO2=0 IO3=0 */
-int signal_engine_psram_bus_reach(uint8_t *lines) {
-    uint8_t on = 1u, off = 0u;
-    if (spi_cmd_write(CMD_PSRAM_CS, &on, 1) != 0) return -1;
-    psram_ce_probe_begin();
-    sleep_ms(2);
-    uint8_t rd = psram_bus_read_lines();
-    psram_ce_probe_end();
-    spi_cmd_write(CMD_PSRAM_CS, &off, 1);
-    if (lines) *lines = rd;
-    int match = 0;
-    for (int b = 0; b < 6; b++)
-        if (((rd ^ PSRAM_BUS_EXPECT) >> b & 1u) == 0) match++;
-    return match;
-}
-
-/* Layered PSRAM datapath self-test (console 'psram-selftest' + once at boot):
-     1) STM32<->PSRAM      — psram_test(): STM32 writes+reads a pattern.
-     2) iCE40->PSRAM write — capture_selftest(): iCE40 writes a ramp, STM32 reads it.
-     3) if 2 fails: does the iCE40 even REACH the /CE net? — psram_cs_reaches().
-   Localises any fault to the STM32 side, the iCE40 write, or the iCE40 pad45->/CE
-   joint — never mis-blaming the analog ADC. */
 /* Cached result of the last psram_boot_selftest, surfaced on the console 'status'
    line (see psram_selftest_str).  Runs at boot and on 'psram-selftest'. */
 static int s_psram_selftest_rc = PSRAM_ST_NOT_RUN;
@@ -949,7 +908,7 @@ const char *psram_selftest_str(void) {
     case PSRAM_ST_OK:              return "ok";
     case PSRAM_ST_STM32_FAIL:      return "inoperable (STM32<->PSRAM)";
     case PSRAM_ST_ICE40_WRITE_FAIL:return "inoperable (iCE40 write)";
-    case PSRAM_ST_ICE40_REACH_FAIL:return "inoperable (iCE40 pad open)";
+
     default:                       return "not run";
     }
 }
@@ -993,7 +952,7 @@ SE_COLD void psram_boot_selftest_with_recovery(void) {
     if (configured && !fault_power_lost()) {
         const int rl = ice40_reload();
         if (rl == 0) {
-            sleep_ms(5);
+            sleep_min_ms(5);
             signal_engine_refresh_version();
         }
         snprintf(s_ice40_boot_note, sizeof(s_ice40_boot_note), "%s reset: reload %s, ",
@@ -1013,7 +972,7 @@ SE_COLD void psram_boot_selftest_with_recovery(void) {
         printf("[psram-selftest] iCE40->PSRAM inoperable: reloading the iCE40 from its flash (no write)...\n");
         const int rl = ice40_reload();
         if (rl == 0) {
-            sleep_ms(5);
+            sleep_min_ms(5);
             signal_engine_refresh_version();
             psram_boot_selftest();
         }
@@ -1029,7 +988,7 @@ SE_COLD void psram_boot_selftest_with_recovery(void) {
         if (intact == 0) {
             printf("[psram-selftest] the iCE40's flash image is damaged: writing gateware image 0 from the W25Q...\n");
             if (ice40_reflash_image(0) == 0) {
-                sleep_ms(5);
+                sleep_min_ms(5);
                 signal_engine_refresh_version();   /* re-ping the iCE40 + refresh cached version */
                 psram_boot_selftest();   /* re-test after the reflash */
             } else {
@@ -1058,7 +1017,7 @@ SE_COLD void signal_engine_gateware_update(void) {
        a recovery reset its image is usually fine; only a flash that does not configure it (a new
        board's blank flash, a damaged image) is written below. */
     if (!ice40_is_configured() && ice40_reload() == 0 && ice40_is_configured()) {
-        sleep_ms(5);
+        sleep_min_ms(5);
         signal_engine_refresh_version();
         psram_boot_selftest();
         snprintf(s_ice40_boot_note, sizeof(s_ice40_boot_note), "not configured at boot, reload ok");
@@ -1072,15 +1031,26 @@ SE_COLD void signal_engine_gateware_update(void) {
     if (kind < 0) kind = 0;
     /* Offset 0 (what the iCE40 powers up with) always holds the loop image from 4.0.6 on: compare
        its record with slot gw0, whatever kind runs (boot_policy_gateware_plan). */
-    const blob_info_t *g0 = blob_store_info(BLOB_GW0);
+    blob_id_t boot = BLOB_GW0;
+    if (module_external_sdo_bias()) {
+        signal_engine_quiesce_psram_masters();
+        boot = sdo_select(BLOB_GW0, true);
+        if (boot == BLOB_SLOT_COUNT) {
+            LOG_W("[fpga] R194 boot image unavailable, check v76 blobs\n");
+            return;
+        }
+    }
+    const blob_info_t *g0 = blob_store_info(boot);
     gw_ident_match_t ident = gw_ident_match(ice40_ident(), blob_state(BLOB_GW0) == BLOB_STATE_OK,
-                                            (uint16_t)BLOB_GW0, g0->len, g0->sha256);
+                                            (uint16_t)boot, g0->len, g0->sha256);
     gw_plan_t plan = boot_policy_gateware_plan(running, embedded, kind, configured, ident);
+    /* A same-version deep/emu blob may just have arrived after gw0. */
+    if (module_external_sdo_bias() && kind != 0) plan.load = kind;
     if (plan.boot == GW_ACT_COMPARE) {
         /* No record yet: read-compare once, record when equal. The compare reconfigures the iCE40
            from offset 0, so plan.load brings back a deep or emulation image. */
         const int same = ice40_image_matches_slot(0);
-        sleep_ms(5);
+        sleep_min_ms(5);
         signal_engine_refresh_version();
         if (same == 1) {
             LOG_I("[fpga] the iCE40 boots gateware v%u, image 0 from slot gw0: recorded\n",
@@ -1109,7 +1079,7 @@ SE_COLD void signal_engine_gateware_update(void) {
             LOG_I("[fpga] the iCE40's boot image is not slot gw0 (gateware v%u, this firmware is built "
                   "for v%u): writing image 0...\n", (unsigned)running, (unsigned)embedded);
         if (ice40_reflash_image(0) == 0) {
-            sleep_ms(5);
+            sleep_min_ms(5);
             signal_engine_refresh_version();
             psram_boot_selftest();
             LOG_I("[fpga] now gateware v%u\n", (unsigned)signal_engine_fpga_version());
@@ -1156,31 +1126,9 @@ SE_COLD void psram_boot_selftest(void) {
         return;
     }
     printf("[psram-selftest] 2) iCE40->PSRAM write   : FAIL\n");
-    uint8_t lines = 0;
-    int reach = signal_engine_psram_bus_reach(&lines);
-    if (reach < 0) {
-        printf("[psram-selftest] 3) iCE40 bus-reach     : ERR\n");
-        s_psram_selftest_rc = PSRAM_ST_ICE40_WRITE_FAIL;
-        return;
-    }
-    static const char *nm[6] = { "/CS ", "SCLK", "IO0 ", "IO1 ", "IO2 ", "IO3 " };
-    printf("[psram-selftest] 3) iCE40 bus-reach     : %d/6 lines reach the PSRAM\n", reach);
-    for (int b = 0; b < 6; b++) {
-        int got = (lines >> b) & 1, exp = (PSRAM_BUS_EXPECT >> b) & 1;
-        printf("[psram-selftest]      %s drive=%d read=%d %s\n", nm[b], exp, got,
-               got == exp ? "reaches" : "*** OPEN / not reaching ***");
-    }
-    if (reach == 6) {
-        printf("[psram-selftest]    => all iCE40 pads reach the PSRAM; the write fault is the\n"
-               "[psram-selftest]       iCE40 write timing/protocol or the PSRAM (U7). Scope during psram_ping.\n"
-               "[psram-selftest]       (FIRMWARE FIRST: the board is known-good — see psram_writer.v SCLK note.)\n");
-        s_psram_selftest_rc = PSRAM_ST_ICE40_WRITE_FAIL;
-    } else {
-        printf("[psram-selftest]    => the OPEN line(s) above don't reach the PSRAM. This is rare —\n"
-               "[psram-selftest]       the board has tested good repeatedly; re-check gateware pin map\n"
-               "[psram-selftest]       and bus_own/OE before reflowing the iCE40 pad. NOT the ADC.\n");
-        s_psram_selftest_rc = PSRAM_ST_ICE40_REACH_FAIL;
-    }
+    /* A static low CE would starve PSRAM refresh. Report the failed ramp
+       and let the normal bounded FPGA reload/retry path handle it. */
+    s_psram_selftest_rc = PSRAM_ST_ICE40_WRITE_FAIL;
 }
 
 /* ---- Quad DAC8554, analog v3r2 (dac_quad.h) ------------------------------------------------- */
@@ -1256,7 +1204,7 @@ int dac_quad_write(int ch, uint16_t code) {
     /* The frame waits for the next sample slot of a running stream (at most 65536 clk48 plus a
        frame, 1.4 ms) or goes out at once when the DAC is idle (about 1.2 us).  Another DAC_CTRL
        frame before then would replace it, so wait it out. */
-    if (running) sleep_ms(2);
+    if (running) sleep_min_ms(2);
     else         busy_wait_us(5);
     quad_note(ch, code);
     return 0;
@@ -1359,7 +1307,7 @@ void dac_quad_boot(void) {
        is it switched on; the TPS65131 soft-starts in about 1 ms, so give it 5 ms.  It stays on. */
     if (!ana14_is_on()) {
         if (ana14_set(true) != 0) { LOG_W("[sig] WARNING: +-14 V enable (U58 P4) failed\n"); return; }
-        sleep_ms(5);
+        sleep_min_ms(5);
         LOG_I("[sig] +-14 V on\n");
     }
 }
@@ -1493,13 +1441,14 @@ SE_COLD void signal_engine_init(void) {
     /* GPDMA for the big capture read-backs / waveform loads.  SPI1 DMA completes
        through the SPI EOT interrupt (the GPDMA channel IRQ only arms it), so the
        SPI1 NVIC line must be enabled and routed to HAL_SPI_IRQHandler too. */
+    s_ice_dma_ok = false;
     if (dma_wait_channel_init(&hdma_ice_rx, GPDMA1_Channel0, GPDMA1_REQUEST_SPI1_RX,
                               DMA_PERIPH_TO_MEMORY, GPDMA1_Channel0_IRQn) == 0 &&
         dma_wait_channel_init(&hdma_ice_tx, GPDMA1_Channel1, GPDMA1_REQUEST_SPI1_TX,
-                              DMA_MEMORY_TO_PERIPH, GPDMA1_Channel1_IRQn) == 0) {
+                              DMA_MEMORY_TO_PERIPH, GPDMA1_Channel1_IRQn) == 0 &&
+        dma_wait_setup(&s_ice_waiter, ICE_SPI)) {
         __HAL_LINKDMA(&hspi_ice, hdmarx, hdma_ice_rx);
         __HAL_LINKDMA(&hspi_ice, hdmatx, hdma_ice_tx);
-        dma_wait_setup(&s_ice_waiter, ICE_SPI);
         HAL_NVIC_SetPriority(SPI1_IRQn, configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY, 0);
         HAL_NVIC_EnableIRQ(SPI1_IRQn);
         s_ice_dma_ok = true;
@@ -1529,9 +1478,8 @@ SE_COLD void signal_engine_init(void) {
    Each is an idempotent opcode; nothing here touches PSRAM. */
 void signal_engine_fabric_to_idle(void) {
     /* An MCU reset switches the module on again (its enable has a pull-up) but leaves the FPGA as
-       it was, possibly with the module lines low.  Only a two-board pod ever sets that. */
-    if (module_link_board() && gw_caps()->module_lines_low && fpga_module_lines_low(false) != 0)
-        LOG_W("[sig] WARNING: the FPGA did not make the analog module's lines active\n");
+       it was. A newly configured parked image also needs an explicit release. */
+    if (gw_caps()->module_lines_low) module_on_gateware_reconfigured();
     spi_cmd_write(CMD_STOP_DAC, NULL, 0);          /* also leaves loop + PSRAM-replay mode */
     if (gw_caps()->capture_opcode_only) {
         uint8_t zero[10] = {0};                    /* CAPTURE with both counts 0 = abort */
@@ -1614,11 +1562,6 @@ static int dac_generate_common(const char *shape,
     fill(period, amplitude, offset);
     log_dac_samples(period);
 
-    /* DAC8551 is 16-bit: expand each 8-bit waveform sample into the high byte of a
-       16-bit value and load as little-endian byte pairs (2 bytes per sample; the
-       dac8551_engine reads two bytes per sample). */
-    for (uint32_t i = 0; i < period; i++)
-        sample_buf16[i] = (uint16_t)((uint16_t)sample_buf[i] << 8);
     if (fpga_load_wave((const uint8_t *)sample_buf16, period * 2u) != 0) return -1;
     if (fpga_start_dac(period, divider) != 0) return -1;
 
@@ -1651,7 +1594,7 @@ int dac_generate_sawtooth(float freq, uint8_t amplitude, uint8_t offset,
                                duration_ms, sample_rate_hz);
 }
 
-int dac_generate16(wave16_shape_t shape, float freq, double amp, double mid,
+int dac_generate16(int bipolar, wave16_shape_t shape, float freq, double amp, double mid,
                    uint32_t duration_ms, float sample_rate_hz) {
     if (freq <= 0.0f || !(fabs(amp) >= 0.5)) {
         LOG_W("[sig] ERROR: generate16 invalid params (freq=%ld mHz amp=%ld)\n",
@@ -1663,7 +1606,7 @@ int dac_generate16(wave16_shape_t shape, float freq, double amp, double mid,
     if (divider == 0 || period == 0) return -1;
 
     /* The table goes straight into the 16-bit buffer: no 8-bit step on the way. */
-    wave16_fill(shape, period, amp, mid, sample_buf16);
+    wave16_fill_mapped(bipolar, shape, period, amp, mid, sample_buf16);
     if (fpga_load_wave((const uint8_t *)sample_buf16, period * 2u) != 0) return -1;
     if (fpga_start_dac(period, divider) != 0) return -1;
     s_gen_on = true;
@@ -2052,7 +1995,7 @@ static void recover_to_loop(void) {
     if (ice40_load_image(0) == 0) ice40_switch_note_slave(true);
     else { ice40_switch_note_slave(false); (void)ice40_reflash_image(0); }
     s_wanted_image = 0;
-    sleep_ms(5);
+    sleep_min_ms(5);
     if (fpga_ping(INIT_PING_ATTEMPTS, &s_fpga_version) != 0) s_fpga_version = 0;
     s_fpga_features = signal_engine_fpga_features();
 }
@@ -2084,7 +2027,7 @@ static int fpga_warmboot_load(uint8_t image) {
             }
         }
     }
-    sleep_ms(5);
+    sleep_min_ms(5);
     fpga_ping(INIT_PING_ATTEMPTS, &s_fpga_version);
     s_fpga_features = signal_engine_fpga_features();
 
@@ -2298,8 +2241,6 @@ static int fill_wave16(const char *waveform, uint32_t n, uint8_t amplitude,
     else if (strcmp(waveform, "square")   == 0) fill_square(n, amplitude, offset);
     else if (strcmp(waveform, "sawtooth") == 0) fill_sawtooth(n, amplitude, offset);
     else return -1;
-    for (uint32_t i = 0; i < n; i++)
-        sample_buf16[i] = (uint16_t)((uint16_t)sample_buf[i] << 8);
     return 0;
 }
 
@@ -2390,8 +2331,9 @@ int measure_psram_start(const char *waveform, float freq, uint8_t amplitude,
          DAC_CLK/(dac_div+K) == HFOSC/cap_div,  and DAC_CLK = 2*HFOSC
          => dac_div = 2*cap_div - K.
        The ADC then captures exactly one played waveform period with no drift.
-       cap_div is floored at ADC_CAP_MIN_DIVIDER (>= 60), so dac_div stays >= DAC_MIN_DIVIDER. */
+       Keep cap_div >= 60 for the DAC/ADC measurement, so dac_div stays >= DAC_MIN_DIVIDER. */
     uint32_t cap_div = adc_divider_from_rate_hz(fs);
+    if (cap_div < ADC_DEFAULT_DIV) cap_div = ADC_DEFAULT_DIV;
     uint32_t two_cap = 2u * cap_div;
     s_dac_sclk24 = dac_fast_io();   /* measure's rates (<= the ADC's 400 kS/s) are 16 MHz rates */
     uint32_t dac_k   = dac_overhead();
@@ -2457,7 +2399,7 @@ static void seq_spin(uint32_t ticks);
 static int psram_read_settled(uint32_t addr, uint8_t *buf, uint32_t len, bool seq) {
     for (int attempt = 0; attempt < 3; attempt++) {
         if (seq) seq_spin(SEQ_ADC_READ_SETTLE_TICKS);
-        else sleep_ms(1);
+        else sleep_min_ms(1);
         psram_bus_acquire();
         int rc = psram_read(addr, buf, len);
         psram_bus_release();
@@ -2473,26 +2415,19 @@ static int psram_read_settled(uint32_t addr, uint8_t *buf, uint32_t len, bool se
     return -1;
 }
 
+/* STATUS snapshots CAP_BUSY (cap_active or writer not idle) with
+   CAP_DONE. The GPIO can instead show a trigger latch or another engine.
+   A busy writer stays pending under the existing capture deadline. Never
+   take the PSRAM bus merely because a spin count expired. */
+static bool capture_drained(uint8_t st) {
+    return (st & (STATUS_CAP_BUSY | STATUS_CAP_DONE)) == STATUS_CAP_DONE;
+}
+
 static int adc_poll(uint16_t *out16, size_t samples, bool seq) {
     uint8_t st = 0;
-    fpga_status_read(&st);
-    if (st & STATUS_CAP_DONE) {
+    if (fpga_status_read(&st) != 0) { (void)cap_overflowed(st, "capture"); return -1; }
+    if (capture_drained(st)) {
         if (cap_overflowed(st, "ADC PSRAM capture")) return -1;
-        /* CAP_DONE latches the instant the last sample is captured, but the
-           PSRAM writer may still be flushing its final tCEM chunk — BUSY stays
-           low until it goes idle.  Drain that (µs-scale, bounded) before we
-           grab the shared bus, otherwise tristating the writer mid-flush would
-           drop the last samples.  This is the only spin in the capture, and it
-           is the writer tail, not the (fully async) capture itself. */
-        uint32_t spin = 0;
-        while (!busy_read() && spin < 100000u) spin++;   /* ~µs flush; ~4 ms cap */
-        /* Settle: the v2 drain controller raises CAP_DONE only once the writer has
-           fully drained + idled, so BUSY is already high here and the flush spin
-           above is a no-op — unlike the old single-writer path where CAP_DONE fired
-           early and the spin gave the shared bus a real settle before the read-back.
-           A short explicit settle lets the iCE40's last QPI write / CS-deassert land
-           on the shared bus before the STM32 grabs it, else the first read-back
-           transaction races the hand-off and the OCTOSPI transfer errors. */
         /* Take the bus back and read the samples out of PSRAM (QPI, GPIO-CS,
            settle + retry), then hand it back so the iCE40 owns it again at idle. */
         int rc = psram_read_settled(s_adc_cap_base, (uint8_t *)out16, (uint32_t)(samples * 2u), seq);
@@ -2509,7 +2444,7 @@ static int adc_poll(uint16_t *out16, size_t samples, bool seq) {
         return 1;
     }
     if (time_reached(psram_cap_deadline)) {
-        LOG_E("[sig] ERROR: PSRAM capture timed out (CAP_DONE never set)\n");
+        LOG_E("[sig] ERROR: PSRAM capture timed out (capture did not drain)\n");
         return -1;
     }
     return 0;
@@ -2673,17 +2608,14 @@ uint32_t signal_engine_la_change_units(void) { return s_la_change_units; }
    1 = done (the shared bus is now held), 0 = running, -1 = timeout or an unresponsive iCE40. */
 int fpga_la_change_wait(void) {
     uint8_t st = 0;
-    fpga_status_read(&st);
-    if (st & STATUS_CAP_DONE) {
-        if (st & 0x80u) { (void)cap_overflowed(st, "LA change capture"); return -1; }
+    if (fpga_status_read(&st) != 0) { (void)cap_overflowed(st, "capture"); return -1; }
+    if (capture_drained(st)) {
         s_cap_overflowed = (st & STATUS_CAP_OVF) != 0;
-        uint32_t spin = 0;
-        while (!busy_read() && spin < 100000u) spin++;
         psram_bus_acquire();
         return 1;
     }
     if (time_reached(psram_cap_deadline)) {
-        LOG_E("[la] ERROR: change capture timed out (CAP_DONE never set)\n");
+        LOG_E("[la] ERROR: change capture timed out (capture did not drain)\n");
         return -1;
     }
     return 0;
@@ -2691,20 +2623,14 @@ int fpga_la_change_wait(void) {
 
 int fpga_la_capture_psram_wait(void) {
     uint8_t st = 0;
-    fpga_status_read(&st);
-    if (st & STATUS_CAP_DONE) {
+    if (fpga_status_read(&st) != 0) { (void)cap_overflowed(st, "capture"); return -1; }
+    if (capture_drained(st)) {
         if (cap_overflowed(st, "LA PSRAM capture")) return -1;
-        /* CAP_DONE latches at the last sample, but the writer may still be flushing
-           its final tCEM chunk — BUSY stays low until idle.  Drain that before we
-           grab the bus (same as adc_capture_psram_poll), then take the bus and hold
-           it for the chunked read-back. */
-        uint32_t spin = 0;
-        while (!busy_read() && spin < 100000u) spin++;
         psram_bus_acquire();
         return 1;
     }
     if (time_reached(psram_cap_deadline)) {
-        LOG_E("[la] ERROR: PSRAM LA capture timed out (CAP_DONE never set)\n");
+        LOG_E("[la] ERROR: PSRAM LA capture timed out (capture did not drain)\n");
         return -1;
     }
     return 0;
@@ -2732,19 +2658,14 @@ void fpga_la_psram_release(void) {
    read chunks, release. */
 int fpga_capture_psram_wait(void) {
     uint8_t st = 0;
-    fpga_status_read(&st);
-    if (st & STATUS_CAP_DONE) {
+    if (fpga_status_read(&st) != 0) { (void)cap_overflowed(st, "capture"); return -1; }
+    if (capture_drained(st)) {
         if (cap_overflowed(st, "capture")) return -1;
-        /* CAP_DONE latches at the last sample; the v2 drain controller only raises it
-           once the writer has fully drained + idled, but keep the bounded flush spin
-           for parity with the LA/ADC poll paths before grabbing the shared bus. */
-        uint32_t spin = 0;
-        while (!busy_read() && spin < 100000u) spin++;
         psram_bus_acquire();   /* hold the bus for the whole chunked read-back */
         return 1;
     }
     if (time_reached(psram_cap_deadline)) {
-        LOG_E("[sig] ERROR: capture timed out (CAP_DONE never set)\n");
+        LOG_E("[sig] ERROR: capture timed out (capture did not drain)\n");
         return -1;
     }
     return 0;
@@ -2881,10 +2802,9 @@ int fpga_dual_change_start(uint32_t adc_count, float adc_req_hz, size_t la_sampl
 int fpga_dual_capture_poll(uint16_t *out_adc, uint16_t adc_count,
                            uint16_t *out_la,  uint16_t la_count) {
     uint8_t st = 0;
-    fpga_status_read(&st);
-    if (st & STATUS_CAP_DONE) {
+    if (fpga_status_read(&st) != 0) { (void)cap_overflowed(st, "capture"); return -1; }
+    if (capture_drained(st)) {
         if (cap_overflowed(st, "capture")) return -1;
-        uint32_t spin = 0; while (!busy_read() && spin < 100000u) spin++;   /* writer flush */
         int rc = 0;
         if (adc_count && out_adc)
             rc |= psram_read_settled(s_adc_cap_base, (uint8_t *)out_adc, (uint32_t)adc_count * 2u, false);
@@ -2893,7 +2813,7 @@ int fpga_dual_capture_poll(uint16_t *out_adc, uint16_t adc_count,
         if (rc != 0) { LOG_E("[sig] capture PSRAM read-back failed\n"); return -1; }
         return 1;
     }
-    if (time_reached(psram_cap_deadline)) { LOG_E("[sig] capture timed out (CAP_DONE never set)\n"); return -1; }
+    if (time_reached(psram_cap_deadline)) { LOG_E("[sig] capture timed out (capture did not drain)\n"); return -1; }
     return 0;
 }
 
@@ -3146,10 +3066,11 @@ int fpga_seq_write(const uint8_t *b, unsigned len) {
         const uint32_t eot_ticks = SEQ_W_EOT_BASE_TICKS + n * SEQ_W_EOT_BYTE_TICKS;
         for (; i < n; i++) {   /* a longer frame (an ADC capture, 11 bytes): the rest as the FIFO drains */
             while (!(spi->SR & SPI_SR_TXP) && TIM5->CNT - t0 < eot_ticks) { }
+            if (TIM5->CNT - t0 >= eot_ticks) break;
             *(volatile uint8_t *)&spi->TXDR = p[i];
         }
-        bool done;
-        while (!(done = (spi->SR & SPI_SR_EOT) != 0u) && TIM5->CNT - t0 < eot_ticks) { }
+        bool done = false;
+        while (i == n && !(done = (spi->SR & SPI_SR_EOT) != 0u) && TIM5->CNT - t0 < eot_ticks) { }
         SEQ_W_STAMP(2, TIM5->CNT);
         spi->IFCR = SPI_IFCR_EOTC | SPI_IFCR_TXTFC;
         spi->CR1 &= ~SPI_CR1_SPE;

@@ -38,6 +38,7 @@ module engine_block #(
 
     // ---- the spare MCU-FPGA line (v70): hard timing, see strobe_apply ----
     input  wire         mcu_strobe,
+    input  wire [13:0]  la_half,     // second sample in the 48 MHz pair
 
     // ---- BUSY composition: each top OR's this into its own busy output, since
     //      the rest of the busy term (ADC capture / PSRAM idle) is version-specific.
@@ -148,14 +149,14 @@ module engine_block #(
 
     // ---- hard timing (v70): the armed frames replayed into cmd_dispatch on the mcu_strobe edge ----
     wire        strobe_arm_begin, strobe_ld_we, strobe_edge_stb, strobe_rd_adv;
-    wire [6:0]  strobe_edge_cfg;
+    wire [7:0]  strobe_edge_cfg;
     wire [7:0]  strobe_rd_byte;
     strobe_apply strobe_i (
         .clk(clk), .rst(rst), .strobe_in(mcu_strobe),
         .s_rx_byte(s_rx_byte), .s_rx_valid(s_rx_valid), .s_cs_active(s_cs_active),
         .d_rx_byte(rx_byte), .d_rx_valid(rx_valid), .d_cs_active(cs_active),
         .arm_begin(strobe_arm_begin), .ld_we(strobe_ld_we),
-        .edge_stb(strobe_edge_stb), .edge_cfg(strobe_edge_cfg), .la_levels(la_s2),
+        .edge_stb(strobe_edge_stb), .edge_cfg(strobe_edge_cfg), .la_levels(la_s2), .la_half(la_half),
         .cap_go(la_cap_start),
         .rd_adv(strobe_rd_adv), .rd_byte(strobe_rd_byte),
         .edge_sel(strobe_edge_sel), .edge_hit(strobe_edge_hit)
@@ -186,7 +187,7 @@ module engine_block #(
     wire [4:0]  spi_flags;
     wire [3:0]  spi_sck_ch, spi_mosi_ch, spi_miso_ch, spi_cs_ch_arg;
     wire [6:0]  spi_half;
-    wire        spi_mode, spi_busy, swd_cs_on, swd_cs_val;
+    wire        spi_mode, spi_busy, swd_cs_on, swd_cs_val, swd_cs_spi;
     wire [3:0]  swd_in_ch, swd_cs_ch;
     wire        swd_feed_q, q_cfg_stb;
     wire [5:0]  q_cfg_half;
@@ -449,7 +450,7 @@ module engine_block #(
     assign spi_mode = 1'b0; assign spi_busy = 1'b0; assign q_done = 8'd0; assign q_flags = 8'd0;
     assign swd_clk_ch = 4'd0; assign swd_clk_val = 1'b0; assign swd_clk_oe = 1'b0;
     assign swd_dio_ch = 4'd0; assign swd_dio_val = 1'b0; assign swd_dio_oe = 1'b0;
-    assign swd_in_ch = 4'd0; assign swd_cs_ch = 4'd0; assign swd_cs_val = 1'b1; assign swd_cs_on = 1'b0;
+    assign swd_in_ch = 4'd0; assign swd_cs_ch = 4'd0; assign swd_cs_val = 1'b1; assign swd_cs_on = 1'b0; assign swd_cs_spi = 1'b0;
 `else
 `ifdef HAS_DAC_LOOP
     localparam SWD_HAS_JTAG = 1;
@@ -474,7 +475,7 @@ module engine_block #(
         .spi_mode(spi_mode), .spi_busy(spi_busy), .q_done(q_done), .q_flags(q_flags),
         .clk_ch(swd_clk_ch), .clk_val(swd_clk_val), .clk_oe(swd_clk_oe),
         .dio_ch(swd_dio_ch), .dio_val(swd_dio_val), .dio_oe(swd_dio_oe),
-        .in_ch(swd_in_ch), .cs_ch(swd_cs_ch), .cs_val(swd_cs_val), .cs_on(swd_cs_on)
+        .in_ch(swd_in_ch), .cs_ch(swd_cs_ch), .cs_val(swd_cs_val), .cs_on(swd_cs_on), .cs_spi(swd_cs_spi)
     );
 `endif
 
@@ -490,7 +491,7 @@ module engine_block #(
         .swd_active(swd_armed),
         .swd_clk_ch(swd_clk_ch), .swd_clk_val(swd_clk_val), .swd_clk_oe(swd_clk_oe),
         .swd_dio_ch(swd_dio_ch), .swd_dio_val(swd_dio_val), .swd_dio_oe(swd_dio_oe),
-        .swd_cs_active(swd_cs_on), .swd_cs_ch(swd_cs_ch), .swd_cs_val(swd_cs_val),
+        .swd_cs_active(swd_cs_on), .swd_cs_spi(swd_cs_spi), .swd_cs_ch(swd_cs_ch), .swd_cs_val(swd_cs_val),
         .la(la), .la_in(la_in)
     );
 

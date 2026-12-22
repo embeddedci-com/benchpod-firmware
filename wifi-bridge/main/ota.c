@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "bridge.h"
+#include "uplink.h"
 #include "bridge_util.h"
 #include "esp_app_desc.h"
 #include "esp_log.h"
@@ -157,6 +158,16 @@ bwp_result_t ota_data(uint32_t offset, const uint8_t *data, size_t len, uint32_t
                 *msg = "not a benchpod-wifi-bridge image";
                 break;
             }
+#if CONFIG_BRIDGE_SWITCH
+            // An older pod-only or EMC application cannot restore the LAN management path.
+            uint32_t packed;
+            if (uplink_active() && (!bu_version_pack(version, &packed) || packed < 0x0107 ||
+                                    packed != s_sig.version || strspn(version, "0123456789.") != strlen(version))) {
+                r = BWP_E_OTA_WRONG_IMAGE;
+                *msg = "expected shared bridge firmware 0.1.7 or newer";
+                break;
+            }
+#endif
             ESP_LOGI(TAG, "image %s %s", project, version);
         }
         esp_err_t err = esp_ota_write(s_handle, data, len);
@@ -241,10 +252,14 @@ void ota_confirm(void)
     confirm("the pod");
 }
 
-#if CONFIG_BRIDGE_EMC_TEST
+#if CONFIG_BRIDGE_EMC_TEST || CONFIG_BRIDGE_SWITCH
 void ota_confirm_self(void)
 {
+#if CONFIG_BRIDGE_SWITCH
+    confirm("switch uplink and DHCP lease");
+#else
     confirm("itself (EMC test build: Ethernet started, first frame sent)");
+#endif
 }
 #endif
 

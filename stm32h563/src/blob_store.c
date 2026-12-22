@@ -16,6 +16,9 @@ static const struct {
     uint32_t    base;
     uint32_t    size;         /* header + data */
 } k_slots[BLOB_SLOT_COUNT] = {
+    [BLOB_SDO0] = { "sdo-loop", 0x080000u, 0x020000u },
+    [BLOB_SDO1] = { "sdo-deep", 0x0A0000u, 0x020000u },
+    [BLOB_SDO2] = { "sdo-emu",  0x0C0000u, 0x020000u },
     [BLOB_GW0] = { "gw0", 0x100000u, 0x040000u },
     [BLOB_GW1] = { "gw1", 0x140000u, 0x040000u },
     [BLOB_ESP] = { "esp", 0x200000u, 0x400000u },
@@ -44,7 +47,7 @@ static uint32_t    s_capacity;        /* W25Q bytes, from the last blob_store_lo
 /* A slot exists when its id is known and it fits the chip (the FW slot needs >= 7 MB). */
 static bool slot_ok(blob_id_t id)
 {
-    return id < BLOB_SLOT_COUNT && (id < BLOB_COUNT || k_slots[id].base + k_slots[id].size <= s_capacity);
+    return id != BLOB_BRIDGE && (unsigned)id < BLOB_SLOT_COUNT && k_slots[id].base + k_slots[id].size <= s_capacity;
 }
 
 uint32_t blob_slot_base(blob_id_t id)     { return id < BLOB_SLOT_COUNT ? k_slots[id].base : 0u; }
@@ -67,9 +70,6 @@ void blob_store_set_xip_listed(bool listed) { s_xip_listed = listed; }
 
 bool blob_listed(blob_id_t id)
 {
-#if defined(BENCHPOD_WIFI_BRIDGE)
-    if (id == BLOB_BRIDGE) return true;
-#endif
     if (id == BLOB_ESP) return s_esp_listed;
     if (id == BLOB_XIP || id == BLOB_XIP_PROG || id == BLOB_XIP_SEQ) return s_xip_listed;
     return id < BLOB_COUNT || id == BLOB_GW2;
@@ -188,7 +188,8 @@ int blob_store_read_extra(blob_id_t id, uint8_t *buf, size_t len)
 int blob_store_write_ext(blob_id_t id, uint32_t len, uint32_t version, const uint8_t sha256[32],
                          blob_src_fn src, void *ctx, const uint8_t *extra, size_t extra_len)
 {
-    if (!slot_ok(id) || !src || !sha256 || len == 0 || len > blob_slot_capacity(id) ||
+    /* The legacy C3 copy aliases live XIP and rollback slots. Read only. */
+    if (id == BLOB_ESP || !slot_ok(id) || !src || !sha256 || len == 0 || len > blob_slot_capacity(id) ||
         extra_len > BLOB_EXTRA_MAX) return -1;
     const uint32_t base = k_slots[id].base;
     const uint32_t data = base + BLOB_HDR_SIZE;
@@ -239,7 +240,7 @@ int blob_store_write_ext(blob_id_t id, uint32_t len, uint32_t version, const uin
 
 int blob_store_clear(blob_id_t id)
 {
-    if (!slot_ok(id)) return -1;
+    if (id == BLOB_ESP || !slot_ok(id)) return -1;
     memset(&s_info[id], 0, sizeof(s_info[id]));
     if (w25q_erase_sector(k_slots[id].base) != 0) {
         LOG_E("[blob] %s: erase failed\n", k_slots[id].name);

@@ -20,14 +20,20 @@ static dma_waiter_t *find_waiter(const void *instance)
     return NULL;
 }
 
-void dma_wait_setup(dma_waiter_t *w, void *instance)
+bool dma_wait_setup(dma_waiter_t *w, void *instance)
 {
+    for (int i = 0; i < s_reg_n; i++) {
+        if (s_reg[i] == w) return w->instance == instance && w->sem != NULL;
+        if (s_reg[i]->instance == instance) return false;
+    }
+    if (s_reg_n >= DMA_WAIT_MAX) return false;
+    if (!w->sem) w->sem = xSemaphoreCreateBinary();
+    if (!w->sem) return false;
     w->instance = instance;
-    w->result   = XFER_OK;
-    w->done     = false;
-    if (w->sem == NULL) w->sem = xSemaphoreCreateBinary();
-    for (int i = 0; i < s_reg_n; i++) if (s_reg[i] == w) return;  /* idempotent */
-    if (s_reg_n < DMA_WAIT_MAX) s_reg[s_reg_n++] = w;
+    w->result = XFER_OK;
+    w->done = false;
+    s_reg[s_reg_n++] = w;
+    return true;
 }
 
 bool dma_sched_ready(void)

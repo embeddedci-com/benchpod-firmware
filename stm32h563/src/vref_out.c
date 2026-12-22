@@ -63,6 +63,7 @@ static void set_up(bool up)
 /* A new reading: the rail-up decision, or nothing while the hold is on. */
 static void update_up(int mv)
 {
+    if (s_src == VREF_SRC_OFF) { set_up(false); return; }
     if (s_hold) {
         if (!vref_hold_over(s_src, setpoint(), mv, HAL_GetTick() - s_switched_ms)) return;
         s_hold = false;
@@ -85,6 +86,29 @@ void vref_out_init(void)
     if (!board_caps()->vref_out) return;
     __HAL_RCC_GPIOF_CLK_ENABLE();
     __HAL_RCC_GPIOG_CLK_ENABLE();
+    GPIO_InitTypeDef gp = {0};
+    if (board_caps()->j1_isolation) {
+        /* PG5 controls an inverting FET. MODE (PE0) low and PG5 low give
+           MODE low, PR1 high: off, as R257 and R256 already hold it. Each
+           output level is set before its MODER, MODE first. */
+        __HAL_RCC_GPIOE_CLK_ENABLE();
+        gp.Mode = GPIO_MODE_OUTPUT_PP;
+        gp.Pull = GPIO_NOPULL;
+        gp.Speed = GPIO_SPEED_FREQ_LOW;
+        gp.Pin = VREF_MODE_PIN;
+        HAL_GPIO_WritePin(VREF_MODE_PORT, VREF_MODE_PIN, GPIO_PIN_RESET);
+        HAL_GPIO_Init(VREF_MODE_PORT, &gp);
+        gp.Pin = VREF_SEL_PIN | VREF_5V_EN_PIN;
+        HAL_GPIO_WritePin(GPIOG, gp.Pin, GPIO_PIN_RESET);
+        HAL_GPIO_Init(GPIOG, &gp);
+        pin_mode(VREF_SENSE_PORT, VREF_SENSE_PIN, GPIO_MODE_ANALOG, GPIO_NOPULL);
+        s_src = VREF_SRC_OFF;
+        s_hold = false;
+        s_present = true;
+        (void)vref_out_measure_mv();
+        return;
+    }
+
     /* The 5 V switch off first (R209 already holds it off), then pin 21 on the bank. */
     sw_5v(false);
     pin_mode(VREF_5V_EN_PORT, VREF_5V_EN_PIN, GPIO_MODE_OUTPUT_PP, GPIO_NOPULL);
@@ -101,16 +125,49 @@ bool vref_out_present(void) { return s_present; }
 int vref_out_set_source(vref_src_t src)
 {
     if (!s_present) return -1;
-    if (src == s_src) return 0;
-    if (src == VREF_SRC_DUT) {
-        /* Both pod sources off: U68 stays off (it is, from the bank; from 5 V it goes off now), PR1
-           low points U67 at VIN2, which has no power.  The expanders go in reset before pin 21
-           stops following the bank, and no hold is needed: pin 21 is read before it counts as up. */
-        s_hold = false;
+    if (board_caps()->j1_isolation) {
+        if (src != VREF_SRC_BANK && src != VREF_SRC_5V && src != VREF_SRC_OFF) return -1;
+        if (src == s_src) return 0;
         set_up(false);
+        /* MODE low first: from 5 V that passes the higher input (still
+           VREF_5V), then PR1 high shuts U67 down, then U68 off. */
+        HAL_GPIO_WritePin(VREF_MODE_PORT, VREF_MODE_PIN, GPIO_PIN_RESET);
+        HAL_GPIO_WritePin(GPIOG, VREF_SEL_PIN, GPIO_PIN_RESET);
         sw_5v(false);
-        sel_5v();
-    } else if (src == VREF_SRC_5V) {
+        s_src = VREF_SRC_OFF;
+        s_hold = false;
+        s_state = VREF_OFF;
+        if (src == VREF_SRC_OFF) return 0;
+        /* R224/R225 and C289 take about 6.7 ms per time constant. Allow
+           decay and refuse missing ADC data or a pre-powered connector. */
+        sleep_ms(42);
+        /* A slow decay (a load, a bigger cap) gets more time: poll until the pin is low, bounded. */
+        int mv = vref_out_measure_mv();
+        for (unsigned waited = 42; mv > 200 && waited < 250; waited += 5) {
+            sleep_ms(5);
+            mv = vref_out_measure_mv();
+        }
+        if (mv < 0 || mv > 200) return -1;
+        if (src == VREF_SRC_5V) {
+            /* PR1 low before MODE high. Q3 lags PG5, so setting both at once
+               can pass MODE high with PR1 still high: the bank on pin 21
+               before 5 V. MODE low and PR1 low passes the higher input,
+               which is VREF_5V once U68 is up. */
+            sw_5v(true);
+            HAL_Delay(3);
+            HAL_GPIO_WritePin(GPIOG, VREF_SEL_PIN, GPIO_PIN_SET);
+            HAL_Delay(1);
+        }
+        HAL_GPIO_WritePin(VREF_MODE_PORT, VREF_MODE_PIN, GPIO_PIN_SET);
+        s_src = src;
+        s_switched_ms = HAL_GetTick();
+        s_hold = true;
+        s_late_said = false;
+        return 0;
+    }
+    if (src == s_src) return 0;
+    if (src != VREF_SRC_BANK && src != VREF_SRC_5V) return -1;
+    if (src == VREF_SRC_5V) {
         sw_5v(true);
         HAL_Delay(3);        /* the switch's soft start (datasheet, not measured), before U67 is pointed at it */
         sel_5v();
@@ -166,7 +223,7 @@ void vref_out_poll(uint32_t now_ms)
     s_next_ms = now_ms + VREF_POLL_MS;
     vref_state_t was = s_state;
     (void)vref_out_measure_mv();
-    if (s_state != was) {
+    if (s_state != was && s_src != VREF_SRC_OFF) {
         int set = setpoint();
         if (s_src == VREF_SRC_DUT && s_state == VREF_DUT_MISSING)
             LOG_W("[vref] pin 21 at %d mV: the DUT does not supply it (the pull resistors are off "

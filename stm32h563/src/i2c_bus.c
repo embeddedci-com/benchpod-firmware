@@ -33,6 +33,8 @@
 typedef struct {
     I2C_HandleTypeDef h;
     I2C_TypeDef      *inst;
+    TaskHandle_t volatile owner;
+    volatile HAL_StatusTypeDef result;
     GPIO_TypeDef     *scl_port;
     uint16_t          scl_pin;
     GPIO_TypeDef     *sda_port;
@@ -60,17 +62,10 @@ static i2c_ctx_t *bus_ctx(i2c_bus_id_t bus)
     return &s_bus[(unsigned)bus < I2C_BUS__COUNT ? bus : I2C_BUS_MAIN];
 }
 
-/* ---- transaction atomicity (fix for the I2C-on-the-worker-task regression) ---
- * All I2C now runs on the hw worker task, which the net task (same priority, time-sliced)
- * can preempt.  A cloud TLS handshake (mbedTLS bignum) hogs the net task for tens of
- * ms; if that lands mid-I2C-transaction on the worker, the blocking HAL_I2C poll
- * (20 ms wall-clock timeout) trips and leaves the peripheral half-done/BUSY-stuck
- * — which cascaded into "all I2C dead" until a lucky recovery.  Suspending the
- * scheduler around each transaction makes it atomic w.r.t. task switching (a few
- * hundred µs — SysTick still runs, so HAL_GetTick timeouts and a genuinely stuck
- * bus still bail out), so it can never be preempted mid-transfer. */
+/* The hardware worker owns both buses. Balance nested suspensions for the
+   pin mode changes and the polling fallback, even inside a suspended caller. */
 static inline void i2c_enter(void) {
-    if (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) vTaskSuspendAll();
+    if (xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) vTaskSuspendAll();
 }
 static inline void i2c_leave(void) {
     if (xTaskGetSchedulerState() == taskSCHEDULER_SUSPENDED) xTaskResumeAll();
@@ -184,7 +179,7 @@ static bool i2c_needs_bus_clear(i2c_ctx_t *b, HAL_StatusTypeDef st, bool timeout
     return !bc_get_sda(b) || !bc_get_scl(b);
 }
 
-/* After a failed transaction (inside i2c_enter/i2c_leave).
+/* After a failed transaction with the IRQs disarmed.
    NACK: PE disable→enable toggle, keeps pin/timing config and resets the state
    machine.  Stuck bus: full bus clear + HAL re-init. */
 static void i2c_recover(i2c_ctx_t *b, HAL_StatusTypeDef st, bool timeout_bit_counts)
@@ -291,17 +286,86 @@ int i2c_bus_clear_and_reinit(void)
     return rc;
 }
 
-/* Close a transaction: recover on failure, leave the atomic section, then log
-   (never printf with the scheduler suspended). */
-static int i2c_finish_ex(i2c_ctx_t *b, HAL_StatusTypeDef st, bool timeout_bit_counts)
+static int i2c_finish(i2c_ctx_t *b, HAL_StatusTypeDef st)
 {
-    if (st != HAL_OK) i2c_recover(b, st, timeout_bit_counts);
-    i2c_leave();
+    if (st != HAL_OK) i2c_recover(b, st, true);
     i2c_clear_log(b);
     return (st == HAL_OK) ? 0 : -1;
 }
 
-static int i2c_finish(i2c_ctx_t *b, HAL_StatusTypeDef st) { return i2c_finish_ex(b, st, true); }
+/* Do not suspend every task for a wire transfer. Byte service must continue
+   even when the net task is busy with TLS. Keep the HAL's repeated START,
+   reload and STOP state machines, and reserve notification 2 for completion. */
+#define I2C_NOTIFY 2u
+void I2C1_EV_IRQHandler(void) { HAL_I2C_EV_IRQHandler(&s_bus[I2C_BUS_MAIN].h); }
+void I2C1_ER_IRQHandler(void) { HAL_I2C_ER_IRQHandler(&s_bus[I2C_BUS_MAIN].h); }
+void I2C2_EV_IRQHandler(void) { HAL_I2C_EV_IRQHandler(&s_bus[I2C_BUS_MODULE].h); }
+void I2C2_ER_IRQHandler(void) { HAL_I2C_ER_IRQHandler(&s_bus[I2C_BUS_MODULE].h); }
+
+static void i2c_complete(I2C_HandleTypeDef *h, HAL_StatusTypeDef result)
+{
+    i2c_ctx_t *b = &s_bus[h->Instance == I2C1 ? I2C_BUS_MAIN : I2C_BUS_MODULE];
+    TaskHandle_t task = b->owner;
+    if (!task || &b->h != h) return;
+    b->result = result;
+    b->owner = NULL;
+    BaseType_t woke = pdFALSE;
+    vTaskNotifyGiveIndexedFromISR(task, I2C_NOTIFY, &woke);
+    portYIELD_FROM_ISR(woke);
+}
+void HAL_I2C_MasterTxCpltCallback(I2C_HandleTypeDef *h) { i2c_complete(h, HAL_OK); }
+void HAL_I2C_MasterRxCpltCallback(I2C_HandleTypeDef *h) { i2c_complete(h, HAL_OK); }
+void HAL_I2C_MemRxCpltCallback(I2C_HandleTypeDef *h) { i2c_complete(h, HAL_OK); }
+void HAL_I2C_ErrorCallback(I2C_HandleTypeDef *h) { i2c_complete(h, HAL_ERROR); }
+
+static bool i2c_can_wait(void)
+{
+    return xTaskGetSchedulerState() == taskSCHEDULER_RUNNING && !__get_BASEPRI() && !__get_PRIMASK();
+}
+
+static int i2c_transfer(i2c_ctx_t *b, uint16_t addr, uint8_t *buf, uint16_t len,
+                        bool read, uint16_t mem, uint16_t width)
+{
+    const IRQn_Type ev = b->inst == I2C1 ? I2C1_EV_IRQn : I2C2_EV_IRQn;
+    const IRQn_Type er = b->inst == I2C1 ? I2C1_ER_IRQn : I2C2_ER_IRQn;
+    (void)ulTaskNotifyTakeIndexed(I2C_NOTIFY, pdTRUE, 0);
+    NVIC_SetPriority(ev, configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY);
+    NVIC_SetPriority(er, configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY);
+    NVIC_ClearPendingIRQ(ev);
+    NVIC_ClearPendingIRQ(er);
+    b->owner = xTaskGetCurrentTaskHandle();
+    b->result = HAL_TIMEOUT;
+    HAL_StatusTypeDef st;
+    /* Do not let TLS preempt us between START and enabling byte service. */
+    taskENTER_CRITICAL();
+    if (width) st = HAL_I2C_Mem_Read_IT(&b->h, addr, mem, width, buf, len);
+    else if (read) st = HAL_I2C_Master_Receive_IT(&b->h, addr, buf, len);
+    else st = HAL_I2C_Master_Transmit_IT(&b->h, addr, buf, len);
+    if (st == HAL_OK) {
+        NVIC_EnableIRQ(er);
+        NVIC_EnableIRQ(ev);
+    }
+    const TickType_t start = xTaskGetTickCount();
+    taskEXIT_CRITICAL();
+    if (st == HAL_OK) {
+        const TickType_t limit = pdMS_TO_TICKS(I2C_TIMEOUT_MS) + 1u;
+        const TickType_t elapsed = xTaskGetTickCount() - start;
+        if (elapsed < limit) (void)ulTaskNotifyTakeIndexed(I2C_NOTIFY, pdTRUE, limit - elapsed);
+    }
+    /* A completion racing the timeout wins until both vectors are masked.
+       No ISR may touch the caller's buffer after this point. PE alone does
+       not reset the interrupt enables on a failed transfer. */
+    NVIC_DisableIRQ(ev);
+    NVIC_DisableIRQ(er);
+    b->owner = NULL;
+    if (st == HAL_OK) st = b->result;
+    b->inst->CR1 &= ~(I2C_CR1_TXIE | I2C_CR1_RXIE | I2C_CR1_STOPIE | I2C_CR1_TCIE |
+                      I2C_CR1_NACKIE | I2C_CR1_ERRIE);
+    if (st == HAL_TIMEOUT) __HAL_I2C_DISABLE(&b->h);
+    NVIC_ClearPendingIRQ(ev);
+    NVIC_ClearPendingIRQ(er);
+    return i2c_finish(b, st);
+}
 
 /* i2c_bus_seq_start / _poll (i2c_bus.h). The HAL handle stays READY: every HAL transfer writes CR2 again. */
 static struct { const uint8_t *p; uint8_t left; } s_seq;
@@ -342,10 +406,14 @@ int i2c_bus_write_on(i2c_bus_id_t bus, uint8_t addr, const uint8_t *buf, size_t 
 {
     i2c_ctx_t *b = bus_ctx(bus);
     if (b->h.Instance == NULL || b->held_low) return -1;   /* never brought up (the module bus, off digital v3r3) */
+    if (len > UINT16_MAX || (len && !buf)) return -1;
+    if (len && i2c_can_wait())
+        return i2c_transfer(b, (uint16_t)(addr << 1), (uint8_t *)buf, (uint16_t)len, false, 0, 0);
     i2c_enter();
     HAL_StatusTypeDef st = HAL_I2C_Master_Transmit(&b->h, (uint16_t)(addr << 1),
                                                    (uint8_t *)buf, (uint16_t)len,
                                                    I2C_TIMEOUT_MS);
+    i2c_leave();
     return i2c_finish(b, st);
 }
 
@@ -353,9 +421,13 @@ int i2c_bus_read_on(i2c_bus_id_t bus, uint8_t addr, uint8_t *buf, size_t len)
 {
     i2c_ctx_t *b = bus_ctx(bus);
     if (b->h.Instance == NULL || b->held_low) return -1;
+    if (len > UINT16_MAX || (len && !buf)) return -1;
+    if (len && i2c_can_wait())
+        return i2c_transfer(b, (uint16_t)(addr << 1), buf, (uint16_t)len, true, 0, 0);
     i2c_enter();
     HAL_StatusTypeDef st = HAL_I2C_Master_Receive(&b->h, (uint16_t)(addr << 1),
                                                   buf, (uint16_t)len, I2C_TIMEOUT_MS);
+    i2c_leave();
     return i2c_finish(b, st);
 }
 
@@ -366,13 +438,18 @@ int i2c_bus_write_read_on(i2c_bus_id_t bus, uint8_t addr, const uint8_t *wbuf, s
        24C32) is a repeated-start Mem_Read; anything else is two discrete transfers. */
     i2c_ctx_t *b = bus_ctx(bus);
     if (b->h.Instance == NULL || b->held_low) return -1;
+    if (wlen && !wbuf) return -1;
     if (wlen == 1 || wlen == 2) {
         uint16_t mem = (wlen == 1) ? wbuf[0] : (uint16_t)((wbuf[0] << 8) | wbuf[1]);
+        if (rlen > UINT16_MAX || (rlen && !rbuf)) return -1;
+        if (rlen && i2c_can_wait())
+            return i2c_transfer(b, (uint16_t)(addr << 1), rbuf, (uint16_t)rlen, true, mem, wlen == 1 ? I2C_MEMADD_SIZE_8BIT : I2C_MEMADD_SIZE_16BIT);
         i2c_enter();
         HAL_StatusTypeDef st = HAL_I2C_Mem_Read(&b->h, (uint16_t)(addr << 1), mem,
                                                 wlen == 1 ? I2C_MEMADD_SIZE_8BIT
                                                           : I2C_MEMADD_SIZE_16BIT,
                                                 rbuf, (uint16_t)rlen, I2C_TIMEOUT_MS);
+        i2c_leave();
         return i2c_finish(b, st);
     }
     if (i2c_bus_write_on(bus, addr, wbuf, wlen) != 0) return -1;
@@ -383,9 +460,11 @@ bool i2c_bus_probe_on(i2c_bus_id_t bus, uint8_t addr)
 {
     i2c_ctx_t *b = bus_ctx(bus);
     if (b->h.Instance == NULL || b->held_low) return false;
-    i2c_enter();
+    /* Address-only AUTOEND needs no byte service. STOP stays latched across preemption. */
     HAL_StatusTypeDef st = HAL_I2C_IsDeviceReady(&b->h, (uint16_t)(addr << 1), 2, I2C_TIMEOUT_MS);
-    return i2c_finish_ex(b, st, false) == 0;
+    if (st != HAL_OK) i2c_recover(b, st, false);
+    i2c_clear_log(b);
+    return st == HAL_OK;
 }
 
 int i2c_bus_write(uint8_t addr, const uint8_t *buf, size_t len)
@@ -429,7 +508,7 @@ static analog_path_t s_path = ANALOG_PATH_OFF;   /* the last path that moved the
 /* The last path set (any switch) and when it changed or K5 moved: an adc_read settles only what is left of
    ADC_ROUTE_SETTLE_MS since (a read on an unchanged route, or after a DAC level change, does not wait). */
 static int8_t   s_set_path = -1;
-static uint32_t s_route_ms;
+static uint64_t s_route_us;
 /* Where U55/U58 sit: the main bus on the one-piece analog boards, the module bus (I2C2) when the
    analog section is a plug-in module (module_link.h).  Set once at boot, before
    analog_switch_init(). */
@@ -463,6 +542,30 @@ static uint8_t u58_reg(bool cal1, bool cal2, bool current_in, bool cal_path)
 
 static uint8_t u58_bit(uint8_t m) { return (s_u58_out & m) != 0; }
 
+/* Write the latch first. After a module reset the power-on latch is 0xff,
+   so enabling outputs first could energise both calibration relays. */
+static int u58_write(uint8_t out)
+{
+    int rc = ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_OUTPUT, out);
+    if (rc) return rc;
+    return ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_CONFIG, (uint8_t)~u58_mask());
+}
+
+static int u58_apply(uint8_t next)
+{
+    static uint8_t last = U58_UNKNOWN;
+    static bool busy;
+    /* sleep_ms yields. A second writer must not make a contact during release. */
+    if (__atomic_test_and_set(&busy, __ATOMIC_ACQUIRE)) return -1;
+    uint8_t previous = last;
+    int rc = analog_u58_apply(&last, next, u58_write, sleep_ms);
+    /* A raw cal_switch can move K1/K2 behind the cached ADC route. Start
+       the normal settling interval again when that path is next selected. */
+    if (rc || ((previous ^ next) & U58_CAL_MASK)) s_set_path = -1;
+    __atomic_clear(&busy, __ATOMIC_RELEASE);
+    return rc;
+}
+
 void analog_switch_init(void)
 {
     /* Drive the output register LOW *before* switching pins to outputs, so the
@@ -481,8 +584,7 @@ void analog_switch_init(void)
     s_low_auto = false;
     s_low_hw = board_caps()->analog.adc_low_range;
     s_shunt_100r = board_caps()->analog.current_in_100r;
-    ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_OUTPUT, 0x00);
-    ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_CONFIG, (uint8_t)~u58_mask());
+    (void)u58_apply(0);
 }
 
 int ana14_set(bool on)
@@ -493,8 +595,7 @@ int ana14_set(bool on)
     const uint8_t was_out = s_u58_out;
     s_ana14 = on;
     s_u58_out = u58_reg(u58_bit(0x01u), u58_bit(0x02u), u58_bit(0x04u), u58_bit(0x08u));
-    (void)ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_CONFIG, (uint8_t)~u58_mask());
-    const int rc = ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_OUTPUT, s_u58_out);
+    const int rc = u58_apply(s_u58_out);
     if (rc != 0) { s_ana14 = was; s_u58_out = was_out; }
     return rc;
 }
@@ -538,12 +639,11 @@ int calsw_set(bool cal1, bool cal2, bool current_in, bool cal_path)
     }
     /* v3r2 keeps P4 (ANA14_EN) as it is, module v3r4 P5 (K5); s_ana14 and s_low are only ever
        set there. */
-    s_u58_out = u58_reg(cal1, cal2, current_in, cal_path);
-    /* Re-assert the direction (P0..P3 = outputs, P4 too on v3r2) in case the power-on config
-       write didn't take — otherwise the output write drives nothing and the
-       relays never energise. */
-    (void)ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_CONFIG, (uint8_t)~u58_mask());
-    return ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_OUTPUT, s_u58_out);
+    uint8_t next = u58_reg(cal1, cal2, current_in, cal_path);
+    int rc = u58_apply(next);
+    /* Never replay a failed selection on a later supply or range update. */
+    s_u58_out = rc ? (next & ~U58_CAL_MASK) : next;
+    return rc;
 }
 
 ana_5v5_t ana_5v5_read(void)
@@ -642,18 +742,26 @@ static int path_set(analog_path_t path, bool ranged)
         r |= dacmux_set_ctrl2(sw.ctrl2_en, sw.ctrl2_sel);
     }
     if (sw.relays) r |= calsw_set(sw.cal1, sw.cal2, sw.current_in, sw.cal_path);
-    else if (k5_moved) r |= ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_OUTPUT, s_u58_out);
+    else if (k5_moved) r |= u58_apply(s_u58_out);
     if (sw.relays) s_path = path;
-    if (k5_moved || s_set_path != (int8_t)path) { s_set_path = (int8_t)path; s_route_ms = HAL_GetTick(); }
-    if (k5_moved) sleep_ms(ADC_RANGE_SETTLE_MS);
+    /* A failed write can leave the latch in either state. Even a retry of
+       the same route must settle from the successful write. */
+    if (r) s_set_path = -1;
+    else if (k5_moved || s_set_path != (int8_t)path) {
+        s_set_path = (int8_t)path;
+        s_route_us = time_us_64();
+    }
+    if (k5_moved) sleep_min_ms(ADC_RANGE_SETTLE_MS);
     return r;
 }
 
 uint32_t analog_path_settle_ms(void)
 {
     if (s_set_path < 0) return ADC_ROUTE_SETTLE_MS;
-    const uint32_t d = HAL_GetTick() - s_route_ms;
-    return d >= ADC_ROUTE_SETTLE_MS ? 0u : ADC_ROUTE_SETTLE_MS - d;
+    /* Subtract before rounding so crossing a tick never credits a full ms. */
+    const uint64_t elapsed = time_us_64() - s_route_us;
+    if (elapsed > ADC_ROUTE_SETTLE_MS * 1000u) return 0u;
+    return ADC_ROUTE_SETTLE_MS - (uint32_t)(elapsed ? elapsed - 1u : 0u) / 1000u;
 }
 
 int analog_path_set(analog_path_t path) { return path_set(path, false); }
@@ -680,9 +788,8 @@ int adc_range_set(adc_range_t r)
     }
     s_low_auto = false;                                 /* the caller's choice from now on */
     if (!low_range_shadow(low)) return 0;
-    (void)ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_CONFIG, (uint8_t)~u58_mask());
-    int rc = ana_write(I2C_ADDR_TCA9554_ANASW, TCA_REG_OUTPUT, s_u58_out);
-    sleep_ms(ADC_RANGE_SETTLE_MS);   /* K5: 1.4 ms operate / 1.3 ms release, then the divider RC */
+    int rc = u58_apply(s_u58_out);
+    sleep_min_ms(ADC_RANGE_SETTLE_MS);   /* K5: 1.4 ms operate / 1.3 ms release, then the divider RC */
     return rc == 0 ? 0 : -3;
 }
 

@@ -60,17 +60,19 @@ const char *ota_begin_gate(ota_owner_t who) {
 
 /* Build+send an ota status reply: {state,received,size,owner,error}. */
 static void ota_reply(int conn_id) {
-    char resp[480];
+    char resp[560];
+    unsigned remaining;
+    const char *service = fw_boot_log_status(&remaining);
     char owner[16];
     bp_emit_t e;
     bp_emit_init(&e, resp, sizeof(resp));
     bp_emit(&e, "{\"status\":\"ok\",\"data\":{\"state\":\"%s\",\"target\":\"%s\",\"received\":%lu,"
-                "\"size\":%lu,\"frames_seen\":%lu,\"sig\":\"%s\",\"sig_key\":\"%s\",\"owner\":\"%s\",\"fw_boot\":\"%s\",\"blobs_stale\":%s,\"sig_policy\":\"%s\",\"loader_version\":%lu,\"loader_update\":\"%s\",\"error\":",
+                "\"size\":%lu,\"frames_seen\":%lu,\"sig\":\"%s\",\"sig_key\":\"%s\",\"owner\":\"%s\",\"fw_boot\":\"%s\",\"blobs_stale\":%s,\"sig_policy\":\"%s\",\"loader_version\":%lu,\"loader_update\":\"%s\",\"log_free\":%u,\"log_service\":\"%s\",\"error\":",
             ota_state_str(), ota_target_name(ota_target()),
             (unsigned long)ota_received(), (unsigned long)ota_size(),
             (unsigned long)cloud_client_ota_frames_seen(), ota_sig_result(), ota_sig_key_id(),
             ota_owner_tag(ota_owner(), owner, sizeof(owner)), fw_boot_state(), fw_boot_blobs_stale() ? "true" : "false",
-            sig_lock_policy_name(), (unsigned long)fw_boot_loader_version(), fw_boot_loader_update_state());
+            sig_lock_policy_name(), (unsigned long)fw_boot_loader_version(), fw_boot_loader_update_state(), remaining, service);
     bp_emit_jstr(&e, ota_error());
     bp_emit_raw(&e, "}}\n");
     if (!bp_emit_ok(&e)) { bp_err_reply_too_large(conn_id); return; }
@@ -198,8 +200,9 @@ void handle_ota_commit(int conn_id, const char *json) {
 /* {"cmd":"blob_status"} — what each W25Q slot holds (cached headers, no bus access). */
 void handle_blob_status(int conn_id, const char *json) {
     (void)json;
-    /* ~175 B per slot: gw0, gw1, gw2, esp (+ bridge) need ~900 B; 768 was sized before gw2. */
-    static char resp[1280];
+    /* Three GW, three XIP, ESP and bridge, including full SHA-256 and
+       decimal versions. Keep room for all eight even during an upgrade. */
+    static char resp[8 * 176 + 64];
     bp_emit_t e;
     bp_emit_init(&e, resp, sizeof(resp));
     bp_emit_raw(&e, "{\"status\":\"ok\",\"data\":{\"blobs\":[");

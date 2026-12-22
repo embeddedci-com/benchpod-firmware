@@ -388,20 +388,27 @@ static void test_v4_auto(void) {
     release_all();
     la_pins_set_dir(3, LA_DIR_UNKNOWN);
 
-    /* SPI: 2.2k on clock and data above 1 MHz only; CS 10k, MISO none */
-    la_pins_set_spi_hz(1000000);
-    claim1(LA_FN_SPI_SCK, LA_GPIO_NONE, 1); claim1(LA_FN_SPI_MOSI, LA_GPIO_NONE, 2);
-    claim1(LA_FN_SPI_MISO, LA_GPIO_NONE, 3); claim1(LA_FN_SPI_CS, LA_GPIO_NONE, 4);
-    CHECK(la_pull_asked_str(1) == PULL_STR_10K && la_pull_asked_str(2) == PULL_STR_10K, "SPI at 1 MHz: 10k");
-    release_all();
-    la_pins_set_spi_hz(4000000);
-    claim1(LA_FN_SPI_SCK, LA_GPIO_NONE, 1); claim1(LA_FN_SPI_MOSI, LA_GPIO_NONE, 2);
-    claim1(LA_FN_SPI_MISO, LA_GPIO_NONE, 3); claim1(LA_FN_SPI_CS, LA_GPIO_NONE, 4);
-    CHECK(la_pull_asked_str(1) == PULL_STR_2K2 && la_pull_asked_str(2) == PULL_STR_2K2, "SPI at 4 MHz: SCK and MOSI 2.2k");
-    CHECK(la_pull_asked(3) == LA_PULL_NONE, "SPI: MISO high-Z");
-    CHECK(la_pull_asked(4) == LA_PULL_UP && la_pull_asked_str(4) == PULL_STR_10K, "SPI: CS 10k");
-    la_pins_set_spi_hz(0);
-    release_all();
+    /* Reclaim the same pins on both sides of the boundary. */
+    const uint32_t rates[] = { 1000000, 4000000, 4000001, 6000000, 200000 };
+    for (unsigned i = 0; i < sizeof rates / sizeof rates[0]; ++i) {
+        pull_str_t expected = (i == 2 || i == 3) ? PULL_STR_BOTH : PULL_STR_2K2;
+        la_pins_set_spi_hz(rates[i]);
+        claim1(LA_FN_SPI_SCK, LA_GPIO_NONE, 1); claim1(LA_FN_SPI_MOSI, LA_GPIO_NONE, 2);
+        claim1(LA_FN_SPI_MISO, LA_GPIO_NONE, 3); claim1(LA_FN_SPI_CS, LA_GPIO_NONE, 4);
+        CHECK(la_pull_asked_str(1) == expected && la_pull_asked_str(2) == expected, "SPI clock and MOSI");
+        CHECK(la_pull_asked(3) == LA_PULL_NONE, "SPI MISO high-Z");
+        CHECK(la_pull_asked(4) == LA_PULL_UP && la_pull_asked_str(4) == expected, "SPI CS");
+        pull_str_t str;
+        CHECK(!la_pins_pull_auto(1, 3300, &str) && !la_pins_pull_auto(4, 1800, &str), "SPI outside 5 V");
+        la("{\"cmd\":\"la_pull\",\"la\":1,\"pull\":\"off\"}");
+        la("{\"cmd\":\"la_pull\",\"la\":4,\"pull\":\"up\",\"strength\":\"10k\"}");
+        CHECK(la_pull_asked(1) == LA_PULL_NONE && la_pull_asked_str(4) == PULL_STR_10K, "SPI overrides");
+        la("{\"cmd\":\"la_pull\",\"la\":1,\"pull\":\"auto\"}");
+        la("{\"cmd\":\"la_pull\",\"la\":4,\"pull\":\"auto\"}");
+        CHECK(la_pull_asked_str(1) == expected && la_pull_asked_str(4) == expected, "SPI auto restored");
+        la_pins_set_spi_hz(0);
+        release_all();
+    }
     CHECK(la_pull_mask_now() == 0, "SPI session over: all pulls off");
 
     /* an explicit pull always wins, "off" included, until the host gives the channel back */
@@ -500,51 +507,20 @@ static void test_la_voltage(void) {
 /* la_voltage "vref": pin 21 from the DUT (digital v4) or from the pod. */
 static void test_la_voltage_vref(void) {
     printf("  la_voltage vref\n");
-    /* a board without pin 21: dut is refused, pod is a no-op */
-    board(BOARD_REV_V3);
-    la_voltage("{\"cmd\":\"la_voltage\",\"mv\":3300,\"vref\":\"dut\"}");
-    REPLY("err:pin 21 from the DUT needs a digital v4 pod");
-    la_voltage("{\"cmd\":\"la_voltage\",\"mv\":3300,\"vref\":\"pod\"}");
-    REPLY("ok:{\"mv\":3300,\"st\":1,\"readback_mv\":3290}");
-
     board(BOARD_REV_V4);
-    g_src = VREF_SRC_BANK; g_dut_rc = 0; g_vref_calls = 0; g_restored = -1;
-    la_voltage("{\"cmd\":\"la_voltage\",\"mv\":3300,\"vref\":\"x\"}");
-    REPLY("err:vref must be pod or dut");
-    /* accepted: the voltage, then the source */
+    g_io = g_vccio = LA_VCCIO_3V3;
+    g_src = VREF_SRC_BANK; g_vref_calls = 0; g_restored = -1;
     la_voltage("{\"cmd\":\"la_voltage\",\"mv\":1800,\"vref\":\"dut\"}");
-    REPLY("ok:{\"mv\":1800,\"st\":1,\"readback_mv\":3290,\"vref_out\":{\"mv\":3300}}");
-    CHECK(g_src == VREF_SRC_DUT && g_io == LA_VCCIO_1V8, "dut taken with 1.8 V");
-    /* the source alone, with the voltage that is set */
+    REPLY("err:" VREF_OUTPUT_ONLY);
     la_voltage("{\"cmd\":\"la_voltage\",\"vref\":\"dut\"}");
-    CHECK(strncmp(g_reply, "ok:", 3) == 0, "dut alone: %s", g_reply);
-    /* 5 V is the pod's source */
-    la_voltage("{\"cmd\":\"la_voltage\",\"mv\":5000}");
-    CHECK(strncmp(g_reply, "err:5 V I/O is supplied by the pod", 34) == 0 && g_io == LA_VCCIO_1V8, "5 V while dut: %s", g_reply);
+    REPLY("err:" VREF_OUTPUT_ONLY);
     la_voltage("{\"cmd\":\"la_voltage\",\"mv\":5000,\"vref\":\"dut\"}");
-    CHECK(strncmp(g_reply, "err:5 V I/O is supplied by the pod", 34) == 0, "5 V with dut: %s", g_reply);
-    /* back to the pod, with 5 V in the same command */
-    la_voltage("{\"cmd\":\"la_voltage\",\"mv\":5000,\"vref\":\"pod\"}");
-    CHECK(strncmp(g_reply, "ok:{\"mv\":5000", 13) == 0 && g_src == VREF_SRC_BANK, "pod with 5 V: %s", g_reply);
-    la_voltage("{\"cmd\":\"la_voltage\",\"vref\":\"dut\"}");
-    CHECK(strncmp(g_reply, "err:5 V I/O is supplied by the pod", 34) == 0, "dut alone at 5 V: %s", g_reply);
-    g_vccio = g_io = LA_VCCIO_3V3;
-
-    /* the DUT does not supply it: BP0096 with the reading, the previous voltage back */
-    g_src = VREF_SRC_BANK; g_dut_rc = -3; g_vref_mv = 480; g_io = g_vccio = LA_VCCIO_3V3; g_restored = -1;
-    la_voltage("{\"cmd\":\"la_voltage\",\"mv\":1800,\"vref\":\"dut\"}");
-    CHECK(g_code == BP_E_VREF_DUT_MISSING && strcmp(g_arg0, "480") == 0, "BP0096 (%d %s)", g_code, g_arg0);
-    CHECK(g_restored == LA_VCCIO_3V3 && g_io == LA_VCCIO_3V3 && g_src == VREF_SRC_BANK, "previous voltage restored");
-    g_restored = -1;
-    la_voltage("{\"cmd\":\"la_voltage\",\"vref\":\"dut\"}");
-    CHECK(g_code == BP_E_VREF_DUT_MISSING && g_restored == -1, "BP0096 without a voltage change");
-
-    /* the first LA use applying a profile's "vref":"dut" with nothing on pin 21 (la_voltage_from_profile
-       noted it): the LA operation is refused with BP0096, not the misleading BP0001 */
-    la_voltage_note_vref_missing(480);
+    REPLY("err:" VREF_OUTPUT_ONLY);
+    CHECK(g_io == LA_VCCIO_3V3 && g_src == VREF_SRC_BANK && !g_vref_calls && g_restored == -1, "no switching");
+    la_voltage_note_external(true);
     la_voltage_refuse(0);
-    CHECK(g_code == BP_E_VREF_DUT_MISSING && strcmp(g_arg0, "480") == 0, "profile vref dut: BP0096 (%d %s)", g_code, g_arg0);
-    la_voltage_note_vref_missing(-1);
+    REPLY("err:" VREF_OUTPUT_ONLY);
+    la_voltage_note_external(false);
     la_voltage_refuse(0);
     CHECK(g_code == BP_E_LA_VOLTAGE_NOT_SET, "no voltage, no DUT rail issue: BP0001 (%d)", g_code);
 
@@ -553,7 +529,7 @@ static void test_la_voltage_vref(void) {
     uint8_t p = 4;
     la_pins_claim(LA_FN_GPIO, LA_GPIO_OUTPUT, 0, &p, 1);
     la_voltage("{\"cmd\":\"la_voltage\",\"vref\":\"dut\"}");
-    CHECK(strncmp(g_reply, "err:", 4) == 0 && strstr(g_reply, "LA4") != NULL && g_src == VREF_SRC_BANK,
+    CHECK(strncmp(g_reply, "err:", 4) == 0 && strstr(g_reply, "VREF OUT") != NULL && g_src == VREF_SRC_BANK,
           "pin in use: %s", g_reply);
     la_voltage("{\"cmd\":\"la_voltage\",\"vref\":\"pod\"}");
     CHECK(strncmp(g_reply, "ok:", 3) == 0, "pod again is a no-op: %s", g_reply);

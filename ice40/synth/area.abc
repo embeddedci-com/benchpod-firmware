@@ -1,0 +1,1 @@
+&scorr; &sweep; &dc2; &dch -f -r; &ps; &if -W 250 -v -F 3 -A 4; &mfs

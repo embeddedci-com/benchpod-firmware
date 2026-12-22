@@ -70,6 +70,7 @@ typedef struct {
 /* Set the termination GPIO to a safe default (off) and mark CAN down.  Called
    once at boot; does NOT bring up FDCAN (that happens lazily on can_configure). */
 void can_bus_init(void);
+void can_transceiver_set(bool normal);
 
 /* Bring up FDCAN1 with the given bitrate + mode and (re)apply termination.
    data_bitrate = 0: classic CAN.  data_bitrate > 0: CAN FD, with bit-rate
@@ -113,6 +114,8 @@ int  can_get_status(can_status_t *out);
    is disabled — it is a plain GPIO (PA4 -> U24).  Returns 0. */
 int  can_set_term(bool on);
 bool can_get_term(void);
+/* True while FDCAN is started (a CAN session is open). */
+bool can_is_enabled(void);
 
 /* ---- Autonomous responder (ECU simulation) ------------------------------
  * The firmware watches every received frame and, when one matches a rule's

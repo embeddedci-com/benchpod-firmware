@@ -87,8 +87,12 @@ int seq_cap_plan(seq_cap_t *c, const seq_cap_facts_t *f, int64_t first_win_ns, u
         c->la_div = c->la_req_hz ? div_of(c->la_req_hz, min_div) : min_div;
     }
     if (c->adc_on) {
-        if (c->adc_req_hz > 400500u) return refuse(reason, rcap, "rate", msg, mcap, "capture: the ADC runs at most 400000 S/s");
-        c->adc_div = c->adc_req_hz ? div_of(c->adc_req_hz, SEQ_CAP_ADC_MIN_DIV) : SEQ_CAP_ADC_MIN_DIV;
+        const bool fast = gw >= ADC_FAST_MIN_GW;
+        if (c->adc_req_hz > (fast ? 444444u : 400500u))
+            return refuse(reason, rcap, "rate", msg, mcap, fast ? "capture: ADC maximum is 444444 S/s"
+                                                               : "capture: the ADC runs at most 400000 S/s");
+        c->adc_div = c->adc_req_hz ? div_of(c->adc_req_hz, fast ? ADC_FAST_DIV : ADC_DEFAULT_DIV)
+                                     : ADC_DEFAULT_DIV;
     }
     /* the start write's cost (its length does not depend on the counts) */
     c->la_n = c->adc_n = 1;

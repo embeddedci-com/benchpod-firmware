@@ -80,7 +80,7 @@ const void *const g_loader_vectors[16] = {
    never writes a lower one (src/loader_update.h). Bump it with every change to the loader;
    `make LOADER_VERSION=n` builds a test loader that differs. */
 #ifndef LOADER_VERSION
-#define LOADER_VERSION 1u
+#define LOADER_VERSION 2u
 #endif
 
 /* The release file's fw_info: what a 4.0.x pod and the server read before installing it. */

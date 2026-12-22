@@ -4,7 +4,7 @@
  * lan_cert — the pod's own LAN TLS key and self-signed certificate (lan_tls.c).
  *
  * The writer (mbedTLS's key, certificate and PEM writers, lan_cert_writer.c) runs from the usb XIP
- * image (xip_image.h, XIP_FN_LAN_CERT_MAKE): it runs at the first boot and on `lan_tls regenerate`
+ * image (xip_image.h, XIP_MAINT_CERT): it runs at the first boot and on `lan_tls regenerate`
  * only, so its 7.7 KB stay out of internal flash. lan_cert_make() runs it in an XIP session on the
  * hw worker. The EMC test build links it into internal flash and calls it directly.
  */

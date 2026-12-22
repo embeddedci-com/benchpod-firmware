@@ -790,6 +790,7 @@ static void test_blob_targets(void) {
 
     mock_ota_psram_reset();
     mock_w25q_reset();
+    CHECK(blob_store_load() == 0, "initial W25Q probe");
     ota_abort();
     CHECK(ota_begin_target(blob_slot_capacity(BLOB_GW0) + 1, hex, OTA_TARGET_GW0, 46) != 0,
           "a gateware larger than its slot was accepted");

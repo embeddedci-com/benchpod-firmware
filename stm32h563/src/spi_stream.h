@@ -26,6 +26,7 @@ typedef struct {
     int     (*read)(void *ctx, uint32_t off, uint8_t *buf, size_t n);
     /* Called after every chunk with the source bytes sent so far (the pod feeds its watchdog). */
     void    (*progress)(void *ctx, uint32_t done);
+    uint8_t *scratch;                      /* caller owns max_xfer bytes throughout the call */
     size_t  max_xfer;                      /* >= SPI_STREAM_HEAD_MAX + 1 */
 } spi_stream_io_t;
 

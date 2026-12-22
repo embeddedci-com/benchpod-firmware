@@ -15,7 +15,7 @@
 
 #include "mbedtls/sha256.h"
 #include <stdbool.h>
-#include <stdlib.h>
+#include "FreeRTOS.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -79,17 +79,13 @@ uint32_t ota_max_size(void) {
 static const char *const k_target_names[] = { "firmware", "gw0", "gw1", "esp", "ca", "tls", "bridge", "gw2",
                                                "-", "xip", "xip_prog", "xip_seq" };
 
-/* Targets this build takes: the Wi-Fi bridge's image only with BENCHPOD_WIFI_BRIDGE. */
+/* Targets this build takes: target 6 is reserved for direct bridge updates. */
 static bool target_known(ota_target_t t) {
     if (t == OTA_TARGET_GW2) return true;
     if (t == OTA_TARGET_XIP) return blob_listed(BLOB_XIP);
     if (t == OTA_TARGET_XIP_PROG) return blob_listed(BLOB_XIP_PROG);
     if (t == OTA_TARGET_XIP_SEQ) return blob_listed(BLOB_XIP_SEQ);
-#if defined(BENCHPOD_WIFI_BRIDGE)
-    return (unsigned)t <= OTA_TARGET_BRIDGE;
-#else
     return (unsigned)t <= OTA_TARGET_TLS;
-#endif
 }
 
 int ota_target_from_name(const char *name) {
@@ -107,7 +103,6 @@ ota_target_t ota_target(void) { return s_target; }
 
 /* The blob slot a target writes (only for a blob target). */
 static blob_id_t target_blob(ota_target_t t) {
-    if (t == OTA_TARGET_BRIDGE) return BLOB_BRIDGE;
     if (t == OTA_TARGET_GW2) return BLOB_GW2;
     if (t == OTA_TARGET_XIP) return BLOB_XIP;
     if (t == OTA_TARGET_XIP_PROG) return BLOB_XIP_PROG;
@@ -115,8 +110,8 @@ static blob_id_t target_blob(ota_target_t t) {
     return t == OTA_TARGET_CA ? BLOB_CA : (blob_id_t)(t - OTA_TARGET_GW0);
 }
 
-/* The manifest of the bridge or firmware image being received: kept with it in its W25Q slot,
-   where the bridge, or the loader (docs/design/ota-fallback.md), checks it again. */
+/* The manifest of the firmware image being received: kept with it in its W25Q slot,
+   where the loader (docs/design/ota-fallback.md) checks it again. */
 static uint8_t s_sig_copy[FW_SIGN_MANIFEST_LEN];
 /* A format 2 head came with the begin: the client sends the LMS part (FW_SIGN_PQ_TAIL_LEN bytes)
    right after the image, staged at OTA_PSRAM_BASE + s_size, and ota_end checks it. */
@@ -199,10 +194,8 @@ __attribute__((weak)) const char *pod_policy_raise_floor(uint32_t release) {
    the USB network adapter, the console or the cloud. */
 static const char *signature_refusal(bool external_lan, char *e, size_t cap) {
     const char *res = fw_sign_result_name(s_sig);
-    if (s_target == OTA_TARGET_BRIDGE || s_target == OTA_TARGET_ESP) {
-        /* The bridge refuses an update without a good manifest whatever our policy, so do not
-           store one. The C3 image sees the Wi-Fi password and every Wi-Fi frame: same rule
-           (security review 2026-11, M6). */
+    if (s_target == OTA_TARGET_ESP) {
+        /* The C3 sees credentials and all Wi-Fi frames. Always require a signature. */
         if (s_sig == FW_SIG_OK) return NULL;
         snprintf(e, cap, "signature: %s (%s images must be signed)", res, ota_target_name(s_target));
         return e;
@@ -250,8 +243,6 @@ static int check_signature(const uint8_t *sig, size_t sig_len, const uint8_t exp
     if (why && s_sig == FW_SIG_FORMAT && fw_sign_require_pq() && sig && sig_len >= 6u && sig[4] == 1u &&
         sig[5] == 0u)   /* sig_lock latched format 2 (fw_boot.h) */
         why = "signature: format (this pod requires format 2: send the .sig2)";
-    if (!why && s_pq && s_target == OTA_TARGET_BRIDGE)   /* the bridge checks format 1 itself */
-        why = "signature: format (the bridge takes format 1 manifests)";
     if (!why) {
         if (s_sig == FW_SIG_OK) memcpy(s_sig_copy, sig, FW_SIGN_MANIFEST_LEN);
         return 0;
@@ -438,24 +429,26 @@ int ota_read_staged(uint32_t off, uint8_t *buf, uint32_t n) {
 }
 
 /* The whole format 2 manifest: the head from the begin, the LMS part staged after the image. A
-   malloc'd FW_SIGN_MANIFEST2_LEN buffer the caller frees, or NULL (error set). */
+   FreeRTOS allocation (the C library heap cannot fit this manifest) the caller releases, or NULL (error set). */
 static uint8_t *staged_manifest2(bool held) {
-    uint8_t *m = malloc(FW_SIGN_MANIFEST2_LEN);
+    uint8_t *m = pvPortMalloc(FW_SIGN_MANIFEST2_LEN);
     if (!m) { set_err("out of memory"); return NULL; }
     memcpy(m, s_sig_copy, FW_SIGN_MANIFEST_LEN);
     if (!held) psram_bus_acquire();
     int rc = psram_read(OTA_PSRAM_BASE + s_size, m + FW_SIGN_MANIFEST_LEN, FW_SIGN_PQ_TAIL_LEN);
     if (!held) psram_bus_release();
-    if (rc != 0) { free(m); set_err("psram read failed"); return NULL; }
+    if (rc != 0) { vPortFree(m); set_err("psram read failed"); return NULL; }
     return m;
 }
 
 /* Format 2: both signatures over the whole manifest (fw_sign_check). 0 = good. */
-static int pq_check(bool held) {
-    uint8_t *m = staged_manifest2(held);
+static int pq_check(uint8_t **verified) {
+    uint8_t *m = staged_manifest2(false);
     if (!m) return -1;
     fw_sig_result_t r = fw_sign_check(m, FW_SIGN_MANIFEST2_LEN, (uint8_t)s_target, s_size, s_expect, NULL);
-    free(m);
+    /* Store the exact bytes we checked, without a second PSRAM read. */
+    if (verified && r == FW_SIG_OK) *verified = m;
+    else vPortFree(m);
     s_sig = r;
     if (r == FW_SIG_OK) return 0;
     char e[64];
@@ -474,7 +467,7 @@ int ota_end(void) {
     int rc = staged_hash_check(false);
     if (rc < 0) return -1;
     if (rc > 0) { set_err("sha256 mismatch"); return -1; }
-    if (s_pq && pq_check(false) != 0) return -1;
+    if (s_pq && pq_check(NULL) != 0) return -1;
     if (s_target == OTA_TARGET_FIRMWARE && staged_fits_this_flash() != 0) return -1;
     if (s_target == OTA_TARGET_FIRMWARE && staged_keeps_enforcement() != 0) return -1;
     if (s_target == OTA_TARGET_FIRMWARE && ota_loader_present() && staged_has_loader_app() != 0) return -1;
@@ -816,10 +809,7 @@ int ota_install_blob(void) {
        quiesces them like every runtime bus grab. blob_store_write hashes what it wrote back against the
        verified digest, so anything that wrote into the staging area since ota_end is caught. */
     w25q_session_open();
-    int rc = id == BLOB_BRIDGE   /* the manifest goes with it: the bridge checks it again */
-                 ? blob_store_write_ext(id, s_size, s_version, s_expect, staged_src, NULL,
-                                        s_sig_copy, sizeof(s_sig_copy))
-                 : blob_store_write(id, s_size, s_version, s_expect, staged_src, NULL);
+    int rc = blob_store_write(id, s_size, s_version, s_expect, staged_src, NULL);
     w25q_session_close();
     if (rc != 0) { set_err("blob write failed"); return -1; }
     s_state = OTA_INSTALLED;
@@ -841,14 +831,13 @@ int ota_store_fw_slot(int blob) {
        once more here in case the staging area changed since ota_end. */
     uint8_t *m2 = NULL;
     if (s_pq) {
-        if (pq_check(false) != 0) return -1;
-        if (!(m2 = staged_manifest2(false))) return -1;
+        if (pq_check(&m2) != 0) return -1;
     }
     w25q_session_open();
     int rc = blob_store_write_ext((blob_id_t)blob, s_size, 0u, s_expect, staged_src, NULL,
                                   m2 ? m2 : s_sig_copy, m2 ? FW_SIGN_MANIFEST2_LEN : sizeof(s_sig_copy));
     w25q_session_close();
-    free(m2);
+    if (m2) vPortFree(m2);
     if (rc != 0) set_err("could not write the firmware slot in the W25Q");
     LOG_I("[ota] firmware in the W25Q %s slot: %s\n", blob_name((blob_id_t)blob), rc == 0 ? "stored" : "FAILED");
     return rc;

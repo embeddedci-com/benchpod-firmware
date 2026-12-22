@@ -262,6 +262,7 @@ typedef struct {
     uint32_t comp_ns;                 /* bounded: issue to effect (an I2C power step: about 0.28 ms) */
     uint32_t dur_us;                  /* its resource stays busy this long after the effect */
     uint16_t lat_hclk;                /* hard: the strobe edge to the effect, half FPGA clocks */
+    uint16_t replay_extra_ns;         /* additional wait after effect + minimum status delay */
     uint32_t bcomp_ns;                /* hard: the bounded comp_ns (the fallback when the arm or the sync fails);
                                          comp_ns is then the strobe edge to the effect, win_ns the arm's link time */
     /* phase 5: control flow. t of a flow step is its logical time (the cursor: flow steps take no time of their own) */
@@ -514,6 +515,7 @@ typedef struct {
     uint16_t   safe_end;              /* where safe_state's steps end (the first FSET step) */
     seq_fset_t s[SQ_FSET_MAX];
     uint8_t    eimg[2][SEQ_HARD_BUF], elen[2], ecov[2];   /* [1]: until= an edge, or duration= (no until= edge) */
+    uint16_t   replay_ns[2];          /* entire list, from strobe to earliest status read */
     uint8_t    ecfg[2];               /* STROBE_EDGE's byte for when= and until= (bit 6 set; 0 none) */
     uint8_t    armed, fired;          /* SEQ_FSA_*; when= fired once (it switches once) */
     uint64_t   epoll;                 /* the next latch poll (ticks, UINT64_MAX none) */

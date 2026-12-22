@@ -15,6 +15,7 @@
 #include "hmac_sha256.h"
 #include "hmac_sha256.h"
 #include "l2fwd.h"
+#include "mat.h"
 #include "pairing.h"
 
 static int failures, checks;
@@ -998,6 +999,87 @@ static void test_image_ident(void)
     CHECK(strcmp(m, "00:80:e1:12:34:56") == 0);
 }
 
+static void test_mat(void)
+{
+    mat_t m = {0};
+    memcpy(m.station, BRIDGE, 6);
+    uint8_t a[6] = {2, 1, 2, 3, 4, 5}, b[6] = {2, 1, 2, 3, 4, 6}, router[6] = {2, 7, 8, 9, 10, 11};
+    uint8_t f[300] = {0};
+    memcpy(f, router, 6);
+    memcpy(f + 6, a, 6);
+    f[12] = 8;
+    f[14] = 0x45;
+    f[17] = 20;
+    f[26] = 192;
+    f[27] = 168;
+    f[28] = 1;
+    f[29] = 44;
+    CHECK(!mat_out(&m, NULL, sizeof(f), 1));
+    CHECK(!mat_in(&m, NULL, sizeof(f), 1));
+    CHECK(mat_out(&m, f, sizeof(f), 1));
+    CHECK(!memcmp(f + 6, BRIDGE, 6));
+    memcpy(f + 6, b, 6);
+    f[29] = 45;
+    CHECK(mat_out(&m, f, sizeof(f), 2));
+    memcpy(f, BRIDGE, 6);
+    memcpy(f + 6, router, 6);
+    memcpy(f + 30, f + 26, 4);
+    CHECK(mat_in(&m, f, sizeof(f), 3) && !memcmp(f, b, 6));
+    memcpy(f, BRIDGE, 6);
+    f[33] = 44;
+    CHECK(mat_in(&m, f, sizeof(f), 3) && !memcmp(f, a, 6));
+    memcpy(f, BRIDGE, 6);
+    f[33] = 46;
+    CHECK(!mat_in(&m, f, sizeof(f), 3));
+    f[33] = 44;
+    CHECK(!mat_in(&m, f, sizeof(f), 4000));
+    memset(f, 255, 6);
+    CHECK(mat_in(&m, f, sizeof(f), 4000));
+    f[12] = 0x88;
+    f[13] = 0xb5;
+    CHECK(!mat_out(&m, f, sizeof(f), 1) && !mat_in(&m, f, sizeof(f), 1));
+    f[12] = 0x86;
+    f[13] = 0xdd;
+    CHECK(!mat_out(&m, f, sizeof(f), 1));
+    memcpy(f + 6, a, 6);
+    memcpy(f + 12, (uint8_t[]){8, 6, 0, 1, 8, 0, 6, 4, 0, 1}, 10);
+    memcpy(f + 22, a, 6);
+    memcpy(f + 28, (uint8_t[]){192, 168, 1, 20}, 4);
+    CHECK(!mat_out(&m, f, 41, 1));
+    CHECK(mat_out(&m, f, 42, 1) && !memcmp(f + 22, BRIDGE, 6));
+    memcpy(f, BRIDGE, 6);
+    memcpy(f + 6, router, 6);
+    f[21] = 2;
+    memcpy(f + 38, f + 28, 4);
+    memcpy(f + 32, BRIDGE, 6);
+    CHECK(mat_in(&m, f, 42, 2) && !memcmp(f, a, 6) && !memcmp(f + 32, a, 6));
+    memset(f, 0, sizeof(f));
+    memset(f, 255, 6);
+    memcpy(f + 6, b, 6);
+    f[12] = 8;
+    f[14] = 0x45;
+    f[16] = 1;
+    f[17] = 8;
+    f[23] = 17;
+    memcpy(f + 34, (uint8_t[]){0, 68, 0, 67, 0, 244, 1, 2, 1, 1, 6}, 11);
+    memcpy(f + 70, b, 6);
+    CHECK(!mat_out(&m, f, 277, 1));
+    CHECK(mat_out(&m, f, 278, 1) && f[52] == 128 && !f[40] && !f[41] && !memcmp(f + 70, b, 6));
+    memcpy(f, BRIDGE, 6);
+    memcpy(f + 6, router, 6);
+    f[35] = 67;
+    f[37] = 68;
+    f[42] = 2;
+    CHECK(mat_in(&m, f, 278, 1) && !memcmp(f, b, 6));
+    for (size_t n = 0; n < sizeof(f); n++) {
+        uint8_t *short_frame = malloc(n + 1);
+        memcpy(short_frame, f, n);
+        mat_in(&m, short_frame, n, 2);
+        mat_out(&m, short_frame, n, 2);
+        free(short_frame);
+    }
+}
+
 int main(int argc, char **argv)
 {
     for (int i = 0; i < BWP_KEY_LEN; i++) {
@@ -1038,6 +1120,7 @@ int main(int argc, char **argv)
         dump("sealed \"secret12\" under that key, nonce 01..18", sealed, sizeof(sealed));
         return 0;
     }
+    test_mat();
     test_hello();
     test_pad_and_overflow();
     test_parse_rejects();

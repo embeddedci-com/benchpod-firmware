@@ -68,7 +68,7 @@ by you re-rolling seeds by hand:
   Re-verify on hardware after any seed change.
 
 A pinned seed is also **not portable across toolchain builds**: the CI Linux
-OSS-CAD-Suite and a local macOS Homebrew yosys 0.65 emit slightly different netlists
+OSS-CAD-Suite and a local macOS Homebrew yosys 0.71 emit slightly different netlists
 from identical sources, which is enough at this fill to flip a seed between "places"
 and "unable to find legal placement". That divergence is why the fallback list exists.
 

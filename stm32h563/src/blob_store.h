@@ -5,6 +5,8 @@
  * W25Q layout (8 MB W25Q64; a 16 MB W25Q128 has the same layout plus free space):
  *
  *   0x000000  the gateware the iCE40 boots from (ice40_flash.c rewrites it)
+ *   0x080000, 0x0A0000, 0x0C0000  R194 caches, 128 KiB each inside
+ *             the old boot reservation. A downgrade can discard these caches.
  *   0x0FF000  the identity of that image: the slot it was copied from, its sha256 and length
  *             (gw_ident_t in boot_policy.h, GW_IDENT_OFF in ice40_flash.h)
  *   0x100000  slot GW0: gateware image 0 (closed loop)     256 KB
@@ -18,13 +20,16 @@
  *   0x1F0000  free
  *   0x200000  slot ESP, retired: older firmware kept a copy of the ESP32-C3 image here (4 MB). The
  *             C3's image now goes straight into the C3; `esp` in blob_status describes what the C3
- *             runs (c3_image.h). Only the record sector at 0x5FF000 is still used.
+ *             runs (c3_image.h). The old image is read-only
+ *             for migration. The C3 record sector at 0x5FF000 remains writable by c3_image.
  *   0x200000  slot XIP, inside the old ESP slot: code that runs straight from the W25Q
  *             (xip_image.h), 256 KB. On every board that can run W25Q code
  *             (blob_store_set_xip_listed), with or without a C3.
  *   0x240000  slot XIP_PROG, the second code image (the pin programmers of prog_flash, the sensor definition
  *             compiler), 256 KB,
  *             listed with the XIP slot.
+ *   0x400000  XIP and XIP_PROG rollback copies for FW (two 256 KB slots)
+ *   0x480000  XIP and XIP_PROG rollback copies for FW_B (two 256 KB slots)
  *   0x500000  slot XIP_SEQ, the third code image (the timed-sequence compiler), 256 KB, listed with
  *             the XIP slot; its copies for the firmware slots at 0x540000 and 0x580000.
  *   0x280000  the EMI test build's run log (emi_log.h), 440 KB up to 0x2EE000, in the free space
@@ -36,10 +41,7 @@
  *             installs it from there (docs/design/ota-fallback.md). Not release blobs:
  *             listings (blob_status, the console, the manifest) stop at BLOB_COUNT. Only on a
  *             W25Q of at least 7 MB.
- *   0x700000  slot BRIDGE: the Wi-Fi bridge's firmware, 1 MB, with the pod's signed manifest kept
- *             in its header sector (BLOB_EXTRA_OFF): wifi_bridge_ota.c relays both to the bridge.
- *             A release blob, listed (blob_status, the console) in builds with
- *             BENCHPOD_WIFI_BRIDGE: every pod keeps it ready in case a bridge is plugged in.
+ *   0x700000  retired BRIDGE slot, 1 MB. Leave old contents untouched.
  *
  * A slot is a 4 KB header sector followed by the data. A write erases the slot (header first,
  * so it reads as empty from that moment), programs and read-back-hashes the data, then programs
@@ -65,9 +67,7 @@ typedef enum {
     BLOB_FW = BLOB_COUNT,   /* internal: STM32 firmware copy written at OTA commit */
     BLOB_CA,                /* internal: the company CA for the cloud link (cloud_extras.h) */
     BLOB_PROXY,             /* internal: the HTTP proxy for the cloud link (cloud_extras.h) */
-    BLOB_BRIDGE,            /* the Wi-Fi bridge's firmware: a release blob in BENCHPOD_WIFI_BRIDGE
-                               builds (blob_listed), after the internal slots so their ids, stored in
-                               the W25Q headers, do not move */
+    BLOB_BRIDGE,            /* retired, keep the IDs stored in W25Q headers stable */
     BLOB_GW2,               /* gateware image 2: sensor emulation (v54+). A release blob like gw0/gw1,
                                listed by blob_listed, but numbered after the internal slots for the
                                same reason as BLOB_BRIDGE */
@@ -88,6 +88,7 @@ typedef enum {
     BLOB_XIP_SEQ,           /* the third W25Q image: the timed-sequence compiler. Listed like BLOB_XIP, at W25Q 0x500000 */
     BLOB_XIP_SEQ_K0,        /* internal: its copies with firmware slot fw (0x540000) and fw-b (0x580000) */
     BLOB_XIP_SEQ_K1,
+    BLOB_SDO0, BLOB_SDO1, BLOB_SDO2, /* private derivatives, never listed */
     BLOB_SLOT_COUNT
 } blob_id_t;
 
@@ -122,8 +123,7 @@ uint32_t    blob_slot_base(blob_id_t id);
 uint32_t    blob_slot_capacity(blob_id_t id);    /* data bytes the slot can hold */
 const char *blob_name(blob_id_t id);             /* "gw0", "gw1", "gw2", "esp" */
 int         blob_from_name(const char *name);    /* blob_id_t of a listed blob, or -1 */
-/* The blobs a release carries and listings show: gw0, gw1, esp, gw2, plus bridge in
-   BENCHPOD_WIFI_BRIDGE builds. esp only on a board with the ESP32-C3. */
+/* Only pod-installable blobs are listed. */
 bool        blob_listed(blob_id_t id);
 /* Whether this board has the ESP32-C3, so lists and accepts the esp blob (default true; set at
    boot from board_has_wifi_module). */

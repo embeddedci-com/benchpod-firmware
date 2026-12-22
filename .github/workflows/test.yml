@@ -129,7 +129,7 @@ jobs:
           echo "changed files:"; sed 's/^/  /' <<< "$changed"
           match() { if grep -Eq "$1" <<< "$changed"; then echo true; else echo false; fi; }
           ice40=$(match '^(ice40/|tools/(gen_protocol|ice40_release|test_ice40_release)\.py$|stm32h563/src/(cmd_opcodes|fpga_config)\.h$|\.github/workflows/test\.yml$)')
-          stm32=$(match '^(stm32h563/|errors/|features/|tools/gen_(errors|features)\.py$|esp32-hosted-slave/|wifi-bridge/components/|\.gitmodules$|\.github/workflows/test\.yml$)')
+          stm32=$(match '^(stm32h563/|ice40/release/|tools/ice40_sdo\.py$|errors/|features/|tools/gen_(errors|features)\.py$|esp32-hosted-slave/|wifi-bridge/components/|\.gitmodules$|\.github/workflows/test\.yml$)')
           motor=$(match '^(motor-emulator/|\.github/workflows/test\.yml$)')
           motor_gl=$(match '^motor-emulator/')
           bridge=$(match '^(wifi-bridge/|stm32h563/test/vectors/fwsign|stm32h563/keys/|tools/fwsign\.py$|tools/fwlms\.py$|tools/test_fwlms_recover\.py$|\.github/workflows/test\.yml$)')
@@ -154,24 +154,32 @@ jobs:
           # Authenticated release lookups: the anonymous API limit is shared per runner IP and the
           # gate-level matrix runs this step once per bench.
           github-token: ${{ github.token }}
-          # PIN yosys/nextpnr to the 0.65 toolchain the design is validated on. yosys 0.66's
-          # abc9 change places the up5k ~7 MHz worse (docs / ice40 LUT-optimization notes), which
-          # dropped the razor-thin deep-DAC-replay image's clk48 below 48 MHz on the drifting
-          # `latest` OSS CAD Suite. 2026-05-13 is the first build after yosys 0.65 (2026-05-12).
-          version: '2026-05-13'
-      - name: Toolchain versions (confirm the 0.65 pin)
+          # First available suite after Yosys 0.71. Keep the seed sweep in sync.
+          version: '2026-11-14'
+      - name: Toolchain versions (confirm the 0.71 pin)
         run: yosys --version && nextpnr-ice40 --version
       - name: Run gateware testbenches + protocol check
-        # `test` also places both runtime images (multiboot), always with PNR_STRICT=1: a fallback
+        # `test` also places loop and deep (multiboot), and images adds emu, always with PNR_STRICT=1: a fallback
         # seed, a thin clk48, a slow clk -> clk48 path or a log without those lines fails the job
         # (ice40/Makefile).  It used to come from the ICE40_PNR_STRICT repository variable with a
         # default of 0, so a missing variable (a fork, a renamed variable) turned the gate off.
         # This runner's toolchain places differently from a local one, so seeds are pinned from
         # sweeps in both (the ice40-seed-sweep workflow).
-        # -j: the benches are independent (each its own /tmp/*.vvp) and the two placements run
+        # -j: the benches are independent (each its own /tmp/*.vvp) and the three placements run
         # side by side; every result is the same as a serial run (fixed seeds, self-checking
         # benches). --output-sync keeps each target's log together.
-        run: make -C ice40 -j"$(nproc)" --output-sync=target test PNR_STRICT=1
+        run: make -C ice40 -j"$(nproc)" --output-sync=target test images PNR_STRICT=1
+      - name: Prove timing, replay and ownership invariants
+        run: make -C ice40 formal
+      - name: Compare four placements per image with the v75 Linux sample
+        if: github.event_name == 'pull_request'
+        working-directory: ice40
+        run: |
+          for image in loop deep emu; do
+            make -s seed-sweep IMAGE="$image" SWEEP="1 4 4" > "$RUNNER_TEMP/$image.txt"
+            cat "$RUNNER_TEMP/$image.txt"
+            python3 synth/timing_report.py --sample "$image" "$RUNNER_TEMP/$image.txt"
+          done
       # Releases embed ice40/release/ (hardware-verified), not the images built above.  Every
       # gateware change is unpromoted until it has been tested on a bench, so on a PR or main this
       # only warns; called by the release workflow it fails.
@@ -199,6 +207,8 @@ jobs:
           fetch-depth: 0   # the tags: gen_errors.py --check refuses "next" on a code a release tag has
       - name: Run STM32H563 host unit tests
         run: make -C stm32h563/test
+      - name: Check the edge timing bench against synthetic captures
+        run: python3 stm32h563/test/hw/sequences/test_edge_bench.py
       - name: Error codes (errors/catalog.toml) match the generated files
         run: python3 tools/gen_errors.py --check
       - name: Features (features/features.toml) match the generated files and the firmware code
@@ -270,7 +280,7 @@ jobs:
           # Authenticated release lookups: the anonymous API limit is shared per runner IP and the
           # gate-level matrix runs this step once per bench.
           github-token: ${{ github.token }}
-          version: '2026-05-13'
+          version: '2026-11-14'
       - name: RTL benches
         run: make -C motor-emulator/ecp5 test-rtl YOSYS=yosys
       # nextpnr fails the step when the 36 MHz clock constraint is not met
@@ -304,7 +314,7 @@ jobs:
           # Authenticated release lookups: the anonymous API limit is shared per runner IP and the
           # gate-level matrix runs this step once per bench.
           github-token: ${{ github.token }}
-          version: '2026-05-13'
+          version: '2026-11-14'
       - name: Gate-level bench ${{ matrix.bench }}
         env:
           BENCH: ${{ matrix.bench }}

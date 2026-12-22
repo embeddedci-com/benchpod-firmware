@@ -126,6 +126,8 @@ module tb_top_adc_t0;
                  off0, la_pad - t0_cyc);
         // arm phase swept against the free-running engine (it runs at 60 between captures)
         for (i = 0; i < 16; i = i + 1) run_one("phase sweep", 16'd60, 40000 + i * 137, 1);
+        for (i = 54; i <= 60; i = i + 1)
+            run_one("fast ADC", i, 40000 + i * 137, 1);
         // a slow capture, then a fast one, and back: the first interval follows the NEW divider
         for (i = 0; i < 3; i = i + 1) begin
             run_one("slow after fast", 16'd2000, 700000 + i * 531, 1);

@@ -1918,7 +1918,7 @@ int seq_cap_pod(int op, seq_cap_t *c)
         static const analog_path_t k_src[] = { ANALOG_PATH_OFF, ANALOG_PATH_ADC_EXT, ANALOG_PATH_CAL1, ANALOG_PATH_CAL2, ANALOG_PATH_CURRENT_IN };
         if (c->adc_on && c->adc_src && c->adc_src < 5u) {
             if (analog_path_set(k_src[c->adc_src]) != 0) { heavy_release(SEQCAP_CONN); return -1; }
-            sleep_ms(20);    /* the relays and the front end settle, as adc_read */
+            sleep_min_ms(20);    /* the relays and the front end settle, as adc_read */
         }
         c->adc_range = adc_range_get() == ADC_RANGE_LOW;
         last_cap.valid = false;   /* the regions are written over */

@@ -2,10 +2,8 @@
 // Presents a known 16-bit word on SDO (MSB-first, shifted on the engine's SCLK
 // falling edge) and checks the captured `sample` matches after one conversion,
 // then checks the free-running sample period is EXACTLY `divider` clocks — the firmware
-// reports the ADC rate as 24 MHz / divider.  v40: the 60-clock floor moved to the firmware
-// (adc_min_divider); below it the engine runs conversions back to back (59 clocks since v63, 58
-// before; ~407 kS/s, inside the MCP33131-10's 1 MS/s), so a too-small divider is inexact but never
-// unsafe.  The SDO pad is the engine's own SB_IO (v63), so this bench needs the cells model.
+// reports the ADC rate as 24 MHz / divider. Firmware uses periods >= 54. Smaller
+// dividers saturate at 53 clocks. The engine's SDO pad uses the cells model.
 // The zero-delay SDO here checks function; tb_adc_timing checks the sampling point.
 `timescale 1ns/1ps
 module tb_adc_mcp33131;
@@ -58,6 +56,31 @@ module tb_adc_mcp33131;
         end
     endtask
 
+    task restart_sweep(input integer period, input integer latency);
+        // v52: restart (the capture's t0) at every phase of a conversion and of its read: the
+        // next strobe always comes the same number of clocks later, and carries a good sample.
+        begin
+            integer ph, t_r, lat, lat0;
+            divider = period;
+            @(posedge sample_stb); @(posedge sample_stb);
+            lat0 = period - 3 + latency;
+            for (ph = 0; ph < period; ph = ph + 1) begin
+                @(posedge sample_stb);
+                repeat (ph) @(posedge clk);
+                @(negedge clk) restart = 1'b1;
+                @(posedge clk); t_r = cyc;
+                @(negedge clk) restart = 1'b0;
+                @(posedge sample_stb); lat = cyc - t_r;
+                #1;
+                if (lat != lat0 || sample !== PATTERN) begin
+                    $display("FAIL tb_adc_mcp33131: restart %0d clk into a period: strobe %0d clk later (want %0d), sample %04h",
+                             ph, lat, lat0, sample);
+                    errors = errors + 1;
+                end
+            end
+        end
+    endtask
+
     initial begin
         repeat (4) @(posedge clk); rst = 0;
         @(posedge clk); en = 1;
@@ -70,48 +93,30 @@ module tb_adc_mcp33131;
 
         check_period(16'd100, 100);
         check_period(16'd61,   61);
-        check_period(16'd60,   60);   // the floor itself (~400 kS/s)
-        check_period(16'd2,    59);   // below the firmware floor: back-to-back conversions (v63: 59)
+        check_period(16'd60,   60);
+        check_period(16'd59,   59);
+        check_period(16'd55,   55);
+        check_period(16'd54,   54);   // supported fast floor
+        check_period(16'd2,    53);   // below the firmware floor: back-to-back conversions (v75: 53)
         check_period(16'd240, 240);   // 100 kS/s
-        check_period(16'd1,    59);   // v52: 0 and 1 wrapped the countdown (a 65536-clock period)
-        check_period(16'd0,    59);
+        check_period(16'd1,    53);   // v52: 0 and 1 wrapped the countdown (a 65536-clock period)
+        check_period(16'd0,    53);
 
-        // v52: restart (the capture's t0) at every phase of a conversion and of its read: the
-        // next strobe always comes the same number of clocks later, and carries a good sample.
-        divider = 16'd100;
-        @(posedge sample_stb); @(posedge sample_stb);
-        begin : restart_sweep
-            integer ph, t_r, lat, lat0;
-            lat0 = -1;
-            for (ph = 0; ph < 100; ph = ph + 7) begin
-                @(posedge sample_stb);
-                repeat (ph) @(posedge clk);
-                @(negedge clk) restart = 1'b1;
-                @(posedge clk); t_r = cyc;
-                @(negedge clk) restart = 1'b0;
-                @(posedge sample_stb); lat = cyc - t_r;
-                #1;
-                if (lat0 < 0) lat0 = lat;
-                if (lat != lat0 || sample !== PATTERN) begin
-                    $display("FAIL tb_adc_mcp33131: restart %0d clk into a period: strobe %0d clk later (want %0d), sample %04h",
-                             ph, lat, lat0, sample);
-                    errors = errors + 1;
-                end
-            end
-            // the first conversion starts `divider` - 3 clk after the restart; start-to-strobe is 59 clk
-            // (v63; 58 before): the conversion start, and so the t0 alignment, did not move
-            if (lat0 != 100 - 3 + 59) begin
-                $display("FAIL tb_adc_mcp33131: restart-to-strobe %0d clk (want divider - 3 + 59 = 156)", lat0);
-                errors = errors + 1;
-            end
+        restart_sweep(100, 59);
+        restart_sweep(60, 59);
+        for (integer div = 54; div < 60; div = div + 1) begin
+            check_period(div, div);
+            restart_sweep(div, 53);
+            // Return to normal conversion timing after every fast rate.
+            check_period(60, 60);
         end
 
         if (errors == 0)
-            $display("PASS tb_adc_mcp33131: sample = %04h, period == divider (>= 60; back-to-back 59 below, 0/1 too), restart latency fixed", PATTERN);
+            $display("PASS tb_adc_mcp33131: sample = %04h, period == divider (>= 54; back-to-back 53 below, 0/1 too), restart latency fixed", PATTERN);
         else
             $display("FAIL tb_adc_mcp33131: %0d error(s)", errors);
         $finish;
     end
 
-    initial begin #2000000 $display("FAIL tb_adc_mcp33131: timeout"); $finish; end
+    initial begin #5000000 $display("FAIL tb_adc_mcp33131: timeout"); $finish; end
 endmodule

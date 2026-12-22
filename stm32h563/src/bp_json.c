@@ -41,6 +41,25 @@ static const char *skip_value(const char *p) {
     return p;
 }
 
+/* Only the hardware worker dispatches commands. Other tasks (notably
+   the cloud parser) never access its stack or its active scope. */
+#ifdef STM32H563xx
+#include "hw_worker.h"
+static bp_json_scope_t *active;
+#else
+static _Thread_local bp_json_scope_t *active;
+#endif
+
+static const char *skip_member(const char *json, const char *p) {
+    if (*p == '[') {
+#ifdef STM32H563xx
+        if (!hw_worker_is_current()) return skip_value(p);
+#endif
+        if (active && json == active->json && p == active->array) return active->end;
+    }
+    return skip_value(p);
+}
+
 /* Walk the OUTERMOST object one member at a time, skipping each value wholesale, so a key
    nested inside a member can never match.  Every getter below goes through here: the plain and
    the _top variants are the same strict lookup.
@@ -57,6 +76,19 @@ static const char *skip_value(const char *p) {
    disagree about what the command says.  No allocation, one pass, no recursion. */
 static const char *find_key(const char *json, const char *key, int *status) {
     if (status) *status = BP_JSON_OK;
+#ifdef STM32H563xx
+    if (hw_worker_is_current())
+#endif
+    {
+        const bp_json_scope_t *scope = active;
+        if (scope && scope->json == json && scope->count) {
+            const size_t len = strlen(key);
+            for (size_t i = 0; i < scope->count; ++i)
+                if (scope->fields[i].len == len && !memcmp(scope->fields[i].key, key, len))
+                    return scope->fields[i].value;
+            return NULL;
+        }
+    }
     const char *p = skip_ws(json);
     if (*p != '{') return NULL;
     p++;
@@ -78,7 +110,7 @@ static const char *find_key(const char *json, const char *key, int *status) {
             if (hit) { if (status) *status = BP_JSON_DUP_KEY; return NULL; }
             hit = p;
         }
-        p = skip_value(p);
+        p = skip_member(json, p);
         if (!p) break;
     }
     return hit;
@@ -89,7 +121,7 @@ static bool key_eq(const char *a, size_t al, const char *b, size_t bl) {
     return al == bl && memcmp(a, b, al) == 0;
 }
 
-int bp_json_check(const char *json, char *dup_key, size_t cap) {
+static int check(const char *json, char *dup_key, size_t cap, bp_json_scope_t *scope) {
     if (dup_key && cap) dup_key[0] = '\0';
     const char *p = skip_ws(json);
     if (*p != '{') return BP_JSON_MALFORMED;
@@ -100,7 +132,10 @@ int bp_json_check(const char *json, char *dup_key, size_t cap) {
     for (;;) {
         p = skip_ws(p);
         if (*p == ',') { p++; continue; }
-        if (*p == '}') return BP_JSON_OK;
+        if (*p == '}') {
+            if (scope && n <= BP_JSON_INDEX_KEYS) scope->count = n;
+            return BP_JSON_OK;
+        }
         if (*p != '"') return BP_JSON_MALFORMED;
         const char *k = ++p;
         while (*p && *p != '"') { if (*p == '\\' && p[1]) p++; p++; }
@@ -119,10 +154,36 @@ int bp_json_check(const char *json, char *dup_key, size_t cap) {
                 return BP_JSON_DUP_KEY;
             }
         }
+        if (scope && n < BP_JSON_INDEX_KEYS) {
+            scope->fields[n].key = k;
+            scope->fields[n].len = len;
+            scope->fields[n].value = p;
+        }
         if (n < BP_JSON_MAX_KEYS) { ks[n] = k; kl[n] = len; n++; }
+        const char *start = p;
         p = skip_value(p);
         if (!p) return BP_JSON_MALFORMED;
+        if (scope && !scope->array && *start == '[') {
+            scope->array = start;
+            scope->end = p;
+        }
     }
+}
+
+int bp_json_check(const char *json, char *dup_key, size_t cap) {
+    return check(json, dup_key, cap, NULL);
+}
+
+int bp_json_enter(bp_json_scope_t *scope, const char *json, char *dup_key, size_t cap) {
+    *scope = (bp_json_scope_t){ .json = json, .previous = active };
+    int rc = check(json, dup_key, cap, scope);
+    if (rc != BP_JSON_OK) scope->array = NULL;
+    active = scope;
+    return rc;
+}
+
+void bp_json_leave(bp_json_scope_t *scope) {
+    active = scope->previous;
 }
 
 /* Decode one backslash escape.  *pp points just past the backslash; on return it

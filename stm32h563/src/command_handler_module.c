@@ -242,7 +242,7 @@ void handle_module_power(int conn_id, const char *json)
                   "low; the module is still on and its DAC outputs are parked";
             break;
         case MODULE_POWER_ERR_NOT_UP:
-            why = "module_power: module power is on, but the FPGA did not make its lines active, so analog "
+            why = "module_power: module power is on, but the rails or FPGA are not ready, so analog "
                   "commands stay off; switch it on again to retry";
             break;
         default:

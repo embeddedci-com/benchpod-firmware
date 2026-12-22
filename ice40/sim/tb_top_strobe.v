@@ -3,7 +3,7 @@
 //
 // STROBE_ARM (0x4A) loads command frames; an asynchronous mcu_strobe edge (never aligned to clk)
 // replays them into cmd_dispatch.  Checks, per image:
-//   - VERSION 71, FPGA_FEATURES bit6
+//   - VERSION 77, FPGA_FEATURES bit6
 //   - arming alone changes nothing; GPIO_SET lands at a fixed latency after the edge (printed: the
 //     firmware's model, seq_split.h SEQ_HARD_*), timestamp = the replay start
 //   - two frames in one arm land (3 + 2) * P clk apart, in order; a 0 length byte ends the set
@@ -84,9 +84,9 @@ module tb_top_strobe;
         end
     endtask
 
-    // STROBE_ARM with up to 32 payload bytes; the reply bytes (the status) come back in arm_rx
-    reg [7:0] arm_tx [0:31];
-    reg [7:0] arm_rx [0:31];
+    // STROBE_ARM with up to 65 payload bytes; the reply bytes (the status) come back in arm_rx
+    reg [7:0] arm_tx [0:64];
+    reg [7:0] arm_rx [0:64];
     task strobe_arm(input integer n);
         integer j; begin
             cs_lo;
@@ -101,14 +101,14 @@ module tb_top_strobe;
     endtask
 
     reg [7:0] st [0:12];
-    reg [15:0] st_ts, st_cap, st_edge;
+    reg [15:0] st_ts;
     task strobe_status;
         integer j; begin
             cs_lo;
             spi_byte(8'h49, junk);
             for (j = 0; j < 13; j = j + 1) spi_byte(8'h00, st[j]);
             cs_hi;
-            st_ts = {st[3], st[2]}; st_cap = st_ts; st_edge = st_ts;
+            st_ts = {st[3], st[2]};
         end
     endtask
 
@@ -142,20 +142,20 @@ module tb_top_strobe;
     always @(negedge dac_sync) t_dac = $realtime;
 
     task check(input cond, input [8*80-1:0] what);
-        if (!cond) begin $display("FAIL: %0s (t=%0t)", what, $time); errors = errors + 1; end
+        if (cond !== 1'b1) begin $display("FAIL: %0s (t=%0t)", what, $time); errors = errors + 1; end
     endtask
 
     reg [7:0] r;
     reg [15:0] ts1, ts2, ts3, d16;
     realtime te1, te2, lat, lat2;
-    integer dts, n_prev, sck_edges;
+    integer phase, dts, n_prev, sck_edges;
     reg sck_q;
     reg b_cap;
     initial begin
         la_q = 14'bx; oe_q2 = 14'bx;
         #2000;
         cmd1(8'h01, r);  check(r == 8'hA5, "PING");
-        cmd1(8'h02, r);  check(r == 8'd71, "VERSION 71");
+        cmd1(8'h02, r);  check(r == 8'd77, "VERSION 77");
         cmd1(8'h18, r);  check(r[6] == 1'b1, "FPGA_FEATURES bit6: hard timing");
 
         // ---- idle
@@ -306,6 +306,30 @@ module tb_top_strobe;
         cmdn({8'd1, 8'd12, 8'h40}, 3);                          // the next frame works again
         check(oe[12] && la[12] === 1'b1, "the frame after it works");
 
+        // Matched-phase reference and LA edges have identical pipeline
+        // delay. Alternate polarity and resolve the midpoint at 20 ns.
+        for (phase = 1; phase < TCLK; phase = phase+1) if (phase != TCLK/2) begin
+            in9 = phase[0];
+            cmdn({phase[0] ? 8'hA9 : 8'h99, 8'h48}, 2);
+            @(posedge dut.clk); #(phase);
+            mcu_strobe = 1; te1 = $realtime;
+            repeat(6) @(posedge dut.clk);
+            mcu_strobe = 0;
+            strobe_status;
+            ts1 = st_ts;
+            check(st[0][0] && st[1][6:5] == 0, "reference has no phase");
+            repeat (4) @(posedge dut.clk);
+            #(phase); in9 = ~in9; te2 = $realtime;
+            repeat(8) @(posedge dut.clk);
+            strobe_status;
+            d16 = st_ts - ts1;
+            check(st[0][5] && st[1][6:5] == {1'b1, phase < TCLK/2}, "48 MHz phase");
+            check(d16 == (te2-te1)/TCLK, "synchronizer delays cancel across wrap");
+        end
+        cmdn({8'h00, 8'h48}, 2);
+        strobe_status;
+        check(st[1][6:5] == 0, "phase cleared on disarm");
+
         // ---- edge latch: rising on wire 9, then falling; timestamps
         in9 = 1'b0; #(20 * TCLK);
         cmdn({8'h19, 8'h48}, 2);                                // rising, wire 9
@@ -344,17 +368,23 @@ module tb_top_strobe;
         $display("  edge latch to pin (GPIO_SET): %0.2f clk", lat / TCLK);
         strobe_status;
         check(st[1] == n_prev + 1, "apply_count counts the edge-latch replay");
-        check(st_ts == st_edge, "apply timestamp = edge timestamp");
+        check(lat >= 31*TCLK && lat <= 32*TCLK, "edge to GPIO_SET outside 31..32 clocks");
+        ts1 = st_ts;
+        pulse(3); te2 = t_edge;
+        strobe_status;
+        d16 = st_ts - ts1; dts = d16;
+        check(dts >= (te2-te1)/TCLK - 2.5 && dts <= (te2-te1)/TCLK + 1.5,
+              "direct edge timestamp relative to independent input pulse");
         check(busy === 1'b1, "v71: BUSY high once the bit6 latch fired");
 
         // ---- v71: a bit6 replay deferred by the chip select keeps the edge's timestamp
         check(oe[5] && la[5] === 1'b1, "wire 5 high from the first case");
         arm1(8'h40, 8'd5, 8'd0);
         in9 = 1'b0; #(20 * TCLK);
-        cmdn({8'h59, 8'h48}, 2);                                // rising, wire 9, apply
+        cmdn({8'hD9, 8'h48}, 2);                                // rising, wire 9, apply
         strobe_status;                                          // clear the sticky flags
         cs_lo; spi_byte(8'h01, junk);                           // a PING in progress
-        #(333); in9 = 1'b1; te1 = $realtime;
+        @(posedge dut.clk); #5; in9 = 1'b1; te1 = $realtime;
         #(40 * TCLK);
         check(la[5] === 1'b1, "v71: the bit6 replay waits for the chip select");
         check(busy === 1'b1, "v71: BUSY high at the edge, before the replay");
@@ -364,6 +394,7 @@ module tb_top_strobe;
         check(la[5] === 1'b0, "v71: the deferred bit6 replay applied after the chip select rise");
         strobe_status;
         check(st[0][3] == 1'b1 && st[0][5] == 1'b1, "v71: deferred and edge flags");
+        check(st[1][6:5] == 2'b11, "deferred replay preserves early phase");
         ts1 = st_ts;
         pulse(3); te2 = t_edge; #(10 * TCLK);                   // an unarmed strobe edge: the reference
         strobe_status;
@@ -378,6 +409,65 @@ module tb_top_strobe;
         check(busy === b_cap, "v71: a latch without bit6 leaves BUSY alone");
         cmdn({8'h00, 8'h48}, 2);
 
+        // A replacement cut short must never borrow the old high value.
+        arm1(8'h40, 0, 0); pulse(301); #(80*TCLK);
+        check(la[0] === 0, "wire 0 initially low");
+        arm1(8'h40, 5, 1);
+        strobe_arm(2); // only length and opcode
+        strobe_status;
+        check(!st[0][1] && st[1][4], "incomplete load rejected");
+        pulse(301); #(80*TCLK);
+        check(la[0] === 0, "no stale GPIO_SET");
+        arm_tx[0] = 64; strobe_arm(1); strobe_status;
+        check(!st[0][1] && st[1][4], "oversized length rejected");
+
+        // Largest legal list, then one extra byte without a terminator.
+        for (phase=0; phase<64; phase=phase+4) begin
+            arm_tx[phase]=3; arm_tx[phase+1]=8'h40;
+            arm_tx[phase+2]=4; arm_tx[phase+3]=phase[2];
+        end
+        arm_tx[64]=1;
+        strobe_arm(65); strobe_status;
+        check(!st[0][1] && st[1][4], "overflow rejected");
+        strobe_arm(64); strobe_status;
+        check(st[0][1] && !st[1][4], "whole 64-byte list accepted");
+        n_prev = st[1];
+        pulse(7);
+        #(48*TCLK - 500); // old firmware's two microseconds at 24 MHz
+        strobe_status;
+        check(!st[0][5], "overlapping read cannot acknowledge an edge");
+        #(650*TCLK); strobe_status;
+        check(st[0][4] && st[1] == ((n_prev+1)%16) && la[4] === 1'b1,
+              "retry after long replay sees collision and exactly one apply");
+
+        // The external ARM opcode must never reach the loader during replay.
+        strobe_arm(64);
+        te1=$realtime; pulse(7); #(48*TCLK);
+        strobe_arm(0);
+        #(650*TCLK); strobe_status;
+        check(st[0][4] && !st[0][1] && st[1] == ((n_prev+2)%16) && la[4] === 1'b1 && t_chg[4] > te1 + 600*TCLK,
+              "overlapping disarm dropped, multi-frame replay completed");
+
+        // Cover every ns of a clock, alternating levels and wrapping the count.
+        n_prev = st[1];
+        for (phase=0; phase<TCLK; phase=phase+1) begin
+            in9=0;
+            arm1(8'h40, 4, phase[0]);
+            cmdn({8'h59, 8'h48}, 2);
+            @(posedge dut.clk); #(phase+0.25); in9=1; te1=$realtime;
+            if (phase==0) begin
+                wait(busy === 1'b1);
+                strobe_status;
+                check(!st[0][5], "BUSY alone does not acknowledge completion");
+            end
+            #(70*TCLK);
+            lat=(t_chg[4]-te1)/TCLK;
+            check(la[4] === phase[0] && lat >= 31 && lat <= 32, "phase sweep latency");
+            strobe_status;
+            check(st[1] == ((n_prev+phase+1)%16) && st[0] == (phase==0 ? 8'h30 : 8'h20),
+                  "edge acknowledgement and modulo-16 count");
+            cmdn({8'h00, 8'h48}, 2);
+        end
         if (errors == 0) $display("PASS: tb_top_strobe");
         else $display("FAIL: tb_top_strobe, %0d error(s)", errors);
         $finish;

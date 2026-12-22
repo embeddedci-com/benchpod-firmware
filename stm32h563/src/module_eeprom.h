@@ -21,8 +21,8 @@
  *   0x100  calibration blob, up to 3840 bytes (its length and CRC in the header). The pod's
  *          ADC/DAC calibration lives here (module_ee_cal_encode), so it travels with the module:
  *            0  magic "ACAL"
- *            4  record version (the adc_cal.h record version, 2)
- *            6  record length in bytes (116 for version 2)
+ *            4  record version (the adc_cal.h record version, 2 or 3)
+ *            6  record length in bytes (116 for version 2, 148 with the v3 bipolar curve)
  *            8  the record, as adc_cal.h stores it in the pod's flash
  *
  * A blank chip reads all 0xFF.
@@ -72,6 +72,13 @@ void module_ee_encode(const module_id_t *id, uint8_t out[MOD_EE_HDR_LEN]);
 const char *module_ee_result_str(int rc);
 /* "analog" for MOD_TYPE_ANALOG, else "unknown". */
 const char *module_ee_type_str(uint8_t type);
+
+/* Only the verified R194 BOM. Unknown layouts and later revisions need review. */
+static inline bool module_ee_has_sdo_bias(int rc, const module_id_t *id)
+{
+    return rc == MOD_EE_OK && id && id->version == MOD_EE_VERSION &&
+           id->type == MOD_TYPE_ANALOG && id->rev_major == 4 && id->rev_minor == 1;
+}
 
 /* The first analog module revision with the ADC low range (relay K5 on U58 P5, i2c_bus.h). */
 #define MOD_LOW_RANGE_REV_MAJOR 3u

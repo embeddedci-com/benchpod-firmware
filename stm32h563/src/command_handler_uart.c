@@ -17,7 +17,7 @@
 #include "la_pins.h"
 #include "bp_errors.h"
 #include "nrst_ctrl.h"       /* the entry sequence's target reset */
-#include "pico_compat.h"     /* sleep_ms */
+#include "pico_compat.h"     /* sleep_min_ms */
 
 #if defined(BENCHPOD_USB_HOST)
 #include "usb_host.h"
@@ -79,9 +79,11 @@ bool uart_pins_claim(uart_pins_t *p, unsigned rx, unsigned tx, unsigned de, bool
        it silently to la_bank.v's priority.  This also rejects RX/TX on a channel whose pull-DOWN
        is engaged: the UART idles high.  One wire: the pin is claimed once, as uart_hd (TX open
        drain, so a DUT output is fine). */
+    /* *p is written only on success: a refused claim must leave the caller's record alone. It may
+       describe pins the caller holds right now (an open session), and wiping it made their
+       release a no-op, so they stayed claimed until a reboot. */
     uint8_t rx_pin = (uint8_t)rx, tx_pin = (uint8_t)tx, de_pin = (uint8_t)de;
     uint16_t pulls = la_pull_mask_now();
-    memset(p, 0, sizeof(*p));
     if (!one_wire && !la_pins_check_claim(LA_FN_UART_RX, LA_GPIO_NONE, &rx_pin, 1, 0, pulls, err, cap)) return false;
     if (!la_pins_check_claim(one_wire ? LA_FN_UART_HD : LA_FN_UART_TX, LA_GPIO_NONE, &tx_pin, 1, 0, pulls, err, cap))
         return false;
@@ -93,6 +95,7 @@ bool uart_pins_claim(uart_pins_t *p, unsigned rx, unsigned tx, unsigned de, bool
         la_pins_claim(LA_FN_UART_TX, LA_GPIO_NONE, 0, &tx_pin, 1);
     }
     if (de) la_pins_claim(LA_FN_UART_DE, LA_GPIO_NONE, 0, &de_pin, 1);
+    memset(p, 0, sizeof(*p));
     p->rx = rx_pin; p->tx = tx_pin; p->de = de_pin; p->one_wire = one_wire; p->claimed = true;
     return true;
 }
@@ -326,9 +329,9 @@ static void uart_entry_reset(const uart_cfg_t *cfg) {
     if (!cfg->entry.on) return;
     if (cfg->entry.tx_low) (void)fpga_la_set(cfg->tx, 0);
     nrst_ctrl_assert(true);
-    sleep_ms(cfg->entry.reset_ms);
+    sleep_min_ms(cfg->entry.reset_ms);
     nrst_ctrl_assert(false);
-    sleep_ms(cfg->entry.hold_ms);
+    sleep_min_ms(cfg->entry.hold_ms);
 }
 
 /* Arm the soft UART.  Arming takes the pin over from the entry's static low (la_bank: uart above
@@ -342,7 +345,7 @@ static int uart_arm(const uart_cfg_t *cfg) {
 /* Entry, part 2: the line idles high (released), then the first bytes, timed on the pod. */
 static void uart_entry_send(const uart_cfg_t *cfg) {
     if (!cfg->entry.on) return;
-    sleep_ms(cfg->entry.idle_ms);
+    sleep_min_ms(cfg->entry.idle_ms);
     if (cfg->entry.nhex) {
         (void)fpga_uart_write(cfg->entry.hex, cfg->entry.nhex);
         fpga_uart_tx_pump();
@@ -418,7 +421,11 @@ void handle_uart_proxy_start(int conn_id, const char *json) {
 #endif
         return;
     }
-    if (uart_usb) { bp_err_uart_session_open(conn_id); return; }   /* the USB console is open */
+    /* One session at a time (its state is static here): a second start, from another connection,
+       is refused before it touches anything. It used to go on to claim pins: on the open session's
+       pins that wiped the session's pin record (its pins then stayed claimed after it closed), and on
+       other pins it took the session over, leaving the first client's connection orphaned. */
+    if (uart_proxy_conn >= 0 || uart_usb) { bp_err_uart_session_open(conn_id); return; }
     if (!require_la_voltage(conn_id)) return;
     uart_cfg_t cfg;
     uart_cfg_err_t err;

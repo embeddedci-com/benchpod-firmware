@@ -9,6 +9,8 @@ BaseType_t xTaskCreate(TaskFunction_t fn, const char *name, uint32_t stack, void
                        UBaseType_t prio, void *handle);
 void vTaskDelay(TickType_t ticks);
 typedef void *TaskHandle_t;
+#define xTaskNotifyGiveIndexed(task, i) ((void)0)
+#define ulTaskNotifyTakeIndexed(i, clear, ticks) (0u)
 #define taskSCHEDULER_NOT_STARTED 1
 #define taskSCHEDULER_RUNNING     2
 static inline BaseType_t   xTaskGetSchedulerState(void)    { return taskSCHEDULER_RUNNING; }

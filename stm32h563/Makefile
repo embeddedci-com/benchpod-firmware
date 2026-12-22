@@ -37,8 +37,8 @@ AS      := $(PREFIX)gcc -x assembler-with-cpp
 CP      := $(PREFIX)objcopy
 SZ      := $(PREFIX)size
 NM      := $(PREFIX)nm
-HEX     := $(CP) -O ihex -R .xip -R .xip_prog -R .xip_seq -R .xip_seqp -R .xip_seqx -R .xip_seqt -R .xip_seqs
-BIN     := $(CP) -O binary -S -R .xip -R .xip_prog -R .xip_seq -R .xip_seqp -R .xip_seqx -R .xip_seqt -R .xip_seqs
+HEX     := $(CP) -O ihex -R .xip -R .xip_maint -R .xip_prog -R .xip_seq -R .xip_seqp -R .xip_seqx -R .xip_seqt -R .xip_seqs
+BIN     := $(CP) -O binary -S -R .xip -R .xip_maint -R .xip_prog -R .xip_seq -R .xip_seqp -R .xip_seqx -R .xip_seqt -R .xip_seqs
 
 #######################################
 # SDK / library paths
@@ -190,6 +190,8 @@ C_SOURCES := \
   src/b64url.c \
   src/bp_json.c \
   src/bp_errors.c \
+  src/j1_apply.c \
+  src/j1_profile.c \
   src/wiring_doc.c \
   src/wiring_store.c \
   src/command_handler_wiring.c \
@@ -252,7 +254,7 @@ C_SOURCES := \
   src/blob_hooks.c \
   src/blob_manifest.c \
   src/xip_image.c \
-  src/xip_mod_core.c \
+  src/cal_write.c src/xip_maint_mod.c src/xip_mod_core.c \
   src/lan_cert_writer.c \
   src/xip_prog_mod.c src/xip_seq_mod.c src/xip_seqp_mod.c src/seq_eval_cc.c src/xip_seqx_mod.c src/seq_eval_x.c src/seq_frame_x.c src/xip_seqt_mod.c src/seq_tl.c src/seq_split_t.c src/seq_eval_t.c src/seq_frame_t.c src/seq_fm_t.c src/seq_split_pod_t.c \
   src/xip_mod_msc_flash.c \
@@ -292,7 +294,8 @@ C_SOURCES := \
   src/esp_part_table.c \
   src/dfu_boot.c \
   $(LAN8742)/lan8742.c \
-  port/pico_compat.c
+  port/pico_compat.c \
+  port/pico_delay.c
 
 # libscpi (SCPI parser) + monocypher (Ed25519) — vendored submodules.
 SCPI := lib/scpi-parser/libscpi
@@ -364,6 +367,14 @@ DEFS := -DUSE_HAL_DRIVER -DSTM32H563xx -DHSE_VALUE=25000000 \
 # (non-TLS) cloud connection (cloud-hardening.md section 1). This must come before CFLAGS below
 # (`:=` expands DEFS there): appended further down, -DBENCHPOD_RELEASE=1 never reached the compiler.
 RELEASE ?= 0
+C_SOURCES += src/sdo_bias.c
+ifdef PARKED_DIR
+ifeq ($(RELEASE),1)
+$(error Parked images require hardware verification before promotion)
+endif
+DEFS += -DPARKED_QUALIFICATION
+BUILD_DIR := $(PARKED_DIR)/fw
+endif
 # The flash floor (tools/flash_left.sh): with FLASH_FLOOR_KB=N the link fails when less than N KB
 # of the code region is left; unset, below 24 KB only warns. CI sets it for the release build.
 FLASH_FLOOR_KB ?=
@@ -397,7 +408,7 @@ BRIDGE_CORE := ../wifi-bridge/components/bridge_core
 ifeq ($(WIFI_BRIDGE),1)
 DEFS      += -DBENCHPOD_WIFI_BRIDGE=1
 INCLUDES  += -I$(BRIDGE_CORE)/include
-C_SOURCES += src/wifi_bridge.c src/wifi_bridge_net.c src/wifi_bridge_ota.c \
+C_SOURCES += src/wifi_bridge.c src/wifi_bridge_net.c \
              $(BRIDGE_CORE)/bwp.c $(BRIDGE_CORE)/hmac_sha256.c $(BRIDGE_CORE)/bwp_crypto.c $(BRIDGE_CORE)/bwp_id.c \
              src/sha256_block.c
 endif
@@ -563,7 +574,7 @@ endif
 #   pin bookkeeping per command, SCPI command parsing, the stimulus player (100 ms ticks), USB host
 #   enumeration and class logic at full speed (the host controller driver stays -O2))
 # Not here on purpose: scpi_server.c (paced reply send) and cloud_client.c (tunnel/WebSocket data).
-COLD_OS_OBJS := console adc_cal dac_limits ota wifi_bridge wifi_bridge_net wifi_bridge_ota \
+COLD_OS_OBJS := console adc_cal dac_limits ota wifi_bridge wifi_bridge_net \
                 esp_wifi_ctrl lan_tls lan_tls_pem usb_check usb_check_core \
                 sensor_def_compile sensor_def_expr sensor_def_json \
                 dhcp mdns mdns_out mdns_domain mdns_nsec mdns_nsec_lwip net_dhcp usb_dhcpd \
@@ -621,6 +632,21 @@ $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS3))): CFLAGS += -Os
 COLD_OS_OBJS4 := bwp hmac_sha256 bwp_crypto bwp_id power_profile stm32h5xx_hal_xspi cloud_client scpi_server \
                  command_handler_can can_fault clk_sel
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS4))): CFLAGS += -Os
+# Command parsing, capture readback and peripheral setup. Keep net_server,
+# the I2C sequence poller, signal engine, GPIO, DMA and cryptographic loops at -O2.
+COLD_OS_OBJS5 := cal_write xip_maint_mod command_handler_uart command_handler_dap command_handler_capture \
+                 stm32h5xx_hal_fdcan stm32h5xx_hal_spi usb_flash usb_msc msc_host \
+                 altcp_tls_mbedtls_bp xip_session xip_image xspi_guard ice40_flash w25q
+$(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS5))): CFLAGS += -Os
+
+# Configuration, diagnostics and control paths. Keep capture, streaming and interrupt code at -O2.
+COLD_OS_OBJS6 := recovery gw_caps la_rate dac_loop_params vref_logic vref_out dut_supply \
+    pull_tca9554 tca9554 target_power can_timing console_io log_level console_prompt \
+    console_seq_guard usb_desc net_route c3_restarts input_alert input_alert_hw cloud_config \
+    cloud_reply_cap cloud_backoff command_handler_sensors sensor_port ice40_switch dac_quad \
+    analog_path dac_limits_hw adc_cal_hw current_out flash_compat flash_layout cmd_gate lease_gate \
+    net_reload altcp_bp_proxy blob_manifest spi_flash netif altcp_tcp etharp
+$(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS6))): CFLAGS += -Os
 $(BUILD_DIR)/mbedtls/lms.o $(BUILD_DIR)/mbedtls/lmots.o: CFLAGS += -Os
 # monocypher (Ed25519 verify of a firmware image, X25519 for the pairing): once per update or session.
 $(BUILD_DIR)/monocypher.o $(BUILD_DIR)/monocypher-ed25519.o: CFLAGS += -Os
@@ -701,11 +727,14 @@ $(XIP_POOL_LD): Makefile | $(BUILD_DIR)
 	  '  .adc_pool (NOLOAD) : { . = ALIGN(4); KEEP(*(.adc_pool)) } >POOL' \
 	  '  ASSERT(ADDR(.adc_pool) == ORIGIN(POOL), "adc_pool is not at the start of the POOL region")' \
 	  '  ASSERT(SIZEOF(.adc_pool) == LENGTH(POOL), "POOL (XIP_RAM_KB in the Makefile) and ADC_POOL_BYTES differ")' \
+	  '  ASSERT(ORIGIN(XIP_MAINT) == ORIGIN(POOL) + 8192 && ORIGIN(XIP_MAINT) + LENGTH(XIP_MAINT) == ORIGIN(POOL) + LENGTH(POOL), "maintenance must use only scratch")' \
 	  '  ASSERT(ORIGIN(XIP) == ORIGIN(POOL) && ORIGIN(XIP_PROG) == ORIGIN(POOL) && ORIGIN(XIP_SEQ) == ORIGIN(POOL) && ORIGIN(XIP_SEQP) == ORIGIN(POOL) && ORIGIN(XIP_SEQX) == ORIGIN(POOL) && ORIGIN(XIP_SEQT) == ORIGIN(POOL), "the XIP images are not linked at the adc_pool")' \
 	  '  ASSERT(SIZEOF(.xip) <= SIZEOF(.adc_pool) && SIZEOF(.xip_prog) <= SIZEOF(.adc_pool) && SIZEOF(.xip_seq) <= SIZEOF(.adc_pool) && SIZEOF(.xip_seqp) <= SIZEOF(.adc_pool) && SIZEOF(.xip_seqx) <= SIZEOF(.adc_pool) && SIZEOF(.xip_seqt) <= SIZEOF(.adc_pool), "a W25Q image does not fit the adc_pool it overlays")' > $@
 $(XIP_RAM_LD): $(LDSCRIPT) $(XIP_POOL_LD) Makefile | $(BUILD_DIR)
 	@sed -e 's|^  RAM         (xrw)   : ORIGIN = 0x20000000,   LENGTH = 640K|  RAM         (xrw)   : ORIGIN = 0x20000000,   LENGTH = $(XIP_RAM_RAM_KB)K\n  POOL        (rwx)   : ORIGIN = $(XIP_RAM_ORIGIN),   LENGTH = $(XIP_RAM_KB)K|' \
 	     -e 's|^  XIP         (rx)    : ORIGIN = 0x90201000,   LENGTH = 252K|  XIP         (rwx)   : ORIGIN = $(XIP_RAM_ORIGIN),   LENGTH = $(XIP_RAM_KB)K|' \
+	     -e 's|^  XIP_MAINT .*|  XIP_MAINT   (rwx)   : ORIGIN = 0x20092000,   LENGTH = 56K|' \
+	     -e 's|/\* MAINT_RAM_CAL \*/|*cal_write.o(.text .text* .rodata .rodata*) *adc_cal.o(.text.adc_cal_*_store .text.adc_cal_gain_ready .text.adc_cal_clear*)|' \
 	     -e 's|^  XIP_PROG    (rx)    : ORIGIN = 0x90241000,   LENGTH = 252K|  XIP_PROG    (rwx)   : ORIGIN = $(XIP_RAM_ORIGIN),   LENGTH = $(XIP_RAM_KB)K|' \
 	     -e 's|^  XIP_SEQ     (rx)    : ORIGIN = 0x90501000,   LENGTH = 64K|  XIP_SEQ     (rwx)   : ORIGIN = $(XIP_RAM_ORIGIN),   LENGTH = $(XIP_RAM_KB)K|' \
 	     -e 's|^  XIP_SEQP    (rx)    : ORIGIN = 0x90511000,   LENGTH = 64K|  XIP_SEQP    (rwx)   : ORIGIN = $(XIP_RAM_ORIGIN),   LENGTH = $(XIP_RAM_KB)K|' \
@@ -761,24 +790,20 @@ $(filter-out $(addprefix $(BUILD_DIR)/mbedtls/,$(addsuffix .o,$(MBEDTLS_HOT))),$
 
 # The iCE40 gateware images are not embedded: the pod keeps them in W25Q blob slots
 # (src/blob_store.h), and an installer sends them from build/blobs/ (below).
-ICE40_LOOP_BIN := ../ice40/bench_pod_fpga_vbench_pod_loop.bin
-ICE40_DEEP_BIN := ../ice40/bench_pod_fpga_vbench_pod_deep.bin
-ICE40_EMU_BIN  := ../ice40/bench_pod_fpga_vbench_pod_emu.bin
+ICE40_DIR := $(if $(PARKED_DIR),$(PARKED_DIR)/ice40,../ice40)
+ICE40_LOOP_BIN := $(ICE40_DIR)/bench_pod_fpga_vbench_pod_loop.bin
+ICE40_DEEP_BIN := $(ICE40_DIR)/bench_pod_fpga_vbench_pod_deep.bin
+ICE40_EMU_BIN  := $(ICE40_DIR)/bench_pod_fpga_vbench_pod_emu.bin
 
 # The blobs that go with this firmware, as the pod's W25Q slots hold them (src/blob_store.h):
 # build/blobs/blob-{gw0,gw1,gw2,esp}.bin (gw2 = the emulation image, gateware v54+) + blobs-manifest.json for installers, and blob_manifest_gen.h so the
 # firmware knows which blobs it was built with.
 BLOB_DIR      := $(BUILD_DIR)/blobs
 GEN_BLOB_MANIFEST := $(BUILD_DIR)/blob_manifest_gen.h
-# The Wi-Fi bridge's firmware joins the blobs when a bridge build is there (../wifi-bridge/build.sh;
-# the release job builds it), in builds with the bridge client only.
-BRIDGE_BIN     ?= ../wifi-bridge/build/benchpod-wifi-bridge.bin
-BRIDGE_VERSION := $(shell sed -n 's/^set(PROJECT_VER "\(.*\)")/\1/p' ../wifi-bridge/CMakeLists.txt)
-BRIDGE_BLOB_ARGS := $(if $(and $(filter 1,$(WIFI_BRIDGE)),$(wildcard $(BRIDGE_BIN))),--bridge $(BRIDGE_BIN) --bridge-version $(BRIDGE_VERSION))
-$(GEN_BLOB_MANIFEST): tools/blob_manifest.py $(wildcard $(ICE40_LOOP_BIN)) $(wildcard $(ICE40_DEEP_BIN)) $(wildcard $(ICE40_EMU_BIN)) $(wildcard $(ICE40_LOOP_BIN).gwversion) $(wildcard $(ESP_SLAVE_BIN)) $(if $(BRIDGE_BLOB_ARGS),$(BRIDGE_BIN)) | $(BUILD_DIR)
+$(GEN_BLOB_MANIFEST): tools/blob_manifest.py $(wildcard $(ICE40_LOOP_BIN)) $(wildcard $(ICE40_DEEP_BIN)) $(wildcard $(ICE40_EMU_BIN)) $(wildcard $(ICE40_LOOP_BIN).gwversion) $(wildcard $(ESP_SLAVE_BIN)) | $(BUILD_DIR)
 	@v=$$(cat $(ICE40_LOOP_BIN).gwversion 2>/dev/null); \
 	 python3 tools/blob_manifest.py --gw0 $(ICE40_LOOP_BIN) --gw1 $(ICE40_DEEP_BIN) --gw2 $(ICE40_EMU_BIN) --esp $(ESP_SLAVE_BIN) \
-	   $(BRIDGE_BLOB_ARGS) --gw-version $${v:-0} --out-dir $(BLOB_DIR) --header $@
+	   --gw-version $${v:-0} --out-dir $(BLOB_DIR) --header $@
 	@echo "blobs: $$(ls $(BLOB_DIR) | tr '\n' ' ')"
 $(BUILD_DIR)/blob_manifest.o: $(GEN_BLOB_MANIFEST)
 
@@ -942,7 +967,9 @@ $(DEFS_STAMP): FORCE | $(BUILD_DIR)
 	@printf '%s\n' '$(subst ','\'',$(DEFS_STAMP_TEXT))' > $@.tmp; \
 	 if cmp -s $@.tmp $@; then rm -f $@.tmp; \
 	 else if [ -f $@ ]; then echo "compile flags changed: rebuilding every object"; fi; mv $@.tmp $@; fi
-$(OBJECTS): $(DEFS_STAMP)
+# The stamp tracks global flags only. Changes to target-specific options
+# (for example, moving a file into COLD_OS_OBJS6) must recompile it too.
+$(OBJECTS): $(DEFS_STAMP) Makefile
 
 # Header-dependency files emitted by -MMD (one .d per .o); the leading '-' ignores
 # them on a first/clean build when they don't exist yet.
@@ -965,7 +992,7 @@ LOADER_SRCS   := loader/loader.c src/boot_log.c src/fw_sign.c lib/monocypher/src
                  src/fw_sign_lms.c src/psa_hash_lite.c $(MBEDTLS)/library/lms.c $(MBEDTLS)/library/lmots.c \
                  $(MBEDTLS)/library/psa_util.c
 # The loader's version (loader/loader.c LOADER_VERSION): loader_update refuses a lower one.
-# `make LOADER_VERSION=2` builds a test loader that differs, to try loader_update on the bench.
+# `make LOADER_VERSION=3` builds a test loader that differs, to try loader_update on the bench.
 LOADER_VERSION ?=
 LOADER_CFLAGS := -mcpu=cortex-m33 -mthumb -mfloat-abi=soft -Os -g -std=gnu11 -Wall \
                  $(if $(LOADER_VERSION),-DLOADER_VERSION=$(LOADER_VERSION)u) \

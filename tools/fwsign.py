@@ -381,8 +381,10 @@ def _release_sig2s(repo):
         ["gh", "release", "list", "--repo", repo, "--limit", "1000", "--json", "tagName"], text=True))
     out = []
     with tempfile.TemporaryDirectory() as d:
-        for t in (x["tagName"] for x in tags):
-            dd = os.path.join(d, t)
+        if len(tags) >= 1000:
+            sys.exit("release history may be truncated, check a complete offline archive")
+        for index, t in enumerate(x["tagName"] for x in tags):
+            dd = os.path.join(d, str(index))
             os.makedirs(dd)
             r = subprocess.run(["gh", "release", "download", t, "--repo", repo, "--pattern", "*.sig2",
                                 "--dir", dd], capture_output=True, text=True)
@@ -395,6 +397,8 @@ def _release_sig2s(repo):
 
 
 def _dir_sig2s(path):
+    if not os.path.isdir(path):
+        sys.exit("missing release signature directory")
     out = []
     for root, _, files in os.walk(path):
         for f in sorted(files):
@@ -417,8 +421,7 @@ def cmd_lms_recover_state(a):
     print("%d .sig2 found, %d one-time keys of lms_key_id %s used (highest q %s), %d skipped"
           % (len(items), len(qs), lms.key_id(pub).hex(), "none" if top is None else top, len(skipped)))
     if reused:
-        print("warning: one-time key(s) %s signed two different messages (reused): replace this key"
-              % reused, file=sys.stderr)
+        sys.exit("one-time key(s) %s signed two different messages (reused): replace this key" % reused)
     if a.check:
         try:
             have = int(lms.read_state(key)["next_q"])
@@ -429,6 +432,8 @@ def cmd_lms_recover_state(a):
                      "run `fwsign.py lms-recover-state %s --from-releases`" % (key, have, top, a.key))
         print("counter ok: next_q %d" % have)
         return
+    if not qs and not os.path.exists(key + ".state"):
+        sys.exit("no verified history for this lost counter. Replace the key")
     old, new = lms.recover_state(key, qs, margin=a.margin)
     print("next_q %s -> %d (%d one-time keys left)" % ("none" if old is None else old, new, lms.LEAVES - new))
 

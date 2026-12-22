@@ -34,6 +34,7 @@
 #include "signal_engine.h"
 #include "spi_flash.h"
 #include "spi_stream.h"
+#include "adc_pool.h"
 #include "psram.h"
 #include "la_pins.h"
 #include "b64url.h"
@@ -156,7 +157,7 @@ void handle_spi_start(int conn_id, const char *json) {
     if (rc == -2) { bp_err_bus_engine_busy(conn_id, "spi"); return; }
     if (rc != 0)  { send_error(conn_id, "invalid spi arguments"); return; }
     s_hz = fpga_spi_hz_for_half(half);
-    la_pins_set_spi_hz(s_hz);   /* before the claims: a fast clock gets the 2.2k pull-up in 5 V mode */
+    la_pins_set_spi_hz(s_hz);   /* before the claims: automatic 5 V pulls depend on the clock */
     for (unsigned i = 0; i < 4; i++) la_pins_claim(k_fns[i], LA_GPIO_NONE, 0, &pins[i], 1);
     memcpy(s_pins, pins, sizeof(s_pins));
     s_mode    = (uint8_t)mode;
@@ -406,7 +407,8 @@ void handle_spi_stream(int conn_id, const char *json) {
     if (!command_handler_acquire_adc(conn_id)) { bp_err_pod_busy(conn_id); return; }
 
     stream_ctx_t ctx = { base };
-    spi_stream_io_t io = { &ctx, io_cs, st_xfer, st_read, st_progress, SPI_XFER_MAX };
+    _Static_assert(ADC_POOL_SCRATCH_BYTES >= SPI_XFER_MAX, "SPI stream scratch");
+    spi_stream_io_t io = { &ctx, io_cs, st_xfer, st_read, st_progress, adc_pool_scratch(), SPI_XFER_MAX };
     if (s_cs_held) { fpga_spi_cs(false); s_cs_held = false; }   /* a frame of its own */
     uint64_t t0 = time_us_64();
     psram_bus_acquire();

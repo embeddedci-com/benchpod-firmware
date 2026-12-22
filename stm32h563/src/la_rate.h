@@ -17,6 +17,11 @@
  * d/(d+1) of the reported one — 8% slow at 2 MS/s, measured on the bench against a DUT
  * UART.  Everything in firmware works in PERIODS; cap_divider_wire() is the one place
  * that encodes a period for the connected gateware. */
+/* v75 shortens the conversion wait only for explicit fast captures.
+ * Keep unspecified rates and synchronous measurements at 400 kS/s. */
+#define ADC_FAST_MIN_GW 75u
+#define ADC_FAST_DIV 54u
+#define ADC_DEFAULT_DIV 60u
 #define EXACT_CAP_DIVIDER_MIN_GW  32u
 
 /* Single source of truth for the burst-buffer sizing.  Retuned 2026-07-08 for the

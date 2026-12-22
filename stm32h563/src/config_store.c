@@ -256,11 +256,20 @@ int ab_store_save(const ab_store_t *s, const void *data, size_t len)
     return 0;
 }
 
-static void erase_sector(uint32_t off)
+static int erase_sector(uint32_t off)
 {
     uint32_t irqs = save_and_disable_interrupts();
     flash_range_erase(off, FLASH_SHIM_SECTOR_SIZE);
     restore_interrupts(irqs);
+    /* Tombstones hide old credentials logically. Confirm the physical
+       erase independently before reporting that the old copies are gone. */
+    uint8_t buf[64];
+    for (uint32_t pos = 0; pos < FLASH_SHIM_SECTOR_SIZE; pos += sizeof buf) {
+        if (flash_read_checked(off + pos, buf, sizeof buf) != 0) return -1;
+        for (unsigned i = 0; i < sizeof buf; ++i)
+            if (buf[i] != 0xffu) return -1;
+    }
+    return 0;
 }
 
 int ab_store_clear(const ab_store_t *s)
@@ -274,10 +283,10 @@ int ab_store_clear(const ab_store_t *s)
     /* The tombstone now outranks everything; wipe the rest so the old secrets are
        gone. If the tombstone failed, erasing everything is the fallback clear. One sector per
        interrupts-off window: three erases in one window kept interrupts off for tens of ms. */
-    if (rc != 0) erase_sector(s->slot_off[target]);
-    erase_sector(s->slot_off[1 - target]);
-    if (s->legacy_off) erase_sector(s->legacy_off);
-    LOG_I("[%s] cleared\n", s->tag);
+    if (rc != 0) rc = erase_sector(s->slot_off[target]);
+    rc |= erase_sector(s->slot_off[1 - target]);
+    if (s->legacy_off) rc |= erase_sector(s->legacy_off);
+    if (rc == 0) LOG_I("[%s] cleared\n", s->tag);
     return rc;
 }
 
@@ -315,7 +324,7 @@ int config_save(const config_t *cfg)
     return ab_store_save(&s_wifi_store, &tmp, sizeof(tmp));
 }
 
-void config_clear(void)
+int config_clear(void)
 {
-    ab_store_clear(&s_wifi_store);
+    return ab_store_clear(&s_wifi_store);
 }

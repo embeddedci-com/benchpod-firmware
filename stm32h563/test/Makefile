@@ -69,7 +69,7 @@ SERFLASH_SRCS := test_ser_flash.c ../src/xip_mod_ser_flash.c ../src/ser_flash_na
 PSRAMREG_SRCS := test_psram_regions.c ../src/psram_regions.c
 JSON_SRCS     := test_json.c ../src/bp_json.c
 BP_ERRORS_SRCS := test_bp_errors.c ../src/bp_errors.c ../src/bp_json.c
-WIRING_DOC_SRCS := test_wiring_doc.c ../src/wiring_doc.c ../src/supply.c
+WIRING_DOC_SRCS := test_wiring_doc.c ../src/j1_profile.c ../src/wiring_doc.c ../src/supply.c
 SUPPLY_SRCS   := test_supply.c ../src/supply.c
 CONNTX_SRCS   := test_conn_tx.c ../src/conn_tx.c
 CLOUDRX_SRCS  := test_cloud_rx.c ../src/cloud_rx.c
@@ -181,7 +181,7 @@ CHUART_SRCS := test_ch_uart.c ../src/gw_caps.c ../src/command_handler_uart.c ../
 CHDAC_SRCS := test_ch_dac.c ../src/gw_caps.c ../src/command_handler_dac.c ../src/bp_json.c ../src/b64url.c ../src/adc_pool.c \
               ../src/psram_regions.c ../src/dac_loop_params.c ../src/cal_data.c ../src/board_caps.c \
               ../src/wave16.c ../src/sensor_def_math.c ../src/current_out.c ../src/adc_cal.c ../src/config_store.c mocks/mock_flash.c ../src/bp_errors.c
-CHCAL_SRCS := test_ch_calibrate.c ../src/command_handler_analog.c ../src/adc_cal.c ../src/cal_data.c ../src/board_caps.c ../src/adc_scale.c \
+CHCAL_SRCS := ../src/cmd_tier.c test_ch_calibrate.c ../src/cal_write.c ../src/command_handler_analog.c ../src/adc_cal.c ../src/cal_data.c ../src/board_caps.c ../src/adc_scale.c \
               ../src/config_store.c ../src/bp_json.c ../src/dac_limits.c ../src/dac_quad.c ../src/current_out.c mocks/mock_flash.c
 CHCAPTURE_SRCS := test_ch_capture.c ../src/gw_caps.c ../src/command_handler_capture.c ../src/bp_json.c ../src/b64url.c \
                   ../src/adc_pool.c ../src/psram_regions.c ../src/la_pins.c ../src/la_pull.c fake_pull.c ../src/pull_exp_logic.c ../src/board_caps.c ../src/psram_alloc.c ../src/la_rate.c ../src/bp_errors.c
@@ -224,7 +224,7 @@ MBEDTLS_ALL := $(wildcard $(MBEDTLS)/library/*.c)
 # The ESP32-C3 ROM-loader write job (src/xip_mod_esp_rom.c) checks its write with the C3's MD5.
 ESPROMJOB_SRCS := test_esp_rom_job.c ../src/xip_mod_esp_rom.c ../src/esp_rom_names.c $(MBEDTLS)/library/md5.c $(MBEDTLS)/library/platform_util.c
 ifneq ($(HAVE_MBEDTLS),)
-OTA_TARGET := build/test_ota build/test_ota_pq build/test_blob_store build/test_xip_keep build/test_c3_image build/test_cloud_extras build/test_esp_rom_job
+OTA_TARGET := build/test_ota build/test_ota_pq build/test_blob_store build/test_sdo_bias build/test_xip_keep build/test_c3_image build/test_cloud_extras build/test_esp_rom_job
 endif
 
 .PHONY: all clean run docs-check
@@ -267,7 +267,7 @@ build/test_seq_run: $(SEQ_RUN_SRCS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -O1 -g -ffp-contract=off $(SANITIZE) $(SEQ_RUN_SRCS) -lm -o $@
 
-build/test_seq_cmd: $(SEQ_CMD_SRCS)
+build/test_seq_cmd: $(SEQ_CMD_SRCS) ../src/seq_tl.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -DSEQ_CMD_TEST -O1 -g -ffp-contract=off $(SANITIZE) $(SEQ_CMD_SRCS) -lm -o $@
 
@@ -399,6 +399,14 @@ build/test_msc_flash: $(MSCFLASH_SRCS) ../src/msc_flash.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SANITIZE) $(MSCFLASH_SRCS) -o $@
 
+build/test_capture_ramp: test_capture_ramp.c ../src/capture_ramp.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SANITIZE) $< -o $@
+
+build/test_psram_timing: test_psram_timing.c ../src/psram_timing.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SANITIZE) $< -o $@
+
 build/test_xspi_guard: $(XSPIGUARD_SRCS) ../src/xspi_guard.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SANITIZE) $(XSPIGUARD_SRCS) -o $@
@@ -418,6 +426,10 @@ build/test_bp_errors: $(BP_ERRORS_SRCS) ../src/bp_errors.h
 build/test_supply: $(SUPPLY_SRCS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SANITIZE) $(SUPPLY_SRCS) -o $@
+
+build/test_j1: test_j1.c ../src/j1_apply.c ../src/j1_profile.c ../src/board_caps.c ../src/wiring_doc.c ../src/supply.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SANITIZE) $(filter %.c,$^) -o $@
 
 build/test_wiring_doc: $(WIRING_DOC_SRCS)
 	@mkdir -p build
@@ -625,6 +637,10 @@ build/test_ice40_switch: $(ICE40SW_SRCS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(ICE40SW_SRCS) -lm -o $@
 
+build/test_seq_clock: test_seq_clock.c ../src/seq_clock.c ../src/seq_clock.h $(wildcard shim_clock/*.h) shim_worker/FreeRTOS.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Ishim_clock -Ishim_worker test_seq_clock.c -o $@
+
 build/test_hw_worker: $(HWWORKER_SRCS) $(wildcard shim_worker/*.h)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -Ishim_worker test_hw_worker.c ../src/net_reload.c -lm -o $@
@@ -705,6 +721,18 @@ build/test_can_timing: $(CANTIM_SRCS) ../src/can_timing.h ../src/can_ring.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(CANTIM_SRCS) -o $@
 
+SDO_SRCS := test_sdo_bias.c ../src/sdo_bias.c ../src/boot_policy.c ../src/blob_store.c mocks/mock_w25q.c $(MBEDTLS_SHA256)
+build/test_sdo_bias: $(SDO_SRCS) ../src/sdo_images.inc ../src/sdo_bias.h ../src/module_eeprom.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -I$(MBEDTLS)/include $(SDO_SRCS) -lm -o $@
+
+ifdef PARKED_DIR
+.PHONY: test-parked
+test-parked:
+	$(CC) $(CFLAGS) -DPARKED_QUALIFICATION -DPARKED_IMAGE_DIR='"$(PARKED_DIR)/ice40"' -I$(MBEDTLS)/include $(SDO_SRCS) -lm -o $(PARKED_DIR)/test_sdo
+	$(PARKED_DIR)/test_sdo
+endif
+
 build/test_blob_store: $(BLOB_SRCS) mocks/mock_w25q.h ../src/emi_log.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -I$(MBEDTLS)/include $(BLOB_SRCS) -lm -o $@
@@ -764,12 +792,12 @@ build/test_esp_rom_job: $(ESPROMJOB_SRCS)
 
 build/test_ota: $(OTA_SRCS) mocks/mock_ota_psram.h mocks/mock_w25q.h
 	@mkdir -p build
-	$(CC) $(CFLAGS) $(MONO_INC) $(LMS_FLAGS) $(OTA_SRCS) -lm -o $@
+	$(CC) $(CFLAGS) -Ishim_rtos $(MONO_INC) $(LMS_FLAGS) $(OTA_SRCS) -lm -o $@
 
 # Format 2 manifests over OTA: the same sources with test_ota_pq.c in place of test_ota.c.
 build/test_ota_pq: $(subst test_ota.c,test_ota_pq.c,$(OTA_SRCS)) vectors/fwsign2_vectors.h mocks/mock_ota_psram.h
 	@mkdir -p build
-	$(CC) $(CFLAGS) $(MONO_INC) $(LMS_FLAGS) $(subst test_ota.c,test_ota_pq.c,$(OTA_SRCS)) -lm -o $@
+	$(CC) $(CFLAGS) -Ishim_rtos $(MONO_INC) $(LMS_FLAGS) $(subst test_ota.c,test_ota_pq.c,$(OTA_SRCS)) -lm -o $@
 
 build/test_pod_policy: $(PODPOL_SRCS)
 	@mkdir -p build
@@ -802,6 +830,10 @@ build/test_tls_admit: test_tls_admit.c
 build/test_tls_rec_stats: test_tls_rec_stats.c
 	@mkdir -p build
 	$(CC) $(CFLAGS) test_tls_rec_stats.c -o $@
+
+build/test_pico_delay: test_pico_delay.c ../port/pico_delay.c shim_worker/task.h shim_worker/FreeRTOS.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Ishim_worker -DconfigTICK_RATE_HZ=1000 test_pico_delay.c ../port/pico_delay.c -o $@
 
 build/test_time_math: test_time_math.c
 	@mkdir -p build
@@ -839,7 +871,8 @@ build/test_ch_uart: $(CHUART_SRCS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(CH_INC) $(CHUART_SRCS) -lm -o $@
 
-build/test_ch_calibrate: $(CHCAL_SRCS)
+build/test_ch_calibrate_xip: CFLAGS += -DBENCHPOD_XIP_RAM
+build/test_ch_calibrate build/test_ch_calibrate_xip: $(CHCAL_SRCS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(CH_INC) $(CHCAL_SRCS) -lm -o $@
 
@@ -857,7 +890,7 @@ build/seqt/%.o: ../src/%.c ../src/seq_split_pod.c ../src/seq_split.c ../src/seq_
 	@mkdir -p build/seqt
 	$(CC) $(CFLAGS) -DSEQ_HOST_COST -DSEQ_EVAL_T=1 -Ishim_pull -c $< -o $@
 
-build/test_seq_split: $(SEQSPLIT_SRCS) $(SEQSPLIT_X) $(wildcard shim_pull/*.h) ../src/seq_run.h ../src/seq_split.h ../src/seq_pod.h
+build/test_seq_split: $(SEQSPLIT_SRCS) ../src/seq_tl.h $(SEQSPLIT_X) $(wildcard shim_pull/*.h) ../src/seq_run.h ../src/seq_split.h ../src/seq_pod.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -DSEQ_HOST_COST -Ishim_pull $(SEQSPLIT_SRCS) $(SEQSPLIT_X) -lm -o $@
 
@@ -891,7 +924,7 @@ build/test_sig_lock: $(SIGLOCK_SRCS) vectors/fwsign2_vectors.h keys2/fw_sign_key
 	@mkdir -p build
 	$(CC) -Ikeys2 $(CFLAGS) $(MONO_INC) $(LMS_FLAGS) $(SIGLOCK_SRCS) -lm -o $@
 
-TESTS := build/test_supply build/test_portable build/test_sensor_def build/test_sensor_mgr build/test_sensor_def_fuzz build/test_gps build/test_dap build/test_dap_jtag build/test_dap_id build/test_swd_ll build/test_net_dhcp build/test_net_route build/test_usb_dhcpd build/test_xfer build/test_target_power build/test_status_led build/test_la_rate build/test_psram_alloc build/test_bus_owner build/test_xspi_guard build/test_msc_flash build/test_usb_flash_wait build/test_ctrl_flash build/test_ser_flash build/test_prog_updi build/test_prog_pic build/test_prog_c2 build/test_prog_tpi build/test_prog_desc build/test_prog_reply build/test_prog_pdi build/test_prog_sbw build/test_psram_regions build/test_json build/test_bp_errors build/test_wiring_doc build/test_conn_tx build/test_cloud_rx build/test_cloud_caps build/test_cloud_reply_cap build/test_cloud_backoff build/test_boot_log build/test_loader_update build/test_device_identity build/test_ws_frame build/test_uart_status build/test_dac_loop_params build/test_dac_rearm build/test_adc_scale build/test_esp_pump build/test_la_pins build/test_spi_flash build/test_spi_stream build/test_i2c_txn build/test_eth_diag build/test_wifi_bridge build/test_power_profile build/test_boot_policy build/test_ice40_switch build/test_boot_guard build/test_hw_worker build/test_esp_wifi_ctrl build/test_c3_restarts build/test_vdd_sag build/test_wifi_scan build/test_esp_part_table build/test_scpi_paced build/test_bus_recovery build/test_can_timing build/test_can_fault build/test_config_store build/test_lan_tls_pem build/test_dac_limits build/test_dac_quad build/test_analog_path build/test_adc_cal build/test_current_out build/test_dac_code16 build/test_wave16 build/test_flash_layout build/test_board_variant build/test_board_caps build/test_usb_host_desc build/test_usb_check build/test_picoboot build/test_usb_hid build/test_usb_serial_con build/test_gw_caps build/test_la_io build/test_vref build/test_vref_switch build/test_dut_supply build/test_input_alert build/test_pull_exp build/test_pull_exp_state build/test_module_eeprom build/test_module_power build/test_dac_link build/test_fw_sign build/test_fw_sign2 build/test_sig_lock build/test_adc_pool build/test_cmd_tier build/test_lan_clients build/test_cmd_gate build/test_req_ids build/test_pod_policy build/test_lease_gate build/test_lease_local build/test_net_reload build/test_altcp_bp_proxy build/test_mdns_nsec build/test_ch_transport build/test_ch_dap build/test_ch_uart build/test_ch_pins build/test_seq_split build/test_ch_dac build/test_ch_calibrate build/test_ch_capture build/test_ch_net build/test_ch_status build/test_lan_tls_resume build/test_lan_tls_resume_tls12 build/test_cloud_tls_policy build/test_cloud_tls_policy_tls12 build/test_net_evict build/test_cloud_cert_time build/test_tls_admit build/test_tls_rec_stats build/test_time_math build/test_log_ring $(OTA_TARGET) build/test_ch_esp
+TESTS := build/test_j1 build/test_supply build/test_portable build/test_sensor_def build/test_sensor_mgr build/test_sensor_def_fuzz build/test_gps build/test_dap build/test_dap_jtag build/test_dap_id build/test_swd_ll build/test_net_dhcp build/test_net_route build/test_usb_dhcpd build/test_xfer build/test_target_power build/test_status_led build/test_la_rate build/test_psram_alloc build/test_bus_owner build/test_xspi_guard build/test_psram_timing build/test_capture_ramp build/test_msc_flash build/test_usb_flash_wait build/test_ctrl_flash build/test_ser_flash build/test_prog_updi build/test_prog_pic build/test_prog_c2 build/test_prog_tpi build/test_prog_desc build/test_prog_reply build/test_prog_pdi build/test_prog_sbw build/test_psram_regions build/test_json build/test_bp_errors build/test_wiring_doc build/test_conn_tx build/test_cloud_rx build/test_cloud_caps build/test_cloud_reply_cap build/test_cloud_backoff build/test_boot_log build/test_loader_update build/test_device_identity build/test_ws_frame build/test_uart_status build/test_dac_loop_params build/test_dac_rearm build/test_adc_scale build/test_esp_pump build/test_la_pins build/test_spi_flash build/test_spi_stream build/test_i2c_txn build/test_eth_diag build/test_wifi_bridge build/test_power_profile build/test_boot_policy build/test_ice40_switch build/test_boot_guard build/test_hw_worker build/test_seq_clock build/test_esp_wifi_ctrl build/test_c3_restarts build/test_vdd_sag build/test_wifi_scan build/test_esp_part_table build/test_scpi_paced build/test_bus_recovery build/test_can_timing build/test_can_fault build/test_config_store build/test_lan_tls_pem build/test_dac_limits build/test_dac_quad build/test_analog_path build/test_adc_cal build/test_current_out build/test_dac_code16 build/test_wave16 build/test_flash_layout build/test_board_variant build/test_board_caps build/test_usb_host_desc build/test_usb_check build/test_picoboot build/test_usb_hid build/test_usb_serial_con build/test_gw_caps build/test_la_io build/test_vref build/test_vref_switch build/test_dut_supply build/test_input_alert build/test_pull_exp build/test_pull_exp_state build/test_module_eeprom build/test_module_power build/test_dac_link build/test_fw_sign build/test_fw_sign2 build/test_sig_lock build/test_adc_pool build/test_cmd_tier build/test_lan_clients build/test_cmd_gate build/test_req_ids build/test_pod_policy build/test_lease_gate build/test_lease_local build/test_net_reload build/test_altcp_bp_proxy build/test_mdns_nsec build/test_ch_transport build/test_ch_dap build/test_ch_uart build/test_ch_pins build/test_seq_split build/test_ch_dac build/test_ch_calibrate build/test_ch_calibrate_xip build/test_ch_capture build/test_ch_net build/test_ch_status build/test_lan_tls_resume build/test_lan_tls_resume_tls12 build/test_cloud_tls_policy build/test_cloud_tls_policy_tls12 build/test_net_evict build/test_cloud_cert_time build/test_tls_admit build/test_tls_rec_stats build/test_time_math build/test_pico_delay build/test_log_ring $(OTA_TARGET) build/test_ch_esp
 
 TESTS += build/test_sensor_solve
 TESTS += build/test_seq_compile build/test_seq_run build/test_seq_cmd
@@ -928,6 +961,8 @@ run: $(TESTS)
 	@./build/test_psram_alloc
 	@./build/test_bus_owner
 	@./build/test_xspi_guard
+	@./build/test_psram_timing
+	@./build/test_capture_ramp
 	@./build/test_msc_flash
 	@./build/test_usb_flash_wait
 	@./build/test_ctrl_flash
@@ -946,6 +981,7 @@ run: $(TESTS)
 	@./build/test_json
 	@./build/test_bp_errors
 	@./build/test_supply
+	@./build/test_j1
 	@./build/test_wiring_doc
 	@./build/test_conn_tx
 	@./build/test_altcp_bp_proxy
@@ -982,6 +1018,7 @@ run: $(TESTS)
 	@./build/test_boot_guard > build/test_boot_guard.log || { cat build/test_boot_guard.log; exit 1; }
 	@tail -n 1 build/test_boot_guard.log
 	@./build/test_hw_worker
+	@./build/test_seq_clock
 	@./build/test_bus_recovery
 	@./build/test_can_timing
 	@./build/test_can_fault
@@ -1015,6 +1052,7 @@ run: $(TESTS)
 	@./build/test_net_evict
 	@./build/test_log_ring
 	@./build/test_time_math
+	@./build/test_pico_delay
 	@./build/test_tls_admit
 	@./build/test_tls_rec_stats
 	@./build/test_cmd_gate
@@ -1061,6 +1099,7 @@ run: $(TESTS)
 	@tail -n 1 build/test_ch_dac.log
 	@./build/test_ch_calibrate > build/test_ch_calibrate.log || { cat build/test_ch_calibrate.log; exit 1; }
 	@tail -n 1 build/test_ch_calibrate.log
+	@./build/test_ch_calibrate_xip
 	@./build/test_ch_capture > build/test_ch_capture.log || { cat build/test_ch_capture.log; exit 1; }
 	@tail -n 1 build/test_ch_capture.log
 	@./build/test_ch_net > build/test_ch_net.log || { cat build/test_ch_net.log; exit 1; }
@@ -1072,6 +1111,7 @@ ifneq ($(HAVE_MBEDTLS),)
 	@./build/test_ota
 	@./build/test_ota_pq
 	@./build/test_blob_store
+	@./build/test_sdo_bias
 	@./build/test_xip_keep
 	@./build/test_c3_image
 	@./build/test_cloud_extras > build/test_cloud_extras.log || { cat build/test_cloud_extras.log; exit 1; }

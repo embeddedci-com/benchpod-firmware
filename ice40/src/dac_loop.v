@@ -198,11 +198,27 @@ module dac_loop #(
     // clk48 seed-fragile (mirrors dac8551_engine `dz` / adc_mcp33131 `period_zero`).
     // Cycle-exact with the old up-counter (dwell = tick_div+1 S_IDLE cycles) for all
     // tick_div incl. 0/1, so tb_dac_loop timing is unchanged.
-    reg [15:0] tick_cnt;
+    wire [15:0] tick_cnt;
     reg        tick_z;                    // registered (tick_cnt == 0): fire next S_IDLE
+    wire tick_reload = rst48 || !arm || (st == S_IDLE && tick_z);
+    // Keep the arm/reset-to-load path off a 16-bit carry chain. Both
+    // bytes reload together. A low-byte borrow enables the high byte.
+    lc_counter #(.W(8)) tick_lo (
+        .clk(clk48), .rst(1'b0), .load(tick_reload), .val(tick_div[7:0]),
+        .en(st == S_IDLE), .hold0(1'b0), .q(tick_cnt[7:0]), .co()
+    );
+    lc_counter #(.W(8)) tick_hi (
+        .clk(clk48), .rst(1'b0), .load(tick_reload), .val(tick_div[15:8]),
+        .en(st == S_IDLE && tick_cnt[7:0] == 0), .hold0(1'b0), .q(tick_cnt[15:8]), .co()
+    );
     reg [7:0]  lo;
-    reg [15:0] target;
     reg signed [16:0] delta17;
+
+    // Match the counter's load/enable priority, without the FSM reset mux.
+    always @(posedge clk48) begin
+        if (tick_reload) tick_z <= (tick_div == 0);
+        else if (st == S_IDLE) tick_z <= (tick_cnt == 1);
+    end
 
     // ---- loop input selection (v29) -------------------------------------------
     // The sweep accumulator holds `in_fixed` while disarmed, so a sweep always STARTS
@@ -239,6 +255,8 @@ module dac_loop #(
                                  idx_ovf ? {(ADDR_W-1){1'b1}} : idx_s[ADDR_W-2:0];
     wire [ADDR_W-2:0]  idx_next = map_en ? idx_sat : idx_leg;
 
+    // Capture the decision at RDLO. The clamp consumes it several clocks later.
+    reg trip_pending;
     reg trip_l;                              // latched until disarm
     reg trip_pub;                            // ...published with the tick's v at S_CLAMP
     // (The curve index a tick resolved to is lut_raddr[ADDR_W-1:1]; the idx_used port that
@@ -247,15 +265,15 @@ module dac_loop #(
 
     always @(posedge clk48) begin
         if (rst48 || !arm) begin
-            st <= S_IDLE; tick_cnt <= tick_div; tick_z <= (tick_div == 16'd0); v <= vmin;
-            lut_raddr <= {ADDR_W{1'b0}}; lo <= 8'd0; target <= 16'd0;
-            delta_q <= 16'sd0; k_s <= 16'sd0; delta17 <= 17'sd0;
-            prod_r <= 32'sd0; vsum <= 18'sd0;
-            lt_min <= 1'b0; gt_max <= 1'b0;
+            st <= S_IDLE; v <= vmin;
+            lut_raddr <= {ADDR_W{1'b0}};
+            // Private arithmetic stages are overwritten before use on every tick.
             sweep_acc <= in_fixed;        // a sweep starts from the host-set point
             in_lat    <= 16'd0;
+            // Keep the subtract result in fabric. Packing it into the DSP
+            // input register stretches the source-select path across the chip.
+            d_r <= 16'sd0;
             in_pub    <= 16'd0;  trip_pub <= 1'b0;
-            d_r <= 16'sd0; prod_i <= 17'sd0;
             trip_l <= 1'b0;               // the trip clears only on disarm/reset
         end else begin
             case (st)
@@ -265,8 +283,6 @@ module dac_loop #(
                 // Harmless — the loop owns the curve BRAM's read port while armed, and the
                 // held address just re-reads a byte nothing samples until the next tick.
                 if (tick_z) begin
-                    tick_cnt <= tick_div;                // reload for the next tick
-                    tick_z   <= (tick_div == 16'd0);
                     in_lat   <= in_now;                  // telemetry: what this tick used
                     d_r      <= d_now;                   // conditioner: distance from zero
                     // Advance the time sweep once per tick.  Free-running (mod 65536) in
@@ -274,9 +290,6 @@ module dac_loop #(
                     // fixed/ADC source is selected the accumulator is held at in_fixed.
                     sweep_acc <= (src_sel[1] ? sweep_acc + sweep_step : in_fixed);
                     st <= S_IMUL;
-                end else begin
-                    tick_cnt <= tick_cnt - 16'd1;
-                    tick_z   <= (tick_cnt == 16'd1);     // reaches 0 next cycle
                 end
             end
             S_IMUL: begin
@@ -296,23 +309,24 @@ module dac_loop #(
                 // multiplier, and hanging an 11-bit comparator's carry chain on the end of
                 // it was the clk48 critical path (42 MHz, FAIL at 48).  The output is still
                 // parked before the curve value can reach it — S_CLAMP is five states away.
-                if (map_en && trip_en && (lut_raddr[ADDR_W-1:1] >= in_trip)) trip_l <= 1'b1;
+                trip_pending <= map_en && trip_en && (lut_raddr[ADDR_W-1:1] >= in_trip);
                 st <= S_RDHI;
             end
             S_RDHI: begin
+                if (trip_pending) trip_l <= 1'b1;
                 lo <= lut_rdata;                         // low byte captured
                 st <= S_ASM;
             end
             S_ASM: begin
-                target  <= {lut_rdata, lo};              // {hi, lo}
                 // delta = clamp16(target - v)
                 delta17 <= $signed({1'b0, {lut_rdata, lo}}) - $signed({1'b0, v});
                 st <= S_MUL;
             end
             S_MUL: begin
                 // slew-bound the error to signed 16-bit for the DSP
-                delta_q <= (delta17 > 17'sd32767)  ? 16'sd32767 :
-                           (delta17 < -17'sd32768) ? -16'sd32768 : delta17[15:0];
+                // Sign extension agrees iff the result fits in signed 16 bits.
+                delta_q <= (delta17[16] == delta17[15]) ? delta17[15:0] :
+                           {delta17[16], {15{delta17[15]}}};
                 k_s     <= $signed({1'b0, k_q15[14:0]}); // Q15 magnitude (>=0)
                 st <= S_MAC;
             end

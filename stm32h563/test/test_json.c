@@ -269,7 +269,36 @@ static void test_strict_fuzz(void) {
     }
 }
 
+static void test_dispatch_scope(void) {
+    char line[192] = "{\"items\":[{\"op\":\"wrong\",\"s\":\"a]b\"}],\"op\":\"tl_push\",\"b\":[1],\"id\":3}";
+    char out[16];
+    bp_json_scope_t outer, inner;
+    CHECK(bp_json_enter(&outer, line, NULL, 0) == BP_JSON_OK);
+    CHECK(outer.count == 4);
+    CHECK(outer.array && outer.end && *outer.end == ',');
+    CHECK(bp_json_get(line, "op", out, sizeof(out)) && !strcmp(out, "tl_push"));
+    CHECK(bp_json_get(line, "id", out, sizeof(out)) && !strcmp(out, "3"));
+    CHECK(!bp_json_get(line, "s", out, sizeof(out)));
+    const char *dup = "{\"op\":1,\"items\":[1],\"op\":2}";
+    CHECK(bp_json_enter(&inner, dup, out, sizeof(out)) == BP_JSON_DUP_KEY && !strcmp(out, "op"));
+    CHECK(!inner.array && !bp_json_get(dup, "op", out, sizeof(out)));
+    bp_json_leave(&inner);
+    CHECK(bp_json_get(line, "op", out, sizeof(out)) && !strcmp(out, "tl_push"));
+    bp_json_leave(&outer);
+    /* The next command reuses the same line buffer with a shorter array. */
+    strcpy(line, "{\"items\":[],\"op\":\"x\"}");
+    CHECK(bp_json_get(line, "op", out, sizeof(out)) && !strcmp(out, "x"));
+    CHECK(bp_json_enter(&outer, "{\"items\":[1],", NULL, 0) == BP_JSON_MALFORMED);
+    CHECK(!outer.count && !outer.array);
+    bp_json_leave(&outer);
+    strcpy(line, "{\"a\":1,\"b\":2,\"c\":3,\"d\":4,\"e\":5,\"f\":6,\"g\":7,\"h\":8,\"id\":9}");
+    CHECK(bp_json_enter(&outer, line, NULL, 0) == BP_JSON_OK);
+    CHECK(!outer.count && bp_json_get(line, "id", out, sizeof(out)) && !strcmp(out, "9"));
+    bp_json_leave(&outer);
+}
+
 int main(void) {
+    test_dispatch_scope();
     test_get_fit();
     test_get_basic();
     test_top_level_not_shadowed_by_payload();

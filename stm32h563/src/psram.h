@@ -29,12 +29,11 @@ int psram_test(void);
    the effective MB/s + a 4 KB integrity check.  Returns 0 if integrity ok. */
 int psram_bench(uint32_t total_kb);
 
-/* Re-init OCTOSPI1 at a new clock prescaler (SCLK = HCLK/(presc+1)); returns the
-   resulting SCLK Hz, or 0 on failure.  For the psram-clk read-clock sweep. */
+/* Set OCTOSPI1 at a new clock prescaler (SCLK = HCLK/(presc+1)); returns the
+   resulting SCLK Hz, or 0 on failure.  Supported prescalers 4..9. */
 uint32_t psram_set_prescaler(uint32_t presc);
 
-/* Set the tCEM CS-low burst size in bytes (clamped 1..1024); returns the value.
-   For the psram-chunk sweep — bigger chunks cut the per-chunk HAL overhead. */
+/* Read burst in bytes, clamped to the current clock limit (at most 64). */
 uint32_t psram_set_chunk(uint32_t n);
 
 /* Bus/CS/arbitration diagnostic for the '0xFF ID' failure: reports arbitration
@@ -73,15 +72,5 @@ void psram_cs_park_high(void);
    QPI-latched PSRAM can't drive the shared SO line into the config-flash read.  Follow
    with psram_init() after the warmboot to restore QPI. */
 void psram_reset_to_spi(void);
-
-/* Boot /CE-net probe: hand the shared bus to the iCE40 but sense PE4 (PSRAM /CS on
-   the /CE net) as an input+pull-up.  _read() returns 1 if the net is high (the
-   iCE40 does NOT reach it) or 0 if the iCE40 pulled it low.  See signal_engine's
-   psram_boot_selftest / CMD_PSRAM_CS. */
-void psram_ce_probe_begin(void);
-int  psram_ce_probe_read(void);
-void psram_ce_probe_end(void);
-/* Read all six shared PSRAM-bus lines: b0=/CS b1=SCLK b2=IO0 b3=IO1 b4=IO2 b5=IO3. */
-uint8_t psram_bus_read_lines(void);
 
 #endif /* PSRAM_H */

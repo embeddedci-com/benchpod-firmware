@@ -30,6 +30,7 @@ int ice40_flash_program_src_ident(ice40_src_read_fn rd, void *ctx, size_t len, c
 
 /* Where the identity record of the image at offset 0 lives: the last 4 KB sector before slot GW0
    (blob_store.h). Images are at most one slot (256 KB), far below it. */
+#define GW_BOOT_LIMIT 0x080000u
 #define GW_IDENT_OFF 0x0FF000u
 /* Read the record into the cache (boot, bus free: blob_store_init time). */
 void ice40_ident_load(void);

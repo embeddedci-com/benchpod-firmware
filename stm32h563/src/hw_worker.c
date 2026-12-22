@@ -67,15 +67,17 @@ typedef struct {
 } cmd_work_t;
 
 static QueueHandle_t s_q;
+static TaskHandle_t s_task;
+static cmd_work_t *s_slots;
+static uint8_t s_free[HW_WORK_QUEUE_DEPTH];
+static unsigned s_available;
+_Static_assert(HW_WORK_QUEUE_DEPTH <= 256, "queue index must fit in one byte");
 
 /* The Wi-Fi control asked for the ESP32-C3 reflash while a capture, upload or update owned the
    shared bus: it reads the W25Q for ~2 minutes, so it waits for the bus instead of cutting in. */
 static bool s_esp_flash_deferred;
 static uint32_t s_esp_flash_retry_at;   /* when a deferred C3 flash may try again (ms tick) */
 static uint8_t  s_esp_flash_tries;
-
-/* Scratch work item for producers (each producer runs on its own task; the queue
-   copies by value, but the staging buffer must not be shared — use a local). */
 
 /* ---- cloud command reply handoff (worker -> net), single slot -------------
    Up to HW_CLOUD_QUEUE_MAX cloud commands wait in the work queue and run in order. Their
@@ -99,35 +101,66 @@ static size_t        s_cloud_reply_len;
    connection after 0.5 s). */
 static volatile uint32_t s_reserved;
 
-/* Send `w` into an unreserved slot (reserved: it may use a reserved one and gives it back). */
-static bool queue_send(const cmd_work_t *w, TickType_t wait, bool reserved) {
-    for (TickType_t waited = 0;; waited++) {
-        bool sent = false;
-        taskENTER_CRITICAL();
-        if (reserved || uxQueueSpacesAvailable(s_q) > s_reserved) {
-            sent = xQueueSend(s_q, w, 0) == pdTRUE;
-            if (sent && reserved && s_reserved) s_reserved--;
-        }
-        taskEXIT_CRITICAL();
-        if (sent) { seq_clock_kick(); return true; }
-        if (waited >= wait) return false;
-        vTaskDelay(1);
+/* Producers claim one slot before copying. A claimed slot has room in
+   the index queue even if every other producer publishes first. */
+static int claim_slot(bool reserved) {
+    int i = -1;
+    taskENTER_CRITICAL();
+    if (s_available && (reserved || s_available > s_reserved)) {
+        i = s_free[--s_available];
+        if (reserved && s_reserved) s_reserved--;
     }
+    taskEXIT_CRITICAL();
+    return i;
+}
+
+static void release_slot(uint8_t i) {
+    taskENTER_CRITICAL();
+    s_free[s_available++] = i;
+    taskEXIT_CRITICAL();
+}
+
+/* Only the worker removes items. A peek remains valid until it dequeues. */
+static const cmd_work_t *work_head(void) {
+    uint8_t i;
+    return s_q && xQueuePeek(s_q, &i, 0) == pdTRUE ? &s_slots[i] : NULL;
+}
+
+static bool receive_work(cmd_work_t *out) {
+    uint8_t i;
+    if (xQueueReceive(s_q, &i, 0) != pdTRUE) return false;
+    if (out) *out = s_slots[i];
+    release_slot(i);
+    return true;
 }
 
 static bool submit_r(uint8_t kind, int conn_id, const uint8_t *buf, size_t len,
                      const char *req_id, uint32_t u32, TickType_t wait, bool reserved) {
     if (!s_q) return false;
-    cmd_work_t w;
-    w.kind    = kind;
-    w.conn_id = (int16_t)conn_id;
-    w.u32     = u32;
+    int slot;
+    while ((slot = claim_slot(reserved)) < 0) {
+        if (!wait) return false;
+        --wait;
+        vTaskDelay(1);
+    }
+    const uint8_t i = (uint8_t)slot;
+    cmd_work_t *w = &s_slots[i];
+    w->kind = kind;
+    w->conn_id = (int16_t)conn_id;
+    w->u32 = u32;
     if (len > HW_WORK_DATA_MAX) len = HW_WORK_DATA_MAX;
-    w.len = (uint16_t)len;
-    if (buf && len) memcpy(w.data, buf, len);
-    w.req_id[0] = '\0';
-    if (req_id) { strncpy(w.req_id, req_id, sizeof(w.req_id) - 1); w.req_id[sizeof(w.req_id) - 1] = '\0'; }
-    return queue_send(&w, wait, reserved);
+    w->len = (uint16_t)len;
+    if (buf && len) memcpy(w->data, buf, len);
+    w->data[len] = 0;
+    w->req_id[0] = 0;
+    if (req_id) { strncpy(w->req_id, req_id, sizeof(w->req_id) - 1); w->req_id[sizeof(w->req_id) - 1] = 0; }
+    if (xQueueSend(s_q, &i, 0) != pdTRUE) {
+        release_slot(i);
+        return false;
+    }
+    seq_clock_kick();
+    if (s_task) xTaskNotifyGiveIndexed(s_task, 1);
+    return true;
 }
 
 static bool submit_u(uint8_t kind, int conn_id, const uint8_t *buf, size_t len,
@@ -164,7 +197,10 @@ static size_t segs_for(size_t len) {
 
 bool hw_worker_can_accept(size_t len) {
     if (!s_q) return false;
-    return uxQueueSpacesAvailable(s_q) >= s_reserved + segs_for(len);
+    taskENTER_CRITICAL();
+    bool ok = s_available >= s_reserved + segs_for(len);
+    taskEXIT_CRITICAL();
+    return ok;
 }
 
 bool hw_worker_reserve(size_t len) {
@@ -172,7 +208,7 @@ bool hw_worker_reserve(size_t len) {
     const size_t segs = segs_for(len);
     bool ok;
     taskENTER_CRITICAL();
-    ok = uxQueueSpacesAvailable(s_q) >= s_reserved + segs;
+    ok = s_available >= s_reserved + segs;
     if (ok) s_reserved += (uint32_t)segs;
     taskEXIT_CRITICAL();
     return ok;
@@ -257,8 +293,8 @@ static void note_head(const cmd_work_t *w) {
 }
 const char *hw_worker_busy_head(void) { return s_busy_head; }
 size_t hw_worker_head_len(void) {
-    static cmd_work_t w;   /* the worker's task only */
-    return s_q && xQueuePeek(s_q, &w, 0) == pdTRUE && w.kind == WK_BYTES ? w.len : 0u;
+    const cmd_work_t *w = work_head();
+    return w && w->kind == WK_BYTES ? w->len : 0u;
 }
 
 bool hw_worker_work_waiting(void) { return hold_any() || (s_q && uxQueueMessagesWaiting(s_q) != 0); }
@@ -270,30 +306,33 @@ static uint32_t s_parts[3];
 void hw_worker_serve_parts(uint32_t out[3]) { for (int i = 0; i < 3; i++) out[i] = s_parts[i] * 4u; }
 
 int hw_worker_serve_light(int skip_conn) {
-    static cmd_work_t w;   /* the worker's task only; the loop's own item is not in use while a sequence runs */
     int rc = 0;
     const uint32_t t0 = seq_clock_ticks();
     /* one answer a call: the executor calls it between monitor samples where it fits (seq_run.c mon_serve) */
     for (int n = 0, k = 0; n < 1 && k < HW_WORK_QUEUE_DEPTH; k++) {
-        if (!s_q || xQueuePeek(s_q, &w, 0) != pdTRUE) break;
-        const bool other = w.kind == WK_BYTES && w.conn_id != skip_conn;
-        const bool behind = other && hold_has(w.conn_id);
-        if (other && !behind && command_handler_light(w.conn_id, w.data, w.len)) {
+        const cmd_work_t *w = work_head();
+        if (!w) break;
+        const bool other = w->kind == WK_BYTES && w->conn_id != skip_conn;
+        const bool behind = other && hold_has(w->conn_id);
+        if (other && !behind && command_handler_light(w->conn_id, w->data, w->len)) {
             const uint32_t t1 = seq_clock_ticks();
-            if (xQueueReceive(s_q, &w, 0) != pdTRUE) break;
+            /* Keep ownership through dispatch. Even a nested serve cannot reuse this slot. */
+            uint8_t i;
+            if (xQueueReceive(s_q, &i, 0) != pdTRUE) break;
             const uint32_t t2 = seq_clock_ticks();
-            command_handler_process(w.conn_id, w.data, w.len);
+            command_handler_process(w->conn_id, w->data, w->len);
+            release_slot(i);
             s_parts[0] = t1 - t0; s_parts[1] = t2 - t1; s_parts[2] = seq_clock_ticks() - t2;
             rc = 1;
             n++;
             continue;
         }
-        if (other && !behind) note_head(&w);
-        if (other && hold_put(&w)) {   /* held: the order on its connection stays */
-            (void)xQueueReceive(s_q, &w, 0);
+        if (other && !behind) note_head(w);
+        if (other && hold_put(w)) {   /* held: the order on its connection stays */
+            (void)receive_work(NULL);
             continue;
         }
-        return 2 | (int)(w.kind == WK_BYTES ? (w.conn_id == skip_conn ? 14u : 15u) : (w.kind & 0x0Fu)) << 4;
+        return 2 | (int)(w->kind == WK_BYTES ? (w->conn_id == skip_conn ? 14u : 15u) : (w->kind & 0x0Fu)) << 4;
     }
     if (hold_any()) return 2 | 12 << 4;   /* held commands wait for the run's end */
     return s_q && uxQueueMessagesWaiting(s_q) != 0 ? 2 | 13 << 4 : rc;
@@ -489,9 +528,9 @@ static void handle_work(cmd_work_t *w) {
    reply slot is still full (the net task empties it within a poll; it keeps its place). */
 static bool next_work(cmd_work_t *w) {
     if (hold_take(w)) return true;   /* serve_light's held commands: they were ahead of everything queued */
-    if (xQueuePeek(s_q, w, 0) != pdTRUE) return false;
-    if (w->kind == WK_CLOUD && w->u32 == s_cloud_gen && s_cloud_ready) return false;
-    return xQueueReceive(s_q, w, 0) == pdTRUE;
+    const cmd_work_t *head = work_head();
+    if (!head || (head->kind == WK_CLOUD && head->u32 == s_cloud_gen && s_cloud_ready)) return false;
+    return receive_work(w);
 }
 
 #if !defined(BENCHPOD_EMI_TEST)
@@ -582,9 +621,6 @@ static void worker_task(void *arg) {
         usb_hid_poll();           /* a HID capture ends with host mode */
         usb_check_poll();         /* a USB check (usb_check): one step */
 #endif
-#if defined(BENCHPOD_WIFI_BRIDGE)
-        wifi_bridge_ota_poll();   /* a Wi-Fi bridge update: one step, never a wait */
-#endif
         {
             extern volatile uint32_t g_malloc_failures;   /* main.c */
             static uint32_t seen;
@@ -613,23 +649,27 @@ static void worker_task(void *arg) {
         emi_test_poll();          /* the EMC test build's activity loop (emi_test.h)    */
 #endif
         ota_watchdog(HAL_GetTick()); /* drop a staging session that stopped receiving   */
-        vTaskDelay(pdMS_TO_TICKS(1));
+        (void)ulTaskNotifyTakeIndexed(1, pdTRUE, 1);
     }
 }
 
-static TaskHandle_t s_task;   /* the worker, for hw_worker_is_current */
 
 bool hw_worker_is_current(void) {
     if (xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED) return true;   /* boot: one thread */
     return s_task == NULL || xTaskGetCurrentTaskHandle() == s_task;
 }
 
-void hw_worker_init(void) {
-    s_q = xQueueCreate(HW_WORK_QUEUE_DEPTH, sizeof(cmd_work_t));
-    if (!s_q) { LOG_E("[hw] worker queue alloc failed\n"); return; }
+bool hw_worker_init(void) {
+    s_slots = pvPortMalloc(HW_WORK_QUEUE_DEPTH * sizeof(*s_slots));
+    if (!s_slots) { LOG_E("[hw] worker pool alloc failed\n"); return false; }
+    for (unsigned i = 0; i < HW_WORK_QUEUE_DEPTH; i++) s_free[i] = (uint8_t)i;
+    s_available = HW_WORK_QUEUE_DEPTH;
+    s_q = xQueueCreate(HW_WORK_QUEUE_DEPTH, sizeof(uint8_t));
+    if (!s_q) { LOG_E("[hw] worker queue alloc failed\n"); return false; }
     if (xTaskCreate(worker_task, "hw", 3072, NULL,
                     tskIDLE_PRIORITY + 1, &s_task) != pdPASS) {
         LOG_E("[hw] worker task create failed\n");
-        return;
+        return false;
     }
+    return true;
 }

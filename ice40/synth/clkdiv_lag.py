@@ -3,7 +3,7 @@
 # clk is SB_GB(clkdiv).  nextpnr models the global network as zero delay and the flop's
 # clk-to-Q as a fixed cell delay, so the part of clk's lag behind clk48 that depends on
 # placement is this routed net.  It is not in --report: the SB_GB input is no timing endpoint.
-# Not part of any build; run it by hand on a placed seed (from ice40/):
+# Runs during builds and seed sweeps. To run it by hand on a placed seed (from ice40/):
 #
 #   LAG_OUT=lag.txt nextpnr-ice40 --up5k --package sg48 --pcf vbench_pod.pcf --pcf-allow-unconstrained \
 #     --pre-pack clocks.py [--pre-pack pin_clkdiv.py] --threads 1 --seed 12 \
@@ -41,6 +41,8 @@ for _ in range(200):
     total += ns(ctx.getPipDelay(pip))
     hops.append(str(ctx.getPipName(pip)) if hasattr(ctx, "getPipName") else str(pip))
     wire = ctx.getPipSrcWire(pip)
+if not hops or not (0 < total < 100):
+    raise ValueError("Invalid divider route")
 lines.append("route_ns %.3f hops %d" % (total, len(hops)))
 lines.append("path " + " | ".join(reversed(hops)))
 with open(out, "a") as f:

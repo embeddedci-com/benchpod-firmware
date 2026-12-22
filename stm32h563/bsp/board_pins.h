@@ -137,6 +137,14 @@
  * LA bank Vio control
  *   PG3 = /LA_VCCIO_SWITCH (-> TPS2116 mux),  PG4 = /LA_VCCIO_ST (status)
  * ------------------------------------------------------------------------- */
+/* v4r1 only. PE0 = REF_MODE (U67 MODE), PE5 = CAN_STB, PE7 = LA_CONNECT.
+   PG5 high pulls PR1 low through Q3. PF4 high sinks reset via Q7. */
+#define VREF_MODE_PORT GPIOE
+#define VREF_MODE_PIN GPIO_PIN_0
+#define CAN_STB_PORT GPIOE
+#define CAN_STB_PIN GPIO_PIN_5
+#define LA_CONNECT_PORT GPIOE
+#define LA_CONNECT_PIN GPIO_PIN_7
 #define LA_VCCIO_SW_PORT             GPIOG
 #define LA_VCCIO_SW_PIN              GPIO_PIN_3
 #define LA_VCCIO_ST_PORT             GPIOG
@@ -242,7 +250,8 @@
  *   The bank's own mux (U8) gets its 3.3 V input (+3V3_LA) from +3V3 through a current-limited
  *   SY6280 (about 0.68 A, always on, no MCU pin): a short on pin 21 at 3.3 V takes the LA bank
  *   down with it, not the MCU's +3V3.
- *   PG5 VREF_SEL  -> U67 PR1, R208 100 k to +3V3: high or released = VIN1 (follow the bank),
+ *   v4r1: PE0 high enables U67 and PG5 high selects 5 V via Q3. Both low = off.
+ *   v4: PG5 VREF_SEL  -> U67 PR1, R208 100 k to +3V3: high or released = VIN1 (follow the bank),
  *                    low = VIN2 (5 V).  [MCU pin 90]
  *   PG6 VREF_5V_EN -> U68 EN, R209 100 k to GND: high = 5 V switch on.  [MCU pin 91]
  *   PF11 VREF_SENSE <- R224 200 k from pin 21 / R225 100 k to GND, C289 100 n: one third of
@@ -336,7 +345,8 @@
  *   v3: PF4 -> R174 330 R -> J1 pin 22, pulled up by R7 (10 k) to LA_VCCIO.
  *   v4: PF4 (/NRST_A, R7 10 k to LA_VCCIO) -> LSF0108 U66 channel 7 (A7/B7) ->
  *       R174 100 R -> J1 pin 22, so the line also takes a 5 V DUT.
- *   PF4 must NEVER drive high: a 3.3 V push-pull high would back-drive a lower
+ *   v4r1: PF4 high turns Q7 on. R7 biases the gate low and the DUT supplies the pull-up.
+ *   On the older direct connections PF4 must NEVER drive high: a 3.3 V push-pull high would back-drive a lower
  *   DUT reset net.  The pin is configured OPEN-DRAIN and only ever pulled low
  *   (v3 asserted ~= LA_VCCIO * 330/10330 = 105 mV; v4 a few tens of mV through
  *   the pass FET and 100 R); released it is Hi-Z and the DUT's own level returns.

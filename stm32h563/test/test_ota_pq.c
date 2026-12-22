@@ -79,6 +79,11 @@ static void test_format2(void)
     int swapped = find("format 2 LMS signature of another manifest");
     int f1 = find("format 1 still accepted");
 
+    extern int shim_rtos_fail_after;
+    shim_rtos_fail_after = 0;
+    CHECK(stage(fw, OTA_TARGET_FIRMWARE, FW_SIGN_PQ_TAIL_LEN, false) == -1, "allocation failure");
+    CHECK(strcmp(ota_error(), "out of memory") == 0, "error: %s", ota_error());
+
     CHECK(stage(fw, OTA_TARGET_FIRMWARE, FW_SIGN_PQ_TAIL_LEN, false) == 0, "good firmware: %s", ota_error());
     CHECK(strcmp(ota_sig_result(), "ok") == 0, "result %s", ota_sig_result());
     CHECK(ota_received() == ota_size() + FW_SIGN_PQ_TAIL_LEN, "received %lu", (unsigned long)ota_received());
@@ -119,10 +124,10 @@ static void test_format2(void)
                            FW_SIGN_MANIFEST_LEN) == 0, "begin f1");
     CHECK(ota_data((uint32_t)img->len, &one, 1) != 0, "format 1 took a byte after the image");
 
-    /* the bridge checks its manifest itself and knows format 1 only */
-    CHECK(stage(blob, OTA_TARGET_BRIDGE, FW_SIGN_PQ_TAIL_LEN, false) == -2, "bridge took format 2");
-    CHECK(strcmp(ota_error(), "bad target") == 0 || strstr(ota_error(), "format 1") != NULL,
-          "bridge error: %s", ota_error());   /* host builds have no bridge target */
+    /* Signing target 6 belongs to the pre-flashed accessory, never the pod. */
+    CHECK(ota_target_from_name("bridge") == -1, "bridge name still accepted");
+    CHECK(stage(blob, OTA_TARGET_BRIDGE, FW_SIGN_PQ_TAIL_LEN, false) == -2, "bridge accepted");
+    CHECK(strcmp(ota_error(), "bad target") == 0, "bridge error: %s", ota_error());
 
     /* the policy that will require format 2 */
     fw_sign_set_require_pq(true);

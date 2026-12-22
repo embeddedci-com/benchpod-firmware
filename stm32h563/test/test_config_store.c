@@ -284,7 +284,11 @@ static void test_cloud_store(void)
     config_clear();
     CHECK(cloud_config_load(NULL) == 0, "wifi clear keeps the cloud config");
     config_save(&w);
-    cloud_config_clear();
+    mock_flash_ignore_erase = CLOUD_CONFIG_SLOT_A_OFFSET;
+    CHECK(cloud_config_clear() != 0, "cloud: stale copy must fail physical erase verification");
+    CHECK(cloud_config_load(NULL) == -1, "cloud: tombstone hides the stale copy");
+    mock_flash_ignore_erase = 0;
+    CHECK(cloud_config_clear() == 0, "cloud: verified retry");
     CHECK(cloud_config_load(NULL) == -1 && config_load(NULL) == 0, "cloud clear keeps the Wi-Fi config");
 
     /* Torn cloud save keeps the old one. */

@@ -44,10 +44,11 @@ typedef struct {
 
 static inline uint32_t dwt_tick_advance(dwt_tick_t *t, uint32_t now_cyc, uint32_t cyc_per_ms)
 {
-    t->rem += now_cyc - t->last_cyc;   /* wrap-safe unsigned delta */
+    /* The delta fits in 32 bits, but adding the previous fraction can carry. */
+    uint64_t cycles = (uint64_t)t->rem + (uint32_t)(now_cyc - t->last_cyc);
     t->last_cyc = now_cyc;
-    t->ms += t->rem / cyc_per_ms;
-    t->rem %= cyc_per_ms;
+    t->ms += (uint32_t)(cycles / cyc_per_ms);
+    t->rem = (uint32_t)(cycles % cyc_per_ms);
     return t->ms;
 }
 

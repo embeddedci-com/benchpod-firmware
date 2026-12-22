@@ -34,7 +34,7 @@
 
 /* Create the work queue and start the worker task.  Call before the scheduler
    starts, after command_handler / signal_engine are initialised. */
-void hw_worker_init(void);
+bool hw_worker_init(void);
 
 /* True on the worker task, and before the scheduler starts (boot runs on one thread).  For
    code that is safe only there, such as the MCU ADC (mcu_adc.h). */

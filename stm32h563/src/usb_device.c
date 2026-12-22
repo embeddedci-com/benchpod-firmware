@@ -25,6 +25,7 @@
 #include "pod_policy.h"
 #include "clk_sel.h"
 #include "usb_device.h"
+#include "net_server.h"
 #if defined(BENCHPOD_USB_HOST)
 #include "usb_host.h"
 #include "usb_msc.h"
@@ -343,6 +344,7 @@ bool tud_network_recv_cb(const uint8_t *src, uint16_t size)
     s_rx_head = NEXT(s_rx_head, RX_SLOTS);
     s_stats.rx_frames++;
     s_rx_renew = true;
+    net_wake();
     return true;
 }
 

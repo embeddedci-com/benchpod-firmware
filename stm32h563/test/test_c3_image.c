@@ -31,9 +31,16 @@ static void sha(const uint8_t *buf, uint32_t n, uint8_t out[32]) {
     mbedtls_sha256_update(&c, buf, n); mbedtls_sha256_finish(&c, out); mbedtls_sha256_free(&c);
 }
 
-static int mem_src(void *ctx, uint32_t off, uint8_t *buf, uint32_t n) {
-    memcpy(buf, (const uint8_t *)ctx + off, n);
-    return 0;
+/* Recreate the old on-flash format without enabling writes to the retired slot. */
+static void seed_legacy(uint32_t n, const uint8_t digest[32]) {
+    blob_hdr_t h = { .magic = BLOB_HDR_MAGIC, .hdr_version = BLOB_HDR_VERSION,
+                     .id = BLOB_ESP, .len = n, .version = 3 };
+    memcpy(h.sha256, digest, 32);
+    uint8_t *base = mock_w25q + blob_slot_base(BLOB_ESP);
+    uint32_t commit = BLOB_COMMIT_MAGIC;
+    memcpy(base, &h, sizeof(h));
+    memcpy(base + BLOB_COMMIT_OFF, &commit, sizeof(commit));
+    memcpy(base + BLOB_HDR_SIZE, img, n);
 }
 
 static void reboot(void) { blob_store_load(); c3_image_load(); c3_image_set_missing(false); }
@@ -62,7 +69,7 @@ static void test_legacy_copy_is_reported(void) {
     mock_w25q_reset();
     blob_store_load();
     fill(img, n, 9); sha(img, n, d);
-    CHECK(blob_store_write(BLOB_ESP, n, 3, d, mem_src, img) == 0, "legacy slot write");
+    seed_legacy(n, d);
     reboot();
     const blob_info_t *in = c3_image_info();
     CHECK(in->present && in->len == n && in->version == 3 && memcmp(in->sha256, d, 32) == 0,
@@ -83,7 +90,7 @@ static void test_record_wins_and_survives_reboot(void) {
     mock_w25q_reset();
     blob_store_load();
     fill(img, n, 9); sha(img, n, old);
-    blob_store_write(BLOB_ESP, n, 3, old, mem_src, img);
+    seed_legacy(n, old);
     reboot();
     fill(img, n + 10, 11); sha(img, n + 10, neu);
     CHECK(c3_image_save(n + 10, 4, neu, 0x9000u, 0x6000u) == 0, "save");
@@ -112,7 +119,7 @@ static void test_forget_and_corruption(void) {
     mock_w25q_reset();
     blob_store_load();
     fill(img, n, 9); sha(img, n, d);
-    blob_store_write(BLOB_ESP, n, 3, d, mem_src, img);
+    seed_legacy(n, d);
     reboot();
     CHECK(c3_image_forget() == 0, "forget");
     reboot();
