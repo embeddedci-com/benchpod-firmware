@@ -49,6 +49,10 @@
 /* After a bank change on a board with the LA clamps (board_caps()->la_clamps).  Calculated from the
    clamp reference's filter; to be checked on the first board. */
 #define LA_VCCIO_SETTLE_CLAMPS_MS 30
+/* After LA_CONNECT goes high (v4r1, board_caps()->j1_isolation).  While disconnected the clamp
+   references are held at 0 V, so they charge from nothing through 200k into 100 nF: 34 ms to 4.1 V
+   from a 5.0 V supply, 40 ms from 4.75 V.  Calculated; to be checked on the first v4r1 board. */
+#define LA_CONNECT_SETTLE_MS 50
 
 /* Configure PG3 (Hi-Z -> the hardware default for this revision) and PG4
    (input); software state = unset. */

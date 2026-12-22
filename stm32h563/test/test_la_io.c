@@ -28,8 +28,11 @@ static int g_sel = -1;           /* PG3's written level */
 static uint32_t g_sel_mode = 99; /* PG3's mode */
 static int g_st = 1;             /* PG4 (ST) */
 static unsigned g_delay_ms, g_sleep_ms, g_sleeps;
+static int g_lines;              /* LA_CONNECT's written level (v4r1) */
+static unsigned g_sleep_connected;   /* ms slept since the lines were connected */
 void HAL_GPIO_WritePin(GPIO_TypeDef *port, uint32_t pin, GPIO_PinState s) {
     if (port == LA_VCCIO_SW_PORT && pin == LA_VCCIO_SW_PIN) { g_sel = (int)s; g_src_at_bank_write = g_src; }
+    if (port == LA_CONNECT_PORT && pin == LA_CONNECT_PIN) { g_lines = (int)s; g_sleep_connected = 0; }
 }
 GPIO_PinState HAL_GPIO_ReadPin(GPIO_TypeDef *port, uint32_t pin) {
     (void)port;
@@ -39,7 +42,7 @@ void HAL_GPIO_Init(GPIO_TypeDef *port, GPIO_InitTypeDef *init) {
     if (port == LA_VCCIO_SW_PORT && init->Pin == LA_VCCIO_SW_PIN) g_sel_mode = init->Mode;
 }
 void HAL_Delay(uint32_t ms) { g_delay_ms += ms; }
-void sleep_ms(uint32_t ms) { g_sleep_ms += ms; g_sleeps++; }
+void sleep_ms(uint32_t ms) { g_sleep_ms += ms; g_sleeps++; if (g_lines) g_sleep_connected += ms; }
 
 int vref_out_set_source(vref_src_t src) { g_src = src; g_src_writes++; return 0; }
 vref_src_t vref_out_source(void) { return g_src; }
@@ -149,6 +152,26 @@ static void test_v4(void) {
     CHECK(g_pulls_off == 0, "v4: the pulls stay");
 }
 
+/* v4r1: the LA lines connect last, and the clamp references get their full charge time from 0 V. */
+static void test_v4r1(void) {
+    board(BOARD_REV_V4R1);
+    g_src = VREF_SRC_OFF;
+    const unsigned settle = LA_VCCIO_SETTLE_CLAMPS_MS + 1u, connect = LA_CONNECT_SETTLE_MS + 1u;
+    CHECK(!g_lines, "v4r1: disconnected at boot");
+    CHECK(la_vccio_set_mv(LA_VCCIO_3V3) == 0 && g_lines, "v4r1: 3.3 V connects the lines");
+    CHECK(g_sleep_connected == connect && g_sleep_ms == 2 * settle + connect, "v4r1: 3.3 V settle %u, %u", g_sleep_connected, g_sleep_ms);
+
+    g_sleep_ms = 0;
+    CHECK(la_vccio_set_mv(LA_VCCIO_3V3) == 0 && g_lines && g_sleep_ms == 0, "v4r1: 3.3 V again is a no-op");
+
+    CHECK(la_vccio_set_mv(LA_VCCIO_5V0) == 0 && g_lines, "v4r1: 5 V connects the lines");
+    CHECK(g_sleep_connected == connect && g_sleep_ms == 2 * settle + connect, "v4r1: 5 V settle %u, %u", g_sleep_connected, g_sleep_ms);
+
+    g_vref_mv = VREF_5V_MIN_MV - 1;
+    board_caps_init(BOARD_REV_V4R1); la_vccio_init();
+    CHECK(la_vccio_set_mv(LA_VCCIO_5V0) == -3 && !g_lines, "v4r1: 5 V missing leaves the lines disconnected");
+}
+
 /* Pin 21 from the DUT (digital v4): both pod sources off, checked, back on the bank when it is not
    a DUT rail; never together with 5 V. */
 static void test_vref_dut(void) {
@@ -163,6 +186,7 @@ int main(void)
     test_v3(BOARD_REV_V3, "v3");
     test_v3(BOARD_REV_V3R2, "v3r2");
     test_v4();
+    test_v4r1();
     test_vref_dut();
     printf("test_la_io: %d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

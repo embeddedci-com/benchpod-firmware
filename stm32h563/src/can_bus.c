@@ -195,7 +195,7 @@ void can_bus_init(void)
     gpio.Speed = GPIO_SPEED_FREQ_LOW;
     HAL_GPIO_Init(CAN_TERM_PORT, &gpio);
     if (board_caps()->j1_isolation) {
-        __HAL_RCC_GPIOG_CLK_ENABLE();
+        __HAL_RCC_GPIOE_CLK_ENABLE();   /* CAN_STB is PE5 */
         can_transceiver_set(false);
         gpio.Pin = CAN_STB_PIN;
         HAL_GPIO_Init(CAN_STB_PORT, &gpio);

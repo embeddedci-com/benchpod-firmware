@@ -62,6 +62,12 @@ void la_vccio_init(void) {
    starts, sleep_ms is a busy wait. */
 static void la_settle_clamps(void) { sleep_ms(LA_VCCIO_SETTLE_CLAMPS_MS + 1u); }
 
+/* Connect the LA lines (v4r1) and wait until the clamp references are up. */
+static void connect_lines_and_settle(void) {
+    connect_lines(true);
+    sleep_ms(LA_CONNECT_SETTLE_MS + 1u);
+}
+
 /* 5 V I/O (digital v4, board_caps()->la_5v): the bank (and the FPGA) stays at 3.3 V, the LA
    clamps keep 5 V off the FPGA pins, and pin 21, the rail every pull-up pulls to, goes to 5 V.
    A pod high above 3.3 V comes only through a pull-up.  Order: the bank to 3.3 V first, then pin
@@ -90,7 +96,7 @@ int la_io_set_5v(void) {
         return -3;
     }
     s_la.io_mv = LA_VCCIO_5V0;
-    if (board_caps()->j1_isolation) { connect_lines(true); la_settle_clamps(); }
+    if (board_caps()->j1_isolation) connect_lines_and_settle();
     return 0;
 }
 
@@ -177,8 +183,7 @@ static int set_bank(int mv, bool for_5v) {
         la_settle_clamps();
         int sensed = vref_out_measure_mv();
         if (vref_classify(VREF_SRC_BANK, mv, sensed) != VREF_OK) { la_vccio_init(); return -3; }
-        connect_lines(true);
-        la_settle_clamps();
+        connect_lines_and_settle();
     }
     /* Back from 5 V: only now, with the bank moved and settled, may the pulls come back.  To
        1.8 V, LA_VCCIO takes about 7 ms on its own (R175 1k, 12.1 uF), less with the bleeder on
