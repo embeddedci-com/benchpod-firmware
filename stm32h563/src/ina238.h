@@ -62,6 +62,7 @@ int ina238_write_adc_config(uint8_t addr, uint16_t adc_config);
 /* Put back the chip's power-on conversion timing. */
 int ina238_restore_adc_config(uint8_t addr);
 /* One VSHUNT read, already converted to uA through this connector's shunt. */
+int ina238_seq_sample(uint8_t addr, ina_chip_t c, int32_t *ua, uint16_t *mv);
 int ina238_read_shunt_ua(uint8_t addr, int32_t *current_ua);
 /* One VBUS read, in mV. */
 int ina238_read_bus_mv(uint8_t addr, uint16_t *bus_mv);

@@ -153,6 +153,9 @@ void pp_decim_finish(pp_decim_t *d) {
 #define PP_MAX_I2C_ERRORS 20u   /* consecutive failed reads before the profile gives up */
 
 static struct {
+    uint32_t     run_id;
+    int64_t      offset_us;
+    ina_chip_t   chip;
     bool         any;
     bool         running;
     bool         fault;
@@ -229,6 +232,8 @@ int power_profile_start(int efuse, uint32_t rate_hz, uint32_t max_duration_ms,
     }
 
     uint64_t now = time_us_64();
+    s.run_id     = 0;
+    s.chip       = chip;
     s.any        = true;
     s.running    = true;
     s.fault      = false;
@@ -261,7 +266,57 @@ static void finish(bool truncated) {
            (unsigned)s.st.n, (unsigned)((s.t_stop - s.t_start) / 1000u));
 }
 
+/* Sequence captures keep individual readings. Never compact the buffer,
+   reconfigure the monitor, or attempt a blocking recovery in a timing gap. */
+int power_profile_sequence_start(int rail, uint32_t id, char *why, size_t len) {
+    if (s.any || !id) {
+        snprintf(why, len, "read the existing power profile first");
+        return -1;
+    }
+    if (power_profile_start(rail, 200, PP_DURATION_MAX_MS, 2048, why, len)) return -1;
+    s.run_id = id;
+    return 0;
+}
+
+uint32_t power_profile_sequence_id(void) { return s.run_id; }
+
+bool power_profile_sequence_poll(void) {
+    if (!s.running || !s.run_id || s.truncated) return false;
+    uint64_t now = time_us_64();
+    if (now - s.t_start >= s.limit_us || s.dec.n >= s.dec.cap) {
+        s.truncated = true;
+        return false;
+    }
+    if (now >= s.next_bus) {
+        s.next_bus = now + PP_BUS_PERIOD_US;
+        int rc = ina238_seq_sample(s.addr, s.chip, NULL, &s.last_mv);
+        if (rc > 0) return false;   /* bus in use: skip this interval */
+        if (rc) s.truncated = true;
+    } else if (now >= s.next_shunt) {
+        int32_t ua;
+        s.next_shunt = now + s.cfg.period_us;
+        int rc = ina238_seq_sample(s.addr, s.chip, &ua, NULL);
+        if (rc > 0) return false;
+        if (rc) s.truncated = true;
+        else {
+            uint32_t t = (uint32_t)(now - s.t_start);
+            pp_stats_add(&s.st, t, ua, s.last_mv);
+            pp_decim_add(&s.dec, t, ua, s.last_mv);
+        }
+    } else return false;
+    bool enabled, fault;
+    if (!target_power_get_cached(s.efuse, &enabled, &fault) && fault) s.fault = true;
+    return true;
+}
+
+void power_profile_sequence_end(uint64_t t0_us) {
+    if (!s.running || !s.run_id) return;
+    s.offset_us = (int64_t)s.t_start - (int64_t)t0_us;
+    finish(s.truncated);
+}
+
 void power_profile_poll(void) {
+    if (s.run_id) return;
     if (!s.running) return;
     uint64_t now = time_us_64();
 
@@ -317,6 +372,7 @@ void power_profile_discard(void) {
     if (s.running) return;
     free_store();
     s.any = false;
+    s.run_id = 0;
 }
 
 void power_profile_status(pp_status_t *out) {
@@ -374,6 +430,10 @@ void power_profile_emit_stats(bp_emit_t *e) {
     emit_i64(e, st->energy_pj / 1000000);
     bp_emit_raw(e, ",\"charge_uc\":");
     emit_i64(e, st->charge_pc / 1000000);
+    if (s.run_id) {
+        bp_emit(e, ",\"run_id\":%lu,\"start_us\":", (unsigned long)s.run_id);
+        emit_i64(e, s.offset_us);
+    }
     bp_emit(e, ",\"fault\":%s,\"truncated\":%s}", s.fault ? "true" : "false",
             s.truncated ? "true" : "false");
 }

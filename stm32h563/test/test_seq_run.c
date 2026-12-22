@@ -733,8 +733,10 @@ static void test_cap_parts(void)
     memset(&b, 0, sizeof(b));
     CHECK(seq_prepare(&a, &h, g_prog, g_plen, NULL, &o, &e) == 0, "one call: %s", e.msg);
     seq_opts_t o2 = o;
+    o2.run_json = "{\"capture\":{\"la\":[1,2],\"pre_us\":50,\"power\":\"external\"}}";
     memset(&e, 0, sizeof(e));
     CHECK(prep_parts(&b, &h, &o2, &e) == 0, "in parts: %s", e.msg);
+    CHECK(!a.cap.power && b.cap.power == 2, "optional external supply");
     CHECK(a.cap.state == SEQ_CAPS_PLANNED && b.cap.state == SEQ_CAPS_PLANNED, "planned %u %u", a.cap.state, b.cap.state);
     CHECK(a.cap.start_ns == b.cap.start_ns && a.cap.pre_ns == b.cap.pre_ns && a.cap.la_div == b.cap.la_div &&
           a.cap.la_n == b.cap.la_n && a.cap.back_ns == b.cap.back_ns && a.cap.comp_ns == b.cap.comp_ns && a.cap.frame == b.cap.frame,

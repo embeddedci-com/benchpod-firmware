@@ -53,7 +53,30 @@ static void h_exec(void *c, const char *json, char *reply, size_t cap) { (void)c
 static bool h_gate(void *c, const char *verb, const char *json, char *code, size_t cc, char *why, size_t wc)
 { (void)c; return s.ports->gate(s.conn, verb, json, code, cc, why, wc); }
 SEQ_PATH_TEXT static uint32_t h_ticks(void *c) { (void)c; return s.ports->ticks(); }
-static void h_idle(void *c) { (void)c; s.ports->idle(); }
+static bool poll_power(void)
+{
+    const seq_run_t *r = &s.run;
+    /* The executor also yields while waiting for the capture's post window.
+       Stay out of setup, calibration, safe state, pending writes and cleanup. */
+    return r->cap.power && r->async < 0 && !r->aborted &&
+           (r->phase == SEQ_PH_BODY ||
+            (r->phase == SEQ_PH_FINALLY && r->next >= r->pend && r->cap.state == SEQ_CAPS_STARTED)) &&
+           s.ports->power_poll();
+}
+
+static void h_idle(void *c)
+{
+    (void)c;
+    /* A sync pump yielded a whole worker tick. Substitute one bounded read for
+       the delay, never add it to the delay. No sampling during clock calibration. */
+    if (!poll_power()) s.ports->idle();
+}
+
+static void end_power(void)
+{
+    if (s.run.cap.power)
+        s.ports->power_end(s.ports->epoch_us() + s.run.t0b / (SEQ_TICKS_PER_S / 1000000u));
+}
 SEQ_PATH_TEXT static bool h_aborted(void *c) { (void)c; return s.abort; }
 static void h_before_body(void *c) { (void)c; if (s.ports->before_body) s.ports->before_body(); }
 static void h_warm(void *c) { (void)c; s.ports->warm(); }
@@ -305,6 +328,17 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
             return -1;
         }
     }
+    if (s.run.cap.power) {
+        /* Setup can allocate or wait for the bus. Do it before any step runs. */
+        if (!p->power_start || !p->power_poll || !p->power_end || !p->epoch_us || s.run.tl ||
+            p->power_start(s.run.cap.power, s.run.run_id, f->msg, sizeof(f->msg))) {
+            run_drop();
+            if (p->clock_release) p->clock_release();
+            f->kind = SEQ_X_BAD;
+            if (!f->msg[0]) snprintf(f->msg, sizeof(f->msg), "power capture unavailable for this run");
+            return -1;
+        }
+    }
     begin_ok(e);
     if (async) {
         s.active = true;
@@ -315,6 +349,7 @@ static int op_run(int conn, const char *json, bp_emit_t *e, seq_fail_t *f)
         return 0;
     }
     seq_run_sync(&s.run);
+    end_power();
     s.live = false;
     if (s.ports->clock_release) s.ports->clock_release();
     bp_emit(e, "\"run_id\":%lu,\"status\":\"%s\",", (unsigned long)s.run.run_id, seq_run_status(&s.run));
@@ -429,11 +464,16 @@ int seq_cmd(const seq_ports_t *ports, int conn, const char *json, bp_emit_t *e, 
     return bad(fail, "op must be compile, run, status, result, abort, clock, tl_push, tl_poll or tl_close");
 }
 
-void seq_cmd_poll(const seq_ports_t *ports)
+bool seq_cmd_poll(const seq_ports_t *ports)
 {
-    if (!s.active) return;
+    if (!s.active) return false;
     s.ports = ports;
-    if (seq_pump(&s.run) == SEQ_PUMP_DONE) { s.active = false; s.live = false; if (ports->clock_release) ports->clock_release(); }
+    if (seq_pump(&s.run) != SEQ_PUMP_DONE) return poll_power();
+    end_power();
+    s.active = false;
+    s.live = false;
+    if (ports->clock_release) ports->clock_release();
+    return false;
 }
 
 void seq_cmd_conn_closed(int conn)
@@ -444,6 +484,7 @@ void seq_cmd_conn_closed(int conn)
 void seq_cmd_reset(const seq_ports_t *ports)
 {
     s.ports = ports;
+    if (s.active) end_power();
     src_drop();
     run_drop();
     if (s.prog) ports->release(s.prog);
