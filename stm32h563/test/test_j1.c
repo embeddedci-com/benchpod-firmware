@@ -49,8 +49,10 @@ GPIO_TypeDef shim_gpiob,shim_gpioc,shim_gpioe;
 static uint32_t tick;
 static bool both_seen;    /* the two enables were high together at some moment */
 static uint32_t level;
+static unsigned drops3,drops1;   /* how often each enable went low while it was high */
 void HAL_GPIO_WritePin(GPIO_TypeDef *port,uint32_t pin,GPIO_PinState s){
     (void)port;
+    if (s!=GPIO_PIN_SET) { drops3 += (level & pin & DUT_3V3_EN_PIN)!=0; drops1 += (level & pin & DUT_1V8_EN_PIN)!=0; }
     if (s==GPIO_PIN_SET) level |= pin; else level &= ~pin;
     if ((level & DUT_3V3_EN_PIN) && (level & DUT_1V8_EN_PIN)) both_seen=true;
 }
@@ -88,6 +90,11 @@ static void interlock(void){
     assert(dut_supply_set(DUT_SUPPLY_1V8,true)==DUT_SUPPLY_BLOCKED);
     assert(j1_profile_apply(&both) && a && b && j1_profile_apply(&only1) && !a && b);
     assert(j1_profile_apply(&both) && a && b && j1_profile_apply(&none) && !a && !b);
+    /* From both on, the output the next profile keeps stays powered: it never goes low. */
+    assert(j1_profile_apply(&both) && a && b);drops3=drops1=0;
+    assert(j1_profile_apply(&only3) && a && !b && drops3==0 && drops1==1);
+    assert(j1_profile_apply(&both) && a && b);drops3=drops1=0;
+    assert(j1_profile_apply(&only1) && !a && b && drops3==1 && drops1==0);
     /* A profile that fails to apply grants nothing. */
     fail_mv=true;assert(!j1_profile_apply(&both) && !a && !b);fail_mv=false;
     assert(!dut_supply_set(DUT_SUPPLY_3V3,true) && dut_supply_set(DUT_SUPPLY_1V8,true)==DUT_SUPPLY_BLOCKED);
