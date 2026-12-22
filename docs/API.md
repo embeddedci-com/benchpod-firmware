@@ -5087,7 +5087,8 @@ power capture. An ordinary `power_profile stop` can recover it if the client dis
 
 The monitor targets 200 Hz. Each executor yield can read at most one register with a 750 µs
 polling budget in place of the idle tick. The voltage refresh runs about every 10 ms when
-there is room. Shunt readings retain the latest voltage. Gaps are expected during dense
+there is room. An interval in which another transfer has the monitor's bus is skipped. Shunt
+readings retain the latest voltage. Gaps are expected during dense
 steps and short waits. Check timestamps and sample count before inferring event order.
 The first 2048 readings are kept without binning. The time limit, a full buffer or a failed
 read stops sampling and sets `stats.truncated`. The monitor is restored after the run.

@@ -100,7 +100,9 @@ int i2c_bus_write_read(uint8_t addr, const uint8_t *wbuf, size_t wlen,
     return 0;
 }
 
+static bool g_seq_busy;   /* another transfer has the bus */
 int i2c_bus_seq_read16(uint8_t addr, uint8_t reg, uint16_t *out) {
+    if (g_seq_busy) return 1;
     uint8_t b[2];
     if (i2c_bus_write_read(addr, &reg, 1, b, 2)) return -1;
     *out = (uint16_t)((b[0] << 8) | b[1]);
@@ -591,6 +593,23 @@ static void test_sequence_profile(void) {
     CHECK(!power_profile_running() && ina.reg[REG_ADC_CONFIG] == INA238_ADC_CONFIG_RESET);
     power_profile_discard();
     CHECK(power_profile_sequence_id() == 0);
+    /* a bus in use skips that interval only: no sample, no truncation, the next interval is read */
+    CHECK(power_profile_sequence_start(1, 74, err, sizeof(err)) == 0);
+    g_seq_busy = true;
+    g_now_us += 6000;
+    CHECK(!power_profile_sequence_poll());
+    g_now_us += 50000;
+    CHECK(!power_profile_sequence_poll());   /* the voltage refresh */
+    CHECK(!power_profile_sequence_poll());   /* the shunt */
+    g_seq_busy = false;
+    g_now_us += 6000;
+    CHECK(power_profile_sequence_poll());
+    power_profile_sequence_end(g_now_us);
+    CHECK(power_profile_kept() == 1);
+    bp_emit_init(&e, buf, sizeof(buf));
+    power_profile_emit_stats(&e);
+    CHECK(strstr(buf, "\"truncated\":false") != NULL);
+    power_profile_discard();
     CHECK(power_profile_sequence_start(2, 75, err, sizeof(err)) == 0);
     ina.dead = true;
     g_now_us += 6000;

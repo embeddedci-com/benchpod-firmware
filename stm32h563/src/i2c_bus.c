@@ -377,7 +377,8 @@ int i2c_bus_seq_read16(uint8_t addr, uint8_t reg, uint16_t *out)
 {
     i2c_ctx_t *c = &s_bus[I2C_BUS_MAIN];
     I2C_TypeDef *i = c->inst;
-    if (!c->ready || c->held_low || c->owner || !(i->CR1 & I2C_CR1_PE) || (i->ISR & I2C_ISR_BUSY)) return -1;
+    if (!c->ready || c->held_low || !(i->CR1 & I2C_CR1_PE)) return -1;
+    if (c->owner || (i->ISR & I2C_ISR_BUSY)) return 1;   /* another transfer has the bus: nothing sent */
     const uint32_t t = TIM2->CNT, a = (uint32_t)addr << 1;
     const uint32_t clear = I2C_ICR_STOPCF | I2C_ICR_NACKCF | I2C_ICR_BERRCF | I2C_ICR_ARLOCF;
     i->ICR = clear;

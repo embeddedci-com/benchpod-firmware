@@ -197,7 +197,9 @@ static int32_t to_ua(uint8_t addr, ina_chip_t c, uint16_t raw)
 int ina238_seq_sample(uint8_t addr, ina_chip_t c, int32_t *ua, uint16_t *mv)
 {
     uint16_t raw;
-    if (c == INA_CHIP_NONE || i2c_bus_seq_read16(addr, ua ? reg_vshunt(c) : reg_vbus(c), &raw)) return -1;
+    if (c == INA_CHIP_NONE) return -1;
+    int rc = i2c_bus_seq_read16(addr, ua ? reg_vshunt(c) : reg_vbus(c), &raw);
+    if (rc) return rc;
     if (ua) *ua = to_ua(addr, c, raw);
     else *mv = (uint16_t)(((uint32_t)raw * vbus_lsb_uv(c)) / 1000u);
     return 0;

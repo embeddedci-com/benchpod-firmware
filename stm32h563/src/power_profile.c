@@ -289,11 +289,15 @@ bool power_profile_sequence_poll(void) {
     }
     if (now >= s.next_bus) {
         s.next_bus = now + PP_BUS_PERIOD_US;
-        if (ina238_seq_sample(s.addr, s.chip, NULL, &s.last_mv)) s.truncated = true;
+        int rc = ina238_seq_sample(s.addr, s.chip, NULL, &s.last_mv);
+        if (rc > 0) return false;   /* bus in use: skip this interval */
+        if (rc) s.truncated = true;
     } else if (now >= s.next_shunt) {
         int32_t ua;
         s.next_shunt = now + s.cfg.period_us;
-        if (ina238_seq_sample(s.addr, s.chip, &ua, NULL)) s.truncated = true;
+        int rc = ina238_seq_sample(s.addr, s.chip, &ua, NULL);
+        if (rc > 0) return false;
+        if (rc) s.truncated = true;
         else {
             uint32_t t = (uint32_t)(now - s.t_start);
             pp_stats_add(&s.st, t, ua, s.last_mv);
