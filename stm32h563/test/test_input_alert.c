@@ -110,7 +110,7 @@ static void test_episodes(void)
 /* Every revision but digital v4: PE10 and U35's alert registers are never touched. */
 static void test_old_boards(void)
 {
-    static const int old[] = { BOARD_REV_UNKNOWN, BOARD_REV_V2, BOARD_REV_V3, BOARD_REV_V3R2, 1, 6, 99, -1 };
+    static const int old[] = { BOARD_REV_UNKNOWN, BOARD_REV_V2, BOARD_REV_V3, BOARD_REV_V3R2, 1, 7, 99, -1 };
     for (unsigned i = 0; i < sizeof old / sizeof old[0]; i++) {
         board_caps_init(old[i]);
         input_alert_init();

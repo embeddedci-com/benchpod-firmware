@@ -1,3 +1,4 @@
+#include <stddef.h>
 /*
  * cal_data.c — the calibration tables behind cal_data.h.  Pure: no HAL.
  */
@@ -70,20 +71,29 @@ float cal_adc_low_ratio(void) {
 }
 
 /* The DAC lines in use (cal_dac_active): the one s_dac points to is read, the other is built. */
-static cal_lin_t s_dac_tbl[2][3];
-static const cal_lin_t *volatile s_dac = CAL_V2.dac;
+typedef struct {
+    cal_lin_t lines[3];
+    bipolar_curve_t curve;
+} dac_map_t;
+static dac_map_t maps[2];
+static const dac_map_t *volatile active_map;
 
 void cal_data_set_pod_dac(const cal_lin_t pod[3], uint8_t mask) {
-    cal_lin_t *next = (s_dac == s_dac_tbl[0]) ? s_dac_tbl[1] : s_dac_tbl[0];
+    cal_data_set_dac_map(pod, mask, NULL);
+}
+
+void cal_data_set_dac_map(const cal_lin_t pod[3], uint8_t mask, const bipolar_curve_t *curve) {
+    dac_map_t *next = active_map == maps ? maps + 1 : maps;
     for (int i = 0; i < 3; i++)
-        next[i] = (pod && (mask & (1u << i))) ? pod[i] : s_active->dac[i];
-    s_dac = next;
+        next->lines[i] = (pod && (mask & (1u << i))) ? pod[i] : s_active->dac[i];
+    next->curve = curve ? *curve : (bipolar_curve_t){0};
+    active_map = next;
 }
 
 void cal_data_use(board_cal_set_t set) {
     /* With an analog module, main.c picks the module's set (BOARD_CAL_V3R2) right after. */
     s_active = (set == BOARD_CAL_V3R2) ? &CAL_V3R2 : (set == BOARD_CAL_V3) ? &CAL_V3 : &CAL_V2;
-    s_dac = s_active->dac;   /* the compiled lines until adc_cal_load puts this pod's in */
+    active_map = NULL;   /* the compiled lines until adc_cal_load puts this pod's in */
 }
 
 void cal_data_select(int board_rev) { cal_data_use(board_caps_for_rev(board_rev).cal_set); }
@@ -93,18 +103,48 @@ const cal_set_t *cal_data(void) {
 }
 
 const cal_lin_t *cal_dac_active(void) {
-    return s_dac;
+    const dac_map_t *m = active_map;
+    return m ? m->lines : s_active->dac;
+}
+
+const bipolar_curve_t *dac_bipolar_curve(void) {
+    const dac_map_t *m = active_map;
+    return m && m->curve.count == 5 ? &m->curve : NULL;
+}
+
+/* Leave the outer segments open for extrapolation. Round only at the DAC. */
+double dac_code_exact(int path, double volts) {
+    const bipolar_curve_t *p = dac_bipolar_curve();
+    if (path == 2 && p) {
+        double uv = volts * 1e6;
+        int i = 0;
+        while (i < 3 && uv > p->uv[i+1]) i++;
+        return p->code[i] + (uv - p->uv[i]) * (p->code[i+1] - p->code[i]) /
+                            (p->uv[i+1] - p->uv[i]);
+    }
+    const cal_lin_t c = DAC_CAL[path];
+    return (volts - c.a) / c.b * 256.0;
+}
+
+double dac_volts_exact(int path, double code) {
+    const bipolar_curve_t *p = dac_bipolar_curve();
+    if (path == 2 && p) {
+        int i = 0;
+        while (i < 3 && code > p->code[i+1]) i++;
+        return (p->uv[i] + (code - p->code[i]) * (p->uv[i+1] - p->uv[i]) /
+                           (p->code[i+1] - p->code[i])) / 1e6;
+    }
+    const cal_lin_t c = DAC_CAL[path];
+    return c.a + (double)c.b * code / 256.0;
 }
 
 uint16_t dac_code16_for_volts(int path, float volts) {
-    const cal_lin_t c = DAC_CAL[path];
-    double code = ((double)volts - c.a) / c.b * 256.0;
+    double code = dac_code_exact(path, volts);
     if (!(code > 0.0)) return 0;              /* also catches NaN */
     if (code >= 65535.0) return 65535;
     return (uint16_t)(code + 0.5);
 }
 
 float dac_volts_for_code16(int path, uint16_t code) {
-    const cal_lin_t c = DAC_CAL[path];
-    return (float)(c.a + (double)c.b * code / 256.0);
+    return (float)dac_volts_exact(path, code);
 }

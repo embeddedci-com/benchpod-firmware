@@ -294,6 +294,11 @@ firmware = "4.2.1"
 gateware = 76
 date = "2026-12-15"
 
+[[releases]]
+firmware = "4.2.2"
+gateware = 76
+date = "2026-12-20"
+
 [features.gpio]
 rev = 1
 firmware = "3.9.2"
@@ -1154,9 +1159,10 @@ note = "prog_flash warns when its data line cannot be pulled up (LA9-LA14 have n
 rev = 28
 firmware = "4.0.12"
 requires = ["vref_out"]
-docs = "API.md#pin-21-from-the-dut-external-reference"
+docs = "API.md"
 dated = "code"
-note = "la_voltage takes vref \"dut\" (and \"pod\"): both of the pod's sources for pin 21 go off and the DUT's own rail supplies it, checked at 1.65 to 5.5 V; refused with BP0096 (the pod supplies pin 21 again) when it is not. Not together with 5 V I/O. The vref_out reply has source \"dut\" (set_mv 0) and the state dut_missing while the DUT's rail is down. A wiring profile's \"vref\": \"dut\" is applied with its I/O voltage."
+status = "retired"
+note = "J1 pin 21 is VREF OUT only. Do not connect it to a DUT supply."
 
 [features.la_pull_auto]
 rev = 29
@@ -1164,7 +1170,7 @@ firmware = "4.0.12"
 requires = ["vref_out"]
 docs = "API.md#pull-resistors-on-digital-v4"
 dated = "code"
-note = "In 5 V mode the pod pulls up, by itself, the lines it drives push-pull (UART TX, SPI clock, data and chip select, GPIO output, step, SWD and JTAG clocks, an emulated sensor's TX): 10k, 2.2k for SPI clock and data above 1 MHz. The pull shows in la_pins. A pull you set (la pull, set_pull, a profile's pulls), off included, always wins; la pull takes auto to give a channel back. I2C, one-wire and open-drain lines are not touched."
+note = "In 5 V mode the pod pulls up, by itself, the lines it drives push-pull (UART TX, SPI clock, data and chip select, GPIO output, step, SWD and JTAG clocks, an emulated sensor's TX): 10k except for SPI master SCK, MOSI and CS, which use 2.2k through 4 MHz and both resistors above 4 MHz. The pull shows in la_pins. A pull you set (la pull, set_pull, a profile's pulls), off included, always wins; la pull takes auto to give a channel back. I2C, one-wire and open-drain lines are not touched."
 
 [features.sequences]
 rev = 30

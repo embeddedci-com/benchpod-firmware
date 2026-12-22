@@ -157,7 +157,7 @@ void handle_spi_start(int conn_id, const char *json) {
     if (rc == -2) { bp_err_bus_engine_busy(conn_id, "spi"); return; }
     if (rc != 0)  { send_error(conn_id, "invalid spi arguments"); return; }
     s_hz = fpga_spi_hz_for_half(half);
-    la_pins_set_spi_hz(s_hz);   /* before the claims: a fast clock gets the 2.2k pull-up in 5 V mode */
+    la_pins_set_spi_hz(s_hz);   /* before the claims: automatic 5 V pulls depend on the clock */
     for (unsigned i = 0; i < 4; i++) la_pins_claim(k_fns[i], LA_GPIO_NONE, 0, &pins[i], 1);
     memcpy(s_pins, pins, sizeof(s_pins));
     s_mode    = (uint8_t)mode;

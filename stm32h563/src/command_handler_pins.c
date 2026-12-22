@@ -177,12 +177,10 @@ void la_pins_on_gateware_reconfigured(void) {
     la_pins_drive_mask(la_pins_mask_fn(LA_FN_GPIO));
 }
 
-/* Why the profile's voltage could not be taken: "vref":"dut" with nothing on pin 21 is BP0096 (the
-   reading in mV), anything else BP0001.  Set by la_voltage_from_profile, read by the refusal. */
-static int s_vref_missing_mv = -1;
-void la_voltage_note_vref_missing(int mv) { s_vref_missing_mv = mv; }
+static bool s_external_profile;
+void la_voltage_note_external(bool blocked) { s_external_profile = blocked; }
 void la_voltage_refuse(int conn_id) {
-    if (s_vref_missing_mv >= 0) bp_err_vref_dut_missing(conn_id, (int32_t)s_vref_missing_mv);
+    if (s_external_profile) send_error(conn_id, VREF_OUTPUT_ONLY);
     else bp_err_la_voltage_not_set(conn_id);
 }
 
@@ -541,34 +539,13 @@ void handle_la_pull_cmd(int conn_id, const char *json) {
      {"cmd":"la_voltage","mv":1800|3300}  -> switch the bank (required before any
                                              LA op) and report the new state.
      {"cmd":"la_voltage"}                 -> report the current mv + status pin.
-   Digital v4 also takes "vref":"dut" (the DUT's own rail is wired to pin 21: both pod sources
-   off, pin 21 checked, BP0096 when it is not a DUT rail) and "vref":"pod" (the pod supplies
-   pin 21 again; also the default). */
+   J1 pin 21 is output only. */
 void handle_la_voltage(int conn_id, const char *json) {
     char mv_s[8] = {0}, vref_s[8] = {0};
     const bool has_mv = json_get_value(json, "mv", mv_s, sizeof(mv_s));
     const bool has_vref = json_get_value(json, "vref", vref_s, sizeof(vref_s));
-    bool want_dut = false;
-    if (has_vref) {
-        if (!strcmp(vref_s, "dut")) want_dut = true;
-        else if (strcmp(vref_s, "pod")) { send_error(conn_id, "vref must be pod or dut"); return; }
-    }
-    if (want_dut && !board_caps()->vref_out) {
-        send_error(conn_id, "pin 21 from the DUT needs a digital v4 pod");
-        return;
-    }
-    const bool dut_now = board_caps()->vref_out && vref_out_source() == VREF_SRC_DUT;
-    /* 5 V I/O is the pod's own source on pin 21: it cannot go with the DUT's rail on it. */
-    if (has_mv && atoi(mv_s) == LA_VCCIO_5V0 && board_caps()->la_5v && (want_dut || (dut_now && !(has_vref && !want_dut)))) {
-        send_error(conn_id, "5 V I/O is supplied by the pod: set vref to pod, or use 1800 or 3300 with vref dut");
-        return;
-    }
-    if (want_dut && !has_mv && la_io_get_mv() == LA_VCCIO_5V0) {
-        send_error(conn_id, "5 V I/O is supplied by the pod: set mv to 1800 or 3300 with vref dut");
-        return;
-    }
-    if (want_dut && !has_mv && la_io_get_mv() == LA_VCCIO_UNSET) {
-        bp_err_la_voltage_not_set(conn_id);
+    if (has_vref && strcmp(vref_s, "pod")) {
+        send_error(conn_id, VREF_OUTPUT_ONLY);
         return;
     }
     char why[LA_PINS_ERR_MAX];
@@ -580,16 +557,14 @@ void handle_la_voltage(int conn_id, const char *json) {
         send_error(conn_id, why);
         return;
     }
-    if (has_vref && want_dut != dut_now && !la_pins_check_vref_change(why, sizeof(why))) {
-        send_error(conn_id, why);
-        return;
-    }
-    const int prev_io = la_io_get_mv();
-    if (has_vref && !want_dut) (void)la_io_set_vref_pod();   /* before the bank moves */
+    if (has_vref) (void)la_io_set_vref_pod();
     if (has_mv) {
         int rc = la_vccio_set_mv(atoi(mv_s));
         if (rc == -3) {
-            bp_err_vref_5v_missing(conn_id, (int32_t)vref_out_last_mv());
+            if (board_caps()->j1_isolation)
+                send_error(conn_id, "REF stayed off: check J1.21 for an existing supply, short or ADC fault");
+            else
+                bp_err_vref_5v_missing(conn_id, (int32_t)vref_out_last_mv());
             return;
         }
         if (rc == -2) {
@@ -604,18 +579,6 @@ void handle_la_voltage(int conn_id, const char *json) {
         if (rc != 0) {
             send_error(conn_id, board_caps()->la_5v ? "la voltage must be 1800, 3300 or 5000 (mv)"
                                                     : "la voltage must be 1800 or 3300 (mv)");
-            return;
-        }
-    }
-    if (want_dut) {
-        int rc = la_io_set_vref_dut();
-        if (rc == -3) {
-            if (has_mv && la_io_get_mv() != prev_io) la_io_restore(prev_io);
-            bp_err_vref_dut_missing(conn_id, (int32_t)vref_out_last_mv());
-            return;
-        }
-        if (rc != 0) {
-            send_error(conn_id, "5 V I/O is supplied by the pod: set mv to 1800 or 3300 with vref dut");
             return;
         }
     }

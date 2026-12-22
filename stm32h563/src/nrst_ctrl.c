@@ -1,4 +1,4 @@
-/* nrst_ctrl.c — see nrst_ctrl.h.  Open-drain PF4, pulled low or left Hi-Z. */
+/* nrst_ctrl.c — see nrst_ctrl.h.  Open-drain at the connector, via Q7 on v4r1. */
 #include "nrst_ctrl.h"
 #include "board_caps.h"
 #include "stm32h5xx_hal.h"
@@ -17,14 +17,14 @@ void nrst_ctrl_init(void)
 
     NRST_CTRL_CLK_EN();
 
-    /* Set the output latch to 1 (open-drain released = Hi-Z) BEFORE switching
+    /* Preload release (v4r1 Q7 gate low, earlier PF4 open drain high) before switching
        the pin out of its analog reset state, so the line is never momentarily
        pulled low by a stale latch value. */
-    HAL_GPIO_WritePin(NRST_CTRL_PORT, NRST_CTRL_PIN, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(NRST_CTRL_PORT, NRST_CTRL_PIN, board_caps()->j1_isolation ? GPIO_PIN_RESET : GPIO_PIN_SET);
 
     GPIO_InitTypeDef gp = {0};
-    gp.Mode  = GPIO_MODE_OUTPUT_OD;   /* never sources current — see the header */
-    gp.Pull  = GPIO_NOPULL;           /* R7 on the board is the only pull-up    */
+    gp.Mode  = board_caps()->j1_isolation ? GPIO_MODE_OUTPUT_PP : GPIO_MODE_OUTPUT_OD;
+    gp.Pull  = GPIO_NOPULL;           /* R7 biases the gate low on v4r1    */
     gp.Speed = GPIO_SPEED_FREQ_LOW;
     gp.Pin   = NRST_CTRL_PIN;
     HAL_GPIO_Init(NRST_CTRL_PORT, &gp);
@@ -39,7 +39,7 @@ void nrst_ctrl_assert(bool asserted)
 {
     if (!s_ready) return;
     HAL_GPIO_WritePin(NRST_CTRL_PORT, NRST_CTRL_PIN,
-                      asserted ? GPIO_PIN_RESET : GPIO_PIN_SET);
+                      (asserted == board_caps()->j1_isolation) ? GPIO_PIN_SET : GPIO_PIN_RESET);
     s_asserted = asserted;
 }
 

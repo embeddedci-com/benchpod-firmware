@@ -7,6 +7,10 @@
 /* ============================================================================
  * nrst_ctrl — the dedicated target-reset line (rev3+).
  *
+ * On v4r1 PF4 drives the gate of Q7. R7 pulls it down at reset. A high
+ * gate asserts reset, a low gate leaves the line open. The DUT supplies
+ * its own pull-up. The earlier hardware below uses the opposite polarity.
+ *
  * Before rev3 the pod had no reset pin of its own: nRESET had to be borrowed
  * from a logic-analyzer channel and driven by the FPGA's SWD engine, which
  * meant giving up an LA channel and telling every client which one.  rev3 wires
@@ -32,7 +36,7 @@
  * nrst_ctrl_supported() returns false.
  * ==========================================================================*/
 
-/* Configure PF4 open-drain and released.  No-op on v2.  Call after
+/* Configure PF4 for a released target reset.  No-op on v2.  Call after
    board_rev_init(). */
 void nrst_ctrl_init(void);
 

@@ -1594,7 +1594,7 @@ int dac_generate_sawtooth(float freq, uint8_t amplitude, uint8_t offset,
                                duration_ms, sample_rate_hz);
 }
 
-int dac_generate16(wave16_shape_t shape, float freq, double amp, double mid,
+int dac_generate16(int bipolar, wave16_shape_t shape, float freq, double amp, double mid,
                    uint32_t duration_ms, float sample_rate_hz) {
     if (freq <= 0.0f || !(fabs(amp) >= 0.5)) {
         LOG_W("[sig] ERROR: generate16 invalid params (freq=%ld mHz amp=%ld)\n",
@@ -1606,7 +1606,7 @@ int dac_generate16(wave16_shape_t shape, float freq, double amp, double mid,
     if (divider == 0 || period == 0) return -1;
 
     /* The table goes straight into the 16-bit buffer: no 8-bit step on the way. */
-    wave16_fill(shape, period, amp, mid, sample_buf16);
+    wave16_fill_mapped(bipolar, shape, period, amp, mid, sample_buf16);
     if (fpga_load_wave((const uint8_t *)sample_buf16, period * 2u) != 0) return -1;
     if (fpga_start_dac(period, divider) != 0) return -1;
     s_gen_on = true;

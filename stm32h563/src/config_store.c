@@ -283,7 +283,7 @@ int ab_store_clear(const ab_store_t *s)
     /* The tombstone now outranks everything; wipe the rest so the old secrets are
        gone. If the tombstone failed, erasing everything is the fallback clear. One sector per
        interrupts-off window: three erases in one window kept interrupts off for tens of ms. */
-    if (rc != 0) erase_sector(s->slot_off[target]);
+    if (rc != 0) rc = erase_sector(s->slot_off[target]);
     rc |= erase_sector(s->slot_off[1 - target]);
     if (s->legacy_off) rc |= erase_sector(s->legacy_off);
     if (rc == 0) LOG_I("[%s] cleared\n", s->tag);

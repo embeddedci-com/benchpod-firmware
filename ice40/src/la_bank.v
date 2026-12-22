@@ -90,7 +90,8 @@ module la_bank #(
     input  wire [3:0]        swd_dio_ch,
     input  wire              swd_dio_val,
     input  wire              swd_dio_oe,
-    input  wire              swd_cs_active,     // SPI mode armed
+    input  wire              swd_cs_active,     // SPI CS or JTAG TMS
+    input  wire              swd_cs_spi,        // SPI CS only
     input  wire [3:0]        swd_cs_ch,
     input  wire              swd_cs_val,
 
@@ -147,6 +148,18 @@ module la_bank #(
     wire [N-1:0] m_swds = onehot(swd_cs_active, swd_cs_ch);
 
     wire [N-1:0] eff_out, eff_oe;
+    // SB_IO registers data and OE together. Preload inactive CS for one clk
+    // before enabling the driver. On release keep the last level while OE
+    // falls, including a disarm with CS still asserted. Remember the actual
+    // pad so a re-arm on another channel cannot inherit its enable. JTAG
+    // uses the same mux for TMS and must drive from its first cycle.
+    reg [N-1:0] prev_spi_cs = 0;
+    reg prev_cs_val = 1'b1;
+    always @(posedge clk) begin
+        prev_spi_cs <= rst ? 0 : onehot(swd_cs_spi, swd_cs_ch);
+        prev_cs_val <= swd_cs_val;
+    end
+
     genvar c;
     generate for (c = 0; c < N; c = c + 1) begin : g_mux
         // priority (high→low): swd_dio > swd_clk > spi cs > step > emu > uart TX > uart DE > static.
@@ -157,13 +170,15 @@ module la_bank #(
         assign eff_out[c] = m_swdd[c] ? swd_dio_val  :
                             m_swdc[c] ? swd_clk_val  :
                             m_swds[c] ? swd_cs_val   :
+                            prev_spi_cs[c] ? prev_cs_val :
                             m_step[c] ? step_val     :
                             emu_on[c] ? emu_out[c]   :
                             m_uart[c] ? (uart_tx_val & ~uart_tx_od) :
                             m_ude[c]  ? uart_de_val  : s_out[c];
         assign eff_oe [c] = m_swdd[c] ? swd_dio_oe   :
                             m_swdc[c] ? swd_clk_oe   :
-                            m_swds[c] ? 1'b1         :
+                            m_swds[c] ? (~swd_cs_spi | prev_spi_cs[c]) :
+                            prev_spi_cs[c] ? 1'b0 :
                             m_step[c] ? 1'b1         :
                             emu_on[c] ? emu_oe[c]    :
                             m_uart[c] ? (~uart_tx_val | ~uart_tx_od) :

@@ -351,6 +351,25 @@ static void test_v4_pulls(void) {
     uart_proxy_conn_closed(3);
     CHECK(fake_pull_dir[3] == LA_PULL_UP && fake_pull_str[3] == PULL_STR_2K2,
           "v4: the earlier pull-up not restored (%d, %d)", (int)fake_pull_dir[3], (int)fake_pull_str[3]);
+    /* A second connection may change RX during a proxy session. The accepted
+       request must survive close, even if it matched the temporary hold. */
+    const char *proxy = "{\"cmd\":\"uart_proxy_start\",\"rx\":3,\"tx\":4}";
+    start(3, proxy);
+    CHECK(la_pull_set(3, LA_PULL_NONE, PULL_STR_NONE) == 0, "RX off");
+    uart_proxy_conn_closed(3);
+    CHECK(fake_pull_dir[3] == LA_PULL_NONE && la_pull_is_explicit(3), "stale RX restore after off");
+    start(3, proxy);
+    CHECK(la_pull_set(3, LA_PULL_UP, PULL_STR_BOTH) == 0, "new RX strength");
+    uart_proxy_conn_closed(3);
+    CHECK(fake_pull_dir[3] == LA_PULL_UP && fake_pull_str[3] == PULL_STR_BOTH, "new RX pull lost");
+    start(3, proxy);
+    CHECK(la_pull_auto_give_back(3) == 0, "RX auto");
+    uart_proxy_conn_closed(3);
+    CHECK(fake_pull_dir[3] == LA_PULL_NONE && !la_pull_is_explicit(3), "stale RX restore after auto");
+    start(3, proxy);
+    CHECK(la_pull_set(4, LA_PULL_NONE, PULL_STR_NONE) == 0, "change another pin");
+    uart_proxy_conn_closed(3);
+    CHECK(fake_pull_dir[3] == LA_PULL_NONE, "TX write prevented RX restore");
     /* an engaged pull-down refuses RX on that pin (the line idles high), before anything moves */
     CHECK(la_pull_set(3, LA_PULL_DOWN, PULL_STR_10K) == 0, "LA3 down");
     start(3, "{\"cmd\":\"uart_proxy_start\",\"rx\":3,\"tx\":4,\"entry\":{}}");
@@ -536,6 +555,42 @@ static void test_claim_order(void) {
     g_gw = 56;
 }
 
+/* A second uart_proxy_start while a session is open is refused without touching the open session:
+   it used to wipe the session's pin record (uart_pins_claim cleared it before checking), so the
+   session's close released nothing and its pins and RX pull-up stayed claimed until a reboot. */
+static void test_second_start_keeps_session(void) {
+    start(3, "{\"cmd\":\"uart_proxy_start\",\"rx\":3,\"tx\":4}");
+    CHECK(strcmp(g_reply, "ok:\"uart ready\"") == 0 && g_pullup_on(3), "first start: %s", g_reply);
+    /* the same pins, then other pins, from another connection */
+    start(4, "{\"cmd\":\"uart_proxy_start\",\"rx\":3,\"tx\":4}");
+    CHECK(g_err_code == BP_E_UART_SESSION_OPEN && g_proto[4] == PROTO_JSON, "same pins: %s", g_reply);
+    start(4, "{\"cmd\":\"uart_proxy_start\",\"rx\":5,\"tx\":6}");
+    CHECK(g_err_code == BP_E_UART_SESSION_OPEN && g_proto[4] == PROTO_JSON, "other pins: %s", g_reply);
+    CHECK(la_pins_fn(5) == LA_FN_NONE && la_pins_fn(6) == LA_FN_NONE && !g_pullup_on(5),
+          "a refused start claimed LA5/LA6");
+    CHECK(g_proto[3] == PROTO_UART && g_enabled && g_pullup_on(3), "the open session was disturbed");
+    /* the open session's close still frees its pins and puts the pull-up back */
+    uart_proxy_conn_closed(3);
+    CHECK(la_pins_fn(3) == LA_FN_NONE && la_pins_fn(4) == LA_FN_NONE, "close left LA3/LA4 claimed");
+    CHECK(!g_pullup_on(3) && !g_enabled, "close left RX pulled up or the UART armed");
+    /* and the next session starts */
+    start(4, "{\"cmd\":\"uart_proxy_start\",\"rx\":3,\"tx\":4}");
+    CHECK(strcmp(g_reply, "ok:\"uart ready\"") == 0, "next start: %s", g_reply);
+    uart_proxy_conn_closed(4);
+}
+
+/* uart_pins_claim leaves the caller's record alone when it refuses. */
+static void test_failed_claim_keeps_record(void) {
+    uart_pins_t held;
+    char err[96];
+    CHECK(uart_pins_claim(&held, 1, 2, 0, false, err, sizeof(err)), "claim: %s", err);
+    uart_pins_t copy = held;
+    CHECK(!uart_pins_claim(&held, 1, 2, 0, false, err, sizeof(err)), "a second claim of LA1/LA2 succeeded");
+    CHECK(memcmp(&held, &copy, sizeof(held)) == 0, "a refused claim changed the record");
+    uart_pins_release(&held);
+    CHECK(la_pins_fn(1) == LA_FN_NONE && la_pins_fn(2) == LA_FN_NONE, "release left LA1/LA2 claimed");
+}
+
 int main(void) {
     board_caps_init(BOARD_REV_V3);   /* LA1-6 pull up, LA7/8 down, LA9-14 none */
     la_pull_init();
@@ -551,6 +606,8 @@ int main(void) {
     test_de();
     test_cfg_parse();
     test_claim_order();
+    test_second_start_keeps_session();
+    test_failed_claim_keeps_record();
     if (fails) { printf("test_ch_uart: %d FAILED\n", fails); return 1; }
     printf("test_ch_uart: all passed\n");
     return 0;

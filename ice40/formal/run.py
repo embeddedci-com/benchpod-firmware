@@ -4,7 +4,7 @@ import tempfile
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
-modules = ["dac_loop", "strobe_apply", "adc_mcp33131", "psram_bus_arbiter", "emu_fifo", "spram_ring16", "spram_ring48", "crossing"]
+modules = ["la_bank", "dac_loop", "strobe_apply", "adc_mcp33131", "psram_bus_arbiter", "emu_fifo", "spram_ring16", "spram_ring48", "crossing"]
 for name in modules:
     with tempfile.TemporaryDirectory(prefix="ice40-proof-") as tmp:
         work = Path(tmp)
@@ -29,6 +29,7 @@ depth 6
 
 [script]
 read -formal cells.v lc_counter.v dut.v
+{"chparam -set N 14 la_bank" if name == "la_bank" else ""}
 prep -top {name}
 
 [files]

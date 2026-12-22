@@ -79,6 +79,16 @@ const cal_set_t *cal_data(void);
    this pod's own DMM-measured line in place of any path that has one (adc_cal.h, set at boot and
    on every `calibrate` that changes them).  Two tables and a pointer swap, so a reader on another
    task never sees half a line. */
+typedef struct {
+    int32_t uv[5];
+    uint16_t code[5];
+    uint16_t count;  /* 0 or 5 */
+} bipolar_curve_t;
+
+void cal_data_set_dac_map(const cal_lin_t pod[3], uint8_t mask, const bipolar_curve_t *curve);
+const bipolar_curve_t *dac_bipolar_curve(void);
+double dac_code_exact(int path, double volts);
+double dac_volts_exact(int path, double code);
 const cal_lin_t *cal_dac_active(void);
 
 /* Put this pod's lines in: bit n of `mask` set = path n uses pod[n], else the compiled line.

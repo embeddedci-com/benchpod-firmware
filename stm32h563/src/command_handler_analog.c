@@ -383,10 +383,11 @@ void calibrate_reply(int conn_id, const adc_reading_t *rd, const adc_cal_gain_me
         long off_uv, gain_ppm;
         dac_line_vs_compiled(i, l, &off_uv, &gain_ppm);
         bp_emit(&e,
-                "%s\"%s\":{\"a_uv\":%ld,\"b_pv\":%ld,\"offset_uv\":%ld,\"gain_ppm\":%ld}", sep, path_name[i],
-                      lround((double)l.a * 1e6), lround((double)l.b / 256.0 * 1e12), off_uv, gain_ppm);
+                "%s\"%s\":{\"a_uv\":%ld,\"b_pv\":%ld,\"offset_uv\":%ld,\"gain_ppm\":%ld%s}", sep, path_name[i],
+                      lround((double)l.a * 1e6), lround((double)l.b / 256.0 * 1e12), off_uv, gain_ppm,
+                      i == 2 && dac_bipolar_curve() ? ",\"points\":5" : "");
     }
-    bp_emit(&e, "},\"adc_gain_ppm\":{");
+    bp_emit(&e, "},\"bipolar5\":true,\"adc_gain_ppm\":{");
     for (int i = 0; i < ADC_CAL_SRCS; i++) {
         const char *sep = i ? "," : "";
         if (!adc_cal_gain_is_set(i)) {

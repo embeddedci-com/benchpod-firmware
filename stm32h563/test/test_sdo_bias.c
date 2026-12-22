@@ -35,7 +35,17 @@ static void check_image(blob_id_t source, blob_id_t cache, const char *kind)
 #ifdef PARKED_QUALIFICATION
     m->version = 77;
 #else
-    m->version = 76;
+    /* Test the promoted image version, including future promotions. */
+    snprintf(path, sizeof(path), "%s/MANIFEST", dir);
+    f = fopen(path, "r");
+    assert(f);
+    unsigned version = 0;
+    char line[256];
+    while (fgets(line, sizeof(line), f))
+        if (sscanf(line, "gateware_version=%u", &version) == 1) break;
+    fclose(f);
+    assert(version > 0);
+    m->version = version;
 #endif
     assert(mbedtls_sha256(data, sizeof(data), m->sha256, 0) == 0);
     assert(blob_store_write(source, m->len, m->version, m->sha256, read_image, data) == 0);
@@ -54,6 +64,7 @@ static void check_image(blob_id_t source, blob_id_t cache, const char *kind)
     assert(!blob_store_present(cache) && blob_store_verify(source) == 0);
     assert(sdo_select(source, true) == cache);
     assert(blob_store_verify(cache) == 0 && blob_store_verify(source) == 0);
+    assert(blob_store_info(cache)->version == m->version);
     assert(memcmp(blob_store_info(cache)->sha256, m->sha256, 32));
     gw_ident_t ident;
     gw_ident_make(&ident, cache, m->len, blob_store_info(cache)->sha256);
