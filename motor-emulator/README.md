@@ -1,9 +1,8 @@
 # Motor & battery emulator
 
 Firmware for the BenchPod motor & battery emulator board: an ESC or other BLDC/PMSM drive runs
-against an emulated motor and battery in CI. Hardware and design:
-`benchpod-private/pcb/motor-emulator` (`design.md`; the gateware targets schematic rev 0.5, see
-"FPGA: ECP5 LFE5U-25F, rev 0.5" there).
+against an emulated motor and battery in CI. Hardware and design files live in a private
+repo (the gateware targets schematic rev 0.5).
 
 - `ecp5/`: gateware for the board's ECP5 LFE5U-25F-6BG256C. BenchPod loads it over slave SPI (the
   board has no configuration flash) and then drives it over the same pins

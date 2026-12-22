@@ -1,7 +1,7 @@
 # Post-quantum cryptography
 
-Status: plan, first step started (TLS 1.3 only by default on branch `pqc-tls13`, LAN resumption
-with pairing fixed for TLS 1.3, not hardware-tested yet). Written against
+Status: plan. First step shipped: TLS 1.3 only by default (#294, firmware 4.0.8), LAN resumption
+with pairing fixed for TLS 1.3. Written against
 main `7968bc49` (firmware 4.0.7).
 
 ## Why, and what is urgent
@@ -260,8 +260,7 @@ Rollout, in the same pattern as format 1:
 3. The bootloader (ota-fallback.md) verifies both.
 4. A later release requires the LMS signature.
 
-Status (2026-11-29, with the loader branch `ota-rollback`): steps 1 and 3 are built, not
-hardware-tested. Format 2 and its transport are in [firmware-signing.md](firmware-signing.md)
+Status (2026-11-29): steps 1 and 3 are built; the loader that verifies both shipped in 4.0.9 (#298). Format 2 and its transport are in [firmware-signing.md](firmware-signing.md)
 ("Format 2"). One signature per asset rather than one per release manifest: the pod checks each
 asset on its own (a blob update comes without the firmware), and about seven signatures a release
 still gives a release key more than 140 releases. Two-level HSS (RFC 8554 section 6): the

@@ -7774,12 +7774,10 @@ Firmware 3.9.3+. See `docs/design/lan-tls.md`.
  "not_after":"9999-12-31","sha256":"3f1c...e9"}}
 ```
 
-The pod also serves this API on TCP `8443` with TLS 1.2 (ECDHE, AES-GCM or ChaCha20-Poly1305). A
-full handshake takes the pod about 0.46 s with its EC key (about 1.1 s with an RSA 2048 one); it
-resumes sessions (session tickets and a 4-entry session cache, one hour), which takes about 20 ms, so
-clients that open a connection per command should keep the session. A session that was set up
-without a client certificate is not resumed (the client gets a full handshake and can send its
-certificate, see [LAN pairing](design/lan-pairing.md)). On
+The pod also serves this API on TCP `8443` with TLS 1.3 only (from firmware 4.0.8; up to 4.0.7 it was
+TLS 1.2). TLS 1.2 is a build option (`BENCHPOD_TLS12`), off by default. A full handshake takes the pod
+about 0.46 s with its EC key (about 1.1 s with an RSA 2048 one). A TLS 1.3 resumption repeats the key
+exchange and saves little, so clients that open a connection per command should keep the connection. On
 the first boot of firmware with LAN TLS it generates an ECDSA P-256 key and a self-signed
 certificate for `benchpod-xxxxxx` and `benchpod-xxxxxx.local` (its mDNS name), valid to 9999 (the
 pod has no clock), and keeps both in its internal config flash. `sha256` is the SHA-256 of the
@@ -8020,7 +8018,7 @@ connections, each an owner only while it is open.
 ## Implementation Notes
 
 - **JSON parser limitations:** The firmware uses a minimal flat-JSON parser. Nested objects are not supported, except the `trigger` object of the captures; arrays only where a command documents one (`data` of `can_write`, `reply_data` of `can_respond`). Fields must be at the top level of the JSON object, and unknown fields are ignored.
-- **No authentication:** Any TCP client that can reach port 8080 (or 8443, its TLS form) has the full command set (target power, SWD access to an attached target, and pod OTA) unless the LAN policy is `locked` or `off`. Restrict access at the firewall/VLAN level. The cloud channel is unaffected (TLS + Ed25519 device auth). See [Security model](#security-model).
+- **Pairing, not login:** From firmware 4.0.1 a LAN client must be paired (on by default) before it gets more than a few read commands; a paired client, or any client on the USB network adapter or with pairing turned off, has the full command set (target power, SWD access to an attached target, and pod OTA) unless the LAN policy is `locked` or `off`. Restrict access at the firewall/VLAN level. The cloud channel is unaffected (TLS + Ed25519 device auth). See [Security model](#security-model).
 - **Concurrent commands:** Up to 5 LAN connections are served at once. Commands run one at a time on one worker task, and the commands that use the capture hardware take turns: a second one gets `BP0047` (`pod_busy`) until the first one's reply is complete.
 - **DAC runs until stopped:** A `generate` with `duration_ms` 0 runs the DAC until `dac_stop`, the next `generate`, `measure` or `replay`, or `OUTPut OFF` over SCPI.
 - **Separate DAC and ADC sample-clock domains:** the DAC8551 engine runs on the 48 MHz `clk48` domain (SPI-limited) while the MCP33131 ADC runs in the 24 MHz domain with a minimum capture divider of 54 from v75 (60 previously). Synchronized DAC/ADC measurement keeps its minimum divider of 60. Each is selected per command via `sample_rate_hz`; the firmware snaps to the nearest achievable divider and logs the actual rate.

@@ -19,7 +19,7 @@ APS6404L quad bus, sharing the 8 MB:
 
 - **DAC** deep replay  — PSRAM → DAC8551 (a *read* stream)
 - **ADC** capture      — MCP33131 → PSRAM (a *write* stream)
-- **LA**  capture      — 12-ch logic → PSRAM (a *write* stream)
+- **LA**  capture      — 14-ch logic → PSRAM (a *write* stream)
 
 Capacity is shared: one active system can use (nearly) the whole 8 MB; two split it;
 three split it three ways — but **not** as fixed halves/thirds. Firmware packs each

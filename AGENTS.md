@@ -28,7 +28,7 @@ gateware change:
   data a half-clock *ahead* of the sampling edge. An SB_IO-registered data output
   that changes on the *same* edge as its clock has **zero setup** and is
   placement-fragile — it "works" on one build and silently fails on the next. This
-  was the PSRAM-write root cause (`ice40/src/psram_writer.v`). The same goes for
+  was the PSRAM-write root cause (`ice40/src/psram_dual_writer.v`). The same goes for
   frame signals: the DAC8551 engine used to raise SYNC on the same edge as the 24th
   SCLK fall (datasheet t7 ≥ 0 ns, so skew decided it). Check a new serial peripheral
   against its datasheet timing table, and assert it on the pins in sim like
@@ -49,14 +49,14 @@ Two more that RTL simulation cannot catch:
   real pads.
 
 Note the PnR seed in `ice40/Makefile` is a *placement* pin, not a timing crutch.
-The capture datapath's single 24 MHz `clk` closes with wide margin (~33-35 MHz vs a
-24 MHz target), so **a `clk` timing failure is a real bug, not a reason to try another
+The capture datapath's single 24 MHz `clk` closes with margin (~26-28 MHz at the v59 pins vs a
+24 MHz target; `MIN_CLK_MHZ` gates it at 25.5), so **a `clk` timing failure is a real bug, not a reason to try another
 seed**. Two things are genuinely seed-sensitive and are handled by the Makefile, not
 by you re-rolling seeds by hand:
 
-- **Placement.** The loop image runs at ~74% LC (3909 at v41; 4197 at v40; 4405 at v39; 4442 at
-  v35/v36). At the previous ~87%, roughly half of all seeds failed to place
-  at all, and it will get there again if features are added without reclaiming LC.
+- **Placement.** At ~87% LC roughly half of all seeds failed to place at all, and the images
+  will get there again if features are added without reclaiming LC. Read the current
+  utilization from the nextpnr log of `make -C ice40 images`.
   Each PnR therefore tries the pinned seed first and falls back down
   `SEED_FALLBACK` until one both places and closes timing, printing a loud warning
   when a fallback is used (that bitstream is *not* the placement verified on hardware).
@@ -81,6 +81,10 @@ Gates, so you don't have to read PnR logs to notice:
   writer's and reader's gearboxes into the clk48 serializers), yet `clk` is clk48 / 2 and they
   must fit in one clk48 period minus clk's lag through its divider and global buffer. nextpnr
   still reports their max delay; hardware-verified placements sit at 10-14.5 ns.
+- `MIN_CLK_MHZ` (default 25.5) is the same margin gate for the 24 MHz `clk` domain, where nextpnr
+  only fails below 24.00 MHz. The emulation image is bound by `clk`, not clk48.
+- `MAX_X24_NS` (default 15) is the other crossing direction, clk48 -> clk (also untimed): the
+  48 MS/s LA sample pairs must stay flop-to-flop.
 - `PNR_STRICT=1` turns those warnings and a fallback seed into build failures.
   CI always runs with it (test.yml, since v47; before that the `ICE40_PNR_STRICT` repo variable).
   A nextpnr log without the clk48 Fmax or the clk -> clk48 max-delay line fails the build in
@@ -93,7 +97,7 @@ Gates, so you don't have to read PnR logs to notice:
   bad luck. Find the binding path (`Critical path report` in the nextpnr log) before re-pinning:
   v42's loop image fell to 2/48 seeds because a reset sat in the clock-enable cone of ~35 DAC
   datapath flops, and fixing that in the RTL took it to 61/64.
-- Pods run the three images from `make images`, which the release builds. `make`
+- Pods run three images (loop, deep, emu) from `make images`, which the release builds. `make`
   alone builds one image, and it now shares the loop seed.
 
 ## Releases embed hardware-tested gateware, not a CI build
@@ -141,7 +145,7 @@ Report expected-failure rows indented, as `tb_adc_timing` does.
   and flags "iCE40 did NOT write … NOT the analog ADC" if it survives.
 - `adc-spi` (console): read the ADC directly over SPI, bypassing PSRAM — proves the
   analog ADC independently of the capture path.
-- `tb_psram_writer` (`make psramwrtest` in `ice40/`): now asserts write-data setup
+- `ice40/sim/tb_psram_dual_writer.v` (`make dualwrtest` in `ice40/`): now asserts write-data setup
   before the SCLK edge, so the zero-setup class fails in sim.
 
 ## Flashing
@@ -155,11 +159,22 @@ in the C3).
 `flash-ice40` reprograms the iCE40 config flash from slot gw0. A DFU reflash does NOT reconfigure the iCE40; if a bad firmware
 left it unconfigured, run `flash-ice40` or power-cycle.
 
-## Release builds use -Og -g3 on purpose
+## Optimization and how firmware is installed
 
-`stm32h563/Makefile` builds with `OPT := -Og -g3`, releases included. Don't switch to -O2
-casually: `ota_commit.c` copies the new image from SRAM-resident code (.RamFunc) while
-main flash is being erased, so that code must never call into flash. At -O2 GCC can turn
-its fill loop into a call to the flash-resident `memset`. Switching needs either
-`__attribute__((optimize("no-tree-loop-distribute-patterns")))` on that code or a CI check
-that the RAM functions reference no flash symbols.
+`stm32h563/Makefile` builds with `OPT := -O2 -g3`, releases included.
+
+The first-stage loader (`stm32h563/loader/`, 24 KB in flash sectors 0..2) starts the app at
+0x08006000 (872 KB max, `src/fw_image.h`). An update is verified, written to one of two signed
+firmware slots in the W25Q, and installed by the loader on the next reset; a new image that fails
+its boot checks rolls back to the previous slot (`src/ota_commit.c`, `docs/design/ota-fallback.md`).
+The app never rewrites its own flash. The release file puts the loader in front of the app.
+
+## Generated files and where things live
+
+- `errors/catalog.toml` is the source of the error codes. `python3 tools/gen_errors.py` writes
+  `stm32h563/src/bp_errors.h`, `errors/errors.json` and `errors/ERRORS.md`; never edit those. CI
+  runs it with `--check`.
+- `features/features.toml` says which firmware and gateware have which feature (rules in its
+  header). `python3 tools/gen_features.py` writes `features/features.json`; CI runs `--check`.
+- The firmware version is `FIRMWARE_VERSION` in `stm32h563/src/version.h`. The release pull
+  request bumps it and runs `gen_features.py --release` and `gen_errors.py --release`.

@@ -7,8 +7,9 @@ option D signing ([firmware-signing.md](firmware-signing.md),
 [policy-commands.md](policy-commands.md)), the host-bound cloud login for F2
 (`benchpod-ws-auth:v2`) and the LAN yielding to cloud jobs for F3
 ([cloud-hardening.md](cloud-hardening.md)). Firmware 3.7.0 added the F2 quick fix: release
-builds refuse `tls=false` in `cloud_set`. Not built: `lan_iface=eth`, option B and a `strict`
-policy, retiring the v1 login (the server still accepts it), the rollback floor, B2, E and
+builds refuse `tls=false` in `cloud_set`. Since then: HTTPS-only LAN API (4.0.0), LAN pairing
+(4.0.1, [lan-pairing.md](lan-pairing.md)) and the rollback floor (3.10.7). Not built: `lan_iface=eth`, option B and a `strict`
+policy, retiring the v1 login (the server still accepts it), B2, E and
 secure boot.
 
 Firmware 3.9.0 (2026-10-13) added the USB network adapter (CDC-NCM next to the console) and the
