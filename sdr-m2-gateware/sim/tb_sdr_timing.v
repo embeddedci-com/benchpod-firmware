@@ -5,7 +5,9 @@
 //   sdr_timebase_sys  sys time follows the counter; triggers (on time, immediate, late), captures;
 //                 with RX words stopped and then DATA_CLK stopped: free-run at the rate, counter
 //                 follows, triggers/captures/load at PPS still work, a load sent while DATA_CLK was
-//                 off is dropped by the counter, and the counter goes on from the sys time
+//                 off is dropped by the counter, and the counter goes on from the sys time;
+//                 a PPS load armed while RX words are off, with the PPS before, at and after
+//                 their return, and armed right before the PPS
 //   sdr_rx_stamp + sdr_rx_framer   headers, sequence, timestamp continuity, overflow flag after
 //                 a stalled DMA, timed RX start, raw mode
 //   sdr_tx_deframer + sdr_tx_sched timed burst on time with a partial last frame, late burst
@@ -73,8 +75,14 @@ module tb_sdr_timing;
     wire [63:0]  rf_snap, fol_snap, time_now, spps_ts;
     wire         rf_words, rf_req, rf_ack, fol_req, fol_ack, alive, sset_pending;
     wire [15:0]  sset_count;
+    wire         set_wait, pps_armed;
     wire [31:0]  spps_cnt;
     wire         follow = fol_en & ~alive;
+
+    // one DATA_CLK pulse after each PPS edge in the counter
+    reg [31:0] pps_cnt_d = 32'd0;
+    always @(negedge rclk) pps_cnt_d <= pps_cnt;
+    wire       pps_seen = pps_cnt != pps_cnt_d;
 
     // a load goes to both blocks, as from the CSRs
     reg set_tog_d = 1'b0;
@@ -88,6 +96,7 @@ module tb_sdr_timing;
         .pps_in (pps_in), .pps_fall (pps_fall), .pps_ts (pps_ts), .pps_cnt (pps_cnt), .pps_clks (pps_clks),
         .rf_snap (rf_snap), .rf_words (rf_words), .rf_req (rf_req), .rf_ack (rf_ack),
         .fol_snap (fol_snap), .fol_req (fol_req), .fol_ack (fol_ack), .follow (follow),
+        .set_wait (set_wait), .pps_armed (pps_armed),
         .ext_fire (2'b00),
         .pps_out_mode (pps_mode), .pps_out_width (pps_width), .pps_out_period (pps_period),
         .tx_start (tx_start), .rx_start (rx_start), .pps_out (pps_out)
@@ -98,6 +107,7 @@ module tb_sdr_timing;
         .rf_snap (rf_snap), .rf_words (rf_words), .rf_req (rf_req), .rf_ack (rf_ack),
         .fol_snap (fol_snap), .fol_req (fol_req), .fol_ack (fol_ack),
         .set_value (set_value), .set_at_pps (set_at_pps), .set_load (set_load),
+        .set_wait (set_wait), .rf_armed (pps_armed),
         .set_pending (sset_pending), .set_count (sset_count),
         .pps_in (pps_in), .pps_fall (pps_fall), .pps_ts (spps_ts), .pps_cnt (spps_cnt),
         .cmp_value (cmp_value), .cmp_arm (cmp_arm), .cmp_fire (cmp_fire), .cmp_armed (cmp_armed),
@@ -253,6 +263,34 @@ module tb_sdr_timing;
                 end
             end
             if (adiff(time_now, count) > 16) fail("load while RX runs: sys time does not follow");
+            pps_in = 1'b0; rwait(8);
+        end
+    endtask
+
+    // Arm a load of v for the next PPS, with RX words off first (idle) or running. The PPS comes
+    // `gap` DATA_CLK after RX words return (or after arming). Both times must land on v, once.
+    task pps_load_check(input [63:0] v, input idle, input integer gap);
+        reg [15:0] sc;
+        begin
+            if (idle) begin gen_on = 1'b0; wait (!alive); rwait(20); end
+            sc = set_count;
+            set_value = v; set_at_pps = 1'b1; set_tog = ~set_tog;
+            if (idle) begin rwait(20); gen_on = 1'b1; end
+            rwait(gap);
+            pps_in = 1'b1;
+            if (gap >= 100) begin
+                // armed in time: the counter loads itself, on the edge
+                @(posedge pps_seen); #1;
+                if (count != v) begin $display("  count=%0d v=%0d", count, v); fail("PPS load: counter not exact"); end
+            end
+            rwait(80); wait (alive); rwait(40);
+            if (time_now < v || time_now > v + 64'd2000 || count < v || adiff(time_now, count) > 16) begin
+                $display("  v=%0d time=%0d count=%0d idle=%0d gap=%0d", v, time_now, count, idle, gap);
+                fail("PPS load around RX return: times disagree");
+            end
+            if (pps_ts != v || spps_ts != v) fail("PPS load around RX return: pps_ts");
+            if (set_count != sc + 16'd1) fail("PPS load around RX return: set_count");
+            if (set_pending || sset_pending) fail("PPS load around RX return: still pending");
             pps_in = 1'b0; rwait(8);
         end
     endtask
@@ -564,14 +602,29 @@ module tb_sdr_timing;
         // ---------------------------------------------------- DATA_CLK and RX words come back
         rclk_on = 1'b1; rwait(50);
         if (adiff(count, time_now) > 16) begin $display("  count=%0d time=%0d", count, time_now); fail("restart: counter did not take the sys time"); end
-        if (set_count != k) fail("restart: the counter took a stale load");
+        // counted once (the time jumped), with the load's PPS timestamp
+        if (set_count != k + 1 || pps_ts != 64'd2000000) fail("restart: sys load not reported by the counter");
         gen_on = 1'b1; rwait(100);
         if (!alive) fail("restart: not alive");
         t1 = count; rwait(1000);
         if (count - t1 < 64'd990 || count - t1 > 64'd1010) fail("restart: counter rate");
         if (adiff(time_now, count) > 16) fail("restart: sys time does not follow");
         pps_pulse; rwait(10);
-        if (set_count != k || count < 64'd2000000) fail("restart: stale load applied at PPS");
+        if (set_count != k + 1 || count < 64'd2000000) fail("restart: stale load applied at PPS");
+
+        // ---------------------------------------------------- PPS loads around the return of RX words
+        for (i = 0; i < 24; i = i + 1) begin
+            pps_load_check((i % 2) ? 64'd3000 + i : 64'd3000000000 + i, 1'b1, 400);      // RX back long before
+            pps_load_check((i % 2) ? 64'd3000 + i : 64'd3000000000 + i, 1'b1, 2 * i);      // around the PPS
+            pps_load_check((i % 2) ? 64'd3000 + i : 64'd3000000000 + i, 1'b0, i % 12);   // armed right before
+            #(i * 622);
+        end
+        // a load back while RX words are off restarts the PPS_OUT period
+        gen_on = 1'b0; wait (!alive); rwait(20);
+        load_now(64'd500); rwait(40);
+        pps_period = 32'd100; pps_width = 32'd3; npo = 0; pps_mode = 3'd2;
+        rwait(1000); pps_mode = 3'd0; rwait(10);
+        if (npo < 9 || npo > 12) begin $display("  npo=%0d", npo); fail("PPS_OUT periodic after a load while RX is off"); end
 
         if (fails == 0) $display("PASS tb_sdr_timing");
         else            $display("FAIL tb_sdr_timing: %0d failures", fails);
@@ -579,7 +632,7 @@ module tb_sdr_timing;
     end
 
     initial begin
-        #800000000;
+        #2000000000;
         $display("FAIL tb_sdr_timing: timeout");
         $finish;
     end

@@ -74,8 +74,12 @@ Order: enable the DMA writer, then `rx_en`; stop: clear `rx_en`, then the DMA. T
   PPS edge, as UHD's set_time_next_pps).
   Loads may go forward or back while RX runs. The sys time drops the RX counter snapshots taken
   before the load, and may lead by up to 32 samples until the next one arrives.
-  Arm a PPS load while RX runs. One armed while `status.alive` = 0 reaches only the sys time if RX
-  words come back before the PPS, and the two times then disagree: load again.
+  A PPS load can be armed at any time, also while RX is idle: both counters load on the same edge
+  if RX words are back by then. If the RX counter could not be armed in time (RX words return, or
+  the load is written, a few DATA_CLK before the edge), `status.alive` drops for a moment and the
+  RX counter takes the sys time, so the two agree within a few samples.
+  `status.set_count` and the RX header flags count a load once, also when RX was idle. While
+  DATA_CLK is off the RX counter sees loads only when the clock returns, and may miss some.
 - Reading: write `timebase_latch`, then read `timebase_count` (sys time), `_pps_ts` (the RX
   counter's while alive, else the sys time's), `_pps_cnt`, `_pps_clks`, `_cap*_ts`, `_cap_cnt`,
   `_status` (one snapshot; 64-bit registers are two CSR words). `_pps_clks` and `status.spw` come
@@ -287,10 +291,15 @@ critical warning. The routed DRC also flags RTSTAT-10.
 A load that sets time back while RX ran left the sys time at the old value:
 an RX counter snapshot taken before the load arrived after it. The sys block
 now drops the first four snapshots after a load. `make sim` loads forward
-and back at many handshake phases, at once and at a PPS edge. Vivado 2026.2
-post-route: setup / hold / pulse-width slack +0.249 / +0.008 / 0.000 ns, no
-critical CDC findings, 8,200 LUTs, 10,695 registers, 34 BRAM tiles, SPI image
-1,322,736 bytes. It has not run on a card.
+and back at many handshake phases, at once and at a PPS edge. It has not run on
+a card.
+
+### PPS loads armed while RX is idle
+
+A PPS load armed while RX was idle missed the RX counter when RX words came
+back before the edge. It now reaches both counters. Vivado 2026.2 post-route:
+setup / hold / pulse-width slack +0.088 / +0.053 / 0.000 ns, no critical CDC
+findings, 8,170 LUTs, 10,713 registers, 34 BRAM tiles. It has not run on a card.
 
 **Unqualified image.** Confirm clock startup and restart, PCIe reset and DMA,
 SPI readback, AD9363 digital loopback, delay calibration and timestamp

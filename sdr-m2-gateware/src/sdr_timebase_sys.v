@@ -19,6 +19,12 @@
 //              handshake paces the snapshots at least 3 DATA_CLK apart, so this holds for any
 //              ratio of the two clocks: the RX counter needs 5 DATA_CLK to load, or two fol_*
 //              handshakes when it follows `time`.
+//   PPS load:  the RX counter must load on the same edge. set_wait tells it that a load is waiting
+//              (it arms again when RX words return), rf_armed says that it is armed. If it was not
+//              armed safely before the edge, or is still armed after our load, `alive` drops and
+//              the RX counter takes `time` as when RX was idle: a few samples off instead of
+//              exact, but never the old time. A load at once just after `alive` rose is handled the
+//              same way: the RX counter may still have been following and have left it to us.
 //   PPS in:    the selected edge latches `time` into pps_ts and counts pps_cnt.
 //   trigger:   N_CMP one-shot compares on `time` (arm with cmp_arm). Armed when `time` is already
 //              LATE_SLACK samples past the value: not fired, `late` set until the next arm.
@@ -56,6 +62,8 @@ module sdr_timebase_sys #(
     input  wire                 set_at_pps,
     input  wire                 set_load,        // sys pulse
     output reg                  set_pending,
+    output reg                  set_wait,        // set_pending for a PPS load
+    input  wire                 rf_armed,        // asynchronous level
     output reg  [15:0]          set_count,
 
     // PPS in
@@ -80,11 +88,11 @@ module sdr_timebase_sys #(
     integer k, j;
 
     // ------------------------------------------------------------ synchronisers
-    localparam NS = 3 + N_CAP;
+    localparam NS = 4 + N_CAP;
     (* ASYNC_REG = "TRUE" *) reg [NS-1:0] s1, s2;
     reg [NS-1:0] s3;
     always @(posedge clk) begin
-        s1 <= {cap_in, fol_ack, rf_req, pps_in};
+        s1 <= {cap_in, rf_armed, fol_ack, rf_req, pps_in};
         s2 <= s1;
         s3 <= s2;
     end
@@ -101,8 +109,13 @@ module sdr_timebase_sys #(
     end
     wire rf_ev = s3[1] ^ req_d;
     wire fol_ack_s = s2[2];
-    wire [N_CAP-1:0] cap_s = s2[3 +: N_CAP];
-    wire [N_CAP-1:0] cap_d = s3[3 +: N_CAP];
+    // Two cycles older than the PPS edge detector: high at pps_edge means that the RX counter was
+    // armed before the edge reached the card, at any ratio of the two clocks.
+    wire armed_s = s2[3];
+    reg  armed_d;
+    always @(posedge clk) armed_d <= s3[3];
+    wire [N_CAP-1:0] cap_s = s2[4 +: N_CAP];
+    wire [N_CAP-1:0] cap_d = s3[4 +: N_CAP];
     wire pps_edge = pps_fall ? (pps_d & ~pps_s) : (~pps_d & pps_s);
 
     // ------------------------------------------------------------ time
@@ -114,6 +127,7 @@ module sdr_timebase_sys #(
     reg [64:0] lead_limit;
     reg [31:0] alive_t;
     reg        at_pps;
+    reg [3:0]  led;                          // not 0: RX counter was following a moment ago
     reg [2:0]  skip;                         // snapshots still to drop after a load
     assign alive = alive_t != 32'd0;
 
@@ -131,20 +145,30 @@ module sdr_timebase_sys #(
             rf_ack      <= 1'b0;
             set_pending <= 1'b0;
             set_count   <= 16'd0;
+            set_wait    <= 1'b0;
             at_pps      <= 1'b0;
             skip        <= 3'd0;
+            led         <= 4'd15;
             pps_ts      <= 64'd0;
             pps_cnt     <= 32'd0;
         end else begin
             acc <= acc_n[31:0];
             if (alive_t != 32'd0)
                 alive_t <= alive_t - 32'd1;
+            if (!alive)
+                led <= 4'd15;
+            else if (led != 4'd0)
+                led <= led - 4'd1;
 
             time_now <= time_inc;
             if (rf_ev) begin
                 rf_ack <= s3[1];
                 if (skip != 3'd0) begin
                     skip <= skip - 3'd1;
+                end else if (armed_s && !set_pending) begin
+                    // the RX counter missed the edge of a load done here: make it follow
+                    alive_t <= 32'd0;
+                    skip    <= 3'd7;
                 end else if (snap_s[64] && !do_load) begin
                     alive_t   <= ALIVE_CYCLES;
                     lead_limit <= {1'b0, snap_s[63:0]} + MAX_LEAD;
@@ -158,6 +182,7 @@ module sdr_timebase_sys #(
             if (set_load) begin
                 set_pending <= 1'b1;
                 at_pps      <= set_at_pps;
+                set_wait    <= set_at_pps;
             end
             if (pps_edge) begin
                 pps_ts  <= time_inc;
@@ -168,8 +193,13 @@ module sdr_timebase_sys #(
                 lead_limit  <= {1'b0, set_value} + LOAD_LEAD;
                 skip        <= LOAD_SKIP;
                 set_pending <= 1'b0;
+                set_wait    <= 1'b0;
                 set_count   <= set_count + 16'd1;
                 if (pps_edge) pps_ts <= set_value;
+                if (at_pps ? !armed_d : led != 4'd0) begin
+                    alive_t <= 32'd0;
+                    skip    <= 3'd7;
+                end
             end
         end
     end
