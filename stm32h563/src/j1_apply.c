@@ -31,6 +31,8 @@ static bool release_pins(const j1_profile_t *next)
     nrst_ctrl_assert(false);
     la_pull_all_off();
     la_vccio_init();
+    /* Both J1 supplies may be on only under a profile that enables both. */
+    dut_supply_allow_both(next && next->aux_3v3 && next->aux_1v8);
     /* Cancel delayed requests too, even if the current state is already off. */
     /* Keep requested rails powered across edits. Rewriting the same state cancels timers. */
     dut_supply_set(DUT_SUPPLY_3V3, next && next->aux_3v3 && dut_supply_get(DUT_SUPPLY_3V3));

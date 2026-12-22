@@ -127,3 +127,4 @@ The public page is https://embeddedci.com/docs/errors (one anchor per code). Rul
 | BP0119 | `seq_timeline_gap` | protocol | 4.1.0 | Timeline command {n} is not the next one (expected {expected}) |
 | BP0120 | `seq_timeline_full` | protocol | 4.1.0 | The timeline's queue has {free} free slots, fewer than the push has commands |
 | BP0121 | `seq_timeline_option` | protocol | 4.1.0 | The timeline option {option} {detail} |
+| BP0122 | `power_supply_interlock` | power | next | Cannot switch {supply} on while {other} is on: the active wiring profile does not enable both |

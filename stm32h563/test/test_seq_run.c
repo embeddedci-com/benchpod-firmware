@@ -9,6 +9,10 @@
 
 #include "seq_run.h"
 #include "seq_builtins.h"
+#include "dut_supply.h"
+#include "board_caps.h"
+#include "board_rev.h"
+#include "stm32h5xx_hal.h"
 
 static int fails;
 #define CHECK(cond, ...) do { if (!(cond)) { printf("FAIL %s:%d: ", __func__, __LINE__); \
@@ -27,6 +31,25 @@ static uint64_t g_read_cost;           /* extra ticks a gpio read takes (the uns
 static uint64_t g_adc_cost;            /* extra ticks an adc_read takes (the handler settling a path it routed) */
 static uint64_t g_adc_at;              /* nonzero: the ADC reads 500 mV before this tick, 2000 mV from it (else 3300) */
 
+/* The J1 supplies: with g_j1 set, target_power 3v3 and 1v8 switch the real dut_supply.c on fake pins, with the
+   handler's refusal (BP0122). */
+static bool g_j1;
+GPIO_TypeDef shim_gpiob, shim_gpioc, shim_gpioe;
+void HAL_GPIO_WritePin(GPIO_TypeDef *port, uint32_t pin, GPIO_PinState s) { (void)port; (void)pin; (void)s; }
+void HAL_GPIO_Init(GPIO_TypeDef *port, GPIO_InitTypeDef *init) { (void)port; (void)init; }
+uint32_t HAL_GetTick(void) { return (uint32_t)(g_clock / (SEQ_TICKS_PER_S / 1000)); }
+static bool j1_exec(const char *json, char *reply, size_t cap)
+{
+    const bool v3 = strstr(json, "\"supply\":\"3v3\"") != NULL;
+    if (!g_j1 || !strstr(json, "\"target_power\"") || (!v3 && !strstr(json, "\"supply\":\"1v8\""))) return false;
+    const char *d = strstr(json, "\"delay_ms\":");
+    const int rc = dut_supply_schedule(v3 ? DUT_SUPPLY_3V3 : DUT_SUPPLY_1V8, strstr(json, "\"enabled\":true") != NULL,
+                                       d ? (uint32_t)strtoul(d + 11, NULL, 10) : 0u);
+    if (rc == DUT_SUPPLY_BLOCKED) snprintf(reply, cap, "{\"status\":\"error\",\"code\":\"BP0122\",\"message\":\"interlock\"}\n");
+    else snprintf(reply, cap, "{\"status\":\"ok\"}\n");
+    return true;
+}
+
 static void f_exec(void *c, const char *json, char *reply, size_t cap)
 {
     (void)c;
@@ -37,6 +60,7 @@ static void f_exec(void *c, const char *json, char *reply, size_t cap)
     if (g_ncalls >= 512) return;
     snprintf(g_calls[g_ncalls].json, sizeof(g_calls[0].json), "%s", json);
     g_calls[g_ncalls++].at = g_clock;
+    if (j1_exec(json, reply, cap)) return;
     if (g_fail_verb && strstr(json, g_fail_verb)) snprintf(reply, cap, "{\"status\":\"error\",\"code\":\"BP0012\",\"message\":\"nope\"}\n");
     else if (strstr(json, "\"adc_read\"")) snprintf(reply, cap, "{\"status\":\"ok\",\"data\":{\"mv\":%s}}\n", !g_adc_at ? "3300.0" : g_clock < g_adc_at ? "500.0" : "2000.0");
     else if (strstr(json, "\"mode\":\"input\"") || !strcmp(json, "{\"cmd\":\"gpio\"}")) snprintf(reply, cap, "{\"status\":\"ok\",\"data\":{\"levels\":4}}\n");
@@ -213,6 +237,52 @@ static void test_wire_profile(void)
     compile("def f(bp, pin=\"NOPE\"):\n    bp.gpio(pin).high()\n");
     CHECK(seq_prepare(&r, &h, g_prog, g_plen, NULL, NULL, &e) != 0, "an unknown name must be refused");
     seq_run_free(&r);
+    CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
+}
+
+/* bp.power_on of the second J1 supply: the step fails, the first stays on until finally. */
+static void test_j1_interlock(void)
+{
+    static const char k_both[] = "def f(bp):\n    try:\n        bp.power_on(\"3v3\")\n        bp.power_on(\"1v8\")\n        bp.ping()\n"
+                                 "    finally:\n        bp.power_status()\n";
+    static const char k_delay[] = "def f(bp):\n    try:\n        bp.power_on(\"3v3\", delay=0.5)\n        bp.power_on(\"1v8\")\n        bp.ping()\n"
+                                  "    finally:\n        bp.power_off(\"3v3\")\n";
+    static const char k_swap[] = "def f(bp):\n    try:\n        bp.power_on(\"3v3\")\n        bp.power_off(\"3v3\")\n        bp.power_on(\"1v8\")\n"
+                                 "    finally:\n        bp.power_status()\n";
+    seq_run_t r; seq_err_t e;
+    board_caps_init(BOARD_REV_V4);
+    dut_supply_init();
+    g_j1 = true;
+
+    reset(); compile(k_both);
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == 0, "prepare: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(!strcmp(seq_run_status(&r), "failed") && strstr(r.result, "\"cat\":\"step_error\"") && strstr(r.result, "BP0122"), "both: %s", r.result);
+    CHECK(dut_supply_get(DUT_SUPPLY_3V3) && !dut_supply_get(DUT_SUPPLY_1V8), "only the first one is on");
+    CHECK(g_ncalls == 3 && !strstr(g_calls[2].json, "ping"), "the body stopped: %u", g_ncalls);
+    seq_run_free(&r);
+    dut_supply_set(DUT_SUPPLY_3V3, false);
+
+    reset(); compile(k_delay);
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == 0, "prepare: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(strstr(r.result, "BP0122") && !dut_supply_get(DUT_SUPPLY_1V8), "delayed first: %s", r.result);
+    seq_run_free(&r);
+
+    reset(); compile(k_swap);
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == 0, "prepare: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(!strcmp(seq_run_status(&r), "done") && !dut_supply_get(DUT_SUPPLY_3V3) && dut_supply_get(DUT_SUPPLY_1V8), "one after the other: %s", r.result);
+    seq_run_free(&r);
+    dut_supply_set(DUT_SUPPLY_1V8, false);
+
+    dut_supply_allow_both(true);   /* as j1_apply.c does for a profile that enables both */
+    reset(); compile(k_both);
+    CHECK(seq_prepare(&r, &k_hooks, g_prog, g_plen, NULL, NULL, &e) == 0, "prepare: %s", e.msg);
+    seq_run_sync(&r);
+    CHECK(!strcmp(seq_run_status(&r), "done") && dut_supply_get(DUT_SUPPLY_3V3) && dut_supply_get(DUT_SUPPLY_1V8), "override: %s", r.result);
+    seq_run_free(&r);
+    g_j1 = false;
     CHECK(g_alloc_live == 0, "leak %u", g_alloc_live);
 }
 
@@ -1627,6 +1697,7 @@ int main(void)
     test_run_ok();
     test_wire_profile();
     test_fault();
+    test_j1_interlock();
     test_abort();
     test_prepare_errors();
     test_requests();

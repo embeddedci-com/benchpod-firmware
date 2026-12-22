@@ -85,6 +85,39 @@ int main(void)
     CHECK(!(s_level & (DUT_3V3_EN_PIN | DUT_1V8_EN_PIN)));
     CHECK(!dut_supply_get(DUT_SUPPLY_3V3) && !dut_supply_get(DUT_SUPPLY_1V8));
     CHECK(dut_supply_set(DUT_SUPPLY_3V3, true) == 0);
+    /* Interlock (default): the second output is refused and nothing moves. */
+    CHECK(dut_supply_set(DUT_SUPPLY_1V8, true) == DUT_SUPPLY_BLOCKED);
+    CHECK(dut_supply_schedule(DUT_SUPPLY_1V8, true, 0) == DUT_SUPPLY_BLOCKED);
+    CHECK(dut_supply_schedule(DUT_SUPPLY_1V8, true, 50) == DUT_SUPPLY_BLOCKED);
+    s_tick = 60; dut_supply_poll();
+    CHECK(dut_supply_get(DUT_SUPPLY_3V3) && !dut_supply_get(DUT_SUPPLY_1V8));
+    CHECK((s_level & DUT_3V3_EN_PIN) && !(s_level & DUT_1V8_EN_PIN));
+    CHECK(dut_supply_set(DUT_SUPPLY_3V3, true) == 0);           /* already on: still a no-op */
+    CHECK(dut_supply_set(DUT_SUPPLY_1V8, false) == 0);          /* off is never blocked */
+    /* The other way round. */
+    CHECK(dut_supply_set(DUT_SUPPLY_3V3, false) == 0 && dut_supply_set(DUT_SUPPLY_1V8, true) == 0);
+    CHECK(dut_supply_set(DUT_SUPPLY_3V3, true) == DUT_SUPPLY_BLOCKED && dut_supply_get(DUT_SUPPLY_1V8));
+    CHECK(dut_supply_set(DUT_SUPPLY_1V8, false) == 0);
+    /* A delayed switch-on claims the place of an output that is on, whatever the delays. */
+    CHECK(dut_supply_schedule(DUT_SUPPLY_3V3, true, 100) == 0);
+    CHECK(dut_supply_set(DUT_SUPPLY_1V8, true) == DUT_SUPPLY_BLOCKED);
+    CHECK(dut_supply_schedule(DUT_SUPPLY_1V8, true, 500) == DUT_SUPPLY_BLOCKED);
+    CHECK(dut_supply_set(DUT_SUPPLY_3V3, false) == 0);          /* cancels it: the place is free */
+    CHECK(dut_supply_set(DUT_SUPPLY_1V8, true) == 0);
+    /* A delayed switch-off does not free it until it happened. */
+    CHECK(dut_supply_schedule(DUT_SUPPLY_1V8, false, 100) == 0);
+    CHECK(dut_supply_schedule(DUT_SUPPLY_3V3, true, 200) == DUT_SUPPLY_BLOCKED);
+    s_tick = 160; dut_supply_poll();
+    CHECK(!dut_supply_get(DUT_SUPPLY_1V8) && dut_supply_set(DUT_SUPPLY_3V3, true) == 0);
+    /* Override: the applied profile enables both.  Taking it away switches nothing itself, but a
+       delayed switch-on accepted under it no longer fires onto the other output. */
+    dut_supply_allow_both(true);
+    CHECK(dut_supply_schedule(DUT_SUPPLY_1V8, true, 10) == 0);
+    dut_supply_allow_both(false);
+    s_tick = 200; dut_supply_poll();
+    CHECK(dut_supply_get(DUT_SUPPLY_3V3) && !dut_supply_get(DUT_SUPPLY_1V8));
+    dut_supply_allow_both(true);
+    s_tick = 0;
     CHECK(dut_supply_set(DUT_SUPPLY_1V8, true) == 0);
     CHECK(dut_supply_get(DUT_SUPPLY_3V3) && dut_supply_get(DUT_SUPPLY_1V8));
 

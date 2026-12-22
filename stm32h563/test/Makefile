@@ -31,7 +31,8 @@ SENSORMGR_SRCS := test_sensor_mgr.c fake_fpga_emu.c $(SENSORDEF_CORE) ../src/sen
 SENSORDEF_FUZZ_SRCS := test_sensor_def_fuzz.c $(SENSORDEF_CORE)
 SEQ_CORE := ../src/seq_compile.c ../src/seq_lex.c ../src/seq_eval.c ../src/sensor_def_math.c
 SEQ_COMPILE_SRCS := test_seq_compile.c $(SEQ_CORE)
-SEQ_RUN_SRCS := test_seq_run.c ../src/seq_run.c ../src/seq_tl.c ../src/seq_prep.c ../src/seq_result.c ../src/seq_split.c ../src/seq_frame.c ../src/seq_cap.c ../src/seq_cap_plan.c ../src/seq_fset.c ../src/seq_stim.c ../src/sensor_stim_play.c ../src/seq_prep_end.c ../src/seq_cap_json.c ../src/la_rate.c ../src/psram_alloc.c $(SEQ_CORE) ../src/bp_json.c ../src/b64url.c
+SEQ_RUN_SRCS := test_seq_run.c ../src/seq_run.c ../src/seq_tl.c ../src/seq_prep.c ../src/seq_result.c ../src/seq_split.c ../src/seq_frame.c ../src/seq_cap.c ../src/seq_cap_plan.c ../src/seq_fset.c ../src/seq_stim.c ../src/sensor_stim_play.c ../src/seq_prep_end.c ../src/seq_cap_json.c ../src/la_rate.c ../src/psram_alloc.c $(SEQ_CORE) ../src/bp_json.c ../src/b64url.c \
+    ../src/dut_supply.c ../src/board_caps.c
 SEQ_CMD_SRCS := test_seq_cmd.c ../src/cmd_gate.c ../src/cmd_tier.c ../src/bp_errors.c ../src/seq_cmd.c ../src/seq_tl.c ../src/seq_run.c ../src/seq_prep.c ../src/seq_result.c ../src/seq_split.c ../src/seq_frame.c ../src/seq_cap.c ../src/seq_cap_plan.c ../src/seq_fset.c ../src/seq_stim.c ../src/sensor_stim_play.c ../src/seq_prep_end.c ../src/seq_cap_json.c ../src/la_rate.c ../src/psram_alloc.c $(SEQ_CORE) ../src/bp_json.c ../src/b64url.c
 SANITIZE := -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all
 DAP_SRCS      := test_dap.c ../src/dap.c ../src/dap_jtag.c mocks/mock_swd_ll.c mocks/mock_jtag_ll.c
@@ -265,7 +266,7 @@ build/test_seq_compile: $(SEQ_COMPILE_SRCS)
 
 build/test_seq_run: $(SEQ_RUN_SRCS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -O1 -g -ffp-contract=off $(SANITIZE) $(SEQ_RUN_SRCS) -lm -o $@
+	$(CC) $(CFLAGS) -O1 -g -ffp-contract=off $(SANITIZE) -Ishim_dut $(SEQ_RUN_SRCS) -lm -o $@
 
 build/test_seq_cmd: $(SEQ_CMD_SRCS) ../src/seq_tl.h
 	@mkdir -p build
@@ -427,9 +428,9 @@ build/test_supply: $(SUPPLY_SRCS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SANITIZE) $(SUPPLY_SRCS) -o $@
 
-build/test_j1: test_j1.c ../src/j1_apply.c ../src/j1_profile.c ../src/board_caps.c ../src/wiring_doc.c ../src/supply.c
+build/test_j1: test_j1.c ../src/j1_apply.c ../src/j1_profile.c ../src/dut_supply.c ../src/board_caps.c ../src/wiring_doc.c ../src/supply.c $(wildcard shim_dut/*.h)
 	@mkdir -p build
-	$(CC) $(CFLAGS) $(SANITIZE) $(filter %.c,$^) -o $@
+	$(CC) $(CFLAGS) $(SANITIZE) -Ishim_dut $(filter %.c,$^) -o $@
 
 build/test_wiring_doc: $(WIRING_DOC_SRCS)
 	@mkdir -p build

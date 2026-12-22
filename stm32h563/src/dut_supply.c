@@ -8,6 +8,16 @@
 static bool s_present;
 static bool s_on[2];
 static struct { bool armed, on; uint32_t at; } s_pend[2];
+static bool s_allow_both;   /* the applied wiring profile enables both outputs */
+
+/* Switching r on would put both outputs on without the profile's permission.  An output that is
+   already on is never refused; a delayed switch-on of the other one counts as on, so the first
+   request accepted is the one that takes effect. */
+static bool blocked(dut_supply_t r, bool on)
+{
+    dut_supply_t o = (r == DUT_SUPPLY_3V3) ? DUT_SUPPLY_1V8 : DUT_SUPPLY_3V3;
+    return on && !s_on[r] && !s_allow_both && (s_on[o] || (s_pend[o].armed && s_pend[o].on));
+}
 
 static void drive(dut_supply_t r, bool on)
 {
@@ -43,17 +53,14 @@ void dut_supply_init(void)
 
 bool dut_supply_present(void) { return s_present; }
 
-int dut_supply_set(dut_supply_t r, bool on)
-{
-    if (!s_present || (r != DUT_SUPPLY_3V3 && r != DUT_SUPPLY_1V8)) return -1;
-    s_pend[r].armed = false;
-    drive(r, on);
-    return 0;
-}
+void dut_supply_allow_both(bool allow) { s_allow_both = allow; }
+
+int dut_supply_set(dut_supply_t r, bool on) { return dut_supply_schedule(r, on, 0); }
 
 int dut_supply_schedule(dut_supply_t r, bool on, uint32_t delay_ms)
 {
     if (!s_present || (r != DUT_SUPPLY_3V3 && r != DUT_SUPPLY_1V8)) return -1;
+    if (blocked(r, on)) return DUT_SUPPLY_BLOCKED;
     if (delay_ms == 0) {
         s_pend[r].armed = false;
         drive(r, on);
@@ -71,7 +78,7 @@ void dut_supply_poll(void)
     for (int i = 0; i < 2; i++) {
         if (s_pend[i].armed && (int32_t)(HAL_GetTick() - s_pend[i].at) >= 0) {
             s_pend[i].armed = false;
-            drive((dut_supply_t)i, s_pend[i].on);
+            if (!blocked((dut_supply_t)i, s_pend[i].on)) drive((dut_supply_t)i, s_pend[i].on);
         }
     }
 }
