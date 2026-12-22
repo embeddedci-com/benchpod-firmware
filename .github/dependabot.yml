@@ -21,6 +21,8 @@ updates:
       # ST publishes 2.1.x and 2.2.x releases on one branch, so the newest commit can be a
       # downgrade: bump it by hand.
       - dependency-name: "stm32h563/lib/stm32_mw_lwip"
+      # Upstream mbedTLS: we stay on the 3.6 LTS tags, the default branch is 4.x: bump it by hand.
+      - dependency-name: "stm32h563/lib/stm32cube/stm32-mw-mbedtls"
   - package-ecosystem: pip
     directory: /calibration/scripts
     schedule:

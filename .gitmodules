@@ -27,4 +27,4 @@
 	url = https://github.com/STMicroelectronics/stm32-lan8742.git
 [submodule "stm32h563/lib/stm32cube/stm32-mw-mbedtls"]
 	path = stm32h563/lib/stm32cube/stm32-mw-mbedtls
-	url = https://github.com/STMicroelectronics/stm32-mw-mbedtls.git
+	url = https://github.com/Mbed-TLS/mbedtls.git

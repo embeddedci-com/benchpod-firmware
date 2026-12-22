@@ -25,7 +25,7 @@ algorithm or its implementation leaves us no worse off than today.
 
 | Use | Algorithm | Code |
 |---|---|---|
-| Cloud link (pod to embeddedci.com, through Cloudflare) | TLS 1.2, ECDHE P-256/P-384, AES-GCM | `cloud_client.c`, mbedTLS 3.6.6 (`config/mbedtls_bench_config.h`) |
+| Cloud link (pod to embeddedci.com, through Cloudflare) | TLS 1.2, ECDHE P-256/P-384, AES-GCM | `cloud_client.c`, mbedTLS 3.6.8 (`config/mbedtls_bench_config.h`) |
 | LAN API (8443) | TLS 1.2 server, same suites, self-signed P-256 certificate | `lan_tls.c` |
 | Firmware and blob signing | Ed25519, 128-byte `.sig` manifest, `format = 1` | `fw_sign.c`, [firmware-signing.md](firmware-signing.md) |
 | Device identity | Ed25519 | `device_identity.c` (Monocypher) |

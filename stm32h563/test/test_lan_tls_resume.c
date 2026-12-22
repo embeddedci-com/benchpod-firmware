@@ -286,6 +286,37 @@ static void run_mode(const char *name, int use_cache, int use_tickets) {
         mbedtls_ssl_session_free(&ses);
     }
 
+#if defined(MBEDTLS_SSL_PROTO_TLS1_3) && !defined(RESUME_TEST_CLIENT_TLS12)
+    if (use_tickets) {
+        /* 6b. alice's ticket with a wrong resumption key: the binder fails after her certificate was
+              parked, so it stays parked. bob's resume must still get bob's certificate, not hers. */
+        mbedtls_ssl_session bs; mbedtls_ssl_session_init(&bs); mbedtls_ssl_session_init(&ses);
+        seen_t ga = connect_once(&alice, NULL, &ses), gb = connect_once(&bob, NULL, &bs);
+        ses.secret[0] ^= 0x01;
+        seen_t bad = connect_once(&alice, &ses, NULL);
+        v0 = verify_calls;
+        seen_t gb2 = connect_once(&bob, &bs, NULL);
+        CHECK(ga.ok && gb.ok && !bad.ok, "%s: wrong resumption key: refused", name);
+        CHECK(gb2.ok && verify_calls == v0 && gb2.cert && !memcmp(gb2.fp, gb.fp, 32) && !paired(&gb2, &list),
+              "%s: a certificate left parked never goes to another client's session", name);
+        mbedtls_ssl_session_free(&bs);
+        mbedtls_ssl_session_free(&ses);
+
+        /* 6c. The same through a HelloRetryRequest (the server takes only P-384, not the client's first
+              key share): mbedTLS drops the state of the first ClientHello, the certificate with it. */
+        static const uint16_t p384[] = { MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1, MBEDTLS_SSL_IANA_TLS_GROUP_NONE };
+        mbedtls_ssl_conf_groups(&sconf, p384);
+        mbedtls_ssl_session_init(&ses);
+        seen_t h = connect_once(&alice, NULL, &ses);
+        v0 = verify_calls;
+        seen_t h2 = connect_once(&alice, &ses, &ses);
+        CHECK(h.ok && paired(&h, &list), "%s: HelloRetryRequest: full handshake, paired", name);
+        CHECK(h2.ok && verify_calls == v0 && !memcmp(h2.fp, h.fp, 32) && paired(&h2, &list),
+              "%s: HelloRetryRequest: resumed, still paired", name);
+        mbedtls_ssl_session_free(&ses);
+    }
+#endif
+
     /* 7. A client with no certificate at all: always works, always unpaired. */
     mbedtls_ssl_session_init(&ses);
     seen_t f = connect_once(NULL, NULL, &ses);
