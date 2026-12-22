@@ -494,6 +494,15 @@ static void SystemClock_Config(void)
     if (HAL_RCC_ClockConfig(&clk, FLASH_LATENCY_5) != HAL_OK) {
         Error_Handler();
     }
+
+    /* I2C1, I2C2 and the MCU's ADC run from the HSI and are set up for 64 MHz. Every reset
+       leaves it divided by 2 (the ROM's DFU loader by 1), so without this the I2C buses run
+       at 50 kHz after a normal boot and at 100 kHz only after a DFU flash. Done here, with
+       SYSCLK on the PLL. A no-op when the PLL runs from the HSI: that path set it already. */
+    if (__HAL_RCC_GET_HSI_DIVIDER() != RCC_HSI_DIV1) {
+        __HAL_RCC_HSI_DIVIDER_CONFIG(RCC_HSI_DIV1);
+        for (uint32_t spin = 0; !__HAL_RCC_GET_FLAG(RCC_FLAG_HSIDIVF) && spin < 1000000u; spin++) { }
+    }
 }
 
 /* --- USART2 console ------------------------------------------------------ */
