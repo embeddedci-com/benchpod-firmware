@@ -2955,6 +2955,22 @@ profile can enable them independently at boot. Earlier firmware enabled both at 
 boards have both pins always on: the hw fact `supply_3v3_1v8` (`status` `hw`) says which pods can
 switch them, and `target_power` for `"3v3"` or `"1v8"` on any other pod is refused with `BP0092`.
 
+**Only one of `"3v3"` and `"1v8"` by default** (firmware after 4.2.4). The two pins sit side by side, so
+the pod refuses to switch the second one on while the first is on, with `BP0122`; the first stays as it
+was. Both may be on when the **active wiring profile** has both `j1_3v3` and `j1_1v8` set to `true`: then
+they come on with the profile, or later with `target_power`. There is no request flag for it, and naming
+another profile in the request does not count.
+
+- Switching off is always allowed, and switching on a supply that is already on changes nothing.
+- A delayed switch-on (`delay_ms`) counts as on from the moment it is accepted. A delayed switch-off
+  counts only once it happened: to go from one to the other, switch the first off, then the second on.
+- Activating a profile that does not enable both leaves at most the one it enables on, and cancels
+  delayed changes.
+- The same check covers timed sequences: `bp.power_on("1v8")` while `3v3` is on fails that step.
+
+This keeps a leftover or mistaken 3.3 V output from joining a 1.8 V board. It is not short-circuit
+protection: with only `"3v3"` on and pins 17 and 18 bridged, 3.3 V still reaches the 1.8 V wire.
+
 **Legacy names.** Firmware before 4.0.7 called the 5v and external supplies eFuse 1 and 2. The
 request key `efuse` (`1` or `2`) is still accepted: `1` is `"5v"` and `2` is `"external"`. Send
 `supply` or `efuse`, not both: a request with both is refused with `BP0091`. Replies and status
@@ -3030,6 +3046,7 @@ determines initial switched auxiliary outputs. Direct overrides are temporary.
 | `supply` not one of the four | `"supply must be one of 5v, external, 3v3, 1v8"` |
 | `efuse` not 1 or 2 | `"invalid efuse: use 1 or 2, or supply 5v, external, 3v3, 1v8"` |
 | `"3v3"` or `"1v8"` on a pod that cannot switch them | `BP0092` (`power_supply_not_on_pod`, arg `supply`) |
+| `"3v3"` on while `"1v8"` is on (or the reverse), and the active wiring profile does not enable both | `BP0122` (`power_supply_interlock`, args `supply`, `other`) |
 | `enabled` missing or not `true`/`false` | `"enabled must be true or false"` |
 
 > **Scheduled power-on + UART capture.** `uart_proxy_start` turns the connection
@@ -4327,7 +4344,8 @@ enable pin changes when the last byte is acknowledged, about 0.28 ms after the s
 it that much early, so `effect_us` is the planned time. `end_us` is when the transfer ended. Power steps on
 `power_i2c` need 0.6 ms between them (chained steps move that far); a best-effort power step on `5v` or
 `external` counts too. A NACK or a bus error fails the step (category `fault`) and records nothing. The
-`3v3` and `1v8` supplies (J1) run best effort. The power-change notification goes out right after the run
+`3v3` and `1v8` supplies (J1) run best effort, and switching the second one on while the first is on fails
+the step with `BP0122` unless the active wiring profile enables both. The power-change notification goes out right after the run
 instead of with the write.
 
 A bounded `can.write` puts the frame into the CAN controller's transmit FIFO at its time, with interrupts
@@ -7004,7 +7022,8 @@ an electrical change leaves outputs passive. The previous selection remains stor
 the next normal boot. Read back the selection before reconnecting a DUT.
 
 On v4 and later, `j1_3v3` (17), `j1_1v8` (18) and `can_enabled` (19–20 transceiver ready)
-are optional booleans, initially false. CAN start wakes the transceiver. Set `la_mv` to 1800,
+are optional booleans, initially false. Setting both `j1_3v3` and `j1_1v8` is also what allows both
+outputs to be on at the same time (`BP0122` otherwise). CAN start wakes the transceiver. Set `la_mv` to 1800,
 3300 or 5000 to drive REF (21) and enable digital I/O. Pulls need a voltage. Pin assignments
 alone do not drive signals. Pin 22 is released except during reset. Only v4.1 has hardware
 for REF off, signal isolation and CAN standby. Never connect a DUT supply to REF.
