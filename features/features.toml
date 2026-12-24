@@ -63,7 +63,7 @@
 # features/features.json (hosts) and stm32h563/src/bp_features.h (firmware).
 
 schema = 1
-revision = 48
+revision = 49
 api = 2
 min_client_api = 2
 floor = "3.9.2"
@@ -1318,3 +1318,12 @@ firmware = "4.2.3"
 dated = "code"
 docs = "API.md#capture-during-a-run"
 note = "Optional capture.power records the 5v or external supply during executor yields. Read power_profile stop with the sequence run_id. stats.start_us places the samples on the sequence clock."
+
+[features.uart_tx_gap]
+rev = 49
+firmware = "next"
+gateware = 78
+gw_const = "UART_TX_GAP_MIN_GW"
+dated = "code"
+docs = "API.md#uart_proxy_start--transparent-uart-bridge"
+note = "uart_proxy_start tx_gap_us: the pod keeps the line idle at least this long after each byte it sends, up to 63 bit times. From this gateware a half-duplex session also hears an answer that starts during the pod's second stop bit, and diag has uart_rx_frame_error."

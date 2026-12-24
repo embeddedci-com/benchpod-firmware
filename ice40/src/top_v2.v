@@ -825,6 +825,10 @@ module top (
         .psram_io0(psram_io0), .psram_io1(psram_io1), .psram_io2(psram_io2), .psram_io3(psram_io3));
 
     // ---- shared signal-engine control plane (v2: 14 LA channels; GATEWARE_VERSION below) ----
+    // GATEWARE_VERSION 78 = v77 + two UART proxy items (uart_engine.v): a half-duplex RX listens from
+    // the end of the first stop bit (it was deaf through the second, where an RL78 already answers),
+    // and UART_CONFIG2's ext byte adds 0..63 idle bit times after each sent byte.  tb_uart_engine,
+    // tb_dispatch_args.
     // GATEWARE_VERSION 77 stages SPI CS data around output enable. No wire protocol change.
     // GATEWARE_VERSION 75 adds opt-in edge phase and ADC periods down to 54 clocks.
     // GATEWARE_VERSION 74 simplifies command length loading. No protocol or clock changes.
@@ -1369,7 +1373,7 @@ module top (
     wire mcu_strobe_i = (mcu_strobe === 1'b1);   // benches that leave the pin unconnected
 `endif
     wire strobe_edge_sel, strobe_edge_hit;   // v71: BUSY shows the edge latch (see the busy assign)
-    engine_block #(.N(14), .GATEWARE_VERSION(8'd77), .FEATURES(IMG_FEATURES)) engines_i (
+    engine_block #(.N(14), .GATEWARE_VERSION(8'd78), .FEATURES(IMG_FEATURES)) engines_i (
         .clk(clk), .rst(rst),
         .sck(sck), .mosi(mosi), .miso(miso), .csn(csn),
         .la(la), .mcu_strobe(mcu_strobe_i), .la_half(la48_b),

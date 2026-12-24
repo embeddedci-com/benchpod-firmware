@@ -1596,3 +1596,16 @@ sdk = "switch the other output off first: bp.power_off(\"{other}\"). If the boar
 cli = "switch {other} off first. If the board needs both, set j1_3v3 and j1_1v8 to true in the pod's active wiring profile (`benchpod wiring export` to a file, edit it, then `benchpod wiring save`)"
 mcp = "call power_off with supply {other} first. Only if the user confirms the board needs both, set j1_3v3 and j1_1v8 to true in the pod's active wiring profile (set_wiring, save_wiring, then set_default_wiring)"
 web = "Switch {other} off first. If the board needs both, turn on both the 3.3 V and the 1.8 V output in the active wiring profile."
+
+[BP0123]
+name = "uart_tx_gap"
+area = "uart"
+since = "next"
+args = { max = "int" }
+message = "The UART's tx_gap_us is out of range (0 to {max} us at this baud rate)"
+cause = "The pod times the gap between the bytes it sends in bit times of the line, up to 63 of them, so the longest gap depends on the baud rate. It takes a whole number of microseconds. Nothing was changed."
+[BP0123.fix]
+sdk = "pass tx_gap_us from 0 to {max}, or use a lower baud rate"
+cli = "give a gap from 0 to {max} us, or use a lower baud rate"
+mcp = "set tx_gap_us from 0 to {max}, or use a lower baud rate"
+web = "Use a gap from 0 to {max} us, or a lower baud rate."

@@ -169,6 +169,7 @@ uint8_t ice40_embedded_gw_version(void) { return 255; }
 bool fpga_dac_loop_tripped(void) { return true; }
 bool fpga_uart_rx_overflowed(void) { return true; }
 bool fpga_uart_rx_parity_error(void) { return false; }
+bool fpga_uart_rx_frame_error(void) { return false; }
 const char *psram_selftest_str(void) { return "inoperable (iCE40 pad open)"; }
 bool signal_engine_psram_operable(void) { return false; }
 unsigned sys_health_heap_free(void) { return 999999; }   /* 640 KB of RAM: six digits */
@@ -240,7 +241,7 @@ static bool has(const char *key) {
 }
 
 /* What `diag` has and `status` no longer does. */
-static const char *k_diag[] = { "stacks", "lwip_mem_max", "lwip_mem_size", "lwip_mem_err", "pbuf_pool_max",
+static const char *k_diag[] = { "uart_rx_frame_error", "stacks", "lwip_mem_max", "lwip_mem_size", "lwip_mem_err", "pbuf_pool_max",
                                 "pbuf_pool_size", "pbuf_pool_err", "malloc_failures", "rx_dropped", "tx_dropped",
                                 "board_rev_mv", "temp_c", "vdda_mv", "pvd", "pvd_trips", "vdd", "heap_largest" };
 /* Bytes the "typical" full form here must leave under the TX ring's 2047 (test_lan_is_complete).

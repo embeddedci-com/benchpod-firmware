@@ -53,6 +53,7 @@ typedef struct {
     bool uart_half_duplex;     /* UART_HALFDUPLEX_MIN_GW     v57 */
     bool uart_de;              /* UART_DE_MIN_GW             v58 */
     bool uart_config2;         /* UART_CONFIG2_MIN_GW        v60 */
+    bool uart_tx_gap;          /* UART_TX_GAP_MIN_GW         v78 */
     bool jtag_gw;              /* JTAG_MIN_GW                v61 (some image has it) */
     bool module_lines_low;     /* MODULE_LINES_LOW_MIN_GW    v69 */
     /* ---- the running image (FPGA_FEATURES bits, gateware v22+) ---- */

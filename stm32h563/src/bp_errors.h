@@ -140,9 +140,10 @@ typedef enum {
     BP_E_SEQ_TIMELINE_FULL = 120,
     BP_E_SEQ_TIMELINE_OPTION = 121,
     BP_E_POWER_SUPPLY_INTERLOCK = 122,
+    BP_E_UART_TX_GAP = 123,
 } bp_errcode_t;
 
-#define BP_E_LAST 122
+#define BP_E_LAST 123
 #define BP_ERR_ARGS_MAX 8   /* the most args one code has */
 
 /* One value sent with a code: key, and either a string (is_str) or an integer. */
@@ -1656,6 +1657,19 @@ static inline const char *bp_note_power_supply_interlock(char *buf, size_t cap, 
 static inline const char *bp_tag_power_supply_interlock(const char *text, const char *supply, const char *other) {
     const bp_err_arg_t a[] = { {"supply", supply, 0, 1}, {"other", other, 0, 1} };
     return bp_err_tag(text, BP_E_POWER_SUPPLY_INTERLOCK, a, 2);
+}
+/* BP0123: The UART's tx_gap_us is out of range (0 to {max} us at this baud rate) */
+static inline void bp_err_uart_tx_gap(int conn_id, int32_t max) {
+    const bp_err_arg_t a[] = { {"max", 0, max, 0} };
+    bp_error_send(conn_id, BP_E_UART_TX_GAP, a, 1);
+}
+static inline const char *bp_note_uart_tx_gap(char *buf, size_t cap, int32_t max) {
+    const bp_err_arg_t a[] = { {"max", 0, max, 0} };
+    return bp_err_note(buf, cap, BP_E_UART_TX_GAP, a, 1);
+}
+static inline const char *bp_tag_uart_tx_gap(const char *text, int32_t max) {
+    const bp_err_arg_t a[] = { {"max", 0, max, 0} };
+    return bp_err_tag(text, BP_E_UART_TX_GAP, a, 1);
 }
 
 #endif /* BP_ERRORS_H */

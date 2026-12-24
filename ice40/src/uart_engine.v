@@ -88,11 +88,12 @@ endmodule
 
 module uart_engine #(
     // v60: one parameter per frame option (until v59 one PARITY parameter gated all of them).
-    // 0 drops that option's logic: UART2, the emulation image's sensor UART, sets all three to 0
+    // 0 drops that option's logic: UART2, the emulation image's sensor UART, sets them all to 0
     // (8N1, push-pull, no DE: its streams never need them, and the emulation image is the full one).
     parameter HAS_PARITY = 1,   // v56: parity (even/odd) and two stop bits, cfg_frame[2:0]
     parameter HAS_HD     = 1,   // v57: half duplex, open-drain TX with RX masked while sending, cfg_frame[3]
-    parameter HAS_DE     = 1    // v58: an RS-485 DE output, cfg_de / cfg_de_ch
+    parameter HAS_DE     = 1,   // v58: an RS-485 DE output, cfg_de / cfg_de_ch
+    parameter HAS_GAP    = 1    // v78: idle bit times after each sent frame, cfg_gap
 )(
     input  wire        clk,
     input  wire        rst,
@@ -107,6 +108,7 @@ module uart_engine #(
                                      // v57: bit 3 half duplex (open-drain TX, RX masked while TX shifts)
     input  wire [1:0]  cfg_de,       // v58: {active low, enable}: drive an RS-485 transceiver's DE
     input  wire [3:0]  cfg_de_ch,    // v58: the LA channel for DE
+    input  wire [5:0]  cfg_gap,      // v78: idle bit times TX adds after each frame's stop bit(s), 0 = none
     input  wire        disable_stb,
 
     // latched channel assignment (top routes the bus + la_bank from these)
@@ -151,15 +153,19 @@ module uart_engine #(
     reg [DIV_W-1:0] div;
     reg par_en, par_odd, stop2;       // v56 frame format, latched with div
     reg de_en, de_inv;                // v58 DE output, latched with div
+    reg [5:0] gap;                    // v78 inter-byte gap in bit times, latched with div
     // The bit counters reload with `div` and expire at 1, not reload `div - 1` and expire
     // at 0: the same number of clocks per bit (div..1 == div-1..0), without the two 18-bit
     // subtractors.  Safe because div >= 2 (the firmware's range, see below).
 
     // ---- RX 2-flop synchroniser ----
     // v57 half duplex: RX and TX share one wire, so the receiver would read back every byte
-    // TX sends.  While TX shifts a frame (start .. last stop bit) the synchroniser input is
+    // TX sends.  While TX shifts a frame (start .. first stop bit) the synchroniser input is
     // forced idle (high), so the host sees only the other side's bytes.  TX releases the line
     // for the stop bit, so the pull-up has a whole bit time to bring it high before RX listens.
+    // v78: RX listens from the end of the FIRST stop bit.  A receiver has the byte by then and may
+    // answer at once: an RL78 told to expect 2 stop bits starts its reply inside the second one,
+    // and masking that too (until v77) cut the reply's start bit and lost its first bytes.
     reg rx_s0, rx_s1;
     wire rx_mask;
     always @(posedge clk) begin
@@ -172,7 +178,7 @@ module uart_engine #(
         if (rst) begin
             armed <= 1'b0; rx_ch <= 4'd0; tx_ch <= 4'd0; div <= 18'd208;
             par_en <= 1'b0; par_odd <= 1'b0; stop2 <= 1'b0; tx_od <= 1'b0;
-            de_en <= 1'b0; de_inv <= 1'b0; de_ch <= 4'd0;
+            de_en <= 1'b0; de_inv <= 1'b0; de_ch <= 4'd0; gap <= 6'd0;
         end else begin
             if (cfg_stb) begin
                 rx_ch <= cfg_rx_ch;
@@ -189,6 +195,7 @@ module uart_engine #(
                 de_en   <= (HAS_DE != 0)     & cfg_de[0];
                 de_inv  <= (HAS_DE != 0)     & cfg_de[1];
                 de_ch   <= cfg_de_ch;
+                gap     <= (HAS_GAP != 0) ? cfg_gap : 6'd0;
                 armed <= cfg_enable;
             end
             if (disable_stb) armed <= 1'b0;
@@ -208,27 +215,31 @@ module uart_engine #(
     );
     assign tx_empty = tx_fifo_empty;
 
-    localparam TX_IDLE = 3'd0, TX_LOAD = 3'd1, TX_START = 3'd2, TX_DATA = 3'd3, TX_STOP = 3'd4;
+    localparam TX_IDLE = 3'd0, TX_LOAD = 3'd1, TX_START = 3'd2, TX_DATA = 3'd3, TX_STOP = 3'd4,
+               TX_GAP = 3'd5;     // v78: the line idles for `gap` more bit times before the next frame
     (* fsm_encoding = "none" *) reg [2:0]  tx_state;
     wire [DIV_W-1:0] tx_cnt;
     reg [3:0]  tx_bit;
     reg [8:0]  tx_sr;                 // v56: {parity, data}; the parity bit goes out as a 9th bit
     reg        tx_s2;                 // v56: in the first of two stop bits
-    assign rx_mask = tx_od & (tx_state != TX_IDLE);
+    reg [5:0]  tx_gap;                // v78: gap bit times left (TX_GAP)
+    wire       tx_quiet = (tx_state == TX_IDLE) || (tx_state == TX_GAP);
+    assign rx_mask = tx_od & ~tx_quiet & ~(tx_state == TX_STOP && stop2 && !tx_s2);
     // v58 DE: the transmitter has work (a byte queued or a frame shifting out). Between
-    // back-to-back bytes the FIFO is not empty, so DE does not drop for the one IDLE clock.
-    wire tx_busy = (tx_state != TX_IDLE) | ~tx_fifo_empty;
+    // back-to-back bytes the FIFO is not empty, so DE does not drop for the one IDLE clock.  The
+    // gap after the last byte is not part of the frame: DE drops with its last stop bit.
+    wire tx_busy = ~tx_quiet | ~tx_fifo_empty;
     assign de_on  = armed & de_en;
     assign de_val = tx_busy ^ de_inv;
 
     // The bit timer in one logic cell per bit (lc_counter): it loads div on TX_LOAD
-    // and at the end of the start and each data bit, and counts down otherwise.
+    // and at the end of every bit, and counts down otherwise.  (The reload at the end of the
+    // last bit is not used: TX_LOAD loads it again.)
     wire tx_exp  = (tx_cnt == 18'd1);
-    wire tx_bits = (tx_state == TX_START) || (tx_state == TX_DATA) || (tx_state == TX_STOP && tx_s2);
     lc_counter #(.W(DIV_W), .UP(0)) tx_timer (
         .clk(clk), .rst(rst || !armed),
-        .load((tx_state == TX_LOAD) || (tx_bits && tx_exp)), .val(div),
-        .en(tx_bits || tx_state == TX_STOP), .hold0(1'b0),
+        .load((tx_state == TX_LOAD) || tx_exp), .val(div),
+        .en(tx_state != TX_IDLE), .hold0(1'b0),
         .q(tx_cnt), .co()
     );
 
@@ -240,6 +251,7 @@ module uart_engine #(
             tx_bit   <= 4'd0;
             tx_sr    <= 9'h000;
             tx_s2    <= 1'b0;
+            tx_gap   <= 6'd0;
         end else begin
             case (tx_state)
                 TX_IDLE: begin
@@ -276,12 +288,20 @@ module uart_engine #(
                     end
                 end
                 TX_STOP: begin
-                    // two stop bits: the first one's expiry reloads the timer (tx_bits) for the second
+                    // two stop bits: the first one's expiry reloads the timer for the second
+                    tx_gap <= gap;
                     if (tx_exp) begin
                         if (tx_s2) tx_s2 <= 1'b0;
-                        else       tx_state <= TX_IDLE;
+                        else       tx_state <= (gap != 6'd0) ? TX_GAP : TX_IDLE;
                     end
                 end
+                TX_GAP: begin
+                    if (tx_exp) begin
+                        tx_gap <= tx_gap - 6'd1;
+                        if (tx_gap == 6'd1) tx_state <= TX_IDLE;
+                    end
+                end
+                default: tx_state <= TX_IDLE;
             endcase
         end
     end

@@ -46,6 +46,7 @@ module tb_uart_engine;
 
     // v58 DE
     reg  [1:0] cfg_de = 2'd0;          // {active low, enable}
+    reg  [5:0] cfg_gap = 6'd0;         // v78: idle bit times after each sent frame
     wire [3:0] de_ch;
     wire       de_on, de_val;
 
@@ -53,7 +54,7 @@ module tb_uart_engine;
         .clk(clk), .rst(rst),
         .cfg_stb(cfg_stb), .cfg_rx_ch(4'd0), .cfg_tx_ch(4'd1),
         .cfg_div(cfg_div), .cfg_enable(cfg_enable), .cfg_frame(cfg_frame), .disable_stb(1'b0),
-        .cfg_de(cfg_de), .cfg_de_ch(4'd9),
+        .cfg_de(cfg_de), .cfg_de_ch(4'd9), .cfg_gap(cfg_gap),
         .de_ch(de_ch), .de_on(de_on), .de_val(de_val),
         .rx_ch(), .tx_ch(), .armed(uart_armed), .rx_parity_err(rx_parity_err),
         .tx_we(tx_we), .tx_wdata(tx_wdata), .tx_full(tx_full), .tx_empty(tx_empty),
@@ -73,7 +74,7 @@ module tb_uart_engine;
     uart_engine rx2 (
         .clk(clk), .rst(rst),
         .cfg_stb(cfg2_stb), .cfg_rx_ch(4'd0), .cfg_tx_ch(4'd1),
-        .cfg_div(24'd16), .cfg_enable(1'b1), .cfg_frame(cfg2_frame), .disable_stb(1'b0), .cfg_de(2'd0), .cfg_de_ch(4'd0),
+        .cfg_div(24'd16), .cfg_enable(1'b1), .cfg_frame(cfg2_frame), .disable_stb(1'b0), .cfg_de(2'd0), .cfg_de_ch(4'd0), .cfg_gap(6'd0),
         .rx_ch(), .tx_ch(), .armed(),
         .tx_we(1'b0), .tx_wdata(8'h00), .tx_full(), .tx_empty(),
         .rx_re(rx2_re), .rx_rdata(rx2_rdata), .rx_avail(rx2_avail),
@@ -138,7 +139,7 @@ module tb_uart_engine;
     uart_engine hd (
         .clk(clk), .rst(rst),
         .cfg_stb(hd_stb), .cfg_rx_ch(4'd3), .cfg_tx_ch(4'd3),
-        .cfg_div(hd_div), .cfg_enable(1'b1), .cfg_frame(hd_frame), .disable_stb(1'b0), .cfg_de(2'd0), .cfg_de_ch(4'd0),
+        .cfg_div(hd_div), .cfg_enable(1'b1), .cfg_frame(hd_frame), .disable_stb(1'b0), .cfg_de(2'd0), .cfg_de_ch(4'd0), .cfg_gap(6'd0),
         .rx_ch(), .tx_ch(), .armed(), .tx_od(hd_od),
         .tx_we(hd_we), .tx_wdata(hd_wdata), .tx_full(), .tx_empty(hd_txe),
         .rx_re(hd_re), .rx_rdata(hd_rdata), .rx_avail(hd_avail),
@@ -148,7 +149,7 @@ module tb_uart_engine;
     uart_engine peer (
         .clk(clk), .rst(rst),
         .cfg_stb(hd_stb), .cfg_rx_ch(4'd0), .cfg_tx_ch(4'd1),
-        .cfg_div(hd_div), .cfg_enable(1'b1), .cfg_frame({1'b0, hd_frame[2:0]}), .disable_stb(1'b0), .cfg_de(2'd0), .cfg_de_ch(4'd0),
+        .cfg_div(hd_div), .cfg_enable(1'b1), .cfg_frame({1'b0, hd_frame[2:0]}), .disable_stb(1'b0), .cfg_de(2'd0), .cfg_de_ch(4'd0), .cfg_gap(6'd0),
         .rx_ch(), .tx_ch(), .armed(), .tx_od(),
         .tx_we(pr_we), .tx_wdata(pr_wdata), .tx_full(), .tx_empty(),
         .rx_re(pr_re), .rx_rdata(pr_rdata), .rx_avail(pr_avail),
@@ -196,6 +197,34 @@ module tb_uart_engine;
         end
     endtask
 
+
+    // v78: the peer answers EARLY: its start bit falls `at` clks after the pod's own start bit fell
+    // (an RL78 answers ~90 us after it at 115200, inside a second stop bit).  Both bytes must arrive.
+    task hd_early(input [23:0] div, input [3:0] frame, input integer at, input [255:0] label);
+        integer k; reg [7:0] g0, g1;
+        begin
+            @(posedge clk); hd_div = div; hd_frame = frame; hd_stb = 1'b1;
+            @(posedge clk); hd_stb = 1'b0;
+            repeat (4) @(posedge clk);
+            fork
+                begin @(posedge clk); hd_wdata = 8'h03; hd_we = 1'b1; @(posedge clk); hd_we = 1'b0; end
+                begin
+                    @(negedge hd_tx); repeat (at) @(posedge clk);
+                    pr_wdata = 8'h02; pr_we = 1'b1; @(posedge clk); pr_we = 1'b0;
+                    @(posedge clk); pr_wdata = 8'h01; pr_we = 1'b1; @(posedge clk); pr_we = 1'b0;
+                end
+            join
+            repeat (30 * div) @(posedge clk);
+            g0 = 8'hxx; g1 = 8'hxx; k = hd_avail;
+            if (k > 0) begin g0 = hd_rdata; @(posedge clk); hd_re = 1'b1; @(posedge clk); hd_re = 1'b0; repeat (2) @(posedge clk); end
+            if (k > 1) begin g1 = hd_rdata; @(posedge clk); hd_re = 1'b1; @(posedge clk); hd_re = 1'b0; repeat (2) @(posedge clk); end
+            if (k != 2 || g0 !== 8'h02 || g1 !== 8'h01) begin
+                $display("FAIL: %0s: %0d bytes, %02x %02x, want 02 01", label, k, g0, g1); errors = errors + 1;
+            end else $display("ok:   %0s", label);
+            while (hd_avail != 0) begin @(posedge clk); hd_re = 1'b1; @(posedge clk); hd_re = 1'b0; @(posedge clk); end
+            while (pr_avail != 0) begin @(posedge clk); pr_re = 1'b1; @(posedge clk); pr_re = 1'b0; @(posedge clk); end
+        end
+    endtask
 
     // ---- wire sampler (v56): the next frame's bits at mid-bit, start bit first ----
     // Waits for a falling edge on tx_out, then samples n bits (start, data LSB first, parity,
@@ -442,6 +471,36 @@ module tb_uart_engine;
         hd_exchange(24'd13, 4'b1011, 8'h00, 8'h81, "half duplex 8O1 div 13 (re-arm)");
         hd_exchange(24'd16, 4'b0000, 8'h5A, 8'h42, "one wire, bit 3 off: echoes");
         hd_exchange(24'd16, 4'b1000, 8'hFF, 8'h00, "half duplex again");
+        // v78: 115200 at 24 MHz (div 208), a reply 88..97 us after the pod's start bit
+        hd_early(24'd208, 4'b1100, 2112, "2 stop bits, reply at 88 us");
+        hd_early(24'd208, 4'b1100, 2160, "2 stop bits, reply at 90 us");
+        hd_early(24'd208, 4'b1100, 2328, "2 stop bits, reply at 97 us");
+        hd_early(24'd208, 4'b1000, 2160, "1 stop bit, reply at 90 us");
+        hd_early(24'd208, 4'b1111, 2312, "8O2, reply after stop bit 1");
+
+        // ---- Test 1i (v78): the inter-byte gap, exact, re-armed, then off again ----
+        begin : bytegap
+            integer t0, t1, f, g, sb;
+            for (f = 0; f < 5; f = f + 1) begin
+                g  = (f == 0) ? 1 : (f == 1) ? 2 : (f == 2) ? 63 : (f == 3) ? 3 : 0;
+                sb = (f == 3) ? 2 : 1;
+                cfg_gap = g; set_frame(sb == 2 ? 4'b0100 : 4'b0000);
+                fork
+                    begin push(8'h00); push(8'h00); push(8'h00); end
+                    begin @(negedge tx_out); t0 = cyc; @(negedge tx_out); t1 = cyc; end
+                join
+                if (t1 - t0 !== (9 + sb + g) * 16 + 2) begin
+                    $display("FAIL: gap %0d stop %0d: start-to-start %0d clks, want %0d", g, sb, t1 - t0, (9 + sb + g) * 16 + 2);
+                    errors = errors + 1;
+                end else $display("ok:   gap %0d stop %0d: start-to-start %0d bit times", g, sb, 9 + sb + g);
+                t0 = t1; @(negedge tx_out); t1 = cyc;
+                if (t1 - t0 !== (9 + sb + g) * 16 + 2) begin $display("FAIL: gap %0d: the second gap differs", g); errors = errors + 1; end
+                tick((12 + g) * 16);
+                pop(b0); pop(b1); pop(b2);
+                check_eq(b0 | b1 | b2, 8'h00, "bytes with a gap"); check_eq(rx_avail[7:0], 8'd0, "three bytes with a gap");
+            end
+            cfg_gap = 6'd0; set_frame(4'b0000);
+        end
 
         // ---- Test 1d (v58): DE follows the transmitter, then active low, then off on a re-arm ----
         de_check(2'b01, 16);

@@ -2050,7 +2050,7 @@ Older firmware answers `BP0002` (unknown command): read them from its `status` t
 {"status":"ok","data":{"heap_free":128120,"heap_min":126280,"heap_largest":98304,"stack_min":400,
  "lwip_mem_max":12288,"lwip_mem_size":32768,"lwip_mem_err":0,"pbuf_pool_max":1,"pbuf_pool_size":12,"pbuf_pool_err":0,
  "malloc_failures":0,"rx_dropped":0,"tx_dropped":0,"board_rev_mv":2728,
- "temp_c":41,"vdda_mv":3298,"pvd":false,"pvd_trips":0,
+ "temp_c":41,"vdda_mv":3298,"pvd":false,"pvd_trips":0,"uart_rx_frame_error":false,
  "vdd":{"min_mv":3287,"low":false,"sags":0,"brownout":true,"brownouts":1,
   "prev":{"min_mv":2912,"low":true,"sags":1,"sag_mv":2912,"sag_vin_mv":4385,"sag_pvd":true,"sag_uptime_s":5120}},
  "stacks":{"usb":2792,"console":3680,"net":12048,"hw":6992,"IDLE":400}}}
@@ -2067,6 +2067,7 @@ Older firmware answers `BP0002` (unknown command): read them from its `status` t
 | `malloc_failures` | integer | Allocations that failed since boot. |
 | `rx_dropped`, `tx_dropped` | integer | Console bytes dropped because a ring was full. |
 | `board_rev_mv` | integer | Raw revision-strap voltage in millivolts (`-1` if not measured). |
+| `uart_rx_frame_error` | boolean | A frame of the current (or last) UART proxy session had a low stop bit (a break, the wrong baud rate, or a byte whose start was missed): its byte was dropped. A device that powers up during the session can set it too. Firmware after 4.2.4. |
 | `temp_c` | integer | The MCU die temperature in degrees Celsius, read every 2 s from the internal sensor (about 3 C accuracy). Absent until the first reading. |
 | `vdda_mv` | integer | The MCU analog supply in millivolts, measured against the internal reference every 2 s. Absent until the first reading. |
 | `pvd`, `pvd_trips` | boolean, integer | The MCU's VDD detector (PVD level 6): `pvd` is `true` while VDD is under its threshold, `pvd_trips` counts the trips since boot. It trips when VDD falls under 2.76 V (2.69 to 2.83 V) and clears at 2.86 V (2.78 to 2.94 V); firmware up to 4.0.10 called this 2.85 V. From firmware 4.0.11 an interrupt counts the trips, so short dips count too; before, only a dip that lasted until the next poll did. The console `status` shows temperature, `vdda_mv` and the detector on its `power` line. |
@@ -3294,7 +3295,7 @@ Like `dap_start`, this is **connection-scoped** and changes how the connection's
 
 ```json
 {"cmd":"uart_proxy_start","rx":<1-14>,"tx":<1-14>,"baud":115200,"parity":"none","stop_bits":1,
- "half_duplex":false,"entry":{"reset_ms":10,"tx_low":true,"hold_ms":10,"idle_ms":10,"hex":"00"}}
+ "half_duplex":false,"tx_gap_us":0,"entry":{"reset_ms":10,"tx_low":true,"hold_ms":10,"idle_ms":10,"hex":"00"}}
 ```
 
 | Field | Type | Required | Default | Description |
@@ -3303,10 +3304,11 @@ Like `dap_start`, this is **connection-scoped** and changes how the connection's
 | `tx` | integer | yes | — | LA channel the FPGA drives (wire the DUT's RX here); distinct from `rx`, or the same channel with `half_duplex`. |
 | `baud` | integer | no | 115200 | Line rate; the firmware computes the FPGA bit-period divisor. ≤115200 solid, higher best-effort. |
 | `parity` | string | no | `"none"` | `"none"`, `"even"` or `"odd"`: a parity bit after the 8 data bits, sent and checked. A received frame with a wrong parity bit is still delivered, and `status` reports `uart_rx_parity_error: true` until the next session. Gateware v56+. |
-| `stop_bits` | integer | no | `1` | `1` or `2`. The pod sends this many; when receiving it checks the first one, as most UARTs do. Gateware v56+. |
+| `stop_bits` | integer | no | `1` | `1` or `2`. The pod sends this many; when receiving it checks the first one, as most UARTs do. Gateware v56+. With `half_duplex` on gateware older than v78 the pod does not hear a device that answers before the second stop bit ends; use `1` there. |
 | `half_duplex` | boolean | no | `false` | A one-wire UART: `rx` and `tx` are the same LA channel. The pod only pulls the line low and lets the pull-up hold it high, so the device can answer on the same wire, and it does not read back its own bytes. Use LA1 to LA14 on digital v4 or LA1 to LA6 on earlier boards (the pod holds the pull-up for the session) or a pull-up on the board. Gateware v57+ (`uart_hd` in the [features table](#features-table)). |
 | `de` | integer | no | none | An RS-485 transceiver's DE (tied to /RE) on this LA channel. The pod drives it high from the moment it has a byte to send, before the start bit, to the end of the last stop bit, and low otherwise, so the transceiver listens whenever the pod is not sending. A pin of its own, not `rx` or `tx`. Gateware v58+ (`uart_de` in the [features table](#features-table)). |
 | `de_active_low` | boolean | no | `false` | Drive `de` low while sending, for a transceiver whose enable is active low. |
+| `tx_gap_us` | integer | no | `0` | The pod keeps the line idle at least this many microseconds after the stop bit(s) of each byte it sends, the `entry` bytes included, for a device that needs time between bytes. Timed by the FPGA, rounded up to whole bit times, at most 63 of them (546 us at 115200). It does not affect receiving. Gateware v78+ (`uart_tx_gap` in the [features table](#features-table)). |
 | `entry` | object | no | none | A boot-mode entry the pod runs before the ack, timed on the pod so no network delay sits between the reset and the first byte. See [boot-mode entry](#boot-mode-entry). Needs the pod's reset pin (`nrst_pin` in `caps`). |
 
 #### USB serial port (`"port":"usb"`)
@@ -3394,6 +3396,8 @@ There is **no inactivity timeout** — an idle serial console stays open.
 | an `entry` time out of range, or `hex` not hex or longer than 32 bytes | code `BP0021` |
 | `de` is the `rx` or `tx` channel | code `BP0022` |
 | `de` on gateware older than v58 | code `BP0017` |
+| `tx_gap_us` is not a whole number, or longer than 63 bit times | code `BP0123` |
+| `tx_gap_us` on gateware older than v78 | code `BP0017` |
 | `parity` or `stop_bits` has another value | `"invalid uart frame: parity is none, even or odd; stop_bits is 1 or 2"` |
 | parity or two stop bits on gateware older than v56 | `BP0017` (feature `parity and stop_bits`, min 56) |
 | a UART proxy is already active (console or another connection) | `BP0049` (`uart_session_open`) |

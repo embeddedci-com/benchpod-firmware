@@ -50,6 +50,7 @@ static void test_versions(void)
         GATE(uart_half_duplex, UART_HALFDUPLEX_MIN_GW);
         GATE(uart_de, UART_DE_MIN_GW);
         GATE(uart_config2, UART_CONFIG2_MIN_GW);
+        GATE(uart_tx_gap, UART_TX_GAP_MIN_GW);
 #undef GATE
         CHECK(!c.img_control_loop && !c.img_deep_replay && !c.img_emulation, "v%u no image bits", v);
     }

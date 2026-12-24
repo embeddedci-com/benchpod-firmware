@@ -271,6 +271,7 @@ module cmd_dispatch #(
     output wire [3:0]        uart_cfg_frame,      // v56: UART_CONFIG flags bits 3..1 {stop2, odd, parity}; v57 bit 4 half duplex
     output wire [1:0]        uart_cfg_de,         // v58: flags bits 6..5 {DE active low, DE enable}
     output wire [3:0]        uart_cfg_de_ch,      // v58: the rx_ch byte's high nibble (UART_CONFIG); v60: its own byte (UART_CONFIG2)
+    output wire [5:0]        uart_cfg_gap,        // v78: UART_CONFIG2's ext byte: the TX inter-byte gap in bit times
     output reg               uart_disable_stb,
 
     // ---- UART proxy: TX FIFO write / RX FIFO read ----
@@ -550,8 +551,9 @@ module cmd_dispatch #(
     assign uart_cfg_de       = rx_byte[6:5];
     // v58 UART_CONFIG: DE rides in rx_ch's high nibble; v60 UART_CONFIG2 has its own byte in front
     // ([ext][de_ch][rx_ch][tx_ch][div(3)][flags], so every other field sits where UART_CONFIG has it).
-    // ext (arg_buf[2]) is reserved for the next UART option.
+    // v78: ext (arg_buf[2]) bits 5..0 = idle bit times after each sent frame (bits 7..6 reserved).
     assign uart_cfg_de_ch    = current_cmd[3] ? arg_buf[3][3:0] : arg_buf[4][7:4];
+    assign uart_cfg_gap      = current_cmd[3] ? arg_buf[2][5:0] : 6'd0;
     // Streamed write data (LOAD_WAVE / SWD_FEED / I2C_LOAD_REGS / UART_WRITE) is rx_byte itself:
     // each sink (sample_buf, swd_engine, i2c_regfile, uart FIFO) takes it only under its 1-cycle
     // write strobe, the cycle after rx_valid, and spi_slave holds rx_byte until the next byte.

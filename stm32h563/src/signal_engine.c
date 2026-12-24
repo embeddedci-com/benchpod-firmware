@@ -3864,22 +3864,24 @@ int fpga_emu_uart2_status(uint16_t *rx_avail, uint8_t *flags) {
 static bool uart_armed_local = false;
 
 static void uart_tx_clear(void);
-static bool s_uart_rx_ovf, s_uart_rx_par;
+static bool s_uart_rx_ovf, s_uart_rx_par, s_uart_rx_ferr;
 int fpga_uart_config(unsigned rx_ch, unsigned tx_ch, uint32_t baud, bool enable) {
     return fpga_uart_config_frame(rx_ch, tx_ch, baud, 0, enable);
 }
 
 int fpga_uart_config_frame(unsigned rx_ch, unsigned tx_ch, uint32_t baud, uint8_t frame, bool enable) {
-    return fpga_uart_config_de(rx_ch, tx_ch, 0, false, baud, frame, enable);
+    return fpga_uart_config_de(rx_ch, tx_ch, 0, false, baud, frame, 0, enable);
 }
 
 SE_COLD int fpga_uart_config_de(unsigned rx_ch, unsigned tx_ch, unsigned de_ch, bool de_active_low,
-                        uint32_t baud, uint8_t frame, bool enable) {
+                        uint32_t baud, uint8_t frame, uint8_t gap_bits, bool enable) {
     if (enable && uart_armed_local) return -2;   /* already in use */
     frame &= UART_FRAME_MASK;
     if (de_ch && !gw_caps()->uart_de) return -3;
     if (frame && !gw_caps()->uart_frame) return -3;
     if ((frame & UART_FRAME_HALFDUPLEX) && !gw_caps()->uart_half_duplex) return -3;
+    if (gap_bits > UART_TX_GAP_BITS_MAX) return -1;
+    if (gap_bits && !gw_caps()->uart_tx_gap) return -3;
     uart_tx_clear();                             /* a new session starts with nothing queued */
     if (enable) {
         /* The gateware's RX FIFO keeps its bytes across disarm and arm (only its TX FIFO resets
@@ -3895,7 +3897,7 @@ SE_COLD int fpga_uart_config_de(unsigned rx_ch, unsigned tx_ch, unsigned de_ch, 
             dropped += (uint32_t)n;
         }
         if (dropped) LOG_D("[uart] %lu unread RX bytes of the last session discarded\n", (unsigned long)dropped);
-        s_uart_rx_ovf = false; s_uart_rx_par = false;
+        s_uart_rx_ovf = false; s_uart_rx_par = false; s_uart_rx_ferr = false;
     }
 
     int rx = la_wire_index(rx_ch);
@@ -3918,7 +3920,7 @@ SE_COLD int fpga_uart_config_de(unsigned rx_ch, unsigned tx_ch, unsigned de_ch, 
 
     uint8_t args[8];
     size_t n = fpga_uart_config_args(args, gw_caps()->uart_config2, (unsigned)rx, (unsigned)tx, de,
-                                     de_active_low, div, frame, enable);
+                                     de_active_low, div, frame, gap_bits, enable);
     spi_cmd_write(gw_caps()->uart_config2 ? CMD_UART_CONFIG2 : CMD_UART_CONFIG, args, n);
     uart_armed_local = enable;
 
@@ -4020,6 +4022,10 @@ int fpga_uart_status(uint16_t *rx_avail, uint8_t *flags) {
         s_uart_rx_par = true;
         LOG_W("[uart] RX parity error: a frame's parity bit was wrong (check the DUT's frame format)\n");
     }
+    if ((b[2] & UART_STATUS_RX_FRAME_ERR) && uart_armed_local && !s_uart_rx_ferr) {
+        s_uart_rx_ferr = true;   /* info, not a warning: a DUT powering up often looks like a break */
+        LOG_I("[uart] RX framing error: a frame's stop bit read low (a break or the wrong baud rate); its byte was dropped\n");
+    }
     if (rx_avail) *rx_avail = avail;
     if (flags)    *flags    = b[2];
     return 0;
@@ -4030,6 +4036,7 @@ int fpga_uart_status(uint16_t *rx_avail, uint8_t *flags) {
    reported in `status`. */
 bool fpga_uart_rx_overflowed(void) { return s_uart_rx_ovf; }
 bool fpga_uart_rx_parity_error(void) { return s_uart_rx_par; }
+bool fpga_uart_rx_frame_error(void) { return s_uart_rx_ferr; }
 
 size_t fpga_uart_read(uint8_t *buf, size_t len) {
     if (!buf || len == 0) return 0;
