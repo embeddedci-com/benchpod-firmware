@@ -1148,3 +1148,28 @@ bus set up first, each after a separate USB power enable. The slave
 confirmed every received byte and reported zero SPI errors. The v76 loop
 control also passed all 16 first transfers and 16 retries. The earlier
 first-bit error did not recur on either version, so its cause remains open.
+
+## v78 UART reply timing and byte gap
+
+The UART listens again from the end of the first stop bit in half duplex, and can idle up to 63 bit
+times after each sent byte (one state and a 6-bit counter; UART2 leaves both out).
+
+| Image | LUT4 | Δ vs v77 | Seed | Fallbacks |
+|---|---:|---:|---:|---|
+| Loop | 3353 | +46 | 44 (was 13) | 63, 14 |
+| Deep | 3211 | +41 | 10 | 34, 3 |
+| Emulation | 3543 | +42 | 32 | 13, 20 |
+
+| Image | Platform | clk48 MHz | clk MHz | 24→48 ns | 48→24 ns | Divider ns | Est. 24→48 setup ns |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Loop | macOS | 51.87 | 26.79 | 13.63 | 7.20 | 1.099 | 4.714 |
+| Loop | Linux | 55.90 | 28.92 | 12.89 | 8.17 | 1.099 | 5.454 |
+| Deep | macOS | 57.67 | 27.27 | 13.48 | 5.68 | 1.099 | 4.864 |
+| Deep | Linux | 52.65 | 28.12 | 14.08 | 6.33 | 1.099 | 4.264 |
+| Emulation | macOS | 57.55 | 28.98 | 11.92 | 8.82 | 1.099 | 6.424 |
+| Emulation | Linux | 58.53 | 28.08 | 11.61 | 5.58 | 1.747 | 6.086 |
+
+macOS Yosys 0.71 (loop seeds 1–64, deep and emu 1–40) against the Linux
+[seeds 1–64](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/51651913405).
+Loop seed 13 fails on Linux. Loop is the tight image: 14 of 64 seeds pass on macOS, and seven
+of the seeds pass on both (4, 14, 17, 20, 39, 44, 63). Seed 44 keeps both crossings below 14 ns.

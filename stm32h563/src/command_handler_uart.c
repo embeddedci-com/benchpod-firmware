@@ -289,12 +289,10 @@ bool uart_cfg_parse(const char *json, const gw_caps_t *gw, bool has_reset_pin, u
     if (json_get_value(json, "tx_gap_us", s, sizeof(s))) {
         char *end = NULL;
         long us = strtol(s, &end, 10);
-        uint32_t bits = us > 0 ? fpga_uart_gap_bits((uint32_t)us, cfg->baud) : 0;
-        if (end == s || *end || us < 0 || bits > UART_TX_GAP_BITS_MAX) {
-            err->kind = UART_CFG_TX_GAP; err->max = (int)fpga_uart_gap_us_max(cfg->baud); return false;
+        if (end == s || *end || us < 0 || us > (long)UART_TX_GAP_US_MAX) {
+            err->kind = UART_CFG_TX_GAP; err->max = (int)UART_TX_GAP_US_MAX; return false;
         }
-        if (bits && !gw->uart_tx_gap)                     { err->kind = UART_CFG_GW_TX_GAP; return false; }
-        cfg->gap_bits = (uint8_t)bits;
+        cfg->gap_us = (uint32_t)us;
     }
     return true;
 }
@@ -330,9 +328,6 @@ void uart_cfg_refuse(int conn_id, const uart_cfg_t *cfg, const uart_cfg_err_t *e
     case UART_CFG_DE_PIN:
         bp_err_uart_de_pin(conn_id, (int32_t)cfg->de);
         break;
-    case UART_CFG_GW_TX_GAP:
-        bp_err_gateware_too_old(conn_id, "tx_gap_us", UART_TX_GAP_MIN_GW);
-        break;
     case UART_CFG_TX_GAP:
         bp_err_uart_tx_gap(conn_id, err->max);
         break;
@@ -354,7 +349,7 @@ static void uart_entry_reset(const uart_cfg_t *cfg) {
    static); clear the static driver right after, so it cannot reappear when the UART disarms. */
 static int uart_arm(const uart_cfg_t *cfg) {
     int rc = fpga_uart_config_de(cfg->rx, cfg->tx, cfg->de, cfg->de_inv, cfg->baud, cfg->frame,
-                                 cfg->gap_bits, true);
+                                 cfg->gap_us, true);
     if (cfg->entry.on && cfg->entry.tx_low) (void)fpga_la_set(cfg->tx, 2);
     return rc;
 }
@@ -381,8 +376,8 @@ static void uart_entry_send(const uart_cfg_t *cfg) {
  * (de_active_low inverts it), so the transceiver listens whenever the pod is not sending.
  * half_duplex (gateware v57): one wire, rx == tx; TX only pulls the line low and the pull-up
  * holds it high, so the DUT can answer on the same pin, and the pod does not read back its own
- * bytes.  tx_gap_us (gateware v78): the line idles at least this long after each byte the pod sends,
- * the entry's bytes included.  entry: the boot-mode entry run before the ack (uart_entry_parse; needs the reset pin).
+ * bytes.  tx_gap_us (0 to 1 s): the line idles at least this long after each byte the pod sends, the
+ * entry's bytes included.  entry: the boot-mode entry run before the ack (uart_entry_parse; needs the reset pin).
  * Exit: close the socket (primary), or send  <≥1s idle> +++ <≥1s idle>  to
  * return to JSON on the same connection.
  *
@@ -599,7 +594,7 @@ void uart_rearm_poll(void) {
     uint16_t rx_avail = 0;
     fpga_uart_disable();   /* the firmware still marks the old (gone) session armed: -2 otherwise */
     if (fpga_uart_config_de(s_session.rx, s_session.tx, s_session.de, s_session.de_inv, s_session.baud,
-                            s_session.frame, s_session.gap_bits, true) == 0 &&
+                            s_session.frame, s_session.gap_us, true) == 0 &&
         fpga_uart_status(&rx_avail, NULL) == 0) {
         LOG_I("[uart] gateware reconfigured: UART session on LA%u/LA%u re-armed\n",
                s_session.rx, s_session.tx);

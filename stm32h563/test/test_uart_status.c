@@ -50,7 +50,10 @@ static void test_gap_bits(void) {
     CHECK(fpga_uart_gap_bits(9, 115200) == 2);       /* RL78 at 8 MHz */
     CHECK(fpga_uart_gap_bits(174, 115200) == 21);    /* RL78 at 0.75 MHz */
     CHECK(fpga_uart_gap_bits(9, 1000000) == 9);
-    CHECK(fpga_uart_gap_us_max(115200) == 546 && fpga_uart_gap_bits(546, 115200) == 63 && fpga_uart_gap_bits(547, 115200) == 64);
+    CHECK(fpga_uart_gap_bits(546, 115200) == 63 && fpga_uart_gap_bits(547, 115200) == 64);
+    CHECK(fpga_uart_pace_us(1000, 115200, 0) == 1000 + 96);          /* 10-bit frame + 1 bit */
+    CHECK(fpga_uart_pace_us(0, 9600, UART_FRAME_PARITY | UART_FRAME_STOP2) == 1355);
+    CHECK(fpga_uart_pace_us(UART_TX_GAP_US_MAX, 92, 0) == 1000000 + 119566);
     CHECK(fpga_uart_gap_bits(0x7FFFFFFFu, 3000000) == 0xFFFFu);
 }
 

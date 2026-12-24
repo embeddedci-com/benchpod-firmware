@@ -832,19 +832,24 @@ static inline bool fpga_uart_avail_ok(uint16_t raw_avail, uint16_t *out) {
 /* UART_CONFIG2 (gateware >= UART_CONFIG2_MIN_GW): UART_CONFIG with [ext][de_ch] in front, so DE's
    channel has its own byte; ext carries the TX gap below (v78; 0 before).  fpga_uart_config_de sends it on v60+ and UART_CONFIG on older gateware. */
 #define UART_CONFIG2_MIN_GW     60u
-/* TX inter-byte gap (gateware >= UART_TX_GAP_MIN_GW): UART_CONFIG2's ext bits 0..5, the idle bit
-   times the pod adds after each byte's stop bit(s).  For a receiver that needs time between bytes
-   (an RL78 boot ROM below 16 MHz). */
+/* TX inter-byte gap: idle time after the stop bit(s) of each sent byte, for a receiver that needs
+   time between bytes (a boot ROM at a low clock, a console that polls its UART).  The gateware
+   (>= UART_TX_GAP_MIN_GW) times up to UART_TX_GAP_BITS_MAX bit times itself: UART_CONFIG2's ext bits
+   0..5.  A longer gap, or any gap on older gateware, is paced by fpga_uart_tx_pump() instead, one
+   byte at a time: never shorter than asked, longer by up to a poll pass. */
 #define UART_TX_GAP_MIN_GW      78u
 #define UART_TX_GAP_BITS_MAX    63u
-/* The gap of at least `us` microseconds in bit times at `baud`, rounded up; above
-   UART_TX_GAP_BITS_MAX the gateware cannot do it.  The longest gap a baud rate allows, in us.  Pure. */
+#define UART_TX_GAP_US_MAX      1000000u
+/* The gap of at least `us` microseconds in bit times at `baud`, rounded up.  Pure. */
 static inline uint32_t fpga_uart_gap_bits(uint32_t us, uint32_t baud) {
     uint64_t b = ((uint64_t)us * baud + 999999u) / 1000000u;
     return b > 0xFFFFu ? 0xFFFFu : (uint32_t)b;
 }
-static inline uint32_t fpga_uart_gap_us_max(uint32_t baud) {
-    return baud ? (uint32_t)((uint64_t)UART_TX_GAP_BITS_MAX * 1000000u / baud) : 0u;
+/* Paced by the pump: microseconds from handing a byte to the idle shifter to the earliest next one:
+   the frame, a bit time for the shifter to start, and the gap.  Pure. */
+static inline uint32_t fpga_uart_pace_us(uint32_t gap_us, uint32_t baud, uint8_t frame) {
+    uint32_t bits = 11u + ((frame & UART_FRAME_PARITY) ? 1u : 0u) + ((frame & UART_FRAME_STOP2) ? 1u : 0u);
+    return gap_us + (uint32_t)(((uint64_t)bits * 1000000u + baud - 1u) / baud);
 }
 #define UART_FRAME_MASK         (UART_FRAME_PARITY | UART_FRAME_ODD | UART_FRAME_STOP2 | UART_FRAME_HALFDUPLEX)
 /* The UART_CONFIG / UART_CONFIG2 payload for wire indices rx, tx (0..13), de (-1 for none), the
@@ -880,11 +885,11 @@ int fpga_uart_config(unsigned rx_ch, unsigned tx_ch, uint32_t baud, bool enable)
    running gateware is older than UART_FRAME_MIN_GW. */
 int fpga_uart_config_frame(unsigned rx_ch, unsigned tx_ch, uint32_t baud, uint8_t frame, bool enable);
 /* fpga_uart_config_frame with an RS-485 DE pin: de_ch is an LA channel (1..14), 0 for none;
-   de_active_low inverts it.  gap_bits: idle bit times after each sent byte (0 none).  -1 when de_ch
-   is rx_ch or tx_ch or the gap is over UART_TX_GAP_BITS_MAX, -3 on gateware older than
-   UART_DE_MIN_GW (de) or UART_TX_GAP_MIN_GW (gap). */
+   de_active_low inverts it.  gap_us: idle time after each sent byte (0 none), timed by the gateware
+   or by fpga_uart_tx_pump() (above).  -1 when de_ch is rx_ch or tx_ch or the gap is over
+   UART_TX_GAP_US_MAX, -3 on gateware older than UART_DE_MIN_GW (de). */
 int fpga_uart_config_de(unsigned rx_ch, unsigned tx_ch, unsigned de_ch, bool de_active_low,
-                        uint32_t baud, uint8_t frame, uint8_t gap_bits, bool enable);
+                        uint32_t baud, uint8_t frame, uint32_t gap_us, bool enable);
 
 /* Disarm the UART and release the TX channel to high-Z. */
 void fpga_uart_disable(void);
@@ -914,6 +919,9 @@ bool fpga_uart_rx_parity_error(void);
 /* A frame of this session had a low stop bit (a break, the wrong baud rate, a reply cut short): its
    byte was dropped.  Latched like the two above. */
 bool fpga_uart_rx_frame_error(void);
+/* Bytes of this session that did not fit the 4096-byte TX queue: written faster than the baud rate
+   and the gap let them out. */
+uint32_t fpga_uart_tx_dropped(void);
 /* Reprogram the iCE40 when its gateware is not the version this firmware was built with, or the
    running kind's W25Q slot holds another image than the one recorded as written (a new build of
    the same version: boot_policy_gateware_action), from that slot; no-op otherwise. With no record

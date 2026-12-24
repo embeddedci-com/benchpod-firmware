@@ -1322,8 +1322,6 @@ note = "Optional capture.power records the 5v or external supply during executor
 [features.uart_tx_gap]
 rev = 49
 firmware = "next"
-gateware = 78
-gw_const = "UART_TX_GAP_MIN_GW"
 dated = "code"
 docs = "API.md#uart_proxy_start--transparent-uart-bridge"
-note = "uart_proxy_start tx_gap_us: the pod keeps the line idle at least this long after each byte it sends, up to 63 bit times. From this gateware a half-duplex session also hears an answer that starts during the pod's second stop bit, and diag has uart_rx_frame_error."
+note = "uart_proxy_start tx_gap_us, 0 to 1 s: the pod keeps the line idle at least this long after each byte it sends. Works on any gateware; from v78 the FPGA times gaps up to 63 bit times itself. diag has uart_rx_frame_error and uart_tx_dropped."

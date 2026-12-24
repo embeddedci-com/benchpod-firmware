@@ -1658,7 +1658,7 @@ static inline const char *bp_tag_power_supply_interlock(const char *text, const 
     const bp_err_arg_t a[] = { {"supply", supply, 0, 1}, {"other", other, 0, 1} };
     return bp_err_tag(text, BP_E_POWER_SUPPLY_INTERLOCK, a, 2);
 }
-/* BP0123: The UART's tx_gap_us is out of range (0 to {max} us at this baud rate) */
+/* BP0123: The UART's tx_gap_us is out of range (0 to {max} us) */
 static inline void bp_err_uart_tx_gap(int conn_id, int32_t max) {
     const bp_err_arg_t a[] = { {"max", 0, max, 0} };
     bp_error_send(conn_id, BP_E_UART_TX_GAP, a, 1);

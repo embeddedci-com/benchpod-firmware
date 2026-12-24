@@ -68,10 +68,10 @@ static int g_cfg_rc;           /* fpga_uart_config_de fails with it (-2 busy, -1
 static int g_tx_fn_at_reset = -1;   /* the TX pin's function when the entry asserted reset */
 static unsigned g_tx_pin;
 static bool g_de_inv;
-static uint8_t g_gap;
+static uint32_t g_gap;
 int fpga_uart_config_de(unsigned rx, unsigned tx, unsigned de, bool de_inv, uint32_t baud, uint8_t frame,
-                        uint8_t gap_bits, bool en) {
-    g_gap = gap_bits;
+                        uint32_t gap_us, bool en) {
+    g_gap = gap_us;
     (void)tx; (void)baud; g_enabled = en; g_frame = frame; g_configs++;
     g_de = de; g_de_inv = de_inv;
     g_pu_at_cfg = g_pullup_on(rx);
@@ -486,10 +486,9 @@ static void test_cfg_parse(void) {
                          "\"de_active_low\":true,\"entry\":{\"hex\":\"00\"}}", gwv(58), true, &c, &e) &&
           c.frame == (UART_FRAME_HALFDUPLEX | UART_FRAME_PARITY | UART_FRAME_ODD) && c.baud == 9600 &&
           c.de == 5 && c.de_inv && c.entry.on && c.entry.nhex == 1, "everything");
-    CHECK(c.gap_bits == 0, "no gap by default");
-    CHECK(uart_cfg_parse("{\"rx\":3,\"tx\":4,\"tx_gap_us\":9}", gwv(78), true, &c, &e) && c.gap_bits == 2, "9 us at 115200");
-    CHECK(uart_cfg_parse("{\"rx\":3,\"tx\":4,\"tx_gap_us\":0}", gwv(77), true, &c, &e) && c.gap_bits == 0, "gap 0 on any gateware");
-    CHECK(!uart_cfg_parse("{\"rx\":3,\"tx\":4,\"tx_gap_us\":547}", gwv(78), true, &c, &e) && e.max == 546, "max %d", e.max);
+    CHECK(c.gap_us == 0, "no gap by default");
+    CHECK(uart_cfg_parse("{\"rx\":3,\"tx\":4,\"tx_gap_us\":9}", gwv(56), true, &c, &e) && c.gap_us == 9, "any gateware");
+    CHECK(!uart_cfg_parse("{\"rx\":3,\"tx\":4,\"tx_gap_us\":1000001}", gwv(78), true, &c, &e) && e.max == 1000000, "max %d", e.max);
     const struct { const char *json; uint8_t gw; bool rst; uart_cfg_err_kind_t kind; } bad[] = {
         { "{\"tx\":4}",                                             58, true,  UART_CFG_MISSING_RX },
         { "{\"rx\":3}",                                             58, true,  UART_CFG_MISSING_TX },
@@ -502,7 +501,6 @@ static void test_cfg_parse(void) {
         { "{\"rx\":3,\"tx\":4,\"entry\":{}}",                       58, false, UART_CFG_ENTRY_NO_RESET_PIN },
         { "{\"rx\":3,\"tx\":4,\"de\":5}",                           57, true,  UART_CFG_GW_DE },
         { "{\"rx\":3,\"tx\":4,\"de\":4}",                           58, true,  UART_CFG_DE_PIN },
-        { "{\"rx\":3,\"tx\":4,\"tx_gap_us\":9}",                    77, true,  UART_CFG_GW_TX_GAP },
         { "{\"rx\":3,\"tx\":4,\"tx_gap_us\":-1}",                   78, true,  UART_CFG_TX_GAP },
         { "{\"rx\":3,\"tx\":4,\"tx_gap_us\":\"9us\"}",              78, true,  UART_CFG_TX_GAP },
         /* several problems: the first in the order the replies always came in */
@@ -521,16 +519,13 @@ static void test_cfg_parse(void) {
 static void test_tx_gap(void) {
     g_gw = 78;
     start(3, "{\"cmd\":\"uart_proxy_start\",\"rx\":3,\"tx\":3,\"half_duplex\":true,\"stop_bits\":2,\"tx_gap_us\":174}");
-    CHECK(g_gap == 21 && g_proto[3] == PROTO_UART, "gap %u %s", g_gap, g_reply);
+    CHECK(g_gap == 174 && g_proto[3] == PROTO_UART, "gap %lu %s", (unsigned long)g_gap, g_reply);
     uart_proxy_conn_closed(3);
     start(3, "{\"cmd\":\"uart_proxy_start\",\"rx\":3,\"tx\":4}");
-    CHECK(g_gap == 0 && g_proto[3] == PROTO_UART, "a later session kept the gap: %u", g_gap);
+    CHECK(g_gap == 0 && g_proto[3] == PROTO_UART, "a later session kept the gap: %lu", (unsigned long)g_gap);
     uart_proxy_conn_closed(3);
-    start(3, "{\"cmd\":\"uart_proxy_start\",\"rx\":3,\"tx\":4,\"tx_gap_us\":1000}");
-    CHECK(g_err_code == BP_E_UART_TX_GAP && strcmp(g_err_arg, "546") == 0, "too long: %d %s", g_err_code, g_err_arg);
-    g_gw = 77;
-    start(3, "{\"cmd\":\"uart_proxy_start\",\"rx\":3,\"tx\":4,\"tx_gap_us\":9}");
-    CHECK(g_err_code == BP_E_GATEWARE_TOO_OLD && strcmp(g_err_arg, "tx_gap_us") == 0, "old gateware: %d %s", g_err_code, g_err_arg);
+    start(3, "{\"cmd\":\"uart_proxy_start\",\"rx\":3,\"tx\":4,\"tx_gap_us\":2000000}");
+    CHECK(g_err_code == BP_E_UART_TX_GAP && strcmp(g_err_arg, "1000000") == 0, "too long: %d %s", g_err_code, g_err_arg);
     g_gw = 56;
 }
 
