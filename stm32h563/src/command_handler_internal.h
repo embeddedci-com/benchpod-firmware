@@ -292,6 +292,7 @@ typedef struct {
     bool         de_inv;      /* DE active low */
     uint32_t     baud;
     uint8_t      frame;       /* UART_FRAME_* bits (0 = 8N1), UART_FRAME_HALFDUPLEX on one wire */
+    uint32_t     gap_us;      /* tx_gap_us; 0 = none */
     uart_entry_t entry;       /* the boot-mode entry (entry.on false: none) */
 } uart_cfg_t;
 /* Why uart_cfg_parse refused a request (uart_cfg_refuse sends the reply). */
@@ -307,6 +308,7 @@ typedef enum {
     UART_CFG_ENTRY_NO_RESET_PIN,              /* entry on a pod without the reset pin */
     UART_CFG_GW_DE,                           /* de on gateware < v58 */
     UART_CFG_DE_PIN,                          /* de on rx or tx */
+    UART_CFG_TX_GAP,                          /* tx_gap_us not a number, or over max */
 } uart_cfg_err_kind_t;
 typedef struct { uart_cfg_err_kind_t kind; const char *bad; int max; } uart_cfg_err_t;
 /* Parse and check {"cmd":"uart_proxy_start",...} against the gateware version `gw` and whether the

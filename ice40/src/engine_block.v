@@ -210,7 +210,7 @@ module engine_block #(
     wire [N-1:0] emu_on, emu_out, emu_oe;
     wire        uart_cfg_stb, uart_cfg_enable, uart_disable_stb;
     wire [3:0]  uart_cfg_frame;
-    wire [1:0]  uart_cfg_de;  wire [3:0] uart_cfg_de_ch;
+    wire [1:0]  uart_cfg_de;  wire [3:0] uart_cfg_de_ch;  wire [5:0] uart_cfg_gap;
     wire [3:0]  uart_de_ch;   wire uart_de_on, uart_de_val;
     wire        uart_rx_parity_err;
     wire [3:0]  uart_cfg_rx_ch, uart_cfg_tx_ch;  wire [23:0] uart_cfg_div;
@@ -284,7 +284,7 @@ module engine_block #(
         .uart_cfg_stb(uart_cfg_stb), .uart_cfg_rx_ch(uart_cfg_rx_ch), .uart_cfg_tx_ch(uart_cfg_tx_ch),
         .uart_cfg_div(uart_cfg_div), .uart_cfg_enable(uart_cfg_enable), .uart_disable_stb(uart_disable_stb),
         .uart_cfg_frame(uart_cfg_frame), .uart_rx_parity_err(uart_rx_parity_err),
-        .uart_cfg_de(uart_cfg_de), .uart_cfg_de_ch(uart_cfg_de_ch),
+        .uart_cfg_de(uart_cfg_de), .uart_cfg_de_ch(uart_cfg_de_ch), .uart_cfg_gap(uart_cfg_gap),
         .uart_tx_we(uart_tx_we), .uart_tx_wdata(uart_tx_wdata),
         .uart_rx_re(uart_rx_re), .uart_rx_rdata(uart_rx_rdata), .uart_rx_ovf_clr(uart_rx_ovf_clr),
         .uart_rx_avail(uart_rx_avail), .uart_tx_full(uart_tx_full),
@@ -302,10 +302,10 @@ module engine_block #(
     // receiver's NMEA) while the proxy keeps the console; v54 RX too (a UART sensor's requests).
     // Its TX reaches a pin through the pin map (EMU_PINMAP code 7), not a la_bank column. ----
     wire [3:0] uart2_rx_ch;
-    uart_engine #(.HAS_PARITY(0), .HAS_HD(0), .HAS_DE(0)) uart2_i (
+    uart_engine #(.HAS_PARITY(0), .HAS_HD(0), .HAS_DE(0), .HAS_GAP(0)) uart2_i (
         .clk(clk), .rst(rst),
         .cfg_stb(uart2_cfg_stb), .cfg_rx_ch(uart_cfg_rx_ch), .cfg_tx_ch(uart_cfg_tx_ch),
-        .cfg_div(uart_cfg_div), .cfg_enable(uart_cfg_enable), .cfg_frame(4'd0), .cfg_de(2'd0), .cfg_de_ch(4'd0), .disable_stb(1'b0),
+        .cfg_div(uart_cfg_div), .cfg_enable(uart_cfg_enable), .cfg_frame(4'd0), .cfg_de(2'd0), .cfg_de_ch(4'd0), .cfg_gap(6'd0), .disable_stb(1'b0),
         .rx_ch(uart2_rx_ch), .tx_ch(), .armed(uart2_armed), .tx_od(), .de_ch(), .de_on(), .de_val(),
         .tx_we(uart2_tx_we), .tx_wdata(uart_tx_wdata), .tx_full(uart2_tx_full), .tx_empty(uart2_tx_empty),
         .rx_re(uart2_rx_re), .rx_rdata(uart2_rx_rdata), .rx_avail(uart2_rx_avail),
@@ -325,7 +325,7 @@ module engine_block #(
         .clk(clk), .rst(rst),
         .cfg_stb(uart_cfg_stb), .cfg_rx_ch(uart_cfg_rx_ch), .cfg_tx_ch(uart_cfg_tx_ch),
         .cfg_div(uart_cfg_div), .cfg_enable(uart_cfg_enable), .cfg_frame(uart_cfg_frame),
-        .cfg_de(uart_cfg_de), .cfg_de_ch(uart_cfg_de_ch),
+        .cfg_de(uart_cfg_de), .cfg_de_ch(uart_cfg_de_ch), .cfg_gap(uart_cfg_gap),
         .disable_stb(uart_disable_stb),
         .rx_ch(uart_rx_ch), .tx_ch(uart_tx_ch), .armed(uart_armed), .tx_od(uart_tx_od),
         .de_ch(uart_de_ch), .de_on(uart_de_on), .de_val(uart_de_val),

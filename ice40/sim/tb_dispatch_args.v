@@ -66,7 +66,7 @@ module tb_dispatch_args;
     wire        uart_cfg_stb;
     wire [3:0]  uart_cfg_rx_ch, uart_cfg_tx_ch;
     wire [23:0] uart_cfg_div;
-    wire [3:0]  uart_cfg_frame, uart_cfg_de_ch;   // v56/v57 frame flags, v58 DE channel
+    wire [3:0]  uart_cfg_frame, uart_cfg_de_ch;  wire [5:0] uart_cfg_gap;   // v56/v57 frame flags, v58 DE channel
     wire [1:0]  uart_cfg_de;
 
     // ---- P3 hardening: previously-untested decode + response paths ----
@@ -106,7 +106,7 @@ module tb_dispatch_args;
         .uart_cfg_stb(uart_cfg_stb), .uart_cfg_rx_ch(uart_cfg_rx_ch),
         .uart_cfg_tx_ch(uart_cfg_tx_ch), .uart_cfg_div(uart_cfg_div),
         .uart_cfg_enable(uart_cfg_enable), .uart_cfg_frame(uart_cfg_frame),
-        .uart_cfg_de(uart_cfg_de), .uart_cfg_de_ch(uart_cfg_de_ch),
+        .uart_cfg_de(uart_cfg_de), .uart_cfg_de_ch(uart_cfg_de_ch), .uart_cfg_gap(uart_cfg_gap),
         .uart_tx_we(uart_tx_we), .uart_tx_wdata(uart_tx_wdata),
         .step_start(step_start), .step_channel(step_channel),
         .step_steps(step_steps), .step_delay(step_delay),
@@ -500,6 +500,7 @@ module tb_dispatch_args;
             if (uart_cfg_tx_ch !== 4'h5)           begin $display("FAIL uart_cfg: tx_ch=%0d", uart_cfg_tx_ch); errors=errors+1; end
             if (uart_cfg_div   !== 24'h032010)     begin $display("FAIL uart_cfg: div=%06h",  uart_cfg_div);   errors=errors+1; end
             if (uart_cfg_enable !== 1'b1)          begin $display("FAIL uart_cfg: enable=%b", uart_cfg_enable); errors=errors+1; end
+            if (uart_cfg_gap !== 6'd0) begin $display("FAIL uart_cfg: gap=%0d, UART_CONFIG has none", uart_cfg_gap); errors=errors+1; end
             if (uart_cfg_frame !== 4'h1 || uart_cfg_de !== 2'b11 || uart_cfg_de_ch !== 4'd9) begin
                 $display("FAIL uart_cfg: frame=%h de=%b de_ch=%0d", uart_cfg_frame, uart_cfg_de, uart_cfg_de_ch); errors=errors+1; end
         end
@@ -512,7 +513,7 @@ module tb_dispatch_args;
         begin
             uart_cfg_n = 0; cs_hi;
             feed(8'h7D);                        // OP_UART_CONFIG2
-            feed(8'h00);  // ext (reserved)
+            feed(8'hE5);  // ext: v78 TX gap 0x25 = 37 bit times (bits 7..6 reserved, ignored)
             feed(8'h0C);  // de_ch 12
             feed(8'hF3);  // rx_ch 3 (high nibble ignored)
             feed(8'h07);  // tx_ch
@@ -526,6 +527,7 @@ module tb_dispatch_args;
                 $display("FAIL uart_cfg2: rx=%0d tx=%0d div=%06h en=%b", uart_cfg_rx_ch, uart_cfg_tx_ch, uart_cfg_div, uart_cfg_enable); errors=errors+1; end
             if (uart_cfg_frame !== 4'h8 || uart_cfg_de !== 2'b01 || uart_cfg_de_ch !== 4'd12) begin
                 $display("FAIL uart_cfg2: frame=%h de=%b de_ch=%0d", uart_cfg_frame, uart_cfg_de, uart_cfg_de_ch); errors=errors+1; end
+            if (uart_cfg_gap !== 6'd37) begin $display("FAIL uart_cfg2: gap=%0d", uart_cfg_gap); errors=errors+1; end
         end
     endtask
 

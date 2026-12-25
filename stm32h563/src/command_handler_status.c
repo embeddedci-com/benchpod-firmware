@@ -344,6 +344,9 @@ void handle_diag(int conn_id, const char *json) {
     if (die_health_vdda_mv() > 0) bp_emit(&e, "\"vdda_mv\":%d,", die_health_vdda_mv());
     bp_emit(&e, "\"pvd\":%s,\"pvd_trips\":%lu,", die_health_pvd_low() ? "true" : "false",
             (unsigned long)die_health_pvd_trips());
+    /* A UART frame of the current or last session had a low stop bit (its byte is lost). */
+    bp_emit(&e, "\"uart_rx_frame_error\":%s,\"uart_tx_dropped\":%lu,", fpga_uart_rx_frame_error() ? "true" : "false",
+            (unsigned long)fpga_uart_tx_dropped());
     /* Sags of the 3.3 V supply, this boot and the one before (vdd_sag.h). */
     vdd_sag_t sag;
     die_health_sag(&sag);
