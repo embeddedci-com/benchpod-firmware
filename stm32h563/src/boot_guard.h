@@ -19,7 +19,7 @@
  * BOOT_GUARD_SAFE_AFTER failed boots in a row the next one runs in SAFE MODE: it turns off
  * what failed (networking, the iCE40/PSRAM bring-up, or both when unclear; see boot_policy.h),
  * keeps USB + the console, and `status` (and the cloud, when the network is on) says why.
- * A power-on or a reset-button press starts the count again.
+ * A power-on, a reset-button press or a newly installed firmware starts the count again.
  * ==========================================================================*/
 
 typedef enum {
@@ -36,8 +36,10 @@ typedef enum {
 
 #define BOOT_GUARD_SAFE_AFTER 2   /* failed boots in a row before safe mode */
 
-/* After fault_boot_init(): fresh_start is true for a power-on or reset-button reset. */
-void boot_guard_begin(bool fresh_start);
+/* After fault_boot_init(): fresh_start is true for a power-on or reset-button reset, and for the
+   first boot after an install (USB DFU, or a new firmware on trial). build: this firmware's build id (fw_boot_build_id); a
+   count another build left in RAM is ignored. */
+void boot_guard_begin(bool fresh_start, uint32_t build);
 void boot_guard_stage(boot_stage_t stage);
 /* A subsystem's bring-up (BOOT_SUB_NET / BOOT_SUB_HW) starts / finishes: a boot that dies
    in between points at it (boot_policy.h). */

@@ -27,6 +27,7 @@ void watchdog_arm_early(void) { s_wd_armed++; }
 void watchdog_early_refresh(void) { s_wd_refresh++; }
 
 /* A reset: RAM state is gone, the .noinit record stays (unless power was lost). */
+static uint32_t s_build = 0x1111u;
 static void reset(bool power_on, const char *crash_task) {
     s_safe = false;
     s_off = 0;
@@ -34,7 +35,7 @@ static void reset(bool power_on, const char *crash_task) {
     s_report[0] = '\0';
     s_crash_task = crash_task;
     if (power_on) memset((void *)&s_rec, 0x5A, sizeof(s_rec));   /* random after power-on */
-    boot_guard_begin(power_on);
+    boot_guard_begin(power_on, s_build);
 }
 
 /* A boot that dies in `sub`'s bring-up (watchdog: no crash task) or crashes in a task. */
@@ -199,7 +200,32 @@ static void test_planned_reset(void) {
     CHECK(boot_guard_safe_mode(), "planned reboot left safe mode");
 }
 
+/* The record outlives a change of firmware: what another build left, or wrote over it, is not
+   this build's count (4.2.5 started in safe mode after 4.2.4 had run: "32 failed boots"). */
+static void test_other_firmware(void) {
+    reset(true, "");
+    boot_dies_in(BOOT_SUB_HW);
+    reset(false, "");
+    boot_dies_in(BOOT_SUB_HW);
+    s_build = 0x2222u;                      /* two failures of the old build, then a new one */
+    reset(false, "");
+    CHECK(!boot_guard_safe_mode() && s_rec.failed == 1, "another build's count: safe %d failed %u",
+          boot_guard_safe_mode(), (unsigned)s_rec.failed);
+    boot_guard_healthy();
+    s_rec.failed = 32;                      /* the other firmware's heap over a healthy record */
+    reset(false, "");
+    CHECK(!boot_guard_safe_mode() && s_rec.failed == 1, "overwritten count: safe %d failed %u",
+          boot_guard_safe_mode(), (unsigned)s_rec.failed);
+    boot_dies_in(BOOT_SUB_HW);              /* its own failures still lead to safe mode */
+    reset(false, "");
+    boot_dies_in(BOOT_SUB_HW);
+    reset(false, "");
+    CHECK(boot_guard_safe_mode(), "no safe mode for the new build's own failures");
+    s_build = 0x1111u;
+}
+
 int main(void) {
+    test_other_firmware();
     test_counts_to_safe_mode();
     test_planned_reset();
     test_healthy_clears();

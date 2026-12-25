@@ -18,6 +18,12 @@
 void fw_boot_init(void);
 /* boot_guard_healthy() just ran: confirm a trial image. */
 void fw_boot_healthy(void);
+/* Before fw_boot_init (internal flash only): the loader installed this firmware just now and this
+   is its first boot, so earlier failed boots are not its own (boot_guard.h). */
+bool fw_boot_first_trial_boot(void);
+/* Tells firmware builds apart: the CRC of the running app from its trailer, 0 without one (an
+   SWD-flashed app). */
+uint32_t fw_boot_build_id(void);
 /* The W25Q slot (blob_id_t BLOB_FW or BLOB_FW_B) an update may go into. -1 while the running
    image is on trial (it must be confirmed or rolled back first), or when the loader is missing. */
 int  fw_boot_target_blob(void);

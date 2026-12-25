@@ -73,6 +73,7 @@ static bool have_loader(void)
 
 static bl_state_t s_st;
 static bool s_loader;
+static uint32_t running_len(void);
 
 /* The loader reads the signature policy records (FW_INFO_FLAG_LOADER_POLICY in its block). */
 static bool loader_policy(void)
@@ -128,6 +129,23 @@ void fw_boot_init(void)
             NVIC_SystemReset();
         }
     }
+}
+
+bool fw_boot_first_trial_boot(void)
+{
+    if (!have_loader()) return false;
+    bl_state_t st;
+    bl_replay(rd, NULL, &st);
+    return st.trial != BL_NONE && st.attempts <= 1u;   /* the loader counts this boot already */
+}
+
+uint32_t fw_boot_build_id(void)
+{
+    uint32_t len = running_len();
+    if (len == 0) return 0;
+    const fw_image_trailer_t *t =
+        (const fw_image_trailer_t *)(FW_IMAGE_FLASH_BASE + len - sizeof(fw_image_trailer_t));
+    return t->crc;
 }
 
 void fw_boot_healthy(void)

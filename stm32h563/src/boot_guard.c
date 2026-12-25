@@ -8,10 +8,12 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#define BOOT_GUARD_MAGIC 0x42475232u   /* "BGR2": .noinit is random after power-on */
+#define BOOT_GUARD_MAGIC 0x42475233u   /* "BGR3": .noinit is random after power-on */
 
 typedef struct {
     uint32_t magic;
+    uint32_t build;    /* the firmware build that wrote the record (fw_boot_build_id) */
+    uint32_t failed_inv; /* ~failed: another firmware's RAM use can overwrite part of the record */
     uint32_t failed;   /* boots in a row that never reached boot_guard_healthy() */
     uint32_t stage;    /* the step the current boot is in */
     uint32_t last_stage;
@@ -42,9 +44,17 @@ static const char *const s_names[BOOT_STAGE_COUNT] = {
 
 static void boot_test_loop_end(void);
 
-void boot_guard_begin(bool fresh_start) {
+static void set_failed(uint32_t n) {
+    s_rec.failed = n;
+    s_rec.failed_inv = ~n;
+}
+
+void boot_guard_begin(bool fresh_start, uint32_t build) {
     uint32_t failed = 0, last = BOOT_STAGE_NONE, started = 0, done = 0, prev_off = 0;
-    if (!fresh_start && s_rec.magic == BOOT_GUARD_MAGIC) {
+    /* The record stays in RAM while another firmware runs, whose heap or records may lie over it
+       (4.2.4 left "32 failed boots" in 4.2.5's). Count only what this build wrote, whole. */
+    if (!fresh_start && s_rec.magic == BOOT_GUARD_MAGIC && s_rec.build == build &&
+        s_rec.failed_inv == ~s_rec.failed) {
         failed = s_rec.failed;
         last = s_rec.stage < BOOT_STAGE_COUNT ? s_rec.stage : BOOT_STAGE_NONE;
         started = s_rec.started;
@@ -80,7 +90,8 @@ void boot_guard_begin(bool fresh_start) {
     /* This boot counts as failed until boot_guard_healthy() says otherwise. */
     s_prior_failed = failed;
     s_rec.magic = BOOT_GUARD_MAGIC;
-    s_rec.failed = failed + 1;
+    s_rec.build = build;
+    set_failed(failed + 1);
     s_rec.last_stage = last;
     s_rec.stage = BOOT_STAGE_NONE;
     s_rec.started = 0;
@@ -114,7 +125,7 @@ void boot_guard_healthy(void) {
     /* A safe-mode boot staying up proves nothing about a normal one: keep counting, so the
        next software reset stays in safe mode (a power-on or reset button starts over). */
     if (s_safe) return;
-    s_rec.failed = 0;
+    set_failed(0);
     s_rec.stage = BOOT_STAGE_RUNNING;
     __DSB();
 }
@@ -125,7 +136,7 @@ void boot_guard_planned_reset(bool planned) {
        the third boot in safe mode.  A crash before this boot is still counted.  Safe mode
        keeps counting (see boot_guard_healthy): it ends with a power-on or the reset button. */
     if (s_safe) return;
-    s_rec.failed = planned ? s_prior_failed : s_prior_failed + 1u;
+    set_failed(planned ? s_prior_failed : s_prior_failed + 1u);
     __DSB();
 }
 

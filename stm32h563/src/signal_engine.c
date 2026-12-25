@@ -229,6 +229,11 @@ static absolute_time_t dac_stop_at;
 
 /* ---- Low-level SPI helpers ----------------------------------------------- */
 
+/* SPI1 is set up by signal_engine_init, which safe mode skips (boot_guard_skip_hw), while the
+   console `status` and `ping` still ask for the gateware: they get "unreachable". Using the empty
+   HAL handle was a HardFault, so in safe mode each `status` reset the pod. */
+static bool spi_up(void) { return hspi_ice.Instance != NULL; }
+
 static inline void cs_select(void)   { HAL_GPIO_WritePin(ICE_SPI_CS_PORT, ICE_SPI_CS_PIN, GPIO_PIN_RESET); }
 static inline void cs_deselect(void) { HAL_GPIO_WritePin(ICE_SPI_CS_PORT, ICE_SPI_CS_PIN, GPIO_PIN_SET); }
 
@@ -248,6 +253,7 @@ static int spi_cmd_write(uint8_t cmd, const void *args, size_t args_len) {
 
 /* Without that check: only for spi_cmd_write and fpga_module_lines_low. */
 static int spi_cmd_write_raw(uint8_t cmd, const void *args, size_t args_len) {
+    if (!spi_up()) return -1;
     cs_select();
     int rc = spi_write_blocking(SPI_PORT, &cmd, 1);
     if (rc == 0 && args && args_len) {
@@ -262,6 +268,7 @@ static int spi_cmd_write_raw(uint8_t cmd, const void *args, size_t args_len) {
    which case `resp` may be incomplete and must not be trusted. */
 static int spi_cmd_read(uint8_t cmd, const void *args, size_t args_len,
                         void *resp, size_t resp_len) {
+    if (!spi_up()) return -1;
     cs_select();
     int rc = spi_write_blocking(SPI_PORT, &cmd, 1);
     if (rc == 0 && args && args_len) {
@@ -652,6 +659,7 @@ static void fpga_capture_cmd(uint32_t adc_count, uint32_t adc_period,
 static uint32_t s_spi_div = 128u;
 
 static uint32_t spi_link_set_div(uint32_t div) {
+    if (!spi_up()) return 0;
     uint32_t presc;
     switch (div) {
     case 64:  presc = SPI_BAUDRATEPRESCALER_64;  break;
@@ -711,6 +719,7 @@ int fpga_ping(int attempts, uint8_t *out_version) {
 
 int fpga_status_read(uint8_t *out_status) {
     uint8_t status = 0xFF;
+    if (!spi_up()) { if (out_status) *out_status = status; return -1; }
     /* spi_slave shifts STATUS during the next byte. One full-duplex
        frame, including the original zero padding, takes < 9 us even
        at the boot divider. Keep millisecond margin for preemption. */
