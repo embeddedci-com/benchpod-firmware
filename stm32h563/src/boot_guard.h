@@ -37,7 +37,7 @@ typedef enum {
 #define BOOT_GUARD_SAFE_AFTER 2   /* failed boots in a row before safe mode */
 
 /* After fault_boot_init(): fresh_start is true for a power-on or reset-button reset, and for the
-   first boot of a new firmware on trial. build: this firmware's build id (fw_boot_build_id); a
+   first boot after an install (USB DFU, or a new firmware on trial). build: this firmware's build id (fw_boot_build_id); a
    count another build left in RAM is ignored. */
 void boot_guard_begin(bool fresh_start, uint32_t build);
 void boot_guard_stage(boot_stage_t stage);

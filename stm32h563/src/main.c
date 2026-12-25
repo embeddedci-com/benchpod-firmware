@@ -174,7 +174,10 @@ int main(void)
     {
         const char *why = fault_last_reset_str();
         const bool fresh = fault_power_lost() || strcmp(why, "pin") == 0;
-        boot_guard_begin(fresh || fw_boot_first_trial_boot(), fw_boot_build_id());
+        /* "unknown" (no reset flag) is the ROM bootloader starting the app after a USB install: a
+           crash or a hang always leaves a flag. Reinstalling must get a pod out of safe mode. */
+        const bool installed = strcmp(why, "unknown") == 0 || fw_boot_first_trial_boot();
+        boot_guard_begin(fresh || installed, fw_boot_build_id());
         esp_wifi_ctrl_restarts_boot(fresh);   /* C3 restart counts: kept through soft resets */
     }
     boot_guard_stage(BOOT_STAGE_EARLY_HW);
