@@ -7,6 +7,9 @@
 # the same image (no developer key exists in CI, so it compiles in the release keys only) and signs
 # it with FW_SIGNING_KEY.
 #
+# The same run also signs the normal image of that commit (normal/ in the archive), as the release job
+# would. That puts a bridge on a version that takes the EMC build, or tests one, before it is released.
+#
 # Start it with a tag: `git tag bridge-emc-<bridge version>-<n> <commit> && git push origin <tag>`
 # (for example bridge-emc-0.1.3-1 on main). The job runs in the `release` environment, which takes
 # only stm32-v* and bridge-emc-* tags, and waits for a required reviewer before it gets
@@ -14,12 +17,14 @@
 # existing tag with Actions > Sign bridge EMC image > Run workflow, with the tag picked as the ref.
 #
 # The result is the artifact `bridge-emc-<version>` (kept 7 days): one file, bridge-emc.tar.gz.age,
-# the blobs folder (blob-bridge.bin, blob-bridge.bin.sig, blobs-manifest.json) encrypted with age to
+# the blobs folder (blob-bridge.bin, blob-bridge.bin.sig, blobs-manifest.json: the EMC build; and
+# normal/blob-bridge.bin with its .sig: the normal image) encrypted with age to
 # the keys in wifi-bridge/emc-artifact-recipients.txt. The repo is public, so any signed-in GitHub
 # user can download an artifact: only the encrypted file is uploaded, and the plain image never
 # leaves the runner. Decrypt and install it on a standalone bridge paired with this computer:
 #
 #   age -d -i ~/.config/benchpod/bridge-emc-artifact.agekey bridge-emc.tar.gz.age | tar -xz -C <dir>
+#   benchpod wifi-bridge update benchpod-bridge-abcdef <dir>/normal/blob-bridge.bin   # if it runs < 0.1.8
 #   benchpod wifi-bridge update benchpod-bridge-abcdef <dir>/blob-bridge.bin
 #
 # Afterwards hold the bridge's PAIR button for 3 seconds: the release image comes back. The image has
@@ -62,6 +67,13 @@ jobs:
         working-directory: wifi-bridge
         run: ./build.sh emc
 
+      # As the release job builds it (RELEASE=1).
+      - name: Build the normal image
+        working-directory: wifi-bridge
+        env:
+          RELEASE: "1"
+        run: ./build.sh
+
       - name: Sign
         id: sign
         env:
@@ -95,10 +107,23 @@ jobs:
           python3 ../tools/fwsign.py sign-blobs --key env:FW_SIGNING_KEY --release "$version" emc-blobs/blobs-manifest.json
           python3 ../tools/fwsign.py verify --pub ../stm32h563/keys/release-1.pub --pub ../stm32h563/keys/release-2.pub \
             --target bridge emc-blobs/blob-bridge.bin
+          # The normal image: its asset version is its own version, as in release-stm32.yml.
+          mkdir -p emc-blobs/normal
+          cp build/benchpod-wifi-bridge.bin emc-blobs/normal/blob-bridge.bin
+          own=$(python3 -c 'print(open("emc-blobs/normal/blob-bridge.bin","rb").read(80)[48:].split(b"\0")[0].decode())')
+          if [ "$own" != "$version" ]; then
+            echo "::error::the normal image reports version $own, expected $version"
+            exit 1
+          fi
+          BV=$(python3 -c 'import sys; sys.path.insert(0, "../tools"); import fwsign; print(fwsign.pack_version(sys.argv[1]))' "$version")
+          python3 ../tools/fwsign.py sign --key env:FW_SIGNING_KEY --target bridge --version "$BV" --release "$version" emc-blobs/normal/blob-bridge.bin
+          python3 ../tools/fwsign.py verify --pub ../stm32h563/keys/release-1.pub --pub ../stm32h563/keys/release-2.pub \
+            --target bridge emc-blobs/normal/blob-bridge.bin
           echo "version=$emc" >> "$GITHUB_OUTPUT"
           {
             echo "### Bridge EMC test image $emc"
-            echo "Signed with the release key, asset version 0 (installed only when forced)."
+            echo "Signed with the release key, asset version 0 (installed only when asked for)."
+            echo "With it: the normal image $version, signed the same way as a release."
             echo
             echo "Encrypted to wifi-bridge/emc-artifact-recipients.txt. Decrypt and install: see the header of sign-bridge-emc.yml."
           } >> "$GITHUB_STEP_SUMMARY"
