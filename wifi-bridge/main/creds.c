@@ -186,3 +186,16 @@ esp_err_t idcert_store(const uint8_t cert[128])
     nvs_close(h);
     return err;
 }
+
+// uplink.c keeps the standalone setup here; the EMC test build does not include that file.
+bool standalone_configured(void)
+{
+    nvs_handle_t h;
+    size_t n = 0;
+    if (nvs_open("uplink", NVS_READONLY, &h) != ESP_OK) {
+        return false;
+    }
+    bool have = nvs_get_blob(h, "saved", NULL, &n) == ESP_OK && n > 0;
+    nvs_close(h);
+    return have;
+}

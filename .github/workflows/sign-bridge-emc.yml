@@ -1,5 +1,6 @@
 # Build the Wi-Fi bridge's EMC test image and sign it with the release key, so it can be installed
-# over Ethernet on a bridge that runs a RELEASE image (wifi-bridge/README.md, "EMC test build").
+# over Wi-Fi on a standalone bridge that runs a RELEASE image, 0.1.8 or newer (wifi-bridge/README.md,
+# "EMC test build").
 #
 # Why: release bridge images trust only stm32h563/keys/release-*.pub. `./build.sh emc` signs with the
 # developer key only, so a release bridge refuses that image ("unknown-key"). This workflow builds
@@ -16,16 +17,13 @@
 # the blobs folder (blob-bridge.bin, blob-bridge.bin.sig, blobs-manifest.json) encrypted with age to
 # the keys in wifi-bridge/emc-artifact-recipients.txt. The repo is public, so any signed-in GitHub
 # user can download an artifact: only the encrypted file is uploaded, and the plain image never
-# leaves the runner. Decrypt and install it on a paired pod (after `emi stop` if the pod's EMI loop
-# runs):
+# leaves the runner. Decrypt and install it on a standalone bridge paired with this computer:
 #
 #   age -d -i ~/.config/benchpod/bridge-emc-artifact.agekey bridge-emc.tar.gz.age | tar -xz -C <dir>
-#   benchpod install-blobs --dir <dir> --only bridge --force
-#   # CLI before the bridge-push change: then pod JSON {"cmd":"wifi_bridge","action":"update"}
+#   benchpod wifi-bridge update benchpod-bridge-abcdef <dir>/blob-bridge.bin
 #
-# Afterwards `benchpod install-blobs --only bridge --force` (and the same pod command on an older
-# CLI) puts the release image back. The image has asset version 0: a pod installs it only when
-# forced, and only on a bridge paired with that pod.
+# Afterwards hold the bridge's PAIR button for 3 seconds: the release image comes back. The image has
+# asset version 0, the mark of a test image. Pod firmware 4.2.1 and newer no longer relays bridge images.
 name: Sign bridge EMC image
 
 on:

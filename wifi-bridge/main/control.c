@@ -75,6 +75,19 @@ bool control_paired(void)
     return s_paired;
 }
 
+// A stored pairing puts a bridge in pod mode for good. The EMC test build pairs with whatever pod
+// it is cabled to, so on a standalone bridge it keeps that pairing in RAM: back on the normal
+// firmware, the bridge still has its own uplink.
+static esp_err_t store_pairing(const uint8_t key[BWP_KEY_LEN], const uint8_t pub[BWP_PUBKEY_LEN])
+{
+#if CONFIG_BRIDGE_EMC_TEST
+    if (standalone_configured()) {
+        return ESP_OK;
+    }
+#endif
+    return pairkey_store(key, pub);
+}
+
 static void forget_pairing(void)
 {
     pairkey_clear();
@@ -248,7 +261,7 @@ static void handle(uint8_t *buf, size_t len)
         if (bwp_pair_key(secret, new_key, new_key, pub, key) != 0) {
             r = BWP_E_BAD_REQUEST;
             msg = "bad public key";
-        } else if (pairkey_store(key, pub) != ESP_OK) {
+        } else if (store_pairing(key, pub) != ESP_OK) {
             r = BWP_E_STORAGE;
         } else {
             r = BWP_OK;

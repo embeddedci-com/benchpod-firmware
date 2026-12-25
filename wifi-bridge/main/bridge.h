@@ -75,6 +75,7 @@ esp_err_t bridge_set_wifi(const char *ssid, size_t ssid_len, const char *pass);
 bool pairkey_load(uint8_t key[BWP_KEY_LEN], uint8_t pub[32]);
 esp_err_t pairkey_store(const uint8_t key[BWP_KEY_LEN], const uint8_t pub[32]);
 esp_err_t pairkey_clear(void);
+bool standalone_configured(void);  // a phone setup (its own Wi-Fi uplink) is stored
 // Bridge identity (bwp_id.h): the Ed25519 seed (made on first use) and the certificate.
 bool idseed_load_or_create(uint8_t seed[32]);
 bool idcert_load(uint8_t cert[128]);
@@ -98,6 +99,7 @@ void ota_poll(void);              // aborts a transfer idle for more than 60 s
 void ota_check_pending(void);
 void ota_confirm(void);           // a valid control request from the pod arrived
 void ota_confirm_self(void);      // EMC test build: Ethernet and radio work, no pod needed
+void ota_leave_emc(void);         // EMC test build: back to the normal firmware (returns on failure)
 bool ota_pending_verify(void);
 
 // ---- control.c

@@ -39,6 +39,9 @@ To revoke this computer run `benchpod wifi-bridge unpair NAME`.
 `benchpod wifi-bridge update NAME build/benchpod-wifi-bridge.bin` with its .sig beside it.
 The board-specific QR, TLS server key and setup partition must stay private.
 
+From 0.1.8 the same command also takes a signed EMC test build. The bridge then leaves the network until
+PAIR is held for three seconds: [EMC test build](../README.md#emc-test-build).
+
 Only the signed application bundle goes over the LAN. The CLI and bridge verify the Ed25519
 manifest and image digest. The device writes the inactive OTA slot, then restarts. Expect a
 brief interruption for all downstream clients. The trial must start management and obtain a

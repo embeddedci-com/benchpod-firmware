@@ -623,6 +623,22 @@ static void test_version_rollback(void)
     CHECK(bu_ota_is_downgrade(0x000101, "0.1.2-emc"));
 }
 
+static void test_standalone_images(void)
+{
+    CHECK(bu_standalone_image_ok("0.1.7", 0x000107) && bu_standalone_image_ok("0.2.0", 0x000200));
+    CHECK(!bu_standalone_image_ok("0.1.6", 0x000106));       // no LAN management
+    CHECK(!bu_standalone_image_ok("0.1.8", 0x000109));       // not the version that was signed
+    CHECK(!bu_standalone_image_ok("0.1.8", 0));              // a test manifest on a normal image
+    CHECK(bu_standalone_image_ok("0.1.8-emc", 0) && bu_standalone_image_ok("1.0.0-emc", 0));
+    CHECK(!bu_standalone_image_ok("0.1.7-emc", 0) && !bu_standalone_image_ok("0.1.3-emc", 0));  // no way back
+    CHECK(!bu_standalone_image_ok("0.1.8-emc", 0x000108));   // not marked as a test image
+    CHECK(!bu_standalone_image_ok("0.1.8-dev", 0) && !bu_standalone_image_ok("0.1.8-emc2", 0) &&
+          !bu_standalone_image_ok("0.1.8-x-emc", 0) && !bu_standalone_image_ok("-emc", 0) &&
+          !bu_standalone_image_ok("", 0) && !bu_standalone_image_ok(NULL, 0));
+    CHECK(bu_is_emc_version("0.1.8-emc") && !bu_is_emc_version("0.1.8") && !bu_is_emc_version("-emc") &&
+          !bu_is_emc_version(NULL));
+}
+
 static void test_forwarding(void)
 {
     l2fwd_t s;
@@ -1134,6 +1150,7 @@ int main(int argc, char **argv)
     test_learning();
     test_auth_learning();
     test_version_rollback();
+    test_standalone_images();
     test_forwarding();
     test_control_frames();
     test_tokenize();

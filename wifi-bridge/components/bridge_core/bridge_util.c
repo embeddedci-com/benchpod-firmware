@@ -184,3 +184,22 @@ bool bu_ota_is_downgrade(uint32_t image, const char *running)
     }
     return image < have;
 }
+
+bool bu_is_emc_version(const char *version)
+{
+    size_t n = version ? strlen(version) : 0;
+    return n > 4 && strcmp(version + n - 4, "-emc") == 0;
+}
+
+bool bu_standalone_image_ok(const char *version, uint32_t manifest)
+{
+    uint32_t v;
+    if (!bu_version_pack(version, &v)) {
+        return false;
+    }
+    size_t digits = strspn(version, "0123456789.");
+    if (strcmp(version + digits, "-emc") == 0) {
+        return manifest == 0 && v >= BU_STANDALONE_EMC_MIN;
+    }
+    return version[digits] == '\0' && manifest == v && v >= BU_STANDALONE_MIN;
+}
