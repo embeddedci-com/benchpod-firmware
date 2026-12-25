@@ -169,12 +169,12 @@ int main(void)
         LOG_W("[boot] WARNING: the 25 MHz crystal did not start; running from the internal HSI\n");
 
     /* Count this boot (safe mode after repeated failures) and arm the watchdog: from here a
-       hang resets the chip instead of leaving it dark.  A power-on or the reset button starts
-       the failed-boot count over. */
+       hang resets the chip instead of leaving it dark.  A power-on, the reset button or a new
+       firmware's first boot starts the failed-boot count over. */
     {
         const char *why = fault_last_reset_str();
         const bool fresh = fault_power_lost() || strcmp(why, "pin") == 0;
-        boot_guard_begin(fresh);
+        boot_guard_begin(fresh || fw_boot_first_trial_boot(), fw_boot_build_id());
         esp_wifi_ctrl_restarts_boot(fresh);   /* C3 restart counts: kept through soft resets */
     }
     boot_guard_stage(BOOT_STAGE_EARLY_HW);
