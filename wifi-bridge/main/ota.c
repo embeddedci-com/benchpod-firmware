@@ -159,12 +159,11 @@ bwp_result_t ota_data(uint32_t offset, const uint8_t *data, size_t len, uint32_t
                 break;
             }
 #if CONFIG_BRIDGE_SWITCH
-            // An older pod-only or EMC application cannot restore the LAN management path.
-            uint32_t packed;
-            if (uplink_active() && (!bu_version_pack(version, &packed) || packed < 0x0107 ||
-                                    packed != s_sig.version || strspn(version, "0123456789.") != strlen(version))) {
+            // An older pod-only application cannot restore the LAN management path, and an older
+            // EMC build has no way back (ota_leave_emc).
+            if (uplink_active() && !bu_standalone_image_ok(version, s_sig.version)) {
                 r = BWP_E_OTA_WRONG_IMAGE;
-                *msg = "expected shared bridge firmware 0.1.7 or newer";
+                *msg = "expected bridge firmware 0.1.7 or newer, or an EMC build 0.1.8 or newer";
                 break;
             }
 #endif
@@ -260,6 +259,38 @@ void ota_confirm_self(void)
 #else
     confirm("itself (EMC test build: Ethernet started, first frame sent)");
 #endif
+}
+#endif
+
+#if CONFIG_BRIDGE_EMC_TEST
+// PAIR held: back to the normal firmware that installed this build. ESP-IDF marks this image
+// invalid and selects the other OTA slot, or the factory image when that slot was never used. The
+// normal image is not on trial again, and a failed boot cannot come back here.
+void ota_leave_emc(void)
+{
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    if (!run || run->subtype == ESP_PARTITION_SUBTYPE_APP_FACTORY) {
+        ESP_LOGE(TAG, "this EMC build is the factory image: use the pads to replace it");
+        return;
+    }
+    const esp_partition_t *factory =
+        esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, NULL);
+    esp_app_desc_t d;
+    esp_ota_img_states_t st;
+    const esp_partition_t *other = esp_ota_get_next_update_partition(NULL);
+    // An EMC build that replaced another EMC build: skip the older one.
+    bool other_emc = other && esp_ota_get_state_partition(other, &st) == ESP_OK &&
+                     esp_ota_get_partition_description(other, &d) == ESP_OK && bu_is_emc_version(d.version);
+    esp_err_t err = other_emc ? ESP_FAIL : esp_ota_mark_app_invalid_rollback();
+    if (err != ESP_OK) {
+        err = factory ? esp_ota_set_boot_partition(factory) : ESP_ERR_NOT_FOUND;
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "no normal firmware to go back to: %s", esp_err_to_name(err));
+        return;
+    }
+    ESP_LOGW(TAG, "PAIR held: leaving the EMC test build");
+    board_reboot();  // does not return
 }
 #endif
 

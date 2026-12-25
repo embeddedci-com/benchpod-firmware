@@ -3,8 +3,8 @@
 // not joined does not transmit). Development only: refused with the production overlay and with
 // RELEASE=1. It takes signed updates like a dev image (the pod's release keys and the dev key),
 // and after an update confirms itself once Ethernet has started and the first frame went out,
-// so it never rolls back on its own. Its version is "<version>-emc", which the pod does not
-// auto-update; a forced `bridge update` on the pod puts a newer EMC build or the normal firmware on.
+// so it never rolls back on its own. Its version is "<version>-emc". Holding PAIR for 3 s goes back
+// to the normal firmware that installed it (ota_leave_emc).
 //
 //   Ethernet as usual: EMAC + LAN8742A up, 50 MHz RMII clock running, control channel (HELLO).
 //   The pod's other frames (its EMI build streams EtherType 0x88B6 at about 20 Mbit/s) go on the

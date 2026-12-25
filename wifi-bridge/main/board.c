@@ -98,6 +98,9 @@ static int status_level(int64_t now, bool button_feedback)
 }
 #endif
 
+// PAIR acts on release in builds where holding it does something else.
+#define PAIR_HOLD_ACTION (CONFIG_BRIDGE_SWITCH || CONFIG_BRIDGE_EMC_TEST)
+
 static void button_task(void *arg)
 {
     int64_t factory_since = 0, pair_since = 0, feedback_until = 0;
@@ -127,27 +130,33 @@ static void button_task(void *arg)
         }
 
         // PAIR button: a press (50 ms, debounced; C27 filters bounce too) forgets the pairing.
-        // In the switch build, wait for release to distinguish a setup hold.
+        // Wait for release to distinguish a hold: phone setup, or leaving the EMC test build.
         bool pair = gpio_get_level(PIN_BTN_PAIR) == 0;
         if (pair && !pair_since) {
             pair_since = now;
             pair_done = false;
         } else if (!pair) {
-#if CONFIG_BRIDGE_SWITCH
+#if PAIR_HOLD_ACTION
             if (pair_since && !pair_done && now - pair_since >= 50) {
+#if CONFIG_BRIDGE_SWITCH
                 if (uplink_active())
                     management_press(pair_since);
                 else
+#endif
                     control_forget_pairing();
                 feedback_until = now + 2000;
             }
 #endif
             pair_since = 0;
         }
-#if CONFIG_BRIDGE_SWITCH
+#if PAIR_HOLD_ACTION
         if (pair_since && !pair_done && now - pair_since >= 3000) {
             pair_done = true;
+#if CONFIG_BRIDGE_SWITCH
             uplink_setup();
+#else
+            ota_leave_emc();
+#endif
         }
 #else
         if (pair_since && !pair_done && now - pair_since >= 50) {

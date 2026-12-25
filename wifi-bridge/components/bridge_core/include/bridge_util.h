@@ -67,6 +67,18 @@ bool bu_version_pack(const char *text, uint32_t *out);
 // refuses nothing.
 bool bu_ota_is_downgrade(uint32_t image, const char *running);
 
+// Which images a standalone bridge (its own Wi-Fi uplink, no pod) takes over the LAN: `version` is
+// the image's own version, `manifest` the asset version in its signed manifest.
+//   release "X.Y.Z":        0.1.7 or newer (older images cannot restore LAN management), and the
+//                           manifest must name the same version.
+//   EMC test "X.Y.Z-emc":   0.1.8 or newer (older ones have no way back to the normal firmware
+//                           without the pads), and the manifest's version must be 0, the mark of a
+//                           test image that is only ever sent on request.
+#define BU_STANDALONE_MIN 0x000107u
+#define BU_STANDALONE_EMC_MIN 0x000108u
+bool bu_is_emc_version(const char *version);
+bool bu_standalone_image_ok(const char *version, uint32_t manifest);
+
 // Formats a MAC as aa:bb:cc:dd:ee:ff (out: 18 bytes).
 void bu_mac_str(const uint8_t mac[6], char out[18]);
 

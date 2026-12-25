@@ -257,6 +257,23 @@ signature carries asset version 0.
 ./flash.sh                     # afterwards: back to the normal dev build
 ```
 
+**Over Wi-Fi, on a standalone bridge** (0.1.8 or newer, paired with this computer; an EMC build of
+0.1.8 or newer):
+
+```sh
+benchpod wifi-bridge update benchpod-bridge-abcdef build-emc/blobs/blob-bridge.bin
+```
+
+A bridge on release firmware takes only the release-signed image from `sign-bridge-emc.yml` (its
+header has the steps); one on a dev build also takes the dev-signed one. The bridge then leaves the
+Wi-Fi, so nothing on the network can reach it. It stays an EMC build through power cycles.
+
+**Back to the normal firmware: hold PAIR for 3 seconds.** The bridge restarts on the firmware that
+installed the EMC build, with its Wi-Fi settings and paired computers. The pod it is cabled to during
+the test may pair with the EMC build; on a standalone bridge that pairing is never stored, because a
+stored one would turn it into a pod-managed bridge. If the EMC build was written over the pads into
+the factory slot, there is nothing to go back to: use the pads.
+
 What it does (`main/emc_test.c`):
 
 - **Radio from boot, no join.** Station mode with the production country code
@@ -331,7 +348,8 @@ firmware). Build-verified only: not yet run on a bridge.
 
 ## Buttons and recovery
 
-In standalone mode a short PAIR press approves a pending client and holding PAIR for three seconds starts phone setup. The following describes pod operation.
+In standalone mode a short PAIR press approves a pending client and holding PAIR for three seconds starts phone setup.
+In an EMC test build, holding PAIR for three seconds goes back to the normal firmware. The following describes pod operation.
 
 | Button | Gesture | Done by | Effect |
 |---|---|---|---|
