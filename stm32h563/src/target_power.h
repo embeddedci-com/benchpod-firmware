@@ -24,7 +24,19 @@ typedef struct {
    Requires i2c_bus_init() first. */
 void target_power_init(void);
 
-/* Enable/disable an eFuse (efuse is 1 or 2).  Returns 0, -1 on bad index. */
+/* Switching on was refused by the gate (target_power_set_gate). */
+#define TARGET_POWER_BLOCKED (-2)
+/* Asked before a supply goes on, on every path (commands, SCPI, delayed changes, sequences): true
+   refuses it.  NULL (the default) refuses nothing.  See ext_heat.h. */
+typedef bool (*target_power_gate_fn)(int efuse);
+void target_power_set_gate(target_power_gate_fn fn);
+bool target_power_blocked(int efuse);
+/* Send the change notification for this eFuse from the next target_power_poll. */
+void target_power_notify(int efuse);
+/* The expander drives EN now, whatever was tracked (I2C: hw worker only). */
+bool target_power_en_driven(int efuse);
+
+/* Enable/disable an eFuse (efuse is 1 or 2).  Returns 0, -1 on bad index, TARGET_POWER_BLOCKED. */
 int target_power_enable(int efuse, bool on);
 
 /* Schedule an eFuse change after delay_ms (0 = immediate).  A new schedule for

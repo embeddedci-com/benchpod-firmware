@@ -46,6 +46,7 @@
 #include "la_pins.h"
 #include "dut_supply.h"
 #include "input_alert.h"
+#include "ext_heat.h"
 #include "supply.h"
 #include "psram.h"       /* psram_selftest_str */
 #include "pwr_cycle.h"   /* reboot "hard" */
@@ -176,7 +177,13 @@ void handle_target_power(int conn_id, const char *json) {
 
     /* delay_ms == 0 applies immediately; > 0 schedules and fires from the main
        poll loop, so the connection can switch to e.g. UART proxy meanwhile. */
-    if (target_power_schedule(efuse, on, delay_ms) != 0) {
+    const int sr = target_power_schedule(efuse, on, delay_ms);
+    if (sr == TARGET_POWER_BLOCKED) {
+        const ext_heat_t *eh = ext_heat_get();
+        bp_err_power_external_heat(conn_id, eh ? (int32_t)ext_heat_retry_s(eh) : 0);
+        return;
+    }
+    if (sr != 0) {
         send_error(conn_id, "invalid supply");
         return;
     }
@@ -329,6 +336,11 @@ void handle_power_status(int conn_id, const char *json) {
         }
         bp_emit_raw(&e, "}");
     }
+    /* The first v3 boards: the heat limit on 5v and external together (ext_heat.h). */
+    const ext_heat_t *eh = ext_heat_get();
+    if (eh)
+        bp_emit(&e, ",\"heat_limit\":{\"state\":\"%s\",\"trips\":%lu,\"retry_s\":%lu}",
+                ext_heat_state_name(eh->state), (unsigned long)eh->trips, (unsigned long)ext_heat_retry_s(eh));
     bp_emit_raw(&e, "}}\n");
     if (at_send_data(conn_id, (const uint8_t *)resp, strlen(resp)) != 0) {
         at_close_connection(conn_id);

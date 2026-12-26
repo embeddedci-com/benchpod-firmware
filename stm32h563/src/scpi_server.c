@@ -868,8 +868,9 @@ static scpi_result_t scpi_pow_state(scpi_t *ctx) {
     int efuse = efuse_from_cmd(ctx);
     scpi_bool_t on;
     if (!SCPI_ParamBool(ctx, &on, TRUE)) return SCPI_RES_ERR;
-    if (target_power_enable(efuse, on) != 0) {
-        SCPI_ErrorPush(ctx, SCPI_ERROR_DATA_OUT_OF_RANGE);
+    const int rc = target_power_enable(efuse, on);
+    if (rc != 0) {
+        SCPI_ErrorPush(ctx, rc == TARGET_POWER_BLOCKED ? SCPI_ERROR_EXECUTION_ERROR : SCPI_ERROR_DATA_OUT_OF_RANGE);
         return SCPI_RES_ERR;
     }
     return SCPI_RES_OK;

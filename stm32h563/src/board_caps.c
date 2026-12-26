@@ -15,6 +15,7 @@ board_caps_t board_caps_for_rev(int rev)
         c.usb_cc   = true;
     }
     if (rev == BOARD_REV_V3R2) c.dac_quad = true;
+    c.ext_heat = rev == BOARD_REV_V3;
     /* Digital v4 is a v3 board: the v3 set, as on the digital boards before it.  Any other
        revision (unknown, or newer than this firmware) gets the v2 set, as before. */
     c.cal_set = (rev == BOARD_REV_V3R2) ? BOARD_CAL_V3R2

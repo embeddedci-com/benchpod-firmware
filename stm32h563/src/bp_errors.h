@@ -141,9 +141,10 @@ typedef enum {
     BP_E_SEQ_TIMELINE_OPTION = 121,
     BP_E_POWER_SUPPLY_INTERLOCK = 122,
     BP_E_UART_TX_GAP = 123,
+    BP_E_POWER_EXTERNAL_HEAT = 124,
 } bp_errcode_t;
 
-#define BP_E_LAST 123
+#define BP_E_LAST 124
 #define BP_ERR_ARGS_MAX 8   /* the most args one code has */
 
 /* One value sent with a code: key, and either a string (is_str) or an integer. */
@@ -1670,6 +1671,19 @@ static inline const char *bp_note_uart_tx_gap(char *buf, size_t cap, int32_t max
 static inline const char *bp_tag_uart_tx_gap(const char *text, int32_t max) {
     const bp_err_arg_t a[] = { {"max", 0, max, 0} };
     return bp_err_tag(text, BP_E_UART_TX_GAP, a, 1);
+}
+/* BP0124: The external supply was switched off to keep this pod cool: try again in {seconds} s */
+static inline void bp_err_power_external_heat(int conn_id, int32_t seconds) {
+    const bp_err_arg_t a[] = { {"seconds", 0, seconds, 0} };
+    bp_error_send(conn_id, BP_E_POWER_EXTERNAL_HEAT, a, 1);
+}
+static inline const char *bp_note_power_external_heat(char *buf, size_t cap, int32_t seconds) {
+    const bp_err_arg_t a[] = { {"seconds", 0, seconds, 0} };
+    return bp_err_note(buf, cap, BP_E_POWER_EXTERNAL_HEAT, a, 1);
+}
+static inline const char *bp_tag_power_external_heat(const char *text, int32_t seconds) {
+    const bp_err_arg_t a[] = { {"seconds", 0, seconds, 0} };
+    return bp_err_tag(text, BP_E_POWER_EXTERNAL_HEAT, a, 1);
 }
 
 #endif /* BP_ERRORS_H */

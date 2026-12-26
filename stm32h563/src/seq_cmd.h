@@ -55,6 +55,7 @@ typedef struct {
     int  (*cap)(void *ctx, int op, seq_cap_t *c);
     int (*power_start)(int rail, uint32_t id, char *why, size_t len);
     bool (*power_poll)(void);
+    bool (*supply_poll)(void);   /* the supplies' heat limit during a sync run (ext_heat_poll); may be NULL */
     void (*power_end)(uint64_t t0_us);
     /* Hard timing (seq_hooks_t, phase 4); NULL: no step runs hard. */
     bool (*hard_avail)(void *ctx);

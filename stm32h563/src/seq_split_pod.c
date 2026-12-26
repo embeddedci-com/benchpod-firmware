@@ -419,6 +419,7 @@ static int prep_power(const char *json, seq_frame_t *f, char *why, size_t wc)
     }
     const uint8_t bit = efuse == 1 ? 0x80u : 0x01u;
     const bool on = !strcmp(en, "true");
+    if (on && target_power_blocked(efuse)) return best(why, wc, "the supply is blocked");   /* the handler refuses it */
     seq_pod_plan.pwr_out = (int16_t)(on ? (seq_pod_plan.pwr_out | bit) : (seq_pod_plan.pwr_out & (uint8_t)~bit));
     f->b[3] = (uint8_t)seq_pod_plan.pwr_out;
     const uint8_t po[SEQ_PO_POWER_LEN] = { SEQ_PO_POWER, (uint8_t)efuse, on ? 1u : 0u };
