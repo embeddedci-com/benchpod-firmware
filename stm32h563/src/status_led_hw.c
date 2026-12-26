@@ -52,7 +52,7 @@ void status_led_service(void) {
     (void)target_power_get_cached(1, &on1, &flt1);
     (void)target_power_get_cached(2, &on2, &flt2);
     const ext_heat_t *eh = ext_heat_get();
-    const bool hot = eh && (eh->state == EXT_HEAT_WARNING || eh->blocked);
+    const bool hot = eh && eh->blocked;
     const ota_state_t o = ota_get_state();
     status_led_in_t in = {
         .boot_done   = s_boot_done,

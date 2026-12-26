@@ -21,14 +21,13 @@ bool ext_heat_step(ext_heat_t *s, int32_t i5v_ma, int32_t iext_ma, uint32_t now_
     }
     uint32_t dt = now_ms - s->last_ms;
     s->last_ms = now_ms;
-    /* Smoothed over about a second, as the parts themselves are: a fast switching load counts with
-       its average heat.  After a gap the old average says nothing. */
+    /* Smoothed over about 0.15 s: a fast switching load counts with its average heat, and one odd
+       read does nothing.  After a gap the old average says nothing. */
     s->avg = dt > EXT_HEAT_GAP_MS ? load : (s->avg * 7u + load) / 8u;
     const bool was = s->over;
     s->over = s->avg > 1000u;
 
     if (s->over) {
-        s->over_ms = now_ms;
         if (dt > EXT_HEAT_GAP_MS && !was) dt = EXT_HEAT_GAP_MS;
         if (dt > EXT_HEAT_PEAK_MS) dt = EXT_HEAT_PEAK_MS;
         s->used += dt * EXT_HEAT_RECOVER_DIV;
@@ -43,10 +42,6 @@ bool ext_heat_step(ext_heat_t *s, int32_t i5v_ma, int32_t iext_ma, uint32_t now_
         s->state = EXT_HEAT_OFF;
         s->trips++;
         return true;
-    }
-    if (s->state != EXT_HEAT_OFF) {
-        if (s->over && s->used >= EXT_HEAT_WARN_MS * EXT_HEAT_RECOVER_DIV) s->state = EXT_HEAT_WARNING;
-        else if (!s->over && (uint32_t)(now_ms - s->over_ms) >= EXT_HEAT_WARN_HOLD_MS) s->state = EXT_HEAT_OK;
     }
     return false;
 }
@@ -63,5 +58,5 @@ uint32_t ext_heat_retry_s(const ext_heat_t *s)
 
 const char *ext_heat_state_name(ext_heat_state_t st)
 {
-    return st == EXT_HEAT_WARNING ? "warning" : st == EXT_HEAT_OFF ? "off" : "ok";
+    return st == EXT_HEAT_OFF ? "off" : "ok";
 }

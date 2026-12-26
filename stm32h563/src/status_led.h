@@ -90,7 +90,7 @@ status_led_emi_t status_led_emi_state(bool booted, bool running, bool failing_no
 typedef struct {
     bool boot_done;     /* the iCE40/PSRAM bring-up has finished (or was skipped) */
     bool hw_ok;         /* iCE40 configured, PSRAM datapath OK, not in safe mode */
-    bool power_fault;   /* an eFuse reports FLT, or the heat limit warns or switched external off (ext_heat.h) */
+    bool power_fault;   /* an eFuse reports FLT, or the heat limit keeps external off (ext_heat.h) */
     bool power_on;      /* an eFuse is on */
     bool updating;      /* firmware or gateware staging / verify */
     bool busy;          /* a capture, upload or other PSRAM-bus job */

@@ -13,9 +13,10 @@
  * keeps the hottest part near 70 degC above the air.  With the 5v supply under 0.5 A it never
  * applies, so the external supply alone keeps its full rating.
  *
- * Only peaks may go over it: 10 s in total.  Time under the limit gives the allowance back ten
- * times slower than time over it uses it, so repeated peaks add up.  When it is used up, the
- * external supply is switched off and stays refused until the allowance is back (100 s).
+ * Only peaks may go over it: 1 s in total (about 50 reads), enough for an inrush or a motor start.
+ * Time under the limit gives the allowance back ten times slower than time over it uses it, so
+ * repeated peaks add up.  When it is used up, the external supply is switched off and stays refused
+ * until the allowance is back (10 s).
  */
 #ifndef EXT_HEAT_H
 #define EXT_HEAT_H
@@ -23,18 +24,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define EXT_HEAT_PEAK_MS       10000u   /* time over the limit before the external supply goes off */
+#define EXT_HEAT_PEAK_MS       1000u    /* time over the limit before the external supply goes off */
 #define EXT_HEAT_RECOVER_DIV   10u      /* the allowance comes back this many times slower */
 #define EXT_HEAT_LIMIT_A2      46u      /* 4 * I5v^2 + 5 * Iext^2, in A^2 */
 #define EXT_HEAT_MIN_5V_MA     500      /* below this on 5v the limit does not apply */
-#define EXT_HEAT_SAMPLE_MS     100u     /* on average */
-#define EXT_HEAT_WARN_MS       1000u    /* over the limit this long in total: warn */
-#define EXT_HEAT_WARN_HOLD_MS  5000u    /* the warning stays this long after the last time over */
-#define EXT_HEAT_GAP_MS        1000u    /* a longer gap between samples counts only when both were over */
+#define EXT_HEAT_SAMPLE_MS     20u      /* on average */
+#define EXT_HEAT_GAP_MS        100u     /* a longer gap between samples counts only when both were over */
 
 typedef enum {
     EXT_HEAT_OK = 0,
-    EXT_HEAT_WARNING,   /* over the limit now or just now: the external supply goes off if it goes on */
     EXT_HEAT_OFF,       /* switched the external supply off; stays until it is switched on again */
 } ext_heat_state_t;
 
@@ -46,7 +44,6 @@ typedef struct {
     uint32_t avg;          /* smoothed load, 1000 = the limit */
     uint32_t used;         /* allowance used, in ms * EXT_HEAT_RECOVER_DIV */
     uint32_t last_ms;
-    uint32_t over_ms;      /* tick of the last sample over the limit */
     uint32_t trips;        /* since boot */
 } ext_heat_t;
 
@@ -61,7 +58,7 @@ void ext_heat_note_on(ext_heat_t *s);
 /* Seconds until the external supply may be switched on again, 0 = now. */
 uint32_t ext_heat_retry_s(const ext_heat_t *s);
 
-const char *ext_heat_state_name(ext_heat_state_t st);   /* "ok", "warning", "off" */
+const char *ext_heat_state_name(ext_heat_state_t st);   /* "ok", "off" */
 
 /* After target_power_init() and ina_pod_present(). */
 void ext_heat_init(void);

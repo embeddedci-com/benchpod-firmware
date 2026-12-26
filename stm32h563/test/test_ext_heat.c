@@ -73,12 +73,10 @@ static void test_ratings_stay(void)
 static void test_trip_and_back(void)
 {
     start(2000, 3000);
-    run(500);
-    CHECK(ext_heat_get()->state == EXT_HEAT_OK);
-    run(3000);
-    CHECK(ext_heat_get()->state == EXT_HEAT_WARNING && ext_on());
-    const uint32_t t = 3500 + until_off(20000);
-    CHECK(t >= 9500 && t <= 11500);
+    run(900);
+    CHECK(ext_heat_get()->state == EXT_HEAT_OK && ext_on());
+    const uint32_t t = 900 + until_off(20000);
+    CHECK(t >= 950 && t <= 1400);
     CHECK((regs[1] & 0x80u) && ext_heat_get()->state == EXT_HEAT_OFF && ext_heat_get()->trips == 1);   /* 5v stays on */
     run(20);
     /* every way back on is refused while it cools */
@@ -86,20 +84,20 @@ static void test_trip_and_back(void)
     CHECK(target_power_schedule(2, true, 0) == TARGET_POWER_BLOCKED);
     CHECK(target_power_schedule(2, true, 5000) == TARGET_POWER_BLOCKED);
     CHECK(target_power_enable(1, true) == 0 && target_power_enable(2, false) == 0);
-    CHECK(ext_heat_retry_s(ext_heat_get()) >= 99 && ext_heat_retry_s(ext_heat_get()) <= 100);
+    CHECK(ext_heat_retry_s(ext_heat_get()) >= 9 && ext_heat_retry_s(ext_heat_get()) <= 10);
     /* a sequence's prepared write: noticed by its record, or on the expander alone */
     regs[1] |= 1u; target_power_split_done(2, true); run(2);
     CHECK(!ext_on());
-    regs[1] |= 1u; run(150);
+    regs[1] |= 1u; run(50);
     CHECK(!ext_on());
-    run(90000);
+    run(8000);
     CHECK(target_power_enable(2, true) == TARGET_POWER_BLOCKED);
-    run(12000);
+    run(2500);
     CHECK(ext_heat_get()->state == EXT_HEAT_OFF && ext_heat_retry_s(ext_heat_get()) == 0);   /* the reason stays */
     CHECK(target_power_enable(2, true) == 0);
     run(200);
     CHECK(ext_heat_get()->state == EXT_HEAT_OK && ext_on());
-    CHECK(until_off(20000) > 9000 && ext_heat_get()->trips == 2);   /* the second run protects too */
+    CHECK(until_off(20000) > 900 && ext_heat_get()->trips == 2);   /* the second run protects too */
 }
 
 static void test_delayed_on(void)
@@ -108,47 +106,57 @@ static void test_delayed_on(void)
     CHECK(until_off(20000) > 0);
     target_power_init();                 /* an ON armed before the block fires during it */
     start(2000, 3000);
-    run(8000);
-    CHECK(target_power_schedule(2, true, 5000) == 0);
+    run(700);
+    CHECK(target_power_schedule(2, true, 3000) == 0);
     CHECK(until_off(20000) > 0);
-    run(6000);
+    run(4000);
     CHECK(!ext_on());
 }
 
 static void test_peaks(void)
 {
     start(500, 500);
-    for (int i = 0; i < 20; i++) { s_ix = 3300; s_i5 = 2200; run(3000); s_ix = s_i5 = 600; run(57000); }
-    CHECK(ext_heat_get()->trips == 0);                   /* 3 s a minute: fine */
+    for (int i = 0; i < 20; i++) { s_ix = 3300; s_i5 = 2200; run(300); s_ix = s_i5 = 600; run(5700); }
+    CHECK(ext_heat_get()->trips == 0);                   /* 0.3 s every 6 s: fine */
     start(500, 500);
     int n = 0;
-    for (; n < 20 && ext_on(); n++) { s_ix = 3300; s_i5 = 2200; run(9000); if (!ext_on()) break; s_ix = s_i5 = 600; run(1000); }
-    CHECK(n == 1);                                       /* 9 s on, 1 s off does not get around it */
+    for (; n < 20 && ext_on(); n++) { s_ix = 3300; s_i5 = 2200; run(850); if (!ext_on()) break; s_ix = s_i5 = 600; run(150); }
+    CHECK(n == 1);                                       /* 0.85 s on, 0.15 s off does not get around it */
     start(1000, 1000);
-    for (int i = 0; i < 1200; i++) { s_ix = 3300; s_i5 = 2200; run(30); s_ix = s_i5 = 600; run(70); }
+    for (int i = 0; i < 1200; i++) { s_ix = 3300; s_i5 = 2200; run(6); s_ix = s_i5 = 600; run(14); }
     CHECK(ext_heat_get()->trips == 0);                   /* a load switching at the sample rate: its average counts */
     start(1000, 1000);
     run(37);
     uint32_t on_ms = 0;
-    for (; on_ms < 60000 && ext_on(); on_ms += 100) { s_ix = s_i5 = 600; run(15); s_ix = 3300; s_i5 = 2200; run(85); }
-    CHECK(on_ms >= 9000 && on_ms <= 16000);              /* and short lows do not hide it */
+    for (; on_ms < 60000 && ext_on(); on_ms += 20) { s_ix = s_i5 = 600; run(3); s_ix = 3300; s_i5 = 2200; run(17); }
+    CHECK(on_ms >= 950 && on_ms <= 2000);              /* and short lows do not hide it */
+}
+
+/* An inrush, and single wild reads, do nothing. */
+static void test_short_spikes(void)
+{
+    start(2200, 3300);
+    run(600); s_i5 = s_ix = 800; run(20000);
+    CHECK(ext_heat_get()->trips == 0 && ext_on());
+    for (int i = 0; i < 200; i++) { s_ix = 5400; run(20); s_ix = 800; run(480); }
+    CHECK(ext_heat_get()->trips == 0 && ext_on());
 }
 
 static void test_faults(void)
 {
     start(2000, 3000);
-    run(5000); s_ina_rc = -1; run(3000); s_ina_rc = 0;   /* unreadable for 3 s: still counted */
-    const uint32_t t = 8000 + until_off(20000);
-    CHECK(t >= 9500 && t <= 11500);
+    run(500); s_ina_rc = -1; run(300); s_ina_rc = 0;     /* unreadable for 0.3 s: still counted */
+    const uint32_t t = 800 + until_off(20000);
+    CHECK(t >= 950 && t <= 1400);
     start(2000, 3000);
-    run(9000); s_fail_write = true; run(4000);           /* the switch-off fails: again until it works */
+    run(800); s_fail_write = true; run(1000);            /* the switch-off fails: again until it works */
     CHECK(ext_on() && ext_heat_get()->blocked);
-    s_fail_write = false; run(150);
+    s_fail_write = false; run(50);
     CHECK(!ext_on());
-    s_ms = 0xFFFFF000u;                                  /* the tick wraps */
+    s_ms = 0xFFFFFE00u;                                  /* the tick wraps */
     start(2000, 3000);
     const uint32_t w = until_off(20000);
-    CHECK(w >= 9500 && w <= 11500);
+    CHECK(w >= 950 && w <= 1400);
 }
 
 static void test_other_boards(void)
@@ -171,10 +179,11 @@ int main(void)
     test_trip_and_back();
     test_delayed_on();
     test_peaks();
+    test_short_spikes();
     s_events = 0;
     start(2000, 3000);
     (void)until_off(20000); run(20);
-    CHECK(s_events >= 3 && s_events <= 6);   /* on, warning, off: no flood */
+    CHECK(s_events >= 2 && s_events <= 4);   /* on, off: no flood */
     test_faults();
     test_other_boards();
     printf("test_ext_heat: %d checks, %s\n", checks, failures ? "FAILED" : "all passed");

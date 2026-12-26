@@ -14,13 +14,13 @@ static uint32_t   s_next_ms;
 static bool       s_have_5v;   /* the 5v half of this sample is read */
 static int32_t    s_5v_ma;
 
-/* 60 to 139 ms, changing: a load that switches at the sample rate must not show only its peaks, or
+/* 12 to 27 ms, changing: a load that switches at the sample rate must not show only its peaks, or
    only its lows. */
 static uint32_t next_gap(void)
 {
     static uint32_t r = 1u;
     r = r * 1664525u + 1013904223u;
-    return EXT_HEAT_SAMPLE_MS - 40u + (r >> 16) % 80u;
+    return EXT_HEAT_SAMPLE_MS - 8u + (r >> 16) % 16u;
 }
 
 static bool gate(int efuse) { return efuse == 2 && s_heat.blocked; }

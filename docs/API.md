@@ -3148,7 +3148,7 @@ No parameters. (Treated as a high-frequency poll: it is not traced on the consol
 | `<supply>.current_ua` | integer | Current in µA, computed from the measured shunt voltage and the known shunt resistance — signed, so a back-feeding DUT reads negative. |
 | `pod` | object | Only on boards with the pod's own monitor (`0x41`): `ok`, `bus_mv` and `current_ua` of the pod's own 5 V draw (the DUT's 5v supply bypasses that shunt), and `total_ua` = pod + 5v supply, which is what the USB-C input delivers (compare it with `status.usb.source_ma`). `total_ua` is left out when either read failed. The console `ina` line `pod(0x41)` (development builds) shows the same reading. |
 | `pod.input_alert` | object | Digital v4 only (firmware 4.0.10+): the input undervoltage alert. The pod's own monitor raises it when the USB-C input (`+5V_IN`, behind the input eFuse) drops below `limit_mv` (4500); an overload of the input shows up the same way, since the eFuse limits the current and the voltage drops. `active`: the input is low now. `events`: dips since boot (one event per dip, however long). `before_boot`: the input was low before this boot and the pod restarted without losing its power entirely (with a full power loss, `status.reset` says `"power-on"`). `min_mv`: the lowest input voltage read during the dips (`null` when none was read). `last_s_ago`: seconds since the last dip started (`null` without one). Left out on other boards. |
-| `heat_limit` | object | Only on the first v3 boards (firmware 4.2.7+): the [heat limit](#heat-limit) on `"5v"` and `"external"` together. `state`: `"ok"`, `"warning"` (over the limit now or just now: external goes off if it goes on) or `"off"` (the pod switched external off; stays until it is switched on again). `trips`: how often since boot. `retry_s`: seconds until external may be switched on again, `0` = now. |
+| `heat_limit` | object | Only on the first v3 boards (firmware 4.2.7+): the [heat limit](#heat-limit) on `"5v"` and `"external"` together. `state`: `"ok"` or `"off"` (the pod switched external off; stays until it is switched on again). `trips`: how often since boot. `retry_s`: seconds until external may be switched on again, `0` = now. |
 
 Both reads are taken under the hardware lock that serialises this I2C bus against the console
 `ina` command, the eFuse expander and the profile sampler.
@@ -3165,11 +3165,11 @@ From firmware 4.2.7 they allow that for short peaks only. Every other board has 
 - The limit is on both currents together: 4 x I(5v)^2 + 5 x I(external)^2 above 46, in amps. For
   example 2 A on 5v with more than 2.45 A on external, or 1.5 A with more than 2.7 A. With less than
   0.5 A on 5v it does not apply, so external alone keeps its full rating, and so does 5v alone.
-- Over the limit for about 10 s in total, the pod switches external off. 5v stays on. Time under
-  the limit gives the 10 s back ten times slower, so repeated peaks add up.
-- External then stays off for 100 s while the board cools: switching it on, also delayed, from
+- Over the limit for about 1 s in total, the pod switches external off. 5v stays on. Time under
+  the limit gives the 1 s back ten times slower, so repeated peaks add up.
+- External then stays off for 10 s while the board cools: switching it on, also delayed, from
   SCPI or from a sequence, is refused (`BP0124`).
-- The status LED blinks red during the warning and the 100 s. `power_status` has the state in
+- The status LED blinks red during the 10 s. `power_status` has the state in
   `heat_limit`, and a cloud pod sends it as `heat` in the `efuse.event` frame of eFuse 2.
 
 ---
