@@ -142,6 +142,12 @@ static int map_w25q(void)
     c.DQSMode            = HAL_XSPI_DQS_DISABLE;
     c.SIOOMode           = HAL_XSPI_SIOO_INST_EVERY_CMD;
     if (HAL_XSPI_Command(h, &c, HAL_XSPI_TIMEOUT_DEFAULT_VALUE) != HAL_OK) return -1;
+    /* HAL_XSPI_MemoryMapped() wants the write command configured too, or it refuses the mode.
+       Nothing writes through the map; page program without a write enable is ignored by the W25Q. */
+    c.OperationType = HAL_XSPI_OPTYPE_WRITE_CFG;
+    c.Instruction   = 0x02u;
+    c.DummyCycles   = 0;
+    if (HAL_XSPI_Command(h, &c, HAL_XSPI_TIMEOUT_DEFAULT_VALUE) != HAL_OK) return -1;
     XSPI_MemoryMappedTypeDef mm = {0};
     mm.TimeOutActivation  = HAL_XSPI_TIMEOUT_COUNTER_ENABLE;   /* release NCS when the CPU idles */
     mm.TimeoutPeriodClock = 0x20u;
