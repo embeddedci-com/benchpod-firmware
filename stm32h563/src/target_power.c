@@ -117,10 +117,15 @@ void target_power_init(void)
            PWR_ADDR);
 }
 
+static target_power_gate_fn enable_gate;
+void target_power_set_gate(target_power_gate_fn fn) { enable_gate = fn; }
+bool target_power_blocked(int efuse) { return enable_gate && enable_gate(efuse); }
+
 int target_power_enable(int efuse, bool on)
 {
     int idx = efuse_index(efuse);
     if (idx < 0) return -1;
+    if (on && target_power_blocked(efuse)) return TARGET_POWER_BLOCKED;
     if (tca9554_write_pin(PWR_ADDR, efuses[idx].en, on) != 0) return -1;
     enabled_state[idx] = on;   /* the status LED shows it (status_led.h) */
     /* Notify only on a confirmed EN change (I2C write succeeded).  Report the
@@ -143,12 +148,32 @@ void target_power_split_done(int efuse, bool on)
     if (idx < 0) return;
     enabled_state[idx] = on;
     notify_pending[idx] = true;
+    if (on && target_power_blocked(efuse)) {   /* the write went out before the block: off at the next poll */
+        pending[idx].armed = true;
+        pending[idx].on = false;
+        pending[idx].at = make_timeout_time_ms(0);
+    }
+}
+
+void target_power_notify(int efuse)
+{
+    const int idx = efuse_index(efuse);
+    if (idx >= 0) notify_pending[idx] = true;
+}
+
+bool target_power_en_driven(int efuse)
+{
+    const int idx = efuse_index(efuse);
+    uint8_t out = 0;
+    if (idx < 0 || tca9554_read_reg(PWR_ADDR, TCA_REG_OUTPUT, &out) != 0) return false;
+    return (out >> efuses[idx].en) & 1u;
 }
 
 int target_power_schedule(int efuse, bool on, uint32_t delay_ms)
 {
     int idx = efuse_index(efuse);
     if (idx < 0) return -1;
+    if (on && target_power_blocked(efuse)) return TARGET_POWER_BLOCKED;
     if (delay_ms == 0) {
         /* Cancel queued ON even if the immediate write fails. Preserve a
            scheduled shutdown until its replacement actually succeeds. */

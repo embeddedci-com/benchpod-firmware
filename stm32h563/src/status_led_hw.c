@@ -3,6 +3,7 @@
 #include "status_led.h"
 
 #include "boot_guard.h"
+#include "ext_heat.h"
 #include "command_handler_internal.h"   /* heavy_or_claimed */
 #include "ice40_flash.h"
 #include "ota.h"
@@ -50,11 +51,13 @@ void status_led_service(void) {
     bool on1 = false, on2 = false, flt1 = false, flt2 = false;
     (void)target_power_get_cached(1, &on1, &flt1);
     (void)target_power_get_cached(2, &on2, &flt2);
+    const ext_heat_t *eh = ext_heat_get();
+    const bool hot = eh && (eh->state == EXT_HEAT_WARNING || eh->blocked);
     const ota_state_t o = ota_get_state();
     status_led_in_t in = {
         .boot_done   = s_boot_done,
         .hw_ok       = !boot_guard_skip_hw() && ice40_is_configured() && signal_engine_psram_operable(),
-        .power_fault = flt1 || flt2,
+        .power_fault = flt1 || flt2 || hot,
         .power_on    = on1 || on2,
         .updating    = o == OTA_RECEIVING || o == OTA_VERIFIED || o == OTA_APPLYING,
         .busy        = heavy_or_claimed(),

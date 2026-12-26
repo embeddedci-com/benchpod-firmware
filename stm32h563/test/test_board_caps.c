@@ -140,6 +140,7 @@ static void test_rev_gates(void)
         const board_caps_t c = board_caps_for_rev(r);
         CHECK(r >= BOARD_REV_V3 ? caps_v3(c) : caps_v2(c), "rev %d v3 gates", r);
         CHECK(c.dac_quad == (r == BOARD_REV_V3R2), "rev %d dac_quad", r);
+        CHECK(c.ext_heat == (r == BOARD_REV_V3), "rev %d ext_heat", r);
         const board_cal_set_t want = r == BOARD_REV_V3R2 ? BOARD_CAL_V3R2
                                    : (r == BOARD_REV_V3 || r == BOARD_REV_V4 || r == BOARD_REV_V4R1) ? BOARD_CAL_V3 : BOARD_CAL_V2;
         CHECK(c.cal_set == want, "rev %d cal_set %d, want %d", r, c.cal_set, want);
