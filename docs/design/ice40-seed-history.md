@@ -1199,7 +1199,7 @@ The SPI target's status tells how often its write count went round (emulation im
 macOS Yosys 0.71 (loop seeds 1–48, deep 1–24, emu 1–32) against the Linux
 [seeds 1–64](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/52137127337)
 ([emu](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/52140184068)).
-Emulation passes 19 of 32 on macOS and 41 of 64 on Linux; before the wrap count its pin was seed 15.
+Emulation passes 19 of 32 on macOS and 45 of 64 on Linux; before the wrap count its pin was seed 15.
 Loop passes 31 of 48 on macOS (v78: 14 of 64); 36 of 64 on Linux.
 
 What it took:
