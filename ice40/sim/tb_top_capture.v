@@ -198,6 +198,8 @@ module tb_top_capture;
     localparam DAC_PA = 40, DAC_PB = 4, DAC_NF = 3*DAC_PB + 2;
     integer    dac_bits = 0, dac_nfr = 0, dac_rec = 0, dac_in_frame = 0;
     reg [23:0] dac_sh = 24'd0;
+    reg [15:0] dac_held = 16'd0;               // what the DAC holds: the last whole frame
+    integer    slot_sent = 0;                  // frames since slot_rec was set (below)
     reg [15:0] dac_fr [0:63];
     reg [23:0] dac_fr24 [0:63];                // the whole frame, control byte included (v49)
     always @(negedge dac_sync) dac_bits = 0;
@@ -205,6 +207,7 @@ module tb_top_capture;
     always @(negedge dac_sclk) if (dac_in_frame) begin
         dac_sh   = {dac_sh[22:0], dac_din};
         dac_bits = dac_bits + 1;
+        if (dac_bits == 24) begin dac_held = dac_sh[15:0]; slot_sent = slot_sent + 1; end
         if (dac_bits == 24 && dac_rec) begin
             if (dac_nfr < 64) begin dac_fr[dac_nfr] = dac_sh[15:0]; dac_fr24[dac_nfr] = dac_sh; end
             dac_nfr = dac_nfr + 1;
@@ -255,6 +258,24 @@ module tb_top_capture;
         end
     endtask
 
+    // The loop checks (v79): a steady loop sends no frames, so record what the DAC HOLDS at the end of
+    // each stream slot (the engine's `fe`, plus the pads' and the frame end's few clk) into dac_fr.
+    reg         slot_rec = 1'b0;
+    reg  [3:0]  slot_fe = 4'd0;
+    always @(posedge clk48) begin
+        slot_fe <= {slot_fe[2:0], dut.dac_i.fe};
+        if (slot_rec && slot_fe[3]) begin
+            if (dac_nfr < 64) dac_fr[dac_nfr] = dac_held;
+            dac_nfr = dac_nfr + 1;
+        end
+    end
+    task record_dac_slots;
+        integer t; begin
+            dac_nfr = 0; slot_sent = 0; slot_rec = 1; t = 0;
+            while (dac_nfr < DAC_NF && t < 4000) begin #100; t = t + 1; end
+            slot_rec = 0;
+        end
+    endtask
     // Record DAC frames from now until DAC_NF have been decoded (or a timeout).
     task record_dac_frames;
         integer t; begin
@@ -263,19 +284,22 @@ module tb_top_capture;
             dac_rec = 0;
         end
     endtask
-    // LIVE update while the loop runs (v38): record frames, send the command mid-stream, keep
-    // recording.  Every frame must be the old or the new value (none torn, none from a half-
+    // LIVE update while the loop runs (v38): record slots, send the command mid-stream, keep
+    // recording.  Every slot's DAC value must be the old or the new value (none torn, none from a half-
     // crossed parameter), the stream must start old and end new, and switch exactly once.
     task check_live(input [8*10-1:0] what, input [15:0] vold, input [15:0] vnew, input integer op,
                     input [15:0] a0, input [15:0] a1);
         integer k, t, sw, bad, n; begin
-            dac_nfr = 0; dac_rec = 1; t = 0;
+            dac_nfr = 0; slot_sent = 0; slot_rec = 1; t = 0;
             while (dac_nfr < 4 && t < 4000) begin #100; t = t + 1; end
             if (op == 0) cmd_start_loop(16'h7FFF, a0, a1, 16'd16);   // re-arm while armed
             else         cmd_loop_src(8'd1, a0, 16'd0);              // step the fixed input
             t = 0;
             while (dac_nfr < 64 && t < 8000) begin #100; t = t + 1; end
-            dac_rec = 0;
+            slot_rec = 0;
+            // one frame for the change; a re-arm is a start, which also sends the value it starts on
+            if (slot_sent < 1 || slot_sent > (op == 0 ? 2 : 1)) begin
+                $display("FAIL %0s: %0d frames for one change of value", what, slot_sent); errors = errors + 1; end
             n = (dac_nfr < 64) ? dac_nfr : 64;
             sw = 0; bad = 0;
             for (k = 0; k < n; k = k + 1) begin
@@ -290,7 +314,7 @@ module tb_top_capture;
                          what, n, dac_fr[0], dac_fr[n-1], sw, vold, vnew);
                 errors = errors + 1;
             end
-            $display("  [loop]   %0s: %0d frames, %04h -> %04h, switched once", what, n, vold, vnew);
+            $display("  [loop]   %0s: %0d slots, %04h -> %04h, switched once, %0d frame(s)", what, n, vold, vnew, slot_sent);
         end
     endtask
     // The first DAC_NF recorded frames must be base + (k % per), or all `base` when per == 0.
@@ -934,12 +958,12 @@ module tb_top_capture;
         cmd_load_wave16(DAC_PB, 16'h4000);            // curve entry 0 (the index for input 0) defined
         cmd_loop_src(8'd1, 16'd0, 16'd0);             // fixed input 0, no sweep
         cmd_start_loop(16'h7FFF, 16'h1234, 16'h1234, 16'd16);
-        record_dac_frames;
+        record_dac_slots;
         check_tlm("armed", 16'h1234, 16'h0000, 1'b0);
         cmd_op0(8'h12); #1000;
         check_dac_frames("loop arm", 0, 16'h1234);
         cmd_start_loop(16'h7FFF, 16'h5678, 16'h5678, 16'd16);
-        record_dac_frames;
+        record_dac_slots;
         cmd_op0(8'h12); #1000;
         check_dac_frames("loop rearm", 0, 16'h5678);
         $display("  [loop]   arm -> %04h, re-arm -> first frames %04h %04h %04h",

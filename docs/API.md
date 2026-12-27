@@ -5908,7 +5908,7 @@ toward it. `dac_stop` disarms the loop.
 | `curve` | string (base64url) | the curve already loaded | 16-bit little-endian points; the firmware stretches a short curve to the 2048-entry table |
 | `k` | integer | `8192` | Loop gain, Q15 (clamped to 32767) |
 | `vmin`, `vmax` | integer 0..65535 | `0`, `65535` | Output clamp in DAC codes; `vmin > vmax` is refused |
-| `tick_div` | integer | `64` | Loop tick divider (clamped to at least 8). A tick takes `tick_div` + 11 clocks of 48 MHz: 640 kHz at the default. The DAC takes the output at its full rate whatever the tick; the ADC converts four times a tick, up to 400 kS/s |
+| `tick_div` | integer | `64` | Loop tick divider (clamped to at least 8). A tick takes `tick_div` + 11 clocks of 48 MHz: 640 kHz at the default. The DAC takes the output at its full rate whatever the tick; the ADC converts four times a tick, up to 400 kS/s. A slower ADC capture during the loop keeps the ADC at the loop's rate and stores only the readings it needs (gateware v79; before that, the loop got its input at the capture's rate until the capture ended). The rate `capture_dual` reports can then differ from the request by up to 1% |
 | `source` | string | `"adc"` | Gateware v29+: `"adc"` (closed loop), `"fixed"` (hold `input`) or `"sweep"` (add `step` every tick) |
 | `input`, `step` | integer | `0` | The fixed input and the sweep step for the open-loop sources |
 | `in_mv_per_unit`, `in_mv_at_zero`, `in_min`, `in_max`, `in_trip` | number | none | Gateware v30+ input map in engineering units; `in_trip` parks the output at `vmin` past that level |

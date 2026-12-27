@@ -259,12 +259,13 @@ static struct {
     bool     loop;      /* the control loop is armed... */
     uint8_t  loop_src;  /* ...with this input (kept by the gateware across arms, 0 = the ADC) */
     uint16_t loop_tick; /* ...and this tick_div */
+    uint16_t skip;      /* ADC_DECIM: conversions a capture drops after each stored one */
 #if defined(BENCHPOD_EMI_TEST)
     bool     off;       /* `emi adcidle off`: the rate stays as the last capture left it */
 #endif
 } s_adc_idle;
 static void adc_idle_unknown(void) { s_adc_idle.div = 0; s_adc_idle.used_ms = HAL_GetTick(); }
-void adc_idle_reconfigured(void) { adc_idle_unknown(); s_adc_idle.loop = false; s_adc_idle.loop_src = 0; }
+void adc_idle_reconfigured(void) { adc_idle_unknown(); s_adc_idle.loop = false; s_adc_idle.loop_src = 0; s_adc_idle.skip = 0; }
 static void adc_idle_note(uint8_t cmd, const uint8_t *a, size_t n) {
     switch (cmd) {
     case CMD_CAPTURE:
@@ -450,6 +451,11 @@ static uint32_t adc_min_divider(void) {
     return gw_caps()->exact_cap_divider ? ADC_DEFAULT_DIV : ADC_DEFAULT_DIV + 1u;
 }
 
+/* The divider a running control loop needs from the ADC, 0 = none reads it. */
+static uint32_t adc_loop_want(void) {
+    return adc_loop_div(s_adc_idle.loop, s_adc_idle.loop_src == 0u, s_adc_idle.loop_tick, adc_min_divider());
+}
+
 /* divider_from_rate_hz against the ADC capture clock (see adc_capture_hz).  Returns
    the sample PERIOD in clocks; encode it with cap_divider_wire() when sending. */
 static uint32_t adc_divider_from_rate_hz(float sample_rate_hz) {
@@ -460,6 +466,28 @@ static uint32_t adc_divider_from_rate_hz(float sample_rate_hz) {
     if (d < min)   d = min;
     if (d > 65535) d = 65535;
     return d;
+}
+
+/* The same for a capture that reports its rate: during a loop that reads the ADC, at most 1 % off when
+   the period cannot be split otherwise. Not for one that does not report it (`capture`): a period with
+   no split then runs as it is, and the loop gets its input at the capture's rate. */
+static uint32_t adc_divider_reported(float sample_rate_hz) {
+    const uint32_t d = adc_divider_from_rate_hz(sample_rate_hz);
+    return gw_caps()->adc_decim ? adc_decim_period(d, adc_loop_want(), adc_min_divider()) : d;
+}
+
+/* Before an ADC capture command: `period` split into the conversion period (returned, for the command)
+   and the conversions to drop. Without a loop that reads the ADC nothing is dropped. */
+static uint32_t adc_decim_set(uint32_t period) {
+    if (!gw_caps()->adc_decim) return period;
+    const uint32_t n = adc_decim_for(period, adc_loop_want(), adc_min_divider());
+    const uint16_t skip = (uint16_t)(n - 1u);
+    if (skip != s_adc_idle.skip) {
+        const uint8_t a[2] = { (uint8_t)skip, (uint8_t)(skip >> 8) };
+        if (spi_cmd_write(CMD_ADC_DECIM, a, sizeof(a)) != 0) return period;
+        s_adc_idle.skip = skip;
+    }
+    return period / n;
 }
 
 /* ---- Waveform fill (unchanged from the old PIO-based impl) --------------- */
@@ -670,6 +698,7 @@ static int fpga_start_measure(uint32_t samples, uint32_t dac_div, uint32_t cap_d
 static void fpga_capture_cmd(uint32_t adc_count, uint32_t adc_period,
                              uint32_t la_count, uint32_t la_period) {
     capture_regions_dirty(adc_count, la_count);
+    if (adc_count) adc_period = adc_decim_set(adc_period);
     uint16_t adc_wire = cap_divider_wire(adc_period, s_fpga_version);
     uint16_t la_wire  = la_divider_wire(la_period,   s_fpga_version);
     uint8_t args[10] = {
@@ -1796,10 +1825,7 @@ void adc_idle_poll(void) {
 #if defined(BENCHPOD_EMI_TEST)
     if (s_adc_idle.off) return;
 #endif
-    const uint32_t want = adc_idle_want(s_adc_idle.div,
-                                        adc_loop_div(s_adc_idle.loop, s_adc_idle.loop_src == 0u,
-                                                     s_adc_idle.loop_tick, adc_min_divider()),
-                                        HAL_GetTick(), s_adc_idle.used_ms);
+    const uint32_t want = adc_idle_want(s_adc_idle.div, adc_loop_want(), HAL_GetTick(), s_adc_idle.used_ms);
     if (want) (void)adc_rate_set(want);
 }
 
@@ -2395,6 +2421,7 @@ unsigned adc_seq_frame(uint8_t out[12]) {
 
 void adc_seq_arm(void) {
     const uint32_t divider = adc_divider_from_rate_hz(0.0f);
+    (void)adc_decim_set(0u);   /* the run's own command stores every conversion */
     adc_cap_arm(ADC_SEQ_SAMPLES);
     cotrig_consume();   /* before the command here: nothing runs between them */
     adc_idle_unknown();   /* the run writes the command itself */
@@ -2411,7 +2438,7 @@ int adc_capture_psram_start(size_t samples, float sample_rate_hz) {
        the ADC producer (LA off), the dual writer streams it to the ADC region (FPGA_PSRAM_ADC_BASE). */
     adc_cap_arm(samples);
     uint8_t b[11];
-    const unsigned n = adc_cap_cmd(b, samples, divider);
+    const unsigned n = adc_cap_cmd(b, samples, adc_decim_set(divider));
     capture_regions_dirty((uint32_t)samples, 0u);
     spi_cmd_write(b[0], b + 1, n - 1u);
     cotrig_consume();
@@ -2856,6 +2883,7 @@ int fpga_dual_capture_start(uint32_t adc_count, uint16_t adc_div,
    ADC sentinel, the bus to the iCE40. After: the co-triggered DAC start taken, the deadline. */
 void fpga_seq_capture_arm(uint32_t adc_count, uint32_t la_count) {
     s_cap_overflowed = false;
+    if (adc_count) (void)adc_decim_set(0u);   /* the run's own command stores every conversion */
     capture_regions_dirty(adc_count, la_count);
     psram_bus_acquire();
     if (adc_count) psram_write(s_adc_cap_base, (const uint8_t *)CAP_NOWRITE_SENTINEL, sizeof(CAP_NOWRITE_SENTINEL));
@@ -2880,7 +2908,7 @@ int fpga_dual_change_start(uint32_t adc_count, float adc_req_hz, size_t la_sampl
     if (!gw_caps()->la_change || k == 0 || la_samples == 0) return -1;
     if (adc_count > ADC_CAP_MAX_SAMPLES) return -1;
     if (adc_count && adc_module_off()) return SE_ERR_MODULE_OFF;
-    uint32_t ad = adc_count ? adc_divider_from_rate_hz(adc_req_hz) : 2u;
+    uint32_t ad = adc_count ? adc_divider_reported(adc_req_hz) : 2u;
     if (ad < 2u) ad = 2u;
     if (ad > 65535u) ad = 65535u;
     if (adc_rate_hz) *adc_rate_hz = (float)adc_capture_hz() / (float)ad;
@@ -2894,7 +2922,7 @@ int fpga_dual_change_start(uint32_t adc_count, float adc_req_hz, size_t la_sampl
     if (adc_count) psram_write(s_adc_cap_base, (const uint8_t *)CAP_NOWRITE_SENTINEL, sizeof(CAP_NOWRITE_SENTINEL));
     psram_bus_release();
     psram_bus_handover();
-    uint16_t adc_wire = cap_divider_wire(ad, s_fpga_version);
+    uint16_t adc_wire = cap_divider_wire(adc_count ? adc_decim_set(ad) : ad, s_fpga_version);
     uint8_t args[10] = {
         (uint8_t)adc_count, (uint8_t)(adc_count >> 8), (uint8_t)(adc_count >> 16),
         (uint8_t)adc_wire,  (uint8_t)(adc_wire  >> 8),
@@ -2949,7 +2977,7 @@ int fpga_dual_capture(uint16_t *out_adc, uint16_t adc_count, uint16_t adc_div,
 int fpga_dual_capture_start_hz(uint32_t adc_samples, float adc_req_hz,
                                uint32_t la_samples, float la_req_hz,
                                float *adc_rate_hz, float *la_rate_hz) {
-    uint32_t ad = adc_samples ? adc_divider_from_rate_hz(adc_req_hz) : 2u;
+    uint32_t ad = adc_samples ? adc_divider_reported(adc_req_hz) : 2u;
     uint32_t ld = la_samples  ? divider_from_rate_hz(la_req_hz)      : 2u;
     if (ad < 2u) ad = 2u;
     if (ad > 65535u) ad = 65535u;

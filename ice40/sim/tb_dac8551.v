@@ -40,12 +40,17 @@ module tb_dac8551;
     initial begin wave[0] = 8'h34; wave[1] = 8'h12; wave[2] = 8'h78; wave[3] = 8'h56; end
     always @(posedge clk) wdata <= wave[waddr];
 
+    // the stream: words A5A5, 5A5A, ... (v79: a repeated word sends no frame; tb_dac_repeat covers that)
+    reg  [1:0] spop = 2'd0;
+    always @(posedge clk) if (start) spop <= 2'd0; else if (strm_pop) spop <= spop + 2'd1;
+    wire [7:0] strm_byte = spop[1] ? 8'h5A : 8'hA5;
+
     dac8551_engine #(.ADDR_W(12)) dut (
         .clk(clk), .rst(rst), .start(start), .stop(stop),
         .period_samples(period), .divider(divider),
         .ctrl(8'h00), .sclk24(TB_M24), .wr_req(1'b0), .wr_frame(24'd0),
         .wave_addr(waddr), .wave_data(wdata),
-        .psram_mode(psram_mode), .strm_data(8'hA5), .strm_valid(1'b1), .strm_pop(strm_pop),
+        .psram_mode(psram_mode), .strm_data(strm_byte), .strm_valid(1'b1), .strm_pop(strm_pop),
         .dac_sync(sync_e), .sclk_a(sclk_a), .sclk_b(sclk_b), .din_a(din_a), .din_b(din_b), .running(running)
     );
     dac_pads pads (.clk48(clk), .sync(sync_e), .sclk_a(sclk_a), .sclk_b(sclk_b), .din_a(din_a), .din_b(din_b),
@@ -148,7 +153,7 @@ module tb_dac8551;
             wait (dut.st == 3'd0);
             @(negedge clk) stop = 1; @(negedge clk) stop = 0;
             for (k = 0; k < 6; k = k + 1) begin
-                want = psm ? 24'h00A5A5 : ((k % 2) ? 24'h005678 : 24'h001234);
+                want = psm ? ((k % 2) ? 24'h005A5A : 24'h00A5A5) : ((k % 2) ? 24'h005678 : 24'h001234);
                 if (frames[k] !== want) begin
                     $display("FAIL div=%0d psram=%0d: frame %0d = %06h, want %06h", div, psm, k, frames[k], want);
                     errors = errors + 1;
@@ -170,7 +175,7 @@ module tb_dac8551;
         run_case(4, 0); run_case(0, 0); run_case(1, 0); run_case(2, 0); run_case(3, 0); run_case(8, 0);
         run_case(2, 1); run_case(8, 1);
         if (errors == 0)
-            $display("PASS tb_dac8551: frames 001234/005678 (BRAM) + 00a5a5 (stream); t2-t9 on the pins (high %0d-%0d, low >= %0d, t9 >= %0d halves) and max(div,4)+%0d clk/sample for div 0,1,2,3,4,8 (sclk24=%0d)", min_hi, max_hi, min_lo, min_t9, TB_OVH, TB_M24);
+            $display("PASS tb_dac8551: frames 001234/005678 (BRAM) + 00a5a5/005a5a (stream); t2-t9 on the pins (high %0d-%0d, low >= %0d, t9 >= %0d halves) and max(div,4)+%0d clk/sample for div 0,1,2,3,4,8 (sclk24=%0d)", min_hi, max_hi, min_lo, min_t9, TB_OVH, TB_M24);
         else
             $display("FAIL tb_dac8551: %0d error(s)", errors);
         $finish;

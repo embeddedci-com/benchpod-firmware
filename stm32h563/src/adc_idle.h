@@ -38,4 +38,34 @@ static inline uint32_t adc_idle_want(uint32_t cur, uint32_t loop_div, uint32_t n
     return ADC_IDLE_DIV;
 }
 
+/* A capture slower than the loop needs the ADC (gateware v79, ADC_DECIM): the ADC converts every
+   period / n clocks and the capture stores one conversion of n, so the loop keeps its input rate and
+   sample i keeps its time. */
+#define ADC_DECIM_MAX      4096u    /* the skip field is 12 bits */
+
+/* The n for a capture at `period`. It always divides the period exactly, so the capture's timebase does
+   not change: the smallest n that gives the loop its rate, else the largest below it. 1 = store every
+   conversion (no loop reads the ADC, or the capture is fast enough). */
+static inline uint32_t adc_decim_for(uint32_t period, uint32_t loop_div, uint32_t fast) {
+    if (!loop_div || period <= loop_div) return 1u;
+    const uint32_t need = (period + loop_div - 1u) / loop_div;
+    uint32_t n;
+    for (n = need; n <= ADC_DECIM_MAX && period / n >= fast; n++) if (period % n == 0u) return n;
+    for (n = need - 1u; n > 1u; n--) if (period % n == 0u && period / n >= fast) return n;
+    return 1u;
+}
+
+/* The period to use for a requested one: the nearest within 1 % that gives the loop at least 2/3 of the
+   rate it wants (a prime period has no n), else the requested one. The capture reports the rate it
+   really runs at. */
+static inline uint32_t adc_decim_period(uint32_t period, uint32_t loop_div, uint32_t fast) {
+    if (!loop_div || period <= loop_div) return period;
+    for (uint32_t k = 0; k * 100u <= period; k++) {
+        const uint32_t lo = period - k, hi = period + k;
+        if (2u * lo <= 3u * loop_div * adc_decim_for(lo, loop_div, fast)) return lo;
+        if (hi <= 65535u && 2u * hi <= 3u * loop_div * adc_decim_for(hi, loop_div, fast)) return hi;
+    }
+    return period;
+}
+
 #endif /* ADC_IDLE_H */

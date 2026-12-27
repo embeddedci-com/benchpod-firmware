@@ -35,6 +35,27 @@ int main(void) {
     CHECK(adc_loop_div(false, true, 64u, F) == 0u);
     CHECK(adc_idle_want(F, adc_loop_div(true, false, 64u, F), 200u, 100u) == ADC_IDLE_DIV);
     CHECK(adc_idle_want(F, adc_loop_div(true, true, 1900u, F), 100u, 100u) == 238u);
+    /* A slow capture during a loop: the ADC keeps the loop's rate, and the capture's period is exact. */
+    CHECK(adc_decim_for(24000u, F, F) == 400u);            /* 1 kS/s at the default tick */
+    CHECK(adc_decim_for(24000u, 238u, F) == 120u);         /* 200-clock conversions */
+    CHECK(adc_decim_for(60u, F, F) == 1u && adc_decim_for(240u, 8193u, F) == 1u);
+    CHECK(adc_decim_for(24000u, 0u, F) == 1u);             /* no loop: the capture alone sets the rate */
+    CHECK(adc_decim_period(100u, F, F) == 100u);           /* 240 kS/s asked: not halved for the loop */
+    CHECK(adc_decim_for(150u, F, F) == 2u);                /* 75-clock conversions */
+    CHECK(adc_decim_period(23993u, F, F) != 23993u);       /* a prime */
+    for (uint32_t lt = 0; lt < 6u; lt++) {
+        const uint32_t ticks[6] = { 8u, 64u, 500u, 1900u, 20000u, 65535u };
+        const uint32_t ld = adc_loop_div(true, true, ticks[lt], F);
+        for (uint32_t p = 54u; p <= 65535u; p++) {
+            const uint32_t q = adc_decim_period(p, ld, F), n = adc_decim_for(q, ld, F);
+            CHECK(q >= 54u && q <= 65535u && n >= 1u && n <= ADC_DECIM_MAX && q % n == 0u);
+            CHECK((q > p ? q - p : p - q) * 100u <= p);
+            CHECK(adc_decim_period(q, ld, F) == q);        /* what was reported is what runs */
+            if (p <= ld) { CHECK(q == p && n == 1u); continue; }
+            CHECK(q / n >= F && q / n < 2u * ld);          /* never below half the wanted rate */
+            if (p >= 2u * ld) CHECK(2u * (q / n) <= 3u * ld);
+        }
+    }
     /* The millisecond counter wraps. */
     CHECK(adc_idle_want(F, 0u, 2u, 0xFFFFFFFEu) == 0u);
     CHECK(adc_idle_want(F, 0u, 3u, 0xFFFFFFFEu) == ADC_IDLE_DIV);

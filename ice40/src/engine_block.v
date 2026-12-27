@@ -94,6 +94,7 @@ module engine_block #(
     output wire [63:0]  loop_arm_cfg,
     output wire         loop_src_stb,     // OP_DAC_LOOP_SRC (v29): {step, fixed, src}
     output wire [33:0]  loop_src_cfg,
+    output wire         adc_decim_stb,    // OP_ADC_DECIM (v79): skip on loop_arm_cfg[63:48]
     output wire         loop_inmap_stb,   // OP_DAC_LOOP_INMAP (v30): {trip_en, map_en, trip, gain, zero}
     output wire [44:0]  loop_inmap_cfg,
     input  wire         loop_tripped,     // latched over-range trip -> STATUS bit 6
@@ -241,6 +242,7 @@ module engine_block #(
         .dac_loop_mode(dac_loop_mode),
         .loop_arm_stb(loop_arm_stb),     .loop_arm_cfg(loop_arm_cfg),
         .loop_src_stb(loop_src_stb),     .loop_src_cfg(loop_src_cfg),
+        .adc_decim_stb(adc_decim_stb),
         .loop_inmap_stb(loop_inmap_stb), .loop_inmap_cfg(loop_inmap_cfg),
         .loop_tripped(loop_tripped),
         .cap_start(cap_start), .cap_count(cap_count), .cap_divider(cap_divider),

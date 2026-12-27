@@ -104,6 +104,8 @@ module cmd_dispatch #(
     // the BENCH (what the ADC is wired to), which does not change when a curve does.  All
     // zero = the v29 behaviour (legacy `in >> SHIFT` index, no trip, no slew bound), so a
     // client that never sends this is bit-for-bit unchanged.
+    // ADC_DECIM (0x1D, v79): [skip(2)], on loop_arm_cfg[63:48] (the last two payload bytes).
+    output wire              adc_decim_stb,
     output wire              loop_inmap_stb,
     output wire [44:0]       loop_inmap_cfg,  // {trip_en, map_en, in_trip(11), in_gain (signed Q15), in_zero}
 
@@ -376,8 +378,9 @@ module cmd_dispatch #(
     // exactly one opcode of its set.  The sim-only checks below fail every bench otherwise.
 `define CD_START_DAC           8'b?00?_?00?    // 0x11
 `define CD_DAC_LOOP_SRC        8'b?0??_1?1?    // 0x1A
-`define CD_DAC_LOOP_INMAP      8'b?0??_11??    // 0x1C (loop image only)
-`define CD_START_DAC_LOOP      8'b?0?1_?1?1    // 0x15
+`define CD_DAC_LOOP_INMAP      8'b?0??_11?0    // 0x1C (loop image only)
+`define CD_ADC_DECIM           8'b?0??_11?1    // 0x1D (v79, loop image only)
+`define CD_START_DAC_LOOP      8'b?0?1_01?1    // 0x15
 `define CD_GPIO_SET            8'b??00_0?00    // 0x40 (bit 3 apart from STROBE_EDGE)
 `define CD_STROBE_EDGE         8'b??00_1???    // 0x48 (v70)
 `define CD_SET_LED             8'b?1??_?01?    // 0x42
@@ -421,15 +424,15 @@ module cmd_dispatch #(
 `define CD_I2C_READ_LOG        8'b??1?_??0?    // 0x79
 
 `ifndef SYNTHESIS
-    localparam N_COLLECT = 30, N_STREAM = 14;
+    localparam N_COLLECT = 31, N_STREAM = 14;
     localparam [N_COLLECT*8-1:0] COLLECT_OPS = {
-        OP_START_DAC, OP_DAC_LOOP_SRC, OP_DAC_LOOP_INMAP, OP_START_DAC_LOOP, OP_GPIO_SET, OP_STROBE_EDGE, OP_SET_LED,
+        OP_START_DAC, OP_DAC_LOOP_SRC, OP_DAC_LOOP_INMAP, OP_ADC_DECIM, OP_START_DAC_LOOP, OP_GPIO_SET, OP_STROBE_EDGE, OP_SET_LED,
         OP_CAPTURE_TEST, OP_PSRAM_CS, OP_SWD_ARM, OP_SPI_ARM, OP_SPI_CS, OP_SWD_QCONFIG, OP_GPIO_STEP,
         OP_CAPTURE, OP_SET_CAPTURE_BASES, OP_START_DAC_PSRAM, OP_SET_DAC_STOP_AFTER, OP_SET_TRIGGER,
         OP_DAC_CTRL, OP_I2C_CONFIG, OP_UART_CONFIG, OP_UART2_CONFIG, OP_UART_CONFIG2,
         OP_I2C_DISABLE, OP_I2C_TIMES, OP_I2C_DRDY, OP_EMU_PINMAP, OP_EMU_CONFIG, OP_SPIT_CONFIG };
     localparam [N_COLLECT*8-1:0] COLLECT_PATS = {
-        `CD_START_DAC, `CD_DAC_LOOP_SRC, `CD_DAC_LOOP_INMAP, `CD_START_DAC_LOOP, `CD_GPIO_SET, `CD_STROBE_EDGE, `CD_SET_LED,
+        `CD_START_DAC, `CD_DAC_LOOP_SRC, `CD_DAC_LOOP_INMAP, `CD_ADC_DECIM, `CD_START_DAC_LOOP, `CD_GPIO_SET, `CD_STROBE_EDGE, `CD_SET_LED,
         `CD_CAPTURE_TEST, `CD_PSRAM_CS, `CD_SWD_ARM, `CD_SPI_ARM, `CD_SPI_CS, `CD_SWD_QCONFIG, `CD_GPIO_STEP,
         `CD_CAPTURE, `CD_SET_CAPTURE_BASES, `CD_START_DAC_PSRAM, `CD_SET_DAC_STOP_AFTER, `CD_SET_TRIGGER,
         `CD_DAC_CTRL, `CD_I2C_CONFIG, `CD_UART_CONFIG, `CD_UART2_CONFIG, `CD_UART_CONFIG2,
@@ -643,9 +646,9 @@ module cmd_dispatch #(
 `ifdef HAS_DAC_LOOP
     cmd_loop_decode loop_dec_i (
         .clk(clk), .rst(rst), .col_last(col_last), .cmd(current_cmd),
-        .loop_arm_stb(loop_arm_stb), .loop_src_stb(loop_src_stb), .loop_inmap_stb(loop_inmap_stb));
+        .loop_arm_stb(loop_arm_stb), .loop_src_stb(loop_src_stb), .loop_inmap_stb(loop_inmap_stb), .adc_decim_stb(adc_decim_stb));
 `else
-    assign loop_arm_stb = 1'b0;  assign loop_src_stb = 1'b0;  assign loop_inmap_stb = 1'b0;
+    assign loop_arm_stb = 1'b0;  assign loop_src_stb = 1'b0;  assign loop_inmap_stb = 1'b0;  assign adc_decim_stb = 1'b0;
 `endif
 `ifdef HAS_EMULATION
     cmd_emu_decode emu_dec_i (
@@ -822,6 +825,7 @@ module cmd_dispatch #(
                             OP_DAC_LOOP_SRC: begin arg_rem[3:0] <= 4'd5; state <= S_COLLECT; end
                             // Loop INPUT MAP (v30): 7-byte, see cmd_loop_decode.
                             OP_DAC_LOOP_INMAP: begin arg_rem[3:0] <= 4'd7; state <= S_COLLECT; end
+                            OP_ADC_DECIM:    begin arg_rem[3:0] <= 4'd2; state <= S_COLLECT; end   // v79
 `endif
                             // DEEP DAC replay: 8-byte payload [base(3)][count(3)][div(2)];
                             // the waveform streams straight from PSRAM (up to 8 MB).
@@ -1345,15 +1349,17 @@ module cmd_loop_decode (
     input  wire [7:0] cmd,
     output reg        loop_arm_stb,    // START_DAC_LOOP  [k(2)][vmin(2)][vmax(2)][tick_div(2)]
     output reg        loop_src_stb,    // DAC_LOOP_SRC    [src][fixed(2)][step(2)]: the registers only
-    output reg        loop_inmap_stb   // DAC_LOOP_INMAP  [in_zero(2)][in_gain(2)][in_trip(2)][flags]
+    output reg        loop_inmap_stb,  // DAC_LOOP_INMAP  [in_zero(2)][in_gain(2)][in_trip(2)][flags]
+    output reg        adc_decim_stb    // ADC_DECIM       [skip(2)] (v79)
 );
     always @(posedge clk) begin
-        loop_arm_stb <= 1'b0;  loop_src_stb <= 1'b0;  loop_inmap_stb <= 1'b0;
+        loop_arm_stb <= 1'b0;  loop_src_stb <= 1'b0;  loop_inmap_stb <= 1'b0;  adc_decim_stb <= 1'b0;
         if (!rst && col_last) begin
             casez (cmd)
                 `CD_START_DAC_LOOP: loop_arm_stb   <= 1'b1;
                 `CD_DAC_LOOP_SRC:   loop_src_stb   <= 1'b1;
                 `CD_DAC_LOOP_INMAP: loop_inmap_stb <= 1'b1;
+                `CD_ADC_DECIM:      adc_decim_stb  <= 1'b1;
                 default: ;
             endcase
         end
@@ -1417,6 +1423,7 @@ endmodule
 `undef CD_START_DAC
 `undef CD_DAC_LOOP_SRC
 `undef CD_DAC_LOOP_INMAP
+`undef CD_ADC_DECIM
 `undef CD_START_DAC_LOOP
 `undef CD_GPIO_SET
 `undef CD_SET_LED

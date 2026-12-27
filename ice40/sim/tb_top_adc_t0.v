@@ -14,10 +14,14 @@
 //   * every captured interval, the first included, is the NEW divider, after a slow capture
 //     followed by a fast one and the other way round;
 //   * the same holds for a triggered capture (t0 = the trigger cycle);
+//   * v79, the loop image: with ADC_DECIM the ADC converts every `divider` clocks and the capture
+//     stores one of n, at the times (sample 0 and every interval) of a capture at n * divider;
+//     then n = 1 again;
 //   * an LA-only capture does not restart the engine (the loop image reads it live).
 // Runs on both images (make topadct0test).
 // ============================================================================
 `timescale 1ns/1ps
+`include "image_config.vh"
 module tb_top_adc_t0;
     reg clk48 = 1'b0;
     always #10 clk48 = ~clk48;
@@ -58,6 +62,10 @@ module tb_top_adc_t0;
             #(SPI_HALF); csn = 1'b1; #(4*SPI_HALF);
         end
     endtask
+    task cmd_decim(input [15:0] skip);
+        begin csn = 1'b0; #(SPI_HALF); spi_byte(8'h1D); spi_byte(skip[7:0]); spi_byte(skip[15:8]);
+              #(SPI_HALF); csn = 1'b1; #(4*SPI_HALF); end
+    endtask
     task cmd_set_trigger(input [7:0] ch, input [7:0] mode);
         begin
             csn = 1'b0; #(SPI_HALF);
@@ -70,6 +78,7 @@ module tb_top_adc_t0;
     // cnv_cyc: the cycle whose edge raised CNVST last; cnv_stb: that value at the last sample
     // strobe, i.e. the start of the conversion the strobe carries.  la_pad: the edge at which the
     // pad value the LA producer latched first was sampled (la_psram_capture's q1).
+    integer last_conv = -1, n_conv = 0, bad_conv = 0, conv_iv = 0;
     integer cyc = 0, t0_cyc = -1, cnv_cyc = -1, cnv_stb = -1, cnv_first = -1, la_pad = -1, restarts = 0;
     integer n_adc = 0, prev_adc = -1, bad_iv = 0, want_iv = 0;
     reg     cnv_q = 1'b0;
@@ -77,6 +86,11 @@ module tb_top_adc_t0;
         cyc = cyc + 1;
         if (dut.adc_cnvst && !cnv_q) cnv_cyc = cyc - 1;     // risen at the previous edge
         cnv_q <= dut.adc_cnvst;
+        if (dut.adc_sample_stb) begin
+            if (last_conv >= 0 && cyc - last_conv != conv_iv) bad_conv = bad_conv + 1;
+            last_conv = cyc; n_conv = n_conv + 1;
+        end
+        if (dut.adc_restart) begin last_conv = -1; n_conv = 0; bad_conv = 0; end
         if (dut.adc_restart) restarts = restarts + 1;
         // the strobe comes 58 clk after its conversion started, before the next one can start
         if (dut.adc_sample_stb) cnv_stb = cnv_cyc;
@@ -116,6 +130,23 @@ module tb_top_adc_t0;
         end
     endtask
 
+    // a capture at conversion period `div` storing one of n, against the LA at n * div
+    task run_decim(input [15:0] div, input integer n, input integer gap);
+        integer p; begin
+            p = div * n;
+            cmd_decim(n - 1);
+            want_iv = p; bad_iv = 0; conv_iv = div;
+            cmd_capture(24'd5, div, 24'd5, p);
+            #(gap + 5 * p * 40);
+            off = cnv_first - t0_cyc;
+            if (n_adc != 5 || off != p + off0 || bad_iv != 0 || cnv_first != la_pad || bad_conv != 0 || n_conv < 5 * n) begin
+                $display("FAIL decim %0d x %0d: %0d samples, first at t0+%0d (want %0d), %0d bad intervals, ADC %0d vs LA %0d, %0d conversions, %0d uneven",
+                         div, n, n_adc, off, p + off0, bad_iv, cnv_first, la_pad, n_conv, bad_conv);
+                errors = errors + 1;
+            end
+        end
+    endtask
+
     integer r0;
     initial begin
         #5000;
@@ -134,6 +165,23 @@ module tb_top_adc_t0;
             run_one("fast after slow", 16'd60,   60000  + i * 977, 1);
         end
         run_one("ADC only", 16'd240, 120000, 0);
+`ifdef HAS_DAC_LOOP
+        for (i = 0; i < 6; i = i + 1) run_decim(16'd60, 4, 9000 + i * 317);
+        run_decim(16'd60, 1, 9000);
+        run_decim(16'd200, 2, 9000);
+        run_decim(16'd60, 100, 9000);
+        run_decim(16'd61, 3, 9000);
+        cmd_decim(16'd0);
+        run_one("decim off", 16'd240, 120000, 1);
+        // sent while a capture runs, then the next capture uses it
+        cmd_capture(24'd200, 16'd60, 24'd5, 16'd60); cmd_decim(16'd7); #2000;
+        run_decim(16'd60, 8, 9000);
+        run_decim(16'd60, 1, 9000);
+        cmd_decim(16'd0);
+`else
+        cmd_decim(16'd3);                            // not in this image: ignored
+        run_one("decim ignored", 16'd240, 120000, 1);
+`endif
         // a triggered capture: t0 is the trigger cycle, long after the arm
         cmd_set_trigger(8'd0, 8'd1);                 // LA1 rising
         cmd_capture(24'd5, 16'd60, 24'd5, 16'd60);

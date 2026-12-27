@@ -156,6 +156,34 @@ module dac8551_engine #(
     // One flop like `running` was, so the enable cone did not grow (an OR of the three in the
     // enable cost the loop image ~10 MHz of clk48 on its pinned seed).
     reg              run_i;
+    // v79: a stream sample equal to the last one sent is not sent again.  The slot keeps its exact
+    // length (the FSM runs as for any frame), but SYNC stays high and SCLK and DIN stand still, so
+    // a flat waveform, a settled control loop or a held level leaves the pins quiet; the DAC holds
+    // its output by itself.  `sh` rotates instead of shifting, so after its 24 bits it holds the
+    // sent frame again, and that is what the next sample's bytes are compared with (no copy).
+    // `sent` = sh holds this stream's last frame, whole: cleared by a start, a stop, a reset and a
+    // static frame (which loads sh with another channel's value), so the sample after any of
+    // those always goes out.  `eq_lo` is the low byte's compare, registered one clk before the
+    // high byte's, which keeps the compare in front of SYNC at 8 bits.
+    reg              sent;
+    reg              eq_lo;
+    reg              mute;
+    wire             eq_hi_b = (wave_data == sh[15:8]);          // the BRAM's high byte, in S_LAT
+    wire             eq_hi_s = (strm_data == sh[15:8]);          // the stream's, in S_PHI
+    wire             rep_b   = sent & eq_lo & eq_hi_b & ~wfr;
+    wire             rep_s   = sent & eq_lo & eq_hi_s;
+    always @(posedge clk) begin
+        case (st)
+        S_RDHI:  eq_lo <= (wave_data == sh[7:0]);
+        S_PLO:   eq_lo <= (strm_data == sh[7:0]);
+        S_LAT:   mute  <= rep_b;
+        S_PHI:   mute  <= rep_s;
+        default: ;
+        endcase
+        if (rst | stop | start)               sent <= 1'b0;
+        else if (st == S_LAT)                 sent <= ~wfr;
+        else if (st == S_PHI && strm_valid)   sent <= 1'b1;   // not while the stream stalls: sh is still old
+    end
 
     always @(posedge clk) begin
         strm_pop <= 1'b0;                      // default: single-cycle pop pulse
@@ -202,20 +230,20 @@ module dac8551_engine #(
             S_PHI: begin
                 if (strm_valid) begin
                     strm_pop<=1'b1;
-                    dac_sync<=1'b0; st<=S_SHIFT;
+                    dac_sync<=rep_s; st<=S_SHIFT;
                 end
             end
             S_RDLO: st<=S_RDHI;                    // BRAM latency: addr now valid (wave_addr: below)
             S_RDHI: st<=S_LAT;                     // (lo captures the low byte)
             S_LAT: begin
-                dac_sync<=1'b0; st<=S_SHIFT;       // (sh loads {ctrl, high, low})
+                dac_sync<=rep_b; st<=S_SHIFT;      // (sh loads {ctrl, high, low})
             end
             S_SHIFT: begin
                 // v67: one bit per 3 clk, halves H H H L L L (see the header).
                 // (sh/bitc/last/q step in the datapath block below)
-                sclk_a <= q[0] | (q[1] & ~m24);           // 16 MHz: H H H L L L; 24 MHz: H H L L
-                sclk_b <= q[0];
-                if (q[0]) begin din_a <= sh[23]; din_b <= sh[23]; end
+                sclk_a <= (q[0] | (q[1] & ~m24)) & ~mute; // 16 MHz: H H H L L L; 24 MHz: H H L L
+                sclk_b <= q[0] & ~mute;
+                if (q[0] & ~mute) begin din_a <= sh[23]; din_b <= sh[23]; end
                 if (q_end & last)
                     // The 24th SCLK fall is in the middle of the q1 cycle; SYNC rises in
                     // S_IDLE one clk after this one (t7 = 1.5 clk), never on the fall itself.
@@ -289,7 +317,7 @@ module dac8551_engine #(
                 end
         S_SHIFT: begin
                     q <= q_end ? 3'b001 : {q[1:0], 1'b0};
-                    if (q[0]) sh <= {sh[22:0], 1'b0};              // the bit just put out
+                    if (q[0]) sh <= {sh[22:0], sh[23]};            // the bit just put out goes to the end (v79)
                     if (q_end) begin
                         bitc <= bitc + 5'd1;
                         last <= (bitc == 5'd22);                   // the next bit is the 24th

@@ -458,6 +458,14 @@ dac8554test:
 	@rm -f /tmp/$(PROJECT)_dac855424.vvp
 	@rm -f /tmp/$(PROJECT)_dac8554.vvp
 
+# A repeated stream sample sends no frame, keeps its slot length and is sent again when needed (v79).
+dacrepeattest:
+	iverilog -g2012 -o /tmp/$(PROJECT)_dacrep.vvp sim/tb_dac_repeat.v src/dac8551_engine.v src/dac_pads.v $(CELLS_SIM)
+	$(VVP) /tmp/$(PROJECT)_dacrep.vvp
+	iverilog -g2012 -DTB_SCLK24 -o /tmp/$(PROJECT)_dacrep24.vvp sim/tb_dac_repeat.v src/dac8551_engine.v src/dac_pads.v $(CELLS_SIM)
+	$(VVP) /tmp/$(PROJECT)_dacrep24.vvp
+	@rm -f /tmp/$(PROJECT)_dacrep.vvp /tmp/$(PROJECT)_dacrep24.vvp
+
 # Self-checking simulation of the DAC8551 waveform-loop terminal (sleft counter).
 daclooptest:
 	iverilog -g2012 -o /tmp/$(PROJECT)_dacloop.vvp \
@@ -722,7 +730,7 @@ releasetooltest:
 	python3 ../tools/test_ice40_release.py
 
 # Run simulation regressions and build the multiboot images.
-test: phaseskew timingstress timestamp48test i2cemutest uarttest cdctest dactest dac8554test daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topmodlowtest topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest topstrobetest jtagtest swimtest i2cmastertest check-protocol releasetooltest
+test: phaseskew timingstress timestamp48test i2cemutest uarttest cdctest dactest dac8554test dacrepeattest daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topmodlowtest topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest topstrobetest jtagtest swimtest i2cmastertest check-protocol releasetooltest
 	@echo "All gateware testbenches passed."
 
 clean:

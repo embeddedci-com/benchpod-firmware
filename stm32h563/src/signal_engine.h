@@ -647,6 +647,7 @@ size_t fpga_swd_feed_exact(const uint8_t *in, size_t len,
                                      Constants only for now: the STM8 flash protocol follows. */
 #define SWD_QUEUE_MIN_GW    45u
 #define BUS_MASTERS_SPLIT_MIN_GW 65u  /* v65: the emulation image has no bus masters (FPGA_FEATURE_BUS_MASTERS) */
+#define ADC_DECIM_MIN_GW    79u   /* v79: ADC_DECIM, a capture stores one of every n conversions (loop image) */
 #define STROBE_MIN_GW       70u   /* v70: STROBE_ARM / STROBE_STATUS / STROBE_EDGE, FPGA_FEATURE_STROBE */
 #define STROBE_EDGE_BUSY_MIN_GW 71u   /* v71: STROBE_EDGE bit 6 keeps the edge's timestamp, BUSY shows the latch */
 

@@ -17,6 +17,7 @@
 #define CMD_DAC_LOOP_IN_PROBE  0x1Bu
 #define CMD_FPGA_FEATURES      0x18u
 #define CMD_DAC_LOOP_INMAP     0x1Cu
+#define CMD_ADC_DECIM          0x1Du
 #define CMD_START_DAC_LOOP     0x15u
 #define CMD_DAC_CTRL           0x38u
 #define CMD_START_CAPTURE      0x20u
