@@ -437,7 +437,7 @@ static int regs_rebuild(sm_inst_t *s, uint64_t now) {
 /* Every status read of a register target goes through here: it adds the DUT's writes to wr_new. The count
    has 8 bits. From gateware v79 on the SPI target also tells how often it went round since the last status
    read, so none can go missing; a status that got lost may have taken that along: then read the image. */
-static int regs_status(sm_inst_t *s, uint8_t *flags) {
+SM_COLD static int regs_status(sm_inst_t *s, uint8_t *flags) {
     uint8_t wr = 0;
     const bool since = s->kind == SD_KIND_SPI && gw_caps()->emu_spi_since;
     if (fpga_emu_status(s->target, flags, &wr) != 0) {
@@ -457,7 +457,7 @@ static int regs_status(sm_inst_t *s, uint8_t *flags) {
    low.  Gateware v79 tells whether that happened since the last status read, so a part that was read in
    between is good or is read again.  Before, the image is read twice and must agree, with CS high
    before and after. */
-static int read_image(sm_inst_t *s, uint8_t img[SD_REGIMAGE]) {
+SM_COLD static int read_image(sm_inst_t *s, uint8_t img[SD_REGIMAGE]) {
     if (s->kind != SD_KIND_SPI) return fpga_emu_read_regs(s->target, 0, img, SD_REGIMAGE);
     const bool since = gw_caps()->emu_spi_since;
     const unsigned part = since ? 32u : SD_REGIMAGE;   /* 32: CS must stay high for about 0.1 ms */
@@ -638,7 +638,7 @@ static int regs_config(sm_inst_t *s, bool enable) {
 }
 
 /* Configure the gateware for an instance: image, attributes, times, config. */
-static int regs_arm(sm_inst_t *s, bool power_on) {
+SM_COLD static int regs_arm(sm_inst_t *s, bool power_on) {
     if (power_on) {
         sd_img_result_t r;
         set_time(s, sensor_port_now_us());

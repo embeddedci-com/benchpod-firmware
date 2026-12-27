@@ -309,8 +309,8 @@ SEED_LOOP ?= 21
 SEED_LOOP_FALLBACK ?= 17 19
 SEED_DEEP ?= 20
 SEED_DEEP_FALLBACK ?= 23 2
-SEED_EMU ?= 15
-SEED_EMU_FALLBACK ?= 9 8
+SEED_EMU ?= 12
+SEED_EMU_FALLBACK ?= 10 19
 MULTI = $(OUT)_multi.bin
 
 # Compare per-image settings directly. Make 3.81 can see two writes
