@@ -778,6 +778,8 @@ static void con_emi(int argc, char **argv, console_out_t out, void *ctx)
             return;
         }
     }
+    else if (!strcmp(sub, "adcidle") && argc >= 3 && (!strcmp(argv[2], "on") || !strcmp(argv[2], "off")))
+        adc_idle_enable(!strcmp(argv[2], "on"));
     else if (!strcmp(sub, "power") && argc >= 3 && (!strcmp(argv[2], "on") || !strcmp(argv[2], "off")))
         emi_test_set_power(!strcmp(argv[2], "on"));
     else if (!strcmp(sub, "defaults"))            emi_test_defaults();
@@ -843,7 +845,7 @@ static void con_emi(int argc, char **argv, console_out_t out, void *ctx)
         op(out, ctx, "usage: emi [status] | emi start | emi stop | emi mode ci|interactive|sensor|stress"
                      " | emi dac all|sine|dc|current|off | emi dac rate <Hz>|auto"
                      " | emi uart <1-14>|off | emi net <mbit>|off | emi cap both|la|adc|off"
-                     " | emi readback on|off | emi adcclk fast|slow | emi power on|off | emi period <ms>|0"
+                     " | emi readback on|off | emi adcclk fast|slow | emi adcidle on|off | emi power on|off | emi period <ms>|0"
                      " | emi defaults"
                      " | emi log [n|all]"
                      " | emi fault ice40|ice40-stuck|off\r\n");

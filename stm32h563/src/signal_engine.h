@@ -320,6 +320,14 @@ int  fpga_trigger_status(uint8_t *status);   /* 0 ok, -1 SPI, -2 too old */
 #define MODULE_LINES_LOW_MIN_GW 69u
 int  fpga_module_lines_supported(void);
 int  fpga_module_lines_low(bool low);
+/* The free-running ADC converts slowly while no capture or control loop uses it (adc_idle.h). The
+   worker calls this when nothing holds the instrument. */
+void adc_idle_poll(void);
+void adc_idle_reconfigured(void);   /* the gateware was loaded again: its reset rate, no loop */
+#if defined(BENCHPOD_EMI_TEST)
+void adc_idle_enable(bool on);   /* `emi adcidle on|off`; off = 400 kS/s all the time, as before */
+bool adc_idle_enabled(void);
+#endif
 /* Push the in-flight capture's completion deadline out by `ms`: the trigger wait comes on top of
    the capture window.  Call right after the *_start() that set the deadline. */
 void fpga_capture_extend_deadline_ms(uint32_t ms);

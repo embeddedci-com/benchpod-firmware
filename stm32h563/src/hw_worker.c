@@ -641,6 +641,7 @@ static void worker_task(void *arg) {
         input_alert_poll();        /* input undervoltage alert, PE10 (digital v4)        */
         vref_out_poll(HAL_GetTick()); /* J1 pin 21 sense (digital v4 only)            */
         die_health_poll(HAL_GetTick()); /* die temperature, VDD detector (die_health.h) */
+        if (boot_hw_ready() && !heavy_or_claimed() && !capture_busy()) adc_idle_poll();
         module_link_poll(HAL_GetTick(), boot_hw_ready() && !heavy_or_claimed() && !capture_busy());
         la_pull_poll();           /* pull-ups follow the pod's target power (v4 only) */
         status_led_service();     /* the RGB status LED follows the pod's state         */
