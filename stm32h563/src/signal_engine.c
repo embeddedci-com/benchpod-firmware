@@ -2921,7 +2921,7 @@ int fpga_dual_change_start(uint32_t adc_count, float adc_req_hz, size_t la_sampl
     psram_bus_release();
     psram_bus_handover();
     uint32_t conv = ad;
-    if (adc_count && adc_decim_set(&conv) != 0) return -1;
+    if (adc_count && adc_decim_set(&conv) != 0) { fpga_capture_abort(); return -1; }   /* the FPGA has the bus */
     uint16_t adc_wire = cap_divider_wire(conv, s_fpga_version);
     uint8_t args[10] = {
         (uint8_t)adc_count, (uint8_t)(adc_count >> 8), (uint8_t)(adc_count >> 16),

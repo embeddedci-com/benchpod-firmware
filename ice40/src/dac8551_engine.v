@@ -176,12 +176,15 @@ module dac8551_engine #(
     reg              mute;
     reg              pre;
     reg  [3:0]       cmp;
-    wire             lead = (q == 3'b000) & ~pre;
+    // The S_SHIFT cycle after `pre`, a flop of its own: decoded from q it bound clk48 (q -> 4 LUTs ->
+    // sh's enable). Only read in S_SHIFT.
+    reg              lead;
     wire [7:0]       was  = pre ? sh[15:8] : sh[7:0];
     wire             rep  = sent & eq_lo & ~wfr & (&cmp);
     always @(posedge clk) begin
         cmp <= { lo[7:6] == was[7:6], lo[5:4] == was[5:4], lo[3:2] == was[3:2], lo[1:0] == was[1:0] };
         pre <= (st == S_LAT) | (st == S_PHI && strm_valid);   // the first S_SHIFT cycle
+        lead <= pre;
         if (pre)                         eq_lo <= &cmp;
         if (st == S_SHIFT && lead)       mute  <= rep;
         if (rst | stop | start)          sent  <= 1'b0;
