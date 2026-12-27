@@ -453,6 +453,7 @@ void handle_uart_proxy_start(int conn_id, const char *json) {
         /* Not armed: nothing to disarm (-2 is another user's armed UART, left alone). */
         uart_session_close();
         if (rc == -2) bp_err_uart_session_open(conn_id);
+        else if (rc == FPGA_ERR_LINK) send_error(conn_id, "the FPGA did not take the command (SPI)");
         else          send_error(conn_id, "invalid uart args");
         return;
     }

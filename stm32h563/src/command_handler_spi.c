@@ -155,6 +155,7 @@ void handle_spi_start(int conn_id, const char *json) {
     unsigned half = fpga_spi_half_for_hz(hz);
     int rc = fpga_spi_arm(v[0], v[1], v[2], v[3], half, mode);
     if (rc == -2) { bp_err_bus_engine_busy(conn_id, "spi"); return; }
+    if (rc == FPGA_ERR_LINK) { send_error(conn_id, "the FPGA did not take the command (SPI)"); return; }
     if (rc != 0)  { send_error(conn_id, "invalid spi arguments"); return; }
     s_hz = fpga_spi_hz_for_half(half);
     la_pins_set_spi_hz(s_hz);   /* before the claims: automatic 5 V pulls depend on the clock */

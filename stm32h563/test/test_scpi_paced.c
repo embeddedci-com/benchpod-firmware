@@ -139,7 +139,7 @@ int  dac_generate_arbitrary_rate(const uint8_t *d, size_t n, bool loop, float r)
 int  dac_generate_sine(float f, uint8_t a, uint8_t o, uint32_t d, float r) { (void)f; (void)a; (void)o; (void)d; (void)r; g_generates++; return 0; }
 int  dac_generate_square(float f, uint8_t a, uint8_t o, uint32_t d, float r) { (void)f; (void)a; (void)o; (void)d; (void)r; return 0; }
 int  dac_generate_sawtooth(float f, uint8_t a, uint8_t o, uint32_t d, float r) { (void)f; (void)a; (void)o; (void)d; (void)r; return 0; }
-void dac_stop(void) {}
+int dac_stop(void) { return 0; }
 int  fpga_dual_capture(uint16_t *a, uint16_t ac, uint16_t ad, uint16_t *l, uint16_t lc, uint16_t ld) {
     (void)ad; (void)ld;
     g_dual_calls++;

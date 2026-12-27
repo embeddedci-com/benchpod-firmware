@@ -251,14 +251,45 @@ static int spi_cmd_write(uint8_t cmd, const void *args, size_t args_len) {
     return spi_cmd_write_raw(cmd, args, args_len);
 }
 
+/* The opcode and its (short) arguments, chip select already low.  One transfer: a HAL call costs more
+   than the bytes do, and the gateware takes them back to back (fpga_seq_write sends whole frames so). */
+#define SPI_SHORT_ARGS 15u
+static int spi_send_cmd(uint8_t cmd, const void *args, size_t args_len) {
+    if (!args) args_len = 0;
+    if (args_len <= SPI_SHORT_ARGS) {
+        uint8_t b[1u + SPI_SHORT_ARGS];
+        b[0] = cmd;
+        if (args_len) memcpy(b + 1, args, args_len);
+        return spi_write_blocking(SPI_PORT, b, 1u + args_len);
+    }
+    int rc = spi_write_blocking(SPI_PORT, &cmd, 1);
+    return rc ? rc : spi_write_blocking(SPI_PORT, (const uint8_t *)args, args_len);
+}
+
 /* Without that check: only for spi_cmd_write and fpga_module_lines_low. */
 static int spi_cmd_write_raw(uint8_t cmd, const void *args, size_t args_len) {
     if (!spi_up()) return -1;
     cs_select();
-    int rc = spi_write_blocking(SPI_PORT, &cmd, 1);
-    if (rc == 0 && args && args_len) {
-        rc = spi_write_blocking(SPI_PORT, (const uint8_t *)args, args_len);
-    }
+    const int rc = spi_send_cmd(cmd, args, args_len);
+    cs_deselect();
+    return rc;
+}
+
+/* For commands that may safely go out twice (a stop, a disarm, a pin level): again when the transfer
+   failed.  Never for a queue or FIFO write or an arm: the FPGA may have taken part of the first one. */
+static int spi_cmd_write_retry(uint8_t cmd, const void *args, size_t args_len) {
+    int rc = -1;
+    for (int i = 0; i < 3 && rc != 0; i++) rc = spi_cmd_write(cmd, args, args_len);
+    if (rc != 0 && spi_up()) LOG_E("[sig] ERROR: FPGA command 0x%02x not sent (rc %d)\n", cmd, rc);
+    return rc;
+}
+
+/* [hdr][data] in one chip select. */
+static int spi_frame_write(const uint8_t *hdr, size_t hdr_len, const uint8_t *data, size_t len) {
+    if (!spi_up()) return -1;
+    cs_select();
+    int rc = spi_write_blocking(SPI_PORT, hdr, hdr_len);
+    if (rc == 0 && len) rc = spi_write_blocking(SPI_PORT, data, len);
     cs_deselect();
     return rc;
 }
@@ -270,10 +301,7 @@ static int spi_cmd_read(uint8_t cmd, const void *args, size_t args_len,
                         void *resp, size_t resp_len) {
     if (!spi_up()) return -1;
     cs_select();
-    int rc = spi_write_blocking(SPI_PORT, &cmd, 1);
-    if (rc == 0 && args && args_len) {
-        rc = spi_write_blocking(SPI_PORT, (const uint8_t *)args, args_len);
-    }
+    int rc = spi_send_cmd(cmd, args, args_len);
     if (rc == 0 && resp && resp_len) {
         rc = spi_read_blocking(SPI_PORT, 0x00, (uint8_t *)resp, resp_len);
     }
@@ -493,6 +521,10 @@ static void log_dac_samples(uint32_t total) {
 
 /* LOAD_WAVE:  [CMD][len_lo][len_hi][N data bytes] */
 static bool s_cotrig_pending;
+static int fpga_stop_dac(void);
+/* A DAC start did not go through.  Stop the DAC: a co-trigger staged for this start would otherwise
+   hold back whatever starts next until some later capture. */
+static int dac_start_failed(int rc) { (void)fpga_stop_dac(); return rc; }
 static int dac_quiesce(bool force);
 static int quad_stream_ctrl(void);
 /* A waveform or loop was playing when a W25Q session (an XIP image load: a sequence's compile or prepare) or an image
@@ -523,16 +555,14 @@ static int fpga_load_wave(const uint8_t *data, size_t len) {
        clk48 while this writes it on clk: a running DAC played a half-rewritten table at the old
        period, with torn 16-bit samples (and a torn curve entry can step the loop output anywhere
        between vmin and vmax).  Stop it first; every caller starts it again after the load.
-       Callers stage a co-trigger BEFORE the load, so dac_quiesce stages it again after the stop. */
-    (void)dac_quiesce(false);
+       Callers stage a co-trigger BEFORE the load, so dac_quiesce stages it again after the stop.
+       Not confirmed idle: load nothing. */
+    if (dac_quiesce(false) != 0) return -1;
     uint8_t header[3] = { CMD_LOAD_WAVE,
                           (uint8_t)(len & 0xFF),
                           (uint8_t)((len >> 8) & 0xFF) };
-    cs_select();
-    int rc = spi_write_blocking(SPI_PORT, header, sizeof(header));
-    if (rc == 0) rc = spi_write_blocking(SPI_PORT, data, len);
-    cs_deselect();
-    return rc;
+    const int rc = spi_frame_write(header, sizeof(header), data, len);
+    return rc ? dac_start_failed(rc) : 0;
 }
 
 /* START_DAC: [CMD][period_lo][period_hi][div_lo][div_hi] */
@@ -544,9 +574,8 @@ static int fpga_start_dac(uint32_t period, uint32_t divider) {
     };
     s_gen_on = false;
     int rc = dac_start_prep();
-    if (rc != 0) return rc;
-    spi_cmd_write(CMD_START_DAC, args, sizeof(args));
-    return 0;
+    if (rc == 0) rc = spi_cmd_write(CMD_START_DAC, args, sizeof(args));
+    return rc ? dac_start_failed(rc) : 0;
 }
 
 /* A co-triggered DAC start (DAC_ARM_ON_CAPTURE) staged for the next capture arm, and whether the
@@ -561,7 +590,8 @@ static void cotrig_consume(void) {   /* at every capture arm */
 
 static int fpga_stop_dac(void) {
     s_gen_on = false;
-    spi_cmd_write(CMD_STOP_DAC, NULL, 0);
+    const int rc = spi_cmd_write_retry(CMD_STOP_DAC, NULL, 0);
+    if (rc != 0) return rc;        /* it may still run, and a staged start may still be staged */
     s_cotrig_pending    = false;   /* STOP_DAC cancels a staged-but-uncaptured start */
     s_cotrig_in_capture = false;
     return 0;
@@ -570,13 +600,12 @@ static int fpga_stop_dac(void) {
 /* Stop the DAC and wait for STATUS to report it idle before a new start (dac_rearm.h has why a
    start on top of a running deep replay or loop misplaces the stream).  force = stop even if
    STATUS reads idle.  Costs one STATUS read when idle, STOP_DAC + about one STATUS read when not. */
-static void rearm_stop(void) { (void)fpga_stop_dac(); }
 static const dac_rearm_ops_t s_rearm_ops = {
-    .status_read = fpga_status_read, .stop = rearm_stop, .arm_cotrig = fpga_dac_arm_on_capture,
+    .status_read = fpga_status_read, .stop = fpga_stop_dac, .arm_cotrig = fpga_dac_arm_on_capture,
 };
 static int dac_quiesce(bool force) {
     int rc = dac_rearm_quiesce(&s_rearm_ops, force, s_cotrig_pending);
-    if (rc != 0) LOG_E("[sig] ERROR: DAC still running after STOP_DAC (STATUS DAC_RUN stuck)\n");
+    if (rc != 0) LOG_E("[sig] ERROR: the DAC could not be stopped (STATUS DAC_RUN stuck or unreadable)\n");
     return rc;
 }
 
@@ -594,9 +623,8 @@ static int fpga_start_dac_psram(uint32_t base, uint32_t count, uint32_t divider)
         (uint8_t)(divider & 0xFF), (uint8_t)((divider >> 8) & 0xFF),
     };
     int rc = dac_start_prep();
-    if (rc != 0) return rc;
-    spi_cmd_write(CMD_START_DAC_PSRAM, args, sizeof(args));
-    return 0;
+    if (rc == 0) rc = spi_cmd_write(CMD_START_DAC_PSRAM, args, sizeof(args));
+    return rc ? dac_start_failed(rc) : 0;
 }
 
 /* SET_DAC_STOP_AFTER (capture-tied DAC auto-stop, gateware >= v21): [CMD][cycles(4,LE)].
@@ -607,8 +635,7 @@ static int fpga_set_dac_stop_after(uint32_t cycles) {
         (uint8_t)(cycles & 0xFF), (uint8_t)((cycles >> 8) & 0xFF),
         (uint8_t)((cycles >> 16) & 0xFF), (uint8_t)((cycles >> 24) & 0xFF),
     };
-    spi_cmd_write(CMD_SET_DAC_STOP_AFTER, args, sizeof(args));
-    return 0;
+    return spi_cmd_write_retry(CMD_SET_DAC_STOP_AFTER, args, sizeof(args));
 }
 
 /* START_MEASURE (gateware >= 12): FPGA starts both the DAC sequencer (using the
@@ -628,14 +655,13 @@ static int fpga_start_measure(uint32_t samples, uint32_t dac_div, uint32_t cap_d
         (uint8_t)(dac_div & 0xFF),  (uint8_t)((dac_div  >> 8) & 0xFF),
         (uint8_t)(cap_div & 0xFF),  (uint8_t)((cap_div  >> 8) & 0xFF),
     };
-    spi_cmd_write(CMD_START_MEASURE, args, sizeof(args));
-    return 0;
+    return spi_cmd_write(CMD_START_MEASURE, args, sizeof(args));
 }
 
 /* CAPTURE (0x31): [adc_cnt(3)][adc_div(2)][la_cnt(3)][la_div(2)], counts and PERIODS in, the
    wire encodings for the connected gateware out.  A producer with count 0 is not in the capture
    (v40+ gateware then also keeps its divider: the ADC one paces the free-running ADC). */
-static void fpga_capture_cmd(uint32_t adc_count, uint32_t adc_period,
+static int fpga_capture_cmd(uint32_t adc_count, uint32_t adc_period,
                              uint32_t la_count, uint32_t la_period) {
     capture_regions_dirty(adc_count, la_count);
     uint16_t adc_wire = cap_divider_wire(adc_period, s_fpga_version);
@@ -646,7 +672,16 @@ static void fpga_capture_cmd(uint32_t adc_count, uint32_t adc_period,
         (uint8_t)la_count,  (uint8_t)(la_count  >> 8), (uint8_t)(la_count  >> 16),
         (uint8_t)la_wire,   (uint8_t)(la_wire   >> 8),
     };
-    spi_cmd_write(CMD_CAPTURE, args, sizeof(args));
+    return spi_cmd_write(CMD_CAPTURE, args, sizeof(args));
+}
+
+/* The capture command was not sent, or not whole: stop whatever it may have started, drop a DAC start
+   staged for its t0, and leave the shared bus with the iCE40 as after any capture. */
+static int capture_arm_failed(void) {
+    LOG_E("[sig] ERROR: the capture command was not sent, aborting\n");
+    if (s_cotrig_pending) (void)dac_stop();
+    fpga_capture_abort();
+    return -1;
 }
 
 /* ---- Diagnostics --------------------------------------------------------- */
@@ -699,7 +734,7 @@ int fpga_ping(int attempts, uint8_t *out_version) {
         spi_cmd_read(CMD_PING, NULL, 0, &reply, 1);
         if (reply == PING_REPLY_MAGIC) {
             uint8_t version = 0;
-            spi_cmd_read(CMD_VERSION, NULL, 0, &version, 1);
+            if (spi_cmd_read(CMD_VERSION, NULL, 0, &version, 1) != 0) continue;
             LOG_BOOT("[sig] FPGA OK on attempt %d/%d, gateware version %u\n",
                      i, attempts, version);
             spi_link_for_version(version);
@@ -1173,10 +1208,12 @@ static int quad_stream_ctrl(void) {
     const char *why = dac_quad_low_check_stream(adc_low(), s_quad_ch);
     if (why) { LOG_I("[sig] %s\n", why); return -4; }
     if (s_quad_ch == DAC_QUAD_C) s_quad_c_known = false;
-    if (fpga_dac_ctrl(0x01u, dac_quad_ctrl(s_quad_ch), 0u) == -2)
+    if (s_quad_ch >= DAC_QUAD_A && s_quad_ch <= DAC_QUAD_C) s_quad_live |= (uint8_t)(1u << s_quad_ch);
+    const int rc = fpga_dac_ctrl(0x01u, dac_quad_ctrl(s_quad_ch), 0u);
+    if (rc == -2)
         LOG_W("[sig] WARNING: gateware v%u has no DAC_CTRL (v%u+): the DAC8554 outputs will not move\n",
               s_fpga_version, (unsigned)DAC_CTRL_MIN_GW);
-    if (s_quad_ch >= DAC_QUAD_A && s_quad_ch <= DAC_QUAD_C) s_quad_live |= (uint8_t)(1u << s_quad_ch);
+    else if (rc != 0) return rc;   /* the stream would play on the channel set before */
     return 0;
 }
 
@@ -1188,8 +1225,8 @@ static int dac_start_prep(void) {
     int rc = quad_stream_ctrl();
     if (rc != 0) return rc;
     if (s_fpga_version >= DAC_SCLK_SWITCH_MIN_GW)
-        (void)fpga_dac_ctrl(s_dac_sclk24 ? 0x0Cu : 0x04u, 0u, 0u);
-    return 0;
+        rc = fpga_dac_ctrl(s_dac_sclk24 ? 0x0Cu : 0x04u, 0u, 0u);   /* the divider is computed for this mode */
+    return rc;
 }
 
 /* What a frame that went out to channel ch leaves: the +-12 V output's level, the live mask. */
@@ -1207,14 +1244,18 @@ int dac_quad_write(int ch, uint16_t code) {
     const char *why = dac_quad_low_check_hold(adc_low(), ch, code);   /* the ADC low range */
     if (why) { LOG_I("[sig] %s\n", why); return -4; }
     uint8_t st = 0;
-    bool running = fpga_status_read(&st) == 0 && (st & STATUS_DAC_RUN);
+    const bool idle = fpga_status_read(&st) == 0 && !(st & STATUS_DAC_RUN);   /* unreadable: take the longer wait */
     int rc = fpga_dac_ctrl(0x02u, dac_quad_ctrl(ch), code);
-    if (rc != 0) return rc;
+    if (rc != 0) {                /* the frame may have landed anyway: the level is unknown */
+        if (ch == DAC_QUAD_C) s_quad_c_known = false;
+        if (ch <= DAC_QUAD_C) s_quad_live |= (uint8_t)(1u << ch);
+        return rc;
+    }
     /* The frame waits for the next sample slot of a running stream (at most 65536 clk48 plus a
        frame, 1.4 ms) or goes out at once when the DAC is idle (about 1.2 us).  Another DAC_CTRL
        frame before then would replace it, so wait it out. */
-    if (running) sleep_min_ms(2);
-    else         busy_wait_us(5);
+    if (idle) busy_wait_us(5);
+    else      sleep_min_ms(2);
     quad_note(ch, code);
     return 0;
 }
@@ -1281,7 +1322,7 @@ int dac_quad_route(analog_path_t path) {
     if (!dac_quad_present()) return 0;
     dac_quad_plan_t p = dac_quad_plan(path, s_quad_ch, s_quad_live);
     if (!p.touch) return 0;
-    if (p.stop) dac_stop();
+    if (p.stop && dac_stop() != 0) return -1;   /* it would keep playing, on the new channel */
     int rc = 0;
     for (int ch = DAC_QUAD_A; ch <= DAC_QUAD_C; ch++)
         if (p.park & (1u << ch)) rc |= dac_quad_write(ch, dac_quad_park_code(ch));
@@ -1489,34 +1530,36 @@ void signal_engine_fabric_to_idle(void) {
     /* An MCU reset switches the module on again (its enable has a pull-up) but leaves the FPGA as
        it was. A newly configured parked image also needs an explicit release. */
     if (gw_caps()->module_lines_low) module_on_gateware_reconfigured();
-    spi_cmd_write(CMD_STOP_DAC, NULL, 0);          /* also leaves loop + PSRAM-replay mode */
+    int bad = 0;
+    bad |= spi_cmd_write_retry(CMD_STOP_DAC, NULL, 0);          /* also leaves loop + PSRAM-replay mode */
     if (gw_caps()->capture_opcode_only) {
         uint8_t zero[10] = {0};                    /* CAPTURE with both counts 0 = abort */
-        spi_cmd_write(CMD_CAPTURE, zero, sizeof(zero));
+        bad |= spi_cmd_write_retry(CMD_CAPTURE, zero, sizeof(zero));
     }
-    (void)fpga_set_trigger(0u, 0u);
-    spi_cmd_write(CMD_UART_DISABLE, NULL, 0);
+    if (fpga_set_trigger(0u, 0u) == -1) bad = -1;   /* -2: this gateware has none */
+    bad |= spi_cmd_write_retry(CMD_UART_DISABLE, NULL, 0);
     if (s_fpga_version >= 48u) {                   /* UART2_CONFIG (v48+) with enable 0 */
         uint8_t off[6] = { 0, 0, 2, 0, 0, 0 };
-        spi_cmd_write(CMD_UART2_CONFIG, off, sizeof(off));
+        bad |= spi_cmd_write_retry(CMD_UART2_CONFIG, off, sizeof(off));
     }
-    spi_cmd_write(CMD_SWD_DISARM, NULL, 0);
+    bad |= spi_cmd_write_retry(CMD_SWD_DISARM, NULL, 0);
     /* The emulation image's sensor blocks (other images ignore the opcodes; gateware <= v53 takes
        I2C_DISABLE without the target byte, and a byte too many is harmless): every target off, the
        SPI target off, no emulated pin driver. */
-    for (uint8_t t = 0; t < FPGA_EMU_I2C_TARGETS; t++) spi_cmd_write(CMD_I2C_DISABLE, &t, 1);
+    for (uint8_t t = 0; t < FPGA_EMU_I2C_TARGETS; t++) bad |= spi_cmd_write_retry(CMD_I2C_DISABLE, &t, 1);
     if (gw_caps()->emulation) {
         uint8_t spit_off[7] = { 0 };
-        spi_cmd_write(CMD_SPIT_CONFIG, spit_off, sizeof(spit_off));
+        bad |= spi_cmd_write_retry(CMD_SPIT_CONFIG, spit_off, sizeof(spit_off));
         uint8_t no_pins[7] = { 0 };
-        spi_cmd_write(CMD_EMU_PINMAP, no_pins, sizeof(no_pins));
+        bad |= spi_cmd_write_retry(CMD_EMU_PINMAP, no_pins, sizeof(no_pins));
     }
     for (uint8_t idx = 0; idx < 14u; idx++) {      /* every LA channel back to high-Z */
         uint8_t args[2] = { idx, 2u };
-        spi_cmd_write(CMD_GPIO_SET, args, sizeof(args));
+        bad |= spi_cmd_write_retry(CMD_GPIO_SET, args, sizeof(args));
     }
     s_cotrig_pending = s_cotrig_in_capture = false;
-    LOG_D("[sig] fabric set idle (DAC, capture, engines, LA pins)\n");
+    if (bad) LOG_E("[sig] ERROR: the FPGA was not set idle: outputs from before the reset may still be driven\n");
+    else     LOG_D("[sig] fabric set idle (DAC, capture, engines, LA pins)\n");
 }
 
 /* ---- Poll (main loop) ---------------------------------------------------- */
@@ -1526,9 +1569,7 @@ void signal_engine_fabric_to_idle(void) {
 void signal_engine_poll(void) {
     /* DAC duration expiry (RP-side timer, same as old impl). */
     if (dac_timed && time_reached(dac_stop_at)) {
-        dac_timed = false;
-        fpga_stop_dac();
-        LOG_D("[sig] DAC stopped (duration expired)\n");
+        (void)dac_stop();   /* the duration is over, or an earlier stop did not reach the FPGA: until it does */
     }
 }
 
@@ -1761,8 +1802,8 @@ int dac_control_loop_start(const uint8_t *curve, size_t curve_len,
     };
     s_dac_sclk24 = dac_fast_io();   /* the loop has no rate request: 16 MHz unless the board is fast */
     int qrc = dac_start_prep();
-    if (qrc != 0) return qrc;
-    spi_cmd_write(CMD_START_DAC_LOOP, args, sizeof(args));
+    if (qrc == 0) qrc = spi_cmd_write(CMD_START_DAC_LOOP, args, sizeof(args));
+    if (qrc != 0) return dac_start_failed(qrc);
     dac_timed = false;
     return 0;
 }
@@ -2137,7 +2178,7 @@ bool signal_engine_refresh_version(void) {
     bool ok = (ping == PING_REPLY_MAGIC);
     if (ok) {
         uint8_t v = 0;
-        spi_cmd_read(CMD_VERSION, NULL, 0, &v, 1);
+        if (spi_cmd_read(CMD_VERSION, NULL, 0, &v, 1) != 0) return false;   /* not version 0 */
         s_fpga_version = v;
         spi_link_for_version(v);
         s_fpga_features = signal_engine_fpga_features();   /* a reloaded gateware may carry another image */
@@ -2148,7 +2189,7 @@ bool signal_engine_refresh_version(void) {
 #if defined(BENCHPOD_EMI_TEST)
 int dac_restart_generated(void) {
     if (!s_gen_period || dac_timed) return -1;
-    (void)dac_quiesce(false);
+    if (dac_quiesce(false) != 0) return -1;
     const int rc = fpga_start_dac(s_gen_period, s_gen_divider);
     s_gen_on = rc == 0;
     return rc;
@@ -2190,26 +2231,38 @@ bool signal_engine_dac_run_bit(void) {
 }
 #endif
 
-void dac_stop(void) {
-    dac_timed = false;
+#define DAC_STOP_RETRY_MS 100u
+int dac_stop(void) {
+    static bool failed;
     s_dac_cut = false;
+    const int rc = fpga_stop_dac();
+    if (rc != 0) {
+        /* It may still play.  Keep its PSRAM region reserved, and let signal_engine_poll stop it again
+           until the FPGA takes it (a new DAC start replaces that). */
+        if (spi_up()) { dac_timed = true; dac_stop_at = make_timeout_time_ms(DAC_STOP_RETRY_MS); }
+        if (!failed) LOG_E("[sig] ERROR: the DAC stop did not reach the FPGA; trying again\n");
+        failed = true;
+        return rc;
+    }
+    failed = false;
+    dac_timed = false;
     s_dac_ps_playing = false;
     /* Free the top-of-PSRAM deep-DAC region so a subsequent LA/ADC capture reclaims
        the full depth (no-op if no deep replay was resident). */
     signal_engine_dac_psram_release();
-    fpga_stop_dac();
     LOG_D("[sig] DAC stopped\n");
+    return 0;
 }
 
-void fpga_set_dac_stop_after_us(uint32_t us) {
+int fpga_set_dac_stop_after_us(uint32_t us) {
     /* Only the >=v21 gateware decodes CMD_SET_DAC_STOP_AFTER; on older gateware it would be an
        unknown opcode, so skip it entirely (the feature is simply unavailable there).  On capable
        gateware ALWAYS send it — 0 disarms — so a stale threshold from a previous capture can't
        fire on this one.  cycles = us * 24 MHz clk; clamp to the 32-bit counter width. */
-    if (!gw_caps()->dac_capture_stop) return;
+    if (!gw_caps()->dac_capture_stop) return 0;
     uint64_t cycles = (uint64_t)us * (FPGA_HFOSC_HZ / 1000000u);
     if (cycles > 0xFFFFFFFFu) cycles = 0xFFFFFFFFu;
-    fpga_set_dac_stop_after((uint32_t)cycles);
+    return fpga_set_dac_stop_after((uint32_t)cycles);
 }
 
 bool fpga_dac_arm_on_capture(void) {
@@ -2217,7 +2270,10 @@ bool fpga_dac_arm_on_capture(void) {
        report "can't co-trigger" and let the caller fall back to a plain sequential start.  0 args:
        the iCE40 sets dac_pend and defers the NEXT DAC start opcode to the next capture arm. */
     if (!gw_caps()->dac_cotrig) return false;
-    spi_cmd_write(CMD_DAC_ARM_ON_CAPTURE, NULL, 0);
+    if (spi_cmd_write(CMD_DAC_ARM_ON_CAPTURE, NULL, 0) != 0) {
+        (void)fpga_stop_dac();   /* it may be staged all the same: the start that follows must not wait for it */
+        return false;
+    }
     s_cotrig_pending = true;
     return true;
 }
@@ -2310,7 +2366,7 @@ int adc_capture_psram_start(size_t samples, float sample_rate_hz) {
     uint8_t b[11];
     const unsigned n = adc_cap_cmd(b, samples, divider);
     capture_regions_dirty((uint32_t)samples, 0u);
-    spi_cmd_write(b[0], b + 1, n - 1u);
+    if (spi_cmd_write(b[0], b + 1, n - 1u) != 0) return capture_arm_failed();
     cotrig_consume();
     cap_deadline_for(samples, divider);
     float actual = (float)adc_capture_hz() / (float)divider;
@@ -2364,11 +2420,14 @@ int measure_psram_start(const char *waveform, float freq, uint8_t amplitude,
     if (gw_caps()->capture_opcode_only) {
         /* v40: START_MEASURE is gone.  Stage the DAC start on the co-trigger, then arm an
            ADC-only capture: the DAC starts on the capture's t0, the cycle MEASURE used. */
-        (void)fpga_dac_arm_on_capture();
-        (void)fpga_start_dac(period, dac_div);
-        fpga_capture_cmd((uint32_t)samples, cap_div, 0u, 0u);
+        if (!fpga_dac_arm_on_capture() || fpga_start_dac(period, dac_div) != 0) {
+            (void)dac_stop();
+            return -1;
+        }
+        if (fpga_capture_cmd((uint32_t)samples, cap_div, 0u, 0u) != 0) return capture_arm_failed();
         cotrig_consume();
     } else if (fpga_start_measure((uint32_t)samples, dac_div, cap_div) != 0) {
+        (void)dac_stop();   /* it may have started */
         psram_bus_park();   /* take the bus back without leaving a hold open */
         return -1;
     }
@@ -2544,12 +2603,14 @@ int fpga_la_capture_psram_start(size_t samples, float sample_rate_hz, float *act
         (uint8_t)(wire & 0xFF),    (uint8_t)((wire >> 8) & 0xFF),
     };
     psram_bus_handover();  /* hand the shared bus to the iCE40 */
+    int rc;
     if (gw_caps()->capture_opcode_only)
-        fpga_capture_cmd(0u, 0u, (uint32_t)samples, divider);   /* LA only: ADC count 0 */
+        rc = fpga_capture_cmd(0u, 0u, (uint32_t)samples, divider);   /* LA only: ADC count 0 */
     else {
         capture_regions_dirty(0u, (uint32_t)samples);
-        spi_cmd_write(CMD_LA_CAPTURE, args, sizeof(args));
+        rc = spi_cmd_write(CMD_LA_CAPTURE, args, sizeof(args));
     }
+    if (rc != 0) return capture_arm_failed();
     cotrig_consume();
 
     /* Deadline scales with the capture window (samples * divider / capture clk) so
@@ -2598,9 +2659,7 @@ int fpga_la_change_start(size_t samples, uint32_t k, bool pre) {
     int rc = spi_cmd_write(CMD_CAPTURE, args, sizeof(args));   /* la_div goes on the wire as is */
     /* latched by the arm: restore the map, even when the arm failed */
     if (fpga_set_capture_bases(la_base, adc_base) != 0 || rc != 0) {
-        LOG_E("[la] change capture: SPI write failed, aborting\n");
-        fpga_capture_abort();
-        return -1;
+        return capture_arm_failed();
     }
     cotrig_consume();
     uint64_t window_ms = ticks / 48000u;
@@ -2735,7 +2794,7 @@ int fpga_dual_capture_start(uint32_t adc_count, uint16_t adc_div,
     if (adc_count) psram_write(s_adc_cap_base, (const uint8_t *)CAP_NOWRITE_SENTINEL, sizeof(CAP_NOWRITE_SENTINEL));
     psram_bus_release();
     psram_bus_handover();
-    fpga_capture_cmd(adc_count, adc_div, la_count, la_div);
+    if (fpga_capture_cmd(adc_count, adc_div, la_count, la_div) != 0) return capture_arm_failed();
     cotrig_consume();
     /* Deadline scales with the (deep) capture window so a multi-second capture is not
        cut short; ADC dominates (slower rate), so budget on max(adc,la) sample*divider. */
@@ -2797,7 +2856,7 @@ int fpga_dual_change_start(uint32_t adc_count, float adc_req_hz, size_t la_sampl
         (uint8_t)units, (uint8_t)(units >> 8), (uint8_t)(units >> 16),
         (uint8_t)LA_CHANGE_DIV, (uint8_t)(LA_CHANGE_DIV >> 8),
     };
-    if (spi_cmd_write(CMD_CAPTURE, args, sizeof(args)) != 0) { fpga_capture_abort(); return -1; }
+    if (spi_cmd_write(CMD_CAPTURE, args, sizeof(args)) != 0) return capture_arm_failed();
     cotrig_consume();
     uint64_t adc_ms = (uint64_t)adc_count * ad / (adc_capture_hz() / 1000u);
     uint64_t la_ms  = ticks / 48000u;
@@ -2865,11 +2924,11 @@ int measure_psram(uint16_t *out16, const char *waveform, float freq,
     for (;;) {
         int r = adc_capture_psram_poll(out16, samples);
         if (r == 1) {
-            fpga_stop_dac();
+            (void)dac_stop();
             LOG_D("[sig] measure(v2) complete (%u samples)\n", (unsigned)samples);
             return 0;
         }
-        if (r < 0) { fpga_stop_dac(); return -1; }
+        if (r < 0) { (void)dac_stop(); return -1; }
         tight_loop_contents();
     }
 }
@@ -2904,7 +2963,7 @@ int fpga_la_set(unsigned channel, int mode) {
     if (idx < 0)            return -1;
     if (mode < 0 || mode > 2) return -1;
     uint8_t args[2] = { (uint8_t)idx, (uint8_t)mode };
-    spi_cmd_write(CMD_GPIO_SET, args, sizeof(args));
+    if (spi_cmd_write_retry(CMD_GPIO_SET, args, sizeof(args)) != 0) return FPGA_ERR_LINK;
     static const char *names[3] = { "low", "high", "high-Z" };
     LOG_D("[la] LA%u -> %s\n", channel, names[mode]);
     return 0;
@@ -2978,9 +3037,9 @@ void fpga_capture_extend_deadline_ms(uint32_t ms) {
 }
 
 void fpga_capture_abort(void) {
-    if (s_cotrig_in_capture) dac_stop();
+    if (s_cotrig_in_capture) (void)dac_stop();
     uint8_t args[10] = {0};   /* CAPTURE with both counts 0: stops a running producer, never waits */
-    spi_cmd_write(CMD_CAPTURE, args, sizeof(args));
+    (void)spi_cmd_write_retry(CMD_CAPTURE, args, sizeof(args));
     s_cotrig_in_capture = false;
     (void)fpga_set_trigger(0u, 0u);
     /* The writer still drains what the producers had queued.  Wait for it (CAP_BUSY clear, BUSY
@@ -3021,7 +3080,7 @@ int fpga_la_step(unsigned channel, uint32_t steps, uint32_t delay_us) {
         (uint8_t)(steps    & 0xFF), (uint8_t)((steps    >> 8) & 0xFF),
         (uint8_t)(dwire & 0xFF),    (uint8_t)((dwire >> 8) & 0xFF),
     };
-    spi_cmd_write(CMD_GPIO_STEP, args, sizeof(args));
+    if (spi_cmd_write(CMD_GPIO_STEP, args, sizeof(args)) != 0) return FPGA_ERR_LINK;
     LOG_D("[la] LA%u step x%lu started (delay %luus)\n",
           channel, (unsigned long)steps, (unsigned long)delay_us);
     return 0;
@@ -3213,6 +3272,12 @@ static bool spi_armed_local = false;   /* the same engine in SPI mode (below) */
 static bool i2c_armed_local = false;   /* the engine runs the I2C master (gw v55) */
 static bool jtag_armed_local = false;  /* the engine runs the JTAG master (gw v61) */
 
+/* An arm that failed may have arrived: release the pins, so nobody drives them without a session. */
+static int engine_arm_failed(void) {
+    (void)spi_cmd_write_retry(CMD_SWD_DISARM, NULL, 0);
+    return FPGA_ERR_LINK;
+}
+
 int fpga_swd_arm(unsigned swclk, unsigned swdio) {
     if (!gw_caps()->bus_masters) return -3;   /* v65 emulation image: no engine (require_bus_masters) */
     if (swd_armed_local || spi_armed_local || i2c_armed_local || jtag_armed_local) return -2;
@@ -3224,7 +3289,7 @@ int fpga_swd_arm(unsigned swclk, unsigned swdio) {
        /NRST_CONTROL pin now (nrst_ctrl.c), not a borrowed LA channel — the
        swd_engine.v 's'/'r' opcodes are simply never sent. */
     uint8_t args[3] = { (uint8_t)clk_idx, (uint8_t)dio_idx, 0xFF };
-    spi_cmd_write(CMD_SWD_ARM, args, sizeof(args));
+    if (spi_cmd_write(CMD_SWD_ARM, args, sizeof(args)) != 0) return engine_arm_failed();
     swd_armed_local = true;
     swd_deadline    = make_timeout_time_ms(SWD_INACTIVITY_MS);
     swd_next_check  = get_absolute_time();
@@ -3235,7 +3300,7 @@ int fpga_swd_arm(unsigned swclk, unsigned swdio) {
 
 void fpga_swd_disarm(void) {
     if (!swd_armed_local) return;
-    spi_cmd_write(CMD_SWD_DISARM, NULL, 0);
+    (void)spi_cmd_write_retry(CMD_SWD_DISARM, NULL, 0);
     swd_armed_local = false;
     LOG_D("[swd] disarmed\n");
 }
@@ -3252,19 +3317,16 @@ void fpga_swd_poll(void) {
 }
 
 /* Send one SWD_FEED transaction: [CMD][len_lo][len_hi][N remote_bitbang bytes]. */
-static void fpga_swd_feed_raw(const uint8_t *data, size_t len) {
+static int fpga_swd_feed_raw(const uint8_t *data, size_t len) {
     uint8_t hdr[3] = { CMD_SWD_FEED,
                        (uint8_t)(len & 0xFF), (uint8_t)((len >> 8) & 0xFF) };
-    cs_select();
-    spi_write_blocking(SPI_PORT, hdr, sizeof(hdr));
-    if (len) spi_write_blocking(SPI_PORT, data, len);
-    cs_deselect();
+    return spi_frame_write(hdr, sizeof(hdr), data, len);
 }
 
 /* Read `count` sample reply bytes back: [CMD][len_lo][len_hi] then clock N out. */
-static void fpga_swd_read_raw(uint8_t *reply, size_t count) {
+static int fpga_swd_read_raw(uint8_t *reply, size_t count) {
     uint8_t args[2] = { (uint8_t)(count & 0xFF), (uint8_t)((count >> 8) & 0xFF) };
-    spi_cmd_read(CMD_SWD_READ, args, sizeof(args), reply, count);
+    return spi_cmd_read(CMD_SWD_READ, args, sizeof(args), reply, count);
 }
 
 static size_t swd_feed(const uint8_t *in, size_t len,
@@ -3279,7 +3341,10 @@ static size_t swd_feed(const uint8_t *in, size_t len,
     uint8_t wire[256];
     size_t  i = 0;
 
-    if (swd_armed_local) swd_deadline = make_timeout_time_ms(SWD_INACTIVITY_MS);
+    /* Not armed (it timed out, or was lost below): a feed would drive nothing and SWD_READ would
+       return old reply bits. */
+    if (!swd_armed_local) { *quit = true; return 0; }
+    swd_deadline = make_timeout_time_ms(SWD_INACTIVITY_MS);
 
     /* The engine must still be armed (STATUS bit 4).  After a reconfig or reset it is not, and
        then a feed drives nothing while SWD_READ returns stale reply bits, which OpenOCD takes as
@@ -3288,7 +3353,7 @@ static size_t swd_feed(const uint8_t *in, size_t len,
        the extra SPI transaction each was ~10% of the SWD time.  A reconfiguration through the
        firmware already disarms the session (command_handler_on_gateware_reconfigured); this
        only has to catch an iCE40 that reset on its own, within one check period. */
-    if (swd_armed_local && time_reached(swd_next_check)) {
+    if (time_reached(swd_next_check)) {
         swd_next_check = make_timeout_time_us(SWD_ARMED_CHECK_US);
         uint8_t st = 0;
         if (fpga_status_read(&st) != 0 || !(st & STATUS_SWD_ARMED)) {
@@ -3320,17 +3385,26 @@ static size_t swd_feed(const uint8_t *in, size_t len,
         }
 
         if (wlen > 0) {
-            fpga_swd_feed_raw(wire, wlen);
-            if (cc > 0 && exact) {
+            int rc = fpga_swd_feed_raw(wire, wlen);
+            if (rc != 0) {
+                /* nothing to read: the reply memory holds an earlier feed's samples */
+            } else if (cc > 0 && exact) {
                 /* SWD_READ sends reply byte 0 twice: read one more and drop the first, as
                    fpga_swdq_read and fpga_spi_xfer do. */
                 uint8_t tmp[sizeof(wire) + 1];
-                fpga_swd_read_raw(tmp, cc + 1);
-                memcpy(reply + *reply_len, tmp + 1, cc);
-                *reply_len += cc;
+                rc = fpga_swd_read_raw(tmp, cc + 1);
+                if (rc == 0) { memcpy(reply + *reply_len, tmp + 1, cc); *reply_len += cc; }
             } else if (cc > 0) {
-                fpga_swd_read_raw((uint8_t *)reply + *reply_len, cc);
-                *reply_len += cc;
+                rc = fpga_swd_read_raw((uint8_t *)reply + *reply_len, cc);
+                if (rc == 0) *reply_len += cc;
+            }
+            if (rc != 0) {
+                /* The target may have seen part of it: feeding it again would clock it twice.  End the
+                   session, as for an engine that is no longer armed. */
+                LOG_E("[swd] ERROR: a transfer to the FPGA failed (rc %d): ending the session\n", rc);
+                fpga_swd_disarm();
+                *quit = true;
+                return i;
             }
         }
         if (stop) break;
@@ -3361,25 +3435,19 @@ int fpga_swdq_config(unsigned half, unsigned idle_cycles) {
     if (half > 63u) half = 63u;
     if (idle_cycles > 31u) idle_cycles = 31u;
     uint8_t args[2] = { (uint8_t)half, (uint8_t)idle_cycles };
-    spi_cmd_write(CMD_SWD_QCONFIG, args, sizeof(args));
-    return 0;
+    return spi_cmd_write_retry(CMD_SWD_QCONFIG, args, sizeof(args)) == 0 ? 0 : -1;
 }
 
 int fpga_swdq_run(const uint8_t *q, size_t len, uint16_t *consumed, uint8_t *flags) {
     if (!swd_armed_local || !q || len == 0 || len > SWDQ_BYTES_MAX) return -1;
     swd_deadline = make_timeout_time_ms(SWD_INACTIVITY_MS);
     uint8_t hdr[3] = { CMD_SWD_QFEED, (uint8_t)(len & 0xFF), (uint8_t)((len >> 8) & 0xFF) };
-    cs_select();
-    spi_write_blocking(SPI_PORT, hdr, sizeof(hdr));
-    spi_write_blocking(SPI_PORT, q, len);
-    cs_deselect();
+    if (spi_frame_write(hdr, sizeof(hdr), q, len) != 0) return -2;
 
     absolute_time_t deadline = make_timeout_time_us(SWDQ_IDLE_TIMEOUT_US);
     uint8_t st[2];
     for (;;) {
-        st[0] = st[1] = 0xFF;
-        spi_cmd_read(CMD_SWD_QSTATUS, NULL, 0, st, 2);
-        if (st[1] & 0x80) return -2;             /* bit 7 is always 0: MISO stuck high */
+        if (spi_cmd_read(CMD_SWD_QSTATUS, NULL, 0, st, 2) != 0 || (st[1] & 0x80)) return -2;   /* bit 7 is always 0: MISO stuck high */
         if (!(st[1] & SWDQ_FLAG_BUSY)) break;
         if (time_reached(deadline)) return -2;
     }
@@ -3394,7 +3462,7 @@ int fpga_swdq_read(uint8_t *buf, size_t n) {
     static uint8_t tmp[4u * SWDQ_READS_MAX + 1u];
     size_t want = n + 1;
     uint8_t args[2] = { (uint8_t)(want & 0xFF), (uint8_t)((want >> 8) & 0xFF) };
-    spi_cmd_read(CMD_SWD_READ, args, sizeof(args), tmp, want);
+    if (spi_cmd_read(CMD_SWD_READ, args, sizeof(args), tmp, want) != 0) return -1;
     memcpy(buf, tmp + 1, n);
     return 0;
 }
@@ -3426,6 +3494,10 @@ uint32_t fpga_spi_hz_for_half(unsigned half) {
     return half ? FPGA_HFOSC_HZ / (2u * half) : 0u;
 }
 
+/* The last CS change did not reach the FPGA: transfers fail until one does, rather than clock a device
+   that is not selected (or still is). */
+static bool s_spi_cs_lost;
+
 int fpga_spi_arm(unsigned sck, unsigned mosi, unsigned miso, unsigned cs,
                  unsigned half, unsigned mode) {
     if (!gw_caps()->spi_master) return -3;
@@ -3444,8 +3516,9 @@ int fpga_spi_arm(unsigned sck, unsigned mosi, unsigned miso, unsigned cs,
     unsigned cpol = (mode >> 1) & 1u, cpha = mode & 1u;
     uint8_t args[6] = { (uint8_t)w[0], (uint8_t)w[1], (uint8_t)w[2], (uint8_t)w[3],
                         (uint8_t)half, (uint8_t)(cpol | ((cpol ^ cpha) << 1)) };
-    spi_cmd_write(CMD_SPI_ARM, args, sizeof(args));
+    if (spi_cmd_write(CMD_SPI_ARM, args, sizeof(args)) != 0) return engine_arm_failed();
     spi_armed_local = true;
+    s_spi_cs_lost = false;   /* the arm releases CS */
     LOG_D("[spi] armed  SCK=LA%u MOSI=LA%u MISO=LA%u CS=LA%u %lu Hz mode %u\n",
           sck, mosi, miso, cs, (unsigned long)fpga_spi_hz_for_half(half), mode);
     return 0;
@@ -3453,7 +3526,7 @@ int fpga_spi_arm(unsigned sck, unsigned mosi, unsigned miso, unsigned cs,
 
 void fpga_spi_disarm(void) {
     if (!spi_armed_local) return;
-    spi_cmd_write(CMD_SWD_DISARM, NULL, 0);
+    (void)spi_cmd_write_retry(CMD_SWD_DISARM, NULL, 0);
     spi_armed_local = false;
     LOG_D("[spi] disarmed\n");
 }
@@ -3463,7 +3536,7 @@ bool fpga_spi_armed(void) { return spi_armed_local; }
 void fpga_spi_cs(bool asserted) {
     if (!spi_armed_local) return;
     uint8_t level = asserted ? 1u : 0u;
-    spi_cmd_write(CMD_SPI_CS, &level, 1);
+    s_spi_cs_lost = spi_cmd_write_retry(CMD_SPI_CS, &level, 1) != 0;
 }
 
 /* The gateware (v45) shifts each byte out bit 0 first, sharing the SWD transfer sequencer; an
@@ -3476,14 +3549,12 @@ static uint8_t rev8(uint8_t b) {
 
 int fpga_spi_xfer(const uint8_t *tx, uint8_t *rx, size_t n) {
     if (!spi_armed_local || !tx || n == 0 || n > SPI_XFER_MAX) return -1;
+    if (s_spi_cs_lost) return FPGA_ERR_LINK;
 
     static uint8_t txr[SPI_XFER_MAX];
     for (size_t i = 0; i < n; i++) txr[i] = rev8(tx[i]);
     uint8_t hdr[3] = { CMD_SWD_FEED, (uint8_t)(n & 0xFF), (uint8_t)((n >> 8) & 0xFF) };
-    cs_select();
-    spi_write_blocking(SPI_PORT, hdr, sizeof(hdr));
-    spi_write_blocking(SPI_PORT, txr, n);
-    cs_deselect();
+    if (spi_frame_write(hdr, sizeof(hdr), txr, n) != 0) return FPGA_ERR_LINK;
     return fpga_spi_finish(rx, n);
 }
 
@@ -3491,8 +3562,7 @@ int fpga_spi_finish(uint8_t *rx, size_t n) {
     absolute_time_t deadline = make_timeout_time_us(SPI_IDLE_TIMEOUT_US);
     uint8_t st = SPI_STATUS_BUSY;
     for (;;) {
-        st = 0xFF;
-        spi_cmd_read(CMD_SPI_STATUS, NULL, 0, &st, 1);
+        if (spi_cmd_read(CMD_SPI_STATUS, NULL, 0, &st, 1) != 0) return FPGA_ERR_LINK;
         if (st & 0xFC) return -2;                 /* MISO stuck high: the iCE40 is not answering */
         if (!(st & SPI_STATUS_ARMED)) { spi_armed_local = false; return -3; }
         if (!(st & SPI_STATUS_BUSY)) break;
@@ -3505,7 +3575,7 @@ int fpga_spi_finish(uint8_t *rx, size_t n) {
     static uint8_t buf[SPI_XFER_MAX + 1];
     size_t want = n + 1;
     uint8_t args[2] = { (uint8_t)(want & 0xFF), (uint8_t)((want >> 8) & 0xFF) };
-    spi_cmd_read(CMD_SWD_READ, args, sizeof(args), buf, want);
+    if (spi_cmd_read(CMD_SWD_READ, args, sizeof(args), buf, want) != 0) return FPGA_ERR_LINK;
     for (size_t i = 0; i < n; i++) rx[i] = rev8(buf[1 + i]);
     return 0;
 }
@@ -3546,7 +3616,7 @@ int fpga_i2c_arm(unsigned sda, unsigned scl, unsigned half) {
     if (half > I2C_HALF_MAX) half = I2C_HALF_MAX;
     /* [sck=SCL][mosi=SDA][miso=SDA][cs=SCL][half][flags: bit2 I2C] */
     uint8_t args[6] = { (uint8_t)wc, (uint8_t)ws, (uint8_t)ws, (uint8_t)wc, (uint8_t)half, 0x04u };
-    spi_cmd_write(CMD_SPI_ARM, args, sizeof(args));
+    if (spi_cmd_write(CMD_SPI_ARM, args, sizeof(args)) != 0) return engine_arm_failed();
     i2c_armed_local = true;
     LOG_D("[i2c] armed  SDA=LA%u SCL=LA%u %lu Hz\n", sda, scl, (unsigned long)fpga_i2c_hz_for_half(half));
     return 0;
@@ -3554,7 +3624,7 @@ int fpga_i2c_arm(unsigned sda, unsigned scl, unsigned half) {
 
 void fpga_i2c_disarm(void) {
     if (!i2c_armed_local) return;
-    spi_cmd_write(CMD_SWD_DISARM, NULL, 0);
+    (void)spi_cmd_write_retry(CMD_SWD_DISARM, NULL, 0);
     i2c_armed_local = false;
     LOG_D("[i2c] disarmed\n");
 }
@@ -3566,10 +3636,7 @@ int fpga_i2c_run(const uint8_t *tok, size_t n, uint8_t *reply, size_t nreply, ui
     if (!i2c_armed_local || !tok || n == 0 || n > I2C_QUEUE_MAX || nreply > I2C_QUEUE_MAX) return -1;
     if (arb_lost) *arb_lost = false;
     uint8_t hdr[3] = { CMD_SWD_FEED, (uint8_t)(n & 0xFF), (uint8_t)((n >> 8) & 0xFF) };
-    cs_select();
-    spi_write_blocking(SPI_PORT, hdr, sizeof(hdr));
-    spi_write_blocking(SPI_PORT, tok, n);
-    cs_deselect();
+    if (spi_frame_write(hdr, sizeof(hdr), tok, n) != 0) return -4;
     return fpga_i2c_finish(reply, nreply, timeout_us, arb_lost);
 }
 
@@ -3578,20 +3645,20 @@ int fpga_i2c_finish(uint8_t *reply, size_t nreply, uint32_t timeout_us, bool *ar
     absolute_time_t deadline = make_timeout_time_us(timeout_us);
     for (;;) {
         uint8_t st = 0xFF;
-        spi_cmd_read(CMD_SPI_STATUS, NULL, 0, &st, 1);
+        if (spi_cmd_read(CMD_SPI_STATUS, NULL, 0, &st, 1) != 0) return -4;
         if (st & 0xFC) return -4;                 /* MISO stuck high: the iCE40 is not answering */
         if (!(st & SPI_STATUS_ARMED)) { i2c_armed_local = false; return -3; }
         if (!(st & SPI_STATUS_BUSY)) break;
         if (time_reached(deadline)) return -2;    /* SCL held low (stretched) for too long */
     }
     uint8_t q[2] = { 0, 0 };
-    spi_cmd_read(CMD_SWD_QSTATUS, NULL, 0, q, 2);
+    if (spi_cmd_read(CMD_SWD_QSTATUS, NULL, 0, q, 2) != 0) return -4;
     if (arb_lost) *arb_lost = (q[1] & 0x80u) != 0;
     if (nreply == 0 || !reply) return 0;
     /* SWD_READ repeats reply byte 0: read one more into the caller's spare byte and drop it. */
     size_t want = nreply + 1;
     uint8_t args[2] = { (uint8_t)(want & 0xFF), (uint8_t)((want >> 8) & 0xFF) };
-    spi_cmd_read(CMD_SWD_READ, args, sizeof(args), reply, want);
+    if (spi_cmd_read(CMD_SWD_READ, args, sizeof(args), reply, want) != 0) return -4;
     memmove(reply, reply + 1, nreply);
     return 0;
 }
@@ -3621,7 +3688,7 @@ int fpga_jtag_arm(unsigned tck, unsigned tms, unsigned tdi, unsigned tdo, unsign
     if (half > SPI_HALF_MAX) half = SPI_HALF_MAX;
     /* [sck=TCK][mosi=TDI][miso=TDO][cs=TMS][half][flags: bit3 JTAG] */
     uint8_t args[6] = { (uint8_t)w[0], (uint8_t)w[1], (uint8_t)w[2], (uint8_t)w[3], (uint8_t)half, 0x08u };
-    spi_cmd_write(CMD_SPI_ARM, args, sizeof(args));
+    if (spi_cmd_write(CMD_SPI_ARM, args, sizeof(args)) != 0) return engine_arm_failed();
     memcpy(jtag_args, args, sizeof(jtag_args));
     jtag_armed_local = true;
     swd_deadline     = make_timeout_time_ms(SWD_INACTIVITY_MS);
@@ -3639,13 +3706,16 @@ int fpga_jtag_set_half(unsigned half) {
     if (half > SPI_HALF_MAX) half = SPI_HALF_MAX;
     if (jtag_args[4] == half) return 0;
     jtag_args[4] = (uint8_t)half;
-    spi_cmd_write(CMD_SPI_ARM, jtag_args, sizeof(jtag_args));
+    if (spi_cmd_write_retry(CMD_SPI_ARM, jtag_args, sizeof(jtag_args)) != 0) {
+        jtag_args[4] = 0;   /* unknown: the next call sends it again */
+        return FPGA_ERR_LINK;
+    }
     return 0;
 }
 
 void fpga_jtag_disarm(void) {
     if (!jtag_armed_local) return;
-    spi_cmd_write(CMD_SWD_DISARM, NULL, 0);
+    (void)spi_cmd_write_retry(CMD_SWD_DISARM, NULL, 0);
     jtag_armed_local = false;
     LOG_D("[jtag] disarmed\n");
 }
@@ -3656,15 +3726,12 @@ int fpga_jtag_run(const uint8_t *q, size_t n, uint8_t *reply, size_t nreply) {
     if (!jtag_armed_local || !q || n == 0 || n > JTAG_QUEUE_MAX || nreply > JTAG_QUEUE_MAX) return -1;
     swd_deadline = make_timeout_time_ms(SWD_INACTIVITY_MS);
     uint8_t hdr[3] = { CMD_SWD_FEED, (uint8_t)(n & 0xFF), (uint8_t)((n >> 8) & 0xFF) };
-    cs_select();
-    spi_write_blocking(SPI_PORT, hdr, sizeof(hdr));
-    spi_write_blocking(SPI_PORT, q, n);
-    cs_deselect();
+    if (spi_frame_write(hdr, sizeof(hdr), q, n) != 0) return -4;
 
     absolute_time_t deadline = make_timeout_time_us(SPI_IDLE_TIMEOUT_US);
     for (;;) {
         uint8_t st = 0xFF;
-        spi_cmd_read(CMD_SPI_STATUS, NULL, 0, &st, 1);
+        if (spi_cmd_read(CMD_SPI_STATUS, NULL, 0, &st, 1) != 0) return -4;
         if (st & 0xFC) return -4;                 /* MISO stuck high: the iCE40 is not answering */
         if (!(st & SPI_STATUS_ARMED)) { jtag_armed_local = false; return -3; }
         if (!(st & SPI_STATUS_BUSY)) break;
@@ -3875,7 +3942,8 @@ static bool uart_armed_local = false;
 static void uart_tx_clear(void);
 static bool s_uart_rx_ovf, s_uart_rx_par, s_uart_rx_ferr;
 static uint32_t s_utx_pace_us;      /* pump one byte per this many us (tx_gap_us); 0: whole bursts */
-static uint32_t s_utx_lost;         /* TX bytes this session's queue had no room for */
+static uint32_t s_utx_lost;         /* TX bytes this session's queue had no room for, or a failed FIFO write lost */
+static uint16_t s_urx_known;        /* RX bytes the TX pump's status read saw waiting: at least this many are there */
 int fpga_uart_config(unsigned rx_ch, unsigned tx_ch, uint32_t baud, bool enable) {
     return fpga_uart_config_frame(rx_ch, tx_ch, baud, 0, enable);
 }
@@ -3892,6 +3960,7 @@ SE_COLD int fpga_uart_config_de(unsigned rx_ch, unsigned tx_ch, unsigned de_ch, 
     if (frame && !gw_caps()->uart_frame) return -3;
     if ((frame & UART_FRAME_HALFDUPLEX) && !gw_caps()->uart_half_duplex) return -3;
     if (gap_us > UART_TX_GAP_US_MAX) return -1;
+    s_urx_known = 0;
     uart_tx_clear();                             /* a new session starts with nothing queued */
     s_utx_pace_us = 0;
     if (enable) {
@@ -3940,7 +4009,10 @@ SE_COLD int fpga_uart_config_de(unsigned rx_ch, unsigned tx_ch, unsigned de_ch, 
     uint8_t args[8];
     size_t n = fpga_uart_config_args(args, gw_caps()->uart_config2, (unsigned)rx, (unsigned)tx, de,
                                      de_active_low, div, frame, (uint8_t)gap_bits, enable);
-    spi_cmd_write(gw_caps()->uart_config2 ? CMD_UART_CONFIG2 : CMD_UART_CONFIG, args, n);
+    if (spi_cmd_write(gw_caps()->uart_config2 ? CMD_UART_CONFIG2 : CMD_UART_CONFIG, args, n) != 0) {
+        fpga_uart_disable();   /* it may have arrived: no driven TX pin without a session */
+        return FPGA_ERR_LINK;
+    }
     uart_armed_local = enable;
 
     float actual = (float)FPGA_HFOSC_HZ / (float)div;
@@ -3978,35 +4050,43 @@ static void uart_tx_clear(void) {
 bool fpga_uart_armed(void) { return uart_armed_local; }
 
 void fpga_uart_disable(void) {
-    spi_cmd_write(CMD_UART_DISABLE, NULL, 0);
+    (void)spi_cmd_write_retry(CMD_UART_DISABLE, NULL, 0);
     uart_armed_local = false;
+    s_urx_known = 0;
     uart_tx_clear();
     LOG_D("[uart] disabled\n");
 }
 
-static void uart_fifo_write(const uint8_t *data, size_t len) {
+static int uart_fifo_write(const uint8_t *data, size_t len) {
     /* [CMD][len_lo][len_hi][N bytes] */
     uint8_t hdr[3] = { CMD_UART_WRITE,
                        (uint8_t)(len & 0xFF), (uint8_t)((len >> 8) & 0xFF) };
-    cs_select();
-    spi_write_blocking(SPI_PORT, hdr, sizeof(hdr));
-    spi_write_blocking(SPI_PORT, data, len);
-    cs_deselect();
+    return spi_frame_write(hdr, sizeof(hdr), data, len);
 }
 
 void fpga_uart_tx_pump(void) {
     if (s_utx_count == 0) return;
     if (s_utx_pace_us && time_us_64() < s_utx_next_us) return;
     uint8_t flags = 0;
-    if (fpga_uart_status(NULL, &flags) != 0 || !(flags & UART_STATUS_TX_EMPTY)) return;
+    uint16_t rx = 0;
+    if (fpga_uart_status(&rx, &flags) != 0) return;
+    s_urx_known = rx;                     /* the read that usually follows needs no status read of its own */
+    if (!(flags & UART_STATUS_TX_EMPTY)) return;
     uint32_t budget = s_utx_pace_us ? 1u : UART_TX_FIFO;
     while (budget && s_utx_count) {
         uint32_t tail = (s_utx_head + UART_TX_RING - s_utx_count) % UART_TX_RING;
         uint32_t n = UART_TX_RING - tail;               /* contiguous run */
         if (n > s_utx_count) n = s_utx_count;
         if (n > budget)      n = budget;
-        uart_fifo_write(&s_utx[tail], n);
+        const int rc = uart_fifo_write(&s_utx[tail], n);
         s_utx_count -= n; budget -= n;
+        if (rc != 0) {
+            /* Some of it may be in the FIFO already, so sending it again could repeat bytes on the
+               DUT's line: they count as lost (`status`), and the pump goes on with the next ones. */
+            s_utx_lost += n;
+            LOG_E("[uart] ERROR: a write to the FPGA failed: up to %lu TX bytes lost\n", (unsigned long)n);
+            break;
+        }
     }
     /* after the write: the byte's start bit cannot be later than this plus a bit time */
     if (s_utx_pace_us) s_utx_next_us = time_us_64() + s_utx_pace_us;
@@ -4026,7 +4106,7 @@ int fpga_uart_write(const uint8_t *data, size_t len) {
 
 int fpga_uart_status(uint16_t *rx_avail, uint8_t *flags) {
     uint8_t b[3] = {0};
-    spi_cmd_read(CMD_UART_STATUS, NULL, 0, b, sizeof(b));
+    if (spi_cmd_read(CMD_UART_STATUS, NULL, 0, b, sizeof(b)) != 0) return -1;
     /* rx_avail is a 9-bit count in [0, FPGA_UART_RX_FIFO]. A larger value can only be a
        bogus read — a floating MISO / unresponsive FPGA returns 0xFF for every byte, so
        avail comes back 0xFFFF.  Reject it (return -1) instead of reporting 65535 "bytes
@@ -4067,12 +4147,15 @@ size_t fpga_uart_read(uint8_t *buf, size_t len) {
     if (!buf || len == 0) return 0;
     /* Read only what's actually available so the FIFO never underflows. A bad status
        read (unresponsive FPGA) reports no data rather than flooding garbage. */
-    uint16_t avail = 0;
-    uint8_t  flags = 0;
-    if (fpga_uart_status(&avail, &flags) != 0) return 0;
+    uint16_t avail = s_urx_known;
+    s_urx_known = 0;
+    if (avail == 0 && fpga_uart_status(&avail, NULL) != 0) return 0;
     size_t n = (avail < len) ? avail : len;
     if (n == 0) return 0;
     uint8_t args[2] = { (uint8_t)(n & 0xFF), (uint8_t)((n >> 8) & 0xFF) };
-    spi_cmd_read(CMD_UART_READ, args, sizeof(args), buf, n);
+    if (spi_cmd_read(CMD_UART_READ, args, sizeof(args), buf, n) != 0) {
+        LOG_E("[uart] ERROR: a read from the FPGA failed: up to %u RX bytes lost\n", (unsigned)n);
+        return 0;                             /* never the caller's old buffer as if it were data */
+    }
     return n;
 }

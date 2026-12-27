@@ -58,7 +58,7 @@ bool require_la_voltage(int c) { (void)c; return true; }
 static size_t g_note;
 void dac_trace_note_capture(size_t samples) { g_note = samples; }
 static int g_dac_stops;
-void dac_stop(void) { g_dac_stops++; }
+int dac_stop(void) { g_dac_stops++; return 0; }
 
 static char  *g_tx;      /* everything sent on the conn */
 static size_t g_ntx, g_cap, g_avail = 1u << 20;
@@ -146,7 +146,7 @@ uint32_t signal_engine_la_change_divisor(float hz) { return la_change_divisor(hz
 bool signal_engine_last_cap_overflowed(void) { return g_ovf; }
 void fpga_la_psram_release(void) { g_bus = false; }
 int fpga_set_capture_bases(uint32_t la, uint32_t adc) { (void)la; (void)adc; return 0; }
-void fpga_set_dac_stop_after_us(uint32_t us) { (void)us; }
+int fpga_set_dac_stop_after_us(uint32_t us) { (void)us; return 0; }
 int fpga_set_trigger(unsigned la, uint8_t mode) { (void)la; (void)mode; return 0; }
 int fpga_trigger_status(uint8_t *st) { *st = (uint8_t)g_trig_status; return 0; }
 void psram_bus_acquire(void) { g_bus = true; }

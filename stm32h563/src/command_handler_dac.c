@@ -586,10 +586,14 @@ void handle_replay(int conn_id, const char *json) {
    `generate`, or a held `dac_set_constant16`). */
 void handle_dac_stop(int conn_id, const char *json) {
     (void)json;
-    dac_stop();
+    const int stopped = dac_stop();
     sm_on_dac_stop();   /* an analog sensor on the DAC stops driving it too */
     /* With DAC limits set (an external output stage), stopping must not leave the DAC wherever
        it was: hold it at the low-output end instead (dac_limits.h). */
+    if (stopped != 0) {
+        send_error(conn_id, "the DAC may still run: the FPGA did not take the stop (SPI); the pod keeps trying");
+        return;
+    }
     if (dac_limits_get()->enabled) {
         if (dac_limits_park_now() != 0) { send_error(conn_id, "DAC stopped, but parking it at the limits failed"); return; }
         char payload[48];
