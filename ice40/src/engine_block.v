@@ -103,6 +103,7 @@ module engine_block #(
     output wire         cap_start,
     output wire [23:0]  cap_count,     // 24-bit: deep ADC capture (up to 2,097,152 samples, multi-MB PSRAM region); decoupled from ADDR_W
     output wire [15:0]  cap_divider,
+    output wire         adc_rate_stb,     // OP_ADC_RATE (v79)
     output wire [23:0]  adc_cap_base,  // runtime ADC PSRAM base (SET_CAPTURE_BASES 0x32)
     output wire         cap_test_ramp,    // v2: 1=inject ramp instead of real ADC (cap-selftest)
     output wire         psram_cs_force,   // v2: 1 -> force PSRAM /CS low (boot /CE-net self-test)
@@ -245,7 +246,7 @@ module engine_block #(
         .adc_decim_stb(adc_decim_stb),
         .loop_inmap_stb(loop_inmap_stb), .loop_inmap_cfg(loop_inmap_cfg),
         .loop_tripped(loop_tripped),
-        .cap_start(cap_start), .cap_count(cap_count), .cap_divider(cap_divider),
+        .cap_start(cap_start), .cap_count(cap_count), .cap_divider(cap_divider), .adc_rate_stb(adc_rate_stb),
         .adc_cap_base(adc_cap_base),
         .cap_test_ramp(cap_test_ramp),
         .psram_cs_force(psram_cs_force),

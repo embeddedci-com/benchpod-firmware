@@ -66,6 +66,10 @@ module tb_top_adc_t0;
         begin csn = 1'b0; #(SPI_HALF); spi_byte(8'h1D); spi_byte(skip[7:0]); spi_byte(skip[15:8]);
               #(SPI_HALF); csn = 1'b1; #(4*SPI_HALF); end
     endtask
+    task cmd_rate(input [15:0] period);   // ADC_RATE (v79)
+        begin csn = 1'b0; #(SPI_HALF); spi_byte(8'h06); spi_byte(period[7:0]); spi_byte(period[15:8]);
+              #(SPI_HALF); csn = 1'b1; #(4*SPI_HALF); end
+    endtask
     task cmd_set_trigger(input [7:0] ch, input [7:0] mode);
         begin
             csn = 1'b0; #(SPI_HALF);
@@ -147,6 +151,35 @@ module tb_top_adc_t0;
         end
     endtask
 
+    // ADC_RATE while no capture runs: the next conversion starts `period` clocks after the restart
+    // whatever the old rate, they stay `period` apart, and nothing but the ADC moves.
+    integer arms = 0, wrs = 0, rate_cyc = -1, rate_first = -1;
+    always @(posedge dut.clk) begin
+        if (dut.arm) arms = arms + 1;
+        if (dut.adc_wr_stb) wrs = wrs + 1;
+        if (dut.adc_rate_stb) begin rate_cyc = cyc; rate_first = -1; end
+        else if (rate_cyc > 0 && rate_first < 0 && dut.adc_cnvst && !cnv_q) rate_first = cyc - rate_cyc;
+    end
+    integer rate_off = -1000;
+    task run_rate(input [15:0] period, input integer clks);
+        integer a0, w0, t00; reg done0, ovf0; begin
+            a0 = arms; w0 = wrs; t00 = t0_cyc; done0 = dut.cap_done_r; ovf0 = dut.cap_overflow_r;
+            conv_iv = period;
+            cmd_rate(period);
+            #(clks * 42);
+            if (rate_off == -1000) rate_off = rate_first - period;
+            if (rate_first - period != rate_off || bad_conv != 0 || n_conv < clks / period - 1) begin
+                $display("FAIL rate %0d: first conversion after %0d clk (want %0d), %0d conversions, %0d uneven",
+                         period, rate_first, period + rate_off, n_conv, bad_conv);
+                errors = errors + 1;
+            end
+            if (arms != a0 || wrs != w0 || t0_cyc != t00 || dut.cap_done_r !== done0 || dut.cap_overflow_r !== ovf0) begin
+                $display("FAIL rate %0d: the capture state moved (arms %0d, writes %0d)", period, arms - a0, wrs - w0);
+                errors = errors + 1;
+            end
+        end
+    endtask
+
     integer r0;
     initial begin
         #5000;
@@ -182,6 +215,14 @@ module tb_top_adc_t0;
         cmd_decim(16'd3);                            // not in this image: ignored
         run_one("decim ignored", 16'd240, 120000, 1);
 `endif
+        // the ADC's rate without a capture, changed again and again, then a capture at its own rate
+        run_rate(16'd60, 700);
+        run_rate(16'd3000, 9500);
+        run_rate(16'd60, 700);               // from slow to fast: at once, not after the slow period
+        run_rate(16'd238, 2500);
+        run_one("after a rate", 16'd60, 40000, 1);
+        run_rate(16'd60000, 125000);
+        run_one("after idle", 16'd100, 60000, 1);
         // a triggered capture: t0 is the trigger cycle, long after the arm
         cmd_set_trigger(8'd0, 8'd1);                 // LA1 rising
         cmd_capture(24'd5, 16'd60, 24'd5, 16'd60);

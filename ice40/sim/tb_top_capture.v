@@ -269,6 +269,16 @@ module tb_top_capture;
             dac_nfr = dac_nfr + 1;
         end
     end
+    // clk48 between the last two slots: the loop's DAC rate
+    integer     c48 = 0, slot_last = 0, slot_iv = 0;
+    always @(posedge clk48) begin
+        c48 = c48 + 1;
+        if (dut.dac_i.fe) begin slot_iv = c48 - slot_last; slot_last = c48; end
+    end
+    task check_loop_slot(input [8*16-1:0] what);
+        if (slot_iv != 79) begin   // divider 4 + 75 clk48 at 16 MHz
+            $display("FAIL %0s: a DAC slot every %0d clk48 (want 79)", what, slot_iv); errors = errors + 1; end
+    endtask
     task record_dac_slots;
         integer t; begin
             dac_nfr = 0; slot_sent = 0; slot_rec = 1; t = 0;
@@ -957,13 +967,18 @@ module tb_top_capture;
         //      first frame — and a re-arm with a new V must never show the previous one. ----
         cmd_load_wave16(DAC_PB, 16'h4000);            // curve entry 0 (the index for input 0) defined
         cmd_loop_src(8'd1, 16'd0, 16'd0);             // fixed input 0, no sweep
+        // v79: a slow waveform before it must not leave the loop its DAC rate
+        cmd_start_dac(DAC_PB, 16'd3000); #20000; cmd_op0(8'h12); #1000;
         cmd_start_loop(16'h7FFF, 16'h1234, 16'h1234, 16'd16);
         record_dac_slots;
+        check_loop_slot("loop arm");
         check_tlm("armed", 16'h1234, 16'h0000, 1'b0);
         cmd_op0(8'h12); #1000;
         check_dac_frames("loop arm", 0, 16'h1234);
+        cmd_start_dac(DAC_PB, 16'd700); #20000; cmd_op0(8'h12); #1000;
         cmd_start_loop(16'h7FFF, 16'h5678, 16'h5678, 16'd16);
         record_dac_slots;
+        check_loop_slot("loop rearm");
         cmd_op0(8'h12); #1000;
         check_dac_frames("loop rearm", 0, 16'h5678);
         $display("  [loop]   arm -> %04h, re-arm -> first frames %04h %04h %04h",

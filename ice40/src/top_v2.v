@@ -398,6 +398,7 @@ module top (
     wire        psram_cs_force;   // 1 -> force PSRAM /CS low (boot /CE-net self-test)
     wire [23:0] cap_count;        // ADC sample count (0 => ADC not part of this capture); 24-bit for deep capture (up to 2,097,152, multi-MB PSRAM region)
     wire [15:0] cap_divider;      // ADC sample period in clk cycles
+    wire        adc_rate_stb;     // ADC_RATE (v79): a new cap_divider without a capture
     wire [23:0] adc_cap_base;     // runtime ADC region base (SET_CAPTURE_BASES 0x32; default 4 MB). LA base is const 0.
     wire [23:0] la_cap_count;     // LA sample count  (24-bit: deep LA up to full 8 MB; 0 => LA not in this capture)
     wire [15:0] la_cap_divider;   // LA sample period in clk cycles
@@ -498,7 +499,8 @@ module top (
     // (run_adc, written on the arm edge, holds the previous capture's value during the arm,
     // hence the mux; adc_cnt_nz is the registered count test, see arm_adc.)
     reg  run_adc;
-    wire adc_restart = t0 & (arm ? adc_cnt_nz : run_adc);
+    // v79: ADC_RATE restarts it too, so the new period starts at once, not after the old one.
+    wire adc_restart = adc_rate_stb | (t0 & (arm ? adc_cnt_nz : run_adc));
     adc_mcp33131 adc_i (
         .clk(clk), .rst(rst), .en(1'b1), .divider(cap_divider), .restart(adc_restart),
         .quiet(lines_low), .quiet_run(cap_test_ramp),   // v69
@@ -1418,7 +1420,7 @@ module top (
         .adc_decim_stb(adc_decim_stb),
         .loop_inmap_stb(loop_inmap_stb), .loop_inmap_cfg(loop_inmap_cfg),
         .loop_tripped(loop_tlm_clk[32]),
-        .cap_start(cap_start), .cap_count(cap_count), .cap_divider(cap_divider),
+        .cap_start(cap_start), .cap_count(cap_count), .cap_divider(cap_divider), .adc_rate_stb(adc_rate_stb),
         .adc_cap_base(adc_cap_base),
         .cap_test_ramp(cap_test_ramp), .psram_cs_force(psram_cs_force),
         .trig_ch(trig_ch), .trig_en(trig_en), .trig_edge(trig_edge), .trig_pol(trig_pol), .trig_pre(trig_pre),

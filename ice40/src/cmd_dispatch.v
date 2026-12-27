@@ -113,6 +113,7 @@ module cmd_dispatch #(
     output reg               cap_start,
     output wire [23:0]       cap_count,     // 24-bit: deep ADC capture spanning the multi-MB PSRAM ADC region (up to 2,097,152 samples). Decoupled from ADDR_W (the DAC/BRAM width). Mirrors the 24-bit deep-LA count.
     output reg  [15:0]       cap_divider,
+    output reg               adc_rate_stb,  // ADC_RATE (v79): cap_divider is new, restart the ADC's period
     // Runtime ADC PSRAM region base for dynamic tri-capture zone allocation
     // (SET_CAPTURE_BASES 0x32, v2 >= v22).  Latched before a CAPTURE; defaults to the
     // legacy fixed 4 MB base so behaviour is unchanged if never set.  (LA is ALWAYS
@@ -380,6 +381,7 @@ module cmd_dispatch #(
 `define CD_DAC_LOOP_SRC        8'b?0??_1?1?    // 0x1A
 `define CD_DAC_LOOP_INMAP      8'b?0??_11?0    // 0x1C (loop image only)
 `define CD_ADC_DECIM           8'b?0??_11?1    // 0x1D (v79, loop image only)
+`define CD_ADC_RATE            8'b?000_????    // 0x06 (v79)
 `define CD_START_DAC_LOOP      8'b?0?1_01?1    // 0x15
 `define CD_GPIO_SET            8'b??00_0?00    // 0x40 (bit 3 apart from STROBE_EDGE)
 `define CD_STROBE_EDGE         8'b??00_1???    // 0x48 (v70)
@@ -424,15 +426,15 @@ module cmd_dispatch #(
 `define CD_I2C_READ_LOG        8'b??1?_??0?    // 0x79
 
 `ifndef SYNTHESIS
-    localparam N_COLLECT = 31, N_STREAM = 14;
+    localparam N_COLLECT = 32, N_STREAM = 14;
     localparam [N_COLLECT*8-1:0] COLLECT_OPS = {
-        OP_START_DAC, OP_DAC_LOOP_SRC, OP_DAC_LOOP_INMAP, OP_ADC_DECIM, OP_START_DAC_LOOP, OP_GPIO_SET, OP_STROBE_EDGE, OP_SET_LED,
+        OP_START_DAC, OP_DAC_LOOP_SRC, OP_DAC_LOOP_INMAP, OP_ADC_DECIM, OP_ADC_RATE, OP_START_DAC_LOOP, OP_GPIO_SET, OP_STROBE_EDGE, OP_SET_LED,
         OP_CAPTURE_TEST, OP_PSRAM_CS, OP_SWD_ARM, OP_SPI_ARM, OP_SPI_CS, OP_SWD_QCONFIG, OP_GPIO_STEP,
         OP_CAPTURE, OP_SET_CAPTURE_BASES, OP_START_DAC_PSRAM, OP_SET_DAC_STOP_AFTER, OP_SET_TRIGGER,
         OP_DAC_CTRL, OP_I2C_CONFIG, OP_UART_CONFIG, OP_UART2_CONFIG, OP_UART_CONFIG2,
         OP_I2C_DISABLE, OP_I2C_TIMES, OP_I2C_DRDY, OP_EMU_PINMAP, OP_EMU_CONFIG, OP_SPIT_CONFIG };
     localparam [N_COLLECT*8-1:0] COLLECT_PATS = {
-        `CD_START_DAC, `CD_DAC_LOOP_SRC, `CD_DAC_LOOP_INMAP, `CD_ADC_DECIM, `CD_START_DAC_LOOP, `CD_GPIO_SET, `CD_STROBE_EDGE, `CD_SET_LED,
+        `CD_START_DAC, `CD_DAC_LOOP_SRC, `CD_DAC_LOOP_INMAP, `CD_ADC_DECIM, `CD_ADC_RATE, `CD_START_DAC_LOOP, `CD_GPIO_SET, `CD_STROBE_EDGE, `CD_SET_LED,
         `CD_CAPTURE_TEST, `CD_PSRAM_CS, `CD_SWD_ARM, `CD_SPI_ARM, `CD_SPI_CS, `CD_SWD_QCONFIG, `CD_GPIO_STEP,
         `CD_CAPTURE, `CD_SET_CAPTURE_BASES, `CD_START_DAC_PSRAM, `CD_SET_DAC_STOP_AFTER, `CD_SET_TRIGGER,
         `CD_DAC_CTRL, `CD_I2C_CONFIG, `CD_UART_CONFIG, `CD_UART2_CONFIG, `CD_UART_CONFIG2,
@@ -708,6 +710,7 @@ module cmd_dispatch #(
             cap_start     <= 1'b0;
             cap_divider   <= 16'd60;   // the ADC's floor (v40: the engine no longer clamps)
             cap_base_stb  <= 1'b0;
+            adc_rate_stb  <= 1'b0;
             cap_test_ramp <= 1'b0;   /* persistent — reset only, not per-cycle */
             psram_cs_force <= 1'b0;
             trig_ch   <= 4'd0;  trig_en  <= 1'b0;   /* untriggered until SET_TRIGGER */
@@ -780,6 +783,7 @@ module cmd_dispatch #(
             stop_after_stb   <= 1'b0;
             dac_wr_stb       <= 1'b0;
             cap_base_stb     <= 1'b0;
+            adc_rate_stb     <= 1'b0;
 
             cs_active_d <= cs_active;
 
@@ -828,6 +832,7 @@ module cmd_dispatch #(
                             //  incoming 0x20/0x30/0x69 falls to `default` and is ignored.  Dropping
                             //  them left every capture/DAC config field with one source, which
                             //  removed their input muxes.)
+                            OP_ADC_RATE:  begin arg_rem[3:0] <= 4'd2; state <= S_COLLECT; end   // v79
                             OP_START_DAC: begin arg_rem[3:0] <= 4'd4; state <= S_COLLECT; end
 `ifdef HAS_DAC_LOOP
                             // The control-loop group, loop image only (v60: all three opcodes; until
@@ -1101,6 +1106,9 @@ module cmd_dispatch #(
                                 // with the other DAC starts.
                                 `CD_START_DAC_LOOP: begin
                                     dac_loop_mode <= 1'b1;
+                                    // v79: the DAC's highest rate (reload = divider 4 - 1), not the
+                                    // divider the last START_DAC or replay left here.
+                                    dac_divider   <= 16'd3;
                                     dac_start     <= 1'b1;   // kick the DAC8551 into streaming
                                 end
 `endif
@@ -1148,6 +1156,11 @@ module cmd_dispatch #(
                                     if (la_cap_count != 24'd0) la_cap_divider <= {rx_byte,    arg_buf[8]};
                                     cap_start      <= 1'b1;   // arm ADC producer
                                     la_cap_start   <= 1'b1;   // arm LA producer (same cycle)
+                                end
+                                // v79: the free-running ADC's period, without a capture: [period(2)].
+                                `CD_ADC_RATE: begin
+                                    cap_divider  <= {rx_byte, arg_buf[8]};
+                                    adc_rate_stb <= 1'b1;
                                 end
                                 // Latch runtime PSRAM region bases (6-byte payload):
                                 // [la_base_lo,mid,hi][adc_base_lo,mid,hi(=rx_byte)].
@@ -1440,6 +1453,7 @@ endmodule
 `undef CD_DAC_LOOP_SRC
 `undef CD_DAC_LOOP_INMAP
 `undef CD_ADC_DECIM
+`undef CD_ADC_RATE
 `undef CD_START_DAC_LOOP
 `undef CD_GPIO_SET
 `undef CD_SET_LED

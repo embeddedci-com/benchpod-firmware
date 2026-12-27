@@ -58,6 +58,7 @@ module tb_dispatch_args;
     // unified capture arming (OP_CAPTURE 0x31): arms the ADC + LA producers together
     wire [23:0]      cap_count;          // 24-bit: deep ADC capture up to 2,097,152 samples (matches cmd_dispatch)
     wire [15:0]      cap_divider;
+    wire             adc_rate_stb;
     wire             la_cap_start;
     wire [23:0]      la_cap_count;      // 24-bit: deep LA up to the full 8 MB PSRAM
     wire [15:0]      la_cap_divider;
@@ -110,7 +111,7 @@ module tb_dispatch_args;
         .uart_tx_we(uart_tx_we), .uart_tx_wdata(uart_tx_wdata),
         .step_start(step_start), .step_channel(step_channel),
         .step_steps(step_steps), .step_delay(step_delay),
-        .cap_count(cap_count), .cap_divider(cap_divider),
+        .cap_count(cap_count), .cap_divider(cap_divider), .adc_rate_stb(adc_rate_stb),
         .la_cap_start(la_cap_start), .la_cap_count(la_cap_count), .la_cap_divider(la_cap_divider),
         .dac_start(dac_start), .dac_period(dac_period), .dac_divider(dac_divider),
         .cap_start(cap_start),
@@ -134,12 +135,13 @@ module tb_dispatch_args;
     // collector, so each opcode's fields are checked with a DISTINCT value per byte.
     // strobe-qualified payloads are only valid in the strobe cycle: capture them there
     reg  [31:0] got_stop;  reg [63:0] got_arm;  reg [33:0] got_src;  reg [44:0] got_inmap;
-    reg  [15:0] got_decim;  integer n_decim = 0;
+    reg  [15:0] got_decim;  integer n_decim = 0, n_rate = 0;  reg [15:0] la_div0;
     integer     n_stop = 0, n_arm = 0, n_src = 0, n_inmap = 0;
     always @(posedge clk) begin
         if (stop_after_stb) begin got_stop  <= stop_after_cfg; n_stop  = n_stop  + 1; end
         if (loop_arm_stb)   begin got_arm   <= loop_arm_cfg;   n_arm   = n_arm   + 1; end
         if (loop_src_stb)   begin got_src   <= loop_src_cfg;   n_src   = n_src   + 1; end
+        if (adc_rate_stb)   n_rate = n_rate + 1;
         if (adc_decim_stb)  begin got_decim <= loop_arm_cfg[63:48]; n_decim = n_decim + 1; end
         if (loop_inmap_stb) begin got_inmap <= loop_inmap_cfg; n_inmap = n_inmap + 1; end
     end
@@ -377,6 +379,10 @@ module tb_dispatch_args;
             cs_hi; feed(8'h14); feed(8'h31); feed(8'h32); feed(8'h33); feed(8'h34); cs_lo;
             if (n_stop !== 1 || got_stop !== 32'h34333231) begin
                 $display("FAIL stop_after: %0d strobes, payload %h (want 1, 34333231)", n_stop, got_stop); errors=errors+1; end
+            n_rate = 0; la_div0 = la_cap_divider;
+            cs_hi; feed(8'h06); feed(8'h81); feed(8'h82); cs_lo;   // ADC_RATE (v79), every image
+            if (n_rate !== 1 || cap_divider !== 16'h8281 || la_cap_divider !== la_div0) begin
+                $display("FAIL adc_rate: %0d strobes, ADC divider %h, LA %h", n_rate, cap_divider, la_cap_divider); errors=errors+1; end
             dac_n = 0;
             cs_hi; feed(8'h15); feed(8'h41); feed(8'h42); feed(8'h43); feed(8'h44);
                    feed(8'h45); feed(8'h46); feed(8'h47); feed(8'h48); cs_lo;
@@ -387,6 +393,8 @@ module tb_dispatch_args;
 `ifdef HAS_DAC_LOOP   // the control-loop group: the loop image only (v60: all three opcodes)
             if (n_arm !== 1 || got_arm !== 64'h4847464544434241 || dac_n !== 1 || dut.dac_loop_mode !== 1'b1) begin
                 $display("FAIL loop_arm: %0d strobes, payload %h, dac starts %0d, mode %b", n_arm, got_arm, dac_n, dut.dac_loop_mode); errors=errors+1; end
+            if (dac_divider !== 16'd3) begin
+                $display("FAIL loop_arm: DAC divider %0d (want 3, its highest rate)", dac_divider); errors=errors+1; end
             if (n_decim !== 1 || got_decim !== 16'h7271) begin
                 $display("FAIL adc_decim: %0d strobes, payload %h", n_decim, got_decim); errors=errors+1; end
             if (n_src !== 1 || got_src !== {16'h5554, 16'h5352, 2'd2}) begin
