@@ -226,6 +226,8 @@ _Static_assert(sizeof(sample_buf16) == SIGNAL_BUF_SIZE, "waveform BRAM size");
 /* Duration timer for DAC (RP-side, identical behaviour to old impl) */
 static bool            dac_timed = false;
 static absolute_time_t dac_stop_at;
+static bool            dac_stop_lost = false;   /* a dac_stop() did not reach the FPGA: the poll repeats it */
+#define DAC_STOP_RETRY_MS 100u
 
 /* ---- Low-level SPI helpers ----------------------------------------------- */
 
@@ -592,6 +594,7 @@ static int fpga_stop_dac(void) {
     s_gen_on = false;
     const int rc = spi_cmd_write_retry(CMD_STOP_DAC, NULL, 0);
     if (rc != 0) return rc;        /* it may still run, and a staged start may still be staged */
+    dac_stop_lost = false;
     s_cotrig_pending    = false;   /* STOP_DAC cancels a staged-but-uncaptured start */
     s_cotrig_in_capture = false;
     return 0;
@@ -1569,7 +1572,12 @@ void signal_engine_fabric_to_idle(void) {
 void signal_engine_poll(void) {
     /* DAC duration expiry (RP-side timer, same as old impl). */
     if (dac_timed && time_reached(dac_stop_at)) {
-        (void)dac_stop();   /* the duration is over, or an earlier stop did not reach the FPGA: until it does */
+        if (dac_stop_lost) (void)dac_stop();
+        else if (fpga_stop_dac() != 0) dac_stop_at = make_timeout_time_ms(DAC_STOP_RETRY_MS);   /* until it lands */
+        else {
+            dac_timed = false;
+            LOG_D("[sig] DAC stopped (duration expired)\n");
+        }
     }
 }
 
@@ -2231,20 +2239,18 @@ bool signal_engine_dac_run_bit(void) {
 }
 #endif
 
-#define DAC_STOP_RETRY_MS 100u
 int dac_stop(void) {
-    static bool failed;
     s_dac_cut = false;
     const int rc = fpga_stop_dac();
     if (rc != 0) {
         /* It may still play.  Keep its PSRAM region reserved, and let signal_engine_poll stop it again
            until the FPGA takes it (a new DAC start replaces that). */
         if (spi_up()) { dac_timed = true; dac_stop_at = make_timeout_time_ms(DAC_STOP_RETRY_MS); }
-        if (!failed) LOG_E("[sig] ERROR: the DAC stop did not reach the FPGA; trying again\n");
-        failed = true;
+        if (!dac_stop_lost) LOG_E("[sig] ERROR: the DAC stop did not reach the FPGA; trying again\n");
+        dac_stop_lost = true;
         return rc;
     }
-    failed = false;
+    dac_stop_lost = false;
     dac_timed = false;
     s_dac_ps_playing = false;
     /* Free the top-of-PSRAM deep-DAC region so a subsequent LA/ADC capture reclaims
