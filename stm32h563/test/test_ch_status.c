@@ -179,6 +179,9 @@ unsigned sys_health_heap_largest(void) { return 999999; }
 static log_ring_t g_prev_ring;
 static bool g_have_prev;
 const log_ring_t *log_keep_prev(void) { return g_have_prev ? &g_prev_ring : NULL; }
+uint32_t g_fpga_spi_failed = UINT32_MAX, g_dac_stop_retries = UINT32_MAX, g_i2c_bus_failed = UINT32_MAX,
+         g_i2c_no_answer = UINT32_MAX, g_supply_off_retries = UINT32_MAX;
+unsigned idle_sleep_percent(void) { return 100; }
 int die_health_temp_c(void) { return -40; }
 int die_health_vdda_mv(void) { return 3300; }
 bool die_health_pvd_low(void) { return true; }
@@ -242,7 +245,7 @@ static bool has(const char *key) {
 }
 
 /* What `diag` has and `status` no longer does. */
-static const char *k_diag[] = { "uart_rx_frame_error", "uart_tx_dropped", "stacks", "lwip_mem_max", "lwip_mem_size", "lwip_mem_err", "pbuf_pool_max",
+static const char *k_diag[] = { "sleep_pct", "failures", "uart_rx_frame_error", "uart_tx_dropped", "stacks", "lwip_mem_max", "lwip_mem_size", "lwip_mem_err", "pbuf_pool_max",
                                 "pbuf_pool_size", "pbuf_pool_err", "malloc_failures", "rx_dropped", "tx_dropped",
                                 "board_rev_mv", "temp_c", "vdda_mv", "pvd", "pvd_trips", "vdd", "heap_largest" };
 /* Bytes the "typical" full form here must leave under the TX ring's 2047 (test_lan_is_complete).

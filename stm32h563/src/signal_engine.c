@@ -13,6 +13,7 @@
  * into cmd_opcodes.h.
  * ========================================================================== */
 
+#include "link_stats.h"
 #include "signal_engine.h"
 #include "psram_alloc.h"
 #include "capture_ramp.h"
@@ -129,15 +130,18 @@ static const xfer_backend_t s_ice_xfer = {
    the blocking fallback).  Surfaced in console `status` for on-silicon proof. */
 bool signal_engine_dma_active(void) { return s_ice_dma_ok; }
 
+uint32_t g_fpga_spi_failed, g_dac_stop_retries;
+static int spi_counted(int rc) { if (rc != 0) g_fpga_spi_failed++; return rc; }
+
 /* Pico-API-compatible SPI shims so the command bodies below stay verbatim.
    Return the xfer status (XFER_OK==0, <0 on DMA/blocking failure) so a timed-out
    or errored transfer propagates up instead of silently returning stale data. */
 static int spi_write_blocking(SPI_HandleTypeDef *p, const uint8_t *src, size_t n)
 {
     (void)p;
-    return xfer_tx(&s_ice_xfer, src, n);
+    return spi_counted(xfer_tx(&s_ice_xfer, src, n));
 }
-static int spi_read_blocking(SPI_HandleTypeDef *p, uint8_t tx, uint8_t *dst, size_t n)
+static int spi_read_raw(SPI_HandleTypeDef *p, uint8_t tx, uint8_t *dst, size_t n)
 {
     /* Every caller reads with tx==0x00: one DMA transfer from a fixed zero byte when
        worthwhile, else blocking transfers of the zero buffer. */
@@ -166,6 +170,10 @@ static int spi_read_blocking(SPI_HandleTypeDef *p, uint8_t tx, uint8_t *dst, siz
         dst[i] = in;
     }
     return XFER_OK;
+}
+static int spi_read_blocking(SPI_HandleTypeDef *p, uint8_t tx, uint8_t *dst, size_t n)
+{
+    return spi_counted(spi_read_raw(p, tx, dst, n));
 }
 
 /* BUSY is multiplexed with the strobe edge latch. Sample the input
@@ -229,6 +237,7 @@ _Static_assert(sizeof(sample_buf16) == SIGNAL_BUF_SIZE, "waveform BRAM size");
 /* Duration timer for DAC (RP-side, identical behaviour to old impl) */
 static bool            dac_timed = false;
 static absolute_time_t dac_stop_at;
+static bool            s_dac_on;        /* the engine was started and not stopped: signal_engine_dac_on */
 static bool            dac_stop_lost = false;   /* a dac_stop() did not reach the FPGA: the poll repeats it */
 #define DAC_STOP_RETRY_MS 100u
 
@@ -619,6 +628,7 @@ SE_COLD static int fpga_start_dac(uint32_t period, uint32_t divider) {
         (uint8_t)(divider & 0xFF), (uint8_t)((divider >> 8) & 0xFF),
     };
     s_gen_on = false;
+    s_dac_on = true;
     int rc = dac_start_prep();
     if (rc == 0) rc = spi_cmd_write(CMD_START_DAC, args, sizeof(args));
     return rc ? dac_start_failed(rc) : 0;
@@ -639,6 +649,7 @@ static int fpga_stop_dac(void) {
     const int rc = spi_cmd_write_retry(CMD_STOP_DAC, NULL, 0);
     if (rc != 0) return rc;        /* it may still run, and a staged start may still be staged */
     dac_stop_lost = false;
+    s_dac_on = false;
     s_cotrig_pending    = false;   /* STOP_DAC cancels a staged-but-uncaptured start */
     s_cotrig_in_capture = false;
     return 0;
@@ -669,6 +680,7 @@ static int fpga_start_dac_psram(uint32_t base, uint32_t count, uint32_t divider)
         (uint8_t)(count   & 0xFF), (uint8_t)((count   >> 8) & 0xFF), (uint8_t)((count   >> 16) & 0xFF),
         (uint8_t)(divider & 0xFF), (uint8_t)((divider >> 8) & 0xFF),
     };
+    s_dac_on = true;
     int rc = dac_start_prep();
     if (rc == 0) rc = spi_cmd_write(CMD_START_DAC_PSRAM, args, sizeof(args));
     return rc ? dac_start_failed(rc) : 0;
@@ -1614,13 +1626,22 @@ SE_COLD void signal_engine_fabric_to_idle(void) {
 
 /* Runs on the hw worker task, the only task that drives SPI1 to the iCE40 (the net task
    reads cached state only, see cloud_caps_hw.c). */
+bool signal_engine_dac_on(void) { return s_dac_on; }
+
+static bool s_expiry_lost;   /* the stop at the end of a duration did not land */
+
 void signal_engine_poll(void) {
     /* DAC duration expiry (RP-side timer, same as old impl). */
     if (dac_timed && time_reached(dac_stop_at)) {
+        if (dac_stop_lost || s_expiry_lost) g_dac_stop_retries++;
         if (dac_stop_lost) (void)dac_stop();
-        else if (fpga_stop_dac() != 0) dac_stop_at = make_timeout_time_ms(DAC_STOP_RETRY_MS);   /* until it lands */
+        else if (fpga_stop_dac() != 0) {   /* until it lands */
+            dac_stop_at = make_timeout_time_ms(DAC_STOP_RETRY_MS);
+            s_expiry_lost = true;
+        }
         else {
             dac_timed = false;
+            s_expiry_lost = false;
             LOG_D("[sig] DAC stopped (duration expired)\n");
         }
     }
@@ -1914,6 +1935,7 @@ SE_COLD int dac_control_loop_start(const uint8_t *curve, size_t curve_len,
     s_dac_sclk24 = dac_fast_io();   /* the loop has no rate request: 16 MHz unless the board is fast */
     int qrc = dac_start_prep();
     if (qrc == 0) qrc = adc_rate_for_loop(s_adc_idle.loop_src, tick_div);
+    s_dac_on = true;
     if (qrc == 0) qrc = spi_cmd_write(CMD_START_DAC_LOOP, args, sizeof(args));
     if (qrc != 0) return dac_start_failed(qrc);
     dac_timed = false;

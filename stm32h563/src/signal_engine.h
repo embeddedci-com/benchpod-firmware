@@ -38,6 +38,10 @@ void signal_engine_init(void);
 /* Call from main loop: stops timed waveforms when their duration expires. */
 void signal_engine_poll(void);
 
+/* The FPGA's DAC engine was started (a waveform, a replay, a control loop; a held level only on a board without
+   the DAC8554) and not stopped since. */
+bool signal_engine_dac_on(void);
+
 /* DAC waveform generators.
    freq in Hz, amplitude 0-127 (half-scale), offset 0-255 (DC bias).
    duration_ms = 0 means run continuously until dac_stop().

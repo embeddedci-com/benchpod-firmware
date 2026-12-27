@@ -22,6 +22,8 @@
  * when it did; the capabilities frame has them whole). test_ch_status.c builds the worst case of
  * the short form and checks that it fits the cloud channel with STATUS_SHORT_MARGIN bytes to spare.
  */
+#include "link_stats.h"
+#include "idle_sleep.h"
 #include "command_handler.h"
 #include "command_handler_internal.h"
 #include "command_handler_status.h"
@@ -341,6 +343,7 @@ void handle_diag(int conn_id, const char *json) {
     /* The second strap: digital v4 and later only, so older boards report what they did. */
     if (board_rev2_strap_mv() >= 0) bp_emit(&e, "\"board_rev2_mv\":%d,", board_rev2_strap_mv());
     /* Die temperature and supply (die_health.h): absent until the first reading. */
+    bp_emit(&e, "\"sleep_pct\":%u,", idle_sleep_percent());
     if (die_health_temp_c() != DIE_HEALTH_UNKNOWN) bp_emit(&e, "\"temp_c\":%d,", die_health_temp_c());
     if (die_health_vdda_mv() > 0) bp_emit(&e, "\"vdda_mv\":%d,", die_health_vdda_mv());
     bp_emit(&e, "\"pvd\":%s,\"pvd_trips\":%lu,", die_health_pvd_low() ? "true" : "false",
@@ -365,6 +368,9 @@ void handle_diag(int conn_id, const char *json) {
     }
     sys_health_task_t t[SYS_HEALTH_MAX_TASKS];
     int n = sys_health_tasks(t, SYS_HEALTH_MAX_TASKS);
+    bp_emit(&e, "\"failures\":{\"fpga_spi\":%lu,\"i2c_bus\":%lu,\"i2c_no_answer\":%lu,\"dac_stop_retries\":%lu,\"supply_off_retries\":%lu},",
+            (unsigned long)g_fpga_spi_failed, (unsigned long)g_i2c_bus_failed, (unsigned long)g_i2c_no_answer,
+            (unsigned long)g_dac_stop_retries, (unsigned long)g_supply_off_retries);
     bp_emit_raw(&e, "\"stacks\":{");
     for (int i = 0; i < n; i++) {
         if (i) bp_emit_raw(&e, ",");
