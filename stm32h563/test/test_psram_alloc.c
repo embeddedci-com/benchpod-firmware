@@ -115,6 +115,18 @@ int main(void)
         CHECK(l.need_bytes == 0 && l.load_bps == 0, "empty need/load both 0");
     }
 
+    /* ---- a lone ADC capture after a capture_dual moved the base ---- */
+    {
+        uint32_t b = 1;
+        CHECK(psram_adc_base_fit(0x400000u, 512, 0x800000u, 0x400000u, &b) && b == 0x400000u, "default: %x", b);
+        CHECK(psram_adc_base_fit(0x4000u, 65536, 0x800000u, 0x400000u, &b) && b == 0x4000u, "a packed base that fits stays: %x", b);
+        CHECK(psram_adc_base_fit(0x7FFFC0u, 512, 0x800000u, 0x400000u, &b) && b == 0x400000u, "32 samples below the end: %x", b);
+        CHECK(psram_adc_base_fit(0x7FFFC0u, 64, 0x800000u, 0x400000u, &b) && b == 0x7FFFC0u, "exactly to the end: %x", b);
+        CHECK(psram_adc_base_fit(0x800000u, 2, 0x800000u, 0x400000u, &b) && b == 0x400000u, "at the end: %x", b);
+        CHECK(psram_adc_base_fit(0x400000u, 512, 0x300000u, 0x400000u, &b) && b + 512 <= 0x300000u && !(b & 0x3Fu), "under a waveform: %x", b);
+        CHECK(!psram_adc_base_fit(0, 513, 512, 0x400000u, &b), "no room at all");
+    }
+
     if (fails) { printf("psram_alloc: %d CHECK(s) FAILED\n", fails); return 1; }
     printf("psram_alloc: all checks passed\n");
     return 0;

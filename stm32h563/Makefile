@@ -647,6 +647,9 @@ COLD_OS_OBJS5 := cal_write xip_maint_mod command_handler_uart command_handler_da
                  altcp_tls_mbedtls_bp xip_session xip_image xspi_guard ice40_flash w25q
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS5))): CFLAGS += -Os
 
+# The EMC test build is close to the app's flash limit; its own code schedules in milliseconds.
+$(BUILD_DIR)/emi_test.o: CFLAGS += -Os
+
 # Configuration, diagnostics and control paths. Keep capture, streaming and interrupt code at -O2.
 COLD_OS_OBJS6 := recovery gw_caps la_rate dac_loop_params vref_logic vref_out dut_supply \
     pull_tca9554 tca9554 target_power can_timing console_io log_level console_prompt \

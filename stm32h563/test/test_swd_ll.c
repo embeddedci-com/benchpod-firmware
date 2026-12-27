@@ -80,10 +80,20 @@ static size_t   qbytes_n;
 static int      q_runs, q_cfgs;
 static int      q_wait_first;          /* answer WAIT at op 1 of the first run(s) */
 int fpga_swdq_config(unsigned half, unsigned idle) { (void)half; (void)idle; q_cfgs++; return 0; }
+static int      q_wait_at;             /* answer WAIT once at this op of a run (0: never) */
 int fpga_swdq_run(const uint8_t *q, size_t len, uint16_t *consumed, uint8_t *flags) {
     memcpy(qbytes + qbytes_n, q, len); qbytes_n += len; q_runs++;
     if (q_wait_first > 0) {                 /* op 0 (a read) done, op 1's request byte taken */
         q_wait_first--; *consumed = 2; *flags = (uint8_t)(0x02 | (0x02 << 2)); return 0;
+    }
+    if (q_wait_at > 0) {
+        size_t off = 0; int op = 0;
+        while (off < len && op < q_wait_at) { off += (q[off] & 0x04u) ? 1u : 5u; op++; }
+        if (off < len) {
+            q_wait_at = 0; *consumed = (uint16_t)((off + 1u) & 0x1FFu);   /* 9 bits, as the gateware */
+            *flags = (uint8_t)(0x02 | (0x02 << 2)); return 0;
+        }
+        q_wait_at -= op;
     }
     *consumed = (uint16_t)len; *flags = (uint8_t)(0x01 << 2);
     return 0;
@@ -229,6 +239,19 @@ static void test_batch_bytes_and_wait(void) {
     CHECK(q_runs == 2);
     CHECK(qbytes_n == 7 + 6);           /* the rerun starts at the write */
     CHECK(qbytes[7] == 0xBB);
+    /* 102 writes and 2 reads are 512 bytes; the last read WAITs. Every write goes out once. */
+    static swd_op_t big[104];
+    uint32_t brd[104];
+    for (int i = 0; i < 104; i++)
+        big[i] = (swd_op_t){ SWD_REQ_APnDP | SWD_REQ_A2 | SWD_REQ_A3 | (i >= 102 ? SWD_REQ_RnW : 0), (uint32_t)i };
+    for (int at = 101; at <= 103; at++) {
+        qbytes_n = 0; q_wait_at = at;
+        CHECK(swd_ll_batch(big, 104, brd, &ack) == 104 && ack == SWD_ACK_OK);
+        int writes = 0;
+        for (size_t k = 0; k < qbytes_n; k += (qbytes[k] & 0x04u) ? 1u : 5u) if (!(qbytes[k] & 0x04u)) writes++;
+        CHECK(writes == 102 + (at == 101));   /* only the write that WAITed itself goes again */
+    }
+    q_wait_at = 0;
     gw_version = 44;
 }
 

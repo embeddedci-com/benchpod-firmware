@@ -78,6 +78,7 @@ static struct {
     size_t samples;
     bool   stop_dac;   /* measure: stop the DAC sequencer once captured */
     bool   b64;        /* reply dense samples as base64 (the default, see bulk.b64) */
+    uint32_t rate_hz;  /* the rate it runs at, reported as adc_sample_rate_hz (0 = not reported) */
 } v2cap;
 
 /* ---- v2 async deep LA→PSRAM capture ----
@@ -1113,6 +1114,7 @@ void capture_poll(void) {
             if (r > 0) {
                 bulk_begin(cid, nsamp, true);  /* paced send; frees the gate when done */
                 bulk.b64 = v2cap.b64;
+                bulk.adc_rate_hz = v2cap.rate_hz;
             } else {
                 fpga_capture_abort();          /* a timeout leaves the fabric capturing */
                 trig_reply.present = false;
@@ -1379,6 +1381,7 @@ void handle_capture(int conn_id, const char *json) {
     v2cap.samples  = samples;
     v2cap.stop_dac = false;
     v2cap.b64      = wants_b64(json);
+    v2cap.rate_hz  = adc_capture_psram_rate_hz();
     dac_trace_note_capture(samples);   /* the read-back lands in the pool */
     return;            /* gate stays claimed until poll completes it */
 }
@@ -1697,6 +1700,7 @@ void handle_measure(int conn_id, const char *json) {
     v2cap.active   = true;
     v2cap.conn_id  = conn_id;
     v2cap.samples  = samples;
+    v2cap.rate_hz  = 0;
     v2cap.stop_dac = true;
     v2cap.b64      = wants_b64(json);
     dac_trace_note_capture(samples);   /* the read-back lands in the pool */
@@ -1925,8 +1929,10 @@ int seq_cap_pod(int op, seq_cap_t *c)
         last_cap.valid = false;   /* the regions are written over */
         (void)fpga_set_trigger(0u, 0u);          /* the run's write starts it, no pin trigger (-2: none on this gateware) */
         if (fpga_set_capture_bases(0u, c->adc_n ? c->adc_base : signal_engine_adc_cap_base()) != 0) { heavy_release(SEQCAP_CONN); return -1; }
-        if (fpga_set_dac_stop_after_us(0u) != 0) { heavy_release(SEQCAP_CONN); return -1; }
-        fpga_seq_capture_arm(c->adc_n, c->la_n);
+        if (fpga_set_dac_stop_after_us(0u) != 0 || fpga_seq_capture_arm(c->adc_n, c->la_n) != 0) {
+            heavy_release(SEQCAP_CONN);
+            return -1;
+        }
         seqcap.active = true;
         return 0;
     }

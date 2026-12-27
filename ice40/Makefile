@@ -245,7 +245,7 @@ define topbench
 	done
 endef
 
-.PHONY: timingstress timestamp48test i2cemutest all images seed-sweep promote check-release release-images flash flash-ram prog sim uarttest cdctest dactest daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topmodlowtest topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest topstrobetest jtagtest swimtest i2cmastertest check-protocol releasetooltest test clean help
+.PHONY: timingstress timestamp48test i2cemutest spitargettest all images seed-sweep promote check-release release-images flash flash-ram prog sim uarttest cdctest dactest daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topmodlowtest topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest topstrobetest jtagtest swimtest i2cmastertest check-protocol releasetooltest test clean help
 
 all: $(OUT).bin
 
@@ -303,14 +303,14 @@ $(OUT).bin: $(OUT).asc
 # different netlist (USE_DEEP_REPLAY), so each needs its OWN placing+clk48 seed.
 # NOTE: keep these assignments free of trailing comments — the value is compared against the
 # seed actually used, and make would keep the trailing whitespace in it.
-# v78, pinned clkdiv. First choices and fallbacks pass strict timing on
-# macOS and Linux (sweep 51651913405).
-SEED_LOOP ?= 44
-SEED_LOOP_FALLBACK ?= 63 14
-SEED_DEEP ?= 10
-SEED_DEEP_FALLBACK ?= 34 3
-SEED_EMU ?= 32
-SEED_EMU_FALLBACK ?= 13 20
+# v79, pinned clkdiv. First choices and fallbacks pass strict timing on
+# macOS and Linux (sweep 52124912255).
+SEED_LOOP ?= 21
+SEED_LOOP_FALLBACK ?= 17 19
+SEED_DEEP ?= 20
+SEED_DEEP_FALLBACK ?= 23 2
+SEED_EMU ?= 12
+SEED_EMU_FALLBACK ?= 10 19
 MULTI = $(OUT)_multi.bin
 
 # Compare per-image settings directly. Make 3.81 can see two writes
@@ -422,6 +422,12 @@ i2cemutest:
 	$(VVP) /tmp/$(PROJECT)_i2cemu.vvp
 	@rm -f /tmp/$(PROJECT)_i2cemu.vvp
 
+# v79: the SPI target's status: every DUT write is accounted for, whatever the time between two reads.
+spitargettest:
+	iverilog -g2012 -o /tmp/$(PROJECT)_spitgt.vvp -s tb_spi_target sim/tb_spi_target.v src/spi_target.v
+	$(VVP) /tmp/$(PROJECT)_spitgt.vvp
+	@rm -f /tmp/$(PROJECT)_spitgt.vvp
+
 # Self-checking loopback simulation of the soft UART (needs iverilog/vvp).
 uarttest:
 	iverilog -g2012 -o /tmp/$(PROJECT)_uart.vvp \
@@ -457,6 +463,14 @@ dac8554test:
 	$(VVP) /tmp/$(PROJECT)_dac855424.vvp
 	@rm -f /tmp/$(PROJECT)_dac855424.vvp
 	@rm -f /tmp/$(PROJECT)_dac8554.vvp
+
+# A repeated stream sample sends no frame, keeps its slot length and is sent again when needed (v79).
+dacrepeattest:
+	iverilog -g2012 -o /tmp/$(PROJECT)_dacrep.vvp sim/tb_dac_repeat.v src/dac8551_engine.v src/dac_pads.v $(CELLS_SIM)
+	$(VVP) /tmp/$(PROJECT)_dacrep.vvp
+	iverilog -g2012 -DTB_SCLK24 -o /tmp/$(PROJECT)_dacrep24.vvp sim/tb_dac_repeat.v src/dac8551_engine.v src/dac_pads.v $(CELLS_SIM)
+	$(VVP) /tmp/$(PROJECT)_dacrep24.vvp
+	@rm -f /tmp/$(PROJECT)_dacrep.vvp /tmp/$(PROJECT)_dacrep24.vvp
 
 # Self-checking simulation of the DAC8551 waveform-loop terminal (sleft counter).
 daclooptest:
@@ -722,7 +736,7 @@ releasetooltest:
 	python3 ../tools/test_ice40_release.py
 
 # Run simulation regressions and build the multiboot images.
-test: phaseskew timingstress timestamp48test i2cemutest uarttest cdctest dactest dac8554test daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topmodlowtest topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest topstrobetest jtagtest swimtest i2cmastertest check-protocol releasetooltest
+test: phaseskew timingstress timestamp48test i2cemutest spitargettest uarttest cdctest dactest dac8554test dacrepeattest daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topmodlowtest topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest topstrobetest jtagtest swimtest i2cmastertest check-protocol releasetooltest
 	@echo "All gateware testbenches passed."
 
 clean:

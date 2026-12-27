@@ -222,7 +222,7 @@ module top (
     wire        dac_strm_pop;                // dac8551's strm pop, routed to loop or reader
     wire        dac_loop_mode;
     // Loop parameter strobes + payloads from cmd_dispatch (clk domain; see its port list).
-    wire        loop_arm_stb, loop_src_stb, loop_inmap_stb;
+    wire        loop_arm_stb, loop_src_stb, loop_inmap_stb, adc_decim_stb;
     wire [63:0] loop_arm_cfg;
     wire [33:0] loop_src_cfg;
     wire [44:0] loop_inmap_cfg;
@@ -398,6 +398,7 @@ module top (
     wire        psram_cs_force;   // 1 -> force PSRAM /CS low (boot /CE-net self-test)
     wire [23:0] cap_count;        // ADC sample count (0 => ADC not part of this capture); 24-bit for deep capture (up to 2,097,152, multi-MB PSRAM region)
     wire [15:0] cap_divider;      // ADC sample period in clk cycles
+    wire        adc_rate_stb;     // ADC_RATE (v79): a new cap_divider without a capture
     wire [23:0] adc_cap_base;     // runtime ADC region base (SET_CAPTURE_BASES 0x32; default 4 MB). LA base is const 0.
     wire [23:0] la_cap_count;     // LA sample count  (24-bit: deep LA up to full 8 MB; 0 => LA not in this capture)
     wire [15:0] la_cap_divider;   // LA sample period in clk cycles
@@ -498,7 +499,8 @@ module top (
     // (run_adc, written on the arm edge, holds the previous capture's value during the arm,
     // hence the mux; adc_cnt_nz is the registered count test, see arm_adc.)
     reg  run_adc;
-    wire adc_restart = t0 & (arm ? adc_cnt_nz : run_adc);
+    // v79: ADC_RATE restarts it too, so the new period starts at once, not after the old one.
+    wire adc_restart = adc_rate_stb | (t0 & (arm ? adc_cnt_nz : run_adc));
     adc_mcp33131 adc_i (
         .clk(clk), .rst(rst), .en(1'b1), .divider(cap_divider), .restart(adc_restart),
         .quiet(lines_low), .quiet_run(cap_test_ramp),   // v69
@@ -513,6 +515,26 @@ module top (
     // firmware checks the step between samples, not an absolute start).
     reg  [7:0] adc_test_c;
     assign adc_sample_stb = adc_sample_stb_raw;
+    // v79, ADC_DECIM: a capture stores one conversion and drops the next `skip`.  The control loop
+    // and a capture share the one ADC, so a slow capture used to starve a running loop: now the
+    // firmware keeps the conversions at the loop's rate and stores fewer of them.  The countdown
+    // loads at the capture's t0 (adc_restart), so the first stored sample is conversion skip + 1,
+    // i.e. at t0 + (skip + 1) * divider, where a capture at that longer period has it.  The flag is
+    // registered: it settles long before the next conversion (>= 52 clk).
+`ifdef HAS_DAC_LOOP
+    wire [11:0] adc_skip;
+    wire [3:0]  adc_skip_nc;
+    hold_ram #(.INIT(16'h0000)) adc_skip_r (.clk(clk), .we(adc_decim_stb), .d({4'd0, loop_arm_cfg[59:48]}),
+                                            .q({adc_skip_nc, adc_skip}));
+    wire        adc_skip_nz;
+    reg         adc_take = 1'b1;
+    always @(posedge clk) adc_take <= ~adc_skip_nz;
+    lc_counter #(.W(12), .UP(0)) adc_skip_i (
+        .clk(clk), .rst(rst), .load(adc_restart | (adc_sample_stb & adc_take)), .val(adc_skip),
+        .en(adc_sample_stb), .hold0(1'b0), .q(), .co(adc_skip_nz));
+`else
+    wire        adc_take = 1'b1;               // no loop in this image: nothing to keep fast
+`endif
     assign adc_sample_sel = cap_test_ramp ? {adc_test_c, adc_test_c} : adc_sample;
 
     // ---- ADC producer: pack each ADC sample into 2 bytes (LE) -> ADC ring ----
@@ -546,7 +568,7 @@ module top (
             adc_run<=adc_cnt_nz; adc_done_r<=~adc_cnt_nz; adc_ovf_r<=1'b0;
             adc_pst<=2'd0;                     // (adc_left loads in its dsp_counter)
         end else if (adc_run) begin
-            if (adc_sample_stb && adc_pst==2'd0 && !trig_wait) adc_pst<=2'd1;
+            if (adc_sample_stb && adc_take && adc_pst==2'd0 && !trig_wait) adc_pst<=2'd1;
             else if (adc_pst==2'd1) begin
                 adc_wr_data<=adc_sample_sel[7:0];  adc_wr_stb<=1'b1; adc_pst<=2'd2;
                 if (adc_ring_in_full) adc_ovf_r<=1'b1;
@@ -825,6 +847,10 @@ module top (
         .psram_io0(psram_io0), .psram_io1(psram_io1), .psram_io2(psram_io2), .psram_io3(psram_io3));
 
     // ---- shared signal-engine control plane (v2: 14 LA channels; GATEWARE_VERSION below) ----
+    // GATEWARE_VERSION 79 = v78 + a DAC stream sends no frame for a sample equal to the last one sent
+    // (dac8551_engine `mute`: same timing, quiet pins) and ADC_DECIM (loop image): a capture stores one
+    // of every n conversions, so a slow capture no longer slows the control loop's input.
+    // tb_dac_repeat, tb_top_adc_t0, tb_dispatch_args.
     // GATEWARE_VERSION 78 = v77 + two UART proxy items (uart_engine.v): a half-duplex RX listens from
     // the end of the first stop bit (it was deaf through the second, where an RL78 already answers),
     // and UART_CONFIG2's ext byte adds 0..63 idle bit times after each sent byte.  tb_uart_engine,
@@ -1373,7 +1399,7 @@ module top (
     wire mcu_strobe_i = (mcu_strobe === 1'b1);   // benches that leave the pin unconnected
 `endif
     wire strobe_edge_sel, strobe_edge_hit;   // v71: BUSY shows the edge latch (see the busy assign)
-    engine_block #(.N(14), .GATEWARE_VERSION(8'd78), .FEATURES(IMG_FEATURES)) engines_i (
+    engine_block #(.N(14), .GATEWARE_VERSION(8'd79), .FEATURES(IMG_FEATURES)) engines_i (
         .clk(clk), .rst(rst),
         .sck(sck), .mosi(mosi), .miso(miso), .csn(csn),
         .la(la), .mcu_strobe(mcu_strobe_i), .la_half(la48_b),
@@ -1391,9 +1417,10 @@ module top (
         .dac_loop_mode(dac_loop_mode),
         .loop_arm_stb(loop_arm_stb),     .loop_arm_cfg(loop_arm_cfg),
         .loop_src_stb(loop_src_stb),     .loop_src_cfg(loop_src_cfg),
+        .adc_decim_stb(adc_decim_stb),
         .loop_inmap_stb(loop_inmap_stb), .loop_inmap_cfg(loop_inmap_cfg),
         .loop_tripped(loop_tlm_clk[32]),
-        .cap_start(cap_start), .cap_count(cap_count), .cap_divider(cap_divider),
+        .cap_start(cap_start), .cap_count(cap_count), .cap_divider(cap_divider), .adc_rate_stb(adc_rate_stb),
         .adc_cap_base(adc_cap_base),
         .cap_test_ramp(cap_test_ramp), .psram_cs_force(psram_cs_force),
         .trig_ch(trig_ch), .trig_en(trig_en), .trig_edge(trig_edge), .trig_pol(trig_pol), .trig_pre(trig_pre),

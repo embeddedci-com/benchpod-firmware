@@ -17,7 +17,8 @@ typedef struct {
     uint8_t  regs[256], attrs[256];
     uint8_t  addr7, sda, scl, flags, page, mask, drdy;
     uint16_t times[4];
-    uint8_t  wr_count;
+    uint8_t  wr_count, wraps;
+    bool     cs_seen;
     uint8_t  log[32][2];
     uint64_t busy_until_us;
     unsigned drdy_asserts, drdy_deasserts, configs, loads, load_bytes;
@@ -45,6 +46,10 @@ typedef struct {
     unsigned u2_nrx;
     /* port */
     uint64_t now_us;
+    unsigned gw;              /* gateware version: 79 has the SPI target's CS_SEEN and WRAPS */
+    unsigned fail_status;     /* the next this many status reads are lost on the way back */
+    unsigned spi_cs_low;      /* the SPI target's next this many status reads say CS is low; reads are stale */
+    unsigned spi_cs_pulses;   /* a DUT transfer falls into each of the next this many register reads */
     uint32_t now_step_us;   /* each clock read advances it (a cost to measure) */
     int      image;
     unsigned image_loads;

@@ -14,6 +14,7 @@
  * ========================================================================== */
 
 #include "signal_engine.h"
+#include "psram_alloc.h"
 #include "capture_ramp.h"
 #include "clk_sel.h"
 #include "boot_policy.h"
@@ -189,7 +190,8 @@ bool signal_engine_busy_line(void) { return busy_read(); }
 #include "ice40_switch.h"   /* skip a switch to the running image; switch counters */
 
 /* Boot, gateware update, the PSRAM self-test and the UART pin setup (per command): -Os, flash for the
-   request ids (2026-12-10). The data paths stay -O2. */
+   request ids (2026-12-10); arming a capture, a waveform, the loop or a bus master (per command: the SPI
+   link takes longer), for gateware v79 (2026-12-27). The data paths stay -O2. */
 #if defined(__arm__)
 #define SE_COLD __attribute__((optimize("Os")))
 #else
@@ -254,35 +256,13 @@ static int spi_cmd_write(uint8_t cmd, const void *args, size_t args_len) {
     return spi_cmd_write_raw(cmd, args, args_len);
 }
 
-/* What the free-running ADC does (adc_idle.h), followed from the commands that change it. */
-static struct {
-    uint32_t div;       /* the divider the gateware runs, 0 = not known */
-    uint32_t used_ms;   /* the last ADC capture command */
-    bool     loop;      /* the control loop is armed... */
-    uint8_t  loop_src;  /* ...with this input (kept by the gateware across arms, 0 = the ADC) */
-    uint16_t loop_tick; /* ...and this tick_div */
+/* What the free-running ADC does (adc_idle.h). */
+static adc_idle_t s_adc_idle;
 #if defined(BENCHPOD_EMI_TEST)
-    bool     off;       /* `emi adcidle off`: the rate stays as the last capture left it */
+static bool s_adc_idle_off;   /* `emi adcidle off`: the rate stays as the last capture left it */
 #endif
-} s_adc_idle;
 static void adc_idle_unknown(void) { s_adc_idle.div = 0; s_adc_idle.used_ms = HAL_GetTick(); }
-void adc_idle_reconfigured(void) { adc_idle_unknown(); s_adc_idle.loop = false; s_adc_idle.loop_src = 0; }
-static void adc_idle_note(uint8_t cmd, const uint8_t *a, size_t n) {
-    switch (cmd) {
-    case CMD_CAPTURE:
-        if (n < 5u || !(a[0] | a[1] | a[2])) return;   /* no ADC in it: the gateware keeps the rate */
-        s_adc_idle.div = (uint32_t)a[3] | ((uint32_t)a[4] << 8);
-        s_adc_idle.used_ms = HAL_GetTick();
-        return;
-    case CMD_START_DAC_LOOP:
-        s_adc_idle.loop = true;
-        if (n >= 8u) s_adc_idle.loop_tick = (uint16_t)(a[6] | (a[7] << 8));
-        return;
-    case CMD_DAC_LOOP_SRC: if (n) s_adc_idle.loop_src = a[0]; return;
-    case CMD_START_DAC: case CMD_START_DAC_PSRAM: case CMD_STOP_DAC: s_adc_idle.loop = false; return;
-    default: return;
-    }
-}
+void adc_idle_reconfigured(void) { adc_idle_unknown(); s_adc_idle.loop = false; s_adc_idle.loop_src = 0; s_adc_idle.skip = 0; }
 
 /* The opcode and its (short) arguments, chip select already low.  One transfer: a HAL call costs more
    than the bytes do, and the gateware takes them back to back (fpga_seq_write sends whole frames so). */
@@ -305,7 +285,7 @@ static int spi_cmd_write_raw(uint8_t cmd, const void *args, size_t args_len) {
     cs_select();
     const int rc = spi_send_cmd(cmd, args, args_len);
     cs_deselect();
-    if (rc == 0) adc_idle_note(cmd, (const uint8_t *)args, args_len);
+    adc_idle_note(&s_adc_idle, cmd, (const uint8_t *)args, args_len, rc == 0, HAL_GetTick());
     return rc;
 }
 
@@ -480,6 +460,12 @@ static uint32_t adc_min_divider(void) {
     return gw_caps()->exact_cap_divider ? ADC_DEFAULT_DIV : ADC_DEFAULT_DIV + 1u;
 }
 
+/* (noinline here and below: several callers each, and the EMC test build has little flash left.)
+   The divider a running control loop needs from the ADC, 0 = none reads it. */
+__attribute__((noinline)) static uint32_t adc_loop_want(void) {
+    return adc_loop_div(s_adc_idle.loop, s_adc_idle.loop_src == 0u, s_adc_idle.loop_tick, adc_min_divider());
+}
+
 /* divider_from_rate_hz against the ADC capture clock (see adc_capture_hz).  Returns
    the sample PERIOD in clocks; encode it with cap_divider_wire() when sending. */
 static uint32_t adc_divider_from_rate_hz(float sample_rate_hz) {
@@ -491,6 +477,32 @@ static uint32_t adc_divider_from_rate_hz(float sample_rate_hz) {
     if (d > 65535) d = 65535;
     return d;
 }
+
+/* The same for a capture: during a loop that reads the ADC, at most 1 % off when the period cannot be
+   split otherwise (adc_decim_period). Every capture reports the rate it really runs at. */
+SE_COLD __attribute__((noinline)) static uint32_t adc_divider_reported(float sample_rate_hz) {
+    const uint32_t d = adc_divider_from_rate_hz(sample_rate_hz);
+    return gw_caps()->adc_decim ? adc_decim_period(d, adc_loop_want(), adc_min_divider()) : d;
+}
+
+/* Before an ADC capture command: `*period` split into the conversion period (returned in it, for the
+   command) and the conversions to drop. Without a loop that reads the ADC nothing is dropped. Non-zero:
+   the drop count did not reach the gateware, so the capture must not start (it would store the wrong
+   conversions). */
+SE_COLD __attribute__((noinline)) static int adc_decim_set(uint32_t *period) {
+    if (!gw_caps()->adc_decim) return 0;
+    const uint32_t n = adc_decim_for(*period, adc_loop_want(), adc_min_divider());
+    const uint16_t skip = (uint16_t)(n - 1u);
+    if (skip != s_adc_idle.skip) {
+        const uint8_t a[2] = { (uint8_t)skip, (uint8_t)(skip >> 8) };
+        const int rc = spi_cmd_write(CMD_ADC_DECIM, a, sizeof(a));
+        if (rc != 0) return rc;
+    }
+    *period /= n;
+    return 0;
+}
+/* The same for a capture command that a timed sequence sends itself: every conversion is stored. */
+static int adc_decim_off(void) { uint32_t none = 0u; return adc_decim_set(&none); }
 
 /* ---- Waveform fill (unchanged from the old PIO-based impl) --------------- */
 
@@ -578,7 +590,7 @@ static bool s_dac_ps_playing;
    session keeps only this playing (signal_engine_quiesce_psram_keep_dac): a held level's or a loop's stream would
    make a sequence's DAC frames wait for its sample slot. */
 static bool s_gen_on;
-static int fpga_load_wave(const uint8_t *data, size_t len) {
+SE_COLD static int fpga_load_wave(const uint8_t *data, size_t len) {
     if (len == 0 || len > SIGNAL_BUF_SIZE) return -1;
 #if defined(BENCHPOD_EMI_TEST)
     s_gen_period = 0;
@@ -600,7 +612,7 @@ static int fpga_load_wave(const uint8_t *data, size_t len) {
 }
 
 /* START_DAC: [CMD][period_lo][period_hi][div_lo][div_hi] */
-static int fpga_start_dac(uint32_t period, uint32_t divider) {
+SE_COLD static int fpga_start_dac(uint32_t period, uint32_t divider) {
     divider = dac_divider_wire(divider, s_fpga_version);   /* v40+: the reload, divider - 1 */
     uint8_t args[4] = {
         (uint8_t)(period  & 0xFF), (uint8_t)((period  >> 8) & 0xFF),
@@ -696,9 +708,10 @@ static int fpga_start_measure(uint32_t samples, uint32_t dac_div, uint32_t cap_d
 /* CAPTURE (0x31): [adc_cnt(3)][adc_div(2)][la_cnt(3)][la_div(2)], counts and PERIODS in, the
    wire encodings for the connected gateware out.  A producer with count 0 is not in the capture
    (v40+ gateware then also keeps its divider: the ADC one paces the free-running ADC). */
-static int fpga_capture_cmd(uint32_t adc_count, uint32_t adc_period,
-                             uint32_t la_count, uint32_t la_period) {
+SE_COLD __attribute__((noinline)) static int fpga_capture_cmd(uint32_t adc_count, uint32_t adc_period,
+                                                      uint32_t la_count, uint32_t la_period) {
     capture_regions_dirty(adc_count, la_count);
+    if (adc_count) { const int rc = adc_decim_set(&adc_period); if (rc != 0) return rc; }
     uint16_t adc_wire = cap_divider_wire(adc_period, s_fpga_version);
     uint16_t la_wire  = la_divider_wire(la_period,   s_fpga_version);
     uint8_t args[10] = {
@@ -843,7 +856,7 @@ static bool cap_overflowed(uint8_t st, const char *what) {
 /* ---- SPI-clock diagnostics (console spi-clk / spi-diag) ------------------
    Change the SPI1 SCK live, and loop-test read reliability at that clock, so the
    real usable SPI frequency can be swept from one flash without reflashing. */
-uint32_t signal_engine_spi_set_prescaler(uint32_t div) {
+SE_COLD uint32_t signal_engine_spi_set_prescaler(uint32_t div) {
     /* Gateware before v52 samples MOSI 2-3 clk (24 MHz) after it sees SCK rise and moves MISO
        3-4 clk after it sees SCK fall, so an SCK half period under ~150 ns (/64 and faster)
        corrupts commands by design: those get /128 or /256 only.  v52+ (SPI_FAST_LINK_MIN_GW)
@@ -1255,7 +1268,7 @@ static int quad_stream_ctrl(void) {
 /* Called before every DAC start: the stream control byte (quad_stream_ctrl) and, on gateware
    >= DAC_SCLK_SWITCH_MIN_GW, the SCLK mode in s_dac_sclk24 (DAC_CTRL flags bit2, the mode in bit3),
    which the gateware takes at this start.  Older gateware has one fixed SCLK. */
-static int dac_start_prep(void) {
+SE_COLD static int dac_start_prep(void) {
     s_dac_cut = false;
     int rc = quad_stream_ctrl();
     if (rc != 0) return rc;
@@ -1303,7 +1316,7 @@ int dac_quad_hold_ready(bool idle_known) {
     return 0;
 }
 
-void dac_quad_hold_note(int ch, uint16_t code) {
+SE_COLD void dac_quad_hold_note(int ch, uint16_t code) {
     dac_timed = false;
     quad_note(ch, code);
 }
@@ -1561,7 +1574,7 @@ SE_COLD void signal_engine_init(void) {
    UART/SWD/I2C engine, LA pins driven high or low), while this fresh firmware's state (pin
    table, engine flags, heavy gate) says everything is idle.  Put the fabric in that state.
    Each is an idempotent opcode; nothing here touches PSRAM. */
-void signal_engine_fabric_to_idle(void) {
+SE_COLD void signal_engine_fabric_to_idle(void) {
     /* An MCU reset switches the module on again (its enable has a pull-up) but leaves the FPGA as
        it was. A newly configured parked image also needs an explicit release. */
     if (gw_caps()->module_lines_low) module_on_gateware_reconfigured();
@@ -1634,7 +1647,7 @@ static void log_dac_start(const char *shape, float freq, uint8_t amplitude,
           (unsigned long)lroundf(eff_rate));
 }
 
-static int dac_generate_common(const char *shape,
+SE_COLD static int dac_generate_common(const char *shape,
                                void (*fill)(uint32_t, uint8_t, uint8_t),
                                float freq, uint8_t amplitude, uint8_t offset,
                                uint32_t duration_ms, float sample_rate_hz) {
@@ -1763,6 +1776,7 @@ static bool     s_dac_ps_active = false;
  * the ADC base actually moves (see psram_alloc.c / docs/tri-capture-unified-psram.md). */
 static uint32_t s_la_cap_base  = FPGA_PSRAM_LA_BASE;
 static uint32_t s_adc_cap_base = FPGA_PSRAM_ADC_BASE;
+static bool     s_cap_bases_sent = true;   /* false: the last SET_CAPTURE_BASES failed, the fabric's are not known */
 
 /* Latch the runtime capture bases into the iCE40 (0x32) and mirror them for read-back.
  * Send BEFORE arming CAPTURE.  No-op (keeps the fixed map) on gateware < v22. */
@@ -1770,7 +1784,8 @@ int fpga_set_capture_bases(uint32_t la_base, uint32_t adc_base) {
     if (gw_caps()->capture_bases) {
         uint8_t p[6] = { (uint8_t)la_base, (uint8_t)(la_base >> 8), (uint8_t)(la_base >> 16),
                          (uint8_t)adc_base, (uint8_t)(adc_base >> 8), (uint8_t)(adc_base >> 16) };
-        if (spi_cmd_write(CMD_SET_CAPTURE_BASES, p, sizeof(p)) != 0) return -1;
+        s_cap_bases_sent = spi_cmd_write(CMD_SET_CAPTURE_BASES, p, sizeof(p)) == 0;
+        if (!s_cap_bases_sent) return -1;
     }
     s_la_cap_base  = la_base;
     s_adc_cap_base = adc_base;
@@ -1778,6 +1793,17 @@ int fpga_set_capture_bases(uint32_t la_base, uint32_t adc_base) {
 }
 uint32_t signal_engine_adc_cap_base(void) { return s_adc_cap_base; }
 uint32_t signal_engine_la_cap_base(void)  { return s_la_cap_base; }
+
+/* Before an ADC capture that plans no regions of its own (`capture`, `measure`, a sequence's ADC read):
+   the base the last capture_dual left can be right below the end of the PSRAM (change capture puts the
+   ADC there) or below a waveform of a deep replay.  Move it when `samples` do not fit. */
+static int adc_cap_base_fit(size_t samples) {
+    const uint32_t ceil = FPGA_PSRAM_TOTAL - signal_engine_dac_resident_bytes();
+    uint32_t base;
+    if (!psram_adc_base_fit(s_adc_cap_base, (uint32_t)samples * 2u, ceil, FPGA_PSRAM_ADC_BASE, &base)) return -1;
+    if (base == s_adc_cap_base && s_cap_bases_sent) return 0;
+    return fpga_set_capture_bases(s_la_cap_base, base);
+}
 
 static void capture_regions_dirty(uint32_t adc_n, uint32_t la_n) {
     psram_regions_dirty(s_adc_cap_base, adc_n * 2u, "another capture");
@@ -1806,6 +1832,7 @@ void signal_engine_on_gateware_reconfigured(void) {
     adc_idle_reconfigured();
     s_la_cap_base  = FPGA_PSRAM_LA_BASE;    /* fabric: adc_cap_base <= 24'h400000 on reset */
     s_adc_cap_base = FPGA_PSRAM_ADC_BASE;
+    s_cap_bases_sent = true;
     /* A reconfiguration also destroys any deep-DAC replay, so its top-of-PSRAM reservation is
      * stale — leaving it claimed would shrink the next capture's budget for no reason. */
     s_dac_ps_active = false;
@@ -1821,73 +1848,52 @@ uint32_t signal_engine_dac_resident_bytes(void) {
     return s_dac_ps_active ? (FPGA_PSRAM_TOTAL - s_dac_ps_base) : 0u;
 }
 
-/* Set the free-running ADC's rate without a capture: arm one ADC sample at that rate, which restarts
-   the conversion with the new divider, and abort it. The STM32 holds the PSRAM bus around both, so
-   the gateware's writer starts no burst, and the abort empties its FIFOs: the last capture in PSRAM
-   stays as it is. Only while no capture runs, no deep replay reads the bus and no DAC start waits
-   for a capture (the arm would fire it). */
-static unsigned adc_cap_cmd(uint8_t b[11], size_t samples, uint32_t divider);
-static bool adc_rate_set(uint32_t divider) {
-    if (!gw_caps()->capture_opcode_only || adc_module_off() || s_cotrig_pending ||
-        s_dac_ps_active || s_dac_ps_playing) return false;
-    uint8_t b[11];
-    const uint8_t none[10] = {0};
-    (void)adc_cap_cmd(b, 1u, divider);
-    psram_bus_acquire();
-    int rc = spi_cmd_write(CMD_CAPTURE, b + 1, 10u);
-    if (spi_cmd_write(CMD_CAPTURE, none, sizeof(none)) != 0) rc = -1;
-    psram_bus_release();
-    if (rc != 0) adc_idle_unknown();
-    return rc == 0;
+/* Set the free-running ADC's rate (ADC_RATE, gateware v79; older gateware has no way to do it without
+   a capture and keeps the last capture's rate). Only while no capture runs. */
+static int adc_rate_set(uint32_t divider) {
+    if (!gw_caps()->adc_rate) return 0;
+    const uint8_t a[2] = { (uint8_t)divider, (uint8_t)(divider >> 8) };
+    return spi_cmd_write(CMD_ADC_RATE, a, sizeof(a));
 }
 
 void adc_idle_poll(void) {
+    if (!gw_caps()->adc_rate) return;
 #if defined(BENCHPOD_EMI_TEST)
-    if (s_adc_idle.off) return;
+    if (s_adc_idle_off) return;
 #endif
-    const uint32_t want = adc_idle_want(s_adc_idle.div,
-                                        adc_loop_div(s_adc_idle.loop, s_adc_idle.loop_src == 0u,
-                                                     s_adc_idle.loop_tick, adc_min_divider()),
-                                        HAL_GetTick(), s_adc_idle.used_ms);
+    const uint32_t want = adc_idle_want(s_adc_idle.div, adc_loop_want(), HAL_GetTick(), s_adc_idle.used_ms);
     if (want) (void)adc_rate_set(want);
 }
 
 #if defined(BENCHPOD_EMI_TEST)
 void adc_idle_enable(bool on) {
-    s_adc_idle.off = !on;
+    s_adc_idle_off = !on;
     if (!on) (void)adc_rate_set(adc_min_divider());   /* as from reset */
 }
-bool adc_idle_enabled(void) { return !s_adc_idle.off; }
+bool adc_idle_enabled(void) { return !s_adc_idle_off; }
 #endif
 
 /* Before the loop reads the ADC: the rate it needs, from its first tick. No capture runs here (the
    loop commands hold the heavy gate). */
-static void adc_rate_for_loop(uint8_t src, uint16_t tick_div) {
+SE_COLD static int adc_rate_for_loop(uint8_t src, uint16_t tick_div) {
     uint32_t d = adc_loop_div(true, src == 0u, tick_div, adc_min_divider());
 #if defined(BENCHPOD_EMI_TEST)
-    if (s_adc_idle.off) d = adc_min_divider();
+    if (s_adc_idle_off) d = adc_min_divider();
 #endif
-    if (d && d != s_adc_idle.div) (void)adc_rate_set(d);
+    return d && d != s_adc_idle.div ? adc_rate_set(d) : 0;
 }
 
-/* The loop's DAC sends one frame per DAC sample period, and START_DAC_LOOP carries no divider: it
-   takes the one the last START_DAC or replay left (a loop armed after a 1 Hz sine updated its output
-   only every 488 us). So set the smallest here: stage a START_DAC on the co-trigger, which takes the
-   divider and holds the start, then cancel it. No frame goes to the DAC and the table stays. */
-static void dac_loop_full_rate(void) {
-    if (!gw_caps()->dac_cotrig) return;
-    const bool staged = s_cotrig_pending;   /* a caller's own co-trigger: staged again below */
-    if (!fpga_dac_arm_on_capture()) return;
-    const uint16_t div = dac_divider_wire(DAC_MIN_DIVIDER, s_fpga_version);
-    const uint8_t args[4] = { 1u, 0u, (uint8_t)div, (uint8_t)(div >> 8) };
-    spi_cmd_write(CMD_START_DAC, args, sizeof(args));
-    (void)fpga_stop_dac();
-    if (staged) (void)fpga_dac_arm_on_capture();
+/* Stop a running loop (or any DAC run) before a new loop's input, map and curve are written: the
+   gateware takes those at once, so the old curve ran on the new input for a moment. */
+int dac_control_loop_begin(void) {
+    if (!gw_caps()->dac_control_loop) return -2;
+    if (!signal_engine_has_control_loop()) return -3;
+    return dac_quiesce(false) != 0 ? -1 : 0;
 }
 
 /* CLOSED-LOOP DAC (gateware >= v23): load the curve into the DAC BRAM (LOAD_WAVE, 16-bit
    LE — indexed in-fabric by adc>>5), then arm the loop.  See dac_loop.v / docs. */
-int dac_control_loop_start(const uint8_t *curve, size_t curve_len,
+SE_COLD int dac_control_loop_start(const uint8_t *curve, size_t curve_len,
                            uint16_t k_q15, uint16_t vmin, uint16_t vmax, uint16_t tick_div) {
     if (!gw_caps()->dac_control_loop) return -2;
     /* The running IMAGE must actually carry the loop engine — the deep-replay image reports
@@ -1905,13 +1911,10 @@ int dac_control_loop_start(const uint8_t *curve, size_t curve_len,
         (uint8_t)vmax,     (uint8_t)(vmax     >> 8),
         (uint8_t)tick_div, (uint8_t)(tick_div >> 8),
     };
-    dac_loop_full_rate();
     s_dac_sclk24 = dac_fast_io();   /* the loop has no rate request: 16 MHz unless the board is fast */
     int qrc = dac_start_prep();
-    if (qrc == 0) {
-        adc_rate_for_loop(s_adc_idle.loop_src, tick_div);
-        qrc = spi_cmd_write(CMD_START_DAC_LOOP, args, sizeof(args));
-    }
+    if (qrc == 0) qrc = adc_rate_for_loop(s_adc_idle.loop_src, tick_div);
+    if (qrc == 0) qrc = spi_cmd_write(CMD_START_DAC_LOOP, args, sizeof(args));
     if (qrc != 0) return dac_start_failed(qrc);
     dac_timed = false;
     return 0;
@@ -1934,7 +1937,7 @@ int dac_loop_set_source(uint8_t src, uint16_t in_fixed, uint16_t sweep_step) {
         (uint8_t)in_fixed,   (uint8_t)(in_fixed   >> 8),
         (uint8_t)sweep_step, (uint8_t)(sweep_step >> 8),
     };
-    if (s_adc_idle.loop) adc_rate_for_loop(args[0], s_adc_idle.loop_tick);   /* a running loop */
+    if (s_adc_idle.loop && adc_rate_for_loop(args[0], s_adc_idle.loop_tick) != 0) return -1;   /* a running loop */
     if (spi_cmd_write(CMD_DAC_LOOP_SRC, args, sizeof(args)) != 0) return -1;
     return 0;
 }
@@ -1944,7 +1947,7 @@ int dac_loop_set_source(uint8_t src, uint16_t in_fixed, uint16_t sweep_step) {
    deep-replay image has no loop for the map to apply to.  The registers are derived from the
    bench description in dac_loop_params.c (which is where cal_data.h lives), so callers send
    engineering units and never carry a copy of this board's ADC calibration. */
-int dac_loop_set_inmap(uint16_t in_zero, int16_t in_gain, uint16_t in_trip,
+SE_COLD int dac_loop_set_inmap(uint16_t in_zero, int16_t in_gain, uint16_t in_trip,
                        bool map_en, bool trip_en) {
     if (!gw_caps()->dac_loop_inmap) return -2;
     if (!signal_engine_has_control_loop()) return -3;
@@ -2114,7 +2117,7 @@ static int running_image_live(void) {
 
 int fpga_warmboot(uint8_t image) { return fpga_warmboot_ex(image, false, NULL); }
 
-int fpga_warmboot_ex(uint8_t image, bool force, bool *skipped) {
+SE_COLD int fpga_warmboot_ex(uint8_t image, bool force, bool *skipped) {
     if (skipped) *skipped = false;
     if (image >= ICE40_IMAGE_COUNT) return -1;
     /* Already on it: no erase, no reload, nothing the running gateware does is interrupted. */
@@ -2250,7 +2253,7 @@ uint32_t signal_engine_adc_max_samples(void) {
    caller must have staged the bytes into PSRAM and released the shared bus
    (psram_bus_release) before calling this — the iCE40 needs to own the bus to read.
    Requires gateware >= v17 (CMD_START_DAC_PSRAM). */
-int dac_replay_psram(uint32_t count, float sample_rate_hz) {
+SE_COLD int dac_replay_psram(uint32_t count, float sample_rate_hz) {
     if (count == 0 || count > FPGA_DAC_REPLAY_MAX_SAMPLES) {
         LOG_W("[sig] ERROR: psram replay count=%lu out of range (max %lu)\n",
               (unsigned long)count, (unsigned long)FPGA_DAC_REPLAY_MAX_SAMPLES);
@@ -2457,37 +2460,47 @@ unsigned adc_seq_frame(uint8_t out[12]) {
     return 1u + n;
 }
 
-void adc_seq_arm(void) {
+int adc_seq_arm(void) {
     const uint32_t divider = adc_divider_from_rate_hz(0.0f);
+    if (adc_cap_base_fit(ADC_SEQ_SAMPLES) != 0) return -1;
+    if (adc_decim_off() != 0) return -1;   /* the run's own command stores every conversion */
     adc_cap_arm(ADC_SEQ_SAMPLES);
     cotrig_consume();   /* before the command here: nothing runs between them */
     adc_idle_unknown();   /* the run writes the command itself */
     cap_deadline_for(ADC_SEQ_SAMPLES, divider);
+    return 0;
 }
 
-int adc_capture_psram_start(size_t samples, float sample_rate_hz) {
+static uint32_t s_adc_cap_rate_hz;
+uint32_t adc_capture_psram_rate_hz(void) { return s_adc_cap_rate_hz; }
+
+SE_COLD int adc_capture_psram_start(size_t samples, float sample_rate_hz) {
     /* ADC capture streams to PSRAM, so it can be much deeper than SIGNAL_BUF_SIZE
        (the FPGA-waveform/DAC bound). The MCU read-back buffer (adc_buf16) caps it. */
     if (samples == 0 || samples > ADC_CAP_MAX_SAMPLES) return -1;
     if (adc_module_off()) return SE_ERR_MODULE_OFF;
-    uint32_t divider = adc_divider_from_rate_hz(sample_rate_hz); /* FPGA_CAPTURE/divider (>=v7) */
+    const uint32_t divider = adc_divider_reported(sample_rate_hz);
+    uint32_t conv = divider;
+    if (adc_cap_base_fit(samples) != 0) return -1;
+    if (adc_decim_set(&conv) != 0) return -1;
     /* The v2 gateware streams the samples into PSRAM instead of its capture BRAM; the command arms only
        the ADC producer (LA off), the dual writer streams it to the ADC region (FPGA_PSRAM_ADC_BASE). */
     adc_cap_arm(samples);
     uint8_t b[11];
-    const unsigned n = adc_cap_cmd(b, samples, divider);
+    const unsigned n = adc_cap_cmd(b, samples, conv);
     capture_regions_dirty((uint32_t)samples, 0u);
     if (spi_cmd_write(b[0], b + 1, n - 1u) != 0) return capture_arm_failed();
     cotrig_consume();
     cap_deadline_for(samples, divider);
     float actual = (float)adc_capture_hz() / (float)divider;
+    s_adc_cap_rate_hz = (uint32_t)lroundf(actual);
     /* Integer S/s — newlib-nano printf has no %f (the old %.3f MS/s printed nothing). */
     LOG_D("[sig] PSRAM capture armed (%u samples, divider=%lu, %lu S/s)\n",
           (unsigned)samples, (unsigned long)divider, (unsigned long)lroundf(actual));
     return 0;
 }
 
-int measure_psram_start(const char *waveform, float freq, uint8_t amplitude,
+SE_COLD int measure_psram_start(const char *waveform, float freq, uint8_t amplitude,
                         uint8_t offset, size_t samples, float sample_rate_hz) {
     /* period = samples below, and the DAC waveform is 16-bit, so the load is
        samples*2 bytes — bounded by SIGNAL_MAX_SAMPLES (= SIGNAL_BUF_SIZE/2). */
@@ -2527,6 +2540,7 @@ int measure_psram_start(const char *waveform, float freq, uint8_t amplitude,
        the same FPGA cycle (START_MEASURE).  Hand the bus to the iCE40 first so
        it can stream the ADC samples into PSRAM. */
     if (fpga_load_wave((const uint8_t *)sample_buf16, period * 2u) != 0) return -1;
+    if (adc_cap_base_fit(samples) != 0) return -1;
     psram_bus_handover();
     if (gw_caps()->capture_opcode_only) {
         /* v40: START_MEASURE is gone.  Stage the DAC start on the co-trigger, then arm an
@@ -2678,7 +2692,7 @@ uint32_t signal_engine_la_change_divisor(float sample_rate_hz) {
     return la_change_divisor(sample_rate_hz, s_fpga_version);
 }
 
-int fpga_la_capture_psram_start(size_t samples, float sample_rate_hz, float *actual_hz) {
+SE_COLD int fpga_la_capture_psram_start(size_t samples, float sample_rate_hz, float *actual_hz) {
     /* Dynamic ceiling: LA can use everything from the front up to a resident deep-DAC
        waveform (or the whole chip if none).  LA-only here (adc_in_capture=false) — the
        unified ADC+LA path caps LA to the ADC region separately. */
@@ -2744,7 +2758,7 @@ int fpga_la_capture_psram_start(size_t samples, float sample_rate_hz, float *act
    ADC is not in this capture), so the base is set for the arm and put back right after.  With
    `pre`, SET_TRIGGER already asked for a pre-trigger window (fpga_set_trigger_pre): the ring keeps
    up to LA_CHANGE_PRE_BYTES of it, which the gateware does not count, so they come off the limit. */
-int fpga_la_change_start(size_t samples, uint32_t k, bool pre) {
+SE_COLD int fpga_la_change_start(size_t samples, uint32_t k, bool pre) {
     if (!gw_caps()->la_change || k == 0) return -1;
     uint32_t la_max = signal_engine_la_max_samples(false);
     if (samples == 0 || samples > la_max) return -1;
@@ -2800,7 +2814,7 @@ int fpga_la_change_wait(void) {
     return 0;
 }
 
-int fpga_la_capture_psram_wait(void) {
+SE_COLD int fpga_la_capture_psram_wait(void) {
     uint8_t st = 0;
     if (fpga_status_read(&st) != 0) { (void)cap_overflowed(st, "capture"); return -1; }
     if (capture_drained(st)) {
@@ -2835,7 +2849,7 @@ void fpga_la_psram_release(void) {
    "ADC then LA, all 16-bit" wire format the server splits at adc_samples.  Same
    async bus-handoff dance as the LA path: wait for CAP_DONE (grabs+HOLDS the bus),
    read chunks, release. */
-int fpga_capture_psram_wait(void) {
+SE_COLD int fpga_capture_psram_wait(void) {
     uint8_t st = 0;
     if (fpga_status_read(&st) != 0) { (void)cap_overflowed(st, "capture"); return -1; }
     if (capture_drained(st)) {
@@ -2893,7 +2907,7 @@ void fpga_capture_psram_release(void) {
 /* Async arm: send CMD_CAPTURE (0x31) and return immediately; poll with
    fpga_dual_capture_poll().  Lets the net task keep servicing lwIP while the
    capture + read-back runs (the server /capture path streams both regions). */
-int fpga_dual_capture_start(uint32_t adc_count, uint16_t adc_div,
+SE_COLD int fpga_dual_capture_start(uint32_t adc_count, uint16_t adc_div,
                             uint32_t la_count, uint16_t la_div) {
     if (adc_count == 0 && la_count == 0) return -1;
     if (adc_count && adc_module_off()) return SE_ERR_MODULE_OFF;
@@ -2921,13 +2935,15 @@ int fpga_dual_capture_start(uint32_t adc_count, uint16_t adc_div,
 /* A timed sequence's capture (seq_cap.h): the capture command is the run's own masked write at its time
    (seq_run.c), so this does what fpga_dual_capture_start does around it. Before: the regions named, the
    ADC sentinel, the bus to the iCE40. After: the co-triggered DAC start taken, the deadline. */
-void fpga_seq_capture_arm(uint32_t adc_count, uint32_t la_count) {
+int fpga_seq_capture_arm(uint32_t adc_count, uint32_t la_count) {
     s_cap_overflowed = false;
+    if (adc_count && adc_decim_off() != 0) return -1;   /* the run's own command stores every conversion */
     capture_regions_dirty(adc_count, la_count);
     psram_bus_acquire();
     if (adc_count) psram_write(s_adc_cap_base, (const uint8_t *)CAP_NOWRITE_SENTINEL, sizeof(CAP_NOWRITE_SENTINEL));
     psram_bus_release();
     psram_bus_handover();
+    return 0;
 }
 
 void fpga_seq_capture_started(uint32_t adc_count, uint32_t adc_div, uint32_t la_count, uint32_t la_div) {
@@ -2942,12 +2958,12 @@ void fpga_seq_capture_started(uint32_t adc_count, uint32_t adc_div, uint32_t la_
    usual, the LA at 48 MHz / k for `la_samples`.  The caller placed the ADC region at the top
    (fpga_set_capture_bases), so the LA stream may use everything below it: the gateware takes the
    ADC base as the LA region's end.  The read-back scans the stream like la_capture's. */
-int fpga_dual_change_start(uint32_t adc_count, float adc_req_hz, size_t la_samples, uint32_t k,
+SE_COLD int fpga_dual_change_start(uint32_t adc_count, float adc_req_hz, size_t la_samples, uint32_t k,
                            float *adc_rate_hz) {
     if (!gw_caps()->la_change || k == 0 || la_samples == 0) return -1;
     if (adc_count > ADC_CAP_MAX_SAMPLES) return -1;
     if (adc_count && adc_module_off()) return SE_ERR_MODULE_OFF;
-    uint32_t ad = adc_count ? adc_divider_from_rate_hz(adc_req_hz) : 2u;
+    uint32_t ad = adc_count ? adc_divider_reported(adc_req_hz) : 2u;
     if (ad < 2u) ad = 2u;
     if (ad > 65535u) ad = 65535u;
     if (adc_rate_hz) *adc_rate_hz = (float)adc_capture_hz() / (float)ad;
@@ -2961,7 +2977,9 @@ int fpga_dual_change_start(uint32_t adc_count, float adc_req_hz, size_t la_sampl
     if (adc_count) psram_write(s_adc_cap_base, (const uint8_t *)CAP_NOWRITE_SENTINEL, sizeof(CAP_NOWRITE_SENTINEL));
     psram_bus_release();
     psram_bus_handover();
-    uint16_t adc_wire = cap_divider_wire(ad, s_fpga_version);
+    uint32_t conv = ad;
+    if (adc_count && adc_decim_set(&conv) != 0) return capture_arm_failed();
+    uint16_t adc_wire = cap_divider_wire(conv, s_fpga_version);
     uint8_t args[10] = {
         (uint8_t)adc_count, (uint8_t)(adc_count >> 8), (uint8_t)(adc_count >> 16),
         (uint8_t)adc_wire,  (uint8_t)(adc_wire  >> 8),
@@ -3016,7 +3034,7 @@ int fpga_dual_capture(uint16_t *out_adc, uint16_t adc_count, uint16_t adc_div,
 int fpga_dual_capture_start_hz(uint32_t adc_samples, float adc_req_hz,
                                uint32_t la_samples, float la_req_hz,
                                float *adc_rate_hz, float *la_rate_hz) {
-    uint32_t ad = adc_samples ? adc_divider_from_rate_hz(adc_req_hz) : 2u;
+    uint32_t ad = adc_samples ? adc_divider_reported(adc_req_hz) : 2u;
     uint32_t ld = la_samples  ? divider_from_rate_hz(la_req_hz)      : 2u;
     if (ad < 2u) ad = 2u;
     if (ad > 65535u) ad = 65535u;
@@ -3099,7 +3117,7 @@ int fpga_gpio_get(uint16_t *levels) {
     return 0;
 }
 
-int fpga_set_trigger(unsigned la, uint8_t mode) { return fpga_set_trigger_pre(la, mode, false); }
+SE_COLD int fpga_set_trigger(unsigned la, uint8_t mode) { return fpga_set_trigger_pre(la, mode, false); }
 
 /* SET_TRIGGER with flags bit0 = keep a pre-trigger window (change capture, gateware >= v50). */
 int fpga_set_trigger_pre(unsigned la, uint8_t mode, bool pre) {
@@ -3149,7 +3167,8 @@ void fpga_capture_extend_deadline_ms(uint32_t ms) {
 }
 
 void fpga_capture_abort(void) {
-    if (s_cotrig_in_capture) (void)dac_stop();
+    /* a DAC start staged for this capture: the arm below is a t0 and would fire it */
+    if (s_cotrig_in_capture || s_cotrig_pending) (void)dac_stop();
     uint8_t args[10] = {0};   /* CAPTURE with both counts 0: stops a running producer, never waits */
     (void)spi_cmd_write_retry(CMD_CAPTURE, args, sizeof(args));
     s_cotrig_in_capture = false;
@@ -3172,11 +3191,11 @@ void fpga_capture_abort(void) {
 
 bool fpga_la_step_busy(void) {
     uint8_t st = 0;
-    if (fpga_status_read(&st) != 0) return false;
+    if (fpga_status_read(&st) != 0) return true;   /* not known: see signal_engine.h */
     return (st & STATUS_STEP_BUSY) != 0;
 }
 
-int fpga_la_step(unsigned channel, uint32_t steps, uint32_t delay_us) {
+SE_COLD int fpga_la_step(unsigned channel, uint32_t steps, uint32_t delay_us) {
     int idx = la_wire_index(channel);
     if (idx < 0)                                  return -1;
     if (steps == 0 || steps > LA_STEP_MAX_STEPS)  return -3;
@@ -3610,7 +3629,7 @@ uint32_t fpga_spi_hz_for_half(unsigned half) {
    that is not selected (or still is). */
 static bool s_spi_cs_lost;
 
-int fpga_spi_arm(unsigned sck, unsigned mosi, unsigned miso, unsigned cs,
+SE_COLD int fpga_spi_arm(unsigned sck, unsigned mosi, unsigned miso, unsigned cs,
                  unsigned half, unsigned mode) {
     if (!gw_caps()->spi_master) return -3;
     if (!gw_caps()->bus_masters) return -3;
@@ -3788,7 +3807,7 @@ int fpga_i2c_finish(uint8_t *reply, size_t nreply, uint32_t timeout_us, bool *ar
 
 static uint8_t jtag_args[6];   /* the SPI_ARM payload of the armed session */
 
-int fpga_jtag_arm(unsigned tck, unsigned tms, unsigned tdi, unsigned tdo, unsigned half) {
+SE_COLD int fpga_jtag_arm(unsigned tck, unsigned tms, unsigned tdi, unsigned tdo, unsigned half) {
     if (!gw_caps()->jtag) return -3;
     if (swd_armed_local || spi_armed_local || i2c_armed_local || jtag_armed_local) return -2;
     int w[4] = { la_wire_index(tck), la_wire_index(tdi), la_wire_index(tdo), la_wire_index(tms) };

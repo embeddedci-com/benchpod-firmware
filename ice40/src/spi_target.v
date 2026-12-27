@@ -19,6 +19,11 @@
 // The image's one read port serves the transfer while CS is low and the STM32's read-back
 // (I2C_READ_REGS target 4) while it is high; its one write port takes a DUT write first and the STM32's load one clk later.
 // Every stored DUT byte also goes to ring 4 of i2c_emu's write log (ev).
+//
+// v79: the 8-bit write count can go round between two status reads.  `wraps` counts how often it did
+// since the last one (3 = three or more, so it cannot go round itself), and `cs_seen` says that CS was
+// low at any time since then (a read-back in between can have stale bytes).  A status read takes both
+// and the count in one clk and starts them again; what happens on that very clk goes to the next one.
 // ============================================================================
 module spi_target #(
     parameter N = 14
@@ -36,7 +41,8 @@ module spi_target #(
     input  wire [7:0]    reg_addr,
     input  wire [7:0]    reg_wdata,
     output reg  [7:0]    reg_rdata,   // read-back of reg_addr, refreshed every clk while CS is high
-    output wire [31:0]   status,      // {flags, wr_count, 16'd0}
+    input  wire          stat_stb,    // a status read starts: the snapshot (pulse)
+    output wire [31:0]   status,      // {flags, wr_count, 16'd0}, still until the next stat_stb but for bits 31:30
     output reg           ev,          // a DUT byte was stored: log {ev_data} at entry ev_idx (pulse)
     output reg  [4:0]    ev_idx,
     output wire [15:0]   ev_data,
@@ -84,10 +90,32 @@ module spi_target #(
     reg [2:0] bc, ob;                         // bits sampled / shifted in this byte
     reg [7:0] sr, tx;
     reg       rd, inc;
+    reg       pop_p, unf_p;                   // the byte going out is the FIFO's head / an empty FIFO's 0
     reg [7:0] ptr;
     reg [1:0] dc;
     reg [7:0] wrc, last_a, last_v;
     wire [7:0] byte_in = {sr[6:0], mosi};
+
+    // ---- the status snapshot (v79) ----
+    wire       wr_end = samp & (bc == 3'd7) & (ph == PH_DATA) & ~rd;   // wrc counts
+    wire       wrap   = wr_end & (&wrc);
+    reg  [1:0] wraps, wraps_q;
+    reg        cs_seen, seen_q;
+    reg  [7:0] wrc_q;
+    always @(posedge clk) begin
+        if (rst) begin
+            wraps <= 2'd0;  cs_seen <= 1'b0;  wraps_q <= 2'd0;  seen_q <= 1'b0;  wrc_q <= 8'd0;
+        end else begin
+            if (stat_stb) begin
+                wraps_q <= wraps;  seen_q <= cs_seen;  wrc_q <= wrc;
+                wraps   <= {1'b0, wrap};
+                cs_seen <= act;
+            end else begin
+                if (wrap && wraps != 2'd3) wraps <= wraps + 2'd1;
+                if (act) cs_seen <= 1'b1;
+            end
+        end
+    end
 
     // ---- the image (256 x {attr, data}) ----
     (* no_rw_check *) reg [15:0] img [0:255];
@@ -100,7 +128,7 @@ module spi_target #(
     reg        ld_pend = 1'b0;  reg [7:0] ld_addr;
     wire       a_fifo = cur[11], a_ro = cur[13];
 
-    wire dut_wr = samp & (bc == 3'd7) & (ph == PH_DATA) & ~rd;
+    wire dut_wr = wr_end;
     wire load   = shft & (ob == 3'd0);        // a new byte goes out
     wire ld_rd  = load & (ph == PH_DATA) & rd;
     wire [7:0] nb = ~ld_rd ? 8'd0 : a_fifo ? (fifo_empty ? 8'd0 : fifo_head) : cur[7:0];
@@ -131,10 +159,16 @@ module spi_target #(
             end
             if (cs_fall) begin
                 ph <= PH_ADDR;  bc <= 3'd0;  tx <= 8'd0;  miso <= 1'b0;
+                pop_p <= 1'b0;  unf_p <= 1'b0;
                 ob <= c_cpha ? 3'd0 : 3'd1;   // CPHA 0: the first bit (0) is out with CS
             end else if (act) begin
                 if (samp) begin
                     sr <= byte_in;  bc <= bc + 3'd1;
+                    // v79: a FIFO byte is taken when the DUT samples its first bit, not when it is
+                    // made ready.  With CPHA 0 the next byte gets ready on the last trailing edge of
+                    // every transfer, wanted or not: until v78 each FIFO read lost the byte after it.
+                    // (Nothing else sets these at a first bit: cs_fall and every load clear them.)
+                    if (bc == 3'd0) begin fifo_pop <= pop_p;  fifo_unf <= unf_p; end
                     if (bc == 3'd7) case (ph)
                         PH_ADDR: begin
                             rd  <= (byte_in[c_rbp] == c_rbv);
@@ -158,10 +192,9 @@ module spi_target #(
                     ob <= ob + 3'd1;
                     if (load) begin
                         miso <= nb[7];  tx <= {nb[6:0], 1'b0};
-                        if (ld_rd) begin
-                            if (a_fifo) begin fifo_pop <= ~fifo_empty; fifo_unf <= fifo_empty; end
-                            else ptr <= ptr + {7'd0, inc};
-                        end
+                        pop_p <= ld_rd & a_fifo & ~fifo_empty;
+                        unf_p <= ld_rd & a_fifo &  fifo_empty;
+                        if (ld_rd && !a_fifo) ptr <= ptr + {7'd0, inc};
                     end else begin
                         miso <= tx[7];  tx <= {tx[6:0], 1'b0};
                     end
@@ -171,6 +204,6 @@ module spi_target #(
     end
 
     assign miso_oe = act & ~c_mute;
-    assign status  = {c_en, act, 6'd0, wrc, 16'd0};
+    assign status  = {c_en, act, 1'b0, seen_q, 2'd0, wraps_q, wrc_q, 16'd0};
     assign ev_data = {last_a, last_v};
 endmodule

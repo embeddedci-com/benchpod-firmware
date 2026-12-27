@@ -104,6 +104,8 @@ module cmd_dispatch #(
     // the BENCH (what the ADC is wired to), which does not change when a curve does.  All
     // zero = the v29 behaviour (legacy `in >> SHIFT` index, no trip, no slew bound), so a
     // client that never sends this is bit-for-bit unchanged.
+    // ADC_DECIM (0x1D, v79): [skip(2)], on loop_arm_cfg[63:48] (the last two payload bytes).
+    output wire              adc_decim_stb,
     output wire              loop_inmap_stb,
     output wire [44:0]       loop_inmap_cfg,  // {trip_en, map_en, in_trip(11), in_gain (signed Q15), in_zero}
 
@@ -111,12 +113,13 @@ module cmd_dispatch #(
     output reg               cap_start,
     output wire [23:0]       cap_count,     // 24-bit: deep ADC capture spanning the multi-MB PSRAM ADC region (up to 2,097,152 samples). Decoupled from ADDR_W (the DAC/BRAM width). Mirrors the 24-bit deep-LA count.
     output reg  [15:0]       cap_divider,
+    output reg               adc_rate_stb,  // ADC_RATE (v79): cap_divider is new, restart the ADC's period
     // Runtime ADC PSRAM region base for dynamic tri-capture zone allocation
     // (SET_CAPTURE_BASES 0x32, v2 >= v22).  Latched before a CAPTURE; defaults to the
     // legacy fixed 4 MB base so behaviour is unchanged if never set.  (LA is ALWAYS
     // packed at 0 by the firmware allocator, so its base stays a top-level constant —
     // the 0x32 payload still carries la_base but the gateware ignores it.)
-    output reg  [23:0]       adc_cap_base,
+    output wire [23:0]       adc_cap_base,
     // CAPTURE_TEST (0x23): when 1, the capture datapath sources a known +0x0101
     // ramp instead of the real ADC, so the whole capture->writer->PSRAM->readback
     // path is verifiable end-to-end (cap-selftest).  Persistent (set until cleared).
@@ -247,6 +250,7 @@ module cmd_dispatch #(
     input  wire              emu_fifo_unf,
     output reg               emu_fifo_stat_clr,
     output wire              spit_cfg_stb,     // SPIT_CONFIG (payload on the wires below)
+    output wire              spit_stat_stb,    // v79: an I2C_STATUS of the SPI target starts: take its snapshot
     output wire [55:0]       spit_cfg,         // the 7 payload bytes, first byte lowest
 
     // (The on-FPGA I2C-bus logic-analyzer capture — OP_I2C_LA_START 0x65 / OP_I2C_LA_READ
@@ -376,8 +380,10 @@ module cmd_dispatch #(
     // exactly one opcode of its set.  The sim-only checks below fail every bench otherwise.
 `define CD_START_DAC           8'b?00?_?00?    // 0x11
 `define CD_DAC_LOOP_SRC        8'b?0??_1?1?    // 0x1A
-`define CD_DAC_LOOP_INMAP      8'b?0??_11??    // 0x1C (loop image only)
-`define CD_START_DAC_LOOP      8'b?0?1_?1?1    // 0x15
+`define CD_DAC_LOOP_INMAP      8'b?0??_11?0    // 0x1C (loop image only)
+`define CD_ADC_DECIM           8'b?0??_11?1    // 0x1D (v79, loop image only)
+`define CD_ADC_RATE            8'b?000_????    // 0x06 (v79)
+`define CD_START_DAC_LOOP      8'b?0?1_01?1    // 0x15
 `define CD_GPIO_SET            8'b??00_0?00    // 0x40 (bit 3 apart from STROBE_EDGE)
 `define CD_STROBE_EDGE         8'b??00_1???    // 0x48 (v70)
 `define CD_SET_LED             8'b?1??_?01?    // 0x42
@@ -421,15 +427,15 @@ module cmd_dispatch #(
 `define CD_I2C_READ_LOG        8'b??1?_??0?    // 0x79
 
 `ifndef SYNTHESIS
-    localparam N_COLLECT = 30, N_STREAM = 14;
+    localparam N_COLLECT = 32, N_STREAM = 14;
     localparam [N_COLLECT*8-1:0] COLLECT_OPS = {
-        OP_START_DAC, OP_DAC_LOOP_SRC, OP_DAC_LOOP_INMAP, OP_START_DAC_LOOP, OP_GPIO_SET, OP_STROBE_EDGE, OP_SET_LED,
+        OP_START_DAC, OP_DAC_LOOP_SRC, OP_DAC_LOOP_INMAP, OP_ADC_DECIM, OP_ADC_RATE, OP_START_DAC_LOOP, OP_GPIO_SET, OP_STROBE_EDGE, OP_SET_LED,
         OP_CAPTURE_TEST, OP_PSRAM_CS, OP_SWD_ARM, OP_SPI_ARM, OP_SPI_CS, OP_SWD_QCONFIG, OP_GPIO_STEP,
         OP_CAPTURE, OP_SET_CAPTURE_BASES, OP_START_DAC_PSRAM, OP_SET_DAC_STOP_AFTER, OP_SET_TRIGGER,
         OP_DAC_CTRL, OP_I2C_CONFIG, OP_UART_CONFIG, OP_UART2_CONFIG, OP_UART_CONFIG2,
         OP_I2C_DISABLE, OP_I2C_TIMES, OP_I2C_DRDY, OP_EMU_PINMAP, OP_EMU_CONFIG, OP_SPIT_CONFIG };
     localparam [N_COLLECT*8-1:0] COLLECT_PATS = {
-        `CD_START_DAC, `CD_DAC_LOOP_SRC, `CD_DAC_LOOP_INMAP, `CD_START_DAC_LOOP, `CD_GPIO_SET, `CD_STROBE_EDGE, `CD_SET_LED,
+        `CD_START_DAC, `CD_DAC_LOOP_SRC, `CD_DAC_LOOP_INMAP, `CD_ADC_DECIM, `CD_ADC_RATE, `CD_START_DAC_LOOP, `CD_GPIO_SET, `CD_STROBE_EDGE, `CD_SET_LED,
         `CD_CAPTURE_TEST, `CD_PSRAM_CS, `CD_SWD_ARM, `CD_SPI_ARM, `CD_SPI_CS, `CD_SWD_QCONFIG, `CD_GPIO_STEP,
         `CD_CAPTURE, `CD_SET_CAPTURE_BASES, `CD_START_DAC_PSRAM, `CD_SET_DAC_STOP_AFTER, `CD_SET_TRIGGER,
         `CD_DAC_CTRL, `CD_I2C_CONFIG, `CD_UART_CONFIG, `CD_UART2_CONFIG, `CD_UART_CONFIG2,
@@ -575,6 +581,21 @@ module cmd_dispatch #(
     assign loop_src_cfg      = {rx_byte, arg_buf[8], arg_buf[7], arg_buf[6], arg_buf[5][1:0]};
     assign loop_inmap_cfg    = {rx_byte[1:0], arg_buf[8][2:0], arg_buf[7],
                                 arg_buf[6], arg_buf[5], arg_buf[4], arg_buf[3]};
+    // The ADC region base: {rx_byte, arg_buf[8:7]} the clk after the command's last byte; 4 MB (the
+    // legacy fixed map) until SET_CAPTURE_BASES.  v79: in the loop image, which is short of logic
+    // cells and has block RAMs to spare, a hold_ram keeps it.
+    reg  cap_base_stb;
+    wire [23:0] cap_base_cfg = {rx_byte, arg_buf[8], arg_buf[7]};
+`ifdef HAS_DAC_LOOP
+    hold_ram #(.INIT(16'h0000)) cap_base_lo (.clk(clk), .we(cap_base_stb), .d(cap_base_cfg[15:0]), .q(adc_cap_base[15:0]));
+    wire [7:0] cap_base_nc;
+    hold_ram #(.INIT(16'h0040)) cap_base_hi (.clk(clk), .we(cap_base_stb), .d({8'd0, cap_base_cfg[23:16]}),
+                                             .q({cap_base_nc, adc_cap_base[23:16]}));
+`else
+    reg  [23:0] cap_base_r;
+    always @(posedge clk) if (rst) cap_base_r <= 24'h400000; else if (cap_base_stb) cap_base_r <= cap_base_cfg;
+    assign adc_cap_base = cap_base_r;
+`endif
     reg [15:0] adc_dbg_latch;  // ADC_PROBE: sample latched at opcode so both bytes
                                // come from ONE conversion (engine free-runs)
 
@@ -607,8 +628,8 @@ module cmd_dispatch #(
         input [1:0] rem;
         begin
             case (rem)
-                2'd3:    uart_status_next = {6'b0, uart_rx_parity_err, uart_rx_avail[8]};   // byte 1 (v56 bit 1)
-                default: uart_status_next = {uart_rx_frame_err, uart2_armed, uart2_tx_empty, uart2_tx_full, uart_armed, uart_rx_overflow,
+                2'd3:    uart_status_next = {6'b0, adc_dbg_latch[9:8]};   // byte 1: parity error (v56), avail bit 8
+                default: uart_status_next = {adc_dbg_latch[15], uart2_armed, uart2_tx_empty, uart2_tx_full, uart_armed, adc_dbg_latch[14],
                                              uart_tx_empty, uart_tx_full};   // byte 2 (rem 2)
             endcase
         end
@@ -643,9 +664,9 @@ module cmd_dispatch #(
 `ifdef HAS_DAC_LOOP
     cmd_loop_decode loop_dec_i (
         .clk(clk), .rst(rst), .col_last(col_last), .cmd(current_cmd),
-        .loop_arm_stb(loop_arm_stb), .loop_src_stb(loop_src_stb), .loop_inmap_stb(loop_inmap_stb));
+        .loop_arm_stb(loop_arm_stb), .loop_src_stb(loop_src_stb), .loop_inmap_stb(loop_inmap_stb), .adc_decim_stb(adc_decim_stb));
 `else
-    assign loop_arm_stb = 1'b0;  assign loop_src_stb = 1'b0;  assign loop_inmap_stb = 1'b0;
+    assign loop_arm_stb = 1'b0;  assign loop_src_stb = 1'b0;  assign loop_inmap_stb = 1'b0;  assign adc_decim_stb = 1'b0;
 `endif
 `ifdef HAS_EMULATION
     cmd_emu_decode emu_dec_i (
@@ -654,11 +675,11 @@ module cmd_dispatch #(
         .a7(arg_buf[7]), .a8(arg_buf[8]), .rx_byte(rx_byte),
         .emu_t(emu_t), .i2c_cfg_stb(i2c_cfg_stb), .i2c_tt_we(i2c_tt_we), .i2c_fire_stb(i2c_fire_stb),
         .emu_dr_width(emu_dr_width), .emu_fifo_flush(emu_fifo_flush), .emu_pinmap(emu_pinmap),
-        .spit_cfg_stb(spit_cfg_stb));
+        .spit_cfg_stb(spit_cfg_stb), .stat_tgt(fsm_step & (state == S_STAT_TGT)), .spit_stat_stb(spit_stat_stb));
 `else
     assign emu_t = 3'd0;  assign i2c_cfg_stb = 1'b0;  assign i2c_tt_we = 1'b0;  assign i2c_fire_stb = 1'b0;
     assign emu_dr_width = 8'd50;  assign emu_fifo_flush = 1'b0;  assign emu_pinmap = 42'd0;
-    assign spit_cfg_stb = 1'b0;
+    assign spit_cfg_stb = 1'b0;  assign spit_stat_stb = 1'b0;
 `endif
 
     integer i;
@@ -689,7 +710,8 @@ module cmd_dispatch #(
             dac_loop_mode <= 1'b0;
             cap_start     <= 1'b0;
             cap_divider   <= 16'd60;   // the ADC's floor (v40: the engine no longer clamps)
-            adc_cap_base  <= 24'h400000;   /* legacy fixed map until SET_CAPTURE_BASES */
+            cap_base_stb  <= 1'b0;
+            adc_rate_stb  <= 1'b0;
             cap_test_ramp <= 1'b0;   /* persistent — reset only, not per-cycle */
             psram_cs_force <= 1'b0;
             trig_ch   <= 4'd0;  trig_en  <= 1'b0;   /* untriggered until SET_TRIGGER */
@@ -761,6 +783,8 @@ module cmd_dispatch #(
             uart_rx_ovf_clr  <= 1'b0;
             stop_after_stb   <= 1'b0;
             dac_wr_stb       <= 1'b0;
+            cap_base_stb     <= 1'b0;
+            adc_rate_stb     <= 1'b0;
 
             cs_active_d <= cs_active;
 
@@ -809,6 +833,7 @@ module cmd_dispatch #(
                             //  incoming 0x20/0x30/0x69 falls to `default` and is ignored.  Dropping
                             //  them left every capture/DAC config field with one source, which
                             //  removed their input muxes.)
+                            OP_ADC_RATE:  begin arg_rem[3:0] <= 4'd2; state <= S_COLLECT; end   // v79
                             OP_START_DAC: begin arg_rem[3:0] <= 4'd4; state <= S_COLLECT; end
 `ifdef HAS_DAC_LOOP
                             // The control-loop group, loop image only (v60: all three opcodes; until
@@ -822,6 +847,7 @@ module cmd_dispatch #(
                             OP_DAC_LOOP_SRC: begin arg_rem[3:0] <= 4'd5; state <= S_COLLECT; end
                             // Loop INPUT MAP (v30): 7-byte, see cmd_loop_decode.
                             OP_DAC_LOOP_INMAP: begin arg_rem[3:0] <= 4'd7; state <= S_COLLECT; end
+                            OP_ADC_DECIM:    begin arg_rem[3:0] <= 4'd2; state <= S_COLLECT; end   // v79
 `endif
                             // DEEP DAC replay: 8-byte payload [base(3)][count(3)][div(2)];
                             // the waveform streams straight from PSRAM (up to 8 MB).
@@ -969,8 +995,13 @@ module cmd_dispatch #(
                             OP_UART_STATUS: begin
                                 arg_rem         <= UART_STATUS_LEN;
                                 tx_byte         <= uart_rx_avail[7:0];   // byte 0
-                                // v56: the sticky flags clear after the last byte (S_UART_STATUS), not
-                                // here: clearing here zeroed them before bytes 1 and 2 carried them out.
+                                // v79: avail bit 8 and the sticky flags in one snapshot with byte 0, and
+                                // the flags clear with it, as UART2_STATUS.  Read per byte, the count
+                                // could step 255 -> 256 between its two bytes and read 511, and an error
+                                // between a byte and the clear after the last one was lost.
+                                {adc_dbg_latch[15:14], adc_dbg_latch[9:8]} <=
+                                    {uart_rx_frame_err, uart_rx_overflow, uart_rx_parity_err, uart_rx_avail[8]};
+                                uart_rx_ovf_clr <= 1'b1;
                                 state           <= S_UART_STATUS;
                             end
 
@@ -1081,6 +1112,9 @@ module cmd_dispatch #(
                                 // with the other DAC starts.
                                 `CD_START_DAC_LOOP: begin
                                     dac_loop_mode <= 1'b1;
+                                    // v79: the DAC's highest rate (reload = divider 4 - 1), not the
+                                    // divider the last START_DAC or replay left here.
+                                    dac_divider   <= 16'd3;
                                     dac_start     <= 1'b1;   // kick the DAC8551 into streaming
                                 end
 `endif
@@ -1129,12 +1163,17 @@ module cmd_dispatch #(
                                     cap_start      <= 1'b1;   // arm ADC producer
                                     la_cap_start   <= 1'b1;   // arm LA producer (same cycle)
                                 end
+                                // v79: the free-running ADC's period, without a capture: [period(2)].
+                                `CD_ADC_RATE: begin
+                                    cap_divider  <= {rx_byte, arg_buf[8]};
+                                    adc_rate_stb <= 1'b1;
+                                end
                                 // Latch runtime PSRAM region bases (6-byte payload):
                                 // [la_base_lo,mid,hi][adc_base_lo,mid,hi(=rx_byte)].
                                 `CD_SET_CAPTURE_BASES: begin
                                     /* payload [la_base(3)][adc_base(3)]; LA base ignored
                                        (always 0), only the ADC base is programmable. */
-                                    adc_cap_base <= {rx_byte, arg_buf[8], arg_buf[7]};
+                                    cap_base_stb <= 1'b1;
                                 end
                                 // DEEP DAC replay from PSRAM: [base_lo][base_mid][base_hi]
                                 // [cnt_lo][cnt_mid][cnt_hi][div_lo][div_hi(=rx_byte)].  Set
@@ -1297,7 +1336,6 @@ module cmd_dispatch #(
                             tx_byte   <= uart_status_next(arg_rem[1:0]);
                             arg_rem   <= arg_rem   - 16'd1;
                         end else begin
-                            uart_rx_ovf_clr <= 1'b1;   // the block is out: clear the sticky flags it read
                             state <= S_DONE;
                         end
                     end
@@ -1345,15 +1383,17 @@ module cmd_loop_decode (
     input  wire [7:0] cmd,
     output reg        loop_arm_stb,    // START_DAC_LOOP  [k(2)][vmin(2)][vmax(2)][tick_div(2)]
     output reg        loop_src_stb,    // DAC_LOOP_SRC    [src][fixed(2)][step(2)]: the registers only
-    output reg        loop_inmap_stb   // DAC_LOOP_INMAP  [in_zero(2)][in_gain(2)][in_trip(2)][flags]
+    output reg        loop_inmap_stb,  // DAC_LOOP_INMAP  [in_zero(2)][in_gain(2)][in_trip(2)][flags]
+    output reg        adc_decim_stb    // ADC_DECIM       [skip(2)] (v79)
 );
     always @(posedge clk) begin
-        loop_arm_stb <= 1'b0;  loop_src_stb <= 1'b0;  loop_inmap_stb <= 1'b0;
+        loop_arm_stb <= 1'b0;  loop_src_stb <= 1'b0;  loop_inmap_stb <= 1'b0;  adc_decim_stb <= 1'b0;
         if (!rst && col_last) begin
             casez (cmd)
                 `CD_START_DAC_LOOP: loop_arm_stb   <= 1'b1;
                 `CD_DAC_LOOP_SRC:   loop_src_stb   <= 1'b1;
                 `CD_DAC_LOOP_INMAP: loop_inmap_stb <= 1'b1;
+                `CD_ADC_DECIM:      adc_decim_stb  <= 1'b1;
                 default: ;
             endcase
         end
@@ -1382,14 +1422,17 @@ module cmd_emu_decode (
     output reg  [7:0]  emu_dr_width = 8'd50,
     output reg         emu_fifo_flush,
     output reg  [41:0] emu_pinmap = 42'd0,
-    output reg         spit_cfg_stb
+    output reg         spit_cfg_stb,
+    input  wire        stat_tgt,      // tgt_byte of I2C_STATUS
+    output reg         spit_stat_stb  // v79: an I2C_STATUS of the SPI target starts (its snapshot)
 );
     always @(posedge clk) begin
         if (rst) begin
             emu_t <= 3'd0;  emu_dr_width <= 8'd50;  emu_pinmap <= 42'd0;
             i2c_cfg_stb <= 1'b0;  i2c_tt_we <= 1'b0;  i2c_fire_stb <= 1'b0;
-            emu_fifo_flush <= 1'b0;  spit_cfg_stb <= 1'b0;
+            emu_fifo_flush <= 1'b0;  spit_cfg_stb <= 1'b0;  spit_stat_stb <= 1'b0;
         end else begin
+            spit_stat_stb <= stat_tgt & rx_byte[2];
             i2c_cfg_stb <= 1'b0;  i2c_tt_we <= 1'b0;  i2c_fire_stb <= 1'b0;
             emu_fifo_flush <= 1'b0;  spit_cfg_stb <= 1'b0;
             if (tgt_byte) emu_t <= rx_byte[2:0];
@@ -1417,6 +1460,8 @@ endmodule
 `undef CD_START_DAC
 `undef CD_DAC_LOOP_SRC
 `undef CD_DAC_LOOP_INMAP
+`undef CD_ADC_DECIM
+`undef CD_ADC_RATE
 `undef CD_START_DAC_LOOP
 `undef CD_GPIO_SET
 `undef CD_SET_LED
@@ -1456,3 +1501,20 @@ endmodule
 `undef CD_I2C_READ_REGS
 `undef CD_UART_WRITE
 `undef CD_UART_READ
+
+// ---------------------------------------------------------------------------
+// hold_ram (v79): a 16-bit setting in one block RAM instead of 16 flip-flops with an enable, which
+// cost a logic cell each when nothing drives them but another register.  `q` is d two clk after we
+// (the RAM reads the old word in the clk that writes it).  INIT is the value from configuration on;
+// there is no reset, and the design needs none: its reset runs only after a configuration.
+// ---------------------------------------------------------------------------
+module hold_ram #(parameter [15:0] INIT = 16'h0000)(
+    input  wire        clk,
+    input  wire        we,
+    input  wire [15:0] d,
+    output wire [15:0] q
+);
+    SB_RAM40_4K #(.READ_MODE(0), .WRITE_MODE(0), .INIT_0({240'd0, INIT})) ram (
+        .RDATA(q), .RADDR(11'd0), .RCLK(clk), .RCLKE(1'b1), .RE(1'b1),
+        .WADDR(11'd0), .WCLK(clk), .WCLKE(1'b1), .WDATA(d), .WE(we), .MASK(16'h0000));
+endmodule

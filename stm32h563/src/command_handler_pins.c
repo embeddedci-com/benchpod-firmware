@@ -115,8 +115,12 @@ int la_step_begin(unsigned la, uint32_t steps, uint32_t delay_us, unsigned dir_l
     }
     /* Never step in a direction that was not set. */
     int rc = dir_la ? fpga_la_set(dir_la, dir ? 1 : 0) : 0;
-    if (rc == 0) rc = fpga_la_step(la, steps, delay_us);
-    if (rc != 0) {
+    bool may_run = false;   /* the step command failed on the way: the FPGA may have taken it */
+    if (rc == 0) {
+        rc = fpga_la_step(la, steps, delay_us);
+        may_run = rc == FPGA_ERR_LINK;
+    }
+    if (rc != 0 && !may_run) {
         if (dir_la) {
             if (plan.claim_dir) {
                 (void)fpga_la_set(dir_la, 2);
@@ -139,6 +143,10 @@ int la_step_begin(unsigned la, uint32_t steps, uint32_t delay_us, unsigned dir_l
     s_step.claimed_step = plan.claim_step;
     s_step.claimed_dir  = plan.claim_dir;
     s_step.next_check   = make_timeout_time_us(STEP_BUSY_SETTLE_US);
+    if (rc != 0) {   /* the train may run: the pins stay taken until STATUS says it does not */
+        snprintf(err, cap, "the FPGA did not take the command (SPI)");
+        return -1;
+    }
     return 0;
 }
 

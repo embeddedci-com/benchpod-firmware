@@ -214,10 +214,14 @@ module dac_loop #(
     reg [7:0]  lo;
     reg signed [16:0] delta17;
 
+    // Kept apart: merged into one compare of (reload ? tick_div : tick_cnt), the arm went through six
+    // LUTs to tick_z, and no loop image placement met clk48 (v79).
+    (* keep *) wire div_is0 = (tick_div == 0);
+    (* keep *) wire cnt_is1 = (tick_cnt == 1);
     // Match the counter's load/enable priority, without the FSM reset mux.
     always @(posedge clk48) begin
-        if (tick_reload) tick_z <= (tick_div == 0);
-        else if (st == S_IDLE) tick_z <= (tick_cnt == 1);
+        if (tick_reload) tick_z <= div_is0;
+        else if (st == S_IDLE) tick_z <= cnt_is1;
     end
 
     // ---- loop input selection (v29) -------------------------------------------

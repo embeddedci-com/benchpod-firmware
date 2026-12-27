@@ -570,11 +570,11 @@ For more than 32768 samples use `capture_dual` with `la_samples` 0 (millions of 
 Chunked JSON array (see [Chunked data](#chunked-data-multi-packet-responses)):
 
 ```json
-{"status":"ok",    "bits":16, "data":[32768,33012,...], "more":true}\n
+{"status":"ok",    "bits":16, "adc_sample_rate_hz":80000, "data":[32768,33012,...], "more":true}\n
 {"status":"chunk", "data":[33270,33501,...], "more":false}\n
 ```
 
-Each sample is an unsigned 16-bit ADC count (see [ADC sample values](#adc-sample-values)).
+Each sample is an unsigned 16-bit ADC count (see [ADC sample values](#adc-sample-values)). `adc_sample_rate_hz` is the rate the capture ran at, in whole Hz (firmware after 4.2.6).
 
 #### Examples
 
@@ -2372,6 +2372,7 @@ puts back:
 | Condition | Message |
 |---|---|
 | `la_step` without `steps` / `la` / `delay_us` | `"missing steps"` / `"missing la"` / `"missing delay_us"` |
+| `la_step` when the FPGA did not answer | `"the FPGA did not take the command (SPI)"`; the pins stay taken until the pod can tell that no train runs |
 | `steps` / `delay_us` not a plain non-negative integer | `"invalid steps"` / `"invalid delay_us"` |
 | `steps` outside 1..65535 (the gateware step counter is 16-bit) | `"steps must be 1..65535 (the step counter is 16-bit): split a longer move into several trains"` |
 | `delay_us` outside 4..65535 | `"delay_us must be 4..65535 (microseconds per half-phase: a step takes 2 x delay_us)"` |
@@ -4134,8 +4135,12 @@ as set); `faults`, a list of objects with `type`, the fields it was given (`para
 `mask`, `rate_hz`), `"stimulus":true` when a stimulus switched it on, and `left_s` (null: until
 cleared). I2C/SPI `bus`: `writes` (the DUT's data bytes), `transfers` (always `null`: the v54
 gateware counts written bytes, not transfers), `log_lost` (writes that happened while more than 32
-were pending, so the rules saw them only as "something was written"), `last_write`, `drdy` (asserts
-the firmware sent), `fifo_frames` and `fifo_drops`. UART `bus`: `sent_bytes`, `received_bytes`,
+were pending, so the rules saw them only as "something was written"; the pod then reads the DUT's
+registers back, for an SPI sensor once chip select stays high for about 0.1 ms), `last_write`, `drdy` (asserts
+the firmware sent), `fifo_frames` and `fifo_drops`. The pod can be busy for a while, for example
+during a long capture. With gateware v79 an SPI sensor notices any number of writes in that time and
+`writes` is exact up to 767 of them, a lower limit above that; older gateware can miss them
+when there were 256 or more. UART `bus`: `sent_bytes`, `received_bytes`,
 `messages`, `answers`, `overruns` (a message or answer due while the last one was still going out:
 the baud rate is too low for the rate and the messages), `dropped` (the `drop` fault), `late`
 (epochs skipped because the pod was busy when they fell due, for example during a long capture:
@@ -5909,7 +5914,7 @@ toward it. `dac_stop` disarms the loop.
 | `curve` | string (base64url) | the curve already loaded | 16-bit little-endian points; the firmware stretches a short curve to the 2048-entry table |
 | `k` | integer | `8192` | Loop gain, Q15 (clamped to 32767) |
 | `vmin`, `vmax` | integer 0..65535 | `0`, `65535` | Output clamp in DAC codes; `vmin > vmax` is refused |
-| `tick_div` | integer | `64` | Loop tick divider (clamped to at least 8). A tick takes `tick_div` + 11 clocks of 48 MHz: 640 kHz at the default. The DAC takes the output at its full rate whatever the tick; the ADC converts four times a tick, up to 400 kS/s |
+| `tick_div` | integer | `64` | Loop tick divider (clamped to at least 8). A tick takes `tick_div` + 11 clocks of 48 MHz: 640 kHz at the default. The DAC takes the output at its full rate whatever the tick; the ADC converts four times a tick, up to 400 kS/s. A slower ADC capture during the loop keeps the ADC at the loop's rate and stores only the readings it needs (gateware v79; before that, the loop got its input at the capture's rate until the capture ended). The rate the capture reports can then differ from the request by up to 1%, and between 200 and 400 kS/s the loop gets its input at the capture's rate |
 | `source` | string | `"adc"` | Gateware v29+: `"adc"` (closed loop), `"fixed"` (hold `input`) or `"sweep"` (add `step` every tick) |
 | `input`, `step` | integer | `0` | The fixed input and the sweep step for the open-loop sources |
 | `in_mv_per_unit`, `in_mv_at_zero`, `in_min`, `in_max`, `in_trip` | number | none | Gateware v30+ input map in engineering units; `in_trip` parks the output at `vmin` past that level |

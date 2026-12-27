@@ -78,6 +78,7 @@ static uint16_t g_adc[3000], g_la[3000];
 static int  g_wait_rc, g_aborts, g_releases, g_trig_status;
 static bool g_bus;
 int adc_capture_psram_start(size_t n, float hz) { (void)n; (void)hz; return 0; }
+uint32_t adc_capture_psram_rate_hz(void) { return 2050u; }
 int adc_capture_psram_poll(uint16_t *out, size_t n) { if (g_wait_rc > 0) memcpy(out, g_adc, n * 2); return g_wait_rc; }
 int measure_psram_start(const char *w, float f, uint8_t a, uint8_t o, size_t n, float hz) {
     (void)w; (void)f; (void)a; (void)o; (void)n; (void)hz; return 0;
@@ -169,7 +170,8 @@ bool module_is_off(void) { return false; }
 void sleep_min_ms(uint32_t ms) { g_sleeps += (int)ms; }
 int analog_path_set(analog_path_t p) { g_path_set = (int)p; return 0; }
 adc_range_t adc_range_get(void) { return ADC_RANGE_NORMAL; }
-void fpga_seq_capture_arm(uint32_t adc_n, uint32_t la_n) { g_seq_arms++; g_seq_adc_n = adc_n; g_seq_la_n = la_n; }
+static int g_seq_arm_rc;
+int fpga_seq_capture_arm(uint32_t adc_n, uint32_t la_n) { g_seq_arms++; g_seq_adc_n = adc_n; g_seq_la_n = la_n; return g_seq_arm_rc; }
 void fpga_seq_capture_started(uint32_t an, uint32_t ad, uint32_t ln, uint32_t ld) { (void)an; (void)ad; (void)ln; (void)ld; g_seq_starts++; }
 
 /* ---- reply parsing --------------------------------------------------------------------- */
@@ -354,6 +356,16 @@ static void test_stall(void) {
     capture_poll();
     CHECK(!capture_busy() && g_closed == 2 && g_owner == -1, "a reader who stopped was not dropped");
     g_avail = 1u << 20;
+}
+
+/* A plain capture says which rate it ran at (the divider is whole, and a loop can move it by 1 %). */
+static void test_capture_reports_rate(void) {
+    clear_tx();
+    g_wait_rc = 1;
+    handle_capture(3, "{\"cmd\":\"capture\",\"samples\":8,\"sample_rate_hz\":2048}");
+    for (int i = 0; i < 20 && capture_busy(); i++) capture_poll();
+    CHECK(strstr(g_tx, "\"adc_sample_rate_hz\":2050,") != NULL, "no rate in the reply: %.120s", g_tx);
+    g_wait_rc = 0;
 }
 
 static void test_trigger_timeout(void) {
@@ -685,6 +697,9 @@ static void test_seq_capture(void) {
     memset(&c, 0, sizeof(c));
     c.adc_on = 1; c.adc_src = SEQ_CAP_SRC_CAL1; c.adc_n = 1000; c.adc_div = 60; c.la_n = 2000; c.la_div = 2; c.adc_base = 4000;
     g_wait_rc = 0;
+    g_seq_arm_rc = -1;
+    CHECK(seq_cap_pod(SEQ_CAP_ARM, &c) == -1 && !capture_busy() && g_owner == -1, "a failed arm must free the gate");
+    g_seq_arm_rc = 0; g_seq_arms = 0; g_path_set = -1; g_sleeps = 0;
     CHECK(seq_cap_pod(SEQ_CAP_ARM, &c) == 0 && g_seq_arms == 1 && g_seq_adc_n == 1000 && g_seq_la_n == 2000, "arm");
     CHECK(g_path_set == ANALOG_PATH_CAL1 && g_sleeps >= 20 && capture_busy() && g_owner != -1, "routed, settled, busy (owner %d)", g_owner);
     CHECK(seq_cap_pod_facts(&f, why, sizeof(why)) != 0, "facts while it records: busy");
@@ -737,6 +752,7 @@ int main(void) {
     test_la_change_capture();
     test_capture_dual_changes();
     test_stall();
+    test_capture_reports_rate();
     test_trigger_timeout();
     test_conn_closed();
     test_sensor_la_waits_for_start();

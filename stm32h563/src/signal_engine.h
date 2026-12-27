@@ -146,6 +146,9 @@ const char *ice40_boot_note(void);
    function, then run the loop with Q15 damping `k`, output clamp [vmin,vmax] and control
    period `tick_div` (clk48 cycles).  STOP with fpga_stop_dac / dac_stop.  Returns -2 on
    gateware < v23, -3 when the RUNNING IMAGE has no loop engine (see below). */
+/* Before dac_loop_set_source / dac_loop_set_inmap for a new loop: stops a running one, so it does not run
+   on the new input. The same returns. */
+int      dac_control_loop_begin(void);
 int      dac_control_loop_start(const uint8_t *curve, size_t curve_len,
                                 uint16_t k_q15, uint16_t vmin, uint16_t vmax, uint16_t tick_div);
 /* Live loop DAC output code (DAC_PROBE), for telemetry. */
@@ -482,13 +485,14 @@ void fpga_capture_psram_release(void);
                             running, -1 = timeout / read-back error.
    Both *_start() return 0 when armed, -1 on bad params / non-v2 gateware. */
 int adc_capture_psram_start(size_t samples, float sample_rate_hz);
+uint32_t adc_capture_psram_rate_hz(void);   /* the rate the last one runs at, S/s */
 /* Timed sequences (a bounded adc_read): the capture command of ADC_SEQ_SAMPLES at the default rate as one
    FPGA frame ([n][cmd][args]; 0 when the analog module is off), and what adc_capture_psram_start does
    before it (sentinel, bus handover, deadline): adc_seq_arm runs unmasked before the step's window, the
    frame in it, adc_capture_psram_poll after. */
 #define ADC_SEQ_SAMPLES 16u
 unsigned adc_seq_frame(uint8_t out[12]);
-void     adc_seq_arm(void);
+int      adc_seq_arm(void);   /* 0, or -1 = the gateware could not be set up: send no frame */
 /* adc_capture_psram_poll for a timed sequence's read: its settle spun on the sequence clock (20 us), not a sleep. */
 int      adc_capture_seq_poll(uint16_t *out16, size_t samples);
 int measure_psram_start(const char *waveform, float freq, uint8_t amplitude,
@@ -602,9 +606,10 @@ void fpga_set_led(uint8_t mask);
    Returns 0 on success, -1 bad channel, -2 a step train is already running,
    -3 steps == 0 or > LA_STEP_MAX_STEPS,
    -4 delay_us outside [LA_STEP_MIN_DELAY_US, LA_STEP_MAX_DELAY_US]. */
-int fpga_la_step(unsigned channel, uint32_t steps, uint32_t delay_us);
+int fpga_la_step(unsigned channel, uint32_t steps, uint32_t delay_us);   /* FPGA_ERR_LINK: the command failed on the way, the train may run */
 
-/* True while a step train is running (reads the FPGA STATUS STEP_BUSY bit). */
+/* True while a step train is running (the FPGA's STATUS STEP_BUSY bit), and when the status could not
+   be read: the train may still run, so its pins stay taken. */
 bool fpga_la_step_busy(void);
 
 /* The LA I/O-bank voltage (la_vccio_*, la_io_*, LA_VCCIO_*) is la_io.h. */
@@ -652,12 +657,17 @@ size_t fpga_swd_feed_exact(const uint8_t *in, size_t len,
                                      Constants only for now: the STM8 flash protocol follows. */
 #define SWD_QUEUE_MIN_GW    45u
 #define BUS_MASTERS_SPLIT_MIN_GW 65u  /* v65: the emulation image has no bus masters (FPGA_FEATURE_BUS_MASTERS) */
+#define ADC_DECIM_MIN_GW    79u   /* v79: ADC_DECIM, a capture stores one of every n conversions (loop image) */
+#define ADC_RATE_MIN_GW     79u   /* v79: ADC_RATE, the free-running ADC's rate without a capture (every image) */
+#define EMU_SPI_SINCE_MIN_GW 79u  /* v79: the SPI target's I2C_STATUS flags EMU_ST_CS_SEEN and EMU_ST_WRAPS */
 #define STROBE_MIN_GW       70u   /* v70: STROBE_ARM / STROBE_STATUS / STROBE_EDGE, FPGA_FEATURE_STROBE */
 #define STROBE_EDGE_BUSY_MIN_GW 71u   /* v71: STROBE_EDGE bit 6 keeps the edge's timestamp, BUSY shows the latch */
 
 /* ---- SWD transfer queue (gateware >= SWD_QUEUE_MIN_GW; the SWD engine must be armed) ----
    See swd_ll_batch() for the layer on top. */
-#define SWDQ_BYTES_MAX      512u    /* queue bytes per run: 1 per read, 5 per write */
+#define SWDQ_BYTES_MAX      511u    /* queue bytes per run: 1 per read, 5 per write. Not the queue's 512: the
+                                       consumed count is 9 bits, so a run stopped by its 512th byte
+                                       read 0 consumed, and all its writes went out again */
 #define SWDQ_READS_MAX      128u    /* reads per run: 4 reply bytes each */
 #define SWDQ_FLAG_BUSY      0x01u
 #define SWDQ_FLAG_STOPPED   0x02u
@@ -777,7 +787,7 @@ int fpga_la_change_wait(void);
 /* The last capture that ended failed on CAP_OVF (a full buffer), not a timeout. */
 bool signal_engine_last_cap_overflowed(void);
 /* A timed sequence's capture (seq_cap.h): before and after the run's own CMD_CAPTURE write. */
-void fpga_seq_capture_arm(uint32_t adc_count, uint32_t la_count);
+int  fpga_seq_capture_arm(uint32_t adc_count, uint32_t la_count);   /* 0, or -1 = not armed */
 void fpga_seq_capture_started(uint32_t adc_count, uint32_t adc_div, uint32_t la_count, uint32_t la_div);
 
 /* Poll an armed capture.  Returns 1 = done (the shared bus has been ACQUIRED for

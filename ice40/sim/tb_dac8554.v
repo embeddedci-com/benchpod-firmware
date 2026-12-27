@@ -7,7 +7,7 @@
 //   1. BRAM stream with ctrl 0x12 (DAC8554 channel B): frames {12, sample} in loop order.
 //   2. A static frame while a BRAM stream runs: it takes one sample slot, the stream skips no
 //      sample (the frames around it stay in loop order), and every gap is still max(div,4)+75.
-//   3. The same in psram_mode (stream source 0xA5A5, ctrl 0x14 = channel C).
+//   3. The same in psram_mode (stream source 0xA5A5 / 0x5A5A, ctrl 0x14 = channel C).
 //   4. A static frame while the engine is idle (after STOP): exactly one frame, `running` stays
 //      0, SYNC ends high.  Then a second one: one more frame.
 //   5. A static frame requested on the same cycle as a start: it goes out in the first slot,
@@ -42,12 +42,17 @@ module tb_dac8554;
     initial begin wave[0] = 8'h34; wave[1] = 8'h12; wave[2] = 8'h78; wave[3] = 8'h56; end
     always @(posedge clk) wdata <= wave[waddr];
 
+    // the stream: words A5A5, 5A5A, ... (v79: a repeated word sends no frame; tb_dac_repeat covers that)
+    reg  [1:0] spop = 2'd0;
+    always @(posedge clk) if (start) spop <= 2'd0; else if (strm_pop) spop <= spop + 2'd1;
+    wire [7:0] strm_byte = spop[1] ? 8'h5A : 8'hA5;
+
     dac8551_engine #(.ADDR_W(12)) dut (
         .clk(clk), .rst(rst), .start(start), .stop(stop),
         .period_samples(period), .divider(divider),
         .ctrl(ctrl), .sclk24(TB_M24), .wr_req(wr_req), .wr_frame(wr_frame),
         .wave_addr(waddr), .wave_data(wdata),
-        .psram_mode(psram_mode), .strm_data(8'hA5), .strm_valid(1'b1), .strm_pop(strm_pop),
+        .psram_mode(psram_mode), .strm_data(strm_byte), .strm_valid(1'b1), .strm_pop(strm_pop),
         .dac_sync(sync_e), .sclk_a(sclk_a), .sclk_b(sclk_b), .din_a(din_a), .din_b(din_b), .running(running)
     );
     dac_pads pads (.clk48(clk), .sync(sync_e), .sclk_a(sclk_a), .sclk_b(sclk_b), .din_a(din_a), .din_b(din_b),
@@ -150,14 +155,14 @@ module tb_dac8554;
 
     task stop_between_frames;
         begin
-            wait (dut.st == 3'd0 && sync);
+            wait (dut.st != 3'd4 && sync);        // not shifting (v79: S_IDLE can be shorter than the pads' delay)
             @(negedge clk) stop = 1; @(negedge clk) stop = 0;
             repeat (80) @(posedge clk);
         end
     endtask
 
     function [23:0] stream_word(input psm, input [7:0] c, input integer k);
-        stream_word = psm ? {c, 16'hA5A5} : ((k % 2) ? {c, 16'h5678} : {c, 16'h1234});
+        stream_word = psm ? ((k % 2) ? {c, 16'h5A5A} : {c, 16'hA5A5}) : ((k % 2) ? {c, 16'h5678} : {c, 16'h1234});
     endfunction
 
     // A stream with one static frame after `before` stream frames.  Checks the frame sequence

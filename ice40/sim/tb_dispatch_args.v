@@ -58,6 +58,7 @@ module tb_dispatch_args;
     // unified capture arming (OP_CAPTURE 0x31): arms the ADC + LA producers together
     wire [23:0]      cap_count;          // 24-bit: deep ADC capture up to 2,097,152 samples (matches cmd_dispatch)
     wire [15:0]      cap_divider;
+    wire             adc_rate_stb;
     wire             la_cap_start;
     wire [23:0]      la_cap_count;      // 24-bit: deep LA up to the full 8 MB PSRAM
     wire [15:0]      la_cap_divider;
@@ -90,7 +91,7 @@ module tb_dispatch_args;
     reg  [13:0] la_levels = 14'h0000;
 
     wire [23:0] adc_cap_base, dac_psram_base, dac_psram_len;
-    wire        stop_after_stb, loop_arm_stb, loop_src_stb, loop_inmap_stb;
+    wire        stop_after_stb, loop_arm_stb, loop_src_stb, loop_inmap_stb, adc_decim_stb;
     wire [31:0] stop_after_cfg;
     wire [63:0] loop_arm_cfg;
     wire [33:0] loop_src_cfg;
@@ -110,7 +111,7 @@ module tb_dispatch_args;
         .uart_tx_we(uart_tx_we), .uart_tx_wdata(uart_tx_wdata),
         .step_start(step_start), .step_channel(step_channel),
         .step_steps(step_steps), .step_delay(step_delay),
-        .cap_count(cap_count), .cap_divider(cap_divider),
+        .cap_count(cap_count), .cap_divider(cap_divider), .adc_rate_stb(adc_rate_stb),
         .la_cap_start(la_cap_start), .la_cap_count(la_cap_count), .la_cap_divider(la_cap_divider),
         .dac_start(dac_start), .dac_period(dac_period), .dac_divider(dac_divider),
         .cap_start(cap_start),
@@ -126,6 +127,7 @@ module tb_dispatch_args;
         .stop_after_stb(stop_after_stb), .stop_after_cfg(stop_after_cfg),
         .loop_arm_stb(loop_arm_stb),     .loop_arm_cfg(loop_arm_cfg),
         .loop_src_stb(loop_src_stb),     .loop_src_cfg(loop_src_cfg),
+        .adc_decim_stb(adc_decim_stb),
         .loop_inmap_stb(loop_inmap_stb), .loop_inmap_cfg(loop_inmap_cfg)
         // remaining engine ports intentionally unconnected (not exercised here)
     );
@@ -133,11 +135,14 @@ module tb_dispatch_args;
     // collector, so each opcode's fields are checked with a DISTINCT value per byte.
     // strobe-qualified payloads are only valid in the strobe cycle: capture them there
     reg  [31:0] got_stop;  reg [63:0] got_arm;  reg [33:0] got_src;  reg [44:0] got_inmap;
+    reg  [15:0] got_decim;  integer n_decim = 0, n_rate = 0;  reg [15:0] la_div0;
     integer     n_stop = 0, n_arm = 0, n_src = 0, n_inmap = 0;
     always @(posedge clk) begin
         if (stop_after_stb) begin got_stop  <= stop_after_cfg; n_stop  = n_stop  + 1; end
         if (loop_arm_stb)   begin got_arm   <= loop_arm_cfg;   n_arm   = n_arm   + 1; end
         if (loop_src_stb)   begin got_src   <= loop_src_cfg;   n_src   = n_src   + 1; end
+        if (adc_rate_stb)   n_rate = n_rate + 1;
+        if (adc_decim_stb)  begin got_decim <= loop_arm_cfg[63:48]; n_decim = n_decim + 1; end
         if (loop_inmap_stb) begin got_inmap <= loop_inmap_cfg; n_inmap = n_inmap + 1; end
     end
 
@@ -374,22 +379,31 @@ module tb_dispatch_args;
             cs_hi; feed(8'h14); feed(8'h31); feed(8'h32); feed(8'h33); feed(8'h34); cs_lo;
             if (n_stop !== 1 || got_stop !== 32'h34333231) begin
                 $display("FAIL stop_after: %0d strobes, payload %h (want 1, 34333231)", n_stop, got_stop); errors=errors+1; end
+            n_rate = 0; la_div0 = la_cap_divider;
+            cs_hi; feed(8'h06); feed(8'h81); feed(8'h82); cs_lo;   // ADC_RATE (v79), every image
+            if (n_rate !== 1 || cap_divider !== 16'h8281 || la_cap_divider !== la_div0) begin
+                $display("FAIL adc_rate: %0d strobes, ADC divider %h, LA %h", n_rate, cap_divider, la_cap_divider); errors=errors+1; end
             dac_n = 0;
             cs_hi; feed(8'h15); feed(8'h41); feed(8'h42); feed(8'h43); feed(8'h44);
                    feed(8'h45); feed(8'h46); feed(8'h47); feed(8'h48); cs_lo;
             cs_hi; feed(8'h1A); feed(8'h02); feed(8'h52); feed(8'h53); feed(8'h54); feed(8'h55); cs_lo;
             cs_hi; feed(8'h1C); feed(8'h61); feed(8'h62); feed(8'h63); feed(8'h64); feed(8'h65); feed(8'h06);
                    feed(8'h03); cs_lo;
+            cs_hi; feed(8'h1D); feed(8'h71); feed(8'h72); cs_lo;   // ADC_DECIM (v79)
 `ifdef HAS_DAC_LOOP   // the control-loop group: the loop image only (v60: all three opcodes)
             if (n_arm !== 1 || got_arm !== 64'h4847464544434241 || dac_n !== 1 || dut.dac_loop_mode !== 1'b1) begin
                 $display("FAIL loop_arm: %0d strobes, payload %h, dac starts %0d, mode %b", n_arm, got_arm, dac_n, dut.dac_loop_mode); errors=errors+1; end
+            if (dac_divider !== 16'd3) begin
+                $display("FAIL loop_arm: DAC divider %0d (want 3, its highest rate)", dac_divider); errors=errors+1; end
+            if (n_decim !== 1 || got_decim !== 16'h7271) begin
+                $display("FAIL adc_decim: %0d strobes, payload %h", n_decim, got_decim); errors=errors+1; end
             if (n_src !== 1 || got_src !== {16'h5554, 16'h5352, 2'd2}) begin
                 $display("FAIL loop_src: %0d strobes, payload %h", n_src, got_src); errors=errors+1; end
             if (n_inmap !== 1 || got_inmap !== {2'b11, 11'h665, 16'h6463, 16'h6261}) begin
                 $display("FAIL loop_inmap: %0d strobes, payload %h", n_inmap, got_inmap); errors=errors+1; end
 `else
             // the deep and emulation images ignore the group: no strobe, no DAC start, no loop mode
-            if (n_arm !== 0 || n_src !== 0 || n_inmap !== 0 || dac_n !== 0 || dut.dac_loop_mode !== 1'b0) begin
+            if (n_arm !== 0 || n_src !== 0 || n_inmap !== 0 || n_decim !== 0 || dac_n !== 0 || dut.dac_loop_mode !== 1'b0) begin
                 $display("FAIL loop group: decoded on an image without the loop (arm %0d src %0d inmap %0d dac %0d mode %b)",
                          n_arm, n_src, n_inmap, dac_n, dut.dac_loop_mode); errors=errors+1; end
 `endif
@@ -558,6 +572,27 @@ module tb_dispatch_args;
     endtask
 
     // GPIO_GET (0x43): 2-byte LE reply of la_levels, both bytes from ONE snapshot taken at the opcode.
+    // v79: UART_STATUS is one snapshot: the count and the sticky flags as they were at the opcode,
+    // whatever changes while its bytes go out; the flags clear once, with that snapshot.
+    integer uclr = 0;
+    always @(posedge clk) if (dut.uart_rx_ovf_clr) uclr = uclr + 1;
+    task test_uart_status_snapshot(input [8:0] a0, input [8:0] a1, input [2:0] e0);   // e: frame, ovf, parity
+        reg [7:0] r0, r1, r2; integer c0; begin
+            force dut.uart_rx_avail = a0; force dut.uart_rx_frame_err = e0[2];
+            force dut.uart_rx_overflow = e0[1]; force dut.uart_rx_parity_err = e0[0];
+            c0 = uclr; cs_hi; feed(8'h74); r0 = tx_byte;
+            force dut.uart_rx_avail = a1; force dut.uart_rx_frame_err = ~e0[2];
+            force dut.uart_rx_overflow = ~e0[1]; force dut.uart_rx_parity_err = ~e0[0];
+            feed(0); r1 = tx_byte; feed(0); r2 = tx_byte; feed(0); cs_lo;
+            if ({r1, r0} !== {6'd0, e0[0], a0} || r2[7] !== e0[2] || r2[2] !== e0[1] || uclr != c0 + 1) begin
+                $display("FAIL uart_status snapshot %0d->%0d: %02h %02h %02h, %0d clears", a0, a1, r0, r1, r2, uclr - c0);
+                errors = errors + 1;
+            end
+            release dut.uart_rx_avail; release dut.uart_rx_frame_err;
+            release dut.uart_rx_overflow; release dut.uart_rx_parity_err;
+        end
+    endtask
+
     task test_gpio_get(input [13:0] lv);
         begin
             la_levels = lv;
@@ -577,6 +612,8 @@ module tb_dispatch_args;
         repeat (4) @(negedge clk); rst = 0; @(negedge clk);
         if (trig_en !== 1'b0) begin $display("FAIL: trigger enabled out of reset"); errors=errors+1; end
 
+        test_uart_status_snapshot(9'd255, 9'd256, 3'b000); test_uart_status_snapshot(9'd256, 9'd255, 3'b101);
+        test_uart_status_snapshot(9'd3, 9'd4, 3'b010);
         test_load_wave(1);     // boundary: single-byte payload
         test_load_wave(3);
         test_load_wave(8);

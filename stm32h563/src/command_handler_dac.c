@@ -815,8 +815,8 @@ static void handle_dac_control_loop_with(int conn_id, const char *json, loop_cur
     /* Set the input source BEFORE arming so the loop's very first tick already uses it — an
        open-loop run must never start by reading the ADC, however briefly.  Skipped entirely on
        pre-v29 gateware asked for the (default) ADC source, which is the old behaviour. */
-    int rc = 0;
-    if (gw_caps()->dac_loop_source)
+    int rc = dac_control_loop_begin();   /* a running loop stops first */
+    if (rc == 0 && gw_caps()->dac_loop_source)
         rc = dac_loop_set_source(p.src, p.in_fixed, p.sweep_step);
     /* Program the map before arming too: the first tick must already index through it, or
        the loop opens by driving whatever the raw count happened to point at.

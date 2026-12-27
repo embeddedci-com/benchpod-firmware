@@ -52,6 +52,7 @@ module spram_ring48 #(
     wire         s_empty = (wr_ptr == rd_ptr);
 
     reg  [47:0]  in_p;   reg in_p_v;         // the word waiting for the port
+    reg          in_p_pre;                   // ...and it came in before the trigger
     reg          rd1;                        // a read happened at the last edge (sram_dout)
     reg  [47:0]  nxt;    reg nxt_v;          // prefetched word
     reg  [47:0]  out_w;  reg out_v;          // word being sent
@@ -59,7 +60,9 @@ module spram_ring48 #(
     reg  [2:0]   tail_len;                   // 0, or the bytes of the tail word written last
 
     wire [AW:0] fill = wr_ptr - rd_ptr;
-    wire pre_drop = hold_out && (fill[AW:PRE_AW] != 0);   // >= PRE_WORDS resident
+    // in_p_pre, not hold_out: the word waiting when the trigger comes is still a pre-trigger one.
+    // With hold_out (until v78) it stayed without an old one leaving: 6 bytes over the window.
+    wire pre_drop = in_p_pre && (fill[AW:PRE_AW] != 0);   // >= PRE_WORDS resident
     wire do_write = in_p_v && !s_full;
     wire do_read  = !hold_out && !do_write && !s_empty && !nxt_v && !rd1;
 
@@ -100,7 +103,7 @@ module spram_ring48 #(
             // ---- input ----
             if (do_write) in_p_v <= 1'b0;
             if (in_stb) begin
-                if (in_rdy) begin in_p <= in_word; in_p_v <= 1'b1; tail_len <= in_len; end
+                if (in_rdy) begin in_p <= in_word; in_p_v <= 1'b1; in_p_pre <= hold_out; tail_len <= in_len; end
                 else overflow <= 1'b1;
             end
 

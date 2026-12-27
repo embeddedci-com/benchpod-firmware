@@ -67,8 +67,10 @@ uint64_t time_us_64(void) { return 0; }
 uint8_t signal_engine_fpga_version(void) { return 59; }
 uint8_t signal_engine_fpga_features_cached(void) { return 0; }
 int  fpga_la_set(unsigned ch, int mode) { (void)ch; (void)mode; return 0; }
-int  fpga_la_step(unsigned ch, uint32_t steps, uint32_t delay_us) { (void)ch; (void)steps; (void)delay_us; return 0; }
-bool fpga_la_step_busy(void) { return false; }
+static int  g_step_rc;
+static bool g_step_busy;
+int  fpga_la_step(unsigned ch, uint32_t steps, uint32_t delay_us) { (void)ch; (void)steps; (void)delay_us; return g_step_rc; }
+bool fpga_la_step_busy(void) { return g_step_busy; }
 int  fpga_gpio_get(uint16_t *levels) { *levels = 0; return 0; }
 
 /* ---- fakes: the board ------------------------------------------------------------------- */
@@ -467,6 +469,25 @@ static void test_step(void) {
     REPLY("err:invalid steps");
     la_step("{\"cmd\":\"la_step\",\"la\":3,\"delay_us\":100}");
     REPLY("err:missing steps");
+
+    /* The status does not say the train ended (still busy, or not readable): the pins stay taken. */
+    g_step_busy = false;
+    la_step("{\"cmd\":\"la_step\",\"la\":3,\"steps\":10,\"delay_us\":100,\"dir_la\":4,\"dir\":1}");
+    CHECK(la_pins_fn(3) == LA_FN_STEP && la_pins_fn(4) == LA_FN_STEP_DIR, "step and dir claimed: %s", g_reply);
+    g_step_busy = true;
+    la_step_settle();
+    CHECK(la_pins_fn(3) == LA_FN_STEP && la_pins_fn(4) == LA_FN_STEP_DIR, "still claimed while not known to have ended");
+    g_step_busy = false;
+    la_step_settle();
+    CHECK(la_pins_fn(3) == LA_FN_NONE && la_pins_fn(4) == LA_FN_NONE, "released once it ended");
+    /* the command failed on the way: an error, but the pins stay taken until the status is clear */
+    g_step_rc = FPGA_ERR_LINK;
+    la_step("{\"cmd\":\"la_step\",\"la\":3,\"steps\":10,\"delay_us\":100}");
+    REPLY("err:the FPGA did not take the command (SPI)");
+    CHECK(la_pins_fn(3) == LA_FN_STEP, "claimed: the train may run");
+    g_step_rc = 0;
+    la_step_settle();
+    CHECK(la_pins_fn(3) == LA_FN_NONE, "released");
 }
 
 /* ---- la_voltage ------------------------------------------------------------------------ */

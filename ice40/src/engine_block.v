@@ -94,6 +94,7 @@ module engine_block #(
     output wire [63:0]  loop_arm_cfg,
     output wire         loop_src_stb,     // OP_DAC_LOOP_SRC (v29): {step, fixed, src}
     output wire [33:0]  loop_src_cfg,
+    output wire         adc_decim_stb,    // OP_ADC_DECIM (v79): skip on loop_arm_cfg[63:48]
     output wire         loop_inmap_stb,   // OP_DAC_LOOP_INMAP (v30): {trip_en, map_en, trip, gain, zero}
     output wire [44:0]  loop_inmap_cfg,
     input  wire         loop_tripped,     // latched over-range trip -> STATUS bit 6
@@ -102,6 +103,7 @@ module engine_block #(
     output wire         cap_start,
     output wire [23:0]  cap_count,     // 24-bit: deep ADC capture (up to 2,097,152 samples, multi-MB PSRAM region); decoupled from ADDR_W
     output wire [15:0]  cap_divider,
+    output wire         adc_rate_stb,     // OP_ADC_RATE (v79)
     output wire [23:0]  adc_cap_base,  // runtime ADC PSRAM base (SET_CAPTURE_BASES 0x32)
     output wire         cap_test_ramp,    // v2: 1=inject ramp instead of real ADC (cap-selftest)
     output wire         psram_cs_force,   // v2: 1 -> force PSRAM /CS low (boot /CE-net self-test)
@@ -201,6 +203,7 @@ module engine_block #(
     wire        i2c_tt_we;  wire [1:0] i2c_tt_idx;  wire [15:0] i2c_tt_val;
     wire        i2c_fire_stb, i2c_fire_set;
     wire [31:0] i2c_status;
+    wire        spit_stat_stb;
     wire [7:0]  emu_dr_width;
     wire        emu_fifo_flush, emu_fifo_we, emu_fifo_stat_clr;
     wire [41:0] emu_pinmap;
@@ -241,9 +244,10 @@ module engine_block #(
         .dac_loop_mode(dac_loop_mode),
         .loop_arm_stb(loop_arm_stb),     .loop_arm_cfg(loop_arm_cfg),
         .loop_src_stb(loop_src_stb),     .loop_src_cfg(loop_src_cfg),
+        .adc_decim_stb(adc_decim_stb),
         .loop_inmap_stb(loop_inmap_stb), .loop_inmap_cfg(loop_inmap_cfg),
         .loop_tripped(loop_tripped),
-        .cap_start(cap_start), .cap_count(cap_count), .cap_divider(cap_divider),
+        .cap_start(cap_start), .cap_count(cap_count), .cap_divider(cap_divider), .adc_rate_stb(adc_rate_stb),
         .adc_cap_base(adc_cap_base),
         .cap_test_ramp(cap_test_ramp),
         .psram_cs_force(psram_cs_force),
@@ -276,6 +280,7 @@ module engine_block #(
         .i2c_reg_wdata(i2c_reg_wdata), .i2c_reg_rdata(i2c_reg_rdata),
         .i2c_tt_we(i2c_tt_we), .i2c_tt_idx(i2c_tt_idx), .i2c_tt_val(i2c_tt_val),
         .i2c_fire_stb(i2c_fire_stb), .i2c_fire_set(i2c_fire_set), .i2c_status(i2c_status),
+        .spit_stat_stb(spit_stat_stb),
         .emu_dr_width(emu_dr_width), .emu_fifo_flush(emu_fifo_flush), .emu_pinmap(emu_pinmap),
         .emu_fifo_we(emu_fifo_we), .emu_fifo_level(emu_fifo_level), .emu_fifo_ovf(emu_fifo_ovf),
         .emu_fifo_unf(emu_fifo_unf), .emu_fifo_stat_clr(emu_fifo_stat_clr),
@@ -397,7 +402,7 @@ module engine_block #(
         .clk(clk), .rst(rst), .la_lvl(la_s2), .miso(spit_miso), .miso_oe(spit_miso_oe),
         .cfg_stb(spit_cfg_stb), .cfg(spit_cfg),
         .reg_we(i2c_reg_we & emu_t[2]), .reg_attr(i2c_reg_attr), .reg_addr(i2c_reg_addr),
-        .reg_wdata(i2c_reg_wdata), .reg_rdata(spit_rdata), .status(spit_status),
+        .reg_wdata(i2c_reg_wdata), .reg_rdata(spit_rdata), .status(spit_status), .stat_stb(spit_stat_stb),
         .ev(spit_ev), .ev_idx(spit_ev_idx), .ev_data(spit_ev_data),
         .fifo_pop(spit_fifo_pop), .fifo_unf(spit_fifo_unf), .fifo_head(fifo_head), .fifo_empty(fifo_empty)
     );
