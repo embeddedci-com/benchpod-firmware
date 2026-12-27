@@ -305,12 +305,12 @@ $(OUT).bin: $(OUT).asc
 # seed actually used, and make would keep the trailing whitespace in it.
 # v79, pinned clkdiv. First choices and fallbacks pass strict timing on
 # macOS and Linux (sweep 52124912255).
-SEED_LOOP ?= 35
-SEED_LOOP_FALLBACK ?= 30 12
+SEED_LOOP ?= 21
+SEED_LOOP_FALLBACK ?= 17 19
 SEED_DEEP ?= 20
-SEED_DEEP_FALLBACK ?= 21 5
-SEED_EMU ?= 22
-SEED_EMU_FALLBACK ?= 16 18
+SEED_DEEP_FALLBACK ?= 23 2
+SEED_EMU ?= 15
+SEED_EMU_FALLBACK ?= 9 8
 MULTI = $(OUT)_multi.bin
 
 # Compare per-image settings directly. Make 3.81 can see two writes

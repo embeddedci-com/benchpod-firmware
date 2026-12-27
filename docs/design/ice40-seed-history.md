@@ -1176,34 +1176,38 @@ of the seeds pass on both (4, 14, 17, 20, 39, 44, 63). Seed 44 keeps both crossi
 
 ## v79 repeated DAC frames and slow captures during a loop
 
-The DAC engine skips a frame that repeats the last one, and ADC_DECIM lets a capture store one of
-every n conversions while the control loop keeps its ADC rate (loop image only).
+The DAC engine skips a frame that repeats the last one, ADC_DECIM lets a capture store one of every
+n conversions while the control loop keeps its ADC rate (loop image only), and ADC_RATE sets the
+ADC's rate without a capture. Fixes in the SPI target, UART, SWD/I2C engine and pre-trigger ring.
 
 | Image | LUT4 | Δ vs v78 | Seed | Fallbacks |
 |---|---:|---:|---:|---|
-| Loop | 3354 | +1 | 35 (was 44) | 30, 12 |
-| Deep | 3227 | +16 | 20 (was 10) | 21, 5 |
-| Emulation | 3573 | +30 | 22 (was 32) | 16, 18 |
+| Loop | 3396 | +43 | 21 (was 44) | 17, 19 |
+| Deep | 3214 | +3 | 20 (was 10) | 23, 2 |
+| Emulation | 3542 | -1 | 15 (was 32) | 9, 8 |
 
 | Image | Platform | clk48 MHz | clk MHz | 24→48 ns | 48→24 ns | Divider ns | Est. 24→48 setup ns |
 |---|---|---:|---:|---:|---:|---:|---:|
-| Loop | macOS | 54.22 | 27.68 | 14.16 | 6.87 | 1.099 | 4.184 |
-| Loop | Linux | 52.96 | 28.35 | 14.30 | 6.98 | 1.099 | 4.044 |
-| Deep | macOS | 56.94 | 28.36 | 13.47 | 6.87 | 1.099 | 4.874 |
-| Deep | Linux | 53.52 | 27.71 | 13.81 | 5.58 | 1.099 | 4.534 |
-| Emulation | macOS | 55.60 | 29.36 | 10.73 | 6.77 | 1.099 | 7.614 |
-| Emulation | Linux | 53.66 | 29.07 | 11.92 | 6.56 | 1.099 | 6.424 |
+| Loop | macOS | 54.86 | 26.77 | 13.11 | 7.62 | 1.099 | 5.234 |
+| Loop | Linux | 53.98 | 28.66 | 13.11 | 7.62 | 1.099 | 5.234 |
+| Deep | macOS | 55.23 | 30.02 | 14.41 | 5.58 | 1.099 | 3.934 |
+| Deep | Linux | 57.20 | 28.71 | 12.68 | 5.77 | 1.099 | 5.664 |
+| Emulation | macOS | 57.67 | 30.27 | 10.62 | 5.03 | 1.099 | 7.724 |
+| Emulation | Linux | 57.33 | 29.41 | 11.27 | 5.03 | 1.099 | 7.074 |
 
-macOS Yosys 0.71 (loop seeds 1–48, deep 1–33, emu 1–22) against the Linux
-[seeds 1–64](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/52124912255).
-Loop passes 12 of 48 on macOS and 15 of 64 on Linux; 12, 30 and 35 pass on both.
+macOS Yosys 0.71 (loop seeds 1–48, deep and emu 1–24) against the Linux
+[seeds 1–64](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/52137127337).
+Loop passes 31 of 48 on macOS (v78: 14 of 64); 36 of 64 on Linux.
 
-What it took to place the loop image, which had no passing seed at first:
+What it took:
 
 - The loop's or the block RAM's byte went straight into the repeat compare and on to SYNC, 23–25 ns
   in one clk48. Both bytes now go through `lo`, and the compare starts and ends in flip-flops. The
   two clk come out of the idle gap before a frame, so slots and pin timing are unchanged.
-- That alone gave 1 seed in 32 per platform, none in common. `adc_skip` and the ADC region base were
-  35 flip-flops that nothing but another register drives, so each took a whole logic cell.
-  `hold_ram` keeps them in 3 block RAMs (18 of 30 used). The emulation image has one block RAM left,
-  so only the loop image does this.
+- `adc_skip` and the ADC region base were 35 flip-flops that nothing but another register drives, so
+  each took a whole logic cell. `hold_ram` keeps them in 3 block RAMs (18 of 30 used). The emulation
+  image has one block RAM left, so only the loop image does this.
+- With the fixes in, no loop seed of 64 passed on Linux, and every seed was bound by one path. The
+  loop's tick counter had its two compares merged into one behind the arm (6 LUTs to `tick_z`), and
+  the DAC engine decoded `lead` from `q` in front of `sh`'s enable (4 LUTs). The compares are kept
+  apart and `lead` is a flip-flop; both are the same cycle for cycle.
