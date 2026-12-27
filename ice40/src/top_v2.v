@@ -520,10 +520,10 @@ module top (
     // i.e. at t0 + (skip + 1) * divider, where a capture at that longer period has it.  The flag is
     // registered: it settles long before the next conversion (>= 52 clk).
 `ifdef HAS_DAC_LOOP
-    reg  [11:0] adc_skip = 12'd0;
-    always @(posedge clk)
-        if (rst)                adc_skip <= 12'd0;
-        else if (adc_decim_stb) adc_skip <= loop_arm_cfg[59:48];
+    wire [11:0] adc_skip;
+    wire [3:0]  adc_skip_nc;
+    hold_ram #(.INIT(16'h0000)) adc_skip_r (.clk(clk), .we(adc_decim_stb), .d({4'd0, loop_arm_cfg[59:48]}),
+                                            .q({adc_skip_nc, adc_skip}));
     wire        adc_skip_nz;
     reg         adc_take = 1'b1;
     always @(posedge clk) adc_take <= ~adc_skip_nz;

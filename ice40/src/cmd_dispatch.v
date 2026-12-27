@@ -118,7 +118,7 @@ module cmd_dispatch #(
     // legacy fixed 4 MB base so behaviour is unchanged if never set.  (LA is ALWAYS
     // packed at 0 by the firmware allocator, so its base stays a top-level constant —
     // the 0x32 payload still carries la_base but the gateware ignores it.)
-    output reg  [23:0]       adc_cap_base,
+    output wire [23:0]       adc_cap_base,
     // CAPTURE_TEST (0x23): when 1, the capture datapath sources a known +0x0101
     // ramp instead of the real ADC, so the whole capture->writer->PSRAM->readback
     // path is verifiable end-to-end (cap-selftest).  Persistent (set until cleared).
@@ -578,6 +578,21 @@ module cmd_dispatch #(
     assign loop_src_cfg      = {rx_byte, arg_buf[8], arg_buf[7], arg_buf[6], arg_buf[5][1:0]};
     assign loop_inmap_cfg    = {rx_byte[1:0], arg_buf[8][2:0], arg_buf[7],
                                 arg_buf[6], arg_buf[5], arg_buf[4], arg_buf[3]};
+    // The ADC region base: {rx_byte, arg_buf[8:7]} the clk after the command's last byte; 4 MB (the
+    // legacy fixed map) until SET_CAPTURE_BASES.  v79: in the loop image, which is short of logic
+    // cells and has block RAMs to spare, a hold_ram keeps it.
+    reg  cap_base_stb;
+    wire [23:0] cap_base_cfg = {rx_byte, arg_buf[8], arg_buf[7]};
+`ifdef HAS_DAC_LOOP
+    hold_ram #(.INIT(16'h0000)) cap_base_lo (.clk(clk), .we(cap_base_stb), .d(cap_base_cfg[15:0]), .q(adc_cap_base[15:0]));
+    wire [7:0] cap_base_nc;
+    hold_ram #(.INIT(16'h0040)) cap_base_hi (.clk(clk), .we(cap_base_stb), .d({8'd0, cap_base_cfg[23:16]}),
+                                             .q({cap_base_nc, adc_cap_base[23:16]}));
+`else
+    reg  [23:0] cap_base_r;
+    always @(posedge clk) if (rst) cap_base_r <= 24'h400000; else if (cap_base_stb) cap_base_r <= cap_base_cfg;
+    assign adc_cap_base = cap_base_r;
+`endif
     reg [15:0] adc_dbg_latch;  // ADC_PROBE: sample latched at opcode so both bytes
                                // come from ONE conversion (engine free-runs)
 
@@ -692,7 +707,7 @@ module cmd_dispatch #(
             dac_loop_mode <= 1'b0;
             cap_start     <= 1'b0;
             cap_divider   <= 16'd60;   // the ADC's floor (v40: the engine no longer clamps)
-            adc_cap_base  <= 24'h400000;   /* legacy fixed map until SET_CAPTURE_BASES */
+            cap_base_stb  <= 1'b0;
             cap_test_ramp <= 1'b0;   /* persistent — reset only, not per-cycle */
             psram_cs_force <= 1'b0;
             trig_ch   <= 4'd0;  trig_en  <= 1'b0;   /* untriggered until SET_TRIGGER */
@@ -764,6 +779,7 @@ module cmd_dispatch #(
             uart_rx_ovf_clr  <= 1'b0;
             stop_after_stb   <= 1'b0;
             dac_wr_stb       <= 1'b0;
+            cap_base_stb     <= 1'b0;
 
             cs_active_d <= cs_active;
 
@@ -1138,7 +1154,7 @@ module cmd_dispatch #(
                                 `CD_SET_CAPTURE_BASES: begin
                                     /* payload [la_base(3)][adc_base(3)]; LA base ignored
                                        (always 0), only the ADC base is programmable. */
-                                    adc_cap_base <= {rx_byte, arg_buf[8], arg_buf[7]};
+                                    cap_base_stb <= 1'b1;
                                 end
                                 // DEEP DAC replay from PSRAM: [base_lo][base_mid][base_hi]
                                 // [cnt_lo][cnt_mid][cnt_hi][div_lo][div_hi(=rx_byte)].  Set
@@ -1463,3 +1479,20 @@ endmodule
 `undef CD_I2C_READ_REGS
 `undef CD_UART_WRITE
 `undef CD_UART_READ
+
+// ---------------------------------------------------------------------------
+// hold_ram (v79): a 16-bit setting in one block RAM instead of 16 flip-flops with an enable, which
+// cost a logic cell each when nothing drives them but another register.  `q` is d two clk after we
+// (the RAM reads the old word in the clk that writes it).  INIT is the value from configuration on;
+// there is no reset, and the design needs none: its reset runs only after a configuration.
+// ---------------------------------------------------------------------------
+module hold_ram #(parameter [15:0] INIT = 16'h0000)(
+    input  wire        clk,
+    input  wire        we,
+    input  wire [15:0] d,
+    output wire [15:0] q
+);
+    SB_RAM40_4K #(.READ_MODE(0), .WRITE_MODE(0), .INIT_0({240'd0, INIT})) ram (
+        .RDATA(q), .RADDR(11'd0), .RCLK(clk), .RCLKE(1'b1), .RE(1'b1),
+        .WADDR(11'd0), .WCLK(clk), .WCLKE(1'b1), .WDATA(d), .WE(we), .MASK(16'h0000));
+endmodule
