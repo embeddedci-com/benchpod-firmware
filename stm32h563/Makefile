@@ -655,6 +655,10 @@ COLD_OS_OBJS6 := recovery gw_caps la_rate dac_loop_params vref_logic vref_out du
     analog_path dac_limits_hw adc_cal_hw current_out flash_compat flash_layout cmd_gate lease_gate \
     net_reload altcp_bp_proxy blob_manifest spi_flash netif altcp_tcp etharp
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS6))): CFLAGS += -Os
+# And (2026-12-27, for the ADC's idle rate): the INA238 (waits on I2C), the USB host's keyboard and serial console
+# cores (at the device's pace), the UART sensors' messages (built once per epoch) and the EXTI setup: 1.4 KB.
+COLD_OS_OBJS7 := ina238 usb_hid_core usb_serial_con sensor_def_uart stm32h5xx_hal_exti
+$(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS7))): CFLAGS += -Os
 $(BUILD_DIR)/mbedtls/lms.o $(BUILD_DIR)/mbedtls/lmots.o: CFLAGS += -Os
 # monocypher (Ed25519 verify of a firmware image, X25519 for the pairing): once per update or session.
 $(BUILD_DIR)/monocypher.o $(BUILD_DIR)/monocypher-ed25519.o: CFLAGS += -Os
