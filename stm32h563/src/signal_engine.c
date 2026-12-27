@@ -256,13 +256,15 @@ static int spi_cmd_write(uint8_t cmd, const void *args, size_t args_len) {
 static struct {
     uint32_t div;       /* the divider the gateware runs, 0 = not known */
     uint32_t used_ms;   /* the last ADC capture command */
-    bool     loop;      /* the control loop reads the live sample */
+    bool     loop;      /* the control loop is armed... */
+    uint8_t  loop_src;  /* ...with this input (kept by the gateware across arms, 0 = the ADC) */
+    uint16_t loop_tick; /* ...and this tick_div */
 #if defined(BENCHPOD_EMI_TEST)
     bool     off;       /* `emi adcidle off`: the rate stays as the last capture left it */
 #endif
 } s_adc_idle;
 static void adc_idle_unknown(void) { s_adc_idle.div = 0; s_adc_idle.used_ms = HAL_GetTick(); }
-void adc_idle_reconfigured(void) { adc_idle_unknown(); s_adc_idle.loop = false; }
+void adc_idle_reconfigured(void) { adc_idle_unknown(); s_adc_idle.loop = false; s_adc_idle.loop_src = 0; }
 static void adc_idle_note(uint8_t cmd, const uint8_t *a, size_t n) {
     switch (cmd) {
     case CMD_CAPTURE:
@@ -270,7 +272,11 @@ static void adc_idle_note(uint8_t cmd, const uint8_t *a, size_t n) {
         s_adc_idle.div = (uint32_t)a[3] | ((uint32_t)a[4] << 8);
         s_adc_idle.used_ms = HAL_GetTick();
         return;
-    case CMD_START_DAC_LOOP: s_adc_idle.loop = true; return;
+    case CMD_START_DAC_LOOP:
+        s_adc_idle.loop = true;
+        if (n >= 8u) s_adc_idle.loop_tick = (uint16_t)(a[6] | (a[7] << 8));
+        return;
+    case CMD_DAC_LOOP_SRC: if (n) s_adc_idle.loop_src = a[0]; return;
     case CMD_START_DAC: case CMD_START_DAC_PSRAM: case CMD_STOP_DAC: s_adc_idle.loop = false; return;
     default: return;
     }
@@ -1790,7 +1796,9 @@ void adc_idle_poll(void) {
 #if defined(BENCHPOD_EMI_TEST)
     if (s_adc_idle.off) return;
 #endif
-    const uint32_t want = adc_idle_want(s_adc_idle.div, adc_min_divider(), s_adc_idle.loop,
+    const uint32_t want = adc_idle_want(s_adc_idle.div,
+                                        adc_loop_div(s_adc_idle.loop, s_adc_idle.loop_src == 0u,
+                                                     s_adc_idle.loop_tick, adc_min_divider()),
                                         HAL_GetTick(), s_adc_idle.used_ms);
     if (want) (void)adc_rate_set(want);
 }
@@ -1802,6 +1810,31 @@ void adc_idle_enable(bool on) {
 }
 bool adc_idle_enabled(void) { return !s_adc_idle.off; }
 #endif
+
+/* Before the loop reads the ADC: the rate it needs, from its first tick. No capture runs here (the
+   loop commands hold the heavy gate). */
+static void adc_rate_for_loop(uint8_t src, uint16_t tick_div) {
+    uint32_t d = adc_loop_div(true, src == 0u, tick_div, adc_min_divider());
+#if defined(BENCHPOD_EMI_TEST)
+    if (s_adc_idle.off) d = adc_min_divider();
+#endif
+    if (d && d != s_adc_idle.div) (void)adc_rate_set(d);
+}
+
+/* The loop's DAC sends one frame per DAC sample period, and START_DAC_LOOP carries no divider: it
+   takes the one the last START_DAC or replay left (a loop armed after a 1 Hz sine updated its output
+   only every 488 us). So set the smallest here: stage a START_DAC on the co-trigger, which takes the
+   divider and holds the start, then cancel it. No frame goes to the DAC and the table stays. */
+static void dac_loop_full_rate(void) {
+    if (!gw_caps()->dac_cotrig) return;
+    const bool staged = s_cotrig_pending;   /* a caller's own co-trigger: staged again below */
+    if (!fpga_dac_arm_on_capture()) return;
+    const uint16_t div = dac_divider_wire(DAC_MIN_DIVIDER, s_fpga_version);
+    const uint8_t args[4] = { 1u, 0u, (uint8_t)div, (uint8_t)(div >> 8) };
+    spi_cmd_write(CMD_START_DAC, args, sizeof(args));
+    (void)fpga_stop_dac();
+    if (staged) (void)fpga_dac_arm_on_capture();
+}
 
 /* CLOSED-LOOP DAC (gateware >= v23): load the curve into the DAC BRAM (LOAD_WAVE, 16-bit
    LE — indexed in-fabric by adc>>5), then arm the loop.  See dac_loop.v / docs. */
@@ -1823,10 +1856,11 @@ int dac_control_loop_start(const uint8_t *curve, size_t curve_len,
         (uint8_t)vmax,     (uint8_t)(vmax     >> 8),
         (uint8_t)tick_div, (uint8_t)(tick_div >> 8),
     };
+    dac_loop_full_rate();
     s_dac_sclk24 = dac_fast_io();   /* the loop has no rate request: 16 MHz unless the board is fast */
     int qrc = dac_start_prep();
     if (qrc != 0) return qrc;
-    (void)adc_rate_set(adc_min_divider());   /* its input from the first tick, whatever the last capture's rate */
+    adc_rate_for_loop(s_adc_idle.loop_src, tick_div);
     spi_cmd_write(CMD_START_DAC_LOOP, args, sizeof(args));
     dac_timed = false;
     return 0;
@@ -1849,6 +1883,7 @@ int dac_loop_set_source(uint8_t src, uint16_t in_fixed, uint16_t sweep_step) {
         (uint8_t)in_fixed,   (uint8_t)(in_fixed   >> 8),
         (uint8_t)sweep_step, (uint8_t)(sweep_step >> 8),
     };
+    if (s_adc_idle.loop) adc_rate_for_loop(args[0], s_adc_idle.loop_tick);   /* a running loop */
     if (spi_cmd_write(CMD_DAC_LOOP_SRC, args, sizeof(args)) != 0) return -1;
     return 0;
 }
