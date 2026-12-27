@@ -108,11 +108,16 @@ bool fpga_dac_arm_on_capture(void) { return false; }
 uint8_t signal_engine_fpga_version(void) { return 47; }
 uint8_t signal_engine_fpga_features_cached(void) { return 0; }
 bool signal_engine_has_control_loop(void) { return true; }
+/* the order of the loop's gateware writes: B stop a running loop, S source, M map, A arm */
+static char g_loop_seq[16];
+static int  g_loop_begin_rc;
+static void loop_op(char c) { size_t n = strlen(g_loop_seq); if (n + 1 < sizeof g_loop_seq) { g_loop_seq[n] = c; g_loop_seq[n + 1] = 0; } }
+int dac_control_loop_begin(void) { loop_op('B'); return g_loop_begin_rc; }
 int dac_control_loop_start(const uint8_t *c, size_t n, uint16_t k, uint16_t lo, uint16_t hi, uint16_t t) {
-    (void)c; (void)n; (void)k; (void)lo; (void)hi; (void)t; return 0;
+    (void)c; (void)n; (void)k; (void)lo; (void)hi; (void)t; loop_op('A'); return 0;
 }
-int dac_loop_set_source(uint8_t s, uint16_t i, uint16_t st) { (void)s; (void)i; (void)st; return 0; }
-int dac_loop_set_inmap(uint16_t z, int16_t g, uint16_t t, bool m, bool te) { (void)z; (void)g; (void)t; (void)m; (void)te; return 0; }
+int dac_loop_set_source(uint8_t s, uint16_t i, uint16_t st) { (void)s; (void)i; (void)st; loop_op('S'); return 0; }
+int dac_loop_set_inmap(uint16_t z, int16_t g, uint16_t t, bool m, bool te) { (void)z; (void)g; (void)t; (void)m; (void)te; loop_op('M'); return 0; }
 uint16_t fpga_dac_loop_probe(void) { return 0; }
 uint16_t fpga_dac_loop_input(void) { return 0; }
 bool fpga_dac_loop_tripped(void) { return false; }
@@ -356,8 +361,21 @@ static void test_dac_set(void) {
     CHECK(g_held == -1 && strstr(g_reply, "err:missing code16"), "missing: %s", g_reply);
 }
 
+/* A loop started while another runs: that one stops before its input changes. */
+static void test_loop_order(void) {
+    static const char cmd[] = "{\"cmd\":\"dac_control_loop\",\"curve\":\"AAD_fw\",\"source\":\"fixed\",\"input\":5}";
+    g_loop_seq[0] = 0;
+    handle_dac_control_loop(1, cmd);
+    CHECK(strcmp(g_loop_seq, "BSMA") == 0, "loop start order %s: %s", g_loop_seq, g_reply);
+    g_loop_seq[0] = 0; g_reply[0] = 0; g_loop_begin_rc = -1;
+    handle_dac_control_loop(1, cmd);
+    CHECK(strcmp(g_loop_seq, "B") == 0 && g_reply[0], "the DAC did not stop, yet the loop went on: %s", g_loop_seq);
+    g_loop_begin_rc = 0; 
+}
+
 int main(void) {
     cal_data_select(0);
+    test_loop_order();
     test_generate16();
     test_dac_set();
     test_load_bin_refusals();

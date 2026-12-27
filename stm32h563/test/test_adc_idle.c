@@ -56,6 +56,48 @@ int main(void) {
             if (p >= 2u * ld) CHECK(2u * (q / n) <= 3u * ld);
         }
     }
+    /* What the commands leave the ADC doing, and a failed one: not known, so it is sent again. */
+    {
+        adc_idle_t s = { .div = 60u };
+        const uint8_t cap[10] = { 5, 0, 0, 0xF0, 0x00 }, la[10] = { 0, 0, 0, 0x70, 0x17, 5 };
+        const uint8_t rate[2] = { 0x60, 0xEA }, skip[2] = { 0x8F, 0x01 }, none[2] = { 0, 0 };
+        const uint8_t loop[8] = { 0, 0, 0, 0, 0, 0, 0x6C, 0x07 }, src[5] = { 1 };
+        adc_idle_note(&s, CMD_CAPTURE, cap, 10u, true, 7u);
+        CHECK(s.div == 240u && s.used_ms == 7u);
+        adc_idle_note(&s, CMD_CAPTURE, la, 10u, true, 9u);          /* LA only: the ADC is left alone */
+        CHECK(s.div == 240u && s.used_ms == 7u);
+        adc_idle_note(&s, CMD_ADC_RATE, rate, 2u, true, 9u);
+        CHECK(s.div == ADC_IDLE_DIV && s.used_ms == 7u);
+        adc_idle_note(&s, CMD_ADC_RATE, rate, 2u, false, 9u);
+        CHECK(s.div == 0u && adc_idle_want(s.div, 0u, 100u, s.used_ms) == ADC_IDLE_DIV);
+        adc_idle_note(&s, CMD_CAPTURE, cap, 10u, false, 9u);
+        CHECK(s.div == 0u && s.used_ms == 9u);
+        adc_idle_note(&s, CMD_ADC_DECIM, skip, 2u, true, 9u);
+        CHECK(s.skip == 399u);
+        adc_idle_note(&s, CMD_ADC_DECIM, none, 2u, false, 9u);
+        CHECK(s.skip != 0u && s.skip != 399u && s.skip >= ADC_DECIM_MAX);   /* equals no skip: sent again */
+        adc_idle_note(&s, CMD_ADC_DECIM, none, 2u, true, 9u);
+        CHECK(s.skip == 0u);
+        adc_idle_note(&s, CMD_START_DAC_LOOP, loop, 8u, true, 9u);
+        CHECK(s.loop && s.loop_src == 0u && s.loop_tick == 1900u);
+        adc_idle_note(&s, CMD_DAC_LOOP_SRC, src, 5u, false, 9u);    /* may still read the ADC */
+        CHECK(s.loop_src == 0u);
+        adc_idle_note(&s, CMD_DAC_LOOP_SRC, src, 5u, true, 9u);
+        CHECK(s.loop_src == 1u);
+        adc_idle_note(&s, CMD_STOP_DAC, NULL, 0u, false, 9u);
+        CHECK(s.loop);
+        adc_idle_note(&s, CMD_STOP_DAC, NULL, 0u, true, 9u);
+        CHECK(!s.loop);
+    }
+    /* The rates users ask for during the default loop: it keeps 2/3 of 400 kS/s or more. */
+    {
+        const uint32_t hz[] = { 1000, 2048, 8000, 10000, 11025, 16000, 22050, 32000, 44100, 48000, 50000, 96000,
+                                100000, 128000, 192000, 200000 };
+        for (size_t i = 0; i < sizeof hz / sizeof hz[0]; i++) {
+            const uint32_t p = (24000000u + hz[i] / 2u) / hz[i], q = adc_decim_period(p, F, F);
+            CHECK(3u * F * adc_decim_for(q, F, F) >= 2u * q);
+        }
+    }
     /* The millisecond counter wraps. */
     CHECK(adc_idle_want(F, 0u, 2u, 0xFFFFFFFEu) == 0u);
     CHECK(adc_idle_want(F, 0u, 3u, 0xFFFFFFFEu) == ADC_IDLE_DIV);

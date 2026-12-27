@@ -253,7 +253,7 @@ static const char k_not_settled[] = "adc_read: input not settled on %s (%u count
 #define ADC_SEQ_CONN (-2)   /* the gate's owner while a sequence's capture runs (no connection is -1) */
 int adc_read_seq_pre(void) {
     if (!command_handler_acquire_adc(ADC_SEQ_CONN)) return -1;
-    adc_seq_arm();
+    if (adc_seq_arm() != 0) { heavy_release(ADC_SEQ_CONN); return -1; }
     return 0;
 }
 void adc_read_seq_undo(void) { heavy_release(ADC_SEQ_CONN); }

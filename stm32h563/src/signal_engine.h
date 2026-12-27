@@ -146,6 +146,9 @@ const char *ice40_boot_note(void);
    function, then run the loop with Q15 damping `k`, output clamp [vmin,vmax] and control
    period `tick_div` (clk48 cycles).  STOP with fpga_stop_dac / dac_stop.  Returns -2 on
    gateware < v23, -3 when the RUNNING IMAGE has no loop engine (see below). */
+/* Before dac_loop_set_source / dac_loop_set_inmap for a new loop: stops a running one, so it does not run
+   on the new input. The same returns. */
+int      dac_control_loop_begin(void);
 int      dac_control_loop_start(const uint8_t *curve, size_t curve_len,
                                 uint16_t k_q15, uint16_t vmin, uint16_t vmax, uint16_t tick_div);
 /* Live loop DAC output code (DAC_PROBE), for telemetry. */
@@ -481,13 +484,14 @@ void fpga_capture_psram_release(void);
                             running, -1 = timeout / read-back error.
    Both *_start() return 0 when armed, -1 on bad params / non-v2 gateware. */
 int adc_capture_psram_start(size_t samples, float sample_rate_hz);
+uint32_t adc_capture_psram_rate_hz(void);   /* the rate the last one runs at, S/s */
 /* Timed sequences (a bounded adc_read): the capture command of ADC_SEQ_SAMPLES at the default rate as one
    FPGA frame ([n][cmd][args]; 0 when the analog module is off), and what adc_capture_psram_start does
    before it (sentinel, bus handover, deadline): adc_seq_arm runs unmasked before the step's window, the
    frame in it, adc_capture_psram_poll after. */
 #define ADC_SEQ_SAMPLES 16u
 unsigned adc_seq_frame(uint8_t out[12]);
-void     adc_seq_arm(void);
+int      adc_seq_arm(void);   /* 0, or -1 = the gateware could not be set up: send no frame */
 /* adc_capture_psram_poll for a timed sequence's read: its settle spun on the sequence clock (20 us), not a sleep. */
 int      adc_capture_seq_poll(uint16_t *out16, size_t samples);
 int measure_psram_start(const char *waveform, float freq, uint8_t amplitude,
@@ -648,6 +652,7 @@ size_t fpga_swd_feed_exact(const uint8_t *in, size_t len,
 #define SWD_QUEUE_MIN_GW    45u
 #define BUS_MASTERS_SPLIT_MIN_GW 65u  /* v65: the emulation image has no bus masters (FPGA_FEATURE_BUS_MASTERS) */
 #define ADC_DECIM_MIN_GW    79u   /* v79: ADC_DECIM, a capture stores one of every n conversions (loop image) */
+#define ADC_RATE_MIN_GW     79u   /* v79: ADC_RATE, the free-running ADC's rate without a capture (every image) */
 #define STROBE_MIN_GW       70u   /* v70: STROBE_ARM / STROBE_STATUS / STROBE_EDGE, FPGA_FEATURE_STROBE */
 #define STROBE_EDGE_BUSY_MIN_GW 71u   /* v71: STROBE_EDGE bit 6 keeps the edge's timestamp, BUSY shows the latch */
 
@@ -773,7 +778,7 @@ int fpga_la_change_wait(void);
 /* The last capture that ended failed on CAP_OVF (a full buffer), not a timeout. */
 bool signal_engine_last_cap_overflowed(void);
 /* A timed sequence's capture (seq_cap.h): before and after the run's own CMD_CAPTURE write. */
-void fpga_seq_capture_arm(uint32_t adc_count, uint32_t la_count);
+int  fpga_seq_capture_arm(uint32_t adc_count, uint32_t la_count);   /* 0, or -1 = not armed */
 void fpga_seq_capture_started(uint32_t adc_count, uint32_t adc_div, uint32_t la_count, uint32_t la_div);
 
 /* Poll an armed capture.  Returns 1 = done (the shared bus has been ACQUIRED for
