@@ -245,7 +245,7 @@ define topbench
 	done
 endef
 
-.PHONY: timingstress timestamp48test i2cemutest all images seed-sweep promote check-release release-images flash flash-ram prog sim uarttest cdctest dactest daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topmodlowtest topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest topstrobetest jtagtest swimtest i2cmastertest check-protocol releasetooltest test clean help
+.PHONY: timingstress timestamp48test i2cemutest spitargettest all images seed-sweep promote check-release release-images flash flash-ram prog sim uarttest cdctest dactest daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topmodlowtest topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest topstrobetest jtagtest swimtest i2cmastertest check-protocol releasetooltest test clean help
 
 all: $(OUT).bin
 
@@ -421,6 +421,12 @@ i2cemutest:
 	         sim/tb_i2c_emu.v src/i2c_emu.v $(CELLS_SIM)
 	$(VVP) /tmp/$(PROJECT)_i2cemu.vvp
 	@rm -f /tmp/$(PROJECT)_i2cemu.vvp
+
+# v79: the SPI target's status: every DUT write is accounted for, whatever the time between two reads.
+spitargettest:
+	iverilog -g2012 -o /tmp/$(PROJECT)_spitgt.vvp -s tb_spi_target sim/tb_spi_target.v src/spi_target.v
+	$(VVP) /tmp/$(PROJECT)_spitgt.vvp
+	@rm -f /tmp/$(PROJECT)_spitgt.vvp
 
 # Self-checking loopback simulation of the soft UART (needs iverilog/vvp).
 uarttest:
@@ -730,7 +736,7 @@ releasetooltest:
 	python3 ../tools/test_ice40_release.py
 
 # Run simulation regressions and build the multiboot images.
-test: phaseskew timingstress timestamp48test i2cemutest uarttest cdctest dactest dac8554test dacrepeattest daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topmodlowtest topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest topstrobetest jtagtest swimtest i2cmastertest check-protocol releasetooltest
+test: phaseskew timingstress timestamp48test i2cemutest spitargettest uarttest cdctest dactest dac8554test dacrepeattest daclooptest dacpsramrdtest dacpsramskewtest dacpsramreplaytest adctest adctimingtest dualwrtest arbtest looptest loopframetest dsptest multiboot lapsramtest measuretest argtest steppertest topsmoketest topcapturetest topadct0test topmodlowtest topboottest topspilinktest topdeeptest topmuxtest spitest swdqtest uart2test topemutest ringtest lachangetest toplachangetest topstrobetest jtagtest swimtest i2cmastertest check-protocol releasetooltest
 	@echo "All gateware testbenches passed."
 
 clean:

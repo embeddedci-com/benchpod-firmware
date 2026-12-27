@@ -203,6 +203,7 @@ module engine_block #(
     wire        i2c_tt_we;  wire [1:0] i2c_tt_idx;  wire [15:0] i2c_tt_val;
     wire        i2c_fire_stb, i2c_fire_set;
     wire [31:0] i2c_status;
+    wire        spit_stat_stb;
     wire [7:0]  emu_dr_width;
     wire        emu_fifo_flush, emu_fifo_we, emu_fifo_stat_clr;
     wire [41:0] emu_pinmap;
@@ -279,6 +280,7 @@ module engine_block #(
         .i2c_reg_wdata(i2c_reg_wdata), .i2c_reg_rdata(i2c_reg_rdata),
         .i2c_tt_we(i2c_tt_we), .i2c_tt_idx(i2c_tt_idx), .i2c_tt_val(i2c_tt_val),
         .i2c_fire_stb(i2c_fire_stb), .i2c_fire_set(i2c_fire_set), .i2c_status(i2c_status),
+        .spit_stat_stb(spit_stat_stb),
         .emu_dr_width(emu_dr_width), .emu_fifo_flush(emu_fifo_flush), .emu_pinmap(emu_pinmap),
         .emu_fifo_we(emu_fifo_we), .emu_fifo_level(emu_fifo_level), .emu_fifo_ovf(emu_fifo_ovf),
         .emu_fifo_unf(emu_fifo_unf), .emu_fifo_stat_clr(emu_fifo_stat_clr),
@@ -400,7 +402,7 @@ module engine_block #(
         .clk(clk), .rst(rst), .la_lvl(la_s2), .miso(spit_miso), .miso_oe(spit_miso_oe),
         .cfg_stb(spit_cfg_stb), .cfg(spit_cfg),
         .reg_we(i2c_reg_we & emu_t[2]), .reg_attr(i2c_reg_attr), .reg_addr(i2c_reg_addr),
-        .reg_wdata(i2c_reg_wdata), .reg_rdata(spit_rdata), .status(spit_status),
+        .reg_wdata(i2c_reg_wdata), .reg_rdata(spit_rdata), .status(spit_status), .stat_stb(spit_stat_stb),
         .ev(spit_ev), .ev_idx(spit_ev_idx), .ev_data(spit_ev_data),
         .fifo_pop(spit_fifo_pop), .fifo_unf(spit_fifo_unf), .fifo_head(fifo_head), .fifo_empty(fifo_empty)
     );
