@@ -25,6 +25,8 @@ static struct {
     bool stopping;        /* STOP_DAC sent, DAC_RUN not dropped yet */
     bool stuck;          /* DAC_RUN never clears */
     bool status_bad;      /* STATUS read fails (bit 7 set) */
+    int  status_bad_n;    /* the next n STATUS reads fail, then they work */
+    int  stop_bad_n;      /* the next n STOP_DACs are not sent */
     char log[64];
 } f;
 
@@ -34,6 +36,7 @@ static void logc(char c) { size_t n = strlen(f.log); if (n + 1 < sizeof f.log) f
 static int fake_status(uint8_t *st) {
     logc('S');
     if (f.status_bad) { *st = 0xFF; return -1; }
+    if (f.status_bad_n > 0) { f.status_bad_n--; *st = 0xFF; return -1; }
     if (f.stopping) {
         if (f.lag_left > 0) f.lag_left--;
         else { f.running = false; f.stopping = false; }
@@ -41,10 +44,12 @@ static int fake_status(uint8_t *st) {
     *st = f.running ? DAC_REARM_STATUS_DAC_RUN : 0u;
     return 0;
 }
-static void fake_stop(void) {
+static int fake_stop(void) {
     logc('P');
+    if (f.stop_bad_n > 0) { f.stop_bad_n--; return -1; }
     f.mode = false; f.cotrig = false;
     if (f.running && !f.stuck) { f.stopping = true; f.lag_left = f.stop_lag; }
+    return 0;
 }
 static bool fake_arm(void) { logc('C'); f.cotrig = true; return true; }
 
@@ -86,21 +91,34 @@ int main(void) {
     CHECK(strcmp(f.log, "PSSC") == 0, "cotrig: expected PSSC, got \"%s\"", f.log);
     CHECK(f.cotrig, "cotrig: co-trigger must still be staged");
 
-    /* 5. DAC_RUN stuck: bounded poll, error, co-trigger still restored. */
-    fab_reset(); f.running = true; f.stuck = true;
+    /* 5. DAC_RUN stuck: bounded poll, error, and the co-trigger is NOT staged again: nothing is
+          started after this, so it would start the old waveform at the next capture. */
+    fab_reset(); f.running = true; f.stuck = true; f.cotrig = true;
     CHECK(dac_rearm_quiesce(&ops, false, true) == -1, "stuck: rc -1");
-    CHECK(strlen(f.log) == 2u + DAC_REARM_MAX_POLLS + 1u && f.log[1] == 'P'
-          && f.log[strlen(f.log) - 1] == 'C',
-          "stuck: expected S P %u*S C, got \"%s\"", DAC_REARM_MAX_POLLS, f.log);
+    CHECK(strlen(f.log) == 2u + DAC_REARM_MAX_POLLS && f.log[1] == 'P' && !strchr(f.log, 'C') && !f.cotrig,
+          "stuck: expected S P %u*S, got \"%s\"", DAC_REARM_MAX_POLLS, f.log);
 
-    /* 6. Unreadable STATUS: not forced = treat as idle (the old fpga_load_wave rule);
-          forced = stop anyway, and report that idle could not be confirmed. */
-    fab_reset(); f.status_bad = true;
-    CHECK(dac_rearm_quiesce(&ops, false, false) == 0 && strcmp(f.log, "S") == 0,
-          "bad status, not forced: no stop, got \"%s\"", f.log);
+    /* 6. Unreadable STATUS is unknown, not idle.  Never readable: stop, then report the error.
+          Readable again: a running DAC is stopped, an idle one is left alone. */
+    fab_reset(); f.status_bad = true; f.running = true;
+    CHECK(dac_rearm_quiesce(&ops, false, false) == -1 && strchr(f.log, 'P'),
+          "bad status, not forced: stop then -1, got \"%s\"", f.log);
     fab_reset(); f.status_bad = true;
     CHECK(dac_rearm_quiesce(&ops, true, false) == -1 && f.log[0] == 'P',
           "bad status, forced: stop then -1, got \"%s\"", f.log);
+    fab_reset(); f.status_bad_n = 1; f.running = true;
+    CHECK(dac_rearm_quiesce(&ops, false, false) == 0 && !f.running && strcmp(f.log, "SSPS") == 0,
+          "one bad status, running: must stop, got \"%s\"", f.log);
+    fab_reset(); f.status_bad_n = 1;
+    CHECK(dac_rearm_quiesce(&ops, false, false) == 0 && strcmp(f.log, "SS") == 0,
+          "one bad status, idle: no stop, got \"%s\"", f.log);
+    fab_reset(); f.status_bad_n = DAC_REARM_STATUS_TRIES; f.running = true;
+    CHECK(dac_rearm_quiesce(&ops, false, false) == 0 && !f.running, "status back after the stop: got \"%s\"", f.log);
+
+    /* 6b. A STOP_DAC that was not sent is sent again. */
+    fab_reset(); f.running = true; f.stop_bad_n = 1;
+    CHECK(dac_rearm_quiesce(&ops, false, false) == 0 && !f.running && strcmp(f.log, "SPPS") == 0,
+          "failed stop: must be sent again, got \"%s\"", f.log);
 
     /* 7. The bug: a second deep replay on top of a running one.  Every start must see the
           mode level low first, so the reader reloads base/len and flushes its FIFO. */

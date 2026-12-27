@@ -169,6 +169,7 @@ int esp_dut_flash_start(const esp_dut_params_t *p, char *err, uint32_t cap)
         uart_pins_release(&s_uart_pins);
         esp_rom_run_close(&s_work);
         if (rc == -2) bp_note_uart_session_open(err, cap);
+        else if (rc == FPGA_ERR_LINK) snprintf(err, cap, "the FPGA did not take the command (SPI)");
         else          snprintf(err, cap, "invalid uart pins");
         return -1;
     }

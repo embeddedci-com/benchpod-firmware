@@ -546,7 +546,10 @@ static scpi_result_t scpi_output(scpi_t *ctx) {
             return SCPI_RES_ERR;
         }
     } else {
-        dac_stop();
+        if (dac_stop() != 0) {
+            SCPI_ErrorPush(ctx, SCPI_ERROR_EXECUTION_ERROR);
+            return SCPI_RES_ERR;
+        }
         output_on = false;
     }
     return SCPI_RES_OK;
@@ -897,6 +900,10 @@ static scpi_result_t scpi_pow_validQ(scpi_t *ctx) {
     target_power_status_t s;
     if (target_power_get_status(efuse_from_cmd(ctx), &s) != 0) {
         SCPI_ErrorPush(ctx, SCPI_ERROR_DATA_OUT_OF_RANGE);
+        return SCPI_RES_ERR;
+    }
+    if (!s.read_ok) {   /* the expander did not answer: unknown, not "invalid" */
+        SCPI_ErrorPush(ctx, SCPI_ERROR_EXECUTION_ERROR);
         return SCPI_RES_ERR;
     }
     SCPI_ResultBool(ctx, s.valid);

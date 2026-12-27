@@ -9,4 +9,7 @@
    Anything else: HAL_ERROR, nothing changed. */
 HAL_StatusTypeDef clk_sel(const RCC_PeriphCLKInitTypeDef *p);
 
+/* PLL2 off (only the CAN FD kernel clock uses it): after FDCAN is back on HSE. */
+void clk_sel_pll2_off(void);
+
 #endif

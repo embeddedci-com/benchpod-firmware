@@ -562,6 +562,82 @@ static void test_analog(void) {
     sm_reset();
 }
 
+/* ---- a failed SPI transfer: nothing stays different between the pod and the gateware ------- */
+
+static void test_link_failures(void) {
+    fresh();
+    const char *def = "{\"format\":1,\"kind\":\"i2c\",\"name\":\"r\",\"params\":[{\"key\":\"v\",\"min\":0,\"max\":255,\"default\":17}],"
+                      "\"i2c\":{\"address\":64},\"registers\":[{\"at\":0,\"u8\":\"v\"},{\"at\":16,\"u8\":0}]}";
+    CHECK(define_text("r", def, strlen(def)), "define: %s", g_err);
+    g_fpga.image = 2;
+    g_fpga.fail_pinmaps = 1;
+    CHECK(run("{\"cmd\":\"sensor_start\",\"instance\":\"r\",\"pins\":{\"sda\":1,\"scl\":2}}"), "start: %s", g_err);
+    CHECK(g_fpga.pinmap[0] != EMU_PIN_I2C, "the first pin map was lost");
+    poll_ms(15);
+    CHECK(g_fpga.pinmap[0] == EMU_PIN_I2C && g_fpga.pinmap[1] == EMU_PIN_I2C, "the pin map is sent again");
+    fake_target_t *x = &g_fpga.t[fake_target_of(64)];
+    CHECK(x->regs[0] == 17, "v: %u", x->regs[0]);
+
+    /* a value whose load fails arrives with the next image; the DUT's write meanwhile stays */
+    run("{\"cmd\":\"sensor_set\",\"instance\":\"r\",\"values\":{\"v\":99}}");
+    g_fpga.fail_loads = 2;
+    poll_ms(1);
+    CHECK(x->regs[0] == 17, "the load failed");
+    uint8_t b = 0x5A;
+    fake_i2c_write(64, 16, &b, 1);
+    poll_ms(40);
+    CHECK(g_fpga.fail_loads == 0 && x->regs[0] == 99 && x->regs[16] == 0x5A, "resync: %u 0x%02X", x->regs[0], x->regs[16]);
+    const unsigned loads = x->loads;
+    poll_ms(40);
+    CHECK(x->loads == loads, "and once: %u loads more", x->loads - loads);
+
+    /* more writes than the log holds, and the image read fails: the writes are taken later, not lost */
+    for (unsigned i = 0; i < 40; i++) { b = (uint8_t)i; fake_i2c_write(64, (uint8_t)(32 + i), &b, 1); }
+    g_fpga.fail_reads = 1;
+    poll_ms(10);
+    run("{\"cmd\":\"sensor_regs\",\"instance\":\"r\"}");
+    CHECK(run("{\"cmd\":\"sensor_status\",\"instance\":\"r\"}") && strstr(g_reply, "\"writes\":41,"), "counted once: %s", g_reply);
+
+    /* the 8-bit write counter goes round while the worker is held: 256 and 260 writes look like 0 and 4 */
+    for (unsigned extra = 0; extra <= 4; extra += 4) {
+        for (unsigned i = 0; i < 256 + extra; i++) {
+            b = (uint8_t)(0x80 + extra + (i & 63u));
+            fake_i2c_write(64, (uint8_t)(64 + (i & 63u)), &b, 1);
+        }
+        fake_advance_us(20000);
+        poll_ms(5);
+        /* the pod's own image has them: a full reload after a reconfiguration brings them back */
+        memset(x->regs, 0, 256);
+        sm_on_gateware_reconfigured();
+        poll_ms(2);
+        CHECK(x->regs[64 + 40] == (uint8_t)(0x80 + extra + 40), "wrap by %u: 0x%02X", 256 + extra, x->regs[64 + 40]);
+    }
+
+    /* a fault whose configuration fails is applied by a later poll, its end too */
+    g_fpga.fail_configs = 1;
+    CHECK(run("{\"cmd\":\"sensor_fault\",\"instance\":\"r\",\"type\":\"no_response\"}"), "fault: %s", g_err);
+    CHECK(!(x->flags & EMU_I2C_MUTE), "lost");
+    poll_ms(15);
+    CHECK(x->flags & EMU_I2C_MUTE, "sent again");
+    g_fpga.fail_configs = 2;
+    CHECK(run("{\"cmd\":\"sensor_fault_clear\",\"instance\":\"r\"}"), "clear: %s", g_err);
+    poll_ms(40);
+    CHECK(!(x->flags & EMU_I2C_MUTE), "answers again");
+
+    /* an analog output */
+    const char *an = "{\"format\":1,\"kind\":\"analog\",\"name\":\"a\",\"output\":\"voltage\",\"params\":[{\"key\":\"u\",\"min\":0,\"max\":3,\"default\":1}],"
+                     "\"value\":\"u\",\"range\":{\"min\":0,\"max\":3}}";
+    CHECK(define_text("a", an, strlen(an)), "analog: %s", g_err);
+    CHECK(run("{\"cmd\":\"sensor_start\",\"instance\":\"a\",\"pins\":{\"output\":\"dac\"}}"), "start: %s", g_err);
+    run("{\"cmd\":\"sensor_set\",\"instance\":\"a\",\"values\":{\"u\":2}}");
+    g_fpga.fail_analog = 2;
+    poll_ms(50);
+    CHECK(g_fpga.fail_analog == 1 && fabs(g_fpga.analog_value - 1) < 1e-9, "one try so far: %u", g_fpga.fail_analog);
+    poll_ms(250);
+    CHECK(fabs(g_fpga.analog_value - 2) < 1e-9, "tried until it lands: %g", g_fpga.analog_value);
+    sm_reset();
+}
+
 /* ---- reply sizes ------------------------------------------------------------------------- */
 
 static void test_reply_sizes(void) {
@@ -752,6 +828,7 @@ int main(void) {
     test_seq_faults();
     test_seq_stim();
     test_analog();
+    test_link_failures();
     test_reply_sizes();
     test_out_of_memory();
     test_compile_refused();

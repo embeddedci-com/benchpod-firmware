@@ -584,6 +584,23 @@ static void ice40_idle_check(uint32_t now) {
 }
 #endif
 
+/* The polls that keep a promise about time (a waveform's end, a supply switched off after a delay, the
+   heat limit). Each looks at a clock first, so running them after every work item costs little. */
+static void deadline_polls(void) {
+    signal_engine_poll();     /* stop timed waveforms when their duration expires  */
+    target_power_poll();      /* deferred eFuse enable + fault/EN change events     */
+    (void)ext_heat_poll();    /* 5v + external heat limit (first v3 boards)        */
+    dut_supply_poll();        /* deferred J1 supply switches (digital v4)           */
+}
+
+void hw_worker_wait_ms(uint32_t ms) {
+    const uint32_t t0 = HAL_GetTick();
+    do {
+        deadline_polls();
+        vTaskDelay(pdMS_TO_TICKS(2));
+    } while (HAL_GetTick() - t0 < ms);
+}
+
 static void worker_task(void *arg) {
     (void)arg;
     static cmd_work_t w;   /* static: the item is ~1.6 KB, keep it off the stack */
@@ -602,6 +619,7 @@ static void worker_task(void *arg) {
             handle_work(&w);
             /* A link reload this item asked for may go once its reply is queued (net_reload.h). */
             net_reload_commit(HAL_GetTick());
+            deadline_polls();
         }
         apply_parked_teardowns(); /* closes/resets that did not fit in the queue */
         if (s_esp_flash_deferred && !heavy_or_claimed() &&   /* the bus is free again */
@@ -634,10 +652,7 @@ static void worker_task(void *arg) {
             }
         }
         command_handler_poll();   /* async captures + paced bulk sends -> conn_tx rings */
-        signal_engine_poll();     /* stop timed waveforms when their duration expires  */
-        target_power_poll();      /* deferred eFuse enable + fault/EN change events     */
-        (void)ext_heat_poll();        /* 5v + external heat limit (first v3 boards)        */
-        dut_supply_poll();         /* deferred J1 supply switches (digital v4)           */
+        deadline_polls();
         input_alert_poll();        /* input undervoltage alert, PE10 (digital v4)        */
         vref_out_poll(HAL_GetTick()); /* J1 pin 21 sense (digital v4 only)            */
         die_health_poll(HAL_GetTick()); /* die temperature, VDD detector (die_health.h) */

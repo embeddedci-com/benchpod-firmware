@@ -92,6 +92,9 @@ ina_chip_t ina238_chip(uint8_t addr)
         if (s_chip[i].addr == addr && s_chip[i].chip != INA_CHIP_NONE) return s_chip[i].chip;
     ina_chip_t c = detect(addr);
     if (c == INA_CHIP_NONE) return c;
+    /* INA238: ADCRANGE=0 and RST clear, once: nothing else changes them and it is the power-on value
+       too.  Not taken: asked again next time.  The INA226 has one shunt range: nothing to set. */
+    if (c == INA_CHIP_INA238 && write_reg16(addr, INA238_REG_CONFIG, 0x0000) != 0) return INA_CHIP_NONE;
     for (unsigned i = 0; i < INA_CHIP_SLOTS; i++)
         if (s_chip[i].addr == addr || s_chip[i].chip == INA_CHIP_NONE) {
             s_chip[i].addr = addr;
@@ -135,9 +138,6 @@ int ina238_read(uint8_t addr, int *bus_mv, int *shunt_uv, int *current_ua)
 {
     ina_chip_t c = ina238_chip(addr);
     if (c == INA_CHIP_NONE) return -1;
-    /* INA238: force ADCRANGE=0 and clear RST; continuous mode is the power-up default. The
-       INA226 has one shunt range and powers up converting continuously: nothing to set. */
-    if (c == INA_CHIP_INA238) (void)write_reg16(addr, INA238_REG_CONFIG, 0x0000);
 
     uint16_t vsh_raw = 0, vbus_raw = 0;
     if (read_reg16(addr, reg_vshunt(c), &vsh_raw) != 0) return -1;

@@ -25,8 +25,8 @@ static ADC_HandleTypeDef s_adc;
 static bool s_ready;
 static int  s_vref_mv = MCU_ADC_VREF_NOMINAL_MV;
 
-/* Select `channel` on regular rank 1 and run one conversion. */
-static int convert_raw(uint32_t channel, uint32_t *out_raw)
+/* Select `channel` on regular rank 1: once per batch, the conversions keep it. */
+static int select_channel(uint32_t channel)
 {
     ADC_ChannelConfTypeDef ch = {0};
     ch.Channel      = channel;
@@ -35,8 +35,12 @@ static int convert_raw(uint32_t channel, uint32_t *out_raw)
     ch.SingleDiff   = ADC_SINGLE_ENDED;
     ch.OffsetNumber = ADC_OFFSET_NONE;
     ch.Offset       = 0;
-    if (HAL_ADC_ConfigChannel(&s_adc, &ch) != HAL_OK) return -1;
+    return HAL_ADC_ConfigChannel(&s_adc, &ch) == HAL_OK ? 0 : -1;
+}
 
+/* One conversion of the selected channel. */
+static int convert_raw(uint32_t *out_raw)
+{
     if (HAL_ADC_Start(&s_adc) != HAL_OK) return -1;
     if (HAL_ADC_PollForConversion(&s_adc, MCU_ADC_TIMEOUT_MS) != HAL_OK) {
         HAL_ADC_Stop(&s_adc);
@@ -97,7 +101,7 @@ int mcu_adc_init(void)
     /* Latch VREF+ from the factory-trimmed VREFINT.  A failure here is not
        fatal: fall back to the 3300 mV nominal and carry on. */
     uint32_t raw = 0;
-    if (convert_raw(ADC_CHANNEL_VREFINT, &raw) == 0 && raw != 0) {
+    if (select_channel(ADC_CHANNEL_VREFINT) == 0 && convert_raw(&raw) == 0 && raw != 0) {
         s_vref_mv = (int)__LL_ADC_CALC_VREFANALOG_VOLTAGE(raw, LL_ADC_RESOLUTION_12B);
     } else {
         LOG_W("[adc] VREFINT read failed; assuming VREF+ = %d mV\n", MCU_ADC_VREF_NOMINAL_MV);
@@ -122,10 +126,11 @@ int mcu_adc_read_mv_avg(uint32_t channel, unsigned n, int *out_mv)
     if (n < 1)  n = 1;
     if (n > 64) n = 64;
 
+    if (select_channel(channel) != 0) return -1;
     uint32_t acc = 0;
     for (unsigned i = 0; i < n; i++) {
         uint32_t raw = 0;
-        if (convert_raw(channel, &raw) != 0) return -1;
+        if (convert_raw(&raw) != 0) return -1;
         acc += raw;
     }
     /* Round to nearest: (acc * vref) / (n * full_scale). */
@@ -139,10 +144,11 @@ int mcu_adc_read_raw_avg(uint32_t channel, unsigned n, uint32_t *out_raw)
     if (!s_ready || out_raw == NULL || !hw_worker_is_current()) return -1;
     if (n < 1)  n = 1;
     if (n > 64) n = 64;
+    if (select_channel(channel) != 0) return -1;
     uint32_t acc = 0;
     for (unsigned i = 0; i < n; i++) {
         uint32_t raw = 0;
-        if (convert_raw(channel, &raw) != 0) return -1;
+        if (convert_raw(&raw) != 0) return -1;
         acc += raw;
     }
     *out_raw = (acc + n / 2u) / n;

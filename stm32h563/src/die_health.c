@@ -130,8 +130,8 @@ void die_health_poll(uint32_t now_ms)
 
     /* The VDDA read above scales the temperature. */
     uint32_t raw;
-    if (s_vdda_mv > 0 && mcu_adc_read_raw_avg(ADC_CHANNEL_TEMPSENSOR, DIE_ADC_SAMPLES, &raw) == 0) {
-        int32_t t = __LL_ADC_CALC_TEMPERATURE((uint32_t)s_vdda_mv, raw, LL_ADC_RESOLUTION_12B);
+    if (mv > 0 && mcu_adc_read_raw_avg(ADC_CHANNEL_TEMPSENSOR, DIE_ADC_SAMPLES, &raw) == 0) {
+        int32_t t = __LL_ADC_CALC_TEMPERATURE(mv, raw, LL_ADC_RESOLUTION_12B);
         if (t > -60 && t < 160) s_temp_c = (int)t;   /* the macro's error value is far outside */
     }
     if (s_temp_c != DIE_HEALTH_UNKNOWN && s_temp_c >= DIE_TEMP_WARN_C && !s_hot_said) {

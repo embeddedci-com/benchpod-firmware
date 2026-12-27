@@ -184,7 +184,7 @@ void handle_target_power(int conn_id, const char *json) {
         return;
     }
     if (sr != 0) {
-        send_error(conn_id, "invalid supply");
+        send_error(conn_id, "the power expander did not answer: the supply was not changed");
         return;
     }
     strcpy(s_rail_profile[efuse - 1], on ? profile : "");
@@ -210,9 +210,9 @@ bool la_voltage_from_profile(void) {
     if (!idx || !doc || idx->count == 0) return false;
     int at = -1;
     for (int ef = 1; ef <= 2 && at < 0; ef++) {
-        target_power_status_t st;
-        target_power_get_status(ef, &st);
-        if (st.enabled && s_rail_profile[ef - 1][0]) at = wiring_index_find(idx, s_rail_profile[ef - 1]);
+        bool on = false;
+        (void)target_power_get_cached(ef, &on, NULL);
+        if (on && s_rail_profile[ef - 1][0]) at = wiring_index_find(idx, s_rail_profile[ef - 1]);
     }
     if (at < 0 && idx->def != WIRING_NO_DEFAULT) at = idx->def;
     if (at < 0) return false;
@@ -242,15 +242,16 @@ bool la_voltage_from_profile(void) {
 
 /* One eFuse's state as the object target_status reports it ("efuse1"/"efuse2" and "supplies"). */
 static void emit_efuse_state(bp_emit_t *e, const target_power_status_t *st, const char *profile) {
-    bp_emit(e, "{\"enabled\":%s,\"fault\":%s,\"valid\":%s,\"flt_pin\":%d,\"reverse_blocks\":%lu,\"profile\":%s}",
-            TF(st->enabled), TF(st->fault), TF(st->valid), st->flt_pin, (unsigned long)st->reverse_blocks, profile);
+    bp_emit(e, "{\"enabled\":%s,\"fault\":%s,\"valid\":%s,\"flt_pin\":%d,\"reverse_blocks\":%lu,\"profile\":%s%s}",
+            TF(st->enabled), TF(st->fault), TF(st->valid), st->flt_pin, (unsigned long)st->reverse_blocks, profile,
+            st->read_ok ? "" : ",\"read_ok\":false");
 }
 
 void handle_target_status(int conn_id, const char *json) {
     (void)json;
-    target_power_status_t e1, e2;
-    target_power_get_status(1, &e1);
-    target_power_get_status(2, &e2);
+    target_power_status_t ef[2];
+    target_power_get_status_all(ef);
+    const target_power_status_t e1 = ef[0], e2 = ef[1];
 
     /* "profile": the wiring profile the supply was switched on with (target_power "profile"),
        null when it is off or none was named. */

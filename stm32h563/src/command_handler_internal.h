@@ -341,7 +341,7 @@ void   uart_proxy_conn_closed(int conn_id);
 
 /* LA pin ownership glue + the LA pin and I2C-sensor handlers (command_handler_pins.c). */
 /* The pull masks, la_pull_mask_now / la_pull_mask_live: la_pull.h (through la_pins.h). */
-void     la_pins_drive_mask(uint16_t mask);   /* GPIO_SET each pin in mask to its table state */
+bool     la_pins_drive_mask(uint16_t mask);   /* GPIO_SET each pin in mask to its table state; false: one did not reach the FPGA */
 /* May `fn` claim las[0..n)?  Pins owned by a function in free_fns count as free.  false = the
    pin/pull conflict error was sent.  Commit with la_pins_claim once the FPGA side succeeded. */
 bool     la_claim_or_error(int conn_id, la_fn_t fn, const uint8_t *las, size_t n, uint32_t free_fns);

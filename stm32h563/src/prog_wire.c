@@ -111,7 +111,7 @@ static void op_nrst(void *io, bool low)
     if (!w->reset_ch) { nrst_ctrl_assert(low); return; }
     if (w->two_wire && w->nfeed) feed_now(w);   /* reset moves after what is queued */
     la_pins_set_level(w->reset_ch, low ? 0 : 1);  /* open drain: 0 drives low, 1 releases */
-    (void)fpga_la_set(w->reset_ch, la_pins_drive(w->reset_ch));
+    if (fpga_la_set(w->reset_ch, la_pins_drive(w->reset_ch)) != 0) w->err = -1;   /* the next flush reports it */
 }
 
 void prog_wire_reset_pin(prog_wire_ops_t *ops, unsigned la)

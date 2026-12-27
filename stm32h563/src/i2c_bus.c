@@ -644,25 +644,29 @@ int ana14_set(bool on)
 
 bool ana14_is_on(void) { return s_ana14; }
 
+/* P0=EN, P1=A0, P2=A1 */
+static uint8_t u55_ctrl1(uint8_t out, bool en, uint8_t sel)
+{
+    return (uint8_t)((out & ~0x07u) | (en ? 0x01u : 0u) | ((sel & 3u) << 1));
+}
+
+/* P3=EN, P4=A0, P5=A1 */
+static uint8_t u55_ctrl2(uint8_t out, bool en, uint8_t sel)
+{
+    return (uint8_t)((out & ~0x38u) | (en ? 0x08u : 0u) | ((sel & 3u) << 4));
+}
+
 int dacmux_set_ctrl1(bool en, uint8_t sel)
 {
     if (sel > 3u || dac_quad_present()) return -1;
-    /* P0=EN, P1=A0, P2=A1 */
-    s_u55_out = (uint8_t)((s_u55_out & ~0x07u)
-                | (en ? 0x01u : 0u)
-                | ((sel & 1u) ? 0x02u : 0u)
-                | ((sel & 2u) ? 0x04u : 0u));
+    s_u55_out = u55_ctrl1(s_u55_out, en, sel);
     return ana_write(I2C_ADDR_TCA9554_DACMUX, TCA_REG_OUTPUT, s_u55_out);
 }
 
 int dacmux_set_ctrl2(bool en, uint8_t sel)
 {
     if (sel > 3u || dac_quad_present()) return -1;
-    /* P3=EN, P4=A0, P5=A1 */
-    s_u55_out = (uint8_t)((s_u55_out & ~0x38u)
-                | (en ? 0x08u : 0u)
-                | ((sel & 1u) ? 0x10u : 0u)
-                | ((sel & 2u) ? 0x20u : 0u));
+    s_u55_out = u55_ctrl2(s_u55_out, en, sel);
     return ana_write(I2C_ADDR_TCA9554_DACMUX, TCA_REG_OUTPUT, s_u55_out);
 }
 
@@ -780,8 +784,12 @@ static int path_set(analog_path_t path, bool ranged)
     s_low_auto = now_auto;
     if (quad) r |= dac_quad_route(path);
     if (sw.mux) {
-        r |= dacmux_set_ctrl1(sw.ctrl1_en, sw.ctrl1_sel);
-        r |= dacmux_set_ctrl2(sw.ctrl2_en, sw.ctrl2_sel);
+        /* both halves in one write: no state in between with one of them on the old path */
+        if (sw.ctrl1_sel > 3u || sw.ctrl2_sel > 3u || quad) r = -1;
+        else {
+            s_u55_out = u55_ctrl2(u55_ctrl1(s_u55_out, sw.ctrl1_en, sw.ctrl1_sel), sw.ctrl2_en, sw.ctrl2_sel);
+            r |= ana_write(I2C_ADDR_TCA9554_DACMUX, TCA_REG_OUTPUT, s_u55_out);
+        }
     }
     if (sw.relays) r |= calsw_set(sw.cal1, sw.cal2, sw.current_in, sw.cal_path);
     else if (k5_moved) r |= u58_apply(s_u58_out);
