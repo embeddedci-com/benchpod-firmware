@@ -254,7 +254,7 @@ static void test_bme280_mpu(void) {
     poll_ms(3);
     g_fpga.fail_loads = 1;
     (void)run("{\"cmd\":\"sensor_set\",\"instance\":\"imu\",\"values\":{\"accel_z_g\":-1}}");
-    poll_ms(20);  
+    poll_ms(20);
     CHECK(g_fpga.fail_loads == 0, "a load failed");
     CHECK(fake_i2c_read(0x68, 0x3F, b, 2) && (int16_t)(b[0] << 8 | b[1]) == -16384, "-1 g after a failed load: %d", (int16_t)(b[0] << 8 | b[1]));
 

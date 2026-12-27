@@ -619,7 +619,9 @@ static void worker_task(void *arg) {
             handle_work(&w);
             /* A link reload this item asked for may go once its reply is queued (net_reload.h). */
             net_reload_commit(HAL_GetTick());
-            deadline_polls();
+            /* Not on top of the loop's own round while a sequence runs: after the item that started an async
+               run, it made every hard step about 1 us later and half the runs missed one (safety_bench 7c). */
+            if (!seq_cmd_running()) deadline_polls();
         }
         apply_parked_teardowns(); /* closes/resets that did not fit in the queue */
         if (s_esp_flash_deferred && !heavy_or_claimed() &&   /* the bus is free again */
