@@ -627,8 +627,8 @@ module cmd_dispatch #(
         input [1:0] rem;
         begin
             case (rem)
-                2'd3:    uart_status_next = {6'b0, uart_rx_parity_err, uart_rx_avail[8]};   // byte 1 (v56 bit 1)
-                default: uart_status_next = {uart_rx_frame_err, uart2_armed, uart2_tx_empty, uart2_tx_full, uart_armed, uart_rx_overflow,
+                2'd3:    uart_status_next = {6'b0, adc_dbg_latch[9:8]};   // byte 1: parity error (v56), avail bit 8
+                default: uart_status_next = {adc_dbg_latch[15], uart2_armed, uart2_tx_empty, uart2_tx_full, uart_armed, adc_dbg_latch[14],
                                              uart_tx_empty, uart_tx_full};   // byte 2 (rem 2)
             endcase
         end
@@ -994,8 +994,13 @@ module cmd_dispatch #(
                             OP_UART_STATUS: begin
                                 arg_rem         <= UART_STATUS_LEN;
                                 tx_byte         <= uart_rx_avail[7:0];   // byte 0
-                                // v56: the sticky flags clear after the last byte (S_UART_STATUS), not
-                                // here: clearing here zeroed them before bytes 1 and 2 carried them out.
+                                // v79: avail bit 8 and the sticky flags in one snapshot with byte 0, and
+                                // the flags clear with it, as UART2_STATUS.  Read per byte, the count
+                                // could step 255 -> 256 between its two bytes and read 511, and an error
+                                // between a byte and the clear after the last one was lost.
+                                {adc_dbg_latch[15:14], adc_dbg_latch[9:8]} <=
+                                    {uart_rx_frame_err, uart_rx_overflow, uart_rx_parity_err, uart_rx_avail[8]};
+                                uart_rx_ovf_clr <= 1'b1;
                                 state           <= S_UART_STATUS;
                             end
 
@@ -1330,7 +1335,6 @@ module cmd_dispatch #(
                             tx_byte   <= uart_status_next(arg_rem[1:0]);
                             arg_rem   <= arg_rem   - 16'd1;
                         end else begin
-                            uart_rx_ovf_clr <= 1'b1;   // the block is out: clear the sticky flags it read
                             state <= S_DONE;
                         end
                     end

@@ -202,13 +202,19 @@ module uart_engine #(
         end
     end
 
+    // v79: both FIFOs are empty while the engine is off, so no byte of one session (possibly for
+    // another pin) goes out or reads back in the next.  Registered: one clk after `armed`, long
+    // before the next command can write a byte.
+    reg flush;
+    always @(posedge clk) flush <= rst | ~armed;
+
     // ============================ TX path ===================================
     wire [7:0] tx_head;
     wire       tx_fifo_empty;
     reg        tx_pop;
 
     uart_fifo tx_fifo (
-        .clk(clk), .rst(rst),
+        .clk(clk), .rst(flush),
         .we(tx_we), .wdata(tx_wdata),
         .re(tx_pop), .rdata(tx_head),
         .count(/*unused*/), .full(tx_full), .empty(tx_fifo_empty)
@@ -312,7 +318,7 @@ module uart_engine #(
     wire       rx_fifo_full;
 
     uart_fifo rx_fifo (
-        .clk(clk), .rst(rst),
+        .clk(clk), .rst(flush),
         .we(rx_push), .wdata(rx_sr),
         .re(rx_re), .rdata(rx_rdata),
         .count(rx_avail), .full(rx_fifo_full), .empty(/*unused*/)

@@ -408,7 +408,9 @@ module swd_engine #(
             // ---- the sequencer ----
             // A step that takes a queued data byte (q_byte_in) waits, SWCLK high, until qready
             // says it has arrived.
-            qready <= (qptr != fptr) & ~feed_begin;   // a new feed resets the pointers this edge
+            // a new feed or (v79) an arm resets the pointers this edge: a token left by a lost I2C
+            // arbitration ran after the arm that clears it
+            qready <= (qptr != fptr) & ~feed_begin & ~spi_arm_stb;
             if (run) begin
                 if (qst == Q_IDLE) begin
                     if (!qstop && qready) begin             // t_rd = the SPI byte / request byte
@@ -476,7 +478,9 @@ module swd_engine #(
 
     assign armed        = armed_r;
     assign spi_mode     = armed_r & (spi_r | i2c_r | jtag_r | swim_r);   // SPI_STATUS bit 0: armed as SPI, I2C, JTAG or SWIM master
-    assign spi_busy     = (armed_r & (spi_r | i2c_r) & (spi_pending | (qst != Q_IDLE))) |
+    // I2C: what is left in the queue after a lost arbitration never runs, so it is not `busy` (until
+    // v78 it was, and the firmware reported a timeout instead of the arbitration loss)
+    assign spi_busy     = (armed_r & spi_r & (spi_pending | (qst != Q_IDLE))) |
                           (i2c_on & ((spi_pending & ~i2c_arb) | i2c_busy)) |
                           (jtag_on & (spi_pending | jt_busy)) |
                           (swim_on & (sw_busy | (spi_pending & ~sw_stop)));

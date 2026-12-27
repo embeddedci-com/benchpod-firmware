@@ -572,6 +572,27 @@ module tb_dispatch_args;
     endtask
 
     // GPIO_GET (0x43): 2-byte LE reply of la_levels, both bytes from ONE snapshot taken at the opcode.
+    // v79: UART_STATUS is one snapshot: the count and the sticky flags as they were at the opcode,
+    // whatever changes while its bytes go out; the flags clear once, with that snapshot.
+    integer uclr = 0;
+    always @(posedge clk) if (dut.uart_rx_ovf_clr) uclr = uclr + 1;
+    task test_uart_status_snapshot(input [8:0] a0, input [8:0] a1, input [2:0] e0);   // e: frame, ovf, parity
+        reg [7:0] r0, r1, r2; integer c0; begin
+            force dut.uart_rx_avail = a0; force dut.uart_rx_frame_err = e0[2];
+            force dut.uart_rx_overflow = e0[1]; force dut.uart_rx_parity_err = e0[0];
+            c0 = uclr; cs_hi; feed(8'h74); r0 = tx_byte;
+            force dut.uart_rx_avail = a1; force dut.uart_rx_frame_err = ~e0[2];
+            force dut.uart_rx_overflow = ~e0[1]; force dut.uart_rx_parity_err = ~e0[0];
+            feed(0); r1 = tx_byte; feed(0); r2 = tx_byte; feed(0); cs_lo;
+            if ({r1, r0} !== {6'd0, e0[0], a0} || r2[7] !== e0[2] || r2[2] !== e0[1] || uclr != c0 + 1) begin
+                $display("FAIL uart_status snapshot %0d->%0d: %02h %02h %02h, %0d clears", a0, a1, r0, r1, r2, uclr - c0);
+                errors = errors + 1;
+            end
+            release dut.uart_rx_avail; release dut.uart_rx_frame_err;
+            release dut.uart_rx_overflow; release dut.uart_rx_parity_err;
+        end
+    endtask
+
     task test_gpio_get(input [13:0] lv);
         begin
             la_levels = lv;
@@ -591,6 +612,8 @@ module tb_dispatch_args;
         repeat (4) @(negedge clk); rst = 0; @(negedge clk);
         if (trig_en !== 1'b0) begin $display("FAIL: trigger enabled out of reset"); errors=errors+1; end
 
+        test_uart_status_snapshot(9'd255, 9'd256, 3'b000); test_uart_status_snapshot(9'd256, 9'd255, 3'b101);
+        test_uart_status_snapshot(9'd3, 9'd4, 3'b010);
         test_load_wave(1);     // boundary: single-byte payload
         test_load_wave(3);
         test_load_wave(8);

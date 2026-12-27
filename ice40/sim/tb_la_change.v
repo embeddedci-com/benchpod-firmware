@@ -296,6 +296,21 @@ module tb_la_change;
         if (rovf) begin $display("FAIL raw: ring overflow"); errors = errors + 1; end
         $display("  raw: %0d bytes in order", nb);
         raw = 1'b0; slow = 0;
+
+        // J: PRE-TRIGGER, the window full and dense when the trigger comes: 8192 words of it and the
+        // region's bytes at most, whatever the encoder and the ring hold at that edge
+        limit = 24'd6000; pretrig = 1'b1;
+        for (i = 0; i < 4; i = i + 1) begin
+            pat = 1; hold = 1'b1; arm(24'd256);
+            repeat (9000 + i) @(posedge clk); @(negedge clk); hold = 1'b0;
+            wait_done; pat = 0;
+            $display("  full pre-trigger window %0d: %0d bytes, %0d allowed", i, nb, 8192 * 6 + 6000);
+            if (nb > 8192 * 6 + 6000 || nb < 8192 * 6 + 5000) begin
+                $display("FAIL full pre-trigger window: %0d bytes, at most %0d allowed", nb, 8192 * 6 + 6000); errors = errors + 1;
+            end
+            if (enc.cause != 2) begin $display("FAIL full pre-trigger window: cause %0d, want 2", enc.cause); errors = errors + 1; end
+        end
+        pretrig = 1'b0; limit = 24'hFFFFFF;
 `endif
         if (errors == 0) $display("PASS tb_la_change");
         else             $display("FAIL tb_la_change: %0d errors", errors);

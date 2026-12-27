@@ -217,11 +217,16 @@ module tb_i2c_master;
         begin_feed;
         feed(S); feed(W); feed(8'h90);
         wait (scl == 0); wait (scl == 1); x_sda_low = 1;   // after START, during the first bit
-        repeat (2000) @(posedge clk); x_sda_low = 0;
+        feed(P);                                            // queued behind the byte that loses
+        repeat (2000) @(posedge clk);
+        if (spi_busy) fail("busy after a lost arbitration, with a token left in the queue");
+        x_sda_low = 0;
         wait_idle;
         if (!q_flags[7]) fail("lost arbitration not flagged");
         if (!clk_oe && 0) ;
         if (m_scl_low || m_sda_low) fail("lines not released after lost arbitration");
+
+        i2c_suite(7'd13, 0);        // re-armed: clean transactions again
 
         $display("SPI modes");
         spi_mode_test(2'd0);

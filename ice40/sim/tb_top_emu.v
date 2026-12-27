@@ -292,6 +292,25 @@ module tb_top_emu;
         sbuf[0] = 8'hC0 | 8'h10; s_xfer(4);
         check("SPI muted: MISO released", {sbuf[3], sbuf[2]}, 16'h0000);
 
+        // ---- the sensor FIFO through the SPI target: a read takes the bytes it clocks out, no more ----
+        load(8'h6A, 4, 8'h50, 1, 8'h08);                     // attribute: 0x50 is the FIFO register
+        for (m = 0; m < 4; m = m + 1) for (SH = 250; SH <= 300; SH = SH + 50) begin   // 2 MHz (the documented most), 1.7
+            cpol = m[1]; cpha = m[0]; s_sck = cpol;
+            spit_config({5'b0, m[1:0], 1'b1}, 8'h87, 8'h00, 8'h7F);
+            cs_lo; tx(8'h6F); tx(8'h01); tx(8'h01); cs_hi;   // empty it
+            cs_lo; tx(8'h7A); tx(8'd6); tx(0); tx(8'hC0); tx(8'hC1); tx(8'hC2); tx(8'hC3); tx(8'hC4); tx(8'hC5); cs_hi;
+            two(8'h7B, v);                                   // clear the sticky flags
+            sbuf[0] = 8'hD0; s_xfer(1);                      // the address byte alone takes nothing
+            sbuf[0] = 8'hD0; sbuf[1] = 0; s_xfer(2); check("SPI FIFO: read of 1", sbuf[1], 8'hC0);
+            sbuf[0] = 8'hD0; sbuf[1] = 0; s_xfer(2); check("SPI FIFO: next read of 1", sbuf[1], 8'hC1);
+            sbuf[0] = 8'hD0; sbuf[1] = 0; sbuf[2] = 0; sbuf[3] = 0; sbuf[4] = 0;
+            s_xfer(5); check("SPI FIFO: read of 4", {sbuf[4], sbuf[3], sbuf[2], sbuf[1]}, 32'hC5C4C3C2);
+            two(8'h7B, v); check("SPI FIFO: empty, no underflow", v, 16'h0000);
+            sbuf[0] = 8'hD0; sbuf[1] = 8'hFF; s_xfer(2); check("SPI FIFO: empty reads 0", sbuf[1], 8'h00);
+            two(8'h7B, v); check("SPI FIFO: underflow flagged", v[15], 1'b1);
+        end
+        SH = 300; cpol = 0; cpha = 0; s_sck = 0;
+
         if (errors == 0) $display("PASS tb_top_emu: I2C targets, word registers, command map, write log, FIFO, data ready, SPI target modes 0-3 through the SPI link and the pads");
         else             $display("FAIL tb_top_emu: %0d error(s)", errors);
         $finish;

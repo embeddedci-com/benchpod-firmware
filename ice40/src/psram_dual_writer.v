@@ -111,7 +111,8 @@ module psram_dual_writer #(
     wire [23:0] addr_adc, addr_la;        // running byte address per region (DSP counters, below)
     reg         active;
     reg         sel;                      // 0 = ADC region, 1 = LA region (latched per burst)
-    reg  [8:0]  chunk_left;
+    localparam   CW = $clog2(CHUNK_BYTES + 1);
+    reg  [CW-1:0] chunk_left;               // CHUNK_BYTES .. 0
     reg  [1:0]  addr_idx;                 // 0..2: the three 8-bit address cells
 
     // The cell handed to the clk48 serializer.  cell_tgl flips EVERY clk cycle so the
@@ -150,7 +151,7 @@ module psram_dual_writer #(
     // A data byte is popped this cycle iff we're in DATA with data left in the chunk.
     // v43: nothing is popped while the STM32 owns the bus (the pads are tristated, so the byte
     // would be lost silently).
-    wire        pop_this  = (st == S_DATA) && !bus_own && !sel_empty && (chunk_left != 9'd0);
+    wire        pop_this  = (st == S_DATA) && !bus_own && !sel_empty && (chunk_left != 0);
     wire        a_pop      = pop_this && !sel;
     wire        l_pop      = pop_this &&  sel;
 
@@ -201,7 +202,7 @@ module psram_dual_writer #(
 
         if (rst) begin
             st <= S_IDLE; active <= 1'b0;   // (addr_adc/addr_la load in their dsp_counters)
-            idle <= 1'b1; sel <= 1'b0; chunk_left <= 9'd0; addr_idx <= 2'd0;
+            idle <= 1'b1; sel <= 1'b0; chunk_left <= 0; addr_idx <= 2'd0;
             cell_tgl <= 1'b0;   // defined start so ~cell_tgl toggles (never stays X)
         end else begin
             if (start) active <= 1'b1;     // (addr_adc/addr_la load in their dsp_counters)
@@ -218,7 +219,7 @@ module psram_dual_writer #(
                 if (any_data && bus_gnt && !bus_own && !start) begin
                     idle <= 1'b0;
                     sel        <= pick_la;
-                    chunk_left <= CHUNK_BYTES;
+                    chunk_left <= CHUNK_BYTES[CW-1:0];
                     addr_idx   <= 2'd0;
                     cell_cs    <= 1'b0;          // CS-low lead cell (no SCLK yet)
                     st <= S_CMD;
@@ -248,9 +249,9 @@ module psram_dual_writer #(
                     cell_n0 <= sel_head[7:4]; cell_n1 <= sel_head[3:0];
                     cell_drv <= 1'b1; cell_clk <= 1'b1; cell_cs <= 1'b0;
                     // (addr_la / addr_adc step in their dsp_counters on this edge)
-                    chunk_left <= chunk_left - 9'd1;
+                    chunk_left <= chunk_left - 1'b1;
                     // last byte of the chunk -> close the burst next cell
-                    if (chunk_left == 9'd1) begin cell_cs <= 1'b0; st <= S_CSH; end
+                    if (chunk_left == 1) begin cell_cs <= 1'b0; st <= S_CSH; end
                 end else begin
                     // selected stream drained mid-chunk (or bus_own: nothing popped) -> close
                     cell_cs <= bus_own; st <= S_CSH;

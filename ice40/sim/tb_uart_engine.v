@@ -353,6 +353,21 @@ module tb_uart_engine;
         @(posedge clk); cfg_stb = 1'b0;
         tick(4);
 
+        // ---- Test 0 (v79): a session's bytes, sent or received, do not reach the next one ----
+        repeat (2) begin
+            push(8'h11); push(8'h22); push(8'h33); tick(FRAME_CLKS + 40);   // 11 received, 22 going out
+            check_eq(rx_avail[7:0], 8'd1, "session 1 received a byte");
+            @(posedge clk); cfg_enable = 1'b0; cfg_stb = 1'b1;
+            @(posedge clk); cfg_stb = 1'b0;
+            tick(FRAME_CLKS);
+            check_eq({7'd0, tx_empty}, 8'd1, "TX FIFO empty after disarm");
+            check_eq(rx_avail[7:0], 8'd0, "RX FIFO empty after disarm");
+            @(posedge clk); cfg_enable = 1'b1; cfg_stb = 1'b1;
+            @(posedge clk); cfg_stb = 1'b0;
+            tick(4 * FRAME_CLKS);
+            check_eq(rx_avail[7:0], 8'd0, "a new session starts with nothing sent");
+        end
+
         // ---- Test 1: round-trip three bytes ----
         push(8'h55);
         push(8'hA3);

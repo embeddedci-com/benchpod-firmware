@@ -84,6 +84,7 @@ module spi_target #(
     reg [2:0] bc, ob;                         // bits sampled / shifted in this byte
     reg [7:0] sr, tx;
     reg       rd, inc;
+    reg       pop_p, unf_p;                   // the byte going out is the FIFO's head / an empty FIFO's 0
     reg [7:0] ptr;
     reg [1:0] dc;
     reg [7:0] wrc, last_a, last_v;
@@ -131,10 +132,16 @@ module spi_target #(
             end
             if (cs_fall) begin
                 ph <= PH_ADDR;  bc <= 3'd0;  tx <= 8'd0;  miso <= 1'b0;
+                pop_p <= 1'b0;  unf_p <= 1'b0;
                 ob <= c_cpha ? 3'd0 : 3'd1;   // CPHA 0: the first bit (0) is out with CS
             end else if (act) begin
                 if (samp) begin
                     sr <= byte_in;  bc <= bc + 3'd1;
+                    // v79: a FIFO byte is taken when the DUT samples its first bit, not when it is
+                    // made ready.  With CPHA 0 the next byte gets ready on the last trailing edge of
+                    // every transfer, wanted or not: until v78 each FIFO read lost the byte after it.
+                    // (Nothing else sets these at a first bit: cs_fall and every load clear them.)
+                    if (bc == 3'd0) begin fifo_pop <= pop_p;  fifo_unf <= unf_p; end
                     if (bc == 3'd7) case (ph)
                         PH_ADDR: begin
                             rd  <= (byte_in[c_rbp] == c_rbv);
@@ -158,10 +165,9 @@ module spi_target #(
                     ob <= ob + 3'd1;
                     if (load) begin
                         miso <= nb[7];  tx <= {nb[6:0], 1'b0};
-                        if (ld_rd) begin
-                            if (a_fifo) begin fifo_pop <= ~fifo_empty; fifo_unf <= fifo_empty; end
-                            else ptr <= ptr + {7'd0, inc};
-                        end
+                        pop_p <= ld_rd & a_fifo & ~fifo_empty;
+                        unf_p <= ld_rd & a_fifo &  fifo_empty;
+                        if (ld_rd && !a_fifo) ptr <= ptr + {7'd0, inc};
                     end else begin
                         miso <= tx[7];  tx <= {tx[6:0], 1'b0};
                     end
