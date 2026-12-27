@@ -2050,9 +2050,10 @@ Older firmware answers `BP0002` (unknown command): read them from its `status` t
 {"status":"ok","data":{"heap_free":128120,"heap_min":126280,"heap_largest":98304,"stack_min":400,
  "lwip_mem_max":12288,"lwip_mem_size":32768,"lwip_mem_err":0,"pbuf_pool_max":1,"pbuf_pool_size":12,"pbuf_pool_err":0,
  "malloc_failures":0,"rx_dropped":0,"tx_dropped":0,"board_rev_mv":2728,
- "temp_c":41,"vdda_mv":3298,"pvd":false,"pvd_trips":0,"uart_rx_frame_error":false,"uart_tx_dropped":0,
+ "sleep_pct":93,"temp_c":41,"vdda_mv":3298,"pvd":false,"pvd_trips":0,"uart_rx_frame_error":false,"uart_tx_dropped":0,
  "vdd":{"min_mv":3287,"low":false,"sags":0,"brownout":true,"brownouts":1,
   "prev":{"min_mv":2912,"low":true,"sags":1,"sag_mv":2912,"sag_vin_mv":4385,"sag_pvd":true,"sag_uptime_s":5120}},
+ "failures":{"fpga_spi":0,"i2c_bus":0,"i2c_no_answer":0,"dac_stop_retries":0,"supply_off_retries":0},
  "stacks":{"usb":2792,"console":3680,"net":12048,"hw":6992,"IDLE":400}}}
 ```
 
@@ -2069,6 +2070,8 @@ Older firmware answers `BP0002` (unknown command): read them from its `status` t
 | `board_rev_mv` | integer | Raw revision-strap voltage in millivolts (`-1` if not measured). |
 | `uart_rx_frame_error` | boolean | A frame of the current (or last) UART proxy session had a low stop bit (a break, the wrong baud rate, or a byte whose start was missed): its byte was dropped. A device that powers up during the session can set it too. Firmware 4.2.5 or later. |
 | `uart_tx_dropped` | integer | Bytes of the current (or last) UART proxy session that the pod dropped because its 4096-byte send queue was full: the client wrote faster than the baud rate and `tx_gap_us` let them out. Also the bytes of a write to the FPGA that failed (firmware 4.2.7 or later). Firmware 4.2.5 or later. |
+| `failures` | object | Failures inside the pod since it started (firmware 4.2.7 or later): `fpga_spi`, transfers to the FPGA that failed or timed out; `i2c_bus`, transfers on the pod's own I2C buses that ended in a bus error or a timeout; `i2c_no_answer`, transfers no chip answered, which also counts chips that are not there or have no supply; `dac_stop_retries` and `supply_off_retries`, DAC stops and delayed supply switch-offs that had to be sent again. |
+| `sleep_pct` | integer | How much of the time since the last `diag` the processor slept, in percent. It sleeps between interrupts while the pod is idle: no capture, waveform, control loop, sequence, power profile, CAN, emulated sensor or open bus session in the last second. Firmware 4.2.7 or later. |
 | `temp_c` | integer | The MCU die temperature in degrees Celsius, read every 2 s from the internal sensor (about 3 C accuracy). Absent until the first reading. |
 | `vdda_mv` | integer | The MCU analog supply in millivolts, measured against the internal reference every 2 s. Absent until the first reading. |
 | `pvd`, `pvd_trips` | boolean, integer | The MCU's VDD detector (PVD level 6): `pvd` is `true` while VDD is under its threshold, `pvd_trips` counts the trips since boot. It trips when VDD falls under 2.76 V (2.69 to 2.83 V) and clears at 2.86 V (2.78 to 2.94 V); firmware up to 4.0.10 called this 2.85 V. From firmware 4.0.11 an interrupt counts the trips, so short dips count too; before, only a dip that lasted until the next poll did. The console `status` shows temperature, `vdda_mv` and the detector on its `power` line. |

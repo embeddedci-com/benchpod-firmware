@@ -4,6 +4,7 @@
  * Ported from the RP2350B target_power.c: same public API and scheduling
  * behaviour, but EN/V/FLT now live on expander pins instead of native GPIO.
  */
+#include "link_stats.h"
 #include "target_power.h"
 #include "i2c_bus.h"
 #include "tca9554.h"
@@ -152,6 +153,7 @@ int target_power_enable(int efuse, bool on)
     return 0;
 }
 
+uint32_t g_supply_off_retries;
 static bool notify_pending[2];   /* a sequence switched the eFuse: target_power_poll notifies */
 
 bool target_power_pending(int efuse)
@@ -215,6 +217,7 @@ static void run_due(int i)
 {
     if (!pending[i].on) {
         const uint16_t was = pending[i].retry_ms;
+        if (was) g_supply_off_retries++;
         if (target_power_enable(i + 1, false) == 0) {
             pending[i].armed = false;
             if (was) LOG_W("[pwr] eFuse %d: the delayed switch-off went through on a retry\n", i + 1);

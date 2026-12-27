@@ -77,6 +77,7 @@ C_SOURCES := \
   src/power_profile.c \
   src/dac_loop_params.c \
   src/dac_rearm.c \
+  src/idle_sleep.c \
   src/adc_scale.c \
   src/mcu_adc.c \
   src/die_health.c \
@@ -625,8 +626,10 @@ COLD_OS_OBJS3 := stm32h5xx_hal_pka pka_ecc stm32h5xx_hal_rcc eth_diag \
                  stm32h5xx_hal_flash stm32h5xx_hal_flash_ex stm32h5xx_hal main la_pull pull_exp dap_id command_handler_prog esp_dut_flash
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS3))): CFLAGS += -Os
 # And (2026-12-27, for the failed-transfer handling): the J1 supplies, reference, profile and setup, module power, the
-# USB-C reading, CAN bit timing, the input alert and the board revision straps: per command or a slow poll.
-COLD_OS_OBJS4 := dut_supply vref_out j1_apply j1_profile module_power usb_cc can_timing input_alert_hw board_rev
+# USB-C reading, CAN bit timing, the input alert and the board revision straps: per command or a slow poll. The current
+# monitors (I2C bound), the USB serial console and HID capture set-up, and the USB device stack's start and stop.
+COLD_OS_OBJS4 := dut_supply vref_out j1_apply j1_profile module_power usb_cc can_timing input_alert_hw board_rev \
+                 ina238 usb_serial_con usb_hid_core usb_device
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS4))): CFLAGS += -Os
 # The EMC test build's own files (never released): its page, its log and its activity loop, which steps every few ms.
 $(addprefix $(BUILD_DIR)/,emi_test.o emi_log.o emi_http.o): CFLAGS += -Os
@@ -658,9 +661,8 @@ COLD_OS_OBJS6 := recovery gw_caps la_rate dac_loop_params vref_logic vref_out du
     analog_path dac_limits_hw adc_cal_hw current_out flash_compat flash_layout cmd_gate lease_gate \
     net_reload altcp_bp_proxy blob_manifest spi_flash netif altcp_tcp etharp
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS6))): CFLAGS += -Os
-# And (2026-12-27, for the ADC's idle rate): the INA238 (waits on I2C), the USB host's keyboard and serial console
-# cores (at the device's pace), the UART sensors' messages (built once per epoch) and the EXTI setup: 1.4 KB.
-COLD_OS_OBJS7 := ina238 usb_hid_core usb_serial_con sensor_def_uart stm32h5xx_hal_exti
+# And (2026-12-27, for the ADC's idle rate): the UART sensors' messages (built once per epoch) and the EXTI setup.
+COLD_OS_OBJS7 := sensor_def_uart stm32h5xx_hal_exti
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS7))): CFLAGS += -Os
 $(BUILD_DIR)/mbedtls/lms.o $(BUILD_DIR)/mbedtls/lmots.o: CFLAGS += -Os
 # monocypher (Ed25519 verify of a firmware image, X25519 for the pairing): once per update or session.

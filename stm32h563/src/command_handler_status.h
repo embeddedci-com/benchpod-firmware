@@ -15,6 +15,6 @@
 
 /* diag's reply buffer. test_ch_status.c builds its worst case and checks it against this and the
    cloud channel's limit. */
-#define DIAG_REPLY_MAX         1536u
+#define DIAG_REPLY_MAX         1728u
 
 #endif /* COMMAND_HANDLER_STATUS_H */

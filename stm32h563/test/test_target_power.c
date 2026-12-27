@@ -9,6 +9,7 @@
  * power-on latch default HIGH = eFuse ON.  Also checks enable/disable set the
  * right EN bit without disturbing the other eFuse.
  */
+#include "link_stats.h"
 #include "target_power.h"
 #include "efuse_flt.h"
 
@@ -282,6 +283,7 @@ static void test_delayed_off_retries(void)
     CHECK(!target_power_pending(1));
     step_ms(3000);
     CHECK(!(regs[REG_OUTPUT] & 0x80u));
+    CHECK(g_supply_off_retries > 0);   /* counted for diag */
 }
 
 /* One read for both eFuses, and an unreadable expander reports unknown, not an asserted FLT. */

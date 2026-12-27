@@ -22,6 +22,12 @@
 #include "esp_rom_flash.h"
 #include "esp_dut_flash.h"
 #include "prog_flash.h"
+#include "idle_sleep.h"
+#include "la_pins.h"
+#include "sensor_mgr.h"
+#include "power_profile.h"
+#include "can_bus.h"
+#include "xip_session.h"
 #include "seq_port.h"
 #include "seq_cmd.h"                    /* seq_link_lost, seq_link_seen: a timed sequence's link */
 #if defined(BENCHPOD_USB_HOST)
@@ -601,6 +607,17 @@ void hw_worker_wait_ms(uint32_t ms) {
     } while (HAL_GetTick() - t0 < ms);
 }
 
+/* Anything the core must not sleep through (idle_sleep.h). GPIO pins, a supply that is just on and
+   a level the DAC8554 holds by itself do not count, or a pod in use would never sleep. */
+static bool pod_active(void) {
+    const uint32_t passive = LA_FN_BIT(LA_FN_NONE) | LA_FN_BIT(LA_FN_GPIO);
+    for (unsigned la = 1; la <= LA_PINS_COUNT; la++)   /* an open UART, SWD, SPI, I2C or JTAG session, a sensor, a step train */
+        if (!(LA_FN_BIT(la_pins_fn(la)) & passive)) return true;
+    return signal_engine_dac_on() || heavy_or_claimed() || capture_busy() || seq_cmd_running() ||
+           sm_analog_active() || power_profile_running() || can_is_enabled() || xip_session_active() ||
+           esp_rom_flash_busy() || esp_dut_flash_busy() || prog_flash_busy();
+}
+
 static void worker_task(void *arg) {
     (void)arg;
     static cmd_work_t w;   /* static: the item is ~1.6 KB, keep it off the stack */
@@ -616,6 +633,7 @@ static void worker_task(void *arg) {
            under a burst of inbound commands. */
         for (int i = 0; i < HW_WORK_QUEUE_DEPTH; i++) {
             if (!next_work(&w)) break;
+            idle_sleep_block();
             handle_work(&w);
             /* A link reload this item asked for may go once its reply is queued (net_reload.h). */
             net_reload_commit(HAL_GetTick());
@@ -669,6 +687,7 @@ static void worker_task(void *arg) {
         emi_test_poll();          /* the EMC test build's activity loop (emi_test.h)    */
 #endif
         ota_watchdog(HAL_GetTick()); /* drop a staging session that stopped receiving   */
+        idle_sleep_update(pod_active(), HAL_GetTick());
         (void)ulTaskNotifyTakeIndexed(1, pdTRUE, sampled ? 0 : 1);
     }
 }

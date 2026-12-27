@@ -62,7 +62,7 @@
 #define configAPPLICATION_ALLOCATED_HEAP        0
 
 /* Hooks. */
-#define configUSE_IDLE_HOOK                     0
+#define configUSE_IDLE_HOOK                     1   /* idle_sleep.c: WFI while the pod does nothing */
 #define configUSE_TICK_HOOK                     0
 #define configCHECK_FOR_STACK_OVERFLOW          2
 #define configUSE_MALLOC_FAILED_HOOK            1
