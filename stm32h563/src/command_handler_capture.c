@@ -1491,16 +1491,12 @@ void handle_capture_dual(int conn_id, const char *json) {
     la_trigger_t trig;
     if (!capture_trigger_begin(conn_id, json, &trig, false)) return;
     if (!heavy_begin(conn_id)) { capture_trigger_cancel(&trig); return; }
-    if (fpga_set_capture_bases(0u, adc_base) != 0) {   /* latch runtime zones; no-op on gw < v22 */
-        heavy_release(conn_id);
-        capture_trigger_cancel(&trig);
-        send_error(conn_id, "capture failed");
-        return;
-    }
-    fpga_set_dac_stop_after_us(stop_us);   /* arm or (0) disarm; no-op on gw < v21 */
     float adc_actual = 0.0f, la_actual = 0.0f;
     int armed;
-    if (chg_k && gw_caps()->capture_bases) {
+    if (fpga_set_capture_bases(0u, adc_base) != 0 ||     /* latch runtime zones; no-op on gw < v22 */
+        fpga_set_dac_stop_after_us(stop_us) != 0) {      /* arm or (0) disarm; no-op on gw < v21 */
+        armed = -1;
+    } else if (chg_k && gw_caps()->capture_bases) {
         armed = fpga_dual_change_start((uint32_t)adc_n, adc_hz, la_n, chg_k, &adc_actual);
         la_actual = 48e6f / (float)chg_k;
     } else {
@@ -1857,9 +1853,9 @@ void handle_la_capture(int conn_id, const char *json) {
         return;
     }
     if (!heavy_begin(conn_id)) { capture_trigger_cancel(&trig); bus_send_cancel(); return; }
-    fpga_set_dac_stop_after_us(stop_us);   /* arm or (0) disarm; no-op on gw < v21 */
     float la_actual = 0.0f;
-    int armed = chg_k ? fpga_la_change_start(samples, chg_k, pre != 0u)
+    int armed = fpga_set_dac_stop_after_us(stop_us) != 0 ? -1   /* arm or (0) disarm; no-op on gw < v21 */
+                      : chg_k ? fpga_la_change_start(samples, chg_k, pre != 0u)
                       : fpga_la_capture_psram_start(samples, sr_hz, &la_actual);
     if (chg_k) la_actual = 48e6f / (float)chg_k;
     if (armed != 0) {
@@ -1933,8 +1929,10 @@ int seq_cap_pod(int op, seq_cap_t *c)
         last_cap.valid = false;   /* the regions are written over */
         (void)fpga_set_trigger(0u, 0u);          /* the run's write starts it, no pin trigger (-2: none on this gateware) */
         if (fpga_set_capture_bases(0u, c->adc_n ? c->adc_base : signal_engine_adc_cap_base()) != 0) { heavy_release(SEQCAP_CONN); return -1; }
-        fpga_set_dac_stop_after_us(0u);
-        if (fpga_seq_capture_arm(c->adc_n, c->la_n) != 0) { heavy_release(SEQCAP_CONN); return -1; }
+        if (fpga_set_dac_stop_after_us(0u) != 0 || fpga_seq_capture_arm(c->adc_n, c->la_n) != 0) {
+            heavy_release(SEQCAP_CONN);
+            return -1;
+        }
         seqcap.active = true;
         return 0;
     }

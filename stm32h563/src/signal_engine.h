@@ -264,7 +264,7 @@ uint32_t signal_engine_dac_resident_bytes(void);
 /* Arm (or disarm) the capture-tied DAC auto-stop for the NEXT capture: the iCE40 will cut a
    concurrently-running DAC `us` microseconds into that capture (0 = disarm / leave it running).
    Call it right BEFORE arming the capture; a no-op on gateware < DAC_CAPTURE_STOP_MIN_GW. */
-void fpga_set_dac_stop_after_us(uint32_t us);
+int fpga_set_dac_stop_after_us(uint32_t us);   /* 0, or <0 when the FPGA did not take it */
 
 /* Minimum gateware with HARDWARE CO-TRIGGERED DAC START (>=v27, OP_DAC_ARM_ON_CAPTURE 0x19):
    defers the NEXT DAC start so it fires on the same cycle as the next capture's t0 — DAC sample 0
@@ -384,7 +384,8 @@ uint32_t signal_engine_la_max_samples(bool adc_in_capture);
 uint32_t signal_engine_adc_max_samples(void);
 
 /* Stop DAC DMA output. */
-void dac_stop(void);
+/* 0; <0: the stop did not reach the FPGA. signal_engine_poll then stops it again until it does. */
+int dac_stop(void);
 
 /* ---- Quad DAC8554, analog v3r2 (dac_quad.h) ------------------------------------------------
  * DAC_CTRL (0x38) sets the control byte of the 24-bit DAC frame: the channel every DAC start
@@ -584,11 +585,15 @@ int adc_probe_one(uint8_t *out_value);
 #define LA_CHANNEL_MIN       1u
 #define LA_CHANNEL_MAX       14u
 
+/* A command did not reach the FPGA (the SPI transfer failed).  From the pin, step, arm, SPI and UART
+   calls below; an arm that returns it leaves the engine disarmed. */
+#define FPGA_ERR_LINK        (-5)
+
 /* Stepper bounds (LA_STEP_*): la_pins.h. */
 #include "la_pins.h"
 
 /* Drive an LA channel: mode 0 = low, 1 = high, 2 = high-Z.
-   Returns 0 on success, -1 if channel is outside LA1..LA14. */
+   Returns 0 on success, -1 if channel is outside LA1..LA14, FPGA_ERR_LINK. */
 int fpga_la_set(unsigned channel, int mode);
 
 /* Drive the iCE40 onboard status LEDs: bit0 = green, bit1 = yellow,
@@ -601,7 +606,7 @@ void fpga_set_led(uint8_t mask);
    Returns 0 on success, -1 bad channel, -2 a step train is already running,
    -3 steps == 0 or > LA_STEP_MAX_STEPS,
    -4 delay_us outside [LA_STEP_MIN_DELAY_US, LA_STEP_MAX_DELAY_US]. */
-int fpga_la_step(unsigned channel, uint32_t steps, uint32_t delay_us);   /* -5: the command failed on the way, the train may run */
+int fpga_la_step(unsigned channel, uint32_t steps, uint32_t delay_us);   /* FPGA_ERR_LINK: the command failed on the way, the train may run */
 
 /* True while a step train is running (the FPGA's STATUS STEP_BUSY bit), and when the status could not
    be read: the train may still run, so its pins stay taken. */

@@ -103,7 +103,7 @@ int dac_generate16(int bipolar, wave16_shape_t s, float f, double amp, double mi
 }
 static long g_held = -1;   /* the last dac_set_constant16 code */
 int dac_set_constant16(uint16_t c, uint32_t div) { (void)div; g_held = c; return 0; }
-void dac_stop(void) {}
+int dac_stop(void) { return 0; }
 bool fpga_dac_arm_on_capture(void) { return false; }
 uint8_t signal_engine_fpga_version(void) { return 47; }
 uint8_t signal_engine_fpga_features_cached(void) { return 0; }

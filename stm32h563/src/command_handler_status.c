@@ -94,6 +94,8 @@ typedef struct {
     char         wifi_buf[32];
 #endif
     cloud_caps_t caps;
+    usb_cc_t cc;               /* read once: the reply can be built twice (full, then short) */
+    bool have_cc;
     lease_local_view_t local_lease;   /* the pod's own lease as the asking connection sees it */
     int8_t       lan_paired;          /* the asking connection: 1 paired, 0 not, -1 needs none
                                          (USB, the USB link, the cloud) */
@@ -131,6 +133,7 @@ static void status_read(status_in_t *in) {
     }
 #endif
     cloud_caps_collect(&in->caps);
+    in->have_cc = usb_cc_read(&in->cc) == 0 && in->cc.supported;
 }
 
 /* One form of the reply into e (the bounds-tracked emitter: last_crash is free-form text,
@@ -160,8 +163,6 @@ static void status_emit(bp_emit_t *e, const status_in_t *in, bool brief) {
        the /30, host_ip the address its DHCP server hands the computer. */
     /* source: what the USB-C port powering the pod advertises (usb_cc.h, v3; null on v2). */
     {
-        usb_cc_t cc;
-        bool have_cc = usb_cc_read(&cc) == 0 && cc.supported;
         /* net: the adapter is up; enabled: the stored USB network setting (firmware up to 3.10.13:
            "net" and "setting" as "on"/"off"); off_reason when net is off. */
         bp_emit(e, "\"usb\":{\"net\":%s,\"enabled\":%s,",
@@ -170,7 +171,7 @@ static void status_emit(bp_emit_t *e, const status_in_t *in, bool brief) {
             bp_emit(e, "\"off_reason\":\"%s\",", usb_net_setting_on() ? "wifi" : "setting");
         bp_emit(e, "\"link\":%s,\"ip\":\"%s\",\"host_ip\":\"%s\",",
                 usb_net_link_up() ? "true" : "false", usb_netif_pod_ip(), usb_netif_host_ip());
-        if (have_cc) bp_emit(e, "\"source\":\"%s\",\"source_ma\":%d},", cc.advertised, cc.advertised_ma);
+        if (in->have_cc) bp_emit(e, "\"source\":\"%s\",\"source_ma\":%d},", in->cc.advertised, in->cc.advertised_ma);
         else         bp_emit_raw(e, "\"source\":null,\"source_ma\":null},");
     }
 #if defined(BENCHPOD_EMI_TEST)

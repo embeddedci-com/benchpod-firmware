@@ -35,9 +35,11 @@
 
 /* The pull masks (la_pull_mask_now, la_pull_mask_live) are in la_pull.c. */
 
-void la_pins_drive_mask(uint16_t mask) {
+bool la_pins_drive_mask(uint16_t mask) {
+    bool ok = true;
     for (unsigned la = 1; la <= LA_PINS_COUNT; la++)
-        if (mask & (1u << (la - 1u))) (void)fpga_la_set(la, la_pins_drive(la));
+        if ((mask & (1u << (la - 1u))) && fpga_la_set(la, la_pins_drive(la)) != 0) ok = false;
+    return ok;
 }
 
 bool la_claim_or_error(int conn_id, la_fn_t fn, const uint8_t *las, size_t n, uint32_t free_fns) {
@@ -110,10 +112,15 @@ int la_step_begin(unsigned la, uint32_t steps, uint32_t delay_us, unsigned dir_l
             prev_level = la_pins_level(dir_la);
             la_pins_set_level(dir_la, dir ? 1u : 0u);
         }
-        (void)fpga_la_set(dir_la, dir ? 1 : 0);
     }
-    int rc = fpga_la_step(la, steps, delay_us);
-    if (rc != 0 && rc != -5) {
+    /* Never step in a direction that was not set. */
+    int rc = dir_la ? fpga_la_set(dir_la, dir ? 1 : 0) : 0;
+    bool may_run = false;   /* the step command failed on the way: the FPGA may have taken it */
+    if (rc == 0) {
+        rc = fpga_la_step(la, steps, delay_us);
+        may_run = rc == FPGA_ERR_LINK;
+    }
+    if (rc != 0 && !may_run) {
         if (dir_la) {
             if (plan.claim_dir) {
                 (void)fpga_la_set(dir_la, 2);
@@ -123,6 +130,7 @@ int la_step_begin(unsigned la, uint32_t steps, uint32_t delay_us, unsigned dir_l
             }
         }
         if (rc == -2) bp_note_step_busy(err, cap);
+        else if (rc == FPGA_ERR_LINK) snprintf(err, cap, "the FPGA did not take the command (SPI)");
         else          snprintf(err, cap, "invalid args");
         return rc == -2 ? -2 : -1;
     }
@@ -136,7 +144,7 @@ int la_step_begin(unsigned la, uint32_t steps, uint32_t delay_us, unsigned dir_l
     s_step.claimed_dir  = plan.claim_dir;
     s_step.next_check   = make_timeout_time_us(STEP_BUSY_SETTLE_US);
     if (rc != 0) {   /* the train may run: the pins stay taken until STATUS says it does not */
-        snprintf(err, cap, "la_step failed: the FPGA did not answer");
+        snprintf(err, cap, "the FPGA did not take the command (SPI)");
         return -1;
     }
     return 0;
@@ -178,7 +186,7 @@ void la_pins_on_gateware_reconfigured(void) {
     s_step.active = false;
     la_pins_release_fn(LA_FN_STEP);
     la_pins_release_fn(LA_FN_STEP_DIR);
-    la_pins_drive_mask(la_pins_mask_fn(LA_FN_GPIO));
+    (void)la_pins_drive_mask(la_pins_mask_fn(LA_FN_GPIO));
 }
 
 static bool s_external_profile;
@@ -205,8 +213,7 @@ int command_handler_dig_output(unsigned la, int level) {
         return -2;
     }
     la_pins_claim(LA_FN_GPIO, LA_GPIO_OUTPUT, level ? 1u : 0u, &p, 1);
-    (void)fpga_la_set(la, la_pins_drive(la));
-    return 0;
+    return fpga_la_set(la, la_pins_drive(la)) == 0 ? 0 : -3;
 }
 
 int command_handler_dig_step(unsigned la, uint32_t steps, uint32_t delay_us,
@@ -295,7 +302,10 @@ void handle_gpio(int conn_id, const char *json) {
         send_error(conn_id, err);
         return;
     }
-    la_pins_drive_mask(changed);
+    if (!la_pins_drive_mask(changed)) {
+        send_error(conn_id, "a pin was not set: the FPGA did not take the command (SPI); send it again");
+        return;
+    }
     bp_emit_raw(&e, "{\"status\":\"ok\",\"data\":{\"pins\":");
     la_pins_emit_list(&e, affected, la_pull_mask_live());
     bp_emit_raw(&e, "}}\n");

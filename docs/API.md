@@ -2068,7 +2068,7 @@ Older firmware answers `BP0002` (unknown command): read them from its `status` t
 | `rx_dropped`, `tx_dropped` | integer | Console bytes dropped because a ring was full. |
 | `board_rev_mv` | integer | Raw revision-strap voltage in millivolts (`-1` if not measured). |
 | `uart_rx_frame_error` | boolean | A frame of the current (or last) UART proxy session had a low stop bit (a break, the wrong baud rate, or a byte whose start was missed): its byte was dropped. A device that powers up during the session can set it too. Firmware 4.2.5 or later. |
-| `uart_tx_dropped` | integer | Bytes of the current (or last) UART proxy session that the pod dropped because its 4096-byte send queue was full: the client wrote faster than the baud rate and `tx_gap_us` let them out. Firmware 4.2.5 or later. |
+| `uart_tx_dropped` | integer | Bytes of the current (or last) UART proxy session that the pod dropped because its 4096-byte send queue was full: the client wrote faster than the baud rate and `tx_gap_us` let them out. Also the bytes of a write to the FPGA that failed (firmware 4.2.7 or later). Firmware 4.2.5 or later. |
 | `temp_c` | integer | The MCU die temperature in degrees Celsius, read every 2 s from the internal sensor (about 3 C accuracy). Absent until the first reading. |
 | `vdda_mv` | integer | The MCU analog supply in millivolts, measured against the internal reference every 2 s. Absent until the first reading. |
 | `pvd`, `pvd_trips` | boolean, integer | The MCU's VDD detector (PVD level 6): `pvd` is `true` while VDD is under its threshold, `pvd_trips` counts the trips since boot. It trips when VDD falls under 2.76 V (2.69 to 2.83 V) and clears at 2.86 V (2.78 to 2.94 V); firmware up to 4.0.10 called this 2.85 V. From firmware 4.0.11 an interrupt counts the trips, so short dips count too; before, only a dip that lasted until the next poll did. The console `status` shows temperature, `vdda_mv` and the detector on its `power` line. |
@@ -2372,7 +2372,7 @@ puts back:
 | Condition | Message |
 |---|---|
 | `la_step` without `steps` / `la` / `delay_us` | `"missing steps"` / `"missing la"` / `"missing delay_us"` |
-| `la_step` when the FPGA did not answer | `"la_step failed: the FPGA did not answer"`; the pins stay taken until the pod can tell that no train runs |
+| `la_step` when the FPGA did not answer | `"the FPGA did not take the command (SPI)"`; the pins stay taken until the pod can tell that no train runs |
 | `steps` / `delay_us` not a plain non-negative integer | `"invalid steps"` / `"invalid delay_us"` |
 | `steps` outside 1..65535 (the gateware step counter is 16-bit) | `"steps must be 1..65535 (the step counter is 16-bit): split a longer move into several trains"` |
 | `delay_us` outside 4..65535 | `"delay_us must be 4..65535 (microseconds per half-phase: a step takes 2 x delay_us)"` |
@@ -3023,7 +3023,7 @@ determines initial switched auxiliary outputs. Direct overrides are temporary.
 | `supply` | string | yes (or `efuse`) | — | Which supply to switch: `"5v"`, `"external"`, `"3v3"` or `"1v8"`. |
 | `efuse` | integer | legacy | — | `1` (5v) or `2` (external), the name before `supply`. Not together with `supply` (`BP0091`). |
 | `enabled` | boolean | yes | — | `true` switches the supply on, `false` off. Firmware up to 3.10.13 took `"state":1\|0`. |
-| `delay_ms` | integer | no | `0` | Apply the change after this many milliseconds. `0` = immediately. The command **acks right away** and the supply switches later from the pod's poll loop — so the connection is free to do something else meanwhile (e.g. enter `uart_proxy_start` to capture the target's boot output as it powers up). A new `target_power` for the same supply replaces a still-pending delayed change. |
+| `delay_ms` | integer | no | `0` | Apply the change after this many milliseconds. `0` = immediately. The command **acks right away** and the supply switches later from the pod's poll loop — so the connection is free to do something else meanwhile (e.g. enter `uart_proxy_start` to capture the target's boot output as it powers up). A new `target_power` for the same supply replaces a still-pending delayed change. A delayed switch-off that does not reach the supply switch is tried again until it does (firmware 4.2.7+). |
 | `profile` | string | no | — | The wiring profile the board is powered on with (a name from `wiring_list`). The pod keeps it while the supply is on and `target_status` reports it, so every tool shows which wiring the DUT runs with, whoever turned it on. The tools set the profile's I/O voltage first; the pod does not. Ignored with `enabled` `false`, and for `"3v3"` and `"1v8"`. A bad name is refused with `BP0008`. |
 
 #### Response
@@ -3092,6 +3092,7 @@ No parameters.
 | `efuseN.enabled` | boolean | `true` if the eFuse EN output is currently driven on (firmware up to 3.10.13: `1`/`0`, as `fault` and `valid`). |
 | `efuseN.fault` | boolean | `true` while the eFuse has a confirmed fault: `FLT` held for 30 ms and not reverse-current blocking (below). Firmware before 3.10.1: the `FLT` pin as read. |
 | `efuseN.flt_pin` | integer | `1` if the `FLT` pin is asserted right now (firmware 3.10.1+). |
+| `efuseN.read_ok` | boolean | Only present when it is `false`: the power expander did not answer, so `flt_pin` and `valid` are unknown and reported as `0` and `false`. `enabled` is the last state set, `fault` the last confirmed one (firmware 4.2.7+). |
 | `efuseN.reverse_blocks` | integer | How many times since boot a held `FLT` was reverse-current blocking, not a fault (firmware 3.10.1+). |
 | `efuseN.valid` | boolean | `true` once the eFuse's input supply is valid and its inrush is done (the TPS259470A's `AUXOFF` pin). It is not output power good: no output fault takes it low. |
 | `status_supported` | boolean | `true` — `V`/`FLT` are wired through the power expander. |

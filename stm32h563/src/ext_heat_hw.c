@@ -13,7 +13,12 @@ static bool       s_on;        /* this board has the limit */
 static uint32_t   s_next_ms;
 static bool       s_have_5v;   /* the 5v half of this sample is read */
 static int32_t    s_5v_ma;
+static uint32_t   s_5v_at;     /* when it was read */
 static int32_t    s_last_5v_ma, s_last_ext_ma;   /* the last pair that was read */
+
+/* The two halves of a pair are read in two polls. Further apart than this (something held the worker)
+   they are no pair: a load that moved from one supply to the other in between would count on both. */
+#define EXT_HEAT_PAIR_MS 60u
 
 /* 12 to 27 ms, changing: a load that switches at the sample rate must not show only its peaks, or
    only its lows. */
@@ -70,8 +75,9 @@ bool ext_heat_poll(void)
            expander write (it carries both supplies' bits) switched it back on. */
         s_have_5v = false;
         s_next_ms = now + next_gap();
-        if ((onx || target_power_en_driven(2)) && target_power_enable(2, false) != 0) {
-            s_heat.last_ms = now;   /* still on: no cooling yet */
+        const int driven = onx ? 1 : target_power_en_driven(2);
+        if (driven < 0 || (driven && target_power_enable(2, false) != 0)) {
+            s_heat.last_ms = now;   /* still on, or nobody knows: no cooling yet */
             return true;
         }
         sample(0, 0, now);
@@ -92,10 +98,15 @@ bool ext_heat_poll(void)
         s_next_ms = now + next_gap();
         if (ina238_read_shunt_ua(I2C_ADDR_INA238_INTERNAL, &ua) != 0) { unread(now); return true; }
         s_5v_ma = ua / 1000;
+        s_5v_at = now;
         s_have_5v = true;
         return true;
     }
     s_have_5v = false;
+    if (now - s_5v_at > EXT_HEAT_PAIR_MS) {   /* both now, in one call: waiting again could go on forever */
+        if (ina238_read_shunt_ua(I2C_ADDR_INA238_INTERNAL, &ua) != 0) { unread(now); return true; }
+        s_5v_ma = ua / 1000;
+    }
     if (ina238_read_shunt_ua(I2C_ADDR_INA238_EXTERNAL, &ua) != 0) { unread(now); return true; }
     s_last_5v_ma = s_5v_ma;
     s_last_ext_ma = ua / 1000;

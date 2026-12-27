@@ -169,7 +169,7 @@ static struct {
     uint64_t     next_shunt;
     uint64_t     next_bus;
     uint16_t     last_mv;
-    uint32_t     i2c_errors;
+    uint32_t     i2c_errors, bus_errors;
     pp_stats_t   st;
     pp_decim_t   dec;
     uint8_t     *store;
@@ -247,7 +247,7 @@ int power_profile_start(int efuse, uint32_t rate_hz, uint32_t max_duration_ms,
     s.next_shunt = now + cfg.period_us;   /* the first conversion completes one period after the write */
     s.next_bus   = now + PP_BUS_PERIOD_US;
     s.last_mv    = mv;
-    s.i2c_errors = 0;
+    s.i2c_errors = s.bus_errors = 0;
     pp_stats_init(&s.st);
     LOG_D("[power] profile started: efuse %d, %s, %u Hz (ADC config 0x%04X, %u us), max %u ms, keep %u\n",
            efuse, ina_chip_name(chip), (unsigned)cfg.rate_hz, cfg.adc_config, (unsigned)cfg.period_us,
@@ -334,7 +334,12 @@ void power_profile_poll(void) {
         uint16_t mv = 0;
         int rc = ina238_read_bus_mv(s.addr, &mv);
         s.next_bus = now + PP_BUS_PERIOD_US;
-        if (rc == 0) s.last_mv = mv;
+        if (rc == 0) { s.last_mv = mv; s.bus_errors = 0; }
+        else if (++s.bus_errors >= PP_MAX_I2C_ERRORS) {   /* or the energy would go on with an old voltage */
+            LOG_W("[power] %u consecutive bus-voltage read failures on 0x%02X; stopping the profile\n",
+                   (unsigned)s.bus_errors, s.addr);
+            finish(false);
+        }
         return;   /* one I2C transaction per worker pass */
     }
 

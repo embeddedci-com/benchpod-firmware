@@ -224,21 +224,6 @@ static int can_gpio_init(void)
     return 0;
 }
 
-void can_disable(void)
-{
-    can_transceiver_set(false);
-    if (s_enabled) {
-        HAL_NVIC_DisableIRQ(CAN_IRQn);
-        HAL_FDCAN_Stop(&hfdcan);
-        HAL_FDCAN_DeInit(&hfdcan);
-        s_enabled = false;
-    }
-    s_fd = s_brs = false;
-    s_data_bitrate = 0;
-    can_ring_reset(&s_ring);
-    LOG_D("[can] disabled\n");
-}
-
 /* PLL2 for the CAN FD kernel clock: HSE 25 MHz / 5 = 5 MHz, x80 = 400 MHz VCO,
    Q / 5 = 80 MHz.  Nothing else uses PLL2.  Only the Q output is enabled. */
 static int can_kernel_clock(bool fd)
@@ -261,6 +246,31 @@ static int can_kernel_clock(bool fd)
         pclk.PLL2.PLL2ClockOut    = RCC_PLL2_DIVQ;
     }
     return (clk_sel(&pclk) == HAL_OK) ? 0 : -1;
+}
+
+/* The core stopped and its clocks off: FDCAN back on HSE first, then PLL2. For a failed bring-up too. */
+static void can_core_off(void)
+{
+    HAL_NVIC_DisableIRQ(CAN_IRQn);
+    s_enabled = false;
+    if (__HAL_RCC_FDCAN_IS_CLK_ENABLED()) {
+        (void)HAL_FDCAN_Stop(&hfdcan);
+        (void)HAL_FDCAN_DeInit(&hfdcan);
+        HAL_NVIC_ClearPendingIRQ(CAN_IRQn);
+        __HAL_RCC_FDCAN_CLK_DISABLE();
+    }
+    (void)can_kernel_clock(false);
+    clk_sel_pll2_off();
+    s_fd = s_brs = false;
+    s_data_bitrate = 0;
+}
+
+void can_disable(void)
+{
+    can_transceiver_set(false);
+    can_core_off();
+    can_ring_reset(&s_ring);
+    LOG_D("[can] disabled\n");
 }
 
 int can_configure(uint32_t bitrate, uint32_t data_bitrate, can_mode_t mode, bool term)
@@ -302,7 +312,7 @@ int can_configure(uint32_t bitrate, uint32_t data_bitrate, can_mode_t mode, bool
     can_disable();
 
     /* HSE is already on (PLL1 source). */
-    if (can_kernel_clock(fd) != 0) return -2;
+    if (can_kernel_clock(fd) != 0) goto fail;
     __HAL_RCC_FDCAN_CLK_ENABLE();
     /* DeInit/Init leaves TEC/REC alone (only a peripheral reset or bus-off
        recovery clears them), so one session that ended error passive made the
@@ -331,14 +341,14 @@ int can_configure(uint32_t bitrate, uint32_t data_bitrate, can_mode_t mode, bool
     hfdcan.Init.StdFiltersNbr        = 0;       /* no explicit filters — global accept */
     hfdcan.Init.ExtFiltersNbr        = 0;
     hfdcan.Init.TxFifoQueueMode      = FDCAN_TX_FIFO_OPERATION;
-    if (HAL_FDCAN_Init(&hfdcan) != HAL_OK) return -2;
+    if (HAL_FDCAN_Init(&hfdcan) != HAL_OK) goto fail;
 
     /* Accept every non-matching std/ext frame into RX FIFO0 (no filter table);
        reject remote frames only if the caller never wants them — keep them. */
     if (HAL_FDCAN_ConfigGlobalFilter(&hfdcan,
             FDCAN_ACCEPT_IN_RX_FIFO0, FDCAN_ACCEPT_IN_RX_FIFO0,
             FDCAN_FILTER_REMOTE, FDCAN_FILTER_REMOTE) != HAL_OK) {
-        return -2;
+        goto fail;
     }
 
     /* Transmitter delay compensation: at fast data rates the transceiver loop
@@ -348,29 +358,31 @@ int can_configure(uint32_t bitrate, uint32_t data_bitrate, can_mode_t mode, bool
     if (brs && dt.tdco != 0u) {
         if (HAL_FDCAN_ConfigTxDelayCompensation(&hfdcan, dt.tdco, 0) != HAL_OK ||
             HAL_FDCAN_EnableTxDelayCompensation(&hfdcan) != HAL_OK) {
-            return -2;
+            goto fail;
         }
     }
 
-    if (HAL_FDCAN_Start(&hfdcan) != HAL_OK) return -2;
-
-    /* New-message-in-FIFO0 + bus-off interrupts -> IT0 line (ILS default). */
-    if (HAL_FDCAN_ActivateNotification(&hfdcan,
-            FDCAN_IT_RX_FIFO0_NEW_MESSAGE | FDCAN_IT_BUS_OFF, 0) != HAL_OK) {
-        return -2;
-    }
-    HAL_NVIC_SetPriority(CAN_IRQn, 6, 0);
-    HAL_NVIC_EnableIRQ(CAN_IRQn);
-
-    can_transceiver_set(mode != CAN_MODE_LOOPBACK_INTERNAL);
-    s_enabled      = true;
-    s_mode         = mode;
-    s_bitrate      = bitrate;
-    s_data_bitrate = data_bitrate;
+    /* Everything the interrupt handler uses, before the first frame can arrive. */
     s_fd           = fd;
     s_brs          = brs;
     can_ring_reset(&s_ring);
     s_rx_overflow = 0;
+
+    if (HAL_FDCAN_Start(&hfdcan) != HAL_OK) goto fail;
+
+    /* New-message-in-FIFO0 + bus-off interrupts -> IT0 line (ILS default). */
+    if (HAL_FDCAN_ActivateNotification(&hfdcan,
+            FDCAN_IT_RX_FIFO0_NEW_MESSAGE | FDCAN_IT_BUS_OFF, 0) != HAL_OK) {
+        goto fail;
+    }
+    s_mode         = mode;
+    s_bitrate      = bitrate;
+    s_data_bitrate = data_bitrate;
+    s_enabled      = true;
+    HAL_NVIC_SetPriority(CAN_IRQn, 6, 0);
+    HAL_NVIC_EnableIRQ(CAN_IRQn);
+
+    can_transceiver_set(mode != CAN_MODE_LOOPBACK_INTERNAL);
     can_set_term(term);
 
     LOG_D("[can] up: %lu bit/s mode=%s presc=%lu seg1=%lu seg2=%lu sjw=%lu sp=%lu term=%d\n",
@@ -385,6 +397,10 @@ int can_configure(uint32_t bitrate, uint32_t data_bitrate, can_mode_t mode, bool
                (unsigned long)dt.tdco);
     }
     return 0;
+
+fail:
+    can_core_off();
+    return -2;
 }
 
 /* ---- transmit ------------------------------------------------------------ */

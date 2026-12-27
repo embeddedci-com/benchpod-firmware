@@ -35,6 +35,9 @@
 
 #define STATUS_PERIOD_US   2000u     /* write-log watch per target */
 #define TICK_PERIOD_US     100000u   /* time-driven rebuild (expressions of t, states) */
+#define RETRY_US           10000u    /* a load or config the gateware did not take: again after this */
+#define ANALOG_RETRY_US    100000u
+#define VERIFY_GAP_US      4000u     /* no look at the log for longer: 256 I2C writes could have passed (5.8 ms at 400 kHz) */
 #define CATCHUP_MAX_US     50000u    /* a timer this far behind restarts instead of bursting */
 
 typedef struct {
@@ -74,12 +77,15 @@ typedef struct {
     uint8_t    addr7;
     uint8_t    wr_seen;
     bool       log_gap;       /* log entries were lost: the image must be read back */
-    bool       reload;        /* a load failed: the next one writes the whole image */
     uint32_t   writes, log_lost, rebuilds;
     int16_t    last_at;
     uint8_t    last_val;
     bool       dirty;
     uint64_t   next_status_us, next_tick_us;
+    bool       resync;        /* a load failed: the gateware's image is not `live` */
+    bool       reconfig;      /* a config failed: send it again */
+    bool       verify;        /* the 8-bit write counter may have wrapped: compare the images */
+    uint64_t   retry_us, last_status_us;
     /* data ready */
     bool       drdy_pin;
     uint8_t    drdy_on;       /* 0 conversion, 1 sample, 2 rate */
@@ -101,7 +107,7 @@ typedef struct {
     /* analog */
     sm_out_t   out;
     double     out_max, out_last;
-    bool       out_set;
+    bool       out_set, out_failed;
     /* common */
     sm_pins_t  pins;
     uint64_t   t0_us;
@@ -110,6 +116,9 @@ typedef struct {
 
 static sm_inst_t *s_slot[SM_MAX_INST];
 static bool s_rearm;
+static bool s_pinmap_retry;
+static uint64_t s_pinmap_at;
+static bool s_in_seq;   /* a timed sequence's tick: no image compare, it costs time the plan does not have */
 
 /* one upload at a time */
 static struct {
@@ -353,7 +362,12 @@ static void pinmap_update(void) {
             codes[p->tx - 1] = EMU_PIN_UART2_TX;
         }
     }
-    (void)fpga_emu_pinmap(codes);
+    const bool was = s_pinmap_retry;
+    s_pinmap_retry = fpga_emu_pinmap(codes) != 0 && sensor_port_image() == 2;
+    if (s_pinmap_retry) {
+        s_pinmap_at = sensor_port_now_us() + RETRY_US;
+        if (!was) LOG_W("[sensor] the gateware did not take the pin map: trying again\n");
+    }
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -378,12 +392,16 @@ static bool engine_fault(sd_fault_type_t t) {
 static bool ro_bit(const sm_inst_t *s, unsigned a) { return (s->ro[a >> 3] >> (a & 7u)) & 1u; }
 
 /* Load the changed bytes back, as runs, so bytes nobody changed are never rewritten. */
+static void load_failed(sm_inst_t *s) {
+    if (!s->resync) LOG_W("[sensor] %s: a register load failed, loading the whole image again\n", s->name);
+    s->resync = true;
+    s->retry_us = sensor_port_now_us() + RETRY_US;
+}
 static int load_changed(sm_inst_t *s, const uint8_t changed[SD_REGIMAGE / 8], bool all) {
     int rc = 0;
-    if (all || s->reload) {
+    if (all) {
         rc = fpga_emu_load_regs(s->target, 0, s->live, SD_REGIMAGE);
-        s->reload = rc != 0;
-        if (rc != 0) s->dirty = true;   /* again at the next poll */
+        if (rc != 0) load_failed(s);
         return rc;
     }
     unsigned a = 0;
@@ -394,7 +412,7 @@ static int load_changed(sm_inst_t *s, const uint8_t changed[SD_REGIMAGE / 8], bo
         if (fpga_emu_load_regs(s->target, (uint8_t)a, &s->live[a], b - a + 1) != 0) rc = -1;
         a = b + 1;
     }
-    if (rc != 0) { s->reload = true; s->dirty = true; }
+    if (rc != 0) load_failed(s);
     return rc;
 }
 
@@ -425,7 +443,7 @@ static int regs_rebuild(sm_inst_t *s, uint64_t now) {
     memcpy(s->live, img, SD_REGIMAGE);
     s->rebuilds++;
     s->dirty = false;
-    int rc = (r.reset || r.n_changed || s->reload) ? load_changed(s, r.changed, r.reset) : 0;
+    int rc = (r.reset || r.n_changed) ? load_changed(s, r.changed, r.reset) : 0;
     drdy_fifo_eval(s);
     return rc;
 }
@@ -450,12 +468,33 @@ static int read_image(const sm_inst_t *s, uint8_t img[SD_REGIMAGE]) {
     return -1;
 }
 
-/* The DUT's writes since the last poll, from the write log. */
-static void regs_writes(sm_inst_t *s, uint64_t now) {
+/* The write counter has 8 bits: after a long gap (a capture held the worker) it can have gone round, and
+   the difference is then too small.  True when the gateware's image is not `live` plus the logged writes.
+   I2C only: an SPI target's image can be read only while its chip select is high (read_image). */
+static bool writes_missed(sm_inst_t *s, uint8_t wr, uint8_t n) {
+    uint8_t img[SD_REGIMAGE], pairs[2 * FPGA_EMU_LOG_ENTRIES], wr2 = 0, flags = 0;
+    if (n && fpga_emu_read_log(s->target, (uint8_t)(s->wr_seen % FPGA_EMU_LOG_ENTRIES), n, pairs) != 0) return false;
+    if (fpga_emu_read_regs(s->target, 0, img, SD_REGIMAGE) != 0) return false;
+    if (fpga_emu_status(s->target, &flags, &wr2) != 0 || wr2 != wr) return false;   /* written meanwhile: next poll */
+    s->verify = false;
+    for (unsigned a = 0; a < SD_REGIMAGE; a++) {
+        uint8_t want = s->live[a];
+        if (!ro_bit(s, a)) for (unsigned k = 0; k < n; k++) if (pairs[2 * k] == a) want = pairs[2 * k + 1];
+        if (img[a] != want) return true;
+    }
+    return false;
+}
+
+/* The DUT's writes since the last poll, from the write log. 0: `live` has them all. */
+static int regs_writes(sm_inst_t *s, uint64_t now) {
     uint8_t flags = 0, wr = 0;
-    if (fpga_emu_status(s->target, &flags, &wr) != 0) return;
-    uint8_t n = (uint8_t)(wr - s->wr_seen);
-    if (n == 0 && !s->log_gap) return;
+    if (fpga_emu_status(s->target, &flags, &wr) != 0) return -1;
+    if (s->last_status_us && now - s->last_status_us > VERIFY_GAP_US && s->kind == SD_KIND_I2C) s->verify = true;
+    s->last_status_us = now;
+    unsigned n = (uint8_t)(wr - s->wr_seen);
+    /* resync: the images differ for another reason */
+    if (s->verify && !s->resync && !s->log_gap && !s_in_seq && n <= FPGA_EMU_LOG_ENTRIES && writes_missed(s, wr, (uint8_t)n)) n += 256u;
+    if (n == 0 && !s->log_gap) return 0;
     uint8_t img[SD_REGIMAGE];
     uint8_t changed[SD_REGIMAGE / 8] = { 0 };
     bool reset = false;
@@ -465,21 +504,21 @@ static void regs_writes(sm_inst_t *s, uint64_t now) {
     if (n > FPGA_EMU_LOG_ENTRIES || s->log_gap) {
         /* Entries were lost: take the whole image the DUT sees and run the rules once with
            `written` = -1 (they only know that something was written). */
+        if (read_image(s, img) != 0) { s->log_gap = true; return -1; }   /* the next poll tries again, whatever the count says */
+        s->log_gap = false;
+        memcpy(s->live, img, SD_REGIMAGE);
         if (n > FPGA_EMU_LOG_ENTRIES) s->log_lost += (uint32_t)n - FPGA_EMU_LOG_ENTRIES;
         s->writes += n;
         s->wr_seen = wr;
-        s->log_gap = true;                       /* until the image was read, whatever the count says */
-        if (read_image(s, img) != 0) return;     /* again at the next poll */
-        s->log_gap = false;
-        memcpy(s->live, img, SD_REGIMAGE);
-        if (sd_regs_after_write(s->in, s->live, -1, -1, img, &r) != SD_OK) return;
+        s->verify = false;
+        if (sd_regs_after_write(s->in, s->live, -1, -1, img, &r) != SD_OK) return 0;
         memcpy(s->live, img, SD_REGIMAGE);
         (void)load_changed(s, r.changed, r.reset);
         drdy_fifo_eval(s);
-        return;
+        return 0;
     }
     uint8_t pairs[2 * FPGA_EMU_LOG_ENTRIES];
-    if (fpga_emu_read_log(s->target, (uint8_t)(s->wr_seen % FPGA_EMU_LOG_ENTRIES), n, pairs) != 0) return;
+    if (fpga_emu_read_log(s->target, (uint8_t)(s->wr_seen % FPGA_EMU_LOG_ENTRIES), (uint8_t)n, pairs) != 0) return -1;
     s->wr_seen = wr;
     sd_bus_info_t bi;
     bool word = sd_bus_info(s->in, &bi) == SD_OK && bi.register_bytes == 2;
@@ -507,6 +546,7 @@ static void regs_writes(sm_inst_t *s, uint64_t now) {
     (void)load_changed(s, changed, reset);
     s->rebuilds++;
     drdy_fifo_eval(s);
+    return 0;
 }
 
 /* Attributes and conversion times from the definition's bus info and commands. */
@@ -606,6 +646,15 @@ static int regs_config(sm_inst_t *s, bool enable) {
     return fpga_emu_i2c_config(a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]);
 }
 
+/* The config of a running instance; the poll sends one the gateware did not take again. */
+static void regs_reconfig(sm_inst_t *s) {
+    const bool was = s->reconfig;
+    s->reconfig = regs_config(s, true) != 0;
+    if (!s->reconfig) return;
+    s->retry_us = sensor_port_now_us() + RETRY_US;
+    if (!was) LOG_W("[sensor] %s: the gateware did not take the configuration: trying again\n", s->name);
+}
+
 /* Configure the gateware for an instance: image, attributes, times, config. */
 static int regs_arm(sm_inst_t *s, bool power_on) {
     if (power_on) {
@@ -633,8 +682,8 @@ static int regs_arm(sm_inst_t *s, bool power_on) {
     uint8_t flags = 0, wr = 0;
     if (rc == 0) rc = fpga_emu_status(s->target, &flags, &wr);
     s->wr_seen = wr;
-    s->log_gap = s->reload = false;
-    s->next_status_us = s->next_tick_us = 0;
+    s->next_status_us = s->next_tick_us = s->last_status_us = 0;
+    s->resync = s->reconfig = s->verify = s->log_gap = false;
     return rc;
 }
 
@@ -770,10 +819,17 @@ static void uart_poll(sm_inst_t *s, uint64_t now) {
 static int analog_apply(sm_inst_t *s, bool force, char *err, size_t cap) {
     double v = 0;
     if (sd_analog_eval(s->in, 0.0, &v) != SD_OK) { engine_err(err, cap, "analog value", s->in); return -1; }
-    s->dirty = false;
-    if (!force && s->out_set && fabs(v - s->out_last) < 1e-9) return 0;
+    if (!force && s->out_set && fabs(v - s->out_last) < 1e-9) { s->dirty = false; return 0; }
     char m[SM_ERR_MAX];
-    if (sensor_port_analog_set(s->out, v, s->out_max, m, sizeof(m)) != 0) { seterr(err, cap, "%s", m); return -1; }
+    if (sensor_port_analog_set(s->out, v, s->out_max, force, m, sizeof(m)) != 0) {
+        s->dirty = true;          /* the poll tries again */
+        s->out_set = s->running;  /* what is out is unknown, but a running output is still ours to release */
+        s->out_last = NAN;
+        s->next_tick_us = sensor_port_now_us() + ANALOG_RETRY_US;
+        seterr(err, cap, "%s", m);
+        return -1;
+    }
+    s->dirty = false;
     s->out_last = v;
     s->out_set = true;
     return 0;
@@ -834,7 +890,7 @@ void sm_reset(void) {
     upload_drop();
     sensor_port_free(s_stim.prog);
     memset(&s_stim, 0, sizeof(s_stim));
-    s_rearm = false;
+    s_rearm = s_pinmap_retry = false;
     la_pins_set_owner_namer(sm_slot_name);
 }
 
@@ -1142,6 +1198,8 @@ SM_COLD int sm_start(const char *inst, const sm_start_req_t *req, bp_emit_t *e, 
         s->u->rng = 0x2545F491u ^ (uint32_t)s->t0_us;
         rc = uart_arm(s);
     } else if (s->kind == SD_KIND_ANALOG) {
+        s->next_tick_us = 0;
+        s->out_failed = false;
         rc = analog_apply(s, true, err, cap);
         if (rc) return -1;
     }
@@ -1192,7 +1250,7 @@ int sm_set(const char *inst, unsigned n, const char *const keys[], const double 
 /* config false: a timed sequence's step wrote the config already (sm_seq_fault_post). */
 static void bus_faults_changed_cfg(sm_inst_t *s, bool config) {
     if (!s->running) return;
-    if (config && is_regs(s)) (void)regs_config(s, true);
+    if (config && is_regs(s)) regs_reconfig(s);
     s->dirty = true;
 }
 static void bus_faults_changed(sm_inst_t *s) { bus_faults_changed_cfg(s, true); }
@@ -1525,6 +1583,7 @@ static void poll_one(sm_inst_t *s, uint64_t now);
 void sm_poll(void) {
     bool any = false;
     for (unsigned i = 0; i < SM_MAX_INST; i++) if (s_slot[i] && s_slot[i]->running) { any = true; break; }
+    if (s_pinmap_retry && sensor_port_now_us() >= s_pinmap_at) pinmap_update();
     if (!any && !s_up.active) return;   /* idle: a few loads, no SPI, no clock read */
     uint64_t now = sensor_port_now_us();
     if (s_up.active && now - s_up.last_us > (uint64_t)SM_CHUNK_IDLE_MS * 1000u) {
@@ -1587,7 +1646,9 @@ int sm_seq_tick(unsigned n, const uint8_t *slot, const uint8_t *pidx, const doub
     drdy_stepped(stepped);
     bool any = false;
     for (unsigned i = 0; i < SM_MAX_INST; i++) if (s_slot[i] && s_slot[i]->running) { any = true; break; }
+    s_in_seq = true;
     if (any) poll_insts(sensor_port_now_us());
+    s_in_seq = false;
     return rc;
 }
 
@@ -1612,22 +1673,30 @@ static void poll_one(sm_inst_t *s, uint64_t now) {
     if (is_regs(s)) {
         if (now >= s->next_status_us) {
             s->next_status_us = now + STATUS_PERIOD_US;
-            regs_writes(s, now);
+            /* The whole image again after a failed load, once the DUT's own writes are in it. */
+            if (regs_writes(s, now) == 0 && s->resync && now >= s->retry_us) {
+                if (fpga_emu_load_regs(s->target, 0, s->live, SD_REGIMAGE) == 0) s->resync = false;
+                else s->retry_us = now + RETRY_US;
+            }
         }
+        if (s->reconfig && now >= s->retry_us) regs_reconfig(s);
         if (now >= s->next_tick_us) { s->next_tick_us = now + TICK_PERIOD_US; s->dirty = true; }
         if (s->has_fifo) fifo_poll(s, now);
         if (s->dirty) (void)regs_rebuild(s, now);
         if (s->drdy_changed) {
             s->drdy_changed = false;
-            (void)regs_config(s, true);
+            regs_reconfig(s);
             if (!s->drdy_en && s->kind == SD_KIND_I2C) (void)fpga_emu_drdy(s->target, false);   /* release a held level */
         }
         drdy_poll(s, now);
     } else if (s->kind == SD_KIND_UART) {
         uart_poll(s, now);
-    } else if (s->kind == SD_KIND_ANALOG && s->dirty) {
+    } else if (s->kind == SD_KIND_ANALOG && s->dirty && now >= s->next_tick_us) {
         char m[SM_ERR_MAX];
-        if (analog_apply(s, false, m, sizeof(m)) != 0) LOG_I("[sensor] %s: %s\n", s->name, m);
+        const bool failed = analog_apply(s, false, m, sizeof(m)) != 0;
+        if (failed && !s->out_failed) LOG_W("[sensor] %s: %s (trying again)\n", s->name, m);
+        if (failed) s->next_tick_us = now + ANALOG_RETRY_US;
+        s->out_failed = failed;
     }
 }
 

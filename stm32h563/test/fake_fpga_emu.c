@@ -25,6 +25,7 @@ void fake_advance_us(uint64_t us) { g_fpga.now_us += us; }
 int fpga_emu_i2c_config(uint8_t t, uint8_t addr7, uint8_t sda_w, uint8_t scl_w, uint8_t flags, uint8_t page,
                         uint8_t busy_mask, uint8_t drdy) {
     if (g_fpga.image != 2 || t > 3) return -1;
+    if (g_fpga.fail_configs) { g_fpga.fail_configs--; return -1; }
     fake_target_t *x = &g_fpga.t[t];
     x->addr7 = addr7; x->sda = sda_w; x->scl = scl_w; x->flags = flags; x->page = page; x->mask = busy_mask; x->drdy = drdy;
     x->configs++;
@@ -81,7 +82,7 @@ int fpga_emu_read_log(uint8_t t, uint8_t first, uint8_t n, uint8_t *pairs) {
 }
 int fpga_emu_times(uint8_t t, uint8_t i, uint16_t us) { if (t > 3 || i > 3) return -1; g_fpga.t[t].times[i] = us; return 0; }
 int fpga_emu_drdy(uint8_t t, bool a) { if (t > 3) return -1; if (a) g_fpga.t[t].drdy_asserts++; else g_fpga.t[t].drdy_deasserts++; return 0; }
-int fpga_emu_pinmap(const uint8_t codes[14]) { memcpy(g_fpga.pinmap, codes, 14); return 0; }
+int fpga_emu_pinmap(const uint8_t codes[14]) { if (g_fpga.fail_pinmaps) { g_fpga.fail_pinmaps--; return -1; } memcpy(g_fpga.pinmap, codes, 14); return 0; }
 int fpga_emu_config(uint8_t w, bool flush) { g_fpga.dr_width = w; if (flush) { g_fpga.fifo_len = 0; g_fpga.fifo_flushes++; } return 0; }
 int fpga_emu_fifo_write(const uint8_t *d, size_t n) {
     for (size_t i = 0; i < n; i++) {
@@ -274,8 +275,9 @@ int  sensor_port_load_emulation(char *err, size_t cap) {
     return 0;
 }
 bool sensor_port_dac_running(void) { return g_fpga.dac_running; }
-int  sensor_port_analog_set(sm_out_t out, double v, double max_v, char *err, size_t cap) {
-    (void)max_v; (void)err; (void)cap;
+int  sensor_port_analog_set(sm_out_t out, double v, double max_v, bool force, char *err, size_t cap) {
+    (void)max_v; (void)force;
+    if (g_fpga.fail_analog) { g_fpga.fail_analog--; snprintf(err, cap, "dac set failed"); return -1; }
     g_fpga.analog_out = out; g_fpga.analog_value = v; g_fpga.analog_sets++;
     return 0;
 }
