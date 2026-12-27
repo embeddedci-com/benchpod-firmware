@@ -319,6 +319,11 @@ firmware = "4.2.6"
 gateware = 78
 date = "2026-12-25"
 
+[[releases]]
+firmware = "4.2.7"
+gateware = 79
+date = "2026-12-27"
+
 [features.gpio]
 rev = 1
 firmware = "3.9.2"
@@ -1338,7 +1343,7 @@ note = "uart_proxy_start tx_gap_us, 0 to 1 s: the pod keeps the line idle at lea
 
 [features.capture_rate]
 rev = 50
-firmware = "next"
+firmware = "4.2.7"
 dated = "code"
 docs = "API.md#capture--adc-snapshot"
 note = "The capture reply gives adc_sample_rate_hz, the rate it ran at in whole Hz, as capture_dual does. While a control loop reads the ADC (gateware v79) a slower capture may run up to 1% off the requested rate."

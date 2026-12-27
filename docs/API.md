@@ -574,7 +574,7 @@ Chunked JSON array (see [Chunked data](#chunked-data-multi-packet-responses)):
 {"status":"chunk", "data":[33270,33501,...], "more":false}\n
 ```
 
-Each sample is an unsigned 16-bit ADC count (see [ADC sample values](#adc-sample-values)). `adc_sample_rate_hz` is the rate the capture ran at, in whole Hz (firmware after 4.2.6).
+Each sample is an unsigned 16-bit ADC count (see [ADC sample values](#adc-sample-values)). `adc_sample_rate_hz` is the rate the capture ran at, in whole Hz (firmware 4.2.7+).
 
 #### Examples
 
