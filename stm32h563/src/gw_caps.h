@@ -56,6 +56,7 @@ typedef struct {
     bool uart_tx_gap;          /* UART_TX_GAP_MIN_GW         v78 */
     bool adc_decim;            /* ADC_DECIM_MIN_GW           v79, and an image with the control loop */
     bool adc_rate;             /* ADC_RATE_MIN_GW            v79 */
+    bool emu_spi_since;        /* EMU_SPI_SINCE_MIN_GW       v79 */
     bool jtag_gw;              /* JTAG_MIN_GW                v61 (some image has it) */
     bool module_lines_low;     /* MODULE_LINES_LOW_MIN_GW    v69 */
     /* ---- the running image (FPGA_FEATURES bits, gateware v22+) ---- */

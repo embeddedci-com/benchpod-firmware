@@ -654,6 +654,7 @@ size_t fpga_swd_feed_exact(const uint8_t *in, size_t len,
 #define BUS_MASTERS_SPLIT_MIN_GW 65u  /* v65: the emulation image has no bus masters (FPGA_FEATURE_BUS_MASTERS) */
 #define ADC_DECIM_MIN_GW    79u   /* v79: ADC_DECIM, a capture stores one of every n conversions (loop image) */
 #define ADC_RATE_MIN_GW     79u   /* v79: ADC_RATE, the free-running ADC's rate without a capture (every image) */
+#define EMU_SPI_SINCE_MIN_GW 79u  /* v79: the SPI target's I2C_STATUS flags EMU_ST_CS_SEEN and EMU_ST_WRAPS */
 #define STROBE_MIN_GW       70u   /* v70: STROBE_ARM / STROBE_STATUS / STROBE_EDGE, FPGA_FEATURE_STROBE */
 #define STROBE_EDGE_BUSY_MIN_GW 71u   /* v71: STROBE_EDGE bit 6 keeps the edge's timestamp, BUSY shows the latch */
 

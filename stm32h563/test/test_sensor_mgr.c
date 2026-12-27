@@ -592,6 +592,122 @@ static void test_analog(void) {
     sm_reset();
 }
 
+/* ---- more SPI writes than the 8-bit count can tell --------------------------------------- */
+
+static bool spi_bus(const char *want) {
+    return run("{\"cmd\":\"sensor_status\",\"instance\":\"w\"}") && strstr(g_reply, want);
+}
+/* n writes to 64.., the last 64 of them v, v + 1, ... */
+static void spi_burst(unsigned n, uint8_t v) {
+    for (unsigned i = 0; i < n; i++) {
+        uint8_t b = (uint8_t)(v + ((i + 64u - n % 64u) & 63u));
+        fake_spi_write((uint8_t)(64 + ((i + 64u - n % 64u) & 63u)), &b, 1);
+    }
+}
+/* The pod's own image has the burst: a full load after a reconfiguration brings it back. */
+static bool pod_has(uint8_t v) {
+    fake_target_t *x = &g_fpga.t[4];
+    memset(x->regs, 0, 256);
+    sm_on_gateware_reconfigured();
+    poll_ms(2);
+    for (unsigned i = 0; i < 64; i++) if (x->regs[64 + i] != (uint8_t)(v + i)) return false;
+    return x->regs[0] == 17;
+}
+
+static void test_spi_write_wraps(void) {
+    const char *def = "{\"format\":1,\"kind\":\"spi\",\"name\":\"w\",\"params\":[{\"key\":\"v\",\"min\":0,\"max\":255,\"default\":17}],"
+                      "\"spi\":{\"mode\":0},\"registers\":[{\"at\":0,\"u8\":\"v\"},{\"at\":64,\"u8\":0}]}";
+    const char *start = "{\"cmd\":\"sensor_start\",\"instance\":\"w\",\"pins\":{\"sclk\":5,\"mosi\":6,\"miso\":7,\"cs\":8}}";
+    char want[64];
+    fresh();
+    g_fpga.image = 2;
+    g_fpga.gw = 79;
+    CHECK(define_text("w", def, strlen(def)), "define: %s", g_err);
+    CHECK(run(start), "start: %s", g_err);
+    poll_ms(5);
+
+    static const unsigned n[] = { 32, 33, 255, 256, 257, 260, 288, 511, 512, 700, 767 };
+    unsigned total = 0, lost = 0;
+    for (unsigned k = 0; k < sizeof(n) / sizeof(n[0]); k++) {
+        spi_burst(n[k], (uint8_t)(10 * k + 1));
+        total += n[k];
+        lost += n[k] > 32 ? n[k] - 32 : 0;
+        poll_ms(3);
+        snprintf(want, sizeof(want), "\"writes\":%u,", total);
+        CHECK(spi_bus(want), "%u writes: want %s in %s", n[k], want, g_reply);
+        snprintf(want, sizeof(want), "\"log_lost\":%u", lost);
+        CHECK(spi_bus(want), "%u writes: want %s in %s", n[k], want, g_reply);
+        if (n[k] >= 64) CHECK(pod_has((uint8_t)(10 * k + 1)), "%u writes: the image", n[k]);
+    }
+    /* three times round and more: at least that many are counted, the image is right */
+    spi_burst(5000, 0x33);
+    poll_ms(3);
+    CHECK(pod_has(0x33), "5000 writes: the image");
+
+    /* CS stays low for a while after the burst: nothing stale gets in, no value is lost meanwhile */
+    spi_burst(256, 0x44);
+    g_fpga.spi_cs_low = 1000;
+    poll_ms(4);
+    CHECK(g_fpga.spi_cs_low > 0 && g_fpga.spi_cs_low < 1000, "CS still low: %u", g_fpga.spi_cs_low);
+    run("{\"cmd\":\"sensor_set\",\"instance\":\"w\",\"values\":{\"v\":99}}");
+    poll_ms(2);
+    CHECK(g_fpga.t[4].regs[0] == 99 && g_fpga.t[4].regs[64 + 9] == 0x44 + 9, "a value set meanwhile arrives");
+    run("{\"cmd\":\"sensor_set\",\"instance\":\"w\",\"values\":{\"v\":17}}");
+    /* a load that failed is not repeated from an image that misses the DUT's writes */
+    g_fpga.fail_loads = 1;
+    poll_ms(4);
+    CHECK(g_fpga.fail_loads == 0 && g_fpga.spi_cs_low > 0 && g_fpga.t[4].regs[64 + 9] == 0x44 + 9, "no stale image goes out");
+    g_fpga.spi_cs_low = 3;
+    poll_ms(120);
+    CHECK(pod_has(0x44), "read once CS was high");
+
+    /* the DUT's transfers fall into the read-back: those parts are read again */
+    spi_burst(260, 0x55);
+    g_fpga.spi_cs_pulses = 3;
+    poll_ms(3);
+    CHECK(g_fpga.spi_cs_pulses == 0 && pod_has(0x55), "read again after a transfer");
+    spi_burst(260, 0x66);
+    g_fpga.spi_cs_pulses = 40;                 /* over more than one poll */
+    poll_ms(2);
+    CHECK(g_fpga.spi_cs_pulses > 0, "still busy");
+    poll_ms(12);
+    CHECK(g_fpga.spi_cs_pulses == 0 && pod_has(0x66), "and by a later poll");
+
+    /* the status that had the flag gets lost: the image is read all the same */
+    spi_burst(256, 0x77);
+    g_fpga.fail_status = 1;
+    poll_ms(6);
+    CHECK(g_fpga.fail_status == 0 && pod_has(0x77), "a lost status");
+
+    /* the second run starts from its own count */
+    run("{\"cmd\":\"sensor_stop\",\"instance\":\"w\"}");
+    spi_burst(300, 1);
+    CHECK(define_text("w", def, strlen(def)), "define again: %s", g_err);
+    CHECK(run(start), "again: %s", g_err);
+    poll_ms(5);
+    CHECK(spi_bus("\"writes\":0,") && spi_bus("\"log_lost\":0"), "second run: %s", g_reply);
+    spi_burst(256, 0x21);
+    poll_ms(3);
+    CHECK(spi_bus("\"writes\":256,") && spi_bus("\"log_lost\":224") && pod_has(0x21), "second run: %s", g_reply);
+    sm_reset();
+
+    /* gateware 78: no flags; 256 writes stay unseen as before, up to 255 are found */
+    fresh();
+    g_fpga.image = 2;
+    g_fpga.gw = 78;
+    CHECK(define_text("w", def, strlen(def)), "define: %s", g_err);
+    CHECK(run(start), "start: %s", g_err);
+    poll_ms(5);
+    spi_burst(255, 0x31);
+    g_fpga.spi_cs_low = 2;
+    poll_ms(6);
+    CHECK(spi_bus("\"writes\":255,") && spi_bus("\"log_lost\":223") && pod_has(0x31), "v78: %s", g_reply);
+    spi_burst(256, 0x41);
+    poll_ms(3);
+    CHECK(spi_bus("\"writes\":255,"), "v78 cannot tell: %s", g_reply);
+    sm_reset();
+}
+
 /* ---- reply sizes ------------------------------------------------------------------------- */
 
 static void test_reply_sizes(void) {
@@ -782,6 +898,7 @@ int main(void) {
     test_seq_faults();
     test_seq_stim();
     test_analog();
+    test_spi_write_wraps();
     test_reply_sizes();
     test_out_of_memory();
     test_compile_refused();

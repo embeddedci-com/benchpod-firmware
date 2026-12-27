@@ -71,6 +71,9 @@
 #define EMU_ST_ENABLED  0x80u
 #define EMU_ST_BUSY     0x40u   /* converting; the SPI target: the DUT holds CS low */
 #define EMU_ST_DRDY     0x20u
+/* The SPI target's, gateware v79 (gw_caps emu_spi_since). Both count from the last status read. */
+#define EMU_ST_CS_SEEN  0x10u   /* the DUT held CS low at some time */
+#define EMU_ST_WRAPS    0x03u   /* times wr_count went round; 3 = three or more */
 
 /* UART2_STATUS flags. */
 #define EMU_U2_RX_AVAIL_HI 0x01u

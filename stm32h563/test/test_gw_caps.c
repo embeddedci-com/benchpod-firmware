@@ -52,6 +52,7 @@ static void test_versions(void)
         GATE(uart_config2, UART_CONFIG2_MIN_GW);
         GATE(uart_tx_gap, UART_TX_GAP_MIN_GW);
         GATE(adc_rate, ADC_RATE_MIN_GW);
+        GATE(emu_spi_since, EMU_SPI_SINCE_MIN_GW);
         CHECK(!c.adc_decim, "v%u adc_decim without the loop image", v);
         CHECK(gw_caps_for((uint8_t)v, FPGA_FEATURE_CONTROL_LOOP).adc_decim == (v >= ADC_DECIM_MIN_GW), "v%u adc_decim", v);
 #undef GATE
