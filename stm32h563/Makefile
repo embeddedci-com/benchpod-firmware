@@ -624,6 +624,12 @@ COLD_OS_OBJS3 := stm32h5xx_hal_pka pka_ecc stm32h5xx_hal_rcc eth_diag \
                  utils lexer expression units minimal ieee488 error fifo \
                  stm32h5xx_hal_flash stm32h5xx_hal_flash_ex stm32h5xx_hal main la_pull pull_exp dap_id command_handler_prog esp_dut_flash
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS3))): CFLAGS += -Os
+# And (2026-12-27, for the failed-transfer handling): the J1 supplies, reference, profile and setup, module power, the
+# USB-C reading, CAN bit timing, the input alert and the board revision straps: per command or a slow poll.
+COLD_OS_OBJS4 := dut_supply vref_out j1_apply j1_profile module_power usb_cc can_timing input_alert_hw board_rev
+$(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS4))): CFLAGS += -Os
+# The EMC test build's own files (never released): its page, its log and its activity loop, which steps every few ms.
+$(addprefix $(BUILD_DIR)/,emi_test.o emi_log.o emi_http.o): CFLAGS += -Os
 # And (2026-12-10, 5c-0: internal flash for the 5c executor): the Wi-Fi bridge's control-channel codec and its
 # HMAC (bwp*, hmac_sha256: hello, status, settings; wifi_bridge*.c around them is -Os already), the rail
 # profile sampler (power_profile: paced by its I2C reads), the XSPI HAL (PSRAM and W25Q transfer setup; the
