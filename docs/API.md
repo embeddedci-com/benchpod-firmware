@@ -4134,8 +4134,12 @@ as set); `faults`, a list of objects with `type`, the fields it was given (`para
 `mask`, `rate_hz`), `"stimulus":true` when a stimulus switched it on, and `left_s` (null: until
 cleared). I2C/SPI `bus`: `writes` (the DUT's data bytes), `transfers` (always `null`: the v54
 gateware counts written bytes, not transfers), `log_lost` (writes that happened while more than 32
-were pending, so the rules saw them only as "something was written"), `last_write`, `drdy` (asserts
-the firmware sent), `fifo_frames` and `fifo_drops`. UART `bus`: `sent_bytes`, `received_bytes`,
+were pending, so the rules saw them only as "something was written"; the pod then reads the DUT's
+registers back, for an SPI sensor once chip select stays high for about 0.1 ms), `last_write`, `drdy` (asserts
+the firmware sent), `fifo_frames` and `fifo_drops`. The pod can be busy for a while, for example
+during a long capture. With gateware v79 an SPI sensor notices any number of writes in that time and
+`writes` is exact up to 767 of them, a lower limit above that; older gateware can miss them
+when there were 256 or more. UART `bus`: `sent_bytes`, `received_bytes`,
 `messages`, `answers`, `overruns` (a message or answer due while the last one was still going out:
 the baud rate is too low for the rate and the messages), `dropped` (the `drop` fault), `late`
 (epochs skipped because the pod was busy when they fell due, for example during a long capture:
