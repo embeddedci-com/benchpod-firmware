@@ -56,7 +56,8 @@ bool sensor_port_dac_running(void);
 
 /* Drive an analog output: volts on the DAC (the path picked from max_v: 3v3, 5v or 12v), or
    milliamps on the 4-20 mA output. 0 ok, <0 with err. */
-int  sensor_port_analog_set(sm_out_t out, double value, double max_v, char *err, size_t cap);
+/* force: write it even when the DAC already holds this code. */
+int  sensor_port_analog_set(sm_out_t out, double value, double max_v, bool force, char *err, size_t cap);
 /* The instance on that output stopped: the DAC stops, the current loop goes to 4 mA. */
 void sensor_port_analog_release(sm_out_t out);
 /* The 4-20 mA output shares the DAC with the voltage outputs (no quad DAC): true. */

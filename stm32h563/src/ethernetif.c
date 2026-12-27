@@ -245,7 +245,8 @@ static void low_level_init(struct netif *netif)
   EthHandle.Init.RxBuffLen = ETH_RX_BUFFER_SIZE;
 
   /* configure ethernet peripheral (GPIOs, clocks, MAC, DMA) */
-  HAL_ETH_Init(&EthHandle);
+  /* Failed (no reference clock yet): the first link-up tries again (eth_prepare_start). */
+  s_eth_stopped = HAL_ETH_Init(&EthHandle) != HAL_OK;
 
   /* set MAC hardware address length */
   netif->hwaddr_len = ETH_HWADDR_LEN;

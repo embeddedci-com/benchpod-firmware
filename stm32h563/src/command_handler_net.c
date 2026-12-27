@@ -20,6 +20,7 @@
 #include "config_store.h"
 #include "esp_wifi_ctrl.h"
 #include "esp_hosted_spi.h"
+#include "hw_worker.h"      /* hw_worker_wait_ms */
 #include "pico_compat.h"    /* sleep_ms (yields to FreeRTOS), time_reached */
 #include "net_reload.h"     /* net_reload_pending: the wifi_clear reply is out */
 #include "boot_guard.h"     /* boot_guard_skip_hw: no W25Q in safe mode */
@@ -533,7 +534,7 @@ void handle_eth(int conn_id, const char *buf) {
         eth_loopback_result_t r;
         net_eth_loopback(mbit, n);
         bool done = false;
-        for (int i = 0; i < 150 && !(done = net_eth_loopback_result(seq, &r)); i++) sleep_ms(100);
+        for (int i = 0; i < 150 && !(done = net_eth_loopback_result(seq, &r)); i++) hw_worker_wait_ms(100);
         if (!done) { send_error(conn_id, "eth loopback: timed out"); return; }
         char resp[192];
         snprintf(resp, sizeof(resp),
@@ -549,7 +550,7 @@ void handle_eth(int conn_id, const char *buf) {
         uint32_t seq = net_eth_refclk_seq(), hz = 0;
         net_eth_refclk_measure();
         for (int i = 0; i < 40 && !net_eth_refclk_result(seq, &hz); i++)
-            sleep_ms(100);   /* the net task runs the ~200 ms gate, then restarts the PHY */
+            hw_worker_wait_ms(100);   /* the net task runs the ~200 ms gate, then restarts the PHY */
         long ppm = hz ? (((long long)hz - 50000000LL) * 1000000LL / 50000000LL) : 0;
         char resp[96];
         snprintf(resp, sizeof(resp), "{\"clock_hz\":%lu,\"ppm\":%ld,\"on_hsi\":%s}",

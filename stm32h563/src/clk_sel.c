@@ -35,6 +35,12 @@ static HAL_StatusTypeDef pll2(const RCC_PLL2InitTypeDef *p)
     return wait_rdy(RCC_CR_PLL2RDY, true);
 }
 
+void clk_sel_pll2_off(void)
+{
+    __HAL_RCC_PLL2_DISABLE();
+    __HAL_RCC_PLL2_CLKOUT_DISABLE(RCC_PLL2_DIVQ);
+}
+
 /* The HAL's RCCEx_PLL3_Config, the same for PLL3. */
 static HAL_StatusTypeDef pll3(const RCC_PLL3InitTypeDef *p)
 {
