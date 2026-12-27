@@ -70,7 +70,10 @@ bool ext_heat_poll(void)
            expander write (it carries both supplies' bits) switched it back on. */
         s_have_5v = false;
         s_next_ms = now + next_gap();
-        if (onx || target_power_en_driven(2)) (void)target_power_enable(2, false);
+        if ((onx || target_power_en_driven(2)) && target_power_enable(2, false) != 0) {
+            s_heat.last_ms = now;   /* still on: no cooling yet */
+            return true;
+        }
         sample(0, 0, now);
         return true;
     }

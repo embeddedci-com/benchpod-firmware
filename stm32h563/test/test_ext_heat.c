@@ -161,6 +161,8 @@ static void test_faults(void)
     start(2000, 3000);
     run(800); s_fail_write = true; run(1000);            /* the switch-off fails: again until it works */
     CHECK(ext_on() && ext_heat_get()->blocked);
+    run(15000);                                          /* still on: that is not cooling */
+    CHECK(ext_on() && ext_heat_get()->blocked && ext_heat_retry_s(ext_heat_get()) == 10);
     s_fail_write = false; run(50);
     CHECK(!ext_on());
     s_ms = 0xFFFFFE00u;                                  /* the tick wraps */
