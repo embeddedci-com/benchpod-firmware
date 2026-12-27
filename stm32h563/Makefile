@@ -150,6 +150,8 @@ C_SOURCES := \
   src/efuse_flt.c \
   src/input_alert.c \
   src/input_alert_hw.c \
+  src/ext_heat.c \
+  src/ext_heat_hw.c \
   src/cloud_config.c \
   src/cloud_client.c \
   src/cloud_rx.c \
@@ -642,7 +644,7 @@ $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS5))): CFLAGS += -Os
 # Configuration, diagnostics and control paths. Keep capture, streaming and interrupt code at -O2.
 COLD_OS_OBJS6 := recovery gw_caps la_rate dac_loop_params vref_logic vref_out dut_supply \
     pull_tca9554 tca9554 target_power can_timing console_io log_level console_prompt \
-    console_seq_guard usb_desc net_route c3_restarts input_alert input_alert_hw cloud_config \
+    console_seq_guard usb_desc net_route c3_restarts input_alert input_alert_hw ext_heat ext_heat_hw cloud_config \
     cloud_reply_cap cloud_backoff command_handler_sensors sensor_port ice40_switch dac_quad \
     analog_path dac_limits_hw adc_cal_hw current_out flash_compat flash_layout cmd_gate lease_gate \
     net_reload altcp_bp_proxy blob_manifest spi_flash netif altcp_tcp etharp

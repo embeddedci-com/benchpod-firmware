@@ -12,6 +12,7 @@
 #include "tls13_hs_free.h"   /* tls_peer_cert_release */
 #include "board_info.h"
 #include "fault.h"        /* fault_unclean_resets_ack once the capabilities went out */
+#include "ext_heat.h"
 #include "target_power.h"
 #include "bp_json.h"
 #include "bp_limits.h"
@@ -881,12 +882,15 @@ static bool cl_send_capabilities(void) {
 
 /* Build + push one efuse.event WS frame (efuse is 1 or 2).  Net-task only. */
 static void cl_send_efuse_event(int efuse, bool enabled, bool fault) {
-    char f[160];
+    char f[192], heat[24] = "";
+    /* The external supply on the first v3 boards: its heat limit's state (ext_heat.h). */
+    const ext_heat_t *eh = efuse == 2 ? ext_heat_get() : NULL;
+    if (eh) snprintf(heat, sizeof(heat), ",\"heat\":\"%s\"", ext_heat_state_name(eh->state));
     int n = snprintf(f, sizeof(f),
         "{\"type\":\"efuse.event\",\"device_id\":\"%s\",\"efuse\":%d,"
-        "\"enabled\":%s,\"fault\":%s}",
+        "\"enabled\":%s,\"fault\":%s%s}",
         s_cfg.device_id, efuse,
-        enabled ? "true" : "false", fault ? "true" : "false");
+        enabled ? "true" : "false", fault ? "true" : "false", heat);
     if (n > 0 && (size_t)n < sizeof(f)) cl_ws_send(WS_OP_TEXT, f, (size_t)n);
 }
 

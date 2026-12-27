@@ -17,6 +17,7 @@
 #include "signal_engine.h"
 #include "i2c_bus.h"
 #include "input_alert.h"
+#include "ext_heat.h"
 #include "ina238.h"
 #include "board_variant.h"
 #include "module_link.h"
@@ -223,6 +224,7 @@ int main(void)
     la_pull_auto_init();    /* digital v4, 5 V mode: pull up the lines the pod drives */
     efuse_flt_init();       /* FLT: a real fault, or reverse-current blocking */
     (void)ina_pod_present(); /* pod current monitor fitted? (cached for status/caps) */
+    ext_heat_init();        /* first v3 boards: 5v + external heat limit (ext_heat.h) */
     input_alert_init();     /* digital v4: U35's input undervoltage alert on PE10 (input_alert.h) */
     module_link_init();     /* digital v3r3: the analog module's link, I2C2 and its EEPROM */
     board_variant_init();   /* analog board, analog module or digital-only (board_variant.h) */

@@ -111,6 +111,10 @@ typedef struct {
        ALERT pin on PE10 (INA3_ALERT, 10k pull-up to +3V3, active low).  Digital v4 only: on every
        other board PE10 is not connected to it and is never touched.  input_alert.h. */
     bool input_alert;
+    /* The strap may be a first v3 layout, whose supply eFuses run hot when 5v and external are both
+       near their limits.  The strap does not tell it from later v3 boards: those have the pod's own
+       current monitor, the first ones do not (ina_pod_present).  ext_heat.h. */
+    bool ext_heat;
 
     /* ---- the analog front end (not from the revision: board_caps_set_analog) ---- */
     board_analog_caps_t analog;

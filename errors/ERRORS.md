@@ -129,3 +129,4 @@ The public page is https://embeddedci.com/docs/errors (one anchor per code). Rul
 | BP0121 | `seq_timeline_option` | protocol | 4.1.0 | The timeline option {option} {detail} |
 | BP0122 | `power_supply_interlock` | power | 4.2.5 | Cannot switch {supply} on while {other} is on: the active wiring profile does not enable both |
 | BP0123 | `uart_tx_gap` | uart | 4.2.5 | The UART's tx_gap_us is out of range (0 to {max} us) |
+| BP0124 | `power_external_heat` | power | 4.2.7 | The external supply was switched off to keep this pod cool: try again in {seconds} s |

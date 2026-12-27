@@ -53,15 +53,18 @@ static void h_exec(void *c, const char *json, char *reply, size_t cap) { (void)c
 static bool h_gate(void *c, const char *verb, const char *json, char *code, size_t cc, char *why, size_t wc)
 { (void)c; return s.ports->gate(s.conn, verb, json, code, cc, why, wc); }
 SEQ_PATH_TEXT static uint32_t h_ticks(void *c) { (void)c; return s.ports->ticks(); }
-static bool poll_power(void)
+/* The executor also yields while waiting for the capture's post window.
+   Stay out of setup, calibration, safe state, pending writes and cleanup. */
+static bool bus_free(void)
 {
     const seq_run_t *r = &s.run;
-    /* The executor also yields while waiting for the capture's post window.
-       Stay out of setup, calibration, safe state, pending writes and cleanup. */
-    return r->cap.power && r->async < 0 && !r->aborted &&
+    return r->async < 0 && !r->aborted &&
            (r->phase == SEQ_PH_BODY ||
-            (r->phase == SEQ_PH_FINALLY && r->next >= r->pend && r->cap.state == SEQ_CAPS_STARTED)) &&
-           s.ports->power_poll();
+            (r->phase == SEQ_PH_FINALLY && r->next >= r->pend && r->cap.state == SEQ_CAPS_STARTED));
+}
+static bool poll_power(void)
+{
+    return s.run.cap.power && bus_free() && s.ports->power_poll();
 }
 
 static void h_idle(void *c)
@@ -69,6 +72,7 @@ static void h_idle(void *c)
     (void)c;
     /* A sync pump yielded a whole worker tick. Substitute one bounded read for
        the delay, never add it to the delay. No sampling during clock calibration. */
+    if (s.ports->supply_poll && bus_free() && s.ports->supply_poll()) return;   /* the heat limit first: it is rare */
     if (!poll_power()) s.ports->idle();
 }
 
