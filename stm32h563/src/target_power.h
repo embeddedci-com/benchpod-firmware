@@ -17,6 +17,7 @@ typedef struct {
     uint32_t reverse_blocks; /* held FLTs that were reverse-current blocking, since boot */
     bool valid;            /* pin 3 high: on the TPS259470A that is AUXOFF (input valid, inrush
                               done), not output power good */
+    bool read_ok;          /* the expander answered; false: flt_pin and valid are unknown (reported false) */
     bool status_supported; /* true — V/FLT are wired via the expander      */
 } target_power_status_t;
 
@@ -33,14 +34,17 @@ void target_power_set_gate(target_power_gate_fn fn);
 bool target_power_blocked(int efuse);
 /* Send the change notification for this eFuse from the next target_power_poll. */
 void target_power_notify(int efuse);
-/* The expander drives EN now, whatever was tracked (I2C: hw worker only). */
-bool target_power_en_driven(int efuse);
+/* 1: the expander drives EN now, whatever was tracked; 0: it does not; -1: it did not answer (I2C: hw
+   worker only). */
+int target_power_en_driven(int efuse);
 
 /* Enable/disable an eFuse (efuse is 1 or 2).  Returns 0, -1 on bad index, TARGET_POWER_BLOCKED. */
 int target_power_enable(int efuse, bool on);
 
 /* Schedule an eFuse change after delay_ms (0 = immediate).  A new schedule for
-   the same eFuse replaces a pending one.  Returns 0, -1 on bad index. */
+   the same eFuse replaces a pending one.  Returns 0, -1 on bad index or a failed immediate write.
+   A delayed OFF whose write fails stays pending and is tried again until it lands, or until a newer
+   change for the eFuse does; a delayed ON that fails is dropped (logged). */
 int target_power_schedule(int efuse, bool on, uint32_t delay_ms);
 /* Timed sequences: a delayed change is still pending on that eFuse. */
 bool target_power_pending(int efuse);
@@ -55,6 +59,8 @@ void target_power_poll(void);
    Reads V/FLT over I2C, which only the hw worker task drives: do NOT call it from the
    net task (target_power_get_cached is the RAM-only read for that). */
 int target_power_get_status(int efuse, target_power_status_t *out);
+/* Both eFuses (out[0] = eFuse 1) from one read of the expander. Same rule: hw worker only. */
+void target_power_get_status_all(target_power_status_t out[2]);
 
 /* Read the tracked EN state and last-sampled FLT for an eFuse (1 or 2) WITHOUT any
    I2C — plain RAM reads of state target_power_enable()/poll() maintain, so it is safe

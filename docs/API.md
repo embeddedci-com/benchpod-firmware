@@ -2068,7 +2068,7 @@ Older firmware answers `BP0002` (unknown command): read them from its `status` t
 | `rx_dropped`, `tx_dropped` | integer | Console bytes dropped because a ring was full. |
 | `board_rev_mv` | integer | Raw revision-strap voltage in millivolts (`-1` if not measured). |
 | `uart_rx_frame_error` | boolean | A frame of the current (or last) UART proxy session had a low stop bit (a break, the wrong baud rate, or a byte whose start was missed): its byte was dropped. A device that powers up during the session can set it too. Firmware 4.2.5 or later. |
-| `uart_tx_dropped` | integer | Bytes of the current (or last) UART proxy session that the pod dropped because its 4096-byte send queue was full: the client wrote faster than the baud rate and `tx_gap_us` let them out. Firmware 4.2.5 or later. |
+| `uart_tx_dropped` | integer | Bytes of the current (or last) UART proxy session that the pod dropped because its 4096-byte send queue was full: the client wrote faster than the baud rate and `tx_gap_us` let them out. Also the bytes of a write to the FPGA that failed (firmware 4.2.7 or later). Firmware 4.2.5 or later. |
 | `temp_c` | integer | The MCU die temperature in degrees Celsius, read every 2 s from the internal sensor (about 3 C accuracy). Absent until the first reading. |
 | `vdda_mv` | integer | The MCU analog supply in millivolts, measured against the internal reference every 2 s. Absent until the first reading. |
 | `pvd`, `pvd_trips` | boolean, integer | The MCU's VDD detector (PVD level 6): `pvd` is `true` while VDD is under its threshold, `pvd_trips` counts the trips since boot. It trips when VDD falls under 2.76 V (2.69 to 2.83 V) and clears at 2.86 V (2.78 to 2.94 V); firmware up to 4.0.10 called this 2.85 V. From firmware 4.0.11 an interrupt counts the trips, so short dips count too; before, only a dip that lasted until the next poll did. The console `status` shows temperature, `vdda_mv` and the detector on its `power` line. |
@@ -3091,6 +3091,7 @@ No parameters.
 | `efuseN.enabled` | boolean | `true` if the eFuse EN output is currently driven on (firmware up to 3.10.13: `1`/`0`, as `fault` and `valid`). |
 | `efuseN.fault` | boolean | `true` while the eFuse has a confirmed fault: `FLT` held for 30 ms and not reverse-current blocking (below). Firmware before 3.10.1: the `FLT` pin as read. |
 | `efuseN.flt_pin` | integer | `1` if the `FLT` pin is asserted right now (firmware 3.10.1+). |
+| `efuseN.read_ok` | boolean | Only present when it is `false`: the power expander did not answer, so `flt_pin` and `valid` are unknown and reported as `0` and `false`. `enabled` is the last state set, `fault` the last confirmed one (firmware 4.2.7+). |
 | `efuseN.reverse_blocks` | integer | How many times since boot a held `FLT` was reverse-current blocking, not a fault (firmware 3.10.1+). |
 | `efuseN.valid` | boolean | `true` once the eFuse's input supply is valid and its inrush is done (the TPS259470A's `AUXOFF` pin). It is not output power good: no output fault takes it low. |
 | `status_supported` | boolean | `true` — `V`/`FLT` are wired through the power expander. |
