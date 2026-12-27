@@ -76,8 +76,10 @@ void bus_send_run(void) {
     case SEND_SPI: spi_capture_run(s_result, sizeof(s_result)); break;
     case SEND_GPIO:
         la_pins_set_level(s_gpio_la, (uint8_t)s_gpio_level);
-        (void)fpga_la_set(s_gpio_la, la_pins_drive(s_gpio_la));
-        snprintf(s_result, sizeof(s_result), "{\"bus\":\"gpio\",\"la\":%u,\"level\":%u}", s_gpio_la, s_gpio_level);
+        if (fpga_la_set(s_gpio_la, la_pins_drive(s_gpio_la)) != 0)
+            snprintf(s_result, sizeof(s_result), "{\"bus\":\"gpio\",\"error\":\"the FPGA did not take the command\"}");
+        else
+            snprintf(s_result, sizeof(s_result), "{\"bus\":\"gpio\",\"la\":%u,\"level\":%u}", s_gpio_la, s_gpio_level);
         break;
     default: return;
     }

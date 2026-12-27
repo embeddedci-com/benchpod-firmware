@@ -1340,7 +1340,8 @@ void net_init(void)
     esp_wifi_ctrl_set_module_present(board_has_wifi_module());
     blob_store_set_esp_listed(board_has_wifi_module());   /* no C3: no esp blob to list or take */
     blob_store_set_xip_listed(xip_supported());             /* boards that can map the W25Q */
-    if (esp_wifi_ctrl_module_present()) esp_hosted_spi_init();
+    if (esp_wifi_ctrl_module_present() && esp_hosted_spi_init() != 0)
+        esp_wifi_ctrl_set_module_present(false);   /* no link to the C3: no Wi-Fi, and no C3 reflash for it */
     netif_add(&s_wifi.netif, &zero, &zero, &zero, NULL, &esp_netif_init, &ethernet_input);
     /* netif_add() prepends, leaving Wi-Fi first in netif_list. Put eth back in
        front so lwIP's own subnet scan (ICMP errors, anything that bypasses the

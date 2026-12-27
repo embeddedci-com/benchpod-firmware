@@ -54,6 +54,8 @@ typedef struct {
     sm_out_t analog_out;
     double   analog_value;
     unsigned analog_sets, analog_releases;
+    /* the next N calls fail, as a failed SPI transfer */
+    unsigned fail_loads, fail_reads, fail_configs, fail_pinmaps, fail_analog;
     long     allocs;          /* live heap blocks */
     size_t   heap_limit;      /* 0 = no limit */
     const char *compile_refuse; /* sensor_port_compile_ready/compile refuse with this text (a capture is running, no blob) */

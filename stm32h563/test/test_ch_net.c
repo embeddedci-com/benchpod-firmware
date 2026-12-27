@@ -83,6 +83,7 @@ bool net_eth_loopback_result(uint32_t s, eth_loopback_result_t *r) { (void)s; me
 void net_eth_diag(eth_diag_t *d) { memset(d, 0, sizeof(*d)); }
 bool clock_on_hsi(void) { return false; }
 void sleep_ms(uint32_t ms) { (void)ms; }
+void hw_worker_wait_ms(uint32_t ms) { (void)ms; }
 const char *cloud_client_state_str(void) { return "disabled"; }
 void cloud_client_last_error(char *out, size_t n) { snprintf(out, n, "a \"quoted\" error"); }
 bool esp_wifi_ctrl_connected(void) { return false; }

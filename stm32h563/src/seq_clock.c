@@ -50,6 +50,8 @@ void seq_clock_release(void)
 {
     if (s_owner != 1) return;
     TIM5->CR1 = 0;
+    TIM5->DIER = 0;
+    __HAL_RCC_TIM5_CLK_DISABLE();   /* 250 MHz: only while a sequence runs */
     s_owner = 0;
 }
 

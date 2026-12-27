@@ -31,12 +31,14 @@ static struct { uint8_t reg, val; } wlog[32];
 static int     wlog_n;
 static int     fail_write_from;   /* -1 = never; else fail the Nth write onward (1-based) */
 static int     write_count;
+static bool    fail_reads;
+static int     input_reads;
 
 static void mock_reset(void)
 {
     /* TCA9554 power-on defaults: all inputs, output latch 0xFF. */
     regs[REG_INPUT] = 0x00; regs[REG_OUTPUT] = 0xFF; regs[0x02] = 0x00; regs[REG_CONFIG] = 0xFF;
-    wlog_n = 0; write_count = 0; fail_write_from = -1;
+    wlog_n = 0; write_count = 0; fail_write_from = -1; fail_reads = false; input_reads = 0;
 }
 
 int i2c_bus_write(uint8_t addr, const uint8_t *buf, size_t len)
@@ -55,6 +57,8 @@ int i2c_bus_write_read(uint8_t addr, const uint8_t *wbuf, size_t wlen,
                        uint8_t *rbuf, size_t rlen)
 {
     (void)addr;
+    if (fail_reads) return -1;
+    if (wlen == 1 && wbuf[0] == REG_INPUT) input_reads++;
     if (wlen == 1 && rlen == 1) rbuf[0] = regs[wbuf[0] & 3u];
     return 0;
 }
@@ -196,6 +200,107 @@ static void test_flt_reverse_blocking(void)
     target_power_set_event_cb(NULL);
 }
 
+/* A held reverse-blocking FLT is looked at again for as long as it lasts, not only for the first
+   10 minutes (the sample count used to stop at 60000, off the recheck pattern). */
+static void test_flt_recheck_forever(void)
+{
+    mock_reset();
+    target_power_init();
+    efuse_flt_init();
+    target_power_set_event_cb(on_event);
+    s_events = 0; s_out_mv = 5100; s_out_ua = 0; s_ina_rc = 0;
+    bool en = false, flt = false;
+    uint64_t t = 1000000;
+    for (int i = 0; i < 70000; i++) poll_at(t += 10, true);
+    (void)target_power_get_cached(1, &en, &flt);
+    CHECK(!flt && s_events == 0 && target_power_reverse_blocks(1) == 1);
+    s_out_mv = 200;
+    for (int i = 0; i < 11; i++) poll_at(t += 10, true);
+    (void)target_power_get_cached(1, &en, &flt);
+    CHECK(flt && s_events == 1);
+    /* an unreadable expander is neither a fault nor the end of one */
+    fail_reads = true;
+    for (int i = 0; i < 5; i++) poll_at(t += 10, false);
+    (void)target_power_get_cached(1, &en, &flt);
+    CHECK(flt && s_events == 1);
+    fail_reads = false;
+    poll_at(t += 10, false);
+    (void)target_power_get_cached(1, &en, &flt);
+    CHECK(!flt);
+    fail_reads = true;
+    for (int i = 0; i < 5; i++) poll_at(t += 10, true);
+    (void)target_power_get_cached(1, &en, &flt);
+    CHECK(!flt && s_events == 1);
+    fail_reads = false;
+    /* one read a sample for both pins */
+    input_reads = 0;
+    poll_at(t += 10, false);
+    CHECK(input_reads == 1);
+    target_power_set_flt_check(NULL);
+    target_power_set_event_cb(NULL);
+}
+
+static void step_ms(uint64_t ms) { for (uint64_t i = 0; i < ms; i++) { s_now_us += 1000; target_power_poll(); } }
+
+/* A delayed switch-off whose write fails must still switch the supply off once the bus is back. */
+static void test_delayed_off_retries(void)
+{
+    mock_reset(); target_power_init();
+    regs[REG_INPUT] = 0xFF;
+    s_now_us = 2000000000ull;
+    CHECK(target_power_enable(1, true) == 0 && target_power_schedule(1, false, 50) == 0);
+    fail_write_from = 0;
+    step_ms(60);
+    CHECK((regs[REG_OUTPUT] & 0x80u) && target_power_pending(1));
+    const int tries = write_count;
+    step_ms(10000);                                /* backed off: about one a second, not one a poll */
+    CHECK(write_count - tries >= 9 && write_count - tries <= 20);
+    fail_write_from = -1;
+    step_ms(1001);
+    CHECK(!(regs[REG_OUTPUT] & 0x80u) && !target_power_pending(1));
+
+    /* a failed OFF that a newer ON replaced must not switch it off later */
+    CHECK(target_power_enable(1, true) == 0 && target_power_schedule(1, false, 50) == 0);
+    fail_write_from = 0; step_ms(100); fail_write_from = -1;
+    CHECK(target_power_pending(1) && target_power_enable(1, true) == 0 && !target_power_pending(1));
+    step_ms(2000);
+    CHECK(regs[REG_OUTPUT] & 0x80u);
+    /* same through a sequence's own expander write */
+    CHECK(target_power_schedule(1, false, 50) == 0);
+    fail_write_from = 0; step_ms(100); fail_write_from = -1;
+    target_power_split_done(1, true);
+    step_ms(2000);
+    CHECK((regs[REG_OUTPUT] & 0x80u) && !target_power_pending(1));
+    /* a switch-off that is not due yet stays when the supply is switched on again */
+    CHECK(target_power_schedule(1, false, 500) == 0 && target_power_enable(1, true) == 0 && target_power_pending(1));
+    step_ms(501);
+    CHECK(!(regs[REG_OUTPUT] & 0x80u));
+
+    /* a delayed ON that fails is dropped, not applied at some later moment */
+    CHECK(target_power_schedule(1, true, 50) == 0);
+    fail_write_from = 0; step_ms(100); fail_write_from = -1;
+    CHECK(!target_power_pending(1));
+    step_ms(3000);
+    CHECK(!(regs[REG_OUTPUT] & 0x80u));
+}
+
+/* One read for both eFuses, and an unreadable expander reports unknown, not an asserted FLT. */
+static void test_status_snapshot(void)
+{
+    mock_reset(); target_power_init();
+    target_power_status_t st[2];
+    regs[REG_INPUT] = (uint8_t)~(1u << 5);         /* eFuse 1 FLT asserted, both valid */
+    target_power_get_status_all(st);
+    CHECK(input_reads == 1 && st[0].read_ok && st[0].flt_pin && st[0].valid && !st[1].flt_pin && st[1].valid);
+    fail_reads = true;
+    target_power_get_status_all(st);
+    CHECK(!st[0].read_ok && !st[0].flt_pin && !st[0].valid && !st[1].read_ok && !st[1].flt_pin);
+    CHECK(target_power_get_status(1, &st[0]) == 0 && !st[0].read_ok && !st[0].flt_pin);
+    CHECK(target_power_en_driven(1) == -1);
+    fail_reads = false;
+    CHECK(target_power_en_driven(1) == 0);
+}
+
 int main(void)
 {
     test_flt_debounce();
@@ -204,6 +309,9 @@ int main(void)
     test_init_safe_ordering();
     test_init_aborts_if_output_write_fails();
     test_enable_disable();
+    test_flt_recheck_forever();   /* these three last: the poll paces itself on a clock that only goes up */
+    test_delayed_off_retries();
+    test_status_snapshot();
 
     if (failures) { printf("FAIL — %d target_power checks failed\n", failures); return 1; }
     printf("PASS — all target_power tests\n");

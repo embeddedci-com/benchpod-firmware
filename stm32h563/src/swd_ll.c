@@ -67,8 +67,10 @@ static inline void w_release(wire_t *w) { w_byte(w, 'o'); }
 
 /* Feed the built wire stream to the FPGA, collecting every 'c' sample as an
  * ASCII '0'/'1' into samples[].  Loops in case fpga_swd_feed() chunks. */
+static bool s_feed_lost;   /* the last feed did not all reach the wire */
 static size_t swd_feed(const wire_t *w, char *samples, size_t cap) {
     size_t off = 0, got = 0;
+    s_feed_lost = false;
     while (off < w->n) {
         size_t reply_len = 0;
         bool   exit_json = false, quit = false;
@@ -77,7 +79,8 @@ static size_t swd_feed(const wire_t *w, char *samples, size_t cap) {
                                         &reply_len, &exit_json, &quit);
         off += consumed;
         got += reply_len;
-        if (consumed == 0 || quit) {   /* stuck feed, or the SWD engine is no longer armed */
+        if (consumed == 0 || quit) {
+            s_feed_lost = true;   /* stuck feed, or the SWD engine is no longer armed */
             /* Read the missing samples as line-high: an all-ones ACK is SWD's "no response", so
                the DAP layer reports a failed transfer instead of parsing whatever was here. */
             if (got < cap) memset(samples + got, '1', cap - got);
@@ -307,6 +310,7 @@ uint8_t swd_ll_transfer(uint8_t request, uint32_t *data) {
         w_write_bit(&w, parity & 1);
         for (i = 0; i < s_idle; i++) w_clock(&w);          /* idle (drives 0) */
         swd_feed(&w, NULL, 0);
+        if (s_feed_lost) return SWD_ACK_NO_ACK;            /* the target got no (whole) data word */
     } else if (ack == SWD_ACK_WAIT || ack == SWD_ACK_FAULT) {
         for (i = 0; i < s_turnaround; i++) w_clock(&w);    /* turnaround back */
         w_drive(&w);
