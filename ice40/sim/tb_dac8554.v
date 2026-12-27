@@ -155,7 +155,7 @@ module tb_dac8554;
 
     task stop_between_frames;
         begin
-            wait (dut.st == 3'd0 && sync);
+            wait (dut.st != 3'd4 && sync);        // not shifting (v79: S_IDLE can be shorter than the pads' delay)
             @(negedge clk) stop = 1; @(negedge clk) stop = 0;
             repeat (80) @(posedge clk);
         end

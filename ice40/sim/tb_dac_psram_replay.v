@@ -92,7 +92,8 @@ module tb_dac_psram_replay;
     // ---- capture each replayed sample word ----
     // tb_dac8551 already proves the sh-register -> DAC8551 serial framing; THIS test
     // targets the reader->engine sample assembly, so it records the 16-bit word the
-    // engine loads to shift out (sh[15:0]) at each entry into the shift state.  That
+    // engine loads to shift out (sh[15:0]) two clk after each entry into the shift state (v79: it
+    // loads on the second shift clk).  That
     // is exactly the sample the DAC will emit, and the capture is race-free (a single
     // clocked process on the engine's own state).
     localparam ST_SHIFT = 3'd4;
@@ -100,11 +101,11 @@ module tb_dac_psram_replay;
     reg [15:0] frames [0:63];
     integer    fclk [0:63];      // clk48 cycle of each frame's entry into the shift state
     integer    cyc = 0;
-    reg [2:0]  st_d = 3'd0;
+    reg [2:0]  st_d = 3'd0, st_d2 = 3'd0, st_d3 = 3'd0;
     always @(posedge clk48) begin        // DAC engine runs on clk48
         cyc = cyc + 1;
-        st_d <= dac.st;
-        if (dac.st == ST_SHIFT && st_d != ST_SHIFT) begin
+        st_d <= dac.st; st_d2 <= st_d; st_d3 <= st_d2;
+        if (st_d2 == ST_SHIFT && st_d3 != ST_SHIFT) begin
             frames[fidx] = dac.sh[15:0];
             fclk[fidx] = cyc;
             fidx = fidx + 1;

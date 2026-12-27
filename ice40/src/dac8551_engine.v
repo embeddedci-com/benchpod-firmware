@@ -164,27 +164,28 @@ module dac8551_engine #(
     // `sent` = sh holds this stream's last frame, whole: cleared by a start, a stop, a reset and a
     // static frame (which loads sh with another channel's value), so the sample after any of
     // those always goes out.
-    //   Each byte's compare goes into a flop as the byte arrives (the BRAM or FIFO output, straight
-    // into the compare and on to SYNC, took 22.7 ns).  SYNC is then decided one clk later, in the
-    // first S_SHIFT cycle, `lead` (q = 0, no SCLK yet); the divider expires one clk earlier to make
-    // up for it (`dz` below), so slots and pin timing are the same as before.
+    //   Both bytes go through `lo`, so one compare serves both bytes and both sources, and it starts
+    // and ends in flops (`cmp`, two bits each; the BRAM's or the loop's byte straight into a compare
+    // and on to SYNC took 23-25 ns).  In S_LAT / S_PHI `lo` is the new low byte and sh[7:0] the old
+    // one; in the first S_SHIFT cycle (`pre`) `lo` is the new high byte and sh[15:8] still the old
+    // one.  SYNC is decided in the second (`lead`), where sh loads; q = 0 in both, so no SCLK yet.
+    // The divider expires two clk earlier to make up for them (`dz` below): slots and pin timing are
+    // the same as before.
     reg              sent;
     reg              eq_lo;
-    reg              eq_hi;
     reg              mute;
-    wire             lead = (q == 3'b000);
-    wire             rep  = sent & eq_lo & eq_hi & ~wfr;
+    reg              pre;
+    reg  [3:0]       cmp;
+    wire             lead = (q == 3'b000) & ~pre;
+    wire [7:0]       was  = pre ? sh[15:8] : sh[7:0];
+    wire             rep  = sent & eq_lo & ~wfr & (&cmp);
     always @(posedge clk) begin
-        case (st)
-        S_RDHI:  eq_lo <= (wave_data == sh[7:0]);
-        S_PLO:   eq_lo <= (strm_data == sh[7:0]);
-        S_LAT:   eq_hi <= (wave_data == sh[15:8]);
-        S_PHI:   eq_hi <= (strm_data == sh[15:8]);
-        S_SHIFT: if (lead) mute <= rep;
-        default: ;
-        endcase
-        if (rst | stop | start)          sent <= 1'b0;
-        else if (st == S_SHIFT && lead)  sent <= ~wfr;
+        cmp <= { lo[7:6] == was[7:6], lo[5:4] == was[5:4], lo[3:2] == was[3:2], lo[1:0] == was[1:0] };
+        pre <= (st == S_LAT) | (st == S_PHI && strm_valid);   // the first S_SHIFT cycle
+        if (pre)                         eq_lo <= &cmp;
+        if (st == S_SHIFT && lead)       mute  <= rep;
+        if (rst | stop | start)          sent  <= 1'b0;
+        else if (st == S_SHIFT && lead)  sent  <= ~wfr;
     end
 
     always @(posedge clk) begin
@@ -216,7 +217,7 @@ module dac8551_engine #(
                     end
                 end else begin
                     div_cnt <= div_cnt - 16'd1;
-                    dz      <= (div_cnt == 16'd2);   // v79: one clk early, spent in S_SHIFT's `lead` (the reload is >= 3)
+                    dz      <= (div_cnt == 16'd3);   // v79: two clk early, spent in S_SHIFT's `pre` and `lead` (the reload is >= 3)
                 end
             end
             // ---- psram_mode fetch: pop low byte, wait for FIFO read latency, pop
@@ -238,7 +239,7 @@ module dac8551_engine #(
             S_RDLO: st<=S_RDHI;                    // BRAM latency: addr now valid (wave_addr: below)
             S_RDHI: st<=S_LAT;                     // (lo captures the low byte)
             S_LAT: begin
-                st<=S_SHIFT;                       // (sh loads {ctrl, high, low})
+                st<=S_SHIFT;                       // (sh[7:0] and lo load)
             end
             S_SHIFT: begin
                 // v67: one bit per 3 clk, halves H H H L L L (see the header).
@@ -311,16 +312,17 @@ module dac8551_engine #(
         S_PLO:  if (strm_valid) lo <= strm_data;
         S_RDHI: lo <= wave_data;                                   // capture low byte
         S_PHI:  if (strm_valid) begin
-                    sh <= {ctrl, strm_data, lo};                   // {ctrl, high, low}
+                    sh[7:0] <= lo; lo <= strm_data;                // v79: the high byte joins at `lead`
                     bitc <= 5'd0; last <= 1'b0; q <= 3'b000;
                 end
         S_LAT:  begin
-                    sh <= wfr ? wr_frame : {ctrl, wave_data, lo};  // static, or {ctrl, high, low}
+                    sh[7:0] <= lo; lo <= wave_data;
                     bitc <= 5'd0; last <= 1'b0; q <= 3'b000;
                 end
         S_SHIFT: begin
                     q <= (q_end | lead) ? 3'b001 : {q[1:0], 1'b0};
-                    if (q[0]) sh <= {sh[22:0], sh[23]};            // the bit just put out goes to the end (v79)
+                    if (lead)      sh <= wfr ? wr_frame : {ctrl, lo, sh[7:0]};   // static, or {ctrl, high, low}
+                    else if (q[0]) sh <= {sh[22:0], sh[23]};       // the bit just put out goes to the end (v79)
                     if (q_end) begin
                         bitc <= bitc + 5'd1;
                         last <= (bitc == 5'd22);                   // the next bit is the 24th
