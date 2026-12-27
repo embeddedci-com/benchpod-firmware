@@ -33,6 +33,8 @@ bool ext_heat_step(ext_heat_t *s, int32_t i5v_ma, int32_t iext_ma, uint32_t now_
         s->used += dt * EXT_HEAT_RECOVER_DIV;
         if (s->used > USED_MAX) s->used = USED_MAX;
     } else {
+        /* Nobody saw what the load was in a gap: no cooling for it, unless external was held off. */
+        if (dt > EXT_HEAT_GAP_MS && !s->blocked) dt = 0u;
         s->used = s->used > dt ? s->used - dt : 0u;
         if (s->used == 0u) s->blocked = false;
     }

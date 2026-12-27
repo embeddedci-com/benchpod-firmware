@@ -149,6 +149,15 @@ static void test_faults(void)
     const uint32_t t = 800 + until_off(20000);
     CHECK(t >= 950 && t <= 1400);
     start(2000, 3000);
+    run(500); s_ina_rc = -1;                             /* unreadable from here on, over the limit: goes off */
+    const uint32_t u = 500 + until_off(20000);
+    CHECK(u >= 950 && u <= 1400);
+    start(2000, 3000);
+    run(700); s_i5 = s_ix = 600; run(300);               /* under the limit, then unreadable: no cooling */
+    const uint32_t used = ext_heat_get()->used;
+    s_ina_rc = -1; run(5000); s_ina_rc = 0; run(60);
+    CHECK(ext_on() && ext_heat_get()->used + 100u >= used);
+    start(2000, 3000);
     run(800); s_fail_write = true; run(1000);            /* the switch-off fails: again until it works */
     CHECK(ext_on() && ext_heat_get()->blocked);
     s_fail_write = false; run(50);

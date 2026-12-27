@@ -13,6 +13,7 @@ static bool       s_on;        /* this board has the limit */
 static uint32_t   s_next_ms;
 static bool       s_have_5v;   /* the 5v half of this sample is read */
 static int32_t    s_5v_ma;
+static int32_t    s_last_5v_ma, s_last_ext_ma;   /* the last pair that was read */
 
 /* 12 to 27 ms, changing: a load that switches at the sample rate must not show only its peaks, or
    only its lows. */
@@ -43,6 +44,15 @@ static void sample(int32_t i5v, int32_t iext, uint32_t now)
     if (ext_heat_step(&s_heat, i5v, iext, now))
         LOG_W("[pwr] 5v and external together were over the board's heat limit too long: external off\n");
     if (s_heat.state != before) target_power_notify(2);
+}
+
+/* A monitor did not answer.  Over the limit at the last sample: the load is still there as far as we
+   know, so the time counts and external goes off.  Under it: nothing is known, wait. */
+static void unread(uint32_t now)
+{
+    s_have_5v = false;
+    if (s_heat.over) sample(s_last_5v_ma, s_last_ext_ma, now);
+    if (s_heat.blocked) (void)target_power_enable(2, false);
 }
 
 bool ext_heat_poll(void)
@@ -77,13 +87,15 @@ bool ext_heat_poll(void)
     int32_t ua = 0;
     if (!s_have_5v) {
         s_next_ms = now + next_gap();
-        if (ina238_read_shunt_ua(I2C_ADDR_INA238_INTERNAL, &ua) != 0) return true;   /* the next sample counts the gap */
+        if (ina238_read_shunt_ua(I2C_ADDR_INA238_INTERNAL, &ua) != 0) { unread(now); return true; }
         s_5v_ma = ua / 1000;
         s_have_5v = true;
         return true;
     }
     s_have_5v = false;
-    if (ina238_read_shunt_ua(I2C_ADDR_INA238_EXTERNAL, &ua) != 0) return true;
+    if (ina238_read_shunt_ua(I2C_ADDR_INA238_EXTERNAL, &ua) != 0) { unread(now); return true; }
+    s_last_5v_ma = s_5v_ma;
+    s_last_ext_ma = ua / 1000;
     sample(s_5v_ma, ua / 1000, now);
     if (s_heat.blocked) (void)target_power_enable(2, false);
     return true;
