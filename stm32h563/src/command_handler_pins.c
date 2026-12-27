@@ -113,7 +113,7 @@ int la_step_begin(unsigned la, uint32_t steps, uint32_t delay_us, unsigned dir_l
         (void)fpga_la_set(dir_la, dir ? 1 : 0);
     }
     int rc = fpga_la_step(la, steps, delay_us);
-    if (rc != 0) {
+    if (rc != 0 && rc != -5) {
         if (dir_la) {
             if (plan.claim_dir) {
                 (void)fpga_la_set(dir_la, 2);
@@ -135,6 +135,10 @@ int la_step_begin(unsigned la, uint32_t steps, uint32_t delay_us, unsigned dir_l
     s_step.claimed_step = plan.claim_step;
     s_step.claimed_dir  = plan.claim_dir;
     s_step.next_check   = make_timeout_time_us(STEP_BUSY_SETTLE_US);
+    if (rc != 0) {   /* the train may run: the pins stay taken until STATUS says it does not */
+        snprintf(err, cap, "la_step failed: the FPGA did not answer");
+        return -1;
+    }
     return 0;
 }
 

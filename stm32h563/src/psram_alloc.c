@@ -42,3 +42,10 @@ psram_layout_t psram_plan(const psram_request_t *req)
     out.status = PSRAM_ALLOC_OK;
     return out;
 }
+
+bool psram_adc_base_fit(uint32_t cur, uint32_t bytes, uint32_t ceil, uint32_t dflt, uint32_t *base) {
+    if (bytes > ceil) return false;
+    const uint32_t top = ceil - bytes;   /* the highest start that fits */
+    *base = cur <= top ? cur : dflt <= top ? dflt : top & ~0x3Fu;
+    return true;
+}

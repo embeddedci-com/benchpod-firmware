@@ -45,6 +45,8 @@ typedef struct {
     unsigned u2_nrx;
     /* port */
     uint64_t now_us;
+    unsigned fail_loads, fail_reads;   /* the next this many register loads / reads fail */
+    unsigned spi_cs_low;      /* the SPI target's next this many status reads say CS is low */
     uint32_t now_step_us;   /* each clock read advances it (a cost to measure) */
     int      image;
     unsigned image_loads;

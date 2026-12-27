@@ -237,6 +237,26 @@ static void test_bme280_mpu(void) {
     fake_i2c_write(0x68, 0x00, burst, sizeof(burst));
     poll_ms(3);
     CHECK(run("{\"cmd\":\"sensor_status\",\"instance\":\"imu\"}") && strstr(g_reply, "\"log_lost\":8"), "overflow: %s", g_reply);
+    /* ...and when that read fails, the next poll does it, with no new write */
+    memset(burst, 0x18, sizeof(burst));
+    burst[0x1C] = 0x00;                       /* ACCEL_CONFIG: back to 2 g */
+    fake_i2c_write(0x68, 0x00, burst, sizeof(burst));
+    g_fpga.fail_reads = 1;
+    poll_ms(3);
+    CHECK(g_fpga.fail_reads == 0, "the read-back failed once");
+    poll_ms(6);
+    CHECK(run("{\"cmd\":\"sensor_set\",\"instance\":\"imu\",\"values\":{\"accel_z_g\":0.5}}"), "imu set: %s", g_err);
+    poll_ms(3);
+    CHECK(fake_i2c_read(0x68, 0x3F, b, 2) && (int16_t)(b[0] << 8 | b[1]) == 8192, "0.5 g at 2 g range after a failed read-back: %d", (int16_t)(b[0] << 8 | b[1]));
+
+    /* a failed register load is done again, whole, at the next poll: nothing else changes then */
+    CHECK(run("{\"cmd\":\"sensor_set\",\"instance\":\"imu\",\"values\":{\"accel_z_g\":1}}"), "imu set");
+    poll_ms(3);
+    g_fpga.fail_loads = 1;
+    (void)run("{\"cmd\":\"sensor_set\",\"instance\":\"imu\",\"values\":{\"accel_z_g\":-1}}");
+    poll_ms(6);
+    CHECK(g_fpga.fail_loads == 0, "a load failed");
+    CHECK(fake_i2c_read(0x68, 0x3F, b, 2) && (int16_t)(b[0] << 8 | b[1]) == -16384, "-1 g after a failed load: %d", (int16_t)(b[0] << 8 | b[1]));
 
     /* stop: the shared lines stay with the other instance */
     CHECK(run("{\"cmd\":\"sensor_stop\",\"instance\":\"env\"}") &&
@@ -394,6 +414,16 @@ static void test_all_buses(void) {
     poll_ms(3);
     fake_spi_read(50, b, 2);
     CHECK(((b[0] << 8) | b[1]) >= 31, "fifo_level reported: %u", (b[0] << 8) | b[1]);
+
+    /* more writes than the log holds while the DUT keeps CS low: the image is read once CS is high */
+    uint8_t many[2] = { 0, 0 };
+    for (unsigned i = 0; i < 40; i++) fake_spi_write(0x20, many, 1);
+    g_fpga.spi_cs_low = 9;                     /* status reads that say CS is low: over a poll or two */
+    poll_ms(3);
+    CHECK(run("{\"cmd\":\"sensor_status\",\"instance\":\"spi\"}") && strstr(g_reply, "\"log_lost\":8"), "spi overflow: %s", g_reply);
+    poll_ms(12);
+    CHECK(g_fpga.spi_cs_low == 0, "asked again until CS was high: %u left", g_fpga.spi_cs_low);
+    CHECK(run("{\"cmd\":\"sensor_status\",\"instance\":\"spi\"}") && strstr(g_reply, "\"log_lost\":8"), "counted once: %s", g_reply);
 
     /* GPS: an epoch a second */
     size_t before = g_fpga.u2_nwire;

@@ -14,6 +14,7 @@
  * ========================================================================== */
 
 #include "signal_engine.h"
+#include "psram_alloc.h"
 #include "capture_ramp.h"
 #include "clk_sel.h"
 #include "boot_policy.h"
@@ -1724,6 +1725,7 @@ static bool     s_dac_ps_active = false;
  * the ADC base actually moves (see psram_alloc.c / docs/tri-capture-unified-psram.md). */
 static uint32_t s_la_cap_base  = FPGA_PSRAM_LA_BASE;
 static uint32_t s_adc_cap_base = FPGA_PSRAM_ADC_BASE;
+static bool     s_cap_bases_sent = true;   /* false: the last SET_CAPTURE_BASES failed, the fabric's are not known */
 
 /* Latch the runtime capture bases into the iCE40 (0x32) and mirror them for read-back.
  * Send BEFORE arming CAPTURE.  No-op (keeps the fixed map) on gateware < v22. */
@@ -1731,7 +1733,8 @@ int fpga_set_capture_bases(uint32_t la_base, uint32_t adc_base) {
     if (gw_caps()->capture_bases) {
         uint8_t p[6] = { (uint8_t)la_base, (uint8_t)(la_base >> 8), (uint8_t)(la_base >> 16),
                          (uint8_t)adc_base, (uint8_t)(adc_base >> 8), (uint8_t)(adc_base >> 16) };
-        if (spi_cmd_write(CMD_SET_CAPTURE_BASES, p, sizeof(p)) != 0) return -1;
+        s_cap_bases_sent = spi_cmd_write(CMD_SET_CAPTURE_BASES, p, sizeof(p)) == 0;
+        if (!s_cap_bases_sent) return -1;
     }
     s_la_cap_base  = la_base;
     s_adc_cap_base = adc_base;
@@ -1739,6 +1742,17 @@ int fpga_set_capture_bases(uint32_t la_base, uint32_t adc_base) {
 }
 uint32_t signal_engine_adc_cap_base(void) { return s_adc_cap_base; }
 uint32_t signal_engine_la_cap_base(void)  { return s_la_cap_base; }
+
+/* Before an ADC capture that plans no regions of its own (`capture`, `measure`, a sequence's ADC read):
+   the base the last capture_dual left can be right below the end of the PSRAM (change capture puts the
+   ADC there) or below a waveform of a deep replay.  Move it when `samples` do not fit. */
+static int adc_cap_base_fit(size_t samples) {
+    const uint32_t ceil = FPGA_PSRAM_TOTAL - signal_engine_dac_resident_bytes();
+    uint32_t base;
+    if (!psram_adc_base_fit(s_adc_cap_base, (uint32_t)samples * 2u, ceil, FPGA_PSRAM_ADC_BASE, &base)) return -1;
+    if (base == s_adc_cap_base && s_cap_bases_sent) return 0;
+    return fpga_set_capture_bases(s_la_cap_base, base);
+}
 
 static void capture_regions_dirty(uint32_t adc_n, uint32_t la_n) {
     psram_regions_dirty(s_adc_cap_base, adc_n * 2u, "another capture");
@@ -1767,6 +1781,7 @@ void signal_engine_on_gateware_reconfigured(void) {
     adc_idle_reconfigured();
     s_la_cap_base  = FPGA_PSRAM_LA_BASE;    /* fabric: adc_cap_base <= 24'h400000 on reset */
     s_adc_cap_base = FPGA_PSRAM_ADC_BASE;
+    s_cap_bases_sent = true;
     /* A reconfiguration also destroys any deep-DAC replay, so its top-of-PSRAM reservation is
      * stale — leaving it claimed would shrink the next capture's budget for no reason. */
     s_dac_ps_active = false;
@@ -2386,6 +2401,7 @@ unsigned adc_seq_frame(uint8_t out[12]) {
 
 int adc_seq_arm(void) {
     const uint32_t divider = adc_divider_from_rate_hz(0.0f);
+    if (adc_cap_base_fit(ADC_SEQ_SAMPLES) != 0) return -1;
     if (adc_decim_off() != 0) return -1;   /* the run's own command stores every conversion */
     adc_cap_arm(ADC_SEQ_SAMPLES);
     cotrig_consume();   /* before the command here: nothing runs between them */
@@ -2404,6 +2420,7 @@ int adc_capture_psram_start(size_t samples, float sample_rate_hz) {
     if (adc_module_off()) return SE_ERR_MODULE_OFF;
     const uint32_t divider = adc_divider_reported(sample_rate_hz);
     uint32_t conv = divider;
+    if (adc_cap_base_fit(samples) != 0) return -1;
     if (adc_decim_set(&conv) != 0) return -1;
     /* The v2 gateware streams the samples into PSRAM instead of its capture BRAM; the command arms only
        the ADC producer (LA off), the dual writer streams it to the ADC region (FPGA_PSRAM_ADC_BASE). */
@@ -2462,6 +2479,7 @@ int measure_psram_start(const char *waveform, float freq, uint8_t amplitude,
        the same FPGA cycle (START_MEASURE).  Hand the bus to the iCE40 first so
        it can stream the ADC samples into PSRAM. */
     if (fpga_load_wave((const uint8_t *)sample_buf16, period * 2u) != 0) return -1;
+    if (adc_cap_base_fit(samples) != 0) return -1;
     psram_bus_handover();
     if (gw_caps()->capture_opcode_only) {
         /* v40: START_MEASURE is gone.  Stage the DAC start on the co-trigger, then arm an
@@ -3116,7 +3134,7 @@ void fpga_capture_abort(void) {
 
 bool fpga_la_step_busy(void) {
     uint8_t st = 0;
-    if (fpga_status_read(&st) != 0) return false;
+    if (fpga_status_read(&st) != 0) return true;   /* not known: see signal_engine.h */
     return (st & STATUS_STEP_BUSY) != 0;
 }
 
@@ -3136,7 +3154,7 @@ int fpga_la_step(unsigned channel, uint32_t steps, uint32_t delay_us) {
         (uint8_t)(steps    & 0xFF), (uint8_t)((steps    >> 8) & 0xFF),
         (uint8_t)(dwire & 0xFF),    (uint8_t)((dwire >> 8) & 0xFF),
     };
-    spi_cmd_write(CMD_GPIO_STEP, args, sizeof(args));
+    if (spi_cmd_write(CMD_GPIO_STEP, args, sizeof(args)) != 0) return -5;
     LOG_D("[la] LA%u step x%lu started (delay %luus)\n",
           channel, (unsigned long)steps, (unsigned long)delay_us);
     return 0;
@@ -3485,9 +3503,10 @@ int fpga_swdq_run(const uint8_t *q, size_t len, uint16_t *consumed, uint8_t *fla
     swd_deadline = make_timeout_time_ms(SWD_INACTIVITY_MS);
     uint8_t hdr[3] = { CMD_SWD_QFEED, (uint8_t)(len & 0xFF), (uint8_t)((len >> 8) & 0xFF) };
     cs_select();
-    spi_write_blocking(SPI_PORT, hdr, sizeof(hdr));
-    spi_write_blocking(SPI_PORT, q, len);
+    int rc = spi_write_blocking(SPI_PORT, hdr, sizeof(hdr));
+    if (rc == 0) rc = spi_write_blocking(SPI_PORT, q, len);
     cs_deselect();
+    if (rc != 0) return -2;   /* part of it may have run: the caller must not send it again */
 
     absolute_time_t deadline = make_timeout_time_us(SWDQ_IDLE_TIMEOUT_US);
     uint8_t st[2];
@@ -3509,7 +3528,7 @@ int fpga_swdq_read(uint8_t *buf, size_t n) {
     static uint8_t tmp[4u * SWDQ_READS_MAX + 1u];
     size_t want = n + 1;
     uint8_t args[2] = { (uint8_t)(want & 0xFF), (uint8_t)((want >> 8) & 0xFF) };
-    spi_cmd_read(CMD_SWD_READ, args, sizeof(args), tmp, want);
+    if (spi_cmd_read(CMD_SWD_READ, args, sizeof(args), tmp, want) != 0) return -1;
     memcpy(buf, tmp + 1, n);
     return 0;
 }
@@ -4141,7 +4160,7 @@ int fpga_uart_write(const uint8_t *data, size_t len) {
 
 int fpga_uart_status(uint16_t *rx_avail, uint8_t *flags) {
     uint8_t b[3] = {0};
-    spi_cmd_read(CMD_UART_STATUS, NULL, 0, b, sizeof(b));
+    if (spi_cmd_read(CMD_UART_STATUS, NULL, 0, b, sizeof(b)) != 0) return -1;
     /* rx_avail is a 9-bit count in [0, FPGA_UART_RX_FIFO]. A larger value can only be a
        bogus read — a floating MISO / unresponsive FPGA returns 0xFF for every byte, so
        avail comes back 0xFFFF.  Reject it (return -1) instead of reporting 65535 "bytes

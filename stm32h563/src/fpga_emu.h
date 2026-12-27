@@ -69,7 +69,7 @@
 
 /* I2C_STATUS flags (I2C targets). */
 #define EMU_ST_ENABLED  0x80u
-#define EMU_ST_BUSY     0x40u
+#define EMU_ST_BUSY     0x40u   /* converting; the SPI target: the DUT holds CS low */
 #define EMU_ST_DRDY     0x20u
 
 /* UART2_STATUS flags. */

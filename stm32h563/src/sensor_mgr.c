@@ -73,6 +73,8 @@ typedef struct {
     uint8_t    target;        /* gateware target 0..3, 4 = spi */
     uint8_t    addr7;
     uint8_t    wr_seen;
+    bool       log_gap;       /* log entries were lost: the image must be read back */
+    bool       reload;        /* a load failed: the next one writes the whole image */
     uint32_t   writes, log_lost, rebuilds;
     int16_t    last_at;
     uint8_t    last_val;
@@ -377,8 +379,13 @@ static bool ro_bit(const sm_inst_t *s, unsigned a) { return (s->ro[a >> 3] >> (a
 
 /* Load the changed bytes back, as runs, so bytes nobody changed are never rewritten. */
 static int load_changed(sm_inst_t *s, const uint8_t changed[SD_REGIMAGE / 8], bool all) {
-    if (all) return fpga_emu_load_regs(s->target, 0, s->live, SD_REGIMAGE);
     int rc = 0;
+    if (all || s->reload) {
+        rc = fpga_emu_load_regs(s->target, 0, s->live, SD_REGIMAGE);
+        s->reload = rc != 0;
+        if (rc != 0) s->dirty = true;   /* again at the next poll */
+        return rc;
+    }
     unsigned a = 0;
     while (a < SD_REGIMAGE) {
         if (!((changed[a >> 3] >> (a & 7u)) & 1u)) { a++; continue; }
@@ -387,6 +394,7 @@ static int load_changed(sm_inst_t *s, const uint8_t changed[SD_REGIMAGE / 8], bo
         if (fpga_emu_load_regs(s->target, (uint8_t)a, &s->live[a], b - a + 1) != 0) rc = -1;
         a = b + 1;
     }
+    if (rc != 0) { s->reload = true; s->dirty = true; }
     return rc;
 }
 
@@ -417,9 +425,29 @@ static int regs_rebuild(sm_inst_t *s, uint64_t now) {
     memcpy(s->live, img, SD_REGIMAGE);
     s->rebuilds++;
     s->dirty = false;
-    int rc = (r.reset || r.n_changed) ? load_changed(s, r.changed, r.reset) : 0;
+    int rc = (r.reset || r.n_changed || s->reload) ? load_changed(s, r.changed, r.reset) : 0;
     drdy_fifo_eval(s);
     return rc;
+}
+
+/* The whole image as the DUT sees it.  The SPI target's read-back stands still while the DUT holds CS
+   low, so that one is read twice and must agree, with CS high before and after. */
+static int read_image(const sm_inst_t *s, uint8_t img[SD_REGIMAGE]) {
+    if (s->kind != SD_KIND_SPI) return fpga_emu_read_regs(s->target, 0, img, SD_REGIMAGE);
+    for (unsigned attempt = 0; attempt < 3; attempt++) {
+        uint8_t f0 = 0, f1 = 0, again[64];
+        if (fpga_emu_status(s->target, &f0, NULL) != 0) return -1;
+        if (f0 & EMU_ST_BUSY) continue;                          /* CS is low */
+        if (fpga_emu_read_regs(s->target, 0, img, SD_REGIMAGE) != 0) return -1;
+        bool same = true;
+        for (unsigned a = 0; same && a < SD_REGIMAGE; a += sizeof(again)) {
+            if (fpga_emu_read_regs(s->target, (uint8_t)a, again, sizeof(again)) != 0) return -1;
+            same = memcmp(again, img + a, sizeof(again)) == 0;
+        }
+        if (fpga_emu_status(s->target, &f1, NULL) != 0) return -1;
+        if (same && !(f1 & EMU_ST_BUSY)) return 0;
+    }
+    return -1;
 }
 
 /* The DUT's writes since the last poll, from the write log. */
@@ -427,20 +455,23 @@ static void regs_writes(sm_inst_t *s, uint64_t now) {
     uint8_t flags = 0, wr = 0;
     if (fpga_emu_status(s->target, &flags, &wr) != 0) return;
     uint8_t n = (uint8_t)(wr - s->wr_seen);
-    if (n == 0) return;
+    if (n == 0 && !s->log_gap) return;
     uint8_t img[SD_REGIMAGE];
     uint8_t changed[SD_REGIMAGE / 8] = { 0 };
     bool reset = false;
     sd_img_result_t r;
     set_time(s, now);
     if (s->has_fifo) sd_set_fifo_level(s->in, s->fifo_level_frames);
-    if (n > FPGA_EMU_LOG_ENTRIES) {
+    if (n > FPGA_EMU_LOG_ENTRIES || s->log_gap) {
         /* Entries were lost: take the whole image the DUT sees and run the rules once with
            `written` = -1 (they only know that something was written). */
-        s->log_lost += (uint32_t)n - FPGA_EMU_LOG_ENTRIES;
+        if (n > FPGA_EMU_LOG_ENTRIES) s->log_lost += (uint32_t)n - FPGA_EMU_LOG_ENTRIES;
         s->writes += n;
         s->wr_seen = wr;
-        if (fpga_emu_read_regs(s->target, 0, s->live, SD_REGIMAGE) != 0) return;
+        s->log_gap = true;                       /* until the image was read, whatever the count says */
+        if (read_image(s, img) != 0) return;     /* again at the next poll */
+        s->log_gap = false;
+        memcpy(s->live, img, SD_REGIMAGE);
         if (sd_regs_after_write(s->in, s->live, -1, -1, img, &r) != SD_OK) return;
         memcpy(s->live, img, SD_REGIMAGE);
         (void)load_changed(s, r.changed, r.reset);
@@ -602,6 +633,7 @@ static int regs_arm(sm_inst_t *s, bool power_on) {
     uint8_t flags = 0, wr = 0;
     if (rc == 0) rc = fpga_emu_status(s->target, &flags, &wr);
     s->wr_seen = wr;
+    s->log_gap = s->reload = false;
     s->next_status_us = s->next_tick_us = 0;
     return rc;
 }
@@ -1472,8 +1504,7 @@ static void fifo_poll(sm_inst_t *s, uint64_t now) {
             s->drdy_count++;
         }
     }
-    /* Unread frames, a partly read one included: the SPI target holds the next FIFO byte ready
-       to shift out, so a full FIFO reads one byte short of depth x frame (found on the bench). */
+    /* Unread frames, a partly read one included. */
     unsigned frames = (level + s->fifo_len - 1u) / s->fifo_len;
     if (frames != s->fifo_level_frames) { s->fifo_level_frames = frames; s->dirty = true; }
 }

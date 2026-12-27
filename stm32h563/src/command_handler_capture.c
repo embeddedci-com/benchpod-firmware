@@ -1491,7 +1491,12 @@ void handle_capture_dual(int conn_id, const char *json) {
     la_trigger_t trig;
     if (!capture_trigger_begin(conn_id, json, &trig, false)) return;
     if (!heavy_begin(conn_id)) { capture_trigger_cancel(&trig); return; }
-    fpga_set_capture_bases(0u, adc_base);  /* latch runtime zones; no-op on gw < v22 */
+    if (fpga_set_capture_bases(0u, adc_base) != 0) {   /* latch runtime zones; no-op on gw < v22 */
+        heavy_release(conn_id);
+        capture_trigger_cancel(&trig);
+        send_error(conn_id, "capture failed");
+        return;
+    }
     fpga_set_dac_stop_after_us(stop_us);   /* arm or (0) disarm; no-op on gw < v21 */
     float adc_actual = 0.0f, la_actual = 0.0f;
     int armed;

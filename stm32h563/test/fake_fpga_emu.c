@@ -39,6 +39,7 @@ void fake_race_write_before_load(uint8_t addr7, uint8_t reg, uint8_t val) {
 }
 int fpga_emu_load_regs(uint8_t t, uint8_t start, const uint8_t *d, size_t n) {
     if (t > 4 || start + n > 256 || !n) return -1;
+    if (g_fpga.fail_loads) { g_fpga.fail_loads--; return -1; }
     if (s_race.armed) { s_race.armed = false; (void)fake_i2c_write(s_race.addr7, s_race.reg, &s_race.val, 1); }
     memcpy(&g_fpga.t[t].regs[start], d, n);
     g_fpga.t[t].loads++;
@@ -47,6 +48,7 @@ int fpga_emu_load_regs(uint8_t t, uint8_t start, const uint8_t *d, size_t n) {
 }
 int fpga_emu_read_regs(uint8_t t, uint8_t start, uint8_t *d, size_t n) {
     if (t > 4 || start + n > 256 || !n) return -1;
+    if (g_fpga.fail_reads) { g_fpga.fail_reads--; return -1; }
     memcpy(d, &g_fpga.t[t].regs[start], n);
     return 0;
 }
@@ -64,6 +66,7 @@ int fpga_emu_status(uint8_t t, uint8_t *flags, uint8_t *wr) {
     if (t > 4) return -1;
     fake_target_t *x = &g_fpga.t[t];
     if (flags) *flags = (uint8_t)(((x->flags & 1) ? EMU_ST_ENABLED : 0) | (g_fpga.now_us < x->busy_until_us ? EMU_ST_BUSY : 0));
+    if (t == 4 && g_fpga.spi_cs_low) { g_fpga.spi_cs_low--; if (flags) *flags |= EMU_ST_BUSY; }
     if (wr) *wr = x->wr_count;
     return 0;
 }

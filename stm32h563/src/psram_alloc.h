@@ -1,5 +1,6 @@
 #ifndef PSRAM_ALLOC_H
 #define PSRAM_ALLOC_H
+#include <stdbool.h>
 #include <stdint.h>
 
 /* Tri-capture PSRAM zone allocator — the pure, host-testable core of the
@@ -73,5 +74,9 @@ typedef struct {
  * the diagnostics carry the numbers for the error string; zones are left as packed
  * (do not arm on a non-OK status). */
 psram_layout_t psram_plan(const psram_request_t *req);
+
+/* Where `bytes` of a lone ADC capture go, below `ceil` (the end of the PSRAM or a resident waveform):
+ * `cur` when they fit there, else `dflt`, else right below the ceiling.  False: they fit nowhere. */
+bool psram_adc_base_fit(uint32_t cur, uint32_t bytes, uint32_t ceil, uint32_t dflt, uint32_t *base);
 
 #endif /* PSRAM_ALLOC_H */

@@ -601,9 +601,10 @@ void fpga_set_led(uint8_t mask);
    Returns 0 on success, -1 bad channel, -2 a step train is already running,
    -3 steps == 0 or > LA_STEP_MAX_STEPS,
    -4 delay_us outside [LA_STEP_MIN_DELAY_US, LA_STEP_MAX_DELAY_US]. */
-int fpga_la_step(unsigned channel, uint32_t steps, uint32_t delay_us);
+int fpga_la_step(unsigned channel, uint32_t steps, uint32_t delay_us);   /* -5: the command failed on the way, the train may run */
 
-/* True while a step train is running (reads the FPGA STATUS STEP_BUSY bit). */
+/* True while a step train is running (the FPGA's STATUS STEP_BUSY bit), and when the status could not
+   be read: the train may still run, so its pins stay taken. */
 bool fpga_la_step_busy(void);
 
 /* The LA I/O-bank voltage (la_vccio_*, la_io_*, LA_VCCIO_*) is la_io.h. */
@@ -658,7 +659,9 @@ size_t fpga_swd_feed_exact(const uint8_t *in, size_t len,
 
 /* ---- SWD transfer queue (gateware >= SWD_QUEUE_MIN_GW; the SWD engine must be armed) ----
    See swd_ll_batch() for the layer on top. */
-#define SWDQ_BYTES_MAX      512u    /* queue bytes per run: 1 per read, 5 per write */
+#define SWDQ_BYTES_MAX      511u    /* queue bytes per run: 1 per read, 5 per write. Not the queue's 512: the
+                                       consumed count is 9 bits, so a run stopped by its 512th byte
+                                       read 0 consumed, and all its writes went out again */
 #define SWDQ_READS_MAX      128u    /* reads per run: 4 reply bytes each */
 #define SWDQ_FLAG_BUSY      0x01u
 #define SWDQ_FLAG_STOPPED   0x02u
