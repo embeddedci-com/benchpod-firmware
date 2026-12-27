@@ -7,6 +7,7 @@
  * ~100 kHz SCL (PRESC=15 -> 250 ns tick; SCLL=24, SCLH=16 ticks; SDADEL=2,
  * SCLDEL=5) — conservative for bring-up; can be raised to 400 kHz once proven.
  */
+#include "link_stats.h"
 #include "i2c_bus.h"
 #include "clk_sel.h"
 #include "tca9554.h"
@@ -286,8 +287,14 @@ int i2c_bus_clear_and_reinit(void)
     return rc;
 }
 
+uint32_t g_i2c_bus_failed, g_i2c_no_answer;
+
 static int i2c_finish(i2c_ctx_t *b, HAL_StatusTypeDef st)
 {
+    if (st != HAL_OK) {   /* before the recovery clears the error */
+        if (st == HAL_ERROR && HAL_I2C_GetError(&b->h) == HAL_I2C_ERROR_AF) g_i2c_no_answer++;
+        else g_i2c_bus_failed++;
+    }
     if (st != HAL_OK) i2c_recover(b, st, true);
     i2c_clear_log(b);
     return (st == HAL_OK) ? 0 : -1;

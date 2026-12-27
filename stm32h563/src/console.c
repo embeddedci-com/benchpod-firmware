@@ -6,6 +6,7 @@
  * TCP command server (net_server.c).  The full RP2350 command_handler/SCPI/JSON
  * surface lands in later phases.
  */
+#include "idle_sleep.h"
 #include "console.h"
 #include "cloud_caps.h"     /* cloud_caps_wifi_mac: status wifimac */
 #include "bp_json.h"         /* bp_hex_nibble */
@@ -1388,6 +1389,16 @@ static void con_loader_update(int argc, char **argv, console_out_t out, void *ct
     if (why[0]) op(out, ctx, "  %s\r\n", why);
 }
 
+#if !defined(BENCHPOD_RELEASE)
+static void con_idle_sleep(int argc, char **argv, console_out_t out, void *ctx)
+{
+    const char *m = argc >= 2 ? argv[1] : "";
+    const int mode = !strcmp(m, "off") ? -1 : !strcmp(m, "always") ? 1 : !strcmp(m, "auto") ? 0 : 2;
+    if (mode != 2) idle_sleep_force(mode);
+    op(out, ctx, mode == 2 ? "idle-sleep off|auto|always\r\n" : "idle-sleep %s\r\n", m);
+}
+#endif
+
 static void con_log(int argc, char **argv, console_out_t out, void *ctx)
 {
     const char *why = NULL;
@@ -1635,6 +1646,9 @@ static const console_cmd_t k_console_cmds[] = {
     { "wifi-set", con_wifi_set },
     { "wifi-show", con_wifi_show },
     { "log", con_log },
+#if !defined(BENCHPOD_RELEASE)
+    { "idle-sleep", con_idle_sleep },   /* development: compare the core asleep and awake */
+#endif
     { "sig-lock", con_sig_lock },
     { "loader-update", con_loader_update },
 #if !defined(BENCHPOD_RELEASE)
