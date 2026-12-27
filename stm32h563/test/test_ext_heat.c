@@ -25,10 +25,10 @@ static bool s_pod;
 bool ina_pod_present(void) { return s_pod; }
 
 static uint8_t regs[4];
-static bool    s_fail_write;
+static bool    s_fail_write, s_fail_read;
 int i2c_bus_write(uint8_t a, const uint8_t *b, size_t n) { (void)a; if (s_fail_write) return -1; if (n == 2) regs[b[0] & 3u] = b[1]; return 0; }
 int i2c_bus_write_read(uint8_t a, const uint8_t *w, size_t wn, uint8_t *r, size_t rn)
-{ (void)a; (void)wn; (void)rn; r[0] = (w[0] & 3u) ? regs[w[0] & 3u] : 0xFF; return 0; }
+{ (void)a; (void)wn; (void)rn; if (s_fail_read) return -1; r[0] = (w[0] & 3u) ? regs[w[0] & 3u] : 0xFF; return 0; }
 
 static int s_i5, s_ix, s_reads, s_ina_rc;
 int ina238_read_shunt_ua(uint8_t addr, int32_t *ua)
@@ -165,6 +165,23 @@ static void test_faults(void)
     CHECK(ext_on() && ext_heat_get()->blocked && ext_heat_retry_s(ext_heat_get()) == 10);
     s_fail_write = false; run(50);
     CHECK(!ext_on());
+    start(2000, 3000);
+    CHECK(until_off(20000) > 0);
+    s_fail_read = true; run(15000);                      /* off as far as we know, but the expander is silent: no cooling */
+    CHECK(ext_heat_get()->blocked && ext_heat_retry_s(ext_heat_get()) == 10);
+    s_fail_read = false; run(10500);
+    CHECK(!ext_heat_get()->blocked);
+    /* The worker is held between the two halves of a pair while the load moves from 5v to external:
+       neither moment is over the limit, so nothing may count as over it. */
+    start(2200, 0);
+    for (int i = 0; i < 100; i++) {
+        s_i5 = 2200; s_ix = 0;
+        s_reads = 0; while (!s_reads) run(1);
+        if (s_reads == 1) { s_ms += 200; s_i5 = 0; s_ix = 3300; (void)ext_heat_poll(); }
+        CHECK(!ext_heat_get()->over);
+        run(100);
+    }
+    CHECK(ext_heat_get()->trips == 0 && ext_on());
     s_ms = 0xFFFFFE00u;                                  /* the tick wraps */
     start(2000, 3000);
     const uint32_t w = until_off(20000);

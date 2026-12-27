@@ -92,7 +92,7 @@ static void console_io_write_unlocked(const uint8_t *buf, size_t len)
         } else {
             /* Pre-init (very early boot logs): the ISR isn't draining yet, so
                fall back to the blocking poll to avoid losing them. */
-            HAL_UART_Transmit(&huart2, (uint8_t *)buf, (uint16_t)len, HAL_MAX_DELAY);
+            HAL_UART_Transmit(&huart2, (uint8_t *)buf, (uint16_t)len, 1000u);
         }
     }
     cdc_if_write(buf, (uint16_t)len);

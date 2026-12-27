@@ -120,8 +120,14 @@ bool sensor_port_current_shares_dac(void) { return !dac_quad_present(); }
 /* The path routed for the DAC sensor: routed once, not on every value (the relays would click). */
 static int s_routed = -1;
 
-int sensor_port_analog_set(sm_out_t out, double value, double max_v, char *err, size_t cap) {
+/* The code each output holds, so a value that rounds to the same one costs no FPGA traffic. */
+static struct { bool ok; uint16_t code; int8_t path; } s_held[2];
+_Static_assert(SM_OUT_DAC != SM_OUT_CURRENT, "one entry per output");
+#define HELD(out) s_held[(out) == SM_OUT_CURRENT]
+
+int sensor_port_analog_set(sm_out_t out, double value, double max_v, bool force, char *err, size_t cap) {
     if (module_is_off()) {
+        HELD(out).ok = false;
         snprintf(err, cap, "the analog module's power is off: turn it on with module_power first");
         return -1;
     }
@@ -129,6 +135,8 @@ int sensor_port_analog_set(sm_out_t out, double value, double max_v, char *err, 
         uint16_t code = 0;
         const char *why = current_out_code(lround(value * 1000.0), &code);
         if (why) { snprintf(err, cap, "%s", why); return -1; }
+        if (!force && HELD(out).ok && HELD(out).code == code) return 0;
+        HELD(out).ok = false;
         if (dac_quad_present()) {
             if (dac_quad_current_out(code) != 0) { snprintf(err, cap, "dac set failed"); return -1; }
         } else {
@@ -138,27 +146,33 @@ int sensor_port_analog_set(sm_out_t out, double value, double max_v, char *err, 
             }
             if (dac_set_constant16(code, 240) != 0) { snprintf(err, cap, "dac set failed"); return -1; }
         }
+        HELD(out).code = code; HELD(out).ok = true;
         return 0;
     }
     /* the smallest voltage path that covers the definition's range */
     int idx = max_v <= 3.3 ? 0 : max_v <= 5.0 ? 1 : 2;
     analog_path_t p = idx == 0 ? ANALOG_PATH_DAC_3V3 : idx == 1 ? ANALOG_PATH_DAC_5V : ANALOG_PATH_DAC_12V;
+    const uint16_t code = dac_code16_for_volts(idx, (float)value);
+    if (!force && HELD(out).ok && HELD(out).path == (int8_t)p && HELD(out).code == code) return 0;
+    HELD(out).ok = false;
     if (s_routed != (int)p) {
         if (analog_path_set(p) != 0) { snprintf(err, cap, "route failed"); return -1; }
         s_routed = (int)p;
     }
-    if (dac_set_constant16(dac_code16_for_volts(idx, (float)value), 240) != 0) { snprintf(err, cap, "dac set failed"); return -1; }
+    if (dac_set_constant16(code, 240) != 0) { snprintf(err, cap, "dac set failed"); return -1; }
+    HELD(out).code = code; HELD(out).path = (int8_t)p; HELD(out).ok = true;
     return 0;
 }
 
 void sensor_port_analog_release(sm_out_t out) {
+    HELD(out).ok = false;
     if (out == SM_OUT_DAC) s_routed = -1;
     if (out == SM_OUT_CURRENT && dac_quad_present()) {
         uint16_t code = 0;
         if (!current_out_code(4000, &code)) (void)dac_quad_current_out(code);
         return;
     }
-    dac_stop();
+    (void)dac_stop();
 }
 
 bool     sensor_port_la_voltage_set(void) { return la_voltage_from_profile(); }   /* from the profile when unset */

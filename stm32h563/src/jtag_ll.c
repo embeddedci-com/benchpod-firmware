@@ -69,9 +69,9 @@ int jtag_ll_run(const uint8_t *seq, size_t len, uint8_t *tdo, size_t tdo_cap) {
 void jtag_ll_set_clock(uint32_t hz) {
     const uint32_t clk = FPGA_HFOSC_HZ;          /* 24 MHz */
     uint32_t half = hz ? (clk + 2u * hz - 1u) / (2u * hz) : SPI_HALF_MAX;
-    fpga_jtag_set_half((unsigned)half);          /* clamps to 2..63 */
+    (void)fpga_jtag_set_half((unsigned)half);    /* clamps to 2..63 */
 }
 
 void jtag_ll_trst(bool asserted) {
-    if (s_trst_ch) fpga_la_set(s_trst_ch, asserted ? 0 : 1);   /* 0 = low, 1 = high */
+    if (s_trst_ch) (void)fpga_la_set(s_trst_ch, asserted ? 0 : 1);   /* 0 = low, 1 = high */
 }

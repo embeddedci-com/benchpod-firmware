@@ -42,7 +42,7 @@ int seq_pod_post(const seq_frame_t *f, double *value, char *why, size_t wc)
             char err[LA_PINS_ERR_MAX];
             uint16_t changed = 0, affected = 0;
             if (!la_pins_gpio_apply(&req, la_pull_mask_now(), &changed, &affected, err, sizeof(err))) {
-                la_pins_drive_mask(mask);   /* the wire back to what the table says */
+                (void)la_pins_drive_mask(mask);   /* the wire back to what the table says */
                 snprintf(why, wc, "%.80s", err);
                 return -1;
             }

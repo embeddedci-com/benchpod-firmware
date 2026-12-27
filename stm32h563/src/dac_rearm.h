@@ -22,20 +22,24 @@
  * staged again after the stop: the start that follows must still wait for the capture's t0. */
 
 #define DAC_REARM_STATUS_DAC_RUN  (1u << 0)   /* STATUS bit 0, must match the gateware */
+#define DAC_REARM_STATUS_TRIES    3u          /* reads before STATUS counts as unreadable */
+#define DAC_REARM_STOP_TRIES      3u          /* STOP_DAC is idempotent: again when it was not sent */
 #define DAC_REARM_MAX_POLLS       8u          /* the engine drops `running` within ~0.2 us */
 
 typedef struct {
     int  (*status_read)(uint8_t *st);   /* CMD_STATUS; 0 = valid read */
-    void (*stop)(void);                 /* CMD_STOP_DAC (cancels a staged co-trigger) */
+    int  (*stop)(void);                 /* CMD_STOP_DAC (cancels a staged co-trigger); 0 = sent */
     bool (*arm_cotrig)(void);           /* CMD_DAC_ARM_ON_CAPTURE */
 } dac_rearm_ops_t;
 
 /* Quiesce the DAC before a new start.
  *   force          stop even when STATUS says idle: a deep replay staged on a co-trigger has
  *                  the reader streaming (mode high) while DAC_RUN is still 0.
- *   cotrig_pending a co-trigger is staged for the start that follows; staged again after the stop.
- * Without `force` an unreadable STATUS means "not running" (the old fpga_load_wave rule).
- * Returns 0 when the DAC is idle (or was never running), -1 if DAC_RUN never cleared. */
+ *   cotrig_pending a co-trigger is staged for the start that follows; staged again after a
+ *                  successful stop (dropped when the DAC could not be confirmed idle).
+ * An unreadable STATUS means "unknown", never "not running": the DAC is stopped and polled.
+ * Returns 0 when the DAC is confirmed idle and the co-trigger, if any, is staged; -1 otherwise,
+ * and the caller must then not load or start anything. */
 int dac_rearm_quiesce(const dac_rearm_ops_t *ops, bool force, bool cotrig_pending);
 
 #endif

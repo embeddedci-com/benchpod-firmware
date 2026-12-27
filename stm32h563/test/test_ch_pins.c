@@ -481,9 +481,9 @@ static void test_step(void) {
     la_step_settle();
     CHECK(la_pins_fn(3) == LA_FN_NONE && la_pins_fn(4) == LA_FN_NONE, "released once it ended");
     /* the command failed on the way: an error, but the pins stay taken until the status is clear */
-    g_step_rc = -5;
+    g_step_rc = FPGA_ERR_LINK;
     la_step("{\"cmd\":\"la_step\",\"la\":3,\"steps\":10,\"delay_us\":100}");
-    REPLY("err:la_step failed: the FPGA did not answer");
+    REPLY("err:the FPGA did not take the command (SPI)");
     CHECK(la_pins_fn(3) == LA_FN_STEP, "claimed: the train may run");
     g_step_rc = 0;
     la_step_settle();

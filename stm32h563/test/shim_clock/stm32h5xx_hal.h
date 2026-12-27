@@ -17,6 +17,7 @@ static inline fake_timer_t *tick(void) { ++timer2.CNT; return &timer2; }
 #define TIM_SR_CC3IF 8u
 #define TIM_DIER_CC3IE 8u
 #define __HAL_RCC_TIM5_CLK_ENABLE() ((void)0)
+#define __HAL_RCC_TIM5_CLK_DISABLE() ((void)0)
 #define NVIC_SetPriority(i,p) ((void)0)
 #define NVIC_EnableIRQ(i) ((void)0)
 #define __get_PRIMASK() 0u

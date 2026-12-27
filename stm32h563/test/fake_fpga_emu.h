@@ -46,7 +46,6 @@ typedef struct {
     unsigned u2_nrx;
     /* port */
     uint64_t now_us;
-    unsigned fail_loads, fail_reads;   /* the next this many register loads / reads fail */
     unsigned gw;              /* gateware version: 79 has the SPI target's CS_SEEN and WRAPS */
     unsigned fail_status;     /* the next this many status reads are lost on the way back */
     unsigned spi_cs_low;      /* the SPI target's next this many status reads say CS is low; reads are stale */
@@ -60,6 +59,8 @@ typedef struct {
     sm_out_t analog_out;
     double   analog_value;
     unsigned analog_sets, analog_releases;
+    /* the next N calls fail, as a failed SPI transfer */
+    unsigned fail_loads, fail_reads, fail_configs, fail_pinmaps, fail_analog;
     long     allocs;          /* live heap blocks */
     size_t   heap_limit;      /* 0 = no limit */
     const char *compile_refuse; /* sensor_port_compile_ready/compile refuse with this text (a capture is running, no blob) */

@@ -462,6 +462,14 @@ static void test_sampler_survives_i2c_errors(void) {
     power_profile_discard();
 }
 
+/* The configuration is written once when the monitor is found, not before every reading. */
+static void test_config_written_once(void) {
+    mock_reset();
+    int ua = 0;
+    for (int i = 0; i < 5; i++) CHECK(ina238_read(I2C_ADDR_INA238_INTERNAL, NULL, NULL, &ua) == 0);
+    CHECK(ina.writes == 1);
+}
+
 /* ---- INA226 instead of INA238 ------------------------------------------------ */
 
 static void test_ina226_detect_and_scale(void) {
@@ -471,6 +479,7 @@ static void test_ina226_detect_and_scale(void) {
     CHECK(ina238_chip(I2C_ADDR_INA238_INTERNAL) == INA_CHIP_INA238);
 
     mock_as_ina226();
+    ina.writes = 0;                           /* the INA238 above got its one CONFIG write */
     CHECK(ina238_chip(I2C_ADDR_INA238_INTERNAL) == INA_CHIP_INA226);
     /* INA226 boards have the smaller shunts: internal 30 mOhm, external 20 mOhm. */
     ina.reg[REG226_VSHUNT] = 1200;            /* 1200 x 2.5 uV = 3 mV over 30 mOhm = 100 mA */
@@ -633,6 +642,7 @@ int main(void) {
     test_sampler_tracks_bus_at_worker_cadence();
     test_sampler_busy_truncate_and_fault();
     test_sampler_survives_i2c_errors();
+    test_config_written_once();
     test_ina226_detect_and_scale();
     test_pod_monitor();
     test_ina226_rate_select();

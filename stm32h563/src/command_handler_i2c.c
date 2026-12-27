@@ -128,6 +128,7 @@ void handle_i2c_start(int conn_id, const char *json) {
     unsigned half = fpga_i2c_half_for_hz(hz);
     int rc = fpga_i2c_arm(sda, scl, half);
     if (rc == -2) { bp_err_bus_engine_busy(conn_id, "i2c"); return; }
+    if (rc == FPGA_ERR_LINK) { send_error(conn_id, "the FPGA did not take the command (SPI)"); return; }
     if (rc != 0)  { send_error(conn_id, "invalid i2c arguments"); return; }
     for (unsigned i = 0; i < 2; i++) la_pins_claim(k_fns[i], LA_GPIO_NONE, 0, &pins[i], 1);
     s_sda = pins[0]; s_scl = pins[1]; s_half = half; s_external = external;
@@ -172,6 +173,12 @@ static bool session_or_error(int conn_id) {
     return false;
 }
 
+/* Release a stuck bus.  The engine could not be armed again: the session is over, so its pins are free
+   for the next i2c_start. */
+static void recover_bus(void) {
+    if (fpga_i2c_recover(s_sda, s_scl, s_half) != 0) i2c_session_end();
+}
+
 /* Run t; on failure release the bus, send the error and return false. */
 /* ---- timed sequences: a bounded i2c.write (seq_pod.c) ----
    The step's window wrote the SWD_FEED frame of i2c_txn_xfer's tokens for a write of nw bytes; this is
@@ -183,7 +190,7 @@ int i2c_seq_post(unsigned nw, char *why, size_t wc) {
     bool arb = false;
     const int rc = fpga_i2c_finish(s_reply, s_t.nreply, i2c_txn_us(&s_t, s_half) * 2u + I2C_STRETCH_BUDGET_MS * 1000u, &arb);
     if (rc == -3) { i2c_session_end(); (void)bp_note_i2c_engine_reset(why, wc); return -1; }
-    if (rc == -2 || arb) fpga_i2c_recover(s_sda, s_scl, s_half);
+    if (rc == -2 || arb) recover_bus();
     if (rc == -2) snprintf(why, wc, "SCL held low: a target stretched the clock for over %u ms, or the bus is stuck; the pod released the bus",
                            (unsigned)I2C_STRETCH_BUDGET_MS);
     else if (rc != 0) snprintf(why, wc, "i2c transfer failed");
@@ -197,7 +204,7 @@ static bool run_or_error(int conn_id, const i2c_txn_t *t, uint8_t *reply) {
     int rc = fpga_i2c_run(t->tok, t->ntok, reply, t->nreply, budget, &arb);
     if (rc == -3) { i2c_session_end(); bp_err_i2c_engine_reset(conn_id); return false; }
     if (rc == -2) {
-        fpga_i2c_recover(s_sda, s_scl, s_half);
+        recover_bus();
         char msg[160];
         snprintf(msg, sizeof(msg), "SCL held low: a target stretched the clock for over %u ms, or the bus "
                  "is stuck; the pod released the bus", (unsigned)I2C_STRETCH_BUDGET_MS);
@@ -206,7 +213,7 @@ static bool run_or_error(int conn_id, const i2c_txn_t *t, uint8_t *reply) {
     }
     if (rc != 0) { send_error(conn_id, "i2c transfer failed"); return false; }
     if (arb) {
-        fpga_i2c_recover(s_sda, s_scl, s_half);
+        recover_bus();
         send_error(conn_id, "arbitration lost: another master drove SDA low; the pod released the bus");
         return false;
     }
@@ -299,7 +306,7 @@ void i2c_capture_run(char *out, size_t cap) {
     uint32_t budget = i2c_txn_us(&s_t, s_half) * 2u + I2C_STRETCH_BUDGET_MS * 1000u;
     bool arb = false;
     int rc = fpga_i2c_run(s_t.tok, s_t.ntok, s_reply, s_t.nreply, budget, &arb);
-    if (rc == -2 || arb) fpga_i2c_recover(s_sda, s_scl, s_half);
+    if (rc == -2 || arb) recover_bus();
     if (rc != 0 || arb) {
         snprintf(out, cap, "{\"bus\":\"i2c\",\"error\":\"%s\"}",
                  arb ? "arbitration lost" : rc == -2 ? "SCL held low" : "transfer failed");

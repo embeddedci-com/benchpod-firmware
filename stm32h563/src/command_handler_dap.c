@@ -140,7 +140,7 @@ static bool dap_pins_claimed(void) {
 }
 
 static void dap_release_pins(void) {
-    if (s_dap_pins.trst) fpga_la_set(s_dap_pins.trst, 2);   /* nTRST back to high-Z */
+    if (s_dap_pins.trst) (void)fpga_la_set(s_dap_pins.trst, 2);   /* nTRST back to high-Z */
     la_pins_release_fn(LA_FN_SWD_CLK);
     la_pins_release_fn(LA_FN_SWD_DIO);
     for (size_t i = 0; i < 5; i++) la_pins_release_fn(k_jtag_fns[i]);
@@ -335,6 +335,7 @@ void handle_dap_start(int conn_id, const char *json) {
         return;
     }
     if (rc == -2) { bp_err_swd_session_open(conn_id); return; }
+    if (rc == FPGA_ERR_LINK) { send_error(conn_id, "the FPGA did not take the command (SPI)"); return; }
     if (rc != 0)  { send_error(conn_id, jtag_first ? "invalid jtag la channel" : "invalid swd la channel"); return; }
 
     if (have_swd) {
@@ -352,7 +353,7 @@ void handle_dap_start(int conn_id, const char *json) {
         }
         s_dap_pins.tck = tck; s_dap_pins.tms = tms; s_dap_pins.tdi = tdi; s_dap_pins.tdo = tdo;
         s_dap_pins.trst = trst;
-        if (trst) fpga_la_set(trst, 1);   /* nTRST released (high) */
+        if (trst) (void)fpga_la_set(trst, 1);   /* nTRST released (high) */
     }
 
     if (id_op) {
