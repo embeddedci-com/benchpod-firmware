@@ -2372,6 +2372,7 @@ puts back:
 | Condition | Message |
 |---|---|
 | `la_step` without `steps` / `la` / `delay_us` | `"missing steps"` / `"missing la"` / `"missing delay_us"` |
+| `la_step` when the FPGA did not answer | `"la_step failed: the FPGA did not answer"`; the pins stay taken until the pod can tell that no train runs |
 | `steps` / `delay_us` not a plain non-negative integer | `"invalid steps"` / `"invalid delay_us"` |
 | `steps` outside 1..65535 (the gateware step counter is 16-bit) | `"steps must be 1..65535 (the step counter is 16-bit): split a longer move into several trains"` |
 | `delay_us` outside 4..65535 | `"delay_us must be 4..65535 (microseconds per half-phase: a step takes 2 x delay_us)"` |
