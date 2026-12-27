@@ -17,6 +17,7 @@
 #include "bp_errors.h"
 #include "sensor_port.h"
 #include "fpga_emu.h"
+#include "gw_caps.h"
 #include "la_pins.h"
 #include "bp_log.h"
 #include "cmd_opcodes.h"   /* CMD_I2C_CONFIG, CMD_SPIT_CONFIG: the frames a timed sequence writes */
@@ -75,7 +76,8 @@ typedef struct {
     uint8_t    ro[SD_REGIMAGE / 8];
     uint8_t    target;        /* gateware target 0..3, 4 = spi */
     uint8_t    addr7;
-    uint8_t    wr_seen;
+    uint8_t    wr_last;       /* the gateware's write count at the last status read */
+    uint32_t   wr_new;        /* DUT writes up to there that are not in `live` */
     bool       log_gap;       /* log entries were lost: the image must be read back */
     uint32_t   writes, log_lost, rebuilds;
     int16_t    last_at;
@@ -448,34 +450,61 @@ static int regs_rebuild(sm_inst_t *s, uint64_t now) {
     return rc;
 }
 
+/* Every status read of a register target goes through here: it adds the DUT's writes to wr_new. The count
+   has 8 bits. From gateware v79 on the SPI target also tells how often it went round since the last status
+   read, so none can go missing; a status that got lost may have taken that along: then read the image. */
+SM_COLD static int regs_status(sm_inst_t *s, uint8_t *flags) {
+    uint8_t wr = 0;
+    const bool since = s->kind == SD_KIND_SPI && gw_caps()->emu_spi_since;
+    if (fpga_emu_status(s->target, flags, &wr) != 0) {
+        if (since) s->log_gap = true;
+        return -1;
+    }
+    s->wr_new += (uint8_t)(wr - s->wr_last);
+    if (since) {
+        const unsigned wraps = *flags & EMU_ST_WRAPS;
+        if (wraps) s->wr_new += 256u * (wraps - (wr < s->wr_last));
+    }
+    s->wr_last = wr;
+    return 0;
+}
+
 /* The whole image as the DUT sees it.  The SPI target's read-back stands still while the DUT holds CS
-   low, so that one is read twice and must agree, with CS high before and after. */
-static int read_image(const sm_inst_t *s, uint8_t img[SD_REGIMAGE]) {
+   low.  Gateware v79 tells whether that happened since the last status read, so a part that was read in
+   between is good or is read again.  Before, the image is read twice and must agree, with CS high
+   before and after. */
+SM_COLD static int read_image(sm_inst_t *s, uint8_t img[SD_REGIMAGE]) {
     if (s->kind != SD_KIND_SPI) return fpga_emu_read_regs(s->target, 0, img, SD_REGIMAGE);
-    for (unsigned attempt = 0; attempt < 3; attempt++) {
-        uint8_t f0 = 0, f1 = 0, again[64];
-        if (fpga_emu_status(s->target, &f0, NULL) != 0) return -1;
-        if (f0 & EMU_ST_BUSY) continue;                          /* CS is low */
-        if (fpga_emu_read_regs(s->target, 0, img, SD_REGIMAGE) != 0) return -1;
-        bool same = true;
-        for (unsigned a = 0; same && a < SD_REGIMAGE; a += sizeof(again)) {
-            if (fpga_emu_read_regs(s->target, (uint8_t)a, again, sizeof(again)) != 0) return -1;
-            same = memcmp(again, img + a, sizeof(again)) == 0;
+    const bool since = gw_caps()->emu_spi_since;
+    const unsigned part = since ? 32u : SD_REGIMAGE;   /* 32: CS must stay high for about 0.1 ms */
+    uint8_t f = 0;
+    if (regs_status(s, &f) != 0) return -1;
+    for (unsigned a = 0, tries = since ? 14u : 3u; tries; tries--) {
+        bool good = !(f & EMU_ST_BUSY);
+        if (good) {
+            if (fpga_emu_read_regs(s->target, (uint8_t)a, img + a, part) != 0) return -1;
+            uint8_t again[64];
+            for (unsigned b = 0; !since && good && b < SD_REGIMAGE; b += sizeof(again)) {
+                if (fpga_emu_read_regs(s->target, (uint8_t)b, again, sizeof(again)) != 0) return -1;
+                good = memcmp(again, img + b, sizeof(again)) == 0;
+            }
         }
-        if (fpga_emu_status(s->target, &f1, NULL) != 0) return -1;
-        if (same && !(f1 & EMU_ST_BUSY)) return 0;
+        if (regs_status(s, &f) != 0) return -1;
+        if (!good || (f & (since ? EMU_ST_BUSY | EMU_ST_CS_SEEN : EMU_ST_BUSY))) continue;
+        a += part;
+        if (a == SD_REGIMAGE) return 0;
     }
     return -1;
 }
 
 /* The write counter has 8 bits: after a long gap (a capture held the worker) it can have gone round, and
    the difference is then too small.  True when the gateware's image is not `live` plus the logged writes.
-   I2C only: an SPI target's image can be read only while its chip select is high (read_image). */
-static bool writes_missed(sm_inst_t *s, uint8_t wr, uint8_t n) {
+   I2C only: the SPI target tells (regs_status). */
+static bool writes_missed(sm_inst_t *s, uint8_t n) {
     uint8_t img[SD_REGIMAGE], pairs[2 * FPGA_EMU_LOG_ENTRIES], wr2 = 0, flags = 0;
-    if (n && fpga_emu_read_log(s->target, (uint8_t)(s->wr_seen % FPGA_EMU_LOG_ENTRIES), n, pairs) != 0) return false;
+    if (n && fpga_emu_read_log(s->target, (uint8_t)((s->wr_last - n) % FPGA_EMU_LOG_ENTRIES), n, pairs) != 0) return false;
     if (fpga_emu_read_regs(s->target, 0, img, SD_REGIMAGE) != 0) return false;
-    if (fpga_emu_status(s->target, &flags, &wr2) != 0 || wr2 != wr) return false;   /* written meanwhile: next poll */
+    if (fpga_emu_status(s->target, &flags, &wr2) != 0 || wr2 != s->wr_last) return false;   /* written meanwhile: next poll */
     s->verify = false;
     for (unsigned a = 0; a < SD_REGIMAGE; a++) {
         uint8_t want = s->live[a];
@@ -487,13 +516,13 @@ static bool writes_missed(sm_inst_t *s, uint8_t wr, uint8_t n) {
 
 /* The DUT's writes since the last poll, from the write log. 0: `live` has them all. */
 static int regs_writes(sm_inst_t *s, uint64_t now) {
-    uint8_t flags = 0, wr = 0;
-    if (fpga_emu_status(s->target, &flags, &wr) != 0) return -1;
+    uint8_t flags = 0;
+    if (regs_status(s, &flags) != 0) return -1;
     if (s->last_status_us && now - s->last_status_us > VERIFY_GAP_US && s->kind == SD_KIND_I2C) s->verify = true;
     s->last_status_us = now;
-    unsigned n = (uint8_t)(wr - s->wr_seen);
+    uint32_t n = s->wr_new;
     /* resync: the images differ for another reason */
-    if (s->verify && !s->resync && !s->log_gap && !s_in_seq && n <= FPGA_EMU_LOG_ENTRIES && writes_missed(s, wr, (uint8_t)n)) n += 256u;
+    if (s->verify && !s->resync && !s->log_gap && !s_in_seq && n <= FPGA_EMU_LOG_ENTRIES && writes_missed(s, (uint8_t)n)) n += 256u;
     if (n == 0 && !s->log_gap) return 0;
     uint8_t img[SD_REGIMAGE];
     uint8_t changed[SD_REGIMAGE / 8] = { 0 };
@@ -504,13 +533,13 @@ static int regs_writes(sm_inst_t *s, uint64_t now) {
     if (n > FPGA_EMU_LOG_ENTRIES || s->log_gap) {
         /* Entries were lost: take the whole image the DUT sees and run the rules once with
            `written` = -1 (they only know that something was written). */
-        if (read_image(s, img) != 0) { s->log_gap = true; return -1; }   /* the next poll tries again, whatever the count says */
-        s->log_gap = false;
-        memcpy(s->live, img, SD_REGIMAGE);
-        if (n > FPGA_EMU_LOG_ENTRIES) s->log_lost += (uint32_t)n - FPGA_EMU_LOG_ENTRIES;
+        if (n > FPGA_EMU_LOG_ENTRIES) s->log_lost += n - FPGA_EMU_LOG_ENTRIES;
         s->writes += n;
-        s->wr_seen = wr;
-        s->verify = false;
+        s->wr_new = 0;
+        s->log_gap = true;                       /* until the image was read, whatever the count says */
+        if (read_image(s, img) != 0) return -1;    /* again at the next poll */
+        s->log_gap = s->verify = false;
+        memcpy(s->live, img, SD_REGIMAGE);
         if (sd_regs_after_write(s->in, s->live, -1, -1, img, &r) != SD_OK) return 0;
         memcpy(s->live, img, SD_REGIMAGE);
         (void)load_changed(s, r.changed, r.reset);
@@ -518,8 +547,8 @@ static int regs_writes(sm_inst_t *s, uint64_t now) {
         return 0;
     }
     uint8_t pairs[2 * FPGA_EMU_LOG_ENTRIES];
-    if (fpga_emu_read_log(s->target, (uint8_t)(s->wr_seen % FPGA_EMU_LOG_ENTRIES), (uint8_t)n, pairs) != 0) return -1;
-    s->wr_seen = wr;
+    if (fpga_emu_read_log(s->target, (uint8_t)((s->wr_last - n) % FPGA_EMU_LOG_ENTRIES), (uint8_t)n, pairs) != 0) return -1;
+    s->wr_new = 0;
     sd_bus_info_t bi;
     bool word = sd_bus_info(s->in, &bi) == SD_OK && bi.register_bytes == 2;
     for (unsigned k = 0; k < n; k++) {
@@ -656,7 +685,7 @@ static void regs_reconfig(sm_inst_t *s) {
 }
 
 /* Configure the gateware for an instance: image, attributes, times, config. */
-static int regs_arm(sm_inst_t *s, bool power_on) {
+SM_COLD static int regs_arm(sm_inst_t *s, bool power_on) {
     if (power_on) {
         sd_img_result_t r;
         set_time(s, sensor_port_now_us());
@@ -681,9 +710,10 @@ static int regs_arm(sm_inst_t *s, bool power_on) {
     if (rc == 0) rc = regs_config(s, true);
     uint8_t flags = 0, wr = 0;
     if (rc == 0) rc = fpga_emu_status(s->target, &flags, &wr);
-    s->wr_seen = wr;
+    s->wr_last = wr;
+    s->wr_new = 0;
     s->next_status_us = s->next_tick_us = s->last_status_us = 0;
-    s->resync = s->reconfig = s->verify = s->log_gap = false;
+    s->log_gap = s->resync = s->reconfig = s->verify = false;
     return rc;
 }
 

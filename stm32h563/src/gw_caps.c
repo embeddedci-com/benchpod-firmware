@@ -36,6 +36,7 @@ gw_caps_t gw_caps_for(uint8_t v, uint8_t f)
     c.uart_tx_gap         = v >= UART_TX_GAP_MIN_GW;
     c.adc_decim           = v >= ADC_DECIM_MIN_GW && (f & FPGA_FEATURE_CONTROL_LOOP) != 0;
     c.adc_rate            = v >= ADC_RATE_MIN_GW;
+    c.emu_spi_since       = v >= EMU_SPI_SINCE_MIN_GW;
     c.jtag_gw             = v >= JTAG_MIN_GW;
     c.module_lines_low    = v >= MODULE_LINES_LOW_MIN_GW;
     c.img_control_loop    = (f & FPGA_FEATURE_CONTROL_LOOP) != 0;

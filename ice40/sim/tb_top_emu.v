@@ -139,6 +139,17 @@ module tb_top_emu;
             #(SH); s_cs = 1; #(4*SH);
         end
     endtask
+    task s_write(input integer n);        // one transfer: n bytes to 0x20 on
+        integer k, b;
+        begin
+            s_sck = cpol; #(SH); s_cs = 0; #(SH);
+            for (k = 0; k <= n; k = k + 1) for (b = 7; b >= 0; b = b - 1) begin
+                if (cpha) begin s_sck = ~cpol; s_mosi = (8'h20 >> b); #(SH); s_sck = cpol; #(SH); end
+                else begin s_mosi = (8'h20 >> b); #(SH); s_sck = ~cpol; #(SH); s_sck = cpol; end
+            end
+            #(SH); s_cs = 1; #(4*SH);
+        end
+    endtask
     task spit_config(input [7:0] flags, input [7:0] rb, input [7:0] ib, input [7:0] mask);
         begin cs_lo; tx(8'h7C); tx(SCS); tx(SSCK); tx(SMOSI); tx(flags); tx(rb); tx(ib); tx(mask); cs_hi; end
     endtask
@@ -198,7 +209,7 @@ module tb_top_emu;
         end
     endtask
 
-    reg ok;  reg [63:0] d;  reg [15:0] st;  reg [15:0] v;  integer m;
+    reg ok;  reg [63:0] d;  reg [15:0] st;  reg [15:0] v;  integer m;  reg [7:0] wr0;
     realtime t0;
     initial begin
         #(5000);
@@ -278,7 +289,7 @@ module tb_top_emu;
             sbuf[0] = 8'h20; sbuf[1] = 8'h5A + m[7:0]; s_xfer(2);
             readback(8'h63, 4, 8'h20, 1, d); check("SPI write stored", d[7:0], 8'h5A + m[7:0]);
         end
-        status(4, st); check("SPI status enabled, CS high, 4 writes", st, 16'h8004);
+        status(4, st); check("SPI status enabled, CS high (low before), 4 writes", st, 16'h9004);
         read_log(4, 0, 4, d); check("SPI write log", d[63:0], 64'h5D20_5C20_5B20_5A20);
         // LIS3DH layout: bit7 read, bit6 increment, mask 0x3F; one dummy byte
         cpol = 0; cpha = 0;
@@ -311,9 +322,38 @@ module tb_top_emu;
         end
         SH = 300; cpol = 0; cpha = 0; s_sck = 0;
 
+        // ---- more DUT writes between two status reads than the 8-bit count can tell (v79) ----
+        // flags: bit7 enabled, bit6 CS low now, bit4 CS was low since the last status, bits1:0 how
+        // often the count went round since then (3: three or more).  Every status starts both again.
+        // tb_spi_target has the counts beyond that and a snapshot on every clk around a wrap.
+        SH = 210;
+        spit_config(8'h01, 8'h87, 8'h00, 8'h7F);
+        status(4, st); wr0 = st[7:0];
+        status(4, st); check("SPI wraps: quiet", st, {8'h80, wr0});
+        s_write(256);  status(4, st); check("SPI wraps: 256 writes", st, {8'h91, wr0});
+        status(4, st); check("SPI wraps: the status took it", st, {8'h80, wr0});
+        s_write(260);  wr0 = wr0 + 8'd4;
+        status(4, st); check("SPI wraps: 260 writes", st, {8'h91, wr0});
+        s_write(1);    wr0 = wr0 + 8'd1;
+        status(4, st); check("SPI wraps: 1 write after that", st, {8'h90, wr0});
+        s_write(40);                                         // re-armed with other settings
+        spit_config(8'h07, 8'h87, 8'h00, 8'h7F);  cpol = 1; cpha = 1; s_sck = 1;
+        status(4, st); wr0 = st[7:0];
+        s_write(256);  status(4, st); check("SPI wraps: 256 writes after a re-arm", st, {8'h91, wr0});
+        // an I2C status, a register read and a log read leave them alone
+        s_write(256);
+        status(0, st); readback(8'h63, 4, 8'h20, 1, d); read_log(4, 0, 1, d);
+        status(4, st); check("SPI wraps: only its own status clears", st, {8'h91, wr0});
+        s_cs = 0; #(4*SH);                                   // CS low without a clock
+        status(4, st); check("SPI CS low now", st, {8'hD0, wr0});
+        s_cs = 1; #(4*SH);
+        status(4, st); check("SPI CS was low", st, {8'h90, wr0});
+        status(4, st); check("SPI CS high since", st, {8'h80, wr0});
+        SH = 300; cpol = 0; cpha = 0; s_sck = 0;
+
         if (errors == 0) $display("PASS tb_top_emu: I2C targets, word registers, command map, write log, FIFO, data ready, SPI target modes 0-3 through the SPI link and the pads");
         else             $display("FAIL tb_top_emu: %0d error(s)", errors);
         $finish;
     end
-    initial begin #(20_000_000); $display("FAIL tb_top_emu: timeout"); $finish; end
+    initial begin #(60_000_000); $display("FAIL tb_top_emu: timeout"); $finish; end
 endmodule

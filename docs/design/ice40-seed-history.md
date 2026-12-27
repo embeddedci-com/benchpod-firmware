@@ -1179,12 +1179,13 @@ of the seeds pass on both (4, 14, 17, 20, 39, 44, 63). Seed 44 keeps both crossi
 The DAC engine skips a frame that repeats the last one, ADC_DECIM lets a capture store one of every
 n conversions while the control loop keeps its ADC rate (loop image only), and ADC_RATE sets the
 ADC's rate without a capture. Fixes in the SPI target, UART, SWD/I2C engine and pre-trigger ring.
+The SPI target's status tells how often its write count went round (emulation image only).
 
 | Image | LUT4 | Δ vs v78 | Seed | Fallbacks |
 |---|---:|---:|---:|---|
 | Loop | 3396 | +43 | 21 (was 44) | 17, 19 |
 | Deep | 3214 | +3 | 20 (was 10) | 23, 2 |
-| Emulation | 3542 | -1 | 15 (was 32) | 9, 8 |
+| Emulation | 3564 | +21 | 12 (was 32) | 10, 19 |
 
 | Image | Platform | clk48 MHz | clk MHz | 24→48 ns | 48→24 ns | Divider ns | Est. 24→48 setup ns |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -1192,11 +1193,13 @@ ADC's rate without a capture. Fixes in the SPI target, UART, SWD/I2C engine and 
 | Loop | Linux | 53.98 | 28.66 | 13.11 | 7.62 | 1.099 | 5.234 |
 | Deep | macOS | 55.23 | 30.02 | 14.41 | 5.58 | 1.099 | 3.934 |
 | Deep | Linux | 57.20 | 28.71 | 12.68 | 5.77 | 1.099 | 5.664 |
-| Emulation | macOS | 57.67 | 30.27 | 10.62 | 5.03 | 1.099 | 7.724 |
-| Emulation | Linux | 57.33 | 29.41 | 11.27 | 5.03 | 1.099 | 7.074 |
+| Emulation | macOS | 54.45 | 28.85 | 12.46 | 6.33 | 1.099 | 5.884 |
+| Emulation | Linux | 57.33 | 28.67 | 11.38 | 9.15 | 1.099 | 6.964 |
 
-macOS Yosys 0.71 (loop seeds 1–48, deep and emu 1–24) against the Linux
-[seeds 1–64](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/52137127337).
+macOS Yosys 0.71 (loop seeds 1–48, deep 1–24, emu 1–32) against the Linux
+[seeds 1–64](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/52137127337)
+([emu](https://github.com/embeddedci-com/benchpod-firmware/actions/runs/52140184068)).
+Emulation passes 19 of 32 on macOS and 45 of 64 on Linux; before the wrap count its pin was seed 15.
 Loop passes 31 of 48 on macOS (v78: 14 of 64); 36 of 64 on Linux.
 
 What it took:

@@ -250,6 +250,7 @@ module cmd_dispatch #(
     input  wire              emu_fifo_unf,
     output reg               emu_fifo_stat_clr,
     output wire              spit_cfg_stb,     // SPIT_CONFIG (payload on the wires below)
+    output wire              spit_stat_stb,    // v79: an I2C_STATUS of the SPI target starts: take its snapshot
     output wire [55:0]       spit_cfg,         // the 7 payload bytes, first byte lowest
 
     // (The on-FPGA I2C-bus logic-analyzer capture — OP_I2C_LA_START 0x65 / OP_I2C_LA_READ
@@ -674,11 +675,11 @@ module cmd_dispatch #(
         .a7(arg_buf[7]), .a8(arg_buf[8]), .rx_byte(rx_byte),
         .emu_t(emu_t), .i2c_cfg_stb(i2c_cfg_stb), .i2c_tt_we(i2c_tt_we), .i2c_fire_stb(i2c_fire_stb),
         .emu_dr_width(emu_dr_width), .emu_fifo_flush(emu_fifo_flush), .emu_pinmap(emu_pinmap),
-        .spit_cfg_stb(spit_cfg_stb));
+        .spit_cfg_stb(spit_cfg_stb), .stat_tgt(fsm_step & (state == S_STAT_TGT)), .spit_stat_stb(spit_stat_stb));
 `else
     assign emu_t = 3'd0;  assign i2c_cfg_stb = 1'b0;  assign i2c_tt_we = 1'b0;  assign i2c_fire_stb = 1'b0;
     assign emu_dr_width = 8'd50;  assign emu_fifo_flush = 1'b0;  assign emu_pinmap = 42'd0;
-    assign spit_cfg_stb = 1'b0;
+    assign spit_cfg_stb = 1'b0;  assign spit_stat_stb = 1'b0;
 `endif
 
     integer i;
@@ -1421,14 +1422,17 @@ module cmd_emu_decode (
     output reg  [7:0]  emu_dr_width = 8'd50,
     output reg         emu_fifo_flush,
     output reg  [41:0] emu_pinmap = 42'd0,
-    output reg         spit_cfg_stb
+    output reg         spit_cfg_stb,
+    input  wire        stat_tgt,      // tgt_byte of I2C_STATUS
+    output reg         spit_stat_stb  // v79: an I2C_STATUS of the SPI target starts (its snapshot)
 );
     always @(posedge clk) begin
         if (rst) begin
             emu_t <= 3'd0;  emu_dr_width <= 8'd50;  emu_pinmap <= 42'd0;
             i2c_cfg_stb <= 1'b0;  i2c_tt_we <= 1'b0;  i2c_fire_stb <= 1'b0;
-            emu_fifo_flush <= 1'b0;  spit_cfg_stb <= 1'b0;
+            emu_fifo_flush <= 1'b0;  spit_cfg_stb <= 1'b0;  spit_stat_stb <= 1'b0;
         end else begin
+            spit_stat_stb <= stat_tgt & rx_byte[2];
             i2c_cfg_stb <= 1'b0;  i2c_tt_we <= 1'b0;  i2c_fire_stb <= 1'b0;
             emu_fifo_flush <= 1'b0;  spit_cfg_stb <= 1'b0;
             if (tgt_byte) emu_t <= rx_byte[2:0];

@@ -3,6 +3,7 @@
  */
 #include "fake_fpga_emu.h"
 #include "sensor_port.h"
+#include "gw_caps.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +16,7 @@ void fake_reset(void) {
     g_fpga.now_us = 1000000;
     g_fpga.image = 0;
     g_fpga.dr_width = 50;
+    g_fpga.gw = 78;
     g_fpga.current_shares_dac = true;
 }
 
@@ -51,6 +53,13 @@ int fpga_emu_read_regs(uint8_t t, uint8_t start, uint8_t *d, size_t n) {
     if (t > 4 || start + n > 256 || !n) return -1;
     if (g_fpga.fail_reads) { g_fpga.fail_reads--; return -1; }
     memcpy(d, &g_fpga.t[t].regs[start], n);
+    /* the SPI target's read port is the DUT's while CS is low: the byte read last repeats */
+    if (t == 4 && g_fpga.spi_cs_low) memset(d, 0xEE, n);
+    else if (t == 4 && g_fpga.spi_cs_pulses) {
+        g_fpga.spi_cs_pulses--;
+        g_fpga.t[4].cs_seen = true;
+        memset(d + n / 2, d[n / 2], n - n / 2);
+    }
     return 0;
 }
 int fpga_emu_load_attrs(uint8_t t, uint8_t start, const uint8_t *a, size_t n) {
@@ -67,8 +76,17 @@ int fpga_emu_status(uint8_t t, uint8_t *flags, uint8_t *wr) {
     if (t > 4) return -1;
     fake_target_t *x = &g_fpga.t[t];
     if (flags) *flags = (uint8_t)(((x->flags & 1) ? EMU_ST_ENABLED : 0) | (g_fpga.now_us < x->busy_until_us ? EMU_ST_BUSY : 0));
-    if (t == 4 && g_fpga.spi_cs_low) { g_fpga.spi_cs_low--; if (flags) *flags |= EMU_ST_BUSY; }
+    const bool cs_low = t == 4 && g_fpga.spi_cs_low;
+    if (cs_low && flags) *flags |= EMU_ST_BUSY;
+    if (t == 4 && g_fpga.gw >= 79) {
+        if (cs_low) x->cs_seen = true;
+        if (flags) *flags |= (uint8_t)((x->cs_seen ? EMU_ST_CS_SEEN : 0) | x->wraps);
+        x->cs_seen = false;
+        x->wraps = 0;
+    }
+    if (cs_low) g_fpga.spi_cs_low--;
     if (wr) *wr = x->wr_count;
+    if (g_fpga.fail_status) { g_fpga.fail_status--; return -1; }
     return 0;
 }
 int fpga_emu_read_log(uint8_t t, uint8_t first, uint8_t n, uint8_t *pairs) {
@@ -144,7 +162,7 @@ static void data_write(fake_target_t *x, uint8_t a, uint8_t v) {
     if (!(x->attrs[a] & EMU_ATTR_RO)) x->regs[a] = v;
     x->log[x->wr_count % 32u][0] = a;
     x->log[x->wr_count % 32u][1] = v;
-    x->wr_count++;
+    if (++x->wr_count == 0 && x->wraps < 3) x->wraps++;
     if (x->attrs[a] & EMU_ATTR_TRIG) start_conv(x, x->attrs[a]);
 }
 
@@ -209,11 +227,13 @@ bool fake_i2c_read(uint8_t addr7, int reg, uint8_t *out, size_t n) {
 
 void fake_spi_write(uint8_t reg, const uint8_t *data, size_t n) {
     fake_target_t *x = &g_fpga.t[4];
+    x->cs_seen = true;
     for (size_t i = 0; i < n; i++) data_write(x, (uint8_t)(reg + i), data[i]);
 }
 
 void fake_spi_read(uint8_t reg, uint8_t *out, size_t n) {
     fake_target_t *x = &g_fpga.t[4];
+    x->cs_seen = true;
     x->pointer = reg;
     for (size_t i = 0; i < n; i++) {
         bool adv;
@@ -228,6 +248,12 @@ void fake_uart_dut_send(const char *s, size_t n) {
 }
 
 /* ---- the pod hooks ---- */
+
+const gw_caps_t *gw_caps(void) {
+    static gw_caps_t c;
+    c.emu_spi_since = g_fpga.gw >= 79;
+    return &c;
+}
 
 uint64_t sensor_port_now_us(void) { return g_fpga.now_us += g_fpga.now_step_us; }
 
