@@ -55,7 +55,8 @@ static void start(int i5, int ix)
 static void test_load(void)
 {
     CHECK(ext_heat_load(0, 3300) == 0 && ext_heat_load(499, 3300) == 0);   /* external alone: never */
-    CHECK(ext_heat_load(2200, 0) == 0 && ext_heat_load(2200, -100) == 0);
+    CHECK(ext_heat_load(2200, 0) == 0 && ext_heat_load(2200, -3000) == ext_heat_load(2200, 3000) &&
+          ext_heat_load(-2200, 3000) == ext_heat_load(2200, 3000));   /* either direction heats */
     CHECK(ext_heat_load(500, 3000) == 1000);    /* at the limit, not over it */
     CHECK(ext_heat_load(1500, 2700) <= 1000 && ext_heat_load(2000, 2400) <= 1000);
     CHECK(ext_heat_load(2000, 3000) > 1000 && ext_heat_load(2200, 2400) > 1000);

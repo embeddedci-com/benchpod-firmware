@@ -6,9 +6,9 @@
 
 uint32_t ext_heat_load(int32_t i5v_ma, int32_t iext_ma)
 {
-    const int64_t a = i5v_ma, b = iext_ma;
-    if (a < EXT_HEAT_MIN_5V_MA) return 0;
-    if (b <= 0) return 0;
+    /* Heat does not depend on the direction of the current. */
+    const int64_t a = i5v_ma < 0 ? -(int64_t)i5v_ma : i5v_ma, b = iext_ma < 0 ? -(int64_t)iext_ma : iext_ma;
+    if (a < EXT_HEAT_MIN_5V_MA || b == 0) return 0;
     return (uint32_t)((uint64_t)(4 * a * a + 5 * b * b) / (EXT_HEAT_LIMIT_A2 * 1000u));
 }
 
