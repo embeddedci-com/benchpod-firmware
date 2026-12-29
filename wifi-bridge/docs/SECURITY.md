@@ -30,7 +30,7 @@ roughly the same things: secure update, protected credentials, minimal attack su
 | Wi-Fi library keeps no copy of the credentials (`WIFI_STORAGE_RAM`, `CONFIG_ESP_WIFI_NVS_ENABLED=n`); our app stores them once, in NVS | `main/creds.c` |
 | OTA images must come with the pod's signed manifest (Ed25519, the pod's own release keys; target `bridge`, size and SHA-256 checked) and be named `benchpod-wifi-bridge`; production adds secure boot v2 (RSA-3072). Two app slots, and a new image stays only once the pod has talked to it (else rollback) |
 | No user-reachable serial port: USB-C is power only, UART0 is on TC2030 pads inside the case, the console cannot update firmware | hardware, `main/console.c` | `main/ota.c` |
-| Factory reset erases the credentials: button held 5 s while running, control channel, debug console; button held at power-up also restores the factory image (bootloader) | `main/board.c` |
+| Factory reset erases the credentials: button held 5 s while running, control channel, debug console, or a paired computer over HTTPS in standalone mode (0.1.9+); button held at power-up also restores the factory image (bootloader) | `main/board.c` |
 
 ## Bridge identity
 

@@ -1,0 +1,76 @@
+// The little of ESP-IDF that main/management.c uses, for the host test (test_management.c). The
+// Makefile makes build/fake/<name>.h for every IDF header it includes; each one includes this file.
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef int esp_err_t;
+enum { ESP_OK = 0, ESP_FAIL = -1, ESP_ERR_NVS_NOT_FOUND = 0x1102 };
+static inline const char *esp_err_to_name(esp_err_t e) { return e ? "error" : "ok"; }
+
+#define CONFIG_BRIDGE_SWITCH 1
+#define ESP_LOGI(tag, ...) (void)(tag)
+#define ESP_LOGW(tag, ...) (void)(tag)
+#define ESP_LOGE(tag, ...) (void)(tag)
+
+typedef int portMUX_TYPE;
+#define portMUX_INITIALIZER_UNLOCKED 0
+#define portENTER_CRITICAL(m) (void)(m)
+#define portEXIT_CRITICAL(m) (void)(m)
+#define pdMS_TO_TICKS(ms) (ms)
+void vTaskDelay(unsigned ticks);
+int64_t esp_timer_get_time(void);
+size_t esp_get_free_heap_size(void);
+
+typedef int nvs_handle_t;
+enum { NVS_READONLY, NVS_READWRITE };
+esp_err_t nvs_open(const char *ns, int mode, nvs_handle_t *h);
+esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t *n);
+esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *data, size_t n);
+esp_err_t nvs_erase_all(nvs_handle_t h);
+esp_err_t nvs_commit(nvs_handle_t h);
+
+typedef struct { char version[32]; uint8_t app_elf_sha256[32]; } esp_app_desc_t;
+const esp_app_desc_t *esp_app_get_description(void);
+typedef struct { const char *label; } esp_partition_t;
+enum { ESP_PARTITION_TYPE_DATA = 1 };
+const esp_partition_t *esp_ota_get_running_partition(void);
+const esp_partition_t *esp_partition_find_first(int type, int subtype, const char *label);
+esp_err_t esp_partition_read(const esp_partition_t *p, size_t off, void *out, size_t n);
+
+typedef struct { struct { const uint8_t *p; size_t len; } raw; } mbedtls_x509_crt;
+typedef struct { const mbedtls_x509_crt *crt; uint32_t flags; } mbedtls_ssl_context;
+#define MBEDTLS_X509_BADCERT_EXPIRED 0x01
+#define MBEDTLS_X509_BADCERT_NOT_TRUSTED 0x08
+static inline const mbedtls_x509_crt *mbedtls_ssl_get_peer_cert(const mbedtls_ssl_context *s) { return s->crt; }
+static inline uint32_t mbedtls_ssl_get_verify_result(const mbedtls_ssl_context *s) { return s->flags; }
+
+typedef struct { mbedtls_ssl_context ssl; int fd; } esp_tls_t;
+static inline void *esp_tls_get_ssl_context(esp_tls_t *t) { return &t->ssl; }
+static inline esp_err_t esp_tls_get_conn_sockfd(esp_tls_t *t, int *fd) { *fd = t->fd; return ESP_OK; }
+
+typedef void *httpd_handle_t;
+typedef struct { int fd; } httpd_req_t;
+typedef enum { HTTP_GET, HTTP_POST } httpd_method_t;
+typedef struct { const char *uri; httpd_method_t method; esp_err_t (*handler)(httpd_req_t *r); } httpd_uri_t;
+enum { HTTPD_400_BAD_REQUEST = 400, HTTPD_403_FORBIDDEN = 403, HTTPD_500_INTERNAL_SERVER_ERROR = 500 };
+static inline int httpd_req_to_sockfd(httpd_req_t *r) { return r->fd; }
+esp_err_t httpd_resp_send_err(httpd_req_t *r, int code, const char *msg);
+esp_err_t httpd_resp_sendstr(httpd_req_t *r, const char *msg);
+static inline esp_err_t httpd_resp_set_type(httpd_req_t *r, const char *t) { (void)r; (void)t; return ESP_OK; }
+
+enum { HTTPD_SSL_USER_CB_SESS_CREATE, HTTPD_SSL_USER_CB_SESS_CLOSE };
+typedef struct { int user_cb_state; esp_tls_t *tls; } esp_https_server_user_cb_arg_t;
+typedef struct {
+    struct { int max_open_sockets, stack_size, recv_wait_timeout; bool lru_purge_enable; } httpd;
+    bool client_cert_authmode_optional;
+    void (*user_cb)(esp_https_server_user_cb_arg_t *);
+    const uint8_t *servercert, *prvtkey_pem, *cacert_pem;
+    size_t servercert_len, prvtkey_len, cacert_len;
+    int tls_handshake_timeout_ms;
+} httpd_ssl_config_t;
+#define HTTPD_SSL_CONFIG_DEFAULT() {0}
+esp_err_t httpd_ssl_start(httpd_handle_t *h, httpd_ssl_config_t *cfg);
+void httpd_ssl_stop(httpd_handle_t h);
+esp_err_t httpd_register_uri_handler(httpd_handle_t h, const httpd_uri_t *u);

@@ -55,7 +55,7 @@ no hardware revision (`CONFIG_BRIDGE_HW_REV` is empty) until a revision it can i
 |---|---|
 | `components/bridge_core/` | Pure C, no ESP-IDF: protocol codec (`bwp.c`), forwarding rules (`l2fwd.c`), console tokenizer, OTA sequencing, reason mapping (`bridge_util.c`) |
 | `main/` | ESP-IDF app: `eth.c` (EMAC + PHY), `wifi.c` (station), `control.c` (0x88B5), `console.c` (UART0 debug), `ota.c`, `creds.c` (NVS), `board.c` (clock, buttons, STATUS pad), `emc_test.c` (EMC test build only) |
-| `test/` | Host unit tests for `bridge_core` |
+| `test/` | Host unit tests for `bridge_core`, and for the standalone management API (`main/management.c`) against fakes of ESP-IDF |
 | `tools/bridgectl.py` | Reference control-channel client (Linux raw socket), stands in for the pod during bring-up |
 | `build.sh`, `flash.sh` | Build in Docker; flash from the host with an ESP-Prog or Olimex ESP-PROG |
 | `bringup.sh` | New boards in one go: builds and flashes the bridge, then a pod build with the bridge client and this image |
@@ -349,13 +349,15 @@ firmware). Build-verified only: not yet run on a bridge.
 ## Buttons and recovery
 
 In standalone mode a short PAIR press approves a pending client and holding PAIR for three seconds starts phone setup.
+A paired computer resets a standalone bridge without a button: `benchpod wifi-bridge reset NAME`
+([Reset](docs/STANDALONE.md#reset-and-use-with-a-pod), 0.1.9 or newer). For the bridge of a pod, run it without a name.
 In an EMC test build, holding PAIR for three seconds goes back to the normal firmware. The following describes pod operation.
 
 | Button | Gesture | Done by | Effect |
 |---|---|---|---|
 | PAIR (GPIO35) | a press | app (`main/board.c`) | Forgets the paired pod; the next pod that sends PAIR is trusted. Wi-Fi settings stay. TP8 toggles at 10 Hz until a pod pairs. For "new or replaced pod". |
 | FACTORY (SW3, GPIO34) | hold 5 s **while running** | app (`main/board.c`) | Clears the Wi-Fi credentials, keeps the pairing and the firmware, no reboot. TP8 toggles at 10 Hz from 1 s of holding until 2 s after the clear. For "wrong network / moved house". |
-| FACTORY (SW3, GPIO34) | hold while **powering up** (plug in USB-C, keep holding 5 s) | bootloader (`CONFIG_BOOTLOADER_FACTORY_RESET`) | Erases `nvs` (Wi-Fi credentials **and pairing**) and `otadata`, then boots the **factory** image. Works when both OTA images are broken, as long as the bootloader and the factory image are intact. |
+| FACTORY (SW3, GPIO34) | hold while **powering up** (plug in USB-C, keep holding 5 s) | bootloader (`CONFIG_BOOTLOADER_FACTORY_RESET`) | Erases `nvs` (Wi-Fi credentials **and pairing**) and `otadata`, then boots the **factory** image. This also erases the identity key and its certificate, so a pod gives the bridge no Wi-Fi until it has a [new certificate](docs/SECURITY.md#bridge-identity). Works when both OTA images are broken, as long as the bootloader and the factory image are intact. |
 
 Pairing in normal use needs no button: plug the bridge into the pod and the pod pairs on first
 contact. Press PAIR only when the bridge should obey a different pod (the old one is gone or

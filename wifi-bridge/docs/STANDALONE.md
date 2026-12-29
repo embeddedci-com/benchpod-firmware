@@ -72,7 +72,34 @@ A blank bridge allows 12 seconds for a BenchPod to pair over Ethernet before res
 setup. For standalone use, leave Ethernet unplugged during initial setup if there are BenchPods on
 the switch. A switch can relay the same pairing traffic as a direct cable. Once the phone has
 provisioned the network, attaching a pod to the switch cannot change modes. A paired bridge stays
-with its pod. To change roles, disconnect Ethernet and hold FACTORY at boot for five seconds.
+with its pod. To change roles, reset the bridge.
+
+## Reset, and use with a pod
+
+From 0.1.9 a paired computer can reset a standalone bridge, without a button:
+
+```sh
+benchpod wifi-bridge reset NAME
+```
+
+The bridge (`POST /v1/reset`) erases the Wi-Fi network, the uplink settings and every pairing, answers,
+and restarts. It then waits 12 seconds for a pod on its Ethernet port before it opens phone setup. To
+use it with a pod, connect it to the pod's Ethernet port and unplug and replug its power: it waits for a
+pod at each start until it is configured. The reset keeps
+
+- the setup partition: the QR label stays valid,
+- the identity key and its certificate: without them a pod gives the bridge no Wi-Fi,
+- the running firmware. The factory image can be older than this command, or have bugs fixed since.
+
+It refuses while a firmware update or new Wi-Fi settings are on trial (at most two minutes).
+On a bridge that a pod manages, `benchpod wifi-bridge reset` without a name does the same through the pod.
+
+No paired computer, or the bridge is off the network? Hold FACTORY for five seconds **while the
+bridge is running**, then let go. That erases the uplink settings and opens phone setup, and it keeps
+the identity certificate and the paired computers. Then power-cycle the bridge on the pod's Ethernet
+port. Do not hold on: the bridge restarts after the five seconds, and FACTORY held for five seconds at a
+start or at power-up is the last resort. That also goes back to the factory image and
+[erases the identity certificate](SECURITY.md#bridge-identity).
 
 ## Hardware acceptance checks
 

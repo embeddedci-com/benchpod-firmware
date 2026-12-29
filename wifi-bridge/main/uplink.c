@@ -14,6 +14,7 @@
 
 static mat_t map;
 static bool active, management_ready;
+static volatile bool on_trial;  // manage() still has to commit or drop the "trial" settings
 static volatile bool online, leased;
 static esp_netif_t *sta;
 static nvs_handle_t store;
@@ -106,6 +107,13 @@ void uplink_clear(void)
     ESP_ERROR_CHECK(nvs_erase_all(store));
     request_setup(false);
 }
+bool uplink_on_trial(void) { return on_trial; }
+// Everything the phone setup stored. Without "open" the next boot is an unconfigured one: it waits
+// for a pod first (uplink_wait_for_pod), then opens phone setup.
+bool uplink_erase(void)
+{
+    return nvs_erase_all(store) == ESP_OK && nvs_commit(store) == ESP_OK;
+}
 bool uplink_save(const uplink_config_t *c)
 {
     return nvs_set_blob(store, "trial", c, sizeof(*c)) == ESP_OK && nvs_commit(store) == ESP_OK;
@@ -124,7 +132,7 @@ static void manage(void *arg)
             ESP_ERROR_CHECK(nvs_set_blob(store, "saved", &c, n));
             ESP_ERROR_CHECK(nvs_erase_key(store, "trial"));
             ESP_ERROR_CHECK(nvs_commit(store));
-            trial = false;
+            trial = on_trial = false;
         }
         if (trial && seconds() - start >= 60) {
             ESP_ERROR_CHECK(nvs_erase_key(store, "trial"));
@@ -226,6 +234,7 @@ bool uplink_boot(void)
     // The USB-powered uplink must receive downstream frames between DTIM beacons.
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
     portal_status_start();
+    on_trial = trial;  // before the management server can take a reset
     management_ready = management_start();
     if (management_ready)
         advertise_bridge(host);

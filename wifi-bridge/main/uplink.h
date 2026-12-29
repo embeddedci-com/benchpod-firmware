@@ -15,6 +15,8 @@ void uplink_tx(uint8_t *f, size_t n);
 void uplink_reset_map(void);
 void uplink_setup(void);
 void uplink_clear(void);
+bool uplink_on_trial(void);  // new phone settings not committed yet
+bool uplink_erase(void);     // forget the uplink settings; the caller restarts
 bool uplink_save(const uplink_config_t *config);
 void portal_start(const char *secret, const char *suffix, bool failed);
 void portal_status_start(void);
