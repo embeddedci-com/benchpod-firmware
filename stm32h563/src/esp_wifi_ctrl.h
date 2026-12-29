@@ -26,7 +26,8 @@ void esp_wifi_ctrl_init(void);
    none).  Set before esp_wifi_ctrl_init().  Without it: never configured (USB networking stays
    on), the C3 pins are never driven, nothing is flashed, the state is "absent" and a scan ends
    with ESP_WIFI_NO_MODULE. */
-#define ESP_WIFI_NO_MODULE "no Wi-Fi module: this BenchPod has no built-in Wi-Fi"
+#define ESP_WIFI_NO_MODULE "no Wi-Fi: this BenchPod has no built-in Wi-Fi, and no Wi-Fi bridge answers on " \
+                           "ETHERNET (a bridge set up by phone must be reset first)"
 void esp_wifi_ctrl_set_module_present(bool present);
 bool esp_wifi_ctrl_module_present(void);
 /* The C3's Wi-Fi (station) MAC, the one the network sees: false until the C3 told it since power-on

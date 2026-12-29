@@ -640,7 +640,7 @@ static void test_scan_reload_fails_it(void) {
 
 /* Digital v3r3 has no ESP32-C3. With an SSID stored (from an older board) and a C3 image in the
    W25Q, the control still never releases the C3's reset, never tries to flash it, keeps Wi-Fi
-   unconfigured (so USB networking stays on), and a scan fails at once with "no Wi-Fi module". */
+   unconfigured (so USB networking stays on), and a scan fails at once with ESP_WIFI_NO_MODULE. */
 static void test_no_c3_module(void) {
     int submits = s_flash_submits;
     s_have_image = true;
