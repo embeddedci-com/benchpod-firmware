@@ -237,7 +237,7 @@ static void handle(uint8_t *buf, size_t len)
     if (v != PAIR_ACCEPT && v != PAIR_STORE_KEY) {
         // Unsigned answer with our nonce, so a pod that missed a reboot can resync.
         static const char *why[] = {[PAIR_NOT_PAIRED] = "not paired: send PAIR first",
-                                    [PAIR_ALREADY_PAIRED] = "paired with another pod: hold PAIR on the bridge for 10 seconds to erase it",
+                                    [PAIR_ALREADY_PAIRED] = "paired with another pod: hold PAIR on the bridge for 10 seconds",
                                     [PAIR_AUTH_MISSING] = "AUTH required",
                                     [PAIR_AUTH_BAD] = "AUTH wrong (key or nonce)",
                                     [PAIR_REPLAY] = "COUNTER not increasing",
