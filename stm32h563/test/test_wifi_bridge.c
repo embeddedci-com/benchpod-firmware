@@ -1117,12 +1117,17 @@ int main(void)
     static const struct { const char *fw, *how; } button[] = {
         {"0.1.9", "press PAIR on the bridge"}, {"0.1.9-emc", "press PAIR on the bridge"}, {"0.1.10", "hold PAIR there for 10 s"},
         {"0.1.10-emc", "hold PAIR there for 10 s"}, {"0.2.0", "hold PAIR there for 10 s"}, {"1.0.0", "hold PAIR there for 10 s"}};
+    char was_fw[sizeof(sim.fw)];
+    strcpy(was_fw, sim.fw);
     for (size_t i = 0; i < sizeof(button) / sizeof(button[0]); i++) {
-        strcpy(pod.info.fw_version, button[i].fw);
+        strcpy(sim.fw, button[i].fw);
+        run(2100);  /* its next HELLO */
         CHECK(call(BWP_STATUS, NULL, 0, 1000) == WB_REQ_DONE);
         CHECK(strstr(wb_request_reply(&pod)->message, button[i].how) != NULL);
         wb_request_release(&pod);
     }
+    strcpy(sim.fw, was_fw);
+    run(2100);
     wb_get_info(&pod, now_ms, &info);
     CHECK(!info.paired && info.problem != NULL);
     /* ...until PAIR is pressed there. */
