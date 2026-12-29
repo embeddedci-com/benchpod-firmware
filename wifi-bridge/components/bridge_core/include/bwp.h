@@ -142,7 +142,7 @@ typedef enum {
     BWP_E_OTA_WRONG_IMAGE = 10,
     BWP_E_NOT_PAIRED = 11,      // the request needs a paired bridge: send PAIR first
     BWP_E_AUTH = 12,            // missing or wrong AUTH, or a replayed COUNTER (response has NONCE)
-    BWP_E_ALREADY_PAIRED = 13,  // PAIR without valid AUTH while paired: press PAIR on the bridge
+    BWP_E_ALREADY_PAIRED = 13,  // PAIR without valid AUTH while paired: hold PAIR on the bridge
 } bwp_result_t;
 
 typedef enum {

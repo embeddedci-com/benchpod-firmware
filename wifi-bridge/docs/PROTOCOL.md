@@ -118,7 +118,7 @@ be added without a version bump. A tag that appears twice: the first one counts.
 | 10 | OTA_WRONG_IMAGE | the image is not a `benchpod-wifi-bridge` app |
 | 11 | NOT_PAIRED | the request needs pairing: send PAIR first |
 | 12 | AUTH | paired, and AUTH is missing or wrong, or COUNTER did not increase; the response carries NONCE |
-| 13 | ALREADY_PAIRED | PAIR from a pod that is not the paired one: the user must press PAIR on the bridge |
+| 13 | ALREADY_PAIRED | PAIR from a pod that is not the paired one: the user must hold the bridge's PAIR button for 10 seconds (before 0.1.10: press it) |
 
 ## Messages
 
@@ -154,12 +154,12 @@ Notes:
   A generic bridge that knows no pod sends no HELLO and ignores every request.
 - **Phone setup** (0.1.10+): FLAGS 0x80, and STATE UNCONFIGURED because the station is idle, even when settings
   are stored. The control channel, pairing included, runs as usual. SET_WIFI ends phone setup and wins,
-  except in the moment after a phone has saved: then it gets BUSY. CLEAR_WIFI, FACTORY_RESET and the PAIR
-  button end in a restart with phone setup open. SCAN takes the radio away from a phone for some seconds.
+  except in the moment after a phone has saved: then it gets BUSY. CLEAR_WIFI and FACTORY_RESET
+  end in a restart with phone setup open. SCAN takes the radio away from a phone for some seconds.
 - **Undecided bridge** (0.1.10+): the first HELLO comes at least five seconds after a link-up, and three after
   the first frame, instead of at once. No HELLO comes, and requests are ignored without an answer, while the
   bridge hears more than one device or a switch
-  ([STANDALONE.md](STANDALONE.md#direct-cable-or-switch)). A PAIR press lifts both. While it listens it
+  ([STANDALONE.md](STANDALONE.md#direct-cable-or-switch)). A press of the PAIR button lifts both. While it listens it
   sends an ICMPv6 echo request to ff02::1 every 1.5 seconds from its Ethernet MAC. A PAIR that is itself the
   first frame, or comes from a second device, is ignored; the pod asks again after the next HELLO.
 - **STATUS** with `seq = 0` is also sent unsolicited when the state changes, so the pod does not
@@ -198,7 +198,7 @@ is agreed with X25519 and never sent: someone recording the cable learns nothing
 ```
  unpaired --PAIR(PUBKEY), unsigned, from any pod----------> paired     (trust on first use)
  paired   --PAIR(PUBKEY), signed with the current key-----> paired     (key rotation)
- paired   --PAIR button / FACTORY_RESET / power-up restore--> unpaired (next pod that offers wins)
+ paired   --PAIR held / FACTORY_RESET / power-up restore--> unpaired (next pod that offers wins)
 ```
 
 - **First contact:** a pod that sees a HELLO without FLAGS 0x20 sends PAIR with its X25519 public
@@ -240,12 +240,12 @@ is agreed with X25519 and never sent: someone recording the cable learns nothing
   accepted value, and the pod continues above it. On AUTH with a NONCE it did not know (it
   missed a reboot) the pod resyncs its nonce and counter and sends again, once more even when
   that was its last try; if that fails too, its key is not the paired one (the bridge was
-  re-paired with another pod) and it tells the user to press PAIR on the bridge.
-- **PAIR button** (GPIO35, a press; not in generic mode, where it approves computers): the bridge forgets the
-  key and the Wi-Fi settings (from 0.1.3: they belonged to the pod it was paired with), restarts (from
-  0.1.10, into phone setup), clears FLAGS 0x20 in the next HELLO, and
-  accepts the next PAIR from whichever pod sends it. It also re-learns the pod MAC from the next
-  frame, so a new pod can take over without unplugging the cable.
+  re-paired with another pod) and it tells the user to hold PAIR on the bridge.
+- **PAIR button** (GPIO35), held for 10 seconds (0.1.10+): the same as FACTORY_RESET. The bridge forgets the key, the
+  Wi-Fi settings (they belonged to the pod it was paired with), the computers and the mode, and restarts into
+  phone setup. The next HELLO has no FLAGS 0x20, and the next PAIR is accepted from whichever pod sends it, on a
+  direct cable. A short press opens phone setup and keeps the pairing. Before 0.1.10 a short press forgot the
+  key and the Wi-Fi settings.
 - **Pod MAC while paired** (0.1.3+): learned only from a request with a valid AUTH (or the PAIR
   the bridge accepted), never from the source address of an unsigned frame, so a device on the
   cable cannot make the bridge forward its traffic by sending a control frame after a link drop.
@@ -253,7 +253,7 @@ is agreed with X25519 and never sent: someone recording the cable learns nothing
   flags but no SSID or BSSID (0.1.3+).
 - **Downgrades** (0.1.3+): a signed update whose version is below the running one is refused
   (`ota-wrong-image`, "older than X"). Version 0 is a test image and passes.
-- The FACTORY button never touches pairing, except through the power-up factory restore, which
+- The FACTORY button does nothing while the bridge runs (0.1.10+). The power-up factory restore
   erases NVS and with it the key (and the identity key and certificate, see below).
 - **Identity** (bridge 0.1.3+, pod 3.10.7+; `components/bridge_core/include/bwp_id.h`). Each
   bridge makes an Ed25519 identity key on its first boot of 0.1.3 (NVS, encrypted in
@@ -283,8 +283,8 @@ is agreed with X25519 and never sent: someone recording the cable learns nothing
   send of a request was refused, and an unsigned NOT_PAIRED to a genuine bridge's signed request,
   or the FLAGS of an unsolicited STATUS, change nothing (HELLO says whether it is paired).
   SET_ID_CERT installs a certificate (signed, so from the paired pod); the bridge checks it first.
-- **Trust on first use** means a device on the cable before the pod (or right after a PAIR
-  press) could pair instead, or sit in the middle of the first pairing (an active attack; just
+- **Trust on first use** means a device on the cable before the pod (or right after the
+  bridge was erased) could pair instead, or sit in the middle of the first pairing (an active attack; just
   recording is not enough). The pod notices the first case: its PAIR gets ALREADY_PAIRED, which
   it reports. After pairing, a device on the cable can no longer change settings, reboot the
   bridge or start an update; it can still read HELLO and disturb the link physically.

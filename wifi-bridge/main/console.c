@@ -213,8 +213,7 @@ static void cmd_help(void)
            "set-wifi <ssid> [pass]      store credentials and connect (quote values with spaces)\n"
            "clear-wifi                  erase credentials and disconnect\n"
            "reboot                      restart the bridge\n"
-           "factory-reset               erase credentials and pairing, restart\n"
-           "unpair                      forget the paired pod (same as the PAIR button)\n"
+           "factory-reset               erase credentials, pairings and the mode, restart (same as holding PAIR)\n"
            "identity                    the identity key (hex) and whether a certificate is stored\n"
            "id-cert <hex>               store the identity certificate (256 hex digits)\n"
            "log on|off                  show or hide log lines\n"
@@ -259,7 +258,7 @@ static void execute(char *line)
         cmd_set_wifi(argc, argv);
     } else if (strcmp(c, "clear-wifi") == 0) {
 #if CONFIG_BRIDGE_SWITCH
-        mode_clear_wifi(false) == ESP_OK ? ok() : err("storage", NULL);
+        mode_clear_wifi() == ESP_OK ? ok() : err("storage", NULL);
         if (mode_labelled()) {
             mode_restart_soon();
         } else {
@@ -298,9 +297,6 @@ static void execute(char *line)
         }
         const char *why = good ? control_set_id_cert(cert) : "256 hex digits";
         why ? err("%s", why) : ok();
-    } else if (strcmp(c, "unpair") == 0) {
-        control_forget_pairing();
-        ok();
     } else if (strcmp(c, "log") == 0 && argc == 2) {
         esp_log_level_set("*", strcmp(argv[1], "off") == 0 ? ESP_LOG_NONE : ESP_LOG_INFO);
         ok();

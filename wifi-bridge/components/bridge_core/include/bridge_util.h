@@ -79,6 +79,14 @@ bool bu_ota_is_downgrade(uint32_t image, const char *running);
 bool bu_is_emc_version(const char *version);
 bool bu_standalone_image_ok(const char *version, uint32_t manifest);
 
+// The setup network's DNS: turns the query in q (n bytes, room for cap) into its answer and returns the length,
+// 0 to stay silent. Every name has the address 192.168.4.1 and no other record, so a phone that also asks for
+// AAAA or HTTPS gets an empty answer at once instead of waiting. *type is the record type asked for.
+size_t bu_dns_answer(uint8_t *q, size_t n, size_t cap, uint16_t *type);
+
+// Escapes text for HTML, in a double-quoted value too. Cuts what does not fit, never inside an entity.
+void bu_html_escape(const char *in, char *out, size_t cap);
+
 // Formats a MAC as aa:bb:cc:dd:ee:ff (out: 18 bytes).
 void bu_mac_str(const uint8_t mac[6], char out[18]);
 

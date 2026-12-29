@@ -8,7 +8,8 @@
 // (components/bridge_core/mode_plan.c). So a phone, a pod or the power can disappear at any point.
 //
 // NVS "uplink": mode, saved (settings of the generic mode), trial (new
-// settings), and for one start only: open (phone setup), any (a PAIR press), try (pod mode on trial). The
+// settings), and for one start only: open (phone setup), lost (the network that did not work), any (a PAIR
+// press), try (pod mode on trial). The
 // settings of the pod mode are in creds.c.
 #include <string.h>
 
@@ -46,6 +47,8 @@ static volatile bool erased;         // a restart follows, and nothing may be st
 static volatile bool closing;        // the pod sent settings: phone setup ends, then the bridge joins
 static int64_t opened, phone_seen;   // phone setup
 static int64_t trial_from, joined_from, direct_from;
+static uint8_t trouble;              // the last bridge state on trial that says what is wrong
+static char lost[33];                // the network that did not work, for the setup page
 
 static bool put_u8(const char *key, uint8_t v) { return nvs_set_u8(store, key, v) == ESP_OK; }
 static bool drop(const char *key)
@@ -115,6 +118,12 @@ bool mode_boot(void)
     s.open = take_u8("open");
     s.try_pod = take_u8("try");
     bool any = take_u8("any");
+    size_t lost_len = sizeof(lost);
+    if (nvs_get_blob(store, "lost", lost, &lost_len) == ESP_OK) {
+        lost[sizeof(lost) - 1] = 0;
+        drop("lost");
+        commit();
+    }
     plan = mode_plan(&s);
 
     // The settings first, then the mode, then what is left over: a power loss in between repeats this.
@@ -314,56 +323,20 @@ bwp_result_t mode_set_wifi(const char *ssid, size_t ssid_len, const char *pass)
     return r;
 }
 
-static esp_err_t locked_clear_wifi(bool automatic)
+static esp_err_t locked_clear_wifi(void)
 {
     esp_err_t err = creds_clear();
     if (!labelled)
         return err;
-    // `automatic` keeps a pairing. mode_plan then makes that pod mode again.
-    if (!drop("saved") || !drop("trial") || (automatic && !drop("mode")) || !commit())
+    if (!drop("saved") || !drop("trial") || !commit())
         err = ESP_FAIL;
     erased = err == ESP_OK;
     return err;
 }
-esp_err_t mode_clear_wifi(bool automatic)
+esp_err_t mode_clear_wifi(void)
 {
     LOCK();
-    esp_err_t r = locked_clear_wifi(automatic);
-    UNLOCK();
-    return r;
-}
-
-static bool locked_forget_pod(void)
-{
-    if (!labelled) {
-        pairkey_clear();
-        bridge_clear_wifi();
-        return true;
-    }
-    if (leaving || erased)
-        return false;
-    if (plan.try_pod) {  // the pod on the cable is another one than the bridge knows
-        pairkey_clear();
-        autopair_start(true);
-        return true;
-    }
-    if (plan.mode == MODE_GENERIC)
-        return false;  // a generic bridge's PAIR button approves computers
-    if (!control_paired() && !creds_present()) {
-        autopair_button();
-        return false;
-    }
-    pairkey_clear();
-    mode_clear_wifi(true);  // the network was the old pod's: the next one must not get onto it
-    put_u8("any", 1);
-    commit();
-    mode_restart_soon();
-    return true;
-}
-bool mode_forget_pod(void)
-{
-    LOCK();
-    bool r = locked_forget_pod();
+    esp_err_t r = locked_clear_wifi();
     UNLOCK();
     return r;
 }
@@ -379,26 +352,44 @@ bool mode_erase(void)
     return ok;
 }
 
-static void locked_open_setup(void)
+// True: a pod other than the known one may pair.
+static bool locked_button(void)
 {
-    if (!labelled || ota_active() || leaving || erased)
-        return;
-    put_u8("open", SETUP_ASKED);
-    commit();
-    board_reboot();
+    if (!labelled || leaving || erased || submitted || ota_active() || ota_pending_verify())
+        return false;
+    if (plan.try_pod) {
+        autopair_start(true);
+        return true;
+    }
+    if (plan.setup) {  // no restart: a phone may be busy on the page
+        opened = phone_seen = esp_timer_get_time();
+        if (!control_paired())
+            autopair_button();
+        return false;
+    }
+    if (put_u8("open", SETUP_ASKED) && commit())
+        board_reboot();
+    return false;
 }
-void mode_open_setup(void)
+void mode_button(void)
 {
     LOCK();
-    locked_open_setup();
+    bool other = locked_button();
     UNLOCK();
+    if (other)
+        control_allow_other_pod();
 }
 
 static void trial_failed(void)
 {
     ESP_LOGW(TAG, "could not join with the new Wi-Fi settings: back to phone setup");
+    uint8_t why = plan.uplink && uplink_online() ? SETUP_NO_ADDRESS
+                  : trouble == BWP_ST_NO_AP          ? SETUP_NOT_FOUND
+                  : trouble == BWP_ST_AUTH_FAILED    ? SETUP_PASSWORD
+                                                     : SETUP_FAILED;
+    nvs_set_blob(store, "lost", settings.ssid, sizeof(settings.ssid));
     drop("trial");
-    put_u8("open", SETUP_FAILED);
+    put_u8("open", why);
     commit();
     board_reboot();
 }
@@ -489,6 +480,11 @@ void mode_poll(int64_t now)
         wifi_creds_changed();
     }
     LOCK();
+    if (plan.trial) {
+        uint8_t st = wifi_state();
+        if (st == BWP_ST_AUTH_FAILED || st == BWP_ST_NO_AP)
+            trouble = st;
+    }
     if (leaving || erased)
         ;  // the restart follows
     else if (plan.setup)
@@ -517,7 +513,7 @@ void mode_start(void)
         return;
     if (plan.setup) {
         opened = phone_seen = esp_timer_get_time();
-        portal_start(plan.failed);
+        portal_start(plan.failed, lost);
     }
     if (xTaskCreate(mode_task, "mode", 4096, NULL, 3, NULL) != pdPASS)
         ESP_LOGE(TAG, "no memory for the mode task");

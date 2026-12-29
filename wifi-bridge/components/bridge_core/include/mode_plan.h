@@ -15,7 +15,14 @@ enum {
 };
 
 // Why phone setup opens ("open" in NVS)
-enum { SETUP_ASKED = 1, SETUP_FAILED = 2 };
+enum {
+    SETUP_ASKED = 1,
+    // The settings on trial did not work:
+    SETUP_FAILED,      // no clear reason
+    SETUP_PASSWORD,
+    SETUP_NOT_FOUND,
+    SETUP_NO_ADDRESS,  // joined, but the router gave no IP address (generic mode)
+};
 
 typedef struct {
     uint8_t mode;        // MODE_*
@@ -32,7 +39,7 @@ typedef struct {
     bool store_mode;     // write it: it was not stored like this
     bool uplink;         // run as a generic bridge (uplink.c), else as a pod's (wifi.c)
     bool setup;          // open phone setup
-    bool failed;         // ... because the settings on trial did not work
+    uint8_t failed;      // ... because the settings on trial did not work: SETUP_FAILED and up
     bool settings;       // there are Wi-Fi settings to go back to
     bool trial, try_pod;
     // One mode's settings are kept. Moves are done before the mode is stored.

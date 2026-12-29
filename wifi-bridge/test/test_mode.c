@@ -35,7 +35,9 @@ typedef struct {
     int writes, power_fails_at;    // the power fails at this NVS write (0: never)
     wb_t pod;
     int others_on;                 // other devices on the cable
-    bool pod_on, label, uplink, setup, failed;
+    bool pod_on, label, uplink, setup, online;
+    uint8_t failed;
+    char lost[33];
     int pod_nr, phones, restarts, hellos, hellos_unpaired;
     unsigned rand;
     uint8_t mode, wifi, hello_mode, hello_flags, reply;  // reply: the bridge's last answer to a request, 99: none
@@ -299,6 +301,7 @@ bool bridge_pod_mac(uint8_t mac[6])
 }
 uint8_t wifi_state(void) { return w->wifi; }
 bool uplink_active(void) { return w->uplink; }
+bool uplink_online(void) { return w->online; }
 uint8_t bridge_flags(void)
 {
     char ssid[33], pass[65];
@@ -316,7 +319,7 @@ void bridge_status(bwp_status_t *s)
 }
 bool bridge_factory_reset(void) { return creds_clear() == ESP_OK && pairkey_clear() == ESP_OK && mode_erase(); }
 static bool portal;
-void portal_start(bool failed) { portal = true; w->failed = failed; }
+void portal_start(uint8_t failed, const char *ssid) { portal = true; w->failed = failed; strcpy(w->lost, ssid); }
 void portal_close(void) { CHECK(!held); portal = false; }
 int portal_phones(void) { return w->phones; }
 
@@ -355,7 +358,14 @@ static void station(void)
         join_from = w->now;
     }
     unsigned t = w->now - join_from;
-    w->wifi = t < 2000 ? BWP_ST_JOINING : network(ssid, pass) ? BWP_ST_CONNECTED : BWP_ST_AUTH_FAILED;
+    bool known = !strcmp(ssid, "home") || !strcmp(ssid, "new");
+    w->online = w->uplink && !strcmp(ssid, "no-dhcp");
+    // A bridge that cannot join tries again and again: every other second it says "joining".
+    w->wifi = t < 2000 || w->online       ? BWP_ST_JOINING
+              : network(ssid, pass)       ? BWP_ST_CONNECTED
+              : t / 1000 % 2 && t < 59000 ? BWP_ST_JOINING
+              : known                     ? BWP_ST_AUTH_FAILED
+                                          : BWP_ST_NO_AP;
     if (w->uplink && mode_on_trial() && (w->wifi == BWP_ST_CONNECTED || t >= 60000))
         mode_trial_result(w->wifi == BWP_ST_CONNECTED);
 }
@@ -486,10 +496,9 @@ static bool saves(const char *ssid, const char *pass)
 static void phone_saves_home(void) { CHECK(saves("home", "password1")); w->phones = 0; }
 static void phone_saves_new(void) { CHECK(saves("new", "password2")); w->phones = 0; }
 static void phone_saves_wrong(void) { CHECK(saves("new", "wrong-password")); w->phones = 0; }
-static void pair_held(void) { mode_open_setup(); }
-static void pair_pressed(void) { w->uplink ? (void)0 : control_forget_pairing(); }
-static void factory_held(void) { CHECK(mode_clear_wifi(true) == ESP_OK); board_reboot(); }
-static void factory_kept_down(void) { CHECK(mode_clear_wifi(true) == ESP_OK); restart_at = w->now + 20000; }
+static void pair_pressed(void) { mode_button(); }
+static void pair_held(void) { CHECK(bridge_factory_reset()); board_reboot(); }
+static void erased_late(void) { CHECK(bridge_factory_reset()); restart_at = w->now + 20000; }
 static void power_cycle(void) { board_reboot(); }
 static void ask(uint8_t type, const uint8_t *t, size_t n)
 {
@@ -529,14 +538,20 @@ static void computer_asks_pod(void) { CHECK(w->uplink && mode_try_pod()); restar
 static void computer_says_generic(void) { CHECK(w->uplink && mode_stay_generic()); }
 static void no_restart_so_far(void) { CHECK(w->restarts == 0); }
 static void in_setup(void) { CHECK(w->setup && portal); }
-static void in_setup_failed(void) { CHECK(w->setup && w->failed); }
+static void in_setup_failed(void) { CHECK(w->setup && w->failed == SETUP_PASSWORD && !strcmp(w->lost, "new")); }
+static void in_setup_not_found(void) { CHECK(w->setup && w->failed == SETUP_NOT_FOUND && !strcmp(w->lost, "elsewhere")); }
+static void in_setup_no_address(void) { CHECK(w->setup && w->failed == SETUP_NO_ADDRESS && !strcmp(w->lost, "no-dhcp")); }
+static void in_setup_asked(void) { CHECK(w->setup && !w->failed && !w->lost[0]); }
+static void phone_saves_elsewhere(void) { CHECK(saves("elsewhere", "password1")); w->phones = 0; }
+static void phone_saves_no_dhcp(void) { CHECK(saves("no-dhcp", "password1")); w->phones = 0; }
 static void not_in_setup(void) { CHECK(!w->setup); }
-static void wrong_password(void) { CHECK(w->mode == MODE_POD && w->wifi == BWP_ST_AUTH_FAILED); }
+static void wrong_password(void) { CHECK(w->mode == MODE_POD && (w->wifi == BWP_ST_AUTH_FAILED || w->wifi == BWP_ST_JOINING)); }
 static void not_uplink(void) { CHECK(!w->uplink); }
 static void uplink(void) { CHECK(w->uplink); }
 static bool pod_knows(uint8_t mode, uint8_t state);
 static void pod_sees_setup(void) { CHECK(pod_knows(BWP_MODE_POD, BWP_ST_UNCONFIGURED) && (w->hello_flags & BWP_F_SETUP)); }
 static void phone_saves_if_open(void) { if (portal) phone_saves_new(); }
+static void wrong_by_phone(void) { portal ? phone_saves_wrong() : (w->steps[--w->next].at = w->now + 3000, mode_button()); }
 
 static void clean(const char *name)
 {
@@ -707,45 +722,54 @@ static void on_a_switch(void)
 static void change_network(void)
 {
     start_as_pod("another network by phone");
-    GO(120, {1, pair_held}, {10, in_setup}, {11, phone_joins}, {30, phone_saves_new});
+    GO(120, {1, pair_pressed}, {10, in_setup}, {11, phone_joins}, {30, phone_saves_new});
     CHECK(is_pod("new"));
 
     start_as_pod("another network, wrong password");
-    GO(200, {1, pair_held}, {10, phone_joins}, {30, phone_saves_wrong}, {60, wrong_password}, {120, in_setup_failed},
+    GO(200, {1, pair_pressed}, {10, phone_joins}, {30, phone_saves_wrong}, {60, wrong_password}, {120, in_setup_failed},
        {120, pod_sees_setup}, {175, not_in_setup});  // nobody corrects it: the old network after a minute
     CHECK(is_pod("home"));
 
     start_as_pod("another network, wrong password, corrected");
-    GO(300, {1, pair_held}, {10, phone_saves_wrong}, {90, phone_joins}, {180, phone_saves_new});
+    GO(300, {1, pair_pressed}, {10, phone_saves_wrong}, {90, phone_joins}, {180, phone_saves_new});
     CHECK(is_pod("new"));
 
     start_as_pod("setup opened, nobody comes");
-    GO(340, {1, pair_held}, {295, in_setup}, {310, not_in_setup});
+    GO(340, {1, pair_pressed}, {295, in_setup}, {310, not_in_setup});
     CHECK(is_pod("home"));
 
     start_as_pod("setup opened, the phone comes and goes");
-    GO(340, {1, pair_held}, {10, phone_joins}, {40, phone_goes}, {90, phone_joins}, {100, phone_goes}, {295, in_setup}, {310, not_in_setup});
+    GO(340, {1, pair_pressed}, {10, phone_joins}, {40, phone_goes}, {90, phone_joins}, {100, phone_goes}, {295, in_setup}, {310, not_in_setup});
     CHECK(is_pod("home"));
 
     start_as_pod("setup opened, the pod is faster");
-    GO(120, {1, pair_held}, {10, phone_joins}, {20, pod_sets_new}, {21, answered_ok}, {22, not_in_setup});
+    GO(120, {1, pair_pressed}, {10, phone_joins}, {20, pod_sets_new}, {21, answered_ok}, {22, not_in_setup});
     CHECK(is_pod("new") && w->restarts == 1);
 
     start_as_pod("the phone saves, then the pod");
-    GO(120, {1, pair_held}, {20, phone_saves_new}, {20, pod_sets_wifi});
+    GO(120, {1, pair_pressed}, {20, phone_saves_new}, {20, pod_sets_wifi});
     CHECK(is_pod("new") || is_pod("home"));
 
     start_as_pod("the pod ends the trial of the phone's settings");
-    GO(120, {1, pair_held}, {20, phone_saves_wrong}, {40, pod_sets_new});
+    GO(120, {1, pair_pressed}, {20, phone_saves_wrong}, {40, pod_sets_new});
     CHECK(is_pod("new"));
 
     start_as_generic("setup on a generic bridge is not for a pod");
     w->hellos = 0;
-    GO(60, {0, plug_pod}, {1, pair_held}, {20, pair_pressed}, {30, phone_saves_new});
+    GO(60, {0, plug_pod}, {1, pair_pressed}, {20, pair_pressed}, {30, phone_saves_new});
     CHECK(is_generic("new") && w->hellos == 0 && !stored("bridge", "pairkey"));
 
+    start_as_pod("another network that is not there");
+    GO(100, {1, pair_pressed}, {10, phone_saves_elsewhere}, {90, in_setup_not_found});
+    start_as_generic("another network that is not there, generic");
+    GO(100, {1, pair_pressed}, {10, phone_saves_elsewhere}, {90, in_setup_not_found});
+    GO(100, {0});
+    CHECK(is_generic("home") && !stored("uplink", "lost"));
+    start_as_generic("another network without DHCP");
+    GO(100, {1, pair_pressed}, {10, phone_saves_no_dhcp}, {90, in_setup_no_address});
+
     start_as_generic("another network for a generic bridge");
-    GO(400, {1, pair_held}, {20, phone_saves_wrong}, {150, not_in_setup}, {200, pair_held}, {220, phone_saves_new});
+    GO(400, {1, pair_pressed}, {20, phone_saves_wrong}, {150, not_in_setup}, {200, pair_pressed}, {220, phone_saves_new});
     CHECK(is_generic("new"));
 }
 static void switch_mode(void)
@@ -786,12 +810,37 @@ static void switch_mode(void)
     GO(60, {1, pod_sets_generic}, {20, unplug});
     GO(120, {1, other_pod}, {10, computer_asks_pod}, {30, pair_pressed});
     CHECK(is_pod("home"));
+
+    start_as_pod("a computer makes it a pod's, PAIR pressed, but no other pod");
+    GO(60, {1, pod_sets_generic}, {20, unplug});
+    GO(120, {10, computer_asks_pod}, {30, pair_pressed}, {31, not_in_setup});
+    CHECK(w->mode == MODE_GENERIC && w->uplink && stored("bridge", "pairkey"));
+    GO(60, {1, plug_pod});
+    CHECK(is_generic("home") && pod_knows(BWP_MODE_GENERIC, BWP_ST_CONNECTED));  // the old pod still manages it
 }
 static void forget(void)
 {
-    start_as_pod("PAIR pressed: the next pod gets it without the network");
-    GO(60, {1, unplug}, {2, pair_pressed}, {10, in_setup}, {20, plug_switch}, {20, other_pod});
+    start_as_pod("PAIR held: the next pod gets it without the network");
+    GO(60, {1, unplug}, {2, pair_held}, {10, in_setup}, {20, other_pod});
     CHECK(w->mode == MODE_POD && w->setup && !stored("bridge", "ssid") && pod_knows(BWP_MODE_POD, BWP_ST_UNCONFIGURED));
+    CHECK(stored("bridge", "idcert"));
+
+    start_as_pod("PAIR held: nothing is left but the identity");
+    GO(20, {1, unplug}, {2, pair_held});
+    CHECK(w->mode == MODE_UNDECIDED && w->setup && !stored("bridge", "pairkey") && !stored("uplink", "saved"));
+    CHECK(stored("bridge", "idcert") && stored("bridge", "idseed"));
+
+    // A press is harmless: however often, whenever, and whatever is plugged in meanwhile.
+    start_as_pod("PAIR pressed on a pod's bridge");
+    // The second press only gives it five minutes more.
+    GO(600, {1, pair_pressed}, {10, in_setup_asked}, {200, pair_pressed}, {310, in_setup}, {520, not_in_setup});
+    CHECK(is_pod("home") && w->restarts == 2);
+    start_as_pod("PAIR pressed on a pod's bridge, another pod plugged in");
+    GO(700, {1, pair_pressed}, {5, unplug}, {6, other_pod}, {20, pair_pressed});
+    CHECK(w->mode == MODE_POD && stored("bridge", "ssid") && !pod_knows(BWP_MODE_POD, BWP_ST_CONNECTED));
+    start_as_generic("PAIR pressed on a generic bridge");
+    GO(400, {1, plug_switch}, {2, plug_pod}, {5, pair_pressed}, {10, in_setup_asked}, {20, pair_pressed});
+    CHECK(is_generic("home") && w->hellos == 0);
 
     start_as_pod("another pod without PAIR");
     GO(60, {1, unplug}, {5, other_pod});
@@ -806,8 +855,8 @@ static void forget(void)
     GO(60, {1, pod_resets});
     CHECK(w->mode == MODE_POD && w->setup && !stored("bridge", "ssid") && !stored("uplink", "saved"));
 
-    start_as_generic("FACTORY held: the cable decides again");
-    GO(100, {1, factory_held}, {5, in_setup}, {6, plug_pod}, {30, phone_saves_home});
+    start_as_generic("PAIR held: the cable decides again");
+    GO(100, {1, pair_held}, {5, in_setup}, {6, plug_pod}, {30, phone_saves_home});
     CHECK(is_pod("home"));
 
     start_as_pod("the pod clears the network");
@@ -823,11 +872,11 @@ static void review(void)  // found by reading, 2026-12-29
     GO(140, {5, phone_saves_home}, {40, computer_asks_pod}, {60, not_uplink}, {130, uplink});
     CHECK(w->mode == MODE_UNDECIDED && w->wifi == BWP_ST_CONNECTED && !strcmp(w->ssid, "home"));
 
-    clean("FACTORY kept down while the trial succeeds");
-    GO(60, {5, phone_saves_home}, {8, factory_kept_down}, {40, in_setup});
+    clean("erased while the trial succeeds, the restart is late");
+    GO(60, {5, phone_saves_home}, {8, erased_late}, {40, in_setup});
     CHECK(!stored("uplink", "saved") && w->mode == MODE_UNDECIDED);
-    clean("FACTORY kept down while the cable decides");
-    GO(100, {5, phone_saves_home}, {40, plug_switch}, {41, factory_kept_down}, {80, in_setup});
+    clean("erased while the cable decides, the restart is late");
+    GO(100, {5, phone_saves_home}, {40, plug_switch}, {41, erased_late}, {80, in_setup});
     CHECK(!stored("uplink", "saved") && w->mode == MODE_UNDECIDED);
 
     start_as_generic("0.1.9 made it standalone again after a rollback");
@@ -866,12 +915,15 @@ static void power_loss(void)
 {
     static const struct { const char *name; bool generic; void (*act)(void); int phone; } cases[] = {
         {"power loss: to generic", false, pod_sets_generic, 0},
-        {"power loss: network by phone", false, pair_held, 1},
-        {"power loss: network by phone, generic", true, pair_held, 1},
+        {"power loss: network by phone", false, pair_pressed, 1},
+        {"power loss: network by phone, generic", true, pair_pressed, 1},
         {"power loss: a computer asks for the pod", true, computer_asks_pod, 0},
-        {"power loss: PAIR", false, pair_pressed, 0},
+        {"power loss: PAIR held", false, pair_held, 0},
         {"power loss: network from the pod", false, pod_sets_new, 0},
-        {"power loss: FACTORY", true, factory_held, 0},
+        {"power loss: PAIR held, generic", true, pair_held, 0},
+        {"power loss: PAIR pressed", false, pair_pressed, 0},
+        {"power loss: PAIR pressed, generic", true, pair_pressed, 0},
+        {"power loss: wrong network by phone", false, wrong_by_phone, 0},
     };
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
         for (int n = 1;; n++) {
@@ -892,7 +944,7 @@ static void power_loss(void)
             snprintf(what, sizeof(what), "%s, write %d", cases[c].name, n);
             w->name = what;
             CHECK(is_pod("home") || is_pod("new") || is_generic("home") || is_generic("new") || w->setup);
-            // Only PAIR and FACTORY are meant to lose the network. The pod's own change can lose it when the power
+            // Only a held PAIR is meant to lose the network. The pod's own change can lose it when the power
             // fails in the moment between the two halves: setup is open then, and the pod sees it.
             CHECK(c == 4 || c == 5 || c == 6 || !w->setup);
             w->name = cases[c].name;

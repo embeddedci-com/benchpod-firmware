@@ -411,7 +411,7 @@ def main():
     link.state.learn_bridge_pub(link.bridge_pub)
     if link.paired and link.state.key is None and a.command not in ("hello", "pair"):
         raise SystemExit(f"bridge is paired with another device and {path} has no key: "
-                         "press PAIR on the bridge, then run `pair`")
+                         "hold PAIR on the bridge for 10 seconds, then run `pair`")
     if a.command == "hello":
         print("\n".join(describe(hello)))
     elif a.command == "pair":

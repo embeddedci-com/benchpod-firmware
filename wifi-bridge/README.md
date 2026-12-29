@@ -38,8 +38,8 @@ no hardware revision (`CONFIG_BRIDGE_HW_REV` is empty) until a revision it can i
 - **Paired with one pod.** The first pod that pairs is trusted (trust on first use); the key is
   agreed with X25519 and never sent. After that the bridge only obeys requests signed with that
   key (HMAC-SHA256, per-boot nonce, replay counter), and the Wi-Fi passphrase only arrives
-  encrypted (XChaCha20). A separate **PAIR button** makes it forget the pod and pair with the next
-  one.
+  encrypted (XChaCha20). Holding the separate **PAIR button** erases the bridge, so that another
+  pod can pair with it.
 - **Robust OTA:** two OTA app slots plus a read-only factory image, signed images only, and a
   trial boot: a new image keeps itself only after it has handled a control request from the
   pod; otherwise it reboots after 120 s and the bootloader returns to the previous image (see
@@ -211,8 +211,8 @@ commands on the same port (`help`, `status`). Steps 5-12 use a Linux laptop on t
     on trial`, then `ota: new image confirmed by the pod` after the next `bridgectl status`.
     Then repeat without sending anything for 120 s: `rebooting to roll back`, and the old
     version comes back. An image built with a different key must fail with `ota-verify`.
-11. **Buttons.** PAIR: `ctl: pairing forgotten`, TP8 at 10 Hz, `bridgectl pair` works again.
-    FACTORY held 5 s while running: `creds: Wi-Fi credentials cleared`. FACTORY held while
+11. **Buttons.** PAIR pressed: phone setup opens, and the old network is back after five minutes. PAIR held
+    10 s: `board: PAIR held: erasing ...`, a restart, and `bridgectl pair` works again. FACTORY held while
     plugging in USB-C for 5 s: the bootloader log shows the factory reset, and the bridge
     comes up from `factory`, unpaired, without Wi-Fi.
 12. **Recovery paths.** Unplug the cable (`eth: link down`) and plug in a second laptop
@@ -220,7 +220,7 @@ commands on the same port (`help`, `status`). Steps 5-12 use a Linux laptop on t
     reconnects on its own.
 
 13. **With a pod.** Flash the pod firmware (`./bringup.sh pod`, or
-    `make -C stm32h563` with the default `WIFI_BRIDGE=1` and `benchpod flash-self`), press PAIR on the bridge (it is paired with the laptop), and cable
+    `make -C stm32h563` with the default `WIFI_BRIDGE=1` and `benchpod flash-self`), hold PAIR on the bridge for 10 seconds (it is paired with the laptop), and cable
     it to the pod. Pod log: `[bridge] Wi-Fi bridge found: …`; the pod's JSON `wifi_status`
     shows `"paired":true`, then `wifi_set` and `wifi_status` (`"via":"wifi-bridge"`), for
     example with `benchpod set-wifi` or the console's `wifi-set` and `wifi-show` (pod firmware
@@ -313,7 +313,7 @@ sent frames that carried the pod's frames, `dropped` the pod's frames skipped.
 | 2 pulses every second | transmitting the pattern (no frames from the pod in the last second) |
 | 1 pulse every second | stopped (`emc stop`) |
 | 5 Hz square wave | not transmitting: radio did not start or every send fails (see the console) |
-| 10 Hz square wave | a button acted (PAIR, FACTORY), as in the normal build |
+| 10 Hz square wave | the PAIR button acted, as in the normal build |
 
 ```
 I (90717) emc: TX ch 6 1m 19.50 dBm | 74 frames/s, air 91% | eth rx 42791, on air 1967, pattern 4902, busy 90004, err 0
@@ -350,23 +350,21 @@ firmware). Build-verified only: not yet run on a bridge.
 
 ## Buttons and recovery
 
-Holding PAIR for three seconds opens phone setup in both modes, to change the network (0.1.10; before, only in standalone mode).
-In generic mode a short PAIR press approves a pending computer.
-A paired computer resets a generic (standalone) bridge without a button: `benchpod wifi-bridge reset NAME`
+PAIR works the same in both modes ([STANDALONE.md](docs/STANDALONE.md#the-pair-button), 0.1.10+). A short press never erases
+anything. A computer that is paired with a generic bridge resets it without a button: `benchpod wifi-bridge reset NAME`
 ([Reset](docs/STANDALONE.md#reset-and-use-with-a-pod), 0.1.9 or newer). For the bridge of a pod, run it without a name.
-In an EMC test build, holding PAIR for three seconds goes back to the normal firmware. The following describes pod operation.
+In an EMC test build a short press does nothing, and holding PAIR for three seconds goes back to the normal firmware.
 
 | Button | Gesture | Done by | Effect |
 |---|---|---|---|
-| PAIR (GPIO35) | a press | app (`main/board.c`) | Forgets the paired pod and the Wi-Fi settings, and restarts into phone setup (0.1.10+); the next pod that sends PAIR is trusted. TP8 toggles at 10 Hz until a pod pairs. For "new or replaced pod". Also lets a pod behind a switch pair with an unconfigured bridge (0.1.10+). |
-| FACTORY (SW3, GPIO34) | hold 5 s **while running** | app (`main/board.c`) | Clears the Wi-Fi credentials and the mode, keeps the pairing and the firmware. Restarts into phone setup when you let go (0.1.10+; before, no restart). TP8 toggles at 10 Hz from 1 s of holding until 2 s after the clear. For "wrong network / moved house". |
+| PAIR (GPIO35) | a press | app (`main/board.c`) | Opens phone setup, to change the network. Everything stays. In generic mode it approves a computer that is asking instead. |
+| PAIR (GPIO35) | hold 10 s (`PAIR_ERASE_MS`) | app (`main/board.c`) | Erases the Wi-Fi network, the pod, the paired computers and the mode, and restarts into phone setup. Keeps the firmware, the label and the identity certificate. For "new or replaced pod" and "start over". TP8 toggles at 10 Hz from 1 s of holding. |
 | FACTORY (SW3, GPIO34) | hold while **powering up** (plug in USB-C, keep holding 5 s) | bootloader (`CONFIG_BOOTLOADER_FACTORY_RESET`) | Erases `nvs` (Wi-Fi credentials **and pairing**) and `otadata`, then boots the **factory** image. This also erases the identity key and its certificate, so a pod gives the bridge no Wi-Fi until it has a [new certificate](docs/SECURITY.md#bridge-identity). Works when both OTA images are broken, as long as the bootloader and the factory image are intact. |
 
 Pairing in normal use needs no button: plug the bridge straight into the pod and the pod pairs on first
-contact. Press PAIR only when the bridge should obey a different pod (the old one is gone or
+contact. Hold PAIR for 10 seconds when the bridge should obey a different pod (the old one is gone or
 broken); the new pod then pairs on its next HELLO. The FACTORY_RESET control message and the
-console `factory-reset` also clear the pairing; `clear-wifi` and the running FACTORY gesture do
-not.
+console `factory-reset` do the same; `clear-wifi` keeps the pairing.
 
 Recovery flow when the bridge stops working (no HELLO, no Wi-Fi):
 
@@ -384,7 +382,7 @@ pod shows the result (old firmware version, not paired, no Wi-Fi), and TP8 shows
 call does nothing there and R20 (10k to 3V3) keeps the line high; an open or missing R20 would
 read low at every boot and reset the bridge each time, so check R20 in production test. PAIR
 (GPIO35) is also input-only and relies on R41; C27 debounces it, and the firmware needs it low
-for 50 ms. A stuck-low PAIR would unpair once per press-and-release cycle, never in a loop.
+for 50 ms. A PAIR line stuck low does nothing: the firmware reads the button only after it was up once.
 
 ## Pins
 
@@ -398,8 +396,8 @@ for 50 ms. A stuck-low PAIR would unpair once per press-and-release cycle, never
 | MDC / MDIO | 23 / 18 | PHY address 0 |
 | STATUS test pad TP8 | 13 | output, see "STATUS test pad" |
 | unused | 14, 33 | no LEDs on the board (Ethernet link/activity: the RJ45's own LEDs) |
-| FACTORY button | 34 | active low, external pull-up R20; hold 5 s running (Wi-Fi) or at power-up (factory image) |
-| PAIR button | 35 | active low, external pull-up R41 + 100 nF C27; a press forgets the paired pod |
+| FACTORY button | 34 | active low, external pull-up R20; hold 5 s at power-up (factory image) |
+| PAIR button | 35 | active low, external pull-up R41 + 100 nF C27; a press opens phone setup, 10 s erases the bridge |
 | UART0 TX / RX | 1 / 3 | TC2030 pads only (with EN, BOOT = GPIO0, 3V3, GND) |
 | Alternative clock out | 17 | only with R15 fitted and X1 not fitted |
 
@@ -413,7 +411,7 @@ pad TP8 for a scope or logic analyser; the first matching row wins:
 
 | TP8 | Meaning |
 |---|---|
-| 10 Hz square wave | a button acted (2 s after a PAIR press or a FACTORY Wi-Fi clear), FACTORY held for more than 1 s, or not paired (waiting for a pod's PAIR) |
+| 10 Hz square wave | a button acted (2 s after a PAIR press), PAIR held for more than 1 s, or not paired (waiting for a pod's PAIR) |
 | 2 Hz square wave | OTA transfer in progress |
 | high | Wi-Fi connected |
 | 1 Hz, 50 % | joining |
@@ -450,7 +448,7 @@ OK
 ```
 
 Commands: `help`, `version`, `status`, `scan`, `set-wifi <ssid> [passphrase]` and `clear-wifi`
-(bench bring-up without a pod), `unpair` (same as the PAIR button), `reboot`, `factory-reset`,
+(bench bring-up without a pod), `reboot`, `factory-reset`,
 `identity` (the identity key and whether a certificate is stored, 0.1.3+), `id-cert <256 hex
 digits>` (store the identity certificate, checked first; [docs/SECURITY.md](docs/SECURITY.md),
 Bridge identity), `log on|off`, `echo on|off`. The console is not subject to pairing: it is on the internal pads. There is
@@ -463,7 +461,7 @@ factory path.
 example frames, and what the pod needs to implement. From a Linux laptop wired to the bridge:
 
 ```sh
-sudo tools/bridgectl.py -i eth0 pair      # first contact (or after PAIR was pressed)
+sudo tools/bridgectl.py -i eth0 pair      # first contact (or after PAIR was held)
 sudo tools/bridgectl.py -i eth0 status    # signed with the key kept in ~/.config/benchpod-bridge/
 sudo tools/bridgectl.py -i eth0 set-wifi "lab net" "correct horse battery"
 sudo tools/bridgectl.py -i eth0 ota build/benchpod-wifi-bridge.bin

@@ -1096,6 +1096,56 @@ static void test_mat(void)
     }
 }
 
+static size_t dns_query(uint8_t *q, uint8_t type)
+{
+    static const uint8_t head[] = {0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1};  // with an EDNS record
+    static const char name[] = "\7captive\5apple\3com";
+    static const uint8_t opt[] = {0, 0, 41, 4, 208, 0, 0, 0, 0, 0, 0};
+    size_t n = sizeof(head);
+    memcpy(q, head, n);
+    memcpy(q + n, name, sizeof(name));
+    n += sizeof(name);
+    const uint8_t tail[] = {0, type, 0, 1};
+    memcpy(q + n, tail, 4);
+    memcpy(q + n + 4, opt, sizeof(opt));
+    return n + 4 + sizeof(opt);
+}
+static void test_setup_dns(void)
+{
+    uint8_t q[128];
+    uint16_t type = 0;
+    const size_t question = 12 + 18 + 1 + 4;
+    size_t n = dns_query(q, 1);
+    CHECK(bu_dns_answer(q, n, sizeof(q), &type) == question + 16 && type == 1);
+    CHECK(q[0] == 0x12 && q[2] == 0x81 && q[3] == 0x80 && q[7] == 1 && q[11] == 0);
+    CHECK(!memcmp(q + question + 12, "\xc0\xa8\x04\x01", 4));
+    const uint8_t none[] = {28, 65};  // AAAA, HTTPS: no error and no record
+    for (size_t i = 0; i < sizeof(none); i++) {
+        n = dns_query(q, none[i]);
+        CHECK(bu_dns_answer(q, n, sizeof(q), &type) == question && type == none[i]);
+        CHECK(q[3] == 0x80 && q[7] == 0 && q[11] == 0);
+    }
+    n = dns_query(q, 1);
+    CHECK(bu_dns_answer(q, n, question + 15, &type) == 0);  // no room
+    for (size_t cut = 0; cut < question; cut++) {
+        dns_query(q, 1);
+        CHECK(bu_dns_answer(q, cut, sizeof(q), &type) == 0);
+    }
+    n = dns_query(q, 1);
+    q[2] |= 0x80;  // an answer, not a query
+    CHECK(bu_dns_answer(q, n, sizeof(q), &type) == 0);
+}
+static void test_html_escape(void)
+{
+    char out[16];
+    bu_html_escape("a<b>&\"", out, 15);
+    CHECK(!strcmp(out, "a&lt;b&gt;"));  // "&amp;" does not fit any more
+    bu_html_escape("\"x", out, sizeof(out));
+    CHECK(!strcmp(out, "&quot;x"));
+    bu_html_escape("0123456789abcdefgh", out, sizeof(out));
+    CHECK(strlen(out) == 15);
+}
+
 int main(int argc, char **argv)
 {
     for (int i = 0; i < BWP_KEY_LEN; i++) {
@@ -1161,6 +1211,8 @@ int main(int argc, char **argv)
     test_hmac_vectors();
     test_sign_verify();
     test_pairing();
+    test_setup_dns();
+    test_html_escape();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

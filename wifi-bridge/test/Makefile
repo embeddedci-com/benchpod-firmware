@@ -36,10 +36,20 @@ MODE := test_mode.c ../main/mode.c ../main/autopair.c ../main/control.c ../main/
 build/test_mode: $(MODE) $(FAKES) fake/fake_idf.h $(POD)/wifi_bridge.h $(wildcard ../main/*.h $(CORE)/include/*.h)
 	$(CC) $(CFLAGS) -Wno-missing-field-initializers -Wno-unused-parameter -Ibuild/fake -Ifake -I../main -I$(CORE)/include -I$(MONO) -I$(POD) -o $@ $(MODE) -lpthread
 
-run: build/test_bridge build/test_management build/test_mode
+# The setup pages: the real main/portal.c. `build/test_portal DIR` also writes the pages there, to look at them.
+PORTAL := test_portal.c ../main/portal.c $(CORE)/bridge_util.c
+PORTAL_FAKES := $(addprefix build/fake/,esp_netif.h esp_event.h)
+build/fake/lwip/sockets.h: Makefile
+	@mkdir -p $(@D)
+	@printf '#include <netinet/in.h>\n#include <strings.h>\n#include <sys/socket.h>\n#include <sys/time.h>\n' > $@
+build/test_portal: $(PORTAL) $(FAKES) $(PORTAL_FAKES) build/fake/lwip/sockets.h fake/fake_idf.h $(wildcard ../main/*.h $(CORE)/include/*.h)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -Wno-missing-field-initializers -Wno-unused-parameter -Ibuild/fake -Ifake -I../main -I$(CORE)/include -o $@ $(PORTAL)
+
+run: build/test_bridge build/test_management build/test_mode build/test_portal
 	./build/test_bridge
 	./build/test_management
 	./build/test_mode
+	./build/test_portal
 
 clean:
 	rm -rf build
