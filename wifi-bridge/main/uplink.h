@@ -30,6 +30,7 @@ void uplink_take_pod(bool any);  // restart and wait for a pod; any: also throug
 void autopair_start(bool shared, bool any);  // shared: known from before the restart
 bool autopair_allowed(void);    // a pod may pair now
 bool autopair_shared(void);     // it may not: there is a switch
+bool autopair_listening(void);  // not decided yet
 bool autopair_pressed(void);
 void autopair_button(void);     // PAIR press: any pod may pair until the next restart
 void autopair_link(bool up);

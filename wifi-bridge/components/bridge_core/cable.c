@@ -16,11 +16,11 @@ void cable_link(cable_t *c, bool up, int64_t now_us)
     } else if (!c->link) {
         c->link = true;
         c->up_us = now_us;
-        c->pings = 0;
+        c->ping_us = now_us + 500000;
     }
 }
 
-void cable_rx(cable_t *c, const uint8_t own[6], const uint8_t *f, size_t len)
+void cable_rx(cable_t *c, const uint8_t own[6], const uint8_t *f, size_t len, int64_t now_us)
 {
     static const uint8_t zero[6], group[5] = {0x01, 0x80, 0xC2, 0x00, 0x00};
     if (len < 14 || c->shared) {
@@ -39,6 +39,7 @@ void cable_rx(cable_t *c, const uint8_t own[6], const uint8_t *f, size_t len)
     } else if (!c->have[0]) {
         memcpy(c->mac[0], src, 6);
         c->have[0] = true;
+        c->first_us = now_us;
     } else if (memcmp(c->mac[0], src, 6)) {
         memcpy(c->mac[1], src, 6);
         c->have[1] = c->shared = true;
@@ -53,16 +54,18 @@ cable_verdict_t cable_verdict(const cable_t *c, int64_t now_us)
     if (!c->link) {
         return CABLE_DOWN;
     }
-    return now_us - c->up_us < CABLE_LISTEN_US ? CABLE_LISTENING : CABLE_DIRECT;
+    if (now_us - c->up_us < CABLE_LISTEN_US || (c->have[0] && now_us - c->first_us < CABLE_QUIET_US)) {
+        return CABLE_LISTENING;
+    }
+    return CABLE_DIRECT;
 }
 
 bool cable_ping_due(cable_t *c, int64_t now_us)
 {
-    static const int64_t at[] = {500000, 1250000};
-    if (!c->link || c->shared || c->pings >= 2 || now_us - c->up_us < at[c->pings]) {
+    if (cable_verdict(c, now_us) != CABLE_LISTENING || now_us < c->ping_us) {
         return false;
     }
-    c->pings++;
+    c->ping_us = now_us + 1500000;
     return true;
 }
 

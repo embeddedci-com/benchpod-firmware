@@ -150,11 +150,13 @@ Notes:
   request. A PAIR sent to its MAC makes it restart into pod mode, where the pod pairs as usual. It
   sends no HELLO and ignores PAIR while a phone uses the setup
   ([STANDALONE.md](STANDALONE.md#phone-setup-and-recovery)).
-- **Unconfigured bridge with a setup partition** (0.1.10+): the first HELLO comes two seconds after a
-  link-up instead of at once, and none comes, and PAIR is ignored without an answer, while the
+- **Unconfigured bridge with a setup partition** (0.1.10+): the first HELLO comes at least five
+  seconds after a link-up, and three after the first frame, instead of at once, and none comes, and PAIR is ignored without an answer, while the
   bridge hears more than one device or a switch
-  ([STANDALONE.md](STANDALONE.md#direct-cable-or-switch)). A PAIR press lifts both. In those two
-  seconds it sends two ICMPv6 echo requests to ff02::1 from its Ethernet MAC.
+  ([STANDALONE.md](STANDALONE.md#direct-cable-or-switch)). A PAIR press lifts both. While it
+  listens it sends an ICMPv6 echo request to ff02::1 every 1.5 seconds from its Ethernet MAC. A PAIR
+  that is itself the first frame, or comes from a second device, is ignored; the pod asks again after
+  the next HELLO.
 - **STATUS** with `seq = 0` is also sent unsolicited when the state changes, so the pod does not
   have to poll.
 - **SET_WIFI** replaces the stored network and reconnects. The passphrase is never sent back by

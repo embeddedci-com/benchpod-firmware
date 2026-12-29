@@ -175,8 +175,8 @@ static void wait_for_pair(void *arg)
         vTaskDelay(pdMS_TO_TICKS(250));
         autopair_tick();
         bool up = eth_link_up();
-        if (control_paired() || ota_active() || ota_pending_verify() || (up && !link)) {
-            waiting = 0;  // also at a link-up: the pod has not had its time yet
+        if (control_paired() || ota_active() || ota_pending_verify() || (up && !link) || autopair_listening()) {
+            waiting = 0;  // while the cable is being judged no pod can pair: its 12 s start after that
             link = up;
             continue;
         }

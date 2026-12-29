@@ -40,6 +40,12 @@ bool autopair_allowed(void)
     return !active || pressed || verdict(&c) == CABLE_DIRECT;
 }
 
+bool autopair_listening(void)
+{
+    cable_t c;
+    return active && !pressed && verdict(&c) == CABLE_LISTENING;
+}
+
 bool autopair_shared(void)
 {
     cable_t c;
@@ -71,8 +77,9 @@ void autopair_rx(const uint8_t *f, size_t n)
         return;
     uint8_t own[6];
     eth_get_mac(own);
+    int64_t now = esp_timer_get_time();
     portENTER_CRITICAL(&g_bridge.lock);
-    cable_rx(&cable, own, f, n);
+    cable_rx(&cable, own, f, n, now);
     portEXIT_CRITICAL(&g_bridge.lock);
 }
 

@@ -252,7 +252,7 @@ static void handle(uint8_t *buf, size_t len)
         return;
     }
     if (v == PAIR_STORE_KEY && !authed && !autopair_allowed()) {
-        ESP_LOGW(TAG, "ignored PAIR: not on a direct cable");
+        ESP_LOGW(TAG, "ignored PAIR: a switch, or still listening");
         return;
     }
     s_sign = authed;

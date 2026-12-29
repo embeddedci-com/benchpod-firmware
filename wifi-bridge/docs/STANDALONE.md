@@ -89,8 +89,10 @@ A bridge paired with a pod carries only that pod: other devices on the same swit
 from 0.1.10 an unconfigured bridge pairs by itself only with a pod on a direct cable. On a switch it goes
 to phone setup and stays generic, and pods work through it like any other device.
 
-After each link-up it listens for two seconds, and asks silent devices to answer with an IPv6 ping to
-all nodes. Then it keeps listening until a pod is paired.
+After each link-up it listens for at least five seconds, and for at least three seconds after the first
+frame it hears, because a switch can start forwarding seconds after its link is up. Meanwhile it asks
+silent devices to answer with IPv6 pings to all nodes. Then it keeps listening until a pod is paired.
+The 12 seconds for a pod start when it has decided.
 
 - **Direct cable:** no more than one device has been heard. A pod may pair.
 - **Switch:** a second device was heard, or the switch itself (STP or LLDP). No pairing, and phone setup

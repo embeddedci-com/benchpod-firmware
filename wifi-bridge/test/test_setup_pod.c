@@ -106,13 +106,23 @@ static int pod_secret(const uint8_t mac[6], uint8_t secret[32], void *ctx)
 }
 
 // ---- the bench
-static void plug_pod(void)
+static void pod_talks(void)  // its DHCP
+{
+    static const uint8_t f[60] = {255, 255, 255, 255, 255, 255, 2, 0x11, 0x22, 0x33, 0x44, 0x55, 8, 0};
+    rx(f, sizeof(f));
+}
+static void plug_silent_pod(void)
 {
     const wb_io_t io = {.send = pod_send, .derive_secret = pod_secret};
     wb_init(&pod, POD, &io);
     wb_set_link(&pod, true, now_ms);
     pod_there = true;
     link(true);
+}
+static void plug_pod(void)
+{
+    plug_silent_pod();
+    pod_talks();
 }
 static void run(unsigned seconds)
 {
@@ -137,16 +147,16 @@ static void pod_during_setup(void)
     run(60);  // no cable: nothing to say
     CHECK(!hellos && !restarts);
     plug_pod();
-    run(5);
+    run(7);
     CHECK(restarts == 1 && pairs == 1 && radio);
-    CHECK(now_ms < 63000 && !restart_any);  // two seconds of listening
+    CHECK(now_ms < 66000 && !restart_any);  // five seconds of listening
 }
 static void pod_after_setup(void)
 {
     run(SETUP_S + 3600);
     CHECK(!radio && !restarts);
     plug_pod();
-    run(5);
+    run(7);
     CHECK(restarts == 1);
 }
 static void switch_is_no_pod(void)
@@ -155,7 +165,7 @@ static void switch_is_no_pod(void)
     uint8_t f[BWP_MAX_FRAME];
     link(true);
     run(10);
-    CHECK(hellos == 4);
+    CHECK(hellos == 3);
     memset(f, 0xff, 60);
     CHECK(rx(f, 60));                                     // other traffic
     CHECK(rx(f, 3));                                      // a runt
@@ -167,7 +177,7 @@ static void switch_is_no_pod(void)
     run(SETUP_S);
     CHECK(!restarts && !radio);
     rx(f, pair_frame(f, BRIDGE, BWP_PAIR, 32));
-    run(1);
+    run(1);  // the same device as in the frames above: heard for long enough
     CHECK(restarts == 1);
 }
 static void phone_goes_first(void)
@@ -231,7 +241,7 @@ static void failed_settings(void)  // the phone comes back to correct them
 static void pairs_at_once_after_the_restart(void)
 {
     plug_pod();
-    run(5);
+    run(7);
     CHECK(restarts == 1 && pairs == 1);
     wb_set_link(&pod, false, now_ms);
     now_ms += 1000;
@@ -261,12 +271,64 @@ static void device_after_the_pod_asked(void)
 {
     uint8_t f[BWP_MAX_FRAME];
     link(true);
-    run(3);
+    pod_talks();
+    run(6);
     CHECK(hellos == 1);
     rx(f, pair_frame(f, BRIDGE, BWP_PAIR, 32));
     other_device(1);  // before the next look at it
     run(60);
     CHECK(!restarts && hellos == 1);
+}
+// The bench of 2026-12-29: every port of the switch starts forwarding `late` ms after its link is up,
+// and another device there broadcasts once per second. The pod must never get as far as PAIR.
+static void late_switch(void)
+{
+    for (unsigned late = 0; late <= 4750; late += 250) {
+        for (unsigned phase = 0; phase < 1000; phase += 250) {
+            for (int pod_first = 0; pod_first < 2; pod_first++) {
+                link(false);
+                now_ms += 1000;
+                hellos = pairs = pings = 0;
+                plug_silent_pod();
+                unsigned t0 = now_ms;
+                while (now_ms - t0 < 20000) {
+                    unsigned t = now_ms - t0;
+                    if (t >= late && t % 1000 == phase)
+                        other_device(1);
+                    if (pod_first && t == late)
+                        pod_talks();
+                    setup_pod_poll((int64_t)now_ms * 1000);
+                    wb_poll(&pod, now_ms);
+                    now_ms += 250;
+                }
+                // With a pod that says nothing by itself one HELLO can go out: its PAIR is the second
+                // device, and is refused.
+                CHECK(!restarts && autopair_shared() == (pod_first || pairs));
+                CHECK(!pod_first || (!hellos && !pairs));
+                CHECK(hellos <= 1);
+            }
+        }
+    }
+}
+static void silent_pod(void)  // a direct cable, and the pod speaks only when it is asked
+{
+    plug_silent_pod();
+    run(5);
+    CHECK(!hellos && pings == 3);
+    run(1);
+    CHECK(hellos == 1 && pairs && !restarts);  // the PAIR was the first frame: not yet
+    run(10);
+    CHECK(restarts == 1 && now_ms < 12000);
+}
+static void quiet_after_the_first_frame(void)
+{
+    link(true);
+    run(4);
+    pod_talks();
+    now_ms += 2999;
+    CHECK(autopair_listening());
+    now_ms++;
+    CHECK(autopair_allowed());
 }
 static void another_cable(void)
 {
@@ -279,7 +341,7 @@ static void another_cable(void)
     run(1);
     CHECK(!autopair_shared() && !autopair_allowed());
     plug_pod();
-    run(5);
+    run(7);
     CHECK(restarts == 1);
 }
 static void shared_before_the_restart(void)
@@ -289,7 +351,7 @@ static void shared_before_the_restart(void)
     CHECK(!restarts && !hellos && !pings);
     link(false);
     plug_pod();
-    run(5);
+    run(7);
     CHECK(restarts == 1);
 }
 static void button_on_a_switch(void)
@@ -327,11 +389,12 @@ static void pod_mode(void)  // what control.c and uplink.c ask during the 12 s w
 {
     CHECK(!autopair_allowed() && !autopair_shared());  // no link
     link(true);
-    now_ms += 1999;
+    CHECK(autopair_listening());
+    now_ms += 4999;
     autopair_tick();
-    CHECK(!autopair_allowed() && pings == 1);
+    CHECK(!autopair_allowed() && autopair_listening() && pings == 1);
     now_ms++;
-    CHECK(autopair_allowed());
+    CHECK(autopair_allowed() && !autopair_listening());
     paired = true;  // from now on the switch does not matter
     other_device(1);
     other_device(2);
@@ -351,7 +414,7 @@ static bool shared_by(const uint8_t dst5, const uint8_t *src, uint16_t type)
     uint8_t f[60] = {1, 0x80, 0xc2, 0, 0, dst5};
     memcpy(f + 6, src, 6);
     f[12] = type >> 8, f[13] = (uint8_t)type;
-    cable_rx(&c, BRIDGE, f, sizeof(f));
+    cable_rx(&c, BRIDGE, f, sizeof(f), 0);
     CHECK(!c.have[0] || !c.shared);
     return cable_verdict(&c, CABLE_LISTEN_US) == CABLE_SHARED;
 }
@@ -369,8 +432,8 @@ static void cable_rules(void)
     for (int i = 0; i < 4; i++) {
         uint8_t f[60] = {255, 255, 255, 255, 255, 255};
         memcpy(f + 6, src[i], 6);
-        cable_rx(&c, BRIDGE, f, sizeof(f));
-        cable_rx(&c, BRIDGE, f, 13);
+        cable_rx(&c, BRIDGE, f, sizeof(f), 0);
+        cable_rx(&c, BRIDGE, f, 13, 0);
     }
     CHECK(cable_verdict(&c, CABLE_LISTEN_US) == CABLE_DIRECT);
     // The ping: its ICMPv6 checksum adds up, and it comes from fe80::bb:00ff:fe00:1.
@@ -392,6 +455,9 @@ int main(int argc, char **argv)
     static const struct { const char *name; void (*run)(void); bool failed; } cases[] = {
         {"a pod on a switch", pod_on_a_switch, false},
         {"a device after the pod asked", device_after_the_pod_asked, false},
+        {"a switch that forwards late", late_switch, false},
+        {"a silent pod", silent_pod, false},
+        {"quiet after the first frame", quiet_after_the_first_frame, false},
         {"another cable", another_cable, false},
         {"switch before the restart", shared_before_the_restart, false},
         {"PAIR pressed on a switch", button_on_a_switch, false},
