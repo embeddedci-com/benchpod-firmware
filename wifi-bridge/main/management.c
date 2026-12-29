@@ -13,6 +13,7 @@
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_system.h"
+#include "freertos/task.h"
 
 static const char *TAG = "management";
 
@@ -141,6 +142,29 @@ static esp_err_t unpair_client(httpd_req_t *r)
     return httpd_resp_sendstr(r, "unpaired");
 }
 
+// Back to an unconfigured bridge: no Wi-Fi, no uplink, no paired computers or pod. The setup label
+// is in its own partition, and the identity key and certificate stay (as with BWP_FACTORY_RESET):
+// without the certificate a pod gives this bridge no Wi-Fi. The running firmware stays too: the
+// factory image can be much older, and then nothing but the pads or a phone could update it.
+static esp_err_t reset(httpd_req_t *r)
+{
+    if (!allowed(r))
+        return httpd_resp_send_err(r, HTTPD_403_FORBIDDEN, "Not paired");
+    // A restart now would roll the update back, and settings on trial are still being written.
+    if (ota_pending_verify() || uplink_on_trial())
+        return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "Update or settings still on trial");
+    // The uplink goes last: if power fails in between, the bridge is still on this network and a
+    // computer can pair with it again.
+    if (nvs_erase_all(db) != ESP_OK || nvs_commit(db) != ESP_OK || creds_clear() != ESP_OK ||
+        pairkey_clear() != ESP_OK || !uplink_erase())
+        return httpd_resp_send_err(r, HTTPD_500_INTERNAL_SERVER_ERROR, "Storage error");
+    ESP_LOGW(TAG, "Reset by a paired computer");
+    httpd_resp_sendstr(r, "reset");
+    vTaskDelay(pdMS_TO_TICKS(700));  // let the answer leave
+    board_reboot();
+    return ESP_OK;
+}
+
 static esp_err_t upload(httpd_req_t *r)
 {
     if (!allowed(r))
@@ -159,7 +183,7 @@ static esp_err_t info(httpd_req_t *r)
         snprintf(hash + 2 * i, 3, "%02x", app->app_elf_sha256[i]);
     snprintf(json, sizeof(json),
              "{\"version\":\"%.32s\",\"elf_sha256\":\"%s\",\"slot\":\"%.16s\","
-             "\"pending\":%s,\"ethernet\":%s}",
+             "\"pending\":%s,\"ethernet\":%s,\"reset\":true}",
              app->version, hash, slot->label, ota_pending_verify() ? "true" : "false",
              eth_link_up() ? "true" : "false");
     httpd_resp_set_type(r, "application/json");
@@ -207,13 +231,15 @@ bool management_start(void)
     const httpd_uri_t post = {.uri = "/v1/update", .method = HTTP_POST, .handler = upload};
     const httpd_uri_t pair = {.uri = "/v1/pair", .method = HTTP_POST, .handler = pair_client};
     const httpd_uri_t unpair = {.uri = "/v1/unpair", .method = HTTP_POST, .handler = unpair_client};
+    const httpd_uri_t wipe = {.uri = "/v1/reset", .method = HTTP_POST, .handler = reset};
     esp_err_t err = httpd_ssl_start(&h, &cfg);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "HTTPS failed: %s", esp_err_to_name(err));
         return false;
     }
     if (httpd_register_uri_handler(h, &get) != ESP_OK || httpd_register_uri_handler(h, &post) != ESP_OK ||
-        httpd_register_uri_handler(h, &pair) != ESP_OK || httpd_register_uri_handler(h, &unpair) != ESP_OK) {
+        httpd_register_uri_handler(h, &pair) != ESP_OK || httpd_register_uri_handler(h, &unpair) != ESP_OK ||
+        httpd_register_uri_handler(h, &wipe) != ESP_OK) {
         httpd_ssl_stop(h);
         return false;
     }
