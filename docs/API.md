@@ -373,7 +373,7 @@ Commands that send several packets or switch the connection to raw bytes need a 
 | `wifi_scan` | T0 | Start a Wi-Fi scan, or read its networks | object | no |
 | `wifi_set` | T2 | Store Wi-Fi credentials and connect | object | no |
 | `wifi_clear` | T2 | Forget the Wi-Fi credentials (pod and ESP32-C3) | `"cleared"` | no |
-| `wifi_bridge` | T2 | The Wi-Fi bridge on the Ethernet port: update, reboot, factory reset, identity certificate (the console's `bridge` up to 3.10.13) | object | no |
+| `wifi_bridge` | T2 | The Wi-Fi bridge on the Ethernet port: update, reboot, factory reset, mode, identity certificate (the console's `bridge` up to 3.10.13) | object | no |
 | `usb_reattach` | T1 | Drop off the USB bus and enumerate again (the console's `usb-reattach` up to 3.10.13) | object | no |
 | `eth` | T0/T2 | Wired link control and diagnostics | string or object | no |
 | `speedtest` | T1 | Cloud throughput probe over a tunnel | none (raw bytes) | no |
@@ -6564,7 +6564,7 @@ alone), `wifi_clear` clears them there (reply `"cleared"`), and `wifi_status` de
 
 ```json
 {"state":"connected","configured":true,"connected":true,"ssid":"lab","via":"wifi-bridge",
- "bridge":{"mac":"24:0a:c4:00:00:03","fw":"0.1.0","hw":"A","paired":true,"genuine":true,"problem":null,"update":"idle",
+ "bridge":{"mac":"24:0a:c4:00:00:03","fw":"0.1.0","hw":"A","paired":true,"genuine":true,"problem":null,"mode":"pod","update":"idle",
            "rssi_dbm":-58,"channel":6,"identity":"<64 hex>","image":"0.1.3","boot":"power-on","reboots":0,"emc":null,
            "reason":0,"uptime_s":125,"status_age_ms":3200,
            "counters":{"eth_rx":812,"wifi_tx":790,"wifi_tx_err":0,"wifi_rx":1204,"eth_tx":1150,
@@ -6578,6 +6578,12 @@ up to firmware 4.0.6 the signed version number, so an EMC build showed `"0.0.0"`
 reason, `reboots` the bridge restarts the pod saw and `emc` the EMC test radio state (`null`
 normally); `boot`, `reboots` and `emc` come once the bridge has sent a status (firmware 4.0.0; the
 console's `bridge` showed them before).
+
+`mode` (firmware 4.2.9+, bridge firmware 0.1.10+) says what the bridge is for: `pod`, it carries only this
+pod's traffic, or `generic`, it serves everything on its Ethernet port and this pod is one of the devices.
+The bridge stays paired in both, and the commands here work in both. It is missing with older firmware.
+`"setup":true` is there while the bridge's phone setup is open: its Wi-Fi is off and `state` is
+`unconfigured`, also when it has a network to go back to. `wifi_set` ends phone setup.
 
 `state` is then the bridge's: `unconfigured`, `wait-pod`, `joining`, `connected`, `auth-failed` or
 `no-ap`. The pod pairs with the bridge on first contact; `paired:false` with a `problem` such as
@@ -6604,12 +6610,18 @@ development builds).
 {"cmd":"wifi_bridge","action":"update"}         → {"update":"requested"}
 {"cmd":"wifi_bridge","action":"reboot"}         → {"rebooting":true}
 {"cmd":"wifi_bridge","action":"factory_reset"}  → {"factory_reset":true}
+{"cmd":"wifi_bridge","action":"mode","mode":"generic"} → {"mode":"generic","restarting":true}
 {"cmd":"wifi_bridge","action":"cert","part":1,"hex":"<64 hex digits>"} → {"part":1,"parts":1}
 ```
 
 `update` installs the pod's bridge image now, whatever the versions (`wifi_status`
 `bridge.update` follows it); `reboot` restarts the bridge; `factory_reset` makes it forget its
-Wi-Fi and its pairing. `cert` stores the bridge's identity certificate, 128 bytes in four parts of
+Wi-Fi and its pairing. `mode` (firmware 4.2.9+) switches the bridge between `pod` and `generic` (`mode` in
+[`wifi_status`](#wifi_status)); its network, identity and pairing stay. The answer comes before the bridge
+restarts, which takes the pod off that network for some seconds. `"restarting":false`: it was in that mode
+already. In `pod` mode other devices on the same switch lose their network. Bridge firmware before 0.1.10 is
+refused with `BP0125` (`wifi_bridge_no_mode`, args `fw`), and during an update or a trial of new Wi-Fi
+settings the bridge answers `busy`. `cert` stores the bridge's identity certificate, 128 bytes in four parts of
 32 bytes (64 hex digits each), in any order; with the fourth the pod sends it to the bridge and
 replies `"stored":true`, then checks the bridge's identity again (`genuine` in `wifi_status`).
 `cert` runs over the USB link only (else `BP0043`). Without a bridge: `wifi_bridge: no Wi-Fi

@@ -267,6 +267,8 @@ static void on_hello(wb_t *b, const bwp_msg_t *m, uint32_t now)
     uint8_t was = b->info.flags;
     bwp_get_u8(m->body, m->body_len, BWP_T_FLAGS, &b->info.flags);
     b->info.hello_flags = b->info.flags;
+    b->info.mode = BWP_MODE_NONE;
+    bwp_get_u8(m->body, m->body_len, BWP_T_MODE, &b->info.mode);
     if (!(was & BWP_F_IDENTITY) && (b->info.flags & BWP_F_IDENTITY) && !b->genuine) {
         b->next_pair = now;  /* a certificate was just installed: check it now */
     }
@@ -649,6 +651,11 @@ const char *wb_state_str(uint8_t state)
 {
     static const char *const names[] = {"unconfigured", "wait-pod", "joining", "connected", "auth-failed", "no-ap"};
     return state < sizeof(names) / sizeof(names[0]) ? names[state] : "unknown";
+}
+
+const char *wb_mode_str(uint8_t mode)
+{
+    return mode == BWP_MODE_POD ? "pod" : mode == BWP_MODE_GENERIC ? "generic" : NULL;
 }
 
 const char *wb_result_str(uint8_t r)
