@@ -20,6 +20,11 @@ bool uplink_erase(void);     // forget the uplink settings; the caller restarts
 bool uplink_save(const uplink_config_t *config);
 void portal_start(const char *secret, const char *suffix, bool failed);
 void portal_status_start(void);
+// setup_pod.c: a pod takes an unconfigured bridge out of phone setup
+void setup_pod_start(bool failed, int64_t until);  // until: when phone setup closes, esp_timer time
+void setup_pod_submitted(void);                    // the phone's settings are stored
+bool setup_pod_rx(const uint8_t *f, size_t n);     // true: taken, not for the uplink
+void setup_pod_poll(int64_t now);
 void management_press(int64_t start_ms);
 bool management_start(void);
 void uplink_snapshot(mat_t *out);

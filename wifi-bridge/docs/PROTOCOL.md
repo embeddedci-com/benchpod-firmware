@@ -145,6 +145,11 @@ Notes:
 
 - **HELLO destination:** the learned pod MAC, or broadcast until the bridge has seen a frame
   from the pod. The pod learns the bridge's MAC from it.
+- **HELLO during phone setup** (0.1.10+): a bridge without any settings also sends HELLO while its
+  phone setup is open and after it closed, without FLAGS 0x20, 0x40 and ID_PUB. It answers no
+  request. A PAIR sent to its MAC makes it restart into pod mode, where the pod pairs as usual. It
+  sends no HELLO and ignores PAIR while a phone uses the setup
+  ([STANDALONE.md](STANDALONE.md#phone-setup-and-recovery)).
 - **STATUS** with `seq = 0` is also sent unsolicited when the state changes, so the pod does not
   have to poll.
 - **SET_WIFI** replaces the stored network and reconnects. The passphrase is never sent back by

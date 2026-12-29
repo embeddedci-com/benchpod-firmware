@@ -49,7 +49,8 @@ static esp_err_t eth_input(esp_eth_handle_t h, uint8_t *buf, uint32_t len, void 
     g_bridge.eth_rx++;
 #if CONFIG_BRIDGE_SWITCH
     if (uplink_active()) {
-        uplink_tx(buf, len);
+        if (!setup_pod_rx(buf, len))
+            uplink_tx(buf, len);
         free(buf);
         return ESP_OK;
     }

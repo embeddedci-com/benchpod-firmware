@@ -245,6 +245,7 @@ static esp_err_t save(httpd_req_t *r)
                                    "Enter a network (1-32 bytes) and WPA2/WPA3 password (8-63 bytes).");
     if (!uplink_save(&c))
         return httpd_resp_send_err(r, HTTPD_500_INTERNAL_SERVER_ERROR, "Storage error");
+    setup_pod_submitted();
     httpd_resp_sendstr(r, "Restarting. Rejoin your normal Wi-Fi. If setup returns in a minute, reconnect to "
                           "check your settings.");
     vTaskDelay(pdMS_TO_TICKS(700));
@@ -361,15 +362,21 @@ done:
         close(fd);
     vTaskDelete(NULL);
 }
+// A configured bridge goes back to its uplink after the five minutes.
 static void timeout(void *arg)
 {
     vTaskDelay(pdMS_TO_TICKS(300000));
     while (ota_active())
         vTaskDelay(pdMS_TO_TICKS(1000));
-    if (arg)
-        board_reboot();
-    esp_wifi_stop();
-    vTaskDelete(NULL);
+    board_reboot();
+}
+// An unconfigured one looks for a pod all along, also after setup has closed.
+static void watch_for_pod(void *arg)
+{
+    for (;;) {
+        setup_pod_poll(esp_timer_get_time());
+        vTaskDelay(pdMS_TO_TICKS(250));
+    }
 }
 void portal_start(const char *secret, const char *suffix, bool retry)
 {
@@ -390,5 +397,10 @@ void portal_start(const char *secret, const char *suffix, bool retry)
     deadline = esp_timer_get_time() + 300000000LL;
     server(true);
     xTaskCreate(dns, "setup_dns", 3072, NULL, 4, NULL);
-    xTaskCreate(timeout, "setup_timeout", 3072, uplink_can_update() ? nonce : NULL, 4, NULL);
+    if (uplink_can_update()) {
+        xTaskCreate(timeout, "setup_timeout", 3072, NULL, 4, NULL);
+    } else {
+        setup_pod_start(retry, deadline);
+        xTaskCreate(watch_for_pod, "setup_pod", 4096, NULL, 4, NULL);
+    }
 }

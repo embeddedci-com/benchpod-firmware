@@ -57,8 +57,8 @@ fallback. Keep the programmer available for recovery and partition or bootloader
    passphrase (8–63 bytes). Save. The bridge restarts as a station. The phone can return to normal Wi-Fi.
 3. New settings are committed after the station gets a DHCP lease. If that fails within a minute,
    join the setup network again. The old settings remain available. Setup lasts five minutes, then
-   the previous mode resumes or an unconfigured board stops advertising. Hold PAIR for three seconds
-   to reopen setup. Doing this interrupts traffic.
+   the previous mode resumes, or an unconfigured board turns its radio off and waits for a pod. Hold
+   PAIR for three seconds to reopen setup. Doing this interrupts traffic.
 4. Look for `benchpod-bridge-<six digits in hex>` in the router's DHCP clients or read the IP from
    the serial log. Open the address over HTTP for firmware version, Wi-Fi signal, link state, counters
    and recently observed IPv4 addresses. Anyone on the LAN can read this page. The hostname is a
@@ -69,8 +69,18 @@ fallback. Keep the programmer available for recovery and partition or bootloader
    rolls back an unconfirmed trial if the station fails to obtain a lease.
 
 A blank bridge allows 12 seconds for a BenchPod to pair over Ethernet before restarting into phone
-setup. For standalone use, leave Ethernet unplugged during initial setup if there are BenchPods on
-the switch. A switch can relay the same pairing traffic as a direct cable. Once the phone has
+setup. From 0.1.10 a pod can still take it after that, without a replug: during phone setup, and for as
+long as the bridge has power after setup closed. The bridge keeps announcing itself on Ethernet, and
+when a pod asks to pair it restarts and pairs. An Ethernet link or other traffic does not count. The
+phone goes first. The pod waits
+
+- while a phone is on the setup network, and for 30 seconds after it left,
+- after the phone submitted its settings,
+- when those settings failed: until the five minutes are over, so that you can correct them.
+
+For standalone use, leave Ethernet unplugged during initial setup if there are BenchPods on
+the switch. A switch can relay the same pairing traffic as a direct cable, so a pod there takes the
+bridge before your phone has joined. Once the phone has
 provisioned the network, attaching a pod to the switch cannot change modes. A paired bridge stays
 with its pod. To change roles, reset the bridge.
 
@@ -84,8 +94,8 @@ benchpod wifi-bridge reset NAME
 
 The bridge (`POST /v1/reset`) erases the Wi-Fi network, the uplink settings and every pairing, answers,
 and restarts. It then waits 12 seconds for a pod on its Ethernet port before it opens phone setup. To
-use it with a pod, connect it to the pod's Ethernet port and unplug and replug its power: it waits for a
-pod at each start until it is configured. The reset keeps
+use it with a pod, connect it to the pod's Ethernet port. Before 0.1.10, also unplug and replug its
+power: those versions look for a pod only in the first 12 seconds after a start. The reset keeps
 
 - the setup partition: the QR label stays valid,
 - the identity key and its certificate: without them a pod gives the bridge no Wi-Fi,
@@ -96,8 +106,8 @@ On a bridge that a pod manages, `benchpod wifi-bridge reset` without a name does
 
 No paired computer, or the bridge is off the network? Hold FACTORY for five seconds **while the
 bridge is running**, then let go. That erases the uplink settings and opens phone setup, and it keeps
-the identity certificate and the paired computers. Then power-cycle the bridge on the pod's Ethernet
-port. Do not hold on: the bridge restarts after the five seconds, and FACTORY held for five seconds at a
+the identity certificate and the paired computers. Then connect the bridge to the pod's Ethernet port
+(before 0.1.10, also power-cycle it there). Do not hold on: the bridge restarts after the five seconds, and FACTORY held for five seconds at a
 start or at power-up is the last resort. That also goes back to the factory image and
 [erases the identity certificate](SECURITY.md#bridge-identity).
 

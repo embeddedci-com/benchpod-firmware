@@ -1,4 +1,4 @@
-// The little of ESP-IDF that main/management.c uses, for the host test (test_management.c). The
+// The little of ESP-IDF that main/management.c and main/setup_pod.c use, for their host tests. The
 // Makefile makes build/fake/<name>.h for every IDF header it includes; each one includes this file.
 #pragma once
 #include <stdbool.h>
@@ -10,6 +10,8 @@ enum { ESP_OK = 0, ESP_FAIL = -1, ESP_ERR_NVS_NOT_FOUND = 0x1102 };
 static inline const char *esp_err_to_name(esp_err_t e) { return e ? "error" : "ok"; }
 
 #define CONFIG_BRIDGE_SWITCH 1
+#define CONFIG_BRIDGE_HW_REV ""
+#define CONFIG_BRIDGE_HELLO_INTERVAL_MS 2000
 #define ESP_LOGI(tag, ...) (void)(tag)
 #define ESP_LOGW(tag, ...) (void)(tag)
 #define ESP_LOGE(tag, ...) (void)(tag)
@@ -22,6 +24,11 @@ typedef int portMUX_TYPE;
 void vTaskDelay(unsigned ticks);
 int64_t esp_timer_get_time(void);
 size_t esp_get_free_heap_size(void);
+void esp_fill_random(void *buf, size_t n);
+
+typedef struct { int num; } wifi_sta_list_t;
+esp_err_t esp_wifi_ap_get_sta_list(wifi_sta_list_t *list);
+esp_err_t esp_wifi_stop(void);
 
 typedef int nvs_handle_t;
 enum { NVS_READONLY, NVS_READWRITE };

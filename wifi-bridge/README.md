@@ -2,7 +2,8 @@
 
 One application serves both roles. Pre-flash each bridge before use. A paired pod
 controls the bridge directly. With a per-board label a new bridge can also start
-[phone setup](docs/STANDALONE.md) after 12 seconds without a pod.
+[phone setup](docs/STANDALONE.md) after 12 seconds without a pod. A pod that shows up later still gets
+the bridge, unless a phone is setting it up (0.1.10 or newer).
 
 Firmware for the small Ethernet-to-Wi-Fi box that gives a BenchPod v4 (which has no radio) a
 Wi-Fi uplink: an **ESP32-WROOM-32E-N8** with a **LAN8742A** PHY, clipped to the pod, powered from
@@ -55,7 +56,7 @@ no hardware revision (`CONFIG_BRIDGE_HW_REV` is empty) until a revision it can i
 |---|---|
 | `components/bridge_core/` | Pure C, no ESP-IDF: protocol codec (`bwp.c`), forwarding rules (`l2fwd.c`), console tokenizer, OTA sequencing, reason mapping (`bridge_util.c`) |
 | `main/` | ESP-IDF app: `eth.c` (EMAC + PHY), `wifi.c` (station), `control.c` (0x88B5), `console.c` (UART0 debug), `ota.c`, `creds.c` (NVS), `board.c` (clock, buttons, STATUS pad), `emc_test.c` (EMC test build only) |
-| `test/` | Host unit tests for `bridge_core`, and for the standalone management API (`main/management.c`) against fakes of ESP-IDF |
+| `test/` | Host unit tests for `bridge_core`, and for the standalone management API (`main/management.c`) and the pod check during phone setup (`main/setup_pod.c`, with the pod's own client) against fakes of ESP-IDF |
 | `tools/bridgectl.py` | Reference control-channel client (Linux raw socket), stands in for the pod during bring-up |
 | `build.sh`, `flash.sh` | Build in Docker; flash from the host with an ESP-Prog or Olimex ESP-PROG |
 | `bringup.sh` | New boards in one go: builds and flashes the bridge, then a pod build with the bridge client and this image |
