@@ -1,6 +1,9 @@
 // A simulated bench for the bridge's mode: main/mode.c, autopair.c, control.c and creds.c as they are, on a
 // fake ESP-IDF, with the pod's own client (stm32h563/src/wifi_bridge.c) on the cable. Every start of the
 // bridge is a new process, so only what is in the (shared) NVS survives a restart. Time is simulated.
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE  // MAP_ANONYMOUS
+#endif
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -60,8 +63,10 @@ static unsigned boot_at;
 int64_t esp_timer_get_time(void) { return (int64_t)(w->now - boot_at) * 1000; }
 void esp_fill_random(void *buf, size_t n)
 {
-    for (size_t i = 0; i < n; i++)
-        ((uint8_t *)buf)[i] = (uint8_t)(w->rand = w->rand * 1103515245 + 12345) ^ (uint8_t)(w->rand >> 16);
+    for (size_t i = 0; i < n; i++) {
+        w->rand = w->rand * 1103515245 + 12345;
+        ((uint8_t *)buf)[i] = (uint8_t)(w->rand ^ w->rand >> 16);
+    }
 }
 const esp_app_desc_t *esp_app_get_description(void)
 {
@@ -273,7 +278,7 @@ bwp_result_t ota_begin(uint32_t size, const uint8_t *sig, size_t n, const char *
 bwp_result_t ota_data(uint32_t o, const uint8_t *d, size_t n, uint32_t *x, const char **msg) { (void)o, (void)d, (void)n, (void)x, (void)msg; return BWP_E_BUSY; }
 bwp_result_t ota_end(const char **msg) { (void)msg; return BWP_E_BUSY; }
 const uint8_t (*ota_trusted_keys(size_t *n))[32] { *n = 0; return NULL; }
-fwsig_result_t fwsig_check_bridge_id(const uint8_t *cert, const uint8_t id[32], const uint8_t (*keys)[32], size_t n)
+fwsig_result_t fwsig_check_bridge_id(const uint8_t cert[FWSIG_LEN], const uint8_t id[32], const uint8_t (*keys)[32], size_t n)
 {
     (void)cert, (void)id, (void)keys, (void)n;
     return FWSIG_OK;
