@@ -130,4 +130,4 @@ The public page is https://embeddedci.com/docs/errors (one anchor per code). Rul
 | BP0122 | `power_supply_interlock` | power | 4.2.5 | Cannot switch {supply} on while {other} is on: the active wiring profile does not enable both |
 | BP0123 | `uart_tx_gap` | uart | 4.2.5 | The UART's tx_gap_us is out of range (0 to {max} us) |
 | BP0124 | `power_external_heat` | power | 4.2.7 | The external supply was switched off to keep this pod cool: try again in {seconds} s |
-| BP0125 | `wifi_bridge_no_mode` | network | next | This Wi-Fi bridge cannot switch its mode: its firmware is {fw}, and it needs 0.1.10 or later |
+| BP0125 | `wifi_bridge_no_mode` | network | 4.2.9 | This Wi-Fi bridge cannot switch its mode: its firmware is {fw}, and it needs 0.1.10 or later |
