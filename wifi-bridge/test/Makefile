@@ -18,7 +18,7 @@ build/test_bridge: $(SRCS) $(wildcard $(CORE)/include/*.h) $(POD_VECTORS)/fwsign
 # main/management.c against fakes: every ESP-IDF header it includes is fake/fake_idf.h.
 FAKES := $(addprefix build/fake/,esp_timer.h mbedtls/ssl.h nvs.h esp_app_desc.h esp_https_server.h \
          esp_http_server.h esp_log.h esp_ota_ops.h esp_partition.h esp_random.h esp_system.h esp_err.h esp_wifi.h \
-         sdkconfig.h freertos/FreeRTOS.h freertos/task.h freertos/queue.h)
+         sdkconfig.h freertos/FreeRTOS.h freertos/task.h freertos/queue.h freertos/semphr.h)
 build/fake/%.h: Makefile
 	@mkdir -p $(@D)
 	@echo '#include "fake_idf.h"' > $@

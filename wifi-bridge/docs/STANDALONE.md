@@ -126,7 +126,8 @@ the mode is decided.
 Limits: a quiet switch with one pod and nothing else that speaks looks like a direct cable. So does one
 where another device first speaks after the pod has paired. Change the mode to generic then.
 
-**To pair with a pod behind a switch,** press PAIR briefly while phone setup is open. The bridge then pairs with the
+**To pair with a pod behind a switch,** press PAIR briefly while phone setup is open. (Once the
+bridge is on its network, a press approves a computer, never a pod.) The bridge then pairs with the
 first pod that answers, until its next restart.
 
 The programming pads' log says what was decided and why (lines with `autopair` and `mode`).

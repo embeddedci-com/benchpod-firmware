@@ -243,6 +243,10 @@ int xTaskCreate(void (*fn)(void *), const char *name, unsigned stack, void *arg,
     return pdPASS;
 }
 void vTaskDelay(unsigned ticks) { (void)ticks; }
+static int held;  // the lock: given back every time, and never held into portal_close
+SemaphoreHandle_t xSemaphoreCreateRecursiveMutex(void) { return &held; }
+void xSemaphoreTakeRecursive(SemaphoreHandle_t s, unsigned wait) { (void)s, (void)wait; held++; }
+void xSemaphoreGiveRecursive(SemaphoreHandle_t s) { (void)s; held--; }
 
 // ---- the rest of the bridge
 void board_reboot(void)
@@ -313,7 +317,7 @@ void bridge_status(bwp_status_t *s)
 bool bridge_factory_reset(void) { return creds_clear() == ESP_OK && pairkey_clear() == ESP_OK && mode_erase(); }
 static bool portal;
 void portal_start(bool failed) { portal = true; w->failed = failed; }
-void portal_close(void) { portal = false; }
+void portal_close(void) { CHECK(!held); portal = false; }
 int portal_phones(void) { return w->phones; }
 
 // ---- the networks in range, and the station
@@ -447,6 +451,7 @@ static void boot(unsigned end)
         w->mode = mode_current();
         w->setup = mode_setup_open();
         CHECK(portal == w->setup || w->now == boot_at + 500);
+        CHECK(!held);
         if (restart_at && w->now >= restart_at)
             board_reboot();
     }
@@ -484,6 +489,7 @@ static void phone_saves_wrong(void) { CHECK(saves("new", "wrong-password")); w->
 static void pair_held(void) { mode_open_setup(); }
 static void pair_pressed(void) { w->uplink ? (void)0 : control_forget_pairing(); }
 static void factory_held(void) { CHECK(mode_clear_wifi(true) == ESP_OK); board_reboot(); }
+static void factory_kept_down(void) { CHECK(mode_clear_wifi(true) == ESP_OK); restart_at = w->now + 20000; }
 static void power_cycle(void) { board_reboot(); }
 static void ask(uint8_t type, const uint8_t *t, size_t n)
 {
@@ -808,6 +814,29 @@ static void forget(void)
     GO(60, {1, pod_clears_wifi}, {2, answered_ok}, {20, in_setup}, {25, phone_saves_new});
     CHECK(is_pod("new"));
 }
+static void review(void)  // found by reading, 2026-12-29
+{
+    clean("undecided: a computer asks for the pod, on a switch");
+    GO(120, {5, phone_saves_home}, {40, computer_asks_pod}, {41, plug_switch}, {41, plug_pod});
+    CHECK(is_pod("home"));
+    clean("undecided: a computer asks for the pod, no pod");
+    GO(140, {5, phone_saves_home}, {40, computer_asks_pod}, {60, not_uplink}, {130, uplink});
+    CHECK(w->mode == MODE_UNDECIDED && w->wifi == BWP_ST_CONNECTED && !strcmp(w->ssid, "home"));
+
+    clean("FACTORY kept down while the trial succeeds");
+    GO(60, {5, phone_saves_home}, {8, factory_kept_down}, {40, in_setup});
+    CHECK(!stored("uplink", "saved") && w->mode == MODE_UNDECIDED);
+    clean("FACTORY kept down while the cable decides");
+    GO(100, {5, phone_saves_home}, {40, plug_switch}, {41, factory_kept_down}, {80, in_setup});
+    CHECK(!stored("uplink", "saved") && w->mode == MODE_UNDECIDED);
+
+    start_as_generic("0.1.9 made it standalone again after a rollback");
+    for (int i = 0; i < 24; i++)
+        if (w->nvs[i].used && !strcmp(w->nvs[i].key, "mode"))
+            w->nvs[i].data[0] = MODE_POD;
+    GO(100, {1, plug_pod});
+    CHECK(is_generic("home"));
+}
 static void older_firmware(void)
 {
     start_as_pod("0.1.9 on a pod, updated");
@@ -895,6 +924,7 @@ int main(void)
     change_network();
     switch_mode();
     forget();
+    review();
     older_firmware();
     power_loss();
     printf("mode: %d checks, %d failures\n", w->checks, w->failures);

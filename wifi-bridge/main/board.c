@@ -148,10 +148,10 @@ static void button_task(void *arg)
 #if PAIR_HOLD_ACTION
             if (pair_since && !pair_done && now - pair_since >= 50) {
 #if CONFIG_BRIDGE_SWITCH
-                if (uplink_active()) {
+                // On a bridge that is on its network the press is for a computer only, never for a pod.
+                if (uplink_active())
                     management_press(pair_since);
-                    autopair_button();
-                } else
+                else
 #endif
                     control_forget_pairing();
                 feedback_until = now + 2000;

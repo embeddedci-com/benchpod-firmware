@@ -42,6 +42,11 @@ size_t esp_get_free_heap_size(void);
 void esp_fill_random(void *buf, size_t n);
 
 typedef void *QueueHandle_t;
+typedef void *SemaphoreHandle_t;
+enum { ESP_ERR_NO_MEM = 0x101 };
+SemaphoreHandle_t xSemaphoreCreateRecursiveMutex(void);
+void xSemaphoreTakeRecursive(SemaphoreHandle_t s, unsigned wait);
+void xSemaphoreGiveRecursive(SemaphoreHandle_t s);
 enum { pdPASS = 1, pdTRUE = 1, portMAX_DELAY = 0x7fffffff };
 QueueHandle_t xQueueCreate(int n, size_t size);
 int xQueueSend(QueueHandle_t q, const void *item, unsigned wait);
