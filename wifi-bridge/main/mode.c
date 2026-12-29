@@ -17,6 +17,7 @@
 #include "esp_log.h"
 #include "esp_partition.h"
 #include "esp_timer.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs.h"
 
@@ -28,6 +29,12 @@
 #define ANSWER_US 12000000LL         // a pod on a direct cable has asked to pair by then
 
 static const char *TAG = "mode";
+// The control, HTTP server, uplink, button and mode tasks all come here. One of them at a time decides and writes.
+// Never held while something waits for another of these tasks (portal_close waits for the HTTP server's).
+static SemaphoreHandle_t lock;
+#define LOCK() xSemaphoreTakeRecursive(lock, portMAX_DELAY)
+#define UNLOCK() xSemaphoreGiveRecursive(lock)
+
 static nvs_handle_t store;
 static bool labelled;
 static char label[31];
@@ -35,6 +42,7 @@ static mode_plan_t plan;
 static uplink_config_t settings;     // on trial or saved, for the generic bridge and for try_pod
 static volatile bool submitted;      // the phone's settings are stored, the restart follows
 static volatile bool leaving;        // mode_restart_soon
+static volatile bool erased;         // a restart follows, and nothing may be stored again before it
 static volatile bool closing;        // the pod sent settings: phone setup ends, then the bridge joins
 static int64_t opened, phone_seen;   // phone setup
 static int64_t trial_from, joined_from, direct_from;
@@ -87,6 +95,8 @@ bool mode_wifi(uplink_config_t *c)
 
 bool mode_boot(void)
 {
+    lock = xSemaphoreCreateRecursiveMutex();
+    ESP_ERROR_CHECK(lock ? ESP_OK : ESP_ERR_NO_MEM);
     // An app update cannot add a setup partition or issue a per-device QR label.
     const esp_partition_t *part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, 0x40, "setup");
     if (!part || esp_partition_read(part, 0, label, 30) != ESP_OK || memcmp(label, "BPS1", 4) ||
@@ -151,7 +161,7 @@ bool mode_boot(void)
 
 // ---- requests
 
-bwp_result_t mode_set(uint8_t mode, const char **msg)
+static bwp_result_t locked_set(uint8_t mode, const char **msg)
 {
     if (mode != MODE_POD && mode != MODE_GENERIC)
         return BWP_E_BAD_REQUEST;
@@ -161,7 +171,7 @@ bwp_result_t mode_set(uint8_t mode, const char **msg)
     }
     if (mode == plan.mode && !plan.trial)
         return BWP_OK;
-    if (leaving || submitted || plan.trial || ota_active() || ota_pending_verify()) {
+    if (leaving || erased || submitted || plan.trial || ota_active() || ota_pending_verify()) {
         *msg = "an update or new Wi-Fi settings are in progress";
         return BWP_E_BUSY;
     }
@@ -172,13 +182,27 @@ bwp_result_t mode_set(uint8_t mode, const char **msg)
     mode_restart_soon();
     return BWP_OK;
 }
+bwp_result_t mode_set(uint8_t mode, const char **msg)
+{
+    LOCK();
+    bwp_result_t r = locked_set(mode, msg);
+    UNLOCK();
+    return r;
+}
 
-bool mode_try_pod(void)
+static bool locked_try_pod(void)
 {
     if (!put_u8("try", 1) || !commit())
         return false;
     ESP_LOGW(TAG, "a paired computer asked for the BenchPod mode");
     return true;
+}
+bool mode_try_pod(void)
+{
+    LOCK();
+    bool r = locked_try_pod();
+    UNLOCK();
+    return r;
 }
 
 static bool decide_generic(void)
@@ -190,11 +214,17 @@ static bool decide_generic(void)
         autopair_deny();
     return true;
 }
-bool mode_stay_generic(void) { return plan.mode == MODE_GENERIC || (!leaving && decide_generic()); }
-
-void mode_pod_seen(void)
+bool mode_stay_generic(void)
 {
-    if (!labelled || leaving)
+    LOCK();
+    bool ok = plan.mode == MODE_GENERIC || (!leaving && !erased && decide_generic());
+    UNLOCK();
+    return ok;
+}
+
+static void locked_pod_seen(void)
+{
+    if (!labelled || leaving || erased)
         return;
     if (plan.try_pod) {
         // Settings, mode, leftovers: as in mode_boot.
@@ -216,15 +246,21 @@ void mode_pod_seen(void)
         }
     }
 }
+void mode_pod_seen(void)
+{
+    LOCK();
+    locked_pod_seen();
+    UNLOCK();
+}
 
 static bool store_trial(const uplink_config_t *c)
 {
     return nvs_set_blob(store, "trial", c, sizeof(*c)) == ESP_OK && commit();
 }
 
-bool mode_phone_save(const uplink_config_t *c)
+static bool locked_phone_save(const uplink_config_t *c)
 {
-    if (leaving)
+    if (leaving || erased)
         return false;
     submitted = true;
     if ((autopair_pressed() && !put_u8("any", 1)) || !store_trial(c)) {
@@ -233,10 +269,17 @@ bool mode_phone_save(const uplink_config_t *c)
     }
     return true;
 }
-
-bwp_result_t mode_set_wifi(const char *ssid, size_t ssid_len, const char *pass)
+bool mode_phone_save(const uplink_config_t *c)
 {
-    if (leaving || submitted)
+    LOCK();
+    bool r = locked_phone_save(c);
+    UNLOCK();
+    return r;
+}
+
+static bwp_result_t locked_set_wifi(const char *ssid, size_t ssid_len, const char *pass)
+{
+    if (leaving || erased || submitted)
         return BWP_E_BUSY;
     if (labelled && plan.mode == MODE_GENERIC) {
         uplink_config_t c = {0};
@@ -263,8 +306,15 @@ bwp_result_t mode_set_wifi(const char *ssid, size_t ssid_len, const char *pass)
         wifi_creds_changed();
     return BWP_OK;
 }
+bwp_result_t mode_set_wifi(const char *ssid, size_t ssid_len, const char *pass)
+{
+    LOCK();
+    bwp_result_t r = locked_set_wifi(ssid, ssid_len, pass);
+    UNLOCK();
+    return r;
+}
 
-esp_err_t mode_clear_wifi(bool automatic)
+static esp_err_t locked_clear_wifi(bool automatic)
 {
     esp_err_t err = creds_clear();
     if (!labelled)
@@ -272,17 +322,25 @@ esp_err_t mode_clear_wifi(bool automatic)
     // `automatic` keeps a pairing. mode_plan then makes that pod mode again.
     if (!drop("saved") || !drop("trial") || (automatic && !drop("mode")) || !commit())
         err = ESP_FAIL;
+    erased = err == ESP_OK;
     return err;
 }
+esp_err_t mode_clear_wifi(bool automatic)
+{
+    LOCK();
+    esp_err_t r = locked_clear_wifi(automatic);
+    UNLOCK();
+    return r;
+}
 
-bool mode_forget_pod(void)
+static bool locked_forget_pod(void)
 {
     if (!labelled) {
         pairkey_clear();
         bridge_clear_wifi();
         return true;
     }
-    if (leaving)
+    if (leaving || erased)
         return false;
     if (plan.try_pod) {  // the pod on the cable is another one than the bridge knows
         pairkey_clear();
@@ -302,16 +360,38 @@ bool mode_forget_pod(void)
     mode_restart_soon();
     return true;
 }
-
-bool mode_erase(void) { return !labelled || (nvs_erase_all(store) == ESP_OK && commit()); }
-
-void mode_open_setup(void)
+bool mode_forget_pod(void)
 {
-    if (!labelled || ota_active() || leaving)
+    LOCK();
+    bool r = locked_forget_pod();
+    UNLOCK();
+    return r;
+}
+
+bool mode_erase(void)
+{
+    LOCK();
+    erased = true;
+    bool ok = !labelled || (nvs_erase_all(store) == ESP_OK && commit());
+    if (!ok)
+        erased = false;
+    UNLOCK();
+    return ok;
+}
+
+static void locked_open_setup(void)
+{
+    if (!labelled || ota_active() || leaving || erased)
         return;
     put_u8("open", SETUP_ASKED);
     commit();
     board_reboot();
+}
+void mode_open_setup(void)
+{
+    LOCK();
+    locked_open_setup();
+    UNLOCK();
 }
 
 static void trial_failed(void)
@@ -323,9 +403,9 @@ static void trial_failed(void)
     board_reboot();
 }
 
-void mode_trial_result(bool ok)
+static void locked_trial_result(bool ok)
 {
-    if (!plan.trial || leaving)
+    if (!plan.trial || leaving || erased)
         return;
     if (!ok) {
         trial_failed();
@@ -336,6 +416,12 @@ void mode_trial_result(bool ok)
         return;  // tried again at the next call
     plan.trial = false;
     ESP_LOGI(TAG, "new Wi-Fi settings kept");
+}
+void mode_trial_result(bool ok)
+{
+    LOCK();
+    locked_trial_result(ok);
+    UNLOCK();
 }
 
 // ---- the task
@@ -396,15 +482,16 @@ static void poll_undecided(int64_t now)
 void mode_poll(int64_t now)
 {
     autopair_tick();
-    if (leaving)
-        return;
-    if (closing) {
+    if (closing && !leaving && !erased) {
         ESP_LOGI(TAG, "the pod sent Wi-Fi settings: phone setup is over");
-        portal_close();
+        portal_close();  // without the lock: a page that is being saved needs it
         plan.setup = closing = false;
         wifi_creds_changed();
     }
-    if (plan.setup)
+    LOCK();
+    if (leaving || erased)
+        ;  // the restart follows
+    else if (plan.setup)
         poll_setup(now);
     else if (plan.trial && !plan.uplink)
         poll_pod_trial(now);
@@ -413,6 +500,7 @@ void mode_poll(int64_t now)
         board_reboot();
     } else if (plan.uplink && plan.mode == MODE_UNDECIDED)
         poll_undecided(now);
+    UNLOCK();
 }
 
 static void mode_task(void *arg)

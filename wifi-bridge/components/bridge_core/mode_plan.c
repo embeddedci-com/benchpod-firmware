@@ -12,7 +12,8 @@ mode_plan_t mode_plan(const mode_state_t *s)
     if (m == MODE_UNDECIDED && s->paired) {
         m = MODE_POD;  // paired since the mode was stored
     } else if (m == MODE_POD && !s->paired) {
-        m = MODE_UNDECIDED;
+        // No pairing: not by this firmware when there are generic settings. An older one ran in between.
+        m = s->saved ? MODE_GENERIC : MODE_UNDECIDED;
     }
     p.store_mode = m != s->mode;
     p.settings = s->saved || s->pod_wifi;
@@ -27,7 +28,7 @@ mode_plan_t mode_plan(const mode_state_t *s)
     }
     p.setup = s->open || (!p.settings && !p.trial);
     p.failed = s->open == SETUP_FAILED;
-    p.try_pod = s->try_pod && m == MODE_GENERIC && p.settings && !p.setup && !p.trial;
+    p.try_pod = s->try_pod && (s->saved || p.pod_to_saved) && m != MODE_POD && !p.setup && !p.trial;
     p.uplink = !p.setup && !p.try_pod && (m == MODE_GENERIC || (m == MODE_UNDECIDED && (s->saved || p.trial)));
     return p;
 }
