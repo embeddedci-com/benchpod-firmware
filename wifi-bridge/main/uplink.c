@@ -90,9 +90,11 @@ static void event(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
 }
 
-static void request_setup(bool failed)
+// Why the next start opens phone setup ("open" in NVS)
+enum { SETUP_ASKED = 1, SETUP_FAILED, SETUP_SHARED };
+static void request_setup(uint8_t why)
 {
-    ESP_ERROR_CHECK(nvs_set_u8(store, "open", failed ? 2 : 1));
+    ESP_ERROR_CHECK(nvs_set_u8(store, "open", why));
     ESP_ERROR_CHECK(nvs_commit(store));
     board_reboot();
 }
@@ -100,12 +102,20 @@ static bool provisioned;
 void uplink_setup(void)
 {
     if (provisioned && !ota_active())
-        request_setup(false);
+        request_setup(SETUP_ASKED);
 }
 void uplink_clear(void)
 {
     ESP_ERROR_CHECK(nvs_erase_all(store));
-    request_setup(false);
+    request_setup(SETUP_ASKED);
+}
+void uplink_take_pod(bool any)
+{
+    if (any) {
+        ESP_ERROR_CHECK(nvs_set_u8(store, "any", 1));
+        ESP_ERROR_CHECK(nvs_commit(store));
+    }
+    board_reboot();
 }
 bool uplink_on_trial(void) { return on_trial; }
 // Everything the phone setup stored. Without "open" the next boot is an unconfigured one: it waits
@@ -136,7 +146,7 @@ static void manage(void *arg)
         }
         if (trial && seconds() - start >= 60) {
             ESP_ERROR_CHECK(nvs_erase_key(store, "trial"));
-            request_setup(true);
+            request_setup(SETUP_FAILED);
         }
         if (!online)
             esp_wifi_connect();
@@ -160,13 +170,23 @@ bool uplink_can_update(void)
 static void wait_for_pair(void *arg)
 {
     unsigned waiting = 0;
+    bool link = false;
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
-        if (control_paired() || ota_active() || ota_pending_verify()) {
-            waiting = 0;
-        } else if (++waiting >= 12) {
+        vTaskDelay(pdMS_TO_TICKS(250));
+        autopair_tick();
+        bool up = eth_link_up();
+        if (control_paired() || ota_active() || ota_pending_verify() || (up && !link)) {
+            waiting = 0;  // also at a link-up: the pod has not had its time yet
+            link = up;
+            continue;
+        }
+        link = up;
+        if (autopair_shared()) {
+            ESP_LOGI("setup", "On a switch, starting phone setup");
+            request_setup(SETUP_SHARED);
+        } else if (++waiting >= 12 * 4) {
             ESP_LOGI("setup", "No pod paired, starting phone setup");
-            request_setup(false);
+            request_setup(SETUP_ASKED);
         }
     }
 }
@@ -189,10 +209,14 @@ bool uplink_boot(void)
         return false;
     provisioned = true;
     ESP_ERROR_CHECK(nvs_open("uplink", NVS_READWRITE, &store));
-    uint8_t open = 0, key[BWP_KEY_LEN], pub[32];
+    uint8_t open = 0, any = 0, key[BWP_KEY_LEN], pub[32];
     nvs_get_u8(store, "open", &open);
-    if (open) {
-        ESP_ERROR_CHECK(nvs_erase_key(store, "open"));
+    nvs_get_u8(store, "any", &any);
+    if (open || any) {
+        if (open)
+            ESP_ERROR_CHECK(nvs_erase_key(store, "open"));
+        if (any)
+            ESP_ERROR_CHECK(nvs_erase_key(store, "any"));
         ESP_ERROR_CHECK(nvs_commit(store));
     }
     uplink_config_t c = {0};
@@ -200,7 +224,11 @@ bool uplink_boot(void)
     bool saved = trial || load("saved", &c);
     // A saved phone configuration keeps its own uplink even if a pod is
     // subsequently attached to the switch. Never expose pod credentials.
-    if (pairkey_load(key, pub) || (!open && !saved))
+    if (pairkey_load(key, pub))
+        return false;
+    if (!saved)
+        autopair_start(open == SETUP_SHARED, any);
+    if (!open && !saved)
         return false;
     active = true;
     ESP_ERROR_CHECK(esp_netif_init());
@@ -209,7 +237,7 @@ bool uplink_boot(void)
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
     ESP_ERROR_CHECK(esp_wifi_set_country_code(CONFIG_BRIDGE_COUNTRY, false));
     if (open || !saved) {
-        portal_start(label + 10, label + 4, open == 2);
+        portal_start(label + 10, label + 4, open == SETUP_FAILED);
         return true;
     }
     sta = esp_netif_create_default_wifi_sta();

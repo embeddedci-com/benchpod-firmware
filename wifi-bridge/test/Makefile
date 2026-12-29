@@ -1,4 +1,4 @@
-# Host unit tests for components/bridge_core and for main/management.c and main/setup_pod.c (no ESP-IDF needed).
+# Host unit tests for components/bridge_core and for main/management.c and main/setup_pod.c + autopair.c (no ESP-IDF needed).
 #   make -C test        build and run
 CC ?= cc
 CFLAGS ?= -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined
@@ -27,9 +27,9 @@ MGMT := test_management.c ../main/management.c $(CORE)/hmac_sha256.c
 build/test_management: $(MGMT) $(FAKES) fake/fake_idf.h $(wildcard ../main/*.h $(CORE)/include/*.h)
 	$(CC) $(CFLAGS) -Wno-missing-field-initializers -Ibuild/fake -Ifake -I../main -I$(CORE)/include -o $@ $(MGMT)
 
-# main/setup_pod.c against the pod's own client (stm32h563/src/wifi_bridge.c).
+# main/setup_pod.c and main/autopair.c against the pod's own client (stm32h563/src/wifi_bridge.c).
 POD := ../../stm32h563/src
-SETUP := test_setup_pod.c ../main/setup_pod.c $(POD)/wifi_bridge.c $(CORE)/bwp.c $(CORE)/bridge_util.c $(CORE)/pairing.c \
+SETUP := test_setup_pod.c ../main/setup_pod.c ../main/autopair.c $(CORE)/cable.c $(POD)/wifi_bridge.c $(CORE)/bwp.c $(CORE)/bridge_util.c $(CORE)/pairing.c \
          $(CORE)/bwp_crypto.c $(CORE)/bwp_id.c $(CORE)/hmac_sha256.c $(MONO)/monocypher.c $(MONO)/monocypher-ed25519.c
 build/test_setup_pod: $(SETUP) $(FAKES) fake/fake_idf.h $(POD)/wifi_bridge.h $(wildcard ../main/*.h $(CORE)/include/*.h)
 	$(CC) $(CFLAGS) -Wno-missing-field-initializers -Ibuild/fake -Ifake -I../main -I$(CORE)/include -I$(MONO) -I$(POD) -o $@ $(SETUP)

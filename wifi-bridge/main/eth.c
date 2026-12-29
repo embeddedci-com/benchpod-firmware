@@ -48,6 +48,7 @@ static esp_err_t eth_input(esp_eth_handle_t h, uint8_t *buf, uint32_t len, void 
     l2_event_t ev;
     g_bridge.eth_rx++;
 #if CONFIG_BRIDGE_SWITCH
+    autopair_rx(buf, len);
     if (uplink_active()) {
         if (!setup_pod_rx(buf, len))
             uplink_tx(buf, len);
@@ -101,11 +102,17 @@ static void eth_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     switch (id) {
     case ETHERNET_EVENT_CONNECTED:
         s_link = true;
+#if CONFIG_BRIDGE_SWITCH
+        autopair_link(true);
+#endif
         ESP_LOGI(TAG, "link up");
         control_notify();
         break;
     case ETHERNET_EVENT_DISCONNECTED:
         s_link = false;
+#if CONFIG_BRIDGE_SWITCH
+        autopair_link(false);
+#endif
         portENTER_CRITICAL(&g_bridge.lock);
         l2fwd_link_down(&g_bridge.fwd);  // a different pod may be plugged in next
         portEXIT_CRITICAL(&g_bridge.lock);

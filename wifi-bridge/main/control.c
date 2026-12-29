@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "bridge.h"
+#include "uplink.h"
 #include "bridge_util.h"
 #include "bwp_crypto.h"
 #include "bwp_id.h"
@@ -90,6 +91,7 @@ static esp_err_t store_pairing(const uint8_t key[BWP_KEY_LEN], const uint8_t pub
 
 static void forget_pairing(void)
 {
+    autopair_button();  // asked for on the bridge: the next pod counts, also through a switch
     pairkey_clear();
     pairing_forget(&s_pair);
     memset(s_pub, 0, sizeof(s_pub));
@@ -181,6 +183,12 @@ const char *control_set_id_cert(const uint8_t cert[128])
     return NULL;
 }
 
+// A pod pairs with whoever says HELLO unpaired, so an unconfigured bridge on a switch stays quiet.
+static bool hello_ready(void)
+{
+    return eth_link_up() && (s_paired || autopair_allowed());
+}
+
 static void send_hello(void)
 {
     bwp_hello_t h = {.fw_version = esp_app_get_description()->version, .hw_rev = CONFIG_BRIDGE_HW_REV,
@@ -241,6 +249,10 @@ static void handle(uint8_t *buf, size_t len)
             bwp_put_u32(&w, BWP_T_COUNTER, s_pair.last_counter);
         }
         send(bwp_finish(&w));
+        return;
+    }
+    if (v == PAIR_STORE_KEY && !authed && !autopair_allowed()) {
+        ESP_LOGW(TAG, "ignored PAIR: not on a direct cable");
         return;
     }
     s_sign = authed;
@@ -410,7 +422,7 @@ static void control_task(void *arg)
         // HELLO also right after a link-up (eth.c's link event wakes us with IT_NOTIFY), so a
         // pod learns a new boot's nonce before the unsolicited STATUS and before it signs.
         int64_t now = esp_timer_get_time();
-        if (bu_hello_due(&hello, eth_link_up(), now, interval)) {
+        if (bu_hello_due(&hello, hello_ready(), now, interval)) {
             send_hello();
         }
         if (now >= next_poll) {
@@ -421,7 +433,7 @@ static void control_task(void *arg)
         if (xQueueReceive(s_q, &it, pdMS_TO_TICKS((wake - now) / 1000 + 1)) != pdTRUE) {
             continue;
         }
-        if (bu_hello_due(&hello, eth_link_up(), esp_timer_get_time(), interval)) {
+        if (bu_hello_due(&hello, hello_ready(), esp_timer_get_time(), interval)) {
             send_hello();  // the link came up while we waited: before the STATUS it woke us for
         }
         if (it.kind == IT_NOTIFY) {

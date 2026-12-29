@@ -69,20 +69,43 @@ fallback. Keep the programmer available for recovery and partition or bootloader
    rolls back an unconfirmed trial if the station fails to obtain a lease.
 
 A blank bridge allows 12 seconds for a BenchPod to pair over Ethernet before restarting into phone
-setup. From 0.1.10 a pod can still take it after that, without a replug: during phone setup, and for as
+setup. From 0.1.10 it does that only with a pod on a [direct cable](#direct-cable-or-switch), and a pod can still take it after that, without a replug: during phone setup, and for as
 long as the bridge has power after setup closed. The bridge keeps announcing itself on Ethernet, and
-when a pod asks to pair it restarts and pairs. An Ethernet link or other traffic does not count. The
+when a pod asks to pair it restarts and pairs. The
 phone goes first. The pod waits
 
 - while a phone is on the setup network, and for 30 seconds after it left,
 - after the phone submitted its settings,
 - when those settings failed: until the five minutes are over, so that you can correct them.
 
-For standalone use, leave Ethernet unplugged during initial setup if there are BenchPods on
-the switch. A switch can relay the same pairing traffic as a direct cable, so a pod there takes the
-bridge before your phone has joined. Once the phone has
+For standalone use with a BenchPod on the switch, it is still safest to leave Ethernet unplugged during
+initial setup: a quiet switch can pass for a direct cable. Once the phone has
 provisioned the network, attaching a pod to the switch cannot change modes. A paired bridge stays
 with its pod. To change roles, reset the bridge.
+
+## Direct cable or switch
+
+A bridge paired with a pod carries only that pod: other devices on the same switch get no network. So
+from 0.1.10 an unconfigured bridge pairs by itself only with a pod on a direct cable. On a switch it goes
+to phone setup and stays generic, and pods work through it like any other device.
+
+After each link-up it listens for two seconds, and asks silent devices to answer with an IPv6 ping to
+all nodes. Then it keeps listening until a pod is paired.
+
+- **Direct cable:** no more than one device has been heard. A pod may pair.
+- **Switch:** a second device was heard, or the switch itself (STP or LLDP). No pairing, and phone setup
+  starts at once instead of after 12 seconds. Only unplugging the Ethernet cable or the bridge's power
+  makes it look again.
+
+Limits: a quiet switch with one pod and nothing else that speaks looks like a direct cable. So does one
+where another device first speaks after the pod has paired. The bridge does not change mode by itself
+once it is paired or has its own Wi-Fi settings. To undo a wrong pairing, reset the bridge.
+
+**To use pod mode through a switch anyway,** press PAIR briefly. The bridge then pairs with the first pod
+that answers. If no pod pairs within 12 seconds after the bridge has restarted for it, phone setup opens
+and you have to press again. During phone setup a phone on the setup network still goes first.
+
+The programming pads' log says what was decided and why (lines with `autopair`).
 
 ## Reset, and use with a pod
 
@@ -94,7 +117,7 @@ benchpod wifi-bridge reset NAME
 
 The bridge (`POST /v1/reset`) erases the Wi-Fi network, the uplink settings and every pairing, answers,
 and restarts. It then waits 12 seconds for a pod on its Ethernet port before it opens phone setup. To
-use it with a pod, connect it to the pod's Ethernet port. Before 0.1.10, also unplug and replug its
+use it with a pod, connect it straight to the pod's Ethernet port, without a switch. Before 0.1.10, also unplug and replug its
 power: those versions look for a pod only in the first 12 seconds after a start. The reset keeps
 
 - the setup partition: the QR label stays valid,
@@ -103,6 +126,7 @@ power: those versions look for a pod only in the first 12 seconds after a start.
 
 It refuses while a firmware update or new Wi-Fi settings are on trial (at most two minutes).
 On a bridge that a pod manages, `benchpod wifi-bridge reset` without a name does the same through the pod.
+If that pod is behind a switch, it does not get the bridge back by itself: press PAIR.
 
 No paired computer, or the bridge is off the network? Hold FACTORY for five seconds **while the
 bridge is running**, then let go. That erases the uplink settings and opens phone setup, and it keeps

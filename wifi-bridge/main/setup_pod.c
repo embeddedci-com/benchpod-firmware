@@ -3,8 +3,8 @@
 //
 // The bridge announces itself on Ethernet (HELLO), as in pod mode, and a pod answers with PAIR. The
 // pairing itself needs the pod firmware path, so the bridge restarts: an unconfigured start waits
-// for a pod first (uplink_wait_for_pod). Only a PAIR sent to this bridge counts. A link, or other
-// traffic from a switch, does nothing.
+// for a pod first (uplink_wait_for_pod). Only a PAIR sent to this bridge counts, and only on a
+// direct cable or after a PAIR press (autopair.c).
 //
 // The phone goes first. While one is on the setup network, for PHONE_GRACE_US after it left (phones
 // drop a network without internet and come back), and after settings were submitted, the bridge sends
@@ -84,7 +84,7 @@ static bool phone_first(int64_t now)
     wifi_sta_list_t phones = {0};
     if (esp_wifi_ap_get_sta_list(&phones) != ESP_OK || phones.num)
         phone_until = now + PHONE_GRACE_US;
-    return retry || now < phone_until;
+    return (retry && !autopair_pressed()) || now < phone_until;
 }
 
 void setup_pod_poll(int64_t now)
@@ -95,14 +95,15 @@ void setup_pod_poll(int64_t now)
         esp_wifi_stop();
         open = false;
     }
-    if (phone_first(now)) {
+    autopair_tick();
+    if (phone_first(now) || !autopair_allowed()) {
         asked = false;
-        hello.link = false;  // the first HELLO goes out as soon as the phone is done
+        hello.link = false;  // the first HELLO goes out as soon as a pod may have the bridge
         return;
     }
     if (asked) {
         ESP_LOGI("setup", "A pod wants to pair: leaving phone setup");
-        board_reboot();
+        uplink_take_pod(autopair_pressed());
         return;
     }
     if (bu_hello_due(&hello, eth_link_up(), now, (int64_t)CONFIG_BRIDGE_HELLO_INTERVAL_MS * 1000))

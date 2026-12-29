@@ -1,10 +1,11 @@
-// Host test of main/setup_pod.c against the pod's own bridge client (stm32h563/src/wifi_bridge.c):
+// Host test of main/setup_pod.c and main/autopair.c (direct cable or switch) against the pod's own bridge client (stm32h563/src/wifi_bridge.c):
 // when a pod takes an unconfigured bridge out of phone setup, and when the phone goes first.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "bridge.h"
+#include "cable.h"
 #include "esp_wifi.h"
 #include "uplink.h"
 #include "wifi_bridge.h"
@@ -24,7 +25,9 @@ static const uint8_t POD[6] = {2, 0x11, 0x22, 0x33, 0x44, 0x55}, BRIDGE[6] = {2,
 static const char *name;
 static wb_t pod;
 static bool link_up, pod_there, radio;
-static int phones, restarts, hellos, pairs;
+static int phones, restarts, hellos, pairs, pings;
+static bool restart_any, paired;
+bridge_t g_bridge;
 static unsigned now_ms;
 
 // ---- fakes
@@ -45,12 +48,42 @@ bool eth_link_up(void) { return link_up; }
 void eth_get_mac(uint8_t mac[6]) { memcpy(mac, BRIDGE, 6); }
 esp_err_t eth_send(const uint8_t *f, size_t n)
 {
+    if (f[12] != 0x88) {
+        CHECK(n == CABLE_PING_LEN);
+        pings++;
+        return ESP_OK;
+    }
     hellos++;
     if (pod_there)
         wb_rx(&pod, f, n, now_ms);
     return ESP_OK;
 }
-void board_reboot(void) { restarts++; }
+void uplink_take_pod(bool any)
+{
+    restarts++;
+    restart_any = any;
+}
+int64_t esp_timer_get_time(void) { return (int64_t)now_ms * 1000; }
+bool control_paired(void) { return paired; }
+void control_notify(void) {}
+
+// eth.c's order: autopair_rx sees each frame first
+static bool rx(const uint8_t *f, size_t n)
+{
+    autopair_rx(f, n);
+    return setup_pod_rx(f, n);
+}
+static void link(bool up)
+{
+    if (link_up != up)
+        autopair_link(up);
+    link_up = up;
+}
+static void other_device(uint8_t last)  // it says something
+{
+    const uint8_t f[60] = {255, 255, 255, 255, 255, 255, 2, 0xcc, 0, 0, 0, last, 8, 6};
+    rx(f, sizeof(f));
+}
 
 static void pod_send(const uint8_t *head, size_t hl, const uint8_t *body, size_t bl, const uint8_t *tail,
                      size_t tl, void *ctx)
@@ -63,7 +96,7 @@ static void pod_send(const uint8_t *head, size_t hl, const uint8_t *body, size_t
     if (tl)
         memcpy(f + hl + bl, tail, tl);
     pairs += f[17] == BWP_PAIR;
-    CHECK(setup_pod_rx(f, hl + bl + tl));
+    CHECK(rx(f, hl + bl + tl));
 }
 static int pod_secret(const uint8_t mac[6], uint8_t secret[32], void *ctx)
 {
@@ -78,7 +111,8 @@ static void plug_pod(void)
     const wb_io_t io = {.send = pod_send, .derive_secret = pod_secret};
     wb_init(&pod, POD, &io);
     wb_set_link(&pod, true, now_ms);
-    pod_there = link_up = true;
+    pod_there = true;
+    link(true);
 }
 static void run(unsigned seconds)
 {
@@ -105,7 +139,7 @@ static void pod_during_setup(void)
     plug_pod();
     run(5);
     CHECK(restarts == 1 && pairs == 1 && radio);
-    CHECK(now_ms < 62000);
+    CHECK(now_ms < 63000 && !restart_any);  // two seconds of listening
 }
 static void pod_after_setup(void)
 {
@@ -119,20 +153,20 @@ static void switch_is_no_pod(void)
 {
     static const uint8_t BCAST[6] = {255, 255, 255, 255, 255, 255}, OTHER[6] = {2, 0xbb, 0, 0, 0, 2};
     uint8_t f[BWP_MAX_FRAME];
-    link_up = true;
+    link(true);
     run(10);
-    CHECK(hellos == 5);
+    CHECK(hellos == 4);
     memset(f, 0xff, 60);
-    CHECK(setup_pod_rx(f, 60));                                     // other traffic
-    CHECK(setup_pod_rx(f, 3));                                      // a runt
-    setup_pod_rx(f, pair_frame(f, OTHER, BWP_PAIR, 32));            // PAIR for another bridge
-    setup_pod_rx(f, pair_frame(f, BCAST, BWP_PAIR, 32));            // not an answer to our HELLO
-    setup_pod_rx(f, pair_frame(f, BRIDGE, BWP_STATUS, 32));         // another request
-    setup_pod_rx(f, pair_frame(f, BRIDGE, BWP_PAIR, 31));           // no usable key
-    setup_pod_rx(f, pair_frame(f, BRIDGE, BWP_PAIR | BWP_RESPONSE, 32));
+    CHECK(rx(f, 60));                                     // other traffic
+    CHECK(rx(f, 3));                                      // a runt
+    rx(f, pair_frame(f, OTHER, BWP_PAIR, 32));            // PAIR for another bridge
+    rx(f, pair_frame(f, BCAST, BWP_PAIR, 32));            // not an answer to our HELLO
+    rx(f, pair_frame(f, BRIDGE, BWP_STATUS, 32));         // another request
+    rx(f, pair_frame(f, BRIDGE, BWP_PAIR, 31));           // no usable key
+    rx(f, pair_frame(f, BRIDGE, BWP_PAIR | BWP_RESPONSE, 32));
     run(SETUP_S);
     CHECK(!restarts && !radio);
-    setup_pod_rx(f, pair_frame(f, BRIDGE, BWP_PAIR, 32));
+    rx(f, pair_frame(f, BRIDGE, BWP_PAIR, 32));
     run(1);
     CHECK(restarts == 1);
 }
@@ -149,7 +183,7 @@ static void phone_goes_first(void)
     run(20);
     CHECK(!restarts && !hellos);
     phones = 0;
-    run(29);
+    run(27);
     CHECK(!restarts && !hellos);
     run(5);
     CHECK(restarts == 1);
@@ -157,9 +191,9 @@ static void phone_goes_first(void)
 static void phone_joins_before_the_restart(void)
 {
     uint8_t f[BWP_MAX_FRAME];
-    link_up = true;
+    link(true);
     run(3);
-    setup_pod_rx(f, pair_frame(f, BRIDGE, BWP_PAIR, 32));
+    rx(f, pair_frame(f, BRIDGE, BWP_PAIR, 32));
     phones = 1;
     run(10);
     phones = 0;
@@ -212,9 +246,159 @@ static void pairs_at_once_after_the_restart(void)
     CHECK(pairs == 2);
 }
 
+// ---- direct cable or switch
+static void pod_on_a_switch(void)
+{
+    plug_pod();
+    run(1);
+    other_device(1);  // first heard, before the pod
+    static const uint8_t arp[60] = {255, 255, 255, 255, 255, 255, 2, 0x11, 0x22, 0x33, 0x44, 0x55, 8, 6};
+    rx(arp, sizeof(arp));
+    run(SETUP_S + 600);  // during setup and after it
+    CHECK(!restarts && !hellos && !pairs && autopair_shared());
+}
+static void device_after_the_pod_asked(void)
+{
+    uint8_t f[BWP_MAX_FRAME];
+    link(true);
+    run(3);
+    CHECK(hellos == 1);
+    rx(f, pair_frame(f, BRIDGE, BWP_PAIR, 32));
+    other_device(1);  // before the next look at it
+    run(60);
+    CHECK(!restarts && hellos == 1);
+}
+static void another_cable(void)
+{
+    link(true);
+    other_device(1);
+    other_device(2);
+    run(10);
+    CHECK(autopair_shared());
+    link(false);
+    run(1);
+    CHECK(!autopair_shared() && !autopair_allowed());
+    plug_pod();
+    run(5);
+    CHECK(restarts == 1);
+}
+static void shared_before_the_restart(void)
+{
+    plug_pod();  // the switch is still there, only the pod has spoken so far
+    run(60);
+    CHECK(!restarts && !hellos && !pings);
+    link(false);
+    plug_pod();
+    run(5);
+    CHECK(restarts == 1);
+}
+static void button_on_a_switch(void)
+{
+    plug_pod();
+    other_device(1);
+    other_device(2);
+    phones = 1;
+    run(5);
+    autopair_button();
+    run(5);
+    CHECK(!restarts && !hellos);  // a phone still goes first
+    phones = 0;
+    run(35);
+    CHECK(restarts == 1 && restart_any);
+}
+static void button_after_failed_settings(void)
+{
+    plug_pod();
+    run(10);
+    CHECK(!restarts);
+    autopair_button();
+    run(2);
+    CHECK(restarts == 1 && restart_any);
+}
+static void pressed_before_the_restart(void)
+{
+    plug_pod();
+    other_device(1);
+    CHECK(autopair_allowed() && !autopair_shared());  // no listening either
+    run(1);
+    CHECK(restarts == 1);
+}
+static void pod_mode(void)  // what control.c and uplink.c ask during the 12 s wait
+{
+    CHECK(!autopair_allowed() && !autopair_shared());  // no link
+    link(true);
+    now_ms += 1999;
+    autopair_tick();
+    CHECK(!autopair_allowed() && pings == 1);
+    now_ms++;
+    CHECK(autopair_allowed());
+    paired = true;  // from now on the switch does not matter
+    other_device(1);
+    other_device(2);
+    CHECK(!autopair_shared());
+    paired = false;
+    other_device(1);
+    other_device(2);
+    CHECK(autopair_shared() && !autopair_allowed());
+    autopair_button();
+    CHECK(!autopair_shared() && autopair_allowed());
+}
+static bool shared_by(const uint8_t dst5, const uint8_t *src, uint16_t type)
+{
+    static cable_t c;
+    cable_init(&c, false);
+    cable_link(&c, true, 0);
+    uint8_t f[60] = {1, 0x80, 0xc2, 0, 0, dst5};
+    memcpy(f + 6, src, 6);
+    f[12] = type >> 8, f[13] = (uint8_t)type;
+    cable_rx(&c, BRIDGE, f, sizeof(f));
+    CHECK(!c.have[0] || !c.shared);
+    return cable_verdict(&c, CABLE_LISTEN_US) == CABLE_SHARED;
+}
+static void cable_rules(void)
+{
+    CHECK(shared_by(0x00, POD, 0x0026));   // STP
+    CHECK(shared_by(0x0e, POD, 0x88cc));   // LLDP
+    CHECK(!shared_by(0x0f, POD, 0x88b6));  // the pod's EMI test stream
+    CHECK(!shared_by(0x01, POD, 0x8808));  // pause
+    cable_t c;
+    cable_init(&c, false);
+    cable_link(&c, true, 0);
+    // The pod, our own frames coming back, and sources no device has.
+    const uint8_t src[][6] = {{2, 0x11, 0x22, 0x33, 0x44, 0x55}, {2, 0xbb, 0, 0, 0, 1}, {0}, {1, 2, 3, 4, 5, 6}};
+    for (int i = 0; i < 4; i++) {
+        uint8_t f[60] = {255, 255, 255, 255, 255, 255};
+        memcpy(f + 6, src[i], 6);
+        cable_rx(&c, BRIDGE, f, sizeof(f));
+        cable_rx(&c, BRIDGE, f, 13);
+    }
+    CHECK(cable_verdict(&c, CABLE_LISTEN_US) == CABLE_DIRECT);
+    // The ping: its ICMPv6 checksum adds up, and it comes from fe80::bb:00ff:fe00:1.
+    uint8_t p[CABLE_PING_LEN];
+    cable_build_ping(BRIDGE, p);
+    uint32_t sum = 8 + 58;
+    for (int i = 22; i < CABLE_PING_LEN; i += 2)
+        sum += (uint32_t)(p[i] << 8 | p[i + 1]);
+    while (sum >> 16)
+        sum = (sum & 0xffff) + (sum >> 16);
+    CHECK(sum == 0xffff);
+    const uint8_t ll[16] = {0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0xbb, 0, 0xff, 0xfe, 0, 0, 1};
+    CHECK(!memcmp(p + 22, ll, 16) && !memcmp(p + 6, BRIDGE, 6));
+    CHECK(p[12] == 0x86 && p[13] == 0xdd && p[19] == 8 && p[53] == 1);
+}
+
 int main(int argc, char **argv)
 {
     static const struct { const char *name; void (*run)(void); bool failed; } cases[] = {
+        {"a pod on a switch", pod_on_a_switch, false},
+        {"a device after the pod asked", device_after_the_pod_asked, false},
+        {"another cable", another_cable, false},
+        {"switch before the restart", shared_before_the_restart, false},
+        {"PAIR pressed on a switch", button_on_a_switch, false},
+        {"PAIR pressed after failed settings", button_after_failed_settings, true},
+        {"PAIR pressed before the restart", pressed_before_the_restart, false},
+        {"pod mode", pod_mode, false},
+        {"cable rules", cable_rules, false},
         {"pod during setup", pod_during_setup, false},
         {"pod after setup", pod_after_setup, false},
         {"a switch is no pod", switch_is_no_pod, false},
@@ -242,7 +426,11 @@ int main(int argc, char **argv)
         return 2;
     name = cases[i].name;
     CHECK(!setup_pod_rx((const uint8_t[60]){0}, 60));  // not in setup: the uplink's frame
+    CHECK(autopair_allowed() && !autopair_shared());   // not started: nothing is refused
+    autopair_button();
+    CHECK(!autopair_pressed());
     radio = true;
+    autopair_start(cases[i].run == shared_before_the_restart, cases[i].run == pressed_before_the_restart);
     setup_pod_start(cases[i].failed, SETUP_S * 1000000LL);
     cases[i].run();
     return failures != 0;

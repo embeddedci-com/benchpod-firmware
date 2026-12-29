@@ -139,9 +139,10 @@ static void button_task(void *arg)
 #if PAIR_HOLD_ACTION
             if (pair_since && !pair_done && now - pair_since >= 50) {
 #if CONFIG_BRIDGE_SWITCH
-                if (uplink_active())
+                if (uplink_active()) {
                     management_press(pair_since);
-                else
+                    autopair_button();
+                } else
 #endif
                     control_forget_pairing();
                 feedback_until = now + 2000;
