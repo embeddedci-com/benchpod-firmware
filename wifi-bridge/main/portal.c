@@ -29,6 +29,18 @@ static volatile bool dns_stop;
 static volatile uint16_t left_reason;  // why the last phone left, 0: none has
 static volatile int left_link_s;       // how long Ethernet had a link then, -1: no link
 static void last_phone(httpd_req_t *r);
+
+// What the phone asked for by itself after it joined, for the setup page: an iPhone shows its sign-in sheet only
+// after such a request, and the bridge has no log. The first ones count. Only the HTTP server's task uses the list.
+static volatile uint32_t joined_ms;
+static volatile uint8_t asked[3];  // DNS queries for captive.apple.com: A, AAAA, others (HTTPS)
+static struct {
+    uint16_t after_s;
+    bool apple;
+    char host[32], path[32];
+} probes[6];
+static unsigned n_probes;
+static uint32_t probes_from;
 static const char page[] =
     "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
     "<title>BenchPod Bridge</title><style>body{background:#eff4f7;color:#12263c;font:16px/1.5 "
@@ -100,25 +112,8 @@ static void scan_networks(void)
 
 static void network_option(httpd_req_t *r, const char *name)
 {
-    // The same escaped text is safe in a double-quoted value and the visible label.
     char escaped[32 * 6 + 1], option[2 * sizeof(escaped) + 40];
-    char *out = escaped;
-    for (; *name; ++name) {
-        const char *entity = NULL;
-        switch (*name) {
-        case '&': entity = "&amp;"; break;
-        case '<': entity = "&lt;"; break;
-        case '>': entity = "&gt;"; break;
-        case '"': entity = "&quot;"; break;
-        }
-        if (entity) {
-            memcpy(out, entity, strlen(entity));
-            out += strlen(entity);
-        } else {
-            *out++ = *name;
-        }
-    }
-    *out = 0;
+    bu_html_escape(name, escaped, sizeof(escaped));
     snprintf(option, sizeof(option), "<option value=\"%s\">%s</option>", escaped, escaped);
     httpd_resp_sendstr_chunk(r, option);
 }
@@ -142,13 +137,47 @@ static bool has_firmware_update(void)
     return have;
 }
 
-static esp_err_t form(httpd_req_t *r)
+static void remember(httpd_req_t *r, bool apple)
 {
-    if (!local(r)) {
+    uint32_t joined = joined_ms;
+    if (joined != probes_from)
+        n_probes = 0;
+    probes_from = joined;
+    if (n_probes == sizeof(probes) / sizeof(probes[0]))
+        return;
+    uint32_t after = ((uint32_t)(esp_timer_get_time() / 1000) - joined) / 1000;
+    probes[n_probes].after_s = after > UINT16_MAX ? UINT16_MAX : after;
+    probes[n_probes].apple = apple;
+    probes[n_probes].host[0] = 0;
+    httpd_req_get_hdr_value_str(r, "Host", probes[n_probes].host, sizeof(probes[0].host));  // cut if too long
+    strlcpy(probes[n_probes].path, r->uri, sizeof(probes[0].path));
+    n_probes++;
+}
+// Any other address: a phone that checks for internet, or its sign-in sheet. Apple's check speaks HTTP/1.0, which
+// has no chunks as the setup page uses, and may wait for the end of the connection. So it gets a short complete
+// answer without a redirect, and the connection is closed. Anything but Apple's "Success" means a sign-in page.
+static esp_err_t elsewhere(httpd_req_t *r)
+{
+    char agent[48] = "";
+    httpd_req_get_hdr_value_str(r, "User-Agent", agent, sizeof(agent));  // cut if too long
+    bool apple = strstr(agent, "CaptiveNetworkSupport") != NULL;
+    remember(r, apple);
+    httpd_resp_set_hdr(r, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(r, "Connection", "close");
+    if (!apple) {
         httpd_resp_set_status(r, "302 Found");
         httpd_resp_set_hdr(r, "Location", "http://192.168.4.1/");
-        return httpd_resp_sendstr(r, "Open http://192.168.4.1/");
     }
+    esp_err_t err = httpd_resp_sendstr(r, "<!doctype html><title>BenchPod Bridge</title>"
+                                          "<a href='http://192.168.4.1/'>Open http://192.168.4.1/</a>");
+    httpd_sess_trigger_close(r->handle, httpd_req_to_sockfd(r));
+    return err;
+}
+
+static esp_err_t form(httpd_req_t *r)
+{
+    if (!local(r))
+        return elsewhere(r);
     httpd_resp_set_hdr(r, "Cache-Control", "no-store");
     char policy[220];
     snprintf(policy, sizeof(policy),
@@ -206,11 +235,22 @@ static esp_err_t form(httpd_req_t *r)
 
 static void last_phone(httpd_req_t *r)
 {
-    char line[200];
+    char line[220];
     snprintf(line, sizeof(line), "<p><code>Firmware %s, free memory %lu, lowest %lu</code></p>",
              esp_app_get_description()->version, (unsigned long)esp_get_free_heap_size(),
              (unsigned long)esp_get_minimum_free_heap_size());
     httpd_resp_sendstr_chunk(r, line);
+    snprintf(line, sizeof(line), "<p><code>Apple check: DNS %u A, %u AAAA, %u other</code></p>", asked[0], asked[1],
+             asked[2]);
+    httpd_resp_sendstr_chunk(r, line);
+    for (unsigned i = 0; i < n_probes && probes_from == joined_ms; i++) {
+        char host[80], path[80];
+        bu_html_escape(probes[i].host, host, sizeof(host));
+        bu_html_escape(probes[i].path, path, sizeof(path));
+        snprintf(line, sizeof(line), "<code>%u s%s: %s%s</code><br>", probes[i].after_s,
+                 probes[i].apple ? ", Apple check" : "", host, path);
+        httpd_resp_sendstr_chunk(r, line);
+    }
     if (!left_reason)
         return;
     snprintf(line, sizeof(line), "<p><code>Last phone left: reason %u, Ethernet link %d s</code></p>", left_reason,
@@ -353,8 +393,6 @@ static httpd_handle_t server(bool setup)
 }
 void portal_status_start(void) { (void)server(false); }
 
-// Only answer a single uncompressed IN A question. Other query types
-// get an empty answer so phone connectivity probes can fall back to IPv4.
 static void dns(void *arg)
 {
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
@@ -369,24 +407,13 @@ static void dns(void *arg)
         int n = recvfrom(fd, q, 512, 0, (struct sockaddr *)&addr, &len);
         if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
             break;
-        if (n < 17 || (q[2] & 0xf8) || q[4] || q[5] != 1)
+        uint16_t type;
+        size_t out = n > 0 ? bu_dns_answer(q, n, sizeof(q), &type) : 0;
+        if (!out)
             continue;
-        int i = 12;
-        while (i < n && q[i] && q[i] <= 63)
-            i += q[i] + 1;
-        if (i + 5 > n || q[i] || q[i + 3] || q[i + 4] != 1)
-            continue;
-        q[2] = 0x81;
-        q[3] = 0x80;
-        memset(q + 6, 0, 6);
-        n = i + 5;
-        if (q[i + 1] == 0 && q[i + 2] == 1) {
-            q[7] = 1;
-            const uint8_t ans[] = {0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 0, 0, 4, 192, 168, 4, 1};
-            memcpy(q + n, ans, sizeof(ans));
-            n += sizeof(ans);
-        }
-        sendto(fd, q, n, 0, (struct sockaddr *)&addr, len);
+        if (!strncasecmp((char *)q + 12, "\7captive\5apple\3com", 19))
+            asked[type == 1 ? 0 : type == 28 ? 1 : 2]++;
+        sendto(fd, q, out, 0, (struct sockaddr *)&addr, len);
     }
 done:
     if (fd >= 0)
@@ -400,6 +427,8 @@ static void phone_event(void *arg, esp_event_base_t base, int32_t id, void *data
     int64_t link = eth_link_since();
     int link_s = link ? (int)((esp_timer_get_time() - link) / 1000000) : -1;
     if (id == WIFI_EVENT_AP_STACONNECTED) {
+        asked[0] = asked[1] = asked[2] = 0;
+        joined_ms = esp_timer_get_time() / 1000;
         ESP_LOGI("setup", "a phone joined, Ethernet link %d s", link_s);
     } else {
         left_reason = ((wifi_event_ap_stadisconnected_t *)data)->reason;

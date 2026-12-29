@@ -47,8 +47,8 @@ instructions](../README.md#flash) for your adapter. USB-C supplies power only. T
 bootloader, partition table, initial OTA data, factory app and the board's setup partition.
 Use this path for a blank board only. Boards without a label or setup partition stay in pod mode.
 
-Use a new label name for each board. Repeating the same label preserves the secret. Keep
-`factory/bench-01/` private and backed up. The QR in `join.svg` and the 4 KiB block in `setup.bin`
+Use a new label name for each board. Repeating the same label preserves the secret and only draws `label.svg` again. Keep
+`factory/bench-01/` private and backed up. The first QR code in `label.svg` and the 4 KiB block in `setup.bin`
 contain the same random 80-bit WPA2 password. The block at 0x7e0000 is outside both OTA slots and
 survives factory reset. A full flash erase removes it.
 
@@ -78,8 +78,10 @@ fallback. Keep the programmer available for recovery and partition or bootloader
 
 ## Phone setup and recovery
 
-1. Scan the QR with your phone and join the temporary BenchPod-Setup network. Stay connected if the
-   phone warns about no internet. If the captive sheet doesn't appear, open http://192.168.4.1/ .
+1. Scan the first QR code on the label with your phone and join the temporary BenchPod-Setup network. Stay
+   connected if the phone warns about no internet. Then scan the second code, or open http://192.168.4.1 in the
+   browser. Some phones open the page by themselves. An iPhone that joined with a QR code often does not, until
+   you open Settings > Wi-Fi.
 2. Connect one wired device directly or attach a switch. Select the 2.4 GHz network or expand **Enter a network manually** to type its name and its WPA2/WPA3
    passphrase (8–63 bytes). Save. The bridge restarts as a station. The phone can return to normal Wi-Fi.
 3. New settings are kept once they work: a generic bridge got a DHCP lease, a pod's bridge has been joined for
@@ -104,8 +106,10 @@ phone can leave and come back at any time, which phones do on a network without 
 before the bridge answers, and the rest needs no phone. If the pod sends a network meanwhile, setup ends and
 that one counts.
 
-The last line of the page helps to find out why a phone was dropped: the 802.11 reason code, and for how long the
-Ethernet cable had a link at that moment.
+The last lines of the page help when something goes wrong. They list what the phone asked for by itself since it
+joined: the DNS queries for Apple's check and the first six page requests, each with the seconds after the join.
+They also say why the last phone was dropped: the 802.11 reason code, and for how long the Ethernet cable had a link
+at that moment.
 
 ## Direct cable or switch
 
