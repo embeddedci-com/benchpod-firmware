@@ -1065,7 +1065,7 @@ cause = "The pod only takes commands from the LAN (Ethernet, Wi-Fi) from compute
 sdk = "pair this computer once: connect over USB and call bp.pair() (or run `benchpod setup`), or use the cloud (\"embeddedci:<pod>\")"
 cli = "plug the pod into this computer's USB-C port and run `benchpod setup` once, or use the cloud (--connection embeddedci:<pod>)"
 mcp = "tell the user this computer is not paired with the pod: they plug the pod into it over USB-C once and run `benchpod setup`, or connect through the cloud ('embeddedci:<pod>')"
-web = "This computer is not paired with the pod. Pair it from the pod's Settings tab, or plug the pod in over USB and run benchpod setup."
+web = "This computer is not paired with the pod. Plug the pod into it over USB-C and run benchpod setup once, or use the pod through embeddedci.com."
 
 [BP0082]
 name = "lan_clients_full"
