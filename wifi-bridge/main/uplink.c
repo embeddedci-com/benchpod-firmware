@@ -20,6 +20,7 @@ static uplink_config_t config;  // without the password
 static volatile uint16_t reason;
 static uint32_t seconds(void) { return esp_timer_get_time() / 1000000; }
 bool uplink_active(void) { return active; }
+bool uplink_online(void) { return online; }
 
 void uplink_reset_map(void)
 {

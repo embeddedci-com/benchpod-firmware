@@ -32,6 +32,7 @@ static uint8_t peer[32], candidate[32];
 static bool factory_client;
 static portMUX_TYPE pair_lock = portMUX_INITIALIZER_UNLOCKED;
 static int64_t expires;
+static int64_t approved;  // when a computer was, in ms
 static bool pressed;
 
 static void session(esp_https_server_user_cb_arg_t *event)
@@ -84,14 +85,18 @@ static bool save_clients(const clients_t *next)
     return true;
 }
 
-// A short press never opens a general pairing window. It can only approve
-// the client whose request was already pending when the press began.
-void management_press(int64_t start_ms)
+// A short press never opens a general pairing window. It can only approve the client whose request was
+// already pending when the press began. A second press right after that is for the same request, not one
+// that opens phone setup and takes the bridge off its network.
+bool management_press(int64_t start_ms)
 {
     portENTER_CRITICAL(&pair_lock);
-    if (expires && start_ms >= expires - 60000 && start_ms < expires)
+    bool asked = expires && start_ms >= expires - 60000 && start_ms < expires;
+    if (asked)
         pressed = true;
+    bool mine = asked || (approved && start_ms - approved < 10000);
     portEXIT_CRITICAL(&pair_lock);
+    return mine;
 }
 
 static esp_err_t pair_client(httpd_req_t *r)
@@ -114,6 +119,7 @@ static esp_err_t pair_client(httpd_req_t *r)
     bool accept = same && pressed;
     if (accept) {
         expires = 0;
+        approved = now;
         pressed = false;
     }
     portEXIT_CRITICAL(&pair_lock);

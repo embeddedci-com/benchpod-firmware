@@ -3,7 +3,7 @@
 //
 // Pairing (components/bridge_core/pairing.c): the first pod that sends PAIR with a key is
 // trusted; after that every request must be signed with that key and this boot's nonce, and
-// responses to signed requests are signed too. The PAIR button forgets the key.
+// responses to signed requests are signed too. Erasing the bridge forgets the key.
 #include <stdlib.h>
 #include <string.h>
 
@@ -26,7 +26,7 @@
 
 static const char *TAG = "ctl";
 
-typedef enum { IT_FRAME, IT_NOTIFY, IT_FORGET } item_kind_t;
+typedef enum { IT_FRAME, IT_NOTIFY, IT_ANY_POD } item_kind_t;
 
 typedef struct {
     item_kind_t kind;
@@ -64,9 +64,9 @@ void control_notify(void)
     }
 }
 
-void control_forget_pairing(void)
+void control_allow_other_pod(void)
 {
-    item_t it = {.kind = IT_FORGET};
+    item_t it = {.kind = IT_ANY_POD};
     if (s_q) {
         xQueueSend(s_q, &it, portMAX_DELAY);
     }
@@ -90,19 +90,9 @@ static esp_err_t store_pairing(const uint8_t key[BWP_KEY_LEN], const uint8_t pub
     return pairkey_store(key, pub);
 }
 
-static void forget_pairing(void)
+// In RAM only: the stored pairing is replaced when a pod pairs, and is back after a restart when none does.
+static void allow_other_pod(void)
 {
-#if CONFIG_BRIDGE_SWITCH
-    // The Wi-Fi credentials belonged to the pod we were paired with: the next pod (whoever presses
-    // PAIR and plugs in) must not get onto that network (security review 2026-11, M9). mode.c forgets
-    // both, and restarts the bridge into phone setup.
-    if (!mode_forget_pod()) {
-        return;
-    }
-#else
-    pairkey_clear();
-    bridge_clear_wifi();
-#endif
     pairing_forget(&s_pair);
     memset(s_pub, 0, sizeof(s_pub));
     s_paired = false;
@@ -111,7 +101,7 @@ static void forget_pairing(void)
     l2fwd_set_auth_learn(&g_bridge.fwd, false);
     l2fwd_link_down(&g_bridge.fwd);
     portEXIT_CRITICAL(&g_bridge.lock);
-    ESP_LOGW(TAG, "pairing and Wi-Fi forgotten: the next pod that sends PAIR is trusted");
+    ESP_LOGW(TAG, "any pod on Ethernet may pair until the next restart");
 }
 
 // A request proved who the pod is (valid AUTH, or the PAIR we accepted): it is the pod MAC.
@@ -247,7 +237,7 @@ static void handle(uint8_t *buf, size_t len)
     if (v != PAIR_ACCEPT && v != PAIR_STORE_KEY) {
         // Unsigned answer with our nonce, so a pod that missed a reboot can resync.
         static const char *why[] = {[PAIR_NOT_PAIRED] = "not paired: send PAIR first",
-                                    [PAIR_ALREADY_PAIRED] = "paired with another pod: press PAIR on the bridge",
+                                    [PAIR_ALREADY_PAIRED] = "paired with another pod: hold PAIR on the bridge for 10 seconds to erase it",
                                     [PAIR_AUTH_MISSING] = "AUTH required",
                                     [PAIR_AUTH_BAD] = "AUTH wrong (key or nonce)",
                                     [PAIR_REPLAY] = "COUNTER not increasing",
@@ -374,7 +364,7 @@ static void handle(uint8_t *buf, size_t len)
     }
     case BWP_CLEAR_WIFI:
 #if CONFIG_BRIDGE_SWITCH
-        r = mode_clear_wifi(false) == ESP_OK ? BWP_OK : BWP_E_STORAGE;
+        r = mode_clear_wifi() == ESP_OK ? BWP_OK : BWP_E_STORAGE;
         reply(&m, dst, r, NULL);
         if (r == BWP_OK && mode_labelled()) {
             mode_restart_soon();  // into phone setup
@@ -481,8 +471,8 @@ static void control_task(void *arg)
             }
             continue;
         }
-        if (it.kind == IT_FORGET) {
-            forget_pairing();
+        if (it.kind == IT_ANY_POD) {
+            allow_other_pod();
             continue;
         }
         handle(it.buf, it.len);

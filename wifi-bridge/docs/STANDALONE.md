@@ -20,10 +20,33 @@ network, the identity and the certificate stay, and so does the pairing with the
 - A pod's request takes effect at once, with a restart.
 - A computer's request for the BenchPod mode is on trial for a minute, because the bridge leaves the network
   and the computer cannot reach it anymore. When no pod shows up on its Ethernet port, it comes back
-  as a generic bridge. With another pod than the one it knows, press PAIR in that minute.
+  as a generic bridge. With another pod than the one it knows, press PAIR in that minute. If that pod does not
+  answer either, the bridge still belongs to the old one.
 - In BenchPod mode every other device on the same switch loses its network.
-- Hold FACTORY for five seconds while the bridge runs, then let go: the network is erased and the choice is
-  automatic again. A bridge that is paired with a pod then goes to the BenchPod mode.
+- To make the choice automatic again, [erase the bridge](#reset-and-use-with-a-pod).
+
+## The PAIR button
+
+The same in both modes (0.1.10+):
+
+| Gesture | Effect |
+|---|---|
+| **Short press** | Opens phone setup, to change the network. Erases nothing: without new settings the old network comes back after five minutes, with the same mode, pod and computers |
+| **Hold for 10 seconds** | Erases the network, the pod, the paired computers and the mode, and opens phone setup. Like a new bridge, but with its firmware, its label and its identity certificate |
+
+It acts when you let go, or when the 10 seconds are over, never both. Shorter than that counts as a short press.
+A short press means something else in three moments, and erases nothing then either:
+
+- A computer is asking to pair with a generic bridge: the press approves it.
+- In the minute after a computer asked for the BenchPod mode: another pod than the known one may pair.
+- Phone setup is open: the five minutes start again, and on a bridge without a pod, a pod behind a switch may pair.
+
+**Before 0.1.10** it was different: a short press made a pod's bridge forget its pod and network, and a hold of three
+seconds opened phone setup on a standalone bridge. The FACTORY button does nothing anymore while the bridge
+runs. It is only the last resort at power-up, which also erases the identity certificate.
+
+**A bridge that belongs to another pod** does not change hands by itself, nor with a short press. Hold PAIR for 10
+seconds. The new pod then pairs with it, without the old pod's network.
 
 ## First test
 
@@ -86,18 +109,18 @@ fallback. Keep the programmer available for recovery and partition or bootloader
    passphrase (8–63 bytes). Save. The bridge restarts as a station. The phone can return to normal Wi-Fi.
 3. New settings are kept once they work: a generic bridge got a DHCP lease, a pod's bridge has been joined for
    five seconds (it has no address, so it cannot see a missing lease). If that fails within a minute, join the
-   setup network again: the page says so, and the old settings are still there.
+   setup network again: the page names the network and says what was wrong, and the old settings are still there.
 4. Look for `benchpod-bridge-<six digits in hex>` in the router's DHCP clients or read the IP from
    the serial log. (In BenchPod mode the network sees only the pod, and this page does not exist.) Open the address over HTTP for firmware version, Wi-Fi signal, link state, counters
    and recently observed IPv4 addresses. Anyone on the LAN can read this page. The hostname is a
    DHCP hint. No .local resolver is required.
-5. For a phone-based update, hold PAIR and reconnect to the setup network. In a full browser, select the signed
+5. For a phone-based update, press PAIR briefly and reconnect to the setup network. In a full browser, select the signed
    `update.bpu` under **Signed firmware update**. Create that file with
    `cat blob-bridge.bin.sig blob-bridge.bin > update.bpu`. Only configured switch mode offers an upload. The bootloader
    rolls back an unconfirmed trial if the station fails to obtain a lease.
 
 **How long setup is open.** Without Wi-Fi settings it opens a few seconds after power-up and stays open until there
-are some, from the phone or from the pod. To change the network later, hold PAIR for three seconds. That works in both
+are some, from the phone or from the pod. To change the network later, press PAIR briefly. That works in both
 modes and interrupts the traffic. Setup is then open for five minutes. After settings that failed it ends
 earlier, when no phone has been there for a minute. Then the stored network resumes.
 
@@ -106,9 +129,9 @@ phone can leave and come back at any time, which phones do on a network without 
 before the bridge answers, and the rest needs no phone. If the pod sends a network meanwhile, setup ends and
 that one counts.
 
-The last lines of the page help when something goes wrong. They list what the phone asked for by itself since it
+**Details** at the bottom of the page helps when something goes wrong. It lists what the phone asked for by itself since it
 joined: the DNS queries for Apple's check and the first six page requests, each with the seconds after the join.
-They also say why the last phone was dropped: the 802.11 reason code, and for how long the Ethernet cable had a link
+It also says why the last phone was dropped: the 802.11 reason code, and for how long the Ethernet cable had a link
 at that moment.
 
 ## Direct cable or switch
@@ -157,13 +180,14 @@ The reset keeps
 
 It refuses while a firmware update or new Wi-Fi settings are on trial (at most two minutes).
 On a bridge that a pod manages, `benchpod wifi-bridge reset` without a name does the same through the pod.
-If that pod is behind a switch, it does not get the bridge back by itself: press PAIR.
+If that pod is behind a switch, it does not get the bridge back by itself: press PAIR while phone setup is open.
 
-No paired computer, or the bridge is off the network? Hold FACTORY for five seconds **while the
-bridge is running**, then let go. That erases the network and the mode and opens phone setup, and it keeps
-the identity certificate, the paired computers and a pairing with a pod. Then connect the bridge to the pod's Ethernet port
-(before 0.1.10, also power-cycle it there). Do not hold it any longer (before 0.1.10 the bridge restarts after the five seconds): FACTORY held for five seconds at a
-start or at power-up is the last resort. That also goes back to the factory image and
+No paired computer, or the bridge is off the network? Hold [PAIR](#the-pair-button) for 10 seconds while the
+bridge is running (0.1.10+). It does the same as the command.
+
+Before 0.1.10, hold FACTORY for five seconds **while the bridge is running** instead, then connect the bridge to the
+pod's Ethernet port and power-cycle it there. Do not hold it any longer: FACTORY held for five seconds at a start or at
+power-up is the last resort. That also goes back to the factory image and
 [erases the identity certificate](SECURITY.md#bridge-identity).
 
 ## Hardware acceptance checks

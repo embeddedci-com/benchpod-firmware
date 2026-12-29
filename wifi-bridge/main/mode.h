@@ -31,10 +31,9 @@ void mode_pod_seen(void);         // a pod paired, or sent a signed request
 
 bool mode_phone_save(const uplink_config_t *c);
 bwp_result_t mode_set_wifi(const char *ssid, size_t ssid_len, const char *pass);  // the pod, the console
-esp_err_t mode_clear_wifi(bool automatic);  // automatic: forget the mode too. The caller restarts.
-bool mode_forget_pod(void);       // PAIR press: any pod may pair next. False: the button is not for pods now
+esp_err_t mode_clear_wifi(void);  // the mode and the pairings stay. The caller restarts.
 bool mode_erase(void);            // everything here; the caller restarts
-void mode_open_setup(void);       // PAIR held. Restarts.
+void mode_button(void);           // a short PAIR press: opens phone setup, with a restart. Erases nothing.
 void mode_trial_result(bool ok);  // the generic bridge joined with the settings on trial, or did not
 void mode_restart_soon(void);     // once the answer to this request is out
 #else

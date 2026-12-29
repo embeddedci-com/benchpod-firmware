@@ -27,7 +27,7 @@ mode_plan_t mode_plan(const mode_state_t *s)
         p.drop_pod_wifi = s->pod_wifi;
     }
     p.setup = s->open || (!p.settings && !p.trial);
-    p.failed = s->open == SETUP_FAILED;
+    p.failed = s->open >= SETUP_FAILED ? s->open : 0;
     p.try_pod = s->try_pod && (s->saved || p.pod_to_saved) && m != MODE_POD && !p.setup && !p.trial;
     p.uplink = !p.setup && !p.try_pod && (m == MODE_GENERIC || (m == MODE_UNDECIDED && (s->saved || p.trial)));
     return p;

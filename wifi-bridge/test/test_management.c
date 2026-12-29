@@ -155,14 +155,17 @@ static void pair(const char *cert)
 {
     post(cert, "/v1/pair");
     CHECK(!strcmp(body, "press"));
-    management_press(esp_timer_get_time() / 1000);
+    CHECK(management_press(now_us / 1000));
     post(cert, "/v1/pair");
     CHECK(!strcmp(body, "paired"));
+    CHECK(management_press(now_us / 1000 + 3000));     // pressed again, to be sure: still for this request
+    CHECK(!management_press(now_us / 1000 + 10000));   // nobody is asking: phone setup
 }
 
 int main(void)
 {
     CHECK(management_start());
+    CHECK(!management_press(now_us / 1000));
 
     // Only a paired computer: no certificate, an unknown one, or one with another defect.
     post(NULL, "/v1/reset");
