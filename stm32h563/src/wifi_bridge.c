@@ -267,6 +267,8 @@ static void on_hello(wb_t *b, const bwp_msg_t *m, uint32_t now)
     uint8_t was = b->info.flags;
     bwp_get_u8(m->body, m->body_len, BWP_T_FLAGS, &b->info.flags);
     b->info.hello_flags = b->info.flags;
+    b->info.mode = BWP_MODE_NONE;
+    bwp_get_u8(m->body, m->body_len, BWP_T_MODE, &b->info.mode);
     if (!(was & BWP_F_IDENTITY) && (b->info.flags & BWP_F_IDENTITY) && !b->genuine) {
         b->next_pair = now;  /* a certificate was just installed: check it now */
     }
@@ -364,7 +366,16 @@ static void parse_scan(wb_t *b, const bwp_msg_t *m)
     }
 }
 
-static const char *const REJECTED = "the bridge is paired with another pod: press PAIR on the bridge";
+/* The PAIR button that makes a bridge forget its pod: held from 0.1.10 on, where a press only opens phone
+   setup. Pressed on 0.1.0 to 0.1.9, where a hold does something else. The CLI matches the first part. At most
+   WB_MSG_MAX - 1 characters, else the end is cut off. */
+static const char *rejected(const wb_t *b)
+{
+    const char *v = b->info.fw_version;
+    bool press = strncmp(v, "0.1.", 4) == 0 && v[4] >= '0' && v[4] <= '9' && !(v[5] >= '0' && v[5] <= '9');
+    return press ? "the bridge is paired with another pod: press PAIR on the bridge"
+                 : "the bridge is paired with another pod: hold PAIR there for 10 s";
+}
 
 static void on_reply(wb_t *b, const bwp_msg_t *m, const uint8_t *frame, uint32_t now)
 {
@@ -418,12 +429,12 @@ static void on_reply(wb_t *b, const bwp_msg_t *m, const uint8_t *frame, uint32_t
             return;
         } else {
             b->info.paired = false;
-            b->info.problem = REJECTED;
+            b->info.problem = rejected(b);
         }
         break;
     case BWP_E_ALREADY_PAIRED:
         b->info.paired = false;
-        b->info.problem = REJECTED;
+        b->info.problem = rejected(b);
         break;
     case BWP_E_NOT_PAIRED:
         if (b->genuine && b->req_signed) {
@@ -475,7 +486,7 @@ static void on_reply(wb_t *b, const bwp_msg_t *m, const uint8_t *frame, uint32_t
         b->reply.message[0] = '\0';
     }
     if (r == BWP_E_AUTH || r == BWP_E_ALREADY_PAIRED) {
-        set_msg(&b->reply, REJECTED);
+        set_msg(&b->reply, rejected(b));
     } else if (r == BWP_E_NOT_PAIRED) {
         set_msg(&b->reply, "the bridge is not paired yet; pairing now, try again");
     }
@@ -649,6 +660,11 @@ const char *wb_state_str(uint8_t state)
 {
     static const char *const names[] = {"unconfigured", "wait-pod", "joining", "connected", "auth-failed", "no-ap"};
     return state < sizeof(names) / sizeof(names[0]) ? names[state] : "unknown";
+}
+
+const char *wb_mode_str(uint8_t mode)
+{
+    return mode == BWP_MODE_POD ? "pod" : mode == BWP_MODE_GENERIC ? "generic" : NULL;
 }
 
 const char *wb_result_str(uint8_t r)

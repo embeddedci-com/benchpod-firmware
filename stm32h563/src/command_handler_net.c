@@ -79,7 +79,7 @@ static bool bridge_wifi_status(int conn_id) {
     if (!wifi_bridge_in_use()) return false;
     wb_info_t i;
     wifi_bridge_get_info(&i);
-    char resp[960];
+    char resp[1000];
     bp_emit_t e;
     bp_emit_init(&e, resp, sizeof(resp));
     bp_emit(&e, "{\"status\":\"ok\",\"data\":{\"state\":\"%s\",\"configured\":%s,\"connected\":%s,\"ssid\":",
@@ -94,6 +94,8 @@ static bool bridge_wifi_status(int conn_id) {
     bp_emit(&e, ",\"paired\":%s,\"genuine\":%s,\"problem\":", i.paired ? "true" : "false",
             i.genuine ? "true" : "false");
     if (i.problem) bp_emit_jstr(&e, i.problem); else bp_emit_raw(&e, "null");
+    if (wb_mode_str(i.mode)) bp_emit(&e, ",\"mode\":\"%s\"", wb_mode_str(i.mode));
+    if (i.hello_flags & BWP_F_SETUP) bp_emit_raw(&e, ",\"setup\":true");
     bp_emit_raw(&e, ",\"update\":");
     bp_emit_jstr(&e, "direct");
     if (wb_rssi_known(&i))

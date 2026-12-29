@@ -2,7 +2,7 @@
 //
 //   unpaired --PAIR(PUBKEY) from the pod--> paired      (trust on first use)
 //   paired   --PAIR(PUBKEY) with valid AUTH--> paired, new key (rotation by the same pod)
-//   paired   --PAIR button / factory reset--> unpaired (the next pod that offers a key wins)
+//   paired   --PAIR held / factory reset--> unpaired (the next pod that offers a key wins)
 //
 // PAIR carries the pod's X25519 public key; the bridge answers with its own and both compute the
 // key with bwp_pair_key (bwp_crypto.h). The key itself never crosses the cable.

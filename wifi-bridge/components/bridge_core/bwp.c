@@ -343,6 +343,9 @@ size_t bwp_build_hello(uint8_t *buf, size_t cap, const uint8_t dst[6], const bwp
     if (h->id_pub) {
         bwp_put(&w, BWP_T_ID_PUB, h->id_pub, 32);
     }
+    if (h->mode) {
+        bwp_put_u8(&w, BWP_T_MODE, h->mode);
+    }
     return bwp_finish(&w);
 }
 

@@ -6,6 +6,7 @@
 
 #include "bridge.h"
 #include "management.h"
+#include "mode.h"
 #include "uplink.h"
 
 static int checks, failures;
@@ -122,8 +123,13 @@ esp_err_t httpd_register_uri_handler(httpd_handle_t h, const httpd_uri_t *u)
 }
 bool eth_link_up(void) { return false; }
 bool ota_pending_verify(void) { return pending; }
-bool uplink_on_trial(void) { return trial; }
-bool uplink_erase(void) { return step("uplink") == ESP_OK; }
+bool mode_on_trial(void) { return trial; }
+bool mode_erase(void) { return step("uplink") == ESP_OK; }
+static uint8_t mode = MODE_GENERIC;
+uint8_t mode_current(void) { return mode; }
+bool mode_try_pod(void) { return step("try") == ESP_OK; }
+bool mode_stay_generic(void) { return step("generic") == ESP_OK; }
+bool control_paired(void) { return true; }
 esp_err_t creds_clear(void) { return step("wifi"); }
 esp_err_t pairkey_clear(void) { return step("pod"); }
 void board_reboot(void) { event("restart"); }
@@ -149,14 +155,28 @@ static void pair(const char *cert)
 {
     post(cert, "/v1/pair");
     CHECK(!strcmp(body, "press"));
-    management_press(esp_timer_get_time() / 1000);
+    CHECK(management_press(now_us / 1000));
     post(cert, "/v1/pair");
     CHECK(!strcmp(body, "paired"));
+    CHECK(management_press(now_us / 1000 + 3000));     // pressed again, to be sure: still for this request
+    CHECK(!management_press(now_us / 1000 + 10000));   // nobody is asking: phone setup
 }
 
 int main(void)
 {
     CHECK(management_start());
+    CHECK(!management_press(now_us / 1000) && !management_asked());
+    // Asked for a minute and pressed just too late: not approved, and no phone setup either.
+    post("late", "/v1/pair");
+    CHECK(!strcmp(body, "press") && management_asked());
+    now_us += 59500000;
+    post("late", "/v1/pair");
+    now_us += 1000000;
+    CHECK(!management_asked() && management_press(now_us / 1000));
+    post("late", "/v1/pair");
+    CHECK(!strcmp(body, "press"));
+    now_us += 70000000;
+    CHECK(!management_press(now_us / 1000));
 
     // Only a paired computer: no certificate, an unknown one, or one with another defect.
     post(NULL, "/v1/reset");
@@ -173,7 +193,7 @@ int main(void)
 
     // The status says that reset is there, and is complete JSON with the longest values.
     request_as("alice", MBEDTLS_X509_BADCERT_NOT_TRUSTED, HTTP_GET, "/v1/status");
-    CHECK(status == 200 && strstr(body, "\"reset\":true}") && body[strlen(body) - 1] == '}');
+    CHECK(status == 200 && strstr(body, "\"reset\":true,\"mode\":\"generic\",\"undecided\":false,\"pod\":true}") && body[strlen(body) - 1] == '}');
 
     // Not while an update or new Wi-Fi settings are on trial.
     pending = true;
@@ -184,6 +204,24 @@ int main(void)
     post("alice", "/v1/reset");
     CHECK(status == 400 && !events[0]);
     trial = false;
+
+    // The mode: only a paired computer, not during a trial, and the answer is out before the restart.
+    post("mallory", "/v1/mode/pod");
+    CHECK(status == 403 && !events[0]);
+    post("mallory", "/v1/mode/generic");
+    CHECK(status == 403 && !events[0]);
+    trial = true;
+    post("alice", "/v1/mode/pod");
+    CHECK(status == 400 && !events[0]);
+    trial = false;
+    fail = "try";
+    post("alice", "/v1/mode/pod");
+    CHECK(status == 500 && !strstr(events, "restart"));
+    fail = "";
+    post("alice", "/v1/mode/pod");
+    CHECK(status == 200 && !strcmp(events, "try answer delay restart "));
+    post("alice", "/v1/mode/generic");
+    CHECK(status == 200 && !strcmp(events, "generic answer "));
 
     // A storage error is reported, does not restart, and can be tried again.
     const char *steps[] = {"clients", "wifi", "pod", "uplink"};

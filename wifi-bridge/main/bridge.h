@@ -17,6 +17,9 @@
 #define PIN_MDIO        18
 #define PIN_STATUS      13  // STATUS test pad TP8 (no LEDs on the board); GPIO14 and GPIO33 unused
 #define PIN_BTN_FACTORY 34  // input only, 10k pull-up (R20), active low
+// Holding PAIR this long erases the bridge (board.c). Long, because up to 0.1.9 a hold of three seconds only
+// opened phone setup. The docs, the pod and the CLI name the time too.
+#define PAIR_ERASE_MS 10000
 #define PIN_BTN_PAIR    35  // input only, 10k pull-up (R41) + 100 nF (C27), active low
 
 // ---- Shared forwarding state (main.c)
@@ -47,6 +50,7 @@ void board_start_tasks(void);    // buttons + STATUS pad task
 esp_err_t eth_start(void);
 esp_err_t eth_send(const uint8_t *frame, size_t len);
 bool eth_link_up(void);
+int64_t eth_link_since(void);  // esp_timer time of the link-up, 0: no link
 void eth_get_mac(uint8_t mac[6]);
 
 // ---- wifi.c
@@ -67,8 +71,11 @@ bool creds_load(char ssid[33], size_t *ssid_len, char pass[65]);
 bool creds_present(void);
 esp_err_t creds_store(const char *ssid, size_t ssid_len, const char *pass);
 esp_err_t creds_clear(void);
+// Settings on trial: used instead of the stored ones, until creds_store or creds_clear.
+void creds_override(const char *ssid, const char *pass);
 // Clears credentials and tells the Wi-Fi module (button, console, control channel).
 esp_err_t bridge_clear_wifi(void);
+bool bridge_factory_reset(void);  // everything but the identity and the label; the caller restarts
 esp_err_t bridge_set_wifi(const char *ssid, size_t ssid_len, const char *pass);
 // Pairing (control channel), same NVS namespace: the key shared with the pod and our X25519
 // public key from that pairing (sent in HELLO, so the pod can recompute the key after a reboot).
@@ -106,7 +113,7 @@ bool ota_pending_verify(void);
 void control_start(void);
 void control_rx(uint8_t *frame, size_t len);  // takes ownership of the malloc'd frame
 void control_notify(void);                    // state changed: send an unsolicited STATUS
-void control_forget_pairing(void);            // PAIR button: the next pod that offers a key wins
+void control_allow_other_pod(void);           // until the next restart. The stored pairing stays until one pairs
 bool control_paired(void);
 
 uint8_t bridge_reset_reason(void);   // main.c: bwp_reset_t of this boot, for STATUS

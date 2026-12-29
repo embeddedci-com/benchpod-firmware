@@ -40,6 +40,7 @@ enum {
     BWP_OTA_ABORT = 0x0B,
     BWP_PAIR = 0x0C,
     BWP_SET_ID_CERT = 0x0D,  // bridge 0.1.3+: store the identity certificate (ID_CERT), signed
+    BWP_SET_MODE = 0x0E,       // MODE: takes effect at the restart that follows (bridge 0.1.10+)
 };
 
 // TLV tags
@@ -80,6 +81,7 @@ enum {
     BWP_T_ID_PUB = 0x20,       // 32 bytes, the bridge's Ed25519 identity key (HELLO, PAIR answer)
     BWP_T_ID_CERT = 0x21,      // 128 bytes, its certificate (PAIR answer, SET_ID_CERT)
     BWP_T_ID_SIG = 0x22,       // 64 bytes, the identity key's signature over the transcript (PAIR answer)
+    BWP_T_MODE = 0x23,         // u8, bwp_mode_t (HELLO, SET_MODE; bridge 0.1.10+)
 };
 
 // Why the bridge booted (BWP_T_RESET), from ESP-IDF's esp_reset_reason().
@@ -93,6 +95,14 @@ typedef enum {
     BWP_RESET_BROWNOUT = 6,   // the supply dipped
     BWP_RESET_OTHER = 7,
 } bwp_reset_t;
+
+// What the bridge is for (BWP_T_MODE).
+typedef enum {
+    BWP_MODE_NONE = 0,        // not sent: older firmware, or a bridge that only works with a pod
+    BWP_MODE_POD = 1,         // carries only the traffic of the pod it is paired with
+    BWP_MODE_GENERIC = 2,     // a normal bridge for everything on its Ethernet port
+    BWP_MODE_UNDECIDED = 3,   // the first cable decides
+} bwp_mode_t;
 
 // The EMC test build's radio (BWP_T_EMC).
 typedef enum {
@@ -115,6 +125,7 @@ enum {
     BWP_F_PENDING_VERIFY = 0x10,  // running a new OTA image that the pod has not confirmed yet
     BWP_F_PAIRED = 0x20,       // a pod's key is stored: requests must carry COUNTER + AUTH
     BWP_F_IDENTITY = 0x40,     // a valid identity certificate is stored (bridge 0.1.3+)
+    BWP_F_SETUP = 0x80,        // phone setup is open, the station is idle (bridge 0.1.10+)
 };
 
 typedef enum {
@@ -131,7 +142,7 @@ typedef enum {
     BWP_E_OTA_WRONG_IMAGE = 10,
     BWP_E_NOT_PAIRED = 11,      // the request needs a paired bridge: send PAIR first
     BWP_E_AUTH = 12,            // missing or wrong AUTH, or a replayed COUNTER (response has NONCE)
-    BWP_E_ALREADY_PAIRED = 13,  // PAIR without valid AUTH while paired: press PAIR on the bridge
+    BWP_E_ALREADY_PAIRED = 13,  // PAIR without valid AUTH while paired: hold PAIR on the bridge
 } bwp_result_t;
 
 typedef enum {
@@ -257,6 +268,7 @@ typedef struct {
     uint8_t nonce[BWP_NONCE_LEN];
     uint8_t bridge_pub[32]; // sent when flags has BWP_F_PAIRED: the pod recomputes the key from it
     const uint8_t *id_pub;  // the bridge's identity key (32 bytes), NULL: not sent
+    uint8_t mode;           // bwp_mode_t, 0: not sent
 } bwp_hello_t;
 
 typedef struct {

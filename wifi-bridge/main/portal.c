@@ -1,6 +1,8 @@
+#include <errno.h>
 #include <unistd.h>
 #include <stdlib.h>
-// Setup runs on an isolated, WPA2-protected AP for five minutes. The LAN
+// Setup runs on an isolated, WPA2-protected AP: until the bridge has settings, or for five minutes when it
+// has (mode.c). The LAN
 // server has no configuration routes and never handles passwords.
 #include <stdio.h>
 #include <string.h>
@@ -9,27 +11,101 @@
 #include "fwsig.h"
 #include "uplink.h"
 #include "management.h"
+#include "mode.h"
 #include "esp_http_server.h"
 #include "esp_netif.h"
 #include "esp_random.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_app_desc.h"
+#include "esp_event.h"
+#include "esp_system.h"
 #include "lwip/sockets.h"
 
-static char nonce[33];
-static bool failed;
-static int64_t deadline;
-static const char page[] =
-    "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-    "<title>BenchPod Bridge</title><style>body{background:#eff4f7;color:#12263c;font:16px/1.5 "
-    "system-ui;margin:6vh auto;padding:20px;max-width:460px}"
-    "main{background:white;border-radius:18px;padding:24px}h1{font-size:25px}small{color:#16635e;font-weight:"
-    "bold}"
-    "input,select,button{box-sizing:border-box;display:block;width:100%;padding:12px;border:1px solid "
-    "#a8bbc7;border-radius:9px;margin:5px 0 16px;font:inherit}"
-    "button{color:white;background:#006d65;border:none}p{font-size:15px}code{font-size:13px}</"
-    "style><main><small>EmbeddedCI &nbsp; / &nbsp; BenchPod</small>";
+static char nonce[33], setup_ssid[33];
+static uint8_t failed;      // SETUP_*: why the last settings did not work
+static const char *lost;    // ... and their network
+static httpd_handle_t setup_server;
+static volatile bool dns_stop;
+static volatile uint16_t left_reason;  // why the last phone left, 0: none has
+static volatile int left_link_s;       // how long Ethernet had a link then, -1: no link
+static void last_phone(httpd_req_t *r);
+
+// What the phone asked for by itself after it joined, for the setup page: an iPhone shows its sign-in sheet only
+// after such a request, and the bridge has no log. The first ones count. Only the HTTP server's task uses the list.
+static volatile uint32_t joined_ms;
+static volatile uint8_t asked[3];  // DNS queries for captive.apple.com: A, AAAA, others (HTTPS)
+static struct {
+    uint16_t after_s;
+    bool apple;
+    char host[32], path[32];
+} probes[6];
+static unsigned n_probes;
+static uint32_t probes_from;
+// One look for every page. Nothing from outside: a phone here has no internet. 17 px, because iOS zooms into
+// smaller fields.
+static const char head[] =
+    "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+    "<title>BenchPod Bridge</title><style>*{box-sizing:border-box}"
+    "body{background:#eff4f7;color:#12263c;font:17px/1.5 system-ui,sans-serif;margin:0 auto;padding:16px;"
+    "max-width:480px}main{background:#fff;border-radius:16px;padding:20px}h1{font-size:26px;line-height:1.25;"
+    "margin:4px 0 12px;overflow-wrap:anywhere}p{margin:0 0 16px}.brand{color:#16635e;font-weight:bold;font-size:15px}"
+    "label,.label{display:block;font-weight:600;margin-top:16px}"
+    "input,select{display:block;width:100%;min-height:50px;padding:10px 12px;border:1px solid #6f8796;"
+    "border-radius:10px;margin-top:6px;font:inherit;color:inherit;background:#fff}"
+    ".check{display:flex;align-items:center;min-height:48px;margin:0;font-weight:normal}"
+    ".check input{width:26px;height:26px;min-height:0;margin:0 12px 0 0;accent-color:#006d65}"
+    "button,.button{display:block;width:100%;min-height:54px;padding:13px;margin-top:20px;border:0;border-radius:10px;"
+    "background:#006d65;color:#fff;font:600 18px/1.5 system-ui,sans-serif;text-align:center;text-decoration:none}"
+    "button.second{background:#fff;color:#006d65;border:2px solid #006d65}"
+    ".link,summary{display:block;padding:12px 0;color:#006d65;cursor:pointer}summary{display:list-item}"
+    ".bad{background:#fdecea;border:2px solid #b3261e;border-radius:12px;padding:14px;margin:0 0 16px;color:#7a1610}"
+    ".bad b{display:block;font-size:20px;line-height:1.3;overflow-wrap:anywhere}"
+    ".missing{color:#b3261e;font-weight:600;margin:6px 0 0}.missing:empty{display:none}"
+    ".wrong{border:2px solid #b3261e}.log{font:13px/1.5 ui-monospace,monospace;overflow-wrap:anywhere}"
+    "</style><main><div class=brand>EmbeddedCI BenchPod</div>";
+
+// The phone can vanish in the middle of a page. Then nothing more is sent: each try could block for seconds.
+static bool gone;
+static void put(httpd_req_t *r, const char *s)
+{
+    if (!gone)
+        gone = httpd_resp_sendstr_chunk(r, s) != ESP_OK;
+}
+static void put_text(httpd_req_t *r, const char *text)
+{
+    char escaped[32 * 6 + 1];
+    bu_html_escape(text, escaped, sizeof(escaped));
+    put(r, escaped);
+}
+static void begin(httpd_req_t *r)
+{
+    static char policy[220];  // the server keeps a pointer to it
+    gone = false;
+    snprintf(policy, sizeof(policy),
+             "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-%s'; connect-src 'self'; "
+             "form-action 'self'; frame-ancestors 'none'",
+             nonce);
+    httpd_resp_set_hdr(r, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(r, "Content-Security-Policy", policy);
+    put(r, head);
+}
+static esp_err_t end(httpd_req_t *r)
+{
+    put(r, "</main>");
+    return gone ? ESP_FAIL : httpd_resp_sendstr_chunk(r, NULL);
+}
+static esp_err_t refuse(httpd_req_t *r, const char *code, const char *title, const char *text)
+{
+    httpd_resp_set_status(r, code);
+    begin(r);
+    put(r, "<h1>Not saved</h1><div class=bad role=alert><b>");
+    put(r, title);
+    put(r, "</b>");
+    put(r, text);
+    put(r, "</div><a class=button href=/>Back to setup</a>");
+    return end(r);
+}
 
 static esp_err_t status(httpd_req_t *r)
 {
@@ -37,30 +113,33 @@ static esp_err_t status(httpd_req_t *r)
     uplink_snapshot(&m);
     wifi_ap_record_t ap;
     char line[360];
-    httpd_resp_sendstr_chunk(r, page);
+    begin(r);
     if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
         snprintf(line, sizeof(line),
-                 "<h1>Ethernet to Wi-Fi</h1>Wi-Fi %d dBm &middot; channel %u<br>Ethernet %s<p>Firmware %s<br>To "
+                 "<h1>Ethernet to Wi-Fi</h1><p>Wi-Fi %d dBm &middot; channel %u<br>Ethernet %s</p><p>Firmware %s<br>To "
                  "Wi-Fi %lu frames<br>To Ethernet %lu frames<br>Dropped or failed %lu</p><b>Recently seen "
                  "clients</b><br>",
                  ap.rssi, ap.primary, eth_link_up() ? "up" : "down", esp_app_get_description()->version,
                  (unsigned long)g_bridge.wifi_tx, (unsigned long)g_bridge.eth_tx,
                  (unsigned long)(g_bridge.drop_eth + g_bridge.wifi_tx_err + g_bridge.eth_tx_err));
-        httpd_resp_sendstr_chunk(r, line);
+        put(r, line);
         uint32_t now = esp_timer_get_time() / 1000000;
         for (int i = 0; i < MAT_CLIENTS; i++) {
             const mat_client_t *c = &m.clients[i];
             if (!c->ip[0] || now - c->seen > 3600)
                 continue;
-            snprintf(line, sizeof(line), "<code>%u.%u.%u.%u &middot; …%02X:%02X &middot; %lus ago</code><br>",
+            snprintf(line, sizeof(line), "<code class=log>%u.%u.%u.%u &middot; …%02X:%02X &middot; %lus ago</code><br>",
                      c->ip[0], c->ip[1], c->ip[2], c->ip[3], c->mac[4], c->mac[5],
                      (unsigned long)(now - c->seen));
-            httpd_resp_sendstr_chunk(r, line);
+            put(r, line);
         }
     }
-    httpd_resp_sendstr_chunk(
-        r, "<p>Hold PAIR for three seconds to change networks. This interrupts the uplink.</p></main>");
-    return httpd_resp_sendstr_chunk(r, NULL);
+    put(r, management_asked()
+               ? "<div class=bad style=margin-top:16px><b>A computer asks to pair with this bridge</b>A short press of "
+                 "PAIR allows it to manage the bridge. Do not press if it is not yours.</div>"
+               : "<p style=margin-top:16px>Press PAIR briefly to change the network. The bridge leaves this one "
+                 "meanwhile.</p>");
+    return end(r);
 }
 static bool local(httpd_req_t *r)
 {
@@ -76,117 +155,190 @@ static bool scan_failed;
 
 static void scan_networks(void)
 {
-    wifi_scan_config_t cfg = {.scan_type = WIFI_SCAN_TYPE_ACTIVE};
-    uint16_t count = sizeof(networks) / sizeof(networks[0]);
-    wifi_ap_record_t *aps = calloc(count, sizeof(*aps));
-    esp_err_t err = aps ? esp_wifi_scan_start(&cfg, true) : ESP_ERR_NO_MEM;
-    if (err == ESP_OK) {
-        err = esp_wifi_scan_get_ap_records(&count, aps);
-        esp_wifi_clear_ap_list();
-    }
-    scan_failed = err != ESP_OK;
+    static bwp_ap_t aps[BWP_SCAN_MAX_APS];  // the HTTP server's task, or before it runs
+    size_t count = 0;
+    bwp_result_t err = wifi_scan(aps, BWP_SCAN_MAX_APS, &count);
+    scan_failed = err != BWP_OK;
     if (!scan_failed) {
         n_networks = 0;
-        for (unsigned i = 0; i < count; ++i) {
-            // Bound string operations even for a full 32-byte SSID.
-            char name[sizeof(networks[0])] = {0};
-            _Static_assert(sizeof(aps[i].ssid) >= sizeof(name) - 1, "scan record SSID capacity");
-            memcpy(name, aps[i].ssid, sizeof(name) - 1);
-            if (!*name || strpbrk(name, "\r\n"))
-                continue;
-            unsigned j = 0;
-            while (j < n_networks && strcmp(networks[j], name))
-                ++j;
-            if (j == n_networks)
-                strlcpy(networks[n_networks++], name, sizeof(networks[0]));
-        }
+        for (size_t i = 0; i < count && n_networks < sizeof(networks) / sizeof(networks[0]); ++i)
+            if (!strpbrk(aps[i].ssid, "\r\n"))
+                strlcpy(networks[n_networks++], aps[i].ssid, sizeof(networks[0]));
     }
-    free(aps);
-    ESP_LOGI("setup", "Wi-Fi scan %s, %u distinct SSIDs", esp_err_to_name(err), n_networks);
+    ESP_LOGI("setup", "Wi-Fi scan %s, %u networks", scan_failed ? "failed" : "ok", n_networks);
 }
 
-static void network_option(httpd_req_t *r, const char *name)
+static void network_option(httpd_req_t *r, const char *name, bool selected)
 {
-    // The same escaped text is safe in a double-quoted value and the visible label.
-    char escaped[32 * 6 + 1], option[2 * sizeof(escaped) + 40];
-    char *out = escaped;
-    for (; *name; ++name) {
-        const char *entity = NULL;
-        switch (*name) {
-        case '&': entity = "&amp;"; break;
-        case '<': entity = "&lt;"; break;
-        case '>': entity = "&gt;"; break;
-        case '"': entity = "&quot;"; break;
-        }
-        if (entity) {
-            memcpy(out, entity, strlen(entity));
-            out += strlen(entity);
-        } else {
-            *out++ = *name;
-        }
+    // With a value: a browser would take double spaces out of the text.
+    put(r, selected ? "<option selected value=\"" : "<option value=\"");
+    put_text(r, name);
+    put(r, "\">");
+    put_text(r, name);
+    put(r, "</option>");
+}
+
+// What the settings below are for. The names are the ones the apps use.
+static const char *mode_text(void)
+{
+    if (mode_current() == MODE_POD)
+        return "<p><b>BenchPod mode:</b> only for the paired BenchPod.</p>";
+    if (mode_current() == MODE_GENERIC || autopair_shared())
+        return "<p><b>Generic mode:</b> for every device on the Ethernet port. On a switch, first unplug its other "
+               "uplink.</p>";
+    return "<p><b>Mode:</b> automatic, by what is on the Ethernet port. On a switch, first unplug its other uplink.</p>";
+}
+// The phone is only the way in for a generic bridge: a pod's bridge has never taken updates here.
+static bool has_firmware_update(void)
+{
+    uplink_config_t c;
+    bool have = mode_current() == MODE_GENERIC && mode_wifi(&c);
+    memset(&c, 0, sizeof(c));
+    return have;
+}
+
+static void remember(httpd_req_t *r, bool apple)
+{
+    uint32_t joined = joined_ms;
+    if (joined != probes_from)
+        n_probes = 0;
+    probes_from = joined;
+    if (n_probes == sizeof(probes) / sizeof(probes[0]))
+        return;
+    uint32_t after = ((uint32_t)(esp_timer_get_time() / 1000) - joined) / 1000;
+    probes[n_probes].after_s = after > UINT16_MAX ? UINT16_MAX : after;
+    probes[n_probes].apple = apple;
+    probes[n_probes].host[0] = 0;
+    httpd_req_get_hdr_value_str(r, "Host", probes[n_probes].host, sizeof(probes[0].host));  // cut if too long
+    strlcpy(probes[n_probes].path, r->uri, sizeof(probes[0].path));
+    n_probes++;
+}
+// Any other address: a phone that checks for internet, or its sign-in sheet. Apple's check speaks HTTP/1.0, which
+// has no chunks as the setup page uses, and may wait for the end of the connection. So it gets a short complete
+// answer without a redirect, and the connection is closed. Anything but Apple's "Success" means a sign-in page.
+static esp_err_t elsewhere(httpd_req_t *r)
+{
+    char agent[48] = "";
+    httpd_req_get_hdr_value_str(r, "User-Agent", agent, sizeof(agent));  // cut if too long
+    bool apple = strstr(agent, "CaptiveNetworkSupport") != NULL;
+    remember(r, apple);
+    httpd_resp_set_hdr(r, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(r, "Connection", "close");
+    if (!apple) {
+        httpd_resp_set_status(r, "302 Found");
+        httpd_resp_set_hdr(r, "Location", "http://192.168.4.1/");
     }
-    *out = 0;
-    snprintf(option, sizeof(option), "<option value=\"%s\">%s</option>", escaped, escaped);
-    httpd_resp_sendstr_chunk(r, option);
+    esp_err_t err = httpd_resp_sendstr(r, "<!doctype html><title>BenchPod Bridge</title>"
+                                          "<a href='http://192.168.4.1/'>Open http://192.168.4.1/</a>");
+    httpd_sess_trigger_close(r->handle, httpd_req_to_sockfd(r));
+    return err;
 }
 
 static esp_err_t form(httpd_req_t *r)
 {
-    if (!local(r)) {
-        httpd_resp_set_status(r, "302 Found");
-        httpd_resp_set_hdr(r, "Location", "http://192.168.4.1/");
-        return httpd_resp_sendstr(r, "Open http://192.168.4.1/");
-    }
-    httpd_resp_set_hdr(r, "Cache-Control", "no-store");
-    char policy[220];
-    snprintf(policy, sizeof(policy),
-             "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-%s'; connect-src 'self'; "
-             "form-action 'self'; frame-ancestors 'none'",
-             nonce);
-    httpd_resp_set_hdr(r, "Content-Security-Policy", policy);
-    httpd_resp_sendstr_chunk(r, page);
-    httpd_resp_sendstr_chunk(r, "<h1>Connect your bridge</h1>");
-    if (failed)
-        httpd_resp_sendstr_chunk(
-            r, "<p>Could not get a network address. Check the password, signal and router DHCP.</p>");
-    httpd_resp_sendstr_chunk(r, "<p>Connect one Ethernet device directly or several through a switch. "
-                                "If using a switch, disconnect its other uplink first.</p><form method=post action=/save><input type=hidden name=t value=");
-    httpd_resp_sendstr_chunk(r, nonce);
-    httpd_resp_sendstr_chunk(
-        r, "><label>2.4 GHz "
-           "network<select name=s><option value=''>Choose a network</option>");
+    if (!local(r))
+        return elsewhere(r);
     if (!strcmp(r->uri, "/rescan"))
         scan_networks();
-    for (unsigned i = 0; i < n_networks; ++i)
-        network_option(r, networks[i]);
-    httpd_resp_sendstr_chunk(r, "</select></label>");
-    if (scan_failed)
-        httpd_resp_sendstr_chunk(r, "<p>Scan failed. Try again or type the network name below.</p>");
-    else if (!n_networks)
-        httpd_resp_sendstr_chunk(r, "<p>No visible 2.4 GHz networks found.</p>");
-    httpd_resp_sendstr_chunk(
-        r, "<a href=/rescan>Scan again</a><details><summary>Enter a network manually</summary>"
-           "<label>Network name (overrides selection)<input name=other maxlength=32 autocomplete=off>"
-           "</label></details><label>Wi-Fi password<input name=w type=password maxlength=63 "
-           "autocomplete=new-password></label><button>Save and restart</button></form>");
-    if (uplink_can_update()) {
-        httpd_resp_sendstr_chunk(
-            r, "<details><summary>Signed firmware update</summary><input type=file id=image "
-               "accept=.bpu><button id=install>Install</button><p id=result></p></details><script nonce='");
-        httpd_resp_sendstr_chunk(r, nonce);
-        httpd_resp_sendstr_chunk(
-            r,
-            "'>document.getElementById('install').onclick=async function(){"
-            "const "
-            "f=document.getElementById('image').files[0],out=document.getElementById('result');if(!f)return;"
-            "this.disabled=true;out.textContent='Checking update…';try{const res=await "
-            "fetch('/"
-            "update',{method:'POST',headers:{'X-Setup':document.querySelector('[name=t]').value},body:f});"
-            "out.textContent=await res.text()}catch(e){out.textContent='Connection closed. Check the "
-            "firmware version.'}this.disabled=false}</script>");
+    begin(r);
+    put(r, "<h1>Connect your bridge</h1>");
+    if (failed) {
+        put(r, "<div class=bad role=alert><b>Could not join &quot;");
+        put_text(r, lost);
+        put(r, "&quot;</b>");
+        put(r, failed == SETUP_NOT_FOUND
+                   ? "The network was not found, or it does not use WPA2 or WPA3. Check its name, that it is a 2.4 GHz "
+                     "network, and that it is in range."
+               : failed == SETUP_NO_ADDRESS
+                   ? "The password was right, but the router gave the bridge no address. Check DHCP on the router."
+               : failed == SETUP_PASSWORD ? "Check the password and try again."
+                                          : "Check the password and the signal, and try again.");
+        put(r, "</div>");
     }
-    httpd_resp_sendstr_chunk(r, "</main>");
-    return httpd_resp_sendstr_chunk(r, NULL);
+    put(r, mode_text());
+    put(r, "<form id=f method=post action=/save novalidate><input type=hidden name=t value=");
+    put(r, nonce);
+    put(r, "><label for=s>Wi-Fi network (2.4 GHz)</label><select id=s name=s><option value=''>Choose a network</option>");
+    bool listed = false;
+    for (unsigned i = 0; i < n_networks; ++i) {
+        bool again = failed && !strcmp(networks[i], lost);
+        listed |= again;
+        network_option(r, networks[i], again);
+    }
+    put(r, "</select>");
+    if (scan_failed)
+        put(r, "<p class=missing>The scan failed. Scan again, or type the name.</p>");
+    else if (!n_networks)
+        put(r, "<p class=missing>No 2.4 GHz networks found. Scan again, or type the name.</p>");
+    put(r, "<p id=sm class=missing role=alert></p><a class=link href=/rescan>Scan again</a>");
+    bool typed = failed && !listed;
+    put(r, typed ? "<details open>" : "<details>");
+    put(r, "<summary>Type the network name</summary><label for=o>Network name</label><input id=o name=other maxlength=32 "
+           "autocomplete=off autocorrect=off autocapitalize=none spellcheck=false value=\"");
+    if (typed)
+        put_text(r, lost);
+    put(r, "\"></details><label for=w>Wi-Fi password</label><input id=w name=w type=password maxlength=63 "
+           "autocomplete=off autocorrect=off autocapitalize=none spellcheck=false>"
+           "<p id=wm class=missing role=alert></p>"
+           "<label class=check><input id=v type=checkbox>Show password</label>"
+           "<button>Connect</button></form><script nonce='");
+    put(r, nonce);
+    // The same limits as in save(), in bytes. iOS types curly quotes in a plain text field: no password has those.
+    put(r, "'>{const $=i=>document.getElementById(i),s=$('s'),o=$('o'),w=$('w'),size=t=>new TextEncoder().encode(t).length,"
+           "say=(e,m,t)=>{$(m).textContent=t;e.classList.toggle('wrong',!!t);return !t};"
+           "$('v').checked=false;$('v').onchange=e=>{w.type=e.target.checked?'text':'password'};"
+           "s.onchange=()=>{if(s.value)o.value='';say(s,'sm','')};o.oninput=()=>{if(o.value)s.value='';say(s,'sm','')};"
+           "w.oninput=()=>say(w,'wm','');"
+           "$('f').onsubmit=e=>{w.value=w.value.replace(/[\u2018\u2019]/g,\"'\").replace(/[\u201c\u201d]/g,'\"');"
+           "const n=size(w.value),"
+           "a=say(s,'sm',!s.value&&!o.value?'Choose a network, or type its name.':size(o.value)>32?"
+           "'The network name is too long.':''),"
+           "b=say(w,'wm',!n?'Enter the Wi-Fi password. Networks without one are not supported.':n<8?"
+           "'Too short: a Wi-Fi password has at least 8 characters.':n>63?"
+           "'Too long: a Wi-Fi password has at most 63 characters.':'');"
+           "if(!a||!b){e.preventDefault();(a?w:s).focus()}}}</script>");
+    if (has_firmware_update()) {
+        put(r, "<details><summary>Signed firmware update</summary><input type=file id=image "
+               "accept=.bpu><button class=second id=install>Install</button><p id=result></p></details><script nonce='");
+        put(r, nonce);
+        put(r, "'>document.getElementById('install').onclick=async function(){"
+               "const "
+               "f=document.getElementById('image').files[0],out=document.getElementById('result');if(!f)return;"
+               "this.disabled=true;out.textContent='Checking update…';try{const res=await "
+               "fetch('/"
+               "update',{method:'POST',headers:{'X-Setup':document.querySelector('[name=t]').value},body:f});"
+               "out.textContent=await res.text()}catch(e){out.textContent='Connection closed. Check the "
+               "firmware version.'}this.disabled=false}</script>");
+    }
+    put(r, "<details><summary>Details</summary><div class=log>");
+    last_phone(r);
+    put(r, "</div></details>");
+    return end(r);
+}
+
+static void last_phone(httpd_req_t *r)
+{
+    char line[220];
+    snprintf(line, sizeof(line), "Firmware %s<br>Free memory %lu, lowest %lu<br>",
+             esp_app_get_description()->version, (unsigned long)esp_get_free_heap_size(),
+             (unsigned long)esp_get_minimum_free_heap_size());
+    put(r, line);
+    snprintf(line, sizeof(line), "Apple check: DNS %u A, %u AAAA, %u other<br>", asked[0], asked[1],
+             asked[2]);
+    put(r, line);
+    for (unsigned i = 0; i < n_probes && probes_from == joined_ms; i++) {
+        char host[80], path[80];
+        bu_html_escape(probes[i].host, host, sizeof(host));
+        bu_html_escape(probes[i].path, path, sizeof(path));
+        snprintf(line, sizeof(line), "%u s%s: %s%s<br>", probes[i].after_s,
+                 probes[i].apple ? ", Apple check" : "", host, path);
+        put(r, line);
+    }
+    if (!left_reason)
+        return;
+    snprintf(line, sizeof(line), "Last phone left: reason %u, Ethernet link %d s<br>", left_reason,
+             left_link_s);
+    put(r, line);
 }
 
 static int hex(char c)
@@ -226,7 +378,7 @@ static esp_err_t save(httpd_req_t *r)
 {
     char body[512], token[33];
     if (!local(r) || r->content_len >= sizeof(body))
-        return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "Invalid request");
+        return refuse(r, HTTPD_400, "The form could not be read.", "Open setup again.");
     size_t n = 0;
     while (n < r->content_len) {
         int got = httpd_req_recv(r, body + n, r->content_len - n);
@@ -235,19 +387,27 @@ static esp_err_t save(httpd_req_t *r)
         n += got;
     }
     body[n] = 0;
-    if (esp_timer_get_time() >= deadline || !field(body, "t", token, sizeof(token)) || strcmp(token, nonce))
-        return httpd_resp_send_err(r, HTTPD_403_FORBIDDEN, "Reopen setup");
+    if (!mode_setup_open() || !field(body, "t", token, sizeof(token)) || strcmp(token, nonce))
+        return refuse(r, "403 Forbidden", "This page is out of date.", "The bridge has restarted since. Open setup again.");
     uplink_config_t c = {0};
     bool manual = field(body, "other", c.ssid, sizeof(c.ssid)) && c.ssid[0];
-    if ((!manual && !field(body, "s", c.ssid, sizeof(c.ssid))) || !c.ssid[0] ||
-        !field(body, "w", c.pass, sizeof(c.pass)) || strlen(c.pass) < 8)
-        return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST,
-                                   "Enter a network (1-32 bytes) and WPA2/WPA3 password (8-63 bytes).");
-    if (!uplink_save(&c))
-        return httpd_resp_send_err(r, HTTPD_500_INTERNAL_SERVER_ERROR, "Storage error");
-    httpd_resp_sendstr(r, "Restarting. Rejoin your normal Wi-Fi. If setup returns in a minute, reconnect to "
-                          "check your settings.");
-    vTaskDelay(pdMS_TO_TICKS(700));
+    if ((!manual && !field(body, "s", c.ssid, sizeof(c.ssid))) || !c.ssid[0])
+        return refuse(r, HTTPD_400, "The network is missing.", "Choose one, or type its name (at most 32 characters).");
+    if (!field(body, "w", c.pass, sizeof(c.pass)) || strlen(c.pass) < 8 || strlen(c.pass) > 63)
+        return refuse(r, HTTPD_400, "The password does not fit.", "A Wi-Fi password has 8 to 63 characters.");
+    if (!mode_phone_save(&c))
+        return refuse(r, HTTPD_500, "The bridge could not store the settings.", "Try again in a moment.");
+    begin(r);
+    put(r, "<h1>Joining &quot;");
+    put_text(r, c.ssid);
+    put(r, "&quot;</h1><p>The bridge restarts and joins this network now. Your phone goes back to its own Wi-Fi.</p>"
+           "<p><b>If it does not work:</b> after about a minute the network <b>");
+    put_text(r, setup_ssid);
+    put(r, "</b> shows up again. Connect to it once more and open http://192.168.4.1. The page then says what went wrong.</p>");
+    end(r);
+    memset(&c, 0, sizeof(c));
+    memset(body, 0, sizeof(body));
+    vTaskDelay(pdMS_TO_TICKS(1500));  // the phone has to draw the page before its network goes away
     board_reboot();
     return ESP_OK;
 }
@@ -268,7 +428,7 @@ static bool read_exact(httpd_req_t *r, uint8_t *p, size_t n)
 static esp_err_t update(httpd_req_t *r)
 {
     char token[33];
-    if (!local(r) || esp_timer_get_time() >= deadline || !uplink_can_update() ||
+    if (!local(r) || !has_firmware_update() ||
         httpd_req_get_hdr_value_str(r, "X-Setup", token, sizeof(token)) != ESP_OK || strcmp(token, nonce))
         return httpd_resp_send_err(r, HTTPD_403_FORBIDDEN, "Configure Ethernet to Wi-Fi first");
     return bridge_upload(r);
@@ -303,7 +463,7 @@ fail:
     return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "Bridge image incomplete or verification failed");
 }
 
-static void server(bool setup)
+static httpd_handle_t server(bool setup)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.max_open_sockets = setup ? 4 : 2;
@@ -320,75 +480,97 @@ static void server(bool setup)
         httpd_uri_t upload = {.uri = "/update", .method = HTTP_POST, .handler = update};
         ESP_ERROR_CHECK(httpd_register_uri_handler(h, &upload));
     }
+    return h;
 }
-void portal_status_start(void) { server(false); }
+void portal_status_start(void) { (void)server(false); }
 
-// Only answer a single uncompressed IN A question. Other query types
-// get an empty answer so phone connectivity probes can fall back to IPv4.
 static void dns(void *arg)
 {
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
     struct sockaddr_in addr = {.sin_family = AF_INET, .sin_port = htons(53), .sin_addr.s_addr = INADDR_ANY};
     if (fd < 0 || bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0)
         goto done;
-    for (;;) {
+    struct timeval wait = {.tv_sec = 1};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
+    while (!dns_stop) {
         uint8_t q[528];
         socklen_t len = sizeof(addr);
         int n = recvfrom(fd, q, 512, 0, (struct sockaddr *)&addr, &len);
-        if (n < 0)
+        if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
             break;
-        if (n < 17 || (q[2] & 0xf8) || q[4] || q[5] != 1)
+        uint16_t type;
+        size_t out = n > 0 ? bu_dns_answer(q, n, sizeof(q), &type) : 0;
+        if (!out)
             continue;
-        int i = 12;
-        while (i < n && q[i] && q[i] <= 63)
-            i += q[i] + 1;
-        if (i + 5 > n || q[i] || q[i + 3] || q[i + 4] != 1)
-            continue;
-        q[2] = 0x81;
-        q[3] = 0x80;
-        memset(q + 6, 0, 6);
-        n = i + 5;
-        if (q[i + 1] == 0 && q[i + 2] == 1) {
-            q[7] = 1;
-            const uint8_t ans[] = {0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 0, 0, 4, 192, 168, 4, 1};
-            memcpy(q + n, ans, sizeof(ans));
-            n += sizeof(ans);
-        }
-        sendto(fd, q, n, 0, (struct sockaddr *)&addr, len);
+        if (!strncasecmp((char *)q + 12, "\7captive\5apple\3com", 19))
+            asked[type == 1 ? 0 : type == 28 ? 1 : 2]++;
+        sendto(fd, q, out, 0, (struct sockaddr *)&addr, len);
     }
 done:
     if (fd >= 0)
         close(fd);
     vTaskDelete(NULL);
 }
-static void timeout(void *arg)
+// Phones leave a network without internet by themselves. Keep why and when, for the setup page: the
+// bridge has no other place to say it.
+static void phone_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
-    vTaskDelay(pdMS_TO_TICKS(300000));
-    while (ota_active())
-        vTaskDelay(pdMS_TO_TICKS(1000));
-    if (arg)
-        board_reboot();
-    esp_wifi_stop();
-    vTaskDelete(NULL);
+    int64_t link = eth_link_since();
+    int link_s = link ? (int)((esp_timer_get_time() - link) / 1000000) : -1;
+    if (id == WIFI_EVENT_AP_STACONNECTED) {
+        asked[0] = asked[1] = asked[2] = 0;
+        joined_ms = esp_timer_get_time() / 1000;
+        ESP_LOGI("setup", "a phone joined, Ethernet link %d s", link_s);
+    } else {
+        left_reason = ((wifi_event_ap_stadisconnected_t *)data)->reason;
+        left_link_s = link_s;
+        ESP_LOGI("setup", "a phone left, reason %u, Ethernet link %d s", left_reason, link_s);
+    }
 }
-void portal_start(const char *secret, const char *suffix, bool retry)
+int portal_phones(void)
 {
-    failed = retry;
+    wifi_sta_list_t list = {0};
+    return esp_wifi_ap_get_sta_list(&list) == ESP_OK ? list.num : -1;
+}
+
+// wifi_start has the station running, without a network. The scan comes first: it takes the radio off
+// the setup network's channel.
+void portal_start(uint8_t why, const char *ssid)
+{
+    failed = why;
+    lost = ssid;
+    ESP_ERROR_CHECK(esp_netif_init());
     esp_netif_create_default_wifi_ap();
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_AP_STACONNECTED, phone_event, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_AP_STADISCONNECTED, phone_event, NULL));
+    for (int i = 0; i < 4; i++)
+        snprintf(nonce + i * 8, 9, "%08lx", (unsigned long)esp_random());
+    // The station may still be starting.
+    for (int i = 0; i < 10 && (scan_networks(), scan_failed); i++)
+        vTaskDelay(pdMS_TO_TICKS(200));
     wifi_config_t cfg = {0};
-    snprintf((char *)cfg.ap.ssid, sizeof(cfg.ap.ssid), "BenchPod-Setup-%.6s", suffix);
-    strlcpy((char *)cfg.ap.password, secret, sizeof(cfg.ap.password));
+    snprintf(setup_ssid, sizeof(setup_ssid), "BenchPod-Setup-%.6s", mode_label() + 4);
+    strlcpy((char *)cfg.ap.ssid, setup_ssid, sizeof(cfg.ap.ssid));
+    strlcpy((char *)cfg.ap.password, mode_label() + 10, sizeof(cfg.ap.password));
     cfg.ap.authmode = WIFI_AUTH_WPA2_PSK;
     cfg.ap.max_connection = 1;
     cfg.ap.channel = 1;
+    // Stopped meanwhile: the network must not appear with the driver's defaults, which are open.
+    ESP_ERROR_CHECK(esp_wifi_stop());
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &cfg));
     ESP_ERROR_CHECK(esp_wifi_start());
-    for (int i = 0; i < 4; i++)
-        snprintf(nonce + i * 8, 9, "%08lx", (unsigned long)esp_random());
-    scan_networks();
-    deadline = esp_timer_get_time() + 300000000LL;
-    server(true);
+    setup_server = server(true);
     xTaskCreate(dns, "setup_dns", 3072, NULL, 4, NULL);
-    xTaskCreate(timeout, "setup_timeout", 3072, uplink_can_update() ? nonce : NULL, 4, NULL);
+    ESP_LOGI("setup", "phone setup open, heap %lu", (unsigned long)esp_get_free_heap_size());
+}
+
+// The pod sent the settings: the station needs the radio. Not from the HTTP server's own task.
+void portal_close(void)
+{
+    if (setup_server)
+        httpd_stop(setup_server);
+    setup_server = NULL;
+    dns_stop = true;
+    esp_wifi_set_mode(WIFI_MODE_STA);
 }

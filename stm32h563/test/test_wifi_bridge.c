@@ -49,6 +49,8 @@ typedef struct {
     uint32_t trial_until;   /* with rollback: when the trial ends without a confirmation */
     int data_frames;
     uint8_t reset, emc;     /* STATUS: BWP_T_RESET, BWP_T_EMC (0: not sent) */
+    uint8_t mode;           /* HELLO: BWP_T_MODE (0: not sent) */
+    bool setup;             /* HELLO: phone setup is open */
     /* identity (bwp_id.h) */
     uint8_t id_sk[64], id_pub[32], cert[128];
     bool has_cert;
@@ -111,7 +113,8 @@ static void sim_hello(void)
 {
     bwp_hello_t h = {.fw_version = sim.fw, .hw_rev = "A", .state = sim.state,
                      .flags = (uint8_t)(BWP_F_ETH_LINK | BWP_F_POD_KNOWN | (sim.pair.paired ? BWP_F_PAIRED : 0) |
-                                        (sim.pending ? BWP_F_PENDING_VERIFY : 0))};
+                                        (sim.pending ? BWP_F_PENDING_VERIFY : 0) | (sim.setup ? BWP_F_SETUP : 0)),
+                     .mode = sim.mode};
     memcpy(h.bridge_mac, BRIDGE, 6);
     memcpy(h.pod_mac, POD, 6);
     memcpy(h.nonce, sim.pair.nonce, BWP_NONCE_LEN);
@@ -907,6 +910,24 @@ int main(void)
     CHECK(info.have_status && info.rssi == -58 && info.counters.eth_rx == 1234);
     CHECK(strcmp(info.fw_version, "0.1.0") == 0);
 
+    /* The bridge's mode comes with every HELLO, and goes when the bridge no longer says it. */
+    CHECK(info.mode == BWP_MODE_NONE && !wb_mode_str(info.mode) && !(info.hello_flags & BWP_F_SETUP));
+    sim.mode = BWP_MODE_GENERIC;
+    sim.setup = true;
+    run(3000);
+    wb_get_info(&pod, now_ms, &info);
+    CHECK(info.paired && strcmp(wb_mode_str(info.mode), "generic") == 0 && (info.hello_flags & BWP_F_SETUP));
+    sim.mode = BWP_MODE_POD;
+    sim.setup = false;
+    run(3000);
+    wb_get_info(&pod, now_ms, &info);
+    CHECK(strcmp(wb_mode_str(info.mode), "pod") == 0 && !(info.hello_flags & BWP_F_SETUP));
+    CHECK(!wb_mode_str(BWP_MODE_UNDECIDED) && !wb_mode_str(200));
+    sim.mode = BWP_MODE_NONE;
+    run(3000);
+    wb_get_info(&pod, now_ms, &info);
+    CHECK(info.mode == BWP_MODE_NONE);
+
     /* A caller's SET_WIFI: signed, the passphrase sealed, answered, the signed answer accepted. */
     CHECK(call_set_wifi("lab net", "correct horse") == WB_REQ_DONE);
     CHECK(wb_request_reply(&pod)->result == BWP_OK);
@@ -1093,6 +1114,20 @@ int main(void)
     CHECK(wb_request_reply(&pod)->result == BWP_E_AUTH);
     CHECK(strstr(wb_request_reply(&pod)->message, "press PAIR") != NULL);
     wb_request_release(&pod);
+    static const struct { const char *fw, *how; } button[] = {
+        {"0.1.9", "press PAIR on the bridge"}, {"0.1.9-emc", "press PAIR on the bridge"}, {"0.1.10", "hold PAIR there for 10 s"},
+        {"0.1.10-emc", "hold PAIR there for 10 s"}, {"0.2.0", "hold PAIR there for 10 s"}, {"1.0.0", "hold PAIR there for 10 s"}};
+    char was_fw[sizeof(sim.fw)];
+    strcpy(was_fw, sim.fw);
+    for (size_t i = 0; i < sizeof(button) / sizeof(button[0]); i++) {
+        strcpy(sim.fw, button[i].fw);
+        run(2100);  /* its next HELLO */
+        CHECK(call(BWP_STATUS, NULL, 0, 1000) == WB_REQ_DONE);
+        CHECK(strstr(wb_request_reply(&pod)->message, button[i].how) != NULL);
+        wb_request_release(&pod);
+    }
+    strcpy(sim.fw, was_fw);
+    run(2100);
     wb_get_info(&pod, now_ms, &info);
     CHECK(!info.paired && info.problem != NULL);
     /* ...until PAIR is pressed there. */

@@ -9,6 +9,8 @@
 
 #include "bridge.h"
 #include "bridge_util.h"
+#include "mode.h"
+#include "uplink.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_mac.h"
@@ -60,6 +62,16 @@ static int64_t s_retry_at;  // esp_timer time in us, 0: none
 static int64_t s_park_at;   // same, 0: none
 static bool s_parked;
 
+// The setup network needs the radio: no joining, no MAC change and no parking (all three would stop it).
+static bool held(void)
+{
+#if CONFIG_BRIDGE_SWITCH
+    return mode_setup_open();
+#else
+    return false;
+#endif
+}
+
 static void post(ev_kind_t kind, uint16_t reason)
 {
     ev_t ev = {.kind = kind, .reason = reason};
@@ -87,7 +99,7 @@ void wifi_creds_changed(void)
 {
     __atomic_add_fetch(&s_creds_gen, 1, __ATOMIC_SEQ_CST);
     // Before SET_WIFI is answered: a STATUS right behind it must not report the old network's result.
-    if (creds_present()) {
+    if (creds_present() && !held()) {
         set_state(BWP_ST_JOINING);
     }
     post(EV_APPLY, 0);
@@ -100,6 +112,11 @@ bool wifi_is_connected(void)
 
 uint8_t wifi_state(void)
 {
+#if CONFIG_BRIDGE_SWITCH
+    if (uplink_active()) {
+        return uplink_state();
+    }
+#endif
     return s_state;
 }
 
@@ -178,7 +195,7 @@ static void apply(void)
     size_t ssid_len;
     uint8_t pod[6];
 
-    if (!creds_load(ssid, &ssid_len, pass)) {
+    if (held() || !creds_load(ssid, &ssid_len, pass)) {
         leave();
         s_retry_at = 0;
         set_state(BWP_ST_UNCONFIGURED);
@@ -254,7 +271,7 @@ static void do_scan(scan_req_t *r)
 {
     r->n = 0;
     r->result = BWP_E_INTERNAL;
-    if (!s_started) {
+    if (!s_started && !uplink_active()) {
         return;
     }
     // A connect attempt in progress blocks scanning: drop it, resume after the scan.
@@ -344,8 +361,10 @@ static void wifi_task(void *arg)
         if (xQueueReceive(s_q, &ev, wait) != pdTRUE) {
             int64_t now = esp_timer_get_time();
             if (s_park_at && now >= s_park_at) {
-                s_park_at = 0;
-                park();
+                s_park_at = held() ? now + (int64_t)POD_GONE_PARK_MS * 1000 : 0;
+                if (!s_park_at) {
+                    park();
+                }
             }
             if (s_retry_at && now >= s_retry_at) {
                 s_retry_at = 0;
@@ -425,6 +444,14 @@ bwp_result_t wifi_scan(bwp_ap_t *aps, size_t max, size_t *n)
         return BWP_E_UNSUPPORTED;  // the station never started: the radio runs the EMC test
     }
 #endif
+#if CONFIG_BRIDGE_SWITCH
+    if (uplink_active()) {  // uplink.c runs the station: only the control task scans here
+        scan_req_t u = {.aps = aps, .max = max};
+        do_scan(&u);
+        *n = u.n;
+        return u.result;
+    }
+#endif
     if (xSemaphoreTake(s_scan_lock, 0) != pdTRUE) {
         return BWP_E_BUSY;
     }
@@ -445,6 +472,12 @@ bwp_result_t wifi_scan(bwp_ap_t *aps, size_t max, size_t *n)
 
 void wifi_fill_status(bwp_status_t *s)
 {
+#if CONFIG_BRIDGE_SWITCH
+    if (uplink_active()) {
+        uplink_fill_status(s);
+        return;
+    }
+#endif
     size_t ssid_len;
     char pass[65];
     if (creds_load(s->ssid, &ssid_len, pass)) {
@@ -474,7 +507,7 @@ esp_err_t wifi_start(void)
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, NULL));
     esp_read_mac(s_sta_mac, ESP_MAC_WIFI_STA);  // factory MAC until the pod's is known (scans only)
 
-    s_state = creds_present() ? BWP_ST_WAIT_POD : BWP_ST_UNCONFIGURED;
+    s_state = creds_present() && !held() ? BWP_ST_WAIT_POD : BWP_ST_UNCONFIGURED;
     xTaskCreate(wifi_task, "wifi_ctl", 4096, NULL, 5, NULL);
     return esp_wifi_start();
 }

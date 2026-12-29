@@ -1,25 +1,26 @@
 #include <stdio.h>
-// Standalone factory personality. The setup AP and uplink never run together.
+// The generic bridge. The setup AP and the uplink never run together.
 #include <string.h>
 #include "uplink.h"
 #include "advertise.h"
 #include "bridge.h"
+#include "bridge_util.h"
+#include "mode.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
-#include "esp_partition.h"
 #include "esp_private/wifi.h"
 #include "esp_timer.h"
-#include "nvs.h"
 
 static mat_t map;
 static bool active, management_ready;
-static volatile bool on_trial;  // manage() still has to commit or drop the "trial" settings
 static volatile bool online, leased;
 static esp_netif_t *sta;
-static nvs_handle_t store;
+static uplink_config_t config;  // without the password
+static volatile uint16_t reason;
 static uint32_t seconds(void) { return esp_timer_get_time() / 1000000; }
 bool uplink_active(void) { return active; }
+bool uplink_online(void) { return online; }
 
 void uplink_reset_map(void)
 {
@@ -86,38 +87,12 @@ static void event(void *arg, esp_event_base_t base, int32_t id, void *data)
     } else if (id == WIFI_EVENT_STA_DISCONNECTED) {
         online = leased = false;
         uplink_reset_map();
-        ESP_LOGW("switch", "Disconnected (%d)", ((wifi_event_sta_disconnected_t *)data)->reason);
+        reason = ((wifi_event_sta_disconnected_t *)data)->reason;
+        ESP_LOGW("switch", "Disconnected (%d)", reason);
     }
+    control_notify();
 }
 
-static void request_setup(bool failed)
-{
-    ESP_ERROR_CHECK(nvs_set_u8(store, "open", failed ? 2 : 1));
-    ESP_ERROR_CHECK(nvs_commit(store));
-    board_reboot();
-}
-static bool provisioned;
-void uplink_setup(void)
-{
-    if (provisioned && !ota_active())
-        request_setup(false);
-}
-void uplink_clear(void)
-{
-    ESP_ERROR_CHECK(nvs_erase_all(store));
-    request_setup(false);
-}
-bool uplink_on_trial(void) { return on_trial; }
-// Everything the phone setup stored. Without "open" the next boot is an unconfigured one: it waits
-// for a pod first (uplink_wait_for_pod), then opens phone setup.
-bool uplink_erase(void)
-{
-    return nvs_erase_all(store) == ESP_OK && nvs_commit(store) == ESP_OK;
-}
-bool uplink_save(const uplink_config_t *c)
-{
-    return nvs_set_blob(store, "trial", c, sizeof(*c)) == ESP_OK && nvs_commit(store) == ESP_OK;
-}
 static void manage(void *arg)
 {
     bool trial = arg != NULL;
@@ -126,118 +101,79 @@ static void manage(void *arg)
         if (online && leased && management_ready && ota_pending_verify())
             ota_confirm_self();
         if (trial && online && leased) {
-            uplink_config_t c;
-            size_t n = sizeof(c);
-            ESP_ERROR_CHECK(nvs_get_blob(store, "trial", &c, &n));
-            ESP_ERROR_CHECK(nvs_set_blob(store, "saved", &c, n));
-            ESP_ERROR_CHECK(nvs_erase_key(store, "trial"));
-            ESP_ERROR_CHECK(nvs_commit(store));
-            trial = on_trial = false;
+            mode_trial_result(true);
+            trial = mode_on_trial();
         }
-        if (trial && seconds() - start >= 60) {
-            ESP_ERROR_CHECK(nvs_erase_key(store, "trial"));
-            request_setup(true);
-        }
+        // Joined late: the router still gets time to answer. The bootloader's own limit is 120 s.
+        if (trial && seconds() - start >= (online ? 80 : 60))
+            mode_trial_result(false);
         if (!online)
             esp_wifi_connect();
         vTaskDelay(pdMS_TO_TICKS(5000));
     }
 }
-static bool load(const char *key, uplink_config_t *c)
+// ---- what the pod asks about, when this bridge knows one (control.c by way of wifi.c)
+uint8_t uplink_state(void)
 {
-    size_t n = sizeof(*c);
-    return nvs_get_blob(store, key, c, &n) == ESP_OK && n == sizeof(*c) && c->ssid[0] && !c->ssid[32] &&
-           !c->pass[63] && strlen(c->pass) >= 8;
-}
-bool uplink_can_update(void)
-{
-    uplink_config_t c;
-    return load("saved", &c);
+    if (online)
+        return leased ? BWP_ST_CONNECTED : BWP_ST_JOINING;
+    return bu_state_for_reason(reason);
 }
 
-// Give a directly connected pod several HELLO intervals to complete pairing.
-// Only a successful pairing counts. Ordinary Ethernet traffic is irrelevant.
-static void wait_for_pair(void *arg)
+void uplink_fill_status(bwp_status_t *s)
 {
-    unsigned waiting = 0;
-    for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
-        if (control_paired() || ota_active() || ota_pending_verify()) {
-            waiting = 0;
-        } else if (++waiting >= 12) {
-            ESP_LOGI("setup", "No pod paired, starting phone setup");
-            request_setup(false);
-        }
+    strlcpy(s->ssid, config.ssid, sizeof(s->ssid));
+    s->reason = (uint8_t)reason;
+    wifi_ap_record_t ap;
+    if (online && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+        s->channel = ap.primary;
+        s->rssi = ap.rssi;
+        memcpy(s->bssid, ap.bssid, 6);
     }
 }
 
-void uplink_wait_for_pod(void)
+void uplink_start(void)
 {
-    if (!provisioned)
-        return;
-    if (xTaskCreate(wait_for_pair, "auto_setup", 3072, NULL, 3, NULL) != pdPASS)
-        ESP_LOGE("setup", "Unable to start automatic setup timer");
-}
-
-bool uplink_boot(void)
-{
-    // An app update cannot add a setup partition or issue a per-device QR label.
-    const esp_partition_t *part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, 0x40, "setup");
-    char label[31] = {0};
-    if (!part || esp_partition_read(part, 0, label, 30) != ESP_OK || memcmp(label, "BPS1", 4) ||
-        strspn(label + 4, "0123456789abcdef") != 26)
-        return false;
-    provisioned = true;
-    ESP_ERROR_CHECK(nvs_open("uplink", NVS_READWRITE, &store));
-    uint8_t open = 0, key[BWP_KEY_LEN], pub[32];
-    nvs_get_u8(store, "open", &open);
-    if (open) {
-        ESP_ERROR_CHECK(nvs_erase_key(store, "open"));
-        ESP_ERROR_CHECK(nvs_commit(store));
-    }
-    uplink_config_t c = {0};
-    bool trial = load("trial", &c);
-    bool saved = trial || load("saved", &c);
-    // A saved phone configuration keeps its own uplink even if a pod is
-    // subsequently attached to the switch. Never expose pod credentials.
-    if (pairkey_load(key, pub) || (!open && !saved))
-        return false;
     active = true;
+    bool trial = mode_on_trial();
     ESP_ERROR_CHECK(esp_netif_init());
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&init));
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
     ESP_ERROR_CHECK(esp_wifi_set_country_code(CONFIG_BRIDGE_COUNTRY, false));
-    if (open || !saved) {
-        portal_start(label + 10, label + 4, open == 2);
-        return true;
-    }
     sta = esp_netif_create_default_wifi_sta();
     char host[32];
-    snprintf(host, sizeof(host), "benchpod-bridge-%.6s", label + 4);
+    snprintf(host, sizeof(host), "benchpod-bridge-%.6s", mode_label() + 4);
     ESP_ERROR_CHECK(esp_netif_set_hostname(sta, host));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED, event, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, event, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, event, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_LOST_IP, event, NULL));
     wifi_config_t cfg = {0};
-    memcpy(cfg.sta.ssid, c.ssid, strlen(c.ssid));
-    memcpy(cfg.sta.password, c.pass, strlen(c.pass));
-    cfg.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+    mode_wifi(&config);
+    memcpy(cfg.sta.ssid, config.ssid, strlen(config.ssid));
+    memcpy(cfg.sta.password, config.pass, strlen(config.pass));
+    memset(config.pass, 0, sizeof(config.pass));
+    cfg.sta.threshold.authmode = cfg.sta.password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
     cfg.sta.pmf_cfg.capable = true;
     cfg.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_get_mac(WIFI_IF_STA, map.station));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &cfg));
-    ESP_ERROR_CHECK(eth_start());
+    memset(&cfg, 0, sizeof(cfg));
     ESP_ERROR_CHECK(esp_wifi_start());
     // The USB-powered uplink must receive downstream frames between DTIM beacons.
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
+    // The pod's control channel: for the pod it is paired with, or while the first cable decides. A
+    // generic bridge that knows no pod does not say HELLO.
+    uint8_t key[BWP_KEY_LEN], pub[32];
+    if (pairkey_load(key, pub) || mode_current() == MODE_UNDECIDED)
+        control_start();  // after Wi-Fi: esp_random() needs the radio
+    memset(key, 0, sizeof(key));
+    ESP_ERROR_CHECK(eth_start());
     portal_status_start();
-    on_trial = trial;  // before the management server can take a reset
     management_ready = management_start();
     if (management_ready)
         advertise_bridge(host);
     xTaskCreate(manage, "uplink", 4096, trial ? &map : NULL, 4, NULL);
-    return true;
 }

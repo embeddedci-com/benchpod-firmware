@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "bridge.h"
+#include "mode.h"
 #include "bridge_util.h"
 #include "driver/uart.h"
 #include "driver/uart_vfs.h"
@@ -117,6 +118,15 @@ static void cmd_scan(void)
     ok();
 }
 
+static esp_err_t set_wifi(const char *ssid, size_t len, const char *pass)
+{
+#if CONFIG_BRIDGE_SWITCH
+    return mode_set_wifi(ssid, len, pass) == BWP_OK ? ESP_OK : ESP_FAIL;
+#else
+    return bridge_set_wifi(ssid, len, pass);
+#endif
+}
+
 static void cmd_set_wifi(int argc, char **argv)
 {
     if (argc < 2 || argc > 3) {
@@ -131,7 +141,7 @@ static void cmd_set_wifi(int argc, char **argv)
         err("bad-request: passphrase must be empty, 8-63 printable ASCII or 64 hex digits", NULL);
     } else if (ota_active()) {
         err("busy: OTA in progress", NULL);
-    } else if (bridge_set_wifi(argv[1], ssid_len, pass) != ESP_OK) {
+    } else if (set_wifi(argv[1], ssid_len, pass) != ESP_OK) {
         err("storage", NULL);
     } else {
         ok();
@@ -203,8 +213,7 @@ static void cmd_help(void)
            "set-wifi <ssid> [pass]      store credentials and connect (quote values with spaces)\n"
            "clear-wifi                  erase credentials and disconnect\n"
            "reboot                      restart the bridge\n"
-           "factory-reset               erase credentials and pairing, restart\n"
-           "unpair                      forget the paired pod (same as the PAIR button)\n"
+           "factory-reset               erase credentials, pairings and the mode, restart (same as holding PAIR)\n"
            "identity                    the identity key (hex) and whether a certificate is stored\n"
            "id-cert <hex>               store the identity certificate (256 hex digits)\n"
            "log on|off                  show or hide log lines\n"
@@ -248,14 +257,23 @@ static void execute(char *line)
     } else if (strcmp(c, "set-wifi") == 0) {
         cmd_set_wifi(argc, argv);
     } else if (strcmp(c, "clear-wifi") == 0) {
+#if CONFIG_BRIDGE_SWITCH
+        mode_clear_wifi() == ESP_OK ? ok() : err("storage", NULL);
+        if (mode_labelled()) {
+            mode_restart_soon();
+        } else {
+            wifi_creds_changed();
+        }
+#else
         bridge_clear_wifi() == ESP_OK ? ok() : err("storage", NULL);
+#endif
     } else if (strcmp(c, "reboot") == 0) {
         ok();
         fflush(stdout);
         vTaskDelay(pdMS_TO_TICKS(100));
         board_reboot();
     } else if (strcmp(c, "factory-reset") == 0) {
-        creds_clear() == ESP_OK && pairkey_clear() == ESP_OK ? ok() : err("storage", NULL);
+        bridge_factory_reset() ? ok() : err("storage", NULL);
         fflush(stdout);
         vTaskDelay(pdMS_TO_TICKS(100));
         board_reboot();
@@ -279,9 +297,6 @@ static void execute(char *line)
         }
         const char *why = good ? control_set_id_cert(cert) : "256 hex digits";
         why ? err("%s", why) : ok();
-    } else if (strcmp(c, "unpair") == 0) {
-        control_forget_pairing();
-        ok();
     } else if (strcmp(c, "log") == 0 && argc == 2) {
         esp_log_level_set("*", strcmp(argv[1], "off") == 0 ? ESP_LOG_NONE : ESP_LOG_INFO);
         ok();

@@ -98,6 +98,7 @@ typedef struct {
     uint8_t emc;                 /* bwp_emc_t: the EMC test build's radio, 0: not an EMC build */
     uint32_t reboots;            /* boots of this bridge the pod saw (a new HELLO nonce), since it
                                     first saw it */
+    uint8_t mode;                /* bwp_mode_t from the latest HELLO, 0: older firmware */
     bool genuine;                /* its identity certificate and pairing signature checked out:
                                     only then does wifi_set go to it (firmware 3.10.7+) */
 } wb_info_t;
@@ -186,6 +187,7 @@ const char *wb_state_str(uint8_t state);
 /* "power-on", "brownout", ... for wb_info_t.reset; "pod frames", "failing", ... for .emc. */
 const char *wb_reset_str(uint8_t reset);
 const char *wb_emc_str(uint8_t emc);
+const char *wb_mode_str(uint8_t mode);   /* "pod", "generic"; NULL: not known or not decided */
 const char *wb_result_str(uint8_t result);
 
 #endif /* WIFI_BRIDGE_H */

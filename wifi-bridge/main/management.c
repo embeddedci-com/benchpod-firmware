@@ -6,6 +6,7 @@
 #include <string.h>
 #include "bridge.h"
 #include "management.h"
+#include "mode.h"
 #include "uplink.h"
 #include "esp_app_desc.h"
 #include "esp_https_server.h"
@@ -31,6 +32,7 @@ static uint8_t peer[32], candidate[32];
 static bool factory_client;
 static portMUX_TYPE pair_lock = portMUX_INITIALIZER_UNLOCKED;
 static int64_t expires;
+static int64_t last_asked;  // when a computer last asked, in ms
 static bool pressed;
 
 static void session(esp_https_server_user_cb_arg_t *event)
@@ -83,14 +85,27 @@ static bool save_clients(const clients_t *next)
     return true;
 }
 
-// A short press never opens a general pairing window. It can only approve
-// the client whose request was already pending when the press began.
-void management_press(int64_t start_ms)
+// A short press never opens a general pairing window. It can only approve the client whose request was
+// already pending when the press began. A second press, or one that comes just too late, is for the same
+// request: true as well, so that it does not open phone setup and take the bridge off its network.
+bool management_press(int64_t start_ms)
 {
     portENTER_CRITICAL(&pair_lock);
-    if (expires && start_ms >= expires - 60000 && start_ms < expires)
+    bool asked = expires && start_ms >= expires - 60000 && start_ms < expires;
+    if (asked)
         pressed = true;
+    bool mine = asked || (last_asked && start_ms - last_asked < 10000);
     portEXIT_CRITICAL(&pair_lock);
+    return mine;
+}
+
+bool management_asked(void)
+{
+    int64_t now = esp_timer_get_time() / 1000;
+    portENTER_CRITICAL(&pair_lock);
+    bool asked = expires && now < expires;
+    portEXIT_CRITICAL(&pair_lock);
+    return asked;
 }
 
 static esp_err_t pair_client(httpd_req_t *r)
@@ -104,6 +119,7 @@ static esp_err_t pair_client(httpd_req_t *r)
         return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "Client list full");
     int64_t now = esp_timer_get_time() / 1000;
     portENTER_CRITICAL(&pair_lock);
+    last_asked = now;
     if (now >= expires) {
         memcpy(candidate, peer, 32);
         expires = now + 60000;
@@ -151,18 +167,51 @@ static esp_err_t reset(httpd_req_t *r)
     if (!allowed(r))
         return httpd_resp_send_err(r, HTTPD_403_FORBIDDEN, "Not paired");
     // A restart now would roll the update back, and settings on trial are still being written.
-    if (ota_pending_verify() || uplink_on_trial())
+    if (ota_pending_verify() || mode_on_trial())
         return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "Update or settings still on trial");
     // The uplink goes last: if power fails in between, the bridge is still on this network and a
     // computer can pair with it again.
     if (nvs_erase_all(db) != ESP_OK || nvs_commit(db) != ESP_OK || creds_clear() != ESP_OK ||
-        pairkey_clear() != ESP_OK || !uplink_erase())
+        pairkey_clear() != ESP_OK || !mode_erase())
         return httpd_resp_send_err(r, HTTPD_500_INTERNAL_SERVER_ERROR, "Storage error");
     ESP_LOGW(TAG, "Reset by a paired computer");
     httpd_resp_sendstr(r, "reset");
     vTaskDelay(pdMS_TO_TICKS(700));  // let the answer leave
     board_reboot();
     return ESP_OK;
+}
+
+bool management_erase(void)
+{
+    if (!db && nvs_open("lan_admin", NVS_READWRITE, &db) != ESP_OK)
+        return false;
+    return nvs_erase_all(db) == ESP_OK && nvs_commit(db) == ESP_OK;
+}
+
+// Mode "BenchPod" for this bridge: it leaves this network and this API. When no pod shows up on its
+// Ethernet port within a minute it comes back as it is now.
+static esp_err_t to_pod(httpd_req_t *r)
+{
+    if (!allowed(r))
+        return httpd_resp_send_err(r, HTTPD_403_FORBIDDEN, "Not paired");
+    if (ota_pending_verify() || mode_on_trial())
+        return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "Update or settings still on trial");
+    if (!mode_try_pod())
+        return httpd_resp_send_err(r, HTTPD_500_INTERNAL_SERVER_ERROR, "Storage error");
+    httpd_resp_sendstr(r, "switching");
+    vTaskDelay(pdMS_TO_TICKS(700));  // let the answer leave
+    board_reboot();
+    return ESP_OK;
+}
+
+// It answers here, so it is a generic bridge. A change of the undecided mode to this one needs no restart.
+static esp_err_t to_generic(httpd_req_t *r)
+{
+    if (!allowed(r))
+        return httpd_resp_send_err(r, HTTPD_403_FORBIDDEN, "Not paired");
+    if (!mode_stay_generic())
+        return httpd_resp_send_err(r, HTTPD_500_INTERNAL_SERVER_ERROR, "Storage error");
+    return httpd_resp_sendstr(r, "generic");
 }
 
 static esp_err_t upload(httpd_req_t *r)
@@ -178,14 +227,15 @@ static esp_err_t info(httpd_req_t *r)
         return httpd_resp_send_err(r, HTTPD_403_FORBIDDEN, "Not paired");
     const esp_app_desc_t *app = esp_app_get_description();
     const esp_partition_t *slot = esp_ota_get_running_partition();
-    char hash[65], json[256];
+    char hash[65], json[320];
     for (size_t i = 0; i < 32; ++i)
         snprintf(hash + 2 * i, 3, "%02x", app->app_elf_sha256[i]);
     snprintf(json, sizeof(json),
              "{\"version\":\"%.32s\",\"elf_sha256\":\"%s\",\"slot\":\"%.16s\","
-             "\"pending\":%s,\"ethernet\":%s,\"reset\":true}",
+             "\"pending\":%s,\"ethernet\":%s,\"reset\":true,\"mode\":\"generic\",\"undecided\":%s,\"pod\":%s}",
              app->version, hash, slot->label, ota_pending_verify() ? "true" : "false",
-             eth_link_up() ? "true" : "false");
+             eth_link_up() ? "true" : "false", mode_current() == MODE_UNDECIDED ? "true" : "false",
+             control_paired() ? "true" : "false");
     httpd_resp_set_type(r, "application/json");
     return httpd_resp_sendstr(r, json);
 }
@@ -231,6 +281,8 @@ bool management_start(void)
     const httpd_uri_t post = {.uri = "/v1/update", .method = HTTP_POST, .handler = upload};
     const httpd_uri_t pair = {.uri = "/v1/pair", .method = HTTP_POST, .handler = pair_client};
     const httpd_uri_t unpair = {.uri = "/v1/unpair", .method = HTTP_POST, .handler = unpair_client};
+    const httpd_uri_t pod = {.uri = "/v1/mode/pod", .method = HTTP_POST, .handler = to_pod};
+    const httpd_uri_t generic = {.uri = "/v1/mode/generic", .method = HTTP_POST, .handler = to_generic};
     const httpd_uri_t wipe = {.uri = "/v1/reset", .method = HTTP_POST, .handler = reset};
     esp_err_t err = httpd_ssl_start(&h, &cfg);
     if (err != ESP_OK) {
@@ -239,7 +291,8 @@ bool management_start(void)
     }
     if (httpd_register_uri_handler(h, &get) != ESP_OK || httpd_register_uri_handler(h, &post) != ESP_OK ||
         httpd_register_uri_handler(h, &pair) != ESP_OK || httpd_register_uri_handler(h, &unpair) != ESP_OK ||
-        httpd_register_uri_handler(h, &wipe) != ESP_OK) {
+        httpd_register_uri_handler(h, &wipe) != ESP_OK || httpd_register_uri_handler(h, &pod) != ESP_OK ||
+        httpd_register_uri_handler(h, &generic) != ESP_OK) {
         httpd_ssl_stop(h);
         return false;
     }

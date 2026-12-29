@@ -1,6 +1,7 @@
 // Board support: RMII clock enable, PHY reset line, FACTORY and PAIR buttons,
 // and the STATUS test pad (TP8). The board has no LEDs; Ethernet link/activity are the RJ45's.
 #include "bridge.h"
+#include "mode.h"
 #include "uplink.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
@@ -98,75 +99,56 @@ static int status_level(int64_t now, bool button_feedback)
 }
 #endif
 
-// PAIR acts on release in builds where holding it does something else.
-#define PAIR_HOLD_ACTION (CONFIG_BRIDGE_SWITCH || CONFIG_BRIDGE_EMC_TEST)
+// PAIR, both short and long: a short press acts on release and never erases anything. Only one of the two happens.
+// FACTORY does nothing here. The bootloader reads it at a start, as the last resort.
+#if CONFIG_BRIDGE_EMC_TEST
+#define PAIR_LONG_MS 3000
+static void pair_short(int64_t start_ms)
+{
+    (void)start_ms;
+    ESP_LOGI(TAG, "PAIR pressed: hold it for three seconds to leave the EMC test build");
+}
+static void pair_long(void) { ota_leave_emc(); }
+#else
+#define PAIR_LONG_MS PAIR_ERASE_MS
+static void pair_short(int64_t start_ms)
+{
+    // On its network it approves a computer that is asking. Never a pod there.
+    if (!(uplink_active() && management_press(start_ms)))
+        mode_button();
+}
+static void pair_long(void)
+{
+    ESP_LOGW(TAG, "PAIR held: erasing the network, the pod, the computers and the mode");
+    if (bridge_factory_reset())
+        board_reboot();
+    ESP_LOGE(TAG, "could not erase them");
+}
+#endif
 
 static void button_task(void *arg)
 {
-    int64_t factory_since = 0, pair_since = 0, feedback_until = 0;
-    bool factory_done = false, pair_done = false;
+    int64_t since = 0, feedback_until = 0;
+    bool done = true;  // until it has been up once: still held after an erase, or stuck, it does nothing
     for (;;) {
         int64_t now = esp_timer_get_time() / 1000;
-
-        // FACTORY button held while running: clear the Wi-Fi credentials (the bootloader handles
-        // the power-up gesture).
-        bool factory = gpio_get_level(PIN_BTN_FACTORY) == 0;
-        if (factory && !factory_since) {
-            factory_since = now;
-            factory_done = false;
-        } else if (!factory) {
-            factory_since = 0;
-        }
-        if (factory_since && !factory_done && now - factory_since >= CONFIG_BRIDGE_FACTORY_RESET_HOLD_MS) {
-            ESP_LOGW(TAG, "FACTORY button held: clearing Wi-Fi credentials");
-#if CONFIG_BRIDGE_SWITCH
-            if (uplink_active()) {
-                uplink_clear();
-            }
-#endif
-            bridge_clear_wifi();
-            factory_done = true;
-            feedback_until = now + 2000;
-        }
-
-        // PAIR button: a press (50 ms, debounced; C27 filters bounce too) forgets the pairing.
-        // Wait for release to distinguish a hold: phone setup, or leaving the EMC test build.
-        bool pair = gpio_get_level(PIN_BTN_PAIR) == 0;
-        if (pair && !pair_since) {
-            pair_since = now;
-            pair_done = false;
-        } else if (!pair) {
-#if PAIR_HOLD_ACTION
-            if (pair_since && !pair_done && now - pair_since >= 50) {
-#if CONFIG_BRIDGE_SWITCH
-                if (uplink_active())
-                    management_press(pair_since);
-                else
-#endif
-                    control_forget_pairing();
+        bool down = gpio_get_level(PIN_BTN_PAIR) == 0;
+        if (down && !since) {
+            since = now;
+        } else if (!down) {
+            if (since && !done && now - since >= 50) {  // debounced; C27 filters bounce too
+                pair_short(since);
                 feedback_until = now + 2000;
             }
-#endif
-            pair_since = 0;
+            since = 0;
+            done = false;
         }
-#if PAIR_HOLD_ACTION
-        if (pair_since && !pair_done && now - pair_since >= 3000) {
-            pair_done = true;
-#if CONFIG_BRIDGE_SWITCH
-            uplink_setup();
-#else
-            ota_leave_emc();
-#endif
-        }
-#else
-        if (pair_since && !pair_done && now - pair_since >= 50) {
-            ESP_LOGW(TAG, "PAIR button: forgetting the paired pod");
-            control_forget_pairing();
-            pair_done = true;
+        if (since && !done && now - since >= PAIR_LONG_MS) {
+            done = true;
+            pair_long();
             feedback_until = now + 2000;
         }
-#endif
-        bool held = factory_since && !factory_done && now - factory_since >= 1000;
+        bool held = since && !done && now - since >= 1000;
         gpio_set_level(PIN_STATUS, status_level(now, held || now < feedback_until));
         vTaskDelay(pdMS_TO_TICKS(25));
     }
@@ -174,5 +156,5 @@ static void button_task(void *arg)
 
 void board_start_tasks(void)
 {
-    xTaskCreate(button_task, "buttons", 3072, NULL, 2, NULL);
+    xTaskCreate(button_task, "buttons", 4096, NULL, 2, NULL);
 }

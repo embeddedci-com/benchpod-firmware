@@ -203,3 +203,46 @@ bool bu_standalone_image_ok(const char *version, uint32_t manifest)
     }
     return version[digits] == '\0' && manifest == v && v >= BU_STANDALONE_MIN;
 }
+
+size_t bu_dns_answer(uint8_t *q, size_t n, size_t cap, uint16_t *type)
+{
+    static const uint8_t a[] = {0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 0, 0, 4, 192, 168, 4, 1};
+    // One question, a standard query, an uncompressed name, class IN.
+    if (n < 17 || (q[2] & 0xf8) || q[4] || q[5] != 1) {
+        return 0;
+    }
+    size_t i = 12;
+    while (i < n && q[i] && q[i] <= 63) {
+        i += q[i] + 1u;
+    }
+    if (i + 5 > n || q[i] || q[i + 3] || q[i + 4] != 1 || i + 5 + sizeof(a) > cap) {
+        return 0;
+    }
+    *type = (uint16_t)(q[i + 1] << 8 | q[i + 2]);
+    q[2] = 0x81;
+    q[3] = 0x80;
+    memset(q + 6, 0, 6);
+    n = i + 5;
+    if (*type == 1) {
+        q[7] = 1;
+        memcpy(q + n, a, sizeof(a));
+        n += sizeof(a);
+    }
+    return n;
+}
+
+void bu_html_escape(const char *in, char *out, size_t cap)
+{
+    for (; *in; in++) {
+        char one[2] = {*in, 0};
+        const char *s = *in == '&' ? "&amp;" : *in == '<' ? "&lt;" : *in == '>' ? "&gt;" : *in == '"' ? "&quot;" : one;
+        size_t len = strlen(s);
+        if (len >= cap) {
+            break;
+        }
+        memcpy(out, s, len);
+        out += len;
+        cap -= len;
+    }
+    *out = 0;
+}

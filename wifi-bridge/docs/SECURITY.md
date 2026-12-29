@@ -19,10 +19,10 @@ roughly the same things: secure update, protected credentials, minimal attack su
 
 | Measure | Where |
 |---|---|
-| No IP stack on either port: no esp_netif, no lwIP interface, no open ports, no SoftAP code (`CONFIG_ESP_WIFI_SOFTAP_SUPPORT=n`), no Espressif cloud services | `main/wifi.c`, `main/eth.c`, `sdkconfig.defaults` |
+| In BenchPod mode no IP stack on either port: no esp_netif, no lwIP interface, no open ports. An access point and its web page exist only during phone setup (below). No Espressif cloud services | `main/wifi.c`, `main/eth.c`, `sdkconfig.defaults` |
 | Frames only for the one learned pod MAC; everything else dropped | `components/bridge_core/l2fwd.c` |
 | Control channel accepted only from the Ethernet port, only from the pod; never from Wi-Fi, never forwarded | `l2fwd.c`, `docs/PROTOCOL.md` |
-| Paired pod only: trust on first use, the key agreed with X25519 (never sent), then every request and its response carry a truncated HMAC-SHA256 over a per-boot nonce and a strictly increasing counter (no replay across requests or reboots). The pairing key is stored in NVS (encrypted in production). A dedicated PAIR button, not the FACTORY button, forgets it, and the Wi-Fi credentials with it (0.1.3+). While paired the pod MAC is learned only from signed requests, unsigned STATUS carries no SSID, and a signed update older than the running version is refused (0.1.3+). Each bridge has its own identity key and a certificate for it signed with our release key; pods from 3.10.7 send the Wi-Fi password only to a bridge that shows it and signs the pairing (see "Bridge identity" below) |
+| Paired pod only: trust on first use, the key agreed with X25519 (never sent), then every request and its response carry a truncated HMAC-SHA256 over a per-boot nonce and a strictly increasing counter (no replay across requests or reboots). The pairing key is stored in NVS (encrypted in production). Holding the PAIR button forgets it, and the Wi-Fi credentials with it (a short press up to 0.1.9). While paired the pod MAC is learned only from signed requests, unsigned STATUS carries no SSID, and a signed update older than the running version is refused (0.1.3+). Each bridge has its own identity key and a certificate for it signed with our release key; pods from 3.10.7 send the Wi-Fi password only to a bridge that shows it and signs the pairing (see "Bridge identity" below) |
 | No secret in the clear on the cable: the Wi-Fi passphrase travels sealed (XChaCha20 under a key derived from the pairing key, padded so its length does not show); a cleartext passphrase is refused | `components/bridge_core/bwp_crypto.c` (Monocypher), PROTOCOL.md "Encrypted passphrase" | `components/bridge_core/pairing.c`, `main/control.c`, PROTOCOL.md "Pairing" |
 | Wi-Fi: no WEP or WPA1/TKIP; WPA2-PSK minimum unless the user stores no passphrase (open network); WPA3-SAE and PMF when the AP offers them | `main/wifi.c` |
 | Fixed regulatory domain (`CONFIG_BRIDGE_COUNTRY`, default `US`), no 802.11d adoption | `main/wifi.c` |
@@ -30,7 +30,30 @@ roughly the same things: secure update, protected credentials, minimal attack su
 | Wi-Fi library keeps no copy of the credentials (`WIFI_STORAGE_RAM`, `CONFIG_ESP_WIFI_NVS_ENABLED=n`); our app stores them once, in NVS | `main/creds.c` |
 | OTA images must come with the pod's signed manifest (Ed25519, the pod's own release keys; target `bridge`, size and SHA-256 checked) and be named `benchpod-wifi-bridge`; production adds secure boot v2 (RSA-3072). Two app slots, and a new image stays only once the pod has talked to it (else rollback) |
 | No user-reachable serial port: USB-C is power only, UART0 is on TC2030 pads inside the case, the console cannot update firmware | hardware, `main/console.c` | `main/ota.c` |
-| Factory reset erases the credentials: button held 5 s while running, control channel, debug console, or a paired computer over HTTPS in standalone mode (0.1.9+); button held at power-up also restores the factory image (bootloader) | `main/board.c` |
+| Factory reset erases the credentials: PAIR held for 10 s, control channel, debug console, or a paired computer over HTTPS in standalone mode (0.1.9+); the FACTORY button held at power-up also restores the factory image (bootloader) | `main/board.c` |
+
+## Phone setup and the mode
+
+From 0.1.10 (`main/mode.c`, `main/portal.c`; for users: [STANDALONE.md](STANDALONE.md)).
+
+- **The setup network** is WPA2 with a password of 80 random bits, printed on the bridge's label. Guessing it, or
+  recording a phone that joins, does not help an attacker. It is open while the bridge has no Wi-Fi settings, without a
+  time limit, and for five minutes when someone presses PAIR on a bridge that has some.
+- **Who has the label can choose the network** while setup is open, from anywhere in radio range. A photo of
+  the label is enough. For a bridge that has settings it also takes the PAIR button. That person can put a pod
+  on a network of their own: they see its traffic (the cloud link is TLS) and reach the pod like any
+  device on its LAN. They do not get a stored password, the pairing key, or a way to the pod through the setup network: nothing is
+  forwarded between it and the Ethernet port. If the label may be known to others, set the Wi-Fi soon after power-up.
+- **The mode** can be changed by the paired pod (signed, like its other requests) and by a paired computer
+  (mutual TLS). In generic mode the bridge serves only the pod it is paired with. One that knows no pod sends no HELLO and answers
+  nobody on Ethernet.
+- **A short PAIR press on a generic bridge approves a computer that is asking,** else it opens phone setup. Anyone
+  on the LAN can ask, and can keep asking. So someone who presses PAIR to change the network can approve a stranger's
+  computer without knowing. That computer can then switch or reset the bridge, and install firmware we signed. It
+  does not get the Wi-Fi password. The bridge's status page warns while a computer is asking. While one keeps
+  asking, phone setup opens only after the bridge was erased. To see and avoid this, open the status page first.
+- **A change to the BenchPod mode by a computer** lets the first pod on the port pair within a minute, also
+  through a switch. That is the same trust as on a new bridge.
 
 ## Bridge identity
 
@@ -179,8 +202,8 @@ button reset leaves nothing bootable. Do not enable anti-rollback without redesi
   revocation on ESP32), document who can sign.
 - **Vulnerability disclosure and update policy** (EN 18031 / Cyber Trust Mark paperwork): the
   repo's top-level `SECURITY.md` covers disclosure; support period still to define.
-- **Pairing is trust on first use:** a device on the cable before the pod (or right after a PAIR
-  press) could pair instead, or actively sit in the middle of the first pairing; the pod sees
+- **Pairing is trust on first use:** a device on the cable before the pod (or right after the
+  bridge was erased) could pair instead, or actively sit in the middle of the first pairing; the pod sees
   ALREADY_PAIRED in the first case and should tell the user. Recording the cable is not enough:
   the key is agreed with X25519 and the passphrase is encrypted. Closing the active case needs an
   out-of-band check (e.g. a short code on the bridge label compared in the pod's UI): not planned.

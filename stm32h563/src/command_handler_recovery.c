@@ -4,7 +4,7 @@
  *
  *   identity_wipe   erase the device key and make a new one (USB link only: physical presence)
  *   usb_reattach    drop off the USB bus and enumerate again (macOS and a locked screen)
- *   wifi_bridge     the external Wi-Fi bridge: reboot, factory_reset, cert (cert: USB link)
+ *   wifi_bridge     the external Wi-Fi bridge: reboot, factory_reset, mode, cert (cert: USB link)
  *
  * The console had these as identity-wipe, usb-reattach and bridge. Its flash-esp32 has no command
  * of its own: the pod keeps no copy of the Wi-Fi module image, so OTA target esp installs it.
@@ -103,7 +103,34 @@ static void bridge_cert(int conn_id, const char *json) {
 }
 #endif
 
-/* {"cmd":"wifi_bridge","action":"update"|"reboot"|"factory_reset"|"cert"[,"part":1-4,"hex":".."]}
+#if defined(BENCHPOD_WIFI_BRIDGE)
+/* "mode":"pod"|"generic" -> {"mode":"generic","restarting":true}. The bridge answers first and restarts
+   half a second later; it stays paired in both modes. */
+static void bridge_mode(int conn_id, const char *json) {
+    char name[12] = {0};
+    bp_json_get(json, "mode", name, sizeof(name));
+    uint8_t t[4] = {BWP_T_MODE, 0, 1, !strcmp(name, "pod") ? BWP_MODE_POD : BWP_MODE_GENERIC};
+    if (t[3] != BWP_MODE_POD && strcmp(name, "generic") != 0) {
+        send_error(conn_id, "wifi_bridge mode: mode must be pod or generic");
+        return;
+    }
+    wb_info_t i;
+    wifi_bridge_get_info(&i);
+    const char *err = NULL;
+    int rc = wifi_bridge_call(BWP_SET_MODE, t, sizeof(t), 1000, &g_wifi_bridge_reply, &err);
+    /* Older bridge firmware does not know the request. A bridge that cannot change says why. */
+    if (rc == 0 && g_wifi_bridge_reply.result == BWP_E_UNSUPPORTED && !g_wifi_bridge_reply.message[0]) {
+        bp_err_wifi_bridge_no_mode(conn_id, i.fw_version[0] ? i.fw_version : "unknown");
+        return;
+    }
+    if (bridge_refused(conn_id, rc, err)) return;
+    char p[48];
+    snprintf(p, sizeof(p), "{\"mode\":\"%s\",\"restarting\":%s}", name, i.mode == t[3] ? "false" : "true");
+    send_ok_str(conn_id, p);
+}
+#endif
+
+/* {"cmd":"wifi_bridge","action":"update"|"reboot"|"factory_reset"|"mode"|"cert"[,"part":1-4,"hex":".."]}
    The bridge's state is in wifi_status, its scan in wifi_scan. */
 void handle_wifi_bridge(int conn_id, const char *json) {
 #if defined(BENCHPOD_WIFI_BRIDGE)
@@ -120,10 +147,12 @@ void handle_wifi_bridge(int conn_id, const char *json) {
     } else if (!strcmp(action, "factory_reset")) {
         rc = wifi_bridge_call(BWP_FACTORY_RESET, NULL, 0, 1000, &g_wifi_bridge_reply, &err);
         if (!bridge_refused(conn_id, rc, err)) send_ok_str(conn_id, "{\"factory_reset\":true}");
+    } else if (!strcmp(action, "mode")) {
+        bridge_mode(conn_id, json);
     } else if (!strcmp(action, "cert")) {
         bridge_cert(conn_id, json);
     } else {
-        send_error(conn_id, "wifi_bridge: action must be update, reboot, factory_reset or cert");
+        send_error(conn_id, "wifi_bridge: action must be update, reboot, factory_reset, mode or cert");
     }
 #else
     (void)json;

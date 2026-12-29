@@ -142,9 +142,10 @@ typedef enum {
     BP_E_POWER_SUPPLY_INTERLOCK = 122,
     BP_E_UART_TX_GAP = 123,
     BP_E_POWER_EXTERNAL_HEAT = 124,
+    BP_E_WIFI_BRIDGE_NO_MODE = 125,
 } bp_errcode_t;
 
-#define BP_E_LAST 124
+#define BP_E_LAST 125
 #define BP_ERR_ARGS_MAX 8   /* the most args one code has */
 
 /* One value sent with a code: key, and either a string (is_str) or an integer. */
@@ -1684,6 +1685,19 @@ static inline const char *bp_note_power_external_heat(char *buf, size_t cap, int
 static inline const char *bp_tag_power_external_heat(const char *text, int32_t seconds) {
     const bp_err_arg_t a[] = { {"seconds", 0, seconds, 0} };
     return bp_err_tag(text, BP_E_POWER_EXTERNAL_HEAT, a, 1);
+}
+/* BP0125: This Wi-Fi bridge cannot switch its mode: its firmware is {fw}, and it needs 0.1.10 or later */
+static inline void bp_err_wifi_bridge_no_mode(int conn_id, const char *fw) {
+    const bp_err_arg_t a[] = { {"fw", fw, 0, 1} };
+    bp_error_send(conn_id, BP_E_WIFI_BRIDGE_NO_MODE, a, 1);
+}
+static inline const char *bp_note_wifi_bridge_no_mode(char *buf, size_t cap, const char *fw) {
+    const bp_err_arg_t a[] = { {"fw", fw, 0, 1} };
+    return bp_err_note(buf, cap, BP_E_WIFI_BRIDGE_NO_MODE, a, 1);
+}
+static inline const char *bp_tag_wifi_bridge_no_mode(const char *text, const char *fw) {
+    const bp_err_arg_t a[] = { {"fw", fw, 0, 1} };
+    return bp_err_tag(text, BP_E_WIFI_BRIDGE_NO_MODE, a, 1);
 }
 
 #endif /* BP_ERRORS_H */

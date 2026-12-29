@@ -11,6 +11,7 @@ the "pod" MAC, so the machine also gets its network through the bridge.
     sudo ./bridgectl.py -i eth0 scan
     sudo ./bridgectl.py -i eth0 set-wifi "lab net" "passphrase"
     sudo ./bridgectl.py -i eth0 clear-wifi | reboot | factory-reset
+    sudo ./bridgectl.py -i eth0 mode generic     # or pod: what the bridge is for (0.1.10+)
     sudo ./bridgectl.py -i eth0 ota build/benchpod-wifi-bridge.bin   # + .sig, which build.sh makes
     sudo ./bridgectl.py -i eth0 identity         # the bridge's identity key and certificate state
     sudo ./bridgectl.py -i eth0 set-cert bridge-id.sig   # install its identity certificate (paired)
@@ -42,14 +43,15 @@ RESPONSE = 0x80
 
 HELLO, STATUS, SCAN, SET_WIFI, CLEAR_WIFI = 0x01, 0x02, 0x03, 0x04, 0x05
 OTA_BEGIN, OTA_DATA, OTA_END, REBOOT, FACTORY_RESET, OTA_ABORT = 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B
-PAIR, SET_ID_CERT = 0x0C, 0x0D
+PAIR, SET_ID_CERT, SET_MODE = 0x0C, 0x0D, 0x0E
 
 T_RESULT, T_MODEL, T_FW_VERSION, T_HW_REV, T_STATE, T_BRIDGE_MAC, T_POD_MAC = 1, 2, 3, 4, 5, 6, 7
 T_SSID, T_PASSPHRASE, T_CHANNEL, T_RSSI, T_BSSID, T_AUTHMODE, T_AP = 8, 9, 10, 11, 12, 13, 14
 T_IMAGE_SIZE, T_OFFSET, T_DATA, T_UPTIME, T_REASON, T_COUNTERS, T_MESSAGE, T_FLAGS = 15, 16, 17, 18, 19, 20, 21, 22
 T_NONCE, T_PUBKEY, T_COUNTER, T_AUTH, T_ENC_PASSPHRASE, T_SIGNATURE = 0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C
-T_POD_NONCE, T_ID_PUB, T_ID_CERT, T_ID_SIG = 0x1F, 0x20, 0x21, 0x22
-F_PAIRED, F_IDENTITY = 0x20, 0x40
+T_POD_NONCE, T_ID_PUB, T_ID_CERT, T_ID_SIG, T_MODE = 0x1F, 0x20, 0x21, 0x22, 0x23
+F_PAIRED, F_IDENTITY, F_SETUP = 0x20, 0x40, 0x80
+MODES = {1: "pod", 2: "generic", 3: "undecided"}
 
 STATES = ["unconfigured", "wait-pod", "joining", "connected", "auth-failed", "no-ap"]
 RESULTS = ["ok", "bad-request", "unsupported", "busy", "storage", "ota-not-started", "ota-bad-offset",
@@ -234,7 +236,9 @@ def describe(msg):
             lines.append(f"last-disconnect-reason: {v[0]}")
         elif tag == T_FLAGS:
             lines.append(f"flags: 0x{v[0]:02x}" + (" (paired)" if v[0] & F_PAIRED else "")
-                         + (" (certificate)" if v[0] & F_IDENTITY else ""))
+                         + (" (certificate)" if v[0] & F_IDENTITY else "") + (" (phone setup)" if v[0] & F_SETUP else ""))
+        elif tag == T_MODE:
+            lines.append(f"mode: {MODES.get(v[0], v[0])}")
         elif tag == T_ID_PUB:
             lines.append(f"identity: {v.hex()}")
         elif tag == T_COUNTERS:
@@ -396,7 +400,7 @@ def main():
     ap.add_argument("-i", "--interface", required=True)
     ap.add_argument("--state", help="pairing state file (default ~/.config/benchpod-bridge/<bridge MAC>.json)")
     ap.add_argument("command", choices=["hello", "pair", "status", "scan", "set-wifi", "clear-wifi", "reboot",
-                                        "factory-reset", "ota", "identity", "set-cert"])
+                                        "factory-reset", "ota", "identity", "set-cert", "mode"])
     ap.add_argument("args", nargs="*")
     a = ap.parse_args()
     link = Link(a.interface)
@@ -407,7 +411,7 @@ def main():
     link.state.learn_bridge_pub(link.bridge_pub)
     if link.paired and link.state.key is None and a.command not in ("hello", "pair"):
         raise SystemExit(f"bridge is paired with another device and {path} has no key: "
-                         "press PAIR on the bridge, then run `pair`")
+                         "hold PAIR on the bridge for 10 seconds, then run `pair`")
     if a.command == "hello":
         print("\n".join(describe(hello)))
     elif a.command == "pair":
@@ -439,6 +443,11 @@ def main():
         check(link.request(SET_WIFI, body))
     elif a.command == "clear-wifi":
         check(link.request(CLEAR_WIFI))
+    elif a.command == "mode":
+        number = {name: n for n, name in MODES.items() if n != 3}.get(a.args[0] if a.args else "")
+        if number is None:
+            sys.exit("mode pod | mode generic (hello shows the current one)")
+        check(link.request(SET_MODE, tlv(T_MODE, bytes([number]))))
     elif a.command == "reboot":
         check(link.request(REBOOT))
     elif a.command == "factory-reset":
