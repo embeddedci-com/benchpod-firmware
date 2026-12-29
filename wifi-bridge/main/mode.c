@@ -46,7 +46,7 @@ static volatile bool leaving;        // mode_restart_soon
 static volatile bool erased;         // a restart follows, and nothing may be stored again before it
 static volatile bool closing;        // the pod sent settings: phone setup ends, then the bridge joins
 static int64_t opened, phone_seen;   // phone setup
-static int64_t trial_from, joined_from, direct_from;
+static int64_t trial_from, joined_from, direct_from, try_from;
 static uint8_t trouble;              // the last bridge state on trial that says what is wrong
 static char lost[33];                // the network that did not work, for the setup page
 
@@ -142,8 +142,6 @@ bool mode_boot(void)
         ok = drop("saved") && commit();
     if (ok && plan.drop_pod_wifi)
         ok = creds_clear() == ESP_OK;
-    if (ok && s.trial && !plan.trial)
-        ok = drop("trial") && commit();  // setup was opened instead
     if (!ok)
         ESP_LOGE(TAG, "could not store the mode or its settings");
 
@@ -303,8 +301,8 @@ static bwp_result_t locked_set_wifi(const char *ssid, size_t ssid_len, const cha
     }
     if (creds_store(ssid, ssid_len, pass) != ESP_OK)
         return BWP_E_STORAGE;
-    if (plan.trial) {  // the phone's, still on trial: this is newer
-        plan.trial = false;
+    plan.trial = false;
+    if (labelled) {  // the phone's, on trial or waiting behind phone setup: this is newer
         drop("trial");
         commit();
     }
@@ -341,6 +339,13 @@ esp_err_t mode_clear_wifi(void)
     return r;
 }
 
+void mode_erasing(bool on)
+{
+    LOCK();
+    erased = on;
+    UNLOCK();
+}
+
 bool mode_erase(void)
 {
     LOCK();
@@ -359,6 +364,7 @@ static bool locked_button(void)
         return false;
     if (plan.try_pod) {
         autopair_start(true);
+        try_from = esp_timer_get_time();
         return true;
     }
     if (plan.setup) {  // no restart: a phone may be busy on the page
@@ -491,7 +497,7 @@ void mode_poll(int64_t now)
         poll_setup(now);
     else if (plan.trial && !plan.uplink)
         poll_pod_trial(now);
-    else if (plan.try_pod && now >= TRY_POD_US) {
+    else if (plan.try_pod && now - try_from >= TRY_POD_US) {
         ESP_LOGW(TAG, "no pod answered: back to mode Generic");
         board_reboot();
     } else if (plan.uplink && plan.mode == MODE_UNDECIDED)

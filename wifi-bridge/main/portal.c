@@ -65,7 +65,13 @@ static const char head[] =
     ".wrong{border:2px solid #b3261e}.log{font:13px/1.5 ui-monospace,monospace;overflow-wrap:anywhere}"
     "</style><main><div class=brand>EmbeddedCI BenchPod</div>";
 
-static void put(httpd_req_t *r, const char *s) { httpd_resp_sendstr_chunk(r, s); }
+// The phone can vanish in the middle of a page. Then nothing more is sent: each try could block for seconds.
+static bool gone;
+static void put(httpd_req_t *r, const char *s)
+{
+    if (!gone)
+        gone = httpd_resp_sendstr_chunk(r, s) != ESP_OK;
+}
 static void put_text(httpd_req_t *r, const char *text)
 {
     char escaped[32 * 6 + 1];
@@ -74,8 +80,8 @@ static void put_text(httpd_req_t *r, const char *text)
 }
 static void begin(httpd_req_t *r)
 {
-    // The server keeps a pointer to the policy until the first chunk is out.
-    char policy[220];
+    static char policy[220];  // the server keeps a pointer to it
+    gone = false;
     snprintf(policy, sizeof(policy),
              "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-%s'; connect-src 'self'; "
              "form-action 'self'; frame-ancestors 'none'",
@@ -87,7 +93,7 @@ static void begin(httpd_req_t *r)
 static esp_err_t end(httpd_req_t *r)
 {
     put(r, "</main>");
-    return httpd_resp_sendstr_chunk(r, NULL);
+    return gone ? ESP_FAIL : httpd_resp_sendstr_chunk(r, NULL);
 }
 static esp_err_t refuse(httpd_req_t *r, const char *code, const char *title, const char *text)
 {
@@ -116,7 +122,7 @@ static esp_err_t status(httpd_req_t *r)
                  ap.rssi, ap.primary, eth_link_up() ? "up" : "down", esp_app_get_description()->version,
                  (unsigned long)g_bridge.wifi_tx, (unsigned long)g_bridge.eth_tx,
                  (unsigned long)(g_bridge.drop_eth + g_bridge.wifi_tx_err + g_bridge.eth_tx_err));
-        httpd_resp_sendstr_chunk(r, line);
+        put(r, line);
         uint32_t now = esp_timer_get_time() / 1000000;
         for (int i = 0; i < MAT_CLIENTS; i++) {
             const mat_client_t *c = &m.clients[i];
@@ -125,10 +131,14 @@ static esp_err_t status(httpd_req_t *r)
             snprintf(line, sizeof(line), "<code class=log>%u.%u.%u.%u &middot; …%02X:%02X &middot; %lus ago</code><br>",
                      c->ip[0], c->ip[1], c->ip[2], c->ip[3], c->mac[4], c->mac[5],
                      (unsigned long)(now - c->seen));
-            httpd_resp_sendstr_chunk(r, line);
+            put(r, line);
         }
     }
-    put(r, "<p style=margin-top:16px>Press PAIR briefly to change the network. The bridge leaves this one meanwhile.</p>");
+    put(r, management_asked()
+               ? "<div class=bad style=margin-top:16px><b>A computer asks to pair with this bridge</b>A short press of "
+                 "PAIR allows it to manage the bridge. Do not press if it is not yours.</div>"
+               : "<p style=margin-top:16px>Press PAIR briefly to change the network. The bridge leaves this one "
+                 "meanwhile.</p>");
     return end(r);
 }
 static bool local(httpd_req_t *r)
@@ -237,7 +247,8 @@ static esp_err_t form(httpd_req_t *r)
         put_text(r, lost);
         put(r, "&quot;</b>");
         put(r, failed == SETUP_NOT_FOUND
-                   ? "The network was not found. Check its name, that it is a 2.4 GHz network, and that it is in range."
+                   ? "The network was not found, or it does not use WPA2 or WPA3. Check its name, that it is a 2.4 GHz "
+                     "network, and that it is in range."
                : failed == SETUP_NO_ADDRESS
                    ? "The password was right, but the router gave the bridge no address. Check DHCP on the router."
                : failed == SETUP_PASSWORD ? "Check the password and try again."
@@ -311,23 +322,23 @@ static void last_phone(httpd_req_t *r)
     snprintf(line, sizeof(line), "Firmware %s<br>Free memory %lu, lowest %lu<br>",
              esp_app_get_description()->version, (unsigned long)esp_get_free_heap_size(),
              (unsigned long)esp_get_minimum_free_heap_size());
-    httpd_resp_sendstr_chunk(r, line);
+    put(r, line);
     snprintf(line, sizeof(line), "Apple check: DNS %u A, %u AAAA, %u other<br>", asked[0], asked[1],
              asked[2]);
-    httpd_resp_sendstr_chunk(r, line);
+    put(r, line);
     for (unsigned i = 0; i < n_probes && probes_from == joined_ms; i++) {
         char host[80], path[80];
         bu_html_escape(probes[i].host, host, sizeof(host));
         bu_html_escape(probes[i].path, path, sizeof(path));
         snprintf(line, sizeof(line), "%u s%s: %s%s<br>", probes[i].after_s,
                  probes[i].apple ? ", Apple check" : "", host, path);
-        httpd_resp_sendstr_chunk(r, line);
+        put(r, line);
     }
     if (!left_reason)
         return;
     snprintf(line, sizeof(line), "Last phone left: reason %u, Ethernet link %d s<br>", left_reason,
              left_link_s);
-    httpd_resp_sendstr_chunk(r, line);
+    put(r, line);
 }
 
 static int hex(char c)

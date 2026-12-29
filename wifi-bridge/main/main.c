@@ -135,12 +135,16 @@ void bridge_status(bwp_status_t *s)
 
 bool bridge_factory_reset(void)
 {
-    bool ok = creds_clear() == ESP_OK && pairkey_clear() == ESP_OK;
 #if CONFIG_BRIDGE_SWITCH
     // The settings of the generic mode go last: until then it stays on its network.
-    ok = ok && management_erase() && mode_erase();
-#endif
+    mode_erasing(true);
+    bool ok = creds_clear() == ESP_OK && pairkey_clear() == ESP_OK && management_erase() && mode_erase();
+    if (!ok)
+        mode_erasing(false);
     return ok;
+#else
+    return creds_clear() == ESP_OK && pairkey_clear() == ESP_OK;
+#endif
 }
 
 void app_main(void)

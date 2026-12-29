@@ -317,7 +317,7 @@ void bridge_status(bwp_status_t *s)
     s->flags = bridge_flags();
     snprintf(s->ssid, sizeof(s->ssid), "%s", w->ssid);
 }
-bool bridge_factory_reset(void) { return creds_clear() == ESP_OK && pairkey_clear() == ESP_OK && mode_erase(); }
+bool bridge_factory_reset(void) { mode_erasing(true); return creds_clear() == ESP_OK && pairkey_clear() == ESP_OK && mode_erase(); }
 static bool portal;
 void portal_start(uint8_t failed, const char *ssid) { portal = true; w->failed = failed; strcpy(w->lost, ssid); }
 void portal_close(void) { CHECK(!held); portal = false; }
@@ -759,6 +759,21 @@ static void change_network(void)
     GO(60, {0, plug_pod}, {1, pair_pressed}, {20, pair_pressed}, {30, phone_saves_new});
     CHECK(is_generic("new") && w->hellos == 0 && !stored("bridge", "pairkey"));
 
+    // A press right after saving interrupts the attempt. The new settings are tried again after it.
+    clean("PAIR pressed while a new bridge joins");
+    GO(420, {0, plug_pod}, {10, phone_saves_home}, {13, pair_pressed}, {20, in_setup_asked});
+    CHECK(is_pod("home"));
+    start_as_pod("PAIR pressed while it joins another network");
+    GO(420, {1, pair_pressed}, {10, phone_saves_new}, {13, pair_pressed}, {20, in_setup_asked});
+    CHECK(is_pod("new"));
+    start_as_generic("PAIR pressed while it joins another network, generic, wrong password");
+    GO(420, {1, pair_pressed}, {10, phone_saves_wrong}, {15, pair_pressed}, {20, in_setup_asked}, {390, in_setup_failed});
+    GO(100, {0});
+    CHECK(is_generic("home"));
+    start_as_pod("PAIR pressed while it joins, then the pod sets a network");
+    GO(420, {1, pair_pressed}, {10, phone_saves_wrong}, {15, pair_pressed}, {30, pod_sets_new});
+    CHECK(is_pod("new"));
+
     start_as_pod("another network that is not there");
     GO(100, {1, pair_pressed}, {10, phone_saves_elsewhere}, {90, in_setup_not_found});
     start_as_generic("another network that is not there, generic");
@@ -809,6 +824,11 @@ static void switch_mode(void)
     start_as_pod("a computer makes it a pod's, another pod");
     GO(60, {1, pod_sets_generic}, {20, unplug});
     GO(120, {1, other_pod}, {10, computer_asks_pod}, {30, pair_pressed});
+    CHECK(is_pod("home"));
+
+    start_as_pod("a computer makes it a pod's, another pod, PAIR pressed late");
+    GO(60, {1, pod_sets_generic}, {20, unplug});
+    GO(120, {10, computer_asks_pod}, {60, pair_pressed}, {80, other_pod});
     CHECK(is_pod("home"));
 
     start_as_pod("a computer makes it a pod's, PAIR pressed, but no other pod");

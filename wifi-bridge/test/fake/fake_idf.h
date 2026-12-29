@@ -55,6 +55,15 @@ int xTaskCreate(void (*fn)(void *), const char *name, unsigned stack, void *arg,
 #define ESP_ERROR_CHECK(x) (void)(x)
 size_t strlcpy(char *dst, const char *src, size_t n);
 
+// main/board.c
+typedef struct { uint64_t pin_bit_mask; int mode; } gpio_config_t;
+enum { GPIO_MODE_INPUT, GPIO_MODE_OUTPUT };
+esp_err_t gpio_config(const gpio_config_t *c);
+esp_err_t gpio_set_level(int pin, uint32_t level);
+int gpio_get_level(int pin);
+void esp_restart(void);
+#define CONFIG_BRIDGE_RMII_CLK_EXT_OSC 1
+
 typedef int nvs_handle_t;
 enum { NVS_READONLY, NVS_READWRITE };
 esp_err_t nvs_open(const char *ns, int mode, nvs_handle_t *h);

@@ -31,15 +31,17 @@ The same in both modes (0.1.10+):
 
 | Gesture | Effect |
 |---|---|
-| **Short press** | Opens phone setup, to change the network. Erases nothing: without new settings the old network comes back after five minutes, with the same mode, pod and computers |
+| **Short press** | Opens phone setup, to change the network. Erases nothing: without new settings the old network comes back after five minutes, with the same mode, pod and computers. Settings that were just being tried are tried again |
 | **Hold for 10 seconds** | Erases the network, the pod, the paired computers and the mode, and opens phone setup. Like a new bridge, but with its firmware, its label and its identity certificate |
 
 It acts when you let go, or when the 10 seconds are over, never both. Shorter than that counts as a short press.
 A short press means something else in three moments, and erases nothing then either:
 
-- A computer is asking to pair with a generic bridge: the press approves it.
+- A computer is asking to pair with a generic bridge: the press approves it. Before you press to change the network,
+  the bridge's status page (`http://` and its address) shows whether one is asking.
 - In the minute after a computer asked for the BenchPod mode: another pod than the known one may pair.
-- Phone setup is open: the five minutes start again, and on a bridge without a pod, a pod behind a switch may pair.
+- Phone setup is open: the five minutes start again, and a pod behind a switch may pair, if the
+  bridge has no pod and is not in generic mode.
 
 **Before 0.1.10** it was different: a short press made a pod's bridge forget its pod and network, and a hold of three
 seconds opened phone setup on a standalone bridge. The FACTORY button does nothing anymore while the bridge
@@ -105,7 +107,7 @@ fallback. Keep the programmer available for recovery and partition or bootloader
    connected if the phone warns about no internet. Then scan the second code, or open http://192.168.4.1 in the
    browser. Some phones open the page by themselves. An iPhone that joined with a QR code often does not, until
    you open Settings > Wi-Fi.
-2. Connect one wired device directly or attach a switch. Select the 2.4 GHz network or expand **Enter a network manually** to type its name and its WPA2/WPA3
+2. Connect one wired device directly or attach a switch. Select the 2.4 GHz network or open **Type the network name** to type its name and its WPA2/WPA3
    passphrase (8–63 bytes). Save. The bridge restarts as a station. The phone can return to normal Wi-Fi.
 3. New settings are kept once they work: a generic bridge got a DHCP lease, a pod's bridge has been joined for
    five seconds (it has no address, so it cannot see a missing lease). If that fails within a minute, join the
@@ -153,8 +155,8 @@ the mode is decided.
 Limits: a quiet switch with one pod and nothing else that speaks looks like a direct cable. So does one
 where another device first speaks after the pod has paired. Change the mode to generic then.
 
-**To pair with a pod behind a switch,** press PAIR briefly while phone setup is open. (Once the
-bridge is on its network, a press approves a computer, never a pod.) The bridge then pairs with the
+**To pair with a pod behind a switch,** press PAIR briefly while phone setup is open and the page says that
+the mode is automatic. (Once the bridge is on its network, a press approves a computer, never a pod.) The bridge then pairs with the
 first pod that answers, until its next restart.
 
 The programming pads' log says what was decided and why (lines with `autopair` and `mode`).

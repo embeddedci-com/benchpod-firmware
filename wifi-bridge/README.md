@@ -87,8 +87,7 @@ cryptography`). Production builds also use ESP32 secure boot (RSA-3072), see
 
 Build-time options (`idf.py menuconfig` → *BenchPod Wi-Fi bridge*): RMII clock source
 (oscillator on GPIO0, or the GPIO17 output option with R15 fitted and X1 not fitted), PHY
-address (0), Wi-Fi country (`US`, channels 1-11), HELLO interval, the run-time factory-reset hold
-time, and how long a new image waits for the pod before it rolls back. The power-up factory
+address (0), Wi-Fi country (`US`, channels 1-11), HELLO interval, and how long a new image waits for the pod before it rolls back. The power-up factory
 reset is the bootloader's (`CONFIG_BOOTLOADER_FACTORY_RESET*`, `CONFIG_BOOTLOADER_HOLD_TIME_GPIO`
 in `sdkconfig.defaults`).
 

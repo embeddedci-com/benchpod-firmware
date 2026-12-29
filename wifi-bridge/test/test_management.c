@@ -165,6 +165,17 @@ static void pair(const char *cert)
 int main(void)
 {
     CHECK(management_start());
+    CHECK(!management_press(now_us / 1000) && !management_asked());
+    // Asked for a minute and pressed just too late: not approved, and no phone setup either.
+    post("late", "/v1/pair");
+    CHECK(!strcmp(body, "press") && management_asked());
+    now_us += 59500000;
+    post("late", "/v1/pair");
+    now_us += 1000000;
+    CHECK(!management_asked() && management_press(now_us / 1000));
+    post("late", "/v1/pair");
+    CHECK(!strcmp(body, "press"));
+    now_us += 70000000;
     CHECK(!management_press(now_us / 1000));
 
     // Only a paired computer: no certificate, an unknown one, or one with another defect.

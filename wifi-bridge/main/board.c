@@ -156,5 +156,5 @@ static void button_task(void *arg)
 
 void board_start_tasks(void)
 {
-    xTaskCreate(button_task, "buttons", 3072, NULL, 2, NULL);
+    xTaskCreate(button_task, "buttons", 4096, NULL, 2, NULL);
 }
