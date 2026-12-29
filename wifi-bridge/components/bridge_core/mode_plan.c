@@ -16,7 +16,7 @@ mode_plan_t mode_plan(const mode_state_t *s)
         m = s->saved ? MODE_GENERIC : MODE_UNDECIDED;
     }
     p.store_mode = m != s->mode;
-    p.settings = s->saved || s->pod_wifi;
+    p.settings = s->saved || s->pod_wifi || s->trial;  // a trial that setup interrupts goes on after it
     p.trial = s->trial && !s->open;
     p.mode = m;
     if (m == MODE_POD) {

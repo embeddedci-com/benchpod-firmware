@@ -32,7 +32,7 @@ static uint8_t peer[32], candidate[32];
 static bool factory_client;
 static portMUX_TYPE pair_lock = portMUX_INITIALIZER_UNLOCKED;
 static int64_t expires;
-static int64_t approved;  // when a computer was, in ms
+static int64_t last_asked;  // when a computer last asked, in ms
 static bool pressed;
 
 static void session(esp_https_server_user_cb_arg_t *event)
@@ -86,17 +86,26 @@ static bool save_clients(const clients_t *next)
 }
 
 // A short press never opens a general pairing window. It can only approve the client whose request was
-// already pending when the press began. A second press right after that is for the same request, not one
-// that opens phone setup and takes the bridge off its network.
+// already pending when the press began. A second press, or one that comes just too late, is for the same
+// request: true as well, so that it does not open phone setup and take the bridge off its network.
 bool management_press(int64_t start_ms)
 {
     portENTER_CRITICAL(&pair_lock);
     bool asked = expires && start_ms >= expires - 60000 && start_ms < expires;
     if (asked)
         pressed = true;
-    bool mine = asked || (approved && start_ms - approved < 10000);
+    bool mine = asked || (last_asked && start_ms - last_asked < 10000);
     portEXIT_CRITICAL(&pair_lock);
     return mine;
+}
+
+bool management_asked(void)
+{
+    int64_t now = esp_timer_get_time() / 1000;
+    portENTER_CRITICAL(&pair_lock);
+    bool asked = expires && now < expires;
+    portEXIT_CRITICAL(&pair_lock);
+    return asked;
 }
 
 static esp_err_t pair_client(httpd_req_t *r)
@@ -110,6 +119,7 @@ static esp_err_t pair_client(httpd_req_t *r)
         return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "Client list full");
     int64_t now = esp_timer_get_time() / 1000;
     portENTER_CRITICAL(&pair_lock);
+    last_asked = now;
     if (now >= expires) {
         memcpy(candidate, peer, 32);
         expires = now + 60000;
@@ -119,7 +129,6 @@ static esp_err_t pair_client(httpd_req_t *r)
     bool accept = same && pressed;
     if (accept) {
         expires = 0;
-        approved = now;
         pressed = false;
     }
     portEXIT_CRITICAL(&pair_lock);

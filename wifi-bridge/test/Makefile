@@ -45,11 +45,16 @@ build/fake/lwip/sockets.h: Makefile
 build/test_portal: $(PORTAL) $(FAKES) $(PORTAL_FAKES) build/fake/lwip/sockets.h fake/fake_idf.h $(wildcard ../main/*.h $(CORE)/include/*.h)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE -Wno-missing-field-initializers -Wno-unused-parameter -Ibuild/fake -Ifake -I../main -I$(CORE)/include -o $@ $(PORTAL)
 
-run: build/test_bridge build/test_management build/test_mode build/test_portal
+# The buttons: the real main/board.c with a simulated pin and clock.
+build/test_board: test_board.c ../main/board.c $(FAKES) build/fake/driver/gpio.h fake/fake_idf.h $(wildcard ../main/*.h $(CORE)/include/*.h)
+	$(CC) $(CFLAGS) -Wno-unused-parameter -Ibuild/fake -Ifake -I../main -I$(CORE)/include -o $@ test_board.c ../main/board.c
+
+run: build/test_bridge build/test_management build/test_mode build/test_portal build/test_board
 	./build/test_bridge
 	./build/test_management
 	./build/test_mode
 	./build/test_portal
+	./build/test_board
 
 clean:
 	rm -rf build

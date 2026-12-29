@@ -104,7 +104,8 @@ static void manage(void *arg)
             mode_trial_result(true);
             trial = mode_on_trial();
         }
-        if (trial && seconds() - start >= 60)
+        // Joined late: the router still gets time to answer. The bootloader's own limit is 120 s.
+        if (trial && seconds() - start >= (online ? 80 : 60))
             mode_trial_result(false);
         if (!online)
             esp_wifi_connect();

@@ -30,6 +30,7 @@ static int n_uris;
 static char out[40000], status[40], headers[1200];
 static const char *host = "192.168.4.1", *agent = "Mozilla/5.0", *sent;
 static bool finished, closed;
+static int vanishes, sends;  // the phone is gone after so many chunks
 esp_err_t httpd_start(httpd_handle_t *h, const httpd_config_t *c) { *h = uris; n_uris = 0; return ESP_OK; }
 esp_err_t httpd_stop(httpd_handle_t h) { return ESP_OK; }
 bool httpd_uri_match_wildcard(const char *a, const char *b, size_t n) { return true; }
@@ -37,6 +38,8 @@ esp_err_t httpd_register_uri_handler(httpd_handle_t h, const httpd_uri_t *u) { u
 esp_err_t httpd_resp_sendstr_chunk(httpd_req_t *r, const char *s)
 {
     CHECK(!finished);
+    if (vanishes && ++sends > vanishes)
+        return ESP_FAIL;
     if (s && strlen(out) + strlen(s) < sizeof(out))
         strcat(out, s);
     finished = !s;
@@ -112,6 +115,8 @@ bwp_result_t ota_data(uint32_t o, const uint8_t *d, size_t n, uint32_t *x, const
 bwp_result_t ota_end(const char **m) { return BWP_E_BUSY; }
 void uplink_snapshot(mat_t *m) { memset(m, 0, sizeof(*m)); m->clients[0] = (mat_client_t){.ip = {192, 168, 1, 7}, .mac = {2, 0, 0, 0, 0xab, 0xcd}, .seen = 1}; }
 bool autopair_shared(void) { return shared; }
+static bool asked;
+bool management_asked(void) { return asked; }
 uint8_t mode_current(void) { return mode; }
 bool mode_setup_open(void) { return open_; }
 const char *mode_label(void) { return "BPS1abcdef0123456789abcdef0123"; }
@@ -227,7 +232,7 @@ int main(int argc, char **argv)
     portal_start(SETUP_NOT_FOUND, "Hidden <net>");
     ask(HTTP_GET, "/", NULL);
     keep("not-found");
-    CHECK(strstr(out, "Hidden &lt;net&gt;&quot;</b>The network was not found.") && !strstr(out, "Hidden <net>"));
+    CHECK(strstr(out, "Hidden &lt;net&gt;&quot;</b>The network was not found, or") && !strstr(out, "Hidden <net>"));
     CHECK(strstr(out, "<details open><summary>Type") && strstr(out, "value=\"Hidden &lt;net&gt;\">"));
     CHECK(strstr(out, "Generic mode") && strstr(out, "Signed firmware update"));
     portal_start(SETUP_NO_ADDRESS, "new");
@@ -243,6 +248,15 @@ int main(int argc, char **argv)
     ask(HTTP_GET, "/", NULL);
     keep("status");
     CHECK(strstr(out, "192.168.1.7") && strstr(out, "Press PAIR briefly"));
+    asked = true;
+    ask(HTTP_GET, "/", NULL);
+    CHECK(strstr(out, "A computer asks to pair") && !strstr(out, "to change the network"));
+
+    portal_start(0, "");
+    for (vanishes = 1; vanishes < 20; vanishes++) {  // sent once more at most, and the connection is closed
+        out[0] = headers[0] = 0, finished = false, sends = 0;
+        CHECK(uris[0].handler(&(httpd_req_t){7, "/", 0, uris}) == ESP_FAIL && sends == vanishes + 1);
+    }
     printf("portal: %d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

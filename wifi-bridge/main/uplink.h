@@ -31,6 +31,7 @@ void autopair_rx(const uint8_t *f, size_t n);
 void autopair_tick(void);                  // every 250 ms while no pod is paired
 // management.c: paired computers, over HTTPS
 bool management_press(int64_t start_ms);   // a short PAIR press. False: no computer is asking
+bool management_asked(void);               // a computer is asking now
 bool management_start(void);
 bool management_erase(void);               // forget them all; the caller restarts
 #else
