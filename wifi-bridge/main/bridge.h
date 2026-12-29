@@ -47,6 +47,7 @@ void board_start_tasks(void);    // buttons + STATUS pad task
 esp_err_t eth_start(void);
 esp_err_t eth_send(const uint8_t *frame, size_t len);
 bool eth_link_up(void);
+int64_t eth_link_since(void);  // esp_timer time of the link-up, 0: no link
 void eth_get_mac(uint8_t mac[6]);
 
 // ---- wifi.c
@@ -67,8 +68,11 @@ bool creds_load(char ssid[33], size_t *ssid_len, char pass[65]);
 bool creds_present(void);
 esp_err_t creds_store(const char *ssid, size_t ssid_len, const char *pass);
 esp_err_t creds_clear(void);
+// Settings on trial: used instead of the stored ones, until creds_store or creds_clear.
+void creds_override(const char *ssid, const char *pass);
 // Clears credentials and tells the Wi-Fi module (button, console, control channel).
 esp_err_t bridge_clear_wifi(void);
+bool bridge_factory_reset(void);  // everything but the identity and the label; the caller restarts
 esp_err_t bridge_set_wifi(const char *ssid, size_t ssid_len, const char *pass);
 // Pairing (control channel), same NVS namespace: the key shared with the pod and our X25519
 // public key from that pairing (sent in HELLO, so the pod can recompute the key after a reboot).

@@ -75,7 +75,7 @@ be added without a version bump. A tag that appears twice: the first one counts.
 | 0x13 | REASON | u8, last Wi-Fi disconnect reason (ESP-IDF `wifi_err_reason_t`, low byte) |
 | 0x14 | COUNTERS | 7 x u32: eth_rx, wifi_tx, wifi_tx_err, wifi_rx, eth_tx, eth_tx_err, dropped |
 | 0x15 | MESSAGE | string, human-readable detail for an error |
-| 0x16 | FLAGS | u8: 0x01 credentials stored, 0x02 Ethernet link up, 0x04 OTA in progress, 0x08 pod MAC learned, 0x10 new image on trial (not confirmed yet), 0x20 paired, 0x40 a valid identity certificate is stored (0.1.3+) |
+| 0x16 | FLAGS | u8: 0x01 credentials stored, 0x02 Ethernet link up, 0x04 OTA in progress, 0x08 pod MAC learned, 0x10 new image on trial (not confirmed yet), 0x20 paired, 0x40 a valid identity certificate is stored (0.1.3+), 0x80 phone setup is open (0.1.10+) |
 | 0x17 | NONCE | 8 bytes, random, new on every boot of the bridge (HELLO, refusals) |
 | 0x18 | PUBKEY | 32 bytes, X25519 public key: the pod's in PAIR, the bridge's in the PAIR answer and in HELLO while paired |
 | 0x19 | COUNTER | u32, request counter, strictly increasing for one NONCE |
@@ -88,6 +88,7 @@ be added without a version bump. A tag that appears twice: the first one counts.
 | 0x20 | ID_PUB | 32 bytes, the bridge's Ed25519 identity key (HELLO, PAIR answer; 0.1.3+) |
 | 0x21 | ID_CERT | 128 bytes, its certificate (PAIR answer when it has one, SET_ID_CERT; 0.1.3+) |
 | 0x22 | ID_SIG | 64 bytes, the identity key's signature over the pairing transcript (PAIR answer; 0.1.3+) |
+| 0x23 | MODE | u8: 1 pod ("BenchPod" in the apps), 2 generic, 3 not decided yet (HELLO, SET_MODE; 0.1.10+). Missing: older firmware, or a board without a setup label |
 
 ## States
 
@@ -123,7 +124,7 @@ be added without a version bump. A tag that appears twice: the first one counts.
 
 | Type | Name | Direction | Request body | Response body |
 |---|---|---|---|---|
-| 0x01 | HELLO | bridge → pod, every 2 s, seq 0 | MODEL, FW_VERSION, HW_REV, STATE, FLAGS, BRIDGE_MAC, POD_MAC (if learned), NONCE, PUBKEY (if paired), ID_PUB (0.1.3+) | (none) |
+| 0x01 | HELLO | bridge → pod, every 2 s, seq 0 | MODEL, FW_VERSION, HW_REV, STATE, FLAGS, BRIDGE_MAC, POD_MAC (if learned), NONCE, PUBKEY (if paired), ID_PUB (0.1.3+), MODE (0.1.10+) | (none) |
 | 0x02 | STATUS | pod → bridge | (empty) | RESULT, STATE, FLAGS, SSID (if configured), CHANNEL + RSSI + BSSID (if connected), REASON (if any), UPTIME, POD_MAC (if learned), COUNTERS |
 | 0x03 | SCAN | pod → bridge | (empty) | RESULT, up to 20 AP, strongest first |
 | 0x04 | SET_WIFI | pod → bridge | SSID, ENC_PASSPHRASE (omit for an open network) | RESULT, after the credentials are stored |
@@ -136,6 +137,7 @@ be added without a version bump. A tag that appears twice: the first one counts.
 | 0x0B | OTA_ABORT | pod → bridge | (empty) | RESULT; drops a partial transfer |
 | 0x0C | PAIR | pod → bridge | PUBKEY (the pod's), POD_NONCE (pod 3.10.7+) | RESULT, PUBKEY (the bridge's), after the key is stored; ID_PUB, ID_CERT (if stored), ID_SIG (0.1.3+) |
 | 0x0D | SET_ID_CERT | pod → bridge | ID_CERT | RESULT, after the bridge checked it (trusted key, target `bridge-id`, its own identity key) and stored it (0.1.3+) |
+| 0x0E | SET_MODE | pod → bridge | MODE (1 or 2) | RESULT; a changed mode takes effect at the restart about 0.5 s later. BUSY during an update or while new Wi-Fi settings are on trial. Older firmware answers UNSUPPORTED, as does a board without a setup label (0.1.10+) |
 
 Every request except HELLO carries COUNTER + AUTH once the bridge is paired (FLAGS 0x20), and
 the bridge then signs its response the same way (echoing the COUNTER). Before pairing only
@@ -145,18 +147,21 @@ Notes:
 
 - **HELLO destination:** the learned pod MAC, or broadcast until the bridge has seen a frame
   from the pod. The pod learns the bridge's MAC from it.
-- **HELLO during phone setup** (0.1.10+): a bridge without any settings also sends HELLO while its
-  phone setup is open and after it closed, without FLAGS 0x20, 0x40 and ID_PUB. It answers no
-  request. A PAIR sent to its MAC makes it restart into pod mode, where the pod pairs as usual. It
-  sends no HELLO and ignores PAIR while a phone uses the setup
-  ([STANDALONE.md](STANDALONE.md#phone-setup-and-recovery)).
-- **Unconfigured bridge with a setup partition** (0.1.10+): the first HELLO comes at least five
-  seconds after a link-up, and three after the first frame, instead of at once, and none comes, and PAIR is ignored without an answer, while the
+- **Modes** (0.1.10+, [STANDALONE.md](STANDALONE.md#the-two-modes)): a paired bridge keeps this control channel
+  in both modes, and serves every request from its pod in both. In generic mode the pod's other frames are
+  bridged like any device's. STATE CONNECTED then means that the bridge has an address of its own.
+  SET_WIFI in generic mode is tried for a minute after a restart; settings that fail are dropped.
+  A generic bridge that knows no pod sends no HELLO and ignores every request.
+- **Phone setup** (0.1.10+): FLAGS 0x80, and STATE UNCONFIGURED because the station is idle, even when settings
+  are stored. The control channel, pairing included, runs as usual. SET_WIFI ends phone setup and wins,
+  except in the moment after a phone has saved: then it gets BUSY. CLEAR_WIFI, FACTORY_RESET and the PAIR
+  button end in a restart with phone setup open. SCAN takes the radio away from a phone for some seconds.
+- **Undecided bridge** (0.1.10+): the first HELLO comes at least five seconds after a link-up, and three after
+  the first frame, instead of at once. No HELLO comes, and requests are ignored without an answer, while the
   bridge hears more than one device or a switch
-  ([STANDALONE.md](STANDALONE.md#direct-cable-or-switch)). A PAIR press lifts both. While it
-  listens it sends an ICMPv6 echo request to ff02::1 every 1.5 seconds from its Ethernet MAC. A PAIR
-  that is itself the first frame, or comes from a second device, is ignored; the pod asks again after
-  the next HELLO.
+  ([STANDALONE.md](STANDALONE.md#direct-cable-or-switch)). A PAIR press lifts both. While it listens it
+  sends an ICMPv6 echo request to ff02::1 every 1.5 seconds from its Ethernet MAC. A PAIR that is itself the
+  first frame, or comes from a second device, is ignored; the pod asks again after the next HELLO.
 - **STATUS** with `seq = 0` is also sent unsolicited when the state changes, so the pod does not
   have to poll.
 - **SET_WIFI** replaces the stored network and reconnects. The passphrase is never sent back by
@@ -236,8 +241,9 @@ is agreed with X25519 and never sent: someone recording the cable learns nothing
   missed a reboot) the pod resyncs its nonce and counter and sends again, once more even when
   that was its last try; if that fails too, its key is not the paired one (the bridge was
   re-paired with another pod) and it tells the user to press PAIR on the bridge.
-- **PAIR button** (GPIO35, a press): the bridge forgets the key and the Wi-Fi settings (from
-  0.1.3: they belonged to the pod it was paired with), clears FLAGS 0x20 in the next HELLO, and
+- **PAIR button** (GPIO35, a press; not in generic mode, where it approves computers): the bridge forgets the
+  key and the Wi-Fi settings (from 0.1.3: they belonged to the pod it was paired with), restarts (from
+  0.1.10, into phone setup), clears FLAGS 0x20 in the next HELLO, and
   accepts the next PAIR from whichever pod sends it. It also re-learns the pod MAC from the next
   frame, so a new pod can take over without unplugging the cable.
 - **Pod MAC while paired** (0.1.3+): learned only from a request with a valid AUTH (or the PAIR

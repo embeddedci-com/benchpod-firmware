@@ -1,6 +1,7 @@
 // Board support: RMII clock enable, PHY reset line, FACTORY and PAIR buttons,
 // and the STATUS test pad (TP8). The board has no LEDs; Ethernet link/activity are the RJ45's.
 #include "bridge.h"
+#include "mode.h"
 #include "uplink.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
@@ -115,16 +116,24 @@ static void button_task(void *arg)
             factory_since = now;
             factory_done = false;
         } else if (!factory) {
+#if CONFIG_BRIDGE_SWITCH
+            // Not while it is held: the bootloader would take that for the full restore.
+            if (factory_since && factory_done && mode_labelled()) {
+                board_reboot();  // into phone setup
+            }
+#endif
             factory_since = 0;
         }
         if (factory_since && !factory_done && now - factory_since >= CONFIG_BRIDGE_FACTORY_RESET_HOLD_MS) {
             ESP_LOGW(TAG, "FACTORY button held: clearing Wi-Fi credentials");
 #if CONFIG_BRIDGE_SWITCH
-            if (uplink_active()) {
-                uplink_clear();
+            mode_clear_wifi(true);
+            if (!mode_labelled()) {
+                wifi_creds_changed();
             }
-#endif
+#else
             bridge_clear_wifi();
+#endif
             factory_done = true;
             feedback_until = now + 2000;
         }
@@ -154,7 +163,7 @@ static void button_task(void *arg)
         if (pair_since && !pair_done && now - pair_since >= 3000) {
             pair_done = true;
 #if CONFIG_BRIDGE_SWITCH
-            uplink_setup();
+            mode_open_setup();
 #else
             ota_leave_emc();
 #endif

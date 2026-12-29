@@ -1,9 +1,8 @@
 // May a pod pair with this bridge by itself? An unconfigured bridge says yes only on a direct cable
-// (components/bridge_core/cable.c). On a switch it goes to phone setup and stays generic: the pod
-// then works through it like any other device. A PAIR press allows any pod on the port.
+// (components/bridge_core/cable.c). On a switch it becomes generic: the pod then works through it like
+// any other device. A PAIR press allows any pod on the port. A generic bridge that knows no pod says no.
 //
-// Not started on a paired or configured bridge, nor on a board without a setup partition: nothing is
-// refused there.
+// Not started on a paired bridge, nor on a board without a setup partition: nothing is refused there.
 #include "bridge.h"
 #include "bridge_util.h"
 #include "cable.h"
@@ -13,16 +12,23 @@
 
 static const char *TAG = "autopair";
 static cable_t cable;  // guarded by g_bridge.lock
-static volatile bool active, pressed;
+static volatile bool active, pressed, denied;
 static cable_verdict_t logged = CABLE_DOWN;
 
-void autopair_start(bool shared, bool any)
+void autopair_start(bool any)
 {
-    cable_init(&cable, shared);
+    // The cable is known already when a PAIR press starts this later.
+    denied = false;
     pressed = any;
     active = true;
     if (any)
         ESP_LOGI(TAG, "PAIR was pressed: any pod on Ethernet may pair");
+}
+
+void autopair_deny(void)
+{
+    active = denied = true;
+    pressed = false;
 }
 
 static cable_verdict_t verdict(cable_t *copy)
@@ -37,13 +43,14 @@ static cable_verdict_t verdict(cable_t *copy)
 bool autopair_allowed(void)
 {
     cable_t c;
-    return !active || pressed || verdict(&c) == CABLE_DIRECT;
+    return !denied && (!active || pressed || verdict(&c) == CABLE_DIRECT);
 }
 
-bool autopair_listening(void)
+bool autopair_heard(void)
 {
     cable_t c;
-    return active && !pressed && verdict(&c) == CABLE_LISTENING;
+    verdict(&c);
+    return c.have[0];
 }
 
 bool autopair_shared(void)
@@ -56,7 +63,7 @@ bool autopair_pressed(void) { return pressed; }
 
 void autopair_button(void)
 {
-    if (!active || pressed)
+    if (!active || pressed || denied)
         return;
     pressed = true;
     ESP_LOGI(TAG, "PAIR pressed: any pod on Ethernet may pair");
@@ -85,7 +92,7 @@ void autopair_rx(const uint8_t *f, size_t n)
 
 void autopair_tick(void)
 {
-    if (!active || control_paired())
+    if (!active || denied || control_paired())
         return;
     int64_t now = esp_timer_get_time();
     portENTER_CRITICAL(&g_bridge.lock);
@@ -111,9 +118,7 @@ void autopair_tick(void)
     } else if (v == CABLE_SHARED) {
         if (c.switch_frame)
             ESP_LOGW(TAG, "switch (STP or LLDP from %s): no pairing without a PAIR press", b);
-        else if (c.have[1])
-            ESP_LOGW(TAG, "several devices (%s, %s): no pairing without a PAIR press", a, b);
         else
-            ESP_LOGW(TAG, "switch, seen before the restart: no pairing without a PAIR press");
+            ESP_LOGW(TAG, "several devices (%s, %s): no pairing without a PAIR press", a, b);
     }
 }

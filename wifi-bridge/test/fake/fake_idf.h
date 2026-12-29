@@ -1,20 +1,35 @@
-// The little of ESP-IDF that main/management.c and main/setup_pod.c use, for their host tests. The
+// The little of ESP-IDF that main/management.c and the mode code use, for their host tests. The
 // Makefile makes build/fake/<name>.h for every IDF header it includes; each one includes this file.
 #pragma once
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 typedef int esp_err_t;
 enum { ESP_OK = 0, ESP_FAIL = -1, ESP_ERR_NVS_NOT_FOUND = 0x1102 };
 static inline const char *esp_err_to_name(esp_err_t e) { return e ? "error" : "ok"; }
 
 #define CONFIG_BRIDGE_SWITCH 1
+// BRIDGE_LOG=1 shows the log.
+static inline __attribute__((format(printf, 2, 3))) void fake_log(const char *tag, const char *fmt, ...)
+{
+    if (!getenv("BRIDGE_LOG"))
+        return;
+    va_list a;
+    va_start(a, fmt);
+    printf("  %s: ", tag);
+    vprintf(fmt, a);
+    printf("\n");
+    va_end(a);
+}
+#define ESP_LOGI fake_log
+#define ESP_LOGW fake_log
+#define ESP_LOGE fake_log
 #define CONFIG_BRIDGE_HW_REV ""
 #define CONFIG_BRIDGE_HELLO_INTERVAL_MS 2000
-#define ESP_LOGI(tag, ...) (void)(tag)
-#define ESP_LOGW(tag, ...) (void)(tag)
-#define ESP_LOGE(tag, ...) (void)(tag)
 
 typedef int portMUX_TYPE;
 #define portMUX_INITIALIZER_UNLOCKED 0
@@ -26,15 +41,26 @@ int64_t esp_timer_get_time(void);
 size_t esp_get_free_heap_size(void);
 void esp_fill_random(void *buf, size_t n);
 
-typedef struct { int num; } wifi_sta_list_t;
-esp_err_t esp_wifi_ap_get_sta_list(wifi_sta_list_t *list);
-esp_err_t esp_wifi_stop(void);
+typedef void *QueueHandle_t;
+enum { pdPASS = 1, pdTRUE = 1, portMAX_DELAY = 0x7fffffff };
+QueueHandle_t xQueueCreate(int n, size_t size);
+int xQueueSend(QueueHandle_t q, const void *item, unsigned wait);
+int xQueueReceive(QueueHandle_t q, void *item, unsigned wait);
+int xTaskCreate(void (*fn)(void *), const char *name, unsigned stack, void *arg, int prio, void *handle);
+#define ESP_ERROR_CHECK(x) (void)(x)
+size_t strlcpy(char *dst, const char *src, size_t n);
 
 typedef int nvs_handle_t;
 enum { NVS_READONLY, NVS_READWRITE };
 esp_err_t nvs_open(const char *ns, int mode, nvs_handle_t *h);
 esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t *n);
 esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *data, size_t n);
+esp_err_t nvs_set_str(nvs_handle_t h, const char *key, const char *s);
+esp_err_t nvs_get_str(nvs_handle_t h, const char *key, char *out, size_t *n);
+esp_err_t nvs_set_u8(nvs_handle_t h, const char *key, uint8_t v);
+esp_err_t nvs_get_u8(nvs_handle_t h, const char *key, uint8_t *v);
+esp_err_t nvs_erase_key(nvs_handle_t h, const char *key);
+void nvs_close(nvs_handle_t h);
 esp_err_t nvs_erase_all(nvs_handle_t h);
 esp_err_t nvs_commit(nvs_handle_t h);
 

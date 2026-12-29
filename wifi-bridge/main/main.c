@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "bridge.h"
+#include "mode.h"
 #include "uplink.h"
 #include "esp_app_desc.h"
 #include "esp_event.h"
@@ -59,6 +60,14 @@ uint8_t bridge_flags(void)
     if (creds_present()) {
         f |= BWP_F_CONFIGURED;
     }
+#if CONFIG_BRIDGE_SWITCH
+    if (uplink_active()) {
+        f |= BWP_F_CONFIGURED;  // it does not run without settings
+    }
+    if (mode_setup_open()) {
+        f |= BWP_F_SETUP;
+    }
+#endif
     if (eth_link_up()) {
         f |= BWP_F_ETH_LINK;
     }
@@ -124,6 +133,16 @@ void bridge_status(bwp_status_t *s)
     bridge_counters(&s->counters);
 }
 
+bool bridge_factory_reset(void)
+{
+    bool ok = creds_clear() == ESP_OK && pairkey_clear() == ESP_OK;
+#if CONFIG_BRIDGE_SWITCH
+    // The settings of the generic mode go last: until then it stays on its network.
+    ok = ok && management_erase() && mode_erase();
+#endif
+    return ok;
+}
+
 void app_main(void)
 {
     board_init();
@@ -157,8 +176,10 @@ void app_main(void)
     }
 #else
 #if CONFIG_BRIDGE_SWITCH
-    if (uplink_boot()) {
+    if (mode_boot()) {
+        uplink_start();
         board_start_tasks();
+        mode_start();
         return;
     }
 #endif
@@ -178,6 +199,6 @@ void app_main(void)
     board_start_tasks();
     console_start();
 #if CONFIG_BRIDGE_SWITCH
-    uplink_wait_for_pod();
+    mode_start();
 #endif
 }

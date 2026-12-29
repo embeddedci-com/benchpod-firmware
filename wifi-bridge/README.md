@@ -1,11 +1,10 @@
 # BenchPod Wi-Fi bridge firmware
 
-One application serves both roles. Pre-flash each bridge before use. A paired pod
-controls the bridge directly. With a per-board label a new bridge can also start
-[phone setup](docs/STANDALONE.md) after 12 seconds without a pod. A pod that shows up later still gets
-the bridge, unless a phone is setting it up (0.1.10 or newer). From 0.1.10 a new bridge pairs by itself
-only on a direct cable. On a switch it goes to phone setup and serves every device there
-([how it tells](docs/STANDALONE.md#direct-cable-or-switch)).
+One application serves both modes. Pre-flash each bridge before use. In **BenchPod** mode the bridge belongs to one pod
+and carries only its traffic. In **Generic** mode it serves everything on its Ethernet port. The first time the cable
+decides, later the pod or a paired computer can change it ([the two modes](docs/STANDALONE.md#the-two-modes),
+0.1.10 or newer). With a per-board label a bridge without Wi-Fi settings opens
+[phone setup](docs/STANDALONE.md#phone-setup-and-recovery), also when it is connected to a pod.
 
 Firmware for the small Ethernet-to-Wi-Fi box that gives a BenchPod v4 (which has no radio) a
 Wi-Fi uplink: an **ESP32-WROOM-32E-N8** with a **LAN8742A** PHY, clipped to the pod, powered from
@@ -28,7 +27,7 @@ no hardware revision (`CONFIG_BRIDGE_HW_REV` is empty) until a revision it can i
   The Wi-Fi station takes that MAC and joins the stored network, so the router sees the pod
   itself: DHCP, ARP, mDNS and the cloud connection behave as on a wire. Frames to and from any
   other MAC are dropped. After an Ethernet link-down a different device may take over.
-- **No IP address, no open ports, no SoftAP.** No esp_netif or lwIP interface exists; frames go
+- **No IP address and no open ports in BenchPod mode,** except for the setup network during phone setup. Otherwise no esp_netif or lwIP interface exists; frames go
   through the raw Wi-Fi path (`esp_wifi_internal_tx` / `esp_wifi_internal_reg_rxcb`) and the EMAC
   in promiscuous mode.
 - **Managed by the pod, over the network.** Once the bridge is flashed, Wi-Fi setup, status and
@@ -56,9 +55,9 @@ no hardware revision (`CONFIG_BRIDGE_HW_REV` is empty) until a revision it can i
 
 | Path | |
 |---|---|
-| `components/bridge_core/` | Pure C, no ESP-IDF: protocol codec (`bwp.c`), forwarding rules (`l2fwd.c`), direct cable or switch (`cable.c`), console tokenizer, OTA sequencing, reason mapping (`bridge_util.c`) |
-| `main/` | ESP-IDF app: `eth.c` (EMAC + PHY), `wifi.c` (station), `control.c` (0x88B5), `console.c` (UART0 debug), `ota.c`, `creds.c` (NVS), `board.c` (clock, buttons, STATUS pad), `emc_test.c` (EMC test build only) |
-| `test/` | Host unit tests for `bridge_core`, and for the standalone management API (`main/management.c`) and the pod check on an unconfigured bridge (`main/setup_pod.c`, `main/autopair.c`, with the pod's own client) against fakes of ESP-IDF |
+| `components/bridge_core/` | Pure C, no ESP-IDF: protocol codec (`bwp.c`), forwarding rules (`l2fwd.c`), direct cable or switch (`cable.c`), what a start does (`mode_plan.c`), console tokenizer, OTA sequencing, reason mapping (`bridge_util.c`) |
+| `main/` | ESP-IDF app: `eth.c` (EMAC + PHY), `wifi.c` (station), `control.c` (0x88B5), `console.c` (UART0 debug), `ota.c`, `creds.c` (NVS), `board.c` (clock, buttons, STATUS pad), `mode.c` (the mode, phone setup and its settings), `portal.c` (setup network and page), `uplink.c` (generic mode), `management.c` (its HTTPS API), `autopair.c`, `emc_test.c` (EMC test build only) |
+| `test/` | Host unit tests for `bridge_core`, and for the standalone management API (`main/management.c`) and the mode, phone setup and pairing (`main/mode.c`, `main/control.c`, `main/autopair.c`, across restarts and power losses, with the pod's own client) against fakes of ESP-IDF |
 | `tools/bridgectl.py` | Reference control-channel client (Linux raw socket), stands in for the pod during bring-up |
 | `build.sh`, `flash.sh` | Build in Docker; flash from the host with an ESP-Prog or Olimex ESP-PROG |
 | `bringup.sh` | New boards in one go: builds and flashes the bridge, then a pod build with the bridge client and this image |
@@ -351,15 +350,16 @@ firmware). Build-verified only: not yet run on a bridge.
 
 ## Buttons and recovery
 
-In standalone mode a short PAIR press approves a pending client and holding PAIR for three seconds starts phone setup.
-A paired computer resets a standalone bridge without a button: `benchpod wifi-bridge reset NAME`
+Holding PAIR for three seconds opens phone setup in both modes, to change the network (0.1.10; before, only in standalone mode).
+In generic mode a short PAIR press approves a pending computer.
+A paired computer resets a generic (standalone) bridge without a button: `benchpod wifi-bridge reset NAME`
 ([Reset](docs/STANDALONE.md#reset-and-use-with-a-pod), 0.1.9 or newer). For the bridge of a pod, run it without a name.
 In an EMC test build, holding PAIR for three seconds goes back to the normal firmware. The following describes pod operation.
 
 | Button | Gesture | Done by | Effect |
 |---|---|---|---|
-| PAIR (GPIO35) | a press | app (`main/board.c`) | Forgets the paired pod; the next pod that sends PAIR is trusted. Wi-Fi settings stay. TP8 toggles at 10 Hz until a pod pairs. For "new or replaced pod". Also lets a pod behind a switch pair with an unconfigured bridge (0.1.10+). |
-| FACTORY (SW3, GPIO34) | hold 5 s **while running** | app (`main/board.c`) | Clears the Wi-Fi credentials, keeps the pairing and the firmware, no reboot. TP8 toggles at 10 Hz from 1 s of holding until 2 s after the clear. For "wrong network / moved house". |
+| PAIR (GPIO35) | a press | app (`main/board.c`) | Forgets the paired pod and the Wi-Fi settings, and restarts into phone setup (0.1.10+); the next pod that sends PAIR is trusted. TP8 toggles at 10 Hz until a pod pairs. For "new or replaced pod". Also lets a pod behind a switch pair with an unconfigured bridge (0.1.10+). |
+| FACTORY (SW3, GPIO34) | hold 5 s **while running** | app (`main/board.c`) | Clears the Wi-Fi credentials and the mode, keeps the pairing and the firmware. Restarts into phone setup when you let go (0.1.10+; before, no restart). TP8 toggles at 10 Hz from 1 s of holding until 2 s after the clear. For "wrong network / moved house". |
 | FACTORY (SW3, GPIO34) | hold while **powering up** (plug in USB-C, keep holding 5 s) | bootloader (`CONFIG_BOOTLOADER_FACTORY_RESET`) | Erases `nvs` (Wi-Fi credentials **and pairing**) and `otadata`, then boots the **factory** image. This also erases the identity key and its certificate, so a pod gives the bridge no Wi-Fi until it has a [new certificate](docs/SECURITY.md#bridge-identity). Works when both OTA images are broken, as long as the bootloader and the factory image are intact. |
 
 Pairing in normal use needs no button: plug the bridge straight into the pod and the pod pairs on first

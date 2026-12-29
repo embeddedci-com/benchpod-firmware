@@ -11,6 +11,7 @@
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_mac.h"
+#include "esp_timer.h"
 #include "esp_private/wifi.h"
 #include "freertos/semphr.h"
 #include "sdkconfig.h"
@@ -19,6 +20,7 @@ static const char *TAG = "eth";
 static esp_eth_handle_t s_eth;
 static SemaphoreHandle_t s_tx_lock;  // esp_eth_transmit is called from the Wi-Fi and control tasks
 static volatile bool s_link;
+static volatile int64_t s_link_at;
 static uint8_t s_mac[6];
 
 esp_err_t eth_send(const uint8_t *frame, size_t len)
@@ -30,6 +32,11 @@ esp_err_t eth_send(const uint8_t *frame, size_t len)
     esp_err_t err = esp_eth_transmit(s_eth, (void *)frame, len);
     xSemaphoreGive(s_tx_lock);
     return err;
+}
+
+int64_t eth_link_since(void)
+{
+    return s_link ? s_link_at : 0;
 }
 
 bool eth_link_up(void)
@@ -50,8 +57,15 @@ static esp_err_t eth_input(esp_eth_handle_t h, uint8_t *buf, uint32_t len, void 
 #if CONFIG_BRIDGE_SWITCH
     autopair_rx(buf, len);
     if (uplink_active()) {
-        if (!setup_pod_rx(buf, len))
+        if (len >= 14 && buf[12] == (BWP_ETHERTYPE >> 8) && buf[13] == (BWP_ETHERTYPE & 0xFF)) {
+            // The pod's control channel, never for the network. control_rx frees it when it does not run.
+            if ((buf[0] & 1) || !memcmp(buf, s_mac, 6)) {
+                control_rx(buf, len);
+                return ESP_OK;
+            }
+        } else {
             uplink_tx(buf, len);
+        }
         free(buf);
         return ESP_OK;
     }
@@ -101,6 +115,7 @@ static void eth_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     switch (id) {
     case ETHERNET_EVENT_CONNECTED:
+        s_link_at = esp_timer_get_time();
         s_link = true;
 #if CONFIG_BRIDGE_SWITCH
         autopair_link(true);

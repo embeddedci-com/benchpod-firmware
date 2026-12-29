@@ -8,7 +8,7 @@ if(CONFIG_BRIDGE_EMC_TEST)
     list(APPEND srcs "emc_test.c")
 endif()
 if(CONFIG_BRIDGE_SWITCH)
-    list(APPEND srcs "uplink.c" "portal.c" "setup_pod.c" "autopair.c" "management.c")
+    list(APPEND srcs "uplink.c" "portal.c" "mode.c" "autopair.c" "management.c")
 endif()
 idf_component_register(SRCS ${srcs}
                        INCLUDE_DIRS "."

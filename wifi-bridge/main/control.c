@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "bridge.h"
+#include "mode.h"
 #include "uplink.h"
 #include "bridge_util.h"
 #include "bwp_crypto.h"
@@ -91,14 +92,20 @@ static esp_err_t store_pairing(const uint8_t key[BWP_KEY_LEN], const uint8_t pub
 
 static void forget_pairing(void)
 {
-    autopair_button();  // asked for on the bridge: the next pod counts, also through a switch
+#if CONFIG_BRIDGE_SWITCH
+    // The Wi-Fi credentials belonged to the pod we were paired with: the next pod (whoever presses
+    // PAIR and plugs in) must not get onto that network (security review 2026-11, M9). mode.c forgets
+    // both, and restarts the bridge into phone setup.
+    if (!mode_forget_pod()) {
+        return;
+    }
+#else
     pairkey_clear();
+    bridge_clear_wifi();
+#endif
     pairing_forget(&s_pair);
     memset(s_pub, 0, sizeof(s_pub));
     s_paired = false;
-    // The Wi-Fi credentials belonged to the pod we were paired with: the next pod (whoever
-    // presses PAIR and plugs in) must not get onto that network (security review 2026-11, M9).
-    bridge_clear_wifi();
     // Let a different pod on the cable become "the pod" without unplugging it.
     portENTER_CRITICAL(&g_bridge.lock);
     l2fwd_set_auth_learn(&g_bridge.fwd, false);
@@ -193,6 +200,9 @@ static void send_hello(void)
 {
     bwp_hello_t h = {.fw_version = esp_app_get_description()->version, .hw_rev = CONFIG_BRIDGE_HW_REV,
                      .state = wifi_state(), .flags = bridge_flags(), .id_pub = s_id_pub};
+#if CONFIG_BRIDGE_SWITCH
+    h.mode = mode_labelled() ? mode_current() : BWP_MODE_NONE;
+#endif
     memcpy(h.nonce, s_pair.nonce, BWP_NONCE_LEN);
     memcpy(h.bridge_pub, s_pub, BWP_PUBKEY_LEN);
     eth_get_mac(h.bridge_mac);
@@ -226,6 +236,11 @@ static void handle(uint8_t *buf, size_t len)
     const char *msg = NULL;
     bwp_result_t r;
 
+    if (!s_paired && !autopair_allowed()) {
+        // A switch, a generic bridge that knows no pod, or still listening: nobody is served.
+        ESP_LOGW(TAG, "ignored request 0x%02x: no pod may pair now", m.type);
+        return;
+    }
     bool authed;
     const uint8_t *new_key;
     pair_verdict_t v = pairing_check(&s_pair, buf, &m, &authed, &s_counter, &new_key);
@@ -251,13 +266,10 @@ static void handle(uint8_t *buf, size_t len)
         send(bwp_finish(&w));
         return;
     }
-    if (v == PAIR_STORE_KEY && !authed && !autopair_allowed()) {
-        ESP_LOGW(TAG, "ignored PAIR: a switch, or still listening");
-        return;
-    }
     s_sign = authed;
     if (authed) {
         learn_pod(m.src, false);
+        mode_pod_seen();
     }
     // A valid request from the pod proves a new image works end to end: keep it. Before any
     // OTA_BEGIN is handled, which would otherwise overwrite the rollback slot.
@@ -313,6 +325,7 @@ static void handle(uint8_t *buf, size_t len)
             char m6[18];
             bu_mac_str(dst, m6);
             ESP_LOGI(TAG, "%s with pod %s", authed ? "pairing key rotated" : "paired", m6);
+            mode_pod_seen();
         }
         secure_zero(key, sizeof(key));
         return;
@@ -332,8 +345,15 @@ static void handle(uint8_t *buf, size_t len)
         if (r == BWP_OK && ota_active()) {
             r = BWP_E_BUSY;
             msg = "OTA in progress";
-        } else if (r == BWP_OK && bridge_set_wifi(sw.ssid, sw.ssid_len, sw.passphrase) != ESP_OK) {
-            r = BWP_E_STORAGE;
+        } else if (r == BWP_OK) {
+#if CONFIG_BRIDGE_SWITCH
+            r = mode_set_wifi(sw.ssid, sw.ssid_len, sw.passphrase);
+            if (r == BWP_E_BUSY) {
+                msg = "a phone has just set up the Wi-Fi";
+            }
+#else
+            r = bridge_set_wifi(sw.ssid, sw.ssid_len, sw.passphrase) == ESP_OK ? BWP_OK : BWP_E_STORAGE;
+#endif
         } else if (r != BWP_OK) {
             msg = "SSID 1-32 bytes; passphrase sealed (ENC_PASSPHRASE), empty, 8-63 printable ASCII or 64 hex";
         }
@@ -353,8 +373,26 @@ static void handle(uint8_t *buf, size_t len)
         return;
     }
     case BWP_CLEAR_WIFI:
+#if CONFIG_BRIDGE_SWITCH
+        r = mode_clear_wifi(false) == ESP_OK ? BWP_OK : BWP_E_STORAGE;
+        reply(&m, dst, r, NULL);
+        if (r == BWP_OK && mode_labelled()) {
+            mode_restart_soon();  // into phone setup
+        } else if (r == BWP_OK) {
+            wifi_creds_changed();
+        }
+#else
         reply(&m, dst, bridge_clear_wifi() == ESP_OK ? BWP_OK : BWP_E_STORAGE, NULL);
+#endif
         return;
+#if CONFIG_BRIDGE_SWITCH
+    case BWP_SET_MODE: {
+        uint8_t mode = 0;
+        r = bwp_get_u8(m.body, m.body_len, BWP_T_MODE, &mode) ? mode_set(mode, &msg) : BWP_E_BAD_REQUEST;
+        reply(&m, dst, r, msg);
+        return;
+    }
+#endif
     case BWP_OTA_BEGIN: {
         uint32_t size;
         const uint8_t *sig = NULL;
@@ -400,7 +438,7 @@ static void handle(uint8_t *buf, size_t len)
         board_reboot();
         return;
     case BWP_FACTORY_RESET:
-        r = creds_clear() == ESP_OK && pairkey_clear() == ESP_OK ? BWP_OK : BWP_E_STORAGE;
+        r = bridge_factory_reset() ? BWP_OK : BWP_E_STORAGE;
         reply(&m, dst, r, NULL);
         ESP_LOGW(TAG, "factory reset requested by the pod");
         vTaskDelay(pdMS_TO_TICKS(200));
