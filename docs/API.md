@@ -6587,11 +6587,11 @@ The bridge stays paired in both, and the commands here work in both. It is missi
 
 `state` is then the bridge's: `unconfigured`, `wait-pod`, `joining`, `connected`, `auth-failed` or
 `no-ap`. The pod pairs with the bridge on first contact; `paired:false` with a `problem` such as
-"the bridge is paired with another pod: press PAIR on the bridge" means the user has to press PAIR
-on the bridge. `genuine` (firmware 3.10.7+) is `true` once the bridge showed a valid identity
+"the bridge is paired with another pod: hold PAIR there for 10 s" means the user has to hold the
+PAIR button on the bridge for 10 seconds, which also erases its network. A bridge before 0.1.10 needs a short press, and the text then says so. `genuine` (firmware 3.10.7+) is `true` once the bridge showed a valid identity
 certificate and signed the pairing with its identity key; `wifi_set` goes only to a genuine bridge,
 else it fails with the `problem` text (`the Wi-Fi bridge has no identity certificate ...` or `the
-Wi-Fi bridge's identity check failed ...`). The pod pairs again by itself after PAIR on the bridge
+Wi-Fi bridge's identity check failed ...`). The pod pairs again by itself after that,
 or with a replacement bridge. See [USB serial interface, Wi-Fi bridge](usb-serial-interface.md#wi-fi-bridge)
 for provisioning a certificate. Errors from the bridge come back as `"Wi-Fi bridge: <code>: <detail>"`.
 `bridge.update` says what the pod's automatic bridge firmware update is doing (`"idle"`,

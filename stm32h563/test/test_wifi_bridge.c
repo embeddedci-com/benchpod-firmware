@@ -1114,6 +1114,15 @@ int main(void)
     CHECK(wb_request_reply(&pod)->result == BWP_E_AUTH);
     CHECK(strstr(wb_request_reply(&pod)->message, "press PAIR") != NULL);
     wb_request_release(&pod);
+    static const struct { const char *fw, *how; } button[] = {
+        {"0.1.9", "press PAIR on the bridge"}, {"0.1.9-emc", "press PAIR on the bridge"}, {"0.1.10", "hold PAIR there for 10 s"},
+        {"0.1.10-emc", "hold PAIR there for 10 s"}, {"0.2.0", "hold PAIR there for 10 s"}, {"1.0.0", "hold PAIR there for 10 s"}};
+    for (size_t i = 0; i < sizeof(button) / sizeof(button[0]); i++) {
+        strcpy(pod.info.fw_version, button[i].fw);
+        CHECK(call(BWP_STATUS, NULL, 0, 1000) == WB_REQ_DONE);
+        CHECK(strstr(wb_request_reply(&pod)->message, button[i].how) != NULL);
+        wb_request_release(&pod);
+    }
     wb_get_info(&pod, now_ms, &info);
     CHECK(!info.paired && info.problem != NULL);
     /* ...until PAIR is pressed there. */

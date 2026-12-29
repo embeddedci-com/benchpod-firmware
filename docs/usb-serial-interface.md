@@ -277,7 +277,8 @@ Built-in Wi-Fi wins: while it is configured, the pod takes no address through a 
 Wi-Fi commands act on the built-in Wi-Fi, even when it cannot join (`wifi_status` says
 `bridge_ignored`). `wifi_clear` switches to the bridge. Pairing and bridge updates carry on either
 way. The pod pairs with the bridge on its own the first time it sees it. If `wifi_status` reports
-`the bridge is paired with another pod`, press PAIR on the bridge.
+`the bridge is paired with another pod`, do what it says with the PAIR button: hold it for 10 seconds, or press
+it on a bridge before 0.1.10. That erases the bridge's network too.
 
 **Genuine bridges only** (firmware 3.10.7+). Every bridge (firmware 0.1.3+) has its own identity
 key and, once provisioned, a certificate for it signed with our release key. When the pod pairs,
@@ -286,8 +287,8 @@ and only then sends it the Wi-Fi password (`wifi_set`) and stores it as its brid
 without a valid certificate (not genuine, or not provisioned yet, or older bridge firmware) still
 pairs, so its status, scan and bridge updates work, but `wifi_set` is refused with `the Wi-Fi
 bridge has no identity certificate ...` or `the Wi-Fi bridge's identity check failed ...`. The pod
-pairs on its own with any bridge, whether it has an address on Ethernet or not: after PAIR on the
-bridge, with a replacement or after moving a bridge between pods, nothing is needed on the pod.
+pairs on its own with any bridge, whether it has an address on Ethernet or not: after the
+bridge was erased, with a replacement or after moving a bridge between pods, nothing is needed on the pod.
 While its genuine bridge is on the port, HELLOs from another bridge are ignored.
 
 Provisioning a bridge: `wifi_status` `bridge.identity` is its identity key (64 hex digits). Sign it
