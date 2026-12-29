@@ -6496,8 +6496,9 @@ Errors: `"wifi_scan: <why>"`, for example `"wifi_scan: Wi-Fi is still connecting
 again in a moment"`, `"wifi_scan: the ESP32-C3 is being flashed or erased; try again when that is
 done"`, or `"wifi_scan: no scan with that id; start one with {"cmd":"wifi_scan"}"` (an `id` the pod
 never gave out, for example after a reboot). On digital v3r3, which has no ESP32-C3, the read form
-fails at once with `"wifi_scan: no Wi-Fi module: this BenchPod has no built-in Wi-Fi"` (firmware
-3.9.5+). With a bridge: `"Wi-Fi bridge: <why>"`. Up to firmware 3.10.13 the
+fails at once with `"wifi_scan: no Wi-Fi: this BenchPod has no built-in Wi-Fi, and no Wi-Fi bridge answers on
+ETHERNET (a bridge set up by phone must be reset first)"` (up to firmware 4.2.7 `"no Wi-Fi module:
+this BenchPod has no built-in Wi-Fi"`). With a bridge: `"Wi-Fi bridge: <why>"`. Up to firmware 3.10.13 the
 [USB console](usb-serial-interface.md) had the same scan as `wifi-scan`.
 
 ### `wifi_set` / `wifi_clear`
@@ -6515,8 +6516,8 @@ missing `password` is an open network. `wifi_set` replies `{"ssid":"lab"}` and r
 replies `"cleared"` and drops Wi-Fi after the reply. Errors: `"missing ssid"`, `"ssid too long"`,
 `"password too long"`, `"config save failed"`.
 
-**Digital v3r3 has no ESP32-C3** (firmware 3.9.5+). `wifi_set` answers `"no Wi-Fi module: this
-BenchPod has no built-in Wi-Fi"` and saves nothing, `wifi_clear` clears the pod's copy only
+**Digital v3r3 has no ESP32-C3** (firmware 3.9.5+). `wifi_set` answers the same `"no Wi-Fi: ..."` error
+as `wifi_scan` when no bridge answers and saves nothing, `wifi_clear` clears the pod's copy only
 (`c3_nvs` stays `none`), USB networking stays on, `status.wifi` is `absent`, and the pod never
 drives the C3's pins or tries to flash it. Credentials stored on an older board are ignored. Up to firmware 3.10.13 the
 [USB console](usb-serial-interface.md) had the same operations as `wifi-set` / `wifi-clear`; from
