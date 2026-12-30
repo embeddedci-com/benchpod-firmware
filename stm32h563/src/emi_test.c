@@ -534,7 +534,7 @@ bool emi_test_fault(const char *name) {
     ice40_hold_off_bus();
     return true;
 }
-static bool s_quick_start;   /* this boot is the recovery ladder's reset: start the loop sooner */
+static bool s_quick_start;   /* this boot is a recovery (the ladder's reset or the watchdog's): start the loop sooner */
 static bool emi_recovery_reset_pending(void) {
     keep_init();
     return s_keep.reset_pending != 0;
@@ -1691,7 +1691,7 @@ void emi_test_poll(void) {
     s.budget = emi_sched_budget(s.budget, now - s.t_budget, mode_desc()->readback_bps);
     s.t_budget = now;
     if (!lg.tried && !s.running) {   /* the run log, before the activity starts */
-        s_quick_start = emi_recovery_reset_pending();   /* log_boot clears the flag */
+        s_quick_start = emi_recovery_reset_pending() || fault_was_watchdog();   /* log_boot clears the flag */
         log_boot();
         s.last_led = emi_test_led_state();
         s.t_checkpoint = now;

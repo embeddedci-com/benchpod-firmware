@@ -20,6 +20,7 @@
 #include "psram.h"
 #include "command_handler_internal.h"   /* command_handler_psram_stage */
 #include "bp_log.h"
+#include "watchdog.h"
 
 #include "FreeRTOS.h"
 #include "task.h"
@@ -130,6 +131,7 @@ static int op_src(void *io, uint32_t off, uint8_t *buf, uint32_t n)
 static void op_delay(void *io, uint32_t ms)
 {
     (void)io;
+    watchdog_progress("usb-flash");   /* a DFU loader can stay busy for 20 s (STATUS_TIMEOUT_MS) */
     vTaskDelay(pdMS_TO_TICKS(ms ? ms : 1));
 }
 

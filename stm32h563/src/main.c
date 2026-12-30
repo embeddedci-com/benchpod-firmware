@@ -312,18 +312,23 @@ void boot_deferred_hw_init(void)
     /* Bring up the OCTOSPI/XSPI unconditionally: the same bus hosts the PSRAM AND
        the iCE40 config flash, and the config flash must be reachable (flash-ice40)
        even when the FPGA is unconfigured. */
+    watchdog_progress("boot");
     (void)psram_init();
     psram_bus_handover();
     /* What the W25Q blob slots hold (blob_store.h): read once, while nothing else uses the bus. */
     (void)blob_store_init();
+    watchdog_progress("boot");
     fw_boot_xip_sync(false); /* a rollback gets its own W25Q code images back (xip_keep.h) */
     w25q_open(); c3_image_load(); w25q_close();   /* which image the ESP32-C3 runs (c3_image.h) */
+    watchdog_progress("boot");
     ice40_ident_load();     /* which image the iCE40's config flash holds (boot_policy.h) */
     cloud_extras_load();    /* company CA + proxy for the cloud link (cloud_extras.h) */
     wiring_store_load();    /* the wiring profiles stored on the pod (wiring_store.h) */
     /* Layered PSRAM datapath self-test; loads the embedded gateware when the iCE40 never
        configured (a new board) or cannot write the PSRAM. */
+    watchdog_progress("boot");
     psram_boot_selftest_with_recovery();
+    watchdog_progress("boot");
     i2c_bus_status();       /* scan + name known devices */
     /* Park again: the self-test recovery or the gateware update may have reconfigured the
        iCE40 (or it was not configured above), which resets the DAC to 0 V. */

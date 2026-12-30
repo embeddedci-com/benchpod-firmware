@@ -11,6 +11,7 @@
 #include "board_pins.h"
 #include "bp_log.h"
 #include "pico_compat.h"
+#include "watchdog.h"   /* long erase/program runs report progress */
 #include "stm32h5xx_hal.h"
 
 #define WIP_TIMEOUT_MS      2000u     /* page program, 4 KB sector erase */
@@ -162,7 +163,9 @@ static int erase(uint8_t op, uint32_t addr, uint32_t timeout_ms)
 {
     if (fxfer(0x06, 0, 0, NULL, 0, 0) != 0) return -1;  /* WREN */
     if (fxfer(op, 1, addr, NULL, 0, 0) != 0) return -1;
-    return wait_wip(timeout_ms);
+    if (wait_wip(timeout_ms) != 0) return -1;
+    watchdog_progress("w25q");   /* only on success: a dead flash still ends the job */
+    return 0;
 }
 
 int w25q_erase_sector(uint32_t addr) { return erase(0x20, addr, WIP_TIMEOUT_MS); }
@@ -176,6 +179,7 @@ int w25q_program(uint32_t addr, const uint8_t *buf, uint32_t len)
         if (fxfer(0x06, 0, 0, NULL, 0, 0) != 0) return -1;                 /* WREN */
         if (fxfer(0x02, 1, addr, (uint8_t *)buf, n, 0) != 0) return -1;     /* page program */
         if (wait_wip(WIP_TIMEOUT_MS) != 0) return -1;
+        watchdog_progress("w25q");
         addr += n; buf += n; len -= n;
     }
     return 0;
