@@ -1,6 +1,7 @@
 /* usb_serial.c — see usb_serial.h. USB_HOST=1 builds only. */
 #include "usb_serial.h"
 #include "usb_host.h"
+#include "watchdog.h"
 
 #include "tusb.h"
 #include "FreeRTOS.h"
@@ -189,6 +190,7 @@ uint32_t usb_serial_read(uint8_t *buf, uint32_t n, uint32_t timeout_ms)
         int c = usb_serial_getc();
         if (c >= 0) { buf[got++] = (uint8_t)c; continue; }
         if (xTaskGetTickCount() - t0 > pdMS_TO_TICKS(timeout_ms)) break;
+        watchdog_progress("usb-serial");   /* a bootloader's chip erase answers after up to 30 s */
         vTaskDelay(1);
     }
     return got;

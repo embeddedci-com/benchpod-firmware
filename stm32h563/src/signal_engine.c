@@ -37,6 +37,7 @@
 #include "dac_quad.h"   /* analog v3r2: the DAC8554 channel the DAC streams to */
 
 #include <string.h>
+#include "watchdog.h"
 #include "fault.h"            /* fault_last_reset_str: a soft reset leaves the iCE40 running */
 #include <math.h>
 #include <stdio.h>
@@ -2679,6 +2680,7 @@ int adc_capture_psram(uint16_t *out16, size_t samples, float sample_rate_hz) {
             return 0;
         }
         if (r < 0) return -1;
+        watchdog_progress("capture");   /* a slow rate takes 11 s; the poll has the deadline */
         tight_loop_contents();
     }
 }
@@ -3081,6 +3083,7 @@ int measure_psram(uint16_t *out16, const char *waveform, float freq,
             return 0;
         }
         if (r < 0) { (void)dac_stop(); return -1; }
+        watchdog_progress("capture");
         tight_loop_contents();
     }
 }

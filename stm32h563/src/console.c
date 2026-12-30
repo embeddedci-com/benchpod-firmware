@@ -991,12 +991,14 @@ static void con_test_crash(int argc, char **argv, console_out_t out, void *ctx)
 static void con_test_hang(int argc, char **argv, console_out_t out, void *ctx)
 {
     /* Prove the watchdog report: the named task spins, the IWDG early warning records it
-       (~30 s), the pod resets, and the next boot reports the stall as its last crash. */
+       (watchdog_reset_after_s), the pod resets, and the next boot reports the stall as its last crash. */
     int task = argc >= 2 && !strcmp(argv[1], "net") ? WD_TASK_NET
              : argc >= 2 && !strcmp(argv[1], "hw")  ? WD_TASK_WORKER : -1;
     if (task < 0 || argc < 3 || strcmp(argv[2], "yes")) {
-        op(out, ctx, "  test-hang net yes : hang the net task; the watchdog resets the pod in ~30 s\r\n");
-        op(out, ctx, "  test-hang hw yes  : hang the hw worker; the watchdog resets the pod in ~90 s\r\n");
+        op(out, ctx, "  test-hang net yes : hang the net task; the watchdog resets the pod in ~%u s\r\n",
+           watchdog_reset_after_s(WD_TASK_NET));
+        op(out, ctx, "  test-hang hw yes  : hang the hw worker; the watchdog resets the pod in ~%u s\r\n",
+           watchdog_reset_after_s(WD_TASK_WORKER));
     } else {
         watchdog_test_hang(task);
         op(out, ctx, "  armed: the %s task hangs now\r\n", argv[1]);

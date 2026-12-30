@@ -1,5 +1,6 @@
 #include "watchdog.h"
 #include "fault.h"
+#include "hw_worker.h"   /* hw_worker_is_current */
 #include "stm32h5xx_hal.h"
 #include "bp_log.h"
 
@@ -8,9 +9,17 @@
 /* IWDG clock = LSI (~32 kHz) / prescaler.  /256 -> 125 Hz; reload 3750 -> ~30 s
    hardware timeout.  This comfortably exceeds any single legitimate operation
    (TLS handshake, PSRAM/LA capture, a flash write burst) while still bounding a
-   true wedge to ~30 s from the last refresh. */
+   true wedge to ~30 s from the last refresh.
+   The EMC test build uses 10 s: the lab wants the pod running again within 60 s of a hit, without
+   anybody touching it, and that is grace + this timeout + the boot. */
 #define IWDG_PRESCALER_VAL  IWDG_PRESCALER_256
+#if defined(BENCHPOD_EMI_TEST)
+#define IWDG_RELOAD_VAL     1250u
+#define WORKER_GRACE_MS     10000u
+#else
 #define IWDG_RELOAD_VAL     3750u
+#define WORKER_GRACE_MS     60000u
+#endif
 /* Early warning: the IWDG interrupt fires when the counter reaches this value, 125 ticks
    (~1 s) before the reset, so iwdg_ewi_capture() can record where the pod hung. */
 #define IWDG_EWI_VAL        125u
@@ -18,11 +27,12 @@
 /* Per-task grace windows: how long a task may go without a heartbeat before it is
    considered hung and refreshing stops.  The net task and the (now IO-only)
    console task must stay brisk; the hw worker may block for seconds in a single
-   iteration during an iCE40/ESP32 flash, so it gets a long window. */
+   iteration during an iCE40/ESP32 flash, so it gets a long window (10 s in the EMC test build;
+   long operations report through watchdog_progress). */
 static const uint32_t s_grace_ms[WD_TASK_COUNT] = {
     [WD_TASK_NET]     = 8000u,
     [WD_TASK_CONSOLE] = 8000u,
-    [WD_TASK_WORKER]  = 60000u,
+    [WD_TASK_WORKER]  = WORKER_GRACE_MS,
 };
 
 static IWDG_HandleTypeDef s_iwdg;
@@ -99,6 +109,17 @@ void watchdog_heartbeat(int task, const char *task_name) {
     s_hb[task]++;
     s_hb_ms[task] = HAL_GetTick();
     fault_set_task_hint(task_name);
+}
+
+void watchdog_progress(const char *what) {
+    if (hw_worker_is_current()) watchdog_heartbeat(WD_TASK_WORKER, what);
+}
+
+unsigned watchdog_reset_after_s(int task) {
+    if (task < 0 || task >= WD_TASK_COUNT) return 0;
+    /* The net task refreshes the IWDG itself: when it hangs, no grace window comes first. */
+    const uint32_t grace = task == WD_TASK_NET ? 0u : s_grace_ms[task];
+    return (unsigned)((grace + IWDG_RELOAD_VAL * 1000u / 125u) / 1000u);
 }
 
 void watchdog_service(void) {

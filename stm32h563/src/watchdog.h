@@ -39,6 +39,15 @@ void watchdog_early_refresh(void);
    the fault task hint so a crash is attributed to the right task. */
 void watchdog_heartbeat(int task, const char *task_name);
 
+/* The hw worker is still getting somewhere inside one long operation: a flash page written, one
+   more look at a wait that has its own time limit.  Never call it from a loop without a limit:
+   that would hide a real hang.  Does nothing on any other task, so a helper shared between tasks
+   can call it without vouching for the worker. */
+void watchdog_progress(const char *what);
+
+/* The longest a hang of `task` lasts before the reset, in seconds (console: test-hang). */
+unsigned watchdog_reset_after_s(int task);
+
 /* Called from the net task loop.  Refreshes the IWDG only if every task has
    proven liveness within its grace window; otherwise it lets the IWDG expire. */
 void watchdog_service(void);

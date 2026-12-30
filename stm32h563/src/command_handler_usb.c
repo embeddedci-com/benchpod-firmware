@@ -295,6 +295,7 @@ void handle_usb_check(int conn_id, const char *json)
 #include "usb_hid.h"
 #include "task.h"
 #include "usb_msc.h"
+#include "watchdog.h"
 
 #define HID_DESC_MAX 1024u
 
@@ -366,7 +367,10 @@ void handle_usb_hid(int conn_id, const char *json)
         for (unsigned i = 0; i < n; i++) mask |= (uint8_t)(1u << info[i].inst);
         const TickType_t t0 = xTaskGetTickCount();
         while (usb_hid_capture_active() && usb_hid_capture_ready(mask) == 0 &&
-               xTaskGetTickCount() - t0 < pdMS_TO_TICKS(timeout)) vTaskDelay(2);
+               xTaskGetTickCount() - t0 < pdMS_TO_TICKS(timeout)) {
+            watchdog_progress("usb-hid");   /* timeout_ms goes up to 10 s */
+            vTaskDelay(2);
+        }
         len = usb_hid_capture_read(mask, count, data, cap);
         if (len == 0)     /* the capture ended while waiting (the board left): say so */
             len = (size_t)snprintf(data, cap, "{\"reports\":[],\"count\":0,\"dropped\":0,\"capturing\":false}");

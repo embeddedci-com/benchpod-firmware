@@ -602,6 +602,7 @@ static void deadline_polls(void) {
 void hw_worker_wait_ms(uint32_t ms) {
     const uint32_t t0 = HAL_GetTick();
     do {
+        watchdog_progress("worker");
         deadline_polls();
         vTaskDelay(pdMS_TO_TICKS(2));
     } while (HAL_GetTick() - t0 < ms);
