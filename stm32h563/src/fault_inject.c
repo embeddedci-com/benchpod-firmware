@@ -44,6 +44,7 @@ static struct {
     uint32_t from_ms, ms;      /* active from; for how long (M_DURATION) */
     uint32_t hits;
     bool     begun, over;      /* fi_begins said so; it ended since */
+    bool     latched;          /* fi_latch */
 } s_f[FI_COUNT];
 static uint32_t s_flash_skipped;
 
@@ -122,7 +123,7 @@ const char *fi_arm(const char *name, const char *opt) {
 }
 
 void fi_clear(void) {
-    for (unsigned i = 0; i < FI_COUNT; i++) end(i);
+    for (unsigned i = 0; i < FI_COUNT; i++) { end(i); s_f[i].latched = false; }
 }
 
 const char *fi_name(unsigned i) { return i < FI_COUNT ? k_faults[i].name : ""; }
@@ -161,6 +162,9 @@ bool fi_begins(fi_id_t id) {
     use_up(id);
     return true;
 }
+
+void fi_latch(fi_id_t id, bool on) { s_f[id].latched = on; }
+bool fi_latched(fi_id_t id) { return s_f[id].latched; }
 
 bool fi_ends(fi_id_t id) {
     (void)active(id);

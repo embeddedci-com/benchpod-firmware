@@ -141,6 +141,18 @@ static void test_pattern(void) {
     CHECK(!fi_pattern());
 }
 
+static void test_latch(void) {
+    power_on();
+    CHECK(!fi_latched(FI_CAP_STUCK));
+    fi_latch(FI_CAP_STUCK, true);
+    CHECK(fi_latched(FI_CAP_STUCK) && !fi_latched(FI_ADC_FAIL));
+    fi_clear();
+    CHECK(!fi_latched(FI_CAP_STUCK));
+    fi_latch(FI_CAP_STUCK, true);
+    fi_boot(false);
+    CHECK(!fi_latched(FI_CAP_STUCK));
+}
+
 static void test_skipped_writes(void) {
     power_on();
     fi_note_flash_skipped();
@@ -157,6 +169,7 @@ int main(void) {
     test_boot_faults();
     test_refused();
     test_pattern();
+    test_latch();
     test_skipped_writes();
     printf("fault_inject: %s\n", failures ? "FAILED" : "PASS");
     return failures ? 1 : 0;

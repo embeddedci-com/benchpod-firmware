@@ -1832,7 +1832,6 @@ static int adc_cap_base_fit(size_t samples) {
 }
 
 static bool s_cap_never_ends;   /* an injected fault holds this capture (fault_inject.h) */
-static bool s_cap_engine_stuck; /* the same, for every capture until the iCE40 is reloaded */
 
 /* An injected FI_PSRAM_FLIP: one wrong bit in the middle of a capture read-back. */
 static void readback_fault(uint8_t *buf, uint32_t len) {
@@ -1843,7 +1842,7 @@ static void readback_fault(uint8_t *buf, uint32_t len) {
 static void capture_regions_dirty(uint32_t adc_n, uint32_t la_n) {
     /* The self-test's ramp does not use the ADC, so it works with a dead one. */
     s_cap_never_ends = adc_n && !s_in_selftest && fi_hit(FI_ADC_FAIL);
-    if (fi_hit(FI_CAP_STUCK)) s_cap_engine_stuck = true;
+    if (fi_hit(FI_CAP_STUCK)) fi_latch(FI_CAP_STUCK, true);   /* every capture, until the iCE40 is reloaded */
     if (adc_n && !s_in_selftest && fi_pattern()) (void)signal_engine_capture_test_mode(1);
     psram_regions_dirty(s_adc_cap_base, adc_n * 2u, "another capture");
     psram_regions_dirty(s_la_cap_base,  la_n  * 2u, "another capture");
@@ -1868,7 +1867,7 @@ static void capture_regions_dirty(uint32_t adc_n, uint32_t la_n) {
  * — that is what reset the mirror. It looked non-deterministic because it needed a capture_dual
  * (the only verb that moves the base) before the swap; a plain `capture` never triggered it. */
 void signal_engine_on_gateware_reconfigured(void) {
-    s_cap_engine_stuck = false;
+    fi_latch(FI_CAP_STUCK, false);
     adc_idle_reconfigured();
     s_la_cap_base  = FPGA_PSRAM_LA_BASE;    /* fabric: adc_cap_base <= 24'h400000 on reset */
     s_adc_cap_base = FPGA_PSRAM_ADC_BASE;
@@ -2655,7 +2654,7 @@ static int psram_read_settled(uint32_t addr, uint8_t *buf, uint32_t len, bool se
    A busy writer stays pending under the existing capture deadline. Never
    take the PSRAM bus merely because a spin count expired. */
 static bool capture_drained(uint8_t st) {
-    if (s_cap_never_ends || s_cap_engine_stuck) return false;
+    if (s_cap_never_ends || fi_latched(FI_CAP_STUCK)) return false;
     return (st & (STATUS_CAP_BUSY | STATUS_CAP_DONE)) == STATUS_CAP_DONE;
 }
 
