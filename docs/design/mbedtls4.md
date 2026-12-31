@@ -49,4 +49,4 @@ Release build, arm-none-eabi-gcc 15.2.1, 2026-12-31:
 | | 3.6.8 | 4.3.0 | 4.3.0 with ML-KEM |
 |---|---|---|---|
 | Flash left (floor: 24,576 B) | 33,856 B | 36,296 B | 26,392 B |
-| Static RAM used | 569,840 B | 569,432 B | not compared |
+| Static RAM used | 569,840 B | 569,432 B | 569,432 B |
