@@ -7210,7 +7210,7 @@ a failure (blue recovering, then blue) and its supply is turned off and on again
 hour (`eFuse 1 tripped: power retry`); past that the output stays off and counts as failing (`eFuse 1 tripped: off (retry limit)`), so the LED turns red 60 s later, until `emi stop` or a power cycle. A trip is FLT held for 30 ms (3 samples 10 ms apart), so a glitch on the FLT line does not count. The EMI build never goes to safe mode after crashed boots. Limits: 6 iCE40 reloads an hour, 2 restarts (STM32 reset, power cycle) until the pod ran
 10 minutes without a failure or was powered off and on (the count survives the resets), 10 PHY
 resets an hour; past them the LED is red while the failure lasts. Each step is an `EVENT` (kind 6, `recovery`) whose text
-says what it did and how it went, e.g. `iCE40 reload ok v51` , `STM32 reset (1 of 2)` or `power cycle (2 of 2)`; the next
+says what it did and how it went, e.g. `iCE40 reload ok v51`, `STM32 reset (1 of 2)` or `power cycle (2 of 2)`; the next
 run's `START` then has the reset cause `recovery reset` or `recovery power`. After the recovery's power cycle
 the LED is blue, not green, as after any recovery.
 
