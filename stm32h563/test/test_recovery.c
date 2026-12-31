@@ -11,7 +11,7 @@ static int failures;
 
 /* Run the loop every 100 ms from t0 to t1 with captures failing since `fail_start` (0 = never
    failing), counting the actions taken. */
-typedef struct { int reloads, resets, eth; uint32_t first_reload, first_reset; } tally_t;
+typedef struct { int reloads, resets, eth, power; uint32_t first_reload, first_reset, first_power; } tally_t;
 
 static tally_t run(recovery_t *r, uint32_t t0, uint32_t t1, uint32_t fail_start, uint32_t link_down_start,
                    uint32_t *resets) {
@@ -25,6 +25,7 @@ static tally_t run(recovery_t *r, uint32_t t0, uint32_t t1, uint32_t fail_start,
         if (a == RECOVERY_ICE40_RELOAD) { if (!t.reloads) t.first_reload = now; t.reloads++; }
         if (a == RECOVERY_MCU_RESET) { if (!t.resets) t.first_reset = now; t.resets++; }
         if (a == RECOVERY_ETH_RESTART) t.eth++;
+        if (a == RECOVERY_POWER_CYCLE) { if (!t.power) t.first_power = now; t.power++; }
     }
     return t;
 }
@@ -100,6 +101,45 @@ static void test_reload_hourly_limit(void) {
     CHECK(resets == RECOVERY_RESETS_MAX);
 }
 
+/* A pod that can switch its own power off, broken for good. Each boot is a new recovery_t. */
+static void test_power_cycle_is_last_and_once(void) {
+    uint32_t resets = 0;
+    recovery_t r;
+    recovery_init(&r, 0);
+    r.power_cycle = true;
+    r.worked = true;
+    tally_t t = run(&r, 0, 31001, 1000, 0, &resets);
+    CHECK(t.reloads == 2 && t.resets == 1 && t.power == 0);   /* the reset comes first */
+    CHECK(t.first_reset == 31000);
+    /* The boot after the reset, still failing: straight to the power cycle, no more reloads. */
+    recovery_init(&r, 0);
+    r.power_cycle = true;
+    t = run(&r, 0, 11001, 1000, 0, &resets);
+    CHECK(t.power == 1 && t.reloads == 0 && t.resets == 0);
+    CHECK(t.first_power == 1000 + RECOVERY_FAIL_MS);
+    CHECK(resets == RECOVERY_RESETS_MAX);
+    /* After it (the caller restores the count): reloads only, then out of steps. */
+    recovery_init(&r, 0);
+    r.power_cycle = true;
+    t = run(&r, 0, 3600000, 1000, 0, &resets);
+    CHECK(t.power == 0 && t.resets == 0);
+    CHECK(t.reloads == RECOVERY_RELOADS_PER_EPISODE);
+    CHECK(recovery_exhausted(&r, 3600000, 3599000, resets));
+}
+
+/* The reset helped, then another failure within RECOVERY_HEALTHY_MS: reloads first again. */
+static void test_power_cycle_after_a_working_stretch(void) {
+    uint32_t resets = 1;
+    recovery_t r;
+    recovery_init(&r, 0);
+    r.power_cycle = true;
+    run(&r, 0, 60000, 0, 0, &resets);
+    r.worked = true;
+    tally_t t = run(&r, 60000, 200000, 60001, 0, &resets);
+    CHECK(t.reloads == 2 && t.resets == 0 && t.power == 1);
+    CHECK(t.first_power == t.first_reload + 2 * RECOVERY_RELOAD_GAP_MS);
+}
+
 static void test_ethernet(void) {
     recovery_t r;
     uint32_t resets = 0;
@@ -122,6 +162,8 @@ int main(void) {
     test_ladder_order();
     test_resets_limited_across_boots();
     test_reload_hourly_limit();
+    test_power_cycle_is_last_and_once();
+    test_power_cycle_after_a_working_stretch();
     test_ethernet();
     if (failures) { printf("test_recovery: %d FAILED\n", failures); return 1; }
     printf("test_recovery: all passed\n");

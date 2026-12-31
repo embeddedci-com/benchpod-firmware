@@ -288,6 +288,15 @@ static void count_ready(emi_log_t *l) {
     while (l->ready < l->slots && bit(l->blank, (l->write_slot + l->ready) % l->slots)) l->ready++;
 }
 
+static bool is_power_cycle(const emi_rec_t *r) {
+    return r->type == EMI_REC_EVENT && r->u.ev.kind == EMI_EV_RECOVERY &&
+           !strncmp(r->u.ev.text, EMI_LOG_POWER_CYCLE_TEXT, sizeof(EMI_LOG_POWER_CYCLE_TEXT) - 1u);
+}
+
+bool emi_log_newest_is_power_cycle(const emi_log_t *l) {
+    return l->ok && l->any && l->newest_power_cycle;
+}
+
 int emi_log_scan(emi_log_t *l, const emi_log_io_t *io, uint32_t base, uint32_t sectors) {
     memset(l, 0, sizeof(*l));
     l->io = *io;
@@ -312,6 +321,7 @@ int emi_log_scan(emi_log_t *l, const emi_log_io_t *io, uint32_t base, uint32_t s
                     l->any = true;
                     l->newest_seq = r.seq;
                     l->newest_run = r.run;
+                    l->newest_power_cycle = is_power_cycle(&r);
                     newest_slot = slot;
                 }
             }
@@ -385,6 +395,7 @@ int emi_log_append(emi_log_t *l, emi_rec_t *r) {
             l->any = true;
             l->newest_seq = r->seq;
             l->newest_run = r->run;
+            l->newest_power_cycle = is_power_cycle(r);
             return 0;
         }
         l->write_errors++;   /* the slot is spoiled; the next one gets the record */

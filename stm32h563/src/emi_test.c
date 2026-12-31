@@ -28,6 +28,7 @@
 #include "ice40_flash.h"                /* ice40_reload: the recovery's iCE40 step (no write) */
 #include "target_power.h"               /* power_poll_emi: an eFuse that tripped; reverse blocks */
 #include "net_server.h"                 /* net_eth_restart */
+#include "pwr_cycle.h"                  /* the recovery's last step */
 #include "boot_guard.h"                 /* boot_guard_planned_reset */
 #include "esp_wifi_ctrl.h"              /* C3 restarts (c3_restarts.h) */
 #include "cloud_client.h"               /* health: cloud drops */
@@ -506,7 +507,8 @@ static void choose_default_dac(void) {
 /* ---- recovery (recovery.h) -----------------------------------------------------------------
    The recovery ladder's resets survive in .noinit (random at power-on, so a power-on clears them
    through the magic): how many STM32 resets the ladder made, and whether the last reset was one,
-   for the next run's RUN_START. */
+   for the next run's RUN_START. After the ladder's own power cycle log_boot sets the count again
+   from the run log, so a pod that stays broken does not power-cycle forever. */
 #define EMI_RCV_MAGIC 0x31564352u   /* "RCV1" */
 static struct {
     uint32_t magic;
@@ -540,6 +542,17 @@ static bool emi_recovery_reset_pending(void) {
     return s_keep.reset_pending != 0;
 }
 
+/* This boot follows the ladder's own power cycle (the run log says so): its steps are used up, and
+   the LED must not come back green, as after a power-on by hand. */
+static void after_power_cycle(void) {
+    keep_init();
+    s_keep.resets = RECOVERY_RESETS_MAX;
+    s_keep.fault_stuck = 0;   /* .noinit may outlive a cut this short; `emi fault` ends with it */
+    s_quick_start = true;
+    s_failed_before = true;
+    printf("[emi] recovery: this boot follows the recovery's power cycle\n");
+}
+
 /* At boot, before the activity: scan, erase the reserve, write RUN_START. */
 static void log_boot(void) {
     lg.tried = true;
@@ -553,6 +566,8 @@ static void log_boot(void) {
     }
     int rc = emi_log_scan(&s_log, &k_log_io, EMI_LOG_BASE, EMI_LOG_SECTORS);
     const uint32_t t_scan = HAL_GetTick();
+    const bool power_cycled = rc == 0 && emi_log_newest_is_power_cycle(&s_log);
+    if (power_cycled) after_power_cycle();
     int erased = rc == 0 ? emi_log_prepare(&s_log, EMI_LOG_BOOT_RESERVE) : -1;
     if (rc == 0 && erased >= 0) {
         emi_rec_t r;
@@ -562,7 +577,8 @@ static void log_boot(void) {
         r.uptime_ms = HAL_GetTick();
         cut(r.u.start.fw, sizeof(r.u.start.fw), FIRMWARE_VERSION);
         cut(r.u.start.reset, sizeof(r.u.start.reset),
-            emi_recovery_reset_pending() ? "recovery reset" : fault_last_reset_str());
+            power_cycled && fault_power_lost() ? "recovery power"
+            : emi_recovery_reset_pending() ? "recovery reset" : fault_last_reset_str());
         r.u.start.core_mhz = (uint16_t)(SystemCoreClock / 1000000u);
         /* The mode the run will play: the boot start picks the default (choose_default_dac) only
            later, once the DAC is known, so name that default here without fixing it. */
@@ -850,6 +866,26 @@ static void recovery_take(recovery_action_t a, uint32_t now) {
         vTaskDelay(pdMS_TO_TICKS(50));   /* the console line out */
         NVIC_SystemReset();
         break;
+    case RECOVERY_POWER_CYCLE:
+        snprintf(text, sizeof(text), EMI_LOG_POWER_CYCLE_TEXT " (%lu of %u)", (unsigned long)s_keep.resets,
+                 (unsigned)RECOVERY_RESETS_MAX);
+        printf("[emi] recovery: still failing after the STM32 reset: %s\n", text);
+        log_event_text(EMI_EV_RECOVERY, text);
+        log_flush();
+        s_keep.reset_pending = 1;        /* should the power not drop, this is a recovery reset */
+        boot_guard_planned_reset(true);
+        /* Never without the marker on the flash: the next boot would start the ladder afresh. */
+        if (emi_log_newest_is_power_cycle(&s_log)) {
+            dac_stop();
+            (void)target_power_enable(1, false);
+            (void)target_power_enable(2, false);
+            vTaskDelay(pdMS_TO_TICKS(50));
+            (void)pwr_cycle_now(1000);   /* does not return when the power drops */
+        }
+        printf("[emi] recovery: the power did not drop, resetting the STM32 instead\n");
+        vTaskDelay(pdMS_TO_TICKS(50));
+        NVIC_SystemReset();
+        break;
     case RECOVERY_ETH_RESTART:
         snprintf(text, sizeof(text), "Eth restart, down %lus",  /* fits the 27 chars a record keeps */
                  (unsigned long)((now - s.link_down_since) / 1000u));
@@ -883,6 +919,8 @@ static void recovery_poll_emi(uint32_t now) {
     if (eth_failing) { if (!s.link_down_since) s.link_down_since = now ? now : 1u; }
     else s.link_down_since = 0;
     const uint32_t down_ms = s.link_down_since ? now - s.link_down_since : 0u;
+    s_rcv.power_cycle = pwr_cycle_supported() && log_ok();
+    if (s.captures) s_rcv.worked = true;
     const recovery_action_t a = recovery_poll(&s_rcv, now, fail_ms, down_ms, &s_keep.resets);
     if (a != RECOVERY_NONE) {
         recovery_done(&s_rcv, a, now, &s_keep.resets);

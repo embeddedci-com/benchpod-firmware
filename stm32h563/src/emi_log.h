@@ -177,6 +177,7 @@ typedef struct {
     bool     ok;             /* scanned */
     bool     any;            /* the scan found a valid record */
     uint32_t newest_seq, newest_run;   /* of the newest valid record (when any) */
+    bool     newest_power_cycle;       /* that record is the recovery's power cycle */
     uint32_t next_seq;
     uint32_t run;            /* this boot's run number (newest_run + 1, from 1) */
     uint32_t write_slot;     /* the next slot to program */
@@ -197,6 +198,14 @@ int  emi_log_prepare(emi_log_t *l, uint32_t min_ready);
 /* Program `r` (seq and run filled in) at the write position. -1 = no empty slot (prepare first),
    -2 = flash error. A program that does not read back marks the slot bad and tries the next one. */
 int  emi_log_append(emi_log_t *l, emi_rec_t *r);
+
+/* The recovery's power cycle (recovery.h) loses the RAM that counts the ladder's resets, so its
+   event is the marker: written right before the power goes off, it is the newest record at the
+   next boot, and at no later one (that boot's RUN_START follows it). Its text starts with this. */
+#define EMI_LOG_POWER_CYCLE_TEXT "power cycle"
+/* True when the newest record is that event: after emi_log_append, it is on the flash; after
+   emi_log_scan, this boot follows the ladder's own power cycle. */
+bool emi_log_newest_is_power_cycle(const emi_log_t *l);
 
 /* The slot index of the oldest slot in ring order (the one after the empty run ahead of the
    write position): walking from here for emi_log->slots slots visits records oldest first. */
