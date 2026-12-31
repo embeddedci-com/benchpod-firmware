@@ -96,6 +96,8 @@ const uint8_t (*ota_trusted_keys(size_t *n))[32];
 
 // ---- ota.c: shared by the control channel and the console
 void ota_init(void);
+// The post-quantum part of a format 2 manifest (FWSIG_TAIL_LEN bytes), in order, before ota_begin.
+bwp_result_t ota_sig(uint32_t offset, const uint8_t *data, size_t len, const char **msg);
 bwp_result_t ota_begin(uint32_t size, const uint8_t *sig, size_t sig_len, const char **msg);
 bwp_result_t ota_data(uint32_t offset, const uint8_t *data, size_t len, uint32_t *next, const char **msg);
 bwp_result_t ota_end(const char **msg);

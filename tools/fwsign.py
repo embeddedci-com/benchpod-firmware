@@ -456,7 +456,10 @@ def cmd_keys_header(a):
         lines.append("    { %s }, \\" % ", ".join("0x%02x" % b for b in pub))
     if not lms_pubs:
         lines.append("    { 0 } \\")
-    lines += ["}", "#endif", ""]
+    lines += ["}"]
+    if a.require_pq is not None:  # only the Wi-Fi bridge's build asks
+        lines.append("#define FW_SIGN_REQUIRE_PQ %d" % a.require_pq)
+    lines += ["#endif", ""]
     text = "\n".join(lines)
     if not os.path.exists(a.out) or open(a.out).read() != text:
         with open(a.out, "w") as f:
@@ -689,6 +692,7 @@ def main():
     s = sub.add_parser("keys-header")
     s.add_argument("--pub", action="append", required=True)
     s.add_argument("--lms-pub", action="append", help="LMS public key file (format 2)")
+    s.add_argument("--require-pq", type=int, choices=(0, 1), help="Wi-Fi bridge: define FW_SIGN_REQUIRE_PQ")
     s.add_argument("-o", "--out", required=True)
     s.set_defaults(fn=cmd_keys_header)
     s = sub.add_parser("vectors")

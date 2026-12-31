@@ -383,6 +383,18 @@ static void handle(uint8_t *buf, size_t len)
         return;
     }
 #endif
+    case BWP_OTA_SIG: {
+        uint32_t off;
+        const uint8_t *data;
+        uint16_t dlen;
+        r = BWP_E_BAD_REQUEST;
+        if (bwp_get_u32(m.body, m.body_len, BWP_T_OFFSET, &off) &&
+            bwp_find(m.body, m.body_len, BWP_T_DATA, &data, &dlen)) {
+            r = ota_sig(off, data, dlen, &msg);
+        }
+        reply(&m, dst, r, msg);
+        return;
+    }
     case BWP_OTA_BEGIN: {
         uint32_t size;
         const uint8_t *sig = NULL;

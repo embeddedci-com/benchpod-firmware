@@ -81,7 +81,7 @@ be added without a version bump. A tag that appears twice: the first one counts.
 | 0x19 | COUNTER | u32, request counter, strictly increasing for one NONCE |
 | 0x1A | AUTH | 16 bytes, truncated HMAC-SHA256; always the last TLV, see "Pairing" |
 | 0x1B | ENC_PASSPHRASE | 89 bytes, the sealed passphrase, see "Encrypted passphrase" |
-| 0x1C | SIGNATURE | 128 bytes, the pod's signed manifest of an OTA image (`tools/fwsign.py`, target `bridge`) |
+| 0x1C | SIGNATURE | 128 bytes, the pod's signed manifest of an OTA image (`tools/fwsign.py`, target `bridge`), or the first 128 bytes of its `.sig2` (0.1.11+) |
 | 0x1D | RESET | u8: why the bridge last booted: 1 power-on, 2 reset pin, 3 software, 4 panic, 5 watchdog, 6 brownout, 7 other (STATUS) |
 | 0x1E | EMC | u8, the EMC test build only: 1 transmitting the pod's frames, 2 transmitting its pattern, 3 stopped, 4 not transmitting (STATUS) |
 | 0x1F | POD_NONCE | 16 random bytes from the pod in PAIR, part of the identity transcript (0.1.3+) |
@@ -130,6 +130,7 @@ be added without a version bump. A tag that appears twice: the first one counts.
 | 0x04 | SET_WIFI | pod → bridge | SSID, ENC_PASSPHRASE (omit for an open network) | RESULT, after the credentials are stored |
 | 0x05 | CLEAR_WIFI | pod → bridge | (empty) | RESULT, after the credentials are erased; Wi-Fi disconnects |
 | 0x06 | OTA_BEGIN | pod → bridge | IMAGE_SIZE, SIGNATURE | RESULT, after the manifest checks out and the slot is erased (can take seconds) |
+| 0x0F | OTA_SIG | pod → bridge (0.1.11+) | OFFSET, DATA | RESULT. The rest of a `.sig2` (2,972 bytes), in order from offset 0, before the OTA_BEGIN that uses it |
 | 0x07 | OTA_DATA | pod → bridge | OFFSET, DATA | RESULT, OFFSET = next expected offset |
 | 0x08 | OTA_END | pod → bridge | (empty) | RESULT, after hash + signature verification; the new image boots on the next REBOOT |
 | 0x09 | REBOOT | pod → bridge | (empty) | RESULT, then the bridge restarts after ~200 ms |
@@ -176,7 +177,9 @@ Notes:
   project name (`benchpod-wifi-bridge`) and refuses anything else. OTA_BEGIN must carry the pod's
   signed manifest (SIGNATURE): an Ed25519 signature by one of the pod's own release keys over
   target `bridge`, size, SHA-256 and version (the format of `tools/fwsign.py`); anything else is
-  answered OTA_VERIFY with `signature: <reason>`. OTA_END compares the received image's SHA-256
+  answered OTA_VERIFY with `signature: <reason>`. From 0.1.11 a release image takes only a format 2
+  manifest (`.sig2`), whose HSS signature must verify too: OTA_SIG first, then OTA_BEGIN with its
+  head. A missing second half, or a `.sig`, is `signature: format`. OTA_END compares the received image's SHA-256
   with the manifest (and, in production builds, secure boot checks its RSA-3072 signature, see
   [SECURITY.md](SECURITY.md)) before it marks it bootable.
   After REBOOT the new image is **on trial** (FLAGS 0x10): the first valid request from the pod

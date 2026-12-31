@@ -41,6 +41,7 @@ enum {
     BWP_PAIR = 0x0C,
     BWP_SET_ID_CERT = 0x0D,  // bridge 0.1.3+: store the identity certificate (ID_CERT), signed
     BWP_SET_MODE = 0x0E,       // MODE: takes effect at the restart that follows (bridge 0.1.10+)
+    BWP_OTA_SIG = 0x0F,        // OFFSET, DATA: the manifest's post-quantum part, before OTA_BEGIN (0.1.11+)
 };
 
 // TLV tags

@@ -412,7 +412,8 @@ static esp_err_t save(httpd_req_t *r)
     return ESP_OK;
 }
 
-// The upload is the existing 128-byte signed manifest followed by the image.
+// The upload is the signed manifest (.sig2, 3,100 bytes; .sig, 128 bytes, on development builds)
+// followed by the image.
 // Either the isolated setup handler or the mutually authenticated TLS server owns the upload.
 static bool read_exact(httpd_req_t *r, uint8_t *p, size_t n)
 {
@@ -443,6 +444,17 @@ esp_err_t bridge_upload(httpd_req_t *r)
     if (r->content_len < sizeof(sig) + BU_IMG_DESC_END || !read_exact(r, sig, sizeof(sig)))
         goto fail;
     uint32_t size = r->content_len - sizeof(sig);
+    if (fwsig_is_format2(sig, sizeof(sig))) {
+        if (size < FWSIG_TAIL_LEN + BU_IMG_DESC_END)
+            goto fail;
+        size -= FWSIG_TAIL_LEN;
+        for (uint32_t pos = 0; pos < FWSIG_TAIL_LEN;) {
+            size_t n = FWSIG_TAIL_LEN - pos > sizeof(buf) ? sizeof(buf) : FWSIG_TAIL_LEN - pos;
+            if (!read_exact(r, buf, n) || ota_sig(pos, buf, n, &msg) != BWP_OK)
+                goto fail;
+            pos += n;
+        }
+    }
     if (ota_begin(size, sig, sizeof(sig), &msg) != BWP_OK)
         goto fail;
     for (uint32_t pos = 0; pos < size;) {

@@ -97,8 +97,9 @@ bad one), then at `ota_end` the image's SHA-256 and both signatures over the who
 missing or bad post-quantum part fails the end (`incomplete image: format 2 LMS part missing`,
 `signature: signature (the post-quantum part)`). The firmware slot keeps the whole manifest
 (`BLOB_EXTRA_MAX` is 3,328 bytes, in the slot's 4 KB header sector), and the loader checks both
-signatures again before it installs or restores the image. Bridge images stay format 1 (the
-bridge checks its manifest itself).
+signatures again before it installs or restores the image. The Wi-Fi bridge checks its own
+images: a release image from bridge 0.1.11 takes only format 2, an older one only format 1, so releases
+need both files (`wifi-bridge/docs/SECURITY.md`). The pod's target 6 stays format 1.
 
 **Keys.** LMS is stateful: each signature uses one of a key's 1,024 one-time keys, and signing two
 messages with the same one breaks the key. `tools/fwlms.py` keeps a private key (a 32-byte seed

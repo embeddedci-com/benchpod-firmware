@@ -49,6 +49,7 @@ fi
 # Trusted update keys -> main/fw_keys_gen.h (host side: the container only sees wifi-bridge/).
 pubs=(../stm32h563/keys/release-*.pub)
 dev_key="${DEV_SIGN_KEY:-$HOME/.config/benchpod/fw-signing-dev.key}"
+dev_lms="$HOME/.config/benchpod/fw-signing-dev.lms"
 if [ "${RELEASE:-0}" != 1 ] && [ -f "$dev_key" ]; then
   mkdir -p build-keys
   if python3 ../tools/fwsign.py pubkey "$dev_key" 2>/dev/null | cut -d' ' -f1 > build-keys/dev-signing.pub &&
@@ -60,7 +61,18 @@ if [ "${RELEASE:-0}" != 1 ] && [ -f "$dev_key" ]; then
 fi
 args=()
 for p in "${pubs[@]}"; do args+=(--pub "$p"); done
-python3 ../tools/fwsign.py keys-header "${args[@]}" -o main/fw_keys_gen.h
+for p in ../stm32h563/keys/lms-release-*.pub; do args+=(--lms-pub "$p"); done
+if [ "${RELEASE:-0}" != 1 ] && [ -f "$dev_lms" ]; then
+  mkdir -p build-keys
+  if python3 ../tools/fwsign.py pubkey-lms "$dev_lms" 2>/dev/null | cut -d' ' -f1 > build-keys/dev-lms.pub &&
+     [ -s build-keys/dev-lms.pub ]; then
+    args+=(--lms-pub build-keys/dev-lms.pub)
+  fi
+fi
+# A release image installs only updates that also carry the post-quantum signature (.sig2).
+require_pq=0
+if [ "${RELEASE:-0}" = 1 ]; then require_pq=1; fi
+python3 ../tools/fwsign.py keys-header "${args[@]}" --require-pq "$require_pq" -o main/fw_keys_gen.h
 echo "=== trusted update keys: ${#pubs[@]} (${pubs[*]##*/}) ==="
 
 tty=()

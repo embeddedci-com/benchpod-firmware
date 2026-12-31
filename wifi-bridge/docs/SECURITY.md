@@ -28,7 +28,7 @@ roughly the same things: secure update, protected credentials, minimal attack su
 | Fixed regulatory domain (`CONFIG_BRIDGE_COUNTRY`, default `US`), no 802.11d adoption | `main/wifi.c` |
 | Passphrase is write-only: no message or console command returns it; buffers holding it are zeroed after use | `main/control.c`, `main/console.c`, `main/wifi.c` |
 | Wi-Fi library keeps no copy of the credentials (`WIFI_STORAGE_RAM`, `CONFIG_ESP_WIFI_NVS_ENABLED=n`); our app stores them once, in NVS | `main/creds.c` |
-| OTA images must come with the pod's signed manifest (Ed25519, the pod's own release keys; target `bridge`, size and SHA-256 checked) and be named `benchpod-wifi-bridge`; production adds secure boot v2 (RSA-3072). Two app slots, and a new image stays only once the pod has talked to it (else rollback) |
+| OTA images must come with the pod's signed manifest (Ed25519, from 0.1.11 also HSS/LMS; the pod's own release keys; target `bridge`, size and SHA-256 checked) and be named `benchpod-wifi-bridge`; production adds secure boot v2 (RSA-3072). Two app slots, and a new image stays only once the pod has talked to it (else rollback) |
 | No user-reachable serial port: USB-C is power only, UART0 is on TC2030 pads inside the case, the console cannot update firmware | hardware, `main/console.c` | `main/ota.c` |
 | Factory reset erases the credentials: PAIR held for 10 s, control channel, debug console, or a paired computer over HTTPS in standalone mode (0.1.9+); the FACTORY button held at power-up also restores the factory image (bootloader) | `main/board.c` |
 
@@ -128,6 +128,20 @@ It turns on:
    "secure download mode" in between. Development builds keep it, for flashing and recovery.
 
 JTAG is disabled by secure boot and flash encryption release mode (default Kconfig).
+
+### Post-quantum signature (0.1.11+)
+
+A release image installs only updates with a `.sig2`: the pod's format 2 manifest, Ed25519 **and** a
+hash-based HSS/LMS signature under one of the two roots in `../stm32h563/keys/lms-release-N.pub`
+([firmware-signing.md](../../docs/design/firmware-signing.md)). An `.sig` alone is refused, so breaking
+Ed25519 is not enough to install firmware. `components/bridge_core/lms.c` checks it: ESP-IDF's mbedTLS
+has no option for LMS.
+
+- **The factory image decides.** It is written once over the pads and never updated, and FACTORY at
+  power-up returns to it. A bridge whose factory image is older than 0.1.11 accepts Ed25519-only
+  updates again after that. Flash 0.1.11 or newer into the factory slot of every new bridge.
+- **Development builds** also take a `.sig`.
+- **Still Ed25519 or X25519 only:** the identity certificate, the identity signature and the pairing key.
 
 ### Signing (release key off the build machine)
 
