@@ -1248,6 +1248,8 @@ SE_COLD void psram_boot_selftest(void) {
 
 static int     s_quad_ch = DAC_QUAD_NONE;   /* the channel streams and held levels go to */
 static uint8_t s_quad_live;                 /* voltage channels possibly off their park level */
+static bool    s_quad_done;                 /* a client's dac_stop came after the last write */
+static void quad_live(int ch) { s_quad_live |= (uint8_t)(1u << ch); s_quad_done = false; }
 /* The +-12 V output's level, for the ADC low range (dac_quad.h): the last code written to C, and
    whether it still holds it (false from power-up until the boot park, and after a stream on C). */
 static uint16_t s_quad_c_code;
@@ -1277,7 +1279,7 @@ static int quad_stream_ctrl(void) {
     const char *why = dac_quad_low_check_stream(adc_low(), s_quad_ch);
     if (why) { LOG_I("[sig] %s\n", why); return -4; }
     if (s_quad_ch == DAC_QUAD_C) s_quad_c_known = false;
-    if (s_quad_ch >= DAC_QUAD_A && s_quad_ch <= DAC_QUAD_C) s_quad_live |= (uint8_t)(1u << s_quad_ch);
+    if (s_quad_ch >= DAC_QUAD_A && s_quad_ch <= DAC_QUAD_C) quad_live(s_quad_ch);
     const int rc = fpga_dac_ctrl(0x01u, dac_quad_ctrl(s_quad_ch), 0u);
     if (rc == -2)
         LOG_W("[sig] WARNING: gateware v%u has no DAC_CTRL (v%u+): the DAC8554 outputs will not move\n",
@@ -1303,7 +1305,7 @@ static void quad_note(int ch, uint16_t code) {
     if (ch == DAC_QUAD_C) { s_quad_c_code = code; s_quad_c_known = true; }
     if (ch >= DAC_QUAD_A && ch <= DAC_QUAD_C) {
         if (code == dac_quad_park_code(ch)) s_quad_live &= (uint8_t)~(1u << ch);
-        else                                s_quad_live |= (uint8_t)(1u << ch);
+        else                                quad_live(ch);
     }
 }
 
@@ -1317,7 +1319,7 @@ int dac_quad_write(int ch, uint16_t code) {
     int rc = fpga_dac_ctrl(0x02u, dac_quad_ctrl(ch), code);
     if (rc != 0) {                /* the frame may have landed anyway: the level is unknown */
         if (ch == DAC_QUAD_C) s_quad_c_known = false;
-        if (ch <= DAC_QUAD_C) s_quad_live |= (uint8_t)(1u << ch);
+        if (ch <= DAC_QUAD_C) quad_live(ch);
         return rc;
     }
     /* The frame waits for the next sample slot of a running stream (at most 65536 clk48 plus a
@@ -1342,12 +1344,13 @@ SE_COLD void dac_quad_hold_note(int ch, uint16_t code) {
     quad_note(ch, code);
 }
 
-bool dac_quad_outputs_live(void) { return dac_quad_present() && s_quad_live != 0; }
+bool dac_quad_outputs_in_use(void) { return dac_quad_present() && s_quad_live != 0 && !s_quad_done; }
+void dac_quad_outputs_done(void) { s_quad_done = true; }
 
 void dac_quad_stream_note(int ch) {
     dac_timed = false;
     if (ch == DAC_QUAD_C) s_quad_c_known = false;
-    if (ch >= DAC_QUAD_A && ch <= DAC_QUAD_C) s_quad_live |= (uint8_t)(1u << ch);
+    if (ch >= DAC_QUAD_A && ch <= DAC_QUAD_C) quad_live(ch);
 }
 
 int dac_stim_plan(double *rate, uint16_t *div_wire, uint8_t *sclk) {

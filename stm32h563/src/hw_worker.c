@@ -576,10 +576,15 @@ static bool ice40_idle_reload(uint32_t now) {
    capture engine, which a reload frees, from a dead ADC, which it does not. Not while something
    runs or an output is held: a reload would drop it. */
 static void capture_stuck_check(uint32_t now) {
-    static bool s_stuck;
+    static bool s_stuck, s_waits;
     if (signal_engine_take_capture_stuck()) s_stuck = true;
-    if (!s_stuck || pod_active() || dac_quad_outputs_live()) return;
-    s_stuck = false;
+    if (!s_stuck || heavy_or_claimed() || capture_busy()) return;
+    if (pod_active() || dac_quad_outputs_in_use()) {
+        if (!s_waits) LOG_W("[hw] a capture never finished: looking into it once the pod is idle, its outputs stopped\n");
+        s_waits = true;
+        return;
+    }
+    s_stuck = s_waits = false;
     if (signal_engine_capture_selftest_at(BP_LOG_DEBUG, 16, NULL) == 0) return;
     uint32_t no_resets = RECOVERY_RESETS_MAX;
     if (recovery_poll(&s_rcv, now, RECOVERY_FAIL_MS, 0, &no_resets) != RECOVERY_ICE40_RELOAD) return;   /* its limits */
