@@ -298,7 +298,8 @@ C_SOURCES := \
   src/dfu_boot.c \
   $(LAN8742)/lan8742.c \
   port/pico_compat.c \
-  port/pico_delay.c
+  port/pico_delay.c \
+  port/lwip/lwip_assert.c
 
 # libscpi (SCPI parser) + monocypher (Ed25519) — vendored submodules.
 SCPI := lib/scpi-parser/libscpi
@@ -386,7 +387,7 @@ DEFS += -DBENCHPOD_RELEASE=1
 endif
 
 INCLUDES := \
-  -Iconfig -Ibsp -Isrc -Iport -I$(BUILD_DIR) \
+  -Iconfig -Ibsp -Isrc -Iport -Iport/lwip -I$(BUILD_DIR) \
   -Ilib/scpi-parser/libscpi/inc \
   -Ilib/monocypher/src -Ilib/monocypher/src/optional \
   -I$(CMSIS_CORE) \
