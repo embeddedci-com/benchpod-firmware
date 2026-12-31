@@ -304,7 +304,8 @@ int ice40_flash_matches_src_ident(ice40_src_read_fn rd, void *ctx, size_t len, c
             break;
         }
     }
-    if (same == 1 && ident && len <= GW_IDENT_OFF) {
+    if (same == 1 && ident && len <= GW_IDENT_OFF &&
+        !(s_ident_ok && memcmp(&s_ident, ident, sizeof(s_ident)) == 0)) {   /* not recorded yet */
         s_ident_ok = false;
         ice40_switch_note_erases(1);
         if (w25q_erase_sector(GW_IDENT_OFF) == 0) (void)ident_write(ident);

@@ -30,11 +30,19 @@ static bool reload_allowed(const recovery_t *r, uint32_t now_ms) {
     return in_last_hour(r->reload_times, RECOVERY_RELOADS_PER_HOUR, r->reload_n, now_ms) < RECOVERY_RELOADS_PER_HOUR;
 }
 
+/* The waits, shorter for an iCE40 that is not configured. */
+static uint32_t first_wait(const recovery_t *r) { return r->unconfigured ? RECOVERY_DEAD_MS : RECOVERY_FAIL_MS; }
+static uint32_t gap(const recovery_t *r) { return r->unconfigured ? RECOVERY_DEAD_MS : RECOVERY_RELOAD_GAP_MS; }
+
+static bool more_reloads(const recovery_t *r, uint32_t now_ms) {
+    return r->episode_reloads < (r->unconfigured ? 1u : RECOVERY_RELOADS_PER_EPISODE) && reload_allowed(r, now_ms);
+}
+
 /* The reset's turn: the episode's reloads are done (or none is allowed now), and the last step
-   was RECOVERY_RELOAD_GAP_MS ago (with no reload, failing that much longer). */
+   was a gap ago (with no reload, failing that much longer). */
 static bool reset_due(const recovery_t *r, uint32_t now_ms, uint32_t fail_ms) {
-    if (r->episode_reloads == 0) return fail_ms >= RECOVERY_FAIL_MS + RECOVERY_RELOAD_GAP_MS;
-    return now_ms - r->last_reload_ms >= RECOVERY_RELOAD_GAP_MS;
+    if (r->episode_reloads == 0) return fail_ms >= first_wait(r) + gap(r);
+    return now_ms - r->last_reload_ms >= gap(r);
 }
 
 recovery_action_t recovery_poll(recovery_t *r, uint32_t now_ms, uint32_t fail_ms,
@@ -51,12 +59,11 @@ recovery_action_t recovery_poll(recovery_t *r, uint32_t now_ms, uint32_t fail_ms
         r->healthy_valid = false;
     }
 
-    if (fail_ms >= RECOVERY_FAIL_MS) {
+    if (fail_ms >= first_wait(r)) {
         const bool power_next = HAVE_POWER_CYCLE && r->power_cycle && *resets == RECOVERY_RESETS_MAX - 1u;
         if (power_next && !r->worked) return RECOVERY_POWER_CYCLE;   /* the reset did not help */
-        const bool more_reloads = r->episode_reloads < RECOVERY_RELOADS_PER_EPISODE && reload_allowed(r, now_ms);
-        if (more_reloads) {
-            if (r->episode_reloads == 0 || now_ms - r->last_reload_ms >= RECOVERY_RELOAD_GAP_MS)
+        if (more_reloads(r, now_ms)) {
+            if (r->episode_reloads == 0 || now_ms - r->last_reload_ms >= gap(r))
                 return RECOVERY_ICE40_RELOAD;
         } else if (*resets < RECOVERY_RESETS_MAX && reset_due(r, now_ms, fail_ms)) {
             return power_next ? RECOVERY_POWER_CYCLE : RECOVERY_MCU_RESET;
@@ -95,9 +102,8 @@ void recovery_done(recovery_t *r, recovery_action_t a, uint32_t now_ms, uint32_t
 }
 
 bool recovery_exhausted(recovery_t *r, uint32_t now_ms, uint32_t fail_ms, uint32_t resets) {
-    if (r->limit_noted || fail_ms < RECOVERY_FAIL_MS) return false;
-    const bool more_reloads = r->episode_reloads < RECOVERY_RELOADS_PER_EPISODE && reload_allowed(r, now_ms);
-    if (more_reloads || resets < RECOVERY_RESETS_MAX) return false;
+    if (r->limit_noted || fail_ms < first_wait(r)) return false;
+    if (more_reloads(r, now_ms) || resets < RECOVERY_RESETS_MAX) return false;
     r->limit_noted = true;
     return true;
 }
