@@ -7201,14 +7201,18 @@ once), and `emi_test` and the `emi` line name the state (`led`: `green`, `blue (
 after 10 s) reload the iCE40 from its config flash (no write), a second time 10 s later, and when
 that does not help, the STM32 resets (10 s after the last reload, 30 s after the failure began);
 after that reset the loop starts 2 s into the boot instead of 10 s, so the pod runs again well
-inside a minute. An Ethernet link that stays down for 20 s, or stays up while frames keep failing
+inside a minute. The last step, on a pod that can switch its own power off (`power_cycle` in
+`status`'s `hw`, digital v4), is a power cycle, which also frees a chip that latched up: when captures still fail
+10 s after that boot's start (or, if they worked in between, after two more reloads), once; other pods reset the STM32 a second time.
+An Ethernet link that stays down for 20 s, or stays up while frames keep failing
 to go out, gets a PHY reset and a new DHCP request, at most once a minute. An eFuse that trips is
 a failure (blue recovering, then blue) and its supply is turned off and on again 2 s later, at most 6 times an
-hour (`eFuse 1 tripped: power retry`); past that the output stays off and counts as failing (`eFuse 1 tripped: off (retry limit)`), so the LED turns red 60 s later, until `emi stop` or a power cycle. A trip is FLT held for 30 ms (3 samples 10 ms apart), so a glitch on the FLT line does not count. The EMI build never goes to safe mode after crashed boots. Limits: 6 iCE40 reloads an hour, 2 STM32 resets until the pod ran
+hour (`eFuse 1 tripped: power retry`); past that the output stays off and counts as failing (`eFuse 1 tripped: off (retry limit)`), so the LED turns red 60 s later, until `emi stop` or a power cycle. A trip is FLT held for 30 ms (3 samples 10 ms apart), so a glitch on the FLT line does not count. The EMI build never goes to safe mode after crashed boots. Limits: 6 iCE40 reloads an hour, 2 restarts (STM32 reset, power cycle) until the pod ran
 10 minutes without a failure or was powered off and on (the count survives the resets), 10 PHY
 resets an hour; past them the LED is red while the failure lasts. Each step is an `EVENT` (kind 6, `recovery`) whose text
-says what it did and how it went, e.g. `iCE40 reload ok v51` or `STM32 reset (1 of 2)`; the next
-run's `START` then has the reset cause `recovery reset`.
+says what it did and how it went, e.g. `iCE40 reload ok v51`, `STM32 reset (1 of 2)` or `power cycle (2 of 2)`; the next
+run's `START` then has the reset cause `recovery reset` or `recovery power`. After the recovery's power cycle
+the LED is blue, not green, as after any recovery.
 
 On a board with the built-in Wi-Fi (ESP32-C3, v3 boards) a C3 restart while the activity runs is a
 failure too (blue recovering for 5 s, then blue): the pod restarts the C3 when it stops answering, reboots by

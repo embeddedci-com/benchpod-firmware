@@ -123,6 +123,26 @@ static void test_empty_scan_and_first_run(void) {
     CHECK(m.valid == 1);
 }
 
+/* The recovery's power cycle marks the next boot, and only that one. */
+static void test_power_cycle_marker(void) {
+    wipe();
+    static emi_log_t l;
+    CHECK(emi_log_scan(&l, &IO, BASE, EMI_LOG_SECTORS) == 0);
+    CHECK(!emi_log_newest_is_power_cycle(&l));
+    emi_rec_t e;
+    memset(&e, 0, sizeof(e));
+    e.type = EMI_REC_EVENT;
+    e.u.ev.kind = EMI_EV_RECOVERY;
+    strcpy(e.u.ev.text, "STM32 reset (1 of 2)");
+    CHECK(emi_log_append(&l, &e) == 0 && !emi_log_newest_is_power_cycle(&l));
+    strcpy(e.u.ev.text, EMI_LOG_POWER_CYCLE_TEXT " (2 of 2)");
+    CHECK(emi_log_append(&l, &e) == 0 && emi_log_newest_is_power_cycle(&l));
+    CHECK(emi_log_scan(&l, &IO, BASE, EMI_LOG_SECTORS) == 0 && emi_log_newest_is_power_cycle(&l));
+    emi_rec_t r = checkpoint(1000);
+    CHECK(emi_log_append(&l, &r) == 0 && !emi_log_newest_is_power_cycle(&l));
+    CHECK(emi_log_scan(&l, &IO, BASE, EMI_LOG_SECTORS) == 0 && !emi_log_newest_is_power_cycle(&l));
+}
+
 /* Many runs on a small ring: it wraps, erases the oldest sector, and every reboot finds the newest
    record wherever it is. */
 static void test_wrap(void) {
@@ -313,6 +333,7 @@ int main(void) {
     test_summary_round_trip();
     test_encode_decode();
     test_empty_scan_and_first_run();
+    test_power_cycle_marker();
     test_wrap();
     test_prepare_keeps_newest();
     test_spoiled_slot();

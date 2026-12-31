@@ -5,6 +5,14 @@
 
 #include <string.h>
 
+/* The power-cycle step is the EMC test build's (and the host tests'): release firmware runs only the
+   idle iCE40 check, which never restarts the pod, and its flash has no room for unused steps. */
+#if defined(BENCHPOD_EMI_TEST) || !defined(STM32H563xx)
+#define HAVE_POWER_CYCLE 1
+#else
+#define HAVE_POWER_CYCLE 0
+#endif
+
 void recovery_init(recovery_t *r, uint32_t now_ms) {
     memset(r, 0, sizeof(*r));
     r->healthy_since_ms = now_ms;
@@ -44,12 +52,14 @@ recovery_action_t recovery_poll(recovery_t *r, uint32_t now_ms, uint32_t fail_ms
     }
 
     if (fail_ms >= RECOVERY_FAIL_MS) {
+        const bool power_next = HAVE_POWER_CYCLE && r->power_cycle && *resets == RECOVERY_RESETS_MAX - 1u;
+        if (power_next && !r->worked) return RECOVERY_POWER_CYCLE;   /* the reset did not help */
         const bool more_reloads = r->episode_reloads < RECOVERY_RELOADS_PER_EPISODE && reload_allowed(r, now_ms);
         if (more_reloads) {
             if (r->episode_reloads == 0 || now_ms - r->last_reload_ms >= RECOVERY_RELOAD_GAP_MS)
                 return RECOVERY_ICE40_RELOAD;
         } else if (*resets < RECOVERY_RESETS_MAX && reset_due(r, now_ms, fail_ms)) {
-            return RECOVERY_MCU_RESET;
+            return power_next ? RECOVERY_POWER_CYCLE : RECOVERY_MCU_RESET;
         }
     }
 
@@ -69,6 +79,9 @@ void recovery_done(recovery_t *r, recovery_action_t a, uint32_t now_ms, uint32_t
         r->reload_n++;
         break;
     case RECOVERY_MCU_RESET:
+#if HAVE_POWER_CYCLE
+    case RECOVERY_POWER_CYCLE:
+#endif
         (*resets)++;
         break;
     case RECOVERY_ETH_RESTART:
@@ -94,6 +107,7 @@ const char *recovery_action_name(recovery_action_t a) {
     case RECOVERY_ICE40_RELOAD: return "iCE40 reload";
     case RECOVERY_MCU_RESET:    return "STM32 reset";
     case RECOVERY_ETH_RESTART:  return "Ethernet restart";
+    case RECOVERY_POWER_CYCLE:  return "power cycle";
     default:                    return "none";
     }
 }

@@ -15,6 +15,11 @@
  *      Again after RECOVERY_RELOAD_GAP_MS if it still fails, up to RECOVERY_RELOADS_PER_EPISODE.
  *   2. RECOVERY_MCU_RESET when the reloads did not help, RECOVERY_RELOAD_GAP_MS after the last:
  *      reset the STM32 (the iCE40 is reloaded at boot when it fails the self-test).
+ *   3. RECOVERY_POWER_CYCLE, the last step, once, on a pod that can switch its own power off
+ *      (`power_cycle`): it takes the place of the last of RECOVERY_RESETS_MAX resets. Only
+ *      removing the power frees a chip that latched up. When captures never worked since the
+ *      reset it comes after RECOVERY_FAIL_MS, without more reloads (the boot did one): about
+ *      t0+45 s, so the pod runs again inside the 60 s of criterion B.
  *
  * For the Ethernet link that stays down: RECOVERY_ETH_RESTART after RECOVERY_LINK_DOWN_MS (reset
  * the PHY and ask DHCP again; harmless when the cable is just out). Never an STM32 reset for it.
@@ -22,7 +27,8 @@
  * Limits, so a pod that stays broken shows red instead of cycling forever, and nothing wears:
  *   - at most RECOVERY_RELOADS_PER_HOUR iCE40 reloads in any hour;
  *   - at most RECOVERY_RESETS_MAX STM32 resets until the pod ran RECOVERY_HEALTHY_MS without a
- *     failure, or was powered off and on (the count survives the resets, recovery_noinit);
+ *     failure, or was powered off and on (the count survives the resets, recovery_noinit; the
+ *     ladder's own power cycle loses that RAM, so the EMI build finds it in its run log);
  *   - at most RECOVERY_ETH_PER_HOUR PHY restarts in any hour, RECOVERY_ETH_GAP_MS apart.
  * A hard hang of the STM32 itself is the independent watchdog's (watchdog.h).
  */
@@ -50,9 +56,13 @@ typedef enum {
     RECOVERY_ICE40_RELOAD,
     RECOVERY_MCU_RESET,
     RECOVERY_ETH_RESTART,
+    RECOVERY_POWER_CYCLE,
 } recovery_action_t;
 
 typedef struct {
+    /* set by the caller, after recovery_init */
+    bool     power_cycle;          /* this pod can take RECOVERY_POWER_CYCLE now */
+    bool     worked;               /* a capture succeeded since the boot */
     /* captures */
     uint32_t episode_reloads;      /* reloads since the captures started failing */
     uint32_t last_reload_ms;
