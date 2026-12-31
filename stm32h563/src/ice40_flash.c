@@ -90,6 +90,7 @@ static int mem_read(void *ctx, uint32_t off, uint8_t *buf, uint32_t n)
    configuration from the flash. The bus is the STM32's on entry (psram_bus_acquire, flash_pins). */
 static int release_and_wait_cdone(void)
 {
+    fi_boot_point(FI_CRASH_RELOAD);
     /* Hand the config-flash bus FULLY to the iCE40 before releasing it from reset (previously
        CRESET was released while the STM32 still owned the bus, so the iCE40 came out of reset
        into a flash it couldn't reach and CDONE never asserted).  Handover, not a plain release:

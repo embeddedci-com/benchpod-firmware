@@ -1842,7 +1842,8 @@ static void readback_fault(uint8_t *buf, uint32_t len) {
 static void capture_regions_dirty(uint32_t adc_n, uint32_t la_n) {
     /* The self-test's ramp does not use the ADC, so it works with a dead one. */
     s_cap_never_ends = adc_n && !s_in_selftest && fi_hit(FI_ADC_FAIL);
-    if (fi_hit(FI_CAP_STUCK)) fi_latch(FI_CAP_STUCK, true);   /* every capture, until the iCE40 is reloaded */
+    /* `once`: every capture, until the iCE40 is reloaded. For a time: only while that lasts. */
+    if (fi_hit(FI_CAP_STUCK) && !fi_on(FI_CAP_STUCK)) fi_latch(FI_CAP_STUCK, true);
     if (adc_n && !s_in_selftest && fi_pattern()) (void)signal_engine_capture_test_mode(1);
     psram_regions_dirty(s_adc_cap_base, adc_n * 2u, "another capture");
     psram_regions_dirty(s_la_cap_base,  la_n  * 2u, "another capture");
@@ -2654,7 +2655,7 @@ static int psram_read_settled(uint32_t addr, uint8_t *buf, uint32_t len, bool se
    A busy writer stays pending under the existing capture deadline. Never
    take the PSRAM bus merely because a spin count expired. */
 static bool capture_drained(uint8_t st) {
-    if (s_cap_never_ends || fi_latched(FI_CAP_STUCK)) return false;
+    if (s_cap_never_ends || fi_latched(FI_CAP_STUCK) || fi_on(FI_CAP_STUCK)) return false;
     return (st & (STATUS_CAP_BUSY | STATUS_CAP_DONE)) == STATUS_CAP_DONE;
 }
 

@@ -198,6 +198,8 @@ class Api:
                 text = p.get("message") or p.get("code") or "error"
                 return ("busy" if p.get("code") == "BP0047" else "refused"), text
             raw = base64.urlsafe_b64decode(p.get("b64", "") + "=" * (-len(p.get("b64", "")) % 4))
+            if len(raw) % 2:
+                return "wrong", f"a packet of {len(raw)} bytes, half a sample"
             got += struct.unpack(f"<{len(raw) // 2}H", raw)
         if len(got) != samples:
             return "wrong", f"{len(got)} samples of {samples}"
