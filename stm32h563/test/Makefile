@@ -228,8 +228,8 @@ C3IMG_SRCS := test_c3_image.c ../src/c3_image.c ../src/blob_store.c mocks/mock_w
 LANTLSPEM_SRCS := test_lan_tls_pem.c ../src/lan_tls_pem.c
 # The LAN TLS resumption policy against a real mbedTLS server/client built with the pod's own
 # configuration (config/mbedtls_bench_config.h), once into an archive.
-LANTLSRESUME_SRCS := test_lan_tls_resume.c ../src/lan_tls_resume.c ../src/tls13_hs_free.c ../src/lan_clients.c ../src/bp_json.c
-BENCHTLS_CFLAGS_ABS := -DBENCHPOD_HOST_TEST=1 -DMBEDTLS_CONFIG_FILE='"mbedtls_bench_config.h"' -DTF_PSA_CRYPTO_CONFIG_FILE='"tf_psa_crypto_bench_config.h"' $(MBEDTLS_INC)
+LANTLSRESUME_SRCS := test_lan_tls_resume.c ../src/mlkem768.c ../src/lan_tls_resume.c ../src/tls13_hs_free.c ../src/lan_clients.c ../src/bp_json.c
+BENCHTLS_CFLAGS_ABS := -DBENCHPOD_HOST_TEST=1 -DBENCHPOD_MLKEM=1 -I$(abspath ../lib/mlkem-native/mlkem) -DMBEDTLS_CONFIG_FILE='"mbedtls_bench_config.h"' -DTF_PSA_CRYPTO_CONFIG_FILE='"tf_psa_crypto_bench_config.h"' $(MBEDTLS_INC)
 BENCHTLS_CFLAGS := $(BENCHTLS_CFLAGS_ABS)
 CLOUDEXTRAS_SRCS := test_cloud_extras.c ../src/cloud_ca.c ../src/blob_store.c mocks/mock_w25q.c
 MBEDTLS_ALL := $(wildcard $(MBEDTLS)/library/*.c $(TFPSA)/core/*.c $(TFPSA)/drivers/builtin/src/*.c \
@@ -237,7 +237,7 @@ MBEDTLS_ALL := $(wildcard $(MBEDTLS)/library/*.c $(TFPSA)/core/*.c $(TFPSA)/driv
 # The ESP32-C3 ROM-loader write job (src/xip_mod_esp_rom.c) checks its write with the C3's MD5.
 ESPROMJOB_SRCS := test_esp_rom_job.c ../src/xip_mod_esp_rom.c ../src/esp_rom_names.c $(TFPSA)/drivers/builtin/src/md5.c $(TFPSA)/platform/platform_util.c
 ifneq ($(HAVE_MBEDTLS),)
-OTA_TARGET := build/test_ota build/test_ota_pq build/test_blob_store build/test_sdo_bias build/test_xip_keep build/test_c3_image build/test_cloud_extras build/test_esp_rom_job
+OTA_TARGET := build/test_ota build/test_ota_pq build/test_blob_store build/test_sdo_bias build/test_xip_keep build/test_c3_image build/test_cloud_extras build/test_esp_rom_job build/test_tls_hybrid
 endif
 
 .PHONY: all clean run docs-check
@@ -810,7 +810,13 @@ build/test_lan_tls_resume_tls12: $(LANTLSRESUME_SRCS) build/mbedtls_bench12/libm
 
 # The cloud client's certificate policy against a real mbedTLS server, with the pod's own
 # configuration (as the LAN TLS resume test): TLS 1.3, and TLS 1.2 as well in the TLS12=1 build.
-CLOUDTLSPOL_SRCS := test_cloud_tls_policy.c ../src/cloud_tls_policy.c ../src/cloud_ca.c ../src/lan_cert_writer.c
+CLOUDTLSPOL_SRCS := test_cloud_tls_policy.c ../src/cloud_tls_policy.c ../src/cloud_ca.c ../src/lan_cert_writer.c ../src/mlkem768.c
+
+# The hybrid post-quantum key exchange, both sides, with the pod's configuration.
+HYBRID_SRCS := test_tls_hybrid.c ../src/mlkem768.c ../src/lan_cert_writer.c
+build/test_tls_hybrid: $(HYBRID_SRCS) build/mbedtls_bench/libmbedtls_bench.a
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(BENCHTLS_CFLAGS) $(HYBRID_SRCS) build/mbedtls_bench/libmbedtls_bench.a -o $@
 
 build/test_cloud_tls_policy: $(CLOUDTLSPOL_SRCS) build/mbedtls_bench/libmbedtls_bench.a
 	@mkdir -p build
@@ -1161,6 +1167,7 @@ ifneq ($(HAVE_MBEDTLS),)
 	@./build/test_c3_image
 	@./build/test_cloud_extras > build/test_cloud_extras.log || { cat build/test_cloud_extras.log; exit 1; }
 	@tail -n 1 build/test_cloud_extras.log
+	./build/test_tls_hybrid
 	@./build/test_esp_rom_job > build/test_esp_rom_job.log || { cat build/test_esp_rom_job.log; exit 1; }
 	@tail -n 1 build/test_esp_rom_job.log
 else

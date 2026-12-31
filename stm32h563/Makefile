@@ -418,6 +418,7 @@ INCLUDES := \
   -I$(TFPSA)/utilities \
   -I$(TFPSA)/extras \
   -I$(MBEDTLS_GEN) \
+  -Ilib/mlkem-native/mlkem \
   -Ilib/esp_hosted/common
 
 # WIFI_BRIDGE=1: the pod side of the Wi-Fi bridge control channel (EtherType 0x88B5, see
@@ -479,6 +480,13 @@ endif
 # timings, about 3 KB of flash): only with PKA_SELFTEST=1, in a development build or a release.
 # Off by default (it was on in every development build until 2026-11-30).
 PKA ?= 1
+# MLKEM=1 (default): TLS offers and accepts the hybrid post-quantum key exchange X25519MLKEM768 first
+# (src/mlkem768.c, docs/design/post-quantum.md). MLKEM=0 is the build without it.
+MLKEM ?= 1
+ifeq ($(MLKEM),1)
+DEFS      += -DBENCHPOD_MLKEM=1
+C_SOURCES += src/mlkem768.c
+endif
 ifeq ($(PKA),1)
 DEFS      += -DBENCHPOD_PKA=1
 PKA_SELFTEST ?= 0
@@ -692,6 +700,8 @@ $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS6))): CFLAGS += -Os
 # And (2026-12-27, for the ADC's idle rate): the UART sensors' messages (built once per epoch) and the EXTI setup.
 COLD_OS_OBJS7 := sensor_def_uart stm32h5xx_hal_exti
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS7))): CFLAGS += -Os
+# ML-KEM runs once per handshake; -Os keeps the release above the flash floor (docs/design/mbedtls4.md).
+$(BUILD_DIR)/mlkem768.o: CFLAGS += -Os
 $(BUILD_DIR)/mbedtls/lms.o $(BUILD_DIR)/mbedtls/lmots.o: CFLAGS += -Os
 # monocypher (Ed25519 verify of a firmware image, X25519 for the pairing): once per update or session.
 $(BUILD_DIR)/monocypher.o $(BUILD_DIR)/monocypher-ed25519.o: CFLAGS += -Os

@@ -1,7 +1,24 @@
 # Mbed TLS 4.x on the pod
 
-The pod runs Mbed TLS 4.3.0 with TF-PSA-Crypto 1.3.0 (its submodule, all the cryptography). The 3.6 branch
-is maintained until March 2027. ML-KEM ([post-quantum.md](post-quantum.md)) builds on 4.x.
+The pod runs Mbed TLS 4.3.0 plus one commit of ours, with an unchanged TF-PSA-Crypto 1.3.0 (its submodule,
+all the cryptography). The 3.6 branch is maintained until March 2027.
+
+## Post-quantum key exchange
+
+TLS offers and accepts X25519MLKEM768 first ([RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html)), on the
+LAN and the cloud link. A peer without it gets P-256 as before: a client straight away, a server after a
+HelloRetryRequest. `MLKEM=0` builds without it.
+
+- **The handshake** is our commit on Mbed TLS: `library/ssl_tls13_hybrid.c` and about 135 lines at the places
+  that decide on groups (`MBEDTLS_SSL_TLS1_3_X25519MLKEM768`). To move to a new release, rebase that commit on
+  its tag and run `test_tls_hybrid`. Drop it when upstream has the group.
+- **ML-KEM-768** is [mlkem-native](https://github.com/pq-code-package/mlkem-native) 2.1.0 (`lib/mlkem-native`),
+  built into `src/mlkem768.c`. Its buffers come from the heap. A community driver for TF-PSA-Crypto exists; it
+  keeps about 5 KB more on the stack, and the net task has 10 KB in all.
+
+Measured on benchpod-30a9f1 (v3-r2) over the USB network, 2026-12-31, Go client, handshake plus one `status`,
+median of 15: P-256 178 ms, X25519MLKEM768 215 ms. 30 hybrid connections, 3 at a time: none failed. The net
+task's stack had 6,024 B left. Not measured yet: the cloud link, and a v4 pod.
 
 ## Configuration and build
 
@@ -29,7 +46,7 @@ is maintained until March 2027. ML-KEM ([post-quantum.md](post-quantum.md)) buil
 
 Release build, arm-none-eabi-gcc 15.2.1, 2026-12-31:
 
-| | 3.6.8 | 4.3.0 |
-|---|---|---|
-| Flash left | 33,856 B | 36,296 B |
-| Static RAM used | 569,840 B | 569,432 B |
+| | 3.6.8 | 4.3.0 | 4.3.0 with ML-KEM |
+|---|---|---|---|
+| Flash left (floor: 24,576 B) | 33,856 B | 36,296 B | 26,392 B |
+| Static RAM used | 569,840 B | 569,432 B | not compared |

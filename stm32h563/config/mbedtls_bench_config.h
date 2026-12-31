@@ -45,6 +45,10 @@
 #define MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED
 #define MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_EPHEMERAL_ENABLED
 #define MBEDTLS_SSL_TLS1_3_COMPATIBILITY_MODE
+/* The hybrid post-quantum key exchange X25519MLKEM768 (our addition to Mbed TLS; ML-KEM: src/mlkem768.c) */
+#if defined(BENCHPOD_MLKEM)
+#define MBEDTLS_SSL_TLS1_3_X25519MLKEM768
+#endif
 /* TLS 1.2 (TLS12=1 in the Makefile, off by default: 14.8 KB of flash): for a peer that has no
    TLS 1.3, such as an old TLS-inspecting proxy on the way to the cloud. Key exchanges: ECDHE with
    an RSA or ECDSA certificate. No static-RSA key exchange (no forward secrecy). */

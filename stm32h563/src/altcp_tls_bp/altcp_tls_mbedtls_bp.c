@@ -870,10 +870,18 @@ altcp_tls_create_config(int is_server, u8_t cert_count, u8_t pkey_count, int hav
      LAN round trip). The client sends a key share for the first group of its list: P-256 first,
      X25519 last for a server that has nothing else. */
   {
-    static const uint16_t bp_groups_server[] = { MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1,
+    static const uint16_t bp_groups_server[] = {
+#if defined(BENCHPOD_MLKEM)
+                                                 MBEDTLS_SSL_IANA_TLS_GROUP_X25519MLKEM768,
+#endif
+                                                 MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1,
                                                  MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1,
                                                  MBEDTLS_SSL_IANA_TLS_GROUP_NONE };
-    static const uint16_t bp_groups_client[] = { MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1,
+    static const uint16_t bp_groups_client[] = {
+#if defined(BENCHPOD_MLKEM)
+                                                 MBEDTLS_SSL_IANA_TLS_GROUP_X25519MLKEM768,
+#endif
+                                                 MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1,
                                                  MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1,
                                                  MBEDTLS_SSL_IANA_TLS_GROUP_X25519,
                                                  MBEDTLS_SSL_IANA_TLS_GROUP_NONE };
