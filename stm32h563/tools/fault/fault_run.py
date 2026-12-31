@@ -150,7 +150,10 @@ class Runner:
                     break
             else:
                 how = "the test's own reset"
-                if not (way_out and self.con.command("fault clear", r"fault clear ok", way_out)):
+                end = time.time() + way_out
+                while time.time() < end and not self.con.command("fault clear", r"fault clear ok", 2.0):
+                    time.sleep(1)
+                if time.time() >= end:
                     raise NeedsPerson("nothing answers: remove the pod's power, then start again")
         try:
             if not self.safe_mode():
@@ -194,6 +197,12 @@ class Runner:
         self.pattern_at = time.time()
         return True
 
+    def i2c_failures(self):
+        try:
+            return self.api.call("diag")[0]["data"]["failures"]["i2c_bus"]
+        except (OSError, ValueError, KeyError):
+            return None
+
     def probe(self, what, give_up):
         if what == "console":
             return ("good", "") if self.boot(1.5) else ("silent", "the console does not answer")
@@ -218,6 +227,7 @@ class Runner:
     def round(self, sc, n):
         expect = sc.expected(self.build)
         before = self.prepare(sc)
+        i2c = self.i2c_failures() if sc.probe == "i2c" else None
         pinger = Pinger(self.api)
         pinger.start()
         t_cmd = time.time()
@@ -238,6 +248,8 @@ class Runner:
                          "verdict": verdict, "detail": detail})
             if t > t0 and sc.effect == "probe" and verdict in ("refused", "silent", "wrong"):
                 effect = True
+            if sc.probe == "i2c" and t > t0 and not effect:
+                effect = (self.i2c_failures() or 0) > (i2c or 0)
             if verdict == "good" and t > t0:
                 if sc.effect == "reset" and not effect:
                     b = self.boot(1.0)
@@ -296,7 +308,8 @@ class Runner:
             "safe_mode": safe,
             "refused": sum(c["verdict"] == "refused" for c in caps if c["end_s"] > 0),
             "wrong_data": sum(c["verdict"] == "wrong" for c in caps if c["end_s"] > 0),
-            "flash_writes": switch.get("reflashes", 0) + (int(skipped[1]) if skipped else 0),
+            # A skipped write counts as a reflash too when it was one of a whole image.
+            "flash_writes": max(switch.get("reflashes", 0), int(skipped[1]) if skipped else 0),
             "person": False, "restored_by": "",
             "captures": caps, "log": [f"{t:8.2f} {x}" for t, x in log],
         }

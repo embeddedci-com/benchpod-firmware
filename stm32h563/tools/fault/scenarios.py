@@ -10,7 +10,8 @@ class Scenario:
     inject: tuple             # `fault inject` arguments, one after the other
     # What must be seen before a good capture counts as a recovery:
     #   "reset"    the pod restarted
-    #   "probe"    the check below failed
+    #   "probe"    the check below failed (or, for "i2c", the pod counted a failed bus transfer: it
+    #              clears a short fault faster than this computer can look)
     effect: str = "reset"
     # What this computer checks, over and over:
     #   "capture"  a capture whose every sample it verifies
@@ -26,7 +27,7 @@ class Scenario:
     # Before each round: "" nothing, "reboot" (the hourly iCE40 reload limit starts over).
     fresh: str = ""
     reboot_after: bool = False   # the fault takes effect at the next reset: ask for one
-    watch_s: float = 90.0        # how long to look
+    watch_s: float = 65.0        # how long to look
     way_out_s: float = 0.0       # the fault ends itself this late when nothing else does
     builds: tuple = ("normal", "emi")
 
@@ -41,15 +42,14 @@ SCENARIOS = (
     Scenario("irq-off", "4", "Interrupts off for good", ("irq-off",)),
     Scenario("ice40-hold", "5", "FPGA held in reset", ("ice40-hold once",), effect="probe", fresh="reboot"),
     Scenario("ice40-stuck", "6", "FPGA stuck through a reboot", ("ice40-hold persistent",), effect="probe",
-             fresh="reboot", expect={"normal": "bounded", "emi": "recovers"}, reboot_after=True, watch_s=75),
+             fresh="reboot", expect={"normal": "bounded", "emi": "recovers"}, reboot_after=True),
     Scenario("cap-stuck", "7", "FPGA answers, captures never finish", ("cap-stuck once",), effect="probe",
              fresh="reboot"),
     Scenario("psram-flip", "8", "PSRAM corruption", ("psram-flip duration=5000",), effect="probe"),
     Scenario("adc-fail", "9", "Only the ADC fails", ("adc-fail persistent",), effect="probe", fresh="reboot",
-             expect={"normal": "bounded", "emi": "recovers"}, watch_s=75),
+             expect={"normal": "bounded", "emi": "recovers"}),
     Scenario("eth-mute", "10", "Ethernet link up, no traffic", ("eth-mute once",), effect="probe", probe="ethernet"),
-    Scenario("usb-freeze", "11", "USB console frozen", ("usb-freeze once",), effect="probe", probe="console",
-             watch_s=75),
+    Scenario("usb-freeze", "11", "USB console frozen", ("usb-freeze once",), effect="probe", probe="console"),
     Scenario("i2c-stuck", "12a", "I2C bus stuck", ("i2c-stuck once",), effect="probe", probe="i2c"),
     Scenario("i2c-held", "12b", "I2C bus held for 10 s", ("i2c-stuck duration=10000",), effect="probe", probe="i2c"),
     Scenario("boot-net", "13a", "Crashes while the network starts", ("boot-net count=2",), reboot_after=True),
@@ -59,6 +59,6 @@ SCENARIOS = (
     Scenario("hang-then-crash", "15b", "Hang, then a crash in the next boot", ("boot-hw count=1", "hang-hw")),
     Scenario("stuck-and-hang", "15c", "FPGA held for 15 s, and a network hang",
              ("ice40-hold duration=15000", "hang-net"), fresh="reboot"),
-    Scenario("clock-hang", "16", "Hang with the millisecond clock stopped", ("clock-stop", "hang-hw"),
+    Scenario("clock-hang", "16", "Hang with the millisecond clock stopped", ("clock-stop", "hang-hw"), effect="probe",
              way_out_s=125),
 )
