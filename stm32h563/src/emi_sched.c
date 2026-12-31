@@ -85,6 +85,11 @@ bool emi_sched_cap_allowed(emi_cap_kind_t kind, emi_cap_sel_t sel, bool adc_ok) 
     }
 }
 
+uint8_t emi_sched_fail_mask(uint8_t mask, unsigned kind, bool ok) {
+    const uint8_t bit = (uint8_t)(1u << (kind & 7u));
+    return ok ? (uint8_t)(mask & ~bit) : (uint8_t)(mask | bit);
+}
+
 unsigned emi_sched_next_cap(const emi_mode_desc_t *d, unsigned cur, emi_cap_sel_t sel, bool adc_ok) {
     if (!d->n_caps) return d->n_caps;
     if (cur >= d->n_caps) cur = d->n_caps - 1u;   /* the first: start at index 0 */

@@ -542,12 +542,12 @@ static bool next_work(cmd_work_t *w) {
 
 #if !defined(BENCHPOD_EMI_TEST)
 /* The idle iCE40 check (recovery.h): every ICE40_CHECK_MS, when nothing uses the bus, ping the
-   iCE40. One that answered since boot and stops answering (an ESD hit that hung or unconfigured
+   iCE40. One that answered since boot (the bring-up's ping counts) and stops answering (an ESD hit that hung or unconfigured
    it) is reloaded from its flash after RECOVERY_FAIL_MS (no erase, no write), at most
    RECOVERY_RELOADS_PER_HOUR times an hour, and its outputs parked as at boot. Never an STM32 reset
    here: that would also power-cycle the user's DUT. The EMI build has its own ladder
    (emi_test.c). */
-#define ICE40_CHECK_MS       30000u
+#define ICE40_CHECK_MS       5000u
 #define ICE40_CHECK_FAIL_MS  2000u     /* while it fails, check this often */
 static recovery_t s_rcv;
 static bool       s_rcv_init, s_ice_seen_alive;
@@ -555,7 +555,12 @@ static uint32_t   s_check_t, s_ping_fail_since;
 
 static void ice40_idle_check(uint32_t now) {
     if (!boot_hw_ready()) return;
-    if (!s_rcv_init) { recovery_init(&s_rcv, now); s_rcv_init = true; s_check_t = now; }
+    if (!s_rcv_init) {
+        recovery_init(&s_rcv, now);
+        s_rcv_init = true;
+        s_check_t = now;
+        s_ice_seen_alive = signal_engine_fpga_version() != 0;   /* it may stop before the first check */
+    }
     if (now - s_check_t < (s_ping_fail_since ? ICE40_CHECK_FAIL_MS : ICE40_CHECK_MS)) return;
     if (heavy_or_claimed() || capture_busy()) return;
     s_check_t = now;

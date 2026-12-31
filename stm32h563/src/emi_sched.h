@@ -51,6 +51,11 @@ typedef struct {
     emi_cap_kind_t kind;
 } emi_cap_t;
 
+/* Which kinds are failing, a bit each. A kind's bit goes only when that kind works again: an LA
+   capture that succeeds says nothing about a dead ADC. */
+#define EMI_CAPK_CLOCK  7u   /* the ADC clock change, taken like a capture */
+uint8_t emi_sched_fail_mask(uint8_t mask, unsigned kind, bool ok);
+
 typedef struct {
     const char      *name;
     const emi_cap_t *caps;          /* taken in turn, those the selection allows */

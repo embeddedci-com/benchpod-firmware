@@ -183,7 +183,19 @@ static void test_ci_minute(void) {
     CHECK(n[0] == 60u && n[1] == 60u && n[2] == 0u);
 }
 
+/* LA captures that work must not hide an ADC that fails. */
+static void test_fail_mask(void) {
+    uint8_t m = 0;
+    m = emi_sched_fail_mask(m, EMI_CAPK_LA, true);    CHECK(m == 0);
+    m = emi_sched_fail_mask(m, EMI_CAPK_DUAL, false); CHECK(m != 0);
+    m = emi_sched_fail_mask(m, EMI_CAPK_LA, true);    CHECK(m != 0);
+    m = emi_sched_fail_mask(m, EMI_CAPK_CLOCK, false);
+    m = emi_sched_fail_mask(m, EMI_CAPK_DUAL, true);  CHECK(m != 0);
+    m = emi_sched_fail_mask(m, EMI_CAPK_CLOCK, true); CHECK(m == 0);
+}
+
 int main(void) {
+    test_fail_mask();
     test_names();
     test_ci_is_small();
     test_stress_is_old_loop();

@@ -6058,7 +6058,7 @@ instead, like a soft reboot. Either way the connection drops after the reply: th
 
 The USB console command `reboot` is the soft reboot.
 
-**The iCE40 recovers by itself.** When the pod is idle the firmware pings the iCE40 every 30 s.
+**The iCE40 recovers by itself.** When the pod is idle the firmware pings the iCE40 every 5 s.
 One that answered since boot and stops answering (an ESD hit can hang or unconfigure it) is reloaded
 from its config flash (no write) after 10 s, at most 6 times an hour; the DAC outputs are parked as
 at boot. That reload starts the loop image; from firmware 4.0.6 the pod then loads the image it was
@@ -7197,7 +7197,7 @@ once), and `emi_test` and the `emi` line name the state (`led`: `green`, `blue (
 `blue`, `red`).
 
 **Recovery.** While the loop runs, the EMI build gets itself running again when it stays stuck
-(`stm32h563/src/recovery.h`): captures that keep failing for 10 s (or one that has not finished
+(`stm32h563/src/recovery.h`): captures of any kind (LA, ADC) that keep failing for 10 s (or one that has not finished
 after 10 s) reload the iCE40 from its config flash (no write), a second time 10 s later, and when
 that does not help, the STM32 resets (10 s after the last reload, 30 s after the failure began);
 after that reset the loop starts 2 s into the boot instead of 10 s, so the pod runs again well
