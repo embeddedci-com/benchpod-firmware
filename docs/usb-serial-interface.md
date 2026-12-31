@@ -241,6 +241,8 @@ leave it, and the pod's normal detection and recovery do the rest: they are not 
 | Interrupts off: `irq-off` | `once` | Interrupts go off for good. | The watchdog resets the pod after about 10 s, without a record of where it hung. |
 | iCE40 stuck: `ice40-hold` | `once`, `duration=<ms>`, `persistent` | The iCE40 is held in reset, as if it lost its configuration. `once`: until the next reload. Else every reload fails too, and with `persistent` also after a reset. | An idle pod reloads it from its configuration flash after about 10 s, at most 6 times an hour. The EMC test build goes on to a reset and a power cycle. |
 | ADC failure: `adc-fail` | `once`, `duration=<ms>`, `persistent` | Captures with the ADC never finish; LA-only captures work. | The capture fails at its time limit. |
+| Capture engine stuck: `cap-stuck` | `once`, `duration=<ms>`, `persistent` | The iCE40 answers, but no capture ever finishes. `once`: until the iCE40 is reloaded or the pod resets. | Each capture fails at its time limit. |
+| PSRAM corruption: `psram-flip` | `once`, `duration=<ms>`, `persistent` | One bit flips in the capture data read back from the PSRAM. | Nothing notices. |
 | Crash at boot: `boot-net`, `boot-hw` | `count=<n>` (1 to 10; `once` is 1) | The next `n` boots crash while the network, or the iCE40 and PSRAM, start. It takes effect at the next reset. | After two failed boots in a row the pod starts in safe mode with that part off, which ends the fault too. The EMC test build has no safe mode and keeps restarting. |
 
 `fault clear` ends every fault, and so does removing the power. `fault power-cycle` switches the pod's

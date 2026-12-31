@@ -22,6 +22,8 @@ static const struct { const char *name; uint8_t modes; } k_faults[FI_COUNT] = {
     [FI_IRQ_OFF]    = { "irq-off",    CAN(M_ONCE) },
     [FI_ICE40_HOLD] = { "ice40-hold", CAN(M_ONCE) | CAN(M_DURATION) | CAN(M_PERSISTENT) },
     [FI_ADC_FAIL]   = { "adc-fail",   CAN(M_ONCE) | CAN(M_DURATION) | CAN(M_PERSISTENT) },
+    [FI_CAP_STUCK]  = { "cap-stuck",  CAN(M_ONCE) | CAN(M_DURATION) | CAN(M_PERSISTENT) },
+    [FI_PSRAM_FLIP] = { "psram-flip", CAN(M_ONCE) | CAN(M_DURATION) | CAN(M_PERSISTENT) },
     [FI_BOOT_NET]   = { "boot-net",   CAN(M_COUNT) },
     [FI_BOOT_HW]    = { "boot-hw",    CAN(M_COUNT) },
 };

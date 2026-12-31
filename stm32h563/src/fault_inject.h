@@ -30,6 +30,8 @@ typedef enum {
     FI_IRQ_OFF,       /* interrupts off for good, in the hw worker */
     FI_ICE40_HOLD,    /* the iCE40 held in reset; not `once`: held again at every reload */
     FI_ADC_FAIL,      /* captures with the ADC fail in the driver, LA-only ones work */
+    FI_CAP_STUCK,     /* no capture ever finishes, the iCE40 answers; once: until it is reloaded */
+    FI_PSRAM_FLIP,    /* a flipped bit in capture data read back from the PSRAM */
     FI_BOOT_NET,      /* a crash in the net task's bring-up */
     FI_BOOT_HW,       /* a crash in the iCE40/PSRAM bring-up */
     FI_COUNT
