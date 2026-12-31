@@ -39,6 +39,8 @@
    False until then: a v2/v3 board never sees a DAC_CTRL frame. */
 void dac_quad_set_present(bool present);
 bool dac_quad_present(void);
+/* A voltage output is, or may be, off its park level. */
+bool dac_quad_outputs_live(void);
 
 /* The one gate: the DAC8554 is assumed only on an analog board whose strap reads v3r2
    (`board_quad` = board_caps()->dac_quad), or on the

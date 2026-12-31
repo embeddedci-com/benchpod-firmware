@@ -1342,6 +1342,8 @@ SE_COLD void dac_quad_hold_note(int ch, uint16_t code) {
     quad_note(ch, code);
 }
 
+bool dac_quad_outputs_live(void) { return dac_quad_present() && s_quad_live != 0; }
+
 void dac_quad_stream_note(int ch) {
     dac_timed = false;
     if (ch == DAC_QUAD_C) s_quad_c_known = false;
@@ -1835,6 +1837,7 @@ static int adc_cap_base_fit(size_t samples) {
     return fpga_set_capture_bases(s_la_cap_base, base);
 }
 
+static bool s_cap_never_finished;   /* the last capture passed its time limit */
 static bool s_cap_never_ends;   /* an injected fault holds this capture (fault_inject.h) */
 
 /* An injected FI_PSRAM_FLIP: one wrong bit in the middle of a capture read-back. */
@@ -1872,6 +1875,7 @@ static void capture_regions_dirty(uint32_t adc_n, uint32_t la_n) {
  * — that is what reset the mirror. It looked non-deterministic because it needed a capture_dual
  * (the only verb that moves the base) before the swap; a plain `capture` never triggered it. */
 void signal_engine_on_gateware_reconfigured(void) {
+    s_cap_never_finished = false;
     fi_latch(FI_CAP_STUCK, false);
     adc_idle_reconfigured();
     s_la_cap_base  = FPGA_PSRAM_LA_BASE;    /* fabric: adc_cap_base <= 24'h400000 on reset */
@@ -2660,7 +2664,21 @@ static int psram_read_settled(uint32_t addr, uint8_t *buf, uint32_t len, bool se
    take the PSRAM bus merely because a spin count expired. */
 static bool capture_drained(uint8_t st) {
     if (s_cap_never_ends || fi_latched(FI_CAP_STUCK) || fi_on(FI_CAP_STUCK)) return false;
-    return (st & (STATUS_CAP_BUSY | STATUS_CAP_DONE)) == STATUS_CAP_DONE;
+    if ((st & (STATUS_CAP_BUSY | STATUS_CAP_DONE)) != STATUS_CAP_DONE) return false;
+    if (!s_in_selftest) s_cap_never_finished = false;
+    return true;
+}
+
+/* The capture's time limit passed. The idle check looks into it (hw_worker.c). */
+static bool capture_too_late(void) {
+    if (!time_reached(psram_cap_deadline)) return false;
+    if (!s_in_selftest) s_cap_never_finished = true;
+    return true;
+}
+bool signal_engine_take_capture_stuck(void) {
+    const bool stuck = s_cap_never_finished;
+    s_cap_never_finished = false;
+    return stuck;
 }
 
 static int adc_poll(uint16_t *out16, size_t samples, bool seq) {
@@ -2683,7 +2701,7 @@ static int adc_poll(uint16_t *out16, size_t samples, bool seq) {
         }
         return 1;
     }
-    if (time_reached(psram_cap_deadline)) {
+    if (capture_too_late()) {
         LOG_E("[sig] ERROR: PSRAM capture timed out (capture did not drain)\n");
         return -1;
     }
@@ -2855,7 +2873,7 @@ int fpga_la_change_wait(void) {
         psram_bus_acquire();
         return 1;
     }
-    if (time_reached(psram_cap_deadline)) {
+    if (capture_too_late()) {
         LOG_E("[la] ERROR: change capture timed out (capture did not drain)\n");
         return -1;
     }
@@ -2870,7 +2888,7 @@ SE_COLD int fpga_la_capture_psram_wait(void) {
         psram_bus_acquire();
         return 1;
     }
-    if (time_reached(psram_cap_deadline)) {
+    if (capture_too_late()) {
         LOG_E("[la] ERROR: PSRAM LA capture timed out (capture did not drain)\n");
         return -1;
     }
@@ -2907,7 +2925,7 @@ SE_COLD int fpga_capture_psram_wait(void) {
         psram_bus_acquire();   /* hold the bus for the whole chunked read-back */
         return 1;
     }
-    if (time_reached(psram_cap_deadline)) {
+    if (capture_too_late()) {
         LOG_E("[sig] ERROR: capture timed out (capture did not drain)\n");
         return -1;
     }
@@ -3063,7 +3081,7 @@ int fpga_dual_capture_poll(uint16_t *out_adc, uint16_t adc_count,
         if (rc != 0) { LOG_E("[sig] capture PSRAM read-back failed\n"); return -1; }
         return 1;
     }
-    if (time_reached(psram_cap_deadline)) { LOG_E("[sig] capture timed out (capture did not drain)\n"); return -1; }
+    if (capture_too_late()) { LOG_E("[sig] capture timed out (capture did not drain)\n"); return -1; }
     return 0;
 }
 

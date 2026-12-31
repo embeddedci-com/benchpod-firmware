@@ -545,7 +545,8 @@ static bool next_work(cmd_work_t *w) {
 /* The idle iCE40 check (recovery.h): every ICE40_CHECK_MS, when nothing uses the bus, ping the
    iCE40. One that answered since boot (the bring-up's ping counts) and stops answering (an ESD hit that hung or unconfigured
    it) is reloaded from its flash after RECOVERY_FAIL_MS (no erase, no write), at most
-   RECOVERY_RELOADS_PER_HOUR times an hour, and its outputs parked as at boot. Never an STM32 reset
+   RECOVERY_RELOADS_PER_HOUR times an hour, and its outputs parked as at boot. A capture that never
+   finished is looked into as well (capture_stuck_check). Never an STM32 reset
    here: that would also power-cycle the user's DUT. The EMI build has its own ladder
    (emi_test.c). */
 #define ICE40_CHECK_MS       5000u
@@ -553,6 +554,38 @@ static bool next_work(cmd_work_t *w) {
 static recovery_t s_rcv;
 static bool       s_rcv_init, s_ice_seen_alive;
 static uint32_t   s_check_t, s_ping_fail_since;
+
+static bool pod_active(void);
+
+/* Reload the iCE40 from its flash, its outputs parked as at boot. */
+static bool ice40_idle_reload(uint32_t now) {
+    uint32_t no_resets = RECOVERY_RESETS_MAX;
+    recovery_done(&s_rcv, RECOVERY_ICE40_RELOAD, now, &no_resets);
+    const int rc = ice40_reload();
+    const bool alive = rc == 0 && signal_engine_refresh_version();
+    dac_quad_boot();
+    if (dac_limits_get()->enabled) (void)dac_limits_park_now();
+    LOG_W("[hw] recovery: iCE40 reload %s, gateware v%u\n", alive ? "ok" : "FAILED",
+          (unsigned)signal_engine_fpga_version());
+    /* The reload booted offset 0, the loop image: load the image the pod was on again. */
+    if (alive) signal_engine_restore_wanted_image();
+    return alive;
+}
+
+/* The iCE40 answers, but the last capture never finished. The self-test's own capture tells a stuck
+   capture engine, which a reload frees, from a dead ADC, which it does not. Not while something
+   runs or an output is held: a reload would drop it. */
+static void capture_stuck_check(uint32_t now) {
+    static bool s_stuck;
+    if (signal_engine_take_capture_stuck()) s_stuck = true;
+    if (!s_stuck || pod_active() || dac_quad_outputs_live()) return;
+    s_stuck = false;
+    if (signal_engine_capture_selftest_at(BP_LOG_DEBUG, 16, NULL) == 0) return;
+    uint32_t no_resets = RECOVERY_RESETS_MAX;
+    if (recovery_poll(&s_rcv, now, RECOVERY_FAIL_MS, 0, &no_resets) != RECOVERY_ICE40_RELOAD) return;   /* its limits */
+    LOG_W("[hw] recovery: captures do not finish, reloading the iCE40 from its flash\n");
+    (void)ice40_idle_reload(now);
+}
 
 static void ice40_idle_check(uint32_t now) {
     if (!boot_hw_ready()) return;
@@ -562,6 +595,7 @@ static void ice40_idle_check(uint32_t now) {
         s_check_t = now;
         s_ice_seen_alive = signal_engine_fpga_version() != 0;   /* it may stop before the first check */
     }
+    if (!s_ping_fail_since) capture_stuck_check(now);
     if (now - s_check_t < (s_ping_fail_since ? ICE40_CHECK_FAIL_MS : ICE40_CHECK_MS)) return;
     if (heavy_or_claimed() || capture_busy()) return;
     s_check_t = now;
@@ -576,20 +610,9 @@ static void ice40_idle_check(uint32_t now) {
     const uint32_t fail_ms = s_ping_fail_since ? now - s_ping_fail_since : 0u;
     const recovery_action_t a = recovery_poll(&s_rcv, now, fail_ms, 0, &no_resets);
     if (a == RECOVERY_ICE40_RELOAD) {
-        recovery_done(&s_rcv, a, now, &no_resets);
         LOG_W("[hw] recovery: the iCE40 has not answered for %lu s, reloading it from its flash\n",
               (unsigned long)(fail_ms / 1000u));
-        const int rc = ice40_reload();
-        const bool alive = rc == 0 && signal_engine_refresh_version();
-        dac_quad_boot();                                    /* outputs parked, as at boot */
-        if (dac_limits_get()->enabled) (void)dac_limits_park_now();
-        LOG_W("[hw] recovery: iCE40 reload %s, gateware v%u\n", alive ? "ok" : "FAILED",
-              (unsigned)signal_engine_fpga_version());
-        if (alive) {
-            s_ping_fail_since = 0;
-            /* The reload booted offset 0, the loop image: load the image the pod was on again. */
-            signal_engine_restore_wanted_image();
-        }
+        if (ice40_idle_reload(now)) s_ping_fail_since = 0;
     } else if (recovery_exhausted(&s_rcv, now, fail_ms, no_resets)) {
         LOG_W("[hw] recovery: the iCE40 still does not answer and the reload limit is reached\n");
     }
