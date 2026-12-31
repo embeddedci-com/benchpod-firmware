@@ -73,25 +73,25 @@ def outage(pings, t0):
     return lost[0] - t0, (back[0] - t0 if back else None)
 
 
-def judge(sc, r, limit):
-    """The round's failures, worst first (empty: a pass). `r` is the round's record."""
+def judge(expect, r, limit):
+    """The round's failures, worst first (empty: a pass). expect: Scenario.expected; r: the record."""
     bad = []
     if r["wrong_data"]:
         bad.append(f"{r['wrong_data']} captures returned wrong data without an error")
     if not r["effect_seen"]:
         bad.append("the fault had no visible effect")
-    if sc.expect == "recovers":
+    if expect == "recovers":
         if r["safe_mode"]:
             pass          # said below
-        elif r["good_capture_s"] is None:
-            bad.append("no good capture again")
-        elif r["good_capture_s"] > limit:
-            bad.append(f"good capture only after {r['good_capture_s']:.1f} s")
+        elif r["good_s"] is None:
+            bad.append("did not recover")
+        elif r["good_s"] > limit:
+            bad.append(f"recovered only after {r['good_s']:.1f} s")
     else:
-        if r["good_capture_s"] is not None:
-            bad.append("a capture worked while the fault lasted")
+        if r["good_s"] is not None:
+            bad.append("it worked while the fault lasted")
         if not r["refused"]:
-            bad.append("no capture was refused with an error")
+            bad.append("no error was reported")
         if r["comms_lost_s"] is not None and r["comms_back_s"] is None:
             bad.append("the pod stopped answering")
     if r["flash_writes"]:
@@ -104,8 +104,9 @@ def judge(sc, r, limit):
 
 
 class Runner:
-    def __init__(self, console, api, build, limit):
-        self.con, self.api, self.build, self.limit = console, api, build, limit
+    def __init__(self, console, api, build, limit, eth=None):
+        self.con, self.api, self.build, self.limit, self.eth = console, api, build, limit, eth
+        self.pattern_at = 0.0       # when the capture pattern was last confirmed
 
     # ---- the pod between rounds ----
 
@@ -125,7 +126,7 @@ class Runner:
                 why = "still starting"
                 time.sleep(min(HEALTHY_UPTIME_S - b[1], 2.0))
                 continue
-            elif not b[2] and not self.con.command("fault pattern on", r"fault pattern ok on"):
+            elif not self.pattern(b):
                 why = "the capture pattern does not turn on"
             else:
                 verdict, detail = self.api.capture()
@@ -135,13 +136,26 @@ class Runner:
             time.sleep(0.5)
         raise TimeoutError(why)
 
-    def restore(self):
-        """End the fault and get a working pod back. What it took: "", "clear", "power cycle"."""
+    def restore(self, way_out=0.0):
+        """End the fault and get a working pod back. What it took."""
+        how = "clear"
+        if not self.con.command("fault clear", r"fault clear ok"):
+            for how in ("usb_reattach", "reboot"):
+                try:
+                    self.api.call(how)
+                    time.sleep(3)
+                except OSError:
+                    pass
+                if self.con.command("fault clear", r"fault clear ok"):
+                    break
+            else:
+                how = "the test's own reset"
+                if not (way_out and self.con.command("fault clear", r"fault clear ok", way_out)):
+                    raise NeedsPerson("nothing answers: remove the pod's power, then start again")
         try:
-            self.con.command("fault clear", r"fault clear ok")
             if not self.safe_mode():
                 self.ready()
-                return "clear"
+                return how
         except TimeoutError:
             pass
         if self.con.command("fault power-cycle", r"fault power-cycle ok"):
@@ -168,9 +182,41 @@ class Runner:
             self.restore()
             return self.ready()
 
+    # ---- the check a scenario repeats ----
+
+    def pattern(self, boot=None):
+        """The capture pattern is on (a power cycle turns it off: ask again after each restart)."""
+        ups = [t for t, up in self.con.link_events(self.pattern_at) if up]
+        if self.pattern_at and not ups and not boot:
+            return True
+        if not self.con.command("fault pattern on", r"fault pattern ok on", 1.0):
+            return False
+        self.pattern_at = time.time()
+        return True
+
+    def probe(self, what, give_up):
+        if what == "console":
+            return ("good", "") if self.boot(1.5) else ("silent", "the console does not answer")
+        if what == "ethernet":
+            return ("good", "") if self.eth.ping(1.0) else ("silent", "no answer over Ethernet")
+        if what == "i2c":
+            try:
+                r = self.api.call("power_status")[0]
+            except (OSError, ValueError) as e:
+                return "silent", str(e)
+            pod = (r.get("data") or {}).get("pod") or {}
+            if r.get("status") != "ok" or not pod.get("ok"):
+                return "refused", r.get("message") or "the supply monitor does not answer"
+            mv = pod.get("bus_mv", 0)
+            return ("good", "") if 4000 <= mv <= 5600 else ("wrong", f"the pod's supply reads {mv} mV")
+        if not self.pattern():
+            return "silent", "the capture pattern does not turn on"
+        return self.api.capture(give_up=give_up)
+
     # ---- one round ----
 
     def round(self, sc, n):
+        expect = sc.expected(self.build)
         before = self.prepare(sc)
         pinger = Pinger(self.api)
         pinger.start()
@@ -187,21 +233,21 @@ class Runner:
         caps, good, effect, safe = [], None, False, ""
         while time.time() - t0 < sc.watch_s:
             t = time.time()
-            verdict, detail = self.api.capture(give_up=lambda: pinger.back_since(t))   # noqa: B023
+            verdict, detail = self.probe(sc.probe, lambda: pinger.back_since(t))   # noqa: B023
             caps.append({"at_s": round(t - t0, 2), "end_s": round(time.time() - t0, 2),
                          "verdict": verdict, "detail": detail})
-            if t > t0 and sc.effect == "capture" and verdict in ("refused", "silent", "wrong"):
+            if t > t0 and sc.effect == "probe" and verdict in ("refused", "silent", "wrong"):
                 effect = True
             if verdict == "good" and t > t0:
                 if sc.effect == "reset" and not effect:
                     b = self.boot(1.0)
                     effect = bool(b and b[0] != before[0])
-                if effect and sc.expect == "recovers":
+                if effect and expect == "recovers":
                     good = time.time() - t0
                     break
                 if effect:
                     good = good or time.time() - t0
-            if verdict != "good" and sc.expect == "recovers":
+            if verdict != "good" and expect == "recovers" and sc.probe != "console":
                 safe = self.safe_mode()
                 if safe:          # it never leaves that by itself: no need to watch on
                     effect = True
@@ -244,7 +290,7 @@ class Runner:
             "console_gone_s": rnd(gone[0]) if gone else None,
             "console_back_s": rnd(back[-1]) if gone and back else None,
             "comms_lost_s": rnd(lost_s), "comms_back_s": rnd(back_s),
-            "good_capture_s": rnd(good),
+            "expect": sc.expected(self.build), "probe": sc.probe, "good_s": rnd(good),
             "reset_cause": reset[1] if restarted and reset else None,
             "last_crash": reset[2] if restarted and reset else None,
             "safe_mode": safe,
@@ -260,10 +306,10 @@ class Runner:
         out = []
         for n in range(1, rounds + 1):
             r = self.round(sc, n)
-            r["failures"] = judge(sc, r, self.limit)
-            if r["failures"] or sc.expect != "recovers":
+            r["failures"] = judge(r["expect"], r, self.limit)
+            if r["failures"] or r["expect"] != "recovers":
                 try:
-                    r["restored_by"] = self.restore()
+                    r["restored_by"] = self.restore(sc.way_out_s)
                 except NeedsPerson:
                     r["person"] = True
                     r["failures"].append("needed a person")
@@ -272,7 +318,7 @@ class Runner:
             save(r)
             out.append(r)
             print(f"  {n:2}/{rounds} {'pass' if not r['failures'] else 'FAIL'}  "
-                  f"good capture {fmt(r['good_capture_s'])}, detected {fmt(r['detected_s'])}, "
+                  f"works again {fmt(r['good_s'])}, detected {fmt(r['detected_s'])}, "
                   f"reset {r['reset_cause'] or '-'}, crash {(r['last_crash'] or '-')[:60]}"
                   + (f"  ({'; '.join(r['failures'])})" if r["failures"] else ""), flush=True)
         return out
@@ -284,7 +330,7 @@ def fmt(v):
 
 def table(records, limit):
     """The results as a Markdown table, one row per scenario and build."""
-    rows = ["| Test | Fault | Build | Passed | Detected | Pod answers again | Good capture (median / worst) "
+    rows = ["| Test | Fault | Build | Passed | Detected | Pod answers again | Works again, verified (median / worst) "
             "| Restart | FPGA flash writes | Problems |",
             "|---|---|---|---|---|---|---|---|---|---|"]
     groups = {}
@@ -293,7 +339,7 @@ def table(records, limit):
     for rs in groups.values():
         col = lambda k: [r[k] for r in rs if r[k] is not None]   # noqa: E731
         med = lambda v: f"{statistics.median(v):.1f} s" if v else "-"   # noqa: E731
-        good = col("good_capture_s")
+        good = col("good_s")
         why = sorted({f for r in rs for f in r["failures"]})
         rows.append("| " + " | ".join([
             rs[0]["test"], rs[0]["title"], rs[0]["build"],
@@ -309,6 +355,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", help="the pod's USB console, /dev/cu.usbmodem...")
     ap.add_argument("--addr", help="the pod's JSON API (default: its USB network adapter)")
+    ap.add_argument("--eth-addr", help="its address on Ethernet, for the Ethernet scenario")
     ap.add_argument("--only", help="scenarios, comma separated (see --list)")
     ap.add_argument("--rounds", type=int, default=1)
     ap.add_argument("--limit", type=float, default=60.0, help="seconds to a good capture (60)")
@@ -333,6 +380,9 @@ def main():
     todo = [s for s in SCENARIOS if build in s.builds and (not a.only or s.key in a.only.split(","))]
     if not todo:
         ap.error("no such scenario for this build")
+    if not a.eth_addr and any(s.probe == "ethernet" for s in todo):
+        print("no --eth-addr: the Ethernet scenario is left out")
+        todo = [s for s in todo if s.probe != "ethernet"]
     os.makedirs(a.out, exist_ok=True)
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     path = os.path.join(a.out, f"faults-{build}-{stamp}.json")
@@ -343,7 +393,7 @@ def main():
         with open(path, "w") as f:
             json.dump({"build": build, "limit_s": a.limit, "rounds": records}, f, indent=1)
 
-    runner = Runner(con, Api(addr), build, a.limit)
+    runner = Runner(con, Api(addr), build, a.limit, Api(a.eth_addr) if a.eth_addr else None)
     try:
         for s in todo:
             print(f"{s.test} {s.title} [{build}]", flush=True)

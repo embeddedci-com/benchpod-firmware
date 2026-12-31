@@ -1159,6 +1159,7 @@ endif
 PYTHON ?= python3
 docs-check:
 	@$(PYTHON) ../tools/emi/test_emi_tools.py
+	@$(PYTHON) ../tools/fault/test_fault_run.py
 	@$(PYTHON) check_docs_coverage.py
 	@$(PYTHON) check_console_contract.py
 	@$(PYTHON) check_board_rev_gates.py

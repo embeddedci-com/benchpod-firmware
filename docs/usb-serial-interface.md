@@ -247,6 +247,7 @@ leave it, and the pod's normal detection and recovery do the rest: they are not 
 | USB frozen: `usb-freeze` | `once`, `duration=<ms>` | The console's USB endpoints stop answering; the pod stays enumerated and its network adapter works. `once`: until the pod enumerates again. | Nothing notices. The JSON command `usb_reattach` ends it. |
 | I2C stuck: `i2c-stuck` | `once`, `duration=<ms>`, `persistent` | The data line of the power bus is held low. `once`: until a bus clear. | Clears the bus after the next failed transfer. |
 | Clock stopped: `clock-stop` | `once` | The timer behind the firmware's millisecond clock stops until a reset. If nothing else resets the pod, the test itself does after 120 s. | Nothing notices. |
+| Second hit: `crash-reload` | `once` | A crash in the middle of the next reload of the iCE40, whatever starts it. | Resets and reloads the iCE40 at boot. |
 | Crash at boot: `boot-net`, `boot-hw` | `count=<n>` (1 to 10; `once` is 1) | The next `n` boots crash while the network, or the iCE40 and PSRAM, start. It takes effect at the next reset. | After two failed boots in a row the pod starts in safe mode with that part off, which ends the fault too. The EMC test build has no safe mode and keeps restarting. |
 
 `fault clear` ends every fault, and so does removing the power. `fault power-cycle` switches the pod's

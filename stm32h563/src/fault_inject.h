@@ -36,6 +36,7 @@ typedef enum {
     FI_USB_FREEZE,    /* the console's USB endpoints answer NAK; once: until the pod enumerates again */
     FI_I2C_STUCK,     /* SDA of the power bus (I2C1) held low; once: until a bus clear */
     FI_CLOCK_STOP,    /* the microsecond timer behind HAL_GetTick stops, until a reset */
+    FI_CRASH_RELOAD,  /* a crash in the middle of the next iCE40 reload: a second hit during a recovery */
     FI_BOOT_NET,      /* a crash in the net task's bring-up */
     FI_BOOT_HW,       /* a crash in the iCE40/PSRAM bring-up */
     FI_COUNT
