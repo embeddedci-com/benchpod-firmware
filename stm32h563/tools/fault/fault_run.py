@@ -171,14 +171,15 @@ class Runner:
         raise NeedsPerson("the pod does not come back: remove its power, then start again")
 
     def prepare(self, sc):
-        if sc.fresh == "reboot":
-            # The EMC test build counts its recovery resets until the power goes.
-            if self.build == "emi":
-                self.con.command("fault power-cycle", r"fault power-cycle ok")
-            else:
-                self.api.call("reboot")
-            time.sleep(3)
         try:
+            if sc.fresh == "reboot":
+                self.ready()   # after a USB fault the network is back later than the console
+                # The EMC test build counts its recovery resets until the power goes.
+                if self.build == "emi":
+                    self.con.command("fault power-cycle", r"fault power-cycle ok")
+                else:
+                    self.api.call("reboot")
+                time.sleep(3)
             return self.ready()
         except TimeoutError as e:
             print(f"    not ready ({e}): restoring")
@@ -207,7 +208,7 @@ class Runner:
         if what == "console":
             return ("good", "") if self.boot(1.5) else ("silent", "the console does not answer")
         if what == "ethernet":
-            return ("good", "") if self.eth.ping(1.0) else ("silent", "no answer over Ethernet")
+            return ("good", "") if self.eth.answers_over_tls() else ("silent", "no answer over Ethernet")
         if what == "i2c":
             try:
                 r = self.api.call("power_status")[0]
@@ -403,7 +404,13 @@ def main():
     if not addr:
         m = con.command("status", r"usb\s+: net on pod ([\d.]+)")
         addr = m[1] if m else ap.error("the pod's USB network is off: give --addr")
-    build = "emi" if con.command("emi", r"mode |(unknown)") and not con.command("emi", r"unknown", 0.5) else "normal"
+    m = None
+    for _ in range(5):        # the console may just be back
+        m = m or con.command("emi", r"emi: .*\bmode (\w+)|unknown command 'emi'")
+    if not m:
+        print("cannot tell which build this is: no answer to `emi`")
+        return 2
+    build = "emi" if m[1] else "normal"
     todo = [s for s in SCENARIOS if build in s.builds and (not a.only or s.key in a.only.split(","))]
     if not todo:
         ap.error("no such scenario for this build")
@@ -420,6 +427,9 @@ def main():
         with open(path, "w") as f:
             json.dump({"build": build, "limit_s": a.limit, "rounds": records}, f, indent=1)
 
+    if any(s.probe == "ethernet" for s in todo) and not Api(a.eth_addr).answers_over_tls():
+        print(f"the pod does not answer over Ethernet at {a.eth_addr} before any fault")
+        return 2
     runner = Runner(con, Api(addr), build, a.limit, Api(a.eth_addr) if a.eth_addr else None)
     try:
         for s in todo:
