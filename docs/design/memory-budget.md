@@ -44,6 +44,11 @@ prints it:
 | `pka-selftest` off by default in dev builds (`PKA_SELFTEST=1` turns it on) | 55,820 B | 42,788 B |
 | scratch buffers shared, main stack 8 KB, FreeRTOS heap +7 KB, `MSPLIM` (about 8 B of code) | 55,828 B | 42,796 B |
 
+**lwIP's assertion texts (2026-12-30, `stm32h563/port/lwip/arch/cc.h`):** 214 strings (6.9 KB) and a three-argument
+`printf` at 282 sites became one call with the file and the line (`bp_lwip_assert`). Every assertion
+is still checked, prints on the console and carries on as before: look the line up in the file for
+its text. Release build, GCC 15.2: 23,988 to 34,420 B left (+10,432 B).
+
 The `-Os` set is `COLD_OS_OBJS` and `COLD_OS_OBJS2` plus the mbedTLS and monocypher lines in the
 Makefile. What stays `-O2` on purpose: AES, GCM and SHA-256 (record throughput), the sensor engine
 (`sensor_def_vm.c` 10.3 KB, `sensor_mgr.c` 3.4 KB at stake: it answers a bus in real time), the
