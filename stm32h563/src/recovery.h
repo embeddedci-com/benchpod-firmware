@@ -18,8 +18,11 @@
  *   3. RECOVERY_POWER_CYCLE, the last step, once, on a pod that can switch its own power off
  *      (`power_cycle`): it takes the place of the last of RECOVERY_RESETS_MAX resets. Only
  *      removing the power frees a chip that latched up. When captures never worked since the
- *      reset it comes after RECOVERY_FAIL_MS, without more reloads (the boot did one): about
- *      t0+45 s, so the pod runs again inside the 60 s of criterion B.
+ *      reset it comes after RECOVERY_RESET_FAIL_MS, without more reloads (the boot did one): about
+ *      t0+33 s, so the pod runs again well inside the 60 s of criterion B.
+ *
+ * A pod with step 3 gets one reload instead of two: what a reload does not fix, a second one hardly
+ * ever does, and a dead ADC needs all the steps inside the 60 s.
  *
  * An iCE40 that is not configured at all (`unconfigured`: CDONE low) does not get better by itself
  * or by a second reload: every wait above is then RECOVERY_DEAD_MS and there is one reload.
@@ -42,10 +45,12 @@
 
 #define RECOVERY_FAIL_MS             10000u   /* captures failing this long: start the ladder */
 #define RECOVERY_RELOAD_GAP_MS       10000u   /* between reloads, and before the reset */
-/* So failing captures from t0 get reloads at t0+10 s and t0+20 s and the reset at t0+30 s; the
+/* So failing captures from t0 get reloads at t0+10 s and t0+20 s and the reset at t0+30 s (with a
+   power cycle to come: one reload, the reset at t0+20 s); the
    boot and the EMI loop's quick start after a recovery reset (EMI_TEST_RECOVERY_START_MS) have it
    running again by about t0+45 s, inside the 60 s of the lab's criterion B. (Was 30 s apart:
    the reset came at t0+70 s.) */
+#define RECOVERY_RESET_FAIL_MS       5000u    /* failing since the ladder's reset: the power cycle */
 #define RECOVERY_DEAD_MS             3000u    /* both waits, for an iCE40 that is not configured */
 #define RECOVERY_RELOADS_PER_EPISODE 2u
 #define RECOVERY_RELOADS_PER_HOUR    6u

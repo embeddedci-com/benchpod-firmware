@@ -108,22 +108,22 @@ static void test_power_cycle_is_last_and_once(void) {
     recovery_init(&r, 0);
     r.power_cycle = true;
     r.worked = true;
-    tally_t t = run(&r, 0, 31001, 1000, 0, &resets);
-    CHECK(t.reloads == 2 && t.resets == 1 && t.power == 0);   /* the reset comes first */
-    CHECK(t.first_reset == 31000);
+    tally_t t = run(&r, 0, 21001, 1000, 0, &resets);
+    CHECK(t.reloads == 1 && t.resets == 1 && t.power == 0);   /* the reset comes first */
+    CHECK(t.first_reset == 21000);
     /* The boot after the reset, still failing: straight to the power cycle, no more reloads. */
     recovery_init(&r, 0);
     r.power_cycle = true;
-    t = run(&r, 0, 11001, 1000, 0, &resets);
+    t = run(&r, 0, 1000 + RECOVERY_RESET_FAIL_MS + 1, 1000, 0, &resets);
     CHECK(t.power == 1 && t.reloads == 0 && t.resets == 0);
-    CHECK(t.first_power == 1000 + RECOVERY_FAIL_MS);
+    CHECK(t.first_power == 1000 + RECOVERY_RESET_FAIL_MS);
     CHECK(resets == RECOVERY_RESETS_MAX);
     /* After it (the caller restores the count): reloads only, then out of steps. */
     recovery_init(&r, 0);
     r.power_cycle = true;
     t = run(&r, 0, 3600000, 1000, 0, &resets);
     CHECK(t.power == 0 && t.resets == 0);
-    CHECK(t.reloads == RECOVERY_RELOADS_PER_EPISODE);
+    CHECK(t.reloads == 1);
     CHECK(recovery_exhausted(&r, 3600000, 3599000, resets));
 }
 
@@ -136,8 +136,8 @@ static void test_power_cycle_after_a_working_stretch(void) {
     run(&r, 0, 60000, 0, 0, &resets);
     r.worked = true;
     tally_t t = run(&r, 60000, 200000, 60001, 0, &resets);
-    CHECK(t.reloads == 2 && t.resets == 0 && t.power == 1);
-    CHECK(t.first_power == t.first_reload + 2 * RECOVERY_RELOAD_GAP_MS);
+    CHECK(t.reloads == 1 && t.resets == 0 && t.power == 1);
+    CHECK(t.first_power == t.first_reload + RECOVERY_RELOAD_GAP_MS);
 }
 
 /* An iCE40 that does not configure: one reload, then the reset, then the power cycle, each

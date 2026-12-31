@@ -35,7 +35,8 @@ static uint32_t first_wait(const recovery_t *r) { return r->unconfigured ? RECOV
 static uint32_t gap(const recovery_t *r) { return r->unconfigured ? RECOVERY_DEAD_MS : RECOVERY_RELOAD_GAP_MS; }
 
 static bool more_reloads(const recovery_t *r, uint32_t now_ms) {
-    return r->episode_reloads < (r->unconfigured ? 1u : RECOVERY_RELOADS_PER_EPISODE) && reload_allowed(r, now_ms);
+    const bool one = r->unconfigured || (HAVE_POWER_CYCLE && r->power_cycle);
+    return r->episode_reloads < (one ? 1u : RECOVERY_RELOADS_PER_EPISODE) && reload_allowed(r, now_ms);
 }
 
 /* The reset's turn: the episode's reloads are done (or none is allowed now), and the last step
@@ -59,9 +60,10 @@ recovery_action_t recovery_poll(recovery_t *r, uint32_t now_ms, uint32_t fail_ms
         r->healthy_valid = false;
     }
 
+    const bool power_next = HAVE_POWER_CYCLE && r->power_cycle && *resets == RECOVERY_RESETS_MAX - 1u;
+    if (power_next && !r->worked &&   /* the reset did not help */
+        fail_ms >= (r->unconfigured ? RECOVERY_DEAD_MS : RECOVERY_RESET_FAIL_MS)) return RECOVERY_POWER_CYCLE;
     if (fail_ms >= first_wait(r)) {
-        const bool power_next = HAVE_POWER_CYCLE && r->power_cycle && *resets == RECOVERY_RESETS_MAX - 1u;
-        if (power_next && !r->worked) return RECOVERY_POWER_CYCLE;   /* the reset did not help */
         if (more_reloads(r, now_ms)) {
             if (r->episode_reloads == 0 || now_ms - r->last_reload_ms >= gap(r))
                 return RECOVERY_ICE40_RELOAD;
