@@ -9,7 +9,7 @@ TLS offers and accepts X25519MLKEM768 first ([RFC 10024](https://www.rfc-editor.
 LAN and the cloud link. A peer without it gets P-256 as before: a client straight away, a server after a
 HelloRetryRequest. `MLKEM=0` builds without it.
 
-- **The handshake** is our commit on Mbed TLS: `library/ssl_tls13_hybrid.c` and about 135 lines at the places
+- **The handshake** is our commit on Mbed TLS (fork [embeddedci-com/mbedtls](https://github.com/embeddedci-com/mbedtls)): `library/ssl_tls13_hybrid.c` and about 135 lines at the places
   that decide on groups (`MBEDTLS_SSL_TLS1_3_X25519MLKEM768`). To move to a new release, rebase that commit on
   its tag and run `test_tls_hybrid`. Drop it when upstream has the group.
 - **ML-KEM-768** is [mlkem-native](https://github.com/pq-code-package/mlkem-native) 2.1.0 (`lib/mlkem-native`),
