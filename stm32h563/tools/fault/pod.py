@@ -7,6 +7,7 @@ import base64
 import json
 import re
 import socket
+import ssl
 import struct
 import threading
 import time
@@ -175,6 +176,20 @@ class Api:
         try:
             return self.call("ping", timeout)[0].get("status") == "ok"
         except (OSError, ValueError):
+            return False
+
+    def answers_over_tls(self, timeout=2.0, port=8443):
+        """The pod answers on its network port. Any reply counts: there it wants TLS and tells a
+        computer that is not paired its status only. Its certificate is self-signed."""
+        ctx = ssl.create_default_context()
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+        try:
+            with socket.create_connection((self.addr[0], port), min(timeout, 1.0)) as raw:
+                raw.settimeout(timeout)
+                with ctx.wrap_socket(raw) as s:
+                    s.sendall(b'{"cmd":"status","client_api":2}\n')
+                    return s.recv(1) == b"{"
+        except OSError:
             return False
 
     def status(self, timeout=3.0):
