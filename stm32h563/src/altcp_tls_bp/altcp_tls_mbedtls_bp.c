@@ -104,6 +104,7 @@
 #include "mbedtls/ssl_ticket.h"
 #include "altcp_tls_bp.h"
 #include "tls13_hs_free.h"
+#include "bp_log.h"
 #include "tls_rec_stats.h"
 #include "lan_tls_resume.h"   /* BenchPod: tickets carry the client certificate; none: no resume */
 
@@ -344,6 +345,9 @@ altcp_mbedtls_lower_recv_process(struct altcp_pcb *conn, altcp_mbedtls_state_t *
     /* BenchPod: mbedTLS keeps a TLS 1.3 connection's handshake state (~2 KB) until the connection
        ends. Neither side needs it now: the server's tickets are out, and the cloud client does not
        ask for NewSessionTickets (tls13_hs_free.h). */
+    if (mbedtls_ssl_conf_get_endpoint(&((struct altcp_tls_config *)state->conf)->conf) == MBEDTLS_SSL_IS_CLIENT) {
+      log_printf("[tls] cloud link: key exchange %s\n", tls13_kex_name(&state->ssl_context));
+    }
     tls13_handshake_release(&state->ssl_context);
     /* issue "connect" callback" to upper connection (this can only happen for active open) */
     if (conn->connected) {

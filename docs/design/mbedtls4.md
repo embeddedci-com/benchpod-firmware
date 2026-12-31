@@ -19,7 +19,9 @@ HelloRetryRequest. `MLKEM=0` builds without it.
 Measured on benchpod-30a9f1 (v3-r2) over the USB network, 2026-12-31, Go client, handshake plus one `status`,
 median of 15: P-256 178 ms, X25519MLKEM768 215 ms. 30 hybrid connections, 3 at a time: none failed. The net
 task's stack had 6,024 B left. The hardware suite (hwe2e) passes, 79 tests, with the lwIP heap peak at 22,624 B (3.6.8:
-22,352 B). A certificate made on 3.6.8 is kept by the update. Not measured yet: the cloud link, and a v4 pod.
+22,352 B). A certificate made on 3.6.8 is kept by the update. The cloud link through Cloudflare uses the hybrid
+too: TLS up in 330 ms, connected after 763 ms (the console logs `[tls] cloud link: key exchange ...`). Not measured
+yet: a v4 pod.
 
 ## Configuration and build
 

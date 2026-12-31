@@ -19,6 +19,10 @@
 
 #include <stdbool.h>
 
+/* The name of the TLS 1.3 key exchange group ("X25519MLKEM768", "secp256r1", ...), "" when unknown. Only
+   between the end of the handshake and tls13_handshake_release(). */
+const char *tls13_kex_name(const mbedtls_ssl_context *ssl);
+
 /* No-op unless the handshake is over, the version is TLS 1.3 and the state is still there. */
 void tls13_handshake_release(mbedtls_ssl_context *ssl);
 
