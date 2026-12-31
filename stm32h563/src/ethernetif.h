@@ -20,6 +20,7 @@
 #define __ETHERNETIF_H__
 
 
+#include <stdbool.h>
 #include "lwip/err.h"
 #include "lwip/netif.h"
 
@@ -31,6 +32,8 @@ void ethernet_link_check_state(struct netif *netif);
    (they touch HAL_ETH + lwIP netif state). */
 void ethernetif_stop(struct netif *netif);
 void ethernetif_phy_restart(struct netif *netif);
+/* The link is up but the MAC does not send or receive (net task, called often). */
+bool ethernetif_stuck(void);
 /* Force 10/100 Mbit (mbit = 10 or 100, full = duplex) or restore autoneg (mbit = 0).
    A debug aid for a suspect wired link: see the comment in ethernetif.c. */
 int  ethernetif_force_speed(struct netif *netif, int mbit, int full);

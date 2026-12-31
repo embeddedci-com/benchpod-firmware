@@ -742,6 +742,23 @@ void ethernetif_stop(struct netif *netif)
   netif_set_link_down(netif);
 }
 
+/* The link is up, and the MAC does not work: its transmitter or receiver is off, or a frame has been
+   waiting to go out for ETH_TX_STUCK_MS (an ESD hit that upset the MAC or its DMA). */
+#define ETH_TX_STUCK_MS 2000u
+bool ethernetif_stuck(void)
+{
+  static uint32_t moved_ms, released;
+  const uint32_t now = HAL_GetTick();
+  if (EthHandle.gState != HAL_ETH_STATE_STARTED) { moved_ms = now; return false; }
+  if ((ETH->MACCR & (ETH_MACCR_TE | ETH_MACCR_RE)) != (ETH_MACCR_TE | ETH_MACCR_RE)) return true;
+  (void)HAL_ETH_ReleaseTxPacket(&EthHandle);
+  if (!EthHandle.TxDescList.BuffersInUse || EthHandle.TxDescList.releaseIndex != released) {
+    released = EthHandle.TxDescList.releaseIndex;
+    moved_ms = now;
+  }
+  return now - moved_ms >= ETH_TX_STUCK_MS;
+}
+
 /* Issue the LAN8742's own soft reset (BCR bit 15), then mark the link down so the
    next ethernet_link_check_state() re-negotiates and restarts the MAC from
    scratch. This clears a wedged PHY autoneg/PLL state that a stuck DHCP or a flaky

@@ -39,6 +39,10 @@
    False until then: a v2/v3 board never sees a DAC_CTRL frame. */
 void dac_quad_set_present(bool present);
 bool dac_quad_present(void);
+/* A voltage output is, or may be, off its park level, and no client's dac_stop came since (the
+   DAC8554 holds its last level after one, but the client is done with it). */
+bool dac_quad_outputs_in_use(void);
+void dac_quad_outputs_done(void);   /* a client's dac_stop */
 
 /* The one gate: the DAC8554 is assumed only on an analog board whose strap reads v3r2
    (`board_quad` = board_caps()->dac_quad), or on the

@@ -42,6 +42,9 @@ void signal_engine_poll(void);
    the DAC8554) and not stopped since. */
 bool signal_engine_dac_on(void);
 
+/* The last capture never finished (its time limit passed). Reading it clears it. */
+bool signal_engine_take_capture_stuck(void);
+
 /* DAC waveform generators.
    freq in Hz, amplitude 0-127 (half-scale), offset 0-255 (DC bias).
    duration_ms = 0 means run continuously until dac_stop().

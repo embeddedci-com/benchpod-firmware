@@ -7203,7 +7203,8 @@ that does not help, the STM32 resets (10 s after the last reload, 30 s after the
 after that reset the loop starts 2 s into the boot instead of 10 s, so the pod runs again well
 inside a minute. The last step, on a pod that can switch its own power off (`power_cycle` in
 `status`'s `hw`, digital v4), is a power cycle, which also frees a chip that latched up: when captures still fail
-10 s after that boot's start (or, if they worked in between, after two more reloads), once; other pods reset the STM32 a second time.
+5 s after that boot's start (or, if they worked in between, after another reload), once. Such a pod takes one reload, not two,
+so its STM32 reset comes at 20 s. Other pods reset the STM32 a second time.
 An Ethernet link that stays down for 20 s, or stays up while frames keep failing
 to go out, gets a PHY reset and a new DHCP request, at most every 25 s and 10 times an hour (one that helped does not count). An eFuse that trips is
 a failure (blue recovering, then blue) and its supply is turned off and on again 2 s later, at most 6 times an
