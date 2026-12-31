@@ -708,9 +708,12 @@ static void con_status(int argc, char **argv, console_out_t out, void *ctx)
     }
     op(out, ctx, "  flash  : %lu KB%s\r\n", (unsigned long)(flash_layout_size() / 1024u),
        flash_compat_refused() ? ", RECORD WRITES REFUSED (outside the record area: a firmware bug)" : "");
-    op(out, ctx, "  lwip   : mem max %lu of %lu B, pbuf pool max %u of %u\r\n",
-       (unsigned long)lwip_stats.mem.max, (unsigned long)lwip_stats.mem.avail,
-       (unsigned)lwip_stats.memp[MEMP_PBUF_POOL]->max, (unsigned)lwip_stats.memp[MEMP_PBUF_POOL]->avail);
+    /* NULL before lwip_init, which safe mode with the network off never calls. */
+    const struct stats_mem *pool = lwip_stats.memp[MEMP_PBUF_POOL];
+    if (pool)
+        op(out, ctx, "  lwip   : mem max %lu of %lu B, pbuf pool max %u of %u\r\n",
+           (unsigned long)lwip_stats.mem.max, (unsigned long)lwip_stats.mem.avail,
+           (unsigned)pool->max, (unsigned)pool->avail);
     op(out, ctx, "  heap   : %u B free, %u B min, largest block %u B\r\n",
        sys_health_heap_free(), sys_health_heap_min_free(), sys_health_heap_largest());
     if (die_health_temp_c() != DIE_HEALTH_UNKNOWN)
