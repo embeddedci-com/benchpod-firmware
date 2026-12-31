@@ -26,6 +26,8 @@
 #include "clk_sel.h"
 #include "usb_device.h"
 #include "fault_inject.h"
+#include "usb_guard.h"
+#include "bp_log.h"
 #include "net_server.h"
 #if defined(BENCHPOD_USB_HOST)
 #include "usb_host.h"
@@ -452,6 +454,40 @@ static void usb_reattach(void)
     tud_connect();
 }
 
+/* An endpoint with a transfer armed that the hardware does not run (usb_guard.h), else 0. */
+static uint8_t dead_endpoint(void)
+{
+    for (uint8_t n = 1; n < 8u; n++) {
+        for (uint8_t in = 0; in < 2u; in++) {
+            const uint8_t ep = (uint8_t)(n | (in ? TUSB_DIR_IN_MASK : 0u));
+            if (!usbd_edpt_busy(BOARD_TUD_RHPORT, ep) || usbd_edpt_stalled(BOARD_TUD_RHPORT, ep)) continue;
+            const uint32_t stat = in ? USB_CHEP_TX_STTX : USB_CHEP_RX_STRX;
+            bool runs = false;
+            const volatile uint32_t *chep = &USB_DRD_FS->CHEP0R;
+            for (unsigned i = 0; i < 8u && !runs; i++) {
+                const uint32_t r = chep[i];
+                runs = (r & USB_CHEP_ADDR) == n && (r & stat) == stat;   /* both bits: VALID */
+            }
+            if (!runs) return ep;
+        }
+    }
+    return 0;
+}
+
+static void guard_poll(void)
+{
+    static usb_guard_t g;
+    static uint32_t last;
+    const uint32_t now = HAL_GetTick();
+    if (now == last) return;
+    last = now;
+    const uint8_t ep = s_mounted && !tud_suspended() && !s_reattach_at ? dead_endpoint() : 0u;
+    if (!usb_guard_poll(&g, now, ep != 0)) return;
+    LOG_W("[usb] endpoint 0x%02x stopped answering: enumerating again (%lu of %u)\n", ep,
+          (unsigned long)g.n, USB_GUARD_MAX);
+    usb_reattach_request();
+}
+
 /* ---- host mode (usb_host.h) ---- */
 #if defined(BENCHPOD_USB_HOST)
 static usb_host_port_t s_host_port;   /* the role the usb task runs: NONE = device */
@@ -543,6 +579,7 @@ static void usb_task(void *arg)
         console_tx_pump();
         net_pump();
         fi_usb_poll();
+        guard_poll();
     }
 }
 
