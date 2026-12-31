@@ -7,7 +7,7 @@ all the cryptography). The 3.6 branch is maintained until March 2027.
 
 TLS offers and accepts X25519MLKEM768 first ([RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html)), on the
 LAN and the cloud link. A peer without it gets P-256 as before: a client straight away, a server after a
-HelloRetryRequest. `MLKEM=0` builds without it.
+HelloRetryRequest. `MLKEM=0` builds without it, as do `TLS12=1` and the EMC lab build (`EMI_TEST=1`) by default: no room in flash.
 
 - **The handshake** is our commit on Mbed TLS (fork [embeddedci-com/mbedtls](https://github.com/embeddedci-com/mbedtls)): `library/ssl_tls13_hybrid.c` and about 135 lines at the places
   that decide on groups (`MBEDTLS_SSL_TLS1_3_X25519MLKEM768`). To move to a new release, rebase that commit on
