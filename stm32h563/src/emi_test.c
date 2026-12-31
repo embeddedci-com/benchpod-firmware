@@ -83,6 +83,8 @@ static struct {
     uint32_t       t_report;
     uint32_t       t_next_cap;
     emi_mode_t     mode;          /* emi_sched.h */
+    uint8_t        fail_mask;     /* the capture kinds failing (emi_sched_fail_mask) */
+    uint8_t        cap_kind;      /* of the capture under way: emi_cap_kind_t or EMI_CAPK_CLOCK */
     unsigned       next_kind;     /* index into the mode's caps */
     /* The A/B switches (`emi uart|net|dac|cap|readback|adcclk|power|period`): each one a mode
        change keeps, until `emi defaults` gives the mode's back. */
@@ -509,14 +511,16 @@ static void choose_default_dac(void) {
    through the magic): how many STM32 resets the ladder made, and whether the last reset was one,
    for the next run's RUN_START. After the ladder's own power cycle log_boot sets the count again
    from the run log, so a pod that stays broken does not power-cycle forever. */
-#define EMI_RCV_MAGIC 0x31564352u   /* "RCV1" */
+#define EMI_RCV_MAGIC 0x32564352u   /* "RCV2" */
 static struct {
     uint32_t magic;
     uint32_t resets;
     uint32_t reset_pending;
     uint32_t fault_stuck;          /* `emi fault ice40-stuck`: survives the ladder's resets */
+    uint32_t fault_adc;            /* `emi fault adc`: captures with the ADC count as failed, as long */
 } s_keep __attribute__((section(".noinit")));
 static recovery_t s_rcv;
+static const emi_mode_desc_t *mode_desc(void);
 
 static void keep_init(void) {
     if (s_keep.magic != EMI_RCV_MAGIC) {
@@ -524,12 +528,18 @@ static void keep_init(void) {
         s_keep.resets = 0;
         s_keep.reset_pending = 0;
         s_keep.fault_stuck = 0;
+        s_keep.fault_adc = 0;
     }
 }
 
 bool emi_test_fault(const char *name) {
     keep_init();
-    if (!strcmp(name, "off")) { s_keep.fault_stuck = 0; printf("[emi] fault test off\n"); return true; }
+    if (!strcmp(name, "off")) { s_keep.fault_stuck = s_keep.fault_adc = 0; printf("[emi] fault test off\n"); return true; }
+    if (!strcmp(name, "adc")) {
+        s_keep.fault_adc = 1;
+        printf("[emi] fault test: every capture with the ADC counts as failed\n");
+        return true;
+    }
     if (strcmp(name, "ice40") && strcmp(name, "ice40-stuck")) return false;
     s_keep.fault_stuck = !strcmp(name, "ice40-stuck");
     printf("[emi] fault test: holding the iCE40 in reset%s\n", s_keep.fault_stuck ? " (stuck: again after every reload)" : "");
@@ -547,7 +557,7 @@ static bool emi_recovery_reset_pending(void) {
 static void after_power_cycle(void) {
     keep_init();
     s_keep.resets = RECOVERY_RESETS_MAX;
-    s_keep.fault_stuck = 0;   /* .noinit may outlive a cut this short; `emi fault` ends with it */
+    s_keep.fault_stuck = s_keep.fault_adc = 0;   /* .noinit may outlive a cut this short; `emi fault` ends with it */
     s_quick_start = true;
     s_failed_before = true;
     printf("[emi] recovery: this boot follows the recovery's power cycle\n");
@@ -920,7 +930,7 @@ static void recovery_poll_emi(uint32_t now) {
     else s.link_down_since = 0;
     const uint32_t down_ms = s.link_down_since ? now - s.link_down_since : 0u;
     s_rcv.power_cycle = pwr_cycle_supported() && log_ok();
-    if (s.captures) s_rcv.worked = true;
+    if (s.captures >= mode_desc()->n_caps && !s.fail_mask) s_rcv.worked = true;   /* every kind did */
     const recovery_action_t a = recovery_poll(&s_rcv, now, fail_ms, down_ms, &s_keep.resets);
     if (a != RECOVERY_NONE) {
         recovery_done(&s_rcv, a, now, &s_keep.resets);
@@ -1029,6 +1039,7 @@ void emi_test_start(void) {
     s.overdue    = 0;
     s.overdue_now = false;
     s.fail_since = 0;
+    s.fail_mask  = 0;
     s.link_down_since = 0;
     s.last_err[0] = '\0';
     emi_busy_reset(&s.busy, s.t_start);
@@ -1106,6 +1117,7 @@ void emi_test_set_mode(emi_mode_t mode) {
     take_mode_settings();   /* NMEA pin and stream rate, unless chosen */
     take_mode_dac();
     s.next_kind = mode_desc()->n_caps;
+    s.fail_mask = 0;        /* other captures from here on: they judge themselves */
     if (s.running) {
         apply_outputs_from(from);
         s.t_next_cap = HAL_GetTick();
@@ -1118,6 +1130,7 @@ void emi_test_defaults(void) {
     s.user_uart = s.user_net = s.user_dac = false;
     s.period_ms = 0;
     s.cap_sel = EMI_CAPSEL_BOTH;
+    s.fail_mask = 0;
     s.no_readback = false;
     s.power_off = false;
     if (s.adc_slow) { s.adc_slow = false; s.adc_clk_pending = true; }
@@ -1154,6 +1167,7 @@ bool emi_test_set_captures(emi_cap_sel_t sel) {
     if ((unsigned)sel > EMI_CAPSEL_OFF) return false;
     if (sel != EMI_CAPSEL_LA && sel != EMI_CAPSEL_OFF && !board_caps()->analog.present) return false;
     s.cap_sel = sel;
+    s.fail_mask = 0;
     s.next_kind = mode_desc()->n_caps;
     return true;
 }
@@ -1177,6 +1191,7 @@ bool emi_test_set_adc_clock(bool slow) {
     if (!board_caps()->analog.present) return false;
     if (s.adc_slow != slow || s.adc_clk_slow_now != slow) s.adc_clk_pending = true;
     s.adc_slow = slow;
+    s.fail_mask = 0;   /* slow: no capture with the ADC runs that could clear its bit */
     return true;
 }
 
@@ -1723,6 +1738,13 @@ static void summary_poll(uint32_t now) {
     printf("[emi] %s\n", line);
 }
 
+/* A capture ended, or was refused: the failure clock runs while any kind fails. */
+static void cap_result(unsigned kind, bool ok, uint32_t now) {
+    s.fail_mask = emi_sched_fail_mask(s.fail_mask, kind, ok);
+    if (!s.fail_mask) s.fail_since = 0;
+    else if (!s.fail_since) s.fail_since = now ? now : 1u;
+}
+
 void emi_test_poll(void) {
     const uint32_t now = HAL_GetTick();
     /* The read-back's share of this worker pass, at the mode's pace (emi_sched_budget). */
@@ -1742,8 +1764,14 @@ void emi_test_poll(void) {
     }
     if (s.cap_issued && !capture_busy() && heavy_owner_conn() != CH_EMI_CONN) {
         s.cap_issued = false;
-        if (s.errors == s.cap_errors) { s.captures++; s.fail_since = 0; }   /* else its read-back failed */
-        else if (!s.fail_since) s.fail_since = now ? now : 1u;
+        if (s_keep.fault_adc && (s.cap_kind == EMI_CAPK_DUAL || s.cap_kind == EMI_CAPK_ADC)) {
+            s.errors++;                             /* `emi fault adc` */
+            s.last_err_ms = now;
+            snprintf(s.last_err, sizeof(s.last_err), "emi fault adc");
+        }
+        const bool ok = s.errors == s.cap_errors;   /* else its read-back failed */
+        if (ok) s.captures++;
+        cap_result(s.cap_kind, ok, now);
         emi_mode_desc_t d = *mode_desc();
         if (s.period_ms) d.period_ms = s.period_ms;
         s.t_next_cap = emi_sched_next_start(&d, s.cap_issued_at, now);
@@ -1771,6 +1799,7 @@ void emi_test_poll(void) {
         if (s.errors == s.cap_errors) {
             s.cap_issued = true;
             s.cap_issued_at = now;
+            s.cap_kind = EMI_CAPK_CLOCK;
             s.adc_clk_slow_now = s.adc_slow;
         } else {
             s.adc_clk_pending = true;
@@ -1793,11 +1822,12 @@ void emi_test_poll(void) {
         if (s.overdue_now) s.overdue++;
         s.overdue_now = false;
         s.cap_errors = s.errors;
+        s.cap_kind = (uint8_t)d->caps[k].kind;
         run(d->caps[k].label, d->caps[k].json);
         if (s.errors == s.cap_errors) { s.cap_issued = true; s.cap_issued_at = now; }
         else {
             s.t_next_cap = now + 1000u;   /* refused: the next kind, a second later */
-            if (!s.fail_since) s.fail_since = now ? now : 1u;
+            cap_result(s.cap_kind, false, now);
         }
     }
 }

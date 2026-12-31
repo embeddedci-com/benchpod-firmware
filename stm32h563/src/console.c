@@ -286,7 +286,7 @@ static void cmd_help(console_out_t out, void *ctx)
         "  emi uart <1-14>|off                   NMEA at 115200 baud out of an LA pin (drives a DUT pin)\r\n"
         "  emi log [n|all]                       the run log in the W25Q: its state, and the last n records\r\n"
         "                                        (default 20) or all of them, printed on the device log\r\n"
-        "  emi fault ice40|ice40-stuck|off       test the recovery: hold the iCE40 in reset once, or after\r\n"
+        "  emi fault ice40|ice40-stuck|adc|off   test the recovery: hold the iCE40 in reset once, or after\r\n"
         "                                        every reload and across resets (until `off` or power-off)\r\n");
 #endif
 }
@@ -838,7 +838,7 @@ static void con_emi(int argc, char **argv, console_out_t out, void *ctx)
     else if (!strcmp(sub, "fault")) {
         /* Test the recovery ladder (recovery.h) with a failure made on purpose. */
         const char *f = argc >= 3 ? argv[2] : "";
-        if (!emi_test_fault(f)) { op(out, ctx, "usage: emi fault ice40|ice40-stuck|off\r\n"); return; }
+        if (!emi_test_fault(f)) { op(out, ctx, "usage: emi fault ice40|ice40-stuck|adc|off\r\n"); return; }
         op(out, ctx, "  emi fault %s\r\n", f);
         return;
     }
@@ -849,7 +849,7 @@ static void con_emi(int argc, char **argv, console_out_t out, void *ctx)
                      " | emi readback on|off | emi adcclk fast|slow | emi adcidle on|off | emi power on|off | emi period <ms>|0"
                      " | emi defaults"
                      " | emi log [n|all]"
-                     " | emi fault ice40|ice40-stuck|off\r\n");
+                     " | emi fault ice40|ice40-stuck|adc|off\r\n");
         return;
     }
     char line[400];

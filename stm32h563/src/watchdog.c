@@ -6,19 +6,17 @@
 
 #include <stdio.h>
 
-/* IWDG clock = LSI (~32 kHz) / prescaler.  /256 -> 125 Hz; reload 3750 -> ~30 s
-   hardware timeout.  This comfortably exceeds any single legitimate operation
-   (TLS handshake, PSRAM/LA capture, a flash write burst) while still bounding a
-   true wedge to ~30 s from the last refresh.
-   The EMC test build uses 10 s: the lab wants the pod running again within 60 s of a hit, without
-   anybody touching it, and that is grace + this timeout + the boot. */
+/* IWDG clock = LSI (~32 kHz) / prescaler.  /256 -> 125 Hz; reload 1250 -> ~10 s
+   hardware timeout.  Nothing on the net task, which refreshes it, comes near that (a TLS handshake
+   takes 1 to 2 s), and a true wedge ends ~10 s after the last refresh.
+   A hang of the hw worker takes its grace window too: 25 s (20 s in the EMC test build, where the
+   lab wants the pod running again within 60 s of a hit without anybody touching it). */
 #define IWDG_PRESCALER_VAL  IWDG_PRESCALER_256
-#if defined(BENCHPOD_EMI_TEST)
 #define IWDG_RELOAD_VAL     1250u
+#if defined(BENCHPOD_EMI_TEST)
 #define WORKER_GRACE_MS     10000u
 #else
-#define IWDG_RELOAD_VAL     3750u
-#define WORKER_GRACE_MS     60000u
+#define WORKER_GRACE_MS     15000u
 #endif
 /* Early warning: the IWDG interrupt fires when the counter reaches this value, 125 ticks
    (~1 s) before the reset, so iwdg_ewi_capture() can record where the pod hung. */
@@ -27,8 +25,8 @@
 /* Per-task grace windows: how long a task may go without a heartbeat before it is
    considered hung and refreshing stops.  The net task and the (now IO-only)
    console task must stay brisk; the hw worker may block for seconds in a single
-   iteration during an iCE40/ESP32 flash, so it gets a long window (10 s in the EMC test build;
-   long operations report through watchdog_progress). */
+   iteration, so it gets a longer window.  Anything on it that can take more than a few seconds
+   (an erase, a slow capture, a wait for a DUT) must report through watchdog_progress. */
 static const uint32_t s_grace_ms[WD_TASK_COUNT] = {
     [WD_TASK_NET]     = 8000u,
     [WD_TASK_CONSOLE] = 8000u,

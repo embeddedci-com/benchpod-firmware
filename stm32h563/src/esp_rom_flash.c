@@ -446,6 +446,7 @@ void esp_uart_monitor(uint32_t ms)
     uint32_t end = HAL_GetTick() + ms;
     char line[160]; int li = 0;
     while ((int32_t)(HAL_GetTick() - end) < 0) {
+        watchdog_progress("esp-mon");       /* ms is the user's */
         int c = uart_rx_byte();
         if (c < 0) { sleep_ms_rtos(1); continue; }
         if (c == '\n' || li >= (int)sizeof(line) - 1) {

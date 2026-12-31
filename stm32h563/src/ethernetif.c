@@ -781,6 +781,7 @@ void ethernetif_phy_restart(struct netif *netif)
 #define ETH_LB_ETHERTYPE  0x88B5u
 #define ETH_LB_PAYLOAD    1000u
 #define ETH_LB_FRAME      (14u + ETH_LB_PAYLOAD)
+#define ETH_LB_LOST_MAX   200u   /* nothing back for this many frames in a row (1 s): stop, the net task feeds the watchdog */
 
 static uint8_t eth_lb_byte(uint32_t seq, uint32_t i)
 {
@@ -818,7 +819,9 @@ int ethernetif_loopback_test(struct netif *netif, int mbit, uint32_t n, eth_loop
 
   uint32_t crc0 = ETH->MMCRCRCEPR, align0 = ETH->MMCRAEPR;
 
-  for (uint32_t seq = 0; seq < n; seq++) {
+  uint32_t lost = 0;
+  for (uint32_t seq = 0; seq < n && lost < ETH_LB_LOST_MAX; seq++) {
+    lost++;
     struct pbuf *p = pbuf_alloc(PBUF_RAW, ETH_LB_FRAME, PBUF_RAM);
     if (!p) { r->tx_fail++; continue; }
     uint8_t *f = (uint8_t *)p->payload;
@@ -843,6 +846,7 @@ int ethernetif_loopback_test(struct netif *netif, int mbit, uint32_t n, eth_loop
       if (q->len >= 14u && g[12] == (uint8_t)(ETH_LB_ETHERTYPE >> 8) &&
           g[13] == (uint8_t)(ETH_LB_ETHERTYPE & 0xFFu)) {
         r->received++;
+        lost = 0;
         bool ok = (q->tot_len >= ETH_LB_FRAME) && (q->len >= ETH_LB_FRAME) &&
                   g[14] == (uint8_t)(seq >> 8) && g[15] == (uint8_t)(seq & 0xFFu);
         for (uint32_t i = 2; ok && i < ETH_LB_PAYLOAD; i++)
