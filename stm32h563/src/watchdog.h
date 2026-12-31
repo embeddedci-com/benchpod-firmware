@@ -46,7 +46,7 @@ void watchdog_heartbeat(int task, const char *task_name);
    can call it without vouching for the worker. */
 void watchdog_progress(const char *what);
 
-/* The longest a hang of `task` lasts before the reset, in seconds (console: test-hang). */
+/* The longest a hang of `task` lasts before the reset, in seconds (console: fault inject). */
 unsigned watchdog_reset_after_s(int task);
 
 /* Called from the net task loop.  Refreshes the IWDG only if every task has
@@ -55,11 +55,5 @@ unsigned watchdog_reset_after_s(int task);
    timer stopped no task would ever look late.  A stopped HAL_GetTick itself also ends in the
    reset, as no timeout in the firmware works without it. */
 void watchdog_service(void);
-
-/* Deliberate hang test (console: test-hang).  watchdog_test_hang() arms it for one task;
-   that task spins forever at its next watchdog_test_hang_point(), with interrupts on, so the
-   early warning records it and the IWDG resets the pod. */
-void watchdog_test_hang(int task);
-void watchdog_test_hang_point(int task);
 
 #endif /* WATCHDOG_H */

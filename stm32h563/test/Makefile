@@ -49,6 +49,7 @@ EMILOG_SRCS   := test_emi_log.c ../src/emi_log.c
 EMIHTTP_SRCS  := test_emi_http.c ../src/emi_http.c
 EMISCHED_SRCS := test_emi_sched.c ../src/emi_sched.c
 WATCHDOG_SRCS := test_watchdog.c ../src/watchdog.c
+FAULTINJECT_SRCS := test_fault_inject.c ../src/fault_inject.c
 RECOVERY_SRCS := test_recovery.c ../src/recovery.c
 LARATE_SRCS   := test_la_rate.c ../src/la_rate.c
 PSRAMALLOC_SRCS := test_psram_alloc.c ../src/psram_alloc.c
@@ -330,6 +331,10 @@ build/test_emi_sched: $(EMISCHED_SRCS)
 build/test_watchdog: $(WATCHDOG_SRCS) $(wildcard shim_watchdog/*.h)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -Ishim_watchdog test_watchdog.c -lm -o $@
+
+build/test_fault_inject: $(FAULTINJECT_SRCS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -DBENCHPOD_FAULT_INJECTION=1 $(filter-out ../src/fault_inject.c,$(FAULTINJECT_SRCS)) -lm -o $@
 
 build/test_recovery: $(RECOVERY_SRCS)
 	@mkdir -p build
@@ -950,7 +955,7 @@ TESTS := build/test_j1 build/test_supply build/test_portable build/test_sensor_d
 TESTS += build/test_sensor_solve
 TESTS += build/test_ext_heat
 TESTS += build/test_seq_compile build/test_seq_run build/test_seq_cmd
-TESTS += build/test_bp_log build/test_log_level build/test_console_prompt build/test_console_seq_guard build/test_emi_log build/test_bp_strtod build/test_emi_http build/test_emi_sched build/test_recovery build/test_watchdog
+TESTS += build/test_bp_log build/test_log_level build/test_console_prompt build/test_console_seq_guard build/test_emi_log build/test_bp_strtod build/test_emi_http build/test_emi_sched build/test_recovery build/test_watchdog build/test_fault_inject
 
 # Header edits must rebuild every suite (see HEADERS above).
 $(TESTS): $(HEADERS)
@@ -981,6 +986,7 @@ run: $(TESTS)
 	@./build/test_emi_sched
 	@./build/test_recovery
 	@./build/test_watchdog
+	@./build/test_fault_inject
 	@./build/test_psram_alloc
 	@./build/test_bus_owner
 	@./build/test_xspi_guard

@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+"""Inject faults into a BenchPod and measure how it recovers, from outside.
+
+The pod runs a fault injection build (`make FAULT_INJECTION=1`, with or without `EMI_TEST=1`) and
+hangs on this computer's USB. For every round the runner checks that the pod works, injects the fault
+over the USB console, and then watches the console, the network API and captures it verifies itself.
+
+  python3 fault_run.py --port /dev/cu.usbmodemXXXX --rounds 10 --out results/
+  python3 fault_run.py --port ... --only crash,hang-hw --rounds 1
+  python3 fault_run.py --list
+
+Times are seconds from the moment the fault starts. A round passes when a verified capture works
+again within --limit seconds (60, the lab's criterion B) and nobody touched the pod, or, for a fault
+that stays, when every capture is refused with an error. A capture that returns wrong samples without
+an error always fails, and so does a needless write of the FPGA's configuration flash.
+
+Exit code: 0 every round passed, 1 a round failed, 2 the pod needs a person.
+"""
+import argparse
+import datetime
+import json
+import os
+import re
+import statistics
+import sys
+import threading
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from pod import Api, Console              # noqa: E402
+from scenarios import SCENARIOS           # noqa: E402
+
+START_DELAY_S = 0.150        # fault_inject.h FI_START_DELAY_MS
+HEALTHY_UPTIME_S = 17.0      # the pod calls a boot good after 15 s (boot_guard_healthy)
+DETECTED = re.compile(r"stopped answering|recovery:|SAFE MODE|timed out|NOT RESPONDING", re.I)
+ACTION = re.compile(r"recovery: .*|SAFE MODE.*|safe mode skipped.*", re.I)
+
+
+class NeedsPerson(Exception):
+    pass
+
+
+class Pinger(threading.Thread):
+    """Ping four times a second; when the pod went away and came back."""
+
+    def __init__(self, api):
+        super().__init__(daemon=True)
+        self.api, self.log, self._halt = api, [], threading.Event()
+
+    def run(self):
+        while not self._halt.is_set():
+            t = time.time()
+            self.log.append((t, self.api.ping()))
+            self._halt.wait(max(0.0, 0.25 - (time.time() - t)))
+
+    def back_since(self, t):
+        """The pod stopped answering after t and answers again."""
+        since = [ok for at, ok in self.log if at >= t]
+        return bool(since) and since[-1] and not all(since)
+
+    def stop(self):
+        self._halt.set()
+        self.join(3)
+
+
+def outage(pings, t0):
+    """(lost, back): seconds from t0 to the first ping without an answer and to the first answer
+    after the last such ping. None: never lost, or not back."""
+    lost = [t for t, ok in pings if t >= t0 and not ok]
+    if not lost:
+        return None, None
+    back = [t for t, ok in pings if ok and t > lost[-1]]
+    return lost[0] - t0, (back[0] - t0 if back else None)
+
+
+def judge(sc, r, limit):
+    """The round's failures, worst first (empty: a pass). `r` is the round's record."""
+    bad = []
+    if r["wrong_data"]:
+        bad.append(f"{r['wrong_data']} captures returned wrong data without an error")
+    if not r["effect_seen"]:
+        bad.append("the fault had no visible effect")
+    if sc.expect == "recovers":
+        if r["safe_mode"]:
+            pass          # said below
+        elif r["good_capture_s"] is None:
+            bad.append("no good capture again")
+        elif r["good_capture_s"] > limit:
+            bad.append(f"good capture only after {r['good_capture_s']:.1f} s")
+    else:
+        if r["good_capture_s"] is not None:
+            bad.append("a capture worked while the fault lasted")
+        if not r["refused"]:
+            bad.append("no capture was refused with an error")
+        if r["comms_lost_s"] is not None and r["comms_back_s"] is None:
+            bad.append("the pod stopped answering")
+    if r["flash_writes"]:
+        bad.append(f"{r['flash_writes']} needless writes of the FPGA configuration flash")
+    if r["safe_mode"]:
+        bad.append("safe mode, which only a power cycle ends")
+    if r["person"]:
+        bad.append("needed a person")
+    return bad
+
+
+class Runner:
+    def __init__(self, console, api, build, limit):
+        self.con, self.api, self.build, self.limit = console, api, build, limit
+
+    # ---- the pod between rounds ----
+
+    def boot(self, timeout=2.0):
+        """(boot id, uptime in s, capture pattern on), or None."""
+        m = self.con.command("fault status", r"fault boot ([0-9a-f]+) uptime (\d+) pattern (\w+)", timeout)
+        return (m[1], int(m[2]) / 1000.0, m[3] == "on") if m else None
+
+    def ready(self, timeout=75.0):
+        """Wait until the pod works: up long enough, no fault armed, a verified capture."""
+        end, why = time.time() + timeout, "no answer"
+        while time.time() < end:
+            b = self.boot()
+            if not b:
+                why = "the USB console does not answer"
+            elif b[1] < HEALTHY_UPTIME_S:
+                why = "still starting"
+                time.sleep(min(HEALTHY_UPTIME_S - b[1], 2.0))
+                continue
+            elif not b[2] and not self.con.command("fault pattern on", r"fault pattern ok on"):
+                why = "the capture pattern does not turn on"
+            else:
+                verdict, detail = self.api.capture()
+                if verdict == "good":
+                    return b
+                why = f"capture {verdict}: {detail}"
+            time.sleep(0.5)
+        raise TimeoutError(why)
+
+    def restore(self):
+        """End the fault and get a working pod back. What it took: "", "clear", "power cycle"."""
+        try:
+            self.con.command("fault clear", r"fault clear ok")
+            if not self.safe_mode():
+                self.ready()
+                return "clear"
+        except TimeoutError:
+            pass
+        if self.con.command("fault power-cycle", r"fault power-cycle ok"):
+            time.sleep(3)
+            try:
+                self.ready()
+                return "power cycle"
+            except TimeoutError:
+                pass
+        raise NeedsPerson("the pod does not come back: remove its power, then start again")
+
+    def prepare(self, sc):
+        if sc.fresh == "reboot":
+            # The EMC test build counts its recovery resets until the power goes.
+            if self.build == "emi":
+                self.con.command("fault power-cycle", r"fault power-cycle ok")
+            else:
+                self.api.call("reboot")
+            time.sleep(3)
+        try:
+            return self.ready()
+        except TimeoutError as e:
+            print(f"    not ready ({e}): restoring")
+            self.restore()
+            return self.ready()
+
+    # ---- one round ----
+
+    def round(self, sc, n):
+        before = self.prepare(sc)
+        pinger = Pinger(self.api)
+        pinger.start()
+        t_cmd = time.time()
+        for args in sc.inject:
+            m = self.con.command("fault inject " + args, r"fault (inject ok|error) (.*)")
+            if not m or m[1] != "inject ok":
+                pinger.stop()
+                raise RuntimeError(f"fault inject {args}: {m[2] if m else 'no answer'}")
+        t0 = time.time() + START_DELAY_S
+        if sc.reboot_after:
+            self.api.call("reboot")
+            t0 = time.time()
+        caps, good, effect, safe = [], None, False, ""
+        while time.time() - t0 < sc.watch_s:
+            t = time.time()
+            verdict, detail = self.api.capture(give_up=lambda: pinger.back_since(t))   # noqa: B023
+            caps.append({"at_s": round(t - t0, 2), "end_s": round(time.time() - t0, 2),
+                         "verdict": verdict, "detail": detail})
+            if t > t0 and sc.effect == "capture" and verdict in ("refused", "silent", "wrong"):
+                effect = True
+            if verdict == "good" and t > t0:
+                if sc.effect == "reset" and not effect:
+                    b = self.boot(1.0)
+                    effect = bool(b and b[0] != before[0])
+                if effect and sc.expect == "recovers":
+                    good = time.time() - t0
+                    break
+                if effect:
+                    good = good or time.time() - t0
+            if verdict != "good" and sc.expect == "recovers":
+                safe = self.safe_mode()
+                if safe:          # it never leaves that by itself: no need to watch on
+                    effect = True
+                    break
+            time.sleep(0.2)
+        after = self.api.status()
+        boot = self.boot()
+        skipped = self.con.command("fault status", r"flash-writes-skipped (\d+)")
+        reset = self.con.command("fault status", r"fault reset (\S+) crash (.*)")
+        pinger.stop()
+        return self.record(sc, n, t0, t_cmd, before, boot, after, skipped, reset, pinger.log, caps, good, effect, safe)
+
+    def safe_mode(self):
+        """Why the pod is in safe mode, or "". From the console: safe mode can turn the network off."""
+        m = self.con.command("fault status", r"fault safe-mode (.*)", 1.0)
+        return m[1] if m and m[1] != "off" else ""
+
+    def record(self, sc, n, t0, t_cmd, before, boot, after, skipped, reset, pings, caps, good, effect, safe):
+        lines = self.con.since(t_cmd)
+        log = [(t - t0, x) for t, x in lines]
+        seen = [(t, x) for t, x in log if t > 0 and DETECTED.search(x)]
+        gone = [t - t0 for t, up in self.con.link_events(t0) if not up]
+        back = [t - t0 for t, up in self.con.link_events(t0) if up]
+        restarted = bool(boot and boot[0] != before[0])
+        lost_s, back_s = outage(pings, t0)
+        switch = (after or {}).get("fpga_switch", {})
+        rnd = lambda v: None if v is None else round(v, 1)   # noqa: E731
+        first = (gone[0], "restart") if gone else None
+        if seen and (first is None or seen[0][0] < first[0]):
+            first = seen[0]
+        r = {
+            "scenario": sc.key, "test": sc.test, "title": sc.title, "build": self.build, "round": n,
+            "injected_at": datetime.datetime.fromtimestamp(t0).isoformat(timespec="milliseconds"),
+            "effect_seen": effect,
+            "detected_s": rnd(first[0]) if first else None,
+            "detected_by": first[1] if first else "",
+            "actions": [ACTION.search(x)[0] for t, x in log if t > 0 and ACTION.search(x)]
+                       + ([f"restart x{len(gone)}"] if restarted else []),
+            "restarted": restarted, "restarts": len(gone),
+            "console_gone_s": rnd(gone[0]) if gone else None,
+            "console_back_s": rnd(back[-1]) if gone and back else None,
+            "comms_lost_s": rnd(lost_s), "comms_back_s": rnd(back_s),
+            "good_capture_s": rnd(good),
+            "reset_cause": reset[1] if restarted and reset else None,
+            "last_crash": reset[2] if restarted and reset else None,
+            "safe_mode": safe,
+            "refused": sum(c["verdict"] == "refused" for c in caps if c["end_s"] > 0),
+            "wrong_data": sum(c["verdict"] == "wrong" for c in caps if c["end_s"] > 0),
+            "flash_writes": switch.get("reflashes", 0) + (int(skipped[1]) if skipped else 0),
+            "person": False, "restored_by": "",
+            "captures": caps, "log": [f"{t:8.2f} {x}" for t, x in log],
+        }
+        return r
+
+    def run(self, sc, rounds, save):
+        out = []
+        for n in range(1, rounds + 1):
+            r = self.round(sc, n)
+            r["failures"] = judge(sc, r, self.limit)
+            if r["failures"] or sc.expect != "recovers":
+                try:
+                    r["restored_by"] = self.restore()
+                except NeedsPerson:
+                    r["person"] = True
+                    r["failures"].append("needed a person")
+                    save(r)
+                    raise
+            save(r)
+            out.append(r)
+            print(f"  {n:2}/{rounds} {'pass' if not r['failures'] else 'FAIL'}  "
+                  f"good capture {fmt(r['good_capture_s'])}, detected {fmt(r['detected_s'])}, "
+                  f"reset {r['reset_cause'] or '-'}, crash {(r['last_crash'] or '-')[:60]}"
+                  + (f"  ({'; '.join(r['failures'])})" if r["failures"] else ""), flush=True)
+        return out
+
+
+def fmt(v):
+    return "-" if v is None else f"{v:.1f} s"
+
+
+def table(records, limit):
+    """The results as a Markdown table, one row per scenario and build."""
+    rows = ["| Test | Fault | Build | Passed | Detected | Pod answers again | Good capture (median / worst) "
+            "| Restart | FPGA flash writes | Problems |",
+            "|---|---|---|---|---|---|---|---|---|---|"]
+    groups = {}
+    for r in records:
+        groups.setdefault((r["scenario"], r["build"]), []).append(r)
+    for rs in groups.values():
+        col = lambda k: [r[k] for r in rs if r[k] is not None]   # noqa: E731
+        med = lambda v: f"{statistics.median(v):.1f} s" if v else "-"   # noqa: E731
+        good = col("good_capture_s")
+        why = sorted({f for r in rs for f in r["failures"]})
+        rows.append("| " + " | ".join([
+            rs[0]["test"], rs[0]["title"], rs[0]["build"],
+            f"{sum(not r['failures'] for r in rs)}/{len(rs)}", med(col("detected_s")),
+            med(col("comms_back_s")) if col("comms_lost_s") else "never lost",
+            f"{statistics.median(good):.1f} / {max(good):.1f} s" if good else "-",
+            ", ".join(sorted({r["reset_cause"] for r in rs if r["reset_cause"]})) or "none",
+            str(sum(r["flash_writes"] for r in rs)), "; ".join(why) or "none"]) + " |")
+    return "\n".join(rows) + f"\n\nTimes from the start of the fault; the limit is {limit:.0f} s.\n"
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--port", help="the pod's USB console, /dev/cu.usbmodem...")
+    ap.add_argument("--addr", help="the pod's JSON API (default: its USB network adapter)")
+    ap.add_argument("--only", help="scenarios, comma separated (see --list)")
+    ap.add_argument("--rounds", type=int, default=1)
+    ap.add_argument("--limit", type=float, default=60.0, help="seconds to a good capture (60)")
+    ap.add_argument("--out", default="fault-results", help="folder for the JSON file and the table")
+    ap.add_argument("--list", action="store_true")
+    a = ap.parse_args()
+    if a.list:
+        for s in SCENARIOS:
+            print(f"{s.test:4} {s.key:16} {s.title} ({', '.join(s.builds)})")
+        return 0
+    if not a.port:
+        ap.error("--port is needed")
+    con = Console(a.port)
+    if not con.command("fault status", r"fault boot", 10):
+        print("no fault injection build answers on this console (`make FAULT_INJECTION=1`)")
+        return 2
+    addr = a.addr
+    if not addr:
+        m = con.command("status", r"usb\s+: net on pod ([\d.]+)")
+        addr = m[1] if m else ap.error("the pod's USB network is off: give --addr")
+    build = "emi" if con.command("emi", r"mode |(unknown)") and not con.command("emi", r"unknown", 0.5) else "normal"
+    todo = [s for s in SCENARIOS if build in s.builds and (not a.only or s.key in a.only.split(","))]
+    if not todo:
+        ap.error("no such scenario for this build")
+    os.makedirs(a.out, exist_ok=True)
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    path = os.path.join(a.out, f"faults-{build}-{stamp}.json")
+    records, code = [], 0
+
+    def save(r):
+        records.append(r)
+        with open(path, "w") as f:
+            json.dump({"build": build, "limit_s": a.limit, "rounds": records}, f, indent=1)
+
+    runner = Runner(con, Api(addr), build, a.limit)
+    try:
+        for s in todo:
+            print(f"{s.test} {s.title} [{build}]", flush=True)
+            runner.run(s, a.rounds, save)
+    except NeedsPerson as e:
+        print(f"STOPPED: {e}")
+        code = 2
+    except KeyboardInterrupt:
+        print("stopped")
+        code = 1
+    finally:
+        con.command("fault clear", r"fault clear ok")
+        con.command("fault pattern off", r"fault pattern ok")
+        con.close()
+    text = table(records, a.limit)
+    with open(path[:-5] + ".md", "w") as f:
+        f.write(text)
+    print("\n" + text + f"\n{path}")
+    return code or int(any(r["failures"] for r in records))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

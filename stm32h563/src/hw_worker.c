@@ -1,4 +1,5 @@
 #include "hw_worker.h"
+#include "fault_inject.h"
 #include "seq_clock.h"         /* seq_clock_kick */
 #include "lan_tls.h"
 #include "boot_guard.h"
@@ -634,7 +635,7 @@ static void worker_task(void *arg) {
     status_led_boot_finished();   /* boot OK blinks green, a failed bring-up shows red */
     for (;;) {
         watchdog_heartbeat(WD_TASK_WORKER, "worker");
-        watchdog_test_hang_point(WD_TASK_WORKER);   /* no-op unless `test-hang hw` armed it */
+        fi_worker_poll();         /* fault injection builds only (fault_inject.h) */
         /* Drain a bounded batch so the periodic polls still run promptly even
            under a burst of inbound commands. */
         for (int i = 0; i < HW_WORK_QUEUE_DEPTH; i++) {

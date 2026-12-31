@@ -37,8 +37,7 @@ static const uint32_t s_grace_ms[WD_TASK_COUNT] = {
 };
 _Static_assert(WD_TASK_COUNT <= FAULT_WDG_TASKS, "a crash record slot for each");
 
-/* Milliseconds on FreeRTOS's tick (watchdog_service). When that tick stops too, the net task no
-   longer wakes up to refresh the IWDG. */
+/* Milliseconds on FreeRTOS's tick, which runs on when HAL_GetTick's timer stops. */
 static uint32_t wd_now(void) { return (uint32_t)xTaskGetTickCount() * portTICK_PERIOD_MS; }
 
 static IWDG_HandleTypeDef s_iwdg;
@@ -131,14 +130,19 @@ unsigned watchdog_reset_after_s(int task) {
 void watchdog_service(void) {
     if (!s_started) return;
     uint32_t now = wd_now();
-    static uint32_t s_clock;
+    int healthy = 1;
+    /* The two clocks watch each other: "clock" beats when both moved on. With HAL_GetTick stopped
+       its age below runs out; with FreeRTOS's tick stopped no age does, so HAL_GetTick tells here. */
+    static uint32_t s_clock, s_clock_rtos;
     const uint32_t clock = HAL_GetTick();
-    if (clock != s_clock) {
+    if (clock != s_clock && now != s_clock_rtos) {
         s_clock = clock;
+        s_clock_rtos = now;
         s_hb[WD_TASK_CLOCK]++;
         s_hb_ms[WD_TASK_CLOCK] = now;
+    } else if (clock - s_clock > s_grace_ms[WD_TASK_CLOCK]) {
+        healthy = 0;
     }
-    int healthy = 1;
     for (int t = 0; t < WD_TASK_COUNT; t++) {
         uint32_t hb = s_hb[t];
         if (hb != s_last_hb[t]) {          /* task advanced since last check */
@@ -185,13 +189,3 @@ __attribute__((naked)) void IWDG_IRQHandler(void) {
         "b    iwdg_ewi_capture \n");
 }
 #endif
-
-static volatile int s_test_hang = -1;
-
-void watchdog_test_hang(int task) { s_test_hang = task; }
-
-void watchdog_test_hang_point(int task) {
-    if (s_test_hang != task) return;
-    log_printf("[wdg] test-hang: %s task spinning on purpose\n", s_names[task]);
-    for (;;) { __NOP(); }
-}

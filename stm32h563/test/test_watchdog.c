@@ -14,14 +14,14 @@ static int failures;
 
 /* ---- fakes ---- */
 IWDG_TypeDef shim_iwdg;
-static uint32_t s_rtos, s_ms, s_fed_at;
-static bool s_clock_stopped;
+static uint32_t s_rtos, s_ms, s_real, s_fed_at;   /* s_real: time itself */
+static bool s_clock_stopped, s_rtos_stopped;
 static uint32_t s_stall[WD_TASK_COUNT];
 
 TickType_t xTaskGetTickCount(void) { return s_rtos; }
 uint32_t HAL_GetTick(void) { return s_ms; }
 HAL_StatusTypeDef HAL_IWDG_Init(IWDG_HandleTypeDef *h) { (void)h; return HAL_OK; }
-HAL_StatusTypeDef HAL_IWDG_Refresh(IWDG_HandleTypeDef *h) { (void)h; s_fed_at = s_rtos; return HAL_OK; }
+HAL_StatusTypeDef HAL_IWDG_Refresh(IWDG_HandleTypeDef *h) { (void)h; s_fed_at = s_real; return HAL_OK; }
 bool hw_worker_is_current(void) { return true; }
 void fault_set_task_hint(const char *n) { (void)n; }
 void fault_note_watchdog(const uint32_t *f, const uint32_t *stall, const char *const *names, int n) {
@@ -34,18 +34,19 @@ void fault_note_watchdog(const uint32_t *f, const uint32_t *stall, const char *c
    the IWDG was fed. */
 static uint32_t run(uint32_t ms, int hung) {
     for (uint32_t i = 0; i < ms; i++) {
-        s_rtos++;
+        s_real++;
+        if (!s_rtos_stopped) s_rtos++;
         if (!s_clock_stopped) s_ms++;
         for (int t = WD_TASK_NET; t <= WD_TASK_WORKER; t++)
             if (t != hung) watchdog_heartbeat(t, "t");
         watchdog_service();
     }
-    return s_rtos - s_fed_at;
+    return s_real - s_fed_at;
 }
 
 static void start(uint32_t rtos) {
     s_rtos = rtos;
-    s_clock_stopped = false;
+    s_clock_stopped = s_rtos_stopped = false;
     watchdog_init();
     CHECK(run(60000, -1) == 0);
 }
@@ -76,6 +77,17 @@ static void test_the_clock_alone(void) {
     CHECK(!s_stall[WD_TASK_NET] && !s_stall[WD_TASK_CONSOLE] && !s_stall[WD_TASK_WORKER]);
 }
 
+/* FreeRTOS's tick stopped, and events keep waking the net task. */
+static void test_the_tick_alone(void) {
+    start(0);
+    s_rtos_stopped = true;
+    CHECK(run(7900, -1) == 0);
+    CHECK(run(2000, -1) >= 1800);
+    run(7100, -1);
+    iwdg_ewi_capture(NULL);
+    CHECK(s_stall[WD_TASK_CLOCK] > 8000u);
+}
+
 static void test_tick_wrap(void) {
     start(0xFFFFFFFFu - 61000u);
     CHECK(run(5000, -1) == 0);                                      /* over the wrap */
@@ -86,6 +98,7 @@ int main(void) {
     test_hang();
     test_hang_with_the_clock_stopped();
     test_the_clock_alone();
+    test_the_tick_alone();
     test_tick_wrap();
     printf("watchdog: %s\n", failures ? "FAILED" : "PASS");
     return failures ? 1 : 0;

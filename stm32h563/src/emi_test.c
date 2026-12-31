@@ -516,8 +516,6 @@ static struct {
     uint32_t magic;
     uint32_t resets;
     uint32_t reset_pending;
-    uint32_t fault_stuck;          /* `emi fault ice40-stuck`: survives the ladder's resets */
-    uint32_t fault_adc;            /* `emi fault adc`: captures with the ADC count as failed, as long */
 } s_keep __attribute__((section(".noinit")));
 static recovery_t s_rcv;
 static const emi_mode_desc_t *mode_desc(void);
@@ -527,25 +525,9 @@ static void keep_init(void) {
         s_keep.magic = EMI_RCV_MAGIC;
         s_keep.resets = 0;
         s_keep.reset_pending = 0;
-        s_keep.fault_stuck = 0;
-        s_keep.fault_adc = 0;
     }
 }
 
-bool emi_test_fault(const char *name) {
-    keep_init();
-    if (!strcmp(name, "off")) { s_keep.fault_stuck = s_keep.fault_adc = 0; printf("[emi] fault test off\n"); return true; }
-    if (!strcmp(name, "adc")) {
-        s_keep.fault_adc = 1;
-        printf("[emi] fault test: every capture with the ADC counts as failed\n");
-        return true;
-    }
-    if (strcmp(name, "ice40") && strcmp(name, "ice40-stuck")) return false;
-    s_keep.fault_stuck = !strcmp(name, "ice40-stuck");
-    printf("[emi] fault test: holding the iCE40 in reset%s\n", s_keep.fault_stuck ? " (stuck: again after every reload)" : "");
-    ice40_hold_off_bus();
-    return true;
-}
 static bool s_quick_start;   /* this boot is a recovery (the ladder's reset or the watchdog's): start the loop sooner */
 static bool emi_recovery_reset_pending(void) {
     keep_init();
@@ -557,7 +539,6 @@ static bool emi_recovery_reset_pending(void) {
 static void after_power_cycle(void) {
     keep_init();
     s_keep.resets = RECOVERY_RESETS_MAX;
-    s_keep.fault_stuck = s_keep.fault_adc = 0;   /* .noinit may outlive a cut this short; `emi fault` ends with it */
     s_quick_start = true;
     s_failed_before = true;
     printf("[emi] recovery: this boot follows the recovery's power cycle\n");
@@ -854,7 +835,6 @@ static void recovery_take(recovery_action_t a, uint32_t now) {
         const int rc = ice40_reload();   /* reset + configure from the flash: no erase, no write */
         s.adc_clk_slow_now = false;      /* a reset gateware converts at 400 kS/s again */
         s.adc_clk_pending = s.adc_slow;
-        if (s_keep.fault_stuck) ice40_hold_off_bus();   /* `emi fault ice40-stuck`: it stays down */
         const bool alive = rc == 0 && signal_engine_refresh_version();
         snprintf(text, sizeof(text), "iCE40 reload %s v%u", alive ? "ok" : "FAILED",
                  (unsigned)signal_engine_fpga_version());
@@ -917,8 +897,6 @@ static void recovery_poll_emi(uint32_t now) {
         s.rcv_init = true;
     }
     if (!s.running) return;
-    static bool stuck_applied;
-    if (s_keep.fault_stuck && !stuck_applied) { stuck_applied = true; ice40_hold_off_bus(); }
     if (s.cap_issued && now - s.cap_issued_at > EMI_CAP_HUNG_MS && !s.fail_since)
         s.fail_since = s.cap_issued_at ? s.cap_issued_at : 1u;   /* a capture that never ends */
     const uint32_t fail_ms = s.fail_since ? now - s.fail_since : 0u;
@@ -1764,11 +1742,6 @@ void emi_test_poll(void) {
     }
     if (s.cap_issued && !capture_busy() && heavy_owner_conn() != CH_EMI_CONN) {
         s.cap_issued = false;
-        if (s_keep.fault_adc && (s.cap_kind == EMI_CAPK_DUAL || s.cap_kind == EMI_CAPK_ADC)) {
-            s.errors++;                             /* `emi fault adc` */
-            s.last_err_ms = now;
-            snprintf(s.last_err, sizeof(s.last_err), "emi fault adc");
-        }
         const bool ok = s.errors == s.cap_errors;   /* else its read-back failed */
         if (ok) s.captures++;
         cap_result(s.cap_kind, ok, now);
