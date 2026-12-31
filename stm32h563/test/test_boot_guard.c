@@ -1,7 +1,7 @@
 /*
  * test_boot_guard.c — host tests for the failed-boot counter and safe mode (src/boot_guard.c):
  * counting across resets, the threshold, what a safe boot turns off and reports, "healthy"
- * clearing the count (but not in safe mode), a power-on starting over, and the test-bootloop.
+ * clearing the count (but not in safe mode) and a power-on starting over.
  *
  * boot_guard.c is included so a "reset" can clear its RAM state while its .noinit record
  * survives, as on the chip. The section attribute becomes `unused` here (Mach-O has no .noinit).
@@ -144,28 +144,6 @@ static void test_culprits(void) {
     CHECK(strstr(boot_guard_reason(), "the last in \"start\"") != NULL, "reason: %s", boot_guard_reason());
 }
 
-static void test_test_loop_ends_in_safe_mode(void) {
-    reset(true, "");
-    boot_guard_arm_test_loop(5, BOOT_SUB_HW);
-    CHECK(s_test_magic == BOOT_TEST_MAGIC && s_test_left == 5, "not armed");
-    /* the point for another subsystem does nothing */
-    boot_guard_test_loop_point(BOOT_SUB_NET);
-    CHECK(s_test_left == 5, "wrong subsystem counted");
-    /* a safe-mode boot ends the test (boot_guard_begin clears it) */
-    boot_dies_in(BOOT_SUB_HW);
-    reset(false, "hw");
-    boot_dies_in(BOOT_SUB_HW);
-    reset(false, "hw");
-    CHECK(boot_guard_safe_mode() && s_test_magic == 0, "test loop survived safe mode");
-    boot_guard_test_loop_point(BOOT_SUB_HW);   /* disarmed: returns, no trap */
-
-    /* zero boots left: the point disarms instead of crashing */
-    reset(true, "");
-    boot_guard_arm_test_loop(0, BOOT_SUB_NET);
-    boot_guard_test_loop_point(BOOT_SUB_NET);
-    CHECK(s_test_magic == 0, "zero-boot loop still armed");
-}
-
 static void test_hw_ready(void) {
     reset(true, "");
     CHECK(!boot_hw_ready(), "ready before bring-up");
@@ -230,7 +208,6 @@ int main(void) {
     test_planned_reset();
     test_healthy_clears();
     test_culprits();
-    test_test_loop_ends_in_safe_mode();
     test_hw_ready();
     if (failures) { printf("test_boot_guard: %d FAILED\n", failures); return 1; }
     printf("test_boot_guard: all passed\n");

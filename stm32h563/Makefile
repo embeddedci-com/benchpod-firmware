@@ -10,7 +10,9 @@ TARGET            := bench_pod_stm32
 # EMI_TEST=1 (EMC test build, see "EMI test build" below) builds into its own directory, so its
 # image is never mistaken for the normal one in build/.
 EMI_TEST          ?= 0
-BUILD_DIR         := $(if $(filter 1,$(EMI_TEST)),build-emi,build)
+# FAULT_INJECTION=1 (see "Fault injection" below) too: build-fault, build-emi-fault.
+FAULT_INJECTION   ?= 0
+BUILD_DIR         := $(if $(filter 1,$(EMI_TEST)),build-emi,build)$(if $(filter 1,$(FAULT_INJECTION)),-fault)
 
 # Split DFU images (built by `all`; recipes further below). Defined up here so the
 # `all:` prerequisite list — read before those recipes — sees them.
@@ -519,6 +521,17 @@ HEAP_KB := $(shell expr $(HEAP_KB) - 3)
 endif
 ifneq ($(HEAP_KB),282)
 DEFS      += -DBENCHPOD_HEAP_KB=$(HEAP_KB)U
+endif
+
+# Fault injection: FAULT_INJECTION=1 adds the console command `fault` (src/fault_inject.h), which
+# makes the pod crash, hang or lose its FPGA on purpose to test the recovery. With the normal
+# development build or with EMI_TEST=1; never released, so refused together with RELEASE=1.
+ifeq ($(FAULT_INJECTION),1)
+ifeq ($(RELEASE),1)
+$(error FAULT_INJECTION=1 is a development build and cannot be combined with RELEASE=1)
+endif
+DEFS      += -DBENCHPOD_FAULT_INJECTION=1
+C_SOURCES += src/fault_inject.c src/fault_inject_hw.c
 endif
 
 # EMI test build: EMI_TEST=1 adds src/emi_test.c, which runs the EMC lab's operating mode from
@@ -1106,5 +1119,6 @@ help:
 	@echo "                   build/*.bin.sig and trust it (RELEASE=1 builds trust only keys/release-N.pub)"
 	@echo "                   (also an LMS key for format 2: SIGN_LMS=1 adds build/*.bin.sig2)"
 	@echo "  EMI_TEST=1     : the EMC test build into build-emi/ (activity loop from boot; never released)"
+	@echo "  FAULT_INJECTION=1 : adds the console command 'fault' (build-fault/, or build-emi-fault/ with EMI_TEST=1)"
 	@echo "Vars:    STM32CUBE=$(STM32CUBE)  OPENOCD_INTERFACE=$(OPENOCD_INTERFACE)"
 	@echo "         DFU_UTIL=$(DFU_UTIL)  DFU_FLASH_ADDR=$(DFU_FLASH_ADDR)"

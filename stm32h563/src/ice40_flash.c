@@ -8,6 +8,7 @@
  * and the W25Q64 command timings (erase/program WIP, tHP) need bench validation.
  */
 #include "ice40_flash.h"
+#include "fault_inject.h"
 #include <stdbool.h>
 #include "psram.h"
 #include "w25q.h"
@@ -42,6 +43,12 @@ static void flash_pins(void)
     HAL_GPIO_Init(ICE_CDONE_PORT, &g);
 }
 
+/* Let the iCE40 out of reset. An injected FI_ICE40_HOLD keeps it there, as a stuck part. */
+static void creset_release(void)
+{
+    if (!fi_on(FI_ICE40_HOLD)) HAL_GPIO_WritePin(ICE_CRESET_PORT, ICE_CRESET_PIN, GPIO_PIN_SET);
+}
+
 int ice40_flash_read_id(uint8_t id[3])
 {
     psram_bus_acquire();        /* PG0 high, OCTOSPI pins -> AF, PSRAM CS high */
@@ -51,7 +58,7 @@ int ice40_flash_read_id(uint8_t id[3])
     w25q_wake();
     int rc = w25q_read_id(id);
     /* leave the iCE40 in reset is bad — release it so it reconfigures */
-    HAL_GPIO_WritePin(ICE_CRESET_PORT, ICE_CRESET_PIN, GPIO_PIN_SET);
+    creset_release();
     psram_bus_release();
     return rc;
 }
@@ -101,7 +108,7 @@ static int release_and_wait_cdone(void)
         gz.Pin  = ICE_FLASH_CS_PIN;
         HAL_GPIO_Init(ICE_FLASH_CS_PORT, &gz);
     }
-    HAL_GPIO_WritePin(ICE_CRESET_PORT, ICE_CRESET_PIN, GPIO_PIN_SET);  /* release iCE40 */
+    creset_release();  /* release iCE40 */
     {
         uint32_t t0 = HAL_GetTick();
         while (HAL_GPIO_ReadPin(ICE_CDONE_PORT, ICE_CDONE_PIN) == GPIO_PIN_RESET) {
@@ -172,6 +179,11 @@ int ice40_flash_program_src(ice40_src_read_fn rd, void *ctx, size_t len)
 int ice40_flash_program_src_ident(ice40_src_read_fn rd, void *ctx, size_t len, const gw_ident_t *ident)
 {
     if (!rd || len == 0 || len > GW_BOOT_LIMIT) return -1;
+    if (fi_on(FI_ICE40_HOLD)) {   /* the flash is fine: count the write, do not wear it */
+        LOG_W("[fault] ice40-hold: a write of the iCE40's config flash skipped\n");
+        fi_note_flash_skipped();
+        return -1;
+    }
     bool erased = false;   /* from the first erase on, the flash holds no whole image */
     uint8_t *pg = s_pg, *rb = s_rb;   /* source page, read-back page */
 
@@ -231,7 +243,7 @@ fail:
     if (erased) {
         ice40_hold_off_bus();   /* a partial image: never let it configure from that */
     } else {
-        HAL_GPIO_WritePin(ICE_CRESET_PORT, ICE_CRESET_PIN, GPIO_PIN_SET);   /* old image intact */
+        creset_release();   /* old image intact */
     }
     psram_bus_release();
     return -1;
@@ -251,7 +263,7 @@ int ice40_flash_boot(void)
     uint8_t id[3] = {0};
     if (w25q_read_id(id) != 0 || id[0] == 0x00 || id[0] == 0xFF) {
         LOG_W("[ice40] flash not responding (ID %02x %02x %02x): not reloaded\n", id[0], id[1], id[2]);
-        HAL_GPIO_WritePin(ICE_CRESET_PORT, ICE_CRESET_PIN, GPIO_PIN_SET);
+        creset_release();
         psram_bus_release();
         return -1;
     }
@@ -363,7 +375,7 @@ int ice40_slave_load(uint32_t addr, uint32_t len, const uint8_t sha256[32])
     const uint64_t t0 = time_us_64();
     if (w25q_stream_begin(addr - s_slave_skew) != 0) { rc = -1; goto out_reset; }
     io0_input();
-    HAL_GPIO_WritePin(ICE_CRESET_PORT, ICE_CRESET_PIN, GPIO_PIN_SET);   /* SS low: slave mode */
+    creset_release();   /* SS low: slave mode */
     sleep_us(SLAVE_CLEAR_US);
 
     mbedtls_sha256_context h;

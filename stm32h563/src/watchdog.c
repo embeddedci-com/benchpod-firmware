@@ -168,13 +168,3 @@ __attribute__((naked)) void IWDG_IRQHandler(void) {
         "mrsne r0, psp        \n"
         "b    iwdg_ewi_capture \n");
 }
-
-static volatile int s_test_hang = -1;
-
-void watchdog_test_hang(int task) { s_test_hang = task; }
-
-void watchdog_test_hang_point(int task) {
-    if (s_test_hang != task) return;
-    log_printf("[wdg] test-hang: %s task spinning on purpose\n", s_names[task]);
-    for (;;) { __NOP(); }
-}
