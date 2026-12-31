@@ -21,6 +21,7 @@ enum {
     WD_TASK_NET = 0,     /* net task — short grace (must service lwIP briskly)   */
     WD_TASK_CONSOLE,     /* console task — short grace (line editing only)       */
     WD_TASK_WORKER,      /* hw worker — long grace (runs multi-second flash ops) */
+    WD_TASK_CLOCK,       /* no task: HAL_GetTick moves on (watchdog_service looks) */
     WD_TASK_COUNT
 };
 
@@ -49,7 +50,10 @@ void watchdog_progress(const char *what);
 unsigned watchdog_reset_after_s(int task);
 
 /* Called from the net task loop.  Refreshes the IWDG only if every task has
-   proven liveness within its grace window; otherwise it lets the IWDG expire. */
+   proven liveness within its grace window; otherwise it lets the IWDG expire.
+   Time here is FreeRTOS's tick, not HAL_GetTick: that one follows a hardware timer, and with the
+   timer stopped no task would ever look late.  A stopped HAL_GetTick itself also ends in the
+   reset, as no timeout in the firmware works without it. */
 void watchdog_service(void);
 
 /* Deliberate hang test (console: test-hang).  watchdog_test_hang() arms it for one task;

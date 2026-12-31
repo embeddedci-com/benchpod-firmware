@@ -2,6 +2,8 @@
 #include "fault.h"
 #include "hw_worker.h"   /* hw_worker_is_current */
 #include "stm32h5xx_hal.h"
+#include "FreeRTOS.h"
+#include "task.h"
 #include "bp_log.h"
 
 #include <stdio.h>
@@ -31,17 +33,22 @@ static const uint32_t s_grace_ms[WD_TASK_COUNT] = {
     [WD_TASK_NET]     = 8000u,
     [WD_TASK_CONSOLE] = 8000u,
     [WD_TASK_WORKER]  = WORKER_GRACE_MS,
+    [WD_TASK_CLOCK]   = 8000u,
 };
+_Static_assert(WD_TASK_COUNT <= FAULT_WDG_TASKS, "a crash record slot for each");
+
+/* Milliseconds on FreeRTOS's tick (watchdog_service). When that tick stops too, the net task no
+   longer wakes up to refresh the IWDG. */
+static uint32_t wd_now(void) { return (uint32_t)xTaskGetTickCount() * portTICK_PERIOD_MS; }
 
 static IWDG_HandleTypeDef s_iwdg;
 static volatile uint32_t  s_hb[WD_TASK_COUNT];   /* bumped by heartbeat        */
 static uint32_t           s_last_hb[WD_TASK_COUNT];
 static uint32_t           s_last_change_ms[WD_TASK_COUNT];
 static int                s_started;
-/* HAL_GetTick() of each task's last heartbeat and of the last IWDG refresh, read by the
+/* wd_now() of each task's last heartbeat and of the last IWDG refresh, read by the
    early-warning interrupt to name the task that stalled (the net task that services the IWDG
-   may be the one that hung).  The interrupt does not read the clock itself (HAL_GetTick is
-   safe to call from an interrupt, but it is not needed): the early warning fires a fixed time
+   may be the one that hung).  The interrupt does not read the clock itself: the early warning fires a fixed time
    after the last refresh instead. */
 static volatile uint32_t  s_hb_ms[WD_TASK_COUNT];
 static volatile uint32_t  s_refresh_ms;
@@ -50,6 +57,7 @@ static const char *const  s_names[WD_TASK_COUNT] = {
     [WD_TASK_NET]     = "net",
     [WD_TASK_CONSOLE] = "console",
     [WD_TASK_WORKER]  = "hw",
+    [WD_TASK_CLOCK]   = "clock",
 };
 
 /* The early-warning interrupt runs above FreeRTOS's syscall priority, so it fires even when a
@@ -70,7 +78,7 @@ void watchdog_init(void) {
     s_iwdg.Init.EWI       = IWDG_EWI_VAL;
     /* Seed the liveness bookkeeping so the first watchdog_service() has a sane
        baseline instead of instantly declaring every task hung. */
-    uint32_t now = HAL_GetTick();
+    uint32_t now = wd_now();
     for (int t = 0; t < WD_TASK_COUNT; t++) {
         s_last_hb[t] = s_hb[t];
         s_last_change_ms[t] = now;
@@ -105,7 +113,7 @@ void watchdog_early_refresh(void) {
 void watchdog_heartbeat(int task, const char *task_name) {
     if (task < 0 || task >= WD_TASK_COUNT) return;
     s_hb[task]++;
-    s_hb_ms[task] = HAL_GetTick();
+    s_hb_ms[task] = wd_now();
     fault_set_task_hint(task_name);
 }
 
@@ -122,7 +130,14 @@ unsigned watchdog_reset_after_s(int task) {
 
 void watchdog_service(void) {
     if (!s_started) return;
-    uint32_t now = HAL_GetTick();
+    uint32_t now = wd_now();
+    static uint32_t s_clock;
+    const uint32_t clock = HAL_GetTick();
+    if (clock != s_clock) {
+        s_clock = clock;
+        s_hb[WD_TASK_CLOCK]++;
+        s_hb_ms[WD_TASK_CLOCK] = now;
+    }
     int healthy = 1;
     for (int t = 0; t < WD_TASK_COUNT; t++) {
         uint32_t hb = s_hb[t];
@@ -160,6 +175,7 @@ void iwdg_ewi_capture(uint32_t *frame) {
 }
 
 /* Pick MSP vs PSP from EXC_RETURN bit 2 and pass the stacked frame, as the fault handlers do. */
+#if defined(__arm__)   /* not in the host tests */
 __attribute__((naked)) void IWDG_IRQHandler(void) {
     __asm volatile(
         "tst lr, #4            \n"
@@ -168,6 +184,7 @@ __attribute__((naked)) void IWDG_IRQHandler(void) {
         "mrsne r0, psp        \n"
         "b    iwdg_ewi_capture \n");
 }
+#endif
 
 static volatile int s_test_hang = -1;
 
