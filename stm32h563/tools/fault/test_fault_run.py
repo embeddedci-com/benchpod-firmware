@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Host tests for the fault runner: console lines, the capture check, the verdicts, the table."""
+import argparse
+import base64
 import os
 import re
 import sys
@@ -7,8 +9,8 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from fault_run import judge, outage, table          # noqa: E402
-from pod import LineBuffer, ramp_error              # noqa: E402
+from fault_run import flash_writes, judge, outage, positive, table  # noqa: E402
+from pod import Api, LineBuffer, ramp_error         # noqa: E402
 from scenarios import SCENARIOS                     # noqa: E402
 
 
@@ -36,6 +38,32 @@ class Ramp(unittest.TestCase):
         self.assertIn("sample 1 ", ramp_error([0x0D0D, 0x0D0D]))      # stuck
         self.assertIsNotNone(ramp_error([0x000F, 0x000E]))            # real ADC samples
         self.assertIsNotNone(ramp_error([]))
+
+
+class Capture(unittest.TestCase):
+    def verdict(self, raw, samples):
+        api = Api.__new__(Api)
+        api.call = lambda *a, **kw: [{"b64": base64.urlsafe_b64encode(raw).decode()}]
+        return api.capture(samples)[0]
+
+    def test_replies(self):
+        self.assertEqual(self.verdict(b"\x01\x01\x02\x02", 2), "good")
+        self.assertEqual(self.verdict(b"\x01\x01\x02", 2), "wrong")      # cut short
+        self.assertEqual(self.verdict(b"\x01\x01", 2), "wrong")
+
+
+class FlashWrites(unittest.TestCase):
+    def test_counts(self):
+        self.assertEqual(flash_writes(0, 0, 0), 0)
+        self.assertEqual(flash_writes(1, 1, 1), 1)       # one skipped, seen three ways
+        self.assertEqual(flash_writes(0, 0, 2), 2)       # before a power cycle
+        self.assertEqual(flash_writes(1, 0, 1), 2)       # one skipped, a real one after the restart
+
+
+class Rounds(unittest.TestCase):
+    def test_none_is_no_run(self):
+        self.assertEqual(positive("10"), 10)
+        self.assertRaises(argparse.ArgumentTypeError, positive, "0")
 
 
 class Outage(unittest.TestCase):

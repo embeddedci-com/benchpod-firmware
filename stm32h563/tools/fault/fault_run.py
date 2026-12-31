@@ -308,10 +308,8 @@ class Runner:
             "safe_mode": safe,
             "refused": sum(c["verdict"] == "refused" for c in caps if c["end_s"] > 0),
             "wrong_data": sum(c["verdict"] == "wrong" for c in caps if c["end_s"] > 0),
-            # A skipped write counts as a reflash too when it was one of a whole image.
-            # The pod counts since its last boot, so the log has those of the boots before.
-            "flash_writes": max(switch.get("reflashes", 0), int(skipped[1]) if skipped else 0,
-                                sum("config flash skipped" in x for t, x in log if t > 0)),
+            "flash_writes": flash_writes(switch.get("reflashes", 0), int(skipped[1]) if skipped else 0,
+                                         sum("config flash skipped" in x for t, x in log if t > 0)),
             "person": False, "restored_by": "",
             "captures": caps, "log": [f"{t:8.2f} {x}" for t, x in log],
         }
@@ -337,6 +335,20 @@ class Runner:
                   f"reset {r['reset_cause'] or '-'}, crash {(r['last_crash'] or '-')[:60]}"
                   + (f"  ({'; '.join(r['failures'])})" if r["failures"] else ""), flush=True)
         return out
+
+
+def positive(text):
+    n = int(text)
+    if n < 1:
+        raise argparse.ArgumentTypeError("1 or more")
+    return n
+
+
+def flash_writes(reflashes, skipped, skipped_in_log):
+    """Writes of the FPGA configuration flash in a round, done or skipped. The pod counts both since
+    its last boot (a skipped write of a whole image as a reflash too), the log has the skipped ones
+    of the boots before."""
+    return max(reflashes - skipped, 0) + max(skipped, skipped_in_log)
 
 
 def fmt(v):
@@ -372,7 +384,7 @@ def main():
     ap.add_argument("--addr", help="the pod's JSON API (default: its USB network adapter)")
     ap.add_argument("--eth-addr", help="its address on Ethernet, for the Ethernet scenario")
     ap.add_argument("--only", help="scenarios, comma separated (see --list)")
-    ap.add_argument("--rounds", type=int, default=1)
+    ap.add_argument("--rounds", type=positive, default=1)
     ap.add_argument("--limit", type=float, default=60.0, help="seconds to a good capture (60)")
     ap.add_argument("--out", default="fault-results", help="folder for the JSON file and the table")
     ap.add_argument("--list", action="store_true")
