@@ -175,7 +175,7 @@ static void test_ethernet(void) {
     recovery_t r;
     uint32_t resets = 0;
     recovery_init(&r, 0);
-    /* Cable out for 10 minutes: a PHY restart at +20 s, then one a minute; never an STM32 reset. */
+    /* Cable out for 10 minutes: a PHY restart at +20 s, then one every 25 s; never an STM32 reset. */
     tally_t t = run(&r, 0, 600000, 0, 1, &resets);
     CHECK(t.resets == 0 && t.reloads == 0);
     CHECK(t.eth == RECOVERY_ETH_PER_HOUR);
@@ -186,6 +186,27 @@ static void test_ethernet(void) {
     recovery_init(&r, 0);
     t = run(&r, 0, 19000, 0, 1, &resets);
     CHECK(t.eth == 0);
+    /* 30 hits in half an hour, 26 s down and 34 s working each: every one gets its restart. */
+    recovery_init(&r, 0);
+    int eth = 0;
+    for (uint32_t t0 = 1; t0 < 30u * 60000u; t0 += 60000u) {
+        eth += run(&r, t0, t0 + 26000, 0, t0, &resets).eth;
+        run(&r, t0 + 26000, t0 + 60000, 0, 0, &resets);
+    }
+    CHECK(eth == 30);
+    /* The next hit right after a recovery: the restart still comes in time for the 60 s. */
+    recovery_init(&r, 0);
+    CHECK(run(&r, 1, 26000, 0, 1, &resets).eth == 1);
+    CHECK(run(&r, 26000, 30000, 0, 0, &resets).eth == 0);
+    CHECK(run(&r, 30000, 30000 + 25001, 0, 30000, &resets).eth == 1);
+    /* A link that comes up for 2 s after every restart and dies again: that did not help. */
+    recovery_init(&r, 0);
+    eth = 0;
+    for (uint32_t t0 = 1; t0 < 3500000u; t0 += 30000u) {
+        eth += run(&r, t0, t0 + 28000, 0, t0, &resets).eth;
+        run(&r, t0 + 28000, t0 + 30000, 0, 0, &resets);
+    }
+    CHECK(eth == RECOVERY_ETH_PER_HOUR);
 }
 
 int main(void) {

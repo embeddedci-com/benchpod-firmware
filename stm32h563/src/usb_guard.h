@@ -12,23 +12,39 @@
  * VALID. Decision only, so it runs in the host tests; usb_device.c looks at the endpoints.
  */
 #define USB_GUARD_BAD_MS   1000u             /* seen at every look for this long: not a transfer's end */
-#define USB_GUARD_GAP_MS   30000u            /* between two attempts */
-#define USB_GUARD_MAX      6u                /* attempts, until USB_GUARD_CLEAR_MS after the last */
+#define USB_GUARD_OK_MS    2000u             /* working this long: the last attempt helped */
+#define USB_GUARD_GAP_MS   5000u             /* between two attempts that did not help */
+#define USB_GUARD_MAX      6u                /* of those, until USB_GUARD_CLEAR_MS after the last */
 #define USB_GUARD_CLEAR_MS (60u * 60u * 1000u)
 
+typedef enum {
+    USB_LOOK_OFF,    /* not enumerated, suspended, or about to enumerate again: says nothing */
+    USB_LOOK_OK,
+    USB_LOOK_DEAD,   /* an armed endpoint is not VALID (for an instant also at a packet's end) */
+} usb_look_t;
+
 typedef struct {
-    bool     bad;
-    uint32_t bad_since, looks;
-    uint32_t last, n;                        /* the attempts: the last one's time, how many */
+    bool     bad, ok;
+    uint32_t bad_since, looks, ok_since;
+    uint32_t last, n;                        /* attempts that did not help (yet): the last one's time, how many */
 } usb_guard_t;
 
-/* One look. bad: an armed endpoint is not VALID. True: enumerate again now. */
-static inline bool usb_guard_poll(usb_guard_t *g, uint32_t now, bool bad) {
-    if (!bad) { g->bad = false; return false; }
+/* One look. True: enumerate again now. */
+static inline bool usb_guard_poll(usb_guard_t *g, uint32_t now, usb_look_t look) {
+    if (look != USB_LOOK_DEAD) {
+        g->bad = false;
+        if (look == USB_LOOK_OFF) { g->ok = false; return false; }
+        if (!g->ok) { g->ok = true; g->ok_since = now; }
+        /* An endpoint that is still dead shows as soon as the computer enumerated the pod: the
+           console's receive transfer is armed all the time. So the next hit starts afresh. */
+        if (now - g->ok_since >= USB_GUARD_OK_MS) g->n = 0;
+        return false;
+    }
     if (!g->bad) { g->bad = true; g->bad_since = now; g->looks = 0; }
     g->looks++;
     /* Many looks as well: one after a long pause of the task says nothing about the time between. */
     if (now - g->bad_since < USB_GUARD_BAD_MS || g->looks < USB_GUARD_BAD_MS / 10u) return false;
+    g->ok = false;
     if (g->n && now - g->last >= USB_GUARD_CLEAR_MS) g->n = 0;
     if (g->n && (now - g->last < USB_GUARD_GAP_MS || g->n >= USB_GUARD_MAX)) return false;
     g->n++;

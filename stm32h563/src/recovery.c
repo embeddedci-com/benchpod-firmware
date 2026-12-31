@@ -70,6 +70,14 @@ recovery_action_t recovery_poll(recovery_t *r, uint32_t now_ms, uint32_t fail_ms
         }
     }
 
+    if (link_down_ms) {
+        r->eth_ok = false;
+    } else if (!r->eth_ok) {
+        r->eth_ok = true;
+        r->eth_ok_since_ms = now_ms;
+    } else if (now_ms - r->eth_ok_since_ms >= RECOVERY_ETH_OK_MS) {
+        r->eth_n = 0;
+    }
     if (link_down_ms >= RECOVERY_LINK_DOWN_MS &&
         (r->eth_n == 0 || now_ms - r->last_eth_ms >= RECOVERY_ETH_GAP_MS) &&
         in_last_hour(r->eth_times, RECOVERY_ETH_PER_HOUR, r->eth_n, now_ms) < RECOVERY_ETH_PER_HOUR)
