@@ -139,8 +139,7 @@ class Runner:
         """End the fault and get a working pod back. What it took: "", "clear", "power cycle"."""
         try:
             self.con.command("fault clear", r"fault clear ok")
-            s = self.api.status()
-            if not (s and s.get("safe_mode")):
+            if not self.safe_mode():
                 self.ready()
                 return "clear"
         except TimeoutError:
@@ -211,15 +210,16 @@ class Runner:
         after = self.api.status()
         boot = self.boot()
         skipped = self.con.command("fault status", r"flash-writes-skipped (\d+)")
+        reset = self.con.command("fault status", r"fault reset (\S+) crash (.*)")
         pinger.stop()
-        return self.record(sc, n, t0, t_cmd, before, boot, after, skipped, pinger.log, caps, good, effect, safe)
+        return self.record(sc, n, t0, t_cmd, before, boot, after, skipped, reset, pinger.log, caps, good, effect, safe)
 
     def safe_mode(self):
         """Why the pod is in safe mode, or "". From the console: safe mode can turn the network off."""
-        m = self.con.command("status", r"(safe mode: .*)|^\s*3\.3 V", 1.0)
-        return m[1] or "" if m else ""
+        m = self.con.command("fault status", r"fault safe-mode (.*)", 1.0)
+        return m[1] if m and m[1] != "off" else ""
 
-    def record(self, sc, n, t0, t_cmd, before, boot, after, skipped, pings, caps, good, effect, safe):
+    def record(self, sc, n, t0, t_cmd, before, boot, after, skipped, reset, pings, caps, good, effect, safe):
         lines = self.con.since(t_cmd)
         log = [(t - t0, x) for t, x in lines]
         seen = [(t, x) for t, x in log if t > 0 and DETECTED.search(x)]
@@ -245,8 +245,8 @@ class Runner:
             "console_back_s": rnd(back[-1]) if gone and back else None,
             "comms_lost_s": rnd(lost_s), "comms_back_s": rnd(back_s),
             "good_capture_s": rnd(good),
-            "reset_cause": (after or {}).get("reset") if restarted else None,
-            "last_crash": (after or {}).get("last_crash") if restarted else None,
+            "reset_cause": reset[1] if restarted and reset else None,
+            "last_crash": reset[2] if restarted and reset else None,
             "safe_mode": safe,
             "refused": sum(c["verdict"] == "refused" for c in caps if c["end_s"] > 0),
             "wrong_data": sum(c["verdict"] == "wrong" for c in caps if c["end_s"] > 0),
