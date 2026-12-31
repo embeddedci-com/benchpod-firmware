@@ -243,6 +243,10 @@ leave it, and the pod's normal detection and recovery do the rest: they are not 
 | ADC failure: `adc-fail` | `once`, `duration=<ms>`, `persistent` | Captures with the ADC never finish; LA-only captures work. | The capture fails at its time limit. |
 | Capture engine stuck: `cap-stuck` | `once`, `duration=<ms>`, `persistent` | The iCE40 answers, but no capture ever finishes. `once`: until the iCE40 is reloaded or the pod resets. | Each capture fails at its time limit. |
 | PSRAM corruption: `psram-flip` | `once`, `duration=<ms>`, `persistent` | One bit flips in the capture data read back from the PSRAM. | Nothing notices. |
+| Ethernet silent: `eth-mute` | `once`, `duration=<ms>` | The Ethernet controller neither sends nor receives while the link stays up. `once`: until the driver sets it up again. | Asks for an address again when it had none; restarts the port after about 80 s without one. |
+| USB frozen: `usb-freeze` | `once`, `duration=<ms>` | The console's USB endpoints stop answering; the pod stays enumerated and its network adapter works. `once`: until the pod enumerates again. | Nothing notices. The JSON command `usb_reattach` ends it. |
+| I2C stuck: `i2c-stuck` | `once`, `duration=<ms>`, `persistent` | The data line of the power bus is held low. `once`: until a bus clear. | Clears the bus after the next failed transfer. |
+| Clock stopped: `clock-stop` | `once` | The timer behind the firmware's millisecond clock stops until a reset. If nothing else resets the pod, the test itself does after 120 s. | Nothing notices. |
 | Crash at boot: `boot-net`, `boot-hw` | `count=<n>` (1 to 10; `once` is 1) | The next `n` boots crash while the network, or the iCE40 and PSRAM, start. It takes effect at the next reset. | After two failed boots in a row the pod starts in safe mode with that part off, which ends the fault too. The EMC test build has no safe mode and keeps restarting. |
 
 `fault clear` ends every fault, and so does removing the power. `fault power-cycle` switches the pod's

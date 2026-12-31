@@ -114,6 +114,18 @@ static void test_boot_faults(void) {
     CHECK(fi_arm("boot-hw", NULL) == NULL && armed("boot-hw count=1 hits=0"));
 }
 
+/* The clock stands still: what is armed starts at once. */
+static void test_stopped_clock(void) {
+    power_on();
+    CHECK(fi_arm("clock-stop", NULL) == NULL && fi_arm("hang-hw", NULL) == NULL);
+    s_now += FI_START_DELAY_MS - 1;
+    CHECK(!fi_begins(FI_CLOCK_STOP));
+    fi_no_delay();
+    CHECK(fi_begins(FI_HANG_HW));
+    fi_boot(false);
+    CHECK(fi_arm("crash", NULL) == NULL && !fi_begins(FI_CRASH));
+}
+
 static void test_refused(void) {
     power_on();
     CHECK(fi_arm("nope", NULL) != NULL);
@@ -167,6 +179,7 @@ int main(void) {
     test_duration();
     test_persistent();
     test_boot_faults();
+    test_stopped_clock();
     test_refused();
     test_pattern();
     test_latch();
