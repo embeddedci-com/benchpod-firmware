@@ -32,7 +32,8 @@
  *   - at most RECOVERY_RESETS_MAX STM32 resets until the pod ran RECOVERY_HEALTHY_MS without a
  *     failure, or was powered off and on (the count survives the resets, recovery_noinit; the
  *     ladder's own power cycle loses that RAM, so the EMI build finds it in its run log);
- *   - at most RECOVERY_ETH_PER_HOUR PHY restarts in any hour, RECOVERY_ETH_GAP_MS apart.
+ *   - at most RECOVERY_ETH_PER_HOUR PHY restarts in any hour, RECOVERY_ETH_GAP_MS apart; one that
+ *     helped does not count, so each of many hits gets its restart inside the 60 s.
  * A hard hang of the STM32 itself is the independent watchdog's (watchdog.h).
  */
 
@@ -51,7 +52,8 @@
 #define RECOVERY_RESETS_MAX          2u
 #define RECOVERY_HEALTHY_MS          (10u * 60u * 1000u)
 #define RECOVERY_LINK_DOWN_MS        20000u
-#define RECOVERY_ETH_GAP_MS          60000u
+#define RECOVERY_ETH_GAP_MS          25000u   /* a restart and DHCP take about 6 s */
+#define RECOVERY_ETH_OK_MS           10000u   /* working this long: the restart helped */
 #define RECOVERY_ETH_PER_HOUR        10u
 #define RECOVERY_HOUR_MS             (60u * 60u * 1000u)
 
@@ -79,6 +81,8 @@ typedef struct {
     uint32_t last_eth_ms;
     uint32_t eth_times[RECOVERY_ETH_PER_HOUR];
     uint32_t eth_n;
+    uint32_t eth_ok_since_ms;
+    bool     eth_ok;
     /* what was refused for a limit, for the log (once per episode) */
     bool     limit_noted;
 } recovery_t;
