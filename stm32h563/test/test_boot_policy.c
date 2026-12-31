@@ -75,7 +75,9 @@ int main(void) {
     P(54, 54, 7, 1, GW_IDENT_DIFFERS, GW_ACT_WRITE,   -1, "unknown kind counts as loop");
     P(0,  54, 1, 1, GW_IDENT_DIFFERS, GW_ACT_NONE,    -1, "configured but not answering -> nothing");
     P(54, 0,  1, 1, GW_IDENT_DIFFERS, GW_ACT_NONE,    -1, "embedded version unknown -> nothing");
-    P(0,  54, 0, 0, GW_IDENT_SAME,    GW_ACT_WRITE,   -1, "never configured -> write gw0");
+    P(0,  54, 0, 0, GW_IDENT_SAME,    GW_ACT_COMPARE, -1, "never configured, gw0 recorded -> compare first");
+    P(0,  54, 0, 0, GW_IDENT_UNKNOWN, GW_ACT_COMPARE, -1, "never configured, no record (a new board) -> compare, then write");
+    P(0,  54, 0, 0, GW_IDENT_DIFFERS, GW_ACT_WRITE,   -1, "never configured, another image -> write gw0");
     P(0,  0,  2, 0, GW_IDENT_NONE,    GW_ACT_WRITE,   -1, "never configured, embedded unknown -> still gw0");
 #undef P
 

@@ -140,6 +140,37 @@ static void test_power_cycle_after_a_working_stretch(void) {
     CHECK(t.first_power == t.first_reload + 2 * RECOVERY_RELOAD_GAP_MS);
 }
 
+/* An iCE40 that does not configure: one reload, then the reset, then the power cycle, each
+   RECOVERY_DEAD_MS after the last. */
+static void test_unconfigured_is_faster(void) {
+    uint32_t resets = 0;
+    recovery_t r;
+    recovery_init(&r, 0);
+    r.power_cycle = r.unconfigured = true;
+    tally_t t = run(&r, 0, 1000 + 2 * RECOVERY_DEAD_MS + 1, 1000, 0, &resets);
+    CHECK(t.reloads == 1 && t.resets == 1 && t.power == 0);
+    CHECK(t.first_reload == 1000 + RECOVERY_DEAD_MS);
+    CHECK(t.first_reset == t.first_reload + RECOVERY_DEAD_MS);
+    recovery_init(&r, 0);
+    r.power_cycle = r.unconfigured = true;
+    t = run(&r, 0, 1000 + RECOVERY_DEAD_MS + 1, 1000, 0, &resets);
+    CHECK(t.power == 1 && t.reloads == 0 && t.first_power == 1000 + RECOVERY_DEAD_MS);
+    /* Broken for good: one more reload, then red. */
+    recovery_init(&r, 0);
+    r.power_cycle = r.unconfigured = true;
+    t = run(&r, 0, 3600000, 1000, 0, &resets);
+    CHECK(t.reloads == 1 && t.resets == 0 && t.power == 0);
+    CHECK(recovery_exhausted(&r, 3600000, 3599000, resets));
+    /* The reload configured it, and captures still fail: the usual pace from there. */
+    resets = 0;
+    recovery_init(&r, 0);
+    r.unconfigured = true;
+    run(&r, 0, 1000 + RECOVERY_DEAD_MS + 1, 1000, 0, &resets);
+    r.unconfigured = false;
+    t = run(&r, 1000 + RECOVERY_DEAD_MS + 100, 60000, 1000, 0, &resets);
+    CHECK(t.reloads == 1 && t.first_reload == 1000 + RECOVERY_DEAD_MS + RECOVERY_RELOAD_GAP_MS);
+}
+
 static void test_ethernet(void) {
     recovery_t r;
     uint32_t resets = 0;
@@ -164,6 +195,7 @@ int main(void) {
     test_reload_hourly_limit();
     test_power_cycle_is_last_and_once();
     test_power_cycle_after_a_working_stretch();
+    test_unconfigured_is_faster();
     test_ethernet();
     if (failures) { printf("test_recovery: %d FAILED\n", failures); return 1; }
     printf("test_recovery: all passed\n");

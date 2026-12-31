@@ -88,7 +88,9 @@ typedef enum {
        is kept: after a write or compare (both reconfigure the iCE40 from offset 0, so loop runs)
        a deep or emulation image is loaded again, and a running image whose version is not this
        firmware's is loaded from its slot.
-   An iCE40 that never configured gets gw0 written. Nothing is touched while the iCE40 does not
+   An iCE40 that never configured gets gw0 written, but after a compare when the record does not
+   say another image is there: an iCE40 that is stuck fails to configure from a good image too,
+   and rewriting that at every boot only wears the flash. Nothing is touched while the iCE40 does not
    answer (running 0) or the firmware does not know its own gateware (embedded 0). */
 typedef struct {
     gw_action_t boot;

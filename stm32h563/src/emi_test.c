@@ -848,7 +848,7 @@ static void recovery_take(recovery_action_t a, uint32_t now) {
     case RECOVERY_MCU_RESET:
         snprintf(text, sizeof(text), "STM32 reset (%lu of %u)", (unsigned long)s_keep.resets,   /* counted already */
                  (unsigned)RECOVERY_RESETS_MAX);
-        printf("[emi] recovery: still failing after the iCE40 reloads: %s\n", text);
+        printf("[emi] recovery: still failing after the iCE40 reload: %s\n", text);
         log_event_text(EMI_EV_RECOVERY, text);
         log_flush();                     /* the record first: the reset drops the RAM queue */
         s_keep.reset_pending = 1;
@@ -909,6 +909,7 @@ static void recovery_poll_emi(uint32_t now) {
     const uint32_t down_ms = s.link_down_since ? now - s.link_down_since : 0u;
     s_rcv.power_cycle = pwr_cycle_supported() && log_ok();
     if (s.captures >= mode_desc()->n_caps && !s.fail_mask) s_rcv.worked = true;   /* every kind did */
+    s_rcv.unconfigured = fail_ms && !ice40_is_configured();
     const recovery_action_t a = recovery_poll(&s_rcv, now, fail_ms, down_ms, &s_keep.resets);
     if (a != RECOVERY_NONE) {
         recovery_done(&s_rcv, a, now, &s_keep.resets);

@@ -66,7 +66,10 @@ gw_plan_t boot_policy_gateware_plan(uint8_t running, uint8_t embedded, int runni
                                     int configured, gw_ident_match_t boot_ident)
 {
     gw_plan_t p = { GW_ACT_NONE, -1 };
-    if (!configured) { p.boot = GW_ACT_WRITE; return p; }   /* any gateware beats none */
+    if (!configured) {   /* any gateware beats none, but do not rewrite a good image */
+        p.boot = boot_ident == GW_IDENT_SAME || boot_ident == GW_IDENT_UNKNOWN ? GW_ACT_COMPARE : GW_ACT_WRITE;
+        return p;
+    }
     if (running == 0 || embedded == 0) return p;
     const int k = (running_kind == 1 || running_kind == 2) ? running_kind : 0;
     switch (boot_ident) {

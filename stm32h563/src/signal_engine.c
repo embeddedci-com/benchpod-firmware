@@ -1162,8 +1162,12 @@ SE_COLD void signal_engine_gateware_update(void) {
         sleep_min_ms(5);
         signal_engine_refresh_version();
         if (same == 1) {
-            LOG_I("[fpga] the iCE40 boots gateware v%u, image 0 from slot gw0: recorded\n",
-                  (unsigned)signal_engine_fpga_version());
+            if (!ice40_is_configured())
+                LOG_E("[fpga] the iCE40 does not configure from an intact image: flash not rewritten\n");
+            else
+                LOG_I("[fpga] the iCE40 boots gateware v%u, image 0 from slot gw0: recorded\n",
+                      (unsigned)signal_engine_fpga_version());
+            if (!configured && ice40_is_configured()) psram_boot_selftest();
             plan.boot = GW_ACT_NONE;
         } else if (same < 0) {
             LOG_W("[fpga] could not compare the iCE40's boot image with slot gw0: left as it is\n");

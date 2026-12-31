@@ -21,6 +21,9 @@
  *      reset it comes after RECOVERY_FAIL_MS, without more reloads (the boot did one): about
  *      t0+45 s, so the pod runs again inside the 60 s of criterion B.
  *
+ * An iCE40 that is not configured at all (`unconfigured`: CDONE low) does not get better by itself
+ * or by a second reload: every wait above is then RECOVERY_DEAD_MS and there is one reload.
+ *
  * For the Ethernet link that stays down: RECOVERY_ETH_RESTART after RECOVERY_LINK_DOWN_MS (reset
  * the PHY and ask DHCP again; harmless when the cable is just out). Never an STM32 reset for it.
  *
@@ -42,6 +45,7 @@
    boot and the EMI loop's quick start after a recovery reset (EMI_TEST_RECOVERY_START_MS) have it
    running again by about t0+45 s, inside the 60 s of the lab's criterion B. (Was 30 s apart:
    the reset came at t0+70 s.) */
+#define RECOVERY_DEAD_MS             3000u    /* both waits, for an iCE40 that is not configured */
 #define RECOVERY_RELOADS_PER_EPISODE 2u
 #define RECOVERY_RELOADS_PER_HOUR    6u
 #define RECOVERY_RESETS_MAX          2u
@@ -63,6 +67,7 @@ typedef struct {
     /* set by the caller, after recovery_init */
     bool     power_cycle;          /* this pod can take RECOVERY_POWER_CYCLE now */
     bool     worked;               /* a capture succeeded since the boot */
+    bool     unconfigured;         /* the iCE40 is not configured now */
     /* captures */
     uint32_t episode_reloads;      /* reloads since the captures started failing */
     uint32_t last_reload_ms;
