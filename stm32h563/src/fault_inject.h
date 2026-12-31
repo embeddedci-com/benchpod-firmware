@@ -30,6 +30,8 @@ typedef enum {
     FI_IRQ_OFF,       /* interrupts off for good, in the hw worker */
     FI_ICE40_HOLD,    /* the iCE40 held in reset; not `once`: held again at every reload */
     FI_ADC_FAIL,      /* captures with the ADC fail in the driver, LA-only ones work */
+    FI_CAP_STUCK,     /* no capture ever finishes, the iCE40 answers; once: until it is reloaded */
+    FI_PSRAM_FLIP,    /* a flipped bit in capture data read back from the PSRAM */
     FI_BOOT_NET,      /* a crash in the net task's bring-up */
     FI_BOOT_HW,       /* a crash in the iCE40/PSRAM bring-up */
     FI_COUNT
@@ -57,6 +59,9 @@ const char *fi_name(unsigned i);
 bool fi_on(fi_id_t id);
 /* A hook that fails one operation: uses up a `once`. */
 bool fi_hit(fi_id_t id);
+/* What a `once` left behind, until its hook sees it repaired or `fault clear`. */
+void fi_latch(fi_id_t id, bool on);
+bool fi_latched(fi_id_t id);
 /* True one time when the fault begins, and one time when it ended (over, or cleared). */
 bool fi_begins(fi_id_t id);
 bool fi_ends(fi_id_t id);
@@ -84,6 +89,8 @@ static inline void fi_boot(bool power_lost) { (void)power_lost; }
 static inline void fi_boot_faults_done(void) { }
 static inline bool fi_on(fi_id_t id) { (void)id; return false; }
 static inline bool fi_hit(fi_id_t id) { (void)id; return false; }
+static inline void fi_latch(fi_id_t id, bool on) { (void)id; (void)on; }
+static inline bool fi_latched(fi_id_t id) { (void)id; return false; }
 static inline void fi_note_flash_skipped(void) { }
 static inline bool fi_pattern(void) { return false; }
 static inline void fi_worker_poll(void) { }
