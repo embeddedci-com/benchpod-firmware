@@ -171,14 +171,15 @@ class Runner:
         raise NeedsPerson("the pod does not come back: remove its power, then start again")
 
     def prepare(self, sc):
-        if sc.fresh == "reboot":
-            # The EMC test build counts its recovery resets until the power goes.
-            if self.build == "emi":
-                self.con.command("fault power-cycle", r"fault power-cycle ok")
-            else:
-                self.api.call("reboot")
-            time.sleep(3)
         try:
+            if sc.fresh == "reboot":
+                self.ready()   # after a USB fault the network is back later than the console
+                # The EMC test build counts its recovery resets until the power goes.
+                if self.build == "emi":
+                    self.con.command("fault power-cycle", r"fault power-cycle ok")
+                else:
+                    self.api.call("reboot")
+                time.sleep(3)
             return self.ready()
         except TimeoutError as e:
             print(f"    not ready ({e}): restoring")
