@@ -24,6 +24,10 @@ static const struct { const char *name; uint8_t modes; } k_faults[FI_COUNT] = {
     [FI_ADC_FAIL]   = { "adc-fail",   CAN(M_ONCE) | CAN(M_DURATION) | CAN(M_PERSISTENT) },
     [FI_CAP_STUCK]  = { "cap-stuck",  CAN(M_ONCE) | CAN(M_DURATION) | CAN(M_PERSISTENT) },
     [FI_PSRAM_FLIP] = { "psram-flip", CAN(M_ONCE) | CAN(M_DURATION) | CAN(M_PERSISTENT) },
+    [FI_ETH_MUTE]   = { "eth-mute",   CAN(M_ONCE) | CAN(M_DURATION) },
+    [FI_USB_FREEZE] = { "usb-freeze", CAN(M_ONCE) | CAN(M_DURATION) },
+    [FI_I2C_STUCK]  = { "i2c-stuck",  CAN(M_ONCE) | CAN(M_DURATION) | CAN(M_PERSISTENT) },
+    [FI_CLOCK_STOP] = { "clock-stop", CAN(M_ONCE) },
     [FI_BOOT_NET]   = { "boot-net",   CAN(M_COUNT) },
     [FI_BOOT_HW]    = { "boot-hw",    CAN(M_COUNT) },
 };
@@ -47,6 +51,7 @@ static struct {
     bool     latched;          /* fi_latch */
 } s_f[FI_COUNT];
 static uint32_t s_flash_skipped;
+static bool     s_no_delay;
 
 static uint32_t keep_check(void) {
     uint32_t h = 2166136261u;
@@ -70,6 +75,7 @@ static void end(unsigned i) {
 void fi_boot(bool power_lost) {
     memset(s_f, 0, sizeof(s_f));
     s_flash_skipped = 0;
+    s_no_delay = false;
     const bool ours = !power_lost && s_keep.magic == FI_MAGIC && s_keep.check == keep_check();
     s_keep.magic = FI_MAGIC;
     if (!ours) s_keep.pattern = 0;
@@ -132,10 +138,12 @@ const char *fi_name(unsigned i) { return i < FI_COUNT ? k_faults[i].name : ""; }
 static bool active(unsigned i) {
     if (i >= FI_COUNT || s_keep.mode[i] == M_OFF) return false;
     const int32_t in = (int32_t)(HAL_GetTick() - s_f[i].from_ms);
-    if (in < 0) return false;
+    if (in < 0) return s_no_delay;
     if (s_keep.mode[i] == M_DURATION && (uint32_t)in >= s_f[i].ms) { end(i); return false; }
     return true;
 }
+
+void fi_no_delay(void) { s_no_delay = true; }
 
 static void use_up(unsigned i) {
     if (s_keep.mode[i] != M_ONCE && s_keep.mode[i] != M_COUNT) return;

@@ -25,6 +25,7 @@
 #include "pod_policy.h"
 #include "clk_sel.h"
 #include "usb_device.h"
+#include "fault_inject.h"
 #include "net_server.h"
 #if defined(BENCHPOD_USB_HOST)
 #include "usb_host.h"
@@ -408,7 +409,7 @@ void usb_net_dev_mac(uint8_t mac[6])  { uid_mac(0x02, mac); }
 void usb_net_host_mac(uint8_t mac[6]) { uid_mac(0x06, mac); }
 
 /* ---- the usb task ----------------------------------------------------------------------- */
-void tud_mount_cb(void)   { s_mounted = true; }
+void tud_mount_cb(void)   { s_mounted = true; fi_usb_enumerated(); }
 void tud_umount_cb(void)  { s_mounted = false; }
 
 static volatile bool     s_reattach;
@@ -541,6 +542,7 @@ static void usb_task(void *arg)
         tud_task_ext(1, false);
         console_tx_pump();
         net_pump();
+        fi_usb_poll();
     }
 }
 

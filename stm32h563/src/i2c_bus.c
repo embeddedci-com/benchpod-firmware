@@ -9,6 +9,7 @@
  */
 #include "link_stats.h"
 #include "i2c_bus.h"
+#include "fault_inject.h"
 #include "clk_sel.h"
 #include "tca9554.h"
 #include "stm32h5xx_hal.h"
@@ -85,7 +86,12 @@ static void bc_set_sda(void *ctx, bool high)
     b->sda_port->BSRR = high ? (uint32_t)b->sda_pin : ((uint32_t)b->sda_pin << 16);
 }
 static bool bc_get_scl(void *ctx) { i2c_ctx_t *b = ctx; return (b->scl_port->IDR & b->scl_pin) != 0u; }
-static bool bc_get_sda(void *ctx) { i2c_ctx_t *b = ctx; return (b->sda_port->IDR & b->sda_pin) != 0u; }
+static bool bc_get_sda(void *ctx)
+{
+    i2c_ctx_t *b = ctx;
+    if (b->inst == PWR_I2C && fi_on(FI_I2C_STUCK)) return false;   /* a chip that never lets go */
+    return (b->sda_port->IDR & b->sda_pin) != 0u;
+}
 static void bc_delay(void *ctx)   { (void)ctx; busy_wait_us(5); }   /* ~100 kHz */
 
 static void i2c_pins_mode(i2c_ctx_t *b, uint32_t mode)
@@ -112,6 +118,25 @@ static bool bus_clk_enabled(i2c_ctx_t *b)
     return b->inst == I2C2 ? __HAL_RCC_I2C2_IS_CLK_ENABLED() : __HAL_RCC_I2C1_IS_CLK_ENABLED();
 }
 
+#if defined(BENCHPOD_FAULT_INJECTION)
+/* As a chip that an ESD hit left in the middle of a byte: SDA low, whatever the master does. */
+void i2c_bus_fault_hold_sda(bool low)
+{
+    i2c_ctx_t *b = &s_bus[I2C_BUS_MAIN];
+    GPIO_InitTypeDef gp = {0};
+    bus_gpio_clk_enable(b);
+    bc_set_sda(b, !low);
+    gp.Mode = low ? GPIO_MODE_OUTPUT_OD : GPIO_MODE_AF_OD;
+    gp.Pull = GPIO_NOPULL;
+    gp.Speed = GPIO_SPEED_FREQ_LOW;
+    gp.Alternate = b->af;
+    gp.Pin = b->sda_pin;
+    HAL_GPIO_Init(b->sda_port, &gp);
+}
+#else
+static inline void i2c_bus_fault_hold_sda(bool low) { (void)low; }
+#endif
+
 /* Take the pins from the peripheral, run the bus clear on them as open-drain
    GPIO, hand them back as AF4.  The caller re-inits the peripheral.
    Pins are released (ODR high) BEFORE the mode switch so there is no glitch. */
@@ -125,6 +150,7 @@ static int i2c_bus_clear_pins(i2c_ctx_t *b)
     i2c_pins_mode(b, GPIO_MODE_OUTPUT_OD);
     int rc = i2c_busclear_run(&io);
     i2c_pins_mode(b, GPIO_MODE_AF_OD);
+    if (b->inst == PWR_I2C && fi_on(FI_I2C_STUCK)) i2c_bus_fault_hold_sda(true);
     b->clear_count++;
     b->clear_last_rc = rc;
     b->clear_log_pending = true;

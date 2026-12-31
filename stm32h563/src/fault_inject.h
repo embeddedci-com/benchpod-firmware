@@ -32,6 +32,10 @@ typedef enum {
     FI_ADC_FAIL,      /* captures with the ADC fail in the driver, LA-only ones work */
     FI_CAP_STUCK,     /* no capture ever finishes, the iCE40 answers; once: until it is reloaded */
     FI_PSRAM_FLIP,    /* a flipped bit in capture data read back from the PSRAM */
+    FI_ETH_MUTE,      /* the MAC neither sends nor receives, the link stays up; once: until it is set up again */
+    FI_USB_FREEZE,    /* the console's USB endpoints answer NAK; once: until the pod enumerates again */
+    FI_I2C_STUCK,     /* SDA of the power bus (I2C1) held low; once: until a bus clear */
+    FI_CLOCK_STOP,    /* the microsecond timer behind HAL_GetTick stops, until a reset */
     FI_BOOT_NET,      /* a crash in the net task's bring-up */
     FI_BOOT_HW,       /* a crash in the iCE40/PSRAM bring-up */
     FI_COUNT
@@ -62,6 +66,8 @@ bool fi_hit(fi_id_t id);
 /* What a `once` left behind, until its hook sees it repaired or `fault clear`. */
 void fi_latch(fi_id_t id, bool on);
 bool fi_latched(fi_id_t id);
+/* The clock stopped: armed faults cannot wait for their start delay any more. */
+void fi_no_delay(void);
 /* True one time when the fault begins, and one time when it ended (over, or cleared). */
 bool fi_begins(fi_id_t id);
 bool fi_ends(fi_id_t id);
@@ -80,6 +86,11 @@ bool fi_pattern(void);
    of the iCE40/PSRAM bring-up. fault_inject_hw.c. */
 void fi_worker_poll(void);
 void fi_net_poll(void);
+/* The usb task's hook, every pass; fi_usb_enumerated when a computer configured the pod. */
+void fi_usb_poll(void);
+void fi_usb_enumerated(void);
+/* i2c_bus.c: SDA of I2C1 held low, or let go. */
+void i2c_bus_fault_hold_sda(bool low);
 /* The crash points in the bring-up. */
 void fi_boot_point(fi_id_t id);
 
@@ -95,6 +106,8 @@ static inline void fi_note_flash_skipped(void) { }
 static inline bool fi_pattern(void) { return false; }
 static inline void fi_worker_poll(void) { }
 static inline void fi_net_poll(void) { }
+static inline void fi_usb_poll(void) { }
+static inline void fi_usb_enumerated(void) { }
 static inline void fi_boot_point(fi_id_t id) { (void)id; }
 
 #endif
