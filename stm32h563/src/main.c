@@ -65,6 +65,7 @@
 #include "c3_image.h"
 #include "w25q.h"
 #include "bp_log.h"
+#include "fault_inject.h"
 
 #include <stdbool.h>
 #include <stdio.h>
@@ -117,14 +118,14 @@ static void net_task(void *arg)
         /* Stage first: anything below that crashes or hangs counts as the network's. */
         boot_guard_stage(BOOT_STAGE_NET_INIT);
         boot_guard_sub_start(BOOT_SUB_NET);
-        boot_guard_test_loop_point(BOOT_SUB_NET);   /* no-op unless `test-bootloop` armed it */
+        fi_boot_point(FI_BOOT_NET);   /* fault injection builds only (fault_inject.h), as every fi_ call */
         net_init();
         boot_guard_sub_done(BOOT_SUB_NET);
     }
     bool healthy = false;
     for (;;) {
         watchdog_heartbeat(WD_TASK_NET, "net");
-        watchdog_test_hang_point(WD_TASK_NET);   /* no-op unless `test-hang net` armed it */
+        fi_net_poll();
         if (!skip) net_poll();
         watchdog_service();   /* refresh IWDG only if ALL tasks are alive */
         /* Fifteen seconds up with every task cycling: this boot is good, so a later reset does
@@ -178,7 +179,9 @@ int main(void)
         /* "unknown" (no reset flag) is the ROM bootloader starting the app after a USB install: a
            crash or a hang always leaves a flag. Reinstalling must get a pod out of safe mode. */
         const bool installed = strcmp(why, "unknown") == 0 || fw_boot_first_trial_boot();
+        fi_boot(fault_power_lost());
         boot_guard_begin(fresh || installed, fw_boot_build_id());
+        if (boot_guard_safe_mode()) fi_boot_faults_done();
         esp_wifi_ctrl_restarts_boot(fresh);   /* C3 restart counts: kept through soft resets */
     }
     boot_guard_stage(BOOT_STAGE_EARLY_HW);
@@ -295,7 +298,8 @@ void boot_deferred_hw_init(void)
     }
     boot_guard_stage(BOOT_STAGE_HW_INIT);
     boot_guard_sub_start(BOOT_SUB_HW);
-    boot_guard_test_loop_point(BOOT_SUB_HW);   /* no-op unless `test-bootloop hw` armed it */
+    fi_boot_point(FI_BOOT_HW);
+    fi_worker_poll();       /* an iCE40 that stays stuck through a reset is stuck from here on */
     signal_engine_init();   /* SPI1 to the iCE40 */
     /* signal_engine_init pinged it for a while, so a valid bitstream has loaded by now.  An iCE40
        that did not configure (blank or partial config flash) keeps hunting the flash, driving the

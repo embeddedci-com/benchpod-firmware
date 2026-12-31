@@ -60,13 +60,6 @@ const char *boot_guard_report(void);
    "ice40/psram"; iCE40/PSRAM off` (JSON status, cloud capabilities). */
 const char *boot_guard_reason(void);
 
-/* Test the safeguard itself: make the next `boots` boots crash in `sub`'s bring-up
-   (BOOT_SUB_NET: the net task, as the byte-wise UID read did; BOOT_SUB_HW: the hw worker's
-   iCE40/PSRAM bring-up), so safe mode must engage.  Console: test-bootloop. */
-void boot_guard_arm_test_loop(uint32_t boots, uint32_t sub);
-/* Called inside `sub`'s bring-up: crashes while a test loop for `sub` is armed. */
-void boot_guard_test_loop_point(uint32_t sub);
-
 /* Deferred hardware bring-up (iCE40, PSRAM, self-test), run once on the hw worker task. */
 void boot_deferred_hw_init(void);
 /* True once boot_deferred_hw_init() has finished (never in safe mode). */

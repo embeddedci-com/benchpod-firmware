@@ -48,6 +48,8 @@ bool clock_on_hsi(void);   /* main.c */
 #include "stm32h5xx_hal.h"
 #include "dfu_boot.h"
 #include "fault.h"
+#include "fault_inject.h"
+#include "pwr_cycle.h"
 #include "watchdog.h"
 #include "die_health.h"
 #include "log_keep.h"
@@ -264,8 +266,6 @@ static void cmd_help(console_out_t out, void *ctx)
     out(ctx,
         "development build only:\r\n"
         "  uid | led <color|mask> | i2c-scan | ina | expdump   MCU id, status LED, I2C bus, INA monitors, expanders\r\n"
-        "  test-bootloop [net|hw] yes | test-hang net|hw yes | test-crash yes   prove safe mode / crash reports\r\n"
-        "  test-ice40-hold yes  hold the iCE40 in reset: the idle check reloads it by itself\r\n"
         "  psram-selftest | psram-test | psram | psram-addrtest | psram-bench [kb] | psram-clk <p> | psram-chunk <b>\r\n"
         "  cap-selftest [n] | capture-psram [n] | dualcap [an] [ln] | lastress [n]   capture-path diagnostics\r\n"
         "  spi-clk <64|128|256> | spi-diag [n] | adc-spi [n] | adcraw | flash-id | ca-damage   low-level debug\r\n"
@@ -277,6 +277,12 @@ static void cmd_help(console_out_t out, void *ctx)
     out(ctx,
         "  pka-selftest [rounds]   the PKA against software (P-256, P-384): ECDH, ECDSA, off-curve points, timings\r\n");
 #endif
+#if defined(BENCHPOD_FAULT_INJECTION)
+    out(ctx,
+        "fault injection build:\r\n"
+        "  fault [status] | fault clear | fault power-cycle | fault pattern on|off\r\n"
+        "  fault inject <name> [once|count=<n>|duration=<ms>|persistent]   fail on purpose, to test the recovery\r\n");
+#endif
 #if defined(BENCHPOD_EMI_TEST)
     out(ctx,
         "EMI test build (runs the EMC activity loop from boot):\r\n"
@@ -285,9 +291,7 @@ static void cmd_help(console_out_t out, void *ctx)
         "                                        or all three (quad-DAC boards, their default)\r\n"
         "  emi uart <1-14>|off                   NMEA at 115200 baud out of an LA pin (drives a DUT pin)\r\n"
         "  emi log [n|all]                       the run log in the W25Q: its state, and the last n records\r\n"
-        "                                        (default 20) or all of them, printed on the device log\r\n"
-        "  emi fault ice40|ice40-stuck|adc|off   test the recovery: hold the iCE40 in reset once, or after\r\n"
-        "                                        every reload and across resets (until `off` or power-off)\r\n");
+        "                                        (default 20) or all of them, printed on the device log\r\n");
 #endif
 }
 
@@ -752,6 +756,58 @@ static void con_adc_spi(int argc, char **argv, console_out_t out, void *ctx)
 }
 #endif
 
+#if defined(BENCHPOD_FAULT_INJECTION)
+static void con_fault(int argc, char **argv, console_out_t out, void *ctx)
+{
+    /* Fail on purpose to test the recovery (fault_inject.h). The runner reads these replies
+       (tools/fault/): `fault inject ok ...`, `fault error ...`, `fault active|none`. */
+    const char *sub = argc >= 2 ? argv[1] : "status";
+    char line[80];
+    if (!strcmp(sub, "inject") && argc >= 3 && argc <= 4) {
+        const char *why = fi_arm(argv[2], argc == 4 ? argv[3] : NULL);
+        if (why) {
+            op(out, ctx, "fault error %s: %s\r\n", argv[2], why);
+            return;
+        }
+        op(out, ctx, "fault inject ok %s %s in %u ms\r\n", argv[2], argc == 4 ? argv[3] : "once", FI_START_DELAY_MS);
+    } else if (!strcmp(sub, "pattern") && argc == 3 && (!strcmp(argv[2], "on") || !strcmp(argv[2], "off"))) {
+        fi_set_pattern(!strcmp(argv[2], "on"));
+        if (!fi_pattern()) (void)signal_engine_capture_test_mode(0);
+        op(out, ctx, "fault pattern ok %s\r\n", argv[2]);
+    } else if (!strcmp(sub, "clear")) {
+        fi_clear();
+        op(out, ctx, "fault clear ok\r\n");
+    } else if (!strcmp(sub, "power-cycle")) {
+        /* The end of a fault only the power ends, without a hand on the cable (digital v4). */
+        op(out, ctx, pwr_cycle_supported() ? "fault power-cycle ok\r\n" : "fault error power-cycle: this board cannot\r\n");
+        if (!pwr_cycle_supported()) return;
+        (void)target_power_enable(1, false);
+        (void)target_power_enable(2, false);
+        vTaskDelay(pdMS_TO_TICKS(100));
+        (void)pwr_cycle_now(1000);      /* does not return when the power drops */
+        op(out, ctx, "fault error power-cycle: the power did not drop\r\n");
+    } else if (!strcmp(sub, "status")) {
+        bool any = false;
+        for (unsigned i = 0; i < FI_COUNT; i++) {
+            if (!fi_describe(i, line, sizeof(line))) continue;
+            any = true;
+            op(out, ctx, "fault active %s\r\n", line);
+        }
+        if (!any) op(out, ctx, "fault none\r\n");
+        op(out, ctx, "fault ice40-flash-writes-skipped %lu\r\n", (unsigned long)fi_flash_skipped());
+        op(out, ctx, "fault boot %08lx uptime %lu pattern %s\r\n", (unsigned long)fault_boot_id(),
+           (unsigned long)HAL_GetTick(), fi_pattern() ? "on" : "off");
+        op(out, ctx, "fault reset %s crash %s\r\n", fault_last_reset_str(), fault_last_crash_str());
+        op(out, ctx, "fault safe-mode %s\r\n", boot_guard_safe_mode() ? boot_guard_reason() : "off");
+    } else {
+        op(out, ctx, "usage: fault [status] | fault clear | fault power-cycle | fault pattern on|off | fault inject <name> "
+                     "[once|count=<n>|duration=<ms>|persistent]\r\n  names:");
+        for (unsigned i = 0; i < FI_COUNT; i++) op(out, ctx, " %s", fi_name(i));
+        op(out, ctx, "\r\n");
+    }
+}
+#endif
+
 #if defined(BENCHPOD_EMI_TEST)
 static void con_emi(int argc, char **argv, console_out_t out, void *ctx)
 {
@@ -835,21 +891,13 @@ static void con_emi(int argc, char **argv, console_out_t out, void *ctx)
             op(out, ctx, "  (records printed on the device log)\r\n");
         return;
     }
-    else if (!strcmp(sub, "fault")) {
-        /* Test the recovery ladder (recovery.h) with a failure made on purpose. */
-        const char *f = argc >= 3 ? argv[2] : "";
-        if (!emi_test_fault(f)) { op(out, ctx, "usage: emi fault ice40|ice40-stuck|adc|off\r\n"); return; }
-        op(out, ctx, "  emi fault %s\r\n", f);
-        return;
-    }
     else if (strcmp(sub, "status")) {
         op(out, ctx, "usage: emi [status] | emi start | emi stop | emi mode ci|interactive|sensor|stress"
                      " | emi dac all|sine|dc|current|off | emi dac rate <Hz>|auto"
                      " | emi uart <1-14>|off | emi net <mbit>|off | emi cap both|la|adc|off"
                      " | emi readback on|off | emi adcclk fast|slow | emi adcidle on|off | emi power on|off | emi period <ms>|0"
                      " | emi defaults"
-                     " | emi log [n|all]"
-                     " | emi fault ice40|ice40-stuck|adc|off\r\n");
+                     " | emi log [n|all]\r\n");
         return;
     }
     char line[400];
@@ -934,26 +982,6 @@ static void con_uid(int argc, char **argv, console_out_t out, void *ctx)
 #endif
 
 #if !defined(BENCHPOD_RELEASE)   /* development builds only: bench diagnostics */
-static void con_test_bootloop(int argc, char **argv, console_out_t out, void *ctx)
-{
-    /* Prove the safe-mode safeguard: the next two boots crash in the net task (net) or the
-       iCE40/PSRAM bring-up (hw), the third comes up in safe mode with only that part off.
-       A power cycle then returns to normal.  `test-bootloop yes` is the net test. */
-    const char *target = argc >= 3 ? argv[1] : "net";
-    const char *confirm = argc >= 3 ? argv[2] : (argc >= 2 ? argv[1] : "");
-    uint32_t sub = !strcmp(target, "net") ? BOOT_SUB_NET
-                 : !strcmp(target, "hw")  ? BOOT_SUB_HW : 0;
-    if (!sub || strcmp(confirm, "yes")) {
-        op(out, ctx, "  test-bootloop net yes : crash the next 2 boots in the net task; the 3rd comes up in safe mode, network off\r\n");
-        op(out, ctx, "  test-bootloop hw yes  : same, in the iCE40/PSRAM bring-up; the 3rd has iCE40/PSRAM off\r\n");
-    } else {
-        boot_guard_arm_test_loop(BOOT_GUARD_SAFE_AFTER, sub);
-        op(out, ctx, "  armed: resetting now. Expect ~1 minute, then `status` shows safe mode\r\n");
-        vTaskDelay(pdMS_TO_TICKS(200));
-        NVIC_SystemReset();
-    }
-}
-
 static void con_ice40_erase(int argc, char **argv, console_out_t out, void *ctx)
 {
     /* Make this pod a new board again, to prove the blank-board gateware load: erase the
@@ -973,47 +1001,6 @@ static void con_ice40_erase(int argc, char **argv, console_out_t out, void *ctx)
         op(out, ctx, rc == 0 ? "  iCE40 config flash erased%s, iCE40 held in reset: reboot to test the blank-board path\r\n"
                              : "  ice40-erase failed%s (see device log)\r\n",
            gw0 ? " (and slot gw0)" : "");
-    }
-}
-
-static void con_test_crash(int argc, char **argv, console_out_t out, void *ctx)
-{
-    /* Prove the crash report: a real fault (UsageFault/HardFault) in the console task. */
-    if (argc < 2 || strcmp(argv[1], "yes")) {
-        op(out, ctx, "  test-crash yes : fault on purpose; the next boot reports it as the last crash\r\n");
-    } else {
-        op(out, ctx, "  crashing now\r\n");
-        vTaskDelay(pdMS_TO_TICKS(100));
-        __builtin_trap();
-    }
-}
-
-static void con_test_hang(int argc, char **argv, console_out_t out, void *ctx)
-{
-    /* Prove the watchdog report: the named task spins, the IWDG early warning records it
-       (watchdog_reset_after_s), the pod resets, and the next boot reports the stall as its last crash. */
-    int task = argc >= 2 && !strcmp(argv[1], "net") ? WD_TASK_NET
-             : argc >= 2 && !strcmp(argv[1], "hw")  ? WD_TASK_WORKER : -1;
-    if (task < 0 || argc < 3 || strcmp(argv[2], "yes")) {
-        op(out, ctx, "  test-hang net yes : hang the net task; the watchdog resets the pod in ~%u s\r\n",
-           watchdog_reset_after_s(WD_TASK_NET));
-        op(out, ctx, "  test-hang hw yes  : hang the hw worker; the watchdog resets the pod in ~%u s\r\n",
-           watchdog_reset_after_s(WD_TASK_WORKER));
-    } else {
-        watchdog_test_hang(task);
-        op(out, ctx, "  armed: the %s task hangs now\r\n", argv[1]);
-    }
-}
-
-static void con_test_ice40_hold(int argc, char **argv, console_out_t out, void *ctx)
-{
-    /* Prove the idle iCE40 check (hw_worker.c, recovery.h): hold the iCE40 in reset as an ESD
-       hit that unconfigured it would leave it; the pod reloads it from its flash by itself. */
-    if (argc < 2 || strcmp(argv[1], "yes")) {
-        op(out, ctx, "  test-ice40-hold yes : hold the iCE40 in reset; the idle check reloads it (~10 s)\r\n");
-    } else {
-        ice40_hold_off_bus();
-        op(out, ctx, "  the iCE40 is held in reset\r\n");
     }
 }
 
@@ -1681,10 +1668,6 @@ static const console_cmd_t k_console_cmds[] = {
     { "flash-ice40", con_flash_ice40 },
     { "ice40-slave-fail", con_ice40_slave_fail },
     { "ice40-erase", con_ice40_erase },
-    { "test-bootloop", con_test_bootloop },
-    { "test-crash", con_test_crash },
-    { "test-hang", con_test_hang },
-    { "test-ice40-hold", con_test_ice40_hold },
     { "ca-damage", con_ca_damage },
     { "wifi-static", con_wifi_static },
     { "esp-reset-pulse", con_esp_reset_pulse },
@@ -1696,6 +1679,9 @@ static const console_cmd_t k_console_cmds[] = {
 #endif
 #if defined(BENCHPOD_EMI_TEST)
     { "emi", con_emi },
+#endif
+#if defined(BENCHPOD_FAULT_INJECTION)
+    { "fault", con_fault },
 #endif
 };
 

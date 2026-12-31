@@ -90,7 +90,6 @@ bool ext_heat_poll(void) { return false; }
 void vref_out_poll(uint32_t now_ms) { (void)now_ms; }
 void pull_exp_poll(void) {}
 void watchdog_heartbeat(int task, const char *name) { (void)task; (void)name; }
-void watchdog_test_hang_point(int task) { (void)task; }
 void watchdog_progress(const char *what) { (void)what; }
 void boot_deferred_hw_init(void) {}
 void status_led_boot_finished(void) {}

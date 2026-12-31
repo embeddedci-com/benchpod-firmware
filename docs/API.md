@@ -7272,7 +7272,8 @@ reporting that it is not transmitting (`bridge radio not transmitting`, then `br
 `wifi_status` `bridge` shows the bridge's last boot (`boot`), the reboots the pod saw (`reboots`) and the EMC radio (`emc`). A restart because the access
 point refused the association is left out: that is the network, not the pod. The digital v3r3
 and the v4 boards have no C3. A hang of the STM32 itself is the watchdog's
-(about 30 s). The console's `emi fault` makes such failures on purpose to test it.
+(about 30 s). A build with `FAULT_INJECTION=1` can make such
+failures on purpose to test it (console `fault`, [docs/usb-serial-interface.md](usb-serial-interface.md#fault-injection-development-builds-only)).
 
 **The lab page.** The EMI build also answers HTTP on port 80 of every interface it has an address
 on: `http://<the pod's address>/` is a page for a test lab that shows the loop's state live (the

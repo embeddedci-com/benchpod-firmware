@@ -42,8 +42,6 @@ static const char *const s_names[BOOT_STAGE_COUNT] = {
 
 #define SAFE_PREFIX "safe mode: "
 
-static void boot_test_loop_end(void);
-
 static void set_failed(uint32_t n) {
     s_rec.failed = n;
     s_rec.failed_inv = ~n;
@@ -84,7 +82,6 @@ void boot_guard_begin(bool fresh_start, uint32_t build) {
                  SAFE_PREFIX "%lu failed boots in a row, the last in \"%s\"; %s off",
                  (unsigned long)failed, where, boot_policy_off_str(s_off));
         log_printf("[boot] SAFE MODE: %s\n", s_report + sizeof(SAFE_PREFIX) - 1);
-        boot_test_loop_end();   /* a test loop has done its job */
     }
 
     /* This boot counts as failed until boot_guard_healthy() says otherwise. */
@@ -149,33 +146,3 @@ bool boot_hw_ready(void) { return s_hw_ready; }
 
 /* Called by boot_deferred_hw_init() when it is done. */
 void boot_guard_set_hw_ready(void) { s_hw_ready = true; }
-
-/* ---- deliberate boot-loop test (console: test-bootloop) ----------------------------------- */
-#define BOOT_TEST_MAGIC 0x544c4f4fu   /* "TLOO" */
-static volatile uint32_t s_test_magic __attribute__((section(".noinit")));
-static volatile uint32_t s_test_left __attribute__((section(".noinit")));
-static volatile uint32_t s_test_sub __attribute__((section(".noinit")));
-
-static void boot_test_loop_end(void) {
-    s_test_magic = 0;
-    __DSB();
-}
-
-void boot_guard_arm_test_loop(uint32_t boots, uint32_t sub) {
-    s_test_left = boots;
-    s_test_sub = sub;
-    s_test_magic = BOOT_TEST_MAGIC;
-    __DSB();
-}
-
-void boot_guard_test_loop_point(uint32_t sub) {
-    if (s_test_magic != BOOT_TEST_MAGIC || s_test_sub != sub) return;
-    if (s_safe || s_test_left == 0) {   /* safe mode reached (or done): the test is over */
-        boot_test_loop_end();
-        return;
-    }
-    s_test_left--;
-    __DSB();
-    log_printf("[boot] test-bootloop: crashing on purpose (%lu more)\n", (unsigned long)s_test_left);
-    __builtin_trap();   /* a real fault, recorded like any other */
-}
