@@ -13,8 +13,6 @@
 
 /* What the writer needs: the names, a serial and the output buffers. */
 typedef struct {
-    int (*f_rng)(void *, unsigned char *, size_t);   /* internal flash: mbedtls_ctr_drbg_random */
-    void *p_rng;
     const char *subject;                              /* "CN=benchpod-xxxxxx" */
     const char *dns1, *dns2;                          /* the subject alternative names */
     const uint8_t *serial;

@@ -15,8 +15,7 @@
 #include <string.h>
 #include <time.h>
 #include <sys/time.h>
-#include "mbedtls/ctr_drbg.h"
-#include "mbedtls/entropy.h"
+#include "mbedtls_test_keys.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/sha256.h"
 #include "mbedtls/ssl.h"
@@ -26,7 +25,6 @@
 #include "mbedtls/ssl_ticket.h"
 #include "mbedtls/x509_crt.h"
 #include "mbedtls/x509_csr.h"
-#include "mbedtls/bignum.h"
 #if defined(MBEDTLS_PSA_CRYPTO_C)
 #include "psa/crypto.h"
 #endif
@@ -66,27 +64,24 @@ static int io_recv(void *c, unsigned char *b, size_t l) {
     memmove(i->p->b[d], i->p->b[d] + k, i->p->n[d] - k); i->p->n[d] -= k; return (int)k;
 }
 
-static mbedtls_ctr_drbg_context drbg;
-static mbedtls_entropy_context ent;
 typedef struct { mbedtls_x509_crt crt; mbedtls_pk_context key; } ident_t;
 
 static void make_ident(ident_t *id, const char *cn) {
-    mbedtls_x509_crt_init(&id->crt); mbedtls_pk_init(&id->key);
-    mbedtls_x509write_cert w; mbedtls_mpi serial; unsigned char buf[2048]; char subj[64];
-    mbedtls_pk_setup(&id->key, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY));
-    mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, mbedtls_pk_ec(id->key), mbedtls_ctr_drbg_random, &drbg);
-    mbedtls_x509write_crt_init(&w); mbedtls_mpi_init(&serial); mbedtls_mpi_lset(&serial, 1);
+    mbedtls_x509_crt_init(&id->crt);
+    mbedtls_x509write_cert w; unsigned char serial[1] = { 7 }; unsigned char buf[2048]; char subj[64];
+    if (test_gen_ec(&id->key, 256) != 0) { puts("keygen"); exit(1); }
+    mbedtls_x509write_crt_init(&w);
     snprintf(subj, sizeof subj, "CN=%s", cn);
     mbedtls_x509write_crt_set_subject_key(&w, &id->key); mbedtls_x509write_crt_set_issuer_key(&w, &id->key);
     mbedtls_x509write_crt_set_subject_name(&w, subj); mbedtls_x509write_crt_set_issuer_name(&w, subj);
     mbedtls_x509write_crt_set_version(&w, MBEDTLS_X509_CRT_VERSION_3);
     mbedtls_x509write_crt_set_md_alg(&w, MBEDTLS_MD_SHA256);
-    mbedtls_x509write_crt_set_serial(&w, &serial);
+    mbedtls_x509write_crt_set_serial_raw(&w, serial, sizeof serial);
     mbedtls_x509write_crt_set_validity(&w, "20260101000000", "20360101000000");
-    int n = mbedtls_x509write_crt_der(&w, buf, sizeof buf, mbedtls_ctr_drbg_random, &drbg);
+    int n = mbedtls_x509write_crt_der(&w, buf, sizeof buf);
     CHECK(n > 0, "cert write %d", n);
     mbedtls_x509_crt_parse_der(&id->crt, buf + sizeof buf - n, (size_t)n);
-    mbedtls_x509write_crt_free(&w); mbedtls_mpi_free(&serial);
+    mbedtls_x509write_crt_free(&w);
 }
 
 static void key_fp(const mbedtls_x509_crt *c, uint8_t fp[32]) {   /* as net_server.c conn_note_client_key */
@@ -105,7 +100,6 @@ static int vf(void *a, mbedtls_x509_crt *c, int d, uint32_t *f) { (void)a; (void
 static void server_setup(ident_t *srv, int use_cache, int use_tickets) {
     mbedtls_ssl_config_init(&sconf);
     mbedtls_ssl_config_defaults(&sconf, MBEDTLS_SSL_IS_SERVER, MBEDTLS_SSL_TRANSPORT_STREAM, 0);
-    mbedtls_ssl_conf_rng(&sconf, mbedtls_ctr_drbg_random, &drbg);
     mbedtls_ssl_conf_own_cert(&sconf, &srv->crt, &srv->key);
     mbedtls_ssl_conf_ca_chain(&sconf, NULL, NULL);
     mbedtls_ssl_conf_authmode(&sconf, MBEDTLS_SSL_VERIFY_OPTIONAL);
@@ -118,7 +112,7 @@ static void server_setup(ident_t *srv, int use_cache, int use_tickets) {
     (void)use_cache;   /* TLS 1.3 only: no session-id cache (lwipopts.h) */
 #endif
     if (use_tickets) {
-        mbedtls_ssl_ticket_setup(&tickets, mbedtls_ctr_drbg_random, &drbg, MBEDTLS_CIPHER_AES_256_GCM, 3600);
+        mbedtls_ssl_ticket_setup(&tickets, PSA_ALG_GCM, PSA_KEY_TYPE_AES, 256, 3600);
         mbedtls_ssl_conf_session_tickets_cb(&sconf, lan_tls_ticket_write, lan_tls_ticket_parse, &tickets);
     }
 }
@@ -147,16 +141,10 @@ static seen_t connect_once(ident_t *id, mbedtls_ssl_session *resume, mbedtls_ssl
     seen_t r = {0};
     mbedtls_ssl_config cconf; mbedtls_ssl_config_init(&cconf);
     mbedtls_ssl_config_defaults(&cconf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, 0);
-    mbedtls_ssl_conf_rng(&cconf, mbedtls_ctr_drbg_random, &drbg);
     mbedtls_ssl_conf_authmode(&cconf, MBEDTLS_SSL_VERIFY_NONE);
     if (id) mbedtls_ssl_conf_own_cert(&cconf, &id->crt, &id->key);
 #if defined(RESUME_TEST_CLIENT_TLS12)
     mbedtls_ssl_conf_max_tls_version(&cconf, MBEDTLS_SSL_VERSION_TLS1_2);
-#endif
-#if defined(MBEDTLS_SSL_PROTO_TLS1_3)
-    /* mbedTLS's TLS 1.3 client drops NewSessionTicket unless asked (Python and Go keep them). */
-    if (!release_client_hs)
-        mbedtls_ssl_conf_tls13_enable_signal_new_session_tickets(&cconf, MBEDTLS_SSL_TLS1_3_SIGNAL_NEW_SESSION_TICKETS_ENABLED);
 #endif
     pipe_t *p = calloc(1, sizeof *p); io_t ci = { p, 1 }, si = { p, 0 };
     mbedtls_ssl_context c, s; mbedtls_ssl_init(&c); mbedtls_ssl_init(&s);
@@ -185,6 +173,9 @@ static seen_t connect_once(ident_t *id, mbedtls_ssl_session *resume, mbedtls_ssl
         int rd;   /* a TLS 1.3 ticket arrives first: WANT_READ, then RECEIVED_NEW_SESSION_TICKET */
         for (int k = 0; k < 8; k++) {
             rd = mbedtls_ssl_read(&c, x, 3);
+#if !defined(NO_TICKET_SKIP)   /* the read loop of altcp_tls_mbedtls_bp.c */
+            if (rd == MBEDTLS_ERR_SSL_WANT_READ && tls13_skip_session_ticket(&c)) continue;
+#endif
             if (rd != MBEDTLS_ERR_SSL_WANT_READ && rd != MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) break;
         }
         /* the client's last flight carries the data whether or not it kept its handshake state */
@@ -330,8 +321,6 @@ int main(void) {
 #if defined(MBEDTLS_PSA_CRYPTO_C)
     if (psa_crypto_init() != PSA_SUCCESS) { puts("psa"); return 1; }
 #endif
-    mbedtls_ctr_drbg_init(&drbg); mbedtls_entropy_init(&ent);
-    if (mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &ent, NULL, 0)) { puts("drbg"); return 1; }
     run_mode("tickets+cache", 1, 1);
     long h0 = heap_live;
     run_mode("tickets", 0, 1);
@@ -355,8 +344,8 @@ int main(void) {
     CHECK(peer_saved > 300, "the certificate release freed %ld B", peer_saved);
     printf("peer certificate released: %ld B per connection (host build)\n", peer_saved);
     release_server_hs = release_peer_cert = 0;
-    /* A client that releases its state does not ask for tickets (the cloud client): the server's
-       NewSessionTicket arrives after the release and is ignored; data still flows both ways. */
+    /* A client that releases its state cannot process a ticket (the cloud client): the server's
+       NewSessionTicket arrives after the release and tls13_skip_session_ticket() drops it; data still flows both ways. */
     {
         ident_t srv, alice; make_ident(&srv, "pod"); make_ident(&alice, "alice");
         server_setup(&srv, 0, 1);

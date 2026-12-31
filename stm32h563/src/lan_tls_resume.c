@@ -1,11 +1,11 @@
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS
 #include "lan_tls_resume.h"
-#include "mbedtls/gcm.h"
 #include "mbedtls/platform.h"
 #include "mbedtls/platform_util.h"
 #include "mbedtls/ssl_cache.h"
 #include "mbedtls/ssl_ticket.h"
 #include "mbedtls/x509_crt.h"
+#include "psa/crypto.h"
 
 #include <string.h>
 
@@ -45,13 +45,18 @@ int lan_tls_cache_get(void *data, const unsigned char *session_id, size_t sessio
 #define TKT_IV_LEN  12
 #define TKT_TAG_LEN 16
 
-static unsigned char s_seal_key[32];
+static mbedtls_svc_key_id_t s_seal_key = MBEDTLS_SVC_KEY_ID_INIT;
 static int s_seal_key_ok;
 
-static int seal_key(mbedtls_ssl_ticket_context *t)
+static int seal_key(void)
 {
     if (s_seal_key_ok) return 0;
-    if (t->f_rng(t->p_rng, s_seal_key, sizeof s_seal_key) != 0) return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+    psa_key_attributes_t at = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&at, PSA_KEY_TYPE_AES);
+    psa_set_key_bits(&at, 256);
+    psa_set_key_algorithm(&at, PSA_ALG_GCM);
+    psa_set_key_usage_flags(&at, PSA_KEY_USAGE_ENCRYPT | PSA_KEY_USAGE_DECRYPT);
+    if (psa_generate_key(&at, &s_seal_key) != PSA_SUCCESS) return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
     s_seal_key_ok = 1;
     return 0;
 }
@@ -59,17 +64,14 @@ static int seal_key(mbedtls_ssl_ticket_context *t)
 static int seal(int decrypt, const unsigned char *iv, const unsigned char *aad, size_t aad_len,
                 const unsigned char *in, size_t len, unsigned char *out, unsigned char *tag)
 {
-    mbedtls_gcm_context *g = mbedtls_calloc(1, sizeof *g);   /* about 0.6 KB: not on the stack */
-    if (!g) return MBEDTLS_ERR_SSL_ALLOC_FAILED;
-    mbedtls_gcm_init(g);
-    int ret = mbedtls_gcm_setkey(g, MBEDTLS_CIPHER_ID_AES, s_seal_key, 256);
-    if (ret == 0)
-        ret = decrypt ? mbedtls_gcm_auth_decrypt(g, len, iv, TKT_IV_LEN, aad, aad_len, tag, TKT_TAG_LEN, in, out)
-                      : mbedtls_gcm_crypt_and_tag(g, MBEDTLS_GCM_ENCRYPT, len, iv, TKT_IV_LEN, aad, aad_len,
-                                                  in, out, TKT_TAG_LEN, tag);
-    mbedtls_gcm_free(g);
-    mbedtls_free(g);
-    return ret;
+    /* The tag follows the certificate in the ticket (out + len == tag when sealing, in + len == tag
+       when opening), which is how PSA wants it. */
+    size_t n = 0;
+    psa_status_t st = decrypt
+        ? psa_aead_decrypt(s_seal_key, PSA_ALG_GCM, iv, TKT_IV_LEN, aad, aad_len, in, len + TKT_TAG_LEN, out, len, &n)
+        : psa_aead_encrypt(s_seal_key, PSA_ALG_GCM, iv, TKT_IV_LEN, aad, aad_len, in, len, out, len + TKT_TAG_LEN, &n);
+    if (st == PSA_SUCCESS && (decrypt ? in + len : out + len) != tag) st = PSA_ERROR_CORRUPTION_DETECTED;
+    return (int)st;
 }
 
 int lan_tls_ticket_write(void *p_ticket, const mbedtls_ssl_session *session, unsigned char *start,
@@ -79,11 +81,10 @@ int lan_tls_ticket_write(void *p_ticket, const mbedtls_ssl_session *session, uns
     int ret;
 #if defined(MBEDTLS_SSL_PROTO_TLS1_3) && defined(MBEDTLS_SSL_KEEP_PEER_CERTIFICATE)
     if (session->tls_version == MBEDTLS_SSL_VERSION_TLS1_3 && session->peer_cert != NULL) {
-        mbedtls_ssl_ticket_context *t = p_ticket;
         const mbedtls_x509_crt *crt = session->peer_cert;
         size_t extra = 3 + TKT_IV_LEN + crt->raw.len + TKT_TAG_LEN;
         if ((size_t)(end - start) < extra) return MBEDTLS_ERR_SSL_BUFFER_TOO_SMALL;
-        if ((ret = seal_key(t)) != 0) return ret;
+        if ((ret = seal_key()) != 0) return ret;
         ret = mbedtls_ssl_ticket_write(p_ticket, session, start + 3, end - (extra - 3), &ilen, lifetime);
         if (ret != 0) return ret;
         if (ilen > 0xFFFF) return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
@@ -91,7 +92,7 @@ int lan_tls_ticket_write(void *p_ticket, const mbedtls_ssl_session *session, uns
         start[1] = (unsigned char)(ilen >> 8);
         start[2] = (unsigned char)ilen;
         unsigned char *iv = start + 3 + ilen, *ct = iv + TKT_IV_LEN, *tag = ct + crt->raw.len;
-        if (t->f_rng(t->p_rng, iv, TKT_IV_LEN) != 0) return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+        if (psa_generate_random(iv, TKT_IV_LEN) != PSA_SUCCESS) return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
         ret = seal(0, iv, start, 3 + ilen, crt->raw.p, crt->raw.len, ct, tag);
         if (ret != 0) return ret;
         *tlen = 3 + ilen + TKT_IV_LEN + crt->raw.len + TKT_TAG_LEN;

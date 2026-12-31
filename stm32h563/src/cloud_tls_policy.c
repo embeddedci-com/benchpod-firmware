@@ -1,7 +1,8 @@
 /* The certificate policy of the outbound cloud TLS client: see cloud_tls_policy.h. */
 #include "cloud_tls_policy.h"
 
-#include "mbedtls/pk.h"
+#include "mbedtls/ecp.h"          /* the curve numbers of a certificate profile */
+#include "mbedtls/private/pk_private.h" /* the key type numbers of a certificate profile */
 #include "mbedtls/ssl.h"
 
 bool cloud_tls_ecdsa_only(bool company_ca) { return !company_ca; }

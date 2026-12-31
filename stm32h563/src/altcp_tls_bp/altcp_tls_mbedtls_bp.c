@@ -94,16 +94,12 @@
 #include "altcp_tls_mbedtls_mem.h"
 
 /* @todo: which includes are really needed? */
-#include "mbedtls/entropy.h"
-#include "mbedtls/ctr_drbg.h"
-#include "mbedtls/certs.h"
 #include "mbedtls/x509.h"
 #include "mbedtls/ssl.h"
 #include "mbedtls/net_sockets.h"
 #include "mbedtls/error.h"
 #include "mbedtls/debug.h"
 #include "mbedtls/platform.h"
-#include "mbedtls/memory_buffer_alloc.h"
 #include "mbedtls/ssl_cache.h"
 #include "mbedtls/ssl_ticket.h"
 #include "altcp_tls_bp.h"
@@ -115,18 +111,6 @@
 
 #include <string.h>
 
-#ifndef ALTCP_MBEDTLS_ENTROPY_PTR
-#define ALTCP_MBEDTLS_ENTROPY_PTR   NULL
-#endif
-#ifndef ALTCP_MBEDTLS_ENTROPY_LEN
-#define ALTCP_MBEDTLS_ENTROPY_LEN   0
-#endif
-#ifndef ALTCP_MBEDTLS_RNG_FN
-#define ALTCP_MBEDTLS_RNG_FN   mbedtls_entropy_func
-#endif
-
-/* Variable prototype, the actual declaration is at the end of this file
-   since it contains pointers to static functions declared here */
 extern const struct altcp_functions altcp_mbedtls_functions;
 
 /* BenchPod: size of the records the LAN server received (tls_rec_stats.h, status lan_tls). */
@@ -153,14 +137,6 @@ struct altcp_tls_config {
   mbedtls_ssl_ticket_context ticket_ctx;
 #endif
 };
-
-/** Entropy and random generator are shared by all mbedTLS configuration */
-struct altcp_tls_entropy_rng {
-  mbedtls_entropy_context entropy;
-  mbedtls_ctr_drbg_context ctr_drbg;
-  int ref;
-};
-static struct altcp_tls_entropy_rng *altcp_tls_entropy_rng;
 
 static err_t altcp_mbedtls_lower_recv(void *arg, struct altcp_pcb *inner_conn, struct pbuf *p, err_t err);
 static err_t altcp_mbedtls_setup(void *conf, struct altcp_pcb *conn, struct altcp_pcb *inner_conn);
@@ -466,7 +442,10 @@ altcp_mbedtls_handle_rx_appldata(struct altcp_pcb *conn, altcp_mbedtls_state_t *
     }
 
     /* decrypt application data, this pulls encrypted RX data off state->rx pbuf chain */
-    ret = mbedtls_ssl_read(&state->ssl_context, (unsigned char *)buf->payload, PBUF_POOL_BUFSIZE);
+    do {
+      ret = mbedtls_ssl_read(&state->ssl_context, (unsigned char *)buf->payload, PBUF_POOL_BUFSIZE);
+      /* BenchPod: a server's session ticket is dropped (tls13_hs_free.h) */
+    } while (ret == MBEDTLS_ERR_SSL_WANT_READ && tls13_skip_session_ticket(&state->ssl_context));
     if (ret < 0) {
       if (ret == MBEDTLS_ERR_SSL_CLIENT_RECONNECT) {
         /* client is initiating a new connection using the same source port -> close connection or make handshake */
@@ -824,49 +803,6 @@ altcp_mbedtls_debug(void *ctx, int level, const char *file, int line, const char
 }
 #endif
 
-static err_t
-altcp_mbedtls_ref_entropy(void)
-{
-  LWIP_ASSERT_CORE_LOCKED();
-
-  if (!altcp_tls_entropy_rng) {
-    altcp_tls_entropy_rng = (struct altcp_tls_entropy_rng *)altcp_mbedtls_alloc_config(sizeof(struct altcp_tls_entropy_rng));
-    if (altcp_tls_entropy_rng) {
-      int ret;
-      altcp_tls_entropy_rng->ref = 1;
-      mbedtls_entropy_init(&altcp_tls_entropy_rng->entropy);
-      mbedtls_ctr_drbg_init(&altcp_tls_entropy_rng->ctr_drbg);
-      /* Seed the RNG, only once */
-      ret = mbedtls_ctr_drbg_seed(&altcp_tls_entropy_rng->ctr_drbg,
-                                  ALTCP_MBEDTLS_RNG_FN, &altcp_tls_entropy_rng->entropy,
-                                  ALTCP_MBEDTLS_ENTROPY_PTR, ALTCP_MBEDTLS_ENTROPY_LEN);
-      if (ret != 0) {
-        LWIP_DEBUGF(ALTCP_MBEDTLS_DEBUG, ("mbedtls_ctr_drbg_seed failed: %d\n", ret));
-        mbedtls_ctr_drbg_free(&altcp_tls_entropy_rng->ctr_drbg);
-        mbedtls_entropy_free(&altcp_tls_entropy_rng->entropy);
-        altcp_mbedtls_free_config(altcp_tls_entropy_rng);
-        altcp_tls_entropy_rng = NULL;
-        return ERR_ARG;
-      }
-    } else {
-      return ERR_MEM;
-    }
-  } else {
-    altcp_tls_entropy_rng->ref++;
-  }
-  return ERR_OK;
-}
-
-static void
-altcp_mbedtls_unref_entropy(void)
-{
-  LWIP_ASSERT_CORE_LOCKED();
-
-  if (altcp_tls_entropy_rng && altcp_tls_entropy_rng->ref) {
-      altcp_tls_entropy_rng->ref--;
-  }
-}
-
 /** Create new TLS configuration
  * ATTENTION: Server certificate and private key have to be added outside this function!
  */
@@ -917,17 +853,12 @@ altcp_tls_create_config(int is_server, u8_t cert_count, u8_t pkey_count, int hav
 
   mbedtls_ssl_config_init(&conf->conf);
 
-  if (altcp_mbedtls_ref_entropy() != ERR_OK) {
-    altcp_mbedtls_free_config(conf);
-    return NULL;
-  }
 
   /* Setup ssl context (@todo: what's different for a client here? -> might better be done on listen/connect) */
   ret = mbedtls_ssl_config_defaults(&conf->conf, is_server ? MBEDTLS_SSL_IS_SERVER : MBEDTLS_SSL_IS_CLIENT,
                                     MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
   if (ret != 0) {
     LWIP_DEBUGF(ALTCP_MBEDTLS_DEBUG, ("mbedtls_ssl_config_defaults failed: %d\n", ret));
-    altcp_mbedtls_unref_entropy();
     altcp_mbedtls_free_config(conf);
     return NULL;
   }
@@ -951,7 +882,6 @@ altcp_tls_create_config(int is_server, u8_t cert_count, u8_t pkey_count, int hav
 #endif
   mbedtls_ssl_conf_authmode(&conf->conf, ALTCP_MBEDTLS_AUTHMODE);
 
-  mbedtls_ssl_conf_rng(&conf->conf, mbedtls_ctr_drbg_random, &altcp_tls_entropy_rng->ctr_drbg);
 #if ALTCP_MBEDTLS_LIB_DEBUG != LWIP_DBG_OFF
   mbedtls_ssl_conf_dbg(&conf->conf, altcp_mbedtls_debug, stdout);
 #endif
@@ -974,11 +904,10 @@ altcp_tls_create_config(int is_server, u8_t cert_count, u8_t pkey_count, int hav
   if (!is_server) {
     mbedtls_ssl_conf_session_tickets(&conf->conf, MBEDTLS_SSL_SESSION_TICKETS_DISABLED);
   } else {
-  ret = mbedtls_ssl_ticket_setup(&conf->ticket_ctx, mbedtls_ctr_drbg_random, &altcp_tls_entropy_rng->ctr_drbg,
-    ALTCP_MBEDTLS_SESSION_TICKET_CIPHER, ALTCP_MBEDTLS_SESSION_TICKET_TIMEOUT_SECONDS);
+  ret = mbedtls_ssl_ticket_setup(&conf->ticket_ctx, PSA_ALG_GCM, PSA_KEY_TYPE_AES, 256,
+    ALTCP_MBEDTLS_SESSION_TICKET_TIMEOUT_SECONDS);
   if (ret) {
     LWIP_DEBUGF(ALTCP_MBEDTLS_DEBUG, ("mbedtls_ssl_ticket_setup failed: %d\n", ret));
-    altcp_mbedtls_unref_entropy();
     altcp_mbedtls_free_config(conf);
     return NULL;
   }
@@ -1215,20 +1144,12 @@ altcp_tls_free_config(struct altcp_tls_config *conf)
   mbedtls_ssl_ticket_free(&conf->ticket_ctx);   /* BenchPod: upstream never freed it */
 #endif
   altcp_mbedtls_free_config(conf);
-  altcp_mbedtls_unref_entropy();
 }
 
+/* Mbed TLS 4.x: the PSA core owns the one random generator (mbedtls_port.c), nothing to free here. */
 void
 altcp_tls_free_entropy(void)
 {
-  LWIP_ASSERT_CORE_LOCKED();
-
-  if (altcp_tls_entropy_rng && altcp_tls_entropy_rng->ref == 0) {
-    mbedtls_ctr_drbg_free(&altcp_tls_entropy_rng->ctr_drbg);
-    mbedtls_entropy_free(&altcp_tls_entropy_rng->entropy);
-    altcp_mbedtls_free_config(altcp_tls_entropy_rng);
-    altcp_tls_entropy_rng = NULL;
-  }
 }
 
 /* "virtual" functions */

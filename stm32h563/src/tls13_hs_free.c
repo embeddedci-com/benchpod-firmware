@@ -4,7 +4,7 @@
 #include "mbedtls/platform.h"
 #include "mbedtls/x509_crt.h"
 
-/* Library-private (ssl_misc.h) but a normal external symbol of mbedTLS 3.6; the same trick as
+/* Library-private (ssl_misc.h) but a normal external symbol (checked with 4.3.0); the same trick as
    mbedtls_ssl_flush_output in config/mbedtls/ssl_internal.h. */
 void mbedtls_ssl_handshake_free(mbedtls_ssl_context *ssl);
 
@@ -32,5 +32,18 @@ void tls13_handshake_release(mbedtls_ssl_context *ssl)
     ssl->handshake = NULL;
 #else
     (void)ssl;
+#endif
+}
+
+bool tls13_skip_session_ticket(mbedtls_ssl_context *ssl)
+{
+#if defined(MBEDTLS_SSL_PROTO_TLS1_3) && defined(MBEDTLS_SSL_SESSION_TICKETS)
+    if (ssl == NULL || ssl->handshake != NULL || ssl->state != MBEDTLS_SSL_TLS1_3_NEW_SESSION_TICKET) return false;
+    ssl->keep_current_message = 0;                /* the next read consumes the message */
+    ssl->state = MBEDTLS_SSL_HANDSHAKE_OVER;
+    return true;
+#else
+    (void)ssl;
+    return false;
 #endif
 }

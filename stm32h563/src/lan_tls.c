@@ -18,11 +18,8 @@
 
 #include "lwip/altcp_tls.h"
 
-#include "mbedtls/ctr_drbg.h"
-#include "mbedtls/entropy.h"
-#include "mbedtls/ecp.h"
-#include "mbedtls/oid.h"
 #include "mbedtls/pk.h"
+#include "psa/crypto.h"
 #include "mbedtls/sha256.h"
 #include "mbedtls/x509_crt.h"
 
@@ -111,27 +108,6 @@ void lan_tls_get_info(lan_tls_info_t *out)
 
 /* ---- helpers ------------------------------------------------------------------------------- */
 
-/* A DRBG seeded from the TRNG, for key generation, signing and the pair check. */
-typedef struct {
-    mbedtls_entropy_context  ent;
-    mbedtls_ctr_drbg_context drbg;
-} rng_t;
-
-static int rng_open(rng_t *r)
-{
-    mbedtls_entropy_init(&r->ent);
-    mbedtls_ctr_drbg_init(&r->drbg);
-    static const char pers[] = "benchpod-lan-tls";
-    return mbedtls_ctr_drbg_seed(&r->drbg, mbedtls_entropy_func, &r->ent,
-                                 (const unsigned char *)pers, sizeof(pers) - 1);
-}
-
-static void rng_close(rng_t *r)
-{
-    mbedtls_ctr_drbg_free(&r->drbg);
-    mbedtls_entropy_free(&r->ent);
-}
-
 static void pod_name(char out[24])
 {
     char id[DEVICE_ID_SHORT_LEN + 1];
@@ -140,16 +116,25 @@ static void pod_name(char out[24])
 }
 
 /* The info for a parsed leaf certificate and key. */
+static bool key_is_ec(const mbedtls_pk_context *k)
+{
+    return mbedtls_pk_can_do_psa(k, PSA_ALG_ECDSA(PSA_ALG_ANY_HASH), PSA_KEY_USAGE_VERIFY_HASH) == 1;
+}
+static bool key_is_rsa(const mbedtls_pk_context *k)
+{
+    return mbedtls_pk_can_do_psa(k, PSA_ALG_RSA_PKCS1V15_SIGN(PSA_ALG_ANY_HASH), PSA_KEY_USAGE_VERIFY_HASH) == 1;
+}
+
 static void info_from(lan_tls_info_t *in, const mbedtls_x509_crt *crt, const mbedtls_pk_context *key,
                       uint8_t origin)
 {
     memset(in, 0, sizeof(*in));
     in->ready = true;
     snprintf(in->origin, sizeof(in->origin), "%s", origin == ORIGIN_GENERATED ? "generated" : "user");
-    if (mbedtls_pk_get_type(key) == MBEDTLS_PK_ECKEY || mbedtls_pk_get_type(key) == MBEDTLS_PK_ECDSA)
+    if (key_is_ec(key))
         snprintf(in->key, sizeof(in->key), "EC P-%u", (unsigned)mbedtls_pk_get_bitlen(key));
     else
-        snprintf(in->key, sizeof(in->key), "%s %u", mbedtls_pk_get_name(key), (unsigned)mbedtls_pk_get_bitlen(key));
+        snprintf(in->key, sizeof(in->key), "RSA %u", (unsigned)mbedtls_pk_get_bitlen(key));
     if (mbedtls_x509_dn_gets(in->subject, sizeof(in->subject), &crt->subject) < 0) in->subject[0] = '\0';
     for (const mbedtls_x509_sequence *s = &crt->subject_alt_names; s && s->buf.p && in->nsan < 3; s = s->next) {
         mbedtls_x509_subject_alternative_name san;
@@ -176,24 +161,20 @@ static const char *check_pair(const char *key, size_t key_len, const char *cert,
 {
     mbedtls_x509_crt crt;
     mbedtls_pk_context pk;
-    rng_t r;
     mbedtls_x509_crt_init(&crt);
     mbedtls_pk_init(&pk);
     const char *why = NULL;
-    if (rng_open(&r) != 0) { rng_close(&r); return "no random numbers"; }
     if (mbedtls_x509_crt_parse(&crt, (const unsigned char *)cert, cert_len) != 0)
         why = "the certificate does not parse";
-    else if (mbedtls_pk_parse_key(&pk, (const unsigned char *)key, key_len, NULL, 0,
-                                  mbedtls_ctr_drbg_random, &r.drbg) != 0)
+    else if (mbedtls_pk_parse_key(&pk, (const unsigned char *)key, key_len, NULL, 0) != 0)
         why = "the private key does not parse";
-    else if (!mbedtls_pk_can_do(&pk, MBEDTLS_PK_ECDSA) && !mbedtls_pk_can_do(&pk, MBEDTLS_PK_RSA))
+    else if (!key_is_ec(&pk) && !key_is_rsa(&pk))
         why = "the key must be EC or RSA";
-    else if (mbedtls_pk_check_pair(&crt.pk, &pk, mbedtls_ctr_drbg_random, &r.drbg) != 0)
+    else if (mbedtls_pk_check_pair(&crt.pk, &pk) != 0)
         why = "the private key does not match the certificate";
     if (!why && info) info_from(info, &crt, &pk, origin);
     mbedtls_x509_crt_free(&crt);
     mbedtls_pk_free(&pk);
-    rng_close(&r);
     return why;
 }
 
@@ -361,19 +342,16 @@ static const char *generate_pem(char *key_pem, char *crt_pem, char *why, size_t 
     pod_name(name);
     snprintf(cn, sizeof(cn), "CN=%s", name);
     snprintf(local, sizeof(local), "%s.local", name);
-    rng_t r;
     TickType_t t0 = xTaskGetTickCount();
-    if (rng_open(&r) != 0) { rng_close(&r); return "the random generator failed"; }
     uint8_t serial[8];
     const char *ret = NULL;
-    if (mbedtls_ctr_drbg_random(&r.drbg, serial, sizeof(serial)) != 0) ret = "the random generator failed";
+    if (psa_generate_random(serial, sizeof(serial)) != PSA_SUCCESS) ret = "the random generator failed";
     if (!ret) {
         serial[0] = (uint8_t)((serial[0] & 0x7Fu) | 0x40u);   /* positive, full length */
-        lan_cert_args_t a = { mbedtls_ctr_drbg_random, &r.drbg, cn, name, local, serial, sizeof(serial),
+        lan_cert_args_t a = { cn, name, local, serial, sizeof(serial),
                               key_pem, KEY_PEM_MAX, crt_pem, CRT_PEM_MAX };
         if (lan_cert_make(&a, why, why_cap) != 0) ret = why;
     }
-    rng_close(&r);
     if (!ret)
         log_printf("[tls] generated an EC P-256 key and a certificate for %s in %lu ms\n", name,
                    (unsigned long)((xTaskGetTickCount() - t0) * portTICK_PERIOD_MS));

@@ -20,13 +20,13 @@
 #include <string.h>
 #include <time.h>
 #include <sys/time.h>
-#include "mbedtls/ctr_drbg.h"
-#include "mbedtls/entropy.h"
+#include "mbedtls_test_keys.h"
+#include "mbedtls/ecp.h"
+#include "mbedtls/private/pk_private.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/ssl.h"
 #include "mbedtls/x509_crt.h"
 #include "mbedtls/sha256.h"
-#include "mbedtls/bignum.h"
 #if defined(MBEDTLS_PSA_CRYPTO_C)
 #include "psa/crypto.h"
 #endif
@@ -46,8 +46,6 @@ mbedtls_ms_time_t mbedtls_ms_time(void) {
     struct timeval tv; gettimeofday(&tv, NULL); return (mbedtls_ms_time_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
 }
 
-static mbedtls_ctr_drbg_context drbg;
-static mbedtls_entropy_context ent;
 
 /* A throwaway RSA-2048 test key (openssl genrsa), used for every RSA certificate below. */
 static const char rsa_key_pem[] =
@@ -86,37 +84,34 @@ typedef struct {
 } ident_t;
 
 static void gen_ec(mbedtls_pk_context *k, mbedtls_ecp_group_id g) {
-    mbedtls_pk_init(k);
-    mbedtls_pk_setup(k, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY));
-    CHECK(mbedtls_ecp_gen_key(g, mbedtls_pk_ec(*k), mbedtls_ctr_drbg_random, &drbg) == 0, "ec keygen");
+    CHECK(test_gen_ec(k, g == MBEDTLS_ECP_DP_SECP384R1 ? 384 : 256) == 0, "ec keygen");
 }
 static void load_rsa(mbedtls_pk_context *k) {
     mbedtls_pk_init(k);
-    int rc = mbedtls_pk_parse_key(k, (const unsigned char *)rsa_key_pem, sizeof(rsa_key_pem), NULL, 0,
-                                  mbedtls_ctr_drbg_random, &drbg);
+    int rc = mbedtls_pk_parse_key(k, (const unsigned char *)rsa_key_pem, sizeof(rsa_key_pem), NULL, 0);
     CHECK(rc == 0, "rsa key parse: -0x%04x", -rc);
 }
 
 /* Make certificate `subject` for the key `id->key`, signed by `issuer_key` as `issuer` with `md`. */
 static void issue(ident_t *id, const char *subject, const char *issuer, mbedtls_pk_context *issuer_key,
                   mbedtls_md_type_t md, int ca) {
-    mbedtls_x509write_cert w; mbedtls_mpi serial; unsigned char buf[2048]; char s[64], i[64];
+    mbedtls_x509write_cert w; unsigned char serial[1] = { 7 }; unsigned char buf[2048]; char s[64], i[64];
     snprintf(id->subject, sizeof id->subject, "%s", subject);
     snprintf(s, sizeof s, "CN=%s", subject); snprintf(i, sizeof i, "CN=%s", issuer);
-    mbedtls_x509write_crt_init(&w); mbedtls_mpi_init(&serial); mbedtls_mpi_lset(&serial, 7);
+    mbedtls_x509write_crt_init(&w);
     mbedtls_x509write_crt_set_subject_key(&w, &id->key);
     mbedtls_x509write_crt_set_issuer_key(&w, issuer_key);
     mbedtls_x509write_crt_set_subject_name(&w, s);
     mbedtls_x509write_crt_set_issuer_name(&w, i);
     mbedtls_x509write_crt_set_version(&w, MBEDTLS_X509_CRT_VERSION_3);
     mbedtls_x509write_crt_set_md_alg(&w, md);
-    mbedtls_x509write_crt_set_serial(&w, &serial);
+    mbedtls_x509write_crt_set_serial_raw(&w, serial, sizeof serial);
     mbedtls_x509write_crt_set_validity(&w, "20260101000000", "20360101000000");
     mbedtls_x509write_crt_set_basic_constraints(&w, ca, -1);
-    int n = mbedtls_x509write_crt_der(&w, buf, sizeof buf, mbedtls_ctr_drbg_random, &drbg);
+    int n = mbedtls_x509write_crt_der(&w, buf, sizeof buf);
     CHECK(n > 0, "cert write %d", n);
     if (n > 0) { memcpy(id->der, buf + sizeof buf - n, (size_t)n); id->der_len = (size_t)n; }
-    mbedtls_x509write_crt_free(&w); mbedtls_mpi_free(&serial);
+    mbedtls_x509write_crt_free(&w);
 }
 
 static void add(mbedtls_x509_crt *chain, const ident_t *id) {
@@ -186,8 +181,8 @@ static void test_builtin_roots(void) {
             CHECK(n < 3 && strstr(subj, want[n].cn) != NULL, "root %d subject %s", n, subj);
             n++;
             CHECK(mbedtls_pk_get_type(&c->pk) == MBEDTLS_PK_ECKEY, "root %d is an EC key", n);
-            mbedtls_ecp_group_id g = mbedtls_pk_ec(c->pk)->grp.id;
-            CHECK(g == MBEDTLS_ECP_DP_SECP256R1 || g == MBEDTLS_ECP_DP_SECP384R1, "root %d curve", n);
+            size_t bits = mbedtls_pk_get_bitlen(&c->pk);
+            CHECK(c->pk.MBEDTLS_PRIVATE(ec_family) == PSA_ECC_FAMILY_SECP_R1 && (bits == 256 || bits == 384), "root %d curve", n);
             uint32_t flags = 0;
             mbedtls_x509_crt one; mbedtls_x509_crt_init(&one);
             mbedtls_x509_crt_parse_der(&one, c->raw.p, c->raw.len);
@@ -272,7 +267,6 @@ static hs_t handshake(mbedtls_ssl_config *sconf, mbedtls_x509_crt *trust, int re
     hs_t r = {0};
     mbedtls_ssl_config cconf; mbedtls_ssl_config_init(&cconf);
     mbedtls_ssl_config_defaults(&cconf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
-    mbedtls_ssl_conf_rng(&cconf, mbedtls_ctr_drbg_random, &drbg);
     mbedtls_ssl_conf_authmode(&cconf, MBEDTLS_SSL_VERIFY_REQUIRED);   /* a refusal ends the handshake */
     mbedtls_ssl_conf_ca_chain(&cconf, trust, NULL);
     if (restricted) {
@@ -329,7 +323,6 @@ static void test_handshakes(int tls12) {
     for (int i = 0; i < 3; i++) {
         mbedtls_ssl_config_init(cfgs[i]);
         mbedtls_ssl_config_defaults(cfgs[i], MBEDTLS_SSL_IS_SERVER, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
-        mbedtls_ssl_conf_rng(cfgs[i], mbedtls_ctr_drbg_random, &drbg);
     }
     mbedtls_ssl_conf_own_cert(&ec_srv, &ecchain, &ecleaf.key);
     mbedtls_ssl_conf_own_cert(&rsa_srv, &rsachain, &rsaleaf.key);
@@ -363,8 +356,6 @@ int main(void) {
 #if defined(MBEDTLS_PSA_CRYPTO_C)
     if (psa_crypto_init() != PSA_SUCCESS) { puts("psa"); return 1; }
 #endif
-    mbedtls_ctr_drbg_init(&drbg); mbedtls_entropy_init(&ent);
-    if (mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &ent, NULL, 0)) { puts("drbg"); return 1; }
     test_decision();
     test_builtin_roots();
     test_profile();

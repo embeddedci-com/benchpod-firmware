@@ -1309,8 +1309,6 @@ void net_init(void)
     s_net_task = xTaskGetCurrentTaskHandle();                         /* net_call_sync */
     for (int i = 0; i < NET_MAX_CONN; i++) s_nodelay_req[i] = -1;   /* -1 = no pending toggle */
 
-    /* Route mbedTLS allocation to the FreeRTOS heap before any TLS work (the
-       outbound WSS cloud client uses it). */
     mbedtls_port_init();
 
     lwip_init();

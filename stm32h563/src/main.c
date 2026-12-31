@@ -66,6 +66,7 @@
 #include "w25q.h"
 #include "bp_log.h"
 #include "fault_inject.h"
+#include "mbedtls_port.h"
 
 #include <stdbool.h>
 #include <stdio.h>
@@ -250,6 +251,8 @@ int main(void)
     device_identity_init(); /* Ed25519 identity (internal flash + RNG) */
     boot_guard_stage(BOOT_STAGE_USB);
     MX_USB_DEVICE_Init();   /* USB-CDC virtual COM port */
+
+    mbedtls_crypto_init();  /* before any task: the hw worker parses the company CA early (mbedtls_port.h) */
 
     /* The net task runs the lwIP poll loop AND the mbedTLS handshakes (the outbound WSS cloud
        client and the LAN TLS server). It has 10 KB (16 KB up to 4.0.9): `status` stacks.net has

@@ -1,20 +1,17 @@
 /*
  * pka_ecc.c - the STM32H563 PKA behind mbedTLS elliptic-curve math (see pka_ecc.h).
  *
- * Which mbedTLS entry points the TLS 1.3 path reaches (mbedTLS 3.6.8, library/):
- *   ECDHE key generation   psa_crypto_ecp.c: mbedtls_psa_ecp_export_public_key and
- *                          mbedtls_psa_ecp_load_public_part -> mbedtls_ecp_mul (k*G)
- *   ECDH shared secret     psa_crypto_ecp.c: mbedtls_psa_key_agreement_ecdh -> mbedtls_ecdh_calc_secret
- *                          -> ecdh.c: ecdh_compute_shared_restartable -> mbedtls_ecp_mul_restartable
- *   ECDSA sign (random k)  pk_wrap.c -> mbedtls_ecdsa_write_signature -> ecdsa.c:
- *                          mbedtls_ecdsa_sign_restartable -> mbedtls_ecp_mul_restartable (k*G); the
- *                          rest of a signature (k^-1, r*d) is a few modular operations in software
- *   ECDSA verify           x509 chain and CertificateVerify -> mbedtls_ecdsa_read_signature ->
- *                          mbedtls_ecdsa_verify, replaced here (MBEDTLS_ECDSA_VERIFY_ALT) so the PKA
- *                          does the whole verification in one operation
- * Every caller above is in another object file than ecp.c, so the linker wraps the two scalar
- * multiplication entry points (-Wl,--wrap=mbedtls_ecp_mul, --wrap=mbedtls_ecp_mul_restartable).
- * Intra-ecp.c callers (mbedtls_ecp_gen_keypair, used only for a new certificate key) stay software.
+ * Which entry points the TLS 1.3 path reaches (TF-PSA-Crypto 1.3.0, drivers/builtin/src/, all from
+ * psa_crypto_ecp.c):
+ *   ECDHE key generation, public key  mbedtls_ecp_mul (k*G)
+ *   ECDH shared secret                mbedtls_ecp_mul
+ *   ECDSA sign (random k)             ecdsa.c: mbedtls_ecp_mul_restartable or mbedtls_ecp_mul (k*G);
+ *                                     the rest of a signature is a few modular operations
+ *   ECDSA verify                      mbedtls_ecdsa_verify, replaced as a whole here, so the PKA does
+ *                                     the verification in one operation
+ * Every caller above is in another object file than the function, so the linker wraps the three
+ * (-Wl,--wrap=mbedtls_ecp_mul, mbedtls_ecp_mul_restartable, mbedtls_ecdsa_verify). Calls inside
+ * ecp.c stay software. tools/check_pka_wrap.py fails the build when a wrap is not in the image.
  *
  * Security:
  *   - the peer's public point is checked with mbedtls_ecp_check_pubkey (on the curve, in range)
@@ -235,9 +232,11 @@ int __wrap_mbedtls_ecp_mul_restartable(mbedtls_ecp_group *grp, mbedtls_ecp_point
     return pka_mul(grp, R, m, P, nb);
 }
 
-/* ---- ECDSA verification (MBEDTLS_ECDSA_VERIFY_ALT): replaces mbedtls_ecdsa_verify ---- */
+/* ---- ECDSA verification: replaces mbedtls_ecdsa_verify (--wrap) ---- */
 
-int mbedtls_ecdsa_verify(mbedtls_ecp_group *grp, const unsigned char *buf, size_t blen,
+int __wrap_mbedtls_ecdsa_verify(mbedtls_ecp_group *grp, const unsigned char *buf, size_t blen,
+                                const mbedtls_ecp_point *Q, const mbedtls_mpi *r, const mbedtls_mpi *s);
+int __wrap_mbedtls_ecdsa_verify(mbedtls_ecp_group *grp, const unsigned char *buf, size_t blen,
                          const mbedtls_ecp_point *Q, const mbedtls_mpi *r, const mbedtls_mpi *s)
 {
     int ret;
