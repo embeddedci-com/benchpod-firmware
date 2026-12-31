@@ -309,7 +309,9 @@ class Runner:
             "refused": sum(c["verdict"] == "refused" for c in caps if c["end_s"] > 0),
             "wrong_data": sum(c["verdict"] == "wrong" for c in caps if c["end_s"] > 0),
             # A skipped write counts as a reflash too when it was one of a whole image.
-            "flash_writes": max(switch.get("reflashes", 0), int(skipped[1]) if skipped else 0),
+            # The pod counts since its last boot, so the log has those of the boots before.
+            "flash_writes": max(switch.get("reflashes", 0), int(skipped[1]) if skipped else 0,
+                                sum("config flash skipped" in x for t, x in log if t > 0)),
             "person": False, "restored_by": "",
             "captures": caps, "log": [f"{t:8.2f} {x}" for t, x in log],
         }
