@@ -1,6 +1,6 @@
 # Mbed TLS 4.x on the pod
 
-The pod runs Mbed TLS 4.3.0 plus one commit of ours, with an unchanged TF-PSA-Crypto 1.3.0 (its submodule,
+The pod runs Mbed TLS 4.3.0 plus the three commits of our fork (below), with an unchanged TF-PSA-Crypto 1.3.0 (its submodule,
 all the cryptography). The 3.6 branch is maintained until March 2027.
 
 ## Post-quantum key exchange
@@ -29,6 +29,23 @@ task's stack had 6,024 B left. The hardware suite (hwe2e) passes, 79 tests, with
 - `config/mbedtls/*.h` and `loader/include/`: small headers for what 4.x moved to `mbedtls/private/` and we
   still call: SHA-256 (hashing before the crypto core runs, and in the boot loader), the bignum and EC
   functions behind the PKA (`src/pka_ecc.c`), MD5 (the ESP32-C3 ROM loader). Check them at every bump.
+
+## Our fork
+
+[embeddedci-com/mbedtls](https://github.com/embeddedci-com/mbedtls), branch `embeddedci-<version>`: the release tag
+and a few commits. `test_tls_hybrid` has a test for each. For a new release, rebase them on its tag and drop
+what it already has.
+
+| Commit | Why |
+|---|---|
+| Hybrid key exchange X25519MLKEM768 | Not in Mbed TLS yet |
+| [#10579](https://github.com/Mbed-TLS/mbedtls/pull/10579) (open, approved upstream) | A ClientHello with the same extension twice is refused, not parsed twice. Anyone on the LAN can send one |
+| [#11126](https://github.com/Mbed-TLS/mbedtls/pull/11126) (open, not reviewed upstream) | A server chain that ends in a certificate of an unknown algorithm no longer fails the handshake: one such certificate from Cloudflare would cut every pod off the cloud |
+
+Open and merged pull requests of both projects were read on 2026-12-31. Of what else touches our code: merged
+[TF-PSA-Crypto#960](https://github.com/Mbed-TLS/TF-PSA-Crypto/pull/960) wipes a freed buffer of the ECDSA signature
+math, and comes with the next release. The remaining TLS 1.3 ones correct alerts or refuse malformed messages
+that already end the connection.
 
 ## What differs from 3.6
 

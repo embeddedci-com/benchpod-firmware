@@ -481,8 +481,9 @@ endif
 # Off by default (it was on in every development build until 2026-11-30).
 PKA ?= 1
 # MLKEM=1 (default): TLS offers and accepts the hybrid post-quantum key exchange X25519MLKEM768 first
-# (src/mlkem768.c, docs/design/post-quantum.md). MLKEM=0 is the build without it.
-MLKEM ?= 1
+# (src/mlkem768.c, docs/design/post-quantum.md). MLKEM=0 is the build without it, and the default with
+# TLS12=1: a development build with both does not fit in flash.
+MLKEM ?= $(if $(filter 1,$(TLS12)),0,1)
 ifeq ($(MLKEM),1)
 DEFS      += -DBENCHPOD_MLKEM=1
 C_SOURCES += src/mlkem768.c
