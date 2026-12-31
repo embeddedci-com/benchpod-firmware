@@ -810,7 +810,7 @@ build/test_lan_tls_resume_tls12: $(LANTLSRESUME_SRCS) build/mbedtls_bench12/libm
 
 # The cloud client's certificate policy against a real mbedTLS server, with the pod's own
 # configuration (as the LAN TLS resume test): TLS 1.3, and TLS 1.2 as well in the TLS12=1 build.
-CLOUDTLSPOL_SRCS := test_cloud_tls_policy.c ../src/cloud_tls_policy.c ../src/cloud_ca.c
+CLOUDTLSPOL_SRCS := test_cloud_tls_policy.c ../src/cloud_tls_policy.c ../src/cloud_ca.c ../src/lan_cert_writer.c
 
 build/test_cloud_tls_policy: $(CLOUDTLSPOL_SRCS) build/mbedtls_bench/libmbedtls_bench.a
 	@mkdir -p build

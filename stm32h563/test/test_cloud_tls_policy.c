@@ -21,6 +21,8 @@
 #include <time.h>
 #include <sys/time.h>
 #include "mbedtls_test_keys.h"
+#include "../src/lan_key_kind.h"
+#include "../src/lan_cert.h"
 #include "mbedtls/ecp.h"
 #include "mbedtls/private/pk_private.h"
 #include "mbedtls/pk.h"
@@ -352,9 +354,28 @@ static void test_handshakes(int tls12) {
     mbedtls_pk_free(&ecroot.key); mbedtls_pk_free(&ecleaf.key); mbedtls_pk_free(&rsaroot.key); mbedtls_pk_free(&rsaleaf.key);
 }
 
+/* The pod's own certificate (lan_cert_writer.c), and what lan_tls.c asks of a stored one at every boot. */
+static void lan_cert_roundtrip(void) {
+    static const uint8_t serial[8] = { 0x41, 1, 2, 3, 4, 5, 6, 7 };
+    char key[300], crt[1200];
+    lan_cert_args_t a = { "CN=benchpod-test", "benchpod-test", "benchpod-test.local", serial, sizeof serial,
+                          key, sizeof key, crt, sizeof crt };
+    CHECK(lan_cert_write(&a) == 0, "the pod's certificate is written");
+    mbedtls_x509_crt c; mbedtls_x509_crt_init(&c);
+    mbedtls_pk_context k, r; mbedtls_pk_init(&k);
+    CHECK(mbedtls_x509_crt_parse(&c, (const unsigned char *)crt, strlen(crt) + 1) == 0, "it parses");
+    CHECK(mbedtls_pk_parse_key(&k, (const unsigned char *)key, strlen(key) + 1, NULL, 0) == 0, "its key parses");
+    CHECK(mbedtls_pk_check_pair(&c.pk, &k) == 0, "they belong together");
+    CHECK(lan_key_is_ec(&k) && !lan_key_is_rsa(&k) && lan_key_is_ec(&c.pk), "an EC key");
+    load_rsa(&r);
+    CHECK(lan_key_is_rsa(&r) && !lan_key_is_ec(&r), "an RSA key");
+    mbedtls_pk_free(&r); mbedtls_pk_free(&k); mbedtls_x509_crt_free(&c);
+}
+
 int main(void) {
 #if defined(MBEDTLS_PSA_CRYPTO_C)
     if (psa_crypto_init() != PSA_SUCCESS) { puts("psa"); return 1; }
+    lan_cert_roundtrip();
 #endif
     test_decision();
     test_builtin_roots();

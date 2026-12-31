@@ -12,6 +12,7 @@
 #include "bp_log.h"
 #include "hw_worker.h"
 #include "lan_cert.h"
+#include "lan_key_kind.h"
 #include "xip_image.h"
 #include "xip_session.h"
 #include "command_handler_internal.h"   /* bus_busy_reason */
@@ -116,22 +117,13 @@ static void pod_name(char out[24])
 }
 
 /* The info for a parsed leaf certificate and key. */
-static bool key_is_ec(const mbedtls_pk_context *k)
-{
-    return mbedtls_pk_can_do_psa(k, PSA_ALG_ECDSA(PSA_ALG_ANY_HASH), PSA_KEY_USAGE_VERIFY_HASH) == 1;
-}
-static bool key_is_rsa(const mbedtls_pk_context *k)
-{
-    return mbedtls_pk_can_do_psa(k, PSA_ALG_RSA_PKCS1V15_SIGN(PSA_ALG_ANY_HASH), PSA_KEY_USAGE_VERIFY_HASH) == 1;
-}
-
 static void info_from(lan_tls_info_t *in, const mbedtls_x509_crt *crt, const mbedtls_pk_context *key,
                       uint8_t origin)
 {
     memset(in, 0, sizeof(*in));
     in->ready = true;
     snprintf(in->origin, sizeof(in->origin), "%s", origin == ORIGIN_GENERATED ? "generated" : "user");
-    if (key_is_ec(key))
+    if (lan_key_is_ec(key))
         snprintf(in->key, sizeof(in->key), "EC P-%u", (unsigned)mbedtls_pk_get_bitlen(key));
     else
         snprintf(in->key, sizeof(in->key), "RSA %u", (unsigned)mbedtls_pk_get_bitlen(key));
@@ -168,7 +160,7 @@ static const char *check_pair(const char *key, size_t key_len, const char *cert,
         why = "the certificate does not parse";
     else if (mbedtls_pk_parse_key(&pk, (const unsigned char *)key, key_len, NULL, 0) != 0)
         why = "the private key does not parse";
-    else if (!key_is_ec(&pk) && !key_is_rsa(&pk))
+    else if (!lan_key_is_ec(&pk) && !lan_key_is_rsa(&pk))
         why = "the key must be EC or RSA";
     else if (mbedtls_pk_check_pair(&crt.pk, &pk) != 0)
         why = "the private key does not match the certificate";
