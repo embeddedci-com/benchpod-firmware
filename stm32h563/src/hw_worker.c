@@ -580,21 +580,17 @@ static bool ice40_idle_reload(uint32_t now) {
    capture engine, which a reload frees, from a dead ADC, which it does not. Not while something
    runs or an output is held: a reload would drop it. */
 static void capture_stuck_check(uint32_t now) {
-    static bool s_stuck;
-    if (signal_engine_take_capture_stuck()) s_stuck = true;
-    if (!s_stuck || heavy_or_claimed() || capture_busy()) return;
-    if (pod_active() || dac_quad_outputs_in_use()) return;
-    s_stuck = false;
-    static uint8_t  s_in_vain;     /* reloads in a row that did not free the captures */
-    static uint32_t s_finished;
-    if (signal_engine_captures_finished() != s_finished) s_in_vain = 0;   /* one worked since */
-    s_finished = signal_engine_captures_finished();
+    static recovery_capture_t s_cap;
+    if (!recovery_capture_pending(&s_cap, signal_engine_take_capture_stuck(), signal_engine_captures_finished())) return;
+    if (heavy_or_claimed() || capture_busy() || pod_active() || dac_quad_outputs_in_use()) return;
+    if (!recovery_reload_allowed(&s_rcv, now)) return;   /* it may need one: wait */
+    s_cap.pending = false;
     bool works = signal_engine_capture_selftest_at(BP_LOG_DEBUG, 16, NULL) == 0;
-    if (!works && s_in_vain < RECOVERY_RELOADS_PER_EPISODE) {
+    if (!works && s_cap.in_vain < RECOVERY_RELOADS_PER_EPISODE) {
         works = ice40_idle_reload(now) && signal_engine_capture_selftest_at(BP_LOG_DEBUG, 16, NULL) == 0;
-        if (!works) s_in_vain++;
+        if (!works) s_cap.in_vain++;
     }
-    if (works) s_in_vain = 0;
+    if (works) s_cap.in_vain = 0;
 }
 
 static void ice40_idle_check(uint32_t now) {

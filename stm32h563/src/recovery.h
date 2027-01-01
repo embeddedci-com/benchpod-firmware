@@ -112,6 +112,20 @@ void recovery_done(recovery_t *r, recovery_action_t a, uint32_t now_ms, uint32_t
 /* True once per failure episode when the ladder is out of steps (limits reached): log it. */
 bool recovery_exhausted(recovery_t *r, uint32_t now_ms, uint32_t fail_ms, uint32_t resets);
 
+/* May the iCE40 be reloaded now: under the hourly limit, and RECOVERY_RELOAD_GAP_MS after the last one. recovery_poll
+   asks by itself; for a failure it does not see (a capture that never finished). */
+bool recovery_reload_allowed(const recovery_t *r, uint32_t now_ms);
+
+/* A capture that never finished is looked into once the pod is idle (hw_worker.c). The look is itself a capture and
+   overwrites the stored one, so a later capture that worked cancels it. Zero-initialized. */
+typedef struct {
+    bool     pending;
+    uint8_t  in_vain;    /* reloads in a row that did not free the captures */
+    uint32_t finished;
+} recovery_capture_t;
+/* stuck: one timed out since the last call. finished: how many captures finished so far. True: look into it. */
+bool recovery_capture_pending(recovery_capture_t *c, bool stuck, uint32_t finished);
+
 const char *recovery_action_name(recovery_action_t a);
 
 #endif /* RECOVERY_H */
