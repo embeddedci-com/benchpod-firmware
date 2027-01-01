@@ -2075,7 +2075,7 @@ Older firmware answers `BP0002` (unknown command): read them from its `status` t
 | `failures` | object | Failures inside the pod since it started (firmware 4.2.7 or later): `fpga_spi`, transfers to the FPGA that failed or timed out; `i2c_bus`, transfers on the pod's own I2C buses that ended in a bus error or a timeout; `i2c_no_answer`, transfers no chip answered, which also counts chips that are not there or have no supply; `dac_stop_retries` and `supply_off_retries`, DAC stops and delayed supply switch-offs that had to be sent again. |
 | `sleep_pct` | integer | How much of the time since the last `diag` the processor slept, in percent. It sleeps between interrupts while the pod is idle: no capture, waveform, control loop, sequence, power profile, CAN, emulated sensor or open bus session in the last second. Firmware 4.2.7 or later. |
 | `temp_c` | integer | The MCU die temperature in degrees Celsius, read every 2 s from the internal sensor (about 3 C accuracy). Absent until the first reading. At 95 the pod [shuts down](#heat-shutdown). |
-| `heat_off`, `heat_trips` | boolean, integer | `heat_off` is `true` while the pod is [shut down for heat](#heat-shutdown); `heat_trips` counts how often since boot. Firmware 4.2.10 or later. |
+| `heat_off`, `heat_trips` | boolean, integer | `heat_off` is `true` while the pod is [shut down for heat](#heat-shutdown); `heat_trips` counts how often since boot. Firmware 4.3.0 or later. |
 | `vdda_mv` | integer | The MCU analog supply in millivolts, measured against the internal reference every 2 s. Absent until the first reading. |
 | `pvd`, `pvd_trips` | boolean, integer | The MCU's VDD detector (PVD level 6): `pvd` is `true` while VDD is under its threshold, `pvd_trips` counts the trips since boot. It trips when VDD falls under 2.76 V (2.69 to 2.83 V) and clears at 2.86 V (2.78 to 2.94 V); firmware up to 4.0.10 called this 2.85 V. From firmware 4.0.11 an interrupt counts the trips, so short dips count too; before, only a dip that lasted until the next poll did. The console `status` shows temperature, `vdda_mv` and the detector on its `power` line. |
 | `vdd` | object | Sags of the pod's 3.3 V supply (firmware 4.0.11+), see [Supply sags](#supply-sags-vdd). |
@@ -3157,8 +3157,8 @@ No parameters. (Treated as a high-frequency poll: it is not traced on the consol
 | `<supply>.current_ua` | integer | Current in µA, computed from the measured shunt voltage and the known shunt resistance — signed, so a back-feeding DUT reads negative. |
 | `pod` | object | Only on boards with the pod's own monitor (`0x41`): `ok`, `bus_mv` and `current_ua` of the pod's own 5 V draw (the DUT's 5v supply bypasses that shunt), and `total_ua` = pod + 5v supply, which is what the USB-C input delivers (compare it with `status.usb.source_ma`). `total_ua` is left out when either read failed. The console `ina` line `pod(0x41)` (development builds) shows the same reading. |
 | `pod.input_alert` | object | Digital v4 only (firmware 4.0.10+): the input undervoltage alert. The pod's own monitor raises it when the USB-C input (`+5V_IN`, behind the input eFuse) drops below `limit_mv` (4500); an overload of the input shows up the same way, since the eFuse limits the current and the voltage drops. `active`: the input is low now. `events`: dips since boot (one event per dip, however long). `before_boot`: the input was low before this boot and the pod restarted without losing its power entirely (with a full power loss, `status.reset` says `"power-on"`). `min_mv`: the lowest input voltage read during the dips (`null` when none was read). `last_s_ago`: seconds since the last dip started (`null` without one). Left out on other boards. |
-| `temp_c` | integer | The temperature of the pod's own processor in degrees Celsius, as in [`diag`](#diag--heap-stack-and-network-diagnostics), not of the board under test. Absent until the first reading and on firmware before 4.2.10. |
-| `heat_off` | boolean | `true` while the pod is [shut down for heat](#heat-shutdown) (firmware 4.2.10 or later). |
+| `temp_c` | integer | The temperature of the pod's own processor in degrees Celsius, as in [`diag`](#diag--heap-stack-and-network-diagnostics), not of the board under test. Absent until the first reading and on firmware before 4.3.0. |
+| `heat_off` | boolean | `true` while the pod is [shut down for heat](#heat-shutdown) (firmware 4.3.0 or later). |
 | `heat_limit` | object | Only on the first v3 boards (firmware 4.2.7+): the [heat limit](#heat-limit) on `"5v"` and `"external"` together. `state`: `"ok"` or `"off"` (the pod switched external off; stays until it is switched on again). `trips`: how often since boot. `retry_s`: seconds until external may be switched on again, `0` = now. |
 
 Both reads are taken under the hardware lock that serialises this I2C bus against the console
@@ -3169,7 +3169,7 @@ Both reads are taken under the hardware lock that serialises this I2C bus agains
 <a id="heat-shutdown"></a>
 #### Heat shutdown
 
-From firmware 4.2.10, when the pod's processor reads 95 C twice in a row (it is read every 2 s), the
+From firmware 4.3.0, when the pod's processor reads 95 C twice in a row (it is read every 2 s), the
 pod switches off:
 
 - every supply it switches for the board under test: `"5v"`, `"external"`, `"3v3"` and `"1v8"`, a
@@ -7812,7 +7812,7 @@ credentials also turn the adapter off (status `usb.off_reason`).
 
 ### `log` — the recent log
 
-Firmware after 4.2.9 (feature `pod_log`).
+Firmware 4.3.0+ (feature `pod_log`).
 
 ```json
 {"cmd":"log"}
@@ -7944,7 +7944,7 @@ could not run together there. When there is no certificate the reply has
 |---|---|
 | `https_only` | `true`: plaintext connections to `8080` over Ethernet and Wi-Fi are refused and open ones closed, so only `8443` answers there. `8080` keeps answering on the [USB network adapter](usb-serial-interface.md#usb-network-adapter). Default `true` from firmware 4.0.0 (a pod updated from 3.10.x gets it too, whatever it had); `false` before. `false` turns plaintext JSON on `8080` on for the LAN again. Stored; survives reboots and updates. |
 | `scpi` | `true`: SCPI answers on the pod's TCP connections (`8080` from every interface, for SCPI only on the LAN under HTTPS-only, and `8443`), and mDNS advertises `_scpi-raw._tcp`. Default `false` (firmware 4.0.0; always on before). `false` closes the plaintext LAN connections (under HTTPS-only) and ends open SCPI sessions at their next line. Stored. |
-| `post_quantum` | Experimental, firmware after 4.2.9. `true`: new TLS connections, on port `8443` and to the cloud, prefer the hybrid post-quantum key exchange X25519MLKEM768, which protects recorded traffic against a future quantum computer. A peer without it still connects. Default `false`. Builds without it leave the field out and refuse the option. |
+| `post_quantum` | Experimental, firmware 4.3.0+. `true`: new TLS connections, on port `8443` and to the cloud, prefer the hybrid post-quantum key exchange X25519MLKEM768, which protects recorded traffic against a future quantum computer. A peer without it still connects. Default `false`. Builds without it leave the field out and refuse the option. |
 | `regenerate` | `true`: a new key and self-signed certificate. New connections get it; open ones keep the old one. Clients that pinned the old one must trust the new one (`benchpod lan-tls trust`). |
 
 **Your own certificate.** Upload a PEM bundle, the certificate (optionally followed by its chain)

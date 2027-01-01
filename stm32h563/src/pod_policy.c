@@ -51,7 +51,7 @@ typedef struct {
     /* Firmware 4.0.1+, in the first reserved byte (0 in older records and after older firmware
        saves: pairing on, the stricter meaning): */
     uint8_t  lan_pairing_off; /* 1: LAN computers need no pairing (lan_clients.h) */
-    /* After 4.2.9, in the next reserved byte (0 in older records: off): */
+    /* Firmware 4.3.0+, in the next reserved byte (0 in older records: off): */
     uint8_t  post_quantum;    /* 1: TLS offers and accepts X25519MLKEM768 (experimental) */
     uint8_t  reserved[6];
 } pod_policy_rec2_t;
