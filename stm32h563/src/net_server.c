@@ -35,6 +35,7 @@
 #include "conn_tx.h"
 #include "net_evict.h"
 #include "recovery.h"
+#include "recovery_log.h"
 #include "tls_admit.h"
 #include "sys_health.h"
 #include "command_handler_internal.h"   /* conn_proto: idle JSON connections */
@@ -1121,7 +1122,7 @@ static void eth_stuck_poll(uint32_t now)
     else if (!since) since = now ? now : 1u;
     if (recovery_poll(&r, now, 0, since ? now - since : 0u, &no_resets) != RECOVERY_ETH_RESTART) return;
     recovery_done(&r, RECOVERY_ETH_RESTART, now, &no_resets);
-    LOG_W("[net] recovery: Ethernet has the link but does not work, restarting it\n");
+    log_self_recovery("ethernet", "started");
     net_eth_restart();
 }
 #endif

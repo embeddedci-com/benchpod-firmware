@@ -32,6 +32,8 @@ void target_power_init(void);
 typedef bool (*target_power_gate_fn)(int efuse);
 void target_power_set_gate(target_power_gate_fn fn);
 bool target_power_blocked(int efuse);
+/* Refuse switching either supply on, whatever the gate says (heat_off.h). Switches nothing itself. */
+void target_power_hold_off(bool hold);
 /* Send the change notification for this eFuse from the next target_power_poll. */
 void target_power_notify(int efuse);
 /* 1: the expander drives EN now, whatever was tracked; 0: it does not; -1: it did not answer (I2C: hw

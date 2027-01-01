@@ -362,6 +362,61 @@ static void test_module_off(void) {
     CHECK(cmd_gate_device("la_pull", NULL, false, true, true) == NULL, "SCPI la_pull");
 }
 
+/* Shut down for heat (heat_off.h): reads, every stop form and administration run, the rest is BP0128. */
+static void test_heat(void) {
+    static const char *const ok[] = {
+        "{\"cmd\":\"ping\"}", "{\"cmd\":\"status\"}", "{\"cmd\":\"diag\"}", "{\"cmd\":\"target_status\"}",
+        "{\"cmd\":\"power_status\"}", "{\"cmd\":\"la_pins\"}", "{\"cmd\":\"capture_read\"}", "{\"cmd\":\"can_read\"}",
+        "{\"cmd\":\"dac_stop\"}", "{\"cmd\":\"reboot\"}", "{\"cmd\":\"reboot\",\"mode\":\"hard\"}",
+        "{\"cmd\":\"target_power\",\"supply\":\"5v\",\"enabled\":false}", "{\"cmd\":\"target_power\",\"efuse\":2,\"enabled\":false,\"delay_ms\":5}",
+        "{\"cmd\":\"module_power\"}", "{\"cmd\":\"module_power\",\"module\":false}", "{\"cmd\":\"module_power\",\"bridge\":true}",
+        "{\"cmd\":\"gpio\"}", "{\"cmd\":\"gpio\",\"la\":3,\"mode\":\"off\"}", "{\"cmd\":\"gpio\",\"la\":\"all\",\"mode\":\"input\"}",
+        "{\"cmd\":\"la_pull\"}", "{\"cmd\":\"la_pull\",\"la\":2,\"pull\":\"off\"}", "{\"cmd\":\"la_voltage\"}",
+        "{\"cmd\":\"nrst\"}", "{\"cmd\":\"nrst\",\"assert\":false}", "{\"cmd\":\"analog_path\",\"path\":\"off\"}",
+        "{\"cmd\":\"current_out\"}", "{\"cmd\":\"can_term\",\"on\":false}", "{\"cmd\":\"can_stop\"}", "{\"cmd\":\"fpga_image\"}",
+        "{\"cmd\":\"usb_host\"}", "{\"cmd\":\"usb_host\",\"enabled\":false}", "{\"cmd\":\"usb_flash\",\"abort\":true}", "{\"cmd\":\"usb_check\"}",
+        "{\"cmd\":\"prog_flash\",\"op\":\"abort\"}", "{\"cmd\":\"esp_flash\",\"op\":\"status\"}",
+        "{\"cmd\":\"sequence\",\"op\":\"abort\"}", "{\"cmd\":\"sequence\",\"op\":\"result\",\"run_id\":1}",
+        "{\"cmd\":\"lan_policy\",\"set\":\"open\"}", "{\"cmd\":\"lan_clients\",\"clear\":true}", "{\"cmd\":\"wifi_set\",\"ssid\":\"x\"}",
+        "{\"cmd\":\"cloud_set\",\"host\":\"x\"}", "{\"cmd\":\"ota_begin\",\"size\":1}", "{\"cmd\":\"lease_acquire\"}",
+        "{\"cmd\":\"calibrate\"}", "{\"cmd\":\"no_such_verb\"}",
+    };
+    static const char *const no[] = {
+        "{\"cmd\":\"target_power\",\"supply\":\"5v\",\"enabled\":true}", "{\"cmd\":\"target_power\",\"supply\":\"1v8\",\"enabled\":true,\"delay_ms\":9000}",
+        "{\"cmd\":\"module_power\",\"module\":true}", "{\"cmd\":\"generate\"}", "{\"cmd\":\"replay\"}", "{\"cmd\":\"measure\"}",
+        "{\"cmd\":\"dac_out\",\"path\":\"5v\",\"v\":1}", "{\"cmd\":\"dac_set\"}", "{\"cmd\":\"dac_control_loop\"}", "{\"cmd\":\"analog_path\",\"path\":\"5v\"}",
+        "{\"cmd\":\"current_out\",\"ua\":4000}", "{\"cmd\":\"calibrate\",\"dac\":true}", "{\"cmd\":\"cal_switch\"}",
+        "{\"cmd\":\"gpio\",\"la\":3,\"mode\":\"output\",\"level\":1}", "{\"cmd\":\"gpio\",\"la\":3,\"level\":1}", "{\"cmd\":\"gpio\",\"la\":3,\"mode\":\"out\"}",
+        "{\"cmd\":\"gpio\",\"la\":3,\"mode\":\"off\",\"level\":1}", "{\"cmd\":\"gpio\",\"la\":3,\"mode\":\"a mode longer than the buffer\"}",
+        "{\"cmd\":\"la_pull\",\"la\":2,\"pull\":\"up\"}", "{\"cmd\":\"la_step\"}", "{\"cmd\":\"la_voltage\",\"mv\":3300}", "{\"cmd\":\"nrst\",\"pulse_ms\":5}",
+        "{\"cmd\":\"nrst\",\"assert\":true}", "{\"cmd\":\"spi_start\"}", "{\"cmd\":\"i2c_xfer\"}", "{\"cmd\":\"dap_start\"}", "{\"cmd\":\"uart_proxy_start\"}",
+        "{\"cmd\":\"sensor_start\"}", "{\"cmd\":\"can_start\"}", "{\"cmd\":\"can_write\"}", "{\"cmd\":\"can_term\",\"on\":true}", "{\"cmd\":\"usb_host\",\"enabled\":true}",
+        "{\"cmd\":\"usb_flash\",\"mode\":\"uf2\"}", "{\"cmd\":\"prog_flash\",\"op\":\"start\"}", "{\"cmd\":\"sequence\",\"op\":\"run\"}",
+        "{\"cmd\":\"capture\"}", "{\"cmd\":\"capture_dual\"}", "{\"cmd\":\"la_capture\"}", "{\"cmd\":\"test\"}", "{\"cmd\":\"speedtest\"}",
+        "{\"cmd\":\"wiring_default\",\"name\":\"x\"}", "{\"cmd\":\"fpga_image\",\"image\":1}",
+    };
+    cmd_gate_ctx_t c = open_ctx(POLICY_SRC_USB);
+    for (size_t i = 0; i < sizeof(no) / sizeof(no[0]); i++) CHECK(gate(no[i], &c) == NULL, "cool: %s refused", no[i]);
+    c.hot = true; c.temp_c = 97; c.resume_c = 70;
+    for (size_t i = 0; i < sizeof(ok) / sizeof(ok[0]); i++) CHECK(gate(ok[i], &c) == NULL, "%s refused: %s", ok[i], s_why);
+    for (size_t i = 0; i < sizeof(no) / sizeof(no[0]); i++) CHECK(code_is(gate(no[i], &c), BP_E_POD_TOO_HOT), "%s ran", no[i]);
+    bp_errcode_t code = BP_E_NONE;
+    size_t n = 0;
+    const char *r = gate("{\"cmd\":\"generate\"}", &c);
+    const bp_err_arg_t *a = r ? bp_err_noted(r, &code, &n) : NULL;
+    CHECK(a && n == 2 && a[0].i == 97 && a[1].i == 70, "args: %s", r ? r : "-");
+    /* a sequence's steps are checked too, and the policy gates still come first */
+    c.seq_step = true;
+    CHECK(code_is(gate("{\"cmd\":\"target_power\",\"supply\":\"5v\",\"enabled\":true}", &c), BP_E_POD_TOO_HOT), "step");
+    CHECK(gate("{\"cmd\":\"target_power\",\"supply\":\"5v\",\"enabled\":false}", &c) == NULL, "off step");
+    c = open_ctx(POLICY_SRC_LAN);
+    c.hot = true; c.lan_policy = POD_LAN_LOCKED;
+    CHECK(code_is(gate("{\"cmd\":\"calibrate\",\"dac\":true}", &c), BP_E_LAN_LOCKED), "policy first");
+    /* SCPI asks without a JSON line: the form that drives */
+    CHECK(!cmd_cool_of(cmd_find("gpio"), NULL) && !cmd_cool_of(cmd_find("target_power"), NULL) &&
+          cmd_cool_of(cmd_find("dac_stop"), NULL), "no json");
+}
+
 static void test_lists_name_real_verbs(void) {
     /* A typo in either list would silently fail open (analog) or closed (safe mode). Every verb
        there must be one dispatch_line handles, which test_cmd_tier pins to cmd_tier's table. */
@@ -510,6 +565,7 @@ int main(void) {
     test_safe_mode();
     test_digital_board();
     test_module_off();
+    test_heat();
     test_lists_name_real_verbs();
     test_scpi_line_writes();
     test_client_api();

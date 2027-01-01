@@ -60,6 +60,10 @@ enum {
        the LAN policy tier gate, the tunnel max tier, and the handlers' own source checks (USB or
        the cloud only for the writes). docs/API.md lists these verbs; check_cmd_table.py checks it. */
     CMD_F_ADMIN = 1u << 9,
+    /* Drives and heats nothing, so it runs while the pod is shut down for heat (heat_off.h): a stop,
+       or a read that is not light. Other T1 verbs are refused then, except the stop and read forms
+       in cmd_tier.c (k_cool). */
+    CMD_F_COOL = 1u << 10,
 };
 
 /* The {name, tier} pair is what embeddedci-server mirrors (testdata/shared/cmd_tier_vectors.json)
@@ -91,6 +95,10 @@ int cmd_passes_lease_of(const cmd_desc_t *d, const char *json);
 /* Runs on the single-reply cloud command channel: not a CMD_F_STREAM row, or the one-reply form of
    one (dap_start "op":"id"). NULL = unknown verb: yes (the dispatcher answers "unknown command"). */
 int cmd_cloud_ok_of(const cmd_desc_t *d, const char *json);
+
+/* Runs while the pod is shut down for heat (heat_off.h): it drives and heats nothing. json NULL:
+   the form that drives. NULL row = unknown verb: yes (the dispatcher answers "unknown command"). */
+int cmd_cool_of(const cmd_desc_t *d, const char *json);
 
 static inline int cmd_has(const cmd_desc_t *d, unsigned flag) { return d && (d->flags & flag); }
 

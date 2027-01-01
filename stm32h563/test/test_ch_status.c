@@ -35,6 +35,7 @@
 #include "la_io.h"
 #include "sys_health.h"
 #include "die_health.h"
+#include "heat_off.h"
 #include "log_keep.h"
 #include "usb_cc.h"
 #include "usb_device.h"
@@ -183,6 +184,8 @@ uint32_t g_fpga_spi_failed = UINT32_MAX, g_dac_stop_retries = UINT32_MAX, g_i2c_
          g_i2c_no_answer = UINT32_MAX, g_supply_off_retries = UINT32_MAX;
 unsigned idle_sleep_percent(void) { return 100; }
 int die_health_temp_c(void) { return -40; }
+bool heat_off_active(void) { return false; }
+const heat_off_t *heat_off_get(void) { static const heat_off_t h = { .trips = 4294967295u }; return &h; }
 int die_health_vdda_mv(void) { return 3300; }
 bool die_health_pvd_low(void) { return true; }
 uint32_t die_health_pvd_trips(void) { return 4294967295u; }
@@ -247,7 +250,7 @@ static bool has(const char *key) {
 /* What `diag` has and `status` no longer does. */
 static const char *k_diag[] = { "sleep_pct", "failures", "uart_rx_frame_error", "uart_tx_dropped", "stacks", "lwip_mem_max", "lwip_mem_size", "lwip_mem_err", "pbuf_pool_max",
                                 "pbuf_pool_size", "pbuf_pool_err", "malloc_failures", "rx_dropped", "tx_dropped",
-                                "board_rev_mv", "temp_c", "vdda_mv", "pvd", "pvd_trips", "vdd", "heap_largest" };
+                                "board_rev_mv", "temp_c", "heat_off", "heat_trips", "vdda_mv", "pvd", "pvd_trips", "vdd", "heap_largest" };
 /* Bytes the "typical" full form here must leave under the TX ring's 2047 (test_lan_is_complete).
    The stubs are wider than a real pod (six-digit heaps, the longest reset text, a long lease
    holder, both MACs): this pod is 1998 bytes where benchpod-30a9f1 sends about 1760 on 3.10.9.

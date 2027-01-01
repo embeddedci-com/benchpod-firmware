@@ -24,6 +24,8 @@ static unsigned up,down,gpio;
 static wiring_index_t idx;
 static const char *doc;
 bool boot_guard_safe_mode(void){return safe;}
+static bool hot;
+bool heat_off_active(void){return hot;}
 const wiring_index_t *wiring_store_index(void){return &idx;}
 const uint8_t *wiring_store_doc(void){return (const uint8_t *)doc;}
 uint16_t la_pins_owned_mask(void){return gpio | (busy ? 8 : 0);}
@@ -115,7 +117,12 @@ int main(void){
     doc="{\"la_mv\":3300,\"j1_1v8\":true,\"pulls\":[1,7],\"can_enabled\":true}";
     idx.count=1;idx.def=0;idx.e[0].len=strlen(doc);
     safe=true;j1_profile_boot();off();
-    safe=false;j1_profile_boot();
+    safe=false;
+    /* restarted while shut down for heat: the stored profile's supplies stay off, and refused */
+    hot=true;dut_supply_hold_off(true);j1_profile_boot();off();
+    assert(dut_supply_set(DUT_SUPPLY_3V3,true)==DUT_SUPPLY_BLOCKED && dut_supply_schedule(DUT_SUPPLY_1V8,true,5)==DUT_SUPPLY_BLOCKED);
+    assert(!dut_supply_set(DUT_SUPPLY_3V3,false));off();
+    hot=false;dut_supply_hold_off(false);j1_profile_boot();
     assert(!a && b && can && voltage==3300 && up==65 && down==0);
     j1_profile_t next={.mv=1800,.aux_3v3=true,.up=2};
     busy=true;assert(!j1_profile_apply(&next) && b && can && voltage==3300);

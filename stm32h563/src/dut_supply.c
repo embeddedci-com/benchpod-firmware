@@ -10,12 +10,15 @@ static bool s_on[2];
 static struct { bool armed, on; uint32_t at; } s_pend[2];
 static bool s_allow_both;   /* the applied wiring profile enables both outputs */
 
+static bool s_hold_off;     /* heat_off.h */
+
 /* Switching r on would put both outputs on without the profile's permission.  An output that is
    already on is never refused; a delayed switch-on of the other one counts as on, so the first
    request accepted is the one that takes effect. */
 static bool blocked(dut_supply_t r, bool on)
 {
     dut_supply_t o = (r == DUT_SUPPLY_3V3) ? DUT_SUPPLY_1V8 : DUT_SUPPLY_3V3;
+    if (on && s_hold_off) return true;
     return on && !s_on[r] && !s_allow_both && (s_on[o] || (s_pend[o].armed && s_pend[o].on));
 }
 
@@ -54,6 +57,7 @@ void dut_supply_init(void)
 bool dut_supply_present(void) { return s_present; }
 
 void dut_supply_allow_both(bool allow) { s_allow_both = allow; }
+void dut_supply_hold_off(bool hold) { s_hold_off = hold; }
 
 int dut_supply_set(dut_supply_t r, bool on) { return dut_supply_schedule(r, on, 0); }
 

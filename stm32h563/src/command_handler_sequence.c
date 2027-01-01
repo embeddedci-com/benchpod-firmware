@@ -4,6 +4,7 @@
  * handlers (command_handler_seq_exec), the clock is TIM5 (seq_clock.c).
  */
 #include "ext_heat.h"
+#include "heat_off.h"
 #include "command_handler_internal.h"
 #include "command_handler.h"
 #include "bp_errors.h"
@@ -54,6 +55,8 @@ static void p_sleep_until(uint32_t at)
     watchdog_heartbeat(WD_TASK_WORKER, "worker");
     seq_clock_sleep_until(at);
 }
+/* A reading takes the idle tick's place, like a current read. */
+static bool p_supply_poll(void) { return heat_off_poll() || ext_heat_poll(); }
 static void *p_alloc(size_t n) { return pvPortMalloc(n); }
 static void p_free(void *p) { vPortFree(p); }
 /* The profile's I/O voltage, if none is set yet (the first LA step would take it, 2 to 4 ms after a boot).
@@ -214,7 +217,7 @@ static seq_ports_t k_ports = {
     .fs_edge_avail = p_fs_edge_avail, .fs_edge_hit = p_fs_edge_hit,
     .sensor_param = p_sensor_param, .sensor_tick = p_sensor_tick, .sensor_cost = p_sensor_cost,
     .dac_plan = p_dac_plan, .dac_code = p_dac_code, .dac_load = p_dac_load,
-    .power_start = power_profile_sequence_start, .power_poll = power_profile_sequence_poll, .supply_poll = ext_heat_poll, .power_end = power_profile_sequence_end,
+    .power_start = power_profile_sequence_start, .power_poll = power_profile_sequence_poll, .supply_poll = p_supply_poll, .power_end = power_profile_sequence_end,
     .now_us = time_us_64, .epoch_us = seq_clock_epoch_us, .heap_free = p_heap_free, .tl = seq_port_tl,
     .sleep_until = p_sleep_until, .serve = hw_worker_serve_light, .head_len = hw_worker_head_len, .busy_head = hw_worker_busy_head, .serve_parts = hw_worker_serve_parts, .warm = seq_clock_warm, .misses = seq_clock_misses,
 };
