@@ -89,7 +89,7 @@ class Lasts(unittest.TestCase):
         fault_run.STABLE_S = 0.05
         try:
             for none, want in ((True, ""), (None, "a fault is still active")):
-                r.con = type("C", (), {"command": lambda *a, none=none: none})()
+                r.con = type("C", (), {"command": lambda *a, none=none: none, "link_events": lambda *a: []})()
                 self.assertEqual(r.stable(type("S", (), {"probe": "capture"})), want)
         finally:
             fault_run.STABLE_S, fault_run.STABLE_CAPTURES = limits
@@ -97,7 +97,7 @@ class Lasts(unittest.TestCase):
     def test_fails_again(self):
         # The time limit of the watch is 3 x STABLE_S: give it some.
         r = fault_run.Runner(None, None, "normal", 60)
-        r.con = type("C", (), {"command": lambda *a: True})()
+        r.con = type("C", (), {"command": lambda *a: True, "link_events": lambda *a: []})()
         for verdicts, boots, probe, word in ((["good", "refused"], "aaaa", "capture", "refused"),
                                              (["good", "good"], "aab", "capture", "restarted again"),
                                              (["good"], "aaaa", "ethernet", "silent")):

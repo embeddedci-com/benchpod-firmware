@@ -248,9 +248,13 @@ class Runner:
             if verdict != "good":
                 return f"{verdict} after {t:.1f} s: {detail}"
             n += 1
-            b = self.boot()
+            # Twice: another program on this computer (the desktop app, a CLI) that looks at the
+            # console takes a reply now and then. A pod that left the bus shows in the links.
+            b = self.boot() or self.boot(4.0)
             if not b or b[0] != first[0]:
                 return f"{'restarted again' if b else 'the USB console stopped'} after {t:.1f} s"
+            if any(not up for _, up in self.con.link_events(t0)):
+                return f"left the USB bus again after {t:.1f} s"
             time.sleep(0.3)
         return "" if self.con.command("fault status", r"fault none") else "a fault is still active"
 
