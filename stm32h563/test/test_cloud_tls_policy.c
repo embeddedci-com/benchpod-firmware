@@ -21,6 +21,7 @@
 #include <time.h>
 #include <sys/time.h>
 #include "mbedtls_test_keys.h"
+#include "unknown_cert.h"
 #include "../src/lan_key_kind.h"
 #include "../src/lan_cert.h"
 #include "mbedtls/ecp.h"
@@ -348,6 +349,23 @@ static void test_handshakes(int tls12) {
     }
     h = handshake(&ec_srv, &trust, 0, tls12);
     CHECK(h.ok && h.peer_ec, "%s: default client, ECDSA server: connects", ver);
+
+    /* A chain that ends in a certificate of an unknown algorithm (Mbed-TLS/mbedtls#11126): what comes before it
+       still has to lead to a trusted root, and the unknown one never makes up for that. */
+    {
+        mbedtls_x509_crt extra, *last = &ecchain, other;
+        mbedtls_x509_crt_init(&extra); extra.raw.p = unknown_der; extra.raw.len = sizeof unknown_der;
+        last->next = &extra;
+        h = handshake(&ec_srv, &trust, 1, tls12);
+        CHECK(h.ok && h.peer_ec, "%s: restricted client, trusted chain + unknown certificate: connects", ver);
+        mbedtls_x509_crt_init(&other); add(&other, &rsaroot);      /* does not vouch for the server */
+        h = handshake(&ec_srv, &other, 1, tls12);
+        CHECK(!h.ok, "%s: restricted client, untrusted chain + unknown certificate: refused", ver);
+        last->next = NULL;
+        h = handshake(&ec_srv, &other, 1, tls12);
+        CHECK(!h.ok, "%s: restricted client, untrusted chain: refused", ver);
+        mbedtls_x509_crt_free(&other);
+    }
 
     for (int i = 0; i < 3; i++) mbedtls_ssl_config_free(cfgs[i]);
     mbedtls_x509_crt_free(&trust); mbedtls_x509_crt_free(&ecchain); mbedtls_x509_crt_free(&rsachain);

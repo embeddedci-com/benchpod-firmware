@@ -19,8 +19,10 @@ static inline bool tls_admit_ok(size_t free_total, size_t largest_block)
     return free_total >= TLS_ADMIT_FREE_FLOOR && largest_block >= TLS_ADMIT_BLOCK_FLOOR;
 }
 
-/* Heap one LAN TLS session takes while open (measured on 4.0.9: 26,680 B, freed on close). */
-#define TLS_ADMIT_SESSION_BYTES  26700u
+/* The most heap one LAN TLS session takes: its handshake. Measured on a v4 pod with Mbed TLS 4.3.0 and
+   X25519MLKEM768, 2027-01-01: 37,440 B at the peak of the handshake, 21,448 B while open, all freed on
+   close. (P-256 there: 28,232 B at the peak; firmware 4.2.9: 27,456 B and 22,592 B.) */
+#define TLS_ADMIT_SESSION_BYTES  37500u
 
 /* The same check before the session is allocated: the free total must cover the session as well
    as the floor. The block floor stays as it is (the allocator may split a bigger block, so it can

@@ -863,7 +863,7 @@ altcp_tls_create_config(int is_server, u8_t cert_count, u8_t pkey_count, int hav
                                     MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
   if (ret != 0) {
     LWIP_DEBUGF(ALTCP_MBEDTLS_DEBUG, ("mbedtls_ssl_config_defaults failed: %d\n", ret));
-    altcp_mbedtls_free_config(conf);
+    altcp_tls_free_config(conf);   /* BenchPod: with what is set up so far (ticket keys, mutex) */
     return NULL;
   }
 #if defined(BENCHPOD_PKA)
@@ -920,7 +920,7 @@ altcp_tls_create_config(int is_server, u8_t cert_count, u8_t pkey_count, int hav
     ALTCP_MBEDTLS_SESSION_TICKET_TIMEOUT_SECONDS);
   if (ret) {
     LWIP_DEBUGF(ALTCP_MBEDTLS_DEBUG, ("mbedtls_ssl_ticket_setup failed: %d\n", ret));
-    altcp_mbedtls_free_config(conf);
+    altcp_tls_free_config(conf);   /* BenchPod: with what is set up so far (ticket keys, mutex) */
     return NULL;
   }
 

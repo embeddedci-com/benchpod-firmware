@@ -42,6 +42,10 @@ only (a JSON line gets BP0075). The USB network adapter keeps plaintext 8080. Se
 - Replaceable by the user: a PEM private key (EC P-256/P-384 or RSA 2048-4096) plus a PEM
   certificate (optionally followed by its chain). The pod checks that both parse and that the key
   matches the certificate before it stores anything.
+- Never replaced on its own while an intact one is stored: when it cannot be used (out of memory, a firmware fault)
+  the pod keeps it, runs without LAN TLS and tries again after 5 s, doubling to 5 minutes (`lan_tls_load.h`).
+  `lan_tls` reports `kept the stored one, retrying: ...`. Before, such a pod made a new certificate, which broke
+  every pin and lost the paired computers.
 - Regenerate on request (new key, new cert).
 - Stored in **internal config flash**, a new A/B record store (the same power-loss-safe layout as
   the other records) at **0x1E0000 / 0x1E2000** (sectors 112, 113), below the pod policy. The

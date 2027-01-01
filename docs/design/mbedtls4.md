@@ -18,11 +18,11 @@ HelloRetryRequest. `MLKEM=0` builds without it, as do `TLS12=1` and the EMC lab 
 
 Measured on benchpod-30a9f1 (v3-r2) over the USB network, 2026-12-31, Go client, handshake plus one `status`,
 median of 15: P-256 178 ms, X25519MLKEM768 215 ms. 30 hybrid connections, 3 at a time: none failed. The net
-task's stack had 6,024 B left. The hardware suite (hwe2e) passes except,
-in two of three full runs on 4.3.0, its lwIP heap limit (24,576 B of 32,768 B): peaks of 25,704, 22,624 and, with the
-cloud link up, 25,684 B. 3.6.8 peaked at 22,352 B, and 23,404 B with the cloud link up. The cause is not known. A certificate made on 3.6.8 is kept by the update. The cloud link through Cloudflare uses the hybrid
-too: TLS up in 330 ms, connected after 763 ms (the console logs `[tls] cloud link: key exchange ...`). Not measured
-yet: a v4 pod.
+task's stack had 6,024 B left. The TLS configuration and connection
+state moved from the lwIP heap to the FreeRTOS heap, because 4.x makes them 1 KB bigger: before that, hwe2e's lwIP
+peak reached 25,704 B of its 24,576 B limit. Since then the hardware suite passes on a v4 pod with peaks of 21,940
+and 20,400 B (4.2.9 there: 22,412 B). A certificate made on 3.6.8 is kept by the update. The cloud link through Cloudflare uses the hybrid
+too: TLS up in 330 ms, connected after 763 ms (the console logs `[tls] cloud link: key exchange ...`).
 
 ## Configuration and build
 
@@ -65,9 +65,9 @@ that already end the connection.
 
 ## Size
 
-Release build, arm-none-eabi-gcc 15.2.1, 2026-12-31:
+Release build, arm-none-eabi-gcc 15.2.1, 2027-01-01 (first two columns 2026-12-31):
 
 | | 3.6.8 | 4.3.0 | 4.3.0 with ML-KEM |
 |---|---|---|---|
-| Flash left (floor: 24,576 B) | 33,856 B | 36,296 B | 26,392 B |
+| Flash left (floor: 24,576 B) | 33,856 B | 36,296 B | 25,656 B |
 | Static RAM used | 569,840 B | 569,432 B | 569,432 B |

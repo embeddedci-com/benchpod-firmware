@@ -265,20 +265,33 @@ Task stacks (free bytes at worst, 2026-11-20 run): `IDLE` 400, `usb` 2,672, `con
   link's reconnect needs one 16 KB record buffer in one piece; `diag` shows it as `heap_largest`).
   The decision is made before anything is allocated (4.0.10: `tls_pre_accept` in `net_server.c`, asked
   by `altcp_mbedtls_lower_accept`): free heap must cover the floor plus `TLS_ADMIT_SESSION_BYTES`
-  (26,700 B), and when all three slots are taken the longest-idle connection (idle 2 s or more) is
+  (37,500 B, the peak of a post-quantum handshake; 26,700 B up to 4.2.9), and when all three slots are taken the longest-idle connection (idle 2 s or more) is
   closed first, which frees its TLS state before the new one is allocated. A refused client costs no
   heap (before 4.0.10 the refusal came after `mbedtls_ssl_setup` and still cost the heap low-water
   mark 18.9 KB per refusal). `lan_tls.refused` counts the refusals. Lowest seen: 49.9 KB with the
   259 KB heap, just above the floor. With the old 243 KB heap the same load went down to 33.5 KB,
   under the floor, and new LAN TLS clients were refused until it recovered.
-- **LAN TLS sessions: at most 3** (`LAN_TLS_MAX_SESSIONS`). A 4th costs 26.7 KB the heap does not
+- **LAN TLS sessions: at most 3** (`LAN_TLS_MAX_SESSIONS`). A 4th costs up to 37.5 KB the heap does not
   have at worst, so it stays at 3. The SDK opens one connection per command and keeps one per UART
   session or capture, so a test that holds two sessions needs both free slots.
 - **Stacks:** keep every task at 256 B free or more at worst. `IDLE` (400 B) is the closest. The net
   task has 10 KB from 4.0.10 (16 KB before): it read 4.4 KB used at worst with TLS 1.3, the PKA and
   the cloud tunnel, and the largest `-fstack-usage` frames on its paths add up to 5 to 6 KB.
 
-## What one LAN TLS connection costs (4.0.9 measured, 4.0.10 expected)
+## What one LAN TLS connection costs
+
+With Mbed TLS 4.3.0, measured on a v4 pod over the USB network on 2027-01-01 (bytes of FreeRTOS heap):
+
+| | Open | Peak of the handshake |
+|---|---|---|
+| Firmware 4.2.9 (Mbed TLS 3.6.8), P-256 | 22,592 | 27,456 |
+| Mbed TLS 4.3.0, P-256 | 21,448 | 28,232 |
+| Mbed TLS 4.3.0, X25519MLKEM768 | 21,448 | 37,440 |
+
+Everything is given back on close: none missing after 40 connections. ML-KEM's own buffers (up to 13 KB) are
+held only inside one call, so handshakes that run at the same time do not add them up.
+
+### The parts (4.0.9 measured, 4.0.10 expected)
 
 An open LAN TLS 1.3 connection took 26,680 B of FreeRTOS heap on 4.0.9 and gave all of it back on
 close. Where it goes:
