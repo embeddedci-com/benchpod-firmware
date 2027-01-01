@@ -479,7 +479,9 @@ def main():
         with open(path, "w") as f:
             json.dump({"build": build, "limit_s": a.limit, "rounds": records}, f, indent=1)
 
-    if any(s.probe == "ethernet" for s in todo) and not Api(a.eth_addr).answers_over_tls():
+    # A few tries: the pod may just have started, and a Wi-Fi bridge loses a packet now and then.
+    if any(s.probe == "ethernet" for s in todo) and not any(Api(a.eth_addr).answers_over_tls() or time.sleep(1)
+                                                            for _ in range(10)):
         print(f"the pod does not answer over Ethernet at {a.eth_addr} before any fault")
         return 2
     runner = Runner(con, Api(addr), build, a.limit, Api(a.eth_addr) if a.eth_addr else None, a.burst)
