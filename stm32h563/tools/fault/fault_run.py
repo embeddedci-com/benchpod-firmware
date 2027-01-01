@@ -31,9 +31,11 @@ from pod import Api, Console              # noqa: E402
 from scenarios import SCENARIOS           # noqa: E402
 
 START_DELAY_S = 0.150        # fault_inject.h FI_START_DELAY_MS
+# "Works again" has to last: this long, with this many verified captures in a row.
+STABLE_S, STABLE_CAPTURES = 10.0, 5
 HEALTHY_UPTIME_S = 17.0      # the pod calls a boot good after 15 s (boot_guard_healthy)
-DETECTED = re.compile(r"stopped answering|recovery:|SAFE MODE|timed out|NOT RESPONDING", re.I)
-ACTION = re.compile(r"recovery: .*|SAFE MODE.*|safe mode skipped.*", re.I)
+DETECTED = re.compile(r"stopped answering|recovery:|BP0127|SAFE MODE|timed out|NOT RESPONDING", re.I)
+ACTION = re.compile(r"recovery: .*|BP0127.*|SAFE MODE.*|safe mode skipped.*", re.I)
 
 
 class NeedsPerson(Exception):
@@ -94,6 +96,10 @@ def judge(expect, r, limit):
             bad.append("no error was reported")
         if r["comms_lost_s"] is not None and r["comms_back_s"] is None:
             bad.append("the pod stopped answering")
+    if r["unstable"]:
+        bad.append(f"did not last: {r['unstable']}")
+    if r["missing"]:
+        bad.append(f"no proof of every fault: {', '.join(r['missing'])}")
     if r["flash_writes"]:
         bad.append(f"{r['flash_writes']} needless writes of the FPGA configuration flash")
     if r["safe_mode"]:
@@ -104,8 +110,9 @@ def judge(expect, r, limit):
 
 
 class Runner:
-    def __init__(self, console, api, build, limit, eth=None):
+    def __init__(self, console, api, build, limit, eth=None, burst=False):
         self.con, self.api, self.build, self.limit, self.eth = console, api, build, limit, eth
+        self.burst = burst          # no restart between rounds: the recovery's limits carry over
         self.pattern_at = 0.0       # when the capture pattern was last confirmed
 
     # ---- the pod between rounds ----
@@ -161,18 +168,23 @@ class Runner:
                 return how
         except TimeoutError:
             pass
-        if self.con.command("fault power-cycle", r"fault power-cycle ok"):
-            time.sleep(3)
+        # A restart gives a pod its limits back (not safe mode); the power cycle needs a digital v4.
+        for how, ask in (("reboot", lambda: self.api.call("reboot")),
+                         ("power cycle", lambda: self.con.command("fault power-cycle", r"fault power-cycle ok"))):
             try:
-                self.ready()
-                return "power cycle"
-            except TimeoutError:
+                if not ask():
+                    continue
+                time.sleep(3)
+                if not self.safe_mode():
+                    self.ready()
+                    return how
+            except OSError:        # TimeoutError too: not ready
                 pass
         raise NeedsPerson("the pod does not come back: remove its power, then start again")
 
-    def prepare(self, sc):
+    def prepare(self, sc, n):
         try:
-            if sc.fresh == "reboot":
+            if sc.fresh == "reboot" and not (self.burst and n > 1):
                 self.ready()   # after a USB fault the network is back later than the console
                 # The EMC test build counts its recovery resets until the power goes.
                 if self.build == "emi":
@@ -223,11 +235,43 @@ class Runner:
             return "silent", "the capture pattern does not turn on"
         return self.api.capture(give_up=give_up)
 
+    def stable(self, sc):
+        """Watch a pod that works again: "" when it lasts, else what went wrong."""
+        t0 = time.time()
+        first, n = self.boot() or self.boot(4.0), 0
+        if not first:
+            return "the USB console does not answer"
+        t1 = time.time()          # from the first answer on
+        while time.time() - t1 < STABLE_S or n < STABLE_CAPTURES:
+            t = time.time() - t1
+            if t > 3 * STABLE_S:
+                return f"only {n} verified captures in {t:.0f} s"
+            verdict, detail = self.probe("capture", None)
+            if verdict == "busy":           # the EMC test build's own capture
+                time.sleep(0.1)
+                continue
+            if verdict == "good" and sc.probe != "capture":
+                verdict, detail = self.probe(sc.probe, None)
+                if verdict == "silent" and sc.probe == "ethernet":   # one packet lost on the way
+                    verdict, detail = self.probe(sc.probe, None)
+            if verdict != "good":
+                return f"{verdict} after {t:.1f} s: {detail}"
+            n += 1
+            # Twice: another program on this computer (the desktop app, a CLI) that looks at the
+            # console takes a reply now and then. A pod that left the bus shows in the links.
+            b = self.boot() or self.boot(4.0)
+            if not b or b[0] != first[0]:
+                return f"{'restarted again' if b else 'the USB console stopped'} after {t:.1f} s"
+            if any(not up for _, up in self.con.link_events(t0)):
+                return f"left the USB bus again after {t:.1f} s"
+            time.sleep(0.3)
+        return "" if self.con.command("fault status", r"fault none") else "a fault is still active"
+
     # ---- one round ----
 
     def round(self, sc, n):
         expect = sc.expected(self.build)
-        before = self.prepare(sc)
+        before = self.prepare(sc, n)
         i2c = self.i2c_failures() if sc.probe == "i2c" else None
         pinger = Pinger(self.api)
         pinger.start()
@@ -241,7 +285,7 @@ class Runner:
         if sc.reboot_after:
             self.api.call("reboot")
             t0 = time.time()
-        caps, good, effect, safe = [], None, False, ""
+        caps, good, effect, safe, unstable = [], None, False, "", ""
         while time.time() - t0 < sc.watch_s:
             t = time.time()
             verdict, detail = self.probe(sc.probe, lambda: pinger.back_since(t))   # noqa: B023
@@ -256,7 +300,12 @@ class Runner:
                     b = self.boot(1.0)
                     effect = bool(b and b[0] != before[0])
                 if effect and expect == "recovers":
+                    # Whatever the fault was, the whole pod has to work: a verified capture too.
+                    if sc.probe != "capture" and self.probe("capture", None)[0] != "good":
+                        time.sleep(0.2)
+                        continue
                     good = time.time() - t0
+                    unstable = self.stable(sc)
                     break
                 if effect:
                     good = good or time.time() - t0
@@ -271,14 +320,16 @@ class Runner:
         skipped = self.con.command("fault status", r"flash-writes-skipped (\d+)")
         reset = self.con.command("fault status", r"fault reset (\S+) crash (.*)")
         pinger.stop()
-        return self.record(sc, n, t0, t_cmd, before, boot, after, skipped, reset, pinger.log, caps, good, effect, safe)
+        return self.record(sc, n, t0, t_cmd, before, boot, after, skipped, reset, pinger.log, caps, good, effect, safe,
+                           unstable)
 
     def safe_mode(self):
         """Why the pod is in safe mode, or "". From the console: safe mode can turn the network off."""
         m = self.con.command("fault status", r"fault safe-mode (.*)", 1.0)
         return m[1] if m and m[1] != "off" else ""
 
-    def record(self, sc, n, t0, t_cmd, before, boot, after, skipped, reset, pings, caps, good, effect, safe):
+    def record(self, sc, n, t0, t_cmd, before, boot, after, skipped, reset, pings, caps, good, effect, safe,
+               unstable=""):
         lines = self.con.since(t_cmd)
         log = [(t - t0, x) for t, x in lines]
         seen = [(t, x) for t, x in log if t > 0 and DETECTED.search(x)]
@@ -306,7 +357,9 @@ class Runner:
             "expect": sc.expected(self.build), "probe": sc.probe, "good_s": rnd(good),
             "reset_cause": reset[1] if restarted and reset else None,
             "last_crash": reset[2] if restarted and reset else None,
-            "safe_mode": safe,
+            "safe_mode": safe, "unstable": unstable,
+            "missing": [p for p in sc.proof
+                        if not any(re.search(p, x) for x in [x for t, x in log] + [reset[2] if reset else ""])],
             "refused": sum(c["verdict"] == "refused" for c in caps if c["end_s"] > 0),
             "wrong_data": sum(c["verdict"] == "wrong" for c in caps if c["end_s"] > 0),
             "flash_writes": flash_writes(switch.get("reflashes", 0), int(skipped[1]) if skipped else 0,
@@ -386,6 +439,9 @@ def main():
     ap.add_argument("--eth-addr", help="its address on Ethernet, for the Ethernet scenario")
     ap.add_argument("--only", help="scenarios, comma separated (see --list)")
     ap.add_argument("--rounds", type=positive, default=1)
+    ap.add_argument("--burst", action="store_true",
+                    help="the same fault again and again without a restart between rounds, as in an ESD test: "
+                         "the recovery's own limits must not stop it")
     ap.add_argument("--limit", type=float, default=60.0, help="seconds to a good capture (60)")
     ap.add_argument("--out", default="fault-results", help="folder for the JSON file and the table")
     ap.add_argument("--list", action="store_true")
@@ -427,10 +483,12 @@ def main():
         with open(path, "w") as f:
             json.dump({"build": build, "limit_s": a.limit, "rounds": records}, f, indent=1)
 
-    if any(s.probe == "ethernet" for s in todo) and not Api(a.eth_addr).answers_over_tls():
+    # A few tries: the pod may just have started, and a Wi-Fi bridge loses a packet now and then.
+    if any(s.probe == "ethernet" for s in todo) and not any(Api(a.eth_addr).answers_over_tls() or time.sleep(1)
+                                                            for _ in range(10)):
         print(f"the pod does not answer over Ethernet at {a.eth_addr} before any fault")
         return 2
-    runner = Runner(con, Api(addr), build, a.limit, Api(a.eth_addr) if a.eth_addr else None)
+    runner = Runner(con, Api(addr), build, a.limit, Api(a.eth_addr) if a.eth_addr else None, a.burst)
     try:
         for s in todo:
             print(f"{s.test} {s.title} [{build}]", flush=True)

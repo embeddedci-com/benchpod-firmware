@@ -30,6 +30,9 @@ class Scenario:
     watch_s: float = 65.0        # how long to look
     way_out_s: float = 0.0       # the fault ends itself this late when nothing else does
     builds: tuple = ("normal", "emi")
+    # Patterns the console log or the last crash must show: proof that every fault of a combined
+    # scenario really happened, not only the first one.
+    proof: tuple = ()
 
     def expected(self, build):
         return self.expect if isinstance(self.expect, str) else self.expect[build]
@@ -52,13 +55,19 @@ SCENARIOS = (
     Scenario("usb-freeze", "11", "USB console frozen", ("usb-freeze once",), effect="probe", probe="console"),
     Scenario("i2c-stuck", "12a", "I2C bus stuck", ("i2c-stuck once",), effect="probe", probe="i2c"),
     Scenario("i2c-held", "12b", "I2C bus held for 10 s", ("i2c-stuck duration=10000",), effect="probe", probe="i2c"),
+    Scenario("i2c-scl", "12c", "I2C clock line held for 10 s", ("i2c-scl duration=10000",), effect="probe", probe="i2c"),
+    # Captures stay refused, also once it has cooled down on a two-board pod: its module stays off.
+    Scenario("too-hot", "17", "Too hot: the pod shuts its outputs down", ("hot persistent",), effect="probe",
+             fresh="reboot", expect="bounded", watch_s=30.0),
     Scenario("boot-net", "13a", "Crashes while the network starts", ("boot-net count=2",), reboot_after=True),
     Scenario("boot-hw", "13b", "Crashes while the FPGA starts", ("boot-hw count=2",), reboot_after=True),
     Scenario("crash-in-reload", "15a", "Crash while the FPGA reloads", ("ice40-hold once", "crash-reload"),
-             fresh="reboot"),
-    Scenario("hang-then-crash", "15b", "Hang, then a crash in the next boot", ("boot-hw count=1", "hang-hw")),
+             fresh="reboot", proof=(r"ice40-hold: holding", r"UsageFault")),
+    Scenario("hang-then-crash", "15b", "Hang, then a crash in the next boot", ("boot-hw count=1", "hang-hw"),
+             proof=(r"hang-hw: hanging", r"UsageFault")),
     Scenario("stuck-and-hang", "15c", "FPGA held for 15 s, and a network hang",
-             ("ice40-hold duration=15000", "hang-net"), fresh="reboot"),
+             ("ice40-hold duration=15000", "hang-net"), fresh="reboot",
+             proof=(r"ice40-hold: holding", r"hang-net: hanging")),
     Scenario("clock-hang", "16", "Hang with the millisecond clock stopped", ("clock-stop", "hang-hw"), effect="probe",
-             way_out_s=125),
+             way_out_s=125, proof=(r"clock-stop: the microsecond timer stops", r"hang-hw: hanging", r"clock stalled")),
 )

@@ -468,6 +468,8 @@ int seq_cmd(const seq_ports_t *ports, int conn, const char *json, bp_emit_t *e, 
     return bad(fail, "op must be compile, run, status, result, abort, clock, tl_push, tl_poll or tl_close");
 }
 
+void seq_cmd_abort_live(void) { if (s.live) s.abort = true; }
+
 bool seq_cmd_poll(const seq_ports_t *ports)
 {
     if (!s.active) return false;

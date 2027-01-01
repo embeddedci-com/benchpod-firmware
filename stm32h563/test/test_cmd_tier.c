@@ -240,6 +240,9 @@ static void test_flags_match_the_old_lists(void) {
     EXPECT_SET(CMD_F_NOISY, "ping", "power_status", "target_status");
     EXPECT_SET(CMD_F_LEASE, "lease_acquire", "lease_renew", "lease_release");
     EXPECT_SET(CMD_F_ADC_SAMPLES, "capture_dual");
+    EXPECT_SET(CMD_F_COOL, "dac_stop", "spi_stop", "i2c_stop", "sensor_stop", "sensor_stimulus_stop",
+               "sensor_fault_clear", "can_stop", "reboot", "usb_reattach", "capture_read", "can_read",
+               "sensor_regs", "power_profile", "la_dir");
     EXPECT_SET(CMD_F_UNPAIRED, "ping", "status", "diag", "cloud_status", "identity_public", "lan_tls");
     /* the mixed verbs: the rows with a write test */
     static const char *const mixed[] = { "dac_limits", "calibrate", "eth", "sig_policy", "lan_policy",

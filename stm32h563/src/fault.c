@@ -3,6 +3,7 @@
 #include "board_uid.h"
 #include "log_keep.h"
 #include "die_health.h"
+#include "heat_off.h"
 #include "stm32h5xx_hal.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -249,6 +250,7 @@ void fault_boot_init(void) {
     else if (__HAL_RCC_GET_FLAG(RCC_FLAG_LPWRRST))   cause = "low-power";
     /* The BOR flag is the same for a power-on and a brown-out: the sag record tells them apart
        (vdd_sag.h). */
+    heat_off_boot(s_power_lost);
     if (die_health_boot(s_power_lost)) cause = "brown-out";
     strncpy(s_reset_str, cause, sizeof(s_reset_str) - 1);
     __HAL_RCC_CLEAR_RESET_FLAGS();

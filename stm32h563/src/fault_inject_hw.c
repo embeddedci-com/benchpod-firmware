@@ -56,6 +56,11 @@ void fi_worker_poll(void) {
         i2c_bus_fault_hold_sda(true);
     }
     if (fi_ends(FI_I2C_STUCK)) i2c_bus_fault_hold_sda(false);
+    if (fi_begins(FI_I2C_SCL)) {
+        log_printf("[fault] i2c-scl: SCL held low\n");
+        i2c_bus_fault_hold_scl(true);
+    }
+    if (fi_ends(FI_I2C_SCL)) i2c_bus_fault_hold_scl(false);
 }
 
 void fi_net_poll(void) {

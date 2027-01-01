@@ -338,6 +338,7 @@ void   uart_proxy_poll(void);                 /* DUT -> client drain and the esc
 void   uart_rearm_poll(void);                 /* re-arm a session kept across a reconfiguration */
 void   uart_proxy_on_gateware_reconfigured(void);
 void   uart_proxy_conn_closed(int conn_id);
+void   uart_proxy_shutdown(void);             /* end an open session and close its connection */
 
 /* LA pin ownership glue + the LA pin and I2C-sensor handlers (command_handler_pins.c). */
 /* The pull masks, la_pull_mask_now / la_pull_mask_live: la_pull.h (through la_pins.h). */

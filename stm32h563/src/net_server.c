@@ -34,6 +34,8 @@
 #include "esp_rom_flash.h"
 #include "conn_tx.h"
 #include "net_evict.h"
+#include "recovery.h"
+#include "recovery_log.h"
 #include "tls_admit.h"
 #include "sys_health.h"
 #include "command_handler_internal.h"   /* conn_proto: idle JSON connections */
@@ -1108,6 +1110,23 @@ static void net_eth_apply_request(void)
     }
 }
 
+#if !defined(BENCHPOD_EMI_TEST)   /* the EMC test build watches its own stream (emi_test.c) */
+/* Ethernet with its link up that does not work any more (ethernetif_stuck) restarts after
+   RECOVERY_LINK_DOWN_MS, within the limits of recovery.h. */
+static void eth_stuck_poll(uint32_t now)
+{
+    static recovery_t r;
+    static uint32_t since;
+    uint32_t no_resets = RECOVERY_RESETS_MAX;
+    if (!ethernetif_stuck()) since = 0;
+    else if (!since) since = now ? now : 1u;
+    if (recovery_poll(&r, now, 0, since ? now - since : 0u, &no_resets) != RECOVERY_ETH_RESTART) return;
+    recovery_done(&r, RECOVERY_ETH_RESTART, now, &no_resets);
+    log_self_recovery("ethernet", "started");
+    net_eth_restart();
+}
+#endif
+
 /* Public control seam (see net_server.h). Callable from any task — these only
    latch a request; net_poll() applies it on the net task. */
 void net_eth_stop(void)    { s_eth_req = ETH_REQ_DOWN; }
@@ -1451,6 +1470,9 @@ void net_poll(void)
            it stays down until an explicit `eth start` (the check would otherwise
            re-up it as soon as the PHY reports link). */
         if (!s_eth_admin_down) ethernet_link_check_state(&s_eth.netif);
+#if !defined(BENCHPOD_EMI_TEST)
+        if (!s_eth_admin_down) eth_stuck_poll(now);
+#endif
         update_default_route();
     }
     if (!s_eth_admin_down) eth_diag_poll(&s_eth.netif, now);

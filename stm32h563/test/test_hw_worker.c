@@ -87,6 +87,8 @@ void target_power_poll(void) {}
 void dut_supply_poll(void) {}
 void input_alert_poll(void) {}
 bool ext_heat_poll(void) { return false; }
+bool heat_off_poll(void) { return false; }
+void heat_off_service(bool fpga_free) { (void)fpga_free; }
 void vref_out_poll(uint32_t now_ms) { (void)now_ms; }
 void pull_exp_poll(void) {}
 void watchdog_heartbeat(int task, const char *name) { (void)task; (void)name; }

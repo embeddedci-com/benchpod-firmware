@@ -6,6 +6,7 @@
 #include "command_handler.h"
 #include "signal_engine.h"
 #include "recovery.h"
+#include "recovery_log.h"
 #include "die_health.h"
 #include "ice40_flash.h"     /* ice40_reload: the idle check's recovery (no write) */
 #include "dac_quad.h"        /* dac_quad_boot: park the outputs after a reload */
@@ -14,6 +15,7 @@
 #include "dut_supply.h"
 #include "input_alert.h"
 #include "ext_heat.h"
+#include "heat_off.h"
 #include "console.h"
 #include "watchdog.h"
 #include "bp_limits.h"
@@ -545,7 +547,8 @@ static bool next_work(cmd_work_t *w) {
 /* The idle iCE40 check (recovery.h): every ICE40_CHECK_MS, when nothing uses the bus, ping the
    iCE40. One that answered since boot (the bring-up's ping counts) and stops answering (an ESD hit that hung or unconfigured
    it) is reloaded from its flash after RECOVERY_FAIL_MS (no erase, no write), at most
-   RECOVERY_RELOADS_PER_HOUR times an hour, and its outputs parked as at boot. Never an STM32 reset
+   RECOVERY_RELOADS_PER_HOUR times an hour, and its outputs parked as at boot. A capture that never
+   finished is looked into as well (capture_stuck_check). Never an STM32 reset
    here: that would also power-cycle the user's DUT. The EMI build has its own ladder
    (emi_test.c). */
 #define ICE40_CHECK_MS       5000u
@@ -553,6 +556,46 @@ static bool next_work(cmd_work_t *w) {
 static recovery_t s_rcv;
 static bool       s_rcv_init, s_ice_seen_alive;
 static uint32_t   s_check_t, s_ping_fail_since;
+
+static bool pod_active(void);
+
+/* Reload the iCE40 from its flash, its outputs parked as at boot. */
+static bool ice40_idle_reload(uint32_t now) {
+    uint32_t no_resets = RECOVERY_RESETS_MAX;
+    recovery_done(&s_rcv, RECOVERY_ICE40_RELOAD, now, &no_resets);
+    const int rc = ice40_reload();
+    const bool alive = rc == 0 && signal_engine_refresh_version();
+    dac_quad_boot();
+    if (dac_limits_get()->enabled) (void)dac_limits_park_now();
+    log_self_recovery("fpga", alive ? "ok" : "failed");
+    /* The reload booted offset 0, the loop image: load the image the pod was on again. */
+    if (alive) {
+        signal_engine_restore_wanted_image();
+        (void)recovery_poll(&s_rcv, HAL_GetTick(), 0, 0, &no_resets);   /* it works from now on */
+    }
+    return alive;
+}
+
+/* The iCE40 answers, but the last capture never finished. The self-test's own capture tells a stuck
+   capture engine, which a reload frees, from a dead ADC, which it does not. Not while something
+   runs or an output is held: a reload would drop it. */
+static void capture_stuck_check(uint32_t now) {
+    static bool s_stuck;
+    if (signal_engine_take_capture_stuck()) s_stuck = true;
+    if (!s_stuck || heavy_or_claimed() || capture_busy()) return;
+    if (pod_active() || dac_quad_outputs_in_use()) return;
+    s_stuck = false;
+    static uint8_t  s_in_vain;     /* reloads in a row that did not free the captures */
+    static uint32_t s_finished;
+    if (signal_engine_captures_finished() != s_finished) s_in_vain = 0;   /* one worked since */
+    s_finished = signal_engine_captures_finished();
+    bool works = signal_engine_capture_selftest_at(BP_LOG_DEBUG, 16, NULL) == 0;
+    if (!works && s_in_vain < RECOVERY_RELOADS_PER_EPISODE) {
+        works = ice40_idle_reload(now) && signal_engine_capture_selftest_at(BP_LOG_DEBUG, 16, NULL) == 0;
+        if (!works) s_in_vain++;
+    }
+    if (works) s_in_vain = 0;
+}
 
 static void ice40_idle_check(uint32_t now) {
     if (!boot_hw_ready()) return;
@@ -562,6 +605,7 @@ static void ice40_idle_check(uint32_t now) {
         s_check_t = now;
         s_ice_seen_alive = signal_engine_fpga_version() != 0;   /* it may stop before the first check */
     }
+    if (!s_ping_fail_since) capture_stuck_check(now);
     if (now - s_check_t < (s_ping_fail_since ? ICE40_CHECK_FAIL_MS : ICE40_CHECK_MS)) return;
     if (heavy_or_claimed() || capture_busy()) return;
     s_check_t = now;
@@ -576,20 +620,7 @@ static void ice40_idle_check(uint32_t now) {
     const uint32_t fail_ms = s_ping_fail_since ? now - s_ping_fail_since : 0u;
     const recovery_action_t a = recovery_poll(&s_rcv, now, fail_ms, 0, &no_resets);
     if (a == RECOVERY_ICE40_RELOAD) {
-        recovery_done(&s_rcv, a, now, &no_resets);
-        LOG_W("[hw] recovery: the iCE40 has not answered for %lu s, reloading it from its flash\n",
-              (unsigned long)(fail_ms / 1000u));
-        const int rc = ice40_reload();
-        const bool alive = rc == 0 && signal_engine_refresh_version();
-        dac_quad_boot();                                    /* outputs parked, as at boot */
-        if (dac_limits_get()->enabled) (void)dac_limits_park_now();
-        LOG_W("[hw] recovery: iCE40 reload %s, gateware v%u\n", alive ? "ok" : "FAILED",
-              (unsigned)signal_engine_fpga_version());
-        if (alive) {
-            s_ping_fail_since = 0;
-            /* The reload booted offset 0, the loop image: load the image the pod was on again. */
-            signal_engine_restore_wanted_image();
-        }
+        if (ice40_idle_reload(now)) s_ping_fail_since = 0;
     } else if (recovery_exhausted(&s_rcv, now, fail_ms, no_resets)) {
         LOG_W("[hw] recovery: the iCE40 still does not answer and the reload limit is reached\n");
     }
@@ -601,6 +632,7 @@ static void ice40_idle_check(uint32_t now) {
 static void deadline_polls(void) {
     signal_engine_poll();     /* stop timed waveforms when their duration expires  */
     target_power_poll();      /* deferred eFuse enable + fault/EN change events     */
+    (void)heat_off_poll();    /* die temperature, VDD detector; the heat shutdown   */
     (void)ext_heat_poll();    /* 5v + external heat limit (first v3 boards)        */
     dut_supply_poll();        /* deferred J1 supply switches (digital v4)           */
 }
@@ -682,7 +714,7 @@ static void worker_task(void *arg) {
         deadline_polls();
         input_alert_poll();        /* input undervoltage alert, PE10 (digital v4)        */
         vref_out_poll(HAL_GetTick()); /* J1 pin 21 sense (digital v4 only)            */
-        die_health_poll(HAL_GetTick()); /* die temperature, VDD detector (die_health.h) */
+        heat_off_service(!heavy_or_claimed() && !capture_busy());   /* hot: everything off, and it stays off */
         if (boot_hw_ready() && !heavy_or_claimed() && !capture_busy()) adc_idle_poll();
         module_link_poll(HAL_GetTick(), boot_hw_ready() && !heavy_or_claimed() && !capture_busy());
         la_pull_poll();           /* pull-ups follow the pod's target power (v4 only) */

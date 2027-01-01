@@ -232,7 +232,7 @@ and are never reused; each is on `https://embeddedci.com/docs/errors#<code>`, an
 (see [Client compatibility](#client-compatibility)), for clients too old to know it.
 
 The second form is a refusal without a code: a bad argument or a failure that only a person
-reads (`"unknown waveform"`, `"capture failed"`). Clients show its text as it
+reads (`"unknown waveform"`, `"capture read-back failed"`). Clients show its text as it
 is and do not match on it. Over the cloud command channel the envelope's `"error"` is the
 message, or the code when there is none, with `"code"` and `"args"` beside it.
 
@@ -427,6 +427,7 @@ that applies answers with its code (or, for safe mode, its message) and the comm
 | LAN policy `locked` | a T2 or T3 command on a LAN connection | `BP0040` (`lan_locked`, args `cmd`) |
 | A cloud job holds the pod (lease) | anything but a light read, a `lease_*` command or [pod administration](#pod-administration-passes-a-lease) on a LAN connection | `BP0025` (`lease_busy`, holder `a cloud job`, purpose the cloud holder) |
 | Cloud tunnel tier | a command above the tier the server allowed the tunnel's user (its `tunnel.open` `max_tier`; a tunnel opened without one gets T1 from firmware 4.0.0, everything up to 3.10.13) | `BP0045` (`role_required`, args `cmd`) |
+| [Heat shutdown](#heat-shutdown) | what drives or heats anything, from 95 C until the pod has cooled down to 70 C | `BP0128` (`pod_too_hot`, args `temp`, `resume`) |
 | Safe mode | everything except network, status, identity, target power, `dac_limits` and CAN, while the iCE40/PSRAM are off | `safe mode: iCE40/PSRAM are off. Unplug and replug the pod` |
 | Digital-only board | the analog commands (`generate`, `capture`, `measure`, `load`, RAM-only `load_bin`, `replay`, `dac_limits`, `dac_set`, `dac_mux`, `cal_switch`, `analog_path`, `dac_out`, `current_out`, `adc_read`, `calibrate`, `dac_control_loop`, `dac_loop_probe`, `dac_loop_input`) and a `capture_dual` with ADC samples | `BP0046` (`no_analog_front_end`, args `cmd`; SCPI shows the text `this BenchPod has no analog front end (digital board): ...`) |
 | [Pod lease](#pod-lease) held by someone else | anything but a light read, a `lease_*` command or [pod administration](#pod-administration-passes-a-lease), on any connection that does not own the lease (LAN, USB, the cloud) and without the held id in its `lease` field | `BP0025` (`lease_busy`, args `holder`, `purpose`, `left_s`) |
@@ -593,7 +594,7 @@ Each sample is an unsigned 16-bit ADC count (see [ADC sample values](#adc-sample
 |---|---|
 | `samples` = 0 or > 32768 | `BP0067` (`samples_out_of_range`, `max` 32768; `capture_dual` takes deep captures) |
 | Another capture or upload is running | `BP0047` (`pod_busy`) |
-| The capture did not arm | `"capture failed"` |
+| The capture did not arm or did not finish | `BP0126` (`capture_failed`) |
 | The PSRAM read-back failed | `"capture read-back failed"` |
 
 #### Loopback test
@@ -2050,7 +2051,7 @@ Older firmware answers `BP0002` (unknown command): read them from its `status` t
 {"status":"ok","data":{"heap_free":128120,"heap_min":126280,"heap_largest":98304,"stack_min":400,
  "lwip_mem_max":12288,"lwip_mem_size":32768,"lwip_mem_err":0,"pbuf_pool_max":1,"pbuf_pool_size":12,"pbuf_pool_err":0,
  "malloc_failures":0,"rx_dropped":0,"tx_dropped":0,"board_rev_mv":2728,
- "sleep_pct":93,"temp_c":41,"vdda_mv":3298,"pvd":false,"pvd_trips":0,"uart_rx_frame_error":false,"uart_tx_dropped":0,
+ "sleep_pct":93,"temp_c":41,"heat_off":false,"heat_trips":0,"vdda_mv":3298,"pvd":false,"pvd_trips":0,"uart_rx_frame_error":false,"uart_tx_dropped":0,
  "vdd":{"min_mv":3287,"low":false,"sags":0,"brownout":true,"brownouts":1,
   "prev":{"min_mv":2912,"low":true,"sags":1,"sag_mv":2912,"sag_vin_mv":4385,"sag_pvd":true,"sag_uptime_s":5120}},
  "failures":{"fpga_spi":0,"i2c_bus":0,"i2c_no_answer":0,"dac_stop_retries":0,"supply_off_retries":0},
@@ -2072,7 +2073,8 @@ Older firmware answers `BP0002` (unknown command): read them from its `status` t
 | `uart_tx_dropped` | integer | Bytes of the current (or last) UART proxy session that the pod dropped because its 4096-byte send queue was full: the client wrote faster than the baud rate and `tx_gap_us` let them out. Also the bytes of a write to the FPGA that failed (firmware 4.2.7 or later). Firmware 4.2.5 or later. |
 | `failures` | object | Failures inside the pod since it started (firmware 4.2.7 or later): `fpga_spi`, transfers to the FPGA that failed or timed out; `i2c_bus`, transfers on the pod's own I2C buses that ended in a bus error or a timeout; `i2c_no_answer`, transfers no chip answered, which also counts chips that are not there or have no supply; `dac_stop_retries` and `supply_off_retries`, DAC stops and delayed supply switch-offs that had to be sent again. |
 | `sleep_pct` | integer | How much of the time since the last `diag` the processor slept, in percent. It sleeps between interrupts while the pod is idle: no capture, waveform, control loop, sequence, power profile, CAN, emulated sensor or open bus session in the last second. Firmware 4.2.7 or later. |
-| `temp_c` | integer | The MCU die temperature in degrees Celsius, read every 2 s from the internal sensor (about 3 C accuracy). Absent until the first reading. |
+| `temp_c` | integer | The MCU die temperature in degrees Celsius, read every 2 s from the internal sensor (about 3 C accuracy). Absent until the first reading. At 95 the pod [shuts down](#heat-shutdown). |
+| `heat_off`, `heat_trips` | boolean, integer | `heat_off` is `true` while the pod is [shut down for heat](#heat-shutdown); `heat_trips` counts how often since boot. Firmware 4.2.10 or later. |
 | `vdda_mv` | integer | The MCU analog supply in millivolts, measured against the internal reference every 2 s. Absent until the first reading. |
 | `pvd`, `pvd_trips` | boolean, integer | The MCU's VDD detector (PVD level 6): `pvd` is `true` while VDD is under its threshold, `pvd_trips` counts the trips since boot. It trips when VDD falls under 2.76 V (2.69 to 2.83 V) and clears at 2.86 V (2.78 to 2.94 V); firmware up to 4.0.10 called this 2.85 V. From firmware 4.0.11 an interrupt counts the trips, so short dips count too; before, only a dip that lasted until the next poll did. The console `status` shows temperature, `vdda_mv` and the detector on its `power` line. |
 | `vdd` | object | Sags of the pod's 3.3 V supply (firmware 4.0.11+), see [Supply sags](#supply-sags-vdd). |
@@ -3142,7 +3144,8 @@ No parameters. (Treated as a high-frequency poll: it is not traced on the consol
                                    "external":{"ok":false,"bus_mv":0,"current_ua":0}},
                        "internal":{"ok":true,"bus_mv":5008,"current_ua":142300},
                        "external":{"ok":false,"bus_mv":0,"current_ua":0},
-                       "pod":{"ok":true,"bus_mv":5012,"current_ua":231000,"total_ua":373300}}}
+                       "pod":{"ok":true,"bus_mv":5012,"current_ua":231000,"total_ua":373300},
+                       "temp_c":41,"heat_off":false}}
 ```
 
 | Field | Type | Description |
@@ -3153,10 +3156,43 @@ No parameters. (Treated as a high-frequency poll: it is not traced on the consol
 | `<supply>.current_ua` | integer | Current in µA, computed from the measured shunt voltage and the known shunt resistance — signed, so a back-feeding DUT reads negative. |
 | `pod` | object | Only on boards with the pod's own monitor (`0x41`): `ok`, `bus_mv` and `current_ua` of the pod's own 5 V draw (the DUT's 5v supply bypasses that shunt), and `total_ua` = pod + 5v supply, which is what the USB-C input delivers (compare it with `status.usb.source_ma`). `total_ua` is left out when either read failed. The console `ina` line `pod(0x41)` (development builds) shows the same reading. |
 | `pod.input_alert` | object | Digital v4 only (firmware 4.0.10+): the input undervoltage alert. The pod's own monitor raises it when the USB-C input (`+5V_IN`, behind the input eFuse) drops below `limit_mv` (4500); an overload of the input shows up the same way, since the eFuse limits the current and the voltage drops. `active`: the input is low now. `events`: dips since boot (one event per dip, however long). `before_boot`: the input was low before this boot and the pod restarted without losing its power entirely (with a full power loss, `status.reset` says `"power-on"`). `min_mv`: the lowest input voltage read during the dips (`null` when none was read). `last_s_ago`: seconds since the last dip started (`null` without one). Left out on other boards. |
+| `temp_c` | integer | The temperature of the pod's own processor in degrees Celsius, as in [`diag`](#diag--heap-stack-and-network-diagnostics), not of the board under test. Absent until the first reading and on firmware before 4.2.10. |
+| `heat_off` | boolean | `true` while the pod is [shut down for heat](#heat-shutdown) (firmware 4.2.10 or later). |
 | `heat_limit` | object | Only on the first v3 boards (firmware 4.2.7+): the [heat limit](#heat-limit) on `"5v"` and `"external"` together. `state`: `"ok"` or `"off"` (the pod switched external off; stays until it is switched on again). `trips`: how often since boot. `retry_s`: seconds until external may be switched on again, `0` = now. |
 
 Both reads are taken under the hardware lock that serialises this I2C bus against the console
 `ina` command, the eFuse expander and the profile sampler.
+
+---
+
+<a id="heat-shutdown"></a>
+#### Heat shutdown
+
+From firmware 4.2.10, when the pod's processor reads 95 C twice in a row (it is read every 2 s), the
+pod switches off:
+
+- every supply it switches for the board under test: `"5v"`, `"external"`, `"3v3"` and `"1v8"`, a
+  delayed switch-on included;
+- its own outputs: the DAC (stopped and parked), the 4-20 mA output (to 4 mA, its lowest), a control loop, emulated
+  sensors (defined again when you need them), CAN, step trains, SPI, I2C, UART and debug sessions,
+  USB host mode, GPIO outputs and pull resistors. On a two-board pod also the analog module's power.
+
+A running sequence is aborted; its `safe_state` and `finally` still run, and a step in them that
+drives something may be refused. The I/O voltage and J1 pin 21 stay as they are.
+
+Until it has cooled down, the pod refuses what drives or heats anything, captures included, with
+`BP0128` (`pod_too_hot`, args `temp` and `resume`), on every transport and in a sequence. Reads, every
+way to stop or switch off something, `reboot`, settings and updates still work.
+
+When it reads 70 C or less twice in a row it takes those commands again. It never switches anything
+back on by itself: switch on what you need, on a two-board pod the analog module first
+([`module_power`](#module_power--module-and-bridge-port-power)). A restart does not end the shutdown, and a pod restarted
+while hot leaves the supplies of its stored wiring profile off. Removing the power does end it, but a
+pod that is still hot shuts down again after about 4 s.
+
+`diag` has `temp_c`, `heat_off` and `heat_trips`, `power_status` has `temp_c` and `heat_off`, the status LED
+blinks red, and the console `status` shows `BP0128` on its `heat` line. Only the processor has a
+sensor: the supplies' switches and the analog module may be hotter.
 
 ---
 
@@ -5875,7 +5911,7 @@ The capture / replay / waveform-upload features have SCPI equivalents that reuse
 
 The replay buffer is the pod's one RAM sample buffer, shared with the JSON commands. A JSON `capture`, `test`, `load` or `load_bin` (to RAM) fills it, after which the SCPI trace is gone: `OUTPut ON` with `USER` pushes `-200` and `TRACe:POINts?` answers `0` until the next `READ?`, `MEASure?` or `TRACe:DATA`. The reverse holds too: after a SCPI capture or upload, a JSON `replay` of a RAM upload answers `nothing to replay`. `TRACe:DATA` takes the same capture lock as `READ?`, so it pushes `-200` while a capture or upload is running.
 
-SCPI gets the same safe-mode and digital-board refusals as the JSON commands. In safe mode (the iCE40/PSRAM are off) `OUTPut`, `READ?`, `MEASure?`, `DIAGnostic:CAPture?`, `TRACe:DATA` and `DIGital:*` push `-240 "Hardware error"`; on the digital-only board `OUTPut ON`, `READ?`, `MEASure?`, `TRACe:DATA` and a `DIAGnostic:CAPture?` with ADC samples push `-241 "Hardware missing"`. `SYSTem:ERRor?` carries the same text as the JSON refusal. The `SOURce`/`SENSe` settings, `DIAGnostic:PATTern?`, identity, network and target power keep working. `OUTPut OFF` is refused in safe mode too (it maps to `dac_stop`), but works on the digital-only board.
+SCPI gets the same safe-mode, heat and digital-board refusals as the JSON commands: during a [heat shutdown](#heat-shutdown) what drives pushes `-200 "Execution error"` with `BP0128`. In safe mode (the iCE40/PSRAM are off) `OUTPut`, `READ?`, `MEASure?`, `DIAGnostic:CAPture?`, `TRACe:DATA` and `DIGital:*` push `-240 "Hardware error"`; on the digital-only board `OUTPut ON`, `READ?`, `MEASure?`, `TRACe:DATA` and a `DIAGnostic:CAPture?` with ADC samples push `-241 "Hardware missing"`. `SYSTem:ERRor?` carries the same text as the JSON refusal. The `SOURce`/`SENSe` settings, `DIAGnostic:PATTern?`, identity, network and target power keep working. `OUTPut OFF` is refused in safe mode too (it maps to `dac_stop`), but works on the digital-only board.
 
 ```
 # Record a slow trace, then replay it straight back out the DAC
@@ -7203,13 +7239,16 @@ that does not help, the STM32 resets (10 s after the last reload, 30 s after the
 after that reset the loop starts 2 s into the boot instead of 10 s, so the pod runs again well
 inside a minute. The last step, on a pod that can switch its own power off (`power_cycle` in
 `status`'s `hw`, digital v4), is a power cycle, which also frees a chip that latched up: when captures still fail
-10 s after that boot's start (or, if they worked in between, after two more reloads), once; other pods reset the STM32 a second time.
+5 s after that boot's start (or, if they worked in between, after another reload), once. Such a pod takes one reload, not two,
+so its STM32 reset comes at 20 s. Other pods reset the STM32 a second time.
+The [heat shutdown](#heat-shutdown) stops the loop, and its recovery with it: no restart or power cycle follows, and
+`emi start` starts it again once the pod has cooled down.
 An Ethernet link that stays down for 20 s, or stays up while frames keep failing
 to go out, gets a PHY reset and a new DHCP request, at most every 25 s and 10 times an hour (one that helped does not count). An eFuse that trips is
 a failure (blue recovering, then blue) and its supply is turned off and on again 2 s later, at most 6 times an
-hour (`eFuse 1 tripped: power retry`); past that the output stays off and counts as failing (`eFuse 1 tripped: off (retry limit)`), so the LED turns red 60 s later, until `emi stop` or a power cycle. A trip is FLT held for 30 ms (3 samples 10 ms apart), so a glitch on the FLT line does not count. The EMI build never goes to safe mode after crashed boots. Limits: 6 iCE40 reloads an hour, 2 restarts (STM32 reset, power cycle) until the pod ran
-10 minutes without a failure or was powered off and on (the count survives the resets), 10 PHY
-resets an hour; past them the LED is red while the failure lasts. Each step is an `EVENT` (kind 6, `recovery`) whose text
+hour that did not help (`eFuse 1 tripped: power retry`); past that the output stays off and counts as failing (`eFuse 1 tripped: off (retry limit)`), so the LED turns red 60 s later, until `emi stop` or a power cycle. A trip is FLT held for 30 ms (3 samples 10 ms apart), so a glitch on the FLT line does not count. The EMI build never goes to safe mode after crashed boots. Limits: 6 iCE40 reloads an hour, 2 restarts (STM32 reset, power cycle; the count survives the resets), 10 PHY
+resets an hour. A step that helped does not count: after 10 s without a failure (5 s for the reloads) each limit starts
+afresh, so a row of hits gets its steps every time. Past a limit the LED is red while the failure lasts. Each step is an `EVENT` (kind 6, `recovery`) whose text
 says what it did and how it went, e.g. `iCE40 reload ok v51`, `STM32 reset (1 of 2)` or `power cycle (2 of 2)`; the next
 run's `START` then has the reset cause `recovery reset` or `recovery power`. After the recovery's power cycle
 the LED is blue, not green, as after any recovery.

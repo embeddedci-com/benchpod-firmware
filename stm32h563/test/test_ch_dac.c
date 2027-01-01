@@ -131,6 +131,8 @@ int dac_limits_path_index(const char *name) { (void)name; return 1; }
 int dac_limits_park_now(void) { return 0; }
 int signal_engine_image_kind(void) { return 0; }
 void sm_on_dac_stop(void) {}
+static int g_outputs_done;
+void dac_quad_outputs_done(void) { g_outputs_done++; }
 
 /* ---- helpers --------------------------------------------------------------------------- */
 static size_t rx(int conn, const uint8_t *b, size_t n) { return load_bin_receive(conn, b, n); }
@@ -362,6 +364,17 @@ static void test_dac_set(void) {
 }
 
 /* A loop started while another runs: that one stops before its input changes. */
+/* A client's dac_stop ends its use of the outputs, except where the limits park and hold them. */
+static void test_stop_ends_the_use(void) {
+    g_outputs_done = 0;
+    handle_dac_stop(1, "{}");
+    CHECK(g_outputs_done == 1, "dac_stop: %d", g_outputs_done);
+    g_lim.enabled = true;
+    handle_dac_stop(1, "{}");
+    CHECK(g_outputs_done == 1, "with limits: %d", g_outputs_done);
+    g_lim.enabled = false;
+}
+
 static void test_loop_order(void) {
     static const char cmd[] = "{\"cmd\":\"dac_control_loop\",\"curve\":\"AAD_fw\",\"source\":\"fixed\",\"input\":5}";
     g_loop_seq[0] = 0;
@@ -378,6 +391,7 @@ int main(void) {
     test_loop_order();
     test_generate16();
     test_dac_set();
+    test_stop_ends_the_use();
     test_load_bin_refusals();
     test_load_bin_ram();
     test_load_bin_psram_tunnel();

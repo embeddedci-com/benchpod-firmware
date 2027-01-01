@@ -35,6 +35,8 @@ typedef enum {
     FI_ETH_MUTE,      /* the MAC neither sends nor receives, the link stays up; once: until it is set up again */
     FI_USB_FREEZE,    /* the console's USB endpoints answer NAK; once: until the pod enumerates again */
     FI_I2C_STUCK,     /* SDA of the power bus (I2C1) held low; once: until a bus clear */
+    FI_I2C_SCL,       /* SCL of the power bus held low: no bus clear frees that */
+    FI_HOT,           /* the die temperature reads too high; once: one reading */
     FI_CLOCK_STOP,    /* the microsecond timer behind HAL_GetTick stops, until a reset */
     FI_CRASH_RELOAD,  /* a crash in the middle of the next iCE40 reload: a second hit during a recovery */
     FI_BOOT_NET,      /* a crash in the net task's bring-up */
@@ -92,6 +94,7 @@ void fi_usb_poll(void);
 void fi_usb_enumerated(void);
 /* i2c_bus.c: SDA of I2C1 held low, or let go. */
 void i2c_bus_fault_hold_sda(bool low);
+void i2c_bus_fault_hold_scl(bool low);
 /* The crash points in the bring-up. */
 void fi_boot_point(fi_id_t id);
 

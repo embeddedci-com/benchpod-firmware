@@ -18,8 +18,11 @@
  *   3. RECOVERY_POWER_CYCLE, the last step, once, on a pod that can switch its own power off
  *      (`power_cycle`): it takes the place of the last of RECOVERY_RESETS_MAX resets. Only
  *      removing the power frees a chip that latched up. When captures never worked since the
- *      reset it comes after RECOVERY_FAIL_MS, without more reloads (the boot did one): about
- *      t0+45 s, so the pod runs again inside the 60 s of criterion B.
+ *      reset it comes after RECOVERY_RESET_FAIL_MS, without more reloads (the boot did one): about
+ *      t0+33 s, so the pod runs again well inside the 60 s of criterion B.
+ *
+ * A pod with step 3 gets one reload instead of two: what a reload does not fix, a second one hardly
+ * ever does, and a dead ADC needs all the steps inside the 60 s.
  *
  * An iCE40 that is not configured at all (`unconfigured`: CDONE low) does not get better by itself
  * or by a second reload: every wait above is then RECOVERY_DEAD_MS and there is one reload.
@@ -28,9 +31,9 @@
  * the PHY and ask DHCP again; harmless when the cable is just out). Never an STM32 reset for it.
  *
  * Limits, so a pod that stays broken shows red instead of cycling forever, and nothing wears:
- *   - at most RECOVERY_RELOADS_PER_HOUR iCE40 reloads in any hour;
- *   - at most RECOVERY_RESETS_MAX STM32 resets until the pod ran RECOVERY_HEALTHY_MS without a
- *     failure, or was powered off and on (the count survives the resets, recovery_noinit; the
+ *   - at most RECOVERY_RELOADS_PER_HOUR iCE40 reloads in any hour that did not help;
+ *   - at most RECOVERY_RESETS_MAX STM32 resets until every kind of capture worked (`worked`) and
+ *     none failed for RECOVERY_HEALTHY_MS, or the pod was powered off and on (the count survives the resets, recovery_noinit; the
  *     ladder's own power cycle loses that RAM, so the EMI build finds it in its run log);
  *   - at most RECOVERY_ETH_PER_HOUR PHY restarts in any hour, RECOVERY_ETH_GAP_MS apart; one that
  *     helped does not count, so each of many hits gets its restart inside the 60 s.
@@ -42,15 +45,22 @@
 
 #define RECOVERY_FAIL_MS             10000u   /* captures failing this long: start the ladder */
 #define RECOVERY_RELOAD_GAP_MS       10000u   /* between reloads, and before the reset */
-/* So failing captures from t0 get reloads at t0+10 s and t0+20 s and the reset at t0+30 s; the
+/* So failing captures from t0 get reloads at t0+10 s and t0+20 s and the reset at t0+30 s (with a
+   power cycle to come: one reload, the reset at t0+20 s); the
    boot and the EMI loop's quick start after a recovery reset (EMI_TEST_RECOVERY_START_MS) have it
    running again by about t0+45 s, inside the 60 s of the lab's criterion B. (Was 30 s apart:
    the reset came at t0+70 s.) */
+#define RECOVERY_RESET_FAIL_MS       5000u    /* failing since the ladder's reset: the power cycle */
 #define RECOVERY_DEAD_MS             3000u    /* both waits, for an iCE40 that is not configured */
 #define RECOVERY_RELOADS_PER_EPISODE 2u
 #define RECOVERY_RELOADS_PER_HOUR    6u
 #define RECOVERY_RESETS_MAX          2u
-#define RECOVERY_HEALTHY_MS          (10u * 60u * 1000u)
+/* Working this long, the step before helped, and the limits start afresh: an ESD test hits the pod
+   again and again, and each hit needs its steps. (Was 10 minutes for the resets, and never for the
+   reloads: the seventh hit in an hour, or the second that needed a power cycle, stayed broken.) */
+#define RECOVERY_RELOAD_OK_MS        5000u    /* for the reloads: the next hit can come soon */
+#define RECOVERY_HEALTHY_MS          10000u   /* for the resets */
+#define RECOVERY_BLIP_MS             2000u    /* failing for less (a capture refused once) is still healthy */
 #define RECOVERY_LINK_DOWN_MS        20000u
 #define RECOVERY_ETH_GAP_MS          25000u   /* a restart and DHCP take about 6 s */
 #define RECOVERY_ETH_OK_MS           10000u   /* working this long: the restart helped */

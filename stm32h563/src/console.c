@@ -50,6 +50,7 @@ bool clock_on_hsi(void);   /* main.c */
 #include "fault.h"
 #include "fault_inject.h"
 #include "pwr_cycle.h"
+#include "heat_off.h"
 #include "watchdog.h"
 #include "die_health.h"
 #include "log_keep.h"
@@ -321,13 +322,12 @@ static void cmd_ina(console_out_t out, void *ctx)
 }
 #endif
 
-/* ---- silicon self-test --------------------------------------------------
- * 'selftest' — a quick health check of the STM32H563 silicon itself: the HSE
- * crystal, PLL1 lock, the 250 MHz system clock, the SysTick timebase, on-chip
- * SRAM, and the hardware RNG.  Each line is PASS/FAIL with a measured value, and
- * a summary at the end reports overall health.  Intended for bringing up a
- * suspect board; it deliberately does NOT touch the FPGA/PSRAM/flash (use 'ping'
- * / 'psram-test' for those).  Mirrors the RP2350 console selftest.
+/* ---- self-test ----------------------------------------------------------
+ * 'selftest' — is the pod itself working? In release builds too, so a user can run it on a pod that
+ * misbehaves. The STM32H563: the HSE crystal, PLL1 lock, the 250 MHz system clock, the SysTick
+ * timebase, on-chip SRAM and the hardware RNG. Then the iCE40 and a capture of its known ramp.
+ * Each line is PASS/FAIL with a measured value, and a summary ends it. It writes no flash and
+ * changes no output.
  * --------------------------------------------------------------------------*/
 
 /* Walking-pattern test over a small static SRAM buffer: catches stuck/aliased
@@ -399,6 +399,17 @@ static void cmd_selftest(console_out_t out, void *ctx)
         if (r != r0) all_same = false;
     }
     ST("rng", !all_zero && !all_same, "sample 0x%08lx", (unsigned long)r0);
+
+    /* 7. The iCE40 answers, and 8. a capture of its known ramp comes back right: capture engine,
+          PSRAM and read-back, not the analog input. It moves no output. Not in safe mode and not
+          while something uses them. */
+    if (boot_guard_skip_hw() || !boot_hw_ready() || heat_off_active() || heavy_or_claimed() || capture_busy()) {
+        op(out, ctx, "  SKIP fpga, capture (busy, too hot or safe mode)\r\n");
+    } else {
+        const bool fpga = signal_engine_refresh_version();
+        ST("fpga", fpga, "gateware v%u", (unsigned)signal_engine_fpga_version());
+        ST("capture", fpga && signal_engine_capture_selftest_at(BP_LOG_DEBUG, 256, NULL) == 0, "known ramp");
+    }
 
 #undef ST
     op(out, ctx, "selftest: %d passed, %d failed -- %s\r\n",
@@ -723,6 +734,8 @@ static void con_status(int argc, char **argv, console_out_t out, void *ctx)
     if (die_health_temp_c() != DIE_HEALTH_UNKNOWN)
         op(out, ctx, "  power  : die %d C, VDDA %d mV, VDD detector %s (%lu trips)\r\n", die_health_temp_c(),
            die_health_vdda_mv(), die_health_pvd_low() ? "LOW" : "ok", (unsigned long)die_health_pvd_trips());
+    if (heat_off_active())
+        op(out, ctx, "  heat   : BP%04u resume=%d\r\n", (unsigned)BP_E_POD_TOO_HOT, HEAT_ON_C);
     {
         vdd_sag_t r;
         die_health_sag(&r);

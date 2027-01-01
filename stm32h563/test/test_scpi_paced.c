@@ -98,8 +98,11 @@ static uint16_t sample(size_t i) { return (uint16_t)(60000u + (i * 7u) % 5000u);
 
 /* The device gate is the real cmd_gate_device over a faked pod state, so the JSON verb each SCPI
    command asks with is checked against the real command table. */
-static bool g_skip_hw, g_digital;
+static bool g_skip_hw, g_digital, g_hot;
 const char *command_handler_device_gate(const char *verb, const char *json) {
+    static char why[32];
+    const char *hot = cmd_gate_heat(cmd_find(verb), json, g_hot, 96, 70, why, sizeof(why));
+    if (hot) return hot;
     return cmd_gate_device(verb, json, g_skip_hw, !g_digital, false);
 }
 static int g_captures, g_dual_calls, g_dig_calls;
@@ -428,6 +431,20 @@ static void test_safe_mode_and_digital_board(void) {
     run_line(0, "FREQ 500");        /* a setting touches no hardware */
     CHECK(next_error(NULL, 0) == 0);
     g_skip_hw = false;
+
+    /* shut down for heat: what drives is refused, switching off is not */
+    g_hot = true;
+    static const char *const hot[] = { "OUTP ON", "OUTP:POW1 ON", "DIG:OUTP 3,1", "MEAS?" };
+    for (size_t i = 0; i < sizeof(hot) / sizeof(hot[0]); i++) {
+        char msg[128] = "";
+        run_line(0, hot[i]);
+        CHECK(next_error(msg, sizeof(msg)) == -200);
+        CHECK(strstr(msg, "BP0128 temp=96 resume=70") != NULL);
+    }
+    run_line(0, "OUTP:POW1 OFF");
+    run_line(0, "OUTP OFF");
+    CHECK(next_error(NULL, 0) == 0);
+    g_hot = false;
 
     g_digital = true;
     g_captures = g_generates = g_dual_calls = g_dig_calls = 0;

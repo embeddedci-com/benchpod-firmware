@@ -55,7 +55,7 @@ typedef struct {
     int  (*cap)(void *ctx, int op, seq_cap_t *c);
     int (*power_start)(int rail, uint32_t id, char *why, size_t len);
     bool (*power_poll)(void);
-    bool (*supply_poll)(void);   /* the supplies' heat limit during a sync run (ext_heat_poll); may be NULL */
+    bool (*supply_poll)(void);   /* the heat limits during a sync run (heat_off_poll, ext_heat_poll); may be NULL */
     void (*power_end)(uint64_t t0_us);
     /* Hard timing (seq_hooks_t, phase 4); NULL: no step runs hard. */
     bool (*hard_avail)(void *ctx);
@@ -119,6 +119,8 @@ int seq_cmd(const seq_ports_t *ports, int conn, const char *json, bp_emit_t *e, 
 bool seq_cmd_running(void);
 /* The run going on now (sync or async), 0 for none: a resent run's request id reports it (req_ids.h). */
 uint32_t seq_cmd_live_run(void);
+/* Stop the run going on now, as `abort` does (heat_off.h): its safe_state and finally steps still run. Hw worker. */
+void seq_cmd_abort_live(void);
 /* One step of the async run; the hw worker calls it every loop. True replaces its idle tick. */
 bool seq_cmd_poll(const seq_ports_t *ports);
 /* A connection closed (from the worker's queue): the run it started trips (reason link). */

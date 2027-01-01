@@ -1635,3 +1635,41 @@ sdk = "update the bridge's firmware to 0.1.10 or later, then try again"
 cli = "update the bridge's firmware to 0.1.10 or later, then run the command again. To use this bridge for other devices now: `benchpod wifi-bridge reset`, connect it to a switch and set it up by phone"
 mcp = "tell the user that the bridge's firmware has to be updated to 0.1.10 or later first"
 web = "Update the bridge's firmware to 0.1.10 or later, then try again."
+
+[BP0126]
+name = "capture_failed"
+area = "capture"
+since = "next"
+message = "The capture failed: the pod did not get its samples"
+cause = "The capture did not start, did not finish in time, or its samples could not be read back. Nothing is wrong with the request: part of the pod's capture hardware is stuck or not working. From this firmware on, an idle pod checks its capture hardware after a capture that did not finish and restarts it if needed, which takes a few seconds. It waits while an output is on, because the restart switches the outputs off."
+[BP0126.fix]
+sdk = "call bp.dac_stop() if an output is on, wait 5 s and capture again. When it fails again, restart the pod; if only captures with ADC samples fail, its analog input is not working"
+cli = "stop any output, wait 5 s and capture again. When it fails again, restart the pod with `benchpod reboot`; if only captures with ADC samples fail, its analog input is not working"
+mcp = "call dac_stop if an output is on, wait 5 s and capture again. When it fails again, ask the user to restart the pod; if only captures with ADC samples fail, its analog input is not working"
+web = "Stop any output, wait 5 s and capture again. When it fails again, restart the pod. If only captures with ADC samples fail, its analog input is not working."
+
+[BP0127]
+name = "self_recovery"
+area = "system"
+since = "next"
+args = { part = "str", result = "str" }
+message = "The pod restarted its {part} by itself: {result}"
+cause = "Only in the pod's log, never a reply. A part of the pod stopped working, for example after an electrostatic discharge, and the pod restarted it: fpga (captures and outputs; its outputs are off afterwards), ethernet, or usb. The result is started, ok or failed."
+[BP0127.fix]
+sdk = "nothing to do after started or ok. After failed, switch the pod's power off and on"
+cli = "nothing to do after started or ok. After failed, switch the pod's power off and on"
+mcp = "nothing to do after started or ok. After failed, ask the user to switch the pod's power off and on"
+web = "Nothing to do after started or ok. After failed, switch the pod's power off and on."
+
+[BP0128]
+name = "pod_too_hot"
+area = "system"
+since = "next"
+args = { temp = "int", resume = "int" }
+message = "The pod is too hot ({temp} C): its outputs and the supplies it switches are off until it has cooled down to {resume} C"
+cause = "The pod's processor reached 95 C, so the pod switched off the supplies to the board under test and its own outputs, and refuses commands that drive or heat anything. Reading the status, stopping things and restarting the pod still work. At {resume} C it takes those commands again, but it switches nothing back on by itself."
+[BP0128.fix]
+sdk = "let the pod cool down to {resume} C (bp.power_status().pod_temperature_c): give it air, lower the load on its supplies. Then switch on again what you need; a two-board pod needs its analog module's power on first: bp.command(dict(cmd=\"module_power\", module=True))"
+cli = "let the pod cool down to {resume} C: give it air, lower the load on its supplies. Then switch on again what you need; a two-board pod needs its analog module's power on first (module_power)"
+mcp = "stop, and ask the user to let the pod cool down to {resume} C: give it air, lower the load on its supplies. Retrying before that will not help. Then switch on again what is needed; a two-board pod needs command module_power with module true first"
+web = "Let the pod cool down to {resume} C: give it air and lower the load on its supplies. Then switch on again what you need."

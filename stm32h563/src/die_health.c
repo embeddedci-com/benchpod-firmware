@@ -7,8 +7,10 @@
 #include "ina238.h"
 #include "i2c_bus.h"
 #include "bp_log.h"
+#include "heat_off.h"       /* HEAT_OFF_C */
+#include "fault_inject.h"
 
-#define DIE_TEMP_WARN_C   95     /* one log line when the die reaches this */
+#define DIE_TEMP_HOT_C    (HEAT_OFF_C + 5)   /* what an injected `hot` reads */
 #define DIE_ADC_SAMPLES   4u
 #define SAG_REPORT_MS     1000u  /* a chattering supply: one log line and one INA read a second */
 #define SAG_VIN_FRESH_MS  20u    /* the 5 V input is "at the sag" only when read this soon after it */
@@ -20,7 +22,7 @@ static int      s_temp_c = DIE_HEALTH_UNKNOWN;
 static int      s_vdda_mv;
 static volatile bool s_pvd_low;
 static bool     s_pvd_on;
-static bool     s_hot_said;
+static uint32_t s_temp_reads;
 static uint32_t s_last_ms;
 static bool     s_have_last;
 
@@ -132,15 +134,16 @@ void die_health_poll(uint32_t now_ms)
     uint32_t raw;
     if (mv > 0 && mcu_adc_read_raw_avg(ADC_CHANNEL_TEMPSENSOR, DIE_ADC_SAMPLES, &raw) == 0) {
         int32_t t = __LL_ADC_CALC_TEMPERATURE(mv, raw, LL_ADC_RESOLUTION_12B);
-        if (t > -60 && t < 160) s_temp_c = (int)t;   /* the macro's error value is far outside */
-    }
-    if (s_temp_c != DIE_HEALTH_UNKNOWN && s_temp_c >= DIE_TEMP_WARN_C && !s_hot_said) {
-        s_hot_said = true;
-        LOG_W("[power] die temperature %d C\n", s_temp_c);
+        if (fi_hit(FI_HOT)) t = DIE_TEMP_HOT_C;
+        if (t > -60 && t < 160) {   /* the macro's error value is far outside */
+            s_temp_c = (int)t;
+            s_temp_reads++;
+        }
     }
 }
 
 int      die_health_temp_c(void)     { return s_temp_c; }
+uint32_t die_health_temp_reads(void) { return s_temp_reads; }
 int      die_health_vdda_mv(void)    { return s_vdda_mv; }
 bool     die_health_pvd_low(void)    { return s_pvd_low; }
 uint32_t die_health_pvd_trips(void)  { return s_sag.pvd_trips; }

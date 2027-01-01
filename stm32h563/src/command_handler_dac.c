@@ -10,6 +10,7 @@
  * the rest of command_handler.
  */
 #include "command_handler.h"
+#include "dac_quad.h"
 #include "command_handler_internal.h"
 #include "bp_errors.h"
 #include "load_bin.h"
@@ -602,6 +603,7 @@ void handle_dac_stop(int conn_id, const char *json) {
         send_ok_str(conn_id, payload);
         return;
     }
+    dac_quad_outputs_done();
     send_ok_str(conn_id, "null");
 }
 
