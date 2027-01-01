@@ -75,13 +75,20 @@ static inline void i2c_leave(void) {
 
 /* ---- bus clear (see i2c_bus.h) -------------------------------------------- */
 
+/* An injected fault holds this line of the power bus low: nothing the master does moves it. */
+static bool fault_holds(const void *bus, fi_id_t line)
+{
+    return ((const i2c_ctx_t *)bus)->inst == PWR_I2C && fi_on(line);
+}
 static void bc_set_scl(void *ctx, bool high)
 {
+    if (fault_holds(ctx, FI_I2C_SCL)) high = false;
     i2c_ctx_t *b = ctx;
     b->scl_port->BSRR = high ? (uint32_t)b->scl_pin : ((uint32_t)b->scl_pin << 16);
 }
 static void bc_set_sda(void *ctx, bool high)
 {
+    if (fault_holds(ctx, FI_I2C_STUCK)) high = false;
     i2c_ctx_t *b = ctx;
     b->sda_port->BSRR = high ? (uint32_t)b->sda_pin : ((uint32_t)b->sda_pin << 16);
 }
