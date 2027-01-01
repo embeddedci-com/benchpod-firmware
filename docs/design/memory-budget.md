@@ -71,8 +71,8 @@ ECDSA verify it replaces) and 40 B more static RAM (the PKA handle and lock). `P
 `pka-selftest` command) adds 5 KB (about 3 KB linked) to either build; since 2026-11-30 it is off
 by default in development builds too. `PKA=0` builds the same image as before.
 
-**The `log` command (2027-01-01, `log_ring.c`, `log_keep.c`, `handle_log`):** on main `fc1fa6bf`, 576 B
-of flash in a release build (32,752 to 32,176 B left) with the log files and `bp_log.c` at `-Os`, and
+**The `log` command (2027-01-01, `log_ring.c`, `log_keep.c`, `handle_log`):** on main `7f682849`, 584 B
+of flash in a release build (31,328 to 30,744 B left) with the log files and `bp_log.c` at `-Os`, and
 4,104 B of static RAM: the two log rings went from 1 to 3 KB. That RAM comes from what newlib's heap may
 grow into (the link-time figure below), not from the FreeRTOS heap. A reply takes 2.5 KB of the FreeRTOS
 heap for the length of the command. Not in the PSRAM (captures own it) or an XIP image (a session refuses
