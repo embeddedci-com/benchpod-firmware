@@ -569,7 +569,10 @@ static bool ice40_idle_reload(uint32_t now) {
     if (dac_limits_get()->enabled) (void)dac_limits_park_now();
     log_self_recovery("fpga", alive ? "ok" : "failed");
     /* The reload booted offset 0, the loop image: load the image the pod was on again. */
-    if (alive) signal_engine_restore_wanted_image();
+    if (alive) {
+        signal_engine_restore_wanted_image();
+        (void)recovery_poll(&s_rcv, HAL_GetTick(), 0, 0, &no_resets);   /* it works from now on */
+    }
     return alive;
 }
 
