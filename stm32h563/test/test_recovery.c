@@ -78,6 +78,10 @@ static void test_resets_limited_across_boots(void) {
     /* A healthy stretch clears the count; a shorter one does not. */
     recovery_t r;
     recovery_init(&r, 0);
+    run(&r, 0, 10 * RECOVERY_HEALTHY_MS, 0, 0, &resets);
+    CHECK(resets == RECOVERY_RESETS_MAX);         /* nothing failed, but nothing worked either */
+    recovery_init(&r, 0);
+    r.worked = true;
     run(&r, 0, RECOVERY_HEALTHY_MS - 1000, 0, 0, &resets);
     CHECK(resets == RECOVERY_RESETS_MAX);
     run(&r, RECOVERY_HEALTHY_MS - 1000, RECOVERY_HEALTHY_MS + 1000, 0, 0, &resets);
@@ -85,20 +89,43 @@ static void test_resets_limited_across_boots(void) {
 }
 
 static void test_reload_hourly_limit(void) {
-    /* Failures that come back again and again: each episode gets its reloads, but never more
-       than RECOVERY_RELOADS_PER_HOUR in an hour. With resets used up, nothing else happens. */
+    /* Each reload brings it back for 10 s only: no more than RECOVERY_RELOADS_PER_HOUR. */
     recovery_t r;
     uint32_t resets = RECOVERY_RESETS_MAX;
     recovery_init(&r, 0);
     int reloads = 0;
-    for (uint32_t ep = 0; ep < 12; ep++) {
-        uint32_t t0 = ep * 240000u;   /* every 4 minutes: 2 min failing, 2 min working */
-        reloads += run(&r, t0, t0 + 120000, t0 + 1, 0, &resets).reloads;
-        run(&r, t0 + 120000, t0 + 240000, 0, 0, &resets);
+    for (uint32_t t0 = 0; t0 < RECOVERY_HOUR_MS - 60000u; t0 += 25000u) {
+        reloads += run(&r, t0, t0 + 15000, t0 + 1, 0, &resets).reloads;
+        run(&r, t0 + 15000, t0 + 25000, 0, 0, &resets);
     }
-    /* 12 episodes in 48 minutes: at most 6 reloads. */
     CHECK(reloads == RECOVERY_RELOADS_PER_HOUR);
     CHECK(resets == RECOVERY_RESETS_MAX);
+}
+
+/* One hit a minute for half an hour (an ESD test): every one gets what it needs. */
+static void test_many_hits(void) {
+    recovery_t r;
+    uint32_t resets = 0;
+    recovery_init(&r, 0);
+    r.worked = r.power_cycle = true;
+    int reloads = 0;
+    for (uint32_t t0 = 0; t0 < 30u * 60000u; t0 += 60000u) {      /* a reload helps */
+        reloads += run(&r, t0, t0 + 12000, t0 + 1, 0, &resets).reloads;
+        run(&r, t0 + 12000, t0 + 60000, 0, 0, &resets);
+    }
+    CHECK(reloads == 30 && resets == 0);
+    for (int hit = 0; hit < 20; hit++) {                          /* only a power cycle helps */
+        recovery_init(&r, 0);
+        r.worked = r.power_cycle = true;
+        CHECK(run(&r, 0, 21001, 1000, 0, &resets).resets == 1);
+        recovery_init(&r, 0);
+        r.power_cycle = true;
+        CHECK(run(&r, 0, 10000, 1000, 0, &resets).power == 1);
+        recovery_init(&r, 0);
+        r.worked = r.power_cycle = true;                          /* it works again */
+        run(&r, 0, RECOVERY_HEALTHY_MS + 200, 0, 0, &resets);
+        CHECK(resets == 0);
+    }
 }
 
 /* A pod that can switch its own power off, broken for good. Each boot is a new recovery_t. */
@@ -133,9 +160,9 @@ static void test_power_cycle_after_a_working_stretch(void) {
     recovery_t r;
     recovery_init(&r, 0);
     r.power_cycle = true;
-    run(&r, 0, 60000, 0, 0, &resets);
+    run(&r, 0, 10000, 0, 0, &resets);
     r.worked = true;
-    tally_t t = run(&r, 60000, 200000, 60001, 0, &resets);
+    tally_t t = run(&r, 10000, 150000, 10001, 0, &resets);
     CHECK(t.reloads == 1 && t.resets == 0 && t.power == 1);
     CHECK(t.first_power == t.first_reload + RECOVERY_RELOAD_GAP_MS);
 }
@@ -214,6 +241,7 @@ int main(void) {
     test_ladder_order();
     test_resets_limited_across_boots();
     test_reload_hourly_limit();
+    test_many_hits();
     test_power_cycle_is_last_and_once();
     test_power_cycle_after_a_working_stretch();
     test_unconfigured_is_faster();

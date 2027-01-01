@@ -925,6 +925,10 @@ static void recovery_poll_emi(uint32_t now) {
    supply turned off and on again (EMI_EFUSE_RETRY_MS later), within EMI_EFUSE_RETRIES_PER_HOUR. */
 static void power_poll_emi(uint32_t now) {
     if (!s.running) { s.power_fault = false; s.efuse_off[1] = s.efuse_off[2] = false; return; }
+    /* No trip since the last retry for a while: it helped, so it does not count (a row of hits). */
+    if (s.efuse_retry_n && now - s.efuse_retry_ms[(s.efuse_retry_n - 1u) % EMI_EFUSE_RETRIES_PER_HOUR] >=
+                               EMI_EFUSE_RETRY_MS + RECOVERY_HEALTHY_MS)
+        s.efuse_retry_n = 0;
     bool any = false;
     for (int e = 1; e <= 2; e++) {
         bool en = false, fault = false;

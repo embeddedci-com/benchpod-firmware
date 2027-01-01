@@ -55,7 +55,10 @@ recovery_action_t recovery_poll(recovery_t *r, uint32_t now_ms, uint32_t fail_ms
             r->episode_reloads = 0;
             r->limit_noted = false;
         }
-        if (*resets && now_ms - r->healthy_since_ms >= RECOVERY_HEALTHY_MS) *resets = 0;
+        if (now_ms - r->healthy_since_ms >= RECOVERY_HEALTHY_MS) {
+            r->reload_n = 0;
+            if (r->worked) *resets = 0;
+        }
     } else {
         r->healthy_valid = false;
     }

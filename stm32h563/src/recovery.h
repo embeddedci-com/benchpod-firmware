@@ -31,9 +31,9 @@
  * the PHY and ask DHCP again; harmless when the cable is just out). Never an STM32 reset for it.
  *
  * Limits, so a pod that stays broken shows red instead of cycling forever, and nothing wears:
- *   - at most RECOVERY_RELOADS_PER_HOUR iCE40 reloads in any hour;
- *   - at most RECOVERY_RESETS_MAX STM32 resets until the pod ran RECOVERY_HEALTHY_MS without a
- *     failure, or was powered off and on (the count survives the resets, recovery_noinit; the
+ *   - at most RECOVERY_RELOADS_PER_HOUR iCE40 reloads in any hour that did not help;
+ *   - at most RECOVERY_RESETS_MAX STM32 resets until every kind of capture worked (`worked`) and
+ *     none failed for RECOVERY_HEALTHY_MS, or the pod was powered off and on (the count survives the resets, recovery_noinit; the
  *     ladder's own power cycle loses that RAM, so the EMI build finds it in its run log);
  *   - at most RECOVERY_ETH_PER_HOUR PHY restarts in any hour, RECOVERY_ETH_GAP_MS apart; one that
  *     helped does not count, so each of many hits gets its restart inside the 60 s.
@@ -55,7 +55,10 @@
 #define RECOVERY_RELOADS_PER_EPISODE 2u
 #define RECOVERY_RELOADS_PER_HOUR    6u
 #define RECOVERY_RESETS_MAX          2u
-#define RECOVERY_HEALTHY_MS          (10u * 60u * 1000u)
+/* Working this long, the step before helped, and the limits start afresh: an ESD test hits the pod
+   again and again, and each hit needs its steps. (Was 10 minutes for the resets, and never for the
+   reloads: the seventh hit in an hour, or the second that needed a power cycle, stayed broken.) */
+#define RECOVERY_HEALTHY_MS          15000u
 #define RECOVERY_LINK_DOWN_MS        20000u
 #define RECOVERY_ETH_GAP_MS          25000u   /* a restart and DHCP take about 6 s */
 #define RECOVERY_ETH_OK_MS           10000u   /* working this long: the restart helped */
