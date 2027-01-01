@@ -15,7 +15,7 @@
  * What it shows, first match wins:
  *
  *   boot failed           solid red      iCE40 or PSRAM self-test failed, or safe mode
- *   target power fault    red, blinking  an eFuse reports FLT
+ *   target power fault    red, blinking  an eFuse reports FLT, or a heat limit switched supplies off
  *   booting               off            until the iCE40/PSRAM bring-up ends
  *   boot OK               3 green blinks once bring-up ends with a working iCE40 and PSRAM
  *   update                blue, slow blink  firmware or gateware staging / verify (OTA); 0.5 s on, 0.5 s off
@@ -90,7 +90,8 @@ status_led_emi_t status_led_emi_state(bool booted, bool running, bool failing_no
 typedef struct {
     bool boot_done;     /* the iCE40/PSRAM bring-up has finished (or was skipped) */
     bool hw_ok;         /* iCE40 configured, PSRAM datapath OK, not in safe mode */
-    bool power_fault;   /* an eFuse reports FLT, or the heat limit keeps external off (ext_heat.h) */
+    bool power_fault;   /* an eFuse reports FLT, the heat limit keeps external off (ext_heat.h),
+                           or the pod shut down for heat (heat_off.h) */
     bool power_on;      /* an eFuse is on */
     bool updating;      /* firmware or gateware staging / verify */
     bool busy;          /* a capture, upload or other PSRAM-bus job */

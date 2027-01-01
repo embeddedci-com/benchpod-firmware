@@ -113,11 +113,11 @@ static const cmd_desc_t k_tiers[] = {
     /* T0, observational: they read the DUT */
     { { "capture", CMD_TIER_T0 }, CMD_F_ANALOG | CMD_F_STREAM | CMD_F_HEAVY, CMD_FN(handle_capture), NULL },
     { { "capture_dual", CMD_TIER_T0 }, CMD_F_ADC_SAMPLES | CMD_F_STREAM | CMD_F_HEAVY, CMD_FN(handle_capture_dual), NULL },
-    { { "capture_read", CMD_TIER_T0 }, CMD_F_STREAM | CMD_F_HEAVY, CMD_FN(handle_capture_read), NULL },
+    { { "capture_read", CMD_TIER_T0 }, CMD_F_STREAM | CMD_F_HEAVY | CMD_F_COOL, CMD_FN(handle_capture_read), NULL },
     { { "la_capture", CMD_TIER_T0 }, CMD_F_STREAM | CMD_F_HEAVY, CMD_FN(handle_la_capture), NULL },
-    { { "sensor_regs", CMD_TIER_T0 }, CMD_F_HEAVY, CMD_FN(handle_sensor), NULL },
+    { { "sensor_regs", CMD_TIER_T0 }, CMD_F_HEAVY | CMD_F_COOL, CMD_FN(handle_sensor), NULL },
     { { "sensor_la", CMD_TIER_T0 }, CMD_F_STREAM | CMD_F_HEAVY, CMD_FN(handle_sensor_la), NULL },
-    { { "can_read", CMD_TIER_T0 }, CMD_F_NO_HW | CMD_F_HEAVY, CMD_FN(handle_can_read), NULL },
+    { { "can_read", CMD_TIER_T0 }, CMD_F_NO_HW | CMD_F_HEAVY | CMD_F_COOL, CMD_FN(handle_can_read), NULL },
     { { "psram_ping", CMD_TIER_T0 }, CMD_F_HEAVY, CMD_FN(handle_psram_ping), NULL },
     { { "test", CMD_TIER_T0 }, CMD_F_STREAM | CMD_F_HEAVY, CMD_FN(handle_test), NULL },
     /* mixed: read form T0, write form T2 (the writes_* test) */
@@ -140,7 +140,7 @@ static const cmd_desc_t k_tiers[] = {
     { { "load", CMD_TIER_T1 }, CMD_F_ANALOG | CMD_F_STREAM, CMD_FN(handle_load), NULL },
     { { "load_bin", CMD_TIER_T1 }, CMD_F_ANALOG | CMD_F_STREAM, CMD_FN(handle_load_bin), NULL },
     { { "replay", CMD_TIER_T1 }, CMD_F_ANALOG | CMD_F_STREAM, CMD_FN(handle_replay), NULL },
-    { { "dac_stop", CMD_TIER_T1 }, 0, CMD_FN(handle_dac_stop), NULL },
+    { { "dac_stop", CMD_TIER_T1 }, CMD_F_COOL, CMD_FN(handle_dac_stop), NULL },
     { { "dac_set", CMD_TIER_T1 }, CMD_F_ANALOG, CMD_FN(handle_dac_set), NULL },
     { { "dac_mux", CMD_TIER_T1 }, CMD_F_ANALOG, CMD_FN(handle_dac_mux), NULL },
     { { "cal_switch", CMD_TIER_T1 }, CMD_F_ANALOG, CMD_FN(handle_cal_switch), NULL },
@@ -161,22 +161,22 @@ static const cmd_desc_t k_tiers[] = {
     { { "wiring_delete", CMD_TIER_T1 }, 0, CMD_FN(handle_wiring_delete), NULL },
     { { "wiring_default", CMD_TIER_T1 }, 0, CMD_FN(handle_wiring_default), NULL },
     { { "module_power", CMD_TIER_T1 }, 0, CMD_FN(handle_module_power), NULL },
-    { { "power_profile", CMD_TIER_T1 }, CMD_F_NO_HW, CMD_FN(handle_power_profile), NULL },
+    { { "power_profile", CMD_TIER_T1 }, CMD_F_NO_HW | CMD_F_COOL, CMD_FN(handle_power_profile), NULL },
     { { "dap_start", CMD_TIER_T1 }, CMD_F_STREAM, CMD_FN(handle_dap_start), NULL },
     { { "uart_proxy_start", CMD_TIER_T1 }, CMD_F_STREAM, CMD_FN(handle_uart_proxy_start), NULL },
     { { "spi_start", CMD_TIER_T1 }, 0, CMD_FN(handle_spi_start), NULL },
-    { { "spi_stop", CMD_TIER_T1 }, 0, CMD_FN(handle_spi_stop), NULL },
+    { { "spi_stop", CMD_TIER_T1 }, CMD_F_COOL, CMD_FN(handle_spi_stop), NULL },
     { { "spi_xfer", CMD_TIER_T1 }, 0, CMD_FN(handle_spi_xfer), NULL },
     { { "spi_stream", CMD_TIER_T1 }, 0, CMD_FN(handle_spi_stream), NULL },
     { { "spi_flash", CMD_TIER_T1 }, 0, CMD_FN(handle_spi_flash), NULL },
     { { "esp_flash", CMD_TIER_T1 }, 0, CMD_FN(handle_esp_flash), NULL },
     { { "prog_flash", CMD_TIER_T1 }, 0, CMD_FN(handle_prog_flash), NULL },
-    { { "la_dir", CMD_TIER_T1 }, 0, CMD_FN(handle_la_dir), NULL },
+    { { "la_dir", CMD_TIER_T1 }, CMD_F_COOL, CMD_FN(handle_la_dir), NULL },
     { { "lease_acquire", CMD_TIER_T1 }, CMD_F_NO_HW | CMD_F_LEASE, CMD_FN(handle_lease_acquire), NULL },
     { { "lease_renew", CMD_TIER_T1 }, CMD_F_NO_HW | CMD_F_LEASE, CMD_FN(handle_lease_renew), NULL },
     { { "lease_release", CMD_TIER_T1 }, CMD_F_NO_HW | CMD_F_LEASE | CMD_F_ANY_CLIENT, CMD_FN(handle_lease_release), NULL },
     { { "i2c_start", CMD_TIER_T1 }, 0, CMD_FN(handle_i2c_start), NULL },
-    { { "i2c_stop", CMD_TIER_T1 }, 0, CMD_FN(handle_i2c_stop), NULL },
+    { { "i2c_stop", CMD_TIER_T1 }, CMD_F_COOL, CMD_FN(handle_i2c_stop), NULL },
     { { "i2c_xfer", CMD_TIER_T1 }, 0, CMD_FN(handle_i2c_xfer), NULL },
     { { "i2c_scan", CMD_TIER_T1 }, 0, CMD_FN(handle_i2c_scan), NULL },
     { { "sensor_define", CMD_TIER_T1 }, 0, CMD_FN(handle_sensor), NULL },
@@ -185,20 +185,20 @@ static const cmd_desc_t k_tiers[] = {
     { { "sensor_set", CMD_TIER_T1 }, 0, CMD_FN(handle_sensor), NULL },
     { { "sensor_stimulus", CMD_TIER_T1 }, 0, CMD_FN(handle_sensor), NULL },
     { { "sensor_stimulus_start", CMD_TIER_T1 }, 0, CMD_FN(handle_sensor), NULL },
-    { { "sensor_stimulus_stop", CMD_TIER_T1 }, 0, CMD_FN(handle_sensor), NULL },
+    { { "sensor_stimulus_stop", CMD_TIER_T1 }, CMD_F_COOL, CMD_FN(handle_sensor), NULL },
     { { "sensor_fault", CMD_TIER_T1 }, 0, CMD_FN(handle_sensor), NULL },
-    { { "sensor_fault_clear", CMD_TIER_T1 }, 0, CMD_FN(handle_sensor), NULL },
-    { { "sensor_stop", CMD_TIER_T1 }, 0, CMD_FN(handle_sensor), NULL },
+    { { "sensor_fault_clear", CMD_TIER_T1 }, CMD_F_COOL, CMD_FN(handle_sensor), NULL },
+    { { "sensor_stop", CMD_TIER_T1 }, CMD_F_COOL, CMD_FN(handle_sensor), NULL },
     { { "can_start", CMD_TIER_T1 }, CMD_F_NO_HW, CMD_FN(handle_can_start), NULL },
     { { "can_write", CMD_TIER_T1 }, CMD_F_NO_HW, CMD_FN(handle_can_write), NULL },
     { { "can_term", CMD_TIER_T1 }, CMD_F_NO_HW, CMD_FN(handle_can_term), NULL },
     { { "can_respond", CMD_TIER_T1 }, CMD_F_NO_HW, CMD_FN(handle_can_respond), NULL },
     { { "can_fault", CMD_TIER_T1 }, CMD_F_NO_HW, CMD_FN(handle_can_fault), NULL },
-    { { "can_stop", CMD_TIER_T1 }, CMD_F_NO_HW, CMD_FN(handle_can_stop), NULL },
+    { { "can_stop", CMD_TIER_T1 }, CMD_F_NO_HW | CMD_F_COOL, CMD_FN(handle_can_stop), NULL },
     { { "speedtest", CMD_TIER_T1 }, CMD_F_NO_HW | CMD_F_STREAM, CMD_FN(handle_speedtest), NULL },
     { { "fpga_image", CMD_TIER_T1 }, 0, CMD_FN(handle_fpga_image), NULL },
-    { { "reboot", CMD_TIER_T1 }, 0, CMD_FN(handle_reboot), NULL },
-    { { "usb_reattach", CMD_TIER_T1 }, CMD_F_NO_HW, CMD_FN(handle_usb_reattach), NULL },
+    { { "reboot", CMD_TIER_T1 }, CMD_F_COOL, CMD_FN(handle_reboot), NULL },
+    { { "usb_reattach", CMD_TIER_T1 }, CMD_F_NO_HW | CMD_F_COOL, CMD_FN(handle_usb_reattach), NULL },
     /* T2: persisted config */
     { { "cloud_set", CMD_TIER_T2 }, CMD_F_NO_HW, CMD_FN(handle_cloud_set), NULL },
     { { "cloud_clear", CMD_TIER_T2 }, CMD_F_NO_HW, CMD_FN(handle_cloud_clear), NULL },
@@ -256,6 +256,42 @@ int cmd_cloud_ok_of(const cmd_desc_t *d, const char *json) {
         return json && bp_json_get(json, "op", op, sizeof(op)) && strcmp(op, "id") == 0;
     }
     return 0;
+}
+
+/* The verbs whose stop or read form runs while the pod is hot: refused when `key` is there with any
+   value but those in `ok` ("" = none). A verb may have more rows; all must agree. */
+static const struct { const char *verb, *key, *ok; } k_cool[] = {
+    { "target_power", "enabled", "false" }, { "module_power", "module", "false" }, { "usb_host", "enabled", "false" },
+    { "gpio", "mode", "off input" }, { "gpio", "level", "" }, { "la_pull", "pull", "off" },
+    { "la_voltage", "mv", "" }, { "la_voltage", "vref", "" }, { "nrst", "pulse_ms", "" }, { "nrst", "assert", "false" },
+    { "analog_path", "path", "off" }, { "current_out", "ua", "" }, { "can_term", "on", "false" },
+    { "fpga_image", "image", "" }, { "usb_flash", "mode", "" }, { "usb_check", "test", "" },
+    { "prog_flash", "op", "status abort" }, { "esp_flash", "op", "status abort" },
+    { "sequence", "op", "compile status result abort clock tl_poll tl_close" },
+};
+
+/* `v` is one of the words in `list`. */
+static int word_in(const char *list, const char *v) {
+    const size_t n = strlen(v);
+    for (const char *p = list; n && (p = strstr(p, v)) != NULL; p += n)
+        if ((p == list || p[-1] == ' ') && (p[n] == ' ' || p[n] == '\0')) return 1;
+    return 0;
+}
+
+int cmd_cool_of(const cmd_desc_t *d, const char *json) {
+    if (!d || cmd_has(d, CMD_F_COOL | CMD_F_ADMIN | CMD_F_LEASE | CMD_F_ANY_CLIENT)) return 1;
+    int listed = 0;
+    for (size_t i = 0; i < sizeof(k_cool) / sizeof(k_cool[0]); i++) {
+        if (strcmp(d->key.name, k_cool[i].verb) != 0) continue;
+        listed = 1;
+        char v[16] = {0};
+        const int got = json ? bp_json_get_fit(json, k_cool[i].key, v, sizeof(v)) : -1;
+        if (got != 0 && (got < 0 || !word_in(k_cool[i].ok, v))) return 0;
+    }
+    if (listed) return 1;
+    const cmd_tier_t t = cmd_tier_of(d, json);
+    if (t >= CMD_TIER_T2) return strcmp(d->key.name, "calibrate") != 0;   /* stored settings, updates */
+    return cmd_tier_light_of(d, json);
 }
 
 int cmd_passes_lease_of(const cmd_desc_t *d, const char *json) {

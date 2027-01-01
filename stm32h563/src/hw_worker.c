@@ -15,6 +15,7 @@
 #include "dut_supply.h"
 #include "input_alert.h"
 #include "ext_heat.h"
+#include "heat_off.h"
 #include "console.h"
 #include "watchdog.h"
 #include "bp_limits.h"
@@ -631,6 +632,7 @@ static void ice40_idle_check(uint32_t now) {
 static void deadline_polls(void) {
     signal_engine_poll();     /* stop timed waveforms when their duration expires  */
     target_power_poll();      /* deferred eFuse enable + fault/EN change events     */
+    (void)heat_off_poll();    /* die temperature, VDD detector; the heat shutdown   */
     (void)ext_heat_poll();    /* 5v + external heat limit (first v3 boards)        */
     dut_supply_poll();        /* deferred J1 supply switches (digital v4)           */
 }
@@ -712,7 +714,7 @@ static void worker_task(void *arg) {
         deadline_polls();
         input_alert_poll();        /* input undervoltage alert, PE10 (digital v4)        */
         vref_out_poll(HAL_GetTick()); /* J1 pin 21 sense (digital v4 only)            */
-        die_health_poll(HAL_GetTick()); /* die temperature, VDD detector (die_health.h) */
+        heat_off_service(!heavy_or_claimed() && !capture_busy());   /* hot: everything off, and it stays off */
         if (boot_hw_ready() && !heavy_or_claimed() && !capture_busy()) adc_idle_poll();
         module_link_poll(HAL_GetTick(), boot_hw_ready() && !heavy_or_claimed() && !capture_busy());
         la_pull_poll();           /* pull-ups follow the pod's target power (v4 only) */

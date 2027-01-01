@@ -3,6 +3,7 @@
 #include "board_caps.h"
 #include "can_bus.h"
 #include "dut_supply.h"
+#include "heat_off.h"
 #include "nrst_ctrl.h"
 #include "la_io.h"
 #include "la_pins.h"
@@ -72,6 +73,7 @@ fail:
 void j1_profile_boot(void)
 {
     if (!board_caps()->supply_3v3_1v8 || boot_guard_safe_mode()) return;
+    if (heat_off_active()) return;   /* restarted while hot: nothing goes on by itself */
     const wiring_index_t *idx = wiring_store_index();
     if (idx->def >= idx->count) return;
     const wiring_entry_t *e = &idx->e[idx->def];

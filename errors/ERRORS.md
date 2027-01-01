@@ -133,3 +133,4 @@ The public page is https://embeddedci.com/docs/errors (one anchor per code). Rul
 | BP0125 | `wifi_bridge_no_mode` | network | 4.2.9 | This Wi-Fi bridge cannot switch its mode: its firmware is {fw}, and it needs 0.1.10 or later |
 | BP0126 | `capture_failed` | capture | next | The capture failed: the pod did not get its samples |
 | BP0127 | `self_recovery` | system | next | The pod restarted its {part} by itself: {result} |
+| BP0128 | `pod_too_hot` | system | next | The pod is too hot ({temp} C): its outputs and the supplies it switches are off until it has cooled down to {resume} C |

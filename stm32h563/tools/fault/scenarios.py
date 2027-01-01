@@ -56,6 +56,9 @@ SCENARIOS = (
     Scenario("i2c-stuck", "12a", "I2C bus stuck", ("i2c-stuck once",), effect="probe", probe="i2c"),
     Scenario("i2c-held", "12b", "I2C bus held for 10 s", ("i2c-stuck duration=10000",), effect="probe", probe="i2c"),
     Scenario("i2c-scl", "12c", "I2C clock line held for 10 s", ("i2c-scl duration=10000",), effect="probe", probe="i2c"),
+    # Captures stay refused, also once it has cooled down on a two-board pod: its module stays off.
+    Scenario("too-hot", "17", "Too hot: the pod shuts its outputs down", ("hot persistent",), effect="probe",
+             fresh="reboot", expect="bounded", watch_s=30.0),
     Scenario("boot-net", "13a", "Crashes while the network starts", ("boot-net count=2",), reboot_after=True),
     Scenario("boot-hw", "13b", "Crashes while the FPGA starts", ("boot-hw count=2",), reboot_after=True),
     Scenario("crash-in-reload", "15a", "Crash while the FPGA reloads", ("ice40-hold once", "crash-reload"),

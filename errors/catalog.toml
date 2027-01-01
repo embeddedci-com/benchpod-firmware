@@ -1660,3 +1660,16 @@ sdk = "nothing to do after started or ok. After failed, switch the pod's power o
 cli = "nothing to do after started or ok. After failed, switch the pod's power off and on"
 mcp = "nothing to do after started or ok. After failed, ask the user to switch the pod's power off and on"
 web = "Nothing to do after started or ok. After failed, switch the pod's power off and on."
+
+[BP0128]
+name = "pod_too_hot"
+area = "system"
+since = "next"
+args = { temp = "int", resume = "int" }
+message = "The pod is too hot ({temp} C): its outputs and the supplies it switches are off until it has cooled down to {resume} C"
+cause = "The pod's processor reached 95 C, so the pod switched off the supplies to the board under test and its own outputs, and refuses commands that drive or heat anything. Reading the status, stopping things and restarting the pod still work. At {resume} C it takes those commands again, but it switches nothing back on by itself."
+[BP0128.fix]
+sdk = "let the pod cool down to {resume} C (temp_c in bp.command({\"cmd\": \"diag\"})): give it air, lower the load on its supplies. Then switch on again what you need; a two-board pod needs bp.command({\"cmd\": \"module_power\", \"module\": True}) first"
+cli = "let the pod cool down to {resume} C: give it air, lower the load on its supplies. Then switch on again what you need; a two-board pod needs its analog module's power on first (module_power)"
+mcp = "stop, and ask the user to let the pod cool down to {resume} C: give it air, lower the load on its supplies. Retrying before that will not help. Then switch on again what is needed; a two-board pod needs command module_power with module true first"
+web = "Let the pod cool down to {resume} C: give it air and lower the load on its supplies. Then switch on again what you need."
