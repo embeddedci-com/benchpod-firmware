@@ -32,8 +32,8 @@ from scenarios import SCENARIOS           # noqa: E402
 
 START_DELAY_S = 0.150        # fault_inject.h FI_START_DELAY_MS
 HEALTHY_UPTIME_S = 17.0      # the pod calls a boot good after 15 s (boot_guard_healthy)
-DETECTED = re.compile(r"stopped answering|recovery:|SAFE MODE|timed out|NOT RESPONDING", re.I)
-ACTION = re.compile(r"recovery: .*|SAFE MODE.*|safe mode skipped.*", re.I)
+DETECTED = re.compile(r"stopped answering|recovery:|BP0127|SAFE MODE|timed out|NOT RESPONDING", re.I)
+ACTION = re.compile(r"recovery: .*|BP0127.*|SAFE MODE.*|safe mode skipped.*", re.I)
 
 
 class NeedsPerson(Exception):

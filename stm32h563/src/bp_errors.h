@@ -143,9 +143,11 @@ typedef enum {
     BP_E_UART_TX_GAP = 123,
     BP_E_POWER_EXTERNAL_HEAT = 124,
     BP_E_WIFI_BRIDGE_NO_MODE = 125,
+    BP_E_CAPTURE_FAILED = 126,
+    BP_E_SELF_RECOVERY = 127,
 } bp_errcode_t;
 
-#define BP_E_LAST 125
+#define BP_E_LAST 127
 #define BP_ERR_ARGS_MAX 8   /* the most args one code has */
 
 /* One value sent with a code: key, and either a string (is_str) or an integer. */
@@ -1698,6 +1700,29 @@ static inline const char *bp_note_wifi_bridge_no_mode(char *buf, size_t cap, con
 static inline const char *bp_tag_wifi_bridge_no_mode(const char *text, const char *fw) {
     const bp_err_arg_t a[] = { {"fw", fw, 0, 1} };
     return bp_err_tag(text, BP_E_WIFI_BRIDGE_NO_MODE, a, 1);
+}
+/* BP0126: The capture failed: the pod did not get its samples */
+static inline void bp_err_capture_failed(int conn_id) {
+    bp_error_send(conn_id, BP_E_CAPTURE_FAILED, 0, 0);
+}
+static inline const char *bp_note_capture_failed(char *buf, size_t cap) {
+    return bp_err_note(buf, cap, BP_E_CAPTURE_FAILED, 0, 0);
+}
+static inline const char *bp_tag_capture_failed(const char *text) {
+    return bp_err_tag(text, BP_E_CAPTURE_FAILED, 0, 0);
+}
+/* BP0127: The pod restarted its {part} by itself: {result} */
+static inline void bp_err_self_recovery(int conn_id, const char *part, const char *result) {
+    const bp_err_arg_t a[] = { {"part", part, 0, 1}, {"result", result, 0, 1} };
+    bp_error_send(conn_id, BP_E_SELF_RECOVERY, a, 2);
+}
+static inline const char *bp_note_self_recovery(char *buf, size_t cap, const char *part, const char *result) {
+    const bp_err_arg_t a[] = { {"part", part, 0, 1}, {"result", result, 0, 1} };
+    return bp_err_note(buf, cap, BP_E_SELF_RECOVERY, a, 2);
+}
+static inline const char *bp_tag_self_recovery(const char *text, const char *part, const char *result) {
+    const bp_err_arg_t a[] = { {"part", part, 0, 1}, {"result", result, 0, 1} };
+    return bp_err_tag(text, BP_E_SELF_RECOVERY, a, 2);
 }
 
 #endif /* BP_ERRORS_H */
