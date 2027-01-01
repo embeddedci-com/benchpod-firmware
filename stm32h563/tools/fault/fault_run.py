@@ -168,12 +168,17 @@ class Runner:
                 return how
         except TimeoutError:
             pass
-        if self.con.command("fault power-cycle", r"fault power-cycle ok"):
-            time.sleep(3)
+        # A restart gives a pod its limits back (not safe mode); the power cycle needs a digital v4.
+        for how, ask in (("reboot", lambda: self.api.call("reboot")),
+                         ("power cycle", lambda: self.con.command("fault power-cycle", r"fault power-cycle ok"))):
             try:
-                self.ready()
-                return "power cycle"
-            except TimeoutError:
+                if not ask():
+                    continue
+                time.sleep(3)
+                if not self.safe_mode():
+                    self.ready()
+                    return how
+            except OSError:        # TimeoutError too: not ready
                 pass
         raise NeedsPerson("the pod does not come back: remove its power, then start again")
 
