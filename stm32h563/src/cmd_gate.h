@@ -15,8 +15,9 @@
  *   2. lease: while a cloud job holds the pod, a LAN connection gets light reads and pod
  *      administration (CMD_F_ADMIN) only
  *   3. tunnel: a cloud tunnel never goes above the tier the server allowed its user
- *   4. safe mode: with the iCE40/PSRAM off, only the commands that need neither
- *   5. board: the digital-only board refuses analog commands (an ADC capture_dual included), and
+ *   4. heat: shut down for heat (heat_off.h), only what drives and heats nothing (cmd_cool_of)
+ *   5. safe mode: with the iCE40/PSRAM off, only the commands that need neither
+ *   6. board: the digital-only board refuses analog commands (an ADC capture_dual included), and
  *      so does a pod whose analog module is switched off
  *
  * The DAC output limits (dac_limits_check_command) run after these, in dispatch_line.
@@ -46,8 +47,11 @@ typedef struct {
     bool             skip_hw;          /* boot_guard_skip_hw(): safe mode */
     bool             has_analog;       /* board_caps()->analog.present */
     bool             module_off;       /* module_is_off(): the analog module is switched off */
+    bool             hot;              /* heat_off_active(): shut down for heat */
+    int              temp_c;           /* the die temperature the refusal names */
+    int              resume_c;         /* HEAT_ON_C, named too */
     bool             seq_step;         /* a step of a running sequence (seq_cmd.h): it passed checks
-                                          1-3 as its origin when the run was prepared, so only 4-5
+                                          1-3 as its origin when the run was prepared, so only 4-6
                                           apply. The origin's connection may be gone by then (a
                                           dropped link trips the run): its safe_state and finally
                                           steps must still run */
@@ -72,7 +76,10 @@ const char *cmd_gate_check(const cmd_desc_t *d, const char *cmd, const char *jso
    firmware passes BP_MIN_CLIENT_API; tests pass any minimum. */
 bool cmd_gate_client_api(const cmd_desc_t *d, const char *json, uint32_t min_api, int32_t *sent);
 
-/* Checks 4 and 5 alone (safe mode, the digital-only board), for the transports that have no
+/* Check 4 alone (BP0128, written into why), for SCPI too. NULL = may run. */
+const char *cmd_gate_heat(const cmd_desc_t *d, const char *json, bool hot, int temp_c, int resume_c,
+                          char *why, size_t why_cap);
+/* Checks 5 and 6 alone (safe mode, the digital-only board), for the transports that have no
    tier, lease or tunnel of their own: SCPI asks with the JSON verb its command stands for
    (command_handler_device_gate). NULL = may run, else the refusal (a constant). */
 const char *cmd_gate_device(const char *cmd, const char *json, bool skip_hw, bool has_analog,

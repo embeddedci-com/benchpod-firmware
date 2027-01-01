@@ -74,7 +74,16 @@ const char *cmd_gate_check(const cmd_desc_t *d, const char *cmd, const char *jso
         return bp_note_role_required(why, why_cap, cmd);
     }
 device:
+    {
+        const char *hot = cmd_gate_heat(d, json, ctx->hot, ctx->temp_c, ctx->resume_c, why, why_cap);
+        if (hot) return hot;
+    }
     return cmd_gate_device_row(d, json, ctx->skip_hw, ctx->has_analog, ctx->module_off);
+}
+
+const char *cmd_gate_heat(const cmd_desc_t *d, const char *json, bool hot, int temp_c, int resume_c,
+                          char *why, size_t why_cap) {
+    return hot && !cmd_cool_of(d, json) ? bp_note_pod_too_hot(why, why_cap, temp_c, resume_c) : NULL;
 }
 
 const char *cmd_gate_device(const char *cmd, const char *json, bool skip_hw, bool has_analog,

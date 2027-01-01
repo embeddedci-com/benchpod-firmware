@@ -30,6 +30,8 @@ bool dut_supply_present(void);
 /* Whether both may be on.  Off after a boot; j1_apply.c sets it with every profile it applies.  It
    does not switch anything itself. */
 void dut_supply_allow_both(bool allow);
+/* Refuse switching either output on (DUT_SUPPLY_BLOCKED; heat_off.h). Switches nothing itself. */
+void dut_supply_hold_off(bool hold);
 /* 0, DUT_SUPPLY_BLOCKED, or -1 without the hardware or for a bad rail.  Off is never blocked. */
 int  dut_supply_set(dut_supply_t r, bool on);
 bool dut_supply_get(dut_supply_t r);

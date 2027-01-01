@@ -51,6 +51,22 @@ static void test_once_is_one_operation(void) {
     CHECK(!fi_hit(FI_ADC_FAIL));
 }
 
+/* `hot`: one reading is no shutdown, a persistent one goes on after a reset (heat_off.h). */
+static void test_hot(void) {
+    power_on();
+    CHECK(fi_arm("hot", "once") == NULL);
+    s_now += FI_START_DELAY_MS;
+    CHECK(fi_hit(FI_HOT) && !fi_hit(FI_HOT));
+    CHECK(fi_arm("hot", "persistent") == NULL);
+    s_now += FI_START_DELAY_MS;
+    CHECK(fi_hit(FI_HOT) && fi_hit(FI_HOT));
+    fi_boot(false);
+    s_now += FI_START_DELAY_MS;
+    CHECK(fi_hit(FI_HOT));
+    fi_clear();
+    CHECK(!fi_hit(FI_HOT));
+}
+
 static void test_duration(void) {
     power_on();
     CHECK(fi_arm("ice40-hold", "duration=5000") == NULL);
@@ -176,6 +192,7 @@ static void test_skipped_writes(void) {
 int main(void) {
     test_once();
     test_once_is_one_operation();
+    test_hot();
     test_duration();
     test_persistent();
     test_boot_faults();

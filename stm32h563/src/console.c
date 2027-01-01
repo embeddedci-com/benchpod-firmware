@@ -50,6 +50,7 @@ bool clock_on_hsi(void);   /* main.c */
 #include "fault.h"
 #include "fault_inject.h"
 #include "pwr_cycle.h"
+#include "heat_off.h"
 #include "watchdog.h"
 #include "die_health.h"
 #include "log_keep.h"
@@ -723,6 +724,8 @@ static void con_status(int argc, char **argv, console_out_t out, void *ctx)
     if (die_health_temp_c() != DIE_HEALTH_UNKNOWN)
         op(out, ctx, "  power  : die %d C, VDDA %d mV, VDD detector %s (%lu trips)\r\n", die_health_temp_c(),
            die_health_vdda_mv(), die_health_pvd_low() ? "LOW" : "ok", (unsigned long)die_health_pvd_trips());
+    if (heat_off_active())
+        op(out, ctx, "  heat   : BP%04u resume=%d\r\n", (unsigned)BP_E_POD_TOO_HOT, HEAT_ON_C);
     {
         vdd_sag_t r;
         die_health_sag(&r);

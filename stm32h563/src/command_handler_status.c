@@ -46,6 +46,7 @@
 #include "usb_cc.h"
 #include "fault.h"       /* reset cause + last-crash summary */
 #include "die_health.h"
+#include "heat_off.h"
 #include "log_keep.h"
 #include "sys_health.h"  /* heap/stack headroom */
 #include "ice40_flash.h"
@@ -345,6 +346,8 @@ void handle_diag(int conn_id, const char *json) {
     /* Die temperature and supply (die_health.h): absent until the first reading. */
     bp_emit(&e, "\"sleep_pct\":%u,", idle_sleep_percent());
     if (die_health_temp_c() != DIE_HEALTH_UNKNOWN) bp_emit(&e, "\"temp_c\":%d,", die_health_temp_c());
+    bp_emit(&e, "\"heat_off\":%s,\"heat_trips\":%lu,", heat_off_active() ? "true" : "false",
+            (unsigned long)heat_off_get()->trips);
     if (die_health_vdda_mv() > 0) bp_emit(&e, "\"vdda_mv\":%d,", die_health_vdda_mv());
     bp_emit(&e, "\"pvd\":%s,\"pvd_trips\":%lu,", die_health_pvd_low() ? "true" : "false",
             (unsigned long)die_health_pvd_trips());
