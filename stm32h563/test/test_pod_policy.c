@@ -243,6 +243,21 @@ static void test_lan_tls_gate(void) {
     CHECK(pod_policy_set_https_only(false, POLICY_SRC_USB, false) == NULL, "console plaintext on");
     pod_policy_load();
     CHECK(pod_policy_scpi() && !pod_policy_https_only(), "lost on reboot");
+
+    /* The post-quantum key exchange: off without a record, changed by the same sources as SCPI, kept over a
+       reboot, and no other setting moves with it. */
+    CHECK(!pod_policy_post_quantum(), "post-quantum is on by default");
+    CHECK(pod_policy_set_post_quantum(true, POLICY_SRC_LAN, false) != NULL && !pod_policy_post_quantum(), "LAN turned post-quantum on");
+    CHECK(pod_policy_set_post_quantum(true, POLICY_SRC_CLOUD, false) == NULL && pod_policy_post_quantum(), "cloud post-quantum on");
+    bool pairing = pod_policy_lan_pairing();
+    pod_policy_load();
+    CHECK(pod_policy_post_quantum() && pod_policy_scpi() && pod_policy_lan_pairing() == pairing, "post-quantum lost on reboot");
+    CHECK(pod_policy_set_scpi(false, POLICY_SRC_USB, false) == NULL && pod_policy_set_scpi(true, POLICY_SRC_USB, false) == NULL, "SCPI off and on");
+    pod_policy_load();
+    CHECK(pod_policy_post_quantum(), "another setting turned post-quantum off");
+    CHECK(pod_policy_set_post_quantum(false, POLICY_SRC_LAN, true) == NULL && !pod_policy_post_quantum(), "USB link post-quantum off");
+    pod_policy_load();
+    CHECK(!pod_policy_post_quantum(), "post-quantum back on after a reboot");
     /* Older firmware reads HTTPS-only from byte 7: kept in step (0 = plaintext on). */
     static const ab_store_t v1 = { .tag = "old", .slot_off = { POD_POLICY_SLOT_A_OFFSET, POD_POLICY_SLOT_B_OFFSET },
                                    .magic = POD_POLICY_RECORD_MAGIC, .version = 1 };

@@ -86,6 +86,12 @@ void pod_policy_on_usb_net_change(bool on);
    both bytes are 0) means HTTPS-only. */
 bool pod_policy_https_only(void);
 const char *pod_policy_set_https_only(bool on, policy_src_t src, bool usb_link);
+/* The hybrid post-quantum key exchange X25519MLKEM768 on the LAN API and the cloud link (docs/design/mbedtls4.md).
+   Experimental, off by default: off, the pod neither offers nor accepts it, and no ML-KEM code runs. The
+   same sources as HTTPS-only may change it. It applies to new connections. */
+bool pod_policy_post_quantum(void);
+const char *pod_policy_set_post_quantum(bool on, policy_src_t src, bool usb_link);
+void pod_policy_on_post_quantum_change(bool on);   /* weak no-op */
 /* NULL = this source may change the LAN TLS identity or HTTPS-only, else the refusal. */
 const char *pod_policy_lan_tls_gate(policy_src_t src, bool usb_link);
 /* Called after HTTPS-only changed (net_server closes plaintext LAN connections). Weak no-op. */

@@ -206,6 +206,9 @@ test build keeps the writer in internal flash (linker script lines marked `XIP_L
 
 ### 3. Pod: ML-KEM (hybrid X25519MLKEM768)
 
+**Built 2027-01-01 on Mbed TLS 4.1.2, experimental and off by default: [mbedtls4.md](mbedtls4.md).** What follows is
+how we got there.
+
 mbedTLS 3.6 has no ML-KEM. Options:
 
 | Option | For | Against |

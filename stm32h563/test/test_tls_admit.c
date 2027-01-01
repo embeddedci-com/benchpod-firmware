@@ -18,10 +18,13 @@ int main(void)
     /* Exactly at both floors: admitted. */
     CHECK(tls_admit_ok(TLS_ADMIT_FREE_FLOOR, TLS_ADMIT_BLOCK_FLOOR));
     /* Before the session exists the free total must also cover the session itself. */
-    CHECK(tls_admit_pre_ok(TLS_ADMIT_FREE_FLOOR + TLS_ADMIT_SESSION_BYTES, TLS_ADMIT_BLOCK_FLOOR));
-    CHECK(!tls_admit_pre_ok(TLS_ADMIT_FREE_FLOOR + TLS_ADMIT_SESSION_BYTES - 1u, 60u * 1024u));
-    CHECK(!tls_admit_pre_ok(200u * 1024u, TLS_ADMIT_BLOCK_FLOOR - 1u));
-    CHECK(!tls_admit_pre_ok(TLS_ADMIT_FREE_FLOOR, 60u * 1024u));
+    CHECK(tls_admit_pre_ok(TLS_ADMIT_FREE_FLOOR + TLS_ADMIT_SESSION_BYTES, TLS_ADMIT_BLOCK_FLOOR, false));
+    CHECK(!tls_admit_pre_ok(TLS_ADMIT_FREE_FLOOR + TLS_ADMIT_SESSION_BYTES - 1u, 60u * 1024u, false));
+    CHECK(!tls_admit_pre_ok(200u * 1024u, TLS_ADMIT_BLOCK_FLOOR - 1u, false));
+    CHECK(!tls_admit_pre_ok(TLS_ADMIT_FREE_FLOOR, 60u * 1024u, false));
+    /* A post-quantum handshake needs more. */
+    CHECK(tls_admit_pre_ok(TLS_ADMIT_FREE_FLOOR + TLS_ADMIT_SESSION_BYTES_HYBRID, TLS_ADMIT_BLOCK_FLOOR, true));
+    CHECK(!tls_admit_pre_ok(TLS_ADMIT_FREE_FLOOR + TLS_ADMIT_SESSION_BYTES, 60u * 1024u, true));
     printf(fails ? "test_tls_admit: %d FAILED\n" : "test_tls_admit: all passed\n", fails);
     return fails ? 1 : 0;
 }

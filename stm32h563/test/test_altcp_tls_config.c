@@ -2,6 +2,8 @@
  * allocation fails in turn; each time the configuration must be refused and everything given back: the
  * certificate, the PSA keys of the tickets, the private key. Then it must work again. */
 #include "lwip/altcp_tls.h"
+#include "altcp_tls_bp.h"
+#include "mbedtls/ssl.h"
 #include "../src/lan_cert.h"
 #include "psa/crypto.h"
 #include "mbedtls/platform_time.h"
@@ -46,6 +48,17 @@ int main(void)
     long base = live;
     count = 0; c = make(); long total = count; altcp_tls_free_config(c);
     CHECK(live == base, "made and freed: %ld blocks left", live - base);
+
+    /* The post-quantum switch: off unless asked for, then first in the list. The configuration starts the struct. */
+    const uint16_t hy = MBEDTLS_SSL_IANA_TLS_GROUP_X25519MLKEM768, p256 = MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1;
+    for (int on = 0; on < 3; on++) {
+        if (on) altcp_tls_bp_set_hybrid(on == 1);
+        c = make();
+        const uint16_t *g = ((const mbedtls_ssl_config *)(const void *)c)->group_list;
+        int has = 0; for (int i = 0; g[i]; i++) has |= g[i] == hy;
+        CHECK(has == (on == 1) && g[has] == p256, "step %d: hybrid %d, first group %04x", on, has, g[0]);
+        altcp_tls_free_config(c);
+    }
 
     int refused = 0;
     for (long i = 1; i <= total; i++) {

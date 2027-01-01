@@ -1263,10 +1263,14 @@ static void con_lan_tls(int argc, char **argv, console_out_t out, void *ctx)
         why = pod_policy_set_https_only(!strcmp(argv[2], "on"), POLICY_SRC_USB, false);
     else if (onoff && !strcmp(argv[1], "scpi"))
         why = pod_policy_set_scpi(!strcmp(argv[2], "on"), POLICY_SRC_USB, false);
+#if defined(BENCHPOD_MLKEM)
+    else if (onoff && !strcmp(argv[1], "post-quantum"))
+        why = pod_policy_set_post_quantum(!strcmp(argv[2], "on"), POLICY_SRC_USB, false);
+#endif
     else if (argc >= 2 && !strcmp(argv[1], "regenerate"))
         why = lan_tls_regenerate();
     else if (argc >= 2)
-        why = "use https-only on|off, scpi on|off or regenerate";
+        why = "use https-only, scpi or post-quantum on|off, or regenerate";
     static lan_tls_info_t in;   /* console task only */
     lan_tls_get_info(&in);
     if (why)            op(out, ctx, "lan-tls error %s\r\n", why);

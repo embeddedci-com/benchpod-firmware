@@ -1,11 +1,18 @@
 # Mbed TLS 4.x on the pod
 
-The pod runs Mbed TLS 4.3.0 plus the four commits of our fork (below), with an unchanged TF-PSA-Crypto 1.3.0 (its submodule,
-all the cryptography). The 3.6 branch is maintained until March 2027.
+The pod runs Mbed TLS 4.1.2, the long-term support branch (maintained until March 2029), plus the commits of our fork
+(below), with an unchanged TF-PSA-Crypto (its submodule, all the cryptography). The 3.6 branch is maintained until March
+2027. We stay on the LTS: security fixes come without other changes. The port also builds on 4.3.0 (fork branch
+`embeddedci-4.3.0`).
 
 ## Post-quantum key exchange
 
-TLS offers and accepts X25519MLKEM768 first ([RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html)), on the
+**Experimental, in every build and off by default.** `lan-tls post-quantum on` on the USB console, or
+`{"cmd":"lan_tls","post_quantum":true}` over USB or from the cloud, switches it on for new connections; it is kept in the
+policy record. Off, the group is in no list (`bp_conf_groups()`), so a peer's hybrid key share is never read and no
+ML-KEM code runs. It stays off by default until someone who knows TLS has reviewed our handshake commit.
+
+On, TLS offers and accepts X25519MLKEM768 first ([RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html)), on the
 LAN and the cloud link. A peer without it gets P-256 as before: a client straight away, a server after a
 HelloRetryRequest. `MLKEM=0` builds without it, as do `TLS12=1` and the EMC lab build (`EMI_TEST=1`) by default: no room in flash.
 
@@ -26,6 +33,10 @@ and 20,400 B (4.2.9 there: 22,412 B). With the aligned ML-KEM buffers: 80 tests 
 the pod answers an invalid ML-KEM or X25519 share with the alert the RFCs require. A certificate made on 3.6.8 is kept by the update. The cloud link through Cloudflare uses the hybrid
 too: TLS up in 330 ms, connected after 763 ms (the console logs `[tls] cloud link: key exchange ...`).
 
+On 4.1.2 (benchpod-30a9f1, 2027-01-01): the certificate made on 3.6.8 is kept; off, a client that only has the hybrid is
+refused and others get P-256; on, both the LAN and the cloud link use it, also after a restart. Two restarts with three
+hybrid LAN connections open while the cloud link connected: nothing refused, at least 102,880 B of heap free.
+
 ## Configuration and build
 
 - `config/mbedtls_bench_config.h`: TLS and X.509. `config/tf_psa_crypto_bench_config.h`: the cryptography.
@@ -44,7 +55,7 @@ what it already has.
 | Commit | Why |
 |---|---|
 | Hybrid key exchange X25519MLKEM768 | Not in Mbed TLS yet |
-| Alerts for an invalid key share | RFC 8446 and RFC 10024 require `illegal_parameter` for an invalid X25519 or EC share. 4.3.0 sends `handshake_failure` as a client, and nothing as a server |
+| Alerts for an invalid key share | RFC 8446 and RFC 10024 require `illegal_parameter` for an invalid X25519 or EC share. Mbed TLS sends `handshake_failure` as a client, and nothing as a server |
 | [#10579](https://github.com/Mbed-TLS/mbedtls/pull/10579) (open, approved upstream) | A ClientHello with the same extension twice is refused, not parsed twice. Anyone on the LAN can send one |
 | [#11126](https://github.com/Mbed-TLS/mbedtls/pull/11126) (open, not reviewed upstream) | A server chain that ends in a certificate of an unknown algorithm no longer fails the handshake: one such certificate from Cloudflare would cut every pod off the cloud |
 
@@ -71,7 +82,7 @@ which memory runs out at any point.
 
 ## What we can say about it
 
-Every connection prefers the hybrid, and none requires it: a peer without it still connects with P-256. Resumed
+Switched on, every connection prefers the hybrid, and none requires it: a peer without it still connects with P-256. Resumed
 connections are as protected as full ones. Certificates, pairing keys and the device identity are still
 classical, so this protects recorded traffic, not against someone who can forge those signatures. Nothing here is
 FIPS 140 validated.
@@ -80,7 +91,7 @@ FIPS 140 validated.
 
 Release build, arm-none-eabi-gcc 15.2.1, 2027-01-01 (first two columns 2026-12-31):
 
-| | 3.6.8 | 4.3.0 | 4.3.0 with ML-KEM |
-|---|---|---|---|
-| Flash left (floor: 24,576 B) | 33,856 B | 36,296 B | 25,464 B |
-| Static RAM used | 569,840 B | 569,432 B | 569,432 B |
+| | 3.6.8 | 4.3.0 | 4.3.0 with ML-KEM | 4.1.2 with ML-KEM and the switch |
+|---|---|---|---|---|
+| Flash left (floor: 24,576 B) | 33,856 B | 36,296 B | 25,464 B | 24,824 B |
+| Static RAM used | 569,840 B | 569,432 B | 569,432 B | 569,448 B |

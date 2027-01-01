@@ -480,8 +480,8 @@ endif
 # timings, about 3 KB of flash): only with PKA_SELFTEST=1, in a development build or a release.
 # Off by default (it was on in every development build until 2026-11-30).
 PKA ?= 1
-# MLKEM=1 (default): TLS offers and accepts the hybrid post-quantum key exchange X25519MLKEM768 first
-# (src/mlkem768.c, docs/design/post-quantum.md). MLKEM=0 is the build without it, and the default with
+# MLKEM=1 (default): has the hybrid post-quantum key exchange X25519MLKEM768 (src/mlkem768.c,
+# docs/design/mbedtls4.md), experimental and switched off until `lan-tls post-quantum on`. MLKEM=0 is the build without it, and the default with
 # TLS12=1 and in the EMC lab build (EMI_TEST=1): those do not fit in flash with it.
 MLKEM ?= $(if $(filter 1,$(TLS12) $(EMI_TEST)),0,1)
 ifeq ($(MLKEM),1)

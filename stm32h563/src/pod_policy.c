@@ -51,7 +51,9 @@ typedef struct {
     /* Firmware 4.0.1+, in the first reserved byte (0 in older records and after older firmware
        saves: pairing on, the stricter meaning): */
     uint8_t  lan_pairing_off; /* 1: LAN computers need no pairing (lan_clients.h) */
-    uint8_t  reserved[7];
+    /* After 4.2.9, in the next reserved byte (0 in older records: off): */
+    uint8_t  post_quantum;    /* 1: TLS offers and accepts X25519MLKEM768 (experimental) */
+    uint8_t  reserved[6];
 } pod_policy_rec2_t;
 _Static_assert(sizeof(pod_policy_rec2_t) == 64, "policy record v2 layout");
 
@@ -80,11 +82,13 @@ static char s_why[112];   /* the longest, a catalog message with a setting name,
 
 /* Kept here, not in s_rec: it lives in the version 2 record only. */
 static uint8_t s_lan_pairing_off;
+static uint8_t s_post_quantum;
 
 __attribute__((weak)) void pod_policy_on_lan_change(pod_lan_policy_t now) { (void)now; }
 __attribute__((weak)) void pod_policy_on_usb_net_change(bool on) { (void)on; }
 __attribute__((weak)) void pod_policy_on_https_only_change(bool on) { (void)on; }
 __attribute__((weak)) void pod_policy_on_scpi_change(bool on) { (void)on; }
+__attribute__((weak)) void pod_policy_on_post_quantum_change(bool on) { (void)on; }
 
 void pod_policy_load(void) {
     pod_policy_rec_t r;
@@ -95,6 +99,7 @@ void pod_policy_load(void) {
               r2.v1.magic == POD_POLICY_RECORD_MAGIC;
     if (h2 && (!h1 || b2 < b1)) { r = r2.v1; h1 = true; }   /* the newer of the two */
     s_lan_pairing_off = h2 && r2.lan_pairing_off == 1 ? 1 : 0;   /* anything else: pairing on */
+    s_post_quantum = h2 && r2.post_quantum == 1 ? 1 : 0;
     if (h1) {
         /* A value from newer firmware this one does not know: take the strictest known one
            rather than silently opening up. */
@@ -133,6 +138,7 @@ static const char *save_all(const pod_policy_rec_t *r, bool pinned, const uint8_
     /* Older firmware reads HTTPS-only from its own byte: keep it in step with lan_plain. */
     r2.v1.https_only = r2.v1.lan_plain ? 0 : 1;
     r2.lan_pairing_off = s_lan_pairing_off;
+    r2.post_quantum = s_post_quantum;
     if (pinned) {
         r2.bridge_pinned = 1;
         memcpy(r2.bridge_mac, mac, 6);
@@ -263,6 +269,22 @@ const char *pod_policy_set_scpi(bool on, policy_src_t src, bool usb_link) {
     log_printf("[policy] SCPI now %s (from %s)\n", on ? "on" : "off",
                src == POLICY_SRC_USB ? "USB" : src == POLICY_SRC_CLOUD ? "cloud" : "the USB link");
     pod_policy_on_scpi_change(on);
+    return NULL;
+}
+
+bool pod_policy_post_quantum(void) { return s_post_quantum != 0; }
+
+const char *pod_policy_set_post_quantum(bool on, policy_src_t src, bool usb_link) {
+    const char *why = pod_policy_lan_tls_gate(src, usb_link);
+    if (why) return why;
+    if (on == pod_policy_post_quantum()) return NULL;
+    uint8_t was = s_post_quantum;
+    s_post_quantum = on ? 1 : 0;
+    pod_policy_rec_t r = s_rec;
+    why = save(&r);
+    if (why) { s_post_quantum = was; return why; }
+    log_printf("[policy] post-quantum TLS now %s\n", on ? "on" : "off");
+    pod_policy_on_post_quantum_change(on);
     return NULL;
 }
 

@@ -152,6 +152,13 @@ int main(int argc, char **argv) {
     CHECK(r.ok && r.group == P2 && !r.hrr, "a client without it: P-256 as before");
     r = run(pod_groups, classic);
     CHECK(r.ok && r.group == P2 && r.hrr, "a server without it: P-256 after a HelloRetryRequest (ok %d group %04x rc %d rs %d)", r.ok, r.group, r.rc, r.rs);
+    /* Switched off on the pod (bp_conf_groups: no hybrid in the list): a client's hybrid share, even a broken one,
+       is never looked at. The server goes on and waits. (The handshake cannot finish: the share was damaged on
+       its way, so the two transcripts differ.) */
+    spoil_mlkem = 1; r = run(pod_groups, classic);
+    CHECK(!spoil_mlkem && !r.s_alert && r.rs == MBEDTLS_ERR_SSL_WANT_READ, "switched off: a broken hybrid share is not read (alert %d rs %d)", r.s_alert, r.rs);
+    r = run(only_hy, classic);
+    CHECK(!r.ok, "switched off: a client with only the hybrid is refused");
     r = run(p384_first, only_hy);
     CHECK(r.ok && r.group == HY && r.hrr, "a HelloRetryRequest asks for it (ok %d group %04x rc %d rs %d)", r.ok, r.group, r.rc, r.rs);
     /* one bit of the ciphertext, then of the X25519 key, in the ServerHello (5 + 4 + 2 + 32 + 33 + 3 bytes and

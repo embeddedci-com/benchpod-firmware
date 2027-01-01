@@ -817,7 +817,7 @@ ALTCPCFG_SRCS := test_altcp_tls_config.c altcp_tls_stubs.c ../src/altcp_tls_bp/a
                  ../src/lan_tls_resume.c ../src/tls13_hs_free.c ../src/mlkem768.c ../src/lan_cert_writer.c
 build/test_altcp_tls_config: $(ALTCPCFG_SRCS) build/mbedtls_bench/libmbedtls_bench.a
 	@mkdir -p build
-	$(CC) $(CFLAGS) -Wno-unused-parameter -DBENCHPOD_PKA=1 -DMBEDTLS_ALLOW_PRIVATE_ACCESS -DMBEDTLS_SSL_MAX_CONTENT_LEN=16384 -Ishim_altcp_tls -I../lib/stm32_mw_lwip/src/include $(BENCHTLS_CFLAGS) $(ALTCPCFG_SRCS) build/mbedtls_bench/libmbedtls_bench.a -o $@
+	$(CC) $(CFLAGS) -Wno-unused-parameter -DBENCHPOD_PKA=1 -DBENCHPOD_MLKEM=1 -DMBEDTLS_ALLOW_PRIVATE_ACCESS -DMBEDTLS_SSL_MAX_CONTENT_LEN=16384 -Ishim_altcp_tls -I../src/altcp_tls_bp -I../lib/stm32_mw_lwip/src/include $(BENCHTLS_CFLAGS) $(ALTCPCFG_SRCS) build/mbedtls_bench/libmbedtls_bench.a -o $@
 
 # The hybrid post-quantum key exchange, both sides, with the pod's configuration.
 HYBRID_SRCS := test_tls_hybrid.c ../src/mlkem768.c ../src/lan_cert_writer.c

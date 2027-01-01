@@ -360,8 +360,8 @@ void handle_usb_network(int conn_id, const char *json) {
 
 /* ---- LAN TLS (lan_tls.h, docs/design/lan-tls.md) ----------------------------- */
 
-/* {"cmd":"lan_tls"[,"https_only":true|false][,"scpi":true|false][,"regenerate":true]}
-   -> {"port":8443,"https_only":bool,"scpi":bool,"sessions":N,"origin":..,"key":..,"subject":..,
+/* {"cmd":"lan_tls"[,"https_only":true|false][,"scpi":true|false][,"post_quantum":true|false][,"regenerate":true]}
+   -> {"port":8443,"https_only":bool,"scpi":bool,"post_quantum":bool,"sessions":N,"origin":..,"key":..,"subject":..,
        "san":[..],"not_after":..,"sha256":..[,"error":..]}
    Installing a certificate goes through the upload path (OTA target "tls"). Reading works from
    anywhere. Changing HTTPS-only (on by default from 4.0.0; false = plaintext JSON on :8080 from
@@ -387,6 +387,18 @@ void handle_lan_tls(int conn_id, const char *json) {
         const char *why = pod_policy_set_scpi(!strcmp(v, "true"), src, usb);
         if (why) { send_error(conn_id, why); return; }
     }
+    if (bp_json_get(json, "post_quantum", v, sizeof(v))) {
+#if defined(BENCHPOD_MLKEM)
+        if (strcmp(v, "true") != 0 && strcmp(v, "false") != 0) {
+            send_error(conn_id, "lan_tls: post_quantum must be true or false");
+            return;
+        }
+        const char *why = pod_policy_set_post_quantum(!strcmp(v, "true"), src, usb);
+#else
+        const char *why = "lan_tls: this firmware build has no post_quantum";
+#endif
+        if (why) { send_error(conn_id, why); return; }
+    }
     if (bp_json_get(json, "regenerate", v, sizeof(v)) && strcmp(v, "true") == 0) {
         const char *why = pod_policy_lan_tls_gate(src, usb);
         if (!why) why = lan_tls_regenerate();
@@ -400,6 +412,9 @@ void handle_lan_tls(int conn_id, const char *json) {
     bp_emit(&e, "{\"status\":\"ok\",\"data\":{\"port\":%d,\"https_only\":%s,\"scpi\":%s,\"sessions\":%d,",
             LAN_TLS_PORT, pod_policy_https_only() ? "true" : "false", pod_policy_scpi() ? "true" : "false",
             net_tls_sessions());
+#if defined(BENCHPOD_MLKEM)
+    bp_emit(&e, "\"post_quantum\":%s,", pod_policy_post_quantum() ? "true" : "false");
+#endif
     if (in.ready) {
         bp_emit_raw(&e, "\"origin\":");    bp_emit_jstr(&e, in.origin);
         bp_emit_raw(&e, ",\"key\":");      bp_emit_jstr(&e, in.key);

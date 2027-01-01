@@ -603,7 +603,7 @@ static bool tls_pre_accept(struct altcp_pcb *inner)
     }
     if (!free_slot) return false;
     if (tls_sessions() >= LAN_TLS_MAX_SESSIONS ||
-        !tls_admit_pre_ok(sys_health_heap_free(), sys_health_heap_largest())) {
+        !tls_admit_pre_ok(sys_health_heap_free(), sys_health_heap_largest(), pod_policy_post_quantum())) {
         s_tls_refused++;
         LOG_W("[net] TLS client refused: %d sessions, %u B heap free, largest block %u B\n",
               tls_sessions(), sys_health_heap_free(), sys_health_heap_largest());
@@ -1254,6 +1254,8 @@ int net_conn_client_key(int conn_id, uint8_t fp[LAN_CLIENT_FP_LEN])
 int net_tls_sessions(void) { return tls_sessions(); }
 
 void pod_policy_on_lan_change(pod_lan_policy_t now) { s_lan_req = (now == POD_LAN_OFF) ? 0 : 1; }
+/* New connections look at it; a flag is enough. */
+void pod_policy_on_post_quantum_change(bool on) { altcp_tls_bp_set_hybrid(on); }
 void pod_policy_on_https_only_change(bool on) { s_https_req = on ? 1 : 0; }
 void pod_policy_on_scpi_change(bool on) { s_scpi_req = on ? 1 : 0; }
 
@@ -1369,6 +1371,7 @@ void net_init(void)
        LAN unless the LAN policy is "off" (pod_policy.h). The TLS certificate first (generated on
        the first boot of firmware with LAN TLS). */
     s_https_only = pod_policy_https_only();
+    altcp_tls_bp_set_hybrid(pod_policy_post_quantum());
     s_scpi = pod_policy_scpi();
     lan_tls_init();
     server_start();

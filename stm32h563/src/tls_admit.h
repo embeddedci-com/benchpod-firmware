@@ -19,18 +19,18 @@ static inline bool tls_admit_ok(size_t free_total, size_t largest_block)
     return free_total >= TLS_ADMIT_FREE_FLOOR && largest_block >= TLS_ADMIT_BLOCK_FLOOR;
 }
 
-/* The most heap one LAN TLS session takes: its handshake. Measured on a v4 pod with Mbed TLS 4.3.0 and
-   X25519MLKEM768, 2027-01-01: 37,912 B at the peak of the handshake, 21,448 B while open, all freed on
-   close. (P-256 there: 28,232 B at the peak; firmware 4.2.9: 27,456 B and 22,592 B.) Rounded up by 1.5 KB: a longer
-   certificate takes more. */
-#define TLS_ADMIT_SESSION_BYTES  39500u
+/* The most heap one LAN TLS session takes: its handshake. Measured on a v4 pod with Mbed TLS 4.x, 2027-01-01:
+   28,232 B with P-256 and 37,912 B with X25519MLKEM768 at the peak, 21,448 B while open, all freed on close.
+   Rounded up by 1.5 KB: a longer certificate takes more. */
+#define TLS_ADMIT_SESSION_BYTES         29800u
+#define TLS_ADMIT_SESSION_BYTES_HYBRID  39500u
 
 /* The same check before the session is allocated: the free total must cover the session as well
    as the floor. The block floor stays as it is (the allocator may split a bigger block, so it can
    only be checked exactly after); srv_accept runs tls_admit_ok once the session exists. */
-static inline bool tls_admit_pre_ok(size_t free_total, size_t largest_block)
+static inline bool tls_admit_pre_ok(size_t free_total, size_t largest_block, bool hybrid)
 {
-    return free_total >= TLS_ADMIT_FREE_FLOOR + TLS_ADMIT_SESSION_BYTES &&
+    return free_total >= TLS_ADMIT_FREE_FLOOR + (hybrid ? TLS_ADMIT_SESSION_BYTES_HYBRID : TLS_ADMIT_SESSION_BYTES) &&
            largest_block >= TLS_ADMIT_BLOCK_FLOOR;
 }
 
