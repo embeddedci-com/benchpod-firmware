@@ -403,8 +403,8 @@ static void cmd_selftest(console_out_t out, void *ctx)
     /* 7. The iCE40 answers, and 8. a capture of its known ramp comes back right: capture engine,
           PSRAM and read-back, not the analog input. It moves no output. Not in safe mode and not
           while something uses them. */
-    if (boot_guard_skip_hw() || !boot_hw_ready() || heavy_or_claimed() || capture_busy()) {
-        op(out, ctx, "  SKIP fpga, capture (busy or safe mode)\r\n");
+    if (boot_guard_skip_hw() || !boot_hw_ready() || heat_off_active() || heavy_or_claimed() || capture_busy()) {
+        op(out, ctx, "  SKIP fpga, capture (busy, too hot or safe mode)\r\n");
     } else {
         const bool fpga = signal_engine_refresh_version();
         ST("fpga", fpga, "gateware v%u", (unsigned)signal_engine_fpga_version());
