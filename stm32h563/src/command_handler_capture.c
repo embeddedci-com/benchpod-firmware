@@ -21,6 +21,7 @@
 #include "stm32h5xx_hal.h"  /* HAL_GetTick: bulk stall timer */
 #include "psram.h"          /* psram_bus_acquire for a resumed read-back */
 #include "psram_alloc.h"
+#include "cap_crc.h"        /* the samples against the FPGA's checksum */
 #include "fpga_config.h"    /* FPGA_PSRAM_* region map, caps */
 #include "psram_regions.h"  /* capture_read: is the capture still in PSRAM */
 #include "adc_pool.h"       /* the RAM sample buffer, shared with SCPI and the console */
@@ -134,6 +135,7 @@ static struct {
     /* read-back */
     bool     decoding;   /* change capture: false = finding the end tick, true = decoding */
     uint32_t off, region;/* PSRAM bytes read so far / at most */
+    uint32_t end;        /* where the stream ended (after END), from the first pass */
     uint64_t t;          /* tick of the last event, from the first one */
     bool     first;
     int64_t  base;       /* tick of sample 0 (before the stream's first event: negative) */
@@ -463,6 +465,30 @@ static void bulk_begin_la_changes(int conn_id, size_t adc_n, size_t samples, uin
 
 /* One la_edges frame of a change capture read-back.  Returns false when the connection died
    (the caller returns), true otherwise. */
+/* A change stream's events up to `off` were fed to cap_crc; they end at `end` (after END, 0 = where off is).
+   Feeds what is left and the unused half of the last 6-byte word: true = not what the FPGA stored.
+   Events past the last sample are at most one 256-tick unit: more left means a damaged event. */
+static bool chg_stream_bad(uint32_t off, uint32_t end) {
+    uint8_t b[96];
+    end = (end + 5u) / 6u * 6u;
+    if (end - off > 2048u) return true;
+    while (off < end) {
+        const uint32_t n = end - off < sizeof(b) ? end - off : (uint32_t)sizeof(b);
+        if (fpga_la_psram_read(off, b, n) != 0) return true;
+        cap_crc_feed(CAP_CRC_LA, off, b, n);
+        off += n;
+    }
+    return cap_crc_bad(CAP_CRC_LA, end);
+}
+
+/* The read-back does not match the FPGA's checksum: end it with BP0129. */
+static void bulk_corrupted(int conn) {
+    bulk.active = false;
+    fpga_capture_psram_release();
+    bp_err_capture_corrupted(conn);
+    heavy_release(conn);
+}
+
 static bool bulk_pump_changes(int conn, size_t avail) {
     int pos = 0;
     size_t la_total = bulk.total - bulk.adc_samples;    /* LA indices are LA-relative, as in capture_dual */
@@ -503,6 +529,7 @@ static bool bulk_pump_changes(int conn, size_t avail) {
                 heavy_release(conn);
                 return false;
             }
+            cap_crc_feed(CAP_CRC_LA, bulk.chg_off, psram_chunk, n);
             bulk.chg_n = (uint16_t)n;
             bulk.chg_i = 0;
             reads++;
@@ -528,6 +555,10 @@ static bool bulk_pump_changes(int conn, size_t avail) {
         }
         bulk.chg_pend_i = (long)idx;
         bulk.chg_pend_w = w;
+    }
+    if (bulk.chg_done && chg_stream_bad(bulk.chg_off + bulk.chg_n - bulk.chg_i, bulk.chg_end)) {
+        bulk_corrupted(conn);
+        return false;
     }
     if (bulk.chg_done) {
         if (bulk.chg_pend_i >= 0 && ((unsigned)bulk.la_last != bulk.chg_pend_w || bulk.la_last < 0))
@@ -633,6 +664,8 @@ static void bulk_pump(void) {
             bulk.la_last = la_last;
             size_t la_upto = la_base + covered;
             bool   last    = (bulk.sent + covered >= bulk.total);
+            cap_crc_feed(CAP_CRC_LA, (uint32_t)(la_base * 2u), psram_chunk16, (uint32_t)(covered * 2u));
+            if (last && cap_crc_bad(CAP_CRC_LA, (uint32_t)(la_upto * 2u))) { bulk_corrupted(conn); return; }
             pos += snprintf(chunk_buf + pos, sizeof(chunk_buf) - (size_t)pos,
                             "],\"la_upto\":%u", (unsigned)la_upto);
             if (last) pos += bulk_emit_trigger(chunk_buf + pos, sizeof(chunk_buf) - (size_t)pos);
@@ -687,6 +720,14 @@ static void bulk_pump(void) {
                 send_error(conn, bulk.is16 ? "capture read-back failed" : "la read-back failed");
                 heavy_release(conn);
                 return;
+            }
+            const uint32_t upto = (uint32_t)(bulk.sent + this_chunk);
+            if (bulk.is16) {   /* the ADC region: the LA's words went out above */
+                cap_crc_feed(CAP_CRC_ADC, (uint32_t)(bulk.sent * 2u), psram_chunk16, (uint32_t)(this_chunk * 2u));
+                if (upto == bulk.adc_samples && cap_crc_bad(CAP_CRC_ADC, upto * 2u)) { bulk_corrupted(conn); return; }
+            } else {
+                cap_crc_feed(CAP_CRC_LA, (uint32_t)bulk.sent, psram_chunk, (uint32_t)this_chunk);
+                if (last && cap_crc_bad(CAP_CRC_LA, upto)) { bulk_corrupted(conn); return; }
             }
         }
 
@@ -752,6 +793,7 @@ static void bulk_pump(void) {
 /* A capture that ended without data. An overflow (STATUS bit 5: the PSRAM could not take the
    samples as fast as they came) says what ran and what to change, instead of BP0126. */
 static void send_capture_failed(int cid, uint32_t adc_hz, uint32_t la_hz) {
+    if (signal_engine_last_cap_corrupted()) { bp_err_capture_corrupted(cid); return; }
     if (!signal_engine_last_cap_overflowed()) { bp_err_capture_failed(cid); return; }
     bp_err_capture_overflowed(cid, (int32_t)(la_hz / 1000u), (int32_t)(adc_hz / 1000u));   /* BP0071 */
 }
@@ -828,13 +870,14 @@ static void send_samples_range(int conn_id, unsigned long max, const char *why) 
     bp_err_samples_out_of_range(conn_id, (int32_t)max);
 }
 
-static void chgscan_fail(const char *why) {
+static void chgscan_fail(const char *why) {   /* NULL: BP0129 */
     char msg[240];
-    snprintf(msg, sizeof(msg), "la capture failed: %s", why);
+    if (why) snprintf(msg, sizeof(msg), "la capture failed: %s", why);
     chgscan.active = false;
     fpga_capture_psram_release();
     trig_reply.present = false;
-    send_error(chgscan.conn_id, msg);
+    if (why) send_error(chgscan.conn_id, msg);
+    else     bp_err_capture_corrupted(chgscan.conn_id);
     heavy_release(chgscan.conn_id);
 }
 
@@ -883,6 +926,7 @@ static void chgscan_step(void) {
             chgscan_fail("PSRAM read-back failed");
             return;
         }
+        const uint32_t from = chgscan.off;
         for (uint32_t i = 0; i + 3u <= n; i += 3u) {
             uint32_t e = (uint32_t)psram_chunk[i] | ((uint32_t)psram_chunk[i + 1] << 8) |
                          ((uint32_t)psram_chunk[i + 2] << 16);
@@ -892,6 +936,7 @@ static void chgscan_step(void) {
             if (d == 0u) { chgscan.ended = true; chgscan.cause = e & 0x3FFFu; break; }
             chgscan.t += d;
         }
+        cap_crc_feed(CAP_CRC_LA, from, psram_chunk, chgscan.off - from);
     }
     if (!chgscan.ended && chgscan.region - chgscan.off >= 3u) return;   /* more next poll */
 
@@ -903,6 +948,7 @@ static void chgscan_step(void) {
         chgscan_fail("the PSRAM bus was taken during the capture");
         return;
     }
+    if (chg_stream_bad(chgscan.off, chgscan.off)) { chgscan_fail(NULL); return; }
     uint64_t base = 0;
     uint32_t pre = 0, trunc = 0;
     size_t   total = chgscan.samples;
@@ -960,12 +1006,13 @@ static void sensla_put(unsigned w, size_t until) {
         buf[sensla.out >> 2] |= (uint8_t)(v << (6u - 2u * (unsigned)(sensla.out & 3u)));
 }
 
-static void sensla_fail(const char *why) {
+static void sensla_fail(const char *why) {   /* NULL: BP0129 */
     int cid = sensla.conn_id;
     sensla.reading = false;
     fpga_la_psram_release();
     trig_reply.present = false;
-    send_error(cid, why);
+    if (why) send_error(cid, why);
+    else     bp_err_capture_corrupted(cid);
     heavy_release(cid);
 }
 
@@ -1014,13 +1061,18 @@ static void sensla_step(void) {
     for (int reads = 0; reads < 16; reads++) {
         if (!sensla.k) {
             /* raw: 2 bytes per sample, LE (byte 0 = LA1..8, byte 1 = LA9..12) */
-            if (sensla.out >= total) { sensla_done(); return; }
+            if (sensla.out >= total) {
+                if (cap_crc_bad(CAP_CRC_LA, sensla.off)) { sensla_fail(NULL); return; }
+                sensla_done();
+                return;
+            }
             size_t n = total - sensla.out;
             if (n > sizeof(psram_chunk) / 2u) n = sizeof(psram_chunk) / 2u;
             if (fpga_la_psram_read(sensla.off, psram_chunk, (uint32_t)(n * 2u)) != 0) {
                 sensla_fail("la capture failed: PSRAM read-back failed");
                 return;
             }
+            cap_crc_feed(CAP_CRC_LA, sensla.off, psram_chunk, (uint32_t)(n * 2u));
             sensla.off += (uint32_t)(n * 2u);
             for (size_t i = 0; i < n; i++) {
                 unsigned w = (unsigned)psram_chunk[2u * i] | ((unsigned)(psram_chunk[2u * i + 1u] & 0x0Fu) << 8);
@@ -1039,6 +1091,10 @@ static void sensla_step(void) {
             sensla_fail("la capture failed: PSRAM read-back failed");
             return;
         }
+        /* The second pass knows where the stream ends: the checksum stops there. */
+        const uint32_t from = sensla.off;
+        if (sensla.decoding && from >= sensla.end) { sensla_fail(NULL); return; }   /* END read well the first time only */
+        if (sensla.decoding) cap_crc_feed(CAP_CRC_LA, from, psram_chunk, from + n < sensla.end ? n : sensla.end - from);
         for (uint32_t i = 0; i + 3u <= n; i += 3u) {
             uint32_t e = (uint32_t)psram_chunk[i] | ((uint32_t)psram_chunk[i + 1] << 8) |
                          ((uint32_t)psram_chunk[i + 2] << 16);
@@ -1051,8 +1107,16 @@ static void sensla_step(void) {
                 continue;
             }
             if (d == 0u) {                  /* END */
-                if (sensla.decoding) { sensla_put(sensla.state, total); sensla_done(); return; }
+                if (sensla.decoding) {
+                    if (sensla.off != sensla.end || chg_stream_bad(sensla.end, sensla.end)) { sensla_fail(NULL); return; }
+                    sensla_put(sensla.state, total);
+                    sensla_done();
+                    return;
+                }
+                cap_crc_feed(CAP_CRC_LA, from, psram_chunk, sensla.off - from);
+                if (!signal_engine_last_cap_overflowed() && chg_stream_bad(sensla.off, sensla.off)) { sensla_fail(NULL); return; }
                 if (!sensla_place(w)) return;
+                sensla.end = sensla.off;
                 sensla.decoding = true;     /* second pass from the start */
                 sensla.off = 0; sensla.t = 0; sensla.first = true;
                 break;
@@ -1065,9 +1129,15 @@ static void sensla_step(void) {
                 size_t idx = rel <= 0 ? 0u : (size_t)(((uint64_t)rel + sensla.k - 1u) / sensla.k);
                 sensla_put(sensla.state, idx);
                 sensla.state = w;
-                if (sensla.out >= total) { sensla_done(); return; }
+                if (sensla.out >= total) {
+                    const uint32_t read = from + n < sensla.end ? from + n : sensla.end;
+                    if (chg_stream_bad(read, sensla.end)) { sensla_fail(NULL); return; }
+                    sensla_done();
+                    return;
+                }
             }
         }
+        if (!sensla.decoding) cap_crc_feed(CAP_CRC_LA, from, psram_chunk, n);
     }
 }
 
@@ -1118,7 +1188,8 @@ void capture_poll(void) {
             } else {
                 fpga_capture_abort();          /* a timeout leaves the fabric capturing */
                 trig_reply.present = false;
-                bp_err_capture_failed(cid);
+                if (signal_engine_last_cap_corrupted()) bp_err_capture_corrupted(cid);
+                else bp_err_capture_failed(cid);
                 heavy_release(cid);
             }
         }

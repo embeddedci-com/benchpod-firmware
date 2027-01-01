@@ -160,6 +160,8 @@ module cmd_dispatch #(
     // engine/silicon or from the streaming path.
     input  wire [15:0]       adc_dbg_sample,
     input  wire [15:0]       dac_loop_v_dbg,   // DAC_PROBE (0x16): live loop output
+    input  wire [15:0]       cap_crc_adc,      // CAPTURE_CRC_ADC / _LA (v80): still while they are read
+    input  wire [15:0]       cap_crc_la,
     input  wire [15:0]       dac_loop_in_dbg,  // DAC_LOOP_IN_PROBE (0x1B): live loop INPUT
     input  wire [13:0]       la_levels,        // GPIO_GET (0x43, v35): 2-flop-synced LA1..LA14
 
@@ -877,6 +879,16 @@ module cmd_dispatch #(
                             OP_DAC_LOOP_IN_PROBE: begin
                                 adc_dbg_latch <= dac_loop_in_dbg;
                                 tx_byte       <= dac_loop_in_dbg[7:0];
+                                state         <= S_ADC_PROBE_HI;
+                            end
+                            OP_CAPTURE_CRC_ADC: begin
+                                adc_dbg_latch <= cap_crc_adc;
+                                tx_byte       <= cap_crc_adc[7:0];
+                                state         <= S_ADC_PROBE_HI;
+                            end
+                            OP_CAPTURE_CRC_LA: begin
+                                adc_dbg_latch <= cap_crc_la;
+                                tx_byte       <= cap_crc_la[7:0];
                                 state         <= S_ADC_PROBE_HI;
                             end
                             // GPIO_GET (v35): the live LA1..LA14 levels through the 2-flop

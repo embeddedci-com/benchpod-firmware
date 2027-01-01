@@ -363,8 +363,23 @@ module tb_top_capture;
     realtime   log_t   [0:LOG_MAX-1];
     realtime   arm_t = 0;                 // the last capture arm (dut.arm)
     always @(posedge dut.clk) if (dut.arm) arm_t = $realtime;
+    // CRC-16 CCITT of every byte the PSRAM took since the arm, per region (CAPTURE_CRC_ADC / _LA).
+    reg [15:0] ref_crc_adc = 16'hFFFF, ref_crc_la = 16'hFFFF;
+    integer    crc_checks = 0;
+    // (A burst that is open at the arm is the old capture's: its last bytes still reach the PSRAM.)
+    reg        old_burst = 1'b0;
+    always @(posedge dut.clk) if (dut.arm) begin
+        ref_crc_adc = 16'hFFFF; ref_crc_la = 16'hFFFF; old_burst = (psram_cs === 1'b0); end
+    function [15:0] crc16(input [15:0] c0, input [7:0] d);
+        integer n; reg [15:0] c;
+        begin
+            c = c0 ^ {d, 8'h00};
+            for (n = 0; n < 8; n = n + 1) c = c[15] ? ((c << 1) ^ 16'h1021) : (c << 1);
+            crc16 = c;
+        end
+    endfunction
 
-    always @(negedge psram_cs) nib_i = 0;
+    always @(negedge psram_cs) begin nib_i = 0; old_burst = 1'b0; end
     always @(posedge psram_sclk) begin
         if (psram_cs === 1'b0) begin
             case (nib_i)
@@ -385,6 +400,8 @@ module tb_top_capture;
                     if (((nib_i-8) & 1) == 0) d_byte[7:4] = ps_io;
                     else begin
                         d_byte[3:0] = ps_io;
+                        if (!old_burst) begin
+                            if (in_la) ref_crc_la = crc16(ref_crc_la, d_byte); else ref_crc_adc = crc16(ref_crc_adc, d_byte); end
                         if (in_la) begin if (wr_ptr[7:0] < 256) la_mem[wr_ptr[7:0]]  = d_byte; la_n=la_n+1; end
                         else       begin if (wr_ptr[7:0] < 256) adc_mem[wr_ptr[7:0]] = d_byte; adc_n=adc_n+1; end
                         if (log_on && log_n < LOG_MAX) begin
@@ -434,6 +451,16 @@ module tb_top_capture;
             end
             if (!st[2]) begin $display("FAIL: CAP_DONE never set (STATUS=0x%02x)", st); errors=errors+1; end
             else if (st[5]) begin $display("FAIL: capture OVERFLOW (STATUS=0x%02x)", st); errors=errors+1; end
+            else check_crc;
+        end
+    endtask
+    task check_crc;
+        reg [15:0] a, l; begin
+            cmd2(8'h35, a); cmd2(8'h36, l);
+            crc_checks = crc_checks + 1;
+            if (a !== ref_crc_adc || l !== ref_crc_la) begin
+                $display("FAIL: capture CRC ADC %04h want %04h, LA %04h want %04h", a, ref_crc_adc, l, ref_crc_la);
+                errors=errors+1; end
         end
     endtask
 

@@ -108,6 +108,7 @@ C_SOURCES := \
   src/nrst_ctrl.c \
   src/pwr_cycle.c \
   src/psram_alloc.c \
+  src/cap_crc.c \
   src/bus_owner.c \
   src/psram_regions.c \
   src/xfer.c \

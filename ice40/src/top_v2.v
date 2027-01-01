@@ -692,6 +692,7 @@ module top (
     wire [3:0] ps_io_o;
     wire       ps_io_oe;
     reg        dual_stop;
+    wire [15:0] cap_crc_adc, cap_crc_la;        // CAPTURE_CRC_ADC / CAPTURE_CRC_LA
     // Two PSRAM masters (DAC read + ADC/LA write) + a burst arbiter.  (A single unified
     // "tri-master" was prototyped as USE_TRI_MASTER and shelved in v40: it came out 260-340
     // LUTs BIGGER than this pair.  See docs/tri-capture-unified-psram.md for where to find it.)
@@ -707,7 +708,7 @@ module top (
         .bus_gnt(wr_gnt), .bus_req(wr_req), .bus_busy(wr_busy),
         .adc_data(adc_wr_data), .adc_stb(adc_wr_stb), .adc_full(adc_ring_in_full),
         .la_data (la_ring_out),  .la_stb (la_ring_out_stb),  .la_full (la_wr_full),
-        .idle(ps_idle), .bus_lost(ps_bus_lost),
+        .idle(ps_idle), .bus_lost(ps_bus_lost), .crc_adc(cap_crc_adc), .crc_la(cap_crc_la),
         .psram_io_o(ps_io_o), .psram_io_oe(ps_io_oe), .psram_cs(ps_cs),
         .psram_sclk_d1(ps_sclk_d1)
     );
@@ -847,6 +848,9 @@ module top (
         .psram_io0(psram_io0), .psram_io1(psram_io1), .psram_io2(psram_io2), .psram_io3(psram_io3));
 
     // ---- shared signal-engine control plane (v2: 14 LA channels; GATEWARE_VERSION below) ----
+    // GATEWARE_VERSION 80 = v79 + a CRC-16 of each capture stream as it leaves for the PSRAM
+    // (capture_crc), read with CAPTURE_CRC_ADC / CAPTURE_CRC_LA: the firmware checks what it reads back.
+    // tb_psram_dual_writer, tb_top_capture.
     // GATEWARE_VERSION 79 = v78 + a DAC stream sends no frame for a sample equal to the last one sent
     // (dac8551_engine `mute`: same timing, quiet pins) and ADC_DECIM (loop image): a capture stores one
     // of every n conversions, so a slow capture no longer slows the control loop's input.
@@ -1399,7 +1403,7 @@ module top (
     wire mcu_strobe_i = (mcu_strobe === 1'b1);   // benches that leave the pin unconnected
 `endif
     wire strobe_edge_sel, strobe_edge_hit;   // v71: BUSY shows the edge latch (see the busy assign)
-    engine_block #(.N(14), .GATEWARE_VERSION(8'd79), .FEATURES(IMG_FEATURES)) engines_i (
+    engine_block #(.N(14), .GATEWARE_VERSION(8'd80), .FEATURES(IMG_FEATURES)) engines_i (
         .clk(clk), .rst(rst),
         .sck(sck), .mosi(mosi), .miso(miso), .csn(csn),
         .la(la), .mcu_strobe(mcu_strobe_i), .la_half(la48_b),
@@ -1430,6 +1434,7 @@ module top (
         .cap_overflow(cap_overflow_r),
         .adc_dbg_sample(adc_sample),   // live 24 MHz ADC sample -> ADC_PROBE direct read
         .dac_loop_v_dbg(loop_tlm_clk[15:0]),   // the loop's DAC output -> DAC_PROBE
+        .cap_crc_adc(cap_crc_adc), .cap_crc_la(cap_crc_la),
         .dac_loop_in_dbg(loop_tlm_clk[31:16]), // the loop's INPUT -> DAC_LOOP_IN_PROBE
         .la_cap_start(la_cap_start), .la_cap_count(la_cap_count),
         .la_cap_divider(la_cap_divider), .la_sample(la_sample), .la_levels(la_levels)

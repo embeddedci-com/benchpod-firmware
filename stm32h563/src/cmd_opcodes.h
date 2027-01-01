@@ -30,6 +30,8 @@
 #define CMD_SET_CAPTURE_BASES  0x32u
 #define CMD_SET_TRIGGER        0x33u
 #define CMD_TRIGGER_STATUS     0x34u
+#define CMD_CAPTURE_CRC_ADC    0x35u
+#define CMD_CAPTURE_CRC_LA     0x36u
 #define CMD_GPIO_SET           0x40u
 #define CMD_GPIO_STEP          0x41u
 #define CMD_SET_LED            0x42u

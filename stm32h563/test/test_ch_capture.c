@@ -75,6 +75,28 @@ int at_close_connection(int c) { g_closed = c; return 0; }
 
 /* the capture engine: g_adc / g_la are what it "captured" */
 static uint16_t g_adc[3000], g_la[3000];
+static uint8_t  g_ev[4096];          /* an LA change capture's event stream (or sensor_la's raw words) */
+static uint32_t g_nev;
+/* The FPGA's checksums of what it stored, as the real waits read them at the end of a capture, so every
+   test here also checks that a good read-back passes.  g_flip: that read-back byte arrives wrong. */
+#include "../src/cap_crc.h"
+static size_t g_hw_an, g_hw_ln;      /* samples in each region; ln 0: the event stream */
+static bool   g_hw_ev, g_corrupted;
+static long   g_flip = -1, g_read;
+static void hw_done(void) {
+    uint8_t pad[sizeof(g_ev) + 6];
+    memset(pad, 0, sizeof(pad)); memcpy(pad, g_ev, g_nev);
+    if (g_hw_an > 3000 || g_hw_ln > 3000) { cap_crc_arm(true, true); return; }
+    cap_crc_arm(g_hw_an != 0, g_hw_ev || g_hw_ln);
+    cap_crc_set(cap_crc16(0xFFFF, (const uint8_t *)g_adc, (uint32_t)g_hw_an * 2u),
+                g_hw_ev ? cap_crc16(0xFFFF, pad, g_hw_ln ? (uint32_t)g_hw_ln * 2u : (g_nev + 5u) / 6u * 6u)
+                        : cap_crc16(0xFFFF, (const uint8_t *)g_la, (uint32_t)g_hw_ln * 2u));
+}
+static void hw_read(uint8_t *b, size_t n) {
+    if (g_flip >= g_read && g_flip < g_read + (long)n) b[g_flip - g_read] ^= 0x10u;
+    g_read += (long)n;
+}
+bool signal_engine_last_cap_corrupted(void) { return g_corrupted; }
 static int  g_wait_rc, g_aborts, g_releases, g_trig_status;
 static bool g_bus;
 int adc_capture_psram_start(size_t n, float hz) { (void)n; (void)hz; return 0; }
@@ -85,11 +107,12 @@ int measure_psram_start(const char *w, float f, uint8_t a, uint8_t o, size_t n, 
 }
 static float g_dual_lhz = -1.0f;   /* the LA rate capture_dual asked the fabric for */
 int fpga_dual_capture_start_hz(uint32_t an, float ahz, uint32_t ln, float lhz, float *aact, float *lact) {
-    (void)an; (void)ahz; (void)ln; g_dual_lhz = lhz; *aact = 400000.0f; *lact = 24000000.0f; return 0;
+    (void)ahz; g_hw_an = an; g_hw_ln = ln; g_hw_ev = false; g_dual_lhz = lhz; *aact = 400000.0f; *lact = 24000000.0f; return 0;
 }
-int fpga_capture_psram_wait(void) { if (g_wait_rc > 0) g_bus = true; return g_wait_rc; }
+int fpga_capture_psram_wait(void) { if (g_wait_rc > 0) { g_bus = true; hw_done(); } return g_wait_rc; }
 int fpga_capture_psram_read16(size_t idx, uint16_t *out, size_t n, size_t adc_n) {
     for (size_t i = 0; i < n; i++) out[i] = (idx + i < adc_n) ? g_adc[idx + i] : g_la[idx + i - adc_n];
+    hw_read((uint8_t *)out, n * 2);
     return 0;
 }
 void fpga_capture_psram_release(void) { g_bus = false; g_releases++; }
@@ -99,7 +122,7 @@ void fpga_capture_extend_deadline_ms(uint32_t ms) { (void)ms; }
 /* the deep-LA engine rounds the request to a whole divider: 2.304 MHz -> 24 MHz / 11 */
 static float g_la_req_hz;
 static bool g_la_armed;     /* set by the fake arm: the send must run after it */
-int fpga_la_capture_psram_start(size_t n, float hz, float *act) { (void)n; g_la_req_hz = hz; g_la_armed = true; if (act) *act = 24000000.0f / 11.0f; return 0; }
+int fpga_la_capture_psram_start(size_t n, float hz, float *act) { g_hw_an = 0; g_hw_ln = n; g_hw_ev = n * 2u == g_nev; /* sensor_la reads its raw words there */ g_la_req_hz = hz; g_la_armed = true; if (act) *act = 24000000.0f / 11.0f; return 0; }
 
 /* la_capture's "send" (command_handler_bus_send.c): prepared before the arm, run after it. */
 static int  g_send_state;      /* 0 none, 1 prepared, 2 ran */
@@ -118,11 +141,9 @@ size_t bus_send_take(char *out, size_t cap) {
     g_send_state = 0;
     return (size_t)snprintf(out, cap, ",\"send\":{\"bus\":\"i2c\",\"ack\":true,\"rx\":\"ARc\"}");
 }
-int fpga_la_capture_psram_wait(void) { if (g_wait_rc > 0) g_bus = true; return g_wait_rc; }
+int fpga_la_capture_psram_wait(void) { if (g_wait_rc > 0) { g_bus = true; hw_done(); } return g_wait_rc; }
 /* LA change capture (gw >= v50): g_ev is the event stream the gateware wrote to the LA region */
 #include "la_rate.h"
-static uint8_t  g_ev[4096];
-static uint32_t g_nev;
 static uint8_t  g_gw = 47;
 static bool     g_ovf;
 static size_t   g_chg_samples;
@@ -130,15 +151,16 @@ static uint32_t g_chg_k;
 int fpga_la_psram_read(uint32_t off, uint8_t *b, uint32_t n) {
     memset(b, 0, n);
     for (uint32_t i = 0; i < n && off + i < g_nev; i++) b[i] = g_ev[off + i];
+    hw_read(b, n);
     return 0;
 }
 static bool     g_chg_pre;
 int fpga_la_change_start(size_t n, uint32_t k, bool pre) {
-    g_chg_samples = n; g_chg_k = k; g_chg_pre = pre; return 0;
+    g_chg_samples = n; g_chg_k = k; g_chg_pre = pre; g_hw_an = g_hw_ln = 0; g_hw_ev = true; return 0;
 }
-int fpga_la_change_wait(void) { if (g_wait_rc > 0) g_bus = true; return g_wait_rc; }
+int fpga_la_change_wait(void) { if (g_wait_rc > 0) { g_bus = true; hw_done(); } return g_wait_rc; }
 int fpga_dual_change_start(uint32_t an, float ahz, size_t ln, uint32_t k, float *aact) {
-    (void)an; (void)ahz; g_chg_samples = ln; g_chg_k = k; g_chg_pre = false; *aact = 400000.0f; return 0;
+    (void)ahz; g_hw_an = an; g_hw_ln = 0; g_hw_ev = true; g_chg_samples = ln; g_chg_k = k; g_chg_pre = false; *aact = 400000.0f; return 0;
 }
 uint32_t signal_engine_la_change_units(void) { return (uint32_t)((g_chg_samples * g_chg_k + 255u) / 256u); }
 static bool g_trig_pre;
@@ -171,7 +193,7 @@ void sleep_min_ms(uint32_t ms) { g_sleeps += (int)ms; }
 int analog_path_set(analog_path_t p) { g_path_set = (int)p; return 0; }
 adc_range_t adc_range_get(void) { return ADC_RANGE_NORMAL; }
 static int g_seq_arm_rc;
-int fpga_seq_capture_arm(uint32_t adc_n, uint32_t la_n) { g_seq_arms++; g_seq_adc_n = adc_n; g_seq_la_n = la_n; return g_seq_arm_rc; }
+int fpga_seq_capture_arm(uint32_t adc_n, uint32_t la_n) { g_hw_an = adc_n; g_hw_ln = la_n; g_hw_ev = false; cap_crc_arm(adc_n != 0, la_n != 0); g_seq_arms++; g_seq_adc_n = adc_n; g_seq_la_n = la_n; return g_seq_arm_rc; }
 void fpga_seq_capture_started(uint32_t an, uint32_t ad, uint32_t ln, uint32_t ld) { (void)an; (void)ad; (void)ln; (void)ld; g_seq_starts++; }
 
 /* ---- reply parsing --------------------------------------------------------------------- */
@@ -742,6 +764,71 @@ static void test_seq_capture(void) {
     g_gw = 47;
 }
 
+/* One wrong bit anywhere in a read-back: BP0129 or another error, never a complete reply with other
+   samples in it.  Every byte the clean run reads is flipped once (every `step`th for the long ones). */
+static void arm_dual(void)      { handle_capture_dual(1, "{\"cmd\":\"capture_dual\",\"adc_samples\":1000,\"la_samples\":2000}"); }
+static void arm_adc(void)       { handle_capture_dual(1, "{\"cmd\":\"capture_dual\",\"adc_samples\":1000,\"la_samples\":0}"); }
+static void arm_la(void)        { handle_la_capture(1, "{\"cmd\":\"la_capture\",\"samples\":2000}"); }
+static void arm_dual_chg(void)  { handle_capture_dual(1, "{\"cmd\":\"capture_dual\",\"adc_samples\":100,\"la_samples\":2000,\"la_sample_rate_hz\":48000000}"); }
+static void arm_sensor(void)    { handle_sensor_la(1, "{\"cmd\":\"sensor_la\",\"instance\":\"env\",\"samples\":16}"); }
+static void arm_sensor_raw(void){ handle_sensor_la(1, "{\"cmd\":\"sensor_la\",\"instance\":\"env\",\"samples\":16,\"trigger\":\"none\"}"); }
+
+static void flip_all(const char *what, void (*arm)(void), long step) {
+    clear_tx(); g_code = 0; g_flip = -1; g_read = 0; g_wait_rc = 0;
+    arm();
+    g_wait_rc = 1; g_trig_status = 2;
+    pump_all();
+    const long total = g_read;
+    char *clean = strdup(g_tx ? g_tx : "");
+    CHECK(total > 0 && g_err[0] == '\0' && strstr(clean, "\"more\":false"), "%s: clean run: %s", what, g_err);
+    int bp = 0, other = 0, silent = 0;
+    for (long at = 0; at < total; at += step) {
+        clear_tx(); g_code = 0; g_read = 0; g_wait_rc = 0; g_flip = at;
+        arm();
+        g_wait_rc = 1; g_trig_status = 2;
+        pump_all();
+        if (g_code == BP_E_CAPTURE_CORRUPTED) bp++;
+        else if (g_err[0]) other++;
+        else if (strcmp(g_tx, clean) != 0) { if (!silent) printf("  %s: byte %ld of %ld passed\n", what, at, total); silent++; }
+        if (g_bus || g_owner != -1 || capture_busy()) { CHECK(false, "%s: byte %ld: bus or gate held", what, at); break; }
+    }
+    CHECK(silent == 0 && bp > 0, "%s: %d BP0129, %d other errors, %d silent", what, bp, other, silent);
+    g_flip = -1; g_wait_rc = 0;
+    free(clean);
+}
+
+static void test_corrupted(void) {
+    for (size_t i = 0; i < 3000; i++) { g_adc[i] = (uint16_t)(i * 7); g_la[i] = (uint16_t)((i / 90) & 3); }
+    g_gw = 47; g_rate_hz = 1e6f;
+    flip_all("dual", arm_dual, 7);
+    flip_all("adc only", arm_adc, 7);
+    flip_all("la", arm_la, 7);
+    for (size_t i = 0; i < 3000; i++) g_la[i] = (uint16_t)i;      /* an edge every sample: frames end early */
+    flip_all("busy la", arm_la, 7);
+    g_gw = 50; g_rate_hz = 48e6f;
+    g_nev = 0;
+    ev(0, 0);
+    for (int i = 1; i <= 300; i++) ev(3, (uint32_t)(i & 1));
+    ev(1022, 0); ev(125, 0); ev(0, 0);
+    flip_all("la changes", arm_la, 1);
+    flip_all("dual changes", arm_dual_chg, 1);
+    g_nev -= 6; ev(124, 0); ev(1, 0); ev(0, 0);                   /* END in the other half of its word */
+    flip_all("la changes, even", arm_la, 1);
+    g_nev = 0; g_gw = 54;
+    ev(77, 3); ev(1000, 3); ev(20, 2); ev(10, 0); ev(10, 1); ev(235, 1); ev(0, 0);
+    flip_all("sensor", arm_sensor, 1);
+    g_nev = 0; g_rate_hz = 500e3f;
+    for (unsigned i = 0; i < 64; i++) { unsigned w = (i & 3u) | 0x0F00u; g_ev[g_nev++] = (uint8_t)w; g_ev[g_nev++] = (uint8_t)(w >> 8); }
+    flip_all("sensor raw", arm_sensor_raw, 1);
+    /* the small captures: the engine read it again, and it stayed wrong */
+    clear_tx(); g_code = 0; g_wait_rc = 0; g_corrupted = true;
+    handle_capture(1, "{\"cmd\":\"capture\",\"samples\":16}");
+    g_wait_rc = -1;
+    pump_all();
+    CHECK(g_code == BP_E_CAPTURE_CORRUPTED && g_owner == -1, "small capture: %s", g_err);
+    g_corrupted = false; g_wait_rc = 0; g_gw = 47; g_rate_hz = 0;
+}
+
 int main(void) {
     test_la_capture_send();
     test_test_pattern_decimal_paced();
@@ -759,6 +846,7 @@ int main(void) {
     test_sensor_la_timeout();
     test_sensor_la_immediate_and_errors();
     test_seq_capture();
+    test_corrupted();
     free(g_tx);
     if (fails) { printf("test_ch_capture: %d FAILED\n", fails); return 1; }
     printf("test_ch_capture: all passed\n");

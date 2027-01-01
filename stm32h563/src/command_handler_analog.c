@@ -299,7 +299,11 @@ void handle_adc_read(int conn_id, const char *json) {
     uint16_t s16[16] = {0};
     int rc = adc_capture_psram(s16, 16, 0.0f);
     heavy_release(conn_id);
-    if (rc != 0) { send_error(conn_id, "adc read failed"); return; }
+    if (rc != 0) {
+        if (signal_engine_last_cap_corrupted()) bp_err_capture_corrupted(conn_id);
+        else send_error(conn_id, "adc read failed");
+        return;
+    }
     adc_range_t range = adc_range_get();
     cal_lin_t c;
     adc_reading_t rd = adc_read_burst(p, s16, range, &c);

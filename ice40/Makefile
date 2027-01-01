@@ -34,6 +34,7 @@ SRC = src/top_v2.v            \
       src/sample_buf.v        \
       src/adc_mcp33131.v      \
       src/psram_dual_writer.v \
+      src/capture_crc.v \
       src/spram_ring16.v      \
       src/spram_ring48.v      \
       src/la_byte_pack.v      \
@@ -532,7 +533,7 @@ adctimingtest:
 # FSM — hence it needs yosys' cells_sim.v.
 dualwrtest:
 	iverilog -g2012 -I src -o /tmp/$(PROJECT)_dualwr.vvp \
-	         sim/tb_psram_dual_writer.v src/psram_dual_writer.v src/cell_gearbox48.v src/dsp_counter.v $(CELLS_SIM)
+	         sim/tb_psram_dual_writer.v src/psram_dual_writer.v src/capture_crc.v src/cell_gearbox48.v src/dsp_counter.v $(CELLS_SIM)
 	$(VVP) /tmp/$(PROJECT)_dualwr.vvp
 	@rm -f /tmp/$(PROJECT)_dualwr.vvp
 
@@ -543,7 +544,7 @@ dualwrtest:
 # APS6404L model; checks no bus collision, no DAC underrun, correct data both ways.
 arbtest:
 	iverilog -g2012 -I src -o /tmp/$(PROJECT)_arb.vvp \
-	         sim/tb_psram_arbiter.v src/dac_psram_reader.v src/psram_dual_writer.v src/cell_gearbox48.v src/dsp_counter.v src/psram_pads.v \
+	         sim/tb_psram_arbiter.v src/dac_psram_reader.v src/psram_dual_writer.v src/capture_crc.v src/cell_gearbox48.v src/dsp_counter.v src/psram_pads.v \
 	         src/psram_bus_arbiter.v $(CELLS_SIM)
 	$(VVP) /tmp/$(PROJECT)_arb.vvp
 	@rm -f /tmp/$(PROJECT)_arb.vvp
