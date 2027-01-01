@@ -47,6 +47,7 @@
 #include "dut_supply.h"
 #include "input_alert.h"
 #include "ext_heat.h"
+#include "heat_off.h"
 #include "supply.h"
 #include "psram.h"       /* psram_selftest_str */
 #include "pwr_cycle.h"   /* reboot "hard" */
@@ -337,6 +338,7 @@ void handle_power_status(int conn_id, const char *json) {
         }
         bp_emit_raw(&e, "}");
     }
+    bp_emit(&e, ",\"heat_off\":%s", TF(heat_off_active()));   /* the pod's own shutdown (heat_off.h) */
     /* The first v3 boards: the heat limit on 5v and external together (ext_heat.h). */
     const ext_heat_t *eh = ext_heat_get();
     if (eh)

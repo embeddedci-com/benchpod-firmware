@@ -130,7 +130,9 @@ void target_power_init(void)
 
 static target_power_gate_fn enable_gate;
 void target_power_set_gate(target_power_gate_fn fn) { enable_gate = fn; }
-bool target_power_blocked(int efuse) { return enable_gate && enable_gate(efuse); }
+static bool hold_off;
+void target_power_hold_off(bool hold) { hold_off = hold; }
+bool target_power_blocked(int efuse) { return hold_off || (enable_gate && enable_gate(efuse)); }
 
 /* A newer change reached the expander: an overdue OFF that still waits for its retry is over.  A
    change that is not due yet stays. */

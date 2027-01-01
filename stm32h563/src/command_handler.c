@@ -31,6 +31,11 @@
 #include "pod_policy.h"
 #include "FreeRTOS.h"     /* pvPortMalloc: send_ok_large */
 #include "lease_gate.h"
+#include "heat_off.h"
+#include "die_health.h"
+#include "can_bus.h"
+#include "la_pull.h"
+#include "nrst_ctrl.h"
 #include "lease_local.h"
 #include "la_pins.h"     /* LA pin ownership table */
 #include "power_profile.h"  /* INA238 rail profile sampler (poll + status) */
@@ -45,6 +50,8 @@
 #include "xip_session.h"   /* a W25Q code session holds the bus */
 #if defined(BENCHPOD_USB_HOST)
 #include "usb_flash.h"
+#include "usb_check.h"
+#include "usb_host.h"
 #endif
 #include "status_led.h"
 #include "req_ids.h"      /* request ids: a resent command never runs twice */
@@ -374,6 +381,34 @@ void command_handler_on_gateware_reconfigured(void) {
     uart_proxy_on_gateware_reconfigured();
 }
 
+/* Everything the pod drives, off (heat_off.h): what the stop commands do, and every pin let go. */
+void command_handler_outputs_off(void) {
+    prog_flash_abort();
+    esp_dut_flash_abort();
+#if defined(BENCHPOD_USB_HOST)
+    usb_flash_abort();
+    usb_check_abort();
+    usb_host_stop();
+#endif
+    (void)dac_stop();   /* a control loop too; one that did not reach the FPGA is tried again (signal_engine_poll) */
+    sm_stop(NULL, NULL, 0);
+    (void)analog_path_set(ANALOG_PATH_OFF);
+    dac_quad_boot();
+    (void)dac_quad_current_out(0);   /* the 4-20 mA output to its lowest, 4 mA: dac_stop leaves it */
+    if (dac_limits_get()->enabled) (void)dac_limits_park_now();
+    uart_proxy_shutdown();
+    swd_disarm_and_release();
+    spi_session_end();
+    i2c_session_end();
+    can_disable();
+    can_set_term(false);
+    nrst_ctrl_assert(false);
+    const uint16_t gpio = la_pins_mask_fn(LA_FN_GPIO);
+    la_pins_release_fn(LA_FN_GPIO);
+    (void)la_pins_drive_mask(gpio);
+    la_pull_all_off();
+}
+
 /* Per cloud tunnel: the highest tier its user may use (command_handler.h). Written by the net
    task at tunnel.open, read by the worker. */
 static volatile uint8_t s_tunnel_max_tier[CH_CLOUD_TUNNEL_CONN_COUNT] = { 3, 3, 3 };
@@ -385,8 +420,11 @@ void command_handler_set_tunnel_max_tier(int conn_id, int max_tier) {
 }
 
 const char *command_handler_device_gate(const char *verb, const char *json) {
-    return cmd_gate_device(verb, json, boot_guard_skip_hw(), board_caps()->analog.present,
-                           module_is_off());
+    static char hot[32];   /* "BP0128 temp=.. resume=.." */
+    const char *why = cmd_gate_heat(cmd_find(verb), json, heat_off_active(), die_health_temp_c(), HEAT_ON_C,
+                                    hot, sizeof(hot));
+    return why ? why : cmd_gate_device(verb, json, boot_guard_skip_hw(), board_caps()->analog.present,
+                                       module_is_off());
 }
 
 /* One command, its row `d` already looked up (cmd_table.h: tier, gate flags and handler; NULL =
@@ -433,6 +471,7 @@ static bool dispatch_gate(int conn_id, const char *cmd, const cmd_desc_t *d, con
             .skip_hw = boot_guard_skip_hw(),
             .has_analog = board_caps()->analog.present,
             .module_off = module_is_off(),
+            .hot = heat_off_active(), .temp_c = die_health_temp_c(), .resume_c = HEAT_ON_C,
             .seq_step = s_seq_step,
         };
         if (g.src == POLICY_SRC_LAN) {

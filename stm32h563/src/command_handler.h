@@ -96,7 +96,10 @@ void command_handler_conn_closed(int conn_id);
  * flash-ice40, boot/OTA reflash).  Called by ice40_reflash_image(). */
 void command_handler_on_gateware_reconfigured(void);
 
-/* The safe-mode and digital-board checks JSON commands get (cmd_gate_device), for another
+/* Stop everything the pod drives and let every pin go (the heat shutdown, heat_off.h). Hw worker. */
+void command_handler_outputs_off(void);
+
+/* The safe-mode, heat and digital-board checks JSON commands get (cmd_gate_device), for another
    transport's command that does what JSON verb `verb` (with its JSON line `json`, may be NULL)
    does. NULL = may run, else the refusal. SCPI runs every hardware command through this. */
 const char *command_handler_device_gate(const char *verb, const char *json);

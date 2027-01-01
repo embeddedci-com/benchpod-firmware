@@ -190,6 +190,13 @@ static void uart_proxy_end(int conn_id, bool restore_json) {
     }
 }
 
+void uart_proxy_shutdown(void) {
+    const int conn = uart_proxy_conn;
+    if (conn < 0) return;
+    uart_proxy_end(conn, false);
+    at_close_connection(conn);   /* the client sees the session end, not a silent terminal */
+}
+
 void uart_proxy_conn_closed(int conn_id) {
     if (!conn_runs_state_machine(conn_id)) return;
     /* A UART proxy auto-stops on socket close (the primary exit path). */

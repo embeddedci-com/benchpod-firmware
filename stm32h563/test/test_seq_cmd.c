@@ -263,6 +263,14 @@ static void test_async(void)
     CHECK(cmd(3, "{\"cmd\":\"sequence\",\"op\":\"abort\"}") == 0 && strstr(g_reply, "\"aborted\":true"), "abort");
     for (int i = 0; i < 20 && seq_cmd_running(); i++) { seq_cmd_poll(&k_ports); p_idle(); }
     CHECK(!seq_cmd_running() && g_ncalls == 2, "high and low ran, ping did not: %u", g_ncalls);
+    /* the heat shutdown stops it the same way, and does nothing without a run */
+    g_ncalls = 0;
+    seq_cmd_abort_live();
+    CHECK(run_async(3, "{\"cmd\":\"sequence\",\"op\":\"run\",\"async\":true}") == 0, "start hot");
+    for (int i = 0; i < 20; i++) { seq_cmd_poll(&k_ports); p_idle(); }
+    seq_cmd_abort_live();
+    for (int i = 0; i < 20 && seq_cmd_running(); i++) { seq_cmd_poll(&k_ports); p_idle(); }
+    CHECK(!seq_cmd_running() && g_ncalls == 2, "heat: high and low ran, ping did not: %u", g_ncalls);
     /* a lost connection aborts too */
     CHECK(run_async(3, "{\"cmd\":\"sequence\",\"op\":\"run\",\"async\":true}") == 0, "start 2");
     seq_cmd_conn_closed(3);

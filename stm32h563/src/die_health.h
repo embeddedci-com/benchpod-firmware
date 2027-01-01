@@ -31,6 +31,8 @@ void die_health_poll(uint32_t now_ms);
 
 /* Die temperature in degrees C, or DIE_HEALTH_UNKNOWN. */
 int  die_health_temp_c(void);
+/* How many temperature readings there were since boot: a change means a new one. */
+uint32_t die_health_temp_reads(void);
 /* VDDA in millivolts from VREFINT, or 0 if never read. */
 int  die_health_vdda_mv(void);
 /* The PVD sees VDD under its threshold right now / how many times it has since boot. */

@@ -28,6 +28,7 @@
 #include "ice40_flash.h"                /* ice40_reload: the recovery's iCE40 step (no write) */
 #include "target_power.h"               /* power_poll_emi: an eFuse that tripped; reverse blocks */
 #include "net_server.h"                 /* net_eth_restart */
+#include "heat_off.h"
 #include "pwr_cycle.h"                  /* the recovery's last step */
 #include "boot_guard.h"                 /* boot_guard_planned_reset */
 #include "esp_wifi_ctrl.h"              /* C3 restarts (c3_restarts.h) */
@@ -1005,7 +1006,7 @@ static void health_run_reset(void);   /* below, with the health state */
 
 void emi_test_start(void) {
     s.booted = true;
-    if (s.running) return;
+    if (s.running || heat_off_active()) return;   /* too hot: `emi start` once it has cooled down */
     s.running    = true;
     health_run_reset();
     s.t_start    = HAL_GetTick();
@@ -1044,7 +1045,8 @@ void emi_test_stop(void) {
     s.running = false;
     if (board_caps()->analog.present) {
         run("dac_stop", "{\"cmd\":\"dac_stop\"}");
-        if (drives_current(s.dac)) run("current_out", "{\"cmd\":\"current_out\",\"ua\":4000}");
+        if (drives_current(s.dac) && !heat_off_active())   /* refused then; the shutdown does it */
+            run("current_out", "{\"cmd\":\"current_out\",\"ua\":4000}");
         run("analog_path", "{\"cmd\":\"analog_path\",\"path\":\"off\"}");
     }
     run("gps_stop", "{\"cmd\":\"gps_stop\"}");

@@ -3,6 +3,7 @@
 #include "at_driver.h"
 #include "signal_engine.h"
 #include "target_power.h"
+#include "bp_errors.h"
 #include "wifi_manager.h"
 #include "device_identity.h"
 #include "b64url.h"
@@ -506,12 +507,15 @@ static bool scpi_refused_by_limits(scpi_t *ctx, const char *what) {
    MEASure? = measure, DIAGnostic:CAPture? = capture_dual, TRACe:DATA = load, DIGital = la.
    Commands that touch no hardware (the SOURce/SENSe settings, PATTern?) or only what runs in
    safe mode (target power, identity, network) are not asked. True = refused, error queued:
-   -240 in safe mode, -241 on the digital-only board. */
+   -240 in safe mode, -241 on the digital-only board, -200 with "BP0128 ..." while shut down for heat. */
 static bool scpi_refused_by_gate(scpi_t *ctx, const char *verb, const char *json) {
     const char *why = command_handler_device_gate(verb, json);
     if (!why) return false;
-    SCPI_ErrorPushEx(ctx, strncmp(why, "safe mode", 9) == 0 ? SCPI_ERROR_HARDWARE_ERROR
-                                                          : SCPI_ERROR_HARDWARE_MISSING,
+    bp_errcode_t code = BP_E_NONE;
+    (void)bp_err_noted(why, &code, NULL);
+    SCPI_ErrorPushEx(ctx, code == BP_E_POD_TOO_HOT ? SCPI_ERROR_EXECUTION_ERROR
+                          : strncmp(why, "safe mode", 9) == 0 ? SCPI_ERROR_HARDWARE_ERROR
+                                                              : SCPI_ERROR_HARDWARE_MISSING,
                      (char *)why, strlen(why));
     return true;
 }
@@ -871,6 +875,7 @@ static scpi_result_t scpi_pow_state(scpi_t *ctx) {
     int efuse = efuse_from_cmd(ctx);
     scpi_bool_t on;
     if (!SCPI_ParamBool(ctx, &on, TRUE)) return SCPI_RES_ERR;
+    if (on && scpi_refused_by_gate(ctx, "target_power", NULL)) return SCPI_RES_ERR;
     const int rc = target_power_enable(efuse, on);
     if (rc != 0) {
         SCPI_ErrorPush(ctx, rc == TARGET_POWER_BLOCKED ? SCPI_ERROR_EXECUTION_ERROR : SCPI_ERROR_DATA_OUT_OF_RANGE);
