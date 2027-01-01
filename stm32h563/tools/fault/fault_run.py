@@ -237,11 +237,13 @@ class Runner:
 
     def stable(self, sc):
         """Watch a pod that works again: "" when it lasts, else what went wrong."""
-        t0, first, n = time.time(), self.boot() or self.boot(4.0), 0
+        t0 = time.time()
+        first, n = self.boot() or self.boot(4.0), 0
         if not first:
             return "the USB console does not answer"
-        while time.time() - t0 < STABLE_S or n < STABLE_CAPTURES:
-            t = time.time() - t0
+        t1 = time.time()          # from the first answer on
+        while time.time() - t1 < STABLE_S or n < STABLE_CAPTURES:
+            t = time.time() - t1
             if t > 3 * STABLE_S:
                 return f"only {n} verified captures in {t:.0f} s"
             verdict, detail = self.probe("capture", None)
