@@ -280,13 +280,13 @@ Task stacks (free bytes at worst, 2026-11-20 run): `IDLE` 400, `usb` 2,672, `con
 
 ## What one LAN TLS connection costs
 
-With Mbed TLS 4.3.0, measured on a v4 pod over the USB network on 2027-01-01 (bytes of FreeRTOS heap):
+Measured over the USB network on 2027-01-01 (bytes of FreeRTOS heap), 4.2.9 on a v4 pod, 4.1.2 on benchpod-30a9f1:
 
 | | Open | Peak of the handshake |
 |---|---|---|
 | Firmware 4.2.9 (Mbed TLS 3.6.8), P-256 | 22,592 | 27,456 |
-| Mbed TLS 4.3.0, P-256 | 21,448 | 28,232 |
-| Mbed TLS 4.3.0, X25519MLKEM768 | 21,448 | 37,912 (37,440 before its buffers were aligned) |
+| Mbed TLS 4.1.2, P-256 | 21,512 | 28,304 |
+| Mbed TLS 4.1.2, X25519MLKEM768 | 21,512 | 37,968 |
 
 Everything is given back on close: none missing after 40 connections. ML-KEM's own buffers (up to 13 KB) are
 held only inside one call, so handshakes that run at the same time do not add them up.

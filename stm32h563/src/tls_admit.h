@@ -19,8 +19,8 @@ static inline bool tls_admit_ok(size_t free_total, size_t largest_block)
     return free_total >= TLS_ADMIT_FREE_FLOOR && largest_block >= TLS_ADMIT_BLOCK_FLOOR;
 }
 
-/* The most heap one LAN TLS session takes: its handshake. Measured on a v4 pod with Mbed TLS 4.x, 2027-01-01:
-   28,232 B with P-256 and 37,912 B with X25519MLKEM768 at the peak, 21,448 B while open, all freed on close.
+/* The most heap one LAN TLS session takes: its handshake. Measured with Mbed TLS 4.1.2, 2027-01-01:
+   28,304 B with P-256 and 37,968 B with X25519MLKEM768 at the peak, 21,512 B while open, all freed on close.
    Rounded up by 1.5 KB: a longer certificate takes more. */
 #define TLS_ADMIT_SESSION_BYTES         29800u
 #define TLS_ADMIT_SESSION_BYTES_HYBRID  39500u

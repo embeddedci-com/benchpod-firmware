@@ -35,7 +35,8 @@ too: TLS up in 330 ms, connected after 763 ms (the console logs `[tls] cloud lin
 
 On 4.1.2 (benchpod-30a9f1, 2027-01-01): the certificate made on 3.6.8 is kept; off, a client that only has the hybrid is
 refused and others get P-256; on, both the LAN and the cloud link use it, also after a restart. Two restarts with three
-hybrid LAN connections open while the cloud link connected: nothing refused, at least 102,880 B of heap free.
+hybrid LAN connections open while the cloud link connected: nothing refused, at least 102,880 B of heap free. hwe2e, switched
+off: 70 passed, 12 skipped, none failed (without the tests that drive pins), lwIP heap peak 20,400 B.
 
 ## Configuration and build
 
