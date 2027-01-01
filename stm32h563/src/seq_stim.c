@@ -237,6 +237,9 @@ static int dac_bad(seq_err_t *e, const seq_pstep_t *st, unsigned i, const char *
     return stim_bad(e, st, i, reason, m, fix);
 }
 
+/* A rate for a message: whole samples per second (newlib-nano's printf has no %f). */
+static unsigned long sps(double v) { return v >= 4294967295.0 ? 4294967295ul : (unsigned long)(v + 0.5); }
+
 /* The rate (at most `rate=`, the fastest that holds the program in the waveform memory), the resolution check, the
    samples into the waveform memory and the start frame's rate bytes. */
 static int dac_prep(seq_run_t *r, const seq_env_t *env, seq_stim_t *s, unsigned i, const uint8_t *rec, double fine, const char *fwhat,
@@ -291,17 +294,17 @@ static int dac_prep(seq_run_t *r, const seq_env_t *env, seq_stim_t *s, unsigned 
         seq_fmt_num(L, a, sizeof(a));
         if (s->n > DAC_MAX_SAMPLES || s->nreal > cap) {
             seq_fmt_num((double)(cap - (s->repeat ? 0u : 1u)) / DAC_RATE_MIN, b, sizeof(b));
-            snprintf(m, sizeof(m), "a %.12s s program does not fit the DAC's waveform memory (%u samples at %.0f S/s at the slowest): %.12s s at most",
-                     a, cap, DAC_RATE_MIN, b);
+            snprintf(m, sizeof(m), "a %.12s s program does not fit the DAC's waveform memory (%u samples at %lu S/s at the slowest): %.12s s at most",
+                     a, cap, sps(DAC_RATE_MIN), b);
         } else if (s->repeat && s->n < 2u) {
-            snprintf(m, sizeof(m), "one pass of %.12s s is under 2 samples at %.0f S/s", a, rate);
+            snprintf(m, sizeof(m), "one pass of %.12s s is under 2 samples at %lu S/s", a, sps(rate));
         } else {
             const double lfit = (double)(cap - (s->repeat ? 0u : 1u)) * fine;
             seq_fmt_num(lfit, b, sizeof(b));
             if (1.0 / fine > (rx != SQ_NONE ? want : top) * 1.001 && (rx != SQ_NONE || lfit >= L))
-                snprintf(m, sizeof(m), "the %s needs %.0f S/s, more than %s %.0f S/s", fwhat, 1.0 / fine, rx != SQ_NONE ? "rate=" : "the DAC's", rx != SQ_NONE ? want : top);
+                snprintf(m, sizeof(m), "the %s needs %lu S/s, more than %s %lu S/s", fwhat, sps(1.0 / fine), rx != SQ_NONE ? "rate=" : "the DAC's", sps(rx != SQ_NONE ? want : top));
             else
-                snprintf(m, sizeof(m), "%.12s s at %.0f S/s is too coarse for the %s (%.0f S/s needed): a program up to %.12s s fits", a, rate, fwhat, 1.0 / fine, b);
+                snprintf(m, sizeof(m), "%.12s s at %lu S/s is too coarse for the %s (%lu S/s needed): a program up to %.12s s fits", a, sps(rate), fwhat, sps(1.0 / fine), b);
         }
         return dac_bad(e, st, i, "resolution", m, "shorten the stimulus or make its fastest part slower (2048 samples in all)");
     }
