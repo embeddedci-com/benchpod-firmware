@@ -126,6 +126,8 @@ module engine_block #(
     //      v1 has no serial ADC; tie to 0 there.
     input  wire [15:0]  adc_dbg_sample,
     input  wire [15:0]  dac_loop_v_dbg,   // DAC_PROBE: live loop DAC output
+    input  wire [15:0]  cap_crc,          // CAPTURE_CRC_ADC / CAPTURE_CRC_LA (v80)
+    output wire         cap_crc_rd_la,
     input  wire [15:0]  dac_loop_in_dbg,  // DAC_LOOP_IN_PROBE: live loop INPUT (v29)
 
     // ---- deep LA capture into PSRAM (LA_CAPTURE) -> v2's la_psram_capture.
@@ -256,6 +258,7 @@ module engine_block #(
         .dac_running(dac_running), .cap_busy(cap_busy), .cap_done(cap_done),
         .cap_overflow(cap_overflow),
         .adc_dbg_sample(adc_dbg_sample), .dac_loop_v_dbg(dac_loop_v_dbg),
+        .cap_crc(cap_crc), .cap_crc_rd_la(cap_crc_rd_la),
         .dac_loop_in_dbg(dac_loop_in_dbg),
         .gpio_set_stb(gpio_set_stb), .gpio_set_ch(gpio_set_ch), .gpio_set_mode(gpio_set_mode),
         .strobe_arm_begin(strobe_arm_begin), .strobe_ld_we(strobe_ld_we), .strobe_edge_stb(strobe_edge_stb),

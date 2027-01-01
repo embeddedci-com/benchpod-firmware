@@ -134,3 +134,4 @@ The public page is https://embeddedci.com/docs/errors (one anchor per code). Rul
 | BP0126 | `capture_failed` | capture | 4.3.0 | The capture failed: the pod did not get its samples |
 | BP0127 | `self_recovery` | system | 4.3.0 | The pod restarted its {part} by itself: {result} |
 | BP0128 | `pod_too_hot` | system | 4.3.0 | The pod is too hot ({temp} C): its outputs and the supplies it switches are off until it has cooled down to {resume} C |
+| BP0129 | `capture_corrupted` | capture | 4.3.0 | The captured samples were damaged in the pod's memory, so the capture is not valid |

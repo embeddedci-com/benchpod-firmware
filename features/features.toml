@@ -336,7 +336,7 @@ date = "2026-12-29"
 
 [[releases]]
 firmware = "4.3.0"
-gateware = 79
+gateware = 80
 date = "2027-01-01"
 
 [features.gpio]
