@@ -57,7 +57,7 @@ recovery_action_t recovery_poll(recovery_t *r, uint32_t now_ms, uint32_t fail_ms
         }
         if (now_ms - r->healthy_since_ms >= RECOVERY_RELOAD_OK_MS) r->reload_n = 0;
         if (r->worked && now_ms - r->healthy_since_ms >= RECOVERY_HEALTHY_MS) *resets = 0;
-    } else {
+    } else if (fail_ms >= RECOVERY_BLIP_MS) {
         r->healthy_valid = false;
     }
 

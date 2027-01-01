@@ -105,6 +105,24 @@ static void test_reload_hourly_limit(void) {
 
 /* A hit every 20 s, 12 s to recover from each (seen on a pod: the seventh stayed broken), then one
    a minute for half an hour: every one gets what it needs. */
+static void test_a_blip_is_no_failure(void) {
+    recovery_t r;
+    uint32_t resets = RECOVERY_RESETS_MAX;
+    recovery_init(&r, 0);
+    r.worked = true;
+    run(&r, 0, 6000, 0, 0, &resets);
+    run(&r, 6000, 6500, 6000, 0, &resets);                         /* one capture refused */
+    run(&r, 6500, RECOVERY_HEALTHY_MS + 200, 0, 0, &resets);
+    CHECK(resets == 0);
+    resets = RECOVERY_RESETS_MAX;                                  /* a real one starts the clock again */
+    recovery_init(&r, 0);
+    r.worked = true;
+    run(&r, 0, 6000, 0, 0, &resets);
+    run(&r, 6000, 9000, 6000, 0, &resets);
+    run(&r, 9000, 9000 + RECOVERY_HEALTHY_MS - 1000, 0, 0, &resets);
+    CHECK(resets == RECOVERY_RESETS_MAX);
+}
+
 static void test_many_hits(void) {
     recovery_t r;
     uint32_t resets = 0;
@@ -251,6 +269,7 @@ int main(void) {
     test_ladder_order();
     test_resets_limited_across_boots();
     test_reload_hourly_limit();
+    test_a_blip_is_no_failure();
     test_many_hits();
     test_power_cycle_is_last_and_once();
     test_power_cycle_after_a_working_stretch();

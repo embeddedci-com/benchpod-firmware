@@ -60,6 +60,7 @@
    reloads: the seventh hit in an hour, or the second that needed a power cycle, stayed broken.) */
 #define RECOVERY_RELOAD_OK_MS        5000u    /* for the reloads: the next hit can come soon */
 #define RECOVERY_HEALTHY_MS          10000u   /* for the resets */
+#define RECOVERY_BLIP_MS             2000u    /* failing for less (a capture refused once) is still healthy */
 #define RECOVERY_LINK_DOWN_MS        20000u
 #define RECOVERY_ETH_GAP_MS          25000u   /* a restart and DHCP take about 6 s */
 #define RECOVERY_ETH_OK_MS           10000u   /* working this long: the restart helped */
