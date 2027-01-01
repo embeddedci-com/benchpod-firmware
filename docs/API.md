@@ -7440,6 +7440,7 @@ After firmware 4.3.0 the parser follows IEEE 488.2 more strictly (libscpi 3.0):
   too big for its type is `-222`.
 - A unit that is not a frequency (`FREQ 5 V`) is `-131 Invalid suffix`. It was ignored before.
 - An empty command (`;;`, or a `;` at the start or end of the line) is `-102 Syntax error`.
+- Replies with decimals (`FREQ?`, `SRATe?`, `SENSe:SRATe?`) have their number. Up to 4.3.0 they were empty.
 - Exponents in replies have a capital `E`. Replies still end with CR LF.
 
 ---

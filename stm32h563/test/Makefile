@@ -720,7 +720,7 @@ build/test_esp_part_table: $(ESPPART_SRCS)
 # -Wno-missing-field-initializers: scpi_server.c's command table omits libscpi's `tag` field.
 build/test_scpi_paced: $(SCPI_SRCS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -Wno-missing-field-initializers -DSCPI_LINE_ENDING=LINE_ENDING_CRLF -DUSE_UNITS_POWER=0 -DUSE_UNITS_ELECTRIC=0 -I$(SCPI_LIB)/inc $(SCPI_SRCS) -lm -o $@
+	$(CC) $(CFLAGS) -Wno-missing-field-initializers -DSCPI_LINE_ENDING=LINE_ENDING_CRLF -DUSE_UNITS_POWER=0 -DUSE_UNITS_ELECTRIC=0 -DUSE_CUSTOM_DTOSTRE=1 -I$(SCPI_LIB)/inc $(SCPI_SRCS) -lm -o $@
 
 build/test_lan_tls_pem: $(LANTLSPEM_SRCS)
 	$(CC) $(CFLAGS) $(LANTLSPEM_SRCS) -o $@

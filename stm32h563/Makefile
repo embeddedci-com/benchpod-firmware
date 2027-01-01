@@ -371,9 +371,10 @@ ESP_SLAVE_BIN := ../esp32-hosted-slave/prebuilt/esp32c3-hosted-slave-merged.bin
 #######################################
 MCU := -mcpu=cortex-m33 -mthumb -mfpu=fpv5-sp-d16 -mfloat-abi=hard
 
+# USE_CUSTOM_DTOSTRE: libscpi's own number printing. newlib-nano's printf has no %g, so decimal replies (FREQ?) were empty.
 DEFS := -DUSE_HAL_DRIVER -DSTM32H563xx -DHSE_VALUE=25000000 \
         -DUSE_FULL_ERROR_LIST=1 -DSCPI_LINE_ENDING=LINE_ENDING_CRLF \
-        -DUSE_UNITS_POWER=0 -DUSE_UNITS_ELECTRIC=0 -DBLAKE2_NO_UNROLLING=1 \
+        -DUSE_UNITS_POWER=0 -DUSE_UNITS_ELECTRIC=0 -DUSE_CUSTOM_DTOSTRE=1 -DBLAKE2_NO_UNROLLING=1 \
         -DMBEDTLS_CONFIG_FILE='"mbedtls_bench_config.h"' \
         -DTF_PSA_CRYPTO_CONFIG_FILE='"tf_psa_crypto_bench_config.h"'
 
