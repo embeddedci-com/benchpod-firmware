@@ -247,6 +247,7 @@ static void test_lan_tls_gate(void) {
     /* The post-quantum key exchange: off without a record, changed by the same sources as SCPI, kept over a
        reboot, and no other setting moves with it. */
     CHECK(!pod_policy_post_quantum(), "post-quantum is on by default");
+#if defined(BENCHPOD_MLKEM)
     CHECK(pod_policy_set_post_quantum(true, POLICY_SRC_LAN, false) != NULL && !pod_policy_post_quantum(), "LAN turned post-quantum on");
     CHECK(pod_policy_set_post_quantum(true, POLICY_SRC_CLOUD, false) == NULL && pod_policy_post_quantum(), "cloud post-quantum on");
     bool pairing = pod_policy_lan_pairing();
@@ -258,6 +259,18 @@ static void test_lan_tls_gate(void) {
     CHECK(pod_policy_set_post_quantum(false, POLICY_SRC_LAN, true) == NULL && !pod_policy_post_quantum(), "USB link post-quantum off");
     pod_policy_load();
     CHECK(!pod_policy_post_quantum(), "post-quantum back on after a reboot");
+#else
+    /* A pod that had it on and now runs a build without ML-KEM: off in effect (nothing reserves memory for it), and
+       the choice is still in the record for a build that can. */
+    CHECK(pod_policy_set_post_quantum(true, POLICY_SRC_USB, false) == NULL && !pod_policy_post_quantum(), "on without ML-KEM");
+    pod_policy_load();
+    CHECK(!pod_policy_post_quantum(), "on without ML-KEM after a reboot");
+    static const ab_store_t v2 = { .tag = "v2", .slot_off = { POD_POLICY_SLOT_A_OFFSET, POD_POLICY_SLOT_B_OFFSET },
+                                   .magic = POD_POLICY_RECORD_MAGIC, .version = 2 };
+    uint8_t r2[64]; uint32_t behind;
+    CHECK(ab_store_load_version(&v2, 2, r2, sizeof(r2), &behind) == 0 && r2[57] == 1, "the choice was dropped: %u", r2[57]);
+#endif
+
     /* Older firmware reads HTTPS-only from byte 7: kept in step (0 = plaintext on). */
     static const ab_store_t v1 = { .tag = "old", .slot_off = { POD_POLICY_SLOT_A_OFFSET, POD_POLICY_SLOT_B_OFFSET },
                                    .magic = POD_POLICY_RECORD_MAGIC, .version = 1 };

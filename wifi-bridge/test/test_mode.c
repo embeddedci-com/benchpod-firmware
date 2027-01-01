@@ -280,6 +280,7 @@ bool ota_pending_verify(void) { return false; }
 void ota_confirm(void) {}
 void ota_poll(void) {}
 void ota_abort(void) {}
+bwp_result_t ota_sig(uint32_t o, const uint8_t *d, size_t n, const char **msg) { (void)o, (void)d, (void)n, (void)msg; return BWP_E_BUSY; }
 bwp_result_t ota_begin(uint32_t size, const uint8_t *sig, size_t n, const char **msg) { (void)size, (void)sig, (void)n, (void)msg; return BWP_E_BUSY; }
 bwp_result_t ota_data(uint32_t o, const uint8_t *d, size_t n, uint32_t *x, const char **msg) { (void)o, (void)d, (void)n, (void)x, (void)msg; return BWP_E_BUSY; }
 bwp_result_t ota_end(const char **msg) { (void)msg; return BWP_E_BUSY; }

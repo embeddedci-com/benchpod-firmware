@@ -95,7 +95,8 @@ From 0.1.8 the same command also takes a signed EMC test build. The bridge then 
 PAIR is held for three seconds: [EMC test build](../README.md#emc-test-build).
 
 Only the signed application bundle goes over the LAN. The CLI and bridge verify the Ed25519
-manifest and image digest. The device writes the inactive OTA slot, then restarts. Expect a
+manifest and image digest. From 0.1.11 the bridge also needs the post-quantum signature (`.sig2`); an older CLI
+cannot send that and has to be updated first. The device writes the inactive OTA slot, then restarts. Expect a
 brief interruption for all downstream clients. The trial must start management and obtain a
 lease within 120 seconds or the bootloader rolls back. The CLI polls authenticated status,
 checks the ELF digest and slot change, and waits for confirmation. The phone setup page is a
@@ -118,7 +119,7 @@ fallback. Keep the programmer available for recovery and partition or bootloader
    DHCP hint. No .local resolver is required.
 5. For a phone-based update, press PAIR briefly and reconnect to the setup network. In a full browser, select the signed
    `update.bpu` under **Signed firmware update**. Create that file with
-   `cat blob-bridge.bin.sig blob-bridge.bin > update.bpu`. Only configured switch mode offers an upload. The bootloader
+   `cat blob-bridge.bin.sig2 blob-bridge.bin > update.bpu` (a bridge before 0.1.11 needs `.sig` instead of `.sig2`). Only configured switch mode offers an upload. The bootloader
    rolls back an unconfirmed trial if the station fails to obtain a lease.
 
 **How long setup is open.** Without Wi-Fi settings it opens a few seconds after power-up and stays open until there

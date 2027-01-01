@@ -692,9 +692,9 @@ altcp_mbedtls_setup_callbacks(struct altcp_pcb *conn, struct altcp_pcb *inner_co
   /* listen is set totally different :-) */
 }
 
-#if defined(BENCHPOD_PKA)
-/* BenchPod: the key exchange groups, set again for every new connection: the post-quantum hybrid goes first while
-   it is switched on (pod_policy_post_quantum). Off, it is in no list, so a peer's hybrid share is never read. */
+/* BenchPod: the key exchange groups of a new connection: the post-quantum hybrid goes first while it is switched on
+   (pod_policy_post_quantum). Off, it is in no list, so a peer's hybrid share is never read. Then the PKA's P-256
+   first, or X25519 in the all-software build (PKA=0). */
 static volatile bool bp_hybrid;
 void altcp_tls_bp_set_hybrid(bool on) { bp_hybrid = on; }
 
@@ -702,19 +702,23 @@ static void
 bp_conf_groups(mbedtls_ssl_config *conf)
 {
 #define BP_HYBRID MBEDTLS_SSL_IANA_TLS_GROUP_X25519MLKEM768
+#define BP_X25519 MBEDTLS_SSL_IANA_TLS_GROUP_X25519
 #define BP_P256   MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1
 #define BP_P384   MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1
   /* [0] with the hybrid, from [1] without */
+#if defined(BENCHPOD_PKA)
   static const uint16_t server[] = { BP_HYBRID, BP_P256, BP_P384, MBEDTLS_SSL_IANA_TLS_GROUP_NONE };
-  static const uint16_t client[] = { BP_HYBRID, BP_P256, BP_P384, MBEDTLS_SSL_IANA_TLS_GROUP_X25519, MBEDTLS_SSL_IANA_TLS_GROUP_NONE };
+  static const uint16_t client[] = { BP_HYBRID, BP_P256, BP_P384, BP_X25519, MBEDTLS_SSL_IANA_TLS_GROUP_NONE };
   const uint16_t *g = mbedtls_ssl_conf_get_endpoint(conf) == MBEDTLS_SSL_IS_SERVER ? server : client;
-#if defined(BENCHPOD_MLKEM)
-  mbedtls_ssl_conf_groups(conf, bp_hybrid ? g : g + 1);
 #else
-  mbedtls_ssl_conf_groups(conf, g + 1);
+  static const uint16_t g[] = { BP_HYBRID, BP_X25519, BP_P256, BP_P384, MBEDTLS_SSL_IANA_TLS_GROUP_NONE };
+#endif
+#if defined(BENCHPOD_MLKEM)
+  mbedtls_ssl_conf_groups(conf, bp_hybrid ? &g[0] : &g[1]);
+#else
+  mbedtls_ssl_conf_groups(conf, &g[1]);
 #endif
 }
-#endif
 
 static err_t
 altcp_mbedtls_setup(void *conf, struct altcp_pcb *conn, struct altcp_pcb *inner_conn)
@@ -734,10 +738,9 @@ altcp_mbedtls_setup(void *conf, struct altcp_pcb *conn, struct altcp_pcb *inner_
   }
   /* initialize mbedtls context: */
   mbedtls_ssl_init(&state->ssl_context);
-#if defined(BENCHPOD_PKA)
-  bp_conf_groups(&config->conf);
-#endif
-  ret = mbedtls_ssl_setup(&state->ssl_context, &config->conf);
+  state->bp_conf = config->conf;
+  bp_conf_groups(&state->bp_conf);
+  ret = mbedtls_ssl_setup(&state->ssl_context, &state->bp_conf);
   if (ret != 0) {
     LWIP_DEBUGF(ALTCP_MBEDTLS_DEBUG, ("mbedtls_ssl_setup failed\n"));
     /* @todo: convert 'ret' to err_t */
@@ -893,17 +896,13 @@ altcp_tls_create_config(int is_server, u8_t cert_count, u8_t pkey_count, int hav
     altcp_tls_free_config(conf);   /* BenchPod: with what is set up so far (ticket keys, mutex) */
     return NULL;
   }
-#if defined(BENCHPOD_PKA)
-  /* The PKA does P-256 and P-384 (src/pka_ecc.c), not X25519 (mbedTLS's default first group,
+  /* Each connection gets the list again, in its own copy (altcp_mbedtls_setup). The PKA does P-256 and P-384 (src/pka_ecc.c), not X25519 (mbedTLS's default first group,
      ~2x the software time of a PKA handshake). A TLS 1.3 server takes the first key share of the
      ClientHello it supports, whatever its own order: so the server does not offer X25519 at all
      (a client that sent only an X25519 share gets a HelloRetryRequest and answers with P-256, one
      LAN round trip). The client sends a key share for the first group of its list: P-256 first,
      X25519 last for a server that has nothing else. */
-  {
-    bp_conf_groups(&conf->conf);
-  }
-#endif
+  bp_conf_groups(&conf->conf);
   mbedtls_ssl_conf_authmode(&conf->conf, ALTCP_MBEDTLS_AUTHMODE);
 
 #if ALTCP_MBEDTLS_LIB_DEBUG != LWIP_DBG_OFF

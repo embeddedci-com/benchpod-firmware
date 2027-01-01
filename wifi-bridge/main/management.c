@@ -227,12 +227,12 @@ static esp_err_t info(httpd_req_t *r)
         return httpd_resp_send_err(r, HTTPD_403_FORBIDDEN, "Not paired");
     const esp_app_desc_t *app = esp_app_get_description();
     const esp_partition_t *slot = esp_ota_get_running_partition();
-    char hash[65], json[320];
+    char hash[65], json[352];
     for (size_t i = 0; i < 32; ++i)
         snprintf(hash + 2 * i, 3, "%02x", app->app_elf_sha256[i]);
     snprintf(json, sizeof(json),
              "{\"version\":\"%.32s\",\"elf_sha256\":\"%s\",\"slot\":\"%.16s\","
-             "\"pending\":%s,\"ethernet\":%s,\"reset\":true,\"mode\":\"generic\",\"undecided\":%s,\"pod\":%s}",
+             "\"pending\":%s,\"ethernet\":%s,\"reset\":true,\"sig2\":true,\"mode\":\"generic\",\"undecided\":%s,\"pod\":%s}",
              app->version, hash, slot->label, ota_pending_verify() ? "true" : "false",
              eth_link_up() ? "true" : "false", mode_current() == MODE_UNDECIDED ? "true" : "false",
              control_paired() ? "true" : "false");

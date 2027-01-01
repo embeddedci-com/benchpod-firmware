@@ -7,11 +7,11 @@ MONO := ../components/monocypher
 # The pod firmware's signing test vectors: the bridge must agree with the pod on every case.
 POD_VECTORS := ../../stm32h563/test/vectors
 SRCS := test_main.c $(CORE)/bwp.c $(CORE)/l2fwd.c $(CORE)/mat.c $(CORE)/bridge_util.c $(CORE)/hmac_sha256.c $(CORE)/pairing.c \
-        $(CORE)/bwp_crypto.c $(CORE)/fwsig.c $(CORE)/bwp_id.c $(MONO)/monocypher.c $(MONO)/monocypher-ed25519.c
+        $(CORE)/bwp_crypto.c $(CORE)/fwsig.c $(CORE)/lms.c $(CORE)/bwp_id.c $(MONO)/monocypher.c $(MONO)/monocypher-ed25519.c test_fwsig2.c
 
 all: run
 
-build/test_bridge: $(SRCS) $(wildcard $(CORE)/include/*.h) $(POD_VECTORS)/fwsign_vectors.h
+build/test_bridge: $(SRCS) $(wildcard $(CORE)/include/*.h) $(POD_VECTORS)/fwsign_vectors.h $(POD_VECTORS)/fwsign2_vectors.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -I$(CORE)/include -I$(MONO) -I$(POD_VECTORS) -o $@ $(SRCS)
 

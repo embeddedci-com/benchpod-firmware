@@ -47,7 +47,7 @@ shasum -a 256 -c bench_pod_stm32.bin.sha256
 python3 - <<'PY'
 import hashlib, json, os, sys
 m = json.load(open("blobs-manifest.json"))
-for b in m["blobs"]:
+for b in m["blobs"] + m.get("accessories", []):
     if not os.path.exists(b["file"]):
         sys.exit("%s is listed but not published" % b["file"])
     got = hashlib.sha256(open(b["file"], "rb").read()).hexdigest()
@@ -55,6 +55,9 @@ for b in m["blobs"]:
         sys.exit("%s does not match blobs-manifest.json" % b["file"])
     print("%s: matches blobs-manifest.json" % b["file"])
 PY
+# The Wi-Fi bridge's firmware is an accessory of the release (not a pod blob). CI signs its .sig;
+# bridges from 0.1.11 install only a .sig2.
+BRIDGE=$(python3 -c 'import json; print("".join(b["name"] for b in json.load(open("blobs-manifest.json")).get("accessories", []) if b["name"] == "bridge"))')
 
 $FWSIGN sign --key "$KEY" $LMS_ARG --target firmware --release "${TAG#v}" bench_pod_stm32.bin
 $FWSIGN sign-blobs --key "$KEY" $LMS_ARG --release "${TAG#v}" blobs-manifest.json
@@ -70,11 +73,17 @@ if [ -n "$LMS_KEY" ]; then
   $FWSIGN verify $PUBS $LMS_PUBS --target firmware bench_pod_stm32.bin bench_pod_stm32.bin.sig2 >/dev/null
   SIGS="$SIGS bench_pod_stm32.bin.sig2"
   for b in $BLOBS; do
-    [ "$b" = bridge ] && continue   # the bridge checks format 1 manifests itself: no .sig2
     $FWSIGN verify $PUBS $LMS_PUBS --target $b blob-$b.bin blob-$b.bin.sig2 >/dev/null
     SIGS="$SIGS blob-$b.bin.sig2"
   done
-  echo "the format 2 manifests (all but the bridge) verify against keys/lms-release-N.pub"
+  if [ -n "$BRIDGE" ]; then
+    # Its own version, as in release-stm32.yml (the bridge refuses an older one).
+    BV=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import fwsign; print(fwsign.pack_version(open("blob-bridge.bin","rb").read(80)[48:].split(b"\0")[0].decode()))' "$HERE")
+    $FWSIGN sign --key "$KEY" $LMS_ARG --target bridge --version "$BV" --release "${TAG#v}" blob-bridge.bin
+    $FWSIGN verify $PUBS $LMS_PUBS --target bridge blob-bridge.bin blob-bridge.bin.sig2 >/dev/null
+    SIGS="$SIGS blob-bridge.bin.sig2"
+  fi
+  echo "the format 2 manifests verify against keys/lms-release-N.pub"
 fi
 if [ "$UPLOAD" = "--upload" ]; then
   gh release upload "$TAG" --repo "$REPO" --clobber $SIGS

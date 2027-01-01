@@ -119,6 +119,20 @@ bool recovery_exhausted(recovery_t *r, uint32_t now_ms, uint32_t fail_ms, uint32
     return true;
 }
 
+bool recovery_reload_allowed(const recovery_t *r, uint32_t now_ms) {
+    return reload_allowed(r, now_ms) && (r->reload_n == 0 || now_ms - r->last_reload_ms >= RECOVERY_RELOAD_GAP_MS);
+}
+
+bool recovery_capture_pending(recovery_capture_t *c, bool stuck, uint32_t finished) {
+    if (finished != c->finished) {   /* one worked since */
+        c->finished = finished;
+        c->in_vain = 0;
+        c->pending = false;
+    }
+    if (stuck) c->pending = true;
+    return c->pending;
+}
+
 const char *recovery_action_name(recovery_action_t a) {
     switch (a) {
     case RECOVERY_ICE40_RELOAD: return "iCE40 reload";
