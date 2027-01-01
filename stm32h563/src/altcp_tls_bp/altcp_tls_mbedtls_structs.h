@@ -64,6 +64,10 @@ extern "C" {
 typedef struct altcp_mbedtls_state_s {
   void *conf;
   mbedtls_ssl_context ssl_context;
+  /* BenchPod: this connection's own copy of its configuration, with the key exchange groups of the moment it was
+     made: Mbed TLS wants a configuration unchanged while a connection uses it. A shallow copy, so never
+     mbedtls_ssl_config_free() it; the original stays until its last connection is gone (lan_tls.c). */
+  mbedtls_ssl_config bp_conf;
   /* chain of rx pbufs (before decryption) */
   struct pbuf *rx;
   struct pbuf *rx_app;

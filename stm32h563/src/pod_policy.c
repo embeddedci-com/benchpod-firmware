@@ -272,12 +272,18 @@ const char *pod_policy_set_scpi(bool on, policy_src_t src, bool usb_link) {
     return NULL;
 }
 
-bool pod_policy_post_quantum(void) { return s_post_quantum != 0; }
+bool pod_policy_post_quantum(void) {
+#if defined(BENCHPOD_MLKEM)
+    return s_post_quantum != 0;
+#else
+    return false;   /* this build cannot; the saved choice stays for one that can */
+#endif
+}
 
 const char *pod_policy_set_post_quantum(bool on, policy_src_t src, bool usb_link) {
     const char *why = pod_policy_lan_tls_gate(src, usb_link);
     if (why) return why;
-    if (on == pod_policy_post_quantum()) return NULL;
+    if (on == (s_post_quantum != 0)) return NULL;
     uint8_t was = s_post_quantum;
     s_post_quantum = on ? 1 : 0;
     pod_policy_rec_t r = s_rec;

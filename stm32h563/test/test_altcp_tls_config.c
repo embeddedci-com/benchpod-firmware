@@ -3,6 +3,9 @@
  * certificate, the PSA keys of the tickets, the private key. Then it must work again. */
 #include "lwip/altcp_tls.h"
 #include "altcp_tls_bp.h"
+#include "altcp_tls_mbedtls_structs.h"
+#include "lwip/altcp.h"
+#include "lwip/priv/altcp_priv.h"
 #include "mbedtls/ssl.h"
 #include "../src/lan_cert.h"
 #include "psa/crypto.h"
@@ -59,6 +62,29 @@ int main(void)
         CHECK(has == (on == 1) && g[has] == p256, "step %d: hybrid %d, first group %04x", on, has, g[0]);
         altcp_tls_free_config(c);
     }
+
+    /* Mbed TLS: a configuration must not change while a connection uses it. So the switch gives a new connection
+       its own list and leaves the shared configuration and the connections already open alone. */
+    c = make();
+    const mbedtls_ssl_config shared = *(const mbedtls_ssl_config *)(const void *)c;
+    struct altcp_pcb inner[3], *conn[3]; const uint16_t *list[3];
+    memset(inner, 0, sizeof inner);
+    for (int i = 0; i < 3; i++) {
+        altcp_tls_bp_set_hybrid(i == 1);
+        conn[i] = altcp_tls_wrap(c, &inner[i]);
+        CHECK(conn[i] != NULL, "connection %d", i);
+        if (!conn[i]) return 1;
+        list[i] = ((altcp_mbedtls_state_t *)conn[i]->state)->ssl_context.conf->group_list;
+        for (int k = 0; k <= i; k++) {
+            const uint16_t *g = ((altcp_mbedtls_state_t *)conn[k]->state)->ssl_context.conf->group_list;
+            CHECK(g == list[k] && g[0] == (k == 1 ? hy : p256), "connection %d after %d: first group %04x", k, i, g[0]);
+        }
+        CHECK(!memcmp(&shared, c, sizeof shared), "connection %d changed the shared configuration", i);
+    }
+    for (int i = 0; i < 3; i++) { conn[i]->fns->dealloc(conn[i]); altcp_free(conn[i]); }
+    altcp_tls_bp_set_hybrid(false);
+    altcp_tls_free_config(c);
+    CHECK(live == base, "three connections made and freed: %ld blocks left", live - base);
 
     int refused = 0;
     for (long i = 1; i <= total; i++) {
