@@ -703,6 +703,10 @@ $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS6))): CFLAGS += -Os
 # And (2026-12-27, for the ADC's idle rate): the UART sensors' messages (built once per epoch) and the EXTI setup.
 COLD_OS_OBJS7 := sensor_def_uart stm32h5xx_hal_exti
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS7))): CFLAGS += -Os
+# And (2027-01-01, room for Mbed TLS 4.1 with ML-KEM): the network server and the command dispatch (per connection
+# and per command; the send path itself is conn_tx.c and lwIP's TCP, still -O2), UDP (DHCP, mDNS) and small handlers.
+COLD_OS_OBJS8 := net_server hw_worker udp event_groups command_handler_transport command_handler_bus_send usb_hid
+$(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS8))): CFLAGS += -Os
 # ML-KEM runs once per handshake; -Os keeps the release above the flash floor (docs/design/mbedtls4.md).
 $(BUILD_DIR)/mlkem768.o: CFLAGS += -Os
 $(BUILD_DIR)/mbedtls/lms.o $(BUILD_DIR)/mbedtls/lmots.o: CFLAGS += -Os

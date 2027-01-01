@@ -96,3 +96,7 @@ Release build, arm-none-eabi-gcc 15.2.1, 2027-01-01 (first two columns 2026-12-3
 |---|---|---|---|---|
 | Flash left (floor: 24,576 B) | 33,856 B | 36,296 B | 25,464 B | 24,824 B |
 | Static RAM used | 569,840 B | 569,432 B | 569,432 B | 569,448 B |
+
+Merged with main the same day: 22,072 B, under the floor, so the network server, the command dispatch, UDP and a few
+handlers went to `-Os` (`COLD_OS_OBJS8`): 25,372 B. On a v4 pod a 1.45 MB capture download stays at 0.53 MB/s and a small
+command at 1.6 ms.
