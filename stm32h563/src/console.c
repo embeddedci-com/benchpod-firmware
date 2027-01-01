@@ -322,13 +322,12 @@ static void cmd_ina(console_out_t out, void *ctx)
 }
 #endif
 
-/* ---- silicon self-test --------------------------------------------------
- * 'selftest' — a quick health check of the STM32H563 silicon itself: the HSE
- * crystal, PLL1 lock, the 250 MHz system clock, the SysTick timebase, on-chip
- * SRAM, and the hardware RNG.  Each line is PASS/FAIL with a measured value, and
- * a summary at the end reports overall health.  Intended for bringing up a
- * suspect board; it deliberately does NOT touch the FPGA/PSRAM/flash (use 'ping'
- * / 'psram-test' for those).  Mirrors the RP2350 console selftest.
+/* ---- self-test ----------------------------------------------------------
+ * 'selftest' — is the pod itself working? In release builds too, so a user can run it on a pod that
+ * misbehaves. The STM32H563: the HSE crystal, PLL1 lock, the 250 MHz system clock, the SysTick
+ * timebase, on-chip SRAM and the hardware RNG. Then the iCE40 and a capture of its known ramp.
+ * Each line is PASS/FAIL with a measured value, and a summary ends it. It writes no flash and
+ * changes no output.
  * --------------------------------------------------------------------------*/
 
 /* Walking-pattern test over a small static SRAM buffer: catches stuck/aliased
@@ -400,6 +399,17 @@ static void cmd_selftest(console_out_t out, void *ctx)
         if (r != r0) all_same = false;
     }
     ST("rng", !all_zero && !all_same, "sample 0x%08lx", (unsigned long)r0);
+
+    /* 7. The iCE40 answers, and 8. a capture of its known ramp comes back right: capture engine,
+          PSRAM and read-back, not the analog input. It moves no output. Not in safe mode and not
+          while something uses them. */
+    if (boot_guard_skip_hw() || !boot_hw_ready() || heat_off_active() || heavy_or_claimed() || capture_busy()) {
+        op(out, ctx, "  SKIP fpga, capture (busy, too hot or safe mode)\r\n");
+    } else {
+        const bool fpga = signal_engine_refresh_version();
+        ST("fpga", fpga, "gateware v%u", (unsigned)signal_engine_fpga_version());
+        ST("capture", fpga && signal_engine_capture_selftest_at(BP_LOG_DEBUG, 256, NULL) == 0, "known ramp");
+    }
 
 #undef ST
     op(out, ctx, "selftest: %d passed, %d failed -- %s\r\n",
