@@ -393,6 +393,7 @@ RELEASE_FLAGS = --synth-flags="$(SYNTH_FLAGS)" --pnr-flags="$(NEXTPNR_FLAGS)" \
 promote:
 	@test -n "$(HW_VERIFIED)" || { echo 'usage: make promote HW_VERIFIED="<which hardware test this build passed>"'; exit 2; }
 	$(RELEASE_TOOL) promote --hw-verified "$(HW_VERIFIED)" --seed-loop $(SEED_LOOP) --seed-deep $(SEED_DEEP) --seed-emu $(SEED_EMU) $(RELEASE_FLAGS)
+	@echo "now run: python3 tools/ice40_sdo.py --generate  (the rev 4.1 analog module's image variants, stm32h563/src/sdo_images.inc)"
 check-release:
 	$(RELEASE_TOOL) check $(RELEASE_FLAGS)
 # Put the promoted images where stm32h563/Makefile picks them up as blobs (what the release job runs).
