@@ -7826,8 +7826,8 @@ Firmware after 4.2.9 (feature `pod_log`).
 ```
 
 The last 3 KB or so of what the pod logged since it started, for a support question without a
-serial console. A newer line pushes the oldest out. Each line starts with the pod's uptime in
-seconds, which the USB console does not show. The [log level](#log_level--the-console-log-level)
+serial console. A newer line pushes the oldest out. Each message starts with the pod's uptime
+in seconds, which the USB console does not show; a message of several lines has it once. The [log level](#log_level--the-console-log-level)
 decides what is logged.
 
 | Field | Description |

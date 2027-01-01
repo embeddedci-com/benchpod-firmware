@@ -8,7 +8,7 @@
  * seal the live ring just before the reset (a CRC over the ring; a ring never sealed fails the
  * check at the next boot and is dropped). After a crash the previous boot's lines are in the
  * console `status`, in `log` with "boot":"prev" and, the last few, in the `diag` field `crash_log`.
- * Every line starts with the uptime in seconds ("12.3 "), which the console does not print.
+ * Every message starts with the uptime in seconds ("12.3 "), which the console does not print.
  * What users download: no secrets in a log line (test/check_log_secrets.py). See log_ring.h.
  * Task context only, like bp_log.h; the sealing calls also work from fault handlers.
  */
