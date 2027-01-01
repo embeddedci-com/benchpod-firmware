@@ -54,6 +54,7 @@ RECOVERY_SRCS := test_recovery.c ../src/recovery.c
 USBGUARD_SRCS := test_usb_guard.c
 LARATE_SRCS   := test_la_rate.c ../src/la_rate.c
 PSRAMALLOC_SRCS := test_psram_alloc.c ../src/psram_alloc.c
+CAPCRC_SRCS := test_cap_crc.c ../src/cap_crc.c
 BUSOWNER_SRCS := test_bus_owner.c ../src/bus_owner.c
 XSPIGUARD_SRCS := test_xspi_guard.c ../src/xspi_guard.c
 USBFLASHWAIT_SRCS := test_usb_flash_wait.c
@@ -195,7 +196,7 @@ CHDAC_SRCS := test_ch_dac.c ../src/gw_caps.c ../src/command_handler_dac.c ../src
               ../src/wave16.c ../src/sensor_def_math.c ../src/current_out.c ../src/adc_cal.c ../src/config_store.c mocks/mock_flash.c ../src/bp_errors.c
 CHCAL_SRCS := ../src/cmd_tier.c test_ch_calibrate.c ../src/cal_write.c ../src/command_handler_analog.c ../src/adc_cal.c ../src/cal_data.c ../src/board_caps.c ../src/adc_scale.c \
               ../src/config_store.c ../src/bp_json.c ../src/dac_limits.c ../src/dac_quad.c ../src/current_out.c mocks/mock_flash.c
-CHCAPTURE_SRCS := test_ch_capture.c ../src/gw_caps.c ../src/command_handler_capture.c ../src/bp_json.c ../src/b64url.c \
+CHCAPTURE_SRCS := test_ch_capture.c ../src/gw_caps.c ../src/cap_crc.c ../src/command_handler_capture.c ../src/bp_json.c ../src/b64url.c \
                   ../src/adc_pool.c ../src/psram_regions.c ../src/la_pins.c ../src/la_pull.c fake_pull.c ../src/pull_exp_logic.c ../src/board_caps.c ../src/psram_alloc.c ../src/la_rate.c ../src/bp_errors.c
 # The LA pull commands and the pull driver on every board revision (shim_pull: pull_exp.c's HAL).
 CHPINS_SRCS := test_ch_pins.c ../src/gw_caps.c ../src/command_handler_pins.c ../src/la_pull.c ../src/la_pull_auto.c ../src/pull_tca9554.c ../src/la_pins.c ../src/board_caps.c \
@@ -363,6 +364,10 @@ build/test_la_rate: $(LARATE_SRCS)
 build/test_psram_alloc: $(PSRAMALLOC_SRCS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(PSRAMALLOC_SRCS) -lm -o $@
+
+build/test_cap_crc: $(CAPCRC_SRCS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(CAPCRC_SRCS) -o $@
 
 build/test_bus_owner: $(BUSOWNER_SRCS)
 	@mkdir -p build
@@ -993,7 +998,7 @@ build/test_sig_lock: $(SIGLOCK_SRCS) vectors/fwsign2_vectors.h keys2/fw_sign_key
 	@mkdir -p build
 	$(CC) -Ikeys2 $(CFLAGS) $(MONO_INC) $(LMS_FLAGS) $(SIGLOCK_SRCS) -lm -o $@
 
-TESTS := build/test_j1 build/test_supply build/test_portable build/test_sensor_def build/test_sensor_mgr build/test_sensor_def_fuzz build/test_gps build/test_dap build/test_dap_jtag build/test_dap_id build/test_swd_ll build/test_net_dhcp build/test_net_route build/test_usb_dhcpd build/test_xfer build/test_target_power build/test_status_led build/test_la_rate build/test_psram_alloc build/test_bus_owner build/test_xspi_guard build/test_psram_timing build/test_capture_ramp build/test_msc_flash build/test_usb_flash_wait build/test_ctrl_flash build/test_ser_flash build/test_prog_updi build/test_prog_pic build/test_prog_c2 build/test_prog_tpi build/test_prog_desc build/test_prog_reply build/test_prog_pdi build/test_prog_sbw build/test_psram_regions build/test_json build/test_bp_errors build/test_wiring_doc build/test_conn_tx build/test_cloud_rx build/test_cloud_caps build/test_cloud_reply_cap build/test_cloud_backoff build/test_boot_log build/test_loader_update build/test_device_identity build/test_ws_frame build/test_uart_status build/test_dac_loop_params build/test_dac_rearm build/test_adc_idle build/test_idle_sleep build/test_adc_scale build/test_esp_pump build/test_la_pins build/test_spi_flash build/test_spi_stream build/test_i2c_txn build/test_eth_diag build/test_wifi_bridge build/test_power_profile build/test_boot_policy build/test_ice40_switch build/test_boot_guard build/test_hw_worker build/test_seq_clock build/test_esp_wifi_ctrl build/test_c3_restarts build/test_vdd_sag build/test_wifi_scan build/test_esp_part_table build/test_scpi_paced build/test_bus_recovery build/test_can_timing build/test_can_fault build/test_config_store build/test_lan_tls_pem build/test_dac_limits build/test_dac_quad build/test_analog_path build/test_adc_cal build/test_current_out build/test_dac_code16 build/test_wave16 build/test_flash_layout build/test_board_variant build/test_board_caps build/test_usb_host_desc build/test_usb_check build/test_picoboot build/test_usb_hid build/test_usb_serial_con build/test_gw_caps build/test_la_io build/test_vref build/test_vref_switch build/test_dut_supply build/test_input_alert build/test_pull_exp build/test_pull_exp_state build/test_module_eeprom build/test_module_power build/test_dac_link build/test_fw_sign build/test_fw_sign2 build/test_sig_lock build/test_adc_pool build/test_cmd_tier build/test_lan_clients build/test_cmd_gate build/test_req_ids build/test_pod_policy build/test_pod_policy_nopq build/test_lease_gate build/test_lease_local build/test_net_reload build/test_altcp_bp_proxy build/test_mdns_nsec build/test_ch_transport build/test_ch_dap build/test_ch_uart build/test_ch_pins build/test_seq_split build/test_ch_dac build/test_ch_calibrate build/test_ch_calibrate_xip build/test_ch_capture build/test_ch_net build/test_ch_status build/test_lan_tls_resume build/test_lan_tls_resume_tls12 build/test_cloud_tls_policy build/test_cloud_tls_policy_tls12 build/test_net_evict build/test_cloud_cert_time build/test_tls_admit build/test_lan_tls_load build/test_tls_rec_stats build/test_time_math build/test_pico_delay build/test_log_ring build/test_log_keep $(OTA_TARGET) build/test_ch_esp
+TESTS := build/test_j1 build/test_supply build/test_portable build/test_sensor_def build/test_sensor_mgr build/test_sensor_def_fuzz build/test_gps build/test_dap build/test_dap_jtag build/test_dap_id build/test_swd_ll build/test_net_dhcp build/test_net_route build/test_usb_dhcpd build/test_xfer build/test_target_power build/test_status_led build/test_la_rate build/test_psram_alloc build/test_cap_crc build/test_bus_owner build/test_xspi_guard build/test_psram_timing build/test_capture_ramp build/test_msc_flash build/test_usb_flash_wait build/test_ctrl_flash build/test_ser_flash build/test_prog_updi build/test_prog_pic build/test_prog_c2 build/test_prog_tpi build/test_prog_desc build/test_prog_reply build/test_prog_pdi build/test_prog_sbw build/test_psram_regions build/test_json build/test_bp_errors build/test_wiring_doc build/test_conn_tx build/test_cloud_rx build/test_cloud_caps build/test_cloud_reply_cap build/test_cloud_backoff build/test_boot_log build/test_loader_update build/test_device_identity build/test_ws_frame build/test_uart_status build/test_dac_loop_params build/test_dac_rearm build/test_adc_idle build/test_idle_sleep build/test_adc_scale build/test_esp_pump build/test_la_pins build/test_spi_flash build/test_spi_stream build/test_i2c_txn build/test_eth_diag build/test_wifi_bridge build/test_power_profile build/test_boot_policy build/test_ice40_switch build/test_boot_guard build/test_hw_worker build/test_seq_clock build/test_esp_wifi_ctrl build/test_c3_restarts build/test_vdd_sag build/test_wifi_scan build/test_esp_part_table build/test_scpi_paced build/test_bus_recovery build/test_can_timing build/test_can_fault build/test_config_store build/test_lan_tls_pem build/test_dac_limits build/test_dac_quad build/test_analog_path build/test_adc_cal build/test_current_out build/test_dac_code16 build/test_wave16 build/test_flash_layout build/test_board_variant build/test_board_caps build/test_usb_host_desc build/test_usb_check build/test_picoboot build/test_usb_hid build/test_usb_serial_con build/test_gw_caps build/test_la_io build/test_vref build/test_vref_switch build/test_dut_supply build/test_input_alert build/test_pull_exp build/test_pull_exp_state build/test_module_eeprom build/test_module_power build/test_dac_link build/test_fw_sign build/test_fw_sign2 build/test_sig_lock build/test_adc_pool build/test_cmd_tier build/test_lan_clients build/test_cmd_gate build/test_req_ids build/test_pod_policy build/test_lease_gate build/test_lease_local build/test_net_reload build/test_altcp_bp_proxy build/test_mdns_nsec build/test_ch_transport build/test_ch_dap build/test_ch_uart build/test_ch_pins build/test_seq_split build/test_ch_dac build/test_ch_calibrate build/test_ch_calibrate_xip build/test_ch_capture build/test_ch_net build/test_ch_status build/test_lan_tls_resume build/test_lan_tls_resume_tls12 build/test_cloud_tls_policy build/test_cloud_tls_policy_tls12 build/test_net_evict build/test_cloud_cert_time build/test_tls_admit build/test_lan_tls_load build/test_tls_rec_stats build/test_time_math build/test_pico_delay build/test_log_ring build/test_log_keep $(OTA_TARGET) build/test_ch_esp build/test_pod_policy_nopq
 
 TESTS += build/test_sensor_solve
 TESTS += build/test_ext_heat build/test_heat_off
@@ -1032,6 +1037,7 @@ run: $(TESTS)
 	@./build/test_watchdog
 	@./build/test_fault_inject
 	@./build/test_psram_alloc
+	@./build/test_cap_crc
 	@./build/test_bus_owner
 	@./build/test_xspi_guard
 	@./build/test_psram_timing

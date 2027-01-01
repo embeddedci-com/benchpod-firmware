@@ -67,6 +67,8 @@ module psram_dual_writer #(
     // status (clk domain)
     output reg         idle,              // both FIFOs drained + not in a burst
     output reg         bus_lost,          // 1 clk: a burst was cut short by bus_own (v43)
+    input  wire        crc_rd_la,         // between captures: 0 = the ADC region's CRC on crc, 1 = the LA's
+    output wire [15:0] crc,               // CRC-16 of the bytes written there since `start` (capture_crc, v80)
     // pad-facing outputs (clk48-timed — see header)
     // v52: power-up values (CS high, not driving).  Without them the flops configured as 0 and
     // rst48 as 0 too, so CS was driven low for the 2-3 clk48 before the reset reached this domain.
@@ -154,6 +156,9 @@ module psram_dual_writer #(
     wire        pop_this  = (st == S_DATA) && !bus_own && !sel_empty && (chunk_left != 0);
     wire        a_pop      = pop_this && !sel;
     wire        l_pop      = pop_this &&  sel;
+
+    capture_crc crc_i (.clk(clk), .start(rst | start), .en(pop_this), .sel(sel), .data(sel_head),
+                       .rd_la(crc_rd_la), .crc(crc));
 
     // Running region addresses: SB_MAC16 up-counters since v41 (dsp_counter), not 2 x 24 fabric
     // LCs.  Reset and `start` load the base, a pop steps the selected region.  v47: `start` wins

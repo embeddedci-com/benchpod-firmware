@@ -146,9 +146,10 @@ typedef enum {
     BP_E_CAPTURE_FAILED = 126,
     BP_E_SELF_RECOVERY = 127,
     BP_E_POD_TOO_HOT = 128,
+    BP_E_CAPTURE_CORRUPTED = 129,
 } bp_errcode_t;
 
-#define BP_E_LAST 128
+#define BP_E_LAST 129
 #define BP_ERR_ARGS_MAX 8   /* the most args one code has */
 
 /* One value sent with a code: key, and either a string (is_str) or an integer. */
@@ -1737,6 +1738,16 @@ static inline const char *bp_note_pod_too_hot(char *buf, size_t cap, int32_t tem
 static inline const char *bp_tag_pod_too_hot(const char *text, int32_t temp, int32_t resume) {
     const bp_err_arg_t a[] = { {"temp", 0, temp, 0}, {"resume", 0, resume, 0} };
     return bp_err_tag(text, BP_E_POD_TOO_HOT, a, 2);
+}
+/* BP0129: The captured samples were damaged in the pod's memory, so the capture is not valid */
+static inline void bp_err_capture_corrupted(int conn_id) {
+    bp_error_send(conn_id, BP_E_CAPTURE_CORRUPTED, 0, 0);
+}
+static inline const char *bp_note_capture_corrupted(char *buf, size_t cap) {
+    return bp_err_note(buf, cap, BP_E_CAPTURE_CORRUPTED, 0, 0);
+}
+static inline const char *bp_tag_capture_corrupted(const char *text) {
+    return bp_err_tag(text, BP_E_CAPTURE_CORRUPTED, 0, 0);
 }
 
 #endif /* BP_ERRORS_H */

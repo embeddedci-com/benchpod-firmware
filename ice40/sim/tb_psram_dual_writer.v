@@ -34,6 +34,18 @@ module tb_psram_dual_writer;
     reg  [7:0] adc_data = 0, la_data = 0;
     reg        adc_stb = 0, la_stb = 0;
     wire       adc_full, la_full, idle, bus_lost;
+    reg         crc_rd_la = 1'b0;
+    wire [15:0] crc;
+    reg  [15:0] crc_adc, crc_la;
+    // CRC-16 CCITT, bit by bit: the reference for capture_crc's byte-wide step.
+    function [15:0] crc16(input [15:0] c0, input [7:0] d);
+        integer n; reg [15:0] c;
+        begin
+            c = c0 ^ {d, 8'h00};
+            for (n = 0; n < 8; n = n + 1) c = c[15] ? ((c << 1) ^ 16'h1021) : (c << 1);
+            crc16 = c;
+        end
+    endfunction
 
     // writer outputs (clk48-timed) -> real SB_IO pads
     wire [3:0] w_io_o;
@@ -46,7 +58,7 @@ module tb_psram_dual_writer;
         .bus_gnt(1'b1), .bus_req(), .bus_busy(),
         .adc_data(adc_data), .adc_stb(adc_stb), .adc_full(adc_full),
         .la_data(la_data),   .la_stb(la_stb),   .la_full(la_full),
-        .idle(idle), .bus_lost(bus_lost),
+        .idle(idle), .bus_lost(bus_lost), .crc_rd_la(crc_rd_la), .crc(crc),
         .psram_io_o(w_io_o), .psram_io_oe(w_io_oe), .psram_cs(w_cs),
         .psram_sclk_d1(w_sclk_d1)
     );
@@ -151,6 +163,18 @@ module tb_psram_dual_writer;
     initial begin oe_while_owned=0; checking_busown=0; end
     always @(posedge clk) if (checking_busown && bus_own && ps_oe) oe_while_owned = oe_while_owned + 1;
 
+    // The CRCs must be those of the bytes the PSRAM holds.
+    reg [15:0] want_a, want_l;
+    task check_crc(input [8*12-1:0] what, input integer na, input integer nl); begin
+        crc_rd_la = 1'b0; #1 crc_adc = crc; crc_rd_la = 1'b1; #1 crc_la = crc;
+        want_a = 16'hFFFF; want_l = 16'hFFFF;
+        for (i = 0; i < na; i = i+1) want_a = crc16(want_a, mem[(ADC_BASE[8:0]+i) & 9'h1FF]);
+        for (i = 0; i < nl; i = i+1) want_l = crc16(want_l, mem[(LA_BASE[8:0]+i) & 9'h1FF]);
+        if (crc_adc !== want_a || crc_la !== want_l) begin
+            $display("FAIL: CRC %0s: ADC %04h want %04h, LA %04h want %04h", what, crc_adc, want_a, crc_la, want_l);
+            errors=errors+1; end
+    end endtask
+
     integer la_i, adc_i;
     initial begin
         for (i=0;i<512;i=i+1) mem[i] = 8'hXX;
@@ -176,6 +200,12 @@ module tb_psram_dual_writer;
         for (i = 0; i < NA; i = i+1)
             if (mem[(ADC_BASE[8:0]+i) & 9'h1FF] !== (8'hA0 + i[7:0])) begin
                 $display("FAIL: ADC[%0d]=%02h want %02h", i, mem[(ADC_BASE[8:0]+i)&9'h1FF], 8'hA0+i[7:0]); errors=errors+1; end
+
+        check_crc("both streams", NA, NL);
+        mem[LA_BASE[8:0]+7] = mem[LA_BASE[8:0]+7] ^ 8'h10;      // one flipped bit must show
+        want_l = 16'hFFFF;
+        for (i = 0; i < NL; i = i+1) want_l = crc16(want_l, mem[(LA_BASE[8:0]+i) & 9'h1FF]);
+        if (crc_la === want_l) begin $display("FAIL: CRC blind to a flipped bit"); errors=errors+1; end
 
         $display("  regions: LA %0d B @%06h, ADC %0d B @%06h; worst CS-low=%0.0f ns (tCEM %0.0f)",
                  NL, LA_BASE, NA, ADC_BASE, cs_low_max, TCEM_NS);
@@ -262,7 +292,8 @@ module tb_psram_dual_writer;
         if (adc_i !== 0) begin
             $display("FAIL: stale bytes of an aborted capture landed in the next one (%0d wrong; LA[0]=%02h ADC[0]=%02h)",
                      adc_i, mem[LA_BASE[8:0]], mem[ADC_BASE[8:0]]); errors=errors+1; end
-        else $display("  arm after an aborted capture: stale FIFO bytes dropped, new capture at its bases");
+        check_crc("after abort", 6, 12);
+        if (adc_i === 0) $display("  arm after an aborted capture: stale FIFO bytes dropped, new capture at its bases");
 
         // (b) The arm lands MID-burst while an aborted capture is still draining.  Until v46 a pop
         //     on the arm edge kept the region address from reloading and the FIFO kept the rest of
@@ -283,7 +314,8 @@ module tb_psram_dual_writer;
         if (adc_i !== 0) begin
             $display("FAIL: an arm mid-burst did not restart the region at its base (%0d of 10 wrong; LA[0]=%02h)",
                      adc_i, mem[LA_BASE[8:0]]); errors=errors+1; end
-        else $display("  arm mid-burst: burst closed, region restarted at its base, old bytes dropped");
+        check_crc("arm mid-burst", 0, 10);
+        if (adc_i === 0) $display("  arm mid-burst: burst closed, region restarted at its base, old bytes dropped");
 
         if (errors == 0)
             $display("PASS tb_psram_dual_writer: two streams -> two regions, contiguous, in order; tCEM/setup/bus_own (idle + mid-burst)/arm flush ok");

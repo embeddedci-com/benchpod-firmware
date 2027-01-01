@@ -34,6 +34,7 @@ SRC = src/top_v2.v            \
       src/sample_buf.v        \
       src/adc_mcp33131.v      \
       src/psram_dual_writer.v \
+      src/capture_crc.v \
       src/spram_ring16.v      \
       src/spram_ring48.v      \
       src/la_byte_pack.v      \
@@ -268,7 +269,10 @@ all: $(OUT).bin
 # fails the build (and removes the netlist) unless every dsp_counter cell came through intact.
 # synth/check_la_pads.py (v64) likewise fails it unless every LA pad is a registered-output,
 # registered-enable SB_IO (la_bank.v: a combinational pad let a hand-over glitch reach the DUT).
-SYNTH_FLAGS = -abc9 -dsp -spram -top top
+# -dffe_min_ce_use 4 (v80): no clock enable for fewer than 4 flops.  The eight cells of a tile share
+# clock, enable and reset, and v79's loop image had 286 such groups, 170 with under 5 flops, which left
+# 1340 cells unusable: 3 of 4 seeds placed, and with 80 more cells 1 of 20.  With it: 197 groups, 730.
+SYNTH_FLAGS = -abc9 -dsp -spram -dffe_min_ce_use 4 -top top
 # Yosys 0.71 ABC9 iCE40 script with extra area-flow and exact-area
 # iterations (-F 3 -A 4). Recheck the default script and wire delay on upgrades.
 SYNTH_AUX   = Makefile synth/area.abc synth/sb_mac16_keep.v synth/check_dsp.py synth/check_la_pads.py
@@ -303,14 +307,14 @@ $(OUT).bin: $(OUT).asc
 # different netlist (USE_DEEP_REPLAY), so each needs its OWN placing+clk48 seed.
 # NOTE: keep these assignments free of trailing comments — the value is compared against the
 # seed actually used, and make would keep the trailing whitespace in it.
-# v79, pinned clkdiv. First choices and fallbacks pass strict timing on
-# macOS and Linux (sweep 52124912255).
-SEED_LOOP ?= 21
-SEED_LOOP_FALLBACK ?= 17 19
-SEED_DEEP ?= 20
-SEED_DEEP_FALLBACK ?= 23 2
-SEED_EMU ?= 12
-SEED_EMU_FALLBACK ?= 10 19
+# v80, pinned clkdiv, -dffe_min_ce_use 4. First choices and fallbacks pass strict timing on
+# macOS and Linux (sweep 53187893286), where every seed 1..16 of all three images places.
+SEED_LOOP ?= 6
+SEED_LOOP_FALLBACK ?= 2 10
+SEED_DEEP ?= 5
+SEED_DEEP_FALLBACK ?= 3 6
+SEED_EMU ?= 11
+SEED_EMU_FALLBACK ?= 5 4
 MULTI = $(OUT)_multi.bin
 
 # Compare per-image settings directly. Make 3.81 can see two writes
@@ -389,6 +393,7 @@ RELEASE_FLAGS = --synth-flags="$(SYNTH_FLAGS)" --pnr-flags="$(NEXTPNR_FLAGS)" \
 promote:
 	@test -n "$(HW_VERIFIED)" || { echo 'usage: make promote HW_VERIFIED="<which hardware test this build passed>"'; exit 2; }
 	$(RELEASE_TOOL) promote --hw-verified "$(HW_VERIFIED)" --seed-loop $(SEED_LOOP) --seed-deep $(SEED_DEEP) --seed-emu $(SEED_EMU) $(RELEASE_FLAGS)
+	@echo "now run: python3 tools/ice40_sdo.py --generate  (the rev 4.1 analog module's image variants, stm32h563/src/sdo_images.inc)"
 check-release:
 	$(RELEASE_TOOL) check $(RELEASE_FLAGS)
 # Put the promoted images where stm32h563/Makefile picks them up as blobs (what the release job runs).
@@ -532,7 +537,7 @@ adctimingtest:
 # FSM — hence it needs yosys' cells_sim.v.
 dualwrtest:
 	iverilog -g2012 -I src -o /tmp/$(PROJECT)_dualwr.vvp \
-	         sim/tb_psram_dual_writer.v src/psram_dual_writer.v src/cell_gearbox48.v src/dsp_counter.v $(CELLS_SIM)
+	         sim/tb_psram_dual_writer.v src/psram_dual_writer.v src/capture_crc.v src/cell_gearbox48.v src/dsp_counter.v $(CELLS_SIM)
 	$(VVP) /tmp/$(PROJECT)_dualwr.vvp
 	@rm -f /tmp/$(PROJECT)_dualwr.vvp
 
@@ -543,7 +548,7 @@ dualwrtest:
 # APS6404L model; checks no bus collision, no DAC underrun, correct data both ways.
 arbtest:
 	iverilog -g2012 -I src -o /tmp/$(PROJECT)_arb.vvp \
-	         sim/tb_psram_arbiter.v src/dac_psram_reader.v src/psram_dual_writer.v src/cell_gearbox48.v src/dsp_counter.v src/psram_pads.v \
+	         sim/tb_psram_arbiter.v src/dac_psram_reader.v src/psram_dual_writer.v src/capture_crc.v src/cell_gearbox48.v src/dsp_counter.v src/psram_pads.v \
 	         src/psram_bus_arbiter.v $(CELLS_SIM)
 	$(VVP) /tmp/$(PROJECT)_arb.vvp
 	@rm -f /tmp/$(PROJECT)_arb.vvp

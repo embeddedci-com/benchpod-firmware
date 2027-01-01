@@ -28,6 +28,8 @@
     localparam OP_SET_CAPTURE_BASES  = 8'h32;
     localparam OP_SET_TRIGGER        = 8'h33;
     localparam OP_TRIGGER_STATUS     = 8'h34;
+    localparam OP_CAPTURE_CRC_ADC    = 8'h35;
+    localparam OP_CAPTURE_CRC_LA     = 8'h36;
     localparam OP_GPIO_SET           = 8'h40;
     localparam OP_GPIO_STEP          = 8'h41;
     localparam OP_SET_LED            = 8'h42;

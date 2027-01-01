@@ -160,6 +160,8 @@ module cmd_dispatch #(
     // engine/silicon or from the streaming path.
     input  wire [15:0]       adc_dbg_sample,
     input  wire [15:0]       dac_loop_v_dbg,   // DAC_PROBE (0x16): live loop output
+    input  wire [15:0]       cap_crc,          // CAPTURE_CRC_ADC / _LA (v80): still while they are read
+    output wire              cap_crc_rd_la,    // which one: the two opcodes differ in bits 1:0
     input  wire [15:0]       dac_loop_in_dbg,  // DAC_LOOP_IN_PROBE (0x1B): live loop INPUT
     input  wire [13:0]       la_levels,        // GPIO_GET (0x43, v35): 2-flop-synced LA1..LA14
 
@@ -519,6 +521,7 @@ module cmd_dispatch #(
     // registered copy cost 1 LC per bit for ~145 bits.
     assign gpio_set_ch       = arg_buf[8][3:0];
     assign gpio_set_mode     = rx_byte[1:0];
+    assign cap_crc_rd_la     = rx_byte[1];     // OP_CAPTURE_CRC_ADC 0x35, OP_CAPTURE_CRC_LA 0x36
     assign strobe_edge_cfg   = rx_byte;    // STROBE_EDGE's one payload byte
     assign step_channel      = arg_buf[5][3:0];
     assign step_steps        = {arg_buf[7], arg_buf[6]};
@@ -877,6 +880,11 @@ module cmd_dispatch #(
                             OP_DAC_LOOP_IN_PROBE: begin
                                 adc_dbg_latch <= dac_loop_in_dbg;
                                 tx_byte       <= dac_loop_in_dbg[7:0];
+                                state         <= S_ADC_PROBE_HI;
+                            end
+                            OP_CAPTURE_CRC_ADC, OP_CAPTURE_CRC_LA: begin
+                                adc_dbg_latch <= cap_crc;
+                                tx_byte       <= cap_crc[7:0];
                                 state         <= S_ADC_PROBE_HI;
                             end
                             // GPIO_GET (v35): the live LA1..LA14 levels through the 2-flop

@@ -669,6 +669,7 @@ size_t fpga_swd_feed_exact(const uint8_t *in, size_t len,
 #define ADC_DECIM_MIN_GW    79u   /* v79: ADC_DECIM, a capture stores one of every n conversions (loop image) */
 #define ADC_RATE_MIN_GW     79u   /* v79: ADC_RATE, the free-running ADC's rate without a capture (every image) */
 #define EMU_SPI_SINCE_MIN_GW 79u  /* v79: the SPI target's I2C_STATUS flags EMU_ST_CS_SEEN and EMU_ST_WRAPS */
+#define CAPTURE_CRC_MIN_GW  80u   /* v80: CAPTURE_CRC_ADC / _LA, the checksums of what a capture stored (cap_crc.h) */
 #define STROBE_MIN_GW       70u   /* v70: STROBE_ARM / STROBE_STATUS / STROBE_EDGE, FPGA_FEATURE_STROBE */
 #define STROBE_EDGE_BUSY_MIN_GW 71u   /* v71: STROBE_EDGE bit 6 keeps the edge's timestamp, BUSY shows the latch */
 
@@ -795,6 +796,8 @@ uint32_t signal_engine_la_change_units(void);
 int fpga_la_change_wait(void);
 /* The last capture that ended failed on CAP_OVF (a full buffer), not a timeout. */
 bool signal_engine_last_cap_overflowed(void);
+/* The last small capture failed because its samples are not the ones the FPGA stored (BP0129). */
+bool signal_engine_last_cap_corrupted(void);
 /* A timed sequence's capture (seq_cap.h): before and after the run's own CMD_CAPTURE write. */
 int  fpga_seq_capture_arm(uint32_t adc_count, uint32_t la_count);   /* 0, or -1 = not armed */
 void fpga_seq_capture_started(uint32_t adc_count, uint32_t adc_div, uint32_t la_count, uint32_t la_div);

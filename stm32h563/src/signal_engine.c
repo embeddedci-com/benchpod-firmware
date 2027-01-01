@@ -27,6 +27,7 @@
 #include "pico_compat.h"
 #include "FreeRTOSConfig.h"
 #include "psram.h"
+#include "cap_crc.h"         /* a capture's read-back against the FPGA's checksum */
 #include "psram_regions.h"   /* capture arms make a resumable capture stale */
 #include "ice40_flash.h"
 #include "xfer.h"
@@ -843,6 +844,8 @@ int fpga_status_read(uint8_t *out_status) {
 static bool s_cap_overflowed;   /* the last capture that ended reported CAP_OVF (not a timeout) */
 static uint32_t s_la_change_units;   /* the last change capture's duration in 256-tick units */
 bool signal_engine_last_cap_overflowed(void) { return s_cap_overflowed; }
+static bool s_cap_corrupted;    /* psram_read_settled: the last read-back did not match the FPGA's checksum */
+bool signal_engine_last_cap_corrupted(void) { return s_cap_corrupted; }
 
 static bool cap_overflowed(uint8_t st, const char *what) {
     s_cap_overflowed = false;
@@ -1852,6 +1855,8 @@ static void readback_fault(uint8_t *buf, uint32_t len) {
 
 /* Every capture's start goes through here. */
 static void capture_regions_dirty(uint32_t adc_n, uint32_t la_n) {
+    cap_crc_arm(adc_n != 0u, la_n != 0u);
+    s_cap_corrupted = false;
     /* The self-test's ramp does not use the ADC, so it works with a dead one. */
     s_cap_never_ends = adc_n && !s_in_selftest && fi_hit(FI_ADC_FAIL);
     /* `once`: every capture, until the iCE40 is reloaded. For a time: only while that lasts. */
@@ -2643,7 +2648,9 @@ void signal_engine_psram_read_stats(uint32_t *retried, uint32_t *failed, int *la
 #define SEQ_ADC_READ_SETTLE_TICKS 1250u   /* 5 us at 250 MHz (CAP_DONE comes after the writer's drain; a read that
                                              races the hand-off is retried, 3 attempts) */
 static void seq_spin(uint32_t ticks);
-static int psram_read_settled(uint32_t addr, uint8_t *buf, uint32_t len, bool seq) {
+static int psram_read_settled(cap_crc_region_t region, uint8_t *buf, uint32_t len, bool seq) {
+    const uint32_t addr = region == CAP_CRC_ADC ? s_adc_cap_base : s_la_cap_base;
+    bool bad = false;
     for (int attempt = 0; attempt < 3; attempt++) {
         if (seq) seq_spin(SEQ_ADC_READ_SETTLE_TICKS);
         else sleep_min_ms(1);
@@ -2651,15 +2658,21 @@ static int psram_read_settled(uint32_t addr, uint8_t *buf, uint32_t len, bool se
         int rc = psram_read(addr, buf, len);
         psram_bus_release();
         if (rc == 0) {
-            if (attempt) s_rd_retried++;
             readback_fault(buf, len);
-            return 0;
+            cap_crc_feed(region, 0u, buf, len);
+            bad = cap_crc_bad(region, len);
+            if (!bad) {
+                if (attempt) s_rd_retried++;
+                return 0;
+            }
+            rc = -100;   /* read, but not what the FPGA stored: a read-back error goes away when read again */
         }
         s_rd_last_rc = rc;
         if (s_rd_retried + s_rd_failed < 8u)
             LOG_W("[sig] PSRAM read-back attempt %d failed (rc %d), retrying\n", attempt + 1, rc);
     }
     s_rd_failed++;
+    if (bad) s_cap_corrupted = true;
     return -1;
 }
 
@@ -2670,6 +2683,13 @@ static int psram_read_settled(uint32_t addr, uint8_t *buf, uint32_t len, bool se
 static bool capture_drained(uint8_t st) {
     if (s_cap_never_ends || fi_latched(FI_CAP_STUCK) || fi_on(FI_CAP_STUCK)) return false;
     if ((st & (STATUS_CAP_BUSY | STATUS_CAP_DONE)) != STATUS_CAP_DONE) return false;
+    if (gw_caps()->capture_crc) {
+        /* Not without the checksums: the next poll asks again, until the capture's time limit. */
+        uint8_t a[2], l[2];
+        if (spi_cmd_read(CMD_CAPTURE_CRC_ADC, NULL, 0, a, 2) != 0 || spi_cmd_read(CMD_CAPTURE_CRC_LA, NULL, 0, l, 2) != 0)
+            return false;
+        cap_crc_set((uint16_t)(a[0] | (a[1] << 8)), (uint16_t)(l[0] | (l[1] << 8)));
+    }
     if (!s_in_selftest) { s_cap_never_finished = false; s_caps_finished++; }
     return true;
 }
@@ -2694,15 +2714,13 @@ static int adc_poll(uint16_t *out16, size_t samples, bool seq) {
         if (cap_overflowed(st, "ADC PSRAM capture")) return -1;
         /* Take the bus back and read the samples out of PSRAM (QPI, GPIO-CS,
            settle + retry), then hand it back so the iCE40 owns it again at idle. */
-        int rc = psram_read_settled(s_adc_cap_base, (uint8_t *)out16, (uint32_t)(samples * 2u), seq);
+        int rc = psram_read_settled(CAP_CRC_ADC, (uint8_t *)out16, (uint32_t)(samples * 2u), seq);
         if (rc != 0) { LOG_E("[sig] PSRAM read-back failed\n"); return -1; }
         /* No-write detector: if the sentinel survived, the iCE40 never wrote. */
         if (samples >= 4 &&
             out16[0] == CAP_NOWRITE_SENTINEL[0] && out16[1] == CAP_NOWRITE_SENTINEL[1] &&
             out16[2] == CAP_NOWRITE_SENTINEL[2] && out16[3] == CAP_NOWRITE_SENTINEL[3]) {
-            LOG_E("[sig] ERROR: iCE40 did NOT write the capture to PSRAM (sentinel "
-                  "survived) — capture datapath/timing fault in the iCE40, NOT the "
-                  "analog ADC. Run cap-selftest.\n");
+            LOG_E("[sig] ERROR: the iCE40 did not write the capture to the PSRAM; run cap-selftest\n");
             return -1;
         }
         return 1;
@@ -3081,9 +3099,9 @@ int fpga_dual_capture_poll(uint16_t *out_adc, uint16_t adc_count,
         if (cap_overflowed(st, "capture")) return -1;
         int rc = 0;
         if (adc_count && out_adc)
-            rc |= psram_read_settled(s_adc_cap_base, (uint8_t *)out_adc, (uint32_t)adc_count * 2u, false);
+            rc |= psram_read_settled(CAP_CRC_ADC, (uint8_t *)out_adc, (uint32_t)adc_count * 2u, false);
         if (la_count && out_la)
-            rc |= psram_read_settled(s_la_cap_base,  (uint8_t *)out_la,  (uint32_t)la_count  * 2u, false);
+            rc |= psram_read_settled(CAP_CRC_LA, (uint8_t *)out_la,  (uint32_t)la_count  * 2u, false);
         if (rc != 0) { LOG_E("[sig] capture PSRAM read-back failed\n"); return -1; }
         return 1;
     }
