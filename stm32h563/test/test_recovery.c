@@ -89,26 +89,36 @@ static void test_resets_limited_across_boots(void) {
 }
 
 static void test_reload_hourly_limit(void) {
-    /* Each reload brings it back for 10 s only: no more than RECOVERY_RELOADS_PER_HOUR. */
+    /* Each reload brings it back for 4 s only: no more than RECOVERY_RELOADS_PER_HOUR. */
     recovery_t r;
     uint32_t resets = RECOVERY_RESETS_MAX;
     recovery_init(&r, 0);
     int reloads = 0;
     for (uint32_t t0 = 0; t0 < RECOVERY_HOUR_MS - 60000u; t0 += 25000u) {
         reloads += run(&r, t0, t0 + 15000, t0 + 1, 0, &resets).reloads;
-        run(&r, t0 + 15000, t0 + 25000, 0, 0, &resets);
+        run(&r, t0 + 15000, t0 + 19000, 0, 0, &resets);
+        run(&r, t0 + 19000, t0 + 25000, t0 + 19000, 0, &resets);
     }
     CHECK(reloads == RECOVERY_RELOADS_PER_HOUR);
     CHECK(resets == RECOVERY_RESETS_MAX);
 }
 
-/* One hit a minute for half an hour (an ESD test): every one gets what it needs. */
+/* A hit every 20 s, 12 s to recover from each (seen on a pod: the seventh stayed broken), then one
+   a minute for half an hour: every one gets what it needs. */
 static void test_many_hits(void) {
     recovery_t r;
     uint32_t resets = 0;
     recovery_init(&r, 0);
     r.worked = r.power_cycle = true;
     int reloads = 0;
+    for (uint32_t t0 = 0; t0 < 30u * 20000u; t0 += 20000u) {
+        reloads += run(&r, t0, t0 + 12000, t0 + 1, 0, &resets).reloads;
+        run(&r, t0 + 12000, t0 + 20000, 0, 0, &resets);
+    }
+    CHECK(reloads == 30 && resets == 0);
+    reloads = 0;
+    recovery_init(&r, 0);
+    r.worked = r.power_cycle = true;
     for (uint32_t t0 = 0; t0 < 30u * 60000u; t0 += 60000u) {      /* a reload helps */
         reloads += run(&r, t0, t0 + 12000, t0 + 1, 0, &resets).reloads;
         run(&r, t0 + 12000, t0 + 60000, 0, 0, &resets);
