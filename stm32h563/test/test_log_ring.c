@@ -42,7 +42,7 @@ static void test_basic_and_wrap(void)
     CHECK(ok);
     /* One message longer than the ring keeps its end. */
     log_ring_clear(&r);
-    char big[3000]; memset(big, 'x', sizeof(big)); big[sizeof(big) - 1] = '\n';
+    char big[LOG_RING_BYTES + 500]; memset(big, 'x', sizeof(big)); big[sizeof(big) - 1] = '\n';
     log_ring_append(&r, big, sizeof(big));
     CHECK(r.total == LOG_RING_BYTES && r.head < LOG_RING_BYTES);
 }
@@ -126,6 +126,57 @@ static void test_each_line(void)
     CHECK(strlen(acc) == (LOG_RING_LINE - 1) + 1 + 3 + 1);
 }
 
+/* Pages by position, as the `log` command reads them. */
+static void test_read_pages(void)
+{
+    static log_ring_t r;
+    char out[64];
+    log_ring_clear(&r);
+    uint32_t from = 0;
+    CHECK(log_ring_read(&r, 0, &from, out, sizeof(out)) == 0 && out[0] == '\0' && from == 0);
+    add(&r, "alpha\nbravo\n");
+    CHECK(log_ring_read(&r, 12, &from, out, 9) == 8 && strcmp(out, "alpha\nbr") == 0 && from == 0);
+    from = 8;
+    CHECK(log_ring_read(&r, 12, &from, out, 9) == 4 && strcmp(out, "avo\n") == 0 && from == 8);
+    from = 12;                                     /* read to the end: nothing new */
+    CHECK(log_ring_read(&r, 12, &from, out, 9) == 0 && from == 12);
+    from = 500;                                    /* past the end (the pod restarted): from the start */
+    CHECK(log_ring_read(&r, 12, &from, out, sizeof(out)) == 12 && from == 0);
+
+    /* Wrapped: every page joined is the kept text, whatever the page size. */
+    log_ring_clear(&r);
+    uint32_t end = 0;
+    for (int i = 0; i < 600; i++) {
+        char l[32]; int n = snprintf(l, sizeof(l), "line %d \xe2\x80\x94 x\n", i);
+        log_ring_append(&r, l, (size_t)n); end += (uint32_t)n;
+    }
+    const char *p1, *p2; size_t n1, n2;
+    size_t len = log_ring_view(&r, &p1, &n1, &p2, &n2);
+    static char want[LOG_RING_BYTES + 1], got[LOG_RING_BYTES + 1];
+    memcpy(want, p1, n1); memcpy(want + n1, p2, n2); want[len] = '\0';
+    for (size_t cap = 4; cap <= sizeof(out); cap++) {
+        got[0] = '\0'; from = 0;
+        int pages = 0;
+        for (uint32_t at = 0;;) {
+            from = at;
+            size_t n = log_ring_read(&r, end, &from, out, cap);
+            if (!n) break;
+            CHECK(((unsigned char)out[0] & 0xC0u) != 0x80u);   /* no page starts inside a character */
+            if (++pages > 4000) break;
+            strcat(got, out);
+            at = from + (uint32_t)n;
+        }
+        CHECK(from == end && strcmp(got, want) == 0);
+    }
+    /* A wrapped position (2^32 bytes logged) still pages. */
+    from = 0u - 4u;
+    CHECK(log_ring_read(&r, 2, &from, out, sizeof(out)) == 6 && from == 0u - 4u);
+
+    log_ring_clear(&r);                            /* control characters: one byte each, no JSON \u00XX */
+    add(&r, "a\x01\x1b\r\tb\n"); from = 0;
+    CHECK(log_ring_read(&r, 7, &from, out, sizeof(out)) == 7 && strcmp(out, "a...\tb\n") == 0);
+}
+
 int main(void)
 {
     test_basic_and_wrap();
@@ -133,6 +184,7 @@ int main(void)
     test_pick();
     test_tail_and_lines();
     test_each_line();
+    test_read_pages();
     printf(fails ? "test_log_ring: %d FAILED\n" : "test_log_ring: all passed\n", fails);
     return fails ? 1 : 0;
 }

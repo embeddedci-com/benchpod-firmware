@@ -101,6 +101,30 @@ size_t log_ring_tail(const log_ring_t *r, char *out, size_t cap)
     return o;
 }
 
+size_t log_ring_read(const log_ring_t *r, uint32_t end, uint32_t *from, char *out, size_t cap)
+{
+    const char *p1, *p2; size_t n1, n2;
+    uint32_t len = (uint32_t)log_ring_view(r, &p1, &n1, &p2, &n2);
+    uint32_t left = end - *from;              /* modulo 2^32: the position may wrap */
+    if (left > len) { left = len; *from = end - len; }
+    size_t n = left < cap - 1u ? left : cap - 1u;
+    size_t at = len - left;
+    for (size_t i = 0; i < n; i++, at++) {
+        char c = at < n1 ? p1[at] : p2[at - n1];
+        out[i] = ((unsigned char)c < 0x20 && c != '\n' && c != '\t') ? '.' : c;
+    }
+    if (n < left) {                           /* cut: give a split character back to the next page */
+        char c = at < n1 ? p1[at] : p2[at - n1];
+        if (((unsigned char)c & 0xC0u) == 0x80u) {
+            size_t b = n;
+            while (b > 0 && ((unsigned char)out[b - 1u] & 0xC0u) == 0x80u) b--;
+            if (b > 1u) n = b - 1u;
+        }
+    }
+    out[n] = '\0';
+    return n;
+}
+
 uint32_t log_ring_pick(const log_ring_t pool[2], int *live, int *prev)
 {
     bool v0 = log_ring_valid(&pool[0]), v1 = log_ring_valid(&pool[1]);

@@ -127,6 +127,8 @@ static const cmd_desc_t k_tiers[] = {
     { { "sig_policy", CMD_TIER_T0 }, 0, CMD_FN(handle_sig_policy), writes_sig_policy },
     { { "lan_policy", CMD_TIER_T0 }, CMD_F_ADMIN, CMD_FN(handle_lan_policy), writes_set },
     { { "usb_network", CMD_TIER_T0 }, 0, CMD_FN(handle_usb_network), writes_enabled },
+    /* not traced: reading the log must not fill it */
+    { { "log", CMD_TIER_T0 }, CMD_F_NO_HW | CMD_F_NOISY, CMD_FN(handle_log), NULL },
     /* read and set T0: it only changes what the pod prints on its own console */
     { { "log_level", CMD_TIER_T0 }, CMD_F_NO_HW, CMD_FN(handle_log_level), NULL },
     { { "module", CMD_TIER_T0 }, CMD_F_NO_HW, CMD_FN(handle_module), writes_module },

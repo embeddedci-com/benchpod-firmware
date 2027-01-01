@@ -63,7 +63,7 @@
 # features/features.json (hosts) and stm32h563/src/bp_features.h (firmware).
 
 schema = 1
-revision = 51
+revision = 52
 api = 2
 min_client_api = 2
 floor = "3.9.2"
@@ -1364,3 +1364,10 @@ firmware = "4.2.9"
 dated = "code"
 docs = "API.md#wifi_bridge--the-wi-fi-bridge-on-the-ethernet-port"
 note = "wifi_bridge action mode (pod or generic) switches what the Wi-Fi bridge on the Ethernet port is for, and wifi_status bridge has mode and, during phone setup, setup:true. The bridge needs firmware 0.1.10; an older one is refused with BP0125 and has no mode in wifi_status."
+
+[features.pod_log]
+rev = 52
+firmware = "next"
+dated = "code"
+docs = "API.md#log--the-recent-log"
+note = "log returns the pod's recent log (about 3 KB, every line with its uptime) in pages by position, and with boot \"prev\" the log of the boot before a crash. T0, not for an unpaired LAN computer. No Wi-Fi names, passwords, proxy settings, tokens or keys."

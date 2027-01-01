@@ -15,6 +15,8 @@
 
 /* diag's reply buffer. test_ch_status.c builds its worst case and checks it against this and the
    cloud channel's limit. */
+/* One page of `log`: twice this (the worst JSON escaping) and the envelope fit BP_CLOUD_REPLY_MAX. */
+#define LOG_PAGE_BYTES         768u
 #define DIAG_REPLY_MAX         1728u
 
 #endif /* COMMAND_HANDLER_STATUS_H */

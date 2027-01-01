@@ -432,7 +432,7 @@ void calibrate_reply(int conn_id, const adc_reading_t *rd, const adc_cal_gain_me
     bp_emit(&e, "}}\n");
     if (!bp_emit_ok(&e)) { send_error(conn_id, "calibrate: reply too long"); return; }
     size_t n = bp_emit_len(&e);
-    LOG_D("[cmd] -> ok  %s", payload);
+    LOG_TRACE("[cmd] -> ok  %s", payload);
     if (at_send_data(conn_id, (const uint8_t *)payload, n) != 0) at_close_connection(conn_id);
 }
 
