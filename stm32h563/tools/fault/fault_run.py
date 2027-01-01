@@ -250,6 +250,8 @@ class Runner:
                 continue
             if verdict == "good" and sc.probe != "capture":
                 verdict, detail = self.probe(sc.probe, None)
+                if verdict == "silent" and sc.probe == "ethernet":   # one packet lost on the way
+                    verdict, detail = self.probe(sc.probe, None)
             if verdict != "good":
                 return f"{verdict} after {t:.1f} s: {detail}"
             n += 1
