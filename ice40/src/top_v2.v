@@ -692,7 +692,8 @@ module top (
     wire [3:0] ps_io_o;
     wire       ps_io_oe;
     reg        dual_stop;
-    wire [15:0] cap_crc_adc, cap_crc_la;        // CAPTURE_CRC_ADC / CAPTURE_CRC_LA
+    wire [15:0] cap_crc;                        // CAPTURE_CRC_ADC / CAPTURE_CRC_LA
+    wire        cap_crc_rd_la;
     // Two PSRAM masters (DAC read + ADC/LA write) + a burst arbiter.  (A single unified
     // "tri-master" was prototyped as USE_TRI_MASTER and shelved in v40: it came out 260-340
     // LUTs BIGGER than this pair.  See docs/tri-capture-unified-psram.md for where to find it.)
@@ -708,7 +709,7 @@ module top (
         .bus_gnt(wr_gnt), .bus_req(wr_req), .bus_busy(wr_busy),
         .adc_data(adc_wr_data), .adc_stb(adc_wr_stb), .adc_full(adc_ring_in_full),
         .la_data (la_ring_out),  .la_stb (la_ring_out_stb),  .la_full (la_wr_full),
-        .idle(ps_idle), .bus_lost(ps_bus_lost), .crc_adc(cap_crc_adc), .crc_la(cap_crc_la),
+        .idle(ps_idle), .bus_lost(ps_bus_lost), .crc_rd_la(cap_crc_rd_la), .crc(cap_crc),
         .psram_io_o(ps_io_o), .psram_io_oe(ps_io_oe), .psram_cs(ps_cs),
         .psram_sclk_d1(ps_sclk_d1)
     );
@@ -1434,7 +1435,7 @@ module top (
         .cap_overflow(cap_overflow_r),
         .adc_dbg_sample(adc_sample),   // live 24 MHz ADC sample -> ADC_PROBE direct read
         .dac_loop_v_dbg(loop_tlm_clk[15:0]),   // the loop's DAC output -> DAC_PROBE
-        .cap_crc_adc(cap_crc_adc), .cap_crc_la(cap_crc_la),
+        .cap_crc(cap_crc), .cap_crc_rd_la(cap_crc_rd_la),
         .dac_loop_in_dbg(loop_tlm_clk[31:16]), // the loop's INPUT -> DAC_LOOP_IN_PROBE
         .la_cap_start(la_cap_start), .la_cap_count(la_cap_count),
         .la_cap_divider(la_cap_divider), .la_sample(la_sample), .la_levels(la_levels)

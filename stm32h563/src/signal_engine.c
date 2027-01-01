@@ -2718,9 +2718,7 @@ static int adc_poll(uint16_t *out16, size_t samples, bool seq) {
         if (samples >= 4 &&
             out16[0] == CAP_NOWRITE_SENTINEL[0] && out16[1] == CAP_NOWRITE_SENTINEL[1] &&
             out16[2] == CAP_NOWRITE_SENTINEL[2] && out16[3] == CAP_NOWRITE_SENTINEL[3]) {
-            LOG_E("[sig] ERROR: iCE40 did NOT write the capture to PSRAM (sentinel "
-                  "survived) — capture datapath/timing fault in the iCE40, NOT the "
-                  "analog ADC. Run cap-selftest.\n");
+            LOG_E("[sig] ERROR: the iCE40 did not write the capture to the PSRAM; run cap-selftest\n");
             return -1;
         }
         return 1;

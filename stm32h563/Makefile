@@ -710,6 +710,9 @@ $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS7))): CFLAGS += -Os
 # and per command; the send path itself is conn_tx.c and lwIP's TCP, still -O2), UDP (DHCP, mDNS) and small handlers.
 COLD_OS_OBJS8 := net_server hw_worker udp event_groups command_handler_transport command_handler_bus_send usb_hid
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS8))): CFLAGS += -Os
+# And (2027-01-01, for the capture checksum): the power/IO I2C bus, whose transfers wait on a 100 kHz peripheral.
+COLD_OS_OBJS9 := i2c_bus
+$(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS9))): CFLAGS += -Os
 # ML-KEM runs once per handshake; -Os keeps the release above the flash floor (docs/design/mbedtls4.md).
 $(BUILD_DIR)/mlkem768.o: CFLAGS += -Os
 $(BUILD_DIR)/mbedtls/lms.o $(BUILD_DIR)/mbedtls/lmots.o: CFLAGS += -Os

@@ -152,6 +152,7 @@ int dac_set_constant16(uint16_t code, uint32_t div) { (void)div; g_held = code; 
 int dac_quad_current_out(uint16_t code) { (void)code; return 0; }
 static uint16_t g_adc_count = 65522;
 bool signal_engine_last_cap_corrupted(void) { return false; }
+void bp_error_send(int c, bp_errcode_t code, const bp_err_arg_t *args, size_t n) { (void)c; (void)code; (void)args; (void)n; }
 int adc_capture_psram(uint16_t *out, size_t n, float rate) { (void)rate; for (size_t i = 0; i < n; i++) out[i] = g_adc_count; return 0; }
 /* a bounded adc_read in a timed sequence (not exercised here) */
 int adc_capture_seq_poll(uint16_t *out, size_t n) { for (size_t i = 0; i < n; i++) out[i] = g_adc_count; return 1; }

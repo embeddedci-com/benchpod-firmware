@@ -34,7 +34,9 @@ module tb_psram_dual_writer;
     reg  [7:0] adc_data = 0, la_data = 0;
     reg        adc_stb = 0, la_stb = 0;
     wire       adc_full, la_full, idle, bus_lost;
-    wire [15:0] crc_adc, crc_la;
+    reg         crc_rd_la = 1'b0;
+    wire [15:0] crc;
+    reg  [15:0] crc_adc, crc_la;
     // CRC-16 CCITT, bit by bit: the reference for capture_crc's byte-wide step.
     function [15:0] crc16(input [15:0] c0, input [7:0] d);
         integer n; reg [15:0] c;
@@ -56,7 +58,7 @@ module tb_psram_dual_writer;
         .bus_gnt(1'b1), .bus_req(), .bus_busy(),
         .adc_data(adc_data), .adc_stb(adc_stb), .adc_full(adc_full),
         .la_data(la_data),   .la_stb(la_stb),   .la_full(la_full),
-        .idle(idle), .bus_lost(bus_lost), .crc_adc(crc_adc), .crc_la(crc_la),
+        .idle(idle), .bus_lost(bus_lost), .crc_rd_la(crc_rd_la), .crc(crc),
         .psram_io_o(w_io_o), .psram_io_oe(w_io_oe), .psram_cs(w_cs),
         .psram_sclk_d1(w_sclk_d1)
     );
@@ -164,6 +166,7 @@ module tb_psram_dual_writer;
     // The CRCs must be those of the bytes the PSRAM holds.
     reg [15:0] want_a, want_l;
     task check_crc(input [8*12-1:0] what, input integer na, input integer nl); begin
+        crc_rd_la = 1'b0; #1 crc_adc = crc; crc_rd_la = 1'b1; #1 crc_la = crc;
         want_a = 16'hFFFF; want_l = 16'hFFFF;
         for (i = 0; i < na; i = i+1) want_a = crc16(want_a, mem[(ADC_BASE[8:0]+i) & 9'h1FF]);
         for (i = 0; i < nl; i = i+1) want_l = crc16(want_l, mem[(LA_BASE[8:0]+i) & 9'h1FF]);

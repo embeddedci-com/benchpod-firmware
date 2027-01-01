@@ -497,7 +497,7 @@ static void test_la_change_capture(void) {
     handle_la_capture(6, "{\"cmd\":\"la_capture\",\"samples\":2000}");
     g_wait_rc = 1;
     pump_all();
-    CHECK(strstr(g_err, "incomplete") != NULL, "short stream: %s", g_err);
+    CHECK(g_code == BP_E_CAPTURE_CORRUPTED, "short stream: %s", g_err);
 
     /* PRE-TRIGGER: the stream starts mid-way (the first delta means nothing) and ends 2048 ticks
        after the trigger, so the trigger is at tick 2547 - 2047 = 500; 100 samples before it come back */
