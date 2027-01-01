@@ -58,7 +58,8 @@
 /* Working this long, the step before helped, and the limits start afresh: an ESD test hits the pod
    again and again, and each hit needs its steps. (Was 10 minutes for the resets, and never for the
    reloads: the seventh hit in an hour, or the second that needed a power cycle, stayed broken.) */
-#define RECOVERY_HEALTHY_MS          15000u
+#define RECOVERY_RELOAD_OK_MS        5000u    /* for the reloads: the next hit can come soon */
+#define RECOVERY_HEALTHY_MS          10000u   /* for the resets */
 #define RECOVERY_LINK_DOWN_MS        20000u
 #define RECOVERY_ETH_GAP_MS          25000u   /* a restart and DHCP take about 6 s */
 #define RECOVERY_ETH_OK_MS           10000u   /* working this long: the restart helped */
