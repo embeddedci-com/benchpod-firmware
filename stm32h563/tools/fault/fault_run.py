@@ -232,7 +232,7 @@ class Runner:
 
     def stable(self, sc):
         """Watch a pod that works again: "" when it lasts, else what went wrong."""
-        t0, first, n = time.time(), self.boot(), 0
+        t0, first, n = time.time(), self.boot() or self.boot(4.0), 0
         if not first:
             return "the USB console does not answer"
         while time.time() - t0 < STABLE_S or n < STABLE_CAPTURES:
