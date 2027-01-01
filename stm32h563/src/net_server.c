@@ -98,7 +98,7 @@ _Static_assert((size_t)HW_WORK_QUEUE_DEPTH * (size_t)HW_WORK_DATA_MAX >= TCP_WND
    26,680 B of FreeRTOS heap in 4.0.9 (measured: 16 KB IN record buffer, 4 KB OUT, about 3 KB of
    TLS 1.3 handshake state, the session and the client certificate), freed again on close. From
    4.0.10 the handshake state and the certificate go once the session is up (tls13_hs_free.h), so
-   a settled session is about 22 KB. A post-quantum handshake peaks at 37.4 KB
+   a settled session is about 22 KB. A post-quantum handshake peaks at about 37.4 KB
    (TLS_ADMIT_SESSION_BYTES). A client is refused when the session would take the heap below the
    floor (room the cloud link needs to reconnect). The TLS layer asks tls_pre_accept before it sets
    the session up (altcp_tls_bp_set_admit), so a client that is refused, or that makes the

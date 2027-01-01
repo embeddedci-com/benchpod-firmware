@@ -11,6 +11,8 @@
 #include "mbedtls_test_keys.h"
 #include "unknown_cert.h"
 #include "../src/lan_cert.h"
+void *mlkem768_alloc(size_t len, size_t align);
+void mlkem768_free(void *p);
 
 #include <arpa/inet.h>
 #include <stdio.h>
@@ -20,9 +22,14 @@
 #include <time.h>
 #include <unistd.h>
 
-static long live;
-void *bench_mbedtls_calloc(size_t n, size_t s) { void *p = calloc(n, s); if (p) live++; return p; }
-void bench_mbedtls_free(void *p) { if (p) live--; free(p); }
+static long live, count, fail_at;      /* fail_at: this allocation fails (0: none) */
+/* Like the pod's heap: aligned to 8 bytes and, on purpose, never to 16. */
+void *bench_mbedtls_calloc(size_t n, size_t s) {
+    if (++count == fail_at) return NULL;
+    unsigned char *p = calloc(1, n * s + 16); if (!p) return NULL;
+    live++; return p + 8;
+}
+void bench_mbedtls_free(void *p) { if (p) { live--; free((unsigned char *)p - 8); } }
 long bench_mbedtls_time(long *t) { long v = (long)time(NULL); if (t) *t = v; return v; }
 mbedtls_ms_time_t mbedtls_ms_time(void) { return (mbedtls_ms_time_t)time(NULL) * 1000; }
 
@@ -38,12 +45,30 @@ static const uint16_t pod_groups[] = { HY, P2, P3, X, 0 }, classic[] = { P2, P3,
 typedef struct { unsigned char b[65536]; size_t r, w; } dir_t;
 typedef struct { dir_t *in, *out; int is_server; } io_t;
 static int flip_server_at;     /* flip this byte of the server's first flight */
+static int spoil_x25519;       /* 1: the client's, 2: the server's X25519 key becomes 0, a point of low order */
+static int spoil_mlkem;        /* the client's encapsulation key gets a value out of range */
 static int dup_extension;      /* repeat the supported_versions extension of the client's first flight */
 static int fd_send(void *c, const unsigned char *b, size_t n) { return (int)write(*(int *)c, b, n); }
 static int fd_recv(void *c, unsigned char *b, size_t n) { int k = (int)read(*(int *)c, b, n); return k == 0 ? MBEDTLS_ERR_SSL_CONN_EOF : k; }
+/* The X25519MLKEM768 key share in a flight: group, length (1216 from the client, 1120 from the server), share */
+static unsigned char *find_share(unsigned char *b, size_t n, size_t len) {
+    const unsigned char h[4] = { 0x11, 0xec, (unsigned char)(len >> 8), (unsigned char)len };
+    for (size_t i = 0; i + 4 + len <= n; i++) if (!memcmp(b + i, h, 4)) return b + i + 4;
+    return NULL;
+}
+/* A fatal illegal_parameter alert, in plaintext as it is before the handshake keys */
+static int has_illegal_parameter(const dir_t *d) {
+    static const unsigned char a[7] = { 21, 3, 3, 0, 2, 2, 47 };
+    for (size_t i = 0; i + 7 <= d->w; i++) if (!memcmp(d->b + i, a, 7)) return 1;
+    return 0;
+}
 static int p_send(void *c, const unsigned char *b, size_t n) {
     io_t *io = c;
     memcpy(io->out->b + io->out->w, b, n);
+    unsigned char *sh;
+    if (spoil_x25519 == 1 && !io->is_server && (sh = find_share(io->out->b + io->out->w, n, 1216))) { memset(sh + 1184, 0, 32); spoil_x25519 = 0; }
+    if (spoil_x25519 == 2 && io->is_server && (sh = find_share(io->out->b + io->out->w, n, 1120))) { memset(sh + 1088, 0, 32); spoil_x25519 = 0; }
+    if (spoil_mlkem && !io->is_server && (sh = find_share(io->out->b + io->out->w, n, 1216))) { memset(sh, 0xff, 3); spoil_mlkem = 0; }
     if (io->is_server && flip_server_at && io->out->w == 0 && n > (size_t)flip_server_at) { io->out->b[flip_server_at] ^= 1; flip_server_at = 0; }
     if (!io->is_server && dup_extension && io->out->w == 0) {
         /* record (5) | handshake (4) | version (2), random (32), session id, suites, compression | extensions */
@@ -72,7 +97,7 @@ static void conf(mbedtls_ssl_config *c, int server, const uint16_t *groups) {
     if (server) mbedtls_ssl_conf_own_cert(c, &crt, &key);
 }
 
-typedef struct { int ok, group, hrr, rc, rs; } res_t;
+typedef struct { int ok, group, hrr, rc, rs, c_alert, s_alert; } res_t;
 static res_t run(const uint16_t *cg, const uint16_t *sg) {
     static dir_t a, b; a.r = a.w = b.r = b.w = 0;
     mbedtls_ssl_config cc, sc; conf(&cc, MBEDTLS_SSL_IS_CLIENT, cg); conf(&sc, MBEDTLS_SSL_IS_SERVER, sg);
@@ -92,6 +117,7 @@ static res_t run(const uint16_t *cg, const uint16_t *sg) {
               !c.handshake->mlkem_dk && !c.handshake->mlkem_secret_set, "the ML-KEM secrets are gone after the handshake");
         r.ok = mbedtls_ssl_write(&c, (const unsigned char *)"abc", 3) == 3 && mbedtls_ssl_read(&s, x, 3) == 3 && !memcmp(x, "abc", 3);
     }
+    r.c_alert = has_illegal_parameter(&b); r.s_alert = has_illegal_parameter(&a);
     mbedtls_ssl_free(&c); mbedtls_ssl_free(&s); mbedtls_ssl_config_free(&cc); mbedtls_ssl_config_free(&sc);
     return r;
 }
@@ -145,6 +171,42 @@ int main(int argc, char **argv) {
         crt.next = &extra; r = run(pod_groups, pod_groups); crt.next = NULL;
         CHECK(r.ok, "a chain that ends in an unknown certificate (ok %d rc %d rs %d)", r.ok, r.rc, r.rs);
     }
+
+    /* RFC 10024, sections 4.2 and 4.3: these end the connection with an illegal_parameter alert */
+    spoil_mlkem = 1; r = run(only_hy, only_hy);
+    CHECK(!r.ok && r.rs == MBEDTLS_ERR_SSL_ILLEGAL_PARAMETER && r.s_alert && !spoil_mlkem, "an encapsulation key out of range (rs %d alert %d)", r.rs, r.s_alert);
+    spoil_x25519 = 1; r = run(only_hy, only_hy);
+    CHECK(!r.ok && r.rs == MBEDTLS_ERR_SSL_ILLEGAL_PARAMETER && r.s_alert && !spoil_x25519, "the client's X25519 key is 0 (rs %d alert %d)", r.rs, r.s_alert);
+    spoil_x25519 = 2; r = run(only_hy, only_hy);
+    CHECK(!r.ok && r.rc == MBEDTLS_ERR_SSL_ILLEGAL_PARAMETER && r.c_alert && !spoil_x25519, "the server's X25519 key is 0 (rc %d alert %d)", r.rc, r.c_alert);
+
+    /* Memory runs out at any point of a handshake: everything comes back, and the next one works */
+    {
+        psa_key_attributes_t at = PSA_KEY_ATTRIBUTES_INIT; mbedtls_svc_key_id_t held;   /* keeps the key store's first slice */
+        psa_set_key_type(&at, PSA_KEY_TYPE_AES); psa_set_key_bits(&at, 256); psa_set_key_algorithm(&at, PSA_ALG_GCM);
+        psa_set_key_usage_flags(&at, PSA_KEY_USAGE_ENCRYPT);
+        CHECK(psa_generate_key(&at, &held) == PSA_SUCCESS, "key");
+        (void)run(only_hy, only_hy);
+        long base = live; count = 0; r = run(only_hy, only_hy); long total = count; int failed = 0;
+        CHECK(r.ok && live == base, "before");
+        /* every one of the first 300, then a sample: the big-number math allocates thousands of times */
+        int tried = 0;
+        for (long i = 1; i <= total; i += i < 300 ? 1 : 29, tried++) {
+            count = 0; fail_at = i; r = run(only_hy, only_hy); fail_at = 0;
+            if (!r.ok) failed++;
+            CHECK(live == base, "allocation %ld of %ld failed: %ld blocks leaked", i, total, live - base); base = live;
+        }
+        CHECK(failed > tried / 2, "most failures end the handshake (%d of %d)", failed, tried);
+        r = run(only_hy, only_hy); CHECK(r.ok, "works again afterwards");
+        printf("handshake with one of its %ld allocations failing: %d tried, %d refused\n", total, tried, failed);
+        psa_destroy_key(held);
+    }
+    /* The buffers ML-KEM gets are aligned as it wants, whatever the heap does */
+    for (size_t n = 1; n < 20000; n += 37) {
+        unsigned char *p = mlkem768_alloc(n, 32); CHECK(p && ((uintptr_t)p & 31u) == 0, "buffer of %zu", n);
+        if (p) { memset(p, 0xa5, n); mlkem768_free(p); }
+    }
+    CHECK(mlkem768_alloc(SIZE_MAX - 8, 32) == NULL, "a size that overflows");
 
     unsigned char ek[1184], dk[2400], ct[1088], s1[32], s2[32];
     CHECK(mbedtls_ssl_mlkem768_keypair(ek, dk) == 0 && mbedtls_ssl_mlkem768_encaps(ct, s1, ek) == 0 &&

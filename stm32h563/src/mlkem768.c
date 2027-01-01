@@ -13,15 +13,26 @@
 #include "mbedtls/ssl.h"
 #include "psa/crypto.h"
 
-#if defined(BENCHPOD_HOST_TEST)
-#include <stdlib.h>
-/* The computer's compiler may use aligned vector instructions on these buffers */
-void *mlkem768_alloc(size_t len) { return aligned_alloc(32, (len + 31u) & ~(size_t)31u); }
-void  mlkem768_free(void *p)     { free(p); }
-#else
-void *mlkem768_alloc(size_t len) { return mbedtls_calloc(1, len); }
-void  mlkem768_free(void *p)     { mbedtls_free(p); }
-#endif
+#include <stdint.h>
+
+/* mlkem-native wants its buffers aligned to `align`, 32 bytes (common.h, MLK_ALLOC: the compiler may rely on
+   it), and the FreeRTOS heap aligns to 8. So each buffer starts at the next such address, with the address to free
+   right before it. The host tests run this same code on a heap that is only 8-byte aligned. */
+void *mlkem768_alloc(size_t len, size_t align)
+{
+    const size_t extra = sizeof(void *) + align - 1u;
+    if (len > SIZE_MAX - extra) return NULL;
+    unsigned char *raw = mbedtls_calloc(1, len + extra);
+    if (!raw) return NULL;
+    void *p = (void *)(((uintptr_t)raw + extra) & ~(uintptr_t)(align - 1u));
+    ((void **)p)[-1] = raw;
+    return p;
+}
+
+void mlkem768_free(void *p)
+{
+    if (p) mbedtls_free(((void **)p)[-1]);
+}
 
 static int to_mbedtls(int rc)
 {

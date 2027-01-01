@@ -89,6 +89,8 @@ static void key_fp(const mbedtls_x509_crt *c, uint8_t fp[32]) {   /* as net_serv
 }
 
 /* ---- the pod's server configuration ---- */
+static const uint16_t *groups;            /* NULL: the defaults of both sides */
+static int kex_other;                     /* connections that did not use X25519MLKEM768 */
 static mbedtls_ssl_config sconf;
 #if defined(MBEDTLS_SSL_CACHE_C)
 static mbedtls_ssl_cache_context cache;
@@ -104,6 +106,7 @@ static void server_setup(ident_t *srv, int use_cache, int use_tickets) {
     mbedtls_ssl_conf_ca_chain(&sconf, NULL, NULL);
     mbedtls_ssl_conf_authmode(&sconf, MBEDTLS_SSL_VERIFY_OPTIONAL);
     mbedtls_ssl_conf_verify(&sconf, vf, NULL);
+    if (groups) mbedtls_ssl_conf_groups(&sconf, groups);
     mbedtls_ssl_ticket_init(&tickets);
 #if defined(MBEDTLS_SSL_CACHE_C)
     mbedtls_ssl_cache_init(&cache);
@@ -143,6 +146,7 @@ static seen_t connect_once(ident_t *id, mbedtls_ssl_session *resume, mbedtls_ssl
     mbedtls_ssl_config_defaults(&cconf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, 0);
     mbedtls_ssl_conf_authmode(&cconf, MBEDTLS_SSL_VERIFY_NONE);
     if (id) mbedtls_ssl_conf_own_cert(&cconf, &id->crt, &id->key);
+    if (groups) mbedtls_ssl_conf_groups(&cconf, groups);
 #if defined(RESUME_TEST_CLIENT_TLS12)
     mbedtls_ssl_conf_max_tls_version(&cconf, MBEDTLS_SSL_VERSION_TLS1_2);
 #endif
@@ -162,6 +166,7 @@ static seen_t connect_once(ident_t *id, mbedtls_ssl_session *resume, mbedtls_ssl
             (rs && rs != MBEDTLS_ERR_SSL_WANT_READ && rs != MBEDTLS_ERR_SSL_WANT_WRITE)) break;
     }
     if (c.state == MBEDTLS_SSL_HANDSHAKE_OVER && s.state == MBEDTLS_SSL_HANDSHAKE_OVER) {
+        if (strcmp(tls13_kex_name(&s), "X25519MLKEM768") || strcmp(tls13_kex_name(&c), "X25519MLKEM768")) kex_other++;
         unsigned char x[4];   /* application data: the client also reads the server's last flight */
         if (release_server_hs) {
             long before = heap_live;
@@ -337,6 +342,23 @@ int main(void) {
     CHECK(heap_live - h0 <= leak_plain + 64, "the release leaks: %ld B vs %ld B without it", heap_live - h0, leak_plain);
     CHECK(server_saved > 1000, "the release freed %ld B on the server", server_saved);
     printf("TLS 1.3 handshake state released: %ld B per server connection (host build)\n", server_saved);
+    /* All of it again with the post-quantum key exchange, as the pod prefers it: full and resumed connections, pairing,
+       and a HelloRetryRequest (6c: the server then takes only P-384, which is why it is in the list). */
+    {
+        static const uint16_t pod[] = { MBEDTLS_SSL_IANA_TLS_GROUP_X25519MLKEM768, MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1,
+                                        MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1, MBEDTLS_SSL_IANA_TLS_GROUP_NONE };
+        static const uint16_t hybrid[] = { MBEDTLS_SSL_IANA_TLS_GROUP_X25519MLKEM768, MBEDTLS_SSL_IANA_TLS_GROUP_NONE };
+        groups = pod;
+        run_mode("tickets, hybrid", 0, 1);
+        /* every resumed connection makes a new hybrid key exchange, never P-256 and never the ticket alone */
+        ident_t srv, alice; make_ident(&srv, "pod"); make_ident(&alice, "alice");
+        groups = hybrid; server_setup(&srv, 0, 1); kex_other = 0;
+        mbedtls_ssl_session ses; mbedtls_ssl_session_init(&ses);
+        seen_t r = connect_once(&alice, NULL, &ses); int full = verify_calls;
+        for (int i = 0; i < 4; i++) { r = connect_once(&alice, &ses, &ses); CHECK(r.ok && r.cert && verify_calls == full, "hybrid: resumed %d", i); }
+        CHECK(kex_other == 0, "hybrid: %d of 5 connections used another key exchange", kex_other);
+        mbedtls_ssl_session_free(&ses); server_free(); groups = NULL;
+    }
     /* Freeing the client certificate once the pairing hash is read (net_server.c): resumed
        connections still get the certificate back from the ticket and stay paired. */
     release_peer_cert = 1;

@@ -265,7 +265,7 @@ Task stacks (free bytes at worst, 2026-11-20 run): `IDLE` 400, `usb` 2,672, `con
   link's reconnect needs one 16 KB record buffer in one piece; `diag` shows it as `heap_largest`).
   The decision is made before anything is allocated (4.0.10: `tls_pre_accept` in `net_server.c`, asked
   by `altcp_mbedtls_lower_accept`): free heap must cover the floor plus `TLS_ADMIT_SESSION_BYTES`
-  (37,500 B, the peak of a post-quantum handshake; 26,700 B up to 4.2.9), and when all three slots are taken the longest-idle connection (idle 2 s or more) is
+  (39,500 B: the peak of a post-quantum handshake plus 2 KB; 26,700 B up to 4.2.9), and when all three slots are taken the longest-idle connection (idle 2 s or more) is
   closed first, which frees its TLS state before the new one is allocated. A refused client costs no
   heap (before 4.0.10 the refusal came after `mbedtls_ssl_setup` and still cost the heap low-water
   mark 18.9 KB per refusal). `lan_tls.refused` counts the refusals. Lowest seen: 49.9 KB with the

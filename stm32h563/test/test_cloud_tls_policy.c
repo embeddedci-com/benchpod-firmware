@@ -22,6 +22,7 @@
 #include <sys/time.h>
 #include "mbedtls_test_keys.h"
 #include "unknown_cert.h"
+#include "../src/tls13_hs_free.h"
 #include "../src/lan_key_kind.h"
 #include "../src/lan_cert.h"
 #include "mbedtls/ecp.h"
@@ -261,11 +262,13 @@ static int io_recv(void *c, unsigned char *b, size_t l) {
     memmove(i->p->b[d], i->p->b[d] + k, i->p->n[d] - k); i->p->n[d] -= k; return (int)k;
 }
 
-typedef struct { int ok; int peer_ec; } hs_t;
+typedef struct { int ok; int peer_ec; int data; char kex[20]; uint32_t flags; } hs_t;
 
 /* One handshake. restricted = the cloud client's built-in-trust configuration, exactly as
    cloud_client.c builds it (trust list, profile, signature algorithms, verify callback);
    otherwise the defaults a company CA config keeps. tls12 = the client offers TLS 1.2 only. */
+static const char *hs_host = HOST;            /* the name the client expects */
+static const uint16_t *hs_groups;             /* the client's groups, NULL: the defaults */
 static hs_t handshake(mbedtls_ssl_config *sconf, mbedtls_x509_crt *trust, int restricted, int tls12) {
     hs_t r = {0};
     mbedtls_ssl_config cconf; mbedtls_ssl_config_init(&cconf);
@@ -282,10 +285,11 @@ static hs_t handshake(mbedtls_ssl_config *sconf, mbedtls_x509_crt *trust, int re
 #else
     (void)tls12;
 #endif
+    if (hs_groups) mbedtls_ssl_conf_groups(&cconf, hs_groups);
     pipe_t *p = calloc(1, sizeof *p); io_t ci = { p, 1 }, si = { p, 0 };
     mbedtls_ssl_context c, s; mbedtls_ssl_init(&c); mbedtls_ssl_init(&s);
     mbedtls_ssl_setup(&c, &cconf); mbedtls_ssl_setup(&s, sconf);
-    mbedtls_ssl_set_hostname(&c, HOST);
+    mbedtls_ssl_set_hostname(&c, hs_host);
     mbedtls_ssl_set_bio(&c, &ci, io_send, io_recv, NULL); mbedtls_ssl_set_bio(&s, &si, io_send, io_recv, NULL);
     cloud_tls_peer_reset();
     int rc = 0, rs = 0;
@@ -299,6 +303,13 @@ static hs_t handshake(mbedtls_ssl_config *sconf, mbedtls_x509_crt *trust, int re
     r.ok = c.state == MBEDTLS_SSL_HANDSHAKE_OVER && s.state == MBEDTLS_SSL_HANDSHAKE_OVER;
     const mbedtls_x509_crt *peer = mbedtls_ssl_get_peer_cert(&c);
     if (r.ok && peer) r.peer_ec = mbedtls_pk_get_type(&peer->pk) == MBEDTLS_PK_ECKEY;
+    r.flags = mbedtls_ssl_get_verify_result(&c);
+    if (r.ok && !tls12) {
+        unsigned char x[6] = {0};
+        snprintf(r.kex, sizeof r.kex, "%s", tls13_kex_name(&c));
+        r.data = mbedtls_ssl_write(&c, (const unsigned char *)"hello", 5) == 5 && mbedtls_ssl_read(&s, x, 5) == 5 && !memcmp(x, "hello", 5) &&
+                 !strcmp(r.kex, tls13_kex_name(&s));
+    }
     mbedtls_ssl_free(&c); mbedtls_ssl_free(&s); mbedtls_ssl_config_free(&cconf); free(p);
     return r;
 }
@@ -349,6 +360,28 @@ static void test_handshakes(int tls12) {
     }
     h = handshake(&ec_srv, &trust, 0, tls12);
     CHECK(h.ok && h.peer_ec, "%s: default client, ECDSA server: connects", ver);
+
+    /* The cloud link as it runs in production, all at once: only X25519MLKEM768, the certificate policy, the
+       chain and the host name checked, and data. Then the same with one thing wrong at a time. */
+    if (!tls12) {
+        static const uint16_t hybrid[] = { MBEDTLS_SSL_IANA_TLS_GROUP_X25519MLKEM768, MBEDTLS_SSL_IANA_TLS_GROUP_NONE };
+        mbedtls_x509_crt wrong; mbedtls_x509_crt_init(&wrong); add(&wrong, &rsaroot);
+        hs_groups = hybrid; mbedtls_ssl_conf_groups(&ec_srv, hybrid); mbedtls_ssl_conf_groups(&rsa_srv, hybrid);
+        h = handshake(&ec_srv, &trust, 1, 0);
+        CHECK(h.ok && h.data && h.flags == 0 && !strcmp(h.kex, "X25519MLKEM768"), "hybrid, verified: connects (ok %d data %d kex %s)", h.ok, h.data, h.kex);
+        h = handshake(&ec_srv, &wrong, 1, 0);
+        CHECK(!h.ok && (h.flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED), "hybrid, untrusted root: refused (0x%x)", (unsigned)h.flags);
+        hs_host = "other.example"; h = handshake(&ec_srv, &trust, 1, 0); hs_host = HOST;
+        CHECK(!h.ok && (h.flags & MBEDTLS_X509_BADCERT_CN_MISMATCH), "hybrid, another host name: refused (0x%x)", (unsigned)h.flags);
+        h = handshake(&rsa_srv, &trust, 1, 0);
+        CHECK(!h.ok, "hybrid, RSA server: refused by the policy");
+        static const uint16_t p256[] = { MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1, MBEDTLS_SSL_IANA_TLS_GROUP_NONE };
+        mbedtls_ssl_conf_groups(&ec_srv, p256); h = handshake(&ec_srv, &trust, 1, 0);
+        CHECK(!h.ok, "a client with only the hybrid does not fall back to P-256");
+        hs_groups = NULL; mbedtls_x509_crt_free(&wrong);
+        static const uint16_t all[] = { MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1, MBEDTLS_SSL_IANA_TLS_GROUP_X25519, MBEDTLS_SSL_IANA_TLS_GROUP_NONE };
+        mbedtls_ssl_conf_groups(&ec_srv, all); mbedtls_ssl_conf_groups(&rsa_srv, all);
+    }
 
     /* A chain that ends in a certificate of an unknown algorithm (Mbed-TLS/mbedtls#11126): what comes before it
        still has to lead to a trusted root, and the unknown one never makes up for that. */

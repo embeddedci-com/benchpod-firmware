@@ -1,6 +1,6 @@
 # Mbed TLS 4.x on the pod
 
-The pod runs Mbed TLS 4.3.0 plus the three commits of our fork (below), with an unchanged TF-PSA-Crypto 1.3.0 (its submodule,
+The pod runs Mbed TLS 4.3.0 plus the four commits of our fork (below), with an unchanged TF-PSA-Crypto 1.3.0 (its submodule,
 all the cryptography). The 3.6 branch is maintained until March 2027.
 
 ## Post-quantum key exchange
@@ -13,7 +13,8 @@ HelloRetryRequest. `MLKEM=0` builds without it, as do `TLS12=1` and the EMC lab 
   that decide on groups (`MBEDTLS_SSL_TLS1_3_X25519MLKEM768`). To move to a new release, rebase that commit on
   its tag and run `test_tls_hybrid`. Drop it when upstream has the group.
 - **ML-KEM-768** is [mlkem-native](https://github.com/pq-code-package/mlkem-native) 2.1.0 (`lib/mlkem-native`),
-  built into `src/mlkem768.c`. Its buffers come from the heap. A community driver for TF-PSA-Crypto exists; it
+  built into `src/mlkem768.c`. Its buffers come from the heap, aligned to 32 bytes: the library requires it, and `heap_4`
+  aligns to 8 (`mlkem768_alloc()`). A community driver for TF-PSA-Crypto exists; it
   keeps about 5 KB more on the stack, and the net task has 10 KB in all.
 
 Measured on benchpod-30a9f1 (v3-r2) over the USB network, 2026-12-31, Go client, handshake plus one `status`,
@@ -42,6 +43,7 @@ what it already has.
 | Commit | Why |
 |---|---|
 | Hybrid key exchange X25519MLKEM768 | Not in Mbed TLS yet |
+| Alerts for an invalid key share | RFC 8446 and RFC 10024 require `illegal_parameter` for an invalid X25519 or EC share. 4.3.0 sends `handshake_failure` as a client, and nothing as a server |
 | [#10579](https://github.com/Mbed-TLS/mbedtls/pull/10579) (open, approved upstream) | A ClientHello with the same extension twice is refused, not parsed twice. Anyone on the LAN can send one |
 | [#11126](https://github.com/Mbed-TLS/mbedtls/pull/11126) (open, not reviewed upstream) | A server chain that ends in a certificate of an unknown algorithm no longer fails the handshake: one such certificate from Cloudflare would cut every pod off the cloud |
 
@@ -61,7 +63,17 @@ that already end the connection.
 | PKA | `MBEDTLS_ECDSA_VERIFY_ALT` is gone | A linker wrap like the other two. `tools/check_pka_wrap.py` fails the link when a wrapped call is not reached |
 | Random numbers | One generator in the PSA core | `psa_generate_random()`; the TRNG feeds it through `mbedtls_platform_get_entropy()` |
 
-`test_lan_tls_resume` and `test_cloud_tls_policy` run real handshakes with the pod's configuration.
+`test_lan_tls_resume` and `test_cloud_tls_policy` run real handshakes with the pod's configuration, also with only
+X25519MLKEM768 allowed: certificate chain, policy and host name checked, resumption (each resumed connection makes a
+new hybrid key exchange) and pairing. `test_tls_hybrid` covers invalid shares and their alerts, and a handshake in
+which memory runs out at any point.
+
+## What we can say about it
+
+Every connection prefers the hybrid, and none requires it: a peer without it still connects with P-256. Resumed
+connections are as protected as full ones. Certificates, pairing keys and the device identity are still
+classical, so this protects recorded traffic, not against someone who can forge those signatures. Nothing here is
+FIPS 140 validated.
 
 ## Size
 
@@ -69,5 +81,5 @@ Release build, arm-none-eabi-gcc 15.2.1, 2027-01-01 (first two columns 2026-12-3
 
 | | 3.6.8 | 4.3.0 | 4.3.0 with ML-KEM |
 |---|---|---|---|
-| Flash left (floor: 24,576 B) | 33,856 B | 36,296 B | 25,656 B |
+| Flash left (floor: 24,576 B) | 33,856 B | 36,296 B | 25,464 B |
 | Static RAM used | 569,840 B | 569,432 B | 569,432 B |

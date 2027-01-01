@@ -13,9 +13,9 @@
 #define MLK_CONFIG_CUSTOM_ALLOC_FREE
 #if !defined(__ASSEMBLER__)
 #include <stddef.h>
-void *mlkem768_alloc(size_t len);
+void *mlkem768_alloc(size_t len, size_t align);
 void  mlkem768_free(void *p);
-#define MLK_CUSTOM_ALLOC(v, T, N) T *(v) = (T *)mlkem768_alloc(sizeof(T) * (N))
+#define MLK_CUSTOM_ALLOC(v, T, N) T *(v) = (T *)mlkem768_alloc(sizeof(T) * (N), MLK_DEFAULT_ALIGN)
 #define MLK_CUSTOM_FREE(v, T, N)  mlkem768_free(v)     /* the library has zeroized it */
 #endif
 #endif
