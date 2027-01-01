@@ -525,7 +525,7 @@ static void test_capture_dual_la_rate_and_overflow(void) {
     CHECK(capture_busy(), "short capture_dual refused: %s", g_err);
     CHECK(g_dual_lhz == 8.0e6f, "short LA with the ADC asked for %.0f Hz, want 8 MS/s", (double)g_dual_lhz);
     g_wait_rc = -1; pump_all();
-    CHECK(strcmp(g_err, "capture failed") == 0, "a plain failure: %s", g_err);
+    CHECK(g_code == BP_E_CAPTURE_FAILED, "a plain failure: %s", g_err);
     /* LA alone keeps the full 12 MS/s for a burst that fits the ring. */
     clear_tx(); g_wait_rc = 0;
     handle_capture_dual(1, "{\"cmd\":\"capture_dual\",\"la_samples\":2000}");

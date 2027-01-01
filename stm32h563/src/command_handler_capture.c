@@ -750,9 +750,9 @@ static void bulk_pump(void) {
 
 /* A change capture's end: the error that tells the user why it failed, the bus and the gate freed. */
 /* A capture that ended without data. An overflow (STATUS bit 5: the PSRAM could not take the
-   samples as fast as they came) says what ran and what to change, instead of "capture failed". */
+   samples as fast as they came) says what ran and what to change, instead of BP0126. */
 static void send_capture_failed(int cid, uint32_t adc_hz, uint32_t la_hz) {
-    if (!signal_engine_last_cap_overflowed()) { send_error(cid, "capture failed"); return; }
+    if (!signal_engine_last_cap_overflowed()) { bp_err_capture_failed(cid); return; }
     bp_err_capture_overflowed(cid, (int32_t)(la_hz / 1000u), (int32_t)(adc_hz / 1000u));   /* BP0071 */
 }
 
@@ -1118,7 +1118,7 @@ void capture_poll(void) {
             } else {
                 fpga_capture_abort();          /* a timeout leaves the fabric capturing */
                 trig_reply.present = false;
-                send_error(cid, "capture failed");
+                bp_err_capture_failed(cid);
                 heavy_release(cid);
             }
         }
@@ -1174,7 +1174,7 @@ void capture_poll(void) {
             } else {
                 fpga_capture_abort();          /* a timeout leaves the fabric capturing */
                 trig_reply.present = false;
-                send_error(cid, "la capture failed");
+                bp_err_capture_failed(cid);
                 heavy_release(cid);
             }
         }
@@ -1197,7 +1197,7 @@ void capture_poll(void) {
             } else {
                 fpga_capture_abort();          /* a timeout leaves the fabric capturing */
                 trig_reply.present = false;
-                send_error(sensla.conn_id, "la capture failed");
+                bp_err_capture_failed(sensla.conn_id);
                 heavy_release(sensla.conn_id);
             }
         }
@@ -1233,7 +1233,7 @@ void capture_poll(void) {
                 fpga_capture_psram_release();
                 signal_engine_psram_report_wedge();
                 trig_reply.present = false;
-                send_error(cid, "capture failed (ADC region not written; run cap-selftest)");
+                bp_err_capture_failed(cid);
                 heavy_release(cid);
             } else if (r > 0 && dualcap.chg_k && la_n) {
                 /* the LA is a change capture: scan its stream (chgscan), then the ADC samples
@@ -1371,7 +1371,7 @@ void handle_capture(int conn_id, const char *json) {
     if (adc_capture_psram_start(samples, sr_hz) != 0) {
         heavy_release(conn_id);
         capture_trigger_cancel(&trig);
-        send_error(conn_id, "capture failed");
+        bp_err_capture_failed(conn_id);
         return;
     }
     capture_trigger_armed(conn_id, &trig);
@@ -1507,7 +1507,7 @@ void handle_capture_dual(int conn_id, const char *json) {
     if (armed != 0) {
         heavy_release(conn_id);
         capture_trigger_cancel(&trig);
-        send_error(conn_id, "capture failed");
+        bp_err_capture_failed(conn_id);
         return;
     }
     if (la_capped)
@@ -1780,7 +1780,7 @@ void handle_sensor_la(int conn_id, const char *json) {
     if (armed != 0) {
         heavy_release(conn_id);
         capture_trigger_cancel(&trig);
-        send_error(conn_id, "la capture failed");
+        bp_err_capture_failed(conn_id);
         return;
     }
     capture_trigger_armed(conn_id, &trig);
@@ -1862,7 +1862,7 @@ void handle_la_capture(int conn_id, const char *json) {
         heavy_release(conn_id);
         capture_trigger_cancel(&trig);
         bus_send_cancel();
-        send_error(conn_id, "la capture failed");
+        bp_err_capture_failed(conn_id);
         return;
     }
     capture_trigger_armed(conn_id, &trig);

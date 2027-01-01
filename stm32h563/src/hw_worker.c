@@ -6,6 +6,7 @@
 #include "command_handler.h"
 #include "signal_engine.h"
 #include "recovery.h"
+#include "recovery_log.h"
 #include "die_health.h"
 #include "ice40_flash.h"     /* ice40_reload: the idle check's recovery (no write) */
 #include "dac_quad.h"        /* dac_quad_boot: park the outputs after a reload */
@@ -565,8 +566,7 @@ static bool ice40_idle_reload(uint32_t now) {
     const bool alive = rc == 0 && signal_engine_refresh_version();
     dac_quad_boot();
     if (dac_limits_get()->enabled) (void)dac_limits_park_now();
-    LOG_W("[hw] recovery: iCE40 reload %s, gateware v%u\n", alive ? "ok" : "FAILED",
-          (unsigned)signal_engine_fpga_version());
+    log_self_recovery("fpga", alive ? "ok" : "failed");
     /* The reload booted offset 0, the loop image: load the image the pod was on again. */
     if (alive) signal_engine_restore_wanted_image();
     return alive;
@@ -576,20 +576,18 @@ static bool ice40_idle_reload(uint32_t now) {
    capture engine, which a reload frees, from a dead ADC, which it does not. Not while something
    runs or an output is held: a reload would drop it. */
 static void capture_stuck_check(uint32_t now) {
-    static bool s_stuck, s_waits;
+    static bool s_stuck;
     if (signal_engine_take_capture_stuck()) s_stuck = true;
     if (!s_stuck || heavy_or_claimed() || capture_busy()) return;
-    if (pod_active() || dac_quad_outputs_in_use()) {
-        if (!s_waits) LOG_W("[hw] a capture never finished: looking into it once the pod is idle, its outputs stopped\n");
-        s_waits = true;
-        return;
+    if (pod_active() || dac_quad_outputs_in_use()) return;
+    s_stuck = false;
+    static uint8_t s_in_vain;      /* reloads in a row that did not free the captures */
+    bool works = signal_engine_capture_selftest_at(BP_LOG_DEBUG, 16, NULL) == 0;
+    if (!works && s_in_vain < RECOVERY_RELOADS_PER_EPISODE) {
+        works = ice40_idle_reload(now) && signal_engine_capture_selftest_at(BP_LOG_DEBUG, 16, NULL) == 0;
+        if (!works) s_in_vain++;
     }
-    s_stuck = s_waits = false;
-    if (signal_engine_capture_selftest_at(BP_LOG_DEBUG, 16, NULL) == 0) return;
-    uint32_t no_resets = RECOVERY_RESETS_MAX;
-    if (recovery_poll(&s_rcv, now, RECOVERY_FAIL_MS, 0, &no_resets) != RECOVERY_ICE40_RELOAD) return;   /* its limits */
-    LOG_W("[hw] recovery: captures do not finish, reloading the iCE40 from its flash\n");
-    (void)ice40_idle_reload(now);
+    if (works) s_in_vain = 0;
 }
 
 static void ice40_idle_check(uint32_t now) {
@@ -615,8 +613,6 @@ static void ice40_idle_check(uint32_t now) {
     const uint32_t fail_ms = s_ping_fail_since ? now - s_ping_fail_since : 0u;
     const recovery_action_t a = recovery_poll(&s_rcv, now, fail_ms, 0, &no_resets);
     if (a == RECOVERY_ICE40_RELOAD) {
-        LOG_W("[hw] recovery: the iCE40 has not answered for %lu s, reloading it from its flash\n",
-              (unsigned long)(fail_ms / 1000u));
         if (ice40_idle_reload(now)) s_ping_fail_since = 0;
     } else if (recovery_exhausted(&s_rcv, now, fail_ms, no_resets)) {
         LOG_W("[hw] recovery: the iCE40 still does not answer and the reload limit is reached\n");

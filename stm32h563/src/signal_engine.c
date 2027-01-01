@@ -78,6 +78,7 @@ static SPI_HandleTypeDef hspi_ice;
 #include "la_rate.h"                    /* la_psram_plan — deep-LA rate/divider (host-tested) */
 #include "dac_rearm.h"                  /* stop-before-rearm sequencing (host-tested) */
 #include "bp_log.h"
+#include "recovery_log.h"
 #include "seq_clock.h"                   /* SEQ_PATH_TEXT: the strobe in the hard steps' block */
 
 /* ---- SPI1 DMA transfer backend ------------------------------------------
@@ -1163,7 +1164,7 @@ SE_COLD void signal_engine_gateware_update(void) {
         signal_engine_refresh_version();
         if (same == 1) {
             if (!ice40_is_configured())
-                LOG_E("[fpga] the iCE40 does not configure from an intact image: flash not rewritten\n");
+                log_self_recovery("fpga", "failed");   /* an intact image: not rewritten */
             else
                 LOG_I("[fpga] the iCE40 boots gateware v%u, image 0 from slot gw0: recorded\n",
                       (unsigned)signal_engine_fpga_version());

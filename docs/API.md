@@ -232,7 +232,7 @@ and are never reused; each is on `https://embeddedci.com/docs/errors#<code>`, an
 (see [Client compatibility](#client-compatibility)), for clients too old to know it.
 
 The second form is a refusal without a code: a bad argument or a failure that only a person
-reads (`"unknown waveform"`, `"capture failed"`). Clients show its text as it
+reads (`"unknown waveform"`, `"capture read-back failed"`). Clients show its text as it
 is and do not match on it. Over the cloud command channel the envelope's `"error"` is the
 message, or the code when there is none, with `"code"` and `"args"` beside it.
 
@@ -593,7 +593,7 @@ Each sample is an unsigned 16-bit ADC count (see [ADC sample values](#adc-sample
 |---|---|
 | `samples` = 0 or > 32768 | `BP0067` (`samples_out_of_range`, `max` 32768; `capture_dual` takes deep captures) |
 | Another capture or upload is running | `BP0047` (`pod_busy`) |
-| The capture did not arm | `"capture failed"` |
+| The capture did not arm or did not finish | `BP0126` (`capture_failed`) |
 | The PSRAM read-back failed | `"capture read-back failed"` |
 
 #### Loopback test

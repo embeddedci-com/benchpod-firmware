@@ -27,7 +27,7 @@
 #include "usb_device.h"
 #include "fault_inject.h"
 #include "usb_guard.h"
-#include "bp_log.h"
+#include "recovery_log.h"
 #include "net_server.h"
 #if defined(BENCHPOD_USB_HOST)
 #include "usb_host.h"
@@ -484,8 +484,7 @@ static void guard_poll(void)
     const bool up = s_mounted && !tud_suspended() && !s_reattach_at;
     const uint8_t ep = up ? dead_endpoint() : 0u;
     if (!usb_guard_poll(&g, now, !up ? USB_LOOK_OFF : ep ? USB_LOOK_DEAD : USB_LOOK_OK)) return;
-    LOG_W("[usb] endpoint 0x%02x stopped answering: enumerating again (%lu of %u)\n", ep,
-          (unsigned long)g.n, USB_GUARD_MAX);
+    log_self_recovery("usb", "started");
     usb_reattach_request();
 }
 
