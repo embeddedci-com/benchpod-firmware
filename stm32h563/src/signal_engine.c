@@ -2683,12 +2683,14 @@ static int psram_read_settled(cap_crc_region_t region, uint8_t *buf, uint32_t le
 static bool capture_drained(uint8_t st) {
     if (s_cap_never_ends || fi_latched(FI_CAP_STUCK) || fi_on(FI_CAP_STUCK)) return false;
     if ((st & (STATUS_CAP_BUSY | STATUS_CAP_DONE)) != STATUS_CAP_DONE) return false;
-    if (!s_in_selftest) { s_cap_never_finished = false; s_caps_finished++; }
     if (gw_caps()->capture_crc) {
+        /* Not without the checksums: the next poll asks again, until the capture's time limit. */
         uint8_t a[2], l[2];
-        if (spi_cmd_read(CMD_CAPTURE_CRC_ADC, NULL, 0, a, 2) == 0 && spi_cmd_read(CMD_CAPTURE_CRC_LA, NULL, 0, l, 2) == 0)
-            cap_crc_set((uint16_t)(a[0] | (a[1] << 8)), (uint16_t)(l[0] | (l[1] << 8)));
+        if (spi_cmd_read(CMD_CAPTURE_CRC_ADC, NULL, 0, a, 2) != 0 || spi_cmd_read(CMD_CAPTURE_CRC_LA, NULL, 0, l, 2) != 0)
+            return false;
+        cap_crc_set((uint16_t)(a[0] | (a[1] << 8)), (uint16_t)(l[0] | (l[1] << 8)));
     }
+    if (!s_in_selftest) { s_cap_never_finished = false; s_caps_finished++; }
     return true;
 }
 
