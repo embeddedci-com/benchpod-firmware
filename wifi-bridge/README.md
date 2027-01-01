@@ -82,7 +82,8 @@ pod's signed manifest (`tools/fwsign.py`, target `bridge`), by one of the pod's 
 (`~/.config/benchpod/fw-signing-dev.key`, from `make -C ../stm32h563 dev-key`). `build.sh` compiles
 those keys in (`main/fw_keys_gen.h`; `RELEASE=1 ./build.sh` leaves the dev key out) and signs a
 dev image with the dev key (`build/benchpod-wifi-bridge.bin.sig`, needs `pip3 install
-cryptography`). Production builds also use ESP32 secure boot (RSA-3072), see
+cryptography`). From 0.1.11 a `RELEASE=1` image installs only updates that also carry the post-quantum
+signature (`.sig2`). Production builds also use ESP32 secure boot (RSA-3072), see
 [docs/SECURITY.md](docs/SECURITY.md).
 
 Build-time options (`idf.py menuconfig` → *BenchPod Wi-Fi bridge*): RMII clock source

@@ -4,7 +4,8 @@
 // signature by one of the pod's release keys (plus the developer key in development builds),
 // for target "bridge" and this exact size. Chunks arrive in order (bridge_util.c: bu_ota_*) and
 // are hashed as they are written; OTA_END compares the SHA-256 with the manifest before the image
-// is marked bootable. The first chunk must also identify a benchpod-wifi-bridge app. In
+// is marked bootable. Release builds (FW_SIGN_REQUIRE_PQ) take only format 2 manifests, Ed25519 and
+// HSS: the factory image is never updated, so what it accepts, this bridge accepts for good. The first chunk must also identify a benchpod-wifi-bridge app. In
 // production builds secure boot v2 adds its own RSA-3072 check in esp_ota_end.
 //
 // Rollback: the pod is the only management path, so a new image confirms itself only once it
@@ -35,11 +36,15 @@ static const esp_partition_t *s_part;
 static bu_ota_seq_t s_seq;
 static int64_t s_last_us;
 static fwsig_t s_sig;              // the manifest of the transfer in progress
+static uint8_t s_tail[FWSIG_TAIL_LEN];  // the manifest's post-quantum part (ota_sig)
+static size_t s_tail_len;
 static sha256_ctx_t s_hash;        // of the bytes written so far
 
 // The pod's signing keys: keys/release-N.pub, plus its developer key in development builds
 // (build.sh generates fw_keys_gen.h from stm32h563/keys with tools/fwsign.py keys-header).
 static const uint8_t k_keys[FW_SIGN_KEY_COUNT][32] = FW_SIGN_KEYS_INIT;
+
+static const uint8_t k_roots[][LMS_PUB_LEN] = FW_SIGN_LMS_KEYS_INIT;
 
 const uint8_t (*ota_trusted_keys(size_t *n))[32]
 {
@@ -85,6 +90,22 @@ void ota_poll(void)
     xSemaphoreGive(s_lock);
 }
 
+bwp_result_t ota_sig(uint32_t offset, const uint8_t *data, size_t len, const char **msg)
+{
+    bwp_result_t r = BWP_OK;
+    *msg = NULL;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (offset > s_tail_len || len == 0 || len > sizeof(s_tail) - offset) {
+        r = BWP_E_BAD_REQUEST;
+        *msg = "manifest part out of order or too long";
+    } else {
+        memcpy(s_tail + offset, data, len);
+        s_tail_len = offset + len;
+    }
+    xSemaphoreGive(s_lock);
+    return r;
+}
+
 bwp_result_t ota_begin(uint32_t size, const uint8_t *sig, size_t sig_len, const char **msg)
 {
     static char why[48];   /* "older than " + a 32-byte version */
@@ -93,7 +114,10 @@ bwp_result_t ota_begin(uint32_t size, const uint8_t *sig, size_t sig_len, const 
     xSemaphoreTake(s_lock, portMAX_DELAY);
     abort_locked();
     s_part = esp_ota_get_next_update_partition(NULL);
-    fwsig_result_t v = fwsig_check(sig, sig_len, k_keys, FW_SIGN_KEY_COUNT, FWSIG_TARGET_BRIDGE, size, &s_sig);
+    fwsig_result_t v = fwsig_check_update(sig, sig_len, s_tail_len == sizeof(s_tail) ? s_tail : NULL,
+                                          k_keys, FW_SIGN_KEY_COUNT, k_roots, FW_SIGN_LMS_KEY_COUNT,
+                                          FW_SIGN_REQUIRE_PQ, FWSIG_TARGET_BRIDGE, size, &s_sig);
+    s_tail_len = 0;  // for this update only
     if (v != FWSIG_OK) {
         r = BWP_E_OTA_VERIFY;
         snprintf(why, sizeof(why), "signature: %s", sig ? fwsig_result_str(v) : "none");

@@ -193,7 +193,7 @@ int main(void)
 
     // The status says that reset is there, and is complete JSON with the longest values.
     request_as("alice", MBEDTLS_X509_BADCERT_NOT_TRUSTED, HTTP_GET, "/v1/status");
-    CHECK(status == 200 && strstr(body, "\"reset\":true,\"mode\":\"generic\",\"undecided\":false,\"pod\":true}") && body[strlen(body) - 1] == '}');
+    CHECK(status == 200 && strstr(body, "\"reset\":true,\"sig2\":true,\"mode\":\"generic\",\"undecided\":false,\"pod\":true}") && body[strlen(body) - 1] == '}');
 
     // Not while an update or new Wi-Fi settings are on trial.
     pending = true;

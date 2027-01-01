@@ -27,6 +27,10 @@
 #   benchpod wifi-bridge update benchpod-bridge-abcdef <dir>/normal/blob-bridge.bin   # if it runs < 0.1.8
 #   benchpod wifi-bridge update benchpod-bridge-abcdef <dir>/blob-bridge.bin
 #
+# This run signs format 1 only (.sig: the HSS key is not in CI). A release bridge from 0.1.11 also wants
+# the post-quantum signature: after decrypting, add a .sig2 to each image where the HSS release key is
+# (tools/fwsign.py sign --lms-key ... --target bridge, with --version 0 for the EMC build).
+#
 # Afterwards hold the bridge's PAIR button for 3 seconds: the release image comes back. The image has
 # asset version 0, the mark of a test image. Pod firmware 4.2.1 and newer no longer relays bridge images.
 name: Sign bridge EMC image
