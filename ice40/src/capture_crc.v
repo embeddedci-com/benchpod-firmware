@@ -18,7 +18,7 @@ module capture_crc (
     input  wire        rd_la,      // no byte leaving: which stream is on crc
     output wire [15:0] crc
 );
-    reg [15:0] crc_adc, crc_la;
+    reg  [15:0] crc_adc, crc_la;
     // The byte is registered first: the writer's FIFO read mux is a long path already.
     reg        en_q = 1'b0, sel_q;
     reg [7:0]  d_q;

@@ -269,7 +269,10 @@ all: $(OUT).bin
 # fails the build (and removes the netlist) unless every dsp_counter cell came through intact.
 # synth/check_la_pads.py (v64) likewise fails it unless every LA pad is a registered-output,
 # registered-enable SB_IO (la_bank.v: a combinational pad let a hand-over glitch reach the DUT).
-SYNTH_FLAGS = -abc9 -dsp -spram -top top
+# -dffe_min_ce_use 4 (v80): no clock enable for fewer than 4 flops.  The eight cells of a tile share
+# clock, enable and reset, and v79's loop image had 286 such groups, 170 with under 5 flops, which left
+# 1340 cells unusable: 3 of 4 seeds placed, and with 80 more cells 1 of 20.  With it: 197 groups, 730.
+SYNTH_FLAGS = -abc9 -dsp -spram -dffe_min_ce_use 4 -top top
 # Yosys 0.71 ABC9 iCE40 script with extra area-flow and exact-area
 # iterations (-F 3 -A 4). Recheck the default script and wire delay on upgrades.
 SYNTH_AUX   = Makefile synth/area.abc synth/sb_mac16_keep.v synth/check_dsp.py synth/check_la_pads.py
@@ -304,14 +307,13 @@ $(OUT).bin: $(OUT).asc
 # different netlist (USE_DEEP_REPLAY), so each needs its OWN placing+clk48 seed.
 # NOTE: keep these assignments free of trailing comments — the value is compared against the
 # seed actually used, and make would keep the trailing whitespace in it.
-# v79, pinned clkdiv. First choices and fallbacks pass strict timing on
-# macOS and Linux (sweep 52124912255).
-SEED_LOOP ?= 21
-SEED_LOOP_FALLBACK ?= 17 19
-SEED_DEEP ?= 20
-SEED_DEEP_FALLBACK ?= 23 2
-SEED_EMU ?= 12
-SEED_EMU_FALLBACK ?= 10 19
+# v80, pinned clkdiv, -dffe_min_ce_use 4 (macOS sweep 1..16: loop, deep and emu place on every seed).
+SEED_LOOP ?= 6
+SEED_LOOP_FALLBACK ?= 2 10
+SEED_DEEP ?= 5
+SEED_DEEP_FALLBACK ?= 11 3
+SEED_EMU ?= 11
+SEED_EMU_FALLBACK ?= 5 4
 MULTI = $(OUT)_multi.bin
 
 # Compare per-image settings directly. Make 3.81 can see two writes
