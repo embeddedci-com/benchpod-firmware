@@ -581,7 +581,10 @@ static void capture_stuck_check(uint32_t now) {
     if (!s_stuck || heavy_or_claimed() || capture_busy()) return;
     if (pod_active() || dac_quad_outputs_in_use()) return;
     s_stuck = false;
-    static uint8_t s_in_vain;      /* reloads in a row that did not free the captures */
+    static uint8_t  s_in_vain;     /* reloads in a row that did not free the captures */
+    static uint32_t s_finished;
+    if (signal_engine_captures_finished() != s_finished) s_in_vain = 0;   /* one worked since */
+    s_finished = signal_engine_captures_finished();
     bool works = signal_engine_capture_selftest_at(BP_LOG_DEBUG, 16, NULL) == 0;
     if (!works && s_in_vain < RECOVERY_RELOADS_PER_EPISODE) {
         works = ice40_idle_reload(now) && signal_engine_capture_selftest_at(BP_LOG_DEBUG, 16, NULL) == 0;
