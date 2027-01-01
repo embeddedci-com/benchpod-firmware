@@ -170,9 +170,9 @@ static void test_power_cycle_after_a_working_stretch(void) {
     recovery_t r;
     recovery_init(&r, 0);
     r.power_cycle = true;
-    run(&r, 0, 10000, 0, 0, &resets);
+    run(&r, 0, 6000, 0, 0, &resets);
     r.worked = true;
-    tally_t t = run(&r, 10000, 150000, 10001, 0, &resets);
+    tally_t t = run(&r, 6000, 150000, 6001, 0, &resets);
     CHECK(t.reloads == 1 && t.resets == 0 && t.power == 1);
     CHECK(t.first_power == t.first_reload + RECOVERY_RELOAD_GAP_MS);
 }
