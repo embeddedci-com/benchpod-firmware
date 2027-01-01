@@ -152,7 +152,7 @@ SCPI_LIB      := ../lib/scpi-parser/libscpi
 SCPI_SRCS     := test_scpi_paced.c ../src/scpi_server.c ../src/b64url.c \
                  ../src/cmd_gate.c ../src/cmd_tier.c ../src/bp_json.c ../src/bp_errors.c ../src/adc_pool.c \
                  $(addprefix $(SCPI_LIB)/src/,error.c expression.c fifo.c ieee488.c \
-                   lexer.c minimal.c parser.c units.c utils.c)
+                   minimal.c parser.c scanner.c units.c utils.c)
 
 # OTA staging/verify (src/ota.c). It hashes with mbedTLS (the lib/stm32cube/stm32-mw-mbedtls
 # submodule), so this one suite is conditional: without the submodule checked out the rest of the
@@ -720,7 +720,7 @@ build/test_esp_part_table: $(ESPPART_SRCS)
 # -Wno-missing-field-initializers: scpi_server.c's command table omits libscpi's `tag` field.
 build/test_scpi_paced: $(SCPI_SRCS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -Wno-missing-field-initializers -I$(SCPI_LIB)/inc $(SCPI_SRCS) -lm -o $@
+	$(CC) $(CFLAGS) -Wno-missing-field-initializers -DSCPI_LINE_ENDING=LINE_ENDING_CRLF -DUSE_UNITS_POWER=0 -DUSE_UNITS_ELECTRIC=0 -I$(SCPI_LIB)/inc $(SCPI_SRCS) -lm -o $@
 
 build/test_lan_tls_pem: $(LANTLSPEM_SRCS)
 	$(CC) $(CFLAGS) $(LANTLSPEM_SRCS) -o $@

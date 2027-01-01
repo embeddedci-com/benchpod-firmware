@@ -312,7 +312,7 @@ C_SOURCES := \
 # libscpi (SCPI parser) + monocypher (Ed25519) — vendored submodules.
 SCPI := lib/scpi-parser/libscpi
 C_SOURCES += $(addprefix $(SCPI)/src/,error.c expression.c fifo.c ieee488.c \
-             lexer.c minimal.c parser.c units.c utils.c)
+             minimal.c parser.c scanner.c units.c utils.c)
 C_SOURCES += lib/monocypher/src/monocypher.c \
              lib/monocypher/src/optional/monocypher-ed25519.c
 
@@ -372,7 +372,8 @@ ESP_SLAVE_BIN := ../esp32-hosted-slave/prebuilt/esp32c3-hosted-slave-merged.bin
 MCU := -mcpu=cortex-m33 -mthumb -mfpu=fpv5-sp-d16 -mfloat-abi=hard
 
 DEFS := -DUSE_HAL_DRIVER -DSTM32H563xx -DHSE_VALUE=25000000 \
-        -DUSE_FULL_ERROR_LIST=1 -DBLAKE2_NO_UNROLLING=1 \
+        -DUSE_FULL_ERROR_LIST=1 -DSCPI_LINE_ENDING=LINE_ENDING_CRLF \
+        -DUSE_UNITS_POWER=0 -DUSE_UNITS_ELECTRIC=0 -DBLAKE2_NO_UNROLLING=1 \
         -DMBEDTLS_CONFIG_FILE='"mbedtls_bench_config.h"' \
         -DTF_PSA_CRYPTO_CONFIG_FILE='"tf_psa_crypto_bench_config.h"'
 
@@ -663,7 +664,7 @@ $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS2))): CFLAGS += -Os
 # machine, stepped by the hw worker at the UART's pace (115200 to 921600 baud); the protocol is unchanged.
 # Then (2027-01-01) the log: bp_log.c, log_ring.c, log_keep.c, per log line and per `log` command.
 COLD_OS_OBJS3 := stm32h5xx_hal_pka pka_ecc stm32h5xx_hal_rcc eth_diag \
-                 utils lexer expression units minimal ieee488 error fifo \
+                 utils scanner expression units minimal ieee488 error fifo \
                  stm32h5xx_hal_flash stm32h5xx_hal_flash_ex stm32h5xx_hal main la_pull pull_exp dap_id command_handler_prog esp_dut_flash \
                  log_ring log_keep bp_log
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS3))): CFLAGS += -Os
@@ -673,6 +674,10 @@ $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS3))): CFLAGS += -Os
 COLD_OS_OBJS4 := dut_supply vref_out j1_apply j1_profile module_power usb_cc can_timing input_alert_hw board_rev \
                  ina238 usb_serial_con usb_hid_core usb_device
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS4))): CFLAGS += -Os
+# And (2027-01-01, flash for scpi-parser 3.0): the USB device core, TinyUSB's shared helpers and the console class:
+# per transfer, a few hundred a second at full speed. The network class (ncm_device) and the FIFO copies stay -O2.
+COLD_OS_USB := usbd tusb cdc_device
+$(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_USB))): CFLAGS += -Os
 # The EMC test build's own files (never released): its page, its log and its activity loop, which steps every few ms.
 $(addprefix $(BUILD_DIR)/,emi_test.o emi_log.o emi_http.o): CFLAGS += -Os
 # And (2026-12-10, 5c-0: internal flash for the 5c executor): the Wi-Fi bridge's control-channel codec and its

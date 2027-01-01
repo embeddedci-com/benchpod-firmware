@@ -1031,6 +1031,9 @@ void scpi_dispatch_line(int conn_id, const char *line) {
        feed it plus a terminator so libscpi parses and dispatches it now. */
     SCPI_Input(&scpi_ctx, line, (int)strlen(line));
     SCPI_Input(&scpi_ctx, "\r\n", 2);
+    /* End of input: a line cut off inside a data block would otherwise wait for the rest of it and
+       take the next line, which may be another client's. Here it is an error and is dropped. */
+    SCPI_Input(&scpi_ctx, "", 0);
     if (out.active && out.conn == conn_id && out_pump() == 1) out_end();   /* the rest: scpi_poll */
 }
 

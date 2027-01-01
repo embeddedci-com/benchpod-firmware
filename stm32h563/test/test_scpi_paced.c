@@ -403,6 +403,37 @@ static int next_error(char *msg, size_t cap) {
     return code;
 }
 
+/* The parser is one for all clients. A line cut off inside a data block must not take the next
+   client's line as the rest of the block. Replies keep the CR LF ending clients got before 3.0. */
+static void test_cut_off_block_does_not_take_the_next_line(void) {
+    run_line(0, "*CLS");
+    reset_conn(4096);
+    run_line(0, "TRAC:DATA 0,#3200AAAA");      /* says 200 bytes, sends 4 */
+    K1_len = 0;
+    run_line(1, "SYST:PING?");
+    CHECK(strcmp(K1_out, "PONG\r\n") == 0);
+    CHECK(next_error(NULL, 0) != 0);           /* and the cut-off line is reported */
+    reset_conn(4096);
+    run_line(0, "*CLS");
+    run_line(0, "");                           /* an empty line is no error and has no reply */
+    CHECK(K.out_len == 0);
+    CHECK(next_error(NULL, 0) == 0);
+}
+
+/* FREQuency takes Hz, kHz and MHz; a unit that is not a frequency is refused. */
+static void test_frequency_units(void) {
+    run_line(0, "*CLS");
+    reset_conn(4096);
+    run_line(0, "FREQ 2.5 KHZ");
+    run_line(0, "FREQ?");
+    K.out[K.out_len] = '\0';
+    CHECK(atof(K.out) == 2500.0);
+    CHECK(next_error(NULL, 0) == 0);
+    run_line(0, "FREQ 5 V");
+    CHECK(next_error(NULL, 0) == -131);
+    run_line(0, "FREQ 1000");
+}
+
 /* SCPI gets the safe-mode and digital-board refusals JSON gets (it used to skip both): hardware
    commands are refused before they reach the instrument, the rest keep working. */
 static void test_safe_mode_and_digital_board(void) {
@@ -540,6 +571,8 @@ int main(void) {
     test_short_reply_unchanged();
     test_user_replays_the_capture();
     test_dac_limits_refuse_raw_output();
+    test_cut_off_block_does_not_take_the_next_line();
+    test_frequency_units();
     test_safe_mode_and_digital_board();
     test_trace_in_the_shared_pool();
     test_dual_capture_csv();

@@ -7382,7 +7382,7 @@ external LAN policy applies on Ethernet and Wi-Fi, not on the USB link.
 | Command | Parameter | Description |
 |---|---|---|
 | `[SOURce]:FUNCtion[:SHAPe] <shape>` / `?` | `SINusoid`, `SQUare`, `RAMP` or `USER` | Waveform; `USER` replays the trace |
-| `[SOURce]:FREQuency <Hz>` / `?` | > 0, unit suffixes allowed; `MIN` 1, `MAX` 1e6, `DEF` 1000 | Frequency |
+| `[SOURce]:FREQuency <Hz>` / `?` | > 0, `HZ`, `KHZ` or `MHZ` suffix allowed; `MIN` 1, `MAX` 1e6, `DEF` 1000 | Frequency |
 | `[SOURce]:VOLTage[:AMPLitude] <0-255>` / `?` | 8-bit half-scale amplitude | A level, not volts (the JSON `generate` takes volts from firmware 4.0.0; SCPI keeps the 8-bit level) |
 | `[SOURce]:VOLTage:OFFSet <0-255>` / `?` | 8-bit offset | A level, as `AMPLitude` |
 | `[SOURce]:SRATe <MHz>` / `?` | ≥ 0; `0` = auto | DAC sample clock, also the `USER` replay rate |
@@ -7431,6 +7431,16 @@ external LAN policy applies on Ethernet and Wi-Fi, not on the USB link.
 | `-300 Device specific error` | `DIGital:STEP` while a step train is running |
 | `-310 System error` | The device identity is not available |
 | Other libscpi codes | Malformed input, for example `-113 Undefined header` |
+
+After firmware 4.3.0 the parser follows IEEE 488.2 more strictly (libscpi 3.0):
+
+- Syntax errors have specific codes, for example `-103 Invalid separator` or `-121 Invalid character in number`,
+  where most were `-101` or `-102` before.
+- Whole-number parameters are rounded instead of cut off (`2.6` is 3) and take an exponent (`1e2` is 100). A number
+  too big for its type is `-222`.
+- A unit that is not a frequency (`FREQ 5 V`) is `-131 Invalid suffix`. It was ignored before.
+- An empty command (`;;`, or a `;` at the start or end of the line) is `-102 Syntax error`.
+- Exponents in replies have a capital `E`. Replies still end with CR LF.
 
 ---
 

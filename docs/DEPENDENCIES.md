@@ -7,21 +7,25 @@ Dependabot (`.github/dependabot.yml`) checks the git submodules monthly, the wor
 weekly and the calibration scripts' Python requirements monthly. It opens security updates on its
 own. A submodule bump needs a firmware build, the host tests and a bench run before it merges.
 
+Pin releases, not the newest commit: Dependabot follows a library's main branch, so before taking its
+PR look for a release tag and pin that (the newest patch of the LTS line where we follow one). The HAL is the
+exception, see its row.
+
 ## Firmware libraries (git submodules, seen by Dependabot)
 
 | Library | Path | Pinned at | Notes |
 |---|---|---|---|
-| STM32H5 HAL | `stm32h563/lib/stm32cube/stm32h5xx_hal_driver` | v1.7.0+18 (`d38485c`) | 17 untagged commits past the one STM32CubeH5 v1.7.0 pins (`56e28db`), for the Ethernet fixes (receive descriptor race, RMII at 10 Mbit/s). Go back to a commit a STM32CubeH5 release pins when one includes them. |
+| STM32H5 HAL | `stm32h563/lib/stm32cube/stm32h5xx_hal_driver` | v1.7.0+19 (`0970b7c`) | 18 untagged commits past the one STM32CubeH5 v1.7.0 pins (`56e28db`), for the Ethernet fixes (receive descriptor race, RMII at 10 Mbit/s). Go back to a commit a STM32CubeH5 release pins when one includes them. |
 | CMSIS device (STM32H5) | `stm32h563/lib/stm32cube/cmsis_device_h5` | v1.7.0 (`884b8dc`) | The commit STM32CubeH5 v1.7.0 pins. |
 | CMSIS core | `stm32h563/lib/stm32cube/cmsis_core` | v5.9.0_20250520 | `Include/` is byte-identical to STM32CubeH5 v1.6.0's and v1.7.0's `Drivers/CMSIS/Include` (Core 5.6). Dependabot ignores it: bump it by hand with the HAL. |
 | LAN8742 PHY driver | `stm32h563/lib/stm32cube/stm32-lan8742` | v1.0.4 (`9f365d0`) | The commit STM32CubeH5 v1.6.0 and v1.7.0 pin. |
 | Mbed TLS | `stm32h563/lib/stm32cube/stm32-mw-mbedtls` | v4.1.2 (LTS until March 2029) plus our commits: our fork [embeddedci-com/mbedtls](https://github.com/embeddedci-com/mbedtls), branch `embeddedci-4.1.2`. TF-PSA-Crypto is its unchanged submodule | TLS for the cloud link and the LAN TLS server, SHA-256 for OTA and blobs. What they do: [mbedtls4.md](design/mbedtls4.md). Dependabot ignores this one. For a new 4.1.x: rebase them on its tag as `embeddedci-<version>`, run `stm32h563/tools/gen_mbedtls4.sh` and the host tests, then bench it. |
 | mlkem-native | `stm32h563/lib/mlkem-native` | v2.1.0 | ML-KEM-768 for the TLS key exchange (`src/mlkem768.c`). Apache-2.0, ISC or MIT. |
-| FreeRTOS kernel | `stm32h563/lib/FreeRTOS-Kernel` | `c47de1b` (main) | Port `GCC/ARM_CM33_NTZ`. |
-| lwIP (ST package) | `stm32h563/lib/stm32_mw_lwip` | v2.2.1_20250804 | Patched altcp TLS glue lives in `src/altcp_tls_bp/`. Dependabot ignores it: ST publishes 2.1.x and 2.2.x releases on the same branch, so the newest commit can be a downgrade (`a2e5da4` is 2.1.2). Bump it by hand. v2.2.1_20260817 changes only `system/OS/sys_arch.c`, which we do not build. |
-| TinyUSB | `stm32h563/lib/tinyusb` | `55ed782` (master) | CDC + NCM device. |
-| scpi-parser | `stm32h563/lib/scpi-parser` | `8866159` | |
-| Monocypher | `stm32h563/lib/monocypher` | 4.0.3+ (`ab2b16d`) | Ed25519 firmware and blob signatures. |
+| FreeRTOS kernel | `stm32h563/lib/FreeRTOS-Kernel` | V11.3.4 | Port `GCC/ARM_CM33_NTZ`. The newest release of the 11.3 line. FreeRTOS LTS 202604 (until April 2028) is on that line too; its latest patch pins V11.3.1, older than the fixes here. |
+| lwIP (ST package) | `stm32h563/lib/stm32_mw_lwip` | v2.2.1_20260817 | Patched altcp TLS glue lives in `src/altcp_tls_bp/`. Dependabot ignores it: ST publishes 2.1.x and 2.2.x releases on the same branch, so the newest commit can be a downgrade (`a2e5da4` is 2.1.2). Bump it by hand. |
+| TinyUSB | `stm32h563/lib/tinyusb` | 0.22.0 | CDC + NCM device; host with CDC, MSC and HID. |
+| scpi-parser | `stm32h563/lib/scpi-parser` | v3.0.0 | Options in the Makefile's `DEFS` (`SCPI_LINE_ENDING`, `USE_UNITS_*`): the library and our code need the same ones. |
+| Monocypher | `stm32h563/lib/monocypher` | 4.0.3 | Ed25519 firmware and blob signatures. |
 
 Until firmware 3.9.6 the HAL, CMSIS, LAN8742 and mbedTLS came from a separate STM32CubeH5 v1.6.0
 checkout (`CUBE=`), which Dependabot could not see. `STM32CUBE=<dir>` still points the build at
