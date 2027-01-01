@@ -987,7 +987,7 @@ fetch:
 	@echo "==> OK: $(ESP_SLAVE_BIN)"
 
 .PHONY: all flash flash-dfu flash-dfu-code clean help test fetch
-all: check-uid $(GEN_BLOB_MANIFEST) $(BUILD_DIR)/$(TARGET).elf $(BUILD_DIR)/$(TARGET).hex \
+all: check-uid check-printf $(GEN_BLOB_MANIFEST) $(BUILD_DIR)/$(TARGET).elf $(BUILD_DIR)/$(TARGET).hex \
      $(BUILD_DIR)/$(TARGET).bin $(BUILD_DIR)/$(TARGET).syms $(SIGNED_OUT)
 
 # The unique-ID area must be read as whole words (a byte read is a bus fault on the H5 and
@@ -996,6 +996,14 @@ all: check-uid $(GEN_BLOB_MANIFEST) $(BUILD_DIR)/$(TARGET).elf $(BUILD_DIR)/$(TA
 check-uid:
 	@if grep -rn 'UID_BASE' src port bsp | grep -v '^src/board_uid.h:' ; then \
 	  echo 'check-uid: read the unique ID through board_uid_words() (src/board_uid.h), never UID_BASE directly' >&2; \
+	  exit 1; \
+	fi
+
+# newlib-nano's printf has no %f, %g or %e: the number is missing on the pod, and host tests do not see it.
+.PHONY: check-printf
+check-printf:
+	@if grep -nE '^[^*]*"[^"]*[^%"]%[-+0 ]*[0-9]*(\.[0-9]+)?l?[fFgGeE]' src/*.c port/*.c | grep -vE ':[0-9]+: *(/\*|\*|old )' ; then \
+	  echo 'check-printf: print an integer (mV, Hz, us) or use seq_fmt_num; newlib-nano prints no decimals' >&2; \
 	  exit 1; \
 	fi
 

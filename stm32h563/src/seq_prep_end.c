@@ -560,8 +560,8 @@ static int cap_step_plan(seq_run_t *r, seq_err_t *e)
             const bool la = c->la_n < c->la_want;
             const uint32_t div = la ? c->la_div : c->adc_div;
             const double fit = (double)SEQ_CAP_CLK_HZ / (double)div * (double)(la ? c->la_n : c->adc_n) / (double)(la ? c->la_want : c->adc_want);
-            const double win_ms = ((double)c->pre_ns + (double)c->body_end_ns + (double)c->post_us * 1000.0) / 1e6;
-            snprintf(m, sizeof(m), "capture: the %s window of %.3f ms does not fit the sample memory at %lu S/s: %lu S/s or less fits", la ? "LA" : "ADC", win_ms,
+            const unsigned long win_us = (unsigned long)(((double)c->pre_ns + (double)c->body_end_ns) / 1e3 + (double)c->post_us + 0.5);   /* newlib-nano's printf has no %f */
+            snprintf(m, sizeof(m), "capture: the %s window of %lu.%03lu ms does not fit the sample memory at %lu S/s: %lu S/s or less fits", la ? "LA" : "ADC", win_us / 1000u, win_us % 1000u,
                      (unsigned long)(SEQ_CAP_CLK_HZ / div), (unsigned long)fit);
             snprintf(fix, sizeof(fix), "%s=%lu, or a shorter %s", la ? "rate_hz" : "adc_rate_hz", (unsigned long)fit, c->trig ? "timeout or post" : "pre or post");
             return cap_refuse(e, cs, (int)c->cstep, "memory", m, fix);
