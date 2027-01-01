@@ -76,7 +76,7 @@ static bool scpi_line_blocked_by_lease(int conn_id, const char *line) {
     lease_local_view_t v;
     const bool local = lease_local_get(conn_id, now, &v) && !v.mine;
     if (!(cloud || local) || !cmd_gate_scpi_line_writes(line)) return false;
-    LOG_D("[cmd] SCPI \"%s\" refused: %s holds the pod\n", line, cloud ? "a cloud job" : v.holder);
+    LOG_TRACE("[cmd] SCPI \"%s\" refused: %s holds the pod\n", line, cloud ? "a cloud job" : v.holder);
     return true;
 }
 

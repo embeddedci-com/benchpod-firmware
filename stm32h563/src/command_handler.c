@@ -91,7 +91,7 @@ void (send_ok_str)(int conn_id, const char *payload_json) {
        otherwise flood the console with identical ok lines (the "<-" side is
        already suppressed via cmd_is_noisy_poll). */
     if (strcmp(payload_json, "\"pong\"") != 0)
-        LOG_D("[cmd] -> ok  data=%s\n", payload_json);
+        LOG_TRACE("[cmd] -> ok  data=%s\n", payload_json);
     if (!bp_emit_ok(&e)) {
         /* Payload didn't fit the fixed reply buffer — send a structured error
            rather than a truncated (malformed) ok.  Handlers whose payload can be
@@ -116,7 +116,7 @@ void send_ok_large(int conn_id, const char *payload_json) {
     memcpy(resp, head, sizeof(head) - 1u);
     memcpy(resp + sizeof(head) - 1u, payload_json, n);
     memcpy(resp + total - 2u, "}\n", 3u);
-    LOG_D("[cmd] -> ok  data=%s\n", payload_json);
+    LOG_TRACE("[cmd] -> ok  data=%s\n", payload_json);
     if (at_send_data(conn_id, (const uint8_t *)resp, total) != 0) at_close_connection(conn_id);
     vPortFree(resp);
 }
@@ -134,7 +134,7 @@ _Static_assert(CH_ERR_RESP_MAX > LA_PINS_ERR_MAX, "error reply must outgrow its 
 void bp_error_send(int conn_id, bp_errcode_t code, const bp_err_arg_t *args, size_t n) {
     char resp[CH_ERR_RESP_MAX];
     size_t len = bp_error_format(resp, sizeof(resp), code, args, n);
-    LOG_D("[cmd] -> error %s", resp);
+    LOG_TRACE("[cmd] -> error %s", resp);
     if (len == 0) return;   /* cannot happen with CH_ERR_RESP_MAX; the format keeps the code */
     if (at_send_data(conn_id, (const uint8_t *)resp, len) != 0) {
         at_close_connection(conn_id);
@@ -159,7 +159,7 @@ void send_error(int conn_id, const char *message) {
         bp_emit_init(&e, resp, sizeof(resp));
         bp_emit_raw(&e, "{\"status\":\"error\",\"message\":\"error message too long\"}\n");
     }
-    LOG_D("[cmd] -> error: %s\n", message);
+    LOG_TRACE("[cmd] -> error: %s\n", message);
     if (at_send_data(conn_id, (const uint8_t *)resp, bp_emit_len(&e)) != 0) {
         at_close_connection(conn_id);
     }

@@ -662,7 +662,7 @@ void esp_wifi_ctrl_init(void) {
         log_printf("[wifi] no ESP32-C3 on this board: built-in Wi-Fi off\n");
         return;
     }
-    if (s_configured) log_printf("[wifi] configured for SSID \"%s\"\n", s_cfg.ssid);
+    if (s_configured) log_printf("[wifi] configured\n");
     else              log_printf("[wifi] no SSID configured — Wi-Fi disabled\n");
 }
 

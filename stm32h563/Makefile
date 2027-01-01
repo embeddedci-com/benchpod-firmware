@@ -508,8 +508,8 @@ endif
 HEAP_KB := 282
 # TLS 1.3's PSA state is static RAM, and the main stack (main() before the scheduler, then every
 # interrupt) is what static RAM leaves: 1 KB of heap goes to it so it keeps the 4 KB the linker
-# script asks for (_Min_Stack_Size; 3,120 B left USB dead). The two 1 KB log rings that survive a
-# reset (log_keep.c, .noinit) take 2 KB more.
+# script asks for (_Min_Stack_Size; 3,120 B left USB dead). The two log rings that survive a
+# reset (log_keep.c, .noinit) take 2 KB more; they grew from 1 to 3 KB each on newlib's heap room.
 HEAP_KB := $(shell expr $(HEAP_KB) - 3)
 ifeq ($(EMI_TEST),1)
 # The EMI build's own static RAM left the log rings 88 bytes over the limit.
@@ -637,9 +637,11 @@ $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS2))): CFLAGS += -Os
 # I2C bound), the DAP's target identification and the pin programmers' command layer.
 # Then (2026-12-10, flash for sequence tasks) esp_dut_flash.c -0.4 KB: the ESP32 DUT flash's glue and state
 # machine, stepped by the hw worker at the UART's pace (115200 to 921600 baud); the protocol is unchanged.
+# Then (2027-01-01) the log: bp_log.c, log_ring.c, log_keep.c, per log line and per `log` command.
 COLD_OS_OBJS3 := stm32h5xx_hal_pka pka_ecc stm32h5xx_hal_rcc eth_diag \
                  utils lexer expression units minimal ieee488 error fifo \
-                 stm32h5xx_hal_flash stm32h5xx_hal_flash_ex stm32h5xx_hal main la_pull pull_exp dap_id command_handler_prog esp_dut_flash
+                 stm32h5xx_hal_flash stm32h5xx_hal_flash_ex stm32h5xx_hal main la_pull pull_exp dap_id command_handler_prog esp_dut_flash \
+                 log_ring log_keep bp_log
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS3))): CFLAGS += -Os
 # And (2026-12-27, for the failed-transfer handling): the J1 supplies, reference, profile and setup, module power, the
 # USB-C reading, CAN bit timing, the input alert and the board revision straps: per command or a slow poll. The current

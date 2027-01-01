@@ -451,13 +451,13 @@ void esp_uart_monitor(uint32_t ms)
         if (c < 0) { sleep_ms_rtos(1); continue; }
         if (c == '\n' || li >= (int)sizeof(line) - 1) {
             line[li] = '\0';
-            if (li) log_printf("[c3] %s\n", line);
+            if (li) log_reply("[c3] %s\n", line);
             li = 0;
         } else if (c != '\r') {
             line[li++] = (c >= 32 && c < 127) ? (char)c : '.';
         }
     }
-    if (li) { line[li] = '\0'; log_printf("[c3] %s\n", line); }
+    if (li) { line[li] = '\0'; log_reply("[c3] %s\n", line); }
     log_printf("[esp-mon] done\n");
     uart_deinit();
 }

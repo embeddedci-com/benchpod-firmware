@@ -382,6 +382,7 @@ Commands that send several packets or switch the connection to raw bytes need a 
 | `loader_update` | T3 | Check, or write, the boot loader of the running release over the running loader (new keys, fixes) | object | no |
 | `lan_policy` | T0/T2 | Read or set what the LAN API may do | object | no |
 | `usb_network` | T0/T2 | Read, or over the USB link set, the USB network adapter setting | object | no |
+| `log` | T0 | The pod's recent log, a page at a time | object | no |
 | `log_level` | T0 | Read or set the console log level | object | no |
 | `lan_tls` | T0/T2 | The LAN API's TLS certificate (port 8443) and the HTTPS-only setting | object | no |
 | `lan_clients` | T0/T2 | List, pair or remove the computers paired for the LAN API (changes over the USB link or the cloud) | object | no |
@@ -2078,7 +2079,7 @@ Older firmware answers `BP0002` (unknown command): read them from its `status` t
 | `vdda_mv` | integer | The MCU analog supply in millivolts, measured against the internal reference every 2 s. Absent until the first reading. |
 | `pvd`, `pvd_trips` | boolean, integer | The MCU's VDD detector (PVD level 6): `pvd` is `true` while VDD is under its threshold, `pvd_trips` counts the trips since boot. It trips when VDD falls under 2.76 V (2.69 to 2.83 V) and clears at 2.86 V (2.78 to 2.94 V); firmware up to 4.0.10 called this 2.85 V. From firmware 4.0.11 an interrupt counts the trips, so short dips count too; before, only a dip that lasted until the next poll did. The console `status` shows temperature, `vdda_mv` and the detector on its `power` line. |
 | `vdd` | object | Sags of the pod's 3.3 V supply (firmware 4.0.11+), see [Supply sags](#supply-sags-vdd). |
-| `crash_log` | string | Only after a crash or watchdog reset: the last log lines the pod wrote before it (up to 256 bytes, whole lines, newest last). The pod keeps about 1 KB of log text in RAM across a reset (not in flash; a power cut loses it), and only that boot's lines; a clean reboot drops it. The console `status` prints all of it under `log`. |
+| `crash_log` | string | Only after a crash or watchdog reset: the last log lines the pod wrote before it (up to 256 bytes, whole lines, newest last). The pod keeps about 3 KB of log text (1 KB up to 4.2.9) in RAM across a reset (not in flash; a power cut loses it), and only that boot's lines; a clean reboot drops it. The console `status` prints all of it under `log`, and [`log`](#log--the-recent-log) with `"boot":"prev"` returns it. |
 | `board_rev2_mv` | integer | The second revision strap in millivolts. Only on boards whose first strap reads the digital v4 band (firmware 3.10.13+); absent on every older board. |
 
 #### Supply sags (`vdd`)
@@ -7809,6 +7810,46 @@ get `BP0043` (`setting_device_only`, setting `usb_network`); reading works
 everywhere. The reply comes first; the pod re-enumerates about 0.4 s later. Stored Wi-Fi
 credentials also turn the adapter off (status `usb.off_reason`).
 
+### `log` — the recent log
+
+Firmware after 4.2.9 (feature `pod_log`).
+
+```json
+{"cmd":"log"}
+{"cmd":"log","from":768}
+{"cmd":"log","boot":"prev"}
+```
+
+```json
+{"status":"ok","data":{"from":0,"next":768,"end":2110,"uptime_s":86,"prev":false,
+ "text":"0.0 ========================================\n0.0   bench-pod-firmware v4.2.9\n..."}}
+```
+
+The last 3 KB or so of what the pod logged since it started, for a support question without a
+serial console. A newer line pushes the oldest out. Each message starts with the pod's uptime
+in seconds, which the USB console does not show; a message of several lines has it once. The [log level](#log_level--the-console-log-level)
+decides what is logged.
+
+| Field | Description |
+|---|---|
+| `text` | One page, up to 768 bytes. A page can end inside a line: join the pages. |
+| `from`, `next`, `end` | Positions in bytes logged since the pod started: where this page starts, where the next one does, and the end of the log. Ask again with `from` set to `next` until `next` equals `end`. |
+| `uptime_s` | The pod's uptime now, to turn the line times into clock times. |
+| `prev` | The pod crashed or its watchdog restarted it, and the log from before that is still there. |
+
+- `from`: a position. One that is already pushed out, or past the end (the pod restarted since),
+  starts at the oldest line; `from` in the reply says where it did.
+- `boot`: `"prev"` reads the log of the boot before the crash, with positions of its own from 0.
+  Empty when `prev` is `false`. It is in RAM: a power cut or a clean reboot drops it.
+
+It reads only (T0), works in safe mode and during a capture, and does not log itself. Over the LAN
+it needs a [paired computer](#lan_clients--paired-computers) (`BP0081`); USB and the cloud do not.
+
+**What the log contains.** Versions, self-test results, IP addresses, the cloud host and device ID,
+the pod's public key, the fingerprint of its TLS certificate, the MAC address of a Wi-Fi bridge,
+wiring profile names, the analog module's serial number, and errors. It never has Wi-Fi names, passwords, the
+proxy's address or login, tokens, private keys, or the text of commands and replies.
+
 ### `log_level` — the console log level
 
 Firmware 3.10.13+ (feature `log_level`).
@@ -7827,7 +7868,7 @@ default) or `debug`. The levels and what each prints are in [Log
 levels](usb-serial-interface.md#log-levels); `debug` adds the per-command trace (`[cmd] <- ...`,
 `[cmd] -> ok ...`) and the retry detail of the cloud, Wi-Fi and DHCP loops. Errors always print.
 The setting is stored on the pod (it survives a reboot and a firmware update) and is the same one
-as the console's `log` command. It changes only console output, so every connection may read and
+as the console's `log` command. It changes only console output and what [`log`](#log--the-recent-log) keeps, so every connection may read and
 set it (T0). Another value gets `log_level: set must be error, warn, info or debug`.
 
 ### `lan_clients` — paired computers

@@ -71,6 +71,13 @@ ECDSA verify it replaces) and 40 B more static RAM (the PKA handle and lock). `P
 `pka-selftest` command) adds 5 KB (about 3 KB linked) to either build; since 2026-11-30 it is off
 by default in development builds too. `PKA=0` builds the same image as before.
 
+**The `log` command (2027-01-01, `log_ring.c`, `log_keep.c`, `handle_log`):** on main `7f682849`, 584 B
+of flash in a release build (31,328 to 30,744 B left) with the log files and `bp_log.c` at `-Os`, and
+4,104 B of static RAM: the two log rings went from 1 to 3 KB. That RAM comes from what newlib's heap may
+grow into (the link-time figure below), not from the FreeRTOS heap. A reply takes 2.5 KB of the FreeRTOS
+heap for the length of the command. Not in the PSRAM (captures own it) or an XIP image (a session refuses
+captures, and the log must be readable during one).
+
 **The 3.3 V sag record (2026-12-01, `vdd_sag.c`, `die_health.c`):** on main `f4fccc82`, 1,912 B of
 flash in a release build (46,300 to 44,388 B left against the 24 KB floor; 1,920 B in a dev build,
 33,268 to 31,348 B) and 80 B of static RAM: 48 B of `.bss` and 32 B of `.noinit` (2,336 to 2,368 B).
@@ -328,11 +335,11 @@ sessions and a deep capture at once.
    (a reply that met a full buffer is resent from the poll) and `msg`. More of the same: the
    1.8 KB reply buffers of `command_handler_net.c` and `command_handler_ota.c` (hw worker) could
    join the SPI union; `command_handler_transport.c line_asm` (12.6 KB) is per connection, not shareable.
-6. **The `.noinit` log rings (2.3 KB) in the backup SRAM: not done.** Open questions that need the
+6. **The `.noinit` log rings (6.4 KB) in the backup SRAM (4 KB, so one of the two): not done.** Open questions that need the
    reference manual and a bench: whether the backup SRAM is readable after a reset without VBAT
    (VBAT may be unconnected), how `RCC_AHB1ENR.BKPRAMEN` and `PWR_DBPCR.DBP` are set before
    `log_keep_boot()` runs, and what a read of never-written backup SRAM does if its ECC is on. It
-   frees 2.3 KB and risks a fault in the first instructions of every boot.
+   frees 3 KB and risks a fault in the first instructions of every boot.
 7. **Other fixed buffers.** Sized for the worst concurrent case; review each before shrinking.
 
 The FreeRTOS heap is what features normally grow into. Room taken from a static pool can be

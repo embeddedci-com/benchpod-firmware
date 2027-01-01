@@ -133,7 +133,7 @@ void cloud_extras_load(void) {
     }
     if (s_ca || s_proxy.host[0])
         LOG_I("[cloud] company CA %s, proxy %s\n", s_ca ? "installed" : (s_ca_error ? s_ca_error : "none"),
-              s_proxy.host[0] ? s_proxy.host : "none");
+              s_proxy.host[0] ? "set" : "none");
     s_ready = true;
 }
 
@@ -315,7 +315,7 @@ const char *cloud_extras_proxy_set(const char *spec, const char *user, const cha
     taskENTER_CRITICAL();
     s_proxy = p;
     taskEXIT_CRITICAL();
-    LOG_I("[cloud] proxy %s%s: reconnecting\n", p.host[0] ? "set to " : "cleared", p.host);
+    LOG_I("[cloud] proxy %s: reconnecting\n", p.host[0] ? "set" : "cleared");
     /* After the reply: this command may have come in over the link being reloaded. */
     net_cloud_reload_after_reply();
     return NULL;

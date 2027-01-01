@@ -29,6 +29,9 @@ void console_io_write_text(const char *ptr, size_t len) {
     s_out[s_out_len] = '\0';
     s_writes++;
 }
+/* log_keep.c: what the downloadable log would get. */
+static char s_kept[4096];
+void log_keep_add(const char *text, size_t n) { strncat(s_kept, text, n); }
 static uint32_t s_now;
 uint32_t HAL_GetTick(void) { return s_now; }
 void *pvPortMalloc(size_t size) { s_allocs++; return s_alloc_fails ? NULL : malloc(size); }
@@ -109,6 +112,21 @@ static void test_level_gate(void) {
     log_set_level(BP_LOG_INFO);
 }
 
+/* Payloads and command text reach the console at debug level, and never the log users download. */
+static void test_trace_is_console_only(void) {
+    log_set_level(BP_LOG_DEBUG);
+    reset(); s_kept[0] = '\0';
+    LOG_TRACE("[cmd] -> ok  data=%s\n", "{\"ssid\":\"home\"}");
+    LOG_REPLY("[c3] boot text\n");
+    LOG_D("[cmd] <- \"wifi_scan\"\n");
+    CHECK(strstr(s_out, "home") != NULL);
+    CHECK(strcmp(s_kept, "[cmd] <- \"wifi_scan\"\n") == 0);
+    log_set_level(BP_LOG_INFO);
+    reset(); s_kept[0] = '\0';
+    LOG_TRACE("[cmd] -> ok  data=x\n");
+    CHECK(s_out_len == 0 && s_kept[0] == '\0');
+}
+
 /* The repeat helpers: first failure, quiet, "still failing" a minute later, recovery once. */
 static void test_repeat_helpers(void) {
     log_set_level(BP_LOG_INFO);
@@ -136,6 +154,7 @@ static void test_repeat_helpers(void) {
 
 int main(void) {
     test_level_gate();
+    test_trace_is_console_only();
     test_repeat_helpers();
     test_short_message_one_write();
     test_long_message_from_heap();

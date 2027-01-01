@@ -44,6 +44,7 @@
     "sig_policy": "T0",
     "lan_policy": "T0",
     "usb_network": "T0",
+    "log": "T0",
     "log_level": "T0",
     "module": "T0",
     "cloud_ca": "T0",
@@ -289,6 +290,10 @@
     },
     {
       "line": "{\"cmd\":\"usb_network\"}",
+      "tier": "T0"
+    },
+    {
+      "line": "{\"cmd\":\"log\",\"boot\":\"prev\"}",
       "tier": "T0"
     },
     {
