@@ -9,6 +9,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import fault_run                                    # noqa: E402
 from fault_run import flash_writes, judge, outage, positive, table  # noqa: E402
 from pod import Api, LineBuffer, ramp_error         # noqa: E402
 from scenarios import SCENARIOS                     # noqa: E402
@@ -17,7 +18,7 @@ from scenarios import SCENARIOS                     # noqa: E402
 def record(**kw):
     r = {"scenario": "x", "test": "1", "title": "X", "build": "normal", "wrong_data": 0, "effect_seen": True,
          "good_s": 5.0, "refused": 0, "comms_lost_s": None, "comms_back_s": None, "flash_writes": 0,
-         "safe_mode": "", "person": False, "detected_s": 1.0, "reset_cause": None, "failures": []}
+         "safe_mode": "", "unstable": "", "missing": [], "person": False, "detected_s": 1.0, "reset_cause": None, "failures": []}
     return {**r, **kw}
 
 
@@ -74,12 +75,45 @@ class Outage(unittest.TestCase):
         self.assertEqual(outage([(0.5, False), (2, True)], 1), (None, None))   # before the fault
 
 
+class Lasts(unittest.TestCase):
+    def setUp(self):
+        self.sleep, fault_run.time.sleep = fault_run.time.sleep, lambda s: None
+
+    def tearDown(self):
+        fault_run.time.sleep = self.sleep
+
+    def test_lasts(self):
+        r = fault_run.Runner(None, None, "normal", 60)
+        r.probe, r.boot = lambda what, give_up: ("good", ""), lambda timeout=2.0: ("a", 20.0, True)
+        limits = fault_run.STABLE_S, fault_run.STABLE_CAPTURES
+        fault_run.STABLE_S = 0.05
+        try:
+            for none, want in ((True, ""), (None, "a fault is still active")):
+                r.con = type("C", (), {"command": lambda *a, none=none: none, "link_events": lambda *a: []})()
+                self.assertEqual(r.stable(type("S", (), {"probe": "capture"})), want)
+        finally:
+            fault_run.STABLE_S, fault_run.STABLE_CAPTURES = limits
+
+    def test_fails_again(self):
+        # The time limit of the watch is 3 x STABLE_S: give it some.
+        r = fault_run.Runner(None, None, "normal", 60)
+        r.con = type("C", (), {"command": lambda *a: True, "link_events": lambda *a: []})()
+        for verdicts, boots, probe, word in ((["good", "refused"], "aaaa", "capture", "refused"),
+                                             (["good", "good"], "aab", "capture", "restarted again"),
+                                             (["good"], "aaaa", "ethernet", "silent")):
+            v, b = iter(verdicts), iter(boots)
+            r.probe = lambda what, give_up, v=v: (next(v), "") if what == "capture" else ("silent", "")
+            r.boot = lambda timeout=2.0, b=b: (next(b), 20.0, True)
+            self.assertIn(word, r.stable(type("S", (), {"probe": probe})))
+
+
 class Judge(unittest.TestCase):
     def test_recovers(self):
         self.assertEqual(judge("recovers", record(), 60), [])
         for kw, word in (({"good_s": None}, "did not recover"), ({"good_s": 61.0}, "only after"),
                          ({"wrong_data": 2}, "wrong data"), ({"effect_seen": False}, "no visible effect"),
-                         ({"flash_writes": 1}, "flash"), ({"person": True}, "person"),
+                         ({"flash_writes": 1}, "flash"), ({"unstable": "silent after 2.0 s"}, "did not last"),
+                         ({"missing": ["hang-hw: hanging"]}, "proof"), ({"person": True}, "person"),
                          ({"safe_mode": "2 failed boots", "good_s": None}, "safe mode")):
             bad = judge("recovers", record(**kw), 60)
             self.assertEqual(len(bad), 1, (kw, bad))
