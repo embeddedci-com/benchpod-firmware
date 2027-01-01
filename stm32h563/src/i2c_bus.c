@@ -119,22 +119,32 @@ static bool bus_clk_enabled(i2c_ctx_t *b)
 }
 
 #if defined(BENCHPOD_FAULT_INJECTION)
-/* As a chip that an ESD hit left in the middle of a byte: SDA low, whatever the master does. */
-void i2c_bus_fault_hold_sda(bool low)
+static void fault_hold(void (*set)(void *, bool), uint16_t pin, GPIO_TypeDef *port, bool low)
 {
     i2c_ctx_t *b = &s_bus[I2C_BUS_MAIN];
     GPIO_InitTypeDef gp = {0};
     bus_gpio_clk_enable(b);
-    bc_set_sda(b, !low);
+    set(b, !low);
     gp.Mode = low ? GPIO_MODE_OUTPUT_OD : GPIO_MODE_AF_OD;
     gp.Pull = GPIO_NOPULL;
     gp.Speed = GPIO_SPEED_FREQ_LOW;
     gp.Alternate = b->af;
-    gp.Pin = b->sda_pin;
-    HAL_GPIO_Init(b->sda_port, &gp);
+    gp.Pin = pin;
+    HAL_GPIO_Init(port, &gp);
+}
+/* As a chip that an ESD hit left in the middle of a byte: SDA low, whatever the master does. */
+void i2c_bus_fault_hold_sda(bool low)
+{
+    fault_hold(bc_set_sda, s_bus[I2C_BUS_MAIN].sda_pin, s_bus[I2C_BUS_MAIN].sda_port, low);
+}
+/* As a chip that hangs while it stretches the clock. */
+void i2c_bus_fault_hold_scl(bool low)
+{
+    fault_hold(bc_set_scl, s_bus[I2C_BUS_MAIN].scl_pin, s_bus[I2C_BUS_MAIN].scl_port, low);
 }
 #else
 static inline void i2c_bus_fault_hold_sda(bool low) { (void)low; }
+static inline void i2c_bus_fault_hold_scl(bool low) { (void)low; }
 #endif
 
 /* Take the pins from the peripheral, run the bus clear on them as open-drain
@@ -151,6 +161,7 @@ static int i2c_bus_clear_pins(i2c_ctx_t *b)
     int rc = i2c_busclear_run(&io);
     i2c_pins_mode(b, GPIO_MODE_AF_OD);
     if (b->inst == PWR_I2C && fi_on(FI_I2C_STUCK)) i2c_bus_fault_hold_sda(true);
+    if (b->inst == PWR_I2C && fi_on(FI_I2C_SCL)) i2c_bus_fault_hold_scl(true);
     b->clear_count++;
     b->clear_last_rc = rc;
     b->clear_log_pending = true;
