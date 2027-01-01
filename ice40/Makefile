@@ -307,11 +307,12 @@ $(OUT).bin: $(OUT).asc
 # different netlist (USE_DEEP_REPLAY), so each needs its OWN placing+clk48 seed.
 # NOTE: keep these assignments free of trailing comments — the value is compared against the
 # seed actually used, and make would keep the trailing whitespace in it.
-# v80, pinned clkdiv, -dffe_min_ce_use 4 (macOS sweep 1..16: loop, deep and emu place on every seed).
+# v80, pinned clkdiv, -dffe_min_ce_use 4. First choices and fallbacks pass strict timing on
+# macOS and Linux (sweep 53187893286), where every seed 1..16 of all three images places.
 SEED_LOOP ?= 6
 SEED_LOOP_FALLBACK ?= 2 10
 SEED_DEEP ?= 5
-SEED_DEEP_FALLBACK ?= 11 3
+SEED_DEEP_FALLBACK ?= 3 6
 SEED_EMU ?= 11
 SEED_EMU_FALLBACK ?= 5 4
 MULTI = $(OUT)_multi.bin
