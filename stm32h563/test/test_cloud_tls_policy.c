@@ -20,13 +20,17 @@
 #include <string.h>
 #include <time.h>
 #include <sys/time.h>
-#include "mbedtls/ctr_drbg.h"
-#include "mbedtls/entropy.h"
+#include "mbedtls_test_keys.h"
+#include "unknown_cert.h"
+#include "../src/tls13_hs_free.h"
+#include "../src/lan_key_kind.h"
+#include "../src/lan_cert.h"
+#include "mbedtls/ecp.h"
+#include "mbedtls/private/pk_private.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/ssl.h"
 #include "mbedtls/x509_crt.h"
 #include "mbedtls/sha256.h"
-#include "mbedtls/bignum.h"
 #if defined(MBEDTLS_PSA_CRYPTO_C)
 #include "psa/crypto.h"
 #endif
@@ -46,8 +50,6 @@ mbedtls_ms_time_t mbedtls_ms_time(void) {
     struct timeval tv; gettimeofday(&tv, NULL); return (mbedtls_ms_time_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
 }
 
-static mbedtls_ctr_drbg_context drbg;
-static mbedtls_entropy_context ent;
 
 /* A throwaway RSA-2048 test key (openssl genrsa), used for every RSA certificate below. */
 static const char rsa_key_pem[] =
@@ -86,37 +88,34 @@ typedef struct {
 } ident_t;
 
 static void gen_ec(mbedtls_pk_context *k, mbedtls_ecp_group_id g) {
-    mbedtls_pk_init(k);
-    mbedtls_pk_setup(k, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY));
-    CHECK(mbedtls_ecp_gen_key(g, mbedtls_pk_ec(*k), mbedtls_ctr_drbg_random, &drbg) == 0, "ec keygen");
+    CHECK(test_gen_ec(k, g == MBEDTLS_ECP_DP_SECP384R1 ? 384 : 256) == 0, "ec keygen");
 }
 static void load_rsa(mbedtls_pk_context *k) {
     mbedtls_pk_init(k);
-    int rc = mbedtls_pk_parse_key(k, (const unsigned char *)rsa_key_pem, sizeof(rsa_key_pem), NULL, 0,
-                                  mbedtls_ctr_drbg_random, &drbg);
+    int rc = mbedtls_pk_parse_key(k, (const unsigned char *)rsa_key_pem, sizeof(rsa_key_pem), NULL, 0);
     CHECK(rc == 0, "rsa key parse: -0x%04x", -rc);
 }
 
 /* Make certificate `subject` for the key `id->key`, signed by `issuer_key` as `issuer` with `md`. */
 static void issue(ident_t *id, const char *subject, const char *issuer, mbedtls_pk_context *issuer_key,
                   mbedtls_md_type_t md, int ca) {
-    mbedtls_x509write_cert w; mbedtls_mpi serial; unsigned char buf[2048]; char s[64], i[64];
+    mbedtls_x509write_cert w; unsigned char serial[1] = { 7 }; unsigned char buf[2048]; char s[64], i[64];
     snprintf(id->subject, sizeof id->subject, "%s", subject);
     snprintf(s, sizeof s, "CN=%s", subject); snprintf(i, sizeof i, "CN=%s", issuer);
-    mbedtls_x509write_crt_init(&w); mbedtls_mpi_init(&serial); mbedtls_mpi_lset(&serial, 7);
+    mbedtls_x509write_crt_init(&w);
     mbedtls_x509write_crt_set_subject_key(&w, &id->key);
     mbedtls_x509write_crt_set_issuer_key(&w, issuer_key);
     mbedtls_x509write_crt_set_subject_name(&w, s);
     mbedtls_x509write_crt_set_issuer_name(&w, i);
     mbedtls_x509write_crt_set_version(&w, MBEDTLS_X509_CRT_VERSION_3);
     mbedtls_x509write_crt_set_md_alg(&w, md);
-    mbedtls_x509write_crt_set_serial(&w, &serial);
+    mbedtls_x509write_crt_set_serial_raw(&w, serial, sizeof serial);
     mbedtls_x509write_crt_set_validity(&w, "20260101000000", "20360101000000");
     mbedtls_x509write_crt_set_basic_constraints(&w, ca, -1);
-    int n = mbedtls_x509write_crt_der(&w, buf, sizeof buf, mbedtls_ctr_drbg_random, &drbg);
+    int n = mbedtls_x509write_crt_der(&w, buf, sizeof buf);
     CHECK(n > 0, "cert write %d", n);
     if (n > 0) { memcpy(id->der, buf + sizeof buf - n, (size_t)n); id->der_len = (size_t)n; }
-    mbedtls_x509write_crt_free(&w); mbedtls_mpi_free(&serial);
+    mbedtls_x509write_crt_free(&w);
 }
 
 static void add(mbedtls_x509_crt *chain, const ident_t *id) {
@@ -186,8 +185,8 @@ static void test_builtin_roots(void) {
             CHECK(n < 3 && strstr(subj, want[n].cn) != NULL, "root %d subject %s", n, subj);
             n++;
             CHECK(mbedtls_pk_get_type(&c->pk) == MBEDTLS_PK_ECKEY, "root %d is an EC key", n);
-            mbedtls_ecp_group_id g = mbedtls_pk_ec(c->pk)->grp.id;
-            CHECK(g == MBEDTLS_ECP_DP_SECP256R1 || g == MBEDTLS_ECP_DP_SECP384R1, "root %d curve", n);
+            size_t bits = mbedtls_pk_get_bitlen(&c->pk);
+            CHECK(c->pk.MBEDTLS_PRIVATE(ec_family) == PSA_ECC_FAMILY_SECP_R1 && (bits == 256 || bits == 384), "root %d curve", n);
             uint32_t flags = 0;
             mbedtls_x509_crt one; mbedtls_x509_crt_init(&one);
             mbedtls_x509_crt_parse_der(&one, c->raw.p, c->raw.len);
@@ -263,16 +262,17 @@ static int io_recv(void *c, unsigned char *b, size_t l) {
     memmove(i->p->b[d], i->p->b[d] + k, i->p->n[d] - k); i->p->n[d] -= k; return (int)k;
 }
 
-typedef struct { int ok; int peer_ec; } hs_t;
+typedef struct { int ok; int peer_ec; int data; char kex[20]; uint32_t flags; } hs_t;
 
 /* One handshake. restricted = the cloud client's built-in-trust configuration, exactly as
    cloud_client.c builds it (trust list, profile, signature algorithms, verify callback);
    otherwise the defaults a company CA config keeps. tls12 = the client offers TLS 1.2 only. */
+static const char *hs_host = HOST;            /* the name the client expects */
+static const uint16_t *hs_groups;             /* the client's groups, NULL: the defaults */
 static hs_t handshake(mbedtls_ssl_config *sconf, mbedtls_x509_crt *trust, int restricted, int tls12) {
     hs_t r = {0};
     mbedtls_ssl_config cconf; mbedtls_ssl_config_init(&cconf);
     mbedtls_ssl_config_defaults(&cconf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
-    mbedtls_ssl_conf_rng(&cconf, mbedtls_ctr_drbg_random, &drbg);
     mbedtls_ssl_conf_authmode(&cconf, MBEDTLS_SSL_VERIFY_REQUIRED);   /* a refusal ends the handshake */
     mbedtls_ssl_conf_ca_chain(&cconf, trust, NULL);
     if (restricted) {
@@ -285,10 +285,11 @@ static hs_t handshake(mbedtls_ssl_config *sconf, mbedtls_x509_crt *trust, int re
 #else
     (void)tls12;
 #endif
+    if (hs_groups) mbedtls_ssl_conf_groups(&cconf, hs_groups);
     pipe_t *p = calloc(1, sizeof *p); io_t ci = { p, 1 }, si = { p, 0 };
     mbedtls_ssl_context c, s; mbedtls_ssl_init(&c); mbedtls_ssl_init(&s);
     mbedtls_ssl_setup(&c, &cconf); mbedtls_ssl_setup(&s, sconf);
-    mbedtls_ssl_set_hostname(&c, HOST);
+    mbedtls_ssl_set_hostname(&c, hs_host);
     mbedtls_ssl_set_bio(&c, &ci, io_send, io_recv, NULL); mbedtls_ssl_set_bio(&s, &si, io_send, io_recv, NULL);
     cloud_tls_peer_reset();
     int rc = 0, rs = 0;
@@ -302,6 +303,13 @@ static hs_t handshake(mbedtls_ssl_config *sconf, mbedtls_x509_crt *trust, int re
     r.ok = c.state == MBEDTLS_SSL_HANDSHAKE_OVER && s.state == MBEDTLS_SSL_HANDSHAKE_OVER;
     const mbedtls_x509_crt *peer = mbedtls_ssl_get_peer_cert(&c);
     if (r.ok && peer) r.peer_ec = mbedtls_pk_get_type(&peer->pk) == MBEDTLS_PK_ECKEY;
+    r.flags = mbedtls_ssl_get_verify_result(&c);
+    if (r.ok && !tls12) {
+        unsigned char x[6] = {0};
+        snprintf(r.kex, sizeof r.kex, "%s", tls13_kex_name(&c));
+        r.data = mbedtls_ssl_write(&c, (const unsigned char *)"hello", 5) == 5 && mbedtls_ssl_read(&s, x, 5) == 5 && !memcmp(x, "hello", 5) &&
+                 !strcmp(r.kex, tls13_kex_name(&s));
+    }
     mbedtls_ssl_free(&c); mbedtls_ssl_free(&s); mbedtls_ssl_config_free(&cconf); free(p);
     return r;
 }
@@ -329,7 +337,6 @@ static void test_handshakes(int tls12) {
     for (int i = 0; i < 3; i++) {
         mbedtls_ssl_config_init(cfgs[i]);
         mbedtls_ssl_config_defaults(cfgs[i], MBEDTLS_SSL_IS_SERVER, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
-        mbedtls_ssl_conf_rng(cfgs[i], mbedtls_ctr_drbg_random, &drbg);
     }
     mbedtls_ssl_conf_own_cert(&ec_srv, &ecchain, &ecleaf.key);
     mbedtls_ssl_conf_own_cert(&rsa_srv, &rsachain, &rsaleaf.key);
@@ -354,17 +361,73 @@ static void test_handshakes(int tls12) {
     h = handshake(&ec_srv, &trust, 0, tls12);
     CHECK(h.ok && h.peer_ec, "%s: default client, ECDSA server: connects", ver);
 
+    /* The cloud link as it runs in production, all at once: only X25519MLKEM768, the certificate policy, the
+       chain and the host name checked, and data. Then the same with one thing wrong at a time. */
+    if (!tls12) {
+        static const uint16_t hybrid[] = { MBEDTLS_SSL_IANA_TLS_GROUP_X25519MLKEM768, MBEDTLS_SSL_IANA_TLS_GROUP_NONE };
+        mbedtls_x509_crt wrong; mbedtls_x509_crt_init(&wrong); add(&wrong, &rsaroot);
+        hs_groups = hybrid; mbedtls_ssl_conf_groups(&ec_srv, hybrid); mbedtls_ssl_conf_groups(&rsa_srv, hybrid);
+        h = handshake(&ec_srv, &trust, 1, 0);
+        CHECK(h.ok && h.data && h.flags == 0 && !strcmp(h.kex, "X25519MLKEM768"), "hybrid, verified: connects (ok %d data %d kex %s)", h.ok, h.data, h.kex);
+        h = handshake(&ec_srv, &wrong, 1, 0);
+        CHECK(!h.ok && (h.flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED), "hybrid, untrusted root: refused (0x%x)", (unsigned)h.flags);
+        hs_host = "other.example"; h = handshake(&ec_srv, &trust, 1, 0); hs_host = HOST;
+        CHECK(!h.ok && (h.flags & MBEDTLS_X509_BADCERT_CN_MISMATCH), "hybrid, another host name: refused (0x%x)", (unsigned)h.flags);
+        h = handshake(&rsa_srv, &trust, 1, 0);
+        CHECK(!h.ok, "hybrid, RSA server: refused by the policy");
+        static const uint16_t p256[] = { MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1, MBEDTLS_SSL_IANA_TLS_GROUP_NONE };
+        mbedtls_ssl_conf_groups(&ec_srv, p256); h = handshake(&ec_srv, &trust, 1, 0);
+        CHECK(!h.ok, "a client with only the hybrid does not fall back to P-256");
+        hs_groups = NULL; mbedtls_x509_crt_free(&wrong);
+        static const uint16_t all[] = { MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1, MBEDTLS_SSL_IANA_TLS_GROUP_X25519, MBEDTLS_SSL_IANA_TLS_GROUP_NONE };
+        mbedtls_ssl_conf_groups(&ec_srv, all); mbedtls_ssl_conf_groups(&rsa_srv, all);
+    }
+
+    /* A chain that ends in a certificate of an unknown algorithm (Mbed-TLS/mbedtls#11126): what comes before it
+       still has to lead to a trusted root, and the unknown one never makes up for that. */
+    {
+        mbedtls_x509_crt extra, *last = &ecchain, other;
+        mbedtls_x509_crt_init(&extra); extra.raw.p = unknown_der; extra.raw.len = sizeof unknown_der;
+        last->next = &extra;
+        h = handshake(&ec_srv, &trust, 1, tls12);
+        CHECK(h.ok && h.peer_ec, "%s: restricted client, trusted chain + unknown certificate: connects", ver);
+        mbedtls_x509_crt_init(&other); add(&other, &rsaroot);      /* does not vouch for the server */
+        h = handshake(&ec_srv, &other, 1, tls12);
+        CHECK(!h.ok, "%s: restricted client, untrusted chain + unknown certificate: refused", ver);
+        last->next = NULL;
+        h = handshake(&ec_srv, &other, 1, tls12);
+        CHECK(!h.ok, "%s: restricted client, untrusted chain: refused", ver);
+        mbedtls_x509_crt_free(&other);
+    }
+
     for (int i = 0; i < 3; i++) mbedtls_ssl_config_free(cfgs[i]);
     mbedtls_x509_crt_free(&trust); mbedtls_x509_crt_free(&ecchain); mbedtls_x509_crt_free(&rsachain);
     mbedtls_pk_free(&ecroot.key); mbedtls_pk_free(&ecleaf.key); mbedtls_pk_free(&rsaroot.key); mbedtls_pk_free(&rsaleaf.key);
 }
 
+/* The pod's own certificate (lan_cert_writer.c), and what lan_tls.c asks of a stored one at every boot. */
+static void lan_cert_roundtrip(void) {
+    static const uint8_t serial[8] = { 0x41, 1, 2, 3, 4, 5, 6, 7 };
+    char key[300], crt[1200];
+    lan_cert_args_t a = { "CN=benchpod-test", "benchpod-test", "benchpod-test.local", serial, sizeof serial,
+                          key, sizeof key, crt, sizeof crt };
+    CHECK(lan_cert_write(&a) == 0, "the pod's certificate is written");
+    mbedtls_x509_crt c; mbedtls_x509_crt_init(&c);
+    mbedtls_pk_context k, r; mbedtls_pk_init(&k);
+    CHECK(mbedtls_x509_crt_parse(&c, (const unsigned char *)crt, strlen(crt) + 1) == 0, "it parses");
+    CHECK(mbedtls_pk_parse_key(&k, (const unsigned char *)key, strlen(key) + 1, NULL, 0) == 0, "its key parses");
+    CHECK(mbedtls_pk_check_pair(&c.pk, &k) == 0, "they belong together");
+    CHECK(lan_key_is_ec(&k) && !lan_key_is_rsa(&k) && lan_key_is_ec(&c.pk), "an EC key");
+    load_rsa(&r);
+    CHECK(lan_key_is_rsa(&r) && !lan_key_is_ec(&r), "an RSA key");
+    mbedtls_pk_free(&r); mbedtls_pk_free(&k); mbedtls_x509_crt_free(&c);
+}
+
 int main(void) {
 #if defined(MBEDTLS_PSA_CRYPTO_C)
     if (psa_crypto_init() != PSA_SUCCESS) { puts("psa"); return 1; }
+    lan_cert_roundtrip();
 #endif
-    mbedtls_ctr_drbg_init(&drbg); mbedtls_entropy_init(&ent);
-    if (mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &ent, NULL, 0)) { puts("drbg"); return 1; }
     test_decision();
     test_builtin_roots();
     test_profile();

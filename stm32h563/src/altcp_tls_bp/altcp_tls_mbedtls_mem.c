@@ -168,10 +168,13 @@ altcp_mbedtls_mem_init(void)
 #endif
 }
 
+/* BenchPod: the connection state and the configuration come from mbedTLS's allocator (the FreeRTOS heap), not
+   from the 32 KB lwIP heap, which is for TCP send data. Since Mbed TLS 4 a configuration with one certificate
+   and key takes 1.7 KB (0.7 KB with 3.6). */
 altcp_mbedtls_state_t *
 altcp_mbedtls_alloc(void *conf)
 {
-  altcp_mbedtls_state_t *ret = (altcp_mbedtls_state_t *)mem_calloc(1, sizeof(altcp_mbedtls_state_t));
+  altcp_mbedtls_state_t *ret = (altcp_mbedtls_state_t *)mbedtls_calloc(1, sizeof(altcp_mbedtls_state_t));
   if (ret != NULL) {
     ret->conf = conf;
   }
@@ -183,27 +186,20 @@ altcp_mbedtls_free(void *conf, altcp_mbedtls_state_t *state)
 {
   LWIP_UNUSED_ARG(conf);
   LWIP_ASSERT("state != NULL", state != NULL);
-  mem_free(state);
+  mbedtls_free(state);
 }
 
 void *
 altcp_mbedtls_alloc_config(size_t size)
 {
-  void *ret;
-  size_t checked_size = (mem_size_t)size;
-  if (size != checked_size) {
-    /* allocation too big (mem_size_t overflow) */
-    return NULL;
-  }
-  ret = (altcp_mbedtls_state_t *)mem_calloc(1, (mem_size_t)size);
-  return ret;
+  return mbedtls_calloc(1, size);
 }
 
 void
 altcp_mbedtls_free_config(void *item)
 {
   LWIP_ASSERT("item != NULL", item != NULL);
-  mem_free(item);
+  mbedtls_free(item);
 }
 
 #endif /* LWIP_ALTCP_TLS && LWIP_ALTCP_TLS_MBEDTLS */

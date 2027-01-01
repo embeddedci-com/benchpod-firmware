@@ -12,17 +12,16 @@
 #include "bp_log.h"
 #include "hw_worker.h"
 #include "lan_cert.h"
+#include "lan_key_kind.h"
+#include "lan_tls_load.h"
 #include "xip_image.h"
 #include "xip_session.h"
 #include "command_handler_internal.h"   /* bus_busy_reason */
 
 #include "lwip/altcp_tls.h"
 
-#include "mbedtls/ctr_drbg.h"
-#include "mbedtls/entropy.h"
-#include "mbedtls/ecp.h"
-#include "mbedtls/oid.h"
 #include "mbedtls/pk.h"
+#include "psa/crypto.h"
 #include "mbedtls/sha256.h"
 #include "mbedtls/x509_crt.h"
 
@@ -111,27 +110,6 @@ void lan_tls_get_info(lan_tls_info_t *out)
 
 /* ---- helpers ------------------------------------------------------------------------------- */
 
-/* A DRBG seeded from the TRNG, for key generation, signing and the pair check. */
-typedef struct {
-    mbedtls_entropy_context  ent;
-    mbedtls_ctr_drbg_context drbg;
-} rng_t;
-
-static int rng_open(rng_t *r)
-{
-    mbedtls_entropy_init(&r->ent);
-    mbedtls_ctr_drbg_init(&r->drbg);
-    static const char pers[] = "benchpod-lan-tls";
-    return mbedtls_ctr_drbg_seed(&r->drbg, mbedtls_entropy_func, &r->ent,
-                                 (const unsigned char *)pers, sizeof(pers) - 1);
-}
-
-static void rng_close(rng_t *r)
-{
-    mbedtls_ctr_drbg_free(&r->drbg);
-    mbedtls_entropy_free(&r->ent);
-}
-
 static void pod_name(char out[24])
 {
     char id[DEVICE_ID_SHORT_LEN + 1];
@@ -146,10 +124,10 @@ static void info_from(lan_tls_info_t *in, const mbedtls_x509_crt *crt, const mbe
     memset(in, 0, sizeof(*in));
     in->ready = true;
     snprintf(in->origin, sizeof(in->origin), "%s", origin == ORIGIN_GENERATED ? "generated" : "user");
-    if (mbedtls_pk_get_type(key) == MBEDTLS_PK_ECKEY || mbedtls_pk_get_type(key) == MBEDTLS_PK_ECDSA)
+    if (lan_key_is_ec(key))
         snprintf(in->key, sizeof(in->key), "EC P-%u", (unsigned)mbedtls_pk_get_bitlen(key));
     else
-        snprintf(in->key, sizeof(in->key), "%s %u", mbedtls_pk_get_name(key), (unsigned)mbedtls_pk_get_bitlen(key));
+        snprintf(in->key, sizeof(in->key), "RSA %u", (unsigned)mbedtls_pk_get_bitlen(key));
     if (mbedtls_x509_dn_gets(in->subject, sizeof(in->subject), &crt->subject) < 0) in->subject[0] = '\0';
     for (const mbedtls_x509_sequence *s = &crt->subject_alt_names; s && s->buf.p && in->nsan < 3; s = s->next) {
         mbedtls_x509_subject_alternative_name san;
@@ -176,24 +154,20 @@ static const char *check_pair(const char *key, size_t key_len, const char *cert,
 {
     mbedtls_x509_crt crt;
     mbedtls_pk_context pk;
-    rng_t r;
     mbedtls_x509_crt_init(&crt);
     mbedtls_pk_init(&pk);
     const char *why = NULL;
-    if (rng_open(&r) != 0) { rng_close(&r); return "no random numbers"; }
     if (mbedtls_x509_crt_parse(&crt, (const unsigned char *)cert, cert_len) != 0)
         why = "the certificate does not parse";
-    else if (mbedtls_pk_parse_key(&pk, (const unsigned char *)key, key_len, NULL, 0,
-                                  mbedtls_ctr_drbg_random, &r.drbg) != 0)
+    else if (mbedtls_pk_parse_key(&pk, (const unsigned char *)key, key_len, NULL, 0) != 0)
         why = "the private key does not parse";
-    else if (!mbedtls_pk_can_do(&pk, MBEDTLS_PK_ECDSA) && !mbedtls_pk_can_do(&pk, MBEDTLS_PK_RSA))
+    else if (!lan_key_is_ec(&pk) && !lan_key_is_rsa(&pk))
         why = "the key must be EC or RSA";
-    else if (mbedtls_pk_check_pair(&crt.pk, &pk, mbedtls_ctr_drbg_random, &r.drbg) != 0)
+    else if (mbedtls_pk_check_pair(&crt.pk, &pk) != 0)
         why = "the private key does not match the certificate";
     if (!why && info) info_from(info, &crt, &pk, origin);
     mbedtls_x509_crt_free(&crt);
     mbedtls_pk_free(&pk);
-    rng_close(&r);
     return why;
 }
 
@@ -311,6 +285,9 @@ static void cfg_swap(struct altcp_tls_config *cfg)
     s_gen++;
 }
 
+static volatile bool s_gen_wanted;   /* none stored: lan_tls_poll() makes one on the hw worker */
+static volatile bool s_load_retry;   /* an intact one that could not be used: tried again (lan_tls_load.h) */
+
 /* Use a stored record (rec, n bytes): build a configuration and publish its info. */
 static const char *apply_record(const uint8_t *rec, size_t n, bool v2)
 {
@@ -339,6 +316,8 @@ static const char *apply_record(const uint8_t *rec, size_t n, bool v2)
         cfg_swap(cfg);
         info_publish(&in);
         clients_set(cl);
+        s_load_retry = false;     /* whatever is in use now is what was wanted */
+        s_gen_wanted = false;
     }
     vPortFree(cl);
     return why;
@@ -361,19 +340,16 @@ static const char *generate_pem(char *key_pem, char *crt_pem, char *why, size_t 
     pod_name(name);
     snprintf(cn, sizeof(cn), "CN=%s", name);
     snprintf(local, sizeof(local), "%s.local", name);
-    rng_t r;
     TickType_t t0 = xTaskGetTickCount();
-    if (rng_open(&r) != 0) { rng_close(&r); return "the random generator failed"; }
     uint8_t serial[8];
     const char *ret = NULL;
-    if (mbedtls_ctr_drbg_random(&r.drbg, serial, sizeof(serial)) != 0) ret = "the random generator failed";
+    if (psa_generate_random(serial, sizeof(serial)) != PSA_SUCCESS) ret = "the random generator failed";
     if (!ret) {
         serial[0] = (uint8_t)((serial[0] & 0x7Fu) | 0x40u);   /* positive, full length */
-        lan_cert_args_t a = { mbedtls_ctr_drbg_random, &r.drbg, cn, name, local, serial, sizeof(serial),
+        lan_cert_args_t a = { cn, name, local, serial, sizeof(serial),
                               key_pem, KEY_PEM_MAX, crt_pem, CRT_PEM_MAX };
         if (lan_cert_make(&a, why, why_cap) != 0) ret = why;
     }
-    rng_close(&r);
     if (!ret)
         log_printf("[tls] generated an EC P-256 key and a certificate for %s in %lu ms\n", name,
                    (unsigned long)((xTaskGetTickCount() - t0) * portTICK_PERIOD_MS));
@@ -391,6 +367,7 @@ static void publish_error(const char *why)
 /* Store and use a generated key and certificate, keeping the paired computers (net task). */
 static const char *apply_generated(const char *key_pem, const char *crt_pem)
 {
+    if (!s_clients) return "out of memory";
     uint8_t *rec = rec_alloc();
     if (!rec) return "out of memory";
     const char *why = NULL;
@@ -404,9 +381,10 @@ static const char *apply_generated(const char *key_pem, const char *crt_pem)
 }
 
 /* None stored at boot (or a damaged one): lan_tls_poll() makes one on the hw worker. */
-static volatile bool s_gen_wanted;
 static uint32_t s_gen_retry_at;
 static bool s_gen_failed_logged;
+
+static uint32_t s_load_at, s_load_tries;
 
 /* ---- the writer, from the W25Q (lan_cert.h) ---- */
 
@@ -436,36 +414,73 @@ int lan_cert_make(lan_cert_args_t *a, char *why, size_t why_cap)
 
 /* ---- public -------------------------------------------------------------------------------- */
 
-void lan_tls_init(void)
+/* The stored record into use (net task). *why: the reason when it is not. */
+static lan_load_t load_stored(const char **why)
 {
-    size_t n = 0;
-    const char *why = "none stored";
+    *why = "out of memory";
     if (!s_clients) {
         s_clients = pvPortMalloc(sizeof(*s_clients));
-        if (!s_clients) { publish_error("out of memory"); return; }
+        if (!s_clients) return lan_load_next(false, false, false, false);
         lan_clients_init(s_clients, LAN_CLIENTS_MAX);
     }
     uint8_t *rec = rec_alloc();
+    if (!rec) return lan_load_next(false, false, false, false);
+    size_t n = 0;
     bool v2 = false;
-    if (!rec) why = "out of memory";
-    else if (rec_load(rec, &n, &v2) == 0) {
-        /* Version 1 alone: from firmware 4.0.0 or older, no paired computers yet. The next save
-           writes version 2. */
-        why = apply_record(rec, n, v2);
-        if (why) log_printf("[tls] the stored certificate is not usable (%s)\n", why);
+    /* Version 1 alone: from firmware 4.0.0 or older, no paired computers yet. The next save writes
+       version 2. */
+    bool found = rec_load(rec, &n, &v2) == 0, formed = false;
+    rec_view_t v;
+    if (!found) *why = "none stored";
+    else if ((*why = rec_parse(rec, n, v2, &v)) == NULL) {
+        formed = true;
+        /* The paired computers first: a certificate made on purpose while this one cannot be used keeps them. */
+        lan_clients_t *cl = pvPortMalloc(sizeof(*cl));
+        if (!cl) *why = "out of memory";
+        else {
+            lan_clients_init(cl, clients_cap(v.h.key_len, v.h.cert_len));
+            if (v.clients && lan_clients_unpack(cl, v.clients, v.h.clients_len)) clients_set(cl);
+            vPortFree(cl);
+            *why = apply_record(rec, n, v2);
+        }
     }
     rec_free(rec);
-    if (why) {
-        /* None stored, or a damaged one: a pod must never be left without TLS. The writer runs
-           from the W25Q, so the hw worker makes it once the bus is up (lan_tls_poll). */
-        log_printf("[tls] no certificate (%s): generating one\n", why);
-        publish_error("generating a certificate");
-        s_gen_wanted = true;
-        return;
-    }
+    return lan_load_next(true, found, formed, *why == NULL);
+}
+
+static void log_in_use(void)
+{
     lan_tls_info_t in;
     lan_tls_get_info(&in);
     log_printf("[tls] port %d: %s %s, %s, sha256 %.16s...\n", LAN_TLS_PORT, in.origin, in.key, in.subject, in.sha256);
+}
+
+/* Act on a load (net task). */
+static void load_result(lan_load_t r, const char *why)
+{
+    if (r == LAN_LOAD_USED) { s_load_retry = false; log_in_use(); return; }
+    if (r == LAN_LOAD_GENERATE) {
+        /* The writer runs from the W25Q, so the hw worker makes it once the bus is up (lan_tls_poll). */
+        log_printf("[tls] no certificate (%s): generating one\n", why);
+        publish_error("generating a certificate");
+        s_load_retry = false;
+        s_gen_wanted = true;
+        return;
+    }
+    uint32_t wait = lan_load_delay_ms(s_load_tries++);
+    s_load_at = (xTaskGetTickCount() * portTICK_PERIOD_MS + wait) | 1u;
+    log_printf("[tls] the stored certificate cannot be used now (%s): kept, next try in %lu s\n", why, (unsigned long)(wait / 1000u));
+    char msg[sizeof(((lan_tls_info_t *)0)->error)];
+    snprintf(msg, sizeof(msg), "kept the stored one, retrying: %s", why);
+    publish_error(msg);
+    s_load_retry = true;
+}
+
+void lan_tls_init(void)
+{
+    const char *why = NULL;
+    lan_load_t r = load_stored(&why);
+    load_result(r, why);
 }
 
 struct altcp_tls_config *lan_tls_config(void) { return s_cur.cfg; }
@@ -510,6 +525,7 @@ static void install_job(void *arg)
 {
     job_t *j = arg;
     size_t kl = 0, cl = 0;
+    if (!s_clients) { j->why = "out of memory"; return; }
     /* key | certificates | record, one allocation */
     uint8_t *mem = pvPortMalloc(KEY_BUF_MAX + LAN_TLS_UPLOAD_MAX + LAN_TLS_RECORD_MAX);
     if (!mem) { j->why = "out of memory"; return; }
@@ -562,16 +578,27 @@ const char *lan_tls_regenerate(void)
     return why;
 }
 
+static void load_job(void *arg)
+{
+    (void)arg;
+    if (!s_load_retry) return;      /* replaced on purpose meanwhile */
+    const char *why = NULL;
+    lan_load_t r = load_stored(&why);
+    load_result(r, why);
+}
+
 void lan_tls_poll(void)
 {
+    if (s_load_retry) {
+        if ((int32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS - s_load_at) >= 0) (void)net_call_sync(load_job, NULL, 15000);
+        return;
+    }
     if (!s_gen_wanted) return;
     uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
     if (s_gen_retry_at && (int32_t)(now - s_gen_retry_at) < 0) return;
     const char *why = lan_tls_regenerate();
     if (!why) {
-        lan_tls_info_t in;
-        lan_tls_get_info(&in);
-        log_printf("[tls] port %d: %s %s, %s, sha256 %.16s...\n", LAN_TLS_PORT, in.origin, in.key, in.subject, in.sha256);
+        log_in_use();
         return;
     }
     /* A busy bus clears soon; a missing xip blob only when the blobs are installed. */

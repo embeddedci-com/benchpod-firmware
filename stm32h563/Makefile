@@ -54,6 +54,9 @@ TUSB        := lib/tinyusb/src
 LWIP        := lib/stm32_mw_lwip
 LAN8742     := $(STM32CUBE)/stm32-lan8742
 MBEDTLS     := $(STM32CUBE)/stm32-mw-mbedtls
+# Mbed TLS 4.x: the TLS and X.509 code is in library/, the cryptography in the TF-PSA-Crypto submodule.
+TFPSA       := $(MBEDTLS)/tf-psa-crypto
+MBEDTLS_GEN := lib/mbedtls4_gen
 
 #######################################
 # Sources
@@ -369,7 +372,8 @@ MCU := -mcpu=cortex-m33 -mthumb -mfpu=fpv5-sp-d16 -mfloat-abi=hard
 
 DEFS := -DUSE_HAL_DRIVER -DSTM32H563xx -DHSE_VALUE=25000000 \
         -DUSE_FULL_ERROR_LIST=1 -DBLAKE2_NO_UNROLLING=1 \
-        -DMBEDTLS_CONFIG_FILE='"mbedtls_bench_config.h"'
+        -DMBEDTLS_CONFIG_FILE='"mbedtls_bench_config.h"' \
+        -DTF_PSA_CRYPTO_CONFIG_FILE='"tf_psa_crypto_bench_config.h"'
 
 # RELEASE=1: trust only keys/release-N.pub (see "Firmware signing" below) and refuse a plain
 # (non-TLS) cloud connection (cloud-hardening.md section 1). This must come before CFLAGS below
@@ -406,6 +410,17 @@ INCLUDES := \
   -I$(LAN8742) \
   -I$(MBEDTLS)/include \
   -I$(MBEDTLS)/library \
+  -I$(TFPSA)/include \
+  -I$(TFPSA)/core \
+  -I$(TFPSA)/dispatch \
+  -I$(TFPSA)/drivers/builtin/include \
+  -I$(TFPSA)/drivers/builtin/src \
+  -I$(TFPSA)/drivers/pqcp/include \
+  -I$(TFPSA)/platform \
+  -I$(TFPSA)/utilities \
+  -I$(TFPSA)/extras \
+  -I$(MBEDTLS_GEN) \
+  -Ilib/mlkem-native/mlkem \
   -Ilib/esp_hosted/common
 
 # WIFI_BRIDGE=1: the pod side of the Wi-Fi bridge control channel (EtherType 0x88B5, see
@@ -467,6 +482,14 @@ endif
 # timings, about 3 KB of flash): only with PKA_SELFTEST=1, in a development build or a release.
 # Off by default (it was on in every development build until 2026-11-30).
 PKA ?= 1
+# MLKEM=1 (default): has the hybrid post-quantum key exchange X25519MLKEM768 (src/mlkem768.c,
+# docs/design/mbedtls4.md), experimental and switched off until `lan-tls post-quantum on`. MLKEM=0 is the build without it, and the default with
+# TLS12=1 and in the EMC lab build (EMI_TEST=1): those do not fit in flash with it.
+MLKEM ?= $(if $(filter 1,$(TLS12) $(EMI_TEST)),0,1)
+ifeq ($(MLKEM),1)
+DEFS      += -DBENCHPOD_MLKEM=1
+C_SOURCES += src/mlkem768.c
+endif
 ifeq ($(PKA),1)
 DEFS      += -DBENCHPOD_PKA=1
 PKA_SELFTEST ?= 0
@@ -682,6 +705,12 @@ $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS6))): CFLAGS += -Os
 # And (2026-12-27, for the ADC's idle rate): the UART sensors' messages (built once per epoch) and the EXTI setup.
 COLD_OS_OBJS7 := sensor_def_uart stm32h5xx_hal_exti
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS7))): CFLAGS += -Os
+# And (2027-01-01, room for Mbed TLS 4.1 with ML-KEM): the network server and the command dispatch (per connection
+# and per command; the send path itself is conn_tx.c and lwIP's TCP, still -O2), UDP (DHCP, mDNS) and small handlers.
+COLD_OS_OBJS8 := net_server hw_worker udp event_groups command_handler_transport command_handler_bus_send usb_hid
+$(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS8))): CFLAGS += -Os
+# ML-KEM runs once per handshake; -Os keeps the release above the flash floor (docs/design/mbedtls4.md).
+$(BUILD_DIR)/mlkem768.o: CFLAGS += -Os
 $(BUILD_DIR)/mbedtls/lms.o $(BUILD_DIR)/mbedtls/lmots.o: CFLAGS += -Os
 # monocypher (Ed25519 verify of a firmware image, X25519 for the pairing): once per update or session.
 $(BUILD_DIR)/monocypher.o $(BUILD_DIR)/monocypher-ed25519.o: CFLAGS += -Os
@@ -786,9 +815,9 @@ LDFLAGS := $(MCU) -specs=nano.specs -specs=nosys.specs -T$(LDSCRIPT) \
            -Wl,-Map=$(BUILD_DIR)/$(TARGET).map,--cref \
            -Wl,--gc-sections -Wl,--print-memory-usage -Wl,--no-warn-rwx-segments \
            -Wl,--wrap=HAL_RCCEx_GetPeriphCLKFreq -lc -lm
-# PKA=1: mbedTLS's P-256/P-384 scalar multiplication goes to the PKA (src/pka_ecc.c header)
+# PKA=1: the P-256/P-384 scalar multiplication and ECDSA verification go to the PKA (src/pka_ecc.c header)
 ifeq ($(PKA),1)
-LDFLAGS += -Wl,--wrap=mbedtls_ecp_mul -Wl,--wrap=mbedtls_ecp_mul_restartable
+LDFLAGS += -Wl,--wrap=mbedtls_ecp_mul -Wl,--wrap=mbedtls_ecp_mul_restartable -Wl,--wrap=mbedtls_ecdsa_verify
 endif
 
 #######################################
@@ -799,20 +828,25 @@ vpath %.c $(sort $(dir $(C_SOURCES)))
 OBJECTS += $(addprefix $(BUILD_DIR)/,$(notdir $(ASM_SOURCES:.s=.o)))
 vpath %.s $(sort $(dir $(ASM_SOURCES)))
 
-# mbedTLS: compile the whole library/ tree into a dedicated object subdir.
+# mbedTLS: compile the whole library and TF-PSA-Crypto trees into a dedicated object subdir.
 # A subdir (not the flat vpath path the rest of the build uses) is required so
 # mbedTLS's library/error.c doesn't collide with libscpi's error.c at link time;
 # unused source files compile to (near-)empty objects under our config and are
 # dropped by --gc-sections.
-MBEDTLS_SRCS := $(wildcard $(MBEDTLS)/library/*.c)
+MBEDTLS_DIRS := $(MBEDTLS)/library $(TFPSA)/core $(TFPSA)/drivers/builtin/src $(TFPSA)/platform \
+                $(TFPSA)/utilities $(TFPSA)/extras $(MBEDTLS_GEN)
+MBEDTLS_SRCS := $(wildcard $(addsuffix /*.c,$(MBEDTLS_DIRS)))
 MBEDTLS_OBJS := $(addprefix $(BUILD_DIR)/mbedtls/,$(notdir $(MBEDTLS_SRCS:.c=.o)))
 OBJECTS += $(MBEDTLS_OBJS)
 
 $(BUILD_DIR)/mbedtls:
 	mkdir -p $@
 
-$(BUILD_DIR)/mbedtls/%.o: $(MBEDTLS)/library/%.c | $(BUILD_DIR)/mbedtls
-	$(CC) -c $(CFLAGS) $< -o $@
+define MBEDTLS_RULE
+$(BUILD_DIR)/mbedtls/%.o: $(1)/%.c | $(BUILD_DIR)/mbedtls
+	$$(CC) -c $$(CFLAGS) $$< -o $$@
+endef
+$(foreach d,$(MBEDTLS_DIRS),$(eval $(call MBEDTLS_RULE,$(d))))
 
 # mbedTLS at -Os except the bulk record path: AES, GCM (the GHASH loop) and SHA-256 stay -O2, and
 # constant_time (the tag compare). Everything else here runs once per handshake or per update
@@ -1015,6 +1049,9 @@ $(BUILD_DIR)/$(TARGET).elf: $(OBJECTS)
 	@OBJDUMP=$(PREFIX)objdump OBJCOPY=$(CP) SIZE=$(SZ) python3 tools/check_xip_refs.py --self-test || { rm -f $@; exit 1; }
 	@NM=$(PREFIX)nm OBJDUMP=$(PREFIX)objdump OBJCOPY=$(CP) SIZE=$(SZ) python3 tools/check_xip_refs.py $@ $(BUILD_DIR) || { rm -f $@; exit 1; }
 	@OBJCOPY=$(CP) python3 tools/xip_finish.py $@ $(BLOB_DIR) || { rm -f $@; exit 1; }
+ifeq ($(PKA),1)
+	@OBJDUMP=$(PREFIX)objdump python3 tools/check_pka_wrap.py $@ || { rm -f $@; exit 1; }
+endif
 	$(SZ) $@
 	@READELF=$(PREFIX)readelf sh tools/flash_left.sh $@ $(LDSCRIPT) $(FLASH_FLOOR_KB) || { rm -f $@; exit 1; }
 
@@ -1023,18 +1060,18 @@ $(BUILD_DIR)/$(TARGET).elf: $(OBJECTS)
 LOADER_DIR    := $(BUILD_DIR)/loader
 LOADER_SRCS   := loader/loader.c src/boot_log.c src/fw_sign.c lib/monocypher/src/monocypher.c \
                  lib/monocypher/src/optional/monocypher-ed25519.c \
-                 $(MBEDTLS)/library/sha256.c $(MBEDTLS)/library/platform_util.c \
-                 src/fw_sign_lms.c src/psa_hash_lite.c $(MBEDTLS)/library/lms.c $(MBEDTLS)/library/lmots.c \
-                 $(MBEDTLS)/library/psa_util.c
+                 $(TFPSA)/drivers/builtin/src/sha256.c $(TFPSA)/platform/platform_util.c \
+                 src/fw_sign_lms.c src/psa_hash_lite.c $(TFPSA)/extras/lms.c $(TFPSA)/extras/lmots.c \
+                 $(TFPSA)/drivers/builtin/src/psa_util_internal.c
 # The loader's version (loader/loader.c LOADER_VERSION): loader_update refuses a lower one.
 # `make LOADER_VERSION=3` builds a test loader that differs, to try loader_update on the bench.
 LOADER_VERSION ?=
 LOADER_CFLAGS := -mcpu=cortex-m33 -mthumb -mfloat-abi=soft -Os -g -std=gnu11 -Wall \
                  $(if $(LOADER_VERSION),-DLOADER_VERSION=$(LOADER_VERSION)u) \
                  -ffunction-sections -fdata-sections -fno-common -DSTM32H563xx \
-                 -DMBEDTLS_CONFIG_FILE='"mbedtls_loader_config.h"' -Iloader -Isrc -I$(BUILD_DIR) \
-                 -I$(CMSIS_CORE) -I$(CMSIS_DEV)/Include -I$(MBEDTLS)/include -I$(MBEDTLS)/library \
-                 -Ilib/monocypher/src -Ilib/monocypher/src/optional
+                 -DTF_PSA_CRYPTO_CONFIG_FILE='"mbedtls_loader_config.h"' -Iloader -Iloader/include -Isrc -I$(BUILD_DIR) \
+                 -I$(CMSIS_CORE) -I$(CMSIS_DEV)/Include -I$(TFPSA)/include -I$(TFPSA)/core -I$(TFPSA)/dispatch -I$(TFPSA)/drivers/builtin/include \
+                 -I$(TFPSA)/drivers/builtin/src -I$(TFPSA)/platform -I$(MBEDTLS_GEN) -Ilib/monocypher/src -Ilib/monocypher/src/optional
 LOADER_VER_STAMP := $(LOADER_DIR)/version
 $(LOADER_VER_STAMP): FORCE
 	@mkdir -p $(LOADER_DIR)

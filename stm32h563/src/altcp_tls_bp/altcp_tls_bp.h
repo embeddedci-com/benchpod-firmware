@@ -33,4 +33,8 @@ void altcp_tls_bp_client_restrict(struct altcp_tls_config *conf, const mbedtls_x
                                   const uint16_t *sig_algs,
                                   int (*vrfy)(void *, mbedtls_x509_crt *, int, uint32_t *));
 
+/* The hybrid post-quantum key exchange for new connections, both directions (PKA=1 builds with MLKEM=1). */
+#include <stdbool.h>
+void altcp_tls_bp_set_hybrid(bool on);
+
 #endif

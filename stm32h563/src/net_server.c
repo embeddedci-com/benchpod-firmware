@@ -100,7 +100,7 @@ _Static_assert((size_t)HW_WORK_QUEUE_DEPTH * (size_t)HW_WORK_DATA_MAX >= TCP_WND
    26,680 B of FreeRTOS heap in 4.0.9 (measured: 16 KB IN record buffer, 4 KB OUT, about 3 KB of
    TLS 1.3 handshake state, the session and the client certificate), freed again on close. From
    4.0.10 the handshake state and the certificate go once the session is up (tls13_hs_free.h), so
-   a settled session is about 22 KB; the handshake still peaks at the old figure
+   a settled session is about 22 KB. A post-quantum handshake peaks at about 37.4 KB
    (TLS_ADMIT_SESSION_BYTES). A client is refused when the session would take the heap below the
    floor (room the cloud link needs to reconnect). The TLS layer asks tls_pre_accept before it sets
    the session up (altcp_tls_bp_set_admit), so a client that is refused, or that makes the
@@ -605,7 +605,7 @@ static bool tls_pre_accept(struct altcp_pcb *inner)
     }
     if (!free_slot) return false;
     if (tls_sessions() >= LAN_TLS_MAX_SESSIONS ||
-        !tls_admit_pre_ok(sys_health_heap_free(), sys_health_heap_largest())) {
+        !tls_admit_pre_ok(sys_health_heap_free(), sys_health_heap_largest(), pod_policy_post_quantum())) {
         s_tls_refused++;
         LOG_W("[net] TLS client refused: %d sessions, %u B heap free, largest block %u B\n",
               tls_sessions(), sys_health_heap_free(), sys_health_heap_largest());
@@ -1273,6 +1273,8 @@ int net_conn_client_key(int conn_id, uint8_t fp[LAN_CLIENT_FP_LEN])
 int net_tls_sessions(void) { return tls_sessions(); }
 
 void pod_policy_on_lan_change(pod_lan_policy_t now) { s_lan_req = (now == POD_LAN_OFF) ? 0 : 1; }
+/* New connections look at it; a flag is enough. */
+void pod_policy_on_post_quantum_change(bool on) { altcp_tls_bp_set_hybrid(on); }
 void pod_policy_on_https_only_change(bool on) { s_https_req = on ? 1 : 0; }
 void pod_policy_on_scpi_change(bool on) { s_scpi_req = on ? 1 : 0; }
 
@@ -1328,8 +1330,6 @@ void net_init(void)
     s_net_task = xTaskGetCurrentTaskHandle();                         /* net_call_sync */
     for (int i = 0; i < NET_MAX_CONN; i++) s_nodelay_req[i] = -1;   /* -1 = no pending toggle */
 
-    /* Route mbedTLS allocation to the FreeRTOS heap before any TLS work (the
-       outbound WSS cloud client uses it). */
     mbedtls_port_init();
 
     lwip_init();
@@ -1390,6 +1390,7 @@ void net_init(void)
        LAN unless the LAN policy is "off" (pod_policy.h). The TLS certificate first (generated on
        the first boot of firmware with LAN TLS). */
     s_https_only = pod_policy_https_only();
+    altcp_tls_bp_set_hybrid(pod_policy_post_quantum());
     s_scpi = pod_policy_scpi();
     lan_tls_init();
     server_start();

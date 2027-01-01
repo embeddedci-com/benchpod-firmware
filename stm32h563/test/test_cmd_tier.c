@@ -98,6 +98,7 @@ static void test_mixed_verbs(void) {
     expect("cloud_proxy", "{\"cmd\":\"cloud_proxy\",\"set\":\"p:3128\"}", CMD_TIER_T2);
     expect("lan_tls", "{\"cmd\":\"lan_tls\"}", CMD_TIER_T0);
     expect("lan_tls", "{\"cmd\":\"lan_tls\",\"https_only\":false}", CMD_TIER_T2);
+    expect("lan_tls", "{\"cmd\":\"lan_tls\",\"post_quantum\":true}", CMD_TIER_T2);
     expect("lan_tls", "{\"cmd\":\"lan_tls\",\"regenerate\":true}", CMD_TIER_T2);
 }
 

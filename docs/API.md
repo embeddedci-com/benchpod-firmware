@@ -7916,11 +7916,12 @@ Firmware 3.9.3+. See `docs/design/lan-tls.md`.
 {"cmd":"lan_tls"}
 {"cmd":"lan_tls","https_only":false}
 {"cmd":"lan_tls","scpi":true}
+{"cmd":"lan_tls","post_quantum":true}
 {"cmd":"lan_tls","regenerate":true}
 ```
 
 ```json
-{"status":"ok","data":{"port":8443,"https_only":true,"scpi":false,"sessions":1,"origin":"generated",
+{"status":"ok","data":{"port":8443,"https_only":true,"scpi":false,"sessions":1,"post_quantum":false,"origin":"generated",
  "key":"EC P-256","subject":"CN=benchpod-baea06","san":["benchpod-baea06","benchpod-baea06.local"],
  "not_after":"9999-12-31","sha256":"3f1c...e9"}}
 ```
@@ -7943,6 +7944,7 @@ could not run together there. When there is no certificate the reply has
 |---|---|
 | `https_only` | `true`: plaintext connections to `8080` over Ethernet and Wi-Fi are refused and open ones closed, so only `8443` answers there. `8080` keeps answering on the [USB network adapter](usb-serial-interface.md#usb-network-adapter). Default `true` from firmware 4.0.0 (a pod updated from 3.10.x gets it too, whatever it had); `false` before. `false` turns plaintext JSON on `8080` on for the LAN again. Stored; survives reboots and updates. |
 | `scpi` | `true`: SCPI answers on the pod's TCP connections (`8080` from every interface, for SCPI only on the LAN under HTTPS-only, and `8443`), and mDNS advertises `_scpi-raw._tcp`. Default `false` (firmware 4.0.0; always on before). `false` closes the plaintext LAN connections (under HTTPS-only) and ends open SCPI sessions at their next line. Stored. |
+| `post_quantum` | Experimental, firmware after 4.2.9. `true`: new TLS connections, on port `8443` and to the cloud, prefer the hybrid post-quantum key exchange X25519MLKEM768, which protects recorded traffic against a future quantum computer. A peer without it still connects. Default `false`. Builds without it leave the field out and refuse the option. |
 | `regenerate` | `true`: a new key and self-signed certificate. New connections get it; open ones keep the old one. Clients that pinned the old one must trust the new one (`benchpod lan-tls trust`). |
 
 **Your own certificate.** Upload a PEM bundle, the certificate (optionally followed by its chain)
@@ -7953,7 +7955,7 @@ and its unencrypted private key (EC P-256/P-384 or RSA 2048-4096), with the uplo
 7.6 KB. `benchpod lan-tls set-cert --cert pod.pem --key pod.key` does all of it.
 
 **Who may change it.** Reading works from anywhere. Changing `https_only` (on or off), `scpi`,
-`regenerate` and the upload need the USB console (`lan-tls https-only on|off`, `lan-tls scpi
+`post_quantum`, `regenerate` and the upload need the USB console (`lan-tls https-only on|off`, `lan-tls scpi
 on|off`), the USB network adapter (`--connection usb`) or the cloud, the way the LAN policy is
 changed (the cloud needs an organization owner or admin: T2).
 The external LAN (Ethernet, Wi-Fi) gets `BP0042` (`setting_cloud_or_usb`, setting `lan_tls`), over

@@ -227,6 +227,7 @@ static void test_no_w25q_no_error(void) {
 }
 
 int main(void) {
+    CHECK(psa_crypto_init() == PSA_SUCCESS);   /* the pod: mbedtls_crypto_init() in main() */
     test_valid_ca_is_used();
     test_corrupt_slot_falls_back();
     test_unparsable_ca_falls_back();

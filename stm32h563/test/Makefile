@@ -158,16 +158,22 @@ SCPI_SRCS     := test_scpi_paced.c ../src/scpi_server.c ../src/b64url.c \
 # host tests still build and run, and `make test` says why this was skipped rather than failing.
 STM32CUBE ?= $(abspath ../lib/stm32cube)
 MBEDTLS  := $(STM32CUBE)/stm32-mw-mbedtls
-MBEDTLS_SHA256 := $(MBEDTLS)/library/sha256.c $(MBEDTLS)/library/platform_util.c
+# Mbed TLS 4.x: TLS and X.509 in library/, the cryptography in the TF-PSA-Crypto submodule.
+TFPSA    := $(MBEDTLS)/tf-psa-crypto
+MBEDTLS_GEN := $(abspath ../lib/mbedtls4_gen)
+MBEDTLS_INC := -DMBEDTLS_DECLARE_PRIVATE_IDENTIFIERS= -I$(abspath ../config) -I$(MBEDTLS)/include -I$(MBEDTLS)/library -I$(TFPSA)/include -I$(TFPSA)/core \
+               -I$(TFPSA)/dispatch -I$(TFPSA)/drivers/builtin/include -I$(TFPSA)/drivers/builtin/src \
+               -I$(TFPSA)/drivers/pqcp/include -I$(TFPSA)/platform -I$(TFPSA)/utilities -I$(TFPSA)/extras -I$(MBEDTLS_GEN)
+MBEDTLS_SHA256 := $(TFPSA)/drivers/builtin/src/sha256.c $(TFPSA)/platform/platform_util.c
 # Signed-manifest check (src/fw_sign.c) on the real Monocypher; fw_sign_keys_gen.h here holds the
 # test vectors' key (vectors/, made by tools/fwsign.py vectors).
 MONOCYPHER := ../lib/monocypher/src/monocypher.c ../lib/monocypher/src/optional/monocypher-ed25519.c
 MONO_INC   := -I../lib/monocypher/src -I../lib/monocypher/src/optional
 # Format 2 manifests (src/fw_sign_lms.c): mbedTLS's LMS verifier with the loader's mbedTLS config,
 # its PSA hash calls on src/psa_hash_lite.c. Every suite that links fw_sign.c links these too.
-LMS_SRCS   := ../src/fw_sign_lms.c ../src/psa_hash_lite.c $(MBEDTLS)/library/lms.c \
-              $(MBEDTLS)/library/lmots.c $(MBEDTLS)/library/psa_util.c
-LMS_FLAGS  := -DMBEDTLS_CONFIG_FILE='"mbedtls_loader_config.h"' -I../loader -I$(MBEDTLS)/include -I$(MBEDTLS)/library
+LMS_SRCS   := ../src/fw_sign_lms.c ../src/psa_hash_lite.c $(TFPSA)/extras/lms.c \
+              $(TFPSA)/extras/lmots.c $(TFPSA)/drivers/builtin/src/psa_util_internal.c
+LMS_FLAGS  := -DTF_PSA_CRYPTO_CONFIG_FILE='"mbedtls_loader_config.h"' -I../loader $(MBEDTLS_INC)
 PODPOL_SRCS := test_pod_policy.c ../src/pod_policy.c ../src/log_level.c ../src/fw_sign.c ../src/config_store.c mocks/mock_flash.c $(MONOCYPHER) ../src/bp_errors.c ../src/bp_json.c $(LMS_SRCS) $(MBEDTLS_SHA256)
 NETRELOAD_SRCS := test_net_reload.c ../src/net_reload.c
 LEASE_SRCS := test_lease_gate.c ../src/lease_gate.c ../src/cmd_tier.c ../src/bp_json.c
@@ -212,7 +218,7 @@ FWSIGN_SRCS := test_fw_sign.c ../src/fw_sign.c $(MONOCYPHER) $(LMS_SRCS) $(MBEDT
 FWSIGN2_SRCS := test_fw_sign2.c ../src/fw_sign.c $(MONOCYPHER) $(LMS_SRCS) $(MBEDTLS_SHA256)
 SIGLOCK_SRCS := test_sig_lock.c ../src/boot_log.c ../src/fw_sign.c $(MONOCYPHER) $(LMS_SRCS) $(MBEDTLS_SHA256)
 OTA_SRCS := test_ota.c ../src/ota.c ../src/bp_json.c ../src/bp_errors.c ../src/fw_info.c ../src/fw_sign.c ../src/b64url.c ../src/blob_store.c ../src/psram_regions.c mocks/mock_ota_psram.c mocks/mock_w25q.c $(MBEDTLS_SHA256) $(MONOCYPHER) $(LMS_SRCS)
-HAVE_MBEDTLS := $(wildcard $(MBEDTLS)/library/sha256.c)
+HAVE_MBEDTLS := $(wildcard $(TFPSA)/drivers/builtin/src/sha256.c)
 BLOB_SRCS := test_blob_store.c ../src/blob_store.c mocks/mock_w25q.c $(MBEDTLS_SHA256)
 XIPKEEP_SRCS := test_xip_keep.c ../src/xip_keep.c ../src/blob_store.c mocks/mock_w25q.c $(MBEDTLS_SHA256)
 # Which image the ESP32-C3 runs (src/c3_image.c), over the same W25Q model.
@@ -222,15 +228,16 @@ C3IMG_SRCS := test_c3_image.c ../src/c3_image.c ../src/blob_store.c mocks/mock_w
 LANTLSPEM_SRCS := test_lan_tls_pem.c ../src/lan_tls_pem.c
 # The LAN TLS resumption policy against a real mbedTLS server/client built with the pod's own
 # configuration (config/mbedtls_bench_config.h), once into an archive.
-LANTLSRESUME_SRCS := test_lan_tls_resume.c ../src/lan_tls_resume.c ../src/tls13_hs_free.c ../src/lan_clients.c ../src/bp_json.c
-BENCHTLS_CFLAGS_ABS := -DMBEDTLS_CONFIG_FILE='"mbedtls_bench_config.h"' -I$(abspath ../config) -I$(abspath $(MBEDTLS))/include -I$(abspath $(MBEDTLS))/library
-BENCHTLS_CFLAGS := -DMBEDTLS_CONFIG_FILE='"mbedtls_bench_config.h"' -I../config -I$(MBEDTLS)/include -I$(MBEDTLS)/library
+LANTLSRESUME_SRCS := test_lan_tls_resume.c ../src/mlkem768.c ../src/lan_tls_resume.c ../src/tls13_hs_free.c ../src/lan_clients.c ../src/bp_json.c
+BENCHTLS_CFLAGS_ABS := -DBENCHPOD_HOST_TEST=1 -DBENCHPOD_MLKEM=1 -I$(abspath ../lib/mlkem-native/mlkem) -DMBEDTLS_CONFIG_FILE='"mbedtls_bench_config.h"' -DTF_PSA_CRYPTO_CONFIG_FILE='"tf_psa_crypto_bench_config.h"' $(MBEDTLS_INC)
+BENCHTLS_CFLAGS := $(BENCHTLS_CFLAGS_ABS)
 CLOUDEXTRAS_SRCS := test_cloud_extras.c ../src/cloud_ca.c ../src/blob_store.c mocks/mock_w25q.c
-MBEDTLS_ALL := $(wildcard $(MBEDTLS)/library/*.c)
+MBEDTLS_ALL := $(wildcard $(MBEDTLS)/library/*.c $(TFPSA)/core/*.c $(TFPSA)/drivers/builtin/src/*.c \
+                 $(TFPSA)/platform/*.c $(TFPSA)/utilities/*.c $(TFPSA)/extras/*.c $(MBEDTLS_GEN)/*.c)
 # The ESP32-C3 ROM-loader write job (src/xip_mod_esp_rom.c) checks its write with the C3's MD5.
-ESPROMJOB_SRCS := test_esp_rom_job.c ../src/xip_mod_esp_rom.c ../src/esp_rom_names.c $(MBEDTLS)/library/md5.c $(MBEDTLS)/library/platform_util.c
+ESPROMJOB_SRCS := test_esp_rom_job.c ../src/xip_mod_esp_rom.c ../src/esp_rom_names.c $(TFPSA)/drivers/builtin/src/md5.c $(TFPSA)/platform/platform_util.c
 ifneq ($(HAVE_MBEDTLS),)
-OTA_TARGET := build/test_ota build/test_ota_pq build/test_blob_store build/test_sdo_bias build/test_xip_keep build/test_c3_image build/test_cloud_extras build/test_esp_rom_job
+OTA_TARGET := build/test_ota build/test_ota_pq build/test_blob_store build/test_sdo_bias build/test_xip_keep build/test_c3_image build/test_cloud_extras build/test_esp_rom_job build/test_tls_hybrid build/test_altcp_tls_config
 endif
 
 .PHONY: all clean run docs-check
@@ -760,33 +767,33 @@ build/test_can_timing: $(CANTIM_SRCS) ../src/can_timing.h ../src/can_ring.h
 SDO_SRCS := test_sdo_bias.c ../src/sdo_bias.c ../src/boot_policy.c ../src/blob_store.c mocks/mock_w25q.c $(MBEDTLS_SHA256)
 build/test_sdo_bias: $(SDO_SRCS) ../src/sdo_images.inc ../src/sdo_bias.h ../src/module_eeprom.h
 	@mkdir -p build
-	$(CC) $(CFLAGS) -I$(MBEDTLS)/include $(SDO_SRCS) -lm -o $@
+	$(CC) $(CFLAGS) $(MBEDTLS_INC) $(SDO_SRCS) -lm -o $@
 
 ifdef PARKED_DIR
 .PHONY: test-parked
 test-parked:
-	$(CC) $(CFLAGS) -DPARKED_QUALIFICATION -DPARKED_IMAGE_DIR='"$(PARKED_DIR)/ice40"' -I$(MBEDTLS)/include $(SDO_SRCS) -lm -o $(PARKED_DIR)/test_sdo
+	$(CC) $(CFLAGS) -DPARKED_QUALIFICATION -DPARKED_IMAGE_DIR='"$(PARKED_DIR)/ice40"' $(MBEDTLS_INC) $(SDO_SRCS) -lm -o $(PARKED_DIR)/test_sdo
 	$(PARKED_DIR)/test_sdo
 endif
 
 build/test_blob_store: $(BLOB_SRCS) mocks/mock_w25q.h ../src/emi_log.h
 	@mkdir -p build
-	$(CC) $(CFLAGS) -I$(MBEDTLS)/include $(BLOB_SRCS) -lm -o $@
+	$(CC) $(CFLAGS) $(MBEDTLS_INC) $(BLOB_SRCS) -lm -o $@
 
 build/test_xip_keep: $(XIPKEEP_SRCS) mocks/mock_w25q.h
 	@mkdir -p build
-	$(CC) $(CFLAGS) -I$(MBEDTLS)/include $(XIPKEEP_SRCS) -lm -o $@
+	$(CC) $(CFLAGS) $(MBEDTLS_INC) $(XIPKEEP_SRCS) -lm -o $@
 
 build/test_c3_image: $(C3IMG_SRCS) mocks/mock_w25q.h
 	@mkdir -p build
-	$(CC) $(CFLAGS) -I$(MBEDTLS)/include $(C3IMG_SRCS) -lm -o $@
+	$(CC) $(CFLAGS) $(MBEDTLS_INC) $(C3IMG_SRCS) -lm -o $@
 
 build/mbedtls/libmbedtls_host.a: $(MBEDTLS_ALL)
 	@mkdir -p build/mbedtls
-	cd build/mbedtls && $(CC) -O1 -w -c -I$(MBEDTLS)/include -I$(MBEDTLS)/library $(MBEDTLS_ALL)
+	cd build/mbedtls && $(CC) -O1 -w -c $(MBEDTLS_INC) $(MBEDTLS_ALL)
 	ar rcs $@ build/mbedtls/*.o
 
-build/mbedtls_bench/libmbedtls_bench.a: $(MBEDTLS_ALL) ../config/mbedtls_bench_config.h
+build/mbedtls_bench/libmbedtls_bench.a: $(MBEDTLS_ALL) ../config/mbedtls_bench_config.h ../config/tf_psa_crypto_bench_config.h
 	@rm -rf build/mbedtls_bench && mkdir -p build/mbedtls_bench
 	@cd build/mbedtls_bench && $(CC) -O1 -w -c $(BENCHTLS_CFLAGS_ABS) $(MBEDTLS_ALL)
 	ar rcs $@ build/mbedtls_bench/*.o
@@ -797,7 +804,7 @@ build/test_lan_tls_resume: $(LANTLSRESUME_SRCS) build/mbedtls_bench/libmbedtls_b
 
 # The same with TLS12=1 (TLS 1.2 next to 1.3) and a client that offers TLS 1.2 only: the TLS 1.2
 # tickets and the session cache.
-build/mbedtls_bench12/libmbedtls_bench12.a: $(MBEDTLS_ALL) ../config/mbedtls_bench_config.h
+build/mbedtls_bench12/libmbedtls_bench12.a: $(MBEDTLS_ALL) ../config/mbedtls_bench_config.h ../config/tf_psa_crypto_bench_config.h
 	@rm -rf build/mbedtls_bench12 && mkdir -p build/mbedtls_bench12
 	@cd build/mbedtls_bench12 && $(CC) -O1 -w -c -DBENCHPOD_TLS12=1 $(BENCHTLS_CFLAGS_ABS) $(MBEDTLS_ALL)
 	ar rcs $@ build/mbedtls_bench12/*.o
@@ -808,7 +815,20 @@ build/test_lan_tls_resume_tls12: $(LANTLSRESUME_SRCS) build/mbedtls_bench12/libm
 
 # The cloud client's certificate policy against a real mbedTLS server, with the pod's own
 # configuration (as the LAN TLS resume test): TLS 1.3, and TLS 1.2 as well in the TLS12=1 build.
-CLOUDTLSPOL_SRCS := test_cloud_tls_policy.c ../src/cloud_tls_policy.c ../src/cloud_ca.c
+CLOUDTLSPOL_SRCS := test_cloud_tls_policy.c ../src/cloud_tls_policy.c ../src/cloud_ca.c ../src/lan_cert_writer.c ../src/mlkem768.c ../src/tls13_hs_free.c
+
+# Making a TLS configuration while memory runs out, with the pod's altcp glue and configuration.
+ALTCPCFG_SRCS := test_altcp_tls_config.c altcp_tls_stubs.c ../src/altcp_tls_bp/altcp_tls_mbedtls_bp.c ../src/altcp_tls_bp/altcp_tls_mbedtls_mem.c \
+                 ../src/lan_tls_resume.c ../src/tls13_hs_free.c ../src/mlkem768.c ../src/lan_cert_writer.c
+build/test_altcp_tls_config: $(ALTCPCFG_SRCS) build/mbedtls_bench/libmbedtls_bench.a
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Wno-unused-parameter -DBENCHPOD_PKA=1 -DBENCHPOD_MLKEM=1 -DMBEDTLS_ALLOW_PRIVATE_ACCESS -DMBEDTLS_SSL_MAX_CONTENT_LEN=16384 -Ishim_altcp_tls -I../src/altcp_tls_bp -I../lib/stm32_mw_lwip/src/include $(BENCHTLS_CFLAGS) $(ALTCPCFG_SRCS) build/mbedtls_bench/libmbedtls_bench.a -o $@
+
+# The hybrid post-quantum key exchange, both sides, with the pod's configuration.
+HYBRID_SRCS := test_tls_hybrid.c ../src/mlkem768.c ../src/lan_cert_writer.c
+build/test_tls_hybrid: $(HYBRID_SRCS) build/mbedtls_bench/libmbedtls_bench.a
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(BENCHTLS_CFLAGS) $(HYBRID_SRCS) build/mbedtls_bench/libmbedtls_bench.a -o $@
 
 build/test_cloud_tls_policy: $(CLOUDTLSPOL_SRCS) build/mbedtls_bench/libmbedtls_bench.a
 	@mkdir -p build
@@ -820,11 +840,11 @@ build/test_cloud_tls_policy_tls12: $(CLOUDTLSPOL_SRCS) build/mbedtls_bench12/lib
 
 build/test_cloud_extras: $(CLOUDEXTRAS_SRCS) build/mbedtls/libmbedtls_host.a mocks/mock_w25q.h
 	@mkdir -p build
-	$(CC) $(CFLAGS) -Ishim_rtos -Imocks -I$(MBEDTLS)/include $(CLOUDEXTRAS_SRCS) build/mbedtls/libmbedtls_host.a -lm -o $@
+	$(CC) $(CFLAGS) -Ishim_rtos -Imocks $(MBEDTLS_INC) $(CLOUDEXTRAS_SRCS) build/mbedtls/libmbedtls_host.a -lm -o $@
 
 build/test_esp_rom_job: $(ESPROMJOB_SRCS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -I$(MBEDTLS)/include $(ESPROMJOB_SRCS) -lm -o $@
+	$(CC) $(CFLAGS) $(MBEDTLS_INC) $(ESPROMJOB_SRCS) -lm -o $@
 
 build/test_ota: $(OTA_SRCS) mocks/mock_ota_psram.h mocks/mock_w25q.h
 	@mkdir -p build
@@ -858,6 +878,10 @@ build/test_adc_pool: $(ADCPOOL_SRCS)
 build/test_cmd_tier: $(CMDTIER_SRCS) vectors/cmd_tier_vectors.json
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(CMDTIER_SRCS) -lm -o $@
+
+build/test_lan_tls_load: test_lan_tls_load.c ../src/lan_tls_load.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) test_lan_tls_load.c -o $@
 
 build/test_tls_admit: test_tls_admit.c
 	@mkdir -p build
@@ -964,7 +988,7 @@ build/test_sig_lock: $(SIGLOCK_SRCS) vectors/fwsign2_vectors.h keys2/fw_sign_key
 	@mkdir -p build
 	$(CC) -Ikeys2 $(CFLAGS) $(MONO_INC) $(LMS_FLAGS) $(SIGLOCK_SRCS) -lm -o $@
 
-TESTS := build/test_j1 build/test_supply build/test_portable build/test_sensor_def build/test_sensor_mgr build/test_sensor_def_fuzz build/test_gps build/test_dap build/test_dap_jtag build/test_dap_id build/test_swd_ll build/test_net_dhcp build/test_net_route build/test_usb_dhcpd build/test_xfer build/test_target_power build/test_status_led build/test_la_rate build/test_psram_alloc build/test_bus_owner build/test_xspi_guard build/test_psram_timing build/test_capture_ramp build/test_msc_flash build/test_usb_flash_wait build/test_ctrl_flash build/test_ser_flash build/test_prog_updi build/test_prog_pic build/test_prog_c2 build/test_prog_tpi build/test_prog_desc build/test_prog_reply build/test_prog_pdi build/test_prog_sbw build/test_psram_regions build/test_json build/test_bp_errors build/test_wiring_doc build/test_conn_tx build/test_cloud_rx build/test_cloud_caps build/test_cloud_reply_cap build/test_cloud_backoff build/test_boot_log build/test_loader_update build/test_device_identity build/test_ws_frame build/test_uart_status build/test_dac_loop_params build/test_dac_rearm build/test_adc_idle build/test_idle_sleep build/test_adc_scale build/test_esp_pump build/test_la_pins build/test_spi_flash build/test_spi_stream build/test_i2c_txn build/test_eth_diag build/test_wifi_bridge build/test_power_profile build/test_boot_policy build/test_ice40_switch build/test_boot_guard build/test_hw_worker build/test_seq_clock build/test_esp_wifi_ctrl build/test_c3_restarts build/test_vdd_sag build/test_wifi_scan build/test_esp_part_table build/test_scpi_paced build/test_bus_recovery build/test_can_timing build/test_can_fault build/test_config_store build/test_lan_tls_pem build/test_dac_limits build/test_dac_quad build/test_analog_path build/test_adc_cal build/test_current_out build/test_dac_code16 build/test_wave16 build/test_flash_layout build/test_board_variant build/test_board_caps build/test_usb_host_desc build/test_usb_check build/test_picoboot build/test_usb_hid build/test_usb_serial_con build/test_gw_caps build/test_la_io build/test_vref build/test_vref_switch build/test_dut_supply build/test_input_alert build/test_pull_exp build/test_pull_exp_state build/test_module_eeprom build/test_module_power build/test_dac_link build/test_fw_sign build/test_fw_sign2 build/test_sig_lock build/test_adc_pool build/test_cmd_tier build/test_lan_clients build/test_cmd_gate build/test_req_ids build/test_pod_policy build/test_lease_gate build/test_lease_local build/test_net_reload build/test_altcp_bp_proxy build/test_mdns_nsec build/test_ch_transport build/test_ch_dap build/test_ch_uart build/test_ch_pins build/test_seq_split build/test_ch_dac build/test_ch_calibrate build/test_ch_calibrate_xip build/test_ch_capture build/test_ch_net build/test_ch_status build/test_lan_tls_resume build/test_lan_tls_resume_tls12 build/test_cloud_tls_policy build/test_cloud_tls_policy_tls12 build/test_net_evict build/test_cloud_cert_time build/test_tls_admit build/test_tls_rec_stats build/test_time_math build/test_pico_delay build/test_log_ring build/test_log_keep $(OTA_TARGET) build/test_ch_esp
+TESTS := build/test_j1 build/test_supply build/test_portable build/test_sensor_def build/test_sensor_mgr build/test_sensor_def_fuzz build/test_gps build/test_dap build/test_dap_jtag build/test_dap_id build/test_swd_ll build/test_net_dhcp build/test_net_route build/test_usb_dhcpd build/test_xfer build/test_target_power build/test_status_led build/test_la_rate build/test_psram_alloc build/test_bus_owner build/test_xspi_guard build/test_psram_timing build/test_capture_ramp build/test_msc_flash build/test_usb_flash_wait build/test_ctrl_flash build/test_ser_flash build/test_prog_updi build/test_prog_pic build/test_prog_c2 build/test_prog_tpi build/test_prog_desc build/test_prog_reply build/test_prog_pdi build/test_prog_sbw build/test_psram_regions build/test_json build/test_bp_errors build/test_wiring_doc build/test_conn_tx build/test_cloud_rx build/test_cloud_caps build/test_cloud_reply_cap build/test_cloud_backoff build/test_boot_log build/test_loader_update build/test_device_identity build/test_ws_frame build/test_uart_status build/test_dac_loop_params build/test_dac_rearm build/test_adc_idle build/test_idle_sleep build/test_adc_scale build/test_esp_pump build/test_la_pins build/test_spi_flash build/test_spi_stream build/test_i2c_txn build/test_eth_diag build/test_wifi_bridge build/test_power_profile build/test_boot_policy build/test_ice40_switch build/test_boot_guard build/test_hw_worker build/test_seq_clock build/test_esp_wifi_ctrl build/test_c3_restarts build/test_vdd_sag build/test_wifi_scan build/test_esp_part_table build/test_scpi_paced build/test_bus_recovery build/test_can_timing build/test_can_fault build/test_config_store build/test_lan_tls_pem build/test_dac_limits build/test_dac_quad build/test_analog_path build/test_adc_cal build/test_current_out build/test_dac_code16 build/test_wave16 build/test_flash_layout build/test_board_variant build/test_board_caps build/test_usb_host_desc build/test_usb_check build/test_picoboot build/test_usb_hid build/test_usb_serial_con build/test_gw_caps build/test_la_io build/test_vref build/test_vref_switch build/test_dut_supply build/test_input_alert build/test_pull_exp build/test_pull_exp_state build/test_module_eeprom build/test_module_power build/test_dac_link build/test_fw_sign build/test_fw_sign2 build/test_sig_lock build/test_adc_pool build/test_cmd_tier build/test_lan_clients build/test_cmd_gate build/test_req_ids build/test_pod_policy build/test_lease_gate build/test_lease_local build/test_net_reload build/test_altcp_bp_proxy build/test_mdns_nsec build/test_ch_transport build/test_ch_dap build/test_ch_uart build/test_ch_pins build/test_seq_split build/test_ch_dac build/test_ch_calibrate build/test_ch_calibrate_xip build/test_ch_capture build/test_ch_net build/test_ch_status build/test_lan_tls_resume build/test_lan_tls_resume_tls12 build/test_cloud_tls_policy build/test_cloud_tls_policy_tls12 build/test_net_evict build/test_cloud_cert_time build/test_tls_admit build/test_lan_tls_load build/test_tls_rec_stats build/test_time_math build/test_pico_delay build/test_log_ring build/test_log_keep $(OTA_TARGET) build/test_ch_esp
 
 TESTS += build/test_sensor_solve
 TESTS += build/test_ext_heat build/test_heat_off
@@ -1103,6 +1127,7 @@ run: $(TESTS)
 	@./build/test_time_math
 	@./build/test_pico_delay
 	@./build/test_tls_admit
+	@./build/test_lan_tls_load
 	@./build/test_tls_rec_stats
 	@./build/test_cmd_gate
 	@./build/test_req_ids
@@ -1165,6 +1190,8 @@ ifneq ($(HAVE_MBEDTLS),)
 	@./build/test_c3_image
 	@./build/test_cloud_extras > build/test_cloud_extras.log || { cat build/test_cloud_extras.log; exit 1; }
 	@tail -n 1 build/test_cloud_extras.log
+	./build/test_tls_hybrid
+	./build/test_altcp_tls_config
 	@./build/test_esp_rom_job > build/test_esp_rom_job.log || { cat build/test_esp_rom_job.log; exit 1; }
 	@tail -n 1 build/test_esp_rom_job.log
 else

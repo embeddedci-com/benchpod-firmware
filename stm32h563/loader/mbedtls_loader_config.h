@@ -4,10 +4,11 @@
    not linked; src/psa_hash_lite.c provides the hash calls on mbedtls_sha256. */
 #ifndef MBEDTLS_LOADER_CONFIG_H
 #define MBEDTLS_LOADER_CONFIG_H
-#define MBEDTLS_SHA256_C
+#define TF_PSA_CRYPTO_CONFIG_VERSION 0x01000000
+#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS   /* SHA-256 is private in 4.x */
 #define MBEDTLS_SHA256_SMALLER
 #define MBEDTLS_PSA_CRYPTO_C
 #define MBEDTLS_PSA_CRYPTO_EXTERNAL_RNG   /* for the config check only: verify draws no random numbers */
-#define PSA_WANT_ALG_SHA_256 1
+#define PSA_WANT_ALG_SHA_256 1             /* turns the built-in SHA-256 on */
 #define MBEDTLS_LMS_C
 #endif

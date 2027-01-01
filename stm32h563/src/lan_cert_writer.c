@@ -7,10 +7,10 @@
  * called as usual. */
 #include "lan_cert.h"
 
-#include "mbedtls/ecp.h"
 #include "mbedtls/oid.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/x509_crt.h"
+#include "psa/crypto.h"
 
 #include <string.h>
 
@@ -20,8 +20,16 @@ int lan_cert_write(lan_cert_args_t *a)
     mbedtls_x509write_cert w;
     mbedtls_pk_init(&pk);
     mbedtls_x509write_crt_init(&w);
-    int ret = mbedtls_pk_setup(&pk, mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY));
-    if (ret == 0) ret = mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, mbedtls_pk_ec(pk), a->f_rng, a->p_rng);
+    /* The key is made in PSA and copied out: pk then holds its own copy, which the PEM writer exports. */
+    psa_key_attributes_t at = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&at, PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1));
+    psa_set_key_bits(&at, 256);
+    psa_set_key_algorithm(&at, PSA_ALG_ECDSA(PSA_ALG_ANY_HASH));
+    psa_set_key_usage_flags(&at, PSA_KEY_USAGE_SIGN_HASH | PSA_KEY_USAGE_EXPORT | PSA_KEY_USAGE_COPY);
+    mbedtls_svc_key_id_t id = MBEDTLS_SVC_KEY_ID_INIT;
+    int ret = (int)psa_generate_key(&at, &id);
+    if (ret == 0) ret = mbedtls_pk_copy_from_psa(id, &pk);
+    (void)psa_destroy_key(id);
     if (ret != 0) goto out;
 
     mbedtls_x509_san_list san2 = { .node = { .type = MBEDTLS_X509_SAN_DNS_NAME,
@@ -44,7 +52,7 @@ int lan_cert_write(lan_cert_args_t *a)
         (ret = mbedtls_x509write_crt_set_ext_key_usage(&w, &eku)) != 0 ||
         (ret = mbedtls_x509write_crt_set_subject_alternative_name(&w, &san1)) != 0)
         goto out;
-    if ((ret = mbedtls_x509write_crt_pem(&w, (unsigned char *)a->crt_pem, a->crt_cap, a->f_rng, a->p_rng)) != 0)
+    if ((ret = mbedtls_x509write_crt_pem(&w, (unsigned char *)a->crt_pem, a->crt_cap)) != 0)
         goto out;
     ret = mbedtls_pk_write_key_pem(&pk, (unsigned char *)a->key_pem, a->key_cap);
 out:
