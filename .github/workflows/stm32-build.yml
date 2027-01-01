@@ -150,6 +150,17 @@ jobs:
       # W25Q code builds other than the default (XIP_RAM=1, the image copied to RAM): XIP_RAM=0 is
       # the memory-mapped image (digital v4), XIP_BODGE_PB6=1 memory-mapped with the W25Q's
       # chip-select on PB6. Keep them compiling, warning-free.
+      # Build options nothing else here builds: PKA=0 did not link for a while (4.3.0 review).
+      - name: Builds without the PKA and without ML-KEM, no compiler warnings
+        run: |
+          set -o pipefail
+          for o in PKA=0 MLKEM=0; do
+            make -C stm32h563 -j"$(nproc)" BUILD_DIR="build-opt-${o%=*}" "$o" 2>&1 | tee "build-opt-$o.log"
+            if grep 'warning:' "build-opt-$o.log" | grep -v 'is not implemented and will always fail'; then
+              echo "::error title=Compiler warnings::in the $o build"; exit 1
+            fi
+          done
+
       - name: XIP test builds, no compiler warnings
         run: |
           set -o pipefail

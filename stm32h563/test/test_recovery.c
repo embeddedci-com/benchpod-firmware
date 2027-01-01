@@ -264,6 +264,37 @@ static void test_ethernet(void) {
     CHECK(eth == RECOVERY_ETH_PER_HOUR);
 }
 
+/* A capture times out while something else runs, so the look waits. A later one that works cancels it: the look
+   would overwrite that capture, and capture_read could not read it back. */
+static void test_a_later_capture_cancels_the_look(void) {
+    recovery_capture_t c = {0};
+    CHECK(!recovery_capture_pending(&c, false, 0));
+    CHECK(recovery_capture_pending(&c, true, 3));     /* timed out after three good ones */
+    CHECK(recovery_capture_pending(&c, false, 3));    /* still waiting for the pod to be idle */
+    CHECK(!recovery_capture_pending(&c, false, 4));   /* the user's next one worked */
+    CHECK(!recovery_capture_pending(&c, false, 4));
+    /* The good one first, then the timeout, both before the worker looks: still pending. */
+    CHECK(recovery_capture_pending(&c, true, 5));
+    c.in_vain = 2;
+    CHECK(recovery_capture_pending(&c, true, 5) && c.in_vain == 2);
+    CHECK(!recovery_capture_pending(&c, false, 6) && c.in_vain == 0);
+}
+
+static void test_reload_allowed(void) {
+    recovery_t r;
+    uint32_t resets = 0, now = 1000;
+    recovery_init(&r, 0);
+    CHECK(recovery_reload_allowed(&r, now));
+    for (unsigned i = 0; i < RECOVERY_RELOADS_PER_HOUR; i++) {
+        CHECK(recovery_reload_allowed(&r, now));
+        recovery_done(&r, RECOVERY_ICE40_RELOAD, now, &resets);
+        CHECK(!recovery_reload_allowed(&r, now + RECOVERY_RELOAD_GAP_MS - 1));
+        now += RECOVERY_RELOAD_GAP_MS;
+    }
+    CHECK(!recovery_reload_allowed(&r, now));
+    CHECK(recovery_reload_allowed(&r, 1000 + RECOVERY_HOUR_MS));
+}
+
 int main(void) {
     test_healthy_does_nothing();
     test_ladder_order();
@@ -275,6 +306,8 @@ int main(void) {
     test_power_cycle_after_a_working_stretch();
     test_unconfigured_is_faster();
     test_ethernet();
+    test_a_later_capture_cancels_the_look();
+    test_reload_allowed();
     if (failures) { printf("test_recovery: %d FAILED\n", failures); return 1; }
     printf("test_recovery: all passed\n");
     return 0;

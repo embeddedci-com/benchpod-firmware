@@ -12,6 +12,10 @@ The pod runs Mbed TLS 4.1.2, the long-term support branch (maintained until Marc
 policy record. Off, the group is in no list (`bp_conf_groups()`), so a peer's hybrid key share is never read and no
 ML-KEM code runs. It stays off by default until someone who knows TLS has reviewed our handshake commit.
 
+Mbed TLS wants a configuration unchanged while a connection uses it. So each connection gets its own copy when it is made,
+with the groups of that moment (`bp_conf` in `altcp_mbedtls_state_t`), and the switch never touches an open one. A build
+without ML-KEM keeps the saved choice, treats it as off and leaves the option out of the `lan_tls` reply.
+
 On, TLS offers and accepts X25519MLKEM768 first ([RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html)), on the
 LAN and the cloud link. A peer without it gets P-256 as before: a client straight away, a server after a
 HelloRetryRequest. `MLKEM=0` builds without it, as do `TLS12=1` and the EMC lab build (`EMI_TEST=1`) by default: no room in flash.
