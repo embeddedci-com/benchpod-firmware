@@ -3144,7 +3144,8 @@ No parameters. (Treated as a high-frequency poll: it is not traced on the consol
                                    "external":{"ok":false,"bus_mv":0,"current_ua":0}},
                        "internal":{"ok":true,"bus_mv":5008,"current_ua":142300},
                        "external":{"ok":false,"bus_mv":0,"current_ua":0},
-                       "pod":{"ok":true,"bus_mv":5012,"current_ua":231000,"total_ua":373300}}}
+                       "pod":{"ok":true,"bus_mv":5012,"current_ua":231000,"total_ua":373300},
+                       "temp_c":41,"heat_off":false}}
 ```
 
 | Field | Type | Description |
@@ -3155,6 +3156,7 @@ No parameters. (Treated as a high-frequency poll: it is not traced on the consol
 | `<supply>.current_ua` | integer | Current in µA, computed from the measured shunt voltage and the known shunt resistance — signed, so a back-feeding DUT reads negative. |
 | `pod` | object | Only on boards with the pod's own monitor (`0x41`): `ok`, `bus_mv` and `current_ua` of the pod's own 5 V draw (the DUT's 5v supply bypasses that shunt), and `total_ua` = pod + 5v supply, which is what the USB-C input delivers (compare it with `status.usb.source_ma`). `total_ua` is left out when either read failed. The console `ina` line `pod(0x41)` (development builds) shows the same reading. |
 | `pod.input_alert` | object | Digital v4 only (firmware 4.0.10+): the input undervoltage alert. The pod's own monitor raises it when the USB-C input (`+5V_IN`, behind the input eFuse) drops below `limit_mv` (4500); an overload of the input shows up the same way, since the eFuse limits the current and the voltage drops. `active`: the input is low now. `events`: dips since boot (one event per dip, however long). `before_boot`: the input was low before this boot and the pod restarted without losing its power entirely (with a full power loss, `status.reset` says `"power-on"`). `min_mv`: the lowest input voltage read during the dips (`null` when none was read). `last_s_ago`: seconds since the last dip started (`null` without one). Left out on other boards. |
+| `temp_c` | integer | The temperature of the pod's own processor in degrees Celsius, as in [`diag`](#diag--heap-stack-and-network-diagnostics), not of the board under test. Absent until the first reading and on firmware before 4.2.10. |
 | `heat_off` | boolean | `true` while the pod is [shut down for heat](#heat-shutdown) (firmware 4.2.10 or later). |
 | `heat_limit` | object | Only on the first v3 boards (firmware 4.2.7+): the [heat limit](#heat-limit) on `"5v"` and `"external"` together. `state`: `"ok"` or `"off"` (the pod switched external off; stays until it is switched on again). `trips`: how often since boot. `retry_s`: seconds until external may be switched on again, `0` = now. |
 
@@ -3188,7 +3190,7 @@ back on by itself: switch on what you need, on a two-board pod the analog module
 while hot leaves the supplies of its stored wiring profile off. Removing the power does end it, but a
 pod that is still hot shuts down again after about 4 s.
 
-`diag` has `temp_c`, `heat_off` and `heat_trips`, `power_status` has `heat_off`, the status LED
+`diag` has `temp_c`, `heat_off` and `heat_trips`, `power_status` has `temp_c` and `heat_off`, the status LED
 blinks red, and the console `status` shows `BP0128` on its `heat` line. Only the processor has a
 sensor: the supplies' switches and the analog module may be hotter.
 
