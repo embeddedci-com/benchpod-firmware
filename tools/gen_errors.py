@@ -99,6 +99,8 @@ def validate(cat):
             for ref in FIELD_RE.findall(text):
                 if ref not in args:
                     errors.append(f"{where}: {field} uses {{{ref}}} but there is no such arg")
+            if set("{}") & set(FIELD_RE.sub("", text)):
+                errors.append(f"{where}: {field} has a brace that is no {{arg}}: the clients read braces as args")
             if "—" in text or "–" in text:
                 errors.append(f"{where}: {field} has an em or en dash (house style: none)")
         since = e.get("since", "next")
