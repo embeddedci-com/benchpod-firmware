@@ -179,6 +179,14 @@ unsigned sys_health_heap_min_free(void) { return 999999; }
 unsigned sys_health_heap_largest(void) { return 999999; }
 static log_ring_t g_prev_ring;
 static bool g_have_prev;
+void *pvPortMalloc(size_t n) { return malloc(n); }
+void vPortFree(void *p) { free(p); }
+static log_ring_t g_live_ring;
+static uint32_t g_live_end;
+size_t log_keep_read(bool prev, uint32_t *from, uint32_t *end, char *out, size_t cap) {
+    *end = prev ? (g_have_prev ? g_prev_ring.total : 0u) : g_live_end;
+    return log_ring_read(prev ? &g_prev_ring : &g_live_ring, *end, from, out, cap);
+}
 const log_ring_t *log_keep_prev(void) { return g_have_prev ? &g_prev_ring : NULL; }
 uint32_t g_fpga_spi_failed = UINT32_MAX, g_dac_stop_retries = UINT32_MAX, g_i2c_bus_failed = UINT32_MAX,
          g_i2c_no_answer = UINT32_MAX, g_supply_off_retries = UINT32_MAX;
@@ -379,6 +387,33 @@ static void test_diag(void) {
     CHECK(strstr(g_tx, "\"tasknamelong15c\":65535}}}") != NULL, "diag stacks cut: %.60s", g_tx + (g_ntx > 60 ? g_ntx - 60 : 0));
 }
 
+/* `log`: pages from a position, the crashed boot's on request, and a page of nothing but characters
+   JSON escapes still fits the cloud channel. */
+static void test_log(void) {
+    log_ring_clear(&g_live_ring);
+    log_ring_append(&g_live_ring, "1.0 [net] up\n", 13); g_live_end = 13;
+    g_have_prev = false; g_sends = 0; g_err[0] = '\0';
+    handle_log(CH_CLOUD_CONN, "{\"cmd\":\"log\"}");
+    CHECK(strcmp(g_tx, "{\"status\":\"ok\",\"data\":{\"from\":0,\"next\":13,\"end\":13,\"uptime_s\":123456,"
+                       "\"prev\":false,\"text\":\"1.0 [net] up\\n\"}}\n") == 0, "log: %s", g_tx);
+    handle_log(0, "{\"cmd\":\"log\",\"from\":4}");
+    CHECK(strstr(g_tx, "\"from\":4,\"next\":13,") && strstr(g_tx, "\"text\":\"[net] up\\n\""), "from: %s", g_tx);
+
+    log_ring_clear(&g_prev_ring);
+    char q[256];
+    memset(q, '"', sizeof(q));
+    for (int i = 0; i < 20; i++) log_ring_append(&g_prev_ring, q, sizeof(q));
+    log_ring_append(&g_prev_ring, "\n", 1);
+    for (int i = 0; i < 11; i++) log_ring_append(&g_prev_ring, q, sizeof(q));
+    g_have_prev = true;
+    handle_log(CH_CLOUD_CONN, "{\"cmd\":\"log\",\"boot\":\"prev\"}");
+    CHECK(strstr(g_tx, "\"prev\":true,\"text\":\"\\\"") != NULL, "prev: %.120s", g_tx);
+    CHECK(reply_budget_ok("log, worst case", g_ntx, REPLY_LIMIT_CLOUD, REPLY_BUDGET_MARGIN), "log %zu bytes", g_ntx);
+    CHECK(g_tx[g_ntx - 1] == '\n' && g_tx[g_ntx - 2] == '}', "log reply cut");
+    CHECK(g_err[0] == '\0', "log: error %s", g_err);
+    g_have_prev = false;
+}
+
 static void test_cloud_short_texts_not_marked(void) {
     /* Short texts are not cut and not marked. */
     char saved_c = g_crash[10], saved_r = g_reason[10];
@@ -439,6 +474,7 @@ int main(void) {
     test_lan_falls_back_to_short_form();
     test_cloud_short_texts_not_marked();
     test_diag();
+    test_log();
     test_status_has_no_caps_list();
     test_local_lease();
     if (fails) { printf("test_ch_status: %d FAILED\n", fails); return 1; }

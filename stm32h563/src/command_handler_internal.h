@@ -438,6 +438,7 @@ const char *sig_lock_policy_name(void);
 policy_src_t command_handler_policy_src(int conn_id);
 void handle_lan_policy(int conn_id, const char *json);
 void handle_usb_network(int conn_id, const char *json);
+void handle_log(int conn_id, const char *json);
 void handle_log_level(int conn_id, const char *json);
 void handle_lan_tls(int conn_id, const char *json);
 void handle_lan_clients(int conn_id, const char *json);

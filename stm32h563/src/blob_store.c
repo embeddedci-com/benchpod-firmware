@@ -133,7 +133,7 @@ int blob_store_init(void)
             LOG_I("[blob] %s: %lu bytes, version %lu\n", k_slots[i].name,
                   (unsigned long)s_info[i].len, (unsigned long)s_info[i].version);
         else
-            LOG_I("[blob] %s: empty\n", k_slots[i].name);
+            LOG_D("[blob] %s: empty\n", k_slots[i].name);
     }
     return n;
 }

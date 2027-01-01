@@ -63,6 +63,13 @@ uint32_t log_repeat_okf(log_repeat_t *r, bp_log_level_t lv, const char *fmt, ...
 #define LOG_I(...)     log_lprintf(BP_LOG_INFO, __VA_ARGS__)
 #define LOG_D(...)     log_lprintf(BP_LOG_DEBUG, __VA_ARGS__)
 #define LOG_REPLY(...) log_reply(__VA_ARGS__)
+/* A debug line for the console only, never in the log users download (log_keep.h): reply payloads
+   and command text, which may carry Wi-Fi names, DUT data and more, and would flush the log. */
+#ifdef LOG_PRINTF_IS_PRINTF
+#define LOG_TRACE(...) printf(__VA_ARGS__)
+#else
+#define LOG_TRACE(...) do { if (log_on(BP_LOG_DEBUG)) log_reply(__VA_ARGS__); } while (0)
+#endif
 #define LOG_BOOT(...)  log_lprintf(log_boot_level(), __VA_ARGS__)
 
 #endif /* BP_LOG_H */

@@ -13,7 +13,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define LOG_RING_BYTES   1024u
+#define LOG_RING_BYTES   3072u
 #define LOG_RING_MAGIC   0x10647A11u   /* "committed" */
 
 typedef struct {
@@ -39,6 +39,13 @@ size_t log_ring_view(const log_ring_t *r, const char **p1, size_t *n1, const cha
 /* Copy the last lines that fit in `cap` bytes (a whole line at a time, newlines kept, NUL added)
    into out. Returns the length. */
 size_t log_ring_tail(const log_ring_t *r, char *out, size_t cap);
+
+/* One page of the text for a reader that follows the log by position. `end` is the position after
+   the newest byte (bytes logged so far), so the oldest kept byte is at `end` minus the text's length.
+   Reads from *from, moved to the oldest byte when that is gone (or *from is past the end), at most
+   `cap` - 1 bytes, never ending inside a UTF-8 character unless the log does. Control characters but
+   tab and newline become '.', so JSON at most doubles the length. NUL added. Returns the length. */
+size_t log_ring_read(const log_ring_t *r, uint32_t end, uint32_t *from, char *out, size_t cap);
 
 /* Call cb for each line of the text in order (newline and CR dropped; a line over LOG_RING_LINE - 1
    bytes is cut). The one line buffer is on the caller's stack. */

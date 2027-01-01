@@ -48,6 +48,7 @@
 #include "die_health.h"
 #include "heat_off.h"
 #include "log_keep.h"
+#include "bp_limits.h"   /* BP_CLOUD_REPLY_MAX */
 #include "sys_health.h"  /* heap/stack headroom */
 #include "ice40_flash.h"
 #include "ice40_switch.h"
@@ -66,9 +67,14 @@
 #include "lwip/memp.h"
 #include "lan_tls.h"
 #include "tls_rec_stats.h"
+/* FreeRTOS heap_4 (declared here so this file also builds in the host tests, like bp_log.c). */
+#include <stddef.h>
+void *pvPortMalloc(size_t size);
+void  vPortFree(void *p);
 uint32_t net_lan_tls_refused(void);     /* net_server.h (which pulls in lwIP for the host tests) */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* Free-form text. In the short form (max > 0) it is cut to max characters (*cut set when it was)
@@ -317,6 +323,27 @@ void handle_status(int conn_id, const char *json) {
                  (unsigned)bp_emit_len(&e));
         send_error(conn_id, msg);
     }
+}
+
+/* {"cmd":"log"[,"from":N][,"boot":"prev"]}: one page of the recent log (log_keep.h) from position N.
+   Sent as is, not through send_ok_large, which would trace the log into the console. */
+void handle_log(int conn_id, const char *json) {
+    char v[12];
+    const bool prev = bp_json_get(json, "boot", v, sizeof(v)) && strcmp(v, "prev") == 0;
+    uint32_t from = bp_json_get(json, "from", v, sizeof(v)) ? (uint32_t)strtoul(v, NULL, 10) : 0u, end;
+    char *resp = pvPortMalloc(BP_CLOUD_REPLY_MAX + LOG_PAGE_BYTES + 1u);
+    if (!resp) { send_error(conn_id, "out of memory for the reply"); return; }
+    char *text = resp + BP_CLOUD_REPLY_MAX;
+    const uint32_t n = (uint32_t)log_keep_read(prev, &from, &end, text, LOG_PAGE_BYTES + 1u);
+    bp_emit_t e;
+    bp_emit_init(&e, resp, BP_CLOUD_REPLY_MAX);
+    bp_emit(&e, "{\"status\":\"ok\",\"data\":{\"from\":%lu,\"next\":%lu,\"end\":%lu,\"uptime_s\":%lu,\"prev\":%s,\"text\":",
+            (unsigned long)from, (unsigned long)(from + n), (unsigned long)end,
+            (unsigned long)(HAL_GetTick() / 1000u), log_keep_prev() ? "true" : "false");
+    bp_emit_jstr(&e, text);
+    bp_emit_raw(&e, "}}\n");
+    at_send_data(conn_id, (const uint8_t *)resp, bp_emit_len(&e));
+    vPortFree(resp);
 }
 
 /* `diag`: the diagnostics that used to make the full status form too big for a connection's TX

@@ -86,6 +86,7 @@ static void test_mixed_verbs(void) {
     expect("uart_proxy_start", "{\"cmd\":\"uart_proxy_start\",\"port\":\"usb\",\"baud\":115200}", CMD_TIER_T1);
     expect("xip", "{\"cmd\":\"xip\",\"selftest\":true}", CMD_TIER_T2);
     /* the console log level: read and set are T0 (it only changes what the console prints) */
+    expect("log", "{\"cmd\":\"log\"}", CMD_TIER_T0);
     expect("log_level", "{\"cmd\":\"log_level\"}", CMD_TIER_T0);
     expect("log_level", "{\"cmd\":\"log_level\",\"set\":\"debug\"}", CMD_TIER_T0);
     expect("module", "{\"cmd\":\"module\"}", CMD_TIER_T0);
@@ -226,7 +227,7 @@ static void test_flags_match_the_old_lists(void) {
                "la_voltage", "usb_cc", "nrst", "target_power", "target_status", "power_status",
                "power_profile", "identity_public", "identity_pop", "identity_wipe", "dac_limits", "lan_clients",
                "can_start", "can_write", "can_read", "can_status", "can_term", "can_respond",
-               "can_fault", "can_stop", "module", "wiring_list", "wiring_get", "log_level", "lease_acquire",
+               "can_fault", "can_stop", "module", "wiring_list", "wiring_get", "log", "log_level", "lease_acquire",
                "lease_renew", "lease_release", "usb_reattach", "wifi_bridge");
     EXPECT_SET(CMD_F_ANALOG, "generate", "capture", "measure", "load", "load_bin",
                "replay", "dac_limits", "dac_set", "dac_mux", "cal_switch", "analog_path", "dac_out",
@@ -237,7 +238,7 @@ static void test_flags_match_the_old_lists(void) {
     EXPECT_SET(CMD_F_STREAM, "capture", "capture_dual", "capture_read", "measure",
                "test", "load", "replay", "load_bin", "sensor_la", "dap_start",
                "uart_proxy_start", "la_capture", "speedtest");
-    EXPECT_SET(CMD_F_NOISY, "ping", "power_status", "target_status");
+    EXPECT_SET(CMD_F_NOISY, "ping", "power_status", "target_status", "log");
     EXPECT_SET(CMD_F_LEASE, "lease_acquire", "lease_renew", "lease_release");
     EXPECT_SET(CMD_F_ADC_SAMPLES, "capture_dual");
     EXPECT_SET(CMD_F_COOL, "dac_stop", "spi_stop", "i2c_stop", "sensor_stop", "sensor_stimulus_stop",
