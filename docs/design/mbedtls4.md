@@ -22,7 +22,8 @@ median of 15: P-256 178 ms, X25519MLKEM768 215 ms. 30 hybrid connections, 3 at a
 task's stack had 6,024 B left. The TLS configuration and connection
 state moved from the lwIP heap to the FreeRTOS heap, because 4.x makes them 1 KB bigger: before that, hwe2e's lwIP
 peak reached 25,704 B of its 24,576 B limit. Since then the hardware suite passes on a v4 pod with peaks of 21,940
-and 20,400 B (4.2.9 there: 22,412 B). A certificate made on 3.6.8 is kept by the update. The cloud link through Cloudflare uses the hybrid
+and 20,400 B (4.2.9 there: 22,412 B). With the aligned ML-KEM buffers: 80 tests passed on a second v4 pod, peak 20,340 B, and
+the pod answers an invalid ML-KEM or X25519 share with the alert the RFCs require. A certificate made on 3.6.8 is kept by the update. The cloud link through Cloudflare uses the hybrid
 too: TLS up in 330 ms, connected after 763 ms (the console logs `[tls] cloud link: key exchange ...`).
 
 ## Configuration and build

@@ -286,7 +286,7 @@ With Mbed TLS 4.3.0, measured on a v4 pod over the USB network on 2027-01-01 (by
 |---|---|---|
 | Firmware 4.2.9 (Mbed TLS 3.6.8), P-256 | 22,592 | 27,456 |
 | Mbed TLS 4.3.0, P-256 | 21,448 | 28,232 |
-| Mbed TLS 4.3.0, X25519MLKEM768 | 21,448 | 37,440 |
+| Mbed TLS 4.3.0, X25519MLKEM768 | 21,448 | 37,912 (37,440 before its buffers were aligned) |
 
 Everything is given back on close: none missing after 40 connections. ML-KEM's own buffers (up to 13 KB) are
 held only inside one call, so handshakes that run at the same time do not add them up.
