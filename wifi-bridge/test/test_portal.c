@@ -4,6 +4,8 @@
 #include <string.h>
 
 #include "bridge.h"
+#include "bridge_util.h"
+#include "fwsig.h"
 #include "management.h"
 #include "mode.h"
 #include "uplink.h"
@@ -109,10 +111,14 @@ bool eth_link_up(void) { return true; }
 int64_t eth_link_since(void) { return 1000000; }
 void board_reboot(void) { restarts++; }
 bool ota_pending_verify(void) { return false; }
-void ota_abort(void) {}
-bwp_result_t ota_begin(uint32_t s, const uint8_t *g, size_t n, const char **m) { return BWP_E_BUSY; }
-bwp_result_t ota_data(uint32_t o, const uint8_t *d, size_t n, uint32_t *x, const char **m) { return BWP_E_BUSY; }
-bwp_result_t ota_end(const char **m) { return BWP_E_BUSY; }
+// The update as ota.c gets it: head, post-quantum part, image.
+static struct { uint8_t head[FWSIG_LEN], tail[FWSIG_TAIL_LEN], img[3000]; size_t tail_len, size, len; int ended, aborted; bool on; } up;
+void ota_abort(void) { up.aborted++; }
+bwp_result_t ota_sig(uint32_t o, const uint8_t *d, size_t n, const char **m) { if (!up.on || o != up.tail_len) return BWP_E_BUSY; memcpy(up.tail + o, d, n); up.tail_len += n; return BWP_OK; }
+bool fwsig_is_format2(const uint8_t *h, size_t n) { return h[4] == 2; }
+bwp_result_t ota_begin(uint32_t s, const uint8_t *g, size_t n, const char **m) { if (!up.on) return BWP_E_BUSY; memcpy(up.head, g, n); up.size = s; return BWP_OK; }
+bwp_result_t ota_data(uint32_t o, const uint8_t *d, size_t n, uint32_t *x, const char **m) { if (!up.on) return BWP_E_BUSY; memcpy(up.img + o, d, n); up.len = *x = o + n; return BWP_OK; }
+bwp_result_t ota_end(const char **m) { up.ended++; return up.on ? BWP_OK : BWP_E_BUSY; }
 void uplink_snapshot(mat_t *m) { memset(m, 0, sizeof(*m)); m->clients[0] = (mat_client_t){.ip = {192, 168, 1, 7}, .mac = {2, 0, 0, 0, 0xab, 0xcd}, .seen = 1}; }
 bool autopair_shared(void) { return shared; }
 static bool asked;
@@ -169,9 +175,39 @@ static void save(const char *fields)
     ask(HTTP_POST, "/save", body);
 }
 
+// bridge_upload: format 1 (128 + image) and format 2 (128 + the post-quantum part + image)
+static void upload(int format, size_t img, size_t total)
+{
+    static uint8_t body[FWSIG_LEN + FWSIG_TAIL_LEN + 3000];
+    for (size_t i = 0; i < sizeof(body); i++)
+        body[i] = (uint8_t)(i * 7 + i / 251);
+    body[4] = (uint8_t)format;
+    memset(&up, 0, sizeof(up));
+    up.on = true;
+    restarts = 0;
+    finished = closed = false;
+    sent = (const char *)body;
+    strcpy(status, "200 OK");
+    bridge_upload(&(httpd_req_t){7, "/v1/update", total, uris});
+    size_t tail = format == 2 ? FWSIG_TAIL_LEN : 0;
+    if (img) {
+        CHECK(restarts == 1 && up.ended == 1 && !up.aborted && up.size == img && up.len == img && up.tail_len == tail);
+        CHECK(!memcmp(up.head, body, FWSIG_LEN) && !memcmp(up.tail, body + FWSIG_LEN, tail));
+        CHECK(!memcmp(up.img, body + FWSIG_LEN + tail, img));
+    } else {
+        CHECK(!restarts && !up.ended && up.aborted == 1 && !strncmp(status, "400", 3));
+    }
+    up.on = false;
+    restarts = 0;
+}
+
 int main(int argc, char **argv)
 {
     dir = argc > 1 ? argv[1] : NULL;
+    upload(1, 2500, FWSIG_LEN + 2500);
+    upload(2, 2500, FWSIG_LEN + FWSIG_TAIL_LEN + 2500);
+    upload(2, 0, FWSIG_LEN + 2500);                                  // no room for its second half
+    upload(2, 0, FWSIG_LEN + FWSIG_TAIL_LEN + BU_IMG_DESC_END - 1);  // nor for an image
     portal_start(0, "");
     ask(HTTP_GET, "/", NULL);
     keep("first");

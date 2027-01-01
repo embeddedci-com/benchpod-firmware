@@ -354,6 +354,8 @@ static void unhex32(const char *h, uint8_t out[32])
 // the bridge must reach the same verdict as the pod for every case.
 #include "fwsign_vectors.h"
 
+int test_fwsig2(void);  // test_fwsig2.c: format 2, whose vectors use the same names
+
 static void test_fwsig(void)
 {
     for (size_t i = 0; i < sizeof(vec_cases) / sizeof(vec_cases[0]); i++) {
@@ -379,6 +381,12 @@ static void test_fwsig(void)
     // No trusted keys: nothing passes.
     CHECK(fwsig_check(vec_cases[0].sig, 128, &vec_pub, 0, vec_cases[0].target,
                       (uint32_t)vec_images[vec_cases[0].image].len, NULL) == FWSIG_UNKNOWN_KEY);
+    CHECK(test_fwsig2() == 0);
+    // Format 1: a development build takes it, a release build (require_pq) never does.
+    for (int pq = 0; pq < 2; pq++) {
+        CHECK(fwsig_check_update(vec_cases[0].sig, 128, NULL, &vec_pub, 1, NULL, 0, pq, vec_cases[0].target,
+                                 (uint32_t)vec_images[vec_cases[0].image].len, NULL) == (pq ? FWSIG_FORMAT : FWSIG_OK));
+    }
 }
 
 // Bridge identity (bwp_id.h): a certificate as tools/fwsign.py sign-bridge-id makes it, signed

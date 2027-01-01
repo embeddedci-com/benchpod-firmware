@@ -43,7 +43,7 @@ RESPONSE = 0x80
 
 HELLO, STATUS, SCAN, SET_WIFI, CLEAR_WIFI = 0x01, 0x02, 0x03, 0x04, 0x05
 OTA_BEGIN, OTA_DATA, OTA_END, REBOOT, FACTORY_RESET, OTA_ABORT = 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B
-PAIR, SET_ID_CERT, SET_MODE = 0x0C, 0x0D, 0x0E
+PAIR, SET_ID_CERT, SET_MODE, OTA_SIG = 0x0C, 0x0D, 0x0E, 0x0F
 
 T_RESULT, T_MODEL, T_FW_VERSION, T_HW_REV, T_STATE, T_BRIDGE_MAC, T_POD_MAC = 1, 2, 3, 4, 5, 6, 7
 T_SSID, T_PASSPHRASE, T_CHANNEL, T_RSSI, T_BSSID, T_AUTHMODE, T_AP = 8, 9, 10, 11, 12, 13, 14
@@ -373,11 +373,15 @@ def check(msg):
 
 def ota(link, path, sig_path=None):
     image = open(path, "rb").read()
-    sig_path = sig_path or path + ".sig"  # tools/fwsign.py sign --target bridge (the pod's keys)
+    # tools/fwsign.py sign --target bridge (the pod's keys). Release bridges from 0.1.11 take only .sig2.
+    sig_path = sig_path or path + (".sig2" if os.path.exists(path + ".sig2") else ".sig")
     if not os.path.exists(sig_path):
         raise SystemExit(f"{sig_path}: no signed manifest (python3 tools/fwsign.py sign --key KEY "
                          f"--target bridge --release X.Y.Z {path})")
     manifest = open(sig_path, "rb").read()
+    manifest, tail = manifest[:128], manifest[128:]  # format 2: the post-quantum part goes first
+    for off in range(0, len(tail), 1024):
+        check(link.request(OTA_SIG, tlv(T_OFFSET, struct.pack(">I", off)) + tlv(T_DATA, tail[off:off + 1024])))
     body = tlv(T_IMAGE_SIZE, struct.pack(">I", len(image))) + tlv(T_SIGNATURE, manifest)
     check(link.request(OTA_BEGIN, body, timeout=30))
     off = 0
