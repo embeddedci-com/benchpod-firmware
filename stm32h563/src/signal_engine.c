@@ -1842,6 +1842,7 @@ static int adc_cap_base_fit(size_t samples) {
 }
 
 static bool s_cap_never_finished;   /* the last capture passed its time limit */
+static uint32_t s_caps_finished;    /* captures that did finish, the self-test's aside */
 static bool s_cap_never_ends;   /* an injected fault holds this capture (fault_inject.h) */
 
 /* An injected FI_PSRAM_FLIP: one wrong bit in the middle of a capture read-back. */
@@ -2669,7 +2670,7 @@ static int psram_read_settled(uint32_t addr, uint8_t *buf, uint32_t len, bool se
 static bool capture_drained(uint8_t st) {
     if (s_cap_never_ends || fi_latched(FI_CAP_STUCK) || fi_on(FI_CAP_STUCK)) return false;
     if ((st & (STATUS_CAP_BUSY | STATUS_CAP_DONE)) != STATUS_CAP_DONE) return false;
-    if (!s_in_selftest) s_cap_never_finished = false;
+    if (!s_in_selftest) { s_cap_never_finished = false; s_caps_finished++; }
     return true;
 }
 
@@ -2679,6 +2680,7 @@ static bool capture_too_late(void) {
     if (!s_in_selftest) s_cap_never_finished = true;
     return true;
 }
+uint32_t signal_engine_captures_finished(void) { return s_caps_finished; }
 bool signal_engine_take_capture_stuck(void) {
     const bool stuck = s_cap_never_finished;
     s_cap_never_finished = false;
