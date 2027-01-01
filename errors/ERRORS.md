@@ -131,6 +131,6 @@ The public page is https://embeddedci.com/docs/errors (one anchor per code). Rul
 | BP0123 | `uart_tx_gap` | uart | 4.2.5 | The UART's tx_gap_us is out of range (0 to {max} us) |
 | BP0124 | `power_external_heat` | power | 4.2.7 | The external supply was switched off to keep this pod cool: try again in {seconds} s |
 | BP0125 | `wifi_bridge_no_mode` | network | 4.2.9 | This Wi-Fi bridge cannot switch its mode: its firmware is {fw}, and it needs 0.1.10 or later |
-| BP0126 | `capture_failed` | capture | next | The capture failed: the pod did not get its samples |
-| BP0127 | `self_recovery` | system | next | The pod restarted its {part} by itself: {result} |
-| BP0128 | `pod_too_hot` | system | next | The pod is too hot ({temp} C): its outputs and the supplies it switches are off until it has cooled down to {resume} C |
+| BP0126 | `capture_failed` | capture | 4.3.0 | The capture failed: the pod did not get its samples |
+| BP0127 | `self_recovery` | system | 4.3.0 | The pod restarted its {part} by itself: {result} |
+| BP0128 | `pod_too_hot` | system | 4.3.0 | The pod is too hot ({temp} C): its outputs and the supplies it switches are off until it has cooled down to {resume} C |

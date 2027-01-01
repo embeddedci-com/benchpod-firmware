@@ -334,6 +334,11 @@ firmware = "4.2.9"
 gateware = 79
 date = "2026-12-29"
 
+[[releases]]
+firmware = "4.3.0"
+gateware = 79
+date = "2027-01-01"
+
 [features.gpio]
 rev = 1
 firmware = "3.9.2"
@@ -1367,7 +1372,7 @@ note = "wifi_bridge action mode (pod or generic) switches what the Wi-Fi bridge 
 
 [features.pod_log]
 rev = 52
-firmware = "next"
+firmware = "4.3.0"
 dated = "code"
 docs = "API.md#log--the-recent-log"
 note = "log returns the pod's recent log (about 3 KB, every line with its uptime) in pages by position, and with boot \"prev\" the log of the boot before a crash. T0, not for an unpaired LAN computer. No Wi-Fi names, passwords, proxy settings, tokens or keys."
