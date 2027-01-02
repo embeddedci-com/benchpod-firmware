@@ -339,6 +339,11 @@ firmware = "4.3.0"
 gateware = 80
 date = "2027-01-01"
 
+[[releases]]
+firmware = "4.3.1"
+gateware = 80
+date = "2027-01-01"
+
 [features.gpio]
 rev = 1
 firmware = "3.9.2"

@@ -7443,7 +7443,7 @@ external LAN policy applies on Ethernet and Wi-Fi, not on the USB link.
 | `-310 System error` | The device identity is not available |
 | Other libscpi codes | Malformed input, for example `-113 Undefined header` |
 
-After firmware 4.3.0 the parser follows IEEE 488.2 more strictly (libscpi 3.0):
+From firmware 4.3.1 the parser follows IEEE 488.2 more strictly (libscpi 3.0):
 
 - Syntax errors have specific codes, for example `-103 Invalid separator` or `-121 Invalid character in number`,
   where most were `-101` or `-102` before.
