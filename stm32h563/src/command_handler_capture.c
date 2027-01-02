@@ -205,6 +205,8 @@ static struct {
     uint32_t progress_ms; /* HAL_GetTick() of the last chunk the connection took */
     size_t   pre_i, pre_end; /* a resumed read-back: the samples of its region before the offset, which go
                              through the checksum first (bulk_check_skipped).  pre_end 0 = none */
+    int32_t  pre_want;    /* the client's CRC-16 of the samples of that region it kept, -1 = not given */
+    uint16_t pre_run;     /* ours of the same samples, as read now */
     /* LA change capture read-back (gw >= v50): the LA region holds 3-byte change events
        (ice40/src/la_change_capture.v), decoded here into the same la_edges frames a raw LA
        capture sends: sample i is the state at tick chg_base + i * chg_k (point sampling).  `sent` =
@@ -428,7 +430,7 @@ static void bulk_begin_capture16(int conn_id, size_t adc_samples, size_t la_samp
    PSRAM data from offset..end.  The shared bus must already be held.  offset>0 makes
    bulk_pump use the "chunk" framing (no metadata header) — the server already has the
    rates/geometry from the first attempt and just appends this tail. */
-static void bulk_begin_capture16_resume(int conn_id, size_t offset) {
+static void bulk_begin_capture16_resume(int conn_id, size_t offset, int32_t crc) {
     bulk.active      = true;
     bulk.progress_ms = HAL_GetTick();
     bulk.conn_id     = conn_id;
@@ -442,7 +444,9 @@ static void bulk_begin_capture16_resume(int conn_id, size_t offset) {
     bulk.la_last     = -1;   /* re-reading LA from `offset`: emit its first sample as an edge */
     const bool la    = offset >= last_cap.adc_samples;
     bulk.pre_i       = la ? last_cap.adc_samples : 0u;
-    bulk.pre_end     = cap_crc_known(la ? CAP_CRC_LA : CAP_CRC_ADC) ? offset : 0u;
+    bulk.pre_want    = bulk.pre_i < offset ? crc : -1;
+    bulk.pre_run     = 0xFFFFu;
+    bulk.pre_end     = bulk.pre_want >= 0 || cap_crc_known(la ? CAP_CRC_LA : CAP_CRC_ADC) ? offset : 0u;
     bulk.trig_present = false;   /* a resume is a read-back, not a capture: no trigger outcome */
     bulk.b64         = false;
     bulk.chg         = false;
@@ -592,7 +596,8 @@ static bool bulk_pump_changes(int conn, size_t avail) {
 }
 
 /* The FPGA's checksum covers a whole region, so a read-back resumed at an offset reads the region's
-   samples before it once more, only to check them.  About a second for the largest capture, in steps of
+   samples before it once more, only to check them.  They are good in the PSRAM then, but the client may
+   have got a wrong one before it was cut off: with "crc" it says what it kept.  About a second for the largest capture, in steps of
    20 ms so the worker keeps its other promises.  false = not done yet, or the read-back failed. */
 #define BULK_CHECK_STEP_MS 20u
 static bool bulk_check_skipped(void) {
@@ -604,10 +609,14 @@ static bool bulk_check_skipped(void) {
         if (fpga_capture_psram_read16(bulk.pre_i, psram_chunk16, n, bulk.adc_samples) != 0) { bulk_fail(bulk.conn_id, false); return false; }
         cap_crc_feed(la ? CAP_CRC_LA : CAP_CRC_ADC, (uint32_t)((bulk.pre_i - (la ? bulk.adc_samples : 0u)) * 2u),
                      psram_chunk16, (uint32_t)(n * 2u));
+        if (bulk.pre_want >= 0) bulk.pre_run = cap_crc16(bulk.pre_run, (const uint8_t *)psram_chunk16, (uint32_t)(n * 2u));
         bulk.pre_i += n;
         bulk.progress_ms = HAL_GetTick();
-        if (HAL_GetTick() - t0 >= BULK_CHECK_STEP_MS) return bulk.pre_i >= bulk.pre_end;
+        if (HAL_GetTick() - t0 >= BULK_CHECK_STEP_MS) break;
     }
+    if (bulk.pre_i < bulk.pre_end) return false;
+    if (bulk.pre_end && bulk.pre_want >= 0 && bulk.pre_run != (uint16_t)bulk.pre_want) { bulk_fail(bulk.conn_id, true); return false; }
+    bulk.pre_end = 0u;
     return true;
 }
 
@@ -1626,7 +1635,7 @@ void handle_capture_dual(int conn_id, const char *json) {
           (unsigned)la_n,  (unsigned long)lroundf(la_actual  / 1000.0f));
 }
 
-/* {"cmd":"capture_read","offset":N}
+/* {"cmd":"capture_read","offset":N[,"crc":C]}
    RESUME streaming the last capture_dual's PSRAM data from global sample index N — the
    samples are still in PSRAM, so a stalled read-back resumes here instead of re-capturing.
    Reuses the same bulk read-back path; command_handler_poll() streams + frees the bus. */
@@ -1652,6 +1661,15 @@ void handle_capture_read(int conn_id, const char *json) {
         send_error(conn_id, "offset out of range");
         return;
     }
+    long crc = -1;
+    if (json_get_value(json, "crc", s, sizeof(s)) && s[0]) {
+        char *end;
+        crc = strtol(s, &end, 10);
+        if (*end || crc < 0 || crc > 0xFFFF) {
+            send_error(conn_id, "crc must be 0 to 65535");
+            return;
+        }
+    }
     if (!heavy_begin(conn_id)) return;
     if (offset == total) {
         /* Nothing left — send a final empty chunk so the server closes the stream cleanly. */
@@ -1661,7 +1679,7 @@ void handle_capture_read(int conn_id, const char *json) {
         return;
     }
     psram_bus_acquire();                              /* hold the bus for the read-back */
-    bulk_begin_capture16_resume(conn_id, offset);
+    bulk_begin_capture16_resume(conn_id, offset, (int32_t)crc);
     bulk.b64 = wants_b64(json);
     LOG_D("[cmd] capture_read: resuming from %u/%u samples over websocket...\n",
           (unsigned)offset, (unsigned)total);

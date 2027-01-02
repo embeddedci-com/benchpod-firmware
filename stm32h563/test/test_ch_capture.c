@@ -829,6 +829,40 @@ static void test_resume_corrupted(void) {
     g_flip = -1; g_wait_rc = 0;
 }
 
+/* A wrong sample goes out, then the transfer is cut off. The PSRAM is fine, so the resumed part is too, and only the
+   client's checksum of what it kept ("crc") shows that the two do not belong together. */
+static void test_resume_kept_wrong_samples(void) {
+    static const unsigned at[] = { 1, 256, 700, 999, 1001, 1500, 2999 };
+    clear_tx(); g_flip = -1; g_wait_rc = 0; g_code = 0;
+    arm_dual(); g_wait_rc = 1; pump_all();
+    for (size_t k = 0; k < sizeof(at) / sizeof(at[0]); k++) {
+        static uint16_t kept[3000];
+        const bool la = at[k] >= 1000;
+        const size_t n = la ? at[k] - 1000u : at[k];
+        memcpy(kept, la ? g_la : g_adc, n * 2u);
+        for (int wrong = 0; wrong < 2; wrong++) {
+            char cmd[80];
+            if (wrong) kept[n / 2u] ^= 0x10u;
+            snprintf(cmd, sizeof(cmd), "{\"cmd\":\"capture_read\",\"offset\":%u,\"crc\":%u}", at[k],
+                     cap_crc16(0xFFFF, (const uint8_t *)kept, (uint32_t)n * 2u));
+            clear_tx(); g_code = 0; g_err[0] = '\0'; g_read = 0;
+            handle_capture_read(1, cmd);
+            pump_all();
+            if (wrong) CHECK(g_code == BP_E_CAPTURE_CORRUPTED && g_ntx == 0, "kept a wrong sample before %u: code %d, %zu bytes sent", at[k], g_code, g_ntx);
+            else       CHECK(g_code == 0 && strstr(g_tx, "\"more\":false}"), "kept good samples before %u: %s", at[k], g_err);
+            CHECK(!g_bus && g_owner == -1, "bus or gate held");
+        }
+    }
+    /* where a region starts there is nothing kept of it: any value is fine */
+    clear_tx(); g_code = 0; g_err[0] = '\0';
+    handle_capture_read(1, "{\"cmd\":\"capture_read\",\"offset\":1000,\"crc\":1}");
+    pump_all();
+    CHECK(g_code == 0 && strstr(g_tx, "\"more\":false}"), "at the region's start: %s", g_err);
+    handle_capture_read(1, "{\"cmd\":\"capture_read\",\"offset\":5,\"crc\":65536}");
+    CHECK(strcmp(g_err, "crc must be 0 to 65535") == 0 && g_owner == -1, "%s", g_err);
+    g_wait_rc = 0;
+}
+
 static void test_corrupted(void) {
     for (size_t i = 0; i < 3000; i++) { g_adc[i] = (uint16_t)(i * 7); g_la[i] = (uint16_t)((i / 90) & 3); }
     g_gw = 47; g_rate_hz = 1e6f;
@@ -880,6 +914,7 @@ int main(void) {
     test_seq_capture();
     test_corrupted();
     test_resume_corrupted();
+    test_resume_kept_wrong_samples();
     free(g_tx);
     if (fails) { printf("test_ch_capture: %d FAILED\n", fails); return 1; }
     printf("test_ch_capture: all passed\n");
