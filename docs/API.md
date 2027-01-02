@@ -596,7 +596,7 @@ Each sample is an unsigned 16-bit ADC count (see [ADC sample values](#adc-sample
 | `samples` = 0 or > 32768 | `BP0067` (`samples_out_of_range`, `max` 32768; `capture_dual` takes deep captures) |
 | Another capture or upload is running | `BP0047` (`pod_busy`) |
 | The capture did not arm or did not finish, or its samples could not be read back | `BP0126` (`capture_failed`) |
-| The samples read back are not the ones the FPGA stored (every capture command; from gateware 80) | `BP0129` (`capture_corrupted`). In a chunked reply it replaces the last chunk: drop the samples that came before it |
+| The samples read back are not the ones the FPGA stored (every capture command; from gateware 80) | `BP0129` (`capture_corrupted`). In a chunked reply it replaces the last chunk: drop the samples that came before it. The checksum starts where the FPGA writes the samples to the capture memory: it does not see an error in the ADC or before that write |
 
 #### Loopback test
 
@@ -781,9 +781,19 @@ of capturing again. The reply has the same chunked format as `capture_dual`, sta
 | Field | Type | Required | Default | Description |
 |---|---|---|---|---|
 | `offset` | integer | no | `0` | Global sample index to resume from (`0` .. `adc_samples + la_samples`). |
-| `enc` | string | no | `"b64"` | `"dec"` for decimal `data` |
+| `crc` | integer | no | none | Firmware 4.3.1. CRC-16 of the samples you kept of the region `offset` is in, from that region's first sample up to `offset`. Polynomial 0x1021, start value 0xFFFF, no reflection, no final XOR, over the samples as little-endian 16-bit words. |
 
 An `offset` equal to the total sends one empty final packet (`{"status":"ok","data":[],"more":false}`).
+
+The pod checks a resumed read-back like a full one (`BP0129`). The FPGA's checksum covers a whole region (the ADC
+samples, or the LA samples), so the pod first reads the part of the region before `offset` once more. For the largest
+captures the first packet can take a second or more. Firmware 4.3.0 did not check a read-back resumed in the middle of a region.
+
+That covers what the pod sends from `offset` on. It cannot know what you received **before** the interruption: a sample can go out
+wrong once and be right in the memory. Send `crc` to have the pod compare it. When they differ it answers `BP0129`. The
+capture itself is still good then: read it again from offset 0. At the total nothing is compared: the pod sends the last
+samples of a region only after the whole region passed. Without `crc`, start again from 0 after an interruption when a
+wrong sample matters.
 
 | Condition | Message |
 |---|---|
@@ -6098,7 +6108,8 @@ The USB console command `reboot` is the soft reboot.
 **The iCE40 recovers by itself.** When the pod is idle the firmware pings the iCE40 every 5 s.
 One that answered since boot and stops answering (an ESD hit can hang or unconfigure it) is reloaded
 from its config flash (no write) after 10 s, at most 6 times an hour; the DAC outputs are parked as
-at boot. That reload starts the loop image; from firmware 4.0.6 the pod then loads the image it was
+at boot. A waveform or a held level ends with that, on purpose: without an answer the pod can neither
+change nor stop it. A check that fails for less than 10 s changes nothing. That reload starts the loop image; from firmware 4.0.6 the pod then loads the image it was
 switched to again from its slot. It never resets the STM32 for this, since that would also power-cycle the DUT. The device
 log says what it did. Over the cloud the reply may not arrive before the reboot: treat "no reply, the pod
 reconnects" as success and check `status.psram_ok` again.

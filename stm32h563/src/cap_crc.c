@@ -42,6 +42,8 @@ void cap_crc_feed(cap_crc_region_t r, uint32_t offset, const void *p, uint32_t n
     s_r[r].next += n;
 }
 
+bool cap_crc_known(cap_crc_region_t r) { return s_r[r].known; }
+
 bool cap_crc_bad(cap_crc_region_t r, uint32_t total) {
     return s_r[r].known && total != 0u && s_r[r].next == total && s_r[r].run != s_r[r].want;
 }
