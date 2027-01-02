@@ -71,6 +71,19 @@ ECDSA verify it replaces) and 40 B more static RAM (the PKA handle and lock). `P
 `pka-selftest` command) adds 5 KB (about 3 KB linked) to either build; since 2026-11-30 it is off
 by default in development builds too. `PKA=0` builds the same image as before.
 
+**C library diet (2027-01-02).** One call can link several KB of newlib. Release build, GCC 15.2: 24,640 to
+35,324 B left (+10,684 B), dev build 21,404 B left; 240 B more static RAM (the `printf` buffer).
+
+| Was | Now |
+|---|---|
+| `sinf` in three waveform fills | `sd_sin`, the sensor engine's own sine |
+| `sscanf` in three places | `bp_scan.c` |
+| `printf` through newlib's FILE layer (fault hooks, boot self-tests) | wrapped at link time, straight to the console (`console_io.c`) |
+| `rand` (lwIP) and `strtok` (console): both bring in newlib's `assert`, `malloc` and FILE layer | the hardware RNG (`bp_lwip_rand`) and `strtok_r` |
+| 24 boot, per-command and slow-event files at `-O2` | `-Os` (`COLD_OS_OBJS8`) |
+
+`make` refuses these calls in `src/` and `port/` (`check-libc`). `-Oz` gives the same image as `-Os` on this core.
+
 **The `log` command (2027-01-01, `log_ring.c`, `log_keep.c`, `handle_log`):** on main `7f682849`, 584 B
 of flash in a release build (31,328 to 30,744 B left) with the log files and `bp_log.c` at `-Os`, and
 4,104 B of static RAM: the two log rings went from 1 to 3 KB. That RAM comes from what newlib's heap may

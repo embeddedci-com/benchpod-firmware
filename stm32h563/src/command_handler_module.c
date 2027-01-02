@@ -3,6 +3,7 @@
  * module link, its EEPROM and the two rails it switches (module_link.h).
  */
 #include "command_handler.h"
+#include "bp_scan.h"
 #include "command_handler_internal.h"
 #include "bp_errors.h"
 #include "at_driver.h"
@@ -155,14 +156,13 @@ void handle_module(int conn_id, const char *json)
 
     if (strcmp(op, "id") == 0) {
         char type[12] = {0}, rev[12] = {0}, serial[MOD_EE_SERIAL_LEN + 2] = {0};
-        unsigned maj = 0, min = 0;
+        unsigned v[2];
         if (!bp_json_get(json, "type", type, sizeof(type))) strcpy(type, "analog");
         if (strcmp(type, "analog") != 0) {
             send_error(conn_id, "module: type must be analog");
             return;
         }
-        if (!bp_json_get(json, "rev", rev, sizeof(rev)) || sscanf(rev, "%u.%u", &maj, &min) != 2 ||
-            maj > 255u || min > 255u) {
+        if (!bp_json_get(json, "rev", rev, sizeof(rev)) || !bp_scan_dotted(rev, 2, v)) {
             send_error(conn_id, "module: id needs rev as \"major.minor\", for example \"1.0\"");
             return;
         }
@@ -170,7 +170,7 @@ void handle_module(int conn_id, const char *json)
             send_error(conn_id, "module: id needs serial (up to 16 characters)");
             return;
         }
-        if (module_id_write(MOD_TYPE_ANALOG, (uint8_t)maj, (uint8_t)min, serial) != 0) {
+        if (module_id_write(MOD_TYPE_ANALOG, (uint8_t)v[0], (uint8_t)v[1], serial) != 0) {
             send_error(conn_id, "module: EEPROM write failed");
             return;
         }

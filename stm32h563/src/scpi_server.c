@@ -1,4 +1,5 @@
 #include "scpi_server.h"
+#include "sensor_def_int.h"   /* sd_sin: libm's sinf is 3.5 KB */
 #include "command_handler.h"
 #include "at_driver.h"
 #include "signal_engine.h"
@@ -701,7 +702,7 @@ static scpi_result_t scpi_diag_patternQ(scpi_t *ctx) {
         default: /* SINusoid */
             for (size_t i = 0; i < n; i++) {
                 float angle = 2.0f * 3.14159265f * (float)i / (float)n;
-                int32_t v = (int32_t)(sinf(angle) * 100.0f) + 128;
+                int32_t v = (int32_t)((float)sd_sin(angle) * 100.0f) + 128;
                 if (v < 0)   v = 0;
                 if (v > 255) v = 255;
                 scpi_adc_buf[i] = (uint8_t)v;

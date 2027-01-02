@@ -14,6 +14,7 @@
  * ========================================================================== */
 
 #include "link_stats.h"
+#include "sensor_def_int.h"   /* sd_sin: libm's sinf is 3.5 KB */
 #include "signal_engine.h"
 #include "fault_inject.h"
 #include "psram_alloc.h"
@@ -522,7 +523,7 @@ static int adc_decim_off(void) { uint32_t none = 0u; return adc_decim_set(&none)
 static void fill_sine(uint32_t n, uint8_t amplitude, uint8_t offset) {
     for (uint32_t i = 0; i < n; i++) {
         float   angle = 2.0f * 3.14159265f * (float)i / (float)n;
-        int32_t v     = (int32_t)(sinf(angle) * amplitude) + offset;
+        int32_t v     = (int32_t)((float)sd_sin(angle) * amplitude) + offset;
         if (v < 0)   v = 0;
         if (v > 255) v = 255;
         sample_buf16[i] = (uint16_t)((uint16_t)v << 8);

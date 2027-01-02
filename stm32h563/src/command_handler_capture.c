@@ -11,6 +11,7 @@
  * ring. Runs on the hw worker task, like the rest of command_handler.
  */
 #include "command_handler.h"
+#include "sensor_def_int.h"   /* sd_sin: libm's sinf is 3.5 KB */
 #include "command_handler_internal.h"
 #include "bp_errors.h"
 #include "gw_caps.h"
@@ -1692,7 +1693,7 @@ void handle_test(int conn_id, const char *json) {
     } else if (strcmp(pattern, "sine") == 0) {
         for (size_t i = 0; i < samples; i++) {
             float angle = 2.0f * 3.14159265f * (float)i / (float)samples;
-            int32_t v = (int32_t)(sinf(angle) * 25000.0f) + 32768;
+            int32_t v = (int32_t)((float)sd_sin(angle) * 25000.0f) + 32768;
             if (v < 0)     v = 0;
             if (v > 65535) v = 65535;
             adc_buf16[i] = (uint16_t)v;

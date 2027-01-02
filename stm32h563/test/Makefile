@@ -100,14 +100,14 @@ LAPINS_SRCS   := test_la_pins.c ../src/la_pins.c ../src/la_pull.c fake_pull.c ..
 ETHDIAG_SRCS  := test_eth_diag.c ../src/eth_diag.c
 # Wi-Fi bridge client, tested against the bridge firmware's own codec and pairing logic.
 BRIDGE_CORE := ../../wifi-bridge/components/bridge_core
-WIFIBRIDGE_SRCS = test_wifi_bridge.c ../src/wifi_bridge.c ../src/wifi_bridge_ota.c $(BRIDGE_CORE)/bwp.c $(BRIDGE_CORE)/hmac_sha256.c $(BRIDGE_CORE)/pairing.c \
+WIFIBRIDGE_SRCS = test_wifi_bridge.c ../src/wifi_bridge.c ../src/wifi_bridge_ota.c ../src/bp_scan.c $(BRIDGE_CORE)/bwp.c $(BRIDGE_CORE)/hmac_sha256.c $(BRIDGE_CORE)/pairing.c \
                    $(BRIDGE_CORE)/bwp_crypto.c $(BRIDGE_CORE)/bwp_id.c ../src/fw_sign.c ../lib/monocypher/src/monocypher.c \
                    ../lib/monocypher/src/optional/monocypher-ed25519.c $(LMS_SRCS) $(MBEDTLS_SHA256)
 PWRPROF_SRCS  := test_power_profile.c ../src/power_profile.c ../src/ina238.c ../src/bp_json.c
 BOOTPOL_SRCS  := test_boot_policy.c ../src/boot_policy.c
 ICE40SW_SRCS  := test_ice40_switch.c ../src/ice40_switch.c ../src/bp_json.c
 # hw_worker.c is #included by its test; shim_worker has the FreeRTOS + HAL headers it needs.
-HWWORKER_SRCS := test_hw_worker.c ../src/hw_worker.c ../src/net_reload.c
+HWWORKER_SRCS := test_hw_worker.c ../src/hw_worker.c ../src/net_reload.c ../src/bp_scan.c
 # boot_guard.c is #included by its test (shim_hal stands in for the HAL header).
 BOOTGUARD_SRCS := test_boot_guard.c ../src/boot_guard.c ../src/boot_policy.c
 FLASHLAYOUT_SRCS := test_flash_layout.c
@@ -149,7 +149,7 @@ WIFISCAN_SRCS := test_wifi_scan.c ../src/wifi_scan.c ../src/bp_json.c
 ESPPART_SRCS  := test_esp_part_table.c ../src/esp_part_table.c
 # SCPI reply pacing: scpi_server.c on the real libscpi, instrument + conn ring faked.
 SCPI_LIB      := ../lib/scpi-parser/libscpi
-SCPI_SRCS     := test_scpi_paced.c ../src/scpi_server.c ../src/b64url.c \
+SCPI_SRCS     := test_scpi_paced.c ../src/scpi_server.c ../src/sensor_def_math.c ../src/b64url.c \
                  ../src/cmd_gate.c ../src/cmd_tier.c ../src/bp_json.c ../src/bp_errors.c ../src/adc_pool.c \
                  $(addprefix $(SCPI_LIB)/src/,error.c expression.c fifo.c ieee488.c \
                    minimal.c parser.c scanner.c units.c utils.c)
@@ -196,7 +196,7 @@ CHDAC_SRCS := test_ch_dac.c ../src/gw_caps.c ../src/command_handler_dac.c ../src
               ../src/wave16.c ../src/sensor_def_math.c ../src/current_out.c ../src/adc_cal.c ../src/config_store.c mocks/mock_flash.c ../src/bp_errors.c
 CHCAL_SRCS := ../src/cmd_tier.c test_ch_calibrate.c ../src/cal_write.c ../src/command_handler_analog.c ../src/adc_cal.c ../src/cal_data.c ../src/board_caps.c ../src/adc_scale.c \
               ../src/config_store.c ../src/bp_json.c ../src/dac_limits.c ../src/dac_quad.c ../src/current_out.c mocks/mock_flash.c
-CHCAPTURE_SRCS := test_ch_capture.c ../src/gw_caps.c ../src/cap_crc.c ../src/command_handler_capture.c ../src/bp_json.c ../src/b64url.c \
+CHCAPTURE_SRCS := test_ch_capture.c ../src/sensor_def_math.c ../src/gw_caps.c ../src/cap_crc.c ../src/command_handler_capture.c ../src/bp_json.c ../src/b64url.c \
                   ../src/adc_pool.c ../src/psram_regions.c ../src/la_pins.c ../src/la_pull.c fake_pull.c ../src/pull_exp_logic.c ../src/board_caps.c ../src/psram_alloc.c ../src/la_rate.c ../src/bp_errors.c
 # The LA pull commands and the pull driver on every board revision (shim_pull: pull_exp.c's HAL).
 CHPINS_SRCS := test_ch_pins.c ../src/gw_caps.c ../src/command_handler_pins.c ../src/la_pull.c ../src/la_pull_auto.c ../src/pull_tca9554.c ../src/la_pins.c ../src/board_caps.c \
@@ -320,6 +320,10 @@ build/test_xfer: $(XFER_SRCS)
 build/test_target_power: $(TGTPWR_SRCS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(TGTPWR_SRCS) -lm -o $@
+
+build/test_bp_scan: test_bp_scan.c ../src/bp_scan.c ../src/bp_scan.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) test_bp_scan.c ../src/bp_scan.c -o $@
 
 build/test_bp_strtod: test_bp_strtod.c ../src/bp_strtod.c ../src/sensor_def_math.c
 	@mkdir -p build
@@ -691,7 +695,7 @@ build/test_seq_clock: test_seq_clock.c ../src/seq_clock.c ../src/seq_clock.h $(w
 
 build/test_hw_worker: $(HWWORKER_SRCS) $(wildcard shim_worker/*.h)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -Ishim_worker test_hw_worker.c ../src/net_reload.c -lm -o $@
+	$(CC) $(CFLAGS) -Ishim_worker test_hw_worker.c ../src/net_reload.c ../src/bp_scan.c -lm -o $@
 
 build/test_boot_guard: $(BOOTGUARD_SRCS) shim_hal/stm32h5xx_hal.h
 	@mkdir -p build
@@ -1003,7 +1007,7 @@ TESTS := build/test_j1 build/test_supply build/test_portable build/test_sensor_d
 TESTS += build/test_sensor_solve
 TESTS += build/test_ext_heat build/test_heat_off
 TESTS += build/test_seq_compile build/test_seq_run build/test_seq_cmd
-TESTS += build/test_bp_log build/test_log_level build/test_console_prompt build/test_console_seq_guard build/test_emi_log build/test_bp_strtod build/test_emi_http build/test_emi_sched build/test_recovery build/test_usb_guard build/test_watchdog build/test_fault_inject
+TESTS += build/test_bp_log build/test_log_level build/test_console_prompt build/test_console_seq_guard build/test_emi_log build/test_bp_strtod build/test_bp_scan build/test_emi_http build/test_emi_sched build/test_recovery build/test_usb_guard build/test_watchdog build/test_fault_inject
 
 # Header edits must rebuild every suite (see HEADERS above).
 $(TESTS): $(HEADERS)
@@ -1030,6 +1034,7 @@ run: $(TESTS)
 	@./build/test_la_rate
 	@./build/test_emi_log
 	@./build/test_bp_strtod
+	@./build/test_bp_scan
 	@./build/test_emi_http
 	@./build/test_emi_sched
 	@./build/test_recovery

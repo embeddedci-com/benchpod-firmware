@@ -11,7 +11,9 @@
 #include "semphr.h"
 #include "task.h"
 
+#include <stdarg.h>
 #include <stdio.h>
+#include <string.h>
 
 extern UART_HandleTypeDef huart2;
 
@@ -51,14 +53,6 @@ static inline void io_unlock(void) { if (io_lock_active()) xSemaphoreGive(s_io_m
 
 void console_io_init(void)
 {
-    /* Make printf() unbuffered.  Otherwise newlib block-buffers stdout, so the
-       prompt/newline/backspace (printed via printf) flush at a different time
-       than the char echo and command output (written directly via
-       console_io_write) — that reordering made the "> " prompt appear merged
-       with the next line and made backspace's "\b \b" erase never show (the
-       char WAS deleted from the line buffer, it just wasn't drawn). */
-    setvbuf(stdout, NULL, _IONBF, 0);
-
     rx_head = rx_tail = 0;
     tx_head = tx_tail = 0;
     if (s_io_mtx == NULL) s_io_mtx = xSemaphoreCreateMutex();
@@ -207,9 +201,43 @@ int console_io_getc(void)
 
 bool console_io_rx_available(void) { return rx_head != rx_tail; }
 
-/* printf / stdout / stderr -> both console sinks.  Only printf() goes through here (log_printf
-   calls console_io_write_text directly); console command output and char echo call
+/* printf, puts and putchar -> both console sinks, without newlib's FILE layer and its malloc (2.5 KB
+   of flash; the link wraps them, LDFLAGS in the Makefile). Used by the fault hooks and the boot self-tests;
+   everything else uses log_printf (bp_log.h). One message is cut at the buffer's size. The buffer
+   is static because the stack-overflow hook has no stack to spare; two tasks printing at the same
+   moment can garble each other's text, nothing more. Console command output and char echo call
    console_io_write() and already use "\r\n". */
+int __wrap_printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+int __wrap_puts(const char *s);
+int __wrap_putchar(int c);
+
+int __wrap_printf(const char *fmt, ...)
+{
+    static char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n > (int)sizeof(buf) - 1) n = (int)sizeof(buf) - 1;
+    if (n > 0) console_io_write_text(buf, (size_t)n);
+    return n;
+}
+
+int __wrap_puts(const char *s)
+{
+    console_io_write_text(s, strlen(s));
+    console_io_write_text("\n", 1);
+    return 0;
+}
+
+int __wrap_putchar(int c)
+{
+    const char ch = (char)c;
+    console_io_write_text(&ch, 1);
+    return c;
+}
+
+/* What newlib itself may still write (an assert). */
 int _write(int file, char *ptr, int len)
 {
     (void)file;
