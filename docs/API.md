@@ -6102,7 +6102,8 @@ The USB console command `reboot` is the soft reboot.
 **The iCE40 recovers by itself.** When the pod is idle the firmware pings the iCE40 every 5 s.
 One that answered since boot and stops answering (an ESD hit can hang or unconfigure it) is reloaded
 from its config flash (no write) after 10 s, at most 6 times an hour; the DAC outputs are parked as
-at boot. That reload starts the loop image; from firmware 4.0.6 the pod then loads the image it was
+at boot. A waveform or a held level ends with that, on purpose: without an answer the pod can neither
+change nor stop it. A check that fails for less than 10 s changes nothing. That reload starts the loop image; from firmware 4.0.6 the pod then loads the image it was
 switched to again from its slot. It never resets the STM32 for this, since that would also power-cycle the DUT. The device
 log says what it did. Over the cloud the reply may not arrive before the reboot: treat "no reply, the pod
 reconnects" as success and check `status.psram_ok` again.
