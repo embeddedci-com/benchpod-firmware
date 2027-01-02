@@ -791,7 +791,8 @@ captures the first packet can take a second or more. Firmware 4.3.0 did not chec
 
 That covers what the pod sends from `offset` on. It cannot know what you received **before** the interruption: a sample can go out
 wrong once and be right in the memory. Send `crc` to have the pod compare it. When they differ it answers `BP0129`. The
-capture itself is still good then: read it again from offset 0. Without `crc`, start again from 0 after an interruption when a
+capture itself is still good then: read it again from offset 0. At the total nothing is compared: the pod sends the last
+samples of a region only after the whole region passed. Without `crc`, start again from 0 after an interruption when a
 wrong sample matters.
 
 | Condition | Message |
