@@ -781,13 +781,18 @@ of capturing again. The reply has the same chunked format as `capture_dual`, sta
 | Field | Type | Required | Default | Description |
 |---|---|---|---|---|
 | `offset` | integer | no | `0` | Global sample index to resume from (`0` .. `adc_samples + la_samples`). |
-| `enc` | string | no | `"b64"` | `"dec"` for decimal `data` |
+| `crc` | integer | no | none | Firmware 4.3.1. CRC-16 of the samples you kept of the region `offset` is in, from that region's first sample up to `offset`. Polynomial 0x1021, start value 0xFFFF, no reflection, no final XOR, over the samples as little-endian 16-bit words. |
 
 An `offset` equal to the total sends one empty final packet (`{"status":"ok","data":[],"more":false}`).
 
 The pod checks a resumed read-back like a full one (`BP0129`). The FPGA's checksum covers a whole region (the ADC
 samples, or the LA samples), so the pod first reads the part of the region before `offset` once more. For the largest
 captures the first packet can take a second or more. Firmware 4.3.0 did not check a read-back resumed in the middle of a region.
+
+That covers what the pod sends from `offset` on. It cannot know what you received **before** the interruption: a sample can go out
+wrong once and be right in the memory. Send `crc` to have the pod compare it. When they differ it answers `BP0129`. The
+capture itself is still good then: read it again from offset 0. Without `crc`, start again from 0 after an interruption when a
+wrong sample matters.
 
 | Condition | Message |
 |---|---|
