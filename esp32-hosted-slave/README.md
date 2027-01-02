@@ -31,7 +31,7 @@ the STM32 embeds and flashes itself (see "On-device flash" below).
 There is **no programming header** — the C3's UART and straps reach only the
 STM32, so the pod flashes the C3 itself over its ROM bootloader.
 
-## Build (ESP-IDF v5.3+; we build with the v5.5 Docker image, pinned by digest in `idf-image`)
+## Build (ESP-IDF v5.3+; we build with the v5.5.7 Docker image, pinned by digest in `idf-image`)
 
 The merged image is a ~1.07 MB vendored binary and is **not committed** (git
 ignores `*.bin`). The STM32 build `.incbin`s it, so a fresh checkout must produce

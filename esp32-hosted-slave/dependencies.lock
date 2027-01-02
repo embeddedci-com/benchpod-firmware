@@ -62,7 +62,7 @@ dependencies:
   idf:
     source:
       type: idf
-    version: 5.5.5
+    version: 5.5.7
 direct_dependencies:
 - cmd_system
 - esp-qa/ping-cmd

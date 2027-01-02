@@ -35,8 +35,10 @@ another copy laid out like `lib/stm32cube/`.
 
 | What | Pinned in | Pinned at | How to check |
 |---|---|---|---|
-| ESP32-C3 esp-hosted slave: ESP-IDF image | `stm32h563/Makefile` (`fetch`) | `espressif/idf:release-v5.5@sha256:cb51f786...` | ESP-IDF release notes and security advisories. The image is pinned by digest, so a rebuild is reproducible. |
+| ESP-IDF image: ESP32-C3 slave and Wi-Fi bridge | `esp32-hosted-slave/idf-image`, `wifi-bridge/idf-image` (keep them the same), and `idf: version:` in both `dependencies.lock` files | `espressif/idf:v5.5.7@sha256:aa17bee0...` | ESP-IDF release notes and security advisories. Pin a release tag by digest, not the moving `release-v5.5`: that one is a snapshot between two releases and still calls itself the older one. Bump `PROJECT_VER` in `wifi-bridge/CMakeLists.txt` in the same change. |
 | ESP32-C3 esp-hosted slave: components | `esp32-hosted-slave/dependencies.lock` | see the lock file | `idf.py update-dependencies` in the pinned image. |
+| ESP32-C3 esp-hosted slave: `esp_hosted` | `esp32-hosted-slave/build.sh` | 2.12.9 | Espressif's component registry. The wire headers in `stm32h563/lib/esp_hosted` come from the same version. 3.x is a rewrite that Espressif does not support with a host older than 3.x: treat it as a port with a bench test, not a version bump. |
+| Wi-Fi bridge: components | `wifi-bridge/dependencies.lock` | mdns 1.16.0 | `idf.py update-dependencies` in the pinned image. |
 | ESP32-C3 slave image | `esp32-hosted-slave/prebuilt/*.sha256` | the hash of the last build | Rebuild with `make -C stm32h563 fetch` after either row above changes. |
 | ARM GCC (CI, release) | `.github/workflows/stm32-build.yml`, `release-stm32.yml` | 13.3.Rel1 | Arm GNU Toolchain releases. |
 | OSS CAD Suite (yosys, nextpnr) | `.github/workflows/test.yml`, `ice40-seed-sweep.yml` | 2026-11-14 (Yosys 0.71+34) | Local iCE40 builds use Homebrew Yosys 0.71 and nextpnr-ice40 0.10. Keep ABC9 and sweep all three images locally and on Linux before updating either tool. |

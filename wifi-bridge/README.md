@@ -66,7 +66,7 @@ no hardware revision (`CONFIG_BRIDGE_HW_REV` is empty) until a revision it can i
 
 ## Build
 
-ESP-IDF v5.5 in Docker, the same pinned image as `../esp32-hosted-slave` (`idf-image`, by
+ESP-IDF v5.5.7 in Docker, the same pinned image as `../esp32-hosted-slave` (`idf-image`, by
 digest). Docker is Colima on the Mac.
 
 ```sh
