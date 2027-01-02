@@ -596,7 +596,7 @@ Each sample is an unsigned 16-bit ADC count (see [ADC sample values](#adc-sample
 | `samples` = 0 or > 32768 | `BP0067` (`samples_out_of_range`, `max` 32768; `capture_dual` takes deep captures) |
 | Another capture or upload is running | `BP0047` (`pod_busy`) |
 | The capture did not arm or did not finish, or its samples could not be read back | `BP0126` (`capture_failed`) |
-| The samples read back are not the ones the FPGA stored (every capture command; from gateware 80) | `BP0129` (`capture_corrupted`). In a chunked reply it replaces the last chunk: drop the samples that came before it |
+| The samples read back are not the ones the FPGA stored (every capture command; from gateware 80) | `BP0129` (`capture_corrupted`). In a chunked reply it replaces the last chunk: drop the samples that came before it. The checksum starts where the FPGA writes the samples to the capture memory: it does not see an error in the ADC or before that write |
 
 #### Loopback test
 
@@ -784,6 +784,10 @@ of capturing again. The reply has the same chunked format as `capture_dual`, sta
 | `enc` | string | no | `"b64"` | `"dec"` for decimal `data` |
 
 An `offset` equal to the total sends one empty final packet (`{"status":"ok","data":[],"more":false}`).
+
+The pod checks a resumed read-back like a full one (`BP0129`). The FPGA's checksum covers a whole region (the ADC
+samples, or the LA samples), so the pod first reads the part of the region before `offset` once more. For the largest
+captures the first packet can take a second or more. Firmware 4.3.0 did not check a read-back resumed in the middle of a region.
 
 | Condition | Message |
 |---|---|

@@ -203,6 +203,8 @@ static struct {
     bool     b64;         /* dense 16-bit chunks carry "b64":"<base64url of little-endian
                              uint16>" instead of "data":[decimal,...] (see wants_b64) */
     uint32_t progress_ms; /* HAL_GetTick() of the last chunk the connection took */
+    size_t   pre_i, pre_end; /* a resumed read-back: the samples of its region before the offset, which go
+                             through the checksum first (bulk_check_skipped).  pre_end 0 = none */
     /* LA change capture read-back (gw >= v50): the LA region holds 3-byte change events
        (ice40/src/la_change_capture.v), decoded here into the same la_edges frames a raw LA
        capture sends: sample i is the state at tick chg_base + i * chg_k (point sampling).  `sent` =
@@ -383,6 +385,7 @@ static uint16_t psram_chunk16[CHUNK_SAMPLES];
 
 static void bulk_begin(int conn_id, size_t total, bool is16) {
     bulk.active      = true;
+    bulk.pre_i = bulk.pre_end = 0u;
     bulk.progress_ms = HAL_GetTick();
     bulk.conn_id     = conn_id;
     bulk.total       = total;
@@ -405,6 +408,7 @@ static void bulk_begin(int conn_id, size_t total, bool is16) {
    unchanged — only the source (chunked PSRAM vs one big SRAM read) differs. */
 static void bulk_begin_capture16(int conn_id, size_t adc_samples, size_t la_samples) {
     bulk.active      = true;
+    bulk.pre_i = bulk.pre_end = 0u;
     bulk.progress_ms = HAL_GetTick();
     bulk.conn_id     = conn_id;
     bulk.total       = adc_samples + la_samples;
@@ -436,6 +440,9 @@ static void bulk_begin_capture16_resume(int conn_id, size_t offset) {
     bulk.adc_rate_hz = last_cap.adc_rate_hz;
     bulk.la_rate_hz  = last_cap.la_rate_hz;
     bulk.la_last     = -1;   /* re-reading LA from `offset`: emit its first sample as an edge */
+    const bool la    = offset >= last_cap.adc_samples;
+    bulk.pre_i       = la ? last_cap.adc_samples : 0u;
+    bulk.pre_end     = cap_crc_known(la ? CAP_CRC_LA : CAP_CRC_ADC) ? offset : 0u;
     bulk.trig_present = false;   /* a resume is a read-back, not a capture: no trigger outcome */
     bulk.b64         = false;
     bulk.chg         = false;
@@ -584,9 +591,30 @@ static bool bulk_pump_changes(int conn, size_t avail) {
     return true;
 }
 
+/* The FPGA's checksum covers a whole region, so a read-back resumed at an offset reads the region's
+   samples before it once more, only to check them.  About a second for the largest capture, in steps of
+   20 ms so the worker keeps its other promises.  false = not done yet, or the read-back failed. */
+#define BULK_CHECK_STEP_MS 20u
+static bool bulk_check_skipped(void) {
+    const uint32_t t0 = HAL_GetTick();
+    while (bulk.pre_i < bulk.pre_end) {
+        const bool la = bulk.pre_i >= bulk.adc_samples;
+        size_t n = bulk.pre_end - bulk.pre_i;
+        if (n > CHUNK_SAMPLES) n = CHUNK_SAMPLES;
+        if (fpga_capture_psram_read16(bulk.pre_i, psram_chunk16, n, bulk.adc_samples) != 0) { bulk_fail(bulk.conn_id, false); return false; }
+        cap_crc_feed(la ? CAP_CRC_LA : CAP_CRC_ADC, (uint32_t)((bulk.pre_i - (la ? bulk.adc_samples : 0u)) * 2u),
+                     psram_chunk16, (uint32_t)(n * 2u));
+        bulk.pre_i += n;
+        bulk.progress_ms = HAL_GetTick();
+        if (HAL_GetTick() - t0 >= BULK_CHECK_STEP_MS) return bulk.pre_i >= bulk.pre_end;
+    }
+    return true;
+}
+
 static void bulk_pump(void) {
     if (!bulk.active) return;
     int conn = bulk.conn_id;
+    if (!bulk_check_skipped()) return;
 
     while (bulk.sent < bulk.total) {
         /* Pace against the TCP send buffer: reserve ~64 bytes for the JSON
