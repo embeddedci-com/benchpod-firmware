@@ -1732,8 +1732,9 @@ void console_exec_hw(char *cmd, console_out_t out, void *ctx)
        use far fewer. */
     char *argv[11] = {0};
     int argc = 0;
-    char *tok = strtok(cmd, " \t");
-    while (tok && argc < 11) { argv[argc++] = tok; tok = strtok(NULL, " \t"); }
+    char *save = NULL;
+    char *tok = strtok_r(cmd, " \t", &save);   /* not strtok: it brings in newlib's assert, malloc and FILE layer */
+    while (tok && argc < 11) { argv[argc++] = tok; tok = strtok_r(NULL, " \t", &save); }
     if (argc == 0) return;
 
     const bool gated = console_needs_heavy_gate(argv[0]);

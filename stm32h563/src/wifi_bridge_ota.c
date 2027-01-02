@@ -3,6 +3,7 @@
  * (see wifi_bridge_ota.h).
  */
 #include "wifi_bridge_ota.h"
+#include "bp_scan.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -16,12 +17,10 @@ static bool elapsed(uint32_t now, uint32_t at)
 
 uint32_t wbo_pack_version(const char *s)
 {
-    unsigned a, b, c;
-    char tail;
-    if (!s || sscanf(s, "%u.%u.%u%c", &a, &b, &c, &tail) != 3 || a > 255 || b > 255 || c > 255) {
-        return 0;
-    }
-    return (uint32_t)a << 16 | (uint32_t)b << 8 | c;
+    unsigned v[3];
+    const char *end = bp_scan_dotted(s, 3, v);
+    if (!end || *end) return 0;
+    return (uint32_t)v[0] << 16 | (uint32_t)v[1] << 8 | v[2];
 }
 
 bool wbo_is_emc_build(const char *fw_version)

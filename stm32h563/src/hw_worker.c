@@ -1,4 +1,5 @@
 #include "hw_worker.h"
+#include "bp_scan.h"
 #include "fault_inject.h"
 #include "seq_clock.h"         /* seq_clock_kick */
 #include "lan_tls.h"
@@ -58,6 +59,7 @@
 #include "vref_out.h"
 #include "la_pull.h"
 
+#include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -491,8 +493,13 @@ static void handle_work(cmd_work_t *w) {
     case WK_OTA_BEGIN: {
         w->data[w->len] = '\0';           /* "<sha256 hex> <target> <version> [<manifest>]" */
         char sha[80] = {0}, target[16] = {0}, sig_b64[200] = {0};
-        unsigned long version = 0;
-        if (sscanf((const char *)w->data, "%79s %15s %lu %199s", sha, target, &version, sig_b64) < 1) break;
+        char ver[12];
+        const char *p = bp_scan_word((const char *)w->data, sha, sizeof(sha));
+        if (!sha[0]) break;
+        p = bp_scan_word(p, target, sizeof(target));
+        p = bp_scan_word(p, ver, sizeof(ver));
+        (void)bp_scan_word(p, sig_b64, sizeof(sig_b64));
+        const unsigned long version = strtoul(ver, NULL, 10);
         const ota_owner_t who = w->conn_id;
         int t = ota_target_from_name(target);
         if (t < 0) { ota_refuse_for(who, "bad target"); break; }

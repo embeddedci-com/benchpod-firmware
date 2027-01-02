@@ -14,4 +14,11 @@ void bp_lwip_assert(const char *file, int line) __attribute__((cold));
 #undef LWIP_PLATFORM_ASSERT
 #define LWIP_PLATFORM_ASSERT(x) bp_lwip_assert(__FILE_NAME__, __LINE__)
 
+/* DNS query IDs and source ports, DHCP transaction IDs, mDNS delays. ST's version is rand(), which nothing seeds:
+ * the same numbers after every boot, so a DNS answer was easy to forge on the local network. */
+unsigned bp_lwip_rand(void);
+
+#undef LWIP_RAND
+#define LWIP_RAND() ((u32_t)bp_lwip_rand())
+
 #endif

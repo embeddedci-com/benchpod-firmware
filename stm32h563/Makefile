@@ -200,6 +200,7 @@ C_SOURCES := \
   $(SENSOR_DEF_SRCS) \
   src/b64url.c \
   src/bp_json.c \
+  src/bp_scan.c \
   src/bp_errors.c \
   src/j1_apply.c \
   src/j1_profile.c \
@@ -709,6 +710,12 @@ COLD_OS_OBJS6 := recovery gw_caps la_rate dac_loop_params vref_logic vref_out du
     analog_path dac_limits_hw adc_cal_hw current_out flash_compat flash_layout cmd_gate lease_gate \
     net_reload altcp_bp_proxy blob_manifest spi_flash netif altcp_tcp etharp
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS6))): CFLAGS += -Os
+# And (2027-01-02): what runs at boot, per command or per slow event, left at -O2 until now: HAL set-up drivers, the
+# PHY driver, the supplies' and USB port's control, and the altcp wrappers.
+COLD_OS_OBJS8 := stm32h5xx_hal_rng stm32h5xx_hal_cortex stm32h5xx_hal_icache stm32h5xx_hal_pwr stm32h5xx_hal_pwr_ex \
+                 stm32h5xx_hal_iwdg system_stm32h5xx lan8742 rng nrst_ctrl supply pull_exp_logic usb_bus usb_serial \
+                 sdo_bias esp_netif psram_regions altcp ip4_addr mbedtls_port status_led_hw pwr_cycle la_pull_auto bp_scan
+$(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS8))): CFLAGS += -Os
 # And (2026-12-27, for the ADC's idle rate): the UART sensors' messages (built once per epoch) and the EXTI setup.
 COLD_OS_OBJS7 := sensor_def_uart stm32h5xx_hal_exti
 $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COLD_OS_OBJS7))): CFLAGS += -Os
@@ -824,7 +831,8 @@ endif
 LDFLAGS := $(MCU) -specs=nano.specs -specs=nosys.specs -T$(LDSCRIPT) \
            -Wl,-Map=$(BUILD_DIR)/$(TARGET).map,--cref \
            -Wl,--gc-sections -Wl,--print-memory-usage -Wl,--no-warn-rwx-segments \
-           -Wl,--wrap=HAL_RCCEx_GetPeriphCLKFreq -lc -lm
+           -Wl,--wrap=HAL_RCCEx_GetPeriphCLKFreq \
+           -Wl,--wrap=printf -Wl,--wrap=puts -Wl,--wrap=putchar -lc -lm
 # PKA=1: the P-256/P-384 scalar multiplication and ECDSA verification go to the PKA (src/pka_ecc.c header)
 ifeq ($(PKA),1)
 LDFLAGS += -Wl,--wrap=mbedtls_ecp_mul -Wl,--wrap=mbedtls_ecp_mul_restartable -Wl,--wrap=mbedtls_ecdsa_verify
@@ -987,7 +995,7 @@ fetch:
 	@echo "==> OK: $(ESP_SLAVE_BIN)"
 
 .PHONY: all flash flash-dfu flash-dfu-code clean help test fetch
-all: check-uid check-printf $(GEN_BLOB_MANIFEST) $(BUILD_DIR)/$(TARGET).elf $(BUILD_DIR)/$(TARGET).hex \
+all: check-uid check-printf check-libc $(GEN_BLOB_MANIFEST) $(BUILD_DIR)/$(TARGET).elf $(BUILD_DIR)/$(TARGET).hex \
      $(BUILD_DIR)/$(TARGET).bin $(BUILD_DIR)/$(TARGET).syms $(SIGNED_OUT)
 
 # The unique-ID area must be read as whole words (a byte read is a bus fault on the H5 and
@@ -1004,6 +1012,14 @@ check-uid:
 check-printf:
 	@if grep -nE '^[^*]*"[^"]*[^%"]%[-+0 ]*[0-9]*(\.[0-9]+)?l?[fFgGeE]' src/*.c port/*.c | grep -vE ':[0-9]+: *(/\*|\*|old )' ; then \
 	  echo 'check-printf: print an integer (mV, Hz, us) or use seq_fmt_num; newlib-nano prints no decimals' >&2; \
+	  exit 1; \
+	fi
+
+# Library functions that each link a few KB for one call: say what to use instead.
+.PHONY: check-libc
+check-libc:
+	@if grep -nE '(^|[^a-zA-Z0-9_])(v?sscanf|strtok|rand|sinf|cosf|tanf|sin|cos|fopen|fflush|setvbuf|fprintf)\(' src/*.c port/*.c | grep -vE ':[0-9]+: *(/\*|\*|//)' ; then \
+	  echo 'check-libc: use bp_scan.h or strtoul, strtok_r, get_rand_32, sd_sin/sd_cos, log_printf (docs/design/memory-budget.md)' >&2; \
 	  exit 1; \
 	fi
 
